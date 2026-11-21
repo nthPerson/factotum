@@ -16,7 +16,7 @@ NODE = shutil.which("node")
 LEGEND = "+ some of these runs recorded no tokens or no cost; — none of them recorded tokens."
 NOTE = ("What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much "
         "of the plan's limit a run used.")
-FNS = ("usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageHtml")
+FNS = ("usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageCost", "usageSessionsHtml", "usageHtml")
 
 
 def _fn(name):
@@ -187,7 +187,7 @@ def test_a_failed_refresh_shows_its_error_above_the_figures_it_kept():
     data = _summary([_feat("Recordings", runs=1, cost_usd=0.2, input_tokens=1, output_tokens=2, seconds=10.0)])
     data["stale"] = True
     setup = f"let usageData = {json.dumps(data)}, usageDays = 7, usageLoading = 0, usageErr = 'network down'; function loadUsage() {{ throw new Error('no reload'); }}"
-    h = _run_js(["usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageHtml", "usageBody"], setup, "usageBody()")
+    h = _run_js(["usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageCost", "usageSessionsHtml", "usageHtml", "usageBody"], setup, "usageBody()")
     assert "Usage could not be read: network down" in h and "Recordings" in h
     assert h.index("network down") < h.index("Recordings")
 
@@ -197,3 +197,40 @@ def test_a_feature_with_one_run_reads_run_and_two_read_runs():
     two = _html(_summary([_feat("Planner", runs=2, cost_usd=0.2)]))
     assert 'data-l="run"' in one and 'data-l="runs"' not in one
     assert 'data-l="runs"' in two and 'data-l="run"' not in two
+
+
+def _sessions(rows, more=0):
+    base = _summary([_feat("Review aloud", runs=1, cost_usd=0.1, input_tokens=1, output_tokens=1, seconds=3.0)])
+    base.update(sessions=rows, sessions_more=more)
+    return base
+
+
+def _sess(**kw):
+    x = {"id": 1, "started_at": "2026-11-20T18:00:00+00:00", "day": "2026-11-20", "clock": "10:00", "device": "Phone", "minutes": 4.0, "sentences": 2, "short": 3,
+         "items_read": 5, "cost_usd": 0.15, "unknown_cost": 0, "seconds": 12.0}
+    x.update(kw)
+    return x
+
+
+def test_the_sessions_table():
+    h = _html(_sessions([_sess(device="<b>x</b>"), _sess(id=2, device=None, sentences=0, short=1, cost_usd=0.0, seconds=0.0),
+                         _sess(id=3, sentences=1, cost_usd=0.0, unknown_cost=1, seconds=9.0)], more=7))
+    assert "Review aloud sessions" in h and "<th>Started</th>" in h and "<th class=\"num\">Short answers</th>" in h
+    t = h[h.index("Review aloud sessions"):]
+    rows = re.findall(r"<tr>(?!<th).*?</tr>", t, re.S)
+    assert len(rows) == 3
+    assert "Fri Nov 20 10:00" in rows[0] and "&lt;b&gt;x&lt;/b&gt;" in rows[0] and "<b>x</b>" not in h
+    assert 'data-l="sentences">2<' in rows[0] and "$0.15" in rows[0] and "12 s" in rows[0]
+    assert "<td data-l=\"\">—</td>" in rows[1] and "$0.00" in rows[1] and "+" not in rows[1] and 'data-l="sentences">0<' in rows[1]
+    assert '<span title="1 run ended without reporting a cost">$0.00+</span>' in rows[2] and 'data-l="sentence">1<' in rows[2]
+    assert "and 7 more in this window" in t
+    assert h.count(NOTE) == 1
+
+
+def test_no_session_draws_nothing_and_a_window_of_only_sessions_still_shows_them():
+    h = _html(_sessions([]))
+    assert "Review aloud sessions" not in h and "and 0 more" not in h
+    only = _summary([])
+    only.update(sessions=[_sess(sentences=0, cost_usd=0.0)], sessions_more=0)
+    h = _html(only)
+    assert "No Claude runs in this window." in h and "Review aloud sessions" in h and "more in this window" not in h

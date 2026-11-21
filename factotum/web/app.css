@@ -676,6 +676,9 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .utable tfoot td { border-top: 2px solid var(--line); border-bottom: 0; font-weight: 500; }
 .utable .bad { color: var(--crit); font-weight: 600; }
 .utable .zero, .utable .untracked { color: var(--muted); }
+.uview .usub { font-size: 14px; font-weight: 500; margin: 18px 0 8px; }
+.uview .umore { margin: 6px 0 0; }
+.utable.usess td:first-child { min-width: 0; }
 .uview .ulegend { margin: 8px 0 0; }
 .uview .unote { margin-top: 10px; }
 /* On a phone the seven columns do not fit: a feature is a line, its name and cost first, the figures named after them. */
@@ -689,6 +692,8 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
   .utable td:first-child { order: -2; flex: 1 1 calc(100% - 92px); min-width: 0; font-weight: 500; color: var(--fg); }
   .utable td.cost { order: -1; flex: 0 0 auto; margin-left: auto; text-align: right; color: var(--fg); font-weight: 500; }
   .utable td[data-l]::after { content: " " attr(data-l); }
+  .utable td[data-l=""]::after { content: none; }
+  .utable.usess td:nth-child(2) { flex: 1 0 100%; }
   .utable td.nofail { display: none; }
 }
 /* table.runs, never .runs: the Log's container in the Runs view is .log.runs too, and the table's min-width made a phone page scroll sideways */

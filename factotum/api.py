@@ -1685,7 +1685,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def usage_summary(days: int = 7):
         """What Claude runs cost and used, by feature and by the owner's day (`usage.summary`); reads only."""
         from . import usage
-        return usage.summary(conn, eff_cfg(), days)
+        cfg = eff_cfg()
+        out = usage.summary(conn, cfg, days)
+        left: list = []
+        out["sessions"] = usage.sessions(conn, cfg, days, more=left)
+        out["sessions_more"] = left[0] if left else 0
+        return out
 
     @app.get("/api/log")
     def log(limit: int = 40):

@@ -534,3 +534,60 @@ def test_the_route_answers_the_summary_and_the_log_carries_tokens(client):
 def test_finish_never_raises_on_a_strange_cost_or_duration(cost):
     r = runner._finish(dict(ENV, total_cost_usd=cost, duration_ms="12"), 0, "")
     assert r.ok and r.cost_usd == 0.0 and r.duration_ms == 0
+
+
+def _sess(conn, at, device="Phone", ended=None, items=0):
+    cur = conn.execute("INSERT INTO aloud_sessions (started_at, device, last_at, items_read, ended_at) VALUES (?, ?, ?, ?, ?)", (at, device, ended or at, items, ended or at))
+    return cur.lastrowid
+
+
+def _turn(conn, sid, seq, how):
+    conn.execute("INSERT INTO aloud_turns (session_id, seq, at, by, how) VALUES (?, ?, '2026-11-20T18:00:00+00:00', 'voice', ?)", (sid, seq, how))
+
+
+def test_sessions_sum_their_own_turns(conn, cfg):
+    a = _sess(conn, "2026-11-20T18:00:00+00:00", ended="2026-11-20T18:09:00+00:00", items=4)
+    b = _sess(conn, "2026-11-19T18:00:00+00:00", device=None)
+    for i, how in enumerate(["claude", "claude", "matched", "answered", "noise", "dropped", "asked", "failed", "not_understood"]):
+        _turn(conn, a, i + 1, how)
+    log_run(conn, "aloud-turn", 2000, ok=True, cost_usd=0.10, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:01:00+00:00", claude=True)
+    log_run(conn, "aloud-turn", 3000, ok=True, cost_usd=0.05, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:02:00+00:00", claude=True)
+    log_run(conn, "aloud-turn", 9000, ok=False, cost_usd=0.0, usage=Usage(model="m", known=False), session=str(b), started_at="2026-11-19T18:01:00+00:00", claude=True)
+    log_run(conn, "aloud-turn", 1000, ok=True, cost_usd=0.5, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(b + 10), started_at="2026-11-19T18:01:00+00:00", claude=True)
+    log_run(conn, "chat-turn", 1000, ok=True, cost_usd=0.7, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:01:00+00:00", claude=True)
+    log_run(conn, "aloud-turn", 1000, ok=False, cost_usd=0.0, session=str(a), started_at="2026-11-20T18:03:00+00:00", claude=False)
+    conn.commit()
+    s = usage.sessions(conn, cfg, 7, NOW)
+    assert [x["id"] for x in s] == [a, b]
+    x, y = s
+    assert (x["sentences"], x["short"], x["items_read"], x["device"], x["minutes"]) == (2, 2, 4, "Phone", 9.0)
+    assert x["cost_usd"] == pytest.approx(0.15) and x["unknown_cost"] == 0 and x["seconds"] == pytest.approx(5.0)
+    assert (y["sentences"], y["short"], y["cost_usd"], y["unknown_cost"], y["device"]) == (0, 0, 0.0, 1, None)
+
+
+def test_sessions_in_the_window(conn, cfg):
+    old = _sess(conn, "2026-01-01T12:00:00+00:00")
+    ids = [_sess(conn, f"2026-11-20T{h:02d}:00:00+00:00") for h in range(1, 24)]
+    conn.commit()
+    seen = []
+    conn.set_trace_callback(seen.append)
+    try:
+        s = usage.sessions(conn, cfg, 7, NOW)
+    finally:
+        conn.set_trace_callback(None)
+    assert len(s) == usage.SESSIONS_SHOWN == 20 and old not in [x["id"] for x in s]
+    assert [x["id"] for x in s] == ids[::-1][:20]
+    assert len([q for q in seen if q.lstrip().upper().startswith("SELECT")]) <= 4
+    assert usage.sessions(conn, cfg, 7, datetime(2026, 12, 20, tzinfo=timezone.utc)) == []
+    out = usage.summary(conn, cfg, 7, NOW)
+    assert "sessions" not in out
+
+
+def test_the_route_carries_the_sessions_and_how_many_more(client):
+    c = client.app.state.conn
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    for _ in range(22):
+        _sess(c, now)
+    c.commit()
+    j = client.get("/api/usage").json()
+    assert len(j["sessions"]) == 20 and j["sessions_more"] == 2

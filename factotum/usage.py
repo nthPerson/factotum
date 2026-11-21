@@ -51,7 +51,8 @@ def _day_of(started: str, tz) -> date | None:
     return d.astimezone(tz).date()
 
 
-def summary(conn, cfg: dict, days: int, now: datetime | None = None) -> dict:
+def _window(cfg: dict, days: int, now: datetime | None):
+    """(days, zone, today, first day, `since`): the owner's days, and the UTC instant a row's start is read from."""
     days = days if days in (7, 30) else 7
     tz = _zone(cfg)
     if now is None:
@@ -63,6 +64,11 @@ def summary(conn, cfg: dict, days: int, now: datetime | None = None) -> dict:
     # Only the window's rows are read: from the owner's midnight on its first day, in UTC, less a day so a row
     # written with another offset or none is still read; the day of each row is then decided exactly below.
     since = (datetime.combine(first, time(0), tzinfo=tz).astimezone(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+    return days, tz, today, first, since
+
+
+def summary(conn, cfg: dict, days: int, now: datetime | None = None) -> dict:
+    days, tz, today, first, since = _window(cfg, days, now)
     by_day = {(first + timedelta(days=i)).isoformat(): {"day": (first + timedelta(days=i)).isoformat(), "runs": 0, "cost_usd": 0.0, "tokens": 0} for i in range(days)}
     feats: dict[str, dict] = {}
     total = _blank()
@@ -86,3 +92,44 @@ def summary(conn, cfg: dict, days: int, now: datetime | None = None) -> dict:
     out = [dict(feature=n, **v) for n, v in sorted(feats.items(), key=lambda kv: -kv[1]["cost_usd"])]
     return {"days": days, "complete_since": get_settings(conn).get("state.usage.complete_since"), "features": out,
             "by_day": list(by_day.values()), "total": total, "today": today_d}
+
+
+SESSIONS_SHOWN = 20
+
+
+def sessions(conn, cfg: dict, days: int, now: datetime | None = None, *, more: list | None = None) -> list[dict]:
+    """The window's Review aloud sessions, newest first, at most SESSIONS_SHOWN (`more`, when given, gets the number left out):
+    its sentences (turns handed to Claude), short answers (turns Python took), and what its `aloud-turn` runs cost. Reads only,
+    in four queries however many sessions there are."""
+    days, tz, today, first, since = _window(cfg, days, now)
+    rows = [r for r in conn.execute("SELECT id, started_at, device, items_read, ended_at, last_at FROM aloud_sessions WHERE started_at >= ? ORDER BY started_at DESC, id DESC", (since,)).fetchall()
+            if (d := _day_of(r["started_at"], tz)) is not None and first <= d <= today]
+    if more is not None:
+        more.append(max(0, len(rows) - SESSIONS_SHOWN))
+    rows = rows[:SESSIONS_SHOWN]
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    ph = ",".join("?" * len(ids))
+    counts: dict[int, dict] = {}
+    for r in conn.execute(f"SELECT session_id, how, COUNT(*) AS n FROM aloud_turns WHERE session_id IN ({ph}) AND how IN ('claude', 'matched', 'answered') GROUP BY session_id, how", ids):
+        counts.setdefault(r["session_id"], {})[r["how"]] = r["n"]
+    keys = {str(i): i for i in ids}
+    spent: dict[int, dict] = {}
+    for r in conn.execute(f"SELECT session, ok, cost_usd, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM runs WHERE kind = 'aloud-turn' AND claude = 1 AND session IN ({ph})", list(keys)):
+        _add(spent.setdefault(keys[r["session"]], _blank()), r)
+    out = []
+    for r in rows:
+        at = datetime.fromisoformat(str(r["started_at"]).replace("Z", "+00:00"))
+        at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(tz)
+        c, s = counts.get(r["id"], {}), spent.get(r["id"]) or _blank()
+        try:
+            a = datetime.fromisoformat(str(r["started_at"]).replace("Z", "+00:00"))
+            b = datetime.fromisoformat(str(r["ended_at"] or r["last_at"]).replace("Z", "+00:00"))
+            minutes = round(max(0.0, (b - a).total_seconds()) / 60, 1)
+        except (ValueError, TypeError):
+            minutes = 0.0
+        out.append({"id": r["id"], "started_at": r["started_at"], "day": at.date().isoformat(), "clock": at.strftime("%H:%M"), "device": r["device"], "minutes": minutes, "sentences": c.get("claude", 0),
+                    "short": c.get("matched", 0) + c.get("answered", 0), "items_read": r["items_read"], "cost_usd": s["cost_usd"],
+                    "unknown_cost": s["unknown_cost"], "seconds": s["seconds"]})
+    return out

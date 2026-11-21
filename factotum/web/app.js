@@ -4746,12 +4746,28 @@
   function usageSwitchHtml(days) {
     return `<div class="seg useg" role="group" aria-label="Window">${[7, 30].map(d => `<button data-usagedays="${d}" aria-pressed="${days === d}">${d} days</button>`).join('')}</div>`;
   }
+  // A cost with + : some runs ended without reporting one (a timeout, a crash), so the sum is at least this.
+  function usageCost(f) {
+    const k = Number(f.unknown_cost) || 0;
+    return k ? `<span title="${k} run${k === 1 ? '' : 's'} ended without reporting a cost">${usageMoney(f.cost_usd)}+</span>` : usageMoney(f.cost_usd);
+  }
+  // Review aloud's sessions of the window, newest first: a row each, also one that never needed Claude; nothing at all with none.
+  function usageSessionsHtml(u) {
+    const list = (u || {}).sessions || [], more = Number((u || {}).sessions_more) || 0;
+    if (!list.length) return '';
+    const row = x => {
+      const n = Number(x.sentences) || 0, sh = Number(x.short) || 0;
+      return `<tr><td>${esc(usageDay(x.day || x.started_at))}${x.clock ? ' ' + esc(x.clock) : ''}</td><td data-l="">${x.device ? esc(x.device) : '—'}</td><td class="num" data-l="${n === 1 ? 'sentence' : 'sentences'}">${n}</td><td class="num" data-l="short">${sh}</td><td class="num cost">${usageCost(x)}</td><td class="num">${usageTime(x.seconds)}</td></tr>`;
+    };
+    return `<h3 class="usub">Review aloud sessions</h3><div class="scroll"><table class="utable usess"><thead><tr><th>Started</th><th>Device</th><th class="num">Sentences</th><th class="num">Short answers</th><th class="num">At API prices</th><th class="num">Time</th></tr></thead>
+      <tbody>${list.map(row).join('')}</tbody></table></div>${more ? `<p class="hint umore">and ${more} more in this window</p>` : ''}`;
+  }
   // The route's answer drawn: one line, a bar per day, a row per feature with the window's total, the note.
   function usageHtml(u) {
     u = u || {};
     const t = u.total || {}, feats = u.features || [], days = u.by_day || [], n = Number(t.runs) || 0, span = Number(u.days) || days.length;
     const sw = usageSwitchHtml(span);
-    if (!n && !feats.length) return `<div class="uview"><div class="uhead">${sw}</div><div class="empty">No Claude runs in this window.</div></div>`;
+    if (!n && !feats.length) return `<div class="uview"><div class="uhead">${sw}</div><div class="empty">No Claude runs in this window.</div>${usageSessionsHtml(u)}</div>`;
     const runs = k => `${k} run${k === 1 ? '' : 's'}`;
     const line = `<p class="uline">Today ${usageMoney((u.today || {}).cost_usd)} · last ${span} days ${usageMoney(t.cost_usd)} · ${runs(n)}</p>`;
     const max = Math.max(0, ...days.map(d => Number(d.cost_usd) || 0));
@@ -4768,17 +4784,12 @@
       const why = [title, un ? `${un} of ${r} runs recorded no tokens` : ''].filter(Boolean).join('; ');
       return `<span${why ? ` title="${esc(why)}"` : ''}>${usageCount(v)}${un ? '+' : ''}</span>`;
     };
-    // A cost with + : some runs ended without reporting one (a timeout, a crash), so the sum is at least this.
-    const cost = f => {
-      const k = Number(f.unknown_cost) || 0;
-      return k ? `<span title="${k} run${k === 1 ? '' : 's'} ended without reporting a cost">${usageMoney(f.cost_usd)}+</span>` : usageMoney(f.cost_usd);
-    };
     const row = (f, name, cls) => {
       const inn = (Number(f.input_tokens) || 0) + (Number(f.cache_read_tokens) || 0) + (Number(f.cache_write_tokens) || 0), bad = Number(f.failed) || 0;
       const split = `${usageCount(f.input_tokens)} new, ${usageCount(f.cache_read_tokens)} read from the cache, ${usageCount(f.cache_write_tokens)} written to it`;
       // data-l names a figure where a phone draws the row as a line instead of a table row (app.css)
       return `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num" data-l="${Number(f.runs) === 1 ? 'run' : 'runs'}">${Number(f.runs) || 0}</td><td class="num${bad ? '' : ' nofail'}" data-l="failed">${bad ? `<span class="bad">${bad}</span>` : '<span class="zero">0</span>'}</td>
-        <td class="num" data-l="in">${tok(f, inn, split)}</td><td class="num" data-l="out">${tok(f, f.output_tokens)}</td><td class="num cost">${cost(f)}</td><td class="num">${usageTime(f.seconds)}</td></tr>`;
+        <td class="num" data-l="in">${tok(f, inn, split)}</td><td class="num" data-l="out">${tok(f, f.output_tokens)}</td><td class="num cost">${usageCost(f)}</td><td class="num">${usageTime(f.seconds)}</td></tr>`;
     };
     const table = `<div class="scroll"><table class="utable"><thead><tr><th>Feature</th><th class="num">Runs</th><th class="num">Failed</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">At API prices</th><th class="num">Time</th></tr></thead>
       <tbody>${feats.map(f => row(f, esc(f.feature))).join('')}</tbody>${feats.length > 1 ? `<tfoot>${row(t, 'All', 'total')}</tfoot>` : ''}</table></div>`;
@@ -4786,7 +4797,7 @@
     // what + and — mean, said once for a phone, where there are no titles to hover
     const legend = feats.some(f => Number(f.untracked) || Number(f.unknown_cost)) ? '<p class="hint ulegend">+ some of these runs recorded no tokens or no cost; — none of them recorded tokens.</p>' : '';
     const note = `<p class="hint unote">What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much of the plan's limit a run used.${inside ? ` Tokens are recorded from ${esc(usageDay(cs))}; earlier runs show only the cost logged at the time.` : ''}</p>`;
-    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${legend}${note}</div>`;
+    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${usageSessionsHtml(u)}${legend}${note}</div>`;
   }
   // The Usage view in the Log: the summary for the chosen window, asked for when missing, stale or for another window.
   function usageBody() {
