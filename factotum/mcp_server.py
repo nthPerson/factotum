@@ -1566,29 +1566,53 @@ FRONT_BOUND = ("review_decide", "review_edit", "review_undo")     # the tools th
 ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and aloud. Do not call again and do not ask it yourself; say nothing more about it.",
                   "moved_on": "That item is no longer in front, so nothing was staged. Say nothing more about it.",
                   "front_decide": "Only the item in front can be decided. Nothing was staged.",
-                  "front_undo": "Only the item in front can be taken back here. Nothing was changed."}
-QUESTION_KEYS = ("ref", "decision", "pin", "longterm", "due", "remind_at")      # what a stored question replays: what its token binds
+                  "front_undo": "Only the item in front can be taken back here. Nothing was changed.",
+                  "no_extras": "A decision here carries nothing else. Use review_edit for a due date or a reminder, before deciding; "
+                               "Pin and Long-term are the owner's own."}
+DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud review_decide takes (Ruling 14): no extras, no note, no confirm
+NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is review_edit's)
 DECIDE_CONFIRM_SENTENCE = ("When it is confirm, nothing is staged yet: ask its `ask` as written and wait; only on a clear yes call again with the "
                            "same arguments and `confirm` set to its token (never on silence, never on your own). ")
-DECIDE_ASKING_SENTENCE = ("When the answer's status is asking, the owner is being asked on the screen and aloud: say nothing more about it and do "
-                          "not call again. ")
+ORDER_LINE = "Change first with review_edit, decide last: a decision moves on to the next item."
+ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling 8); the connector's and the skill's are review_mcp.DESC
+    "review_decide": "Stage the owner's decision on the Review item in front, and only that one: `ref` is the ref of the item in the message "
+                     "(when a group is in front, one of its members' refs is allowed too); `decision` is one option id from that item's "
+                     "options (rec is a yes to the item's question; keep_all on a group, with `except` for the tasks decided otherwise). For "
+                     "later pass `day` in the owner's own words. A decision carries nothing else: a note, a due date or a reminder is "
+                     "review_edit's, made before deciding; Pin and Long-term are the owner's own. " + ORDER_LINE + " Nothing is applied: say "
+                     "the answer's `said`. When the answer's status is changed or settled, say its `say`. When the answer's status is "
+                     "asking, the owner is being asked on the screen and aloud: say nothing more about it and do not call again. " + _rv.DATA,
+    "review_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
+                   "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. " + ORDER_LINE + " " + _rv.DATA,
+    "review_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + ORDER_LINE + " " + _rv.DATA,
+}
 
 
-def _aloud_decide_listing() -> dict:
-    """review_decide as the aloud mode lists it: no `confirm` (only Python answers a question), no note on an exception, and
-    the asking sentence in place of the call-again-with-the-token one. The connector's and the skill's listing is the shared one."""
-    t = next(t for t in TOOLS if t["name"] == "review_decide")
-    assert DECIDE_CONFIRM_SENTENCE in t["description"]
-    schema = json.loads(json.dumps(t["inputSchema"]))
-    schema["properties"].pop("confirm", None)
-    ex = schema["properties"]["except"]["items"]
-    ex["properties"] = {k: v for k, v in ex["properties"].items() if k in EXCEPT_KEYS}
-    return {"name": t["name"], "description": t["description"].replace(DECIDE_CONFIRM_SENTENCE, DECIDE_ASKING_SENTENCE),
-            "inputSchema": schema, "annotations": t["annotations"]}
+def _aloud_listings() -> dict:
+    """review_decide, review_undo and review_edit as the aloud mode lists them: their own descriptions (ALOUD_DESC); review_decide's
+    schema holds only DECIDE_KEYS (no extras, no note, no `confirm`: only Python answers a question) and an exception no note;
+    review_undo's `ref` is required. The connector's and the skill's listing is the shared one."""
+    assert _rv.DESC["review_edit"].endswith(_rv.DATA) and DECIDE_CONFIRM_SENTENCE in _rv.DESC["review_decide"]
+    out = {}
+    for t in TOOLS:
+        if t["name"] not in ALOUD_DESC:
+            continue
+        schema = json.loads(json.dumps(t["inputSchema"]))
+        if t["name"] == "review_decide":
+            schema["properties"] = {k: v for k, v in schema["properties"].items() if k in DECIDE_KEYS}
+            ex = schema["properties"]["except"]["items"]
+            ex["properties"] = {k: v for k, v in ex["properties"].items() if k in EXCEPT_KEYS}
+            schema["properties"]["ref"] = dict(schema["properties"]["ref"], description="the ref of the item in front, from the message")
+        elif t["name"] == "review_undo":
+            schema["properties"]["ref"] = dict(schema["properties"]["ref"], description="the ref of the item in front, from the message")
+            schema["required"] = ["ref"]
+        out[t["name"]] = {"name": t["name"], "description": ALOUD_DESC[t["name"]], "inputSchema": schema, "annotations": t["annotations"]}
+    return out
 
 
-ALOUD_DECIDE = _aloud_decide_listing()
+ALOUD_LISTED = _aloud_listings()
+ALOUD_DECIDE = ALOUD_LISTED["review_decide"]
 
 
 class NotFront(Exception):
@@ -1596,17 +1620,17 @@ class NotFront(Exception):
 
 
 def _listing(ctx, t: dict) -> dict:
-    if ctx.source == "assistant" and t["name"] == "review_decide":
-        return json.loads(json.dumps(ALOUD_DECIDE))
+    if ctx.source == "assistant" and t["name"] in ALOUD_LISTED:
+        return json.loads(json.dumps(ALOUD_LISTED[t["name"]]))
     return {k: t[k] for k in ("name", "description", "inputSchema", "annotations")}
 
 
 def _question_args(args: dict) -> dict:
-    """The arguments a stored question replays as the owner's yes (Ruling 7): exactly what makes the call its token was bound
-    to (`review_mcp.decide`'s `bound`: the ref, the decision, the Later day, the exceptions, the extras pin, longterm, due and
-    remind_at, each said in the question) and nothing more; the note and every other key are left out. The days stay in the
-    owner's words: replaying resolves them to the day the token binds."""
-    out = {k: args[k] for k in QUESTION_KEYS if args.get(k) is not None}
+    """The arguments a stored question replays as the owner's yes (Rulings 7, 14): only `ref`, `decision`, a Later's `day` in
+    the owner's words and a group's `except` list (each its `ref`, `decision`, `day`, never a note), each of which the question
+    says; the token binds the same (an aloud decision carries no extras: they are refused before the call). Every other key
+    is left out. The days stay in the owner's words: replaying resolves them to the day the token binds."""
+    out = {k: args[k] for k in ("ref", "decision") if args.get(k) is not None}
     if args.get("decision") == "later" and "day" in args:
         out["day"] = args["day"]
     if args.get("except") is not None:
@@ -1734,6 +1758,8 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
     and a `review_decide` answer that asks (status confirm) becomes a question on the session row: the model gets
     `asking`, never the token, the question or its arguments."""
     from .aloud import session as aloud_session
+    if t["name"] == "review_decide" and any(k in args for k in NOT_BESIDE):
+        raise ToolError(ASSISTANT_SAID["no_extras"])             # refused, not dropped: the model must make the edit itself
     schema = ALOUD_DECIDE["inputSchema"] if t["name"] == "review_decide" else t["inputSchema"]
     args = {k: v for k, v in args.items() if k in schema["properties"] and k != "confirm"}
     if t["name"] == "review_decide" and isinstance(args.get("except"), list):

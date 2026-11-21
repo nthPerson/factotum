@@ -501,7 +501,7 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     from factotum import review_mcp
     texts += [review_mcp.GUIDE, review_mcp.DATA] + list(review_mcp.SAID.values()) + list(review_mcp.DESC.values())
     # The aloud mode of the MCP server (Review aloud part 4, task 5): what the assistant's model is told.
-    texts += list(M.ASSISTANT_SAID.values())
+    texts += list(M.ASSISTANT_SAID.values()) + list(M.ALOUD_DESC.values())
     # Review aloud's session (part 2, task 6): its fixed sentences and the one that says it is off.
     from factotum.aloud import session
     texts += list(session.SAID.values()) + [session.OFF]
