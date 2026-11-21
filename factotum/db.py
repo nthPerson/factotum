@@ -193,6 +193,14 @@ CREATE TABLE IF NOT EXISTS review_pass_items (
   done_batch_id INTEGER,                           -- the Apply that wrote its decision
   PRIMARY KEY (pass_id, key)
 );
+CREATE TABLE IF NOT EXISTS aloud_sessions (        -- one Review aloud session (factotum/aloud/session.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  started_at TEXT NOT NULL, device TEXT, pass_id INTEGER,
+  last_at TEXT NOT NULL,                           -- its last start, speak or said: a session quiet for STALE_S is over
+  items_read INTEGER NOT NULL DEFAULT 0,           -- items whose own sentence was heard to the end
+  ended_at TEXT, end_why TEXT                      -- stopped | left | closed | idle | taken_over | restart
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_aloud_live ON aloud_sessions((ended_at IS NULL)) WHERE ended_at IS NULL;
 """
 
 TASK_FIELDS = [
