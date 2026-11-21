@@ -75,18 +75,19 @@ def _n(v) -> int:
 
 def usage_of(env: dict | None, model: str | None = None) -> Usage:
     """Tokens, turns and the model from an envelope; never raises, anything missing or not a number is 0.
-    No envelope, or one without a `usage` object, is `known=False`: nothing was reported, which is not 0.
+    No envelope at all is `known=False`: nothing was reported, which is not 0. An envelope without a `usage`
+    object is a known zero.
     The model is the `modelUsage` entry that cost most (a small side call may write more tokens than the
     model that answered; no costs: most output tokens), else the one asked for."""
-    env = env if isinstance(env, dict) else {}
-    u = env.get("usage") if isinstance(env.get("usage"), dict) else None
+    known = isinstance(env, dict)
+    env = env if known else {}
+    u = env.get("usage") if isinstance(env.get("usage"), dict) else {}
     mu = env.get("modelUsage") if isinstance(env.get("modelUsage"), dict) else {}
 
     def rank(item):
         v = item[1] if isinstance(item[1], dict) else {}
         return (_num(v.get("costUSD")), _n(v.get("outputTokens")))
     answered = max(mu.items(), key=rank)[0] if mu else None
-    known, u = u is not None, u or {}
     return Usage(str(answered) if answered else model, _n(u.get("input_tokens")), _n(u.get("output_tokens")),
                  _n(u.get("cache_read_input_tokens")), _n(u.get("cache_creation_input_tokens")),
                  _n(env.get("num_turns")), _n(env.get("duration_api_ms")), known)
@@ -147,8 +148,8 @@ def command(cfg: dict, kind: str, allowed_tools: list[str] | tuple[str, ...] = (
 def _finish(env: dict, returncode: int, stderr: str, model: str | None = None) -> RunResult:
     """One envelope (the json path's object or the stream's `result` event) → RunResult."""
     text = env.get("result") or ""
-    cost = float(env.get("total_cost_usd") or 0.0)
-    ms = int(env.get("duration_ms") or 0)
+    cost = _num(env.get("total_cost_usd"))
+    ms = _n(env.get("duration_ms"))
     sid = env.get("session_id")
     usage = usage_of(env, model)
     if returncode != 0 or env.get("is_error"):

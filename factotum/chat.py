@@ -529,7 +529,7 @@ def turn(conn: sqlite3.Connection, cfg: dict, thread_id: int, text: str, attache
             log_run(conn, "chat-turn", int(res.duration_ms or 0), ok=False, error=(res.error or "run failed")[:300], cost_usd=res.cost_usd, usage=res.usage,
                     summary=f"thread {thread_id}: the resumed run failed; retrying with a fresh session")
             conn.commit()
-        emit({"type": "status", "text": "The saved session was lost; starting a fresh one with the thread's history"})
+        emit({"type": "status", "text": "The resumed run failed; starting a fresh one with the thread's history"})
         prompt = build_prompt(cfg, conn, text, attached, today, canned=canned, first=True, history=prior, place=place, place_note=place_note)
         (run_dir / "prompt-retry.md").write_text(prompt, encoding="utf-8")
         res = runner(cfg, "chat_turn", prompt, resume=None, **kw)

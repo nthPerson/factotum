@@ -3744,7 +3744,7 @@
       const inn = (Number(f.input_tokens) || 0) + (Number(f.cache_read_tokens) || 0) + (Number(f.cache_write_tokens) || 0), bad = Number(f.failed) || 0;
       const split = `${usageCount(f.input_tokens)} new, ${usageCount(f.cache_read_tokens)} read from the cache, ${usageCount(f.cache_write_tokens)} written to it`;
       // data-l names a figure where a phone draws the row as a line instead of a table row (app.css)
-      return `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num" data-l="runs">${Number(f.runs) || 0}</td><td class="num${bad ? '' : ' nofail'}" data-l="failed">${bad ? `<span class="bad">${bad}</span>` : '<span class="zero">0</span>'}</td>
+      return `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num" data-l="${Number(f.runs) === 1 ? 'run' : 'runs'}">${Number(f.runs) || 0}</td><td class="num${bad ? '' : ' nofail'}" data-l="failed">${bad ? `<span class="bad">${bad}</span>` : '<span class="zero">0</span>'}</td>
         <td class="num" data-l="in">${tok(f, inn, split)}</td><td class="num" data-l="out">${tok(f, f.output_tokens)}</td><td class="num cost">${cost(f)}</td><td class="num">${usageTime(f.seconds)}</td></tr>`;
     };
     const table = `<div class="scroll"><table class="utable"><thead><tr><th>Feature</th><th class="num">Runs</th><th class="num">Failed</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">At API prices</th><th class="num">Time</th></tr></thead>

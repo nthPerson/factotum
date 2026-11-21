@@ -410,3 +410,21 @@ def test_chat_api_streams_a_turn_lists_threads_and_creates_from_a_proposal(cfg, 
     with c.stream("POST", "/api/chat/turn", json={"thread_id": tid, "text": "again", "attached": []}) as r:
         events = _sse(r)
     assert events[-1]["type"] == "error" and "no JSON" in events[-1]["error"]
+
+
+def test_a_failed_resume_says_the_resumed_run_failed(conn, cfg, tmp_path, monkeypatch):
+    from factotum import chat
+    from factotum.claude.runner import RunResult
+    _seed_chat(conn)
+    monkeypatch.setattr(chat, "RUNS_DIR", tmp_path)
+    tid = chat.new_thread(conn, "t")
+    conn.execute("UPDATE chat_threads SET claude_session_id = 'OLD' WHERE id = ?", (tid,)); conn.commit()
+
+    def flaky(cfg, kind, prompt, **kw):
+        if kw.get("resume"):
+            return RunResult(False, None, "Sorry", 0.0, 50, error="final message has no JSON object: Sorry")
+        return RunResult(True, {"reply_md": "fresh", "proposals": []}, "{}", 0.2, 800, session_id="NEW")
+    events = []
+    res = chat.turn(conn, cfg, tid, "and now?", [], today=TODAY, runner=flaky, on_event=events.append)
+    assert res["ok"]
+    assert [e["text"] for e in events if e.get("type") == "status"] == ["The resumed run failed; starting a fresh one with the thread's history"]

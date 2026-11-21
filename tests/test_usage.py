@@ -22,8 +22,8 @@ def test_usage_of_reads_tokens_turns_and_the_model_that_answered():
     assert usage_of(ENV, "sonnet") == Usage("claude-sonnet-5-5", 12, 345, 4000, 600, 3, 1900)
 
 
-def test_usage_of_an_envelope_without_usage_is_unknown_with_the_model_asked_for():
-    assert usage_of({"result": "x", "is_error": True}, "sonnet") == Usage(model="sonnet", known=False)
+def test_an_envelope_without_usage_is_a_known_zero_and_only_no_envelope_is_unknown():
+    assert usage_of({"result": "x", "is_error": True}, "sonnet") == Usage(model="sonnet")
     assert usage_of(None, "haiku") == Usage(model="haiku", known=False)
     assert usage_of({"usage": {"input_tokens": "many"}}, None) == Usage()          # a usage that says nothing readable is known zeros
     assert usage_of(ENV, "sonnet").known is True
@@ -507,3 +507,9 @@ def test_the_route_answers_the_summary_and_the_log_carries_tokens(client):
     assert (first["model"], first["input_tokens"], first["output_tokens"], first["claude"]) == ("claude-x", 11, 22, 1)
     assert (first["cache_read_tokens"], first["cache_write_tokens"]) == (33, 44)
     assert r.json()["total"]["unknown_cost"] == 0 and r.json()["features"][0]["unknown_cost"] == 0
+
+
+@pytest.mark.parametrize("cost", [float("inf"), float("nan"), "0.5", -1, None, [1]])
+def test_finish_never_raises_on_a_strange_cost_or_duration(cost):
+    r = runner._finish(dict(ENV, total_cost_usd=cost, duration_ms="12"), 0, "")
+    assert r.ok and r.cost_usd == 0.0 and r.duration_ms == 0

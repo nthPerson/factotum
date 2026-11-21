@@ -190,3 +190,10 @@ def test_a_failed_refresh_shows_its_error_above_the_figures_it_kept():
     h = _run_js(["usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageHtml", "usageBody"], setup, "usageBody()")
     assert "Usage could not be read: network down" in h and "Recordings" in h
     assert h.index("network down") < h.index("Recordings")
+
+
+def test_a_feature_with_one_run_reads_run_and_two_read_runs():
+    one = _html(_summary([_feat("Ripples", runs=1, cost_usd=0.1)]))
+    two = _html(_summary([_feat("Planner", runs=2, cost_usd=0.2)]))
+    assert 'data-l="run"' in one and 'data-l="runs"' not in one
+    assert 'data-l="runs"' in two and 'data-l="run"' not in two
