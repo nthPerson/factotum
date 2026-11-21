@@ -73,6 +73,8 @@ class Context:
                                              # nothing else (the aloud guard reads it: FRONT_BOUND)
     session_id: int | None = field(default=None, kw_only=True)  # the Review aloud session an assistant context serves: set only by
                                              # `aloud_context`, from the stdio server's own environment, never from a request
+    calling_ref: object = field(default=None, kw_only=True)    # the aloud mode only: the `ref` the call names, set by `dispatch` with
+                                             # `calling` (the guard holds a FRONT_BOUND write to the open turn's front with it)
     tool_log: list = field(default_factory=list)
     _mail: object = field(default=None, repr=False)
     _accounts: dict | None = field(default=None, repr=False)
@@ -1560,9 +1562,57 @@ ASSISTANT_TOOLS = ("tasks_query", "tasks_search", "task_get", "task_neighbours",
                    "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
                    "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
                    "review_more", "review_status", "review_next", "review_decide", "review_undo", "review_edit")
-FRONT_BOUND = ("review_decide", "review_edit")      # the tools that act on the item in front: their writes also need the turn's front
+FRONT_BOUND = ("review_decide", "review_edit", "review_undo")     # the tools that act on an item: only on the open turn's front (Ruling 8)
 ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and aloud. Do not call again and do not ask it yourself; say nothing more about it.",
-                  "moved_on": "The owner moved on from that item, so nothing was staged. Say nothing more about it."}
+                  "moved_on": "That item is no longer in front, so nothing was staged. Say nothing more about it.",
+                  "front_decide": "Only the item in front can be decided. Nothing was staged.",
+                  "front_undo": "Only the item in front can be taken back here. Nothing was changed."}
+QUESTION_KEYS = ("ref", "decision", "pin", "longterm", "due", "remind_at")      # what a stored question replays: what its token binds
+EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is review_edit's)
+DECIDE_CONFIRM_SENTENCE = ("When it is confirm, nothing is staged yet: ask its `ask` as written and wait; only on a clear yes call again with the "
+                           "same arguments and `confirm` set to its token (never on silence, never on your own). ")
+DECIDE_ASKING_SENTENCE = ("When the answer's status is asking, the owner is being asked on the screen and aloud: say nothing more about it and do "
+                          "not call again. ")
+
+
+def _aloud_decide_listing() -> dict:
+    """review_decide as the aloud mode lists it: no `confirm` (only Python answers a question), no note on an exception, and
+    the asking sentence in place of the call-again-with-the-token one. The connector's and the skill's listing is the shared one."""
+    t = next(t for t in TOOLS if t["name"] == "review_decide")
+    assert DECIDE_CONFIRM_SENTENCE in t["description"]
+    schema = json.loads(json.dumps(t["inputSchema"]))
+    schema["properties"].pop("confirm", None)
+    ex = schema["properties"]["except"]["items"]
+    ex["properties"] = {k: v for k, v in ex["properties"].items() if k in EXCEPT_KEYS}
+    return {"name": t["name"], "description": t["description"].replace(DECIDE_CONFIRM_SENTENCE, DECIDE_ASKING_SENTENCE),
+            "inputSchema": schema, "annotations": t["annotations"]}
+
+
+ALOUD_DECIDE = _aloud_decide_listing()
+
+
+class NotFront(Exception):
+    """An aloud call that acts on an item names another than the open turn's front (Ruling 8)."""
+
+
+def _listing(ctx, t: dict) -> dict:
+    if ctx.source == "assistant" and t["name"] == "review_decide":
+        return json.loads(json.dumps(ALOUD_DECIDE))
+    return {k: t[k] for k in ("name", "description", "inputSchema", "annotations")}
+
+
+def _question_args(args: dict) -> dict:
+    """The arguments a stored question replays as the owner's yes (Ruling 7): exactly what makes the call its token was bound
+    to (`review_mcp.decide`'s `bound`: the ref, the decision, the Later day, the exceptions, the extras pin, longterm, due and
+    remind_at, each said in the question) and nothing more; the note and every other key are left out. The days stay in the
+    owner's words: replaying resolves them to the day the token binds."""
+    out = {k: args[k] for k in QUESTION_KEYS if args.get(k) is not None}
+    if args.get("decision") == "later" and "day" in args:
+        out["day"] = args["day"]
+    if args.get("except") is not None:
+        ex = args["except"]
+        out["except"] = [{k: v for k, v in x.items() if k in EXCEPT_KEYS} if isinstance(x, dict) else x for x in ex] if isinstance(ex, list) else ex
+    return out
 ALOUD_SESSION_RE = re.compile(r"[0-9]{1,18}")
 ALOUD_BAD = "factotum mcp: FACTOTUM_ALOUD_SESSION is not a session number; not starting"
 
@@ -1573,16 +1623,38 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
     row, the page reading items out, and a guard that reads the open Claude turn from the session row inside EVERY review
     write (`aloud.session.assistant_guard`; the front too for FRONT_BOUND): nothing of a turn is held in this process.
     With `raw` (the loaded YAML), Settings are read again before every call, as the skill server does."""
-    from . import review_queue
+    from . import review_pass, review_queue
     from .aloud import session as aloud_session, turns           # turns imports this module at its top: never at module level here
     from .db import connect, get_settings
     if type(session_id) is not int:
         raise ValueError("session_id is a whole number")
     ctx: Context
 
+    def on_front(w):
+        """The call's ref is the open turn's front, read here inside the write (a member of the group in front too, for
+        review_decide: the group's members as the pass holds them), else NotFront."""
+        t = aloud_session.claude_turn(w, session_id)
+        front, ref = (t or {}).get("front"), ctx.calling_ref
+        if isinstance(ref, str) and ref and ref == front:
+            return
+        if ctx.calling == "review_decide" and isinstance(front, str) and front.startswith("g:") and isinstance(ref, str) \
+                and ref.startswith("t:") and ref[2:].isdigit():
+            p = review_pass.live(w)
+            r = w.execute("SELECT members_json FROM review_pass_items WHERE pass_id = ? AND key = ?", (p["id"], front)).fetchone() if p else None
+            try:
+                ids = json.loads(r[0] or "[]") if r else []
+            except ValueError:
+                ids = []
+            if int(ref[2:]) in ids:
+                return
+        raise NotFront()
+
     def guard(w):
-        aloud_session.assistant_guard(w, session_id, front_bound=ctx.calling in FRONT_BOUND,
+        bound = ctx.calling in FRONT_BOUND
+        aloud_session.assistant_guard(w, session_id, front_bound=bound,
                                       seen_front=lambda: turns.front_seen(w, ctx.cfg, review_queue.today(ctx.cfg)))
+        if bound:
+            on_front(w)
 
     ctx = Context(conn, cfg, run_dir=run_dir, writer=lambda: connect(db), allowed=set(ASSISTANT_TOOLS), apply_writes=False,
                   source="assistant", driver="aloud", reads_out=False, confirm_key=aloud_session.CONFIRM_KEY, guard=guard,
@@ -1638,12 +1710,12 @@ def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
             t = aloud_session.claude_turn(w, ctx.session_id)
             if t is None:
                 raise aloud_session.Dropped("closed")
-            aloud_session.ask(w, ctx.session_id, t["seq"], {"kind": "decide", "args": dict(args), "token": token, "ask": res.get("ask"),
-                                                             "front": t["front"]})
+            aloud_session.ask(w, ctx.session_id, t["seq"], {"kind": "decide", "args": _question_args(args), "token": token,
+                                                             "ask": res.get("ask"), "front": t["front"]})
             q = aloud_session.question(w, ctx.session_id)
             if not q or q.get("token") != token or q.get("seq") != t["seq"]:
                 raise aloud_session.Dropped("ended")
-    except aloud_session.Dropped:
+    except (aloud_session.Dropped, NotFront):
         _drop_question_token(ctx, token)
         raise ToolError(ASSISTANT_SAID["moved_on"]) from None
     except ValueError:                                           # a question no answer could take: never a crash of the server
@@ -1652,16 +1724,30 @@ def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
     return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
 
 
+FRONT_SAID = {"review_decide": ASSISTANT_SAID["front_decide"], "review_undo": ASSISTANT_SAID["front_undo"]}     # review_edit: its own edit_front
+
+
 def _assistant_answer(ctx: Context, t: dict, args: dict):
-    """One call in the aloud mode: a `confirm` the model passes is dropped (only Python answers a question), a write the
-    guard refuses is `moved_on`, and a `review_decide` answer that asks (status confirm) becomes a question on the session
-    row: the model gets `asking`, never the token, the question or its arguments."""
+    """One call in the aloud mode: only the tool's declared arguments reach it (the aloud review_decide declares no
+    `confirm`: only Python answers a question; an exception carries no note); a tool that acts on an item acts only on the
+    open turn's front (`ref` required; NotFront from the guard, inside the write); a write the guard refuses is `moved_on`;
+    and a `review_decide` answer that asks (status confirm) becomes a question on the session row: the model gets
+    `asking`, never the token, the question or its arguments."""
     from .aloud import session as aloud_session
-    args = {k: v for k, v in args.items() if k != "confirm"}
+    schema = ALOUD_DECIDE["inputSchema"] if t["name"] == "review_decide" else t["inputSchema"]
+    args = {k: v for k, v in args.items() if k in schema["properties"] and k != "confirm"}
+    if t["name"] == "review_decide" and isinstance(args.get("except"), list):
+        args["except"] = [{k: v for k, v in x.items() if k in EXCEPT_KEYS} if isinstance(x, dict) else x for x in args["except"]]
+    front_said = FRONT_SAID.get(t["name"], _rv.SAID["edit_front"])
+    ctx.calling_ref = args.get("ref") if t["name"] in FRONT_BOUND else None
+    if t["name"] in FRONT_BOUND and not (isinstance(args.get("ref"), str) and args["ref"]):
+        raise ToolError(front_said)                              # a plain undo with no ref is the owner's own, by the matcher
     try:
         res = t["fn"](ctx, args)
     except aloud_session.Dropped:
         raise ToolError(ASSISTANT_SAID["moved_on"]) from None
+    except NotFront:
+        raise ToolError(front_said) from None
     if t["name"] == "review_decide" and isinstance(res, dict) and res.get("status") == "confirm":
         return _assistant_ask(ctx, args, res)
     return res
@@ -1688,7 +1774,7 @@ def dispatch(ctx: Context, msg) -> dict | None:
     if method == "ping":
         return _ok(id_, {})
     if method == "tools/list":
-        return _ok(id_, {"tools": [{k: t[k] for k in ("name", "description", "inputSchema", "annotations")} for t in TOOLS if _offered(ctx, t)]})
+        return _ok(id_, {"tools": [_listing(ctx, t) for t in TOOLS if _offered(ctx, t)]})
     if method == "tools/call":
         name = str(params.get("name") or "")
         args = params.get("arguments") or {}

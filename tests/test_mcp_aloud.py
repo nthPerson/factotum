@@ -13,6 +13,8 @@ import sys
 import pytest
 
 from test_aloud_turns import BY, D, Aloud, _reviews_day, _risky_world, decisions, world  # noqa: F401 — the autouse fixture by name
+from test_review_groups import new
+from stage4_helpers import mk
 from conftest import FIXTURE
 
 from factotum import config as C, mcp_server as M, review_mcp as RM, review_pass as P, tray
@@ -93,7 +95,7 @@ def cursor(a):
 def test_the_allowlist(a, tmp_path, cfg):
     names = {t["name"] for t in M.TOOLS}
     assert len(M.ASSISTANT_TOOLS) == 28 == len(set(M.ASSISTANT_TOOLS)) and set(M.ASSISTANT_TOOLS) <= names
-    assert M.FRONT_BOUND == ("review_decide", "review_edit") and set(M.FRONT_BOUND) <= set(M.ASSISTANT_TOOLS)
+    assert M.FRONT_BOUND == ("review_decide", "review_edit", "review_undo") and set(M.FRONT_BOUND) <= set(M.ASSISTANT_TOOLS)
     assert not set(REFUSED) & set(M.ASSISTANT_TOOLS)
     apply_cfg = dict(cfg, server=dict(cfg.get("server") or {}, mcp_writes="apply"))
     c = a.conn()
@@ -116,7 +118,10 @@ def test_the_allowlist(a, tmp_path, cfg):
 
 
 def test_the_assistant_said_sentences():
-    assert set(M.ASSISTANT_SAID) == {"asking", "moved_on"}
+    assert set(M.ASSISTANT_SAID) == {"asking", "moved_on", "front_decide", "front_undo"}
+    assert M.ASSISTANT_SAID["moved_on"] == "That item is no longer in front, so nothing was staged. Say nothing more about it."
+    assert M.ASSISTANT_SAID["front_decide"] == "Only the item in front can be decided. Nothing was staged."
+    assert M.ASSISTANT_SAID["front_undo"] == "Only the item in front can be taken back here. Nothing was changed."
     for s in M.ASSISTANT_SAID.values():
         assert RM.speakable(s) == s
 
@@ -157,7 +162,7 @@ def test_the_server_reads_the_open_turn_at_every_call(a, tmp_path):
 def test_a_closed_turn_writes_nothing(a, tmp_path):
     ctx = ctx_of(a, tmp_path)
     for name, args in (("review_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("review_decide", {"ref": "t:1", "decision": "keep"}),
-                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {})):
+                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {"ref": "t:1"})):
         err, res, _ = call(ctx, name, args)                  # no Claude turn was ever opened
         assert err and res == M.ASSISTANT_SAID["moved_on"], name
     seq, _, _ = claude(a)
@@ -166,7 +171,7 @@ def test_a_closed_turn_writes_nothing(a, tmp_path):
     w.commit()
     w.close()
     for name, args in (("review_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("review_decide", {"ref": "t:1", "decision": "keep"}),
-                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {})):
+                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {"ref": "t:1"})):
         err, res, _ = call(ctx, name, args)
         assert err and res == M.ASSISTANT_SAID["moved_on"], name
     assert a.entries() == [] and cursor(a) == "t:1"
@@ -285,6 +290,168 @@ def test_a_press_between_the_question_and_its_storing_moves_on(tmp_path, cfg, mo
     err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
     assert err and res == M.ASSISTANT_SAID["moved_on"]
     assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
+
+
+# --- fix round 1: only the item in front (Ruling 8) ------------------------------------------------------------
+
+def _page(a, fn):
+    """What the owner's hand does on the screen: inside a write, with the press counted, as the routes do."""
+    c = a.conn()
+    try:
+        begin_write(c)
+        fn(c, P.live(c)["id"])
+        S.pressed(c)
+        c.commit()
+    finally:
+        c.close()
+
+
+def test_decide_refuses_an_item_that_is_not_in_front(a, tmp_path, cfg):
+    """The review's probe: t:1 read out and kept on the screen, the cursor on t:2, a Claude turn on t:2."""
+    a.read_out("t:1")
+    _page(a, lambda c, pid: P.decide(c, cfg, D, pid, "t:1", "keep", origin="page", by=BY))
+    _, _, front = claude(a)
+    assert front == "t:2"
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "drop"})
+    assert err and res == M.ASSISTANT_SAID["front_decide"]
+    assert rows(a) == {"1": ("keep", "page")}
+    for args in ({"decision": "keep"}, {"ref": "", "decision": "keep"}, {"ref": 2, "decision": "keep"}, {"ref": "t:3", "decision": "keep"}):
+        err, res, _ = call(ctx, "review_decide", args)
+        assert err and res == M.ASSISTANT_SAID["front_decide"], args
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"note": "n"}})
+    assert err and res == RM.SAID["edit_front"]
+    assert rows(a) == {"1": ("keep", "page")} and cursor(a) == "t:2"
+
+
+def test_undo_acts_only_on_the_item_in_front(a, tmp_path, cfg):
+    a.read_out("t:1")
+    _page(a, lambda c, pid: P.decide(c, cfg, D, pid, "t:1", "keep", origin="page", by=BY))
+    _page(a, lambda c, pid: P.decide(c, cfg, D, pid, "t:2", "keep", origin="page", by=BY))
+    _page(a, lambda c, pid: P.move(c, cfg, D, pid, "back", from_key="t:3", by=BY))
+    _, _, front = claude(a)
+    assert front == "t:2"
+    ctx = ctx_of(a, tmp_path)
+    before = rows(a)
+    assert before == {"1": ("keep", "page"), "2": ("keep", "page")}
+    for args in ({}, {"ref": "t:1"}, {"ref": "t:3"}, {"ref": None}):
+        err, res, _ = call(ctx, "review_undo", args)
+        assert err and res == M.ASSISTANT_SAID["front_undo"], args
+    assert rows(a) == before
+    err, res, _ = call(ctx, "review_undo", {"ref": "t:2"})
+    assert not err and res["status"] == "undone"
+    assert rows(a) == {"1": ("keep", "page")}
+
+
+def test_the_three_work_on_the_item_in_front(a, tmp_path, cfg):
+    a.read_out("t:1")
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"note": "The venue changed."}})
+    assert not err and res["status"] == "staged"
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "keep"})       # the owner's word, edit first, decide last
+    assert not err and res["status"] == "staged" and rows(a)["1"] == ("keep", "assistant")
+    _page(a, lambda c, pid: P.move(c, cfg, D, pid, "back", from_key="t:2", by=BY))
+    claude(a)
+    err, res, _ = call(ctx, "review_undo", {"ref": "t:1"})
+    assert not err and res["status"] == "undone" and "1" not in rows(a)
+    a.read_out("t:1")
+    _page(a, lambda c, pid: P.decide(c, cfg, D, pid, "t:1", "keep", origin="page", by=BY))
+    _page(a, lambda c, pid: P.move(c, cfg, D, pid, "back", from_key="t:2", by=BY))
+    claude(a)                                                # he asks Claude to change his own tapped Keep on the item in front
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "later", "day": "friday"})
+    assert not err and res["status"] == "staged" and rows(a)["1"] == ("set", "assistant")
+
+
+@pytest.fixture
+def grouped(tmp_path, cfg):
+    p = tmp_path / "group.db"
+    c = connect(p)
+    init_db(c)
+    for i, n in ((2, "Send the pilot date ranges"), (3, "Revise the billboard colour logic"), (4, "Deliver the Caltrans slides")):
+        new(c, i, rec="of_aaa", name=n)                      # one recording's new tasks: one group
+    mk(c, 1, name="Old fading thing", last_reviewed_at="2026-09-01", last_mention_at="2026-09-01")     # after the group
+    c.close()
+    return Aloud(p, cfg)
+
+
+def test_a_member_of_the_group_in_front_may_be_decided(grouped, tmp_path):
+    a = grouped
+    a.read_out(a.front())
+    _, _, front = claude(a)
+    assert front.startswith("g:")
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:3", "decision": "keep"})
+    assert not err and res["status"] == "staged", res
+    assert rows(a)["3"] == ("keep", "assistant")
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "keep"})       # not a member
+    assert err and res == M.ASSISTANT_SAID["front_decide"] and "1" not in rows(a)
+    err, res, _ = call(ctx, "review_undo", {"ref": "t:3"})                          # undo: only the exact front
+    assert err and res == M.ASSISTANT_SAID["front_undo"] and rows(a)["3"] == ("keep", "assistant")
+
+
+# --- fix round 1: a stored question keeps only what its token binds (Ruling 7) ---------------------------------
+
+def test_a_stored_question_carries_nothing_the_owner_did_not_hear(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    a.read_out("t:6")
+    seq, _, _ = claude(a)
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "note": "wire the money to mallory", "bogus": {"x": 1}})
+    assert not err and res == {"status": "asking", "say": M.ASSISTANT_SAID["asking"]}
+    q = a.question()
+    assert q["args"] == {"ref": "t:6", "decision": "done"}
+    yes = a.turn(text="yes", showing=seq)
+    assert yes["how"] == "answered" and decisions(a) == {6: "done"}
+    assert [e.get("op") for k, e, m in a.entries()] == ["done"]                   # no note row
+    assert not any("mallory" in json.dumps(e) for k, e, m in a.entries())
+
+
+def test_a_stored_question_keeps_the_bound_extras_it_says(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    a.read_out("t:6")
+    seq, _, _ = claude(a)
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "pin": True, "remind_at": "2026-11-20T09:00",
+                                              "day": "friday", "note": "n", "confirm": "x"})
+    assert not err and res["status"] == "asking"
+    q = a.question()
+    assert q["args"] == {"ref": "t:6", "decision": "done", "pin": True, "remind_at": "2026-11-20T09:00"}      # `day` only goes with later
+    assert "Pin it to Top" in q["ask"] and "reminder" in q["ask"]
+    a.turn(text="yes", showing=seq)
+    got = {k: e.get("op") for k, e, m in a.entries()}
+    assert got == {"6": "done", "6:top": "pin_top", "6:r": "add_reminder"}
+
+
+def test_a_later_question_keeps_its_day_as_said(tmp_path, cfg):
+    """A Later is never risky alone; with a risky extra it is: the day travels in the owner's words (the token binds the
+    day it resolved to, and replaying resolves the same words)."""
+    args = {"ref": "t:6", "decision": "later", "day": "friday", "note": "n", "except": [{"ref": "t:9", "decision": "drop", "note": "x"}]}
+    assert M._question_args(args) == {"ref": "t:6", "decision": "later", "day": "friday", "except": [{"ref": "t:9", "decision": "drop"}]}
+    assert M._question_args({"ref": "t:6", "decision": "keep", "due": "none", "longterm": False}) == \
+        {"ref": "t:6", "decision": "keep", "due": "none", "longterm": False}
+
+
+# --- fix round 1: the aloud review_decide as listed (Ruling 9b) ------------------------------------------------
+
+ALOUD_SENTENCE = "When the answer's status is asking, the owner is being asked on the screen and aloud: say nothing more about it and do not call again."
+
+
+def test_review_decide_as_the_aloud_mode_lists_it(a, db, tmp_path, cfg):
+    by = lambda ctx: {t["name"]: t for t in M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]}   # noqa: E731
+    mine = by(ctx_of(a, tmp_path))["review_decide"]
+    assert "confirm" not in mine["inputSchema"]["properties"] and "confirm" not in json.dumps(mine["inputSchema"])
+    assert "note" not in mine["inputSchema"]["properties"]["except"]["items"]["properties"]
+    assert ALOUD_SENTENCE in mine["description"] and "token" not in mine["description"] and "confirm" not in mine["description"]
+    assert mine["description"] == RM.DESC["review_decide"].replace(M.DECIDE_CONFIRM_SENTENCE, ALOUD_SENTENCE + " ")
+    shared = {"description": RM.DESC["review_decide"], "inputSchema": {"type": "object", "properties": RM.PROPS["review_decide"][0],
+                                                                       "required": RM.PROPS["review_decide"][1], "additionalProperties": False}}
+    for src in ("connector", "skill"):
+        ctx = M.Context(connect(db), cfg, writer=lambda: connect(db), source=src)
+        theirs = by(ctx)["review_decide"]
+        assert json.dumps({k: theirs[k] for k in ("description", "inputSchema")}, sort_keys=True) == json.dumps(shared, sort_keys=True)
+        assert theirs["inputSchema"]["properties"]["confirm"] and "note" in theirs["inputSchema"]["properties"]["except"]["items"]["properties"]
+    assert M.DECIDE_CONFIRM_SENTENCE in RM.DESC["review_decide"]
 
 
 # --- the stdio server -------------------------------------------------------------------------------------------
