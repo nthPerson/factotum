@@ -1036,7 +1036,7 @@ def _claude(a):
 
 
 def _hand(a, seq, presses, front, **kw):
-    return T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq, presses=presses, front=front, **kw)
+    return T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq, presses=presses, front=front, **kw).ok
 
 
 def test_a_sentence_is_marked(a):
@@ -1154,11 +1154,14 @@ def test_repeat_replays_the_last_reply(a):
     assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
     out = a.turn(by="voice", heard=Heard("Say it again.", -0.3, 300, 50), sentences=True)
     assert out["replay"] is True and out["reply"] == ["Her mail asks for Friday."] and out["reread"] is False
-    assert out["others"] is True and out["how"] == "matched" and out["what"] == "repeat" and out["sentence"] is False
+    assert out["others"] is True and out["how"] == "matched" and out["what"] == "replay" and out["sentence"] is False
     row = a.turn_row(a.seq)
     assert row["said"] == "Her mail asks for Friday." and row["said_others"] == 1 and row["how"] == "matched"
-    again = a.turn(text="repeat", sentences=True)                                        # the newest is the replay now
-    assert again["replay"] is False and again["reread"] is True and again["reply"] == []
+    again = a.turn(text="repeat", sentences=True)                                        # a replay carries what it said again
+    assert again["replay"] is True and again["reply"] == ["Her mail asks for Friday."] and again["others"] is True
+    a.turn(text="keep", sentences=True)
+    after = a.turn(text="repeat", sentences=True)                                        # anything else between: the item again
+    assert after["replay"] is False and after["reread"] is True and after["reply"] == []
     plain = a.turn(text="repeat")                                                        # no sentences: stage 3's re-read
     assert plain["replay"] is False and plain["reread"] is True
 
@@ -1265,11 +1268,212 @@ def test_the_tools_data_mark_is_kept(tmp_path, cfg):
 
 
 def test_ending(a):
+    assert T.ending(a.db, a.cfg, D) == "That's everything. Nothing is staged."
     a.turn(text="keep")
     a.turn(text="keep")
-    assert T.ending(a.db, a.cfg, D) == "That's everything. Two decisions: two kept. Apply them now, or leave them for the screen?"
+    assert T.ending(a.db, a.cfg, D) == "That's everything. Two decisions: two kept. Say apply to apply them, or stop to leave them for the screen."
+    for k in ("end_staged", "end_nothing", "busy_claude"):
+        x = T.SAID[k].format(staged="Two decisions: two kept.")
+        assert RM.speakable(x) == x and "blocked" not in x and "dependency" not in x
 
 
 def test_the_unsure_sentence_is_speakable():
     x = T.SAID["unsure"].format(heard="what did Sahar's mail say")
     assert RM.speakable(x) == x and "blocked" not in x and "dependency" not in x
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------------
+
+def _stamp(a, front, seconds_ago):
+    from datetime import timedelta, timezone
+    at = (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).replace(microsecond=0).isoformat()
+    c = a.conn()
+    c.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ?", (json.dumps({"front": front, "at": at}), a.sid))
+    c.commit()
+    c.close()
+
+
+def _press_move(a, cfg, move, **kw):
+    c = a.conn()
+    begin_write(c)
+    P.move(c, cfg, D, P.live(c)["id"], move, by=BY, **kw)
+    S.pressed(c)
+    c.commit()
+    c.close()
+
+
+def _questions(a, tmp_path, cfg, kind):
+    """A pending question of `kind`, asked as the page draws it: (the Aloud, the question)."""
+    if kind == "decide":
+        a = _risky_world(tmp_path, cfg)
+        a.turn(text="done")
+    elif kind == "apply":
+        _apply_question(a)
+    elif kind == "heard":
+        a.read_out("t:1")
+        a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    else:
+        a.read_out("t:1")
+        a.turn(by="voice", heard=Heard("Later.", -0.2, 300, 50))
+    q = a.question()
+    assert q["kind"] == kind
+    return a, q
+
+
+@pytest.mark.parametrize("kind", ["decide", "apply", "heard", "day"])
+@pytest.mark.parametrize("words", ["what was the question", "Repeat the question.", "say it again", "What was the question again?"])
+def test_asking_for_the_question_says_it_again(a, tmp_path, cfg, kind, words):
+    a, q = _questions(a, tmp_path, cfg, kind)
+    token = a.setting(S.CONFIRM_KEY)
+    before = a.entries()
+    for sentences in (False, True):
+        out = a.turn(text=words, showing=q["seq"], sentences=sentences)
+        assert out["how"] == "asked" and out["what"] == "repeat" and out["reply"] == [q["ask"]], out
+        assert out["question"] == {"seq": q["seq"], "ask": q["ask"], "kind": kind} and out["sentence"] is False
+        assert a.question() == q and a.setting(S.CONFIRM_KEY) == token and a.entries() == before
+
+
+def test_a_repeat_for_a_question_not_named_clears_it_as_before(a):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    out = a.turn(text="what was the question")
+    assert out["how"] == "matched" and out["reread"] is True and a.question() is None
+
+
+def test_a_press_clears_claudes_mark(a, cfg):
+    """The reviewer's sequence: the mark on t:1, Next to t:2, Back to t:1, then a clear "yes" takes the suggested answer."""
+    a.read_out("t:1")
+    _mark(a, "t:1")
+    _press_move(a, cfg, "next", from_key="t:1")
+    assert _asked(a) is None
+    _press_move(a, cfg, "back", from_key="t:2")
+    assert a.front() == "t:1"
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    assert out["sentence"] is False and out["what"] == "rec" and decisions(a) == {1: "keep"}
+
+
+def test_claudes_mark_has_an_age(a):
+    a.read_out("t:1")
+    _stamp(a, "t:1", 121)
+    assert _asked(a) is None
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    assert out["sentence"] is False and out["what"] == "rec" and decisions(a) == {1: "keep"}
+
+
+def test_claudes_mark_stamped_a_little_ahead_counts(a):
+    a.read_out("t:1")
+    _stamp(a, "t:1", -13)                                                    # the wall clock stepped
+    assert _asked(a) == "t:1"
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    assert out["sentence"] is True and a.entries() == []
+
+
+def test_a_noise_turn_keeps_the_mark_only_while_fresh(a):
+    a.read_out("t:1")
+    _stamp(a, "t:1", 100)
+    assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
+    assert _asked(a) == "t:1"
+    _stamp(a, "t:1", 121)
+    assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
+    assert _asked(a) is None
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    assert out["what"] == "rec" and decisions(a) == {1: "keep"}
+
+
+def test_an_old_plain_mark_reads_as_none(a):
+    c = a.conn()
+    c.execute("UPDATE aloud_sessions SET claude_asked = 't:1' WHERE id = ?", (a.sid,))
+    c.commit()
+    c.close()
+    assert _asked(a) is None
+
+
+def test_a_plain_yes_at_the_end_reads_the_apply_back(a):
+    for _ in range(5):
+        a.turn(text="keep")
+    assert a.front() == "end"
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    q = a.question()
+    assert out["how"] == "matched" and out["what"] == "apply" and q["kind"] == "apply"
+    assert out["reply"][0].startswith("Apply five decisions") and out["question"]["ask"] == q["ask"] and len(decisions(a)) == 5
+    stop = a.turn(text="leave them")
+    assert stop["stop"] is True and len(decisions(a)) == 5
+
+
+def test_a_sentence_while_claude_is_still_answering_is_not_handed_off(a):
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    assert _hand(a, seq, presses, front) is True
+    seq2, presses2, front2 = a.open(by="voice")
+    assert a.take(seq2, presses2, front2, by="voice", heard=Heard("And the venue?", -0.2, 600, 100), sentences=True)["sentence"] is True
+    res = T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq2, presses=presses2, front=front2)
+    assert res.ok is False and not res and res.why == "busy" and res.reply == [T.SAID["busy_claude"]]
+    assert _claude(a) == {"seq": seq, "presses": presses, "front": front}
+    row = a.turn_row(seq2)
+    assert row["how"] == "dropped" and row["what"] == "busy"
+    ok = T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq, presses=presses, front=front)      # what an open turn answers
+    assert ok.why in ("newer", "busy") and not ok
+
+
+def test_what_hand_off_answers(a, cfg):
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    res = T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq, presses=presses, front=front)
+    assert res.ok is True and res and res.why is None and res.reply == []
+    seq, presses, front = a.open(by="voice")
+    a.take(seq, presses, front, by="voice", heard=Heard("And the venue?", -0.2, 600, 100), sentences=True)
+    c = a.conn()
+    c.execute("UPDATE aloud_sessions SET claude_seq = NULL WHERE id = ?", (a.sid,))
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)
+    c.commit()
+    c.close()
+    res = T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq, presses=presses, front=front)
+    assert not res and res.why == "moved" and res.reply == [T.SAID["moved"]]                          # by voice, as take says it
+
+
+def test_unsure_keeps_the_question_and_claudes_mark(a):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    q = a.question()
+    _mark(a, "t:1")
+    out = a.turn(by="voice", heard=Heard("What did Sahar's mail say?", -1.3, 900, 200), showing=q["seq"], sentences=True)
+    assert out["what"] == "unsure" and a.question() == q and _asked(a) == "t:1"
+
+
+def test_say_it_again_replays_more_than_once(a):
+    a.read_out("t:1")
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    assert _hand(a, seq, presses, front) is True
+    c = a.conn()
+    c.execute("UPDATE aloud_turns SET said = 'Her mail asks for Friday.' WHERE session_id = ? AND seq = ?", (a.sid, seq))
+    c.commit()
+    c.close()
+    for _ in range(3):
+        out = a.turn(by="voice", heard=Heard("Say it again.", -0.3, 300, 50), sentences=True)
+        assert out["replay"] is True and out["reply"] == ["Her mail asks for Friday."] and out["what"] == "replay"
+    kept = a.turn(text="keep", sentences=True)
+    assert kept["how"] == "matched"
+    assert a.turn(text="repeat", sentences=True)["replay"] is False
+
+
+@pytest.mark.parametrize("words", ["Mm-hmm.", "Uh huh.", "You know.", "I see.", "Thank you so much.", "Thanks for watching!",
+                                   "All right.", "Alright.", "Okay then."])
+def test_back_channel_sounds_by_voice_are_noise(a, words):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    q = a.question()
+    _mark(a, "t:1")
+    out = a.turn(by="voice", heard=Heard(words, -0.1, 300, 50), showing=q["seq"], sentences=True)
+    if words == "Okay then.":                                  # normalised "okay": inside a question the soft-word rule runs first
+        assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == [q["ask"]]
+    else:
+        assert out["how"] == "noise" and out["reply"] == []
+    assert out["sentence"] is False and a.question() == q and a.entries() == []
+    assert _asked(a) == ("t:1" if words != "Okay then." else None)            # an asked-again turn is not noise: the mark goes
+    plain = a.turn(by="voice", heard=Heard(words, -0.1, 300, 50), sentences=True)            # nothing named: noise too
+    assert plain["how"] == "noise" and plain["sentence"] is False
+
+
+def test_a_typed_back_channel_line_is_a_sentence(a):
+    assert a.turn(text="you know", sentences=True)["sentence"] is True

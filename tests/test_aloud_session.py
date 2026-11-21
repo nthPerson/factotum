@@ -1089,3 +1089,32 @@ def test_a_write_after_the_session_ended_changes_nothing(conn):
     conn.commit()
     r = _row(conn, sid)
     assert r["claude_seq"] is None and r["claude_front"] is None and r["claude_asked"] is None and r["question_json"] is None
+
+
+def test_a_press_clears_what_claude_asked(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    begin_write(conn)
+    S.mark_asked(conn, sid, "t:1")
+    conn.commit()
+    assert S.asked_on(conn, sid) == "t:1"
+    _press(conn)
+    assert S.asked_on(conn, sid) is None and _row(conn, sid)["claude_asked"] is None
+
+
+def test_what_claude_asked_lasts_asked_s(conn, monkeypatch):
+    real = datetime
+    sid = _live(conn)
+    begin_write(conn)
+    S.mark_asked(conn, sid, "t:1")
+    conn.commit()
+    assert S.ASKED_S == 120 and json.loads(_row(conn, sid)["claude_asked"])["front"] == "t:1"
+    for ago, want in ((S.ASKED_S - 5, "t:1"), (S.ASKED_S + 1, None), (-13, "t:1"), (-(review_mcp.CLOCK_SLACK_S + 5), None)):
+        at = (real.now(timezone.utc) - timedelta(seconds=ago)).replace(microsecond=0).isoformat()
+        conn.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ?", (json.dumps({"front": "t:1", "at": at}), sid))
+        conn.commit()
+        assert S.asked_on(conn, sid) == want, ago
+    for bad in ("t:1", "[1]", '{"front": 3, "at": "x"}', "{"):
+        conn.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ?", (bad, sid))
+        conn.commit()
+        assert S.asked_on(conn, sid) is None, bad

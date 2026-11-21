@@ -182,8 +182,8 @@ def test_well_is_not_a_filler():
 MORE_SAID = ["what else can you tell me", "what else can you tell me about it", "what else can you tell me about this",
              "what else can you tell me about this one", "what else can you tell me about this task", "tell me more about it",
              "tell me more about this", "tell me more about this task", "what else do you know", "what else do you know about it",
-             "what else do you know about this task"]
-REPEAT_SAID = ["what was the question", "repeat the question", "say it again"]
+             "what else do you know about this task", "what else do you know about this", "tell me more about this one"]
+REPEAT_SAID = ["what was the question", "repeat the question", "say it again", "what was the question again"]
 
 
 def test_more_and_repeat_phrasings():
@@ -209,6 +209,29 @@ def test_leave_them_at_the_end():
     assert m("leave them", None, state="checkpoint") is None
 
 
+def test_a_plain_yes_at_the_end_is_apply():
+    """Ruling 10: the ending says "Say apply to apply them, or stop to leave them for the screen."; a plain yes there is
+    apply (which reads back and asks its own question), a soft word is not."""
+    for st in ("end", "empty"):
+        for w in ("yes", "Yeah.", "do it", "go ahead"):
+            assert m(w, None, state=st).kind == "apply", (st, w)
+        assert m("yes", None, state=st, question=True).kind == "yes"
+        assert m("okay", None, state=st) is None
+    assert m("yes", task_opts()).kind == "yes"
+
+
+@pytest.mark.parametrize("text", ["Mm-hmm.", "mm hmm", "Uh huh.", "you know", "I see.", "Thank you so much.", "thank you very much",
+                                  "Thanks for watching!", "Okay then.", "All right.", "alright"])
+def test_backchannel(text):
+    assert M.backchannel(text) is True
+    assert m(text, task_opts()) is None
+
+
+@pytest.mark.parametrize("text", ["I see the problem", "all right let us drop it", "you know what keep it", "see", "thank you"])
+def test_backchannel_is_whole_utterances_only(text):
+    assert M.backchannel(text) is False
+
+
 def test_the_new_phrases_are_their_own():
     """Each phrase added for stage 4 is a command of one kind only, never an option's words, a yes, a no or a synonym."""
     others = set(M.TEMPLATE_WORDS) | M.YES | M.NO | M.NO_ASKED | M.CONTINUE
@@ -217,8 +240,11 @@ def test_the_new_phrases_are_their_own():
     for d in M.PHRASES.values():
         for ws in d.values():
             others |= ws
-    for w in MORE_SAID + REPEAT_SAID:
+    for w in MORE_SAID + REPEAT_SAID + sorted(M.BACKCHANNEL):
         assert w not in others, w
+    for w in M.BACKCHANNEL:
+        assert not any(w in ws for ws in M.COMMANDS.values()), w
+    for w in MORE_SAID + REPEAT_SAID:
         assert [k for k, ws in M.COMMANDS.items() if w in ws] in (["more"], ["repeat"]), w
 
 

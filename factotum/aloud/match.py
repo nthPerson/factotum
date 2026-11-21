@@ -27,7 +27,7 @@ COMMANDS = {
     "stop": {"stop", "stop reading", "thats all", "thats it", "thats everything", "quit", "end review"},
     "pause": {"pause", "wait", "hold on"},
     "repeat": {"repeat", "repeat that", "again", "say that again", "read it again", "read that again", "what was that",
-               "pardon", "come again", "what was the question", "repeat the question", "say it again"},
+               "pardon", "come again", "what was the question", "repeat the question", "say it again", "what was the question again"},
     "next": {"next", "next one", "skip", "skip it", "skip this", "skip this one", "pass", "move on"},
     "back": {"back", "go back", "previous", "the one before"},
     "one_by_one": {"one by one", "one at a time"},
@@ -35,12 +35,17 @@ COMMANDS = {
              "what else can you tell me about this", "what else can you tell me about this one",
              "what else can you tell me about this task", "tell me more about it", "tell me more about this",
              "tell me more about this task", "what else do you know", "what else do you know about it",
-             "what else do you know about this task"},
+             "what else do you know about this task", "what else do you know about this", "tell me more about this one"},
     "undo": {"undo", "undo that", "take that back", "take it back", "scratch that"},
     "apply": {"apply", "apply them", "apply it", "apply all", "apply everything", "apply now"},
     "status": {"how many left", "how many are left", "how many more", "how much is left"},
 }
 CONTINUE = frozenset({"keep going", "continue", "go on", "carry on"})
+# Sounds a listener makes and words the recogniser invents from them: by voice, a whole utterance of one of these is noise and
+# never a sentence for Claude (`turns._turn`); compared on the cleaned words and on the normalised ones ("uh huh" normalises
+# to "huh", "okay then" to "okay").
+BACKCHANNEL = frozenset({"mm hmm", "uh huh", "you know", "i see", "thank you so much", "thank you very much", "thanks for watching",
+                         "okay then", "all right", "alright"})
 
 SYNONYMS = {
     "keep": {"keep", "keep it", "keep this", "keep this one", "still on"},
@@ -243,6 +248,13 @@ def _remind(rest: str | None, today: date, now: datetime) -> Match | None:
 _DAY_LEAD = re.compile(r"^(?:until|till|on) ")
 
 
+def backchannel(text: str) -> bool:
+    """The whole utterance is one of BACKCHANNEL, read as cleaned (lower case, marks and hyphens out) and as normalised."""
+    if not isinstance(text, str):
+        return False
+    return _clean(text[:MAX_CHARS].lower().replace("’", "'")) in BACKCHANNEL or normalise(text) in BACKCHANNEL
+
+
 def day(text: str, today: date) -> str | None:
     """The whole utterance as a day for Later, the answer to "Which day?": its words as said (normalised, a leading
     "until", "till" or "on" taken off) when `dates.resolve_spoken` reads them, else None. Never a part of a sentence."""
@@ -275,7 +287,9 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
                 return M("move", move=kind)
             return M(kind)
     if state in ("end", "empty") and (t in NO or t in NO_ASKED):
-        return M("stop")                                   # the ending asks "Apply them now, or leave them for the screen?"
+        return M("stop")                                   # the ending says "Say apply to apply them, or stop to leave them for the screen."
+    if state in ("end", "empty") and t in YES_PLAIN:
+        return M("apply")                                  # a plain yes there is apply, which reads back and asks its own question
     if state == "checkpoint":
         if t in CONTINUE or t in YES:
             return M("continue")

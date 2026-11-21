@@ -38,6 +38,7 @@ QUESTION_S = review_mcp.CONFIRM_S                 # a question stands as long as
 BY = ("voice", "typed", "tap")
 HEARD_CAP = 300
 SAID_CAP = 600                                    # aloud_turns.said: what Claude's reply said, kept at most this long
+ASKED_S = 120                                     # Claude's own question (`mark_asked`) is answered by a yes for this long, no longer
 CLAUDE_COLS = "claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_asked = NULL"
 KEEP = object()                                   # close_turn's default: the session's question left as it is
 PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row
@@ -281,7 +282,8 @@ def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front:
 def pressed(conn: sqlite3.Connection) -> None:
     """The owner's hand on a Review control (a decision, a move, a regroup, the tray's Apply; any device): inside the
     route's own write, under the lock it holds and before its commit. With a live session: its `presses` + 1 (a turn in
-    flight is then dropped by `guard`), its question cleared and the aloud confirm token deleted. With none: one indexed
+    flight is then dropped by `guard`), its question and what Claude's last reply asked (`claude_asked`) cleared and the
+    aloud confirm token deleted. With none: one indexed
     read and nothing written. With no transaction open it does nothing at all (a SAVEPOINT would start one and its
     RELEASE commit it: the hook adds no transaction of its own). Never raises: a failure is undone to the savepoint taken
     here and said on stderr, so the route's own work stands."""
@@ -301,7 +303,7 @@ def pressed(conn: sqlite3.Connection) -> None:
         print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
         return
     try:
-        conn.execute("UPDATE aloud_sessions SET presses = presses + 1, question_json = NULL WHERE id = ?", (row["id"],))
+        conn.execute("UPDATE aloud_sessions SET presses = presses + 1, question_json = NULL, claude_asked = NULL WHERE id = ?", (row["id"],))
         conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
     except Exception as e:                                      # noqa: BLE001
         try:
@@ -465,13 +467,28 @@ def ask(w: sqlite3.Connection, session_id: int, seq: int, question: dict) -> Non
 
 
 def mark_asked(w: sqlite3.Connection, session_id: int, front: str | None) -> None:
-    """Claude's own reply ended on a question about `front` (an item key, never text), or None for no question. Begins its
-    own write; the caller commits."""
+    """Claude's own reply ended on a question about `front` (an item key, never text), or None for no question. Stored as
+    {"front", "at"} so `asked_on` can give it an age; a press clears it (`pressed`). Begins its own write; the caller
+    commits."""
     begin_write(w)
-    w.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ? AND ended_at IS NULL", (front, session_id))
+    v = None if front is None else json.dumps({"front": str(front), "at": now_iso()})
+    w.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ? AND ended_at IS NULL", (v, session_id))
 
 
 def asked_on(conn: sqlite3.Connection, session_id: int) -> str | None:
-    """The front Claude's last reply asked about, or None. Reads only."""
+    """The front Claude's last reply asked about while that question is fresh (asked under ASKED_S ago, or stamped at most
+    review_mcp.CLOCK_SLACK_S ahead: a clock that stepped), else None; a value that is not {"front", "at"} (a plain string
+    an earlier build wrote) is None. Reads only."""
     r = conn.execute("SELECT claude_asked FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
-    return r[0] if r else None
+    if r is None or not isinstance(r[0], str):
+        return None
+    try:
+        v = json.loads(r[0])
+    except ValueError:
+        return None
+    if not isinstance(v, dict) or not isinstance(v.get("front"), str) or not v["front"]:
+        return None
+    age = _age_s(v.get("at"))
+    if age is None or not -review_mcp.CLOCK_SLACK_S <= age < ASKED_S:
+        return None
+    return v["front"]

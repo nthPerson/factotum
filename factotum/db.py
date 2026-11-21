@@ -270,7 +270,7 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
               # and the one pending yes / no question (aloud/session.py); stage 2 shipped aloud_sessions without them
               "aloud_sessions": {"turn_seq": "INTEGER NOT NULL DEFAULT 0", "presses": "INTEGER NOT NULL DEFAULT 0", "question_json": "TEXT",
                     # stage 4 (sentences): the open Claude turn, so a tool the kept-open process calls can check at every write that the
-                    # owner has not tapped past it; claude_asked is a front (an item key), the item Claude's last reply asked about
+                    # owner has not tapped past it; claude_asked is {"front", "at"} as JSON, the item Claude's last reply asked about and when
                     "claude_seq": "INTEGER", "claude_presses": "INTEGER", "claude_front": "TEXT", "claude_asked": "TEXT"},
               "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
                               "said_others": "INTEGER",

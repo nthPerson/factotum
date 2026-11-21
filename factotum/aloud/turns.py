@@ -52,6 +52,9 @@ SAID = {
     "day_no": "Left as it is.",
     "moved": "That item moved before I took your answer; nothing was staged.",
     "unsure": "I heard “{heard}”, but not clearly enough. Say it again, or tap.",
+    "busy_claude": "One moment: I'm still answering the last one.",
+    "end_staged": "That's everything. {staged} Say apply to apply them, or stop to leave them for the screen.",
+    "end_nothing": "That's everything. Nothing is staged.",
 }
 
 KINDS = ("decide", "apply", "heard", "day")                # a question's kinds (session.question does not check them)
@@ -181,6 +184,7 @@ class _Out:
         self.sentence = False                     # stage 4: the words go to Claude (`hand_off`); the reply here is replaced
         self.others = False                       # the reply carries words others wrote (a tool's `data` / `from_others`)
         self.replay = False                       # "repeat" right after Claude's reply on this front: that reply said again
+        self.keep_mark = False                    # Claude's question stands after this turn (a faint clip: say it again)
 
     def set(self, how, what=None):
         self.how, self.what = how, what
@@ -303,7 +307,7 @@ def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: 
         if said:                                                   # what this turn said aloud, for the next Claude turn's message
             w.execute("UPDATE aloud_turns SET said = ?, said_others = ? WHERE session_id = ? AND seq = ?",
                       (said, 1 if out.others else 0, session_id, seq))
-        if out.how not in ("noise", "dropped"):                    # Claude's question is answered by the very next turn or by none
+        if out.how not in ("noise", "dropped") and not out.keep_mark:     # Claude's question is answered by the very next turn or by none
             r = w.execute("SELECT turn_seq FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
             if r is not None and r[0] == seq:
                 session.mark_asked(w, session_id, None)
@@ -393,6 +397,12 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         out.set("dropped", "lapsed")                         # the page's question is gone from the server (a counted press, a tap
         out.reply = [SAID["lapsed"]]                         # whose answer was lost): a yes / no to it lapses, as a tap's
         return
+    if q is not None and answer is None and _asks_again(words, today, cfg):
+        out.set("asked", "repeat")                           # "what was the question?": the question again, as it stands
+        out.question = session.KEEP
+        out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": q.get("kind")}
+        out.reply = [q.get("ask")]
+        return
     e = review_pass.entry(reader, cfg, today, key) if key else None
     state = "checkpoint" if isinstance(front, str) and front.startswith("checkpoint:") else ("item" if key else (front or "none"))
     options = (e.get("spoken") or {}).get("options") if e else None
@@ -415,9 +425,9 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         out.sentence = True
         return
     if m is None:
-        if norm in matcher.SOFT:                             # "ok", "right" with nothing asked: noise, never "not understood"
-            out.set("noise")
-            out.question = session.KEEP                      # nothing was said: the stored question stays as it is
+        if norm in matcher.SOFT or (by == "voice" and matcher.backchannel(words)):
+            out.set("noise")                                 # "ok", "right" with nothing asked, "mm hmm" by voice: noise, never
+            out.question = session.KEEP                      # "not understood"; nothing was said: the stored question stays
             return
         out.set("not_understood")
         out.question = None
@@ -430,7 +440,9 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
                 if lp is not None and lp >= LOW_LOGPROB:
                     out.sentence = True
                 else:
-                    out.set("not_understood", "unsure")      # a faint clip never reaches the model
+                    out.set("not_understood", "unsure")      # a faint clip never reaches the model; its words say "say it again",
+                    out.question = session.KEEP              # so a pending question and Claude's mark stand
+                    out.keep_mark = True
                     out.reply = [_say(SAID["unsure"].format(heard=heard_back))]
                     return
         choices = review_mcp._choices(e) if e else ""
@@ -476,6 +488,7 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
     if sentences and m.kind == "repeat":
         last = _claude_said(reader, session_id, seq, front)
         if last is not None:                                 # Claude's reply on this front, said again as it was: no model
+            out.set("matched", "replay")
             out.reply, out.others, out.replay = [last[0]], last[1], True
             return
     _act(ctx, reader, cfg, out, m, key=key, front=front, e=e, scope=scope, by=by, session_id=session_id)
@@ -483,12 +496,20 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
 
 def _claude_said(reader, session_id: int, seq: int, front) -> tuple[str, bool] | None:
     """(what Claude's reply said, whether it carried others' words) when the newest earlier turn of the session that was
-    not noise or dropped is a Claude turn on `front` that said something; else None. Reads only."""
-    r = reader.execute("SELECT how, front, said, said_others FROM aloud_turns WHERE session_id = ? AND seq < ? "
+    not noise or dropped is a Claude turn, or a replay of one, on `front` that said something; else None. Reads only."""
+    r = reader.execute("SELECT how, what, front, said, said_others FROM aloud_turns WHERE session_id = ? AND seq < ? "
                        "AND how NOT IN ('noise', 'dropped') ORDER BY seq DESC LIMIT 1", (session_id, seq)).fetchone()
-    if r is None or r[0] != "claude" or r[1] != front or not isinstance(r[2], str) or not r[2].strip():
+    if r is None or not (r[0] == "claude" or (r[0] == "matched" and r[1] == "replay")):
         return None
-    return r[2], bool(r[3])
+    if r[2] != front or not isinstance(r[3], str) or not r[3].strip():
+        return None
+    return r[3], bool(r[4])
+
+
+def _asks_again(words: str, today: date, cfg: dict) -> bool:
+    """The words ask for the question again ("what was the question", "say it again": a `repeat` match)."""
+    m = matcher.match(words, options=None, state="item", question=False, today=today, now=review_mcp._local_now(cfg))
+    return m is not None and m.kind == "repeat"
 
 
 def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, key, front, e, scope, by, session_id) -> bool:
@@ -685,31 +706,48 @@ def _decide(ctx, out: _Out, args: dict, key, front, *, typed: bool, session_id: 
     _answer(out, _tool(review_mcp.decide, ctx, args), front, args=args, kind="decide")
 
 
-def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, t0: float | None = None) -> bool:
+@dataclasses.dataclass(frozen=True)
+class HandOff:
+    """What `hand_off` answers: `ok` (the Claude turn is open; also the object's truth value), `why` the turn was dropped
+    (session.Dropped's why, or "busy": a Claude turn was still open), and `reply`, what the say then answers instead
+    (SAID["busy_claude"] for busy, SAID["moved"] for a spoken turn whose item moved, else nothing)."""
+    ok: bool
+    why: str | None = None
+    reply: list = dataclasses.field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, t0: float | None = None) -> HandOff:
     """A sentence (`take` answered `sentence`) goes to Claude: in ONE guarded write on a connection of its own, the stage-3
     guard (the session live, this turn the newest, no press since it opened, the front unchanged or as the View draws it,
     and not past SAY_LATE_S from `t0`), then `session.open_claude` and the turn row `how = 'claude'` with `presses`; a
     typed sentence on an item also counts that item as read out for the driver `aloud` (`session.read_out`, the entry
-    built before the write: he is looking at it and typed about it; a spoken one never does). True when written. On
-    `Dropped` nothing is opened, the turn is recorded dropped with its why on a fresh writer, and the answer is False.
-    Never the API's shared connection, never the assistant."""
-    why = None
+    built before the write: he is looking at it and typed about it; a spoken one never does). A Claude turn still open on
+    the session row is never replaced: the sentence is dropped as `busy` (its tool calls would pass the guard as the new
+    turn's). `HandOff(ok=True)` when written. On a drop nothing is opened, the turn is recorded dropped with its why on a
+    fresh writer, and the answer carries the why and what to say. Never the API's shared connection, never the assistant."""
+    why, by = None, None
     w = connect(db)
     try:
         r = w.execute("SELECT by FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+        by = r[0] if r is not None else None
         key = _item_key(front)
-        e = review_pass.entry(w, cfg, today, key) if r is not None and r[0] == "typed" and key else None     # reads only, before the write
+        e = review_pass.entry(w, cfg, today, key) if by == "typed" and key else None     # reads only, before the write
         try:
             begin_write(w)
             if t0 is not None and clock() - t0 > SAY_LATE_S:
                 raise session.Dropped("late")
             session.guard(w, session_id, seq, presses, front, seen_front=lambda: front_seen(w, cfg, today))
+            if session.claude_turn(w, session_id) is not None:
+                raise session.Dropped("busy")
             session.open_claude(w, session_id, seq, presses, front)
             w.execute("UPDATE aloud_turns SET how = 'claude', presses = ? WHERE session_id = ? AND seq = ?", (presses, session_id, seq))
             if e is not None:
                 session.read_out(w, today, session_id, key, e)
             w.commit()
-            return True
+            return HandOff(True)
         except session.Dropped as d:
             w.rollback()
             why = d.why
@@ -721,7 +759,8 @@ def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pres
         with contextlib.suppress(Exception):
             w.close()
     _record_dropped(db, session_id, seq, why)
-    return False
+    say = [SAID["busy_claude"]] if why == "busy" else [SAID["moved"]] if why == "moved" and by == "voice" else []
+    return HandOff(False, why, say)
 
 
 def _record_dropped(db: str, session_id: int, seq: int, why: str) -> None:
@@ -740,12 +779,14 @@ def _record_dropped(db: str, session_id: int, seq: int, why: str) -> None:
 
 
 def ending(db: str, cfg: dict, today: date) -> str:
-    """What the review tools say at the end, over the said context (it may apply, so the Apply question is asked): "That's
-    everything. Two decisions: two kept. Apply them now, or leave them for the screen?", or "That's everything. Nothing is
-    staged." Reads only, on a connection of its own."""
-    ctx = context(db, cfg, guard=None, today=today)
+    """What Review aloud says at the end (Ruling 10; the connector's `review_mcp._ending` asks its own question and stays):
+    "That's everything. Two decisions: two kept. Say apply to apply them, or stop to leave them for the screen.", or
+    "That's everything. Nothing is staged." A plain yes there is apply (`match`), which reads back and asks. Reads only,
+    on a connection of its own."""
+    c = connect(db)
     try:
-        return review_mcp._ending(ctx.conn, ctx)
+        dec = review_mcp._decisions(tray.summary(c))
     finally:
         with contextlib.suppress(Exception):
-            ctx.conn.close()
+            c.close()
+    return SAID["end_staged"].format(staged=dec) if dec else SAID["end_nothing"]
