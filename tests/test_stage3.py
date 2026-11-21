@@ -222,7 +222,7 @@ def test_effective_as_before_differs_only_in_ripples_and_filing_for_a_config_nam
     _eff("--as-before")
     before = capsys.readouterr().out.splitlines()
     diff = set(now) ^ set(before)
-    assert {l.split()[0] for l in diff} == {"claude.ripple.enabled", "claude.filing.enabled"} == set(C.ON_WHEN_NEW)
+    assert {l.split()[0] for l in diff} == {"claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences"} == set(C.ON_WHEN_NEW)
     assert {tuple(l.split()[1:]) for l in diff if l in now} == {("true", "default")}
     assert {tuple(l.split()[1:]) for l in diff if l in before} == {("false", "default")}
 
@@ -303,3 +303,21 @@ def test_the_summary_says_whether_the_morning_planner_will_write_one(cfg, tmp_pa
     assert client.get("/api/summary").json()["planner"] is False                     # the planner runs only inside the brief
     client.put("/api/settings", json={"values": {"notify.morning_brief.enabled": True}})
     assert client.get("/api/summary").json()["planner"] is True
+
+
+def test_the_sentences_switch():
+    k = "review.aloud.sentences"
+    assert k in C.SETTINGS_KEYS and C.DEFAULTS[k] is True and C.value({}, k) is True
+    assert k in C.ON_WHEN_NEW and k not in C.PAID_SWITCHES and C.OLD_DEFAULTS[k] is False
+    assert C.setting_problem(k, "yes") and C.setting_problem(k, False) is None
+    for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
+        assert C.get(C.load(path), k, "absent") is True, path
+
+
+def test_the_aloud_model_key():
+    k = "claude.aloud.model"
+    assert k in C.SETTINGS_KEYS and C.DEFAULTS[k] == "sonnet" and k in C.FREE_MODELS
+    assert k not in C.PAID_SWITCHES and k not in C.ON_WHEN_NEW
+    assert C.setting_problem(k, "a b") and C.setting_problem(k, "claude-sonnet-5-5") is None and C.setting_problem(k, 3)
+    for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
+        assert C.get(C.load(path), k, "absent") == "sonnet", path

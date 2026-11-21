@@ -74,7 +74,7 @@ notify:
 
 links: { suggestions_per_review: 5 }
 
-review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true } }
+review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true, sentences: true } }
 
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en }   # Review aloud (docs/SETUP.md §23)
 
@@ -83,6 +83,7 @@ claude:
   summary: { auto: false, auto_minutes: 10 }
   filing: { enabled: true }     # on by default: one small run (≈ 4 cents) after you add a task with only a name; `enabled: false` or Settings → Claude to keep it off
   ripple: { enabled: true, model: sonnet, delay_seconds: 60, hourly_cap: 10 }   # on by default: one light run (≈ 3 cents) after a linked task is closed or changes; `enabled: false` or Settings → Claude to keep it off
+  aloud: { model: sonnet }
   models: { filing: sonnet }
   budgets_usd: { ripple: 0.30 }
   timeouts_s: { ripple: 180 }

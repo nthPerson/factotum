@@ -272,13 +272,14 @@ notify:
 
 links: { suggestions_per_review: 5 }
 
-review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
+review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true, sentences: true } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
 
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en }
 
 claude:
   binary: claude                # absolute path (`which claude`) for the same reason; `factotum claude-check` says which
   models: { sync_file: sonnet, today_summary: sonnet, mail_triage: sonnet, planner_morning: sonnet, chat_turn: sonnet, check: haiku, filing: sonnet }
+  aloud: { model: sonnet }
   budgets_usd: { sync_file: 1.00, today_summary: 0.30, mail_triage: 0.40, planner_morning: 0.75, chat_turn: 0.60, check: 0.05, filing: 0.10, ripple: 0.30 }
   planner: { enabled: true }   # the morning brief's verdict and proposals; off = the plain brief
   summary: { auto: true, auto_minutes: 10 }   # the Today tab's summary: rewritten by one light run when it goes stale (a row it is about changed,

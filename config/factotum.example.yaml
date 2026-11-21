@@ -244,6 +244,7 @@ review:                         # spoken Review (design §6.12). Settings → Re
   aloud:
     enabled: false              # Settings → Review and lifecycle. Review aloud: the page reads each item in a synthetic voice. Needs the speech environment below (docs/SETUP.md §23); off until you tick it
     listen: true                # Settings → Review and lifecycle. With Review aloud on, the page also hears short spoken answers whenever it is not speaking (needs the listening model, docs/SETUP.md §23). Free; off keeps Review aloud read-only
+    sentences: true             # Settings → Review and lifecycle. On = anything longer than a short answer goes to one Claude process kept open for the session (about a cent a sentence at API prices, five cents for a session's first; Log → Usage); off = only short answers are taken
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
@@ -265,6 +266,7 @@ claude:                         # headless `claude -p` runs (§2 for the CLI; `f
                                 # at most every auto_minutes; off = a badge and the Refresh button only
   filing: { enabled: true }     # stage 7, Settings → Claude. On = a task you add with only a name gets one small run (no tools, ≈ $0.04, at most budgets_usd.filing) that suggests its project, effort, a likely link and a likely twin as chips; ON when absent: `enabled: false` here or untick it in Settings to keep it off
   ripple: { enabled: true, model: sonnet, delay_seconds: 60, hourly_cap: 10 }   # Settings → Claude. On = when a linked task is closed or changes, one light run (no tools, ≈ $0.03) brings the tasks linked to it up to date: it rewrites their text (History, one Undo) and suggests the rest on Review; delay_seconds of quiet first, at most hourly_cap runs an hour; ON when absent: `enabled: false` here or untick it in Settings to keep it off
+  aloud: { model: sonnet }      # Settings → Claude. The model of the one process Review aloud keeps open for a session's sentences (review.aloud.sentences)
   timeouts_s: { sync_file: 600, today_summary: 180, mail_triage: 240, planner_morning: 480, chat_turn: 240, filing: 120, ripple: 180, aloud_turn: 60 }   # seconds before a run is stopped; aloud_turn: per sentence, the process is kept for the session
   # max_turns: { sync_file: 40 }   # turns a run kind may take; 40 for every kind not named
 

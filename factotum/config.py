@@ -51,6 +51,7 @@ SETTINGS_KEYS = [
     "review.group_alike",                                                 # spoken Review 2d
     "review.aloud.enabled", "speech.voice",                               # Review aloud
     "review.aloud.listen",                                                # Review aloud, listening
+    "review.aloud.sentences", "claude.aloud.model",                       # Review aloud, sentences
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -84,11 +85,13 @@ DEFAULTS: dict[str, Any] = {
     "review.group_alike": True,     # spoken Review 2d: alike new tasks as one item in a pass; free, sends nothing
     "review.aloud.enabled": False,  # Review aloud: off until the owner sets the speech environment up and ticks it
     "review.aloud.listen": True,    # Review aloud hears short spoken answers when it is not speaking; free, sends nothing, stages nothing by itself
+    "review.aloud.sentences": True,  # Review aloud: what a short answer does not cover goes to one Claude process kept open for the session; on when absent (ON_WHEN_NEW), about a cent a sentence at API prices
+    "claude.aloud.model": "sonnet",  # the model of that process
     "speech.voice": "af_heart",     # the reading voice; its choices come from the worker, so VOICE_RE checks the shape
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.
-ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled")
+ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences")
 # The code's defaults before 2026-11-10 (the four paid / mailing switches were on when absent; no ripple or
 # filing run existed), for `factotum effective --as-before` only: diff it against the plain output when deploying.
 OLD_DEFAULTS: dict[str, Any] = {**DEFAULTS, **{k: True for k in PAID_SWITCHES}, **{k: False for k in ON_WHEN_NEW}}
@@ -109,7 +112,7 @@ MINIMA: dict[str, float] = {
 # full model id the config names stays allowed, as one model name (MODEL_RE: it becomes a `--model` argument).
 CHOICES: dict[str, tuple[str, ...]] = {"notify.provider": ("ntfy", "app", "both"), "server.mcp_writes": ("stage", "apply")}
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")
-FREE_MODELS = ("claude.ripple.model",)
+FREE_MODELS = ("claude.ripple.model", "claude.aloud.model")
 VOICE_RE = re.compile(r"[a-z]{1,3}_[a-z0-9]{1,30}")
 
 

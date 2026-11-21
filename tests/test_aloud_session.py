@@ -367,7 +367,8 @@ def test_the_new_columns_and_the_turns_table_on_a_fresh_database(conn):
     assert {"turn_seq", "presses", "question_json"} <= cols
     tcols = [r[1] for r in conn.execute("PRAGMA table_info(aloud_turns)")]
     assert tcols == ["id", "session_id", "seq", "at", "front", "by", "heard", "how", "what", "logprob", "speech_ms",
-                     "audio_ms", "hear_ms", "act_ms"]
+                     "audio_ms", "hear_ms", "act_ms",
+                     "claude_ms", "first_ms", "run_id", "cost_usd", "said", "said_others", "presses"]
     s, _ = _start(conn, "Desk")
     assert s["turn_seq"] == 0 and s["presses"] == 0 and s["question_json"] is None
 
@@ -909,3 +910,145 @@ def test_a_question_reads_across_a_clock_that_steps_ahead(conn, at, read):
     conn.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), sid))
     conn.commit()
     assert (S.question(conn, sid) is not None) is read
+
+
+# --- stage 4: the open Claude turn (sentences) --------------------------------------------------------------------
+
+def _open_claude(c, sid, seq, presses=0, front="t:1"):
+    begin_write(c)
+    S.open_claude(c, sid, seq, presses, front)
+    c.commit()
+
+
+def _close_claude(c, sid, seq):
+    S.close_claude(c, sid, seq)
+    c.commit()
+
+
+def _assist(c, sid, **kw) -> str | None:
+    """assistant_guard inside a write; the Dropped reason, or None when it passed."""
+    begin_write(c)
+    try:
+        S.assistant_guard(c, sid, **kw)
+        return None
+    except S.Dropped as e:
+        return e.why
+    finally:
+        c.rollback()
+
+
+def test_the_open_claude_turn(conn):
+    sid = _live(conn)
+    assert S.claude_turn(conn, sid) is None
+    _open(conn, sid, 4)
+    _open_claude(conn, sid, 4, presses=0, front="t:1")
+    assert S.claude_turn(conn, sid) == {"seq": 4, "presses": 0, "front": "t:1"}
+    _close_claude(conn, sid, 3)                              # another turn's close leaves it
+    assert S.claude_turn(conn, sid) == {"seq": 4, "presses": 0, "front": "t:1"}
+    _close_claude(conn, sid, 4)
+    assert S.claude_turn(conn, sid) is None
+    r = _row(conn, sid)
+    assert r["claude_seq"] is None and r["claude_presses"] is None and r["claude_front"] is None
+
+
+def test_opening_a_claude_turn_clears_what_was_asked(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    begin_write(conn)
+    S.mark_asked(conn, sid, "t:1")
+    conn.commit()
+    assert S.asked_on(conn, sid) == "t:1"
+    _open_claude(conn, sid, 1)
+    assert S.asked_on(conn, sid) is None
+    begin_write(conn)
+    S.mark_asked(conn, sid, "t:2")
+    conn.commit()
+    begin_write(conn)
+    S.mark_asked(conn, sid, None)
+    conn.commit()
+    assert S.asked_on(conn, sid) is None
+
+
+def test_the_assistant_guard(conn, cfg, world, tmp_path):
+    sid = _live(conn)
+    _open(conn, sid, 1, front="t:1")
+    assert _assist(conn, sid, front_bound=True) == "closed"                       # none open
+    _open_claude(conn, sid, 1, presses=0, front="t:1")
+    assert _assist(conn, sid, front_bound=True) is None
+    _open(conn, sid, 2, front="t:1")                                              # a newer turn
+    assert _assist(conn, sid, front_bound=False) == "newer"
+    _open_claude(conn, sid, 2, presses=0, front="t:1")
+    other = connect(tmp_path / "t.db")
+    _press(other)
+    assert _assist(conn, sid, front_bound=False) == "pressed"
+    _open(conn, sid, 3, front="t:A")
+    _open_claude(conn, sid, 3, presses=1, front="t:A")                            # the pass holds t:1, the turn was about t:A
+    assert _assist(conn, sid, front_bound=True) == "moved"
+    assert _assist(conn, sid, front_bound=False) is None
+    assert _assist(conn, sid, front_bound=True, seen_front=lambda: "t:A") is None
+
+
+def test_ask_stores_a_question_the_next_turn_names(conn):
+    sid = _live(conn)
+    _open(conn, sid, 5)
+    _open_claude(conn, sid, 5)
+    begin_write(conn)
+    S.ask(conn, sid, 5, {"kind": "decide", "front": "t:1", "args": {"option": "done"}, "token": "tok", "ask": "Done?"})
+    conn.commit()
+    q = S.question(conn, sid)
+    assert q["seq"] == 5 and q["at"] and q["ask"] == "Done?"
+
+
+def test_ending_a_session_closes_its_claude_turn(conn):
+    for how in ("stop", "end_live", "start"):
+        sid = _live(conn, how)
+        _open(conn, sid, 1)
+        _open_claude(conn, sid, 1)
+        begin_write(conn)
+        if how == "stop":
+            S.stop(conn, sid, "stopped")
+        elif how == "end_live":
+            S.end_live(conn, "restart")
+        else:
+            S.start(conn, "Other")
+        conn.commit()
+        r = _row(conn, sid)
+        assert r["ended_at"] and r["claude_seq"] is None and r["claude_presses"] is None and r["claude_front"] is None
+        assert r["claude_asked"] is None
+        S.stop(conn, S.live(conn)["id"], "stopped") if S.live(conn) else None
+        conn.commit()
+
+
+def test_migrations_add_the_columns(tmp_path):
+    import sqlite3
+    from factotum import db
+    old = tmp_path / "old.db"
+    c = sqlite3.connect(old)
+    c.executescript(db.SCHEMA)
+    for t, cols in (("aloud_sessions", ("claude_seq", "claude_presses", "claude_front", "claude_asked")),
+                    ("aloud_turns", ("claude_ms", "first_ms", "run_id", "cost_usd", "said", "said_others", "presses")),
+                    ("chat_messages", ("via",))):
+        keep = [r[1] for r in c.execute(f"PRAGMA table_info({t})") if r[1] not in cols]
+        defs = {r[1]: r for r in c.execute(f"PRAGMA table_info({t})")}
+        c.execute(f"CREATE TABLE {t}_old AS SELECT {', '.join(keep)} FROM {t}")
+        c.execute(f"DROP TABLE {t}")
+        c.execute(f"ALTER TABLE {t}_old RENAME TO {t}")
+    c.commit()
+    c.close()
+    c = connect(old)
+    for t, cols in (("aloud_sessions", {"claude_seq", "claude_presses", "claude_front", "claude_asked"}),
+                    ("aloud_turns", {"claude_ms", "first_ms", "run_id", "cost_usd", "said", "said_others", "presses"}),
+                    ("chat_messages", {"via"})):
+        assert not cols & {r[1] for r in c.execute(f"PRAGMA table_info({t})")}, t
+    init_db(c)
+    for t, cols in (("aloud_sessions", {"claude_seq", "claude_presses", "claude_front", "claude_asked"}),
+                    ("aloud_turns", {"claude_ms", "first_ms", "run_id", "cost_usd", "said", "said_others", "presses"}),
+                    ("chat_messages", {"via"})):
+        assert cols <= {r[1] for r in c.execute(f"PRAGMA table_info({t})")}, t
+
+
+def test_a_fresh_database_has_the_columns(conn):
+    have = {r[1] for r in conn.execute("PRAGMA table_info(aloud_sessions)")}
+    assert {"claude_seq", "claude_presses", "claude_front", "claude_asked"} <= have
+    assert {"via"} <= {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}
+    assert S.SAID_CAP == 600

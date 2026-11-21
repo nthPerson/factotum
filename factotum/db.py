@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS aloud_turns (           -- one thing the owner said, 
   front TEXT,                                      -- the item drawn in front when it began (rp.drawn)
   by TEXT NOT NULL,                                -- voice | typed | tap
   heard TEXT,                                      -- what the ear wrote, or what was typed: at most 300 characters
-  how TEXT NOT NULL,                               -- hearing | matched | asked | answered | not_understood | noise | dropped | failed
+  how TEXT NOT NULL,                               -- hearing | matched | asked | answered | not_understood | noise | dropped | failed | claude
   what TEXT,                                       -- the match (keep, later, next, apply, yes, …) or why it was dropped (old, newer, pressed, moved, ended, lapsed)
   logprob REAL, speech_ms INTEGER, audio_ms INTEGER, hear_ms INTEGER, act_ms INTEGER,
   UNIQUE (session_id, seq)
@@ -264,10 +264,17 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                        "turns": "INTEGER", "api_ms": "INTEGER", "session": "TEXT", "claude": "INTEGER"},   # claude: 1 when a Claude process really ran (usage reported or cost > 0)
               "batches": {"cause_json": "TEXT"}, "changes": {"note": "TEXT"},
               "chat_threads": {"origin": "TEXT", "task_id": "INTEGER", "card_id": "INTEGER"},      # card_id: the suggestion card (evidence id) a `suggestion` thread is about
-              "chat_messages": {"drafts_json": "TEXT", "rejected_json": "TEXT", "error": "TEXT", "duration_ms": "INTEGER", "read_json": "TEXT"},
+              "chat_messages": {"drafts_json": "TEXT", "rejected_json": "TEXT", "error": "TEXT", "duration_ms": "INTEGER", "read_json": "TEXT",
+                               "via": "TEXT"},       # via: "aloud" for an exchange of Review aloud
               # Review aloud, stage 3 (listening): the newest turn's number, the presses counted by the decision and move routes,
               # and the one pending yes / no question (aloud/session.py); stage 2 shipped aloud_sessions without them
-              "aloud_sessions": {"turn_seq": "INTEGER NOT NULL DEFAULT 0", "presses": "INTEGER NOT NULL DEFAULT 0", "question_json": "TEXT"}}
+              "aloud_sessions": {"turn_seq": "INTEGER NOT NULL DEFAULT 0", "presses": "INTEGER NOT NULL DEFAULT 0", "question_json": "TEXT",
+                    # stage 4 (sentences): the open Claude turn, so a tool the kept-open process calls can check at every write that the
+                    # owner has not tapped past it; claude_asked is a front (an item key), the item Claude's last reply asked about
+                    "claude_seq": "INTEGER", "claude_presses": "INTEGER", "claude_front": "TEXT", "claude_asked": "TEXT"},
+              "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
+                              "said_others": "INTEGER",
+                              "presses": "INTEGER"}}     # presses: the session's presses when a Claude turn opened
 
 
 def init_db(conn: sqlite3.Connection) -> None:

@@ -37,6 +37,8 @@ CONFIRM_KEY = "state.review.confirm.aloud"        # the aloud context's confirm_
 QUESTION_S = review_mcp.CONFIRM_S                 # a question stands as long as its token counts (600 s)
 BY = ("voice", "typed", "tap")
 HEARD_CAP = 300
+SAID_CAP = 600                                    # aloud_turns.said: what Claude's reply said, kept at most this long
+CLAUDE_COLS = "claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_asked = NULL"
 KEEP = object()                                   # close_turn's default: the session's question left as it is
 PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
@@ -101,7 +103,7 @@ def live(conn: sqlite3.Connection) -> dict | None:
 
 
 def _end(conn: sqlite3.Connection, session_id: int, why: str) -> bool:
-    cur = conn.execute("UPDATE aloud_sessions SET ended_at = ?, end_why = ? WHERE id = ? AND ended_at IS NULL",
+    cur = conn.execute(f"UPDATE aloud_sessions SET ended_at = ?, end_why = ?, {CLAUDE_COLS} WHERE id = ? AND ended_at IS NULL",
                        (now_iso(), why, session_id))
     return cur.rowcount == 1
 
@@ -200,7 +202,7 @@ def end_live(conn: sqlite3.Connection, why: str) -> int:
     if why not in ENDS:
         raise ValueError(f"unknown end {str(why)[:20]!r}")
     begin_write(conn)
-    n = conn.execute("UPDATE aloud_sessions SET ended_at = ?, end_why = ? WHERE ended_at IS NULL", (now_iso(), why)).rowcount
+    n = conn.execute(f"UPDATE aloud_sessions SET ended_at = ?, end_why = ?, {CLAUDE_COLS} WHERE ended_at IS NULL", (now_iso(), why)).rowcount
     conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
     return n
 
@@ -381,3 +383,62 @@ def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, wh
     q.setdefault("at", now_iso())
     w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), session_id))
     return True
+
+
+# --- stage 4: the open Claude turn (sentences) --------------------------------------------------------------------
+# The kept-open Claude process lives for the whole session, but the turn it answers changes with every sentence, and the
+# MCP child it starts is a process of its own with its own connections. So the open turn is on this row: the child learns
+# the session once and reads the rest from here at every write (`assistant_guard`); no value of a turn is passed to it.
+
+def open_claude(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str) -> None:
+    """A Claude turn opens: inside a write the caller began and guarded. `claude_seq`, `claude_presses` and `claude_front` are
+    set and `claude_asked` is cleared (whatever the last reply asked is over). No commit."""
+    w.execute("UPDATE aloud_sessions SET claude_seq = ?, claude_presses = ?, claude_front = ?, claude_asked = NULL WHERE id = ?",
+              (seq, presses, front, session_id))
+
+
+def claude_turn(conn: sqlite3.Connection, session_id: int) -> dict | None:
+    """{seq, presses, front} of the open Claude turn, or None. Reads only."""
+    r = conn.execute("SELECT claude_seq, claude_presses, claude_front FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if r is None or r[0] is None:
+        return None
+    return {"seq": r[0], "presses": r[1], "front": r[2]}
+
+
+def close_claude(w: sqlite3.Connection, session_id: int, seq: int) -> None:
+    """The Claude turn `seq` ends: the three columns are cleared only while it is still the open one. Begins its own write;
+    the caller commits."""
+    begin_write(w)
+    w.execute("UPDATE aloud_sessions SET claude_seq = NULL, claude_presses = NULL, claude_front = NULL "
+              "WHERE id = ? AND claude_seq = ?", (session_id, seq))
+
+
+def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None) -> None:
+    """`guard` for the open Claude turn, inside a write another module began: Dropped("closed") when no Claude turn is open,
+    else `guard` with that turn's seq, presses and (when `front_bound`) front. Reads only."""
+    t = claude_turn(w, session_id)
+    if t is None:
+        raise Dropped("closed")
+    guard(w, session_id, t["seq"], t["presses"], t["front"] if front_bound else None, seen_front=seen_front)
+
+
+def ask(w: sqlite3.Connection, session_id: int, seq: int, question: dict) -> None:
+    """Inside a guarded write: the session's pending question is `question` with `seq` and `at` filled in. Writes only;
+    no begin, commit or rollback."""
+    q = dict(question)
+    q["seq"] = seq
+    q["at"] = now_iso()
+    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), session_id))
+
+
+def mark_asked(w: sqlite3.Connection, session_id: int, front: str | None) -> None:
+    """Claude's own reply ended on a question about `front` (an item key, never text), or None for no question. Begins its
+    own write; the caller commits."""
+    begin_write(w)
+    w.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ?", (front, session_id))
+
+
+def asked_on(conn: sqlite3.Connection, session_id: int) -> str | None:
+    """The front Claude's last reply asked about, or None. Reads only."""
+    r = conn.execute("SELECT claude_asked FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    return r[0] if r else None
