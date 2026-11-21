@@ -1507,8 +1507,12 @@ cannot undo. A chat turn runs only when the user sends one.
 keeps what Claude reported: the model, the input, output, cache-read and cache-write tokens, the turns, the
 milliseconds the API took, the session and a `claude` flag (`db.log_run(..., usage=, session=, claude=)`; the
 numbers come from `runner.usage_of` on the result envelope and ride on `RunResult.usage`, also after a timeout
-or an error exit). The model is the `modelUsage` entry that cost most, because a real run also makes a small
-side call on another model. A recording that succeeds on its second attempt logs on its final row only that
+or an error exit). A run that ended without an envelope reporting usage (a timeout, a crash, a stream with no
+result event) has `Usage.known` false: its model is kept and its token counts, turns and API time are stored
+NULL, never 0, because nothing was reported. The tokens are the answering model's own (the envelope's
+`usage`); the model is the `modelUsage` entry that cost most, because a real run also makes a small side call
+on another model, and the cost includes that side call when there is one (about 6 % of the tokens in the
+measured run), so cost and tokens do not describe exactly the same work. A recording that succeeds on its second attempt logs on its final row only that
 attempt's cost (the first has its own row), and a chat turn whose saved session was lost logs the failed first
 attempt as a row of its own. `claude-check` and `chat-check` log a `check` row.
 
@@ -1516,9 +1520,16 @@ The Log's **Usage** view (`GET /api/usage?days=7|30`, `usage.summary`, read only
 and the window's cost and runs, a bar per day of the last 7 or 30 days (the owner's time zone), and a table
 per feature (`usage.FEATURES` names each run kind): runs, failures, tokens in (input plus cache read plus cache
 write) and out, the cost and the time, with the window's total. Only rows with `claude = 1` count (a row with
-no flag counts when its cost is above zero), so a wrapper row that shares a Claude run's name does not. Rows
-from before the tokens were recorded show a dash for them, and the view says since when they are recorded
-(`state.usage.complete_since`). The cost is `total_cost_usd`, what the run would cost at API prices; on a
+no flag counts when its cost is above zero), so a wrapper row that shares a Claude run's name does not. A
+feature's tokens show a dash (—) only when none of its runs recorded tokens, and the sum followed by + when
+some did not; rows from before the tokens were recorded are such runs, and the view says since when tokens are
+recorded (`state.usage.complete_since`): earlier runs show only the cost logged at the time. A run that timed
+out counts as failed with an unknown cost (`usage.summary`'s `unknown_cost`: not ok, no cost, no tokens), and
+its feature's cost and the total's show + with a title saying how many runs ended without reporting one; one
+line under the table says what + and — mean, for a phone, which has no titles. Time is each run's wall time;
+for Recordings that is the whole recording (the Plaud and Notion work included, and on a retry the first
+attempt and the wait before the second are in the final row too). The Log's Runs table gives each run's
+tokens as one number, all four counts together, with in, cached and out in its title. The cost is `total_cost_usd`, what the run would cost at API prices; on a
 subscription it is not a bill, and Claude does not report how much of the plan's limit a run used. Settings
 shows no cost total and never did; `GET /api/stats` still answers `cost_7d_usd`, over every row.
 

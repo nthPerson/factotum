@@ -743,7 +743,12 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   the figure for one turn is `model_usage_since_last_result`. No such process exists in the product yet; whoever builds one logs the per-turn figure.
 - **The envelope's `usage` is the run's own tokens; `modelUsage` can include a side call on another model with more output tokens** (2026-11-20):
   `runner.usage_of` picks the model by cost.
-- **"Tokens in" on the Usage view is input plus cache read plus cache write** (2026-11-20, `usageBody`); the day bars' tokens add the output too.
+- **"Tokens in" on the Usage view is input plus cache read plus cache write** (2026-11-20, `usageHtml`); the day bars draw cost, and `by_day.tokens`
+  (all four counts) is not drawn. The Runs table's Tokens is one run's four counts added up, the split in its title (`runTokensHtml`).
+- **`Usage.known` is False for a run that ended without an envelope reporting usage** (2026-11-20: a timeout, a crash, a stream with no result
+  event; `runner.usage_of`), and `db.log_run` stores its model with NULL tokens, turns and API time, never 0: nothing was reported. Usage counts
+  such a failed row with no cost as `unknown_cost` and shows + on the cost; a new path that knows a run started but has no envelope passes
+  `usage_of(None, model)`, never `Usage(model=…)`.
 
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
