@@ -26,7 +26,8 @@ def m(text, options=None, state="item", question=False):
 @pytest.mark.parametrize("text,want", [("Keep.", "keep"), ("Um, keep it, please.", "keep it"), ("It's done!", "its done"),
                                        ("Later, Friday.", "later friday"), ("Thank you.", ""), ("you", ""),
                                        ("Link the 2nd.", "link the second"), ("okay", "okay"), ("please do", "please do"),
-                                       ("Okay, so keep it", "keep it")])
+                                       ("Okay, so keep it", "keep it"), ("Long-term.", "long term"),
+                                       ("long\u2014term", "long term"), ("well done", "well done")])
 def test_normalise(text, want):
     assert M.normalise(text) == want
 
@@ -128,3 +129,63 @@ def test_long_input_is_cut_and_fast():
     assert m("later " + "y " * 2500, task_opts()) is None
     assert time.time() - t < 0.5
     assert len(M.normalise("a" * 5000)) <= 300
+
+
+@pytest.mark.parametrize("text,day", [("later friday", "friday"), ("snooze it", None), ("later", None),
+                                      ("put it off until friday", "friday"), ("put it off till friday", "friday"),
+                                      ("not now until next week", "next week"), ("snooze friday", "friday"),
+                                      ("later with a day", None)])
+def test_later_days(text, day):
+    r = m(text, task_opts())
+    assert (r.kind, r.option, r.day) == ("decide", "later", day)
+
+
+def test_later_with_a_sentence_is_not_a_later():
+    assert m("later i think we should drop it", task_opts()) is None
+    assert m("not now until i hear back", task_opts()) is None
+
+
+PIN_ON = {"id": "pin", "words": "pin it to Top"}
+PIN_OFF = {"id": "pin", "words": "take it off Top"}
+LT_ON = {"id": "longterm", "words": "long-term"}
+LT_OFF = {"id": "longterm", "words": "not long-term"}
+
+
+@pytest.mark.parametrize("offer,text,want", [(PIN_ON, "pin it", True), (PIN_ON, "pin it to top", True),
+                                             (PIN_ON, "unpin it", None), (PIN_ON, "take it off top", None),
+                                             (PIN_OFF, "pin it", None), (PIN_OFF, "take it off top", False),
+                                             (PIN_OFF, "unpin", False), (PIN_OFF, "pin to top", None)])
+def test_pin_direction_is_what_was_said(offer, text, want):
+    r = m(text, [offer])
+    if want is None:
+        assert r is None
+    else:
+        assert (r.kind, r.option, r.on) == ("beside", "pin", want)
+
+
+@pytest.mark.parametrize("offer,text,want", [(LT_ON, "Long-term.", True), (LT_ON, "long term", True),
+                                             (LT_ON, "make it long term", True), (LT_ON, "not long-term", None),
+                                             (LT_OFF, "not long-term", False), (LT_OFF, "long term", None)])
+def test_longterm_direction(offer, text, want):
+    r = m(text, [offer])
+    if want is None:
+        assert r is None
+    else:
+        assert (r.kind, r.option, r.on) == ("beside", "longterm", want)
+
+
+def test_well_is_not_a_filler():
+    assert m("well done", task_opts()) is None
+    assert m("Um, keep it, please.", task_opts()).option == "keep"
+
+
+def test_every_template_and_synonym_matches_itself():
+    for w in M.TEMPLATE_WORDS:
+        assert M.normalise(w) == w or M.normalise(w) == "", w
+    for i, ws in M.SYNONYMS.items():
+        for w in ws:
+            assert M.normalise(w) == w, (i, w)
+    for i, d in M.PHRASES.items():
+        for ws in d.values():
+            for w in ws:
+                assert M.normalise(w) == w, (i, w)

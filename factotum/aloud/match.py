@@ -13,7 +13,7 @@ from factotum import dates, spoken
 MAX_CHARS = 300
 
 NOISE = frozenset({"", "you", "thank you", "thanks", "bye", "bye bye", "so"})
-LEAD = ("okay so", "ok so", "can you", "could you", "would you", "um", "uh", "er", "erm", "hmm", "oh", "so", "well", "hey",
+LEAD = ("okay so", "ok so", "can you", "could you", "would you", "um", "uh", "er", "erm", "hmm", "oh", "so", "hey",
         "please", "just")
 TRAIL = ("thank you", "please", "thanks", "then")
 
@@ -45,11 +45,15 @@ SYNONYMS = {
     "create": {"create", "create it", "make it", "add it"},
     "dismiss": {"dismiss", "dismiss it", "not a task", "ignore it"},
     "keep_all": {"keep all", "keep them", "keep them all", "keep all of them", "keep"},
-    "pin": {"pin", "pin it", "pin to top"},
-    "longterm": {"long term", "make it long term"},
+}
+# The direction a person says: on or off. The item's own option carries one direction (its template words); a phrase of
+# the other direction is not an answer to it.
+PHRASES = {
+    "pin": {True: {"pin", "pin it", "pin to top"}, False: {"unpin", "unpin it", "take it off"}},
+    "longterm": {True: {"long term", "make it long term"}, False: {"not long term"}},
 }
 
-_LATER = re.compile(r"(?:later|snooze|snooze it|put it off|put it off until|put it off till|not now|not now until)"
+_LATER = re.compile(r"(?:later|snooze it|snooze|put it off(?: until| till)?|not now(?: until| till)?)"
                     r"(?: (?P<day>.{1,60}))?")
 _REMIND = re.compile(r"remind me(?: about it| about this)?(?: (?P<rest>.{1,60}))?")
 
@@ -66,6 +70,7 @@ class Match:
 
 
 def _clean(text: str) -> str:
+    text = re.sub("[\u2010-\u2015-]", " ", text)
     return re.sub(r" +", " ", re.sub(r"[^a-z0-9: ]", "", text)).strip()
 
 
@@ -191,7 +196,20 @@ def _template_words() -> frozenset[str]:
 
 
 TEMPLATE_WORDS = _template_words()
-_OFF_WORDS = frozenset({_clean(spoken.TEMPLATES["o_unpin"].lower()), _clean(spoken.TEMPLATES["o_not_longterm"].lower())})
+_W = {k: _clean(spoken.TEMPLATES[k].lower()) for k in ("o_pin", "o_unpin", "o_longterm", "o_not_longterm")}
+PHRASES["pin"][True].add(_W["o_pin"])
+PHRASES["pin"][False].add(_W["o_unpin"])
+PHRASES["longterm"][True].add(_W["o_longterm"])
+PHRASES["longterm"][False].add(_W["o_not_longterm"])
+_OFFERS = {"pin": {_W["o_pin"]: True, _W["o_unpin"]: False},
+           "longterm": {_W["o_longterm"]: True, _W["o_not_longterm"]: False}}
+
+
+def _said_dir(i: str, t: str) -> bool | None:
+    for on, ws in PHRASES[i].items():
+        if t in ws:
+            return on
+    return None
 
 
 def _remind(rest: str | None, today: date, now: datetime) -> Match | None:
@@ -253,7 +271,13 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
         m = _LATER.fullmatch(t)
         if m:
             day = m.group("day")
-            return M("decide", option="later", day=None if day in (None, "with a day") else day)
+            if day:
+                day = re.sub(r"^(?:until|till) ", "", day).strip()
+            if day in (None, "", "it", "with a day"):
+                return M("decide", option="later")
+            if dates.resolve_spoken(day, today) is None:
+                return None
+            return M("decide", option="later", day=day)
     if "pin" in ids:
         m = _REMIND.fullmatch(t)
         if m:
@@ -263,6 +287,12 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
     for o in opts:
         i = o["id"]
         own = _clean(str(o.get("words") or "").lower())
+        if i in PHRASES:
+            offered = _OFFERS[i].get(own)
+            said = _said_dir(i, t)
+            if offered is not None and said is not None and said == offered:
+                hits.append((i, own, said))
+            continue
         ok = (own in TEMPLATE_WORDS and t == own) or t in SYNONYMS.get(i, ())
         if ok:
             hits.append((i, own, None))
@@ -270,7 +300,7 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
         return None
     i, own, _ = hits[0]
     if i in ("pin", "longterm"):
-        return M("beside", option=i, on=own not in _OFF_WORDS)
+        return M("beside", option=i, on=_said_dir(i, t))
     if i == "undecide":
         return M("undo")
     return M("decide", option=i)
