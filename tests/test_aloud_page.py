@@ -44,7 +44,7 @@ const ops = [];      // the order of what the audio, the microphone, the detecto
 let answer = (path, body) => ({});
 const api = async (path, opts) => {
   const body = opts && opts.body ? JSON.parse(opts.body) : null;
-  calls.push({ path, body }); ops.push(path);
+  calls.push({ path, body, signal: opts && opts.signal }); ops.push(path);
   return answer(path, body);
 };
 let clipFails = {};
@@ -62,7 +62,7 @@ const bar = { innerHTML: '', hidden: true, className: '' };
 // The microphone, the audio context, the detector's script and the detector itself, faked: each records what it was asked.
 const window = {};
 const tracks = [], ctxs = [], vads = [], scripts = [];
-let gumFail = null, gumCalls = 0, gumArgs = null, scriptFail = false, vadFail = null, vadOpts = null, gumHold = null, gumGive = null;
+let gumFail = null, gumCalls = 0, gumArgs = null, scriptFail = false, vadFail = null, vadOpts = null, gumHold = null, gumGive = null, vadStart = null;
 const mkStream = () => { const t = { readyState: 'live', stop() { this.readyState = 'ended'; } }; tracks.push(t); return { getTracks: () => [t], getAudioTracks: () => [t] }; };
 const navigator = { userAgent: 'node', mediaDevices: { getUserMedia(c) { gumCalls++; gumArgs = c; ops.push('gum'); return gumFail ? Promise.reject(gumFail) : gumHold ? new Promise(res => { gumGive = () => res(mkStream()); }) : Promise.resolve(mkStream()); } } };
 class AudioContext { constructor() { this.state = 'running'; ctxs.push(this); } close() { this.state = 'closed'; return Promise.resolve(); } resume() { this.state = 'running'; return Promise.resolve(); } }
@@ -71,7 +71,7 @@ const fakeVad = { MicVAD: { new: async o => {
   if (vadFail) throw vadFail;
   vadOpts = o;
   const v = { listening: false, destroyed: false, pending: null,
-    start: async () => { ops.push('start'); v.listening = true; },
+    start: async () => { ops.push('start'); if (vadStart) return vadStart(v); v.listening = true; },
     pause: async () => { ops.push('pause'); const was = v.listening; v.listening = false; if (was && v.pending) { const a = v.pending; v.pending = null; o.onSpeechEnd(a); } },
     destroy: async () => { ops.push('destroy'); v.destroyed = true; v.listening = false; } };
   vads.push(v); return v; } } };
@@ -966,3 +966,213 @@ console.log(JSON.stringify(out));""")
     css = (WEB / "app.css").read_text(encoding="utf-8")
     for st in ("listening", "hearing", "asking"):
         assert f".aloud.st-{st} .adot" in css, st
+
+
+# ---------- Task 9, fix round 1 (the task review and the lead's rulings 14 and 15) ----------
+
+# The page draws an answer's pass as it does: passAnswer → render → wire → aloudFront when a new item came in front.
+DRAWS = """
+passAnswer = p => { passAnswers.push(p); rp.view = p; if (p && p.cursor_key !== rp.drawn) { rp.drawn = p.cursor_key; aloudFront(p.cursor_key); } };
+const moved = extra => body => Object.assign({ turn: { seq: body.seq, how: 'matched', what: 'x', heard: 'x' }, reply: [{ id: 'r' + body.seq, part: 'reply', text: 'Fine.' }],
+  question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: item('t:2') }, extra || {});
+const liveTracks = () => tracks.filter(t => t.readyState === 'live').length;
+const spoke = key => speaks().filter(c => c.body.key === key).length;
+"""
+
+
+def test_a_spoken_stop_after_a_move_is_not_lost():
+    """A (review, Important): `stop` on an answer whose pass moved: the reply is said, the new item is not read, and it stops."""
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved({ stop: true, reply: [{ id: 'st', part: 'reply', text: 'Review aloud stopped.' }] });
+await utter();
+const out = { during: { state: aloud.state, last: audio.plays.slice(-1)[0], t2: spoke('t:2') } };
+audio.onended(); await settle(); await sleep(ALOUD_EAR.echoTailMs + 40);
+out.after = { state: aloud.state, t2: spoke('t:2'), live: liveTracks(), stops: calls.filter(c => c.path === '/api/aloud/stop').map(c => c.body.why), drawn: rp.drawn };
+console.log(JSON.stringify(out));""")
+    assert r["during"] == {"state": "speaking", "last": "blob:st", "t2": 0}
+    assert r["after"] == {"state": "off", "t2": 0, "live": 0, "stops": ["stopped"], "drawn": "t:2"}
+
+
+def test_a_spoken_pause_after_a_move_is_not_lost():
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved({ pause: true });
+await utter();
+const out = { during: { state: aloud.state, t2: spoke('t:2') } };
+audio.onended(); await settle(); await sleep(ALOUD_EAR.echoTailMs + 40);
+out.after = { state: aloud.state, t2: spoke('t:2'), live: liveTracks(), last: ops.filter(o => o === 'start' || o === 'pause').slice(-1)[0] };
+console.log(JSON.stringify(out));""")
+    assert r["during"] == {"state": "speaking", "t2": 0}
+    assert r["after"] == {"state": "paused", "t2": 0, "live": 1, "last": "pause"}
+
+
+def test_read_again_after_a_move_reads_the_new_front_after_the_reply():
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved({ reread: true });
+await utter();
+const out = { during: { state: aloud.state, t2: spoke('t:2'), last: audio.plays.slice(-1)[0] } };
+audio.onended(); await settle();
+out.after = { state: aloud.state, t2: spoke('t:2'), key: aloud.key, last: audio.plays.slice(-1)[0] };
+console.log(JSON.stringify(out));""")
+    assert r["during"] == {"state": "speaking", "t2": 0, "last": "blob:r1"}
+    assert r["after"] == {"state": "speaking", "t2": 1, "key": "t:2", "last": "blob:2a"}
+
+
+def test_a_page_hidden_a_minute_lets_the_microphone_go_and_resume_asks_again_in_the_tap():
+    """B (ruling 14): hidden for hiddenCloseMs closes the microphone while Review aloud stays paused; back before that keeps it;
+    Resume after the close asks for the microphone inside its tap."""
+    assert "hiddenCloseMs: 60000" in JS and "sayTimeoutMs: 25000" in JS
+    assert "document.addEventListener('visibilitychange', () => aloudHidden(document.hidden));" in JS
+    r = _run(LISTEN + DRAWS + """
+ALOUD_EAR.hiddenCloseMs = 60;
+await listening('t:1');
+const out = {};
+document.hidden = true; aloudHidden(true); await settle();
+out.hidden = { state: aloud.state, live: liveTracks(), mic: aloud.mic };
+await sleep(120);
+out.closed = { state: aloud.state, live: liveTracks(), mic: aloud.mic, destroyed: vads.every(v => v.destroyed), ctx: ctxs.every(c => c.state === 'closed') };
+document.hidden = false; aloudHidden(false);
+const n = gumCalls;
+const p = aloudResume();
+out.inTap = gumCalls - n;
+await p; await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.resumed = { state: aloud.state, mic: aloud.mic, live: liveTracks() };
+// Back before the minute: the stream is kept.
+document.hidden = true; aloudHidden(true); await sleep(20);
+document.hidden = false; aloudHidden(false); await sleep(120);
+out.back = { state: aloud.state, live: liveTracks(), mic: aloud.mic };
+console.log(JSON.stringify(out));""")
+    assert r["hidden"] == {"state": "paused", "live": 1, "mic": "open"}
+    assert r["closed"] == {"state": "paused", "live": 0, "mic": "", "destroyed": True, "ctx": True}
+    assert r["inTap"] == 1
+    assert r["resumed"] == {"state": "listening", "mic": "open", "live": 1}
+    assert r["back"] == {"state": "paused", "live": 1, "mic": "open"}
+    resume = _fn("aloudResume")
+    assert resume.index("aloudMicAsk()") < resume.index("await")
+
+
+def test_a_say_with_no_answer_is_given_up():
+    """C (ruling 15): past sayTimeoutMs the turn is failed, said on the bar, the tray and the pass read again, listening again;
+    the fetch is aborted and a late answer changes nothing."""
+    r = _run(DEFER + LISTEN + DRAWS + """
+ALOUD_EAR.sayTimeoutMs = 60;
+await listening('t:1');
+sayAnswer = body => later('/api/aloud/say');
+await utter();
+const out = { hearing: aloud.state };
+await sleep(120);
+const sig = calls.find(c => c.path === '/api/aloud/say').signal;
+out.gaveUp = { state: aloud.state, bar: aloudBarHtml(), polls: polls.length, rereads: rereads.length, turn: aloud.turn, aborted: !!(sig && sig.aborted) };
+const plays = audio.plays.length;
+pending['/api/aloud/say'][0](moved()({ seq: 1 })); await settle();
+out.late = { state: aloud.state, plays: audio.plays.length - plays, passAnswers: passAnswers.length, t2: spoke('t:2') };
+console.log(JSON.stringify(out));""")
+    assert r["hearing"] == "hearing"
+    g = r["gaveUp"]
+    assert g["state"] == "listening" and "Could not hear that: no answer from Factotum." in g["bar"]
+    assert g["polls"] == 1 and g["rereads"] == 1 and g["turn"] == 0 and g["aborted"] is True
+    assert r["late"] == {"state": "listening", "plays": 0, "passAnswers": 0, "t2": 0}
+
+
+def test_listening_switched_off_after_a_failed_turn_never_draws_your_turn_over_a_reading():
+    """D (review, Minor 1): the 400 / 503 follow-up closes the microphone, and changes the state only from listening or asking."""
+    r = _run(DEFER + LISTEN + DRAWS + """
+await listening('t:1');
+const fail = body => { const e = new Error('503'); e.status = 503; e.detail = 'The listening model failed.'; throw e; };
+answer = (path, body) => path === '/api/aloud' ? later(path) : routes(path, body);
+sayAnswer = fail;
+await utter(); await settle();
+rp.view = item('t:2'); rp.drawn = 't:2'; aloudFront('t:2'); await settle();      // an item is being read when the answer comes
+pending['/api/aloud'][0]({ enabled: true, ready: true, listen: false, listen_why: 'Listening is off.' }); await settle();
+const out = { reading: { state: aloud.state, mic: aloud.mic, live: liveTracks(), bar: aloudBarHtml() } };
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+out.end = aloud.state;
+console.log(JSON.stringify(out));""")
+    assert r["reading"]["state"] == "speaking" and r["reading"]["mic"] == "" and r["reading"]["live"] == 0
+    assert "Reading" in r["reading"]["bar"] and "Your turn" not in r["reading"]["bar"]
+    assert r["end"] == "waiting"
+    r = _run(DEFER + LISTEN + """
+await listening('t:1');
+answer = (path, body) => path === '/api/aloud' ? later(path) : routes(path, body);
+sayAnswer = body => { const e = new Error('400'); e.status = 400; e.detail = 'Listening is off.'; throw e; };
+await utter(); await settle();
+const before = aloud.state;
+pending['/api/aloud'][0]({ enabled: true, ready: true, listen: false }); await settle();
+console.log(JSON.stringify({ before, after: aloud.state, mic: aloud.mic }));""")
+    assert r == {"before": "listening", "after": "waiting", "mic": ""}
+    assert "aloud.state === 'listening' || aloud.state === 'asking'" in _fn("aloudTurnFailed")
+
+
+def test_a_press_during_the_reply_does_not_report_the_next_item_read():
+    """E (review, Minor 2): a press that cuts the reply clips before the new item's own reading began posts no `said` for it;
+    once one of its own clips has started, a press counts it read out (stage 2's rule)."""
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved();
+await utter();
+const out = { playing: audio.plays.slice(-1)[0], key: aloud.key };
+aloudPress({ type: 'pointerdown', target: node(['button', '.card']) }); await settle();
+out.saidReply = said().map(c => c.body.key);
+console.log(JSON.stringify(out));""")
+    assert r["playing"] == "blob:r1" and r["key"] == "t:2" and "t:2" not in r["saidReply"]
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved();
+await utter();
+audio.onended(); await settle();      // the reply ended: the new item's first own clip plays
+const out = { playing: audio.plays.slice(-1)[0] };
+aloudPress({ type: 'pointerdown', target: node(['button', '.card']) }); await settle();
+out.said = said().map(c => c.body.key);
+console.log(JSON.stringify(out));""")
+    assert r["playing"] == "blob:2a" and r["said"].count("t:2") == 1
+
+
+def test_a_detector_call_that_never_settles_is_a_detector_failure():
+    """F (review, Minor 4): one detector call is bounded; past it the sentence is said once and stage 2 goes on; the queue is
+    new for every session, so a stuck call never blocks the next one."""
+    assert "vadCallMs" in JS and "aloud.vadQ = Promise.resolve()" in _fn("aloudEnd")
+    r = _run(LISTEN + DRAWS + """
+ALOUD_EAR.vadCallMs = 60;
+await listening('t:1');
+vadStart = () => new Promise(() => {});      // the next start never settles
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'noise' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+await utter(); await sleep(ALOUD_EAR.echoTailMs + 200);
+const s = 'Listening could not start: the detector did not load.';
+const out = { state: aloud.state, mic: aloud.mic, live: liveTracks(), once: aloudBarHtml().split(s).length - 1 };
+await sleep(200); out.still = aloudBarHtml().split(s).length - 1;
+console.log(JSON.stringify(out));""")
+    assert r == {"state": "waiting", "mic": "failed", "live": 0, "once": 1, "still": 1}
+    r = _run(LISTEN + DRAWS + """
+ALOUD_EAR.vadCallMs = 100000;
+await listening('t:1');
+vadStart = () => new Promise(() => {});
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'noise' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+await utter(); await sleep(ALOUD_EAR.echoTailMs + 40);      // a start stuck in the first session's queue
+await aloudStop('stopped'); await settle();
+vadStart = null;
+await listening('t:1');
+console.log(JSON.stringify({ state: aloud.state, second: vads[1] && vads[1].listening }));""")
+    assert r == {"state": "listening", "second": True}
+
+
+def test_a_detector_made_after_a_close_is_destroyed():
+    """G (review, Minor 5): the warm-up throws after the session closed: the detector it made is destroyed, nothing is said."""
+    r = _run(LISTEN + """
+audio.play = function () { this.plays.push(this.src); return Promise.resolve(); };      // the element stays paused: the warm-up runs
+vadStart = async v => { await aloudStop('stopped'); throw new Error('the worklet did not load'); };
+aloud.info = { ready: true, listen: true }; rp.view = item('t:1'); rp.drawn = 't:1';
+await aloudStart(); await settle(); await settle();
+console.log(JSON.stringify({ made: vads.length, destroyed: vads.every(v => v.destroyed), state: aloud.state, note: aloud.note, live: tracks.filter(t => t.readyState === 'live').length }));""")
+    assert r == {"made": 1, "destroyed": True, "state": "off", "note": "", "live": 0}
+
+
+def test_the_detectors_script_is_loaded_only_by_the_microphones_open():
+    """H (review, Minor 8)."""
+    names = re.findall(r"\n  (?:async )?function (\w+)\(", JS)
+    callers = {n for n in names if n != "aloudVadScript" and "aloudVadScript(" in _fn(n)}
+    assert callers == {"aloudMicOpen"}
+    assert JS.count("aloudVadScript(") == 2      # its definition and the one call
