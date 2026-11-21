@@ -503,6 +503,9 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     # Review aloud's session (part 2, task 6): its fixed sentences and the one that says it is off.
     from factotum.aloud import session
     texts += list(session.SAID.values()) + [session.OFF]
+    # Review aloud's turns (part 3, task 7): what a spoken, typed or tapped answer is told back.
+    from factotum.aloud import turns
+    texts += list(turns.SAID.values())
     for t in texts:
         assert not re.search(r"\bblocked\b|\bdependenc", t, re.I), t[:120]
 

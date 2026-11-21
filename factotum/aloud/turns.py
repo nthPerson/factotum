@@ -1,0 +1,423 @@
+"""One turn of Review aloud's listening (design 2026-11-20-review-aloud §6.1, §6.2, §7.1): what the owner said (heard by
+the ear), typed, or tapped as a yes / no, matched in Python (`match.match`, no Claude run), acted on through the review
+tools' own functions (`review_mcp`) as the owner's word (origin `said`, driver `aloud`), and answered with the server's
+own sentences, the pending question and the record of the turn (`session.close_turn`).
+
+The route opens the turn (`session.open_turn`, which gives `presses`) and hands it here. `take` never touches the API's
+shared connection: it opens a reader and a writer per write of its own (`db.connect`) and closes every one. Every write a
+review tool makes runs `session.guard` right after its BEGIN IMMEDIATE (`Context.guard`), so a turn the owner has tapped
+past (a press, a newer turn, the screen on another item, the session over) is dropped inside that very write, never by a
+check made before it. What the owner said is said back only inside “…”, cut to SAID_CAP words; every other word of a
+reply is a fixed sentence here, in `session.SAID` or the tool's own answer."""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import re
+import sqlite3
+import time
+from datetime import date
+
+from .. import mcp_server, review_mcp, review_pass, tray
+from ..db import connect
+from ..speech import Heard
+from . import match as matcher, session
+
+LOW_LOGPROB = -1.0           # under it a close is asked first ("Did you say …?"); clean one-word clips measured -0.45 to -0.99 (speech.md §4); stage 5 tunes it from aloud_turns
+HEARD_CAP = 300              # characters of what was heard, kept and shown
+SAID_CAP = 12                # words of what was heard, said back
+
+SAID = {
+    "not_understood": "I heard “{heard}”, which isn't an answer here. You can say {choices}, or tap.",
+    "not_understood_plain": "I heard “{heard}”, which isn't an answer here.",
+    "did_you_say": "Did you say “{heard}”?",
+    "heard_no": "Then nothing is staged. Say it again, or tap.",
+    "decide_no": "Nothing is staged for it.",
+    "apply_no": "Nothing was applied; everything staged stays in the tray.",
+    "nothing_asked": "Nothing is being asked right now.",
+    "lapsed": "That question has lapsed.",
+    "stopped": "Review aloud stopped. {staged}",
+}
+
+KINDS = ("decide", "apply", "heard")                       # a question's kinds (session.question does not check them)
+MATCH_KINDS = ("decide", "beside", "remind", "remind_unclear", "move", "continue", "repeat", "more", "undo", "apply", "status",
+               "pause", "stop", "yes", "no")
+_QUOTES = re.compile(r"[\"“”„‟«»]")
+_SPACES = re.compile(r"\s+")
+_ENDS = ".,!?;:…"
+
+
+def context(db: str, cfg: dict, *, guard, wake=None, today: date | None = None) -> mcp_server.Context:
+    """The review tools' context for one turn: a reader and a writer per write of the turn's own, the owner's word (source
+    `said`, driver `aloud`), the aloud session's own question row, and the caller reading the items aloud itself."""
+    return mcp_server.Context(connect(db), cfg, writer=lambda: connect(db), source="said", driver="aloud", apply_writes=True,
+                              confirm_key=session.CONFIRM_KEY, reads_out=False, guard=guard, wake=wake, today=today)
+
+
+def front_seen(conn, cfg: dict, today: date) -> str:
+    """What the View would draw in front now, in `session.front_of`'s format: "checkpoint:<key>", the item's key, the
+    pass's state (end, empty), or "none" (no live pass of Review's day, as the View is None then). The View's own plan
+    (`review_pass._read`), so a cursor the stored row has not caught up with (the item there gone, a group collapsed) is
+    where the screen has it. Reads only."""
+    row = review_pass.live(conn)
+    if row is None or row["day"] != today.isoformat():
+        return "none"
+    _, P = review_pass._read(conn, cfg, today, row)
+    cur = P.cursor if P.state in ("item", "checkpoint") else None
+    if cur and P.state == "checkpoint":
+        return f"checkpoint:{cur}"
+    if cur and P.state == "item":
+        return cur
+    return P.state or "none"
+
+
+def _item_key(front: str | None) -> str | None:
+    """The item a turn's front names, or None at a checkpoint, the end, an empty pass or none."""
+    if not isinstance(front, str) or not front or front in ("end", "empty", "none") or front.startswith("checkpoint:"):
+        return None
+    return front
+
+
+def _echo(words: str) -> str:
+    """The owner's words as said back: their own quote marks out, one line, at most SAID_CAP words, no end punctuation."""
+    s = _SPACES.sub(" ", _QUOTES.sub("", str(words or ""))).strip()
+    return " ".join(s.split(" ")[:SAID_CAP]).strip().rstrip(_ENDS).strip()
+
+
+def _say(s: str) -> str:
+    return review_mcp.speakable(s)
+
+
+def _last_guard(s) -> str:
+    """Every string a reply or a question carries, through `speakable` once more with a wide cap: the tools' and this
+    module's sentences are clean already (it changes nothing then); it makes a bug there harmless."""
+    return review_mcp.speakable(s, 10 * review_mcp.SPEAK_CAP)
+
+
+def _valid_question(q) -> dict | None:
+    """The stored question when it is one `take` can answer, else None."""
+    if not isinstance(q, dict) or q.get("kind") not in KINDS or type(q.get("seq")) is not int:
+        return None
+    if q["kind"] in ("decide", "apply") and not (isinstance(q.get("token"), str) and q["token"]):
+        return None
+    if q["kind"] == "decide" and not (isinstance(q.get("args"), dict) and isinstance(q["args"].get("ref"), str)):
+        return None
+    if q["kind"] == "heard" and _match_of(q.get("match")) is None:
+        return None
+    return q
+
+
+def _match_of(d) -> matcher.Match | None:
+    if not isinstance(d, dict) or d.get("kind") not in MATCH_KINDS:
+        return None
+    names = {f.name for f in dataclasses.fields(matcher.Match)}
+    if set(d) - names:
+        return None
+    try:
+        return matcher.Match(**d)
+    except TypeError:
+        return None
+
+
+def _what(m: matcher.Match) -> str:
+    if m.kind in ("decide", "beside"):
+        return m.option or m.kind
+    if m.kind == "move":
+        return m.move or m.kind
+    return m.kind
+
+
+def _risky(m: matcher.Match, e: dict | None) -> bool:
+    """A step that a mishearing must not stage at once: a close (done, drop, an accepted done or drop), a dismissal, or a
+    suggested answer that closes."""
+    if m.kind != "decide" or not e or not m.option:
+        return False
+    if m.option == "rec":
+        steps = list(((e.get("recommendation") or {}).get("steps")) or [])
+        return any(review_mcp._closes(e, s) for s in steps)
+    return review_mcp._closes(e, m.option) or m.option.partition(":")[0] == "dismiss"
+
+
+class _Out:
+    """What one turn answers and records."""
+
+    def __init__(self, words: str):
+        self.how, self.what = None, None
+        self.heard = (words or "")[:HEARD_CAP]
+        self.reply: list[str] = []
+        self.question = session.KEEP              # KEEP: the session's question left; None: cleared; a dict: asked
+        self.reread = self.pause = self.stop = False
+        self.applied = None
+
+    def set(self, how, what=None):
+        self.how, self.what = how, what
+
+
+def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: str, presses: int, by: str,
+         heard: Heard | None = None, text: str | None = None, answer: str | None = None, question_seq: int | None = None,
+         wake=None) -> dict:
+    """One turn: the words (a tapped `answer`, else `text`, else what the ear heard), the session's pending question, the
+    match, the act through the review tools (each write guarded by `session.guard`), the reply in the server's words and
+    the record (`session.close_turn`, on a writer of its own). Answers {how, what, heard, reply, question, reread, pause,
+    stop, applied, tray, pass}."""
+    if by not in session.BY:
+        raise ValueError(f"unknown by {str(by)[:20]!r}")
+    if answer is not None and answer not in ("yes", "no"):
+        raise ValueError("an answer is yes or no")
+    t0 = time.monotonic()
+    words = answer if answer is not None else text if text is not None else (heard.text if heard is not None else "")
+    words = words if isinstance(words, str) else ""
+    out = _Out(words)
+    key = _item_key(front)
+    scope = {"front": front}                                 # the front the guard holds a write to: None for a turn not about the item
+
+    def guard(w):
+        f = scope["front"]
+        session.guard(w, session_id, seq, presses, f, seen_front=lambda: front_seen(w, cfg, today))
+
+    ctx = None
+    try:
+        ctx = context(db, cfg, guard=guard, wake=wake, today=today)
+        reader = ctx.conn
+        try:
+            _turn(ctx, reader, cfg, today, out, words=words, key=key, front=front, by=by, heard=heard, answer=answer,
+                  question_seq=question_seq, session_id=session_id, scope=scope)
+        except session.Dropped as d:
+            out.reply, out.question = [], session.KEEP
+            out.set("dropped", d.why)
+        except session.NotLive:
+            out.reply, out.question = [], session.KEEP
+            out.set("dropped", "ended")
+        out.reply = [x for x in (_last_guard(s) for s in out.reply if isinstance(s, str)) if x]       # the last guard on what is said
+        if isinstance(out.question, dict):
+            out.question["ask"] = _last_guard(out.question.get("ask"))
+        act_ms = int((time.monotonic() - t0) * 1000)
+        _record(db, out, session_id, seq, presses, heard, act_ms)
+        q = out.question if isinstance(out.question, dict) else None
+        return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply,
+                "question": {"seq": seq, "ask": q.get("ask")} if q else None,
+                "reread": out.reread, "pause": out.pause, "stop": out.stop, "applied": out.applied,
+                "tray": tray.read(reader), "pass": review_pass.view(reader, cfg, today)}
+    finally:
+        if ctx is not None:
+            try:
+                ctx.conn.close()
+            except Exception:   # noqa: BLE001
+                pass
+
+
+def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: Heard | None, act_ms: int) -> None:
+    """The turn's row, and the session's question set, cleared or left, on a writer of its own. A question that cannot be
+    stored (a press came while it was being asked, or a newer turn) turns the outcome into dropped / pressed: nothing
+    said, nothing asked (an ask stages nothing, so nothing needs taking back)."""
+    w = connect(db)
+    try:
+        kw = dict(heard=out.heard or None, act_ms=act_ms)
+        if heard is not None:
+            kw.update(logprob=heard.logprob, speech_ms=heard.speech_ms, hear_ms=heard.ms)
+        stored = session.close_turn(w, session_id, seq, how=out.how, what=out.what, question=out.question, presses=presses, **kw)
+        if not stored:
+            session.close_turn(w, session_id, seq, how="dropped", what="pressed")
+            out.set("dropped", "pressed")
+            out.reply, out.question = [], session.KEEP
+        elif out.question is None:                           # cleared: its token goes with it, when this turn is still the newest
+            r = w.execute("SELECT turn_seq, question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+            if r is not None and r[0] == seq and r[1] is None:
+                w.execute("DELETE FROM settings WHERE key = ?", (session.CONFIRM_KEY,))
+        w.commit()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def _said_write(db_writer, guard):
+    """The `write` given to `session.said` for a typed turn: a writer of the turn's own, the guard run inside each of its
+    two writes before the commit, a rollback on any error."""
+    @contextlib.contextmanager
+    def write():
+        try:
+            yield
+            guard(db_writer)
+            db_writer.commit()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                db_writer.rollback()
+            raise
+    return write
+
+
+def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, answer, question_seq, session_id, scope) -> None:
+    norm = matcher.normalise(words)
+    if not norm:
+        out.set("noise")
+        return
+    q = _valid_question(session.question(reader, session_id))
+    if answer is not None and (q is None or question_seq != q["seq"]):
+        out.set("dropped", "lapsed")
+        out.reply = [SAID["lapsed"]]
+        return
+    if by == "typed" and key is not None:                    # a typed line is about the item on the screen: it counts as read
+        w = ctx.writer()
+        try:
+            session.said(w, cfg, today, session_id, key, write=_said_write(w, ctx.guard))
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+    e = review_pass.entry(reader, cfg, today, key) if key else None
+    state = "checkpoint" if isinstance(front, str) and front.startswith("checkpoint:") else ("item" if key else (front or "none"))
+    options = (e.get("spoken") or {}).get("options") if e else None
+    m = matcher.match(words, options=options, state=state, question=q is not None, today=today, now=review_mcp._local_now(cfg))
+    if m is None:
+        if norm in matcher.SOFT:                             # "ok", "right" with nothing asked: noise, never "not understood"
+            out.set("noise")
+            return
+        out.set("not_understood")
+        out.question = None
+        choices = review_mcp._choices(e) if e else ""
+        heard_back = _echo(words)
+        out.reply = [_say(SAID["not_understood"].format(heard=heard_back, choices=choices) if choices
+                          else SAID["not_understood_plain"].format(heard=heard_back))]
+        return
+    if q is not None and m.kind in ("yes", "no"):
+        out.set("answered", m.kind)
+        out.question = None
+        if q["kind"] in ("decide", "heard") and q.get("front") not in (None, front):
+            out.set("dropped", "lapsed")                     # asked about another item than the one on the screen now
+            out.reply = [SAID["lapsed"]]
+            return
+        if m.kind == "no":
+            out.reply = [SAID[{"decide": "decide_no", "apply": "apply_no", "heard": "heard_no"}[q["kind"]]]]
+            return
+        if q["kind"] == "decide":
+            scope["front"] = front
+            args = {k: v for k, v in q["args"].items() if k != "confirm"}
+            _answer(out, _tool(review_mcp.decide, ctx, dict(args, confirm=q["token"])), front, args=args, kind="decide")
+        elif q["kind"] == "apply":
+            scope["front"] = None
+            _answer(out, _tool(review_mcp.apply, ctx, {"confirm": q["token"]}), front, args={}, kind="apply")
+        else:
+            _act(ctx, reader, cfg, out, _match_of(q["match"]), key=key, front=front, e=e, scope=scope)
+        if out.how != "dropped":
+            out.how = "answered"
+        return
+    out.question = None                                      # any other match clears a question and goes on
+    if by == "voice" and heard is not None and heard.logprob is not None and heard.logprob < LOW_LOGPROB and _risky(m, e):
+        out.set("asked", _what(m))
+        out.question = {"kind": "heard", "match": dataclasses.asdict(m), "front": front, "ask": _say(SAID["did_you_say"].format(heard=_echo(m.words)))}
+        out.reply = [out.question["ask"]]
+        return
+    out.set("matched", _what(m))
+    _act(ctx, reader, cfg, out, m, key=key, front=front, e=e, scope=scope)
+
+
+def _tool(fn, ctx, args):
+    """A review tool as mcp_server runs it (`review_mcp.guarded`): its answer, or the ToolError's sentence as {"error"}.
+    `session.Dropped` from the guard propagates."""
+    try:
+        return review_mcp.guarded(fn)(ctx, args)
+    except mcp_server.ToolError as x:
+        return {"error": str(x)}
+
+
+def _answer(out: _Out, res: dict, front, *, args: dict, kind: str) -> None:
+    """The reply from a tool's answer (`elsewhere` is never said: the screen is this page)."""
+    if "error" in res:
+        out.reply = [res["error"]]
+        return
+    st = res.get("status")
+    if st == "confirm":
+        ask = res.get("ask") or ""
+        out.question = {"kind": "apply" if kind == "apply" else "decide", "args": args, "token": res.get("confirm"), "ask": ask, "front": front}
+        out.reply = [res.get("say"), ask]
+    elif st == "staged":
+        out.reply = [res.get("said"), res.get("replaced"), res.get("say")]
+    elif st in ("changed", "settled"):
+        out.reply = [res.get("say")]
+        out.reread = True
+    else:
+        out.reply = [res.get("say")]
+        if kind == "apply" and st == "applied" and res.get("batch_id") is not None:
+            out.applied = {"batch_id": res["batch_id"]}
+
+
+def _act(ctx, reader, cfg, out: _Out, m: matcher.Match, *, key, front, e, scope) -> None:
+    """Step 6: the match acted on, by kind."""
+    k = m.kind
+    scope["front"] = front
+    if k == "decide":
+        args = {"ref": key, "decision": m.option}
+        if m.day is not None:
+            args["day"] = m.day
+        _decide(ctx, out, args, key, front)
+    elif k == "beside":
+        _decide(ctx, out, {"ref": key, m.option: m.on}, key, front)
+    elif k == "remind":
+        _decide(ctx, out, {"ref": key, "remind_at": m.at}, key, front)
+    elif k == "remind_unclear":
+        out.reply = [review_mcp.SAID["bad_remind"]]
+    elif k == "move":
+        frm = key or (front[len("checkpoint:"):] if isinstance(front, str) and front.startswith("checkpoint:") else front)
+        _answer(out, _tool(review_mcp.next_, ctx, {"move": m.move, "from": frm}), front, args={}, kind="move")
+    elif k == "continue":
+        _answer(out, _tool(review_mcp.next_, ctx, {"move": "continue"}), front, args={}, kind="move")
+    elif k == "repeat":
+        out.reread = True
+    elif k == "more":
+        _answer(out, _tool(review_mcp.more, ctx, {"ref": key, "what": "all"}), front, args={}, kind="more")
+    elif k == "undo":
+        scope["front"] = None
+        _answer(out, _tool(review_mcp.undo, ctx, {}), front, args={}, kind="undo")
+    elif k == "apply":
+        scope["front"] = None
+        _answer(out, _tool(review_mcp.apply, ctx, {}), front, args={}, kind="apply")
+    elif k == "status":
+        scope["front"] = None
+        _answer(out, _tool(review_mcp.status, ctx, {}), front, args={}, kind="status")
+    elif k == "pause":
+        out.reply = [session.SAID["paused"]]
+        out.pause = True
+    elif k == "stop":
+        staged = review_mcp._decisions(tray.summary(reader), staged=True) or review_mcp.SAID["nothing_staged"]
+        out.reply = [SAID["stopped"].format(staged=staged)]
+        out.stop = True
+    elif k == "yes":
+        choices = review_mcp._choices(e) if e else ""
+        out.reply = [review_mcp.SAID["no_rec"].format(choices=choices) if choices else SAID["nothing_asked"]]
+    elif k == "no":
+        out.reply = [SAID["nothing_asked"]]
+
+
+def _catch_up(ctx, cfg, today, key: str) -> None:
+    """When the stored cursor lags what the screen draws (the group in front collapsed to its one task, so the View has
+    that task in front while `session.front_of` still names the group), the pass is written where the View is (a `goto` the item on the
+    screen, by `aloud`: no step forward, its arrival stamped), inside one guarded write. Without it the tool would take
+    an item the owner has heard read out for one never in front, and ask "not looked at yet". Nothing is written when
+    the stored cursor is already there."""
+    if session.front_of(ctx.conn) == key:
+        return
+    try:
+        with review_mcp._tx(ctx) as w:
+            if session.front_of(w) == key or front_seen(w, cfg, today) != key:
+                return
+            row = review_pass.live(w)
+            if row is None:
+                return
+            try:
+                review_pass.move(w, cfg, today, row["id"], "goto", key=key, by=ctx.driver)
+            except (review_pass.Refused, review_pass.NoPass, review_pass.Ended):
+                w.rollback()
+    except sqlite3.OperationalError as x:        # busy: the decision that follows says so in its own words
+        if "locked" not in str(x) and "busy" not in str(x):
+            raise
+
+
+def _decide(ctx, out: _Out, args: dict, key, front) -> None:
+    if key is None:
+        out.reply = [review_mcp.SAID["not_in"]]
+        return
+    _catch_up(ctx, ctx.cfg, review_mcp._today(ctx), key)
+    _answer(out, _tool(review_mcp.decide, ctx, args), front, args=args, kind="decide")
