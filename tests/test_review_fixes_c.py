@@ -220,11 +220,14 @@ def _norm(name: str) -> str:
 def test_every_third_party_import_is_in_requirements_or_a_direct_dependency_of_one_there():
     """A distribution the code imports is named in requirements.txt, or is a direct requirement of one named
     there (pydantic and starlette are fastapi's own API, google-auth is google-auth-oauthlib's). Anything
-    further away is installed only by luck: `cryptography` came in through google-auth-oauthlib → google-auth."""
+    further away is installed only by luck: `cryptography` came in through google-auth-oauthlib → google-auth.
+    The speech worker is the one file left out: it runs under the speech environment's own Python (SETUP §23), and
+    `tests/test_speech_worker.py` holds its top to the standard library."""
     import ast
     import re
     import sys
     from importlib.metadata import packages_distributions, requires
+    from factotum.speech import WORKER
     named = {_norm(re.split(r"[\[<>=!~; ]", l.strip(), maxsplit=1)[0]) for l in (ROOT / "requirements.txt").read_text().splitlines()
              if l.strip() and not l.startswith("#")}
     direct = set(named)
@@ -235,6 +238,8 @@ def test_every_third_party_import_is_in_requirements_or_a_direct_dependency_of_o
     dists = packages_distributions()
     missing = {}
     for path in (ROOT / "factotum").rglob("*.py"):
+        if path.resolve() == WORKER.resolve():
+            continue
         for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             mods = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module] if isinstance(n, ast.ImportFrom) and n.level == 0 else []
             for m in mods:
