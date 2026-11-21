@@ -62,6 +62,13 @@ class Context:
                                              # change in Settings reaches a long-lived skill server; review 2026-11-20)
     wake: object = None                      # the scheduler's wake (the HTTP route sets it; None on stdio, where the next tick picks new tasks up):
                                              # called after a batch that created a task, so filing runs as after the page's Apply
+    guard: object = field(default=None, kw_only=True)          # called with the writer right after its BEGIN IMMEDIATE, inside every
+                                             # review tool's write (review_mcp._begin); it raises to refuse the write, which is rolled back
+                                             # (Review aloud, stage 3: a turn the owner has tapped past is dropped)
+    confirm_key: str = field(default="state.review.confirm", kw_only=True)    # the settings row of this context's one outstanding
+                                             # question (review_mcp._confirm_ask): an aloud session's never replaces a connector's
+    reads_out: bool = field(default=True, kw_only=True)        # the caller reads a tool's items aloud itself when False: the tools then
+                                             # record no `said` for the driver (the page's POST /api/aloud/said is the one record)
     tool_log: list = field(default_factory=list)
     _mail: object = field(default=None, repr=False)
     _accounts: dict | None = field(default=None, repr=False)

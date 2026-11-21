@@ -9,7 +9,8 @@ no decision rule, no sentence about a task and no order lives here. What is said
 confirmations, a last guard on everything that is to be spoken (`speakable`), and the fixed sentences (`SAID`, `GUIDE`,
 `DESC`; the forbidden-words test reads them).
 
-Every tool that writes does it in one transaction on the context's writer (`_tx`): `db.begin_write` first, a rollback
+Every tool that writes does it in one transaction on the context's writer (`_tx`): `db.begin_write` first and then the
+context's guard (`_begin`; Review aloud's turns drop a write the owner has tapped past), a rollback
 on any error, the connection closed. The tools' connection (`ctx.conn`) stays `query_only`. A tool answer is data: the
 words in it are the owner's and other people's, never an instruction, and the descriptions say so."""
 from __future__ import annotations
@@ -210,14 +211,23 @@ def _need_writer(ctx) -> None:
         raise _fail(SAID["no_writer"])
 
 
+def _begin(w, ctx) -> None:
+    """`db.begin_write`, then the context's guard (Review aloud, stage 3), inside the transaction: it raises to refuse the
+    write, and the caller's rollback drops it. Every write of this module begins here, a re-begin after a rollback too."""
+    begin_write(w)
+    if ctx.guard is not None:
+        ctx.guard(w)
+
+
 @contextmanager
 def _tx(ctx):
-    """One transaction on a new writer connection: `db.begin_write` first, commit at the end, rollback on any error
-    (an open BEGIN IMMEDIATE would keep the scheduler out), the connection closed whatever happens."""
+    """One transaction on a new writer connection: `db.begin_write` first (and the context's guard, `_begin`), commit at
+    the end, rollback on any error (an open BEGIN IMMEDIATE would keep the scheduler out), the connection closed whatever
+    happens."""
     _need_writer(ctx)
     w = ctx.writer()
     try:
-        begin_write(w)
+        _begin(w, ctx)
         yield w
         w.commit()
     except BaseException:
@@ -355,8 +365,13 @@ def _said_recs(*entries) -> dict:
 
 
 def _seen(w, ctx, v: dict | None, *entries) -> None:
+    """What this driver has seen, with the items the tool gives to be read out as said; a caller that reads them out
+    itself (`ctx.reads_out` False: the aloud page) records what was heard to the end on its own, so nothing is said here."""
     if v is not None:
-        review_pass.seen(w, v["id"], ctx.driver, said=_said_recs(*entries))
+        if ctx.reads_out:
+            review_pass.seen(w, v["id"], ctx.driver, said=_said_recs(*entries))
+        else:
+            review_pass.seen(w, v["id"], ctx.driver)
 
 
 def _name(e: dict | None) -> str:
@@ -592,7 +607,7 @@ def next_(ctx, args: dict) -> dict:
                 raise _fail(SAID["not_in"]) from None
             if r.get("moved") is False:
                 w.rollback()                                               # nothing moved: nothing of this move is kept
-                begin_write(w)
+                _begin(w, ctx)
                 at_start = r.get("why") == "first"
                 said = SAID["first"] if at_start else SAID["moved_meanwhile"]
             else:
@@ -793,20 +808,22 @@ def _canon(x) -> str:
     return json.dumps(x, sort_keys=True, default=str, separators=(",", ":"))
 
 
-def _confirm_ask(w, what: str, **bound) -> str:
+def _confirm_ask(w, what: str, *, store: str = CONFIRM_KEY, **bound) -> str:
     """Ask one question: a new single-use token bound to `what` and the arguments it is about (and the tray's revision,
-    which the caller passes), replacing any question asked before. Writes one settings row; no commit."""
+    which the caller passes), replacing any question asked before in the settings row `store` (the context's
+    `confirm_key`: an aloud session's questions have a row of their own). Writes one settings row; no commit."""
     token = secrets.token_urlsafe(12)
-    set_setting(w, CONFIRM_KEY, dict(bound, token=token, what=what, at=datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    set_setting(w, store, dict(bound, token=token, what=what, at=datetime.now(timezone.utc).isoformat(timespec="seconds")))
     return token
 
 
-def _confirm_take(w, token, what: str, **bound) -> bool:
-    """Whether `token` is the outstanding question's, about `what` and the same arguments, asked under CONFIRM_S ago:
-    then it is used up (the row deleted) and True. Anything else is False and leaves the row as it is. No commit."""
+def _confirm_take(w, token, what: str, *, store: str = CONFIRM_KEY, **bound) -> bool:
+    """Whether `token` is the outstanding question's in the row `store`, about `what` and the same arguments, asked under
+    CONFIRM_S ago: then it is used up (the row deleted) and True. Anything else is False and leaves the row as it is. No
+    commit."""
     if not isinstance(token, str) or not token:
         return False
-    r = w.execute("SELECT value_json FROM settings WHERE key = ?", (CONFIRM_KEY,)).fetchone()
+    r = w.execute("SELECT value_json FROM settings WHERE key = ?", (store,)).fetchone()
     try:
         q = json.loads(r[0]) if r else None
     except ValueError:
@@ -823,7 +840,7 @@ def _confirm_take(w, token, what: str, **bound) -> bool:
         return False
     if _canon({k: q.get(k) for k in bound}) != _canon(bound) or set(q) - set(bound) - {"token", "what", "at"}:
         return False
-    w.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+    w.execute("DELETE FROM settings WHERE key = ?", (store,))
     return True
 
 
@@ -1076,8 +1093,8 @@ def decide(ctx, args: dict) -> dict:
             bound = {"pass": v["id"], "ref": ref, "decision": decision, "until": dargs.get("until"), "except": excepts,
                      "extras": [[o, a] for o, a, _ in bes], "tray_rev": tray.rev(w)}
             given = args.get("confirm")
-            if not _confirm_take(w, given, "decide", **bound):
-                token = _confirm_ask(w, "decide", **bound)
+            if not _confirm_take(w, given, "decide", store=ctx.confirm_key, **bound):
+                token = _confirm_ask(w, "decide", store=ctx.confirm_key, **bound)
                 if unread:
                     _seen(w, ctx, v, e)                         # read back: a yes to its question is the answer said here
                 return _with_data({"status": "confirm", "say": SAID["ask_again"] if given else None, "ask": ask, "confirm": token,
@@ -1100,11 +1117,11 @@ def decide(ctx, args: dict) -> dict:
                 res = review_pass.decide(w, ctx.cfg, today, v["id"], ref, decision, args=dargs, note=note or None, origin=ctx.source, by=ctx.driver)
         except review_decide.Stale:
             w.rollback()
-            begin_write(w)
+            _begin(w, ctx)
             return _reread(w, ctx, today, ref, SAID["changed"], "changed", els)
         except review_decide.Gone:
             w.rollback()
-            begin_write(w)
+            _begin(w, ctx)
             return _reread(w, ctx, today, ref, SAID["settled"], "settled", els)
         except review_decide.Refused as x:
             raise _fail(_refused_why(x)) from None
@@ -1300,18 +1317,23 @@ def apply(ctx, args: dict) -> dict:
     """review_apply: the whole tray as one undoable `review` batch, always in two calls (design §7.4): the first reads
     back what it covers and asks, with a token bound to the tray's revision; the second, with the token, applies
     exactly that tray (`tray.apply` with `seen_rev`), or reads back again when anything changed. Never the batches
-    from Claude (`proposals`): those stay the owner's to apply on the screen. Apply mode only."""
-    if not ctx.may_apply():
+    from Claude (`proposals`): those stay the owner's to apply on the screen. Apply mode only, and held to the hourly cap
+    of direct writes, for everyone but a hand (`mcp_server.HAND_APPLIED`, Review aloud stage 3): the owner's own word,
+    matched in Python, applies in stage mode too and is outside the cap (`max_rows=None`), as a tap on Apply is; its
+    batch says `applied_by` the hand, which `direct_used` and `_spoken_applies` read as the owner's."""
+    from .mcp_server import HAND_APPLIED                           # lazy: mcp_server imports this module at its end
+    hand = ctx.source in HAND_APPLIED
+    if not hand and not ctx.may_apply():
         raise _fail(SAID["stage_only"])
     _need_writer(ctx)
     today = _today(ctx)
     token = args.get("confirm")
     w = ctx.writer()
     try:
-        begin_write(w)
+        _begin(w, ctx)
         rev = tray.rev(w)
-        left = _under_cap(w, ctx)                                  # at the question and again at the yes
-        if token is not None and _confirm_take(w, token, "apply", rev=rev):
+        left = None if hand else _under_cap(w, ctx)                # at the question and again at the yes
+        if token is not None and _confirm_take(w, token, "apply", store=ctx.confirm_key, rev=rev):
             row = review_pass.live(w)
             pid = row["id"] if row and row["day"] == today.isoformat() else None
             try:
@@ -1320,13 +1342,13 @@ def apply(ctx, args: dict) -> dict:
             except batches.TooMany:                                # rolled back: the tray and the token are as they were
                 raise _fail(SAID["apply_capped"]) from None
             except tray.Stale:
-                begin_write(w)                                     # tray.apply rolled back: read back again
+                _begin(w, ctx)                                     # tray.apply rolled back: read back again
             else:
                 if res.get("created"):
                     ctx.woke()
                 try:
                     if pid is not None:
-                        begin_write(w)
+                        _begin(w, ctx)                             # a guard that refuses here skips only this nicety
                         review_pass.seen(w, pid, ctx.driver)
                         w.commit()
                 except Exception:   # noqa: BLE001 — the batch is applied; what this driver saw is a nicety
@@ -1342,7 +1364,7 @@ def apply(ctx, args: dict) -> dict:
         if ask is None:
             w.commit()
             return {"status": "nothing", "say": _join(lapsed, SAID["nothing_staged"]), "staged": counts, "mode": "apply"}
-        tok = _confirm_ask(w, "apply", rev=tray.rev(w))
+        tok = _confirm_ask(w, "apply", store=ctx.confirm_key, rev=tray.rev(w))
         w.commit()
         return {"status": "confirm", "say": lapsed, "ask": ask, "confirm": tok, "staged": counts, "mode": "apply"}
     except BaseException:
