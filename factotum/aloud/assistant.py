@@ -56,7 +56,10 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing was staged.",
-        "staged": "Staged: {parts}.", "more_on_card": "There's more on the card."}
+        "staged": "Staged: {parts}.", "more_on_card": "There's more on the card.",
+        "why_missing": "The claude program is not installed on this machine, so Review aloud takes only short answers.",
+        "why_signed_out": "Claude is not signed in on this machine, so Review aloud takes only short answers."}
+UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # runner.unavailable_today's cause → its SAID sentence (GET /api/aloud)
 CLAIM_RE = re.compile(r"\bI(?:'ve| have)?\s+(?:now\s+)?(?:staged|changed|moved|set|updated|marked|added|renamed|put|dropped|kept|noted)\b")
 APPLIED_RE = re.compile(r"\bapplied\b", re.I)
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
@@ -340,13 +343,16 @@ class Assistant:
         t.thread.start()
         return r
 
-    def end(self, why: str) -> None:
-        """The process closed (stdin, then the group); a turn running on it is passed. Never raises."""
+    def end(self, why: str, keep: int | None = None) -> None:
+        """The process closed (stdin, then the group); a turn running on it is passed. `keep` (a start's new session): the
+        process and a turn of that session are left alone, so an end that runs late never takes the new session's. Never raises."""
         try:
             with self._lock:
+                if keep is not None and self._proc_sid == keep:
+                    return
                 k, self._proc, self._proc_sid = self._proc, None, None
                 running = self._running
-            if running is not None and running.thread is not None and running.thread.is_alive():
+            if running is not None and running.sid != keep and running.thread is not None and running.thread.is_alive():
                 running.reply._set(passed=True)
                 if k is not None:
                     k.kill()
@@ -354,6 +360,39 @@ class Assistant:
                 k.close(wait_s=2)
         except Exception as e:                                   # noqa: BLE001: end never raises
             print(f"factotum: Review aloud's assistant did not end cleanly ({why}): {e}", file=sys.stderr)
+
+    def drop(self, session_id: int, seq: int) -> None:
+        """The open Claude turn `seq` of `session_id` is one the owner has pressed past and a new sentence is waiting (the say
+        route, Ruling 16): the session's process is killed first (so nothing of the old turn can write under the new one),
+        the turn running here is marked passed and done (its poll lets it go; its thread still records it), then the Claude
+        turn is closed on the session row, only while it is still `seq`'s. Bounded: the kill and reap (KEPT_KILL_WAIT_S +
+        KEPT_JOIN_S, 3 s) and one short write on a connection of its own; never waits for the turn's thread. Never raises."""
+        try:
+            with self._lock:
+                k = self._proc if self._proc_sid == session_id else None
+                if k is not None:
+                    self._proc, self._proc_sid = None, None
+                running = self._running
+            if running is not None and running.sid == session_id:
+                running.reply._set(passed=True, done=True)
+            if k is not None:
+                k.kill()
+        except Exception as e:                                   # noqa: BLE001: drop never raises
+            print(f"factotum: Review aloud's assistant did not drop turn {seq}: {e}", file=sys.stderr)
+        w = None
+        try:
+            w = connect(self.db)
+            session.close_claude(w, session_id, seq)
+            w.commit()
+        except Exception as e:                                   # noqa: BLE001: the say then answers busy; the watch closes a leftover
+            print(f"factotum: Review aloud's turn {seq} could not be closed: {e}", file=sys.stderr)
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.rollback()
+        finally:
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.close()
 
     # --- the watchdog ---------------------------------------------------------------------------------------------
 

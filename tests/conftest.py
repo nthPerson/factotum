@@ -39,6 +39,23 @@ def _no_real_speech(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(speech, "HOME", str(tmp_path_factory.mktemp("speech-home")))
 
 
+@pytest.fixture(autouse=True)
+def _no_real_claude(monkeypatch):
+    """Review aloud's assistant (stage 4) is made by the API on a sentence's first need, and sentences are on when absent:
+    a test that forgets to put its own in `app.state.assistant` must never start the real `claude`. An Assistant made with
+    the real Popen gets one that refuses, as a machine with no `claude` program would (it answers "missing")."""
+    import subprocess
+    from factotum.aloud import assistant as A
+    real = A.Assistant.__init__
+
+    def refuse(cmd, **kw):
+        raise FileNotFoundError("the suite never runs claude")
+
+    def init(self, *a, popen_=subprocess.Popen, **kw):
+        real(self, *a, popen_=refuse if popen_ is subprocess.Popen else popen_, **kw)
+    monkeypatch.setattr(A.Assistant, "__init__", init)
+
+
 @pytest.fixture
 def cfg():
     return C.load(FIXTURE)

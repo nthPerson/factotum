@@ -106,7 +106,7 @@ def on(cfg, tmp_path, voices, monkeypatch):
     yield make
 
 
-KEYS = {"turn", "reply", "question", "reread", "pause", "stop", "applied", "tray", "pass"}
+KEYS = {"turn", "reply", "question", "reread", "pause", "stop", "applied", "tray", "pass", "claude"}     # claude: stage 4 (a sentence handed off), null otherwise
 
 
 def _say(client, sid, seq, front, **what):

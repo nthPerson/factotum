@@ -429,6 +429,28 @@ def test_a_busy_process_is_replaced(a, world_of, monkeypatch):
     assert texts(r2)[0] == "Fresh answer." and 0.25 < time.monotonic() - t0 < 5 and len(w.fake.procs) == 2
 
 
+def test_drop_ends_a_hung_turn_at_once_and_closes_it(a, world_of):
+    """Ruling 16 (task 8): the say route drops an open Claude turn the owner has pressed past: the process killed first, the
+    running turn passed and done at once, the Claude turn closed on the row; bounded by the kill and reap (3 s), never by
+    the turn's thread or its 60 s deadline."""
+    w = world_of([[{"delta": "Still thinking. "}, {"hang": True}]])
+    r, seq, _ = w.say("a long one", wait=False)
+    assert [s["text"] for s in r.wait(0, 3)["sentences"]] == ["Still thinking."] and w.claude_seq() == seq
+    proc = w.fake.procs[0]
+    t0 = time.monotonic()
+    w.asst.drop(a.sid, seq)
+    assert time.monotonic() - t0 < runner.KEPT_KILL_WAIT_S + runner.KEPT_JOIN_S
+    assert r.passed and r.done and proc.returncode is not None and w.claude_seq() is None
+    end = time.monotonic() + 5                                  # the turn's own thread still records it, as passed
+    while w.a.turn_row(seq)["what"] is None and time.monotonic() < end:
+        time.sleep(0.05)
+    assert texts(r) == ["Still thinking."] and w.a.turn_row(seq)["what"] == "passed"
+    w.asst.drop(a.sid, seq)                                     # harmless twice, and with no process
+    seq2, presses2, front2 = w.open()                           # another Claude turn is not closed by the old seq's drop
+    w.asst.drop(a.sid, seq)
+    assert w.claude_seq() == seq2
+
+
 def test_the_session_budget(a, world_of):
     w = world_of([])
     c = a.conn()
