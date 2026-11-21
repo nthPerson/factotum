@@ -201,6 +201,10 @@ CREATE TABLE IF NOT EXISTS aloud_sessions (        -- one Review aloud session (
   ended_at TEXT, end_why TEXT                      -- stopped | left | closed | idle | taken_over | restart
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_aloud_live ON aloud_sessions((ended_at IS NULL)) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS aloud_read (            -- the items a Review aloud session read out, so items_read counts each once per session
+  session_id INTEGER NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY (session_id, key)
+);
 """
 
 TASK_FIELDS = [

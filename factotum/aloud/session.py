@@ -128,16 +128,17 @@ def said(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, key:
     """The page read `key` out (heard to the end, or cut short by a press on that card). Touches the session (NotLive
     when it is not live), then, when the live pass of `today` holds the key, records it for the driver `aloud` with the
     suggested answer it carries (`review_mcp._said_recs`, as the review tools record theirs) and counts it in
-    `items_read`: True. False, with nothing recorded, when the pass does not hold it. An item already in the driver's
-    record of this pass is recorded again (its answer as it is now) but not counted twice."""
+    `items_read` once per session (`aloud_read`): True. False, with nothing recorded, when the pass does not hold it. An
+    item this session read already is recorded for the driver again (its answer as it is now) but not counted twice."""
     touch(conn, session_id)
     e = review_pass.entry(conn, cfg, today, key)
     if e is None:
         return False
     p = review_pass.live(conn)
-    known = key in review_pass.said_by(p, "aloud")
     review_pass.seen(conn, p["id"], "aloud", said=review_mcp._said_recs(e))
-    if not known:
+    first = conn.execute("INSERT OR IGNORE INTO aloud_read (session_id, key, at) VALUES (?, ?, ?)",
+                         (session_id, key, now_iso())).rowcount == 1
+    if first:
         conn.execute("UPDATE aloud_sessions SET items_read = items_read + 1 WHERE id = ?", (session_id,))
     return True
 

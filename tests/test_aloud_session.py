@@ -188,6 +188,13 @@ def test_said_records_the_item_for_the_aloud_driver_with_its_suggested_answer(co
     assert P.said_by(P.live(conn), "connector") == {}           # the aloud driver's record only
 
 
+def _read_rows(c, sid=None) -> list[tuple[int, str]]:
+    sql, args = "SELECT session_id, key FROM aloud_read", ()
+    if sid is not None:
+        sql, args = sql + " WHERE session_id = ?", (sid,)
+    return [(r[0], r[1]) for r in c.execute(sql + " ORDER BY session_id, key", args)]
+
+
 def test_said_twice_for_one_item_counts_it_once(conn, cfg, world):
     s, _ = _start(conn, "Desk")
     assert S.said(conn, cfg, D, s["id"], "t:2") is True
@@ -196,6 +203,44 @@ def test_said_twice_for_one_item_counts_it_once(conn, cfg, world):
     conn.commit()
     assert _row(conn, s["id"])["items_read"] == 2
     assert list(P.said_by(P.live(conn), "aloud")) == ["t:2", "t:3"]
+    assert _read_rows(conn, s["id"]) == [(s["id"], "t:2"), (s["id"], "t:3")]
+
+
+def test_one_session_counts_each_item_once_however_long_the_pass(conn, cfg):
+    """The pass's said record keeps the newest SAID_KEPT (40); the count is the session's own (review of task 6)."""
+    for i in range(1, 46):
+        mk(conn, i)
+    v = P.begin_or_resume(conn, cfg, D, by="page · Desk")
+    conn.commit()
+    keys = [r["key"] for r in v["list"]]
+    assert len(keys) == 45 and P.SAID_KEPT < 45
+    s, _ = _start(conn, "Desk")
+    for k in keys:
+        assert S.said(conn, cfg, D, s["id"], k) is True
+    conn.commit()
+    assert keys[0] not in P.said_by(P.live(conn), "aloud")        # dropped from the pass's record
+    assert S.said(conn, cfg, D, s["id"], keys[0]) is True
+    conn.commit()
+    assert _row(conn, s["id"])["items_read"] == 45
+    assert keys[0] in P.said_by(P.live(conn), "aloud")            # recorded again, its answer as it is now
+
+
+def test_a_session_that_takes_over_counts_what_it_reads_itself(conn, cfg, world):
+    a, _ = _start(conn, "Desk")
+    assert S.said(conn, cfg, D, a["id"], "t:1") is True
+    conn.commit()
+    b, _ = _start(conn, "iPhone")
+    assert S.said(conn, cfg, D, b["id"], "t:1") is True
+    conn.commit()
+    assert _row(conn, b["id"])["items_read"] == 1 and _row(conn, a["id"])["items_read"] == 1
+    assert _read_rows(conn) == [(a["id"], "t:1"), (b["id"], "t:1")]
+
+
+def test_a_key_the_pass_does_not_hold_adds_no_read_row(conn, cfg, world):
+    s, _ = _start(conn, "Desk")
+    assert S.said(conn, cfg, D, s["id"], "t:99999") is False
+    conn.commit()
+    assert _read_rows(conn) == [] and _row(conn, s["id"])["items_read"] == 0
 
 
 def test_said_on_another_day_records_nothing(conn, cfg, world):
