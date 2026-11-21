@@ -1354,7 +1354,7 @@ def test_a_press_clears_claudes_mark(a, cfg):
 
 def test_claudes_mark_has_an_age(a):
     a.read_out("t:1")
-    _stamp(a, "t:1", 121)
+    _stamp(a, "t:1", 151)
     assert _asked(a) is None
     out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
     assert out["sentence"] is False and out["what"] == "rec" and decisions(a) == {1: "keep"}
@@ -1373,7 +1373,7 @@ def test_a_noise_turn_keeps_the_mark_only_while_fresh(a):
     _stamp(a, "t:1", 100)
     assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
     assert _asked(a) == "t:1"
-    _stamp(a, "t:1", 121)
+    _stamp(a, "t:1", 151)
     assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
     assert _asked(a) is None
     out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)

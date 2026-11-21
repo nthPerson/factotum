@@ -1,0 +1,170 @@
+"""What Review aloud's own records say: `python -m factotum aloud-report`. Reads `aloud_turns`, `aloud_sessions` and `runs`;
+never audio (none is kept), and heard text only for turns that were not answers. `prune` is the nightly deletion of old turn
+records (the scheduler's expire job). Pure over a connection; `prune` is the only writer and the caller commits."""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timedelta, timezone
+
+from .. import usage
+
+KEEP_DAYS = 90                       # file-only review.aloud.turns_keep_days; 0 = never pruned
+KEEP_MIN = 31                        # Usage looks back at most 30 days: nothing it counts is pruned
+SHOWN = 20                           # sessions listed, newest first
+UNMATCHED = ("not_understood", "noise", "claude")   # turns whose heard text is printed (never what = "echo")
+HEARD_SHOWN = 40
+
+
+def keep_days(cfg) -> int:
+    """The configured days: an int in [KEEP_MIN, 3650], or 0 (never pruned); anything else is KEEP_DAYS."""
+    node = cfg
+    for part in ("review", "aloud", "turns_keep_days"):
+        node = node.get(part) if isinstance(node, dict) else None
+    if type(node) is not int:
+        return KEEP_DAYS
+    return node if node == 0 or KEEP_MIN <= node <= 3650 else KEEP_DAYS
+
+
+def pct(values: list, p: float):
+    """Nearest-rank percentile; None for an empty list."""
+    if not values:
+        return None
+    v = sorted(values)
+    return v[max(1, math.ceil(p / 100 * len(v))) - 1]
+
+
+def _now(now):
+    return now or datetime.now(timezone.utc)
+
+
+def _iso(dt) -> str:
+    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _spread(values: list) -> dict:
+    vals = [v for v in values if v is not None]
+    return {"n": len(vals), "median": pct(vals, 50), "p90": pct(vals, 90)}
+
+
+def _lp(values: list) -> dict:
+    vals = [v for v in values if v is not None]
+    return {"n": len(vals), "min": min(vals) if vals else None, "p10": pct(vals, 10), "median": pct(vals, 50)}
+
+
+def _stats(turns: list) -> dict:
+    n = len(turns)
+
+    def count(key):
+        out: dict = {}
+        for t in turns:
+            out[t[key]] = out.get(t[key], 0) + 1
+        return out
+
+    def rate(k):
+        return round(k / n, 3) if n else 0.0
+
+    matched = [t for t in turns if t["how"] == "matched"]
+    voice = [t for t in matched if t["by"] == "voice"]
+    what: dict = {}
+    for t in matched:
+        what[t["what"]] = what.get(t["what"], 0) + 1
+    ms = sorted(t["speech_ms"] for t in voice if t["speech_ms"] is not None)
+    return {
+        "turns": n,
+        "by": {k: sum(1 for t in turns if t["by"] == k) for k in ("voice", "typed", "tap")},
+        "how": count("how"), "what": what,
+        "rates": {
+            "noise": rate(sum(1 for t in turns if t["how"] == "noise" and t["what"] != "echo")),
+            "echo": rate(sum(1 for t in turns if t["how"] == "noise" and t["what"] == "echo")),
+            "late": rate(sum(1 for t in turns if t["what"] == "late")),
+            "dropped": rate(sum(1 for t in turns if t["how"] == "dropped")),
+            "heard_not_answer": rate(sum(1 for t in turns if t["how"] == "not_understood")),
+            "asked_again": rate(sum(1 for t in turns if t["how"] == "asked" and t["what"] == "again")),
+            "claude": rate(sum(1 for t in turns if t["how"] == "claude")),
+        },
+        "logprob": {"yes_no": _lp([t["logprob"] for t in voice if t["what"] in ("yes", "no")]),
+                    "closes": _lp([t["logprob"] for t in voice if t["what"] in ("done", "drop")])},
+        "speech_ms_matched": {"shortest": ms[:5], "median": pct(ms, 50)},
+        "ms": {"hear_ms": _spread([t["hear_ms"] for t in turns]), "act_ms": _spread([t["act_ms"] for t in turns]),
+               "first_ms": _spread([t["first_ms"] for t in turns]), "claude_ms": _spread([t["claude_ms"] for t in turns])},
+    }
+
+
+def report(conn, *, days: int | None = 30, session: int | None = None, now=None) -> dict:
+    now = _now(now)
+    since = _iso(now - timedelta(days=days)) if days else None
+    cols = "session_id, seq, at, by, heard, how, what, logprob, speech_ms, hear_ms, act_ms, first_ms, claude_ms"
+    if session is not None:
+        turns = [dict(r) for r in conn.execute(f"SELECT {cols} FROM aloud_turns WHERE session_id = ? ORDER BY at, seq", (session,))]
+        srows = [dict(r) for r in conn.execute("SELECT * FROM aloud_sessions WHERE id = ?", (session,))]
+    else:
+        turns = [dict(r) for r in conn.execute(f"SELECT {cols} FROM aloud_turns WHERE (? IS NULL OR at >= ?) ORDER BY at, seq", (since, since))]
+        srows = [dict(r) for r in conn.execute("SELECT * FROM aloud_sessions WHERE (? IS NULL OR started_at >= ?) ORDER BY started_at DESC, id DESC", (since, since))]
+    total_sessions = len(srows)
+    srows = srows[:SHOWN]
+    by_session: dict = {}
+    for t in turns:
+        by_session.setdefault(t["session_id"], []).append(t)
+    ids = [s["id"] for s in srows]
+    spent: dict = {}
+    if ids:
+        ph = ",".join("?" * len(ids))
+        for r in conn.execute(f"SELECT session, cost_usd FROM runs WHERE kind = 'aloud-turn' AND {usage.COUNTS} AND session IN ({ph})", [str(i) for i in ids]):
+            s = spent.setdefault(int(r["session"]), {"cost": 0.0, "unknown": 0})
+            if r["cost_usd"] is None:
+                s["unknown"] += 1
+            else:
+                s["cost"] += r["cost_usd"]
+    sessions = []
+    for s in srows:
+        c = spent.get(s["id"], {"cost": 0.0, "unknown": 0})
+        sessions.append({**_stats(by_session.get(s["id"], [])), "id": s["id"], "started_at": s["started_at"], "device": s["device"],
+                         "end_why": s["end_why"], "items_read": s["items_read"], "cost_usd": round(c["cost"], 4), "cost_unknown": c["unknown"]})
+    heard = [{"session": t["session_id"], "seq": t["seq"], "how": t["how"], "what": t["what"], "heard": t["heard"]}
+             for t in reversed(turns) if t["how"] in UNMATCHED and t["what"] != "echo" and t["heard"]][:HEARD_SHOWN]
+    return {"window": {"days": days, "since": since, "session": session, "sessions": total_sessions, "shown": len(sessions)},
+            "overall": _stats(turns), "sessions": sessions, "heard": heard}
+
+
+def _ms(d: dict) -> str:
+    return f"n={d['n']} median {d['median']} p90 {d['p90']}"
+
+
+def _block(s: dict, label: str) -> list[str]:
+    r = s["rates"]
+    out = [f"{label}: {s['turns']} turns (voice {s['by']['voice']}, typed {s['by']['typed']}, tap {s['by']['tap']})",
+           "  how: " + (", ".join(f"{k} {v}" for k, v in sorted(s["how"].items())) or "none"),
+           "  matched: " + (", ".join(f"{k} {v}" for k, v in sorted(s["what"].items(), key=lambda kv: str(kv[0]))) or "none"),
+           "  rates: " + ", ".join(f"{k} {v:.3f}" for k, v in r.items())]
+    for k, d in s["logprob"].items():
+        out.append(f"  logprob {k}: n={d['n']} min {d['min']} p10 {d['p10']} median {d['median']}")
+    sm = s["speech_ms_matched"]
+    out.append(f"  speech ms of matched voice turns: shortest {sm['shortest']} median {sm['median']}")
+    out.append("  ms: " + "; ".join(f"{k} {_ms(v)}" for k, v in s["ms"].items()))
+    return out
+
+
+def text(rep: dict) -> str:
+    w = rep["window"]
+    span = f"session {w['session']}" if w["session"] is not None else (f"the last {w['days']} days" if w["days"] else "all time")
+    lines = [f"Review aloud, {span}: {w['sessions']} sessions (dollar figures are what the runs would cost at API prices, not a bill)"]
+    lines += _block(rep["overall"], "Overall")
+    if rep["sessions"]:
+        lines.append(f"Sessions, newest first (showing {len(rep['sessions'])} of {w['sessions']}):")
+    for s in rep["sessions"]:
+        plus = "+" if s["cost_unknown"] else ""
+        lines.append(f"- session {s['id']} {s['started_at']} device {s['device'] or '-'} ended {s['end_why'] or 'live'}; "
+                     f"{s['turns']} turns, {s['items_read']} items read, ${s['cost_usd']:.2f}{plus}")
+        lines += ["  " + x for x in _block(s, "turns")[1:]]
+    if rep["heard"]:
+        lines.append("Heard, not an answer (newest first):")
+        for h in rep["heard"]:
+            lines.append(f"- session {h['session']} #{h['seq']} {h['how']}/{h['what'] or '-'}: {h['heard']}")
+    return "\n".join(lines)
+
+
+def prune(conn, days: int, now=None) -> int:
+    """Delete the turn records of ENDED sessions older than `days`; the caller commits."""
+    cut = _iso(_now(now) - timedelta(days=days))
+    cur = conn.execute("DELETE FROM aloud_turns WHERE at < ? AND session_id IN (SELECT id FROM aloud_sessions WHERE ended_at IS NOT NULL)", (cut,))
+    return cur.rowcount

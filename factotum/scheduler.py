@@ -182,15 +182,19 @@ class Scheduler:
         return relations.annotate(self.conn, rows(self.conn, "SELECT * FROM tasks WHERE status = 'open'"))
 
     def _expire(self, ecfg: dict, today: date) -> str | None:
+        from .aloud import report
+        keep = report.keep_days(ecfg)
+        pruned = report.prune(self.conn, keep) if keep else 0
+        pruned_part = f"aloud turns pruned {pruned}" if pruned > 0 else None
         due = lifecycle.expire(self._open(), today, ecfg)
         if not due:
-            return None
+            return pruned_part
         batches.apply(self.conn, [{"task_id": tid, "op": "fade" if st == "faded" else "lapse"} for tid, st, _ in due], "automation", today)
         faded = [tid for tid, st, _ in due if st == "faded"]
         lapsed = [tid for tid, st, _ in due if st == "lapsed"]
         parts = [f"faded {len(faded)}: " + " ".join(f"Task-{t}" for t in faded)] if faded else []
         parts += [f"lapsed {len(lapsed)}: " + " ".join(f"Task-{t}" for t in lapsed)] if lapsed else []
-        return "; ".join(parts)
+        return "; ".join(parts + ([pruned_part] if pruned_part else []))
 
     def _review_push(self, ecfg: dict, today: date, st: dict) -> str | None:
         if st.get("state.last_review_at") == today.isoformat():

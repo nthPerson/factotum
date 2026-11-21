@@ -245,6 +245,7 @@ review:                         # spoken Review (design §6.12). Settings → Re
     enabled: false              # Settings → Review and lifecycle. Review aloud: the page reads each item in a synthetic voice. Needs the speech environment below (docs/SETUP.md §23); off until you tick it
     listen: true                # Settings → Review and lifecycle. With Review aloud on, the page also hears short spoken answers whenever it is not speaking (needs the listening model, docs/SETUP.md §23). Free; off keeps Review aloud read-only
     sentences: true             # Settings → Review and lifecycle. On = anything longer than a short answer goes to one Claude process kept open for the session (about a cent a sentence at API prices, five cents for a session's first; Log → Usage); off = only short answers are taken
+    turns_keep_days: 90         # file only. Review aloud's turn records older than this many days are deleted at night (at least 31, so Log → Usage keeps its 30 days; 0 = never)
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)

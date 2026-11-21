@@ -57,6 +57,28 @@ def _not_migrated(conn) -> str | None:
     return f"it has no {', '.join(missing[:4])}" if missing else None
 
 
+def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
+    """Review aloud's report. Reads only, like `links-check`: never `init_db`, so safe against a database the old service holds."""
+    import json
+    from .aloud import report
+    C.load()
+    path = C.db_path()
+    if not path.exists():
+        print(f"no database at {path}; nothing to report")
+        return 0
+    conn = _open_reading(path)
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"aloud-report reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
+            return 1
+        rep = report.report(conn, days=days or None, session=session)
+        print(json.dumps(rep, indent=2, default=str) if as_json else report.text(rep))
+    finally:
+        conn.close()
+    return 0
+
+
 def _links_check() -> int:
     """What the link detectors would suggest now. Reads only: the database is opened like `effective`'s, never
     migrated, so it is safe to run from a new checkout while the old service is still up."""
@@ -318,6 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("sweep", help="run one sweep now")
     p.add_argument("which", choices=["mail", "canvas", "calendar", "slack", "links"])
     sub.add_parser("links-check", help="what the link detectors would suggest now; read-only")
+    p = sub.add_parser("aloud-report", help="what Review aloud's records say (turns, rates, timings, cost); read-only, never migrates")
+    p.add_argument("--days", type=int, default=30)
+    p.add_argument("--session", type=int)
+    p.add_argument("--json", action="store_true")
     sub.add_parser("slack-check", help="each configured Slack workspace: token present, auth.test, how many channels it sees")
     sub.add_parser("discord-check", help="the Discord bot: who it is, the servers it is in vs the config, text channels per configured server")
     p = sub.add_parser("mirror", help="push task rows to the Notion Tasks database (one-way); default: rows edited since the last pass")
@@ -339,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
         return _effective(a.keys, a.as_before)
     if a.cmd == "links-check":
         return _links_check()
+    if a.cmd == "aloud-report":
+        return _aloud_report(a.days, a.session, a.json)
 
     cfg = C.load()
     conn = connect(C.db_path())
