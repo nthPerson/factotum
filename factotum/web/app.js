@@ -46,8 +46,9 @@
   let asking = null;        // {id, name} of the task whose outcome the toast asks (ripples (stage 5): the outcome question)
   try { draft.cmd = sessionStorage.getItem('factotum.cmd') || ''; sessionStorage.removeItem('factotum.cmd'); } catch (_) {}   // kept by reloadKeepingDraft
   const TOUCH = () => window.matchMedia('(hover: none)').matches;
-  let logView = 'all', logQuiet = false, logLimit = 60, logOpen = new Set();
-  try { const v = localStorage.getItem('factotum.logview'); if (['timeline', 'changes', 'runs', 'all'].includes(v)) logView = v; logQuiet = localStorage.getItem('factotum.logquiet') === '1'; } catch (_) {}
+  let logView = 'all', logQuiet = false, logLimit = 60, logOpen = new Set(), usageDays = 7;
+  try { const v = localStorage.getItem('factotum.logview'); if (['timeline', 'changes', 'runs', 'all', 'usage'].includes(v)) logView = v; logQuiet = localStorage.getItem('factotum.logquiet') === '1';
+    if (localStorage.getItem('factotum.usagedays') === '30') usageDays = 30; } catch (_) {}
   let linkView = 'all';     // Today's and Timeline's All / Linked / Ready now (links (stage 4b): filters and the Linked view)
   try { const v = localStorage.getItem('factotum.linkview'); if (['all', 'linked', 'ready'].includes(v)) linkView = v; } catch (_) {}
   let summary = null;       // /api/summary payload: the Today summary, what changed since, the refresh state
@@ -3532,12 +3533,15 @@
   // under a phone task page's More) must land on what was under the finger before the pinned bars come back (stage 6).
   document.addEventListener('focusout', () => setTimeout(() => { if (!typesText(document.activeElement)) document.body.classList.remove('kb-open', 'kb-note'); }, 300));
   let logData = null;
-  async function loadLog() { logData = await api('/api/log?limit=' + logLimit); render(); }
+  // The Usage view's summary (GET /api/usage): kept while a newer one loads; a reload of the Log marks it stale.
+  let usageData = null, usageLoading = 0, usageErr = '';
+  async function loadLog() { logData = await api('/api/log?limit=' + logLimit); if (usageData) usageData.stale = true; usageErr = ''; render(); }
   // The Log has four views of the same two lists (SPEC §9): Timeline merges changes and runs by time,
   // newest first; Changes and Runs show one list; All stacks both. The choice is remembered.
   const RUN_NAMES = { 'notion_mirror': 'mirror', 'sync-file': 'recording', 'chat-turn': 'chat', 'planner-morning': 'planner', 'today-summary': 'summary', 'today_summary': 'summary',
     'mail-triage': 'mail triage', 'mail_triage': 'mail triage', 'mail_sweep': 'mail sweep', 'canvas_sweep': 'canvas sweep', 'slack_sweep': 'slack sweep', 'calendar_sweep': 'calendar sweep',
-    'morning_brief': 'brief', 'review_push': 'review nudge', 'reminder': 'reminder', 'refresh': 'refresh', 'expire': 'expire' };
+    'morning_brief': 'brief', 'review_push': 'review nudge', 'reminder': 'reminder', 'refresh': 'refresh', 'expire': 'expire',
+    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud' };
   const ROUTINE = new Set(['notion_mirror', 'mail_sweep', 'canvas_sweep', 'slack_sweep', 'calendar_sweep', 'reminder', 'review_push', 'expire']);
   const SOURCE_NAMES = { ui: 'you', review: 'review', plaud: 'recording', planner: 'planner', canvas: 'canvas', mail: 'mail', connector: 'Claude', skill: 'Claude Code', chat: 'chat', automation: 'automation', ripple: 'ripple', ntfy: 'reminder', command: 'you', import: 'import' };
   const logWhen = iso => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -3638,7 +3642,7 @@
   }
   function runsHtml() {
     const runs = shownRuns();
-    return runs.length ? `<div class="scroll"><table class="runs"><tr><th>Run</th><th>Started</th><th>Took</th><th>Cost</th><th>Result</th></tr>${runs.map(r => `<tr class="${r.ok ? '' : 'bad'}"><td>${esc(r.kind)}</td><td>${logWhen(r.started_at)}</td><td>${r.duration_ms ? Math.round(r.duration_ms / 1000) + ' s' : ''}</td><td>${r.cost_usd != null ? '$' + Number(r.cost_usd).toFixed(2) : ''}</td><td>${esc(r.error || r.summary || (r.ok ? 'ok' : ''))}</td></tr>`).join('')}</table></div>`
+    return runs.length ? `<div class="scroll"><table class="runs"><tr><th>Run</th><th>Started</th><th>Took</th><th>Cost</th><th>Tokens</th><th>Result</th></tr>${runs.map(r => `<tr class="${r.ok ? '' : 'bad'}"><td>${esc(r.kind)}</td><td>${logWhen(r.started_at)}</td><td>${r.duration_ms ? Math.round(r.duration_ms / 1000) + ' s' : ''}</td><td>${r.cost_usd != null ? '$' + Number(r.cost_usd).toFixed(2) : ''}</td><td>${r.input_tokens == null && r.output_tokens == null ? '' : usageCount((Number(r.input_tokens) || 0) + (Number(r.output_tokens) || 0))}</td><td>${esc(r.error || r.summary || (r.ok ? 'ok' : ''))}</td></tr>`).join('')}</table></div>`
       : `<div class="note">${logData.runs.length ? 'Only routine runs in this window; untick “Hide routine runs” to see them.' : 'Nothing has run yet. Reminders, sweeps, the brief and the Claude runs with their cost land here when they do something.'}</div>`;
   }
   // Changes and runs as one list, newest first, under a heading per day. A row is one line; a click
@@ -3670,13 +3674,87 @@
     }
     return out + '</div>';
   }
+  // The Usage view (Review aloud plan 1.5): what each Claude feature ran and would cost at API prices, over the
+  // last 7 or 30 of the owner's days. It is loaded when first shown and when the window changes.
+  async function loadUsage() {
+    const d = usageDays; usageLoading = d;
+    try { const u = await api('/api/usage?days=' + d); if (d === usageDays) { usageData = u; usageErr = ''; } }
+    catch (e) { if (d === usageDays) usageErr = e.detail || e.message || 'failed'; }
+    finally { usageLoading = 0; }
+    render();
+  }
+  // $ and two decimals; below one cent four, so a run of a tenth of a cent is not $0.00.
+  function usageMoney(n) {
+    n = Number(n) || 0;
+    return n === 0 ? '$0.00' : '$' + n.toFixed(Math.abs(n) < 0.01 ? 4 : 2);
+  }
+  function usageCount(n) {
+    n = Number(n) || 0;
+    return n < 10000 ? String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : n < 999950 ? (n / 1000).toFixed(1) + 'k' : (n / 1e6).toFixed(1) + 'M';
+  }
+  function usageTime(s) {
+    s = Number(s) || 0;
+    return s < 100 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min';
+  }
+  // "2026-11-19" as "Thu Nov 19": the day as the server counted it, whatever this browser's zone.
+  function usageDay(iso) {
+    const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(iso || ''));
+    if (!m) return String(iso || '');
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()] + ' ' + d.getUTCDate();
+  }
+  function usageSwitchHtml(days) {
+    return `<div class="seg useg" role="group" aria-label="Window">${[7, 30].map(d => `<button data-usagedays="${d}" aria-pressed="${days === d}">${d} days</button>`).join('')}</div>`;
+  }
+  // The route's answer drawn: one line, a bar per day, a row per feature with the window's total, the note.
+  function usageHtml(u) {
+    u = u || {};
+    const t = u.total || {}, feats = u.features || [], days = u.by_day || [], n = Number(t.runs) || 0, span = Number(u.days) || days.length;
+    const sw = usageSwitchHtml(span);
+    if (!n && !feats.length) return `<div class="uview"><div class="uhead">${sw}</div><div class="empty">No Claude runs in this window.</div></div>`;
+    const runs = k => `${k} run${k === 1 ? '' : 's'}`;
+    const line = `<p class="uline">Today ${usageMoney((u.today || {}).cost_usd)} · last ${span} days ${usageMoney(t.cost_usd)} · ${runs(n)}</p>`;
+    const max = Math.max(0, ...days.map(d => Number(d.cost_usd) || 0));
+    const bars = days.map(d => {
+      const c = Number(d.cost_usd) || 0, k = Number(d.runs) || 0;
+      const h = c > 0 && max > 0 ? Math.max(4, Math.round(c / max * 100)) : k ? 4 : 0;
+      return `<span class="ubar${k ? '' : ' none'}" title="${esc(usageDay(d.day))}: ${usageMoney(c)}, ${runs(k)}"><i style="height:${h}%"></i></span>`;
+    }).join('');
+    const strip = days.length ? `<div class="ustrip" role="img" aria-label="Cost per day">${bars}</div><div class="uaxis"><span>${esc(usageDay(days[0].day))}</span><span>${esc(usageDay(days[days.length - 1].day))}</span></div>` : '';
+    // Tokens in counts what was read from and written to the cache too; a row whose runs never reported tokens is —, some of them +.
+    const tok = (f, v, title) => {
+      const r = Number(f.runs) || 0, un = Number(f.untracked) || 0;
+      if (r && un >= r) return '<span class="untracked" title="No tokens were recorded for these runs">—</span>';
+      const why = [title, un ? `${un} of ${r} runs recorded no tokens` : ''].filter(Boolean).join('; ');
+      return `<span${why ? ` title="${esc(why)}"` : ''}>${usageCount(v)}${un ? '+' : ''}</span>`;
+    };
+    const row = (f, name, cls) => {
+      const inn = (Number(f.input_tokens) || 0) + (Number(f.cache_read_tokens) || 0) + (Number(f.cache_write_tokens) || 0), bad = Number(f.failed) || 0;
+      const split = `${usageCount(f.input_tokens)} new, ${usageCount(f.cache_read_tokens)} read from the cache, ${usageCount(f.cache_write_tokens)} written to it`;
+      // data-l names a figure where a phone draws the row as a line instead of a table row (app.css)
+      return `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num" data-l="runs">${Number(f.runs) || 0}</td><td class="num${bad ? '' : ' nofail'}" data-l="failed">${bad ? `<span class="bad">${bad}</span>` : '<span class="zero">0</span>'}</td>
+        <td class="num" data-l="in">${tok(f, inn, split)}</td><td class="num" data-l="out">${tok(f, f.output_tokens)}</td><td class="num cost">${usageMoney(f.cost_usd)}</td><td class="num">${usageTime(f.seconds)}</td></tr>`;
+    };
+    const table = `<div class="scroll"><table class="utable"><thead><tr><th>Feature</th><th class="num">Runs</th><th class="num">Failed</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">At API prices</th><th class="num">Time</th></tr></thead>
+      <tbody>${feats.map(f => row(f, esc(f.feature))).join('')}</tbody>${feats.length > 1 ? `<tfoot>${row(t, 'All', 'total')}</tfoot>` : ''}</table></div>`;
+    const cs = String(u.complete_since || '').slice(0, 10), inside = cs && days.length && cs >= String(days[0].day) && cs <= String(days[days.length - 1].day);
+    const note = `<p class="hint unote">What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much of the plan's limit a run used.${inside ? ` Tokens are recorded from ${esc(usageDay(cs))}; earlier runs show their cost only.` : ''}</p>`;
+    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${note}</div>`;
+  }
+  // The Usage view in the Log: the summary for the chosen window, asked for when missing, stale or for another window.
+  function usageBody() {
+    const have = usageData && usageData.days === usageDays;
+    if ((!have || usageData.stale) && !usageLoading && !usageErr) loadUsage();
+    if (have) return usageHtml(usageData);
+    return `<div class="uview"><div class="uhead">${usageSwitchHtml(usageDays)}</div>${usageErr ? `<div class="note">Usage could not be read: ${esc(usageErr)}</div>` : '<div class="empty">Loading usage…</div>'}</div>`;
+  }
   function renderLog() {
     if (!logData) { loadLog(); return '<div class="empty">Loading log…</div>'; }
-    const views = [['timeline', 'Timeline', ''], ['changes', 'Changes', logData.batches.length], ['runs', 'Runs', shownRuns().length], ['all', 'All', '']];
+    const views = [['timeline', 'Timeline', ''], ['changes', 'Changes', logData.batches.length], ['runs', 'Runs', shownRuns().length], ['all', 'All', ''], ['usage', 'Usage', '']];
     const bar = `<div class="logbar"><div class="seg" role="tablist" aria-label="Log view">${views.map(([k, l, n]) => `<button role="tab" data-logview="${k}" aria-selected="${logView === k}">${l}${n !== '' ? `<span class="n">${n}</span>` : ''}</button>`).join('')}</div>
-      ${logView === 'changes' ? '' : `<label class="quiet" title="The Notion mirror, the sweeps, reminders and the review nudge when they cost nothing and did not fail"><input type="checkbox" id="log-quiet" ${logQuiet ? 'checked' : ''}> Hide routine runs</label>`}</div>`;
-    const more = logData.more && (logData.more.batches || logData.more.runs) && logLimit < 200 ? `<p class="logmore"><button class="btn small" id="log-more">Show older</button></p>` : '';
-    const body = logView === 'timeline' ? timelineHtml() : logView === 'changes' ? changesHtml() : logView === 'runs' ? runsHtml()
+      ${logView === 'changes' || logView === 'usage' ? '' : `<label class="quiet" title="The Notion mirror, the sweeps, reminders and the review nudge when they cost nothing and did not fail"><input type="checkbox" id="log-quiet" ${logQuiet ? 'checked' : ''}> Hide routine runs</label>`}</div>`;
+    const more = logView !== 'usage' && logData.more && (logData.more.batches || logData.more.runs) && logLimit < 200 ? `<p class="logmore"><button class="btn small" id="log-more">Show older</button></p>` : '';
+    const body = logView === 'timeline' ? timelineHtml() : logView === 'changes' ? changesHtml() : logView === 'runs' ? runsHtml() : logView === 'usage' ? usageBody()
       : `<h3>Changes</h3>${changesHtml()}<h3>Runs · automations and Claude</h3>${runsHtml()}`;
     return `<div class="log ${logView}">${bar}${body}${more}</div>`;
   }
@@ -4929,6 +5007,7 @@
       stageJudge(eid, goes, 'dismissed', `not the same as Task-${keep}`);
     });
     panel.querySelectorAll('[data-logview]').forEach(b => b.onclick = () => { logView = b.dataset.logview; try { localStorage.setItem('factotum.logview', logView); } catch (_) {} render(); });
+    panel.querySelectorAll('[data-usagedays]').forEach(b => b.onclick = () => { const d = b.dataset.usagedays === '30' ? 30 : 7; if (d === usageDays) return; usageDays = d; usageErr = ''; try { localStorage.setItem('factotum.usagedays', String(d)); } catch (_) {} render(); });
     const lq = document.getElementById('log-quiet'); if (lq) lq.onchange = () => { logQuiet = lq.checked; try { localStorage.setItem('factotum.logquiet', logQuiet ? '1' : '0'); } catch (_) {} render(); };
     const lm = document.getElementById('log-more'); if (lm) lm.onclick = () => { logLimit = Math.min(200, logLimit + 70); loadLog(); };
     panel.querySelectorAll('[data-tl]').forEach(r => r.addEventListener('click', e => { if (e.target.closest('button, a')) return; const k = r.dataset.tl; logOpen.has(k) ? logOpen.delete(k) : logOpen.add(k); render(); }));

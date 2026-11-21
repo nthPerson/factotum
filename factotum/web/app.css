@@ -645,7 +645,45 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .loghead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
 .logc { font-size: 13px; padding: 2px 0; display: flex; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; } .logc .name { color: var(--muted); max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .logc .f { font-family: var(--mono); } .logc .cnote { color: var(--muted); font-style: italic; }      /* a change's free-text note: words, not a field name */
 .log .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.runs { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; } .runs th, .runs td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); } .runs tr.bad td { color: var(--crit); }
+/* The Usage view (app.js usageHtml): a line with the window's switch, a bar per day, a table per feature, the note. */
+.log.usage { max-width: 900px; }
+.uview .uhead { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.uview .uline { margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+.uview .useg { display: inline-flex; background: var(--surface-2); border-radius: 8px; padding: 3px; gap: 2px; }
+.uview .useg button { font: inherit; font-size: 13px; border: 0; background: none; color: var(--muted); padding: 5px 12px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.uview .useg button[aria-pressed="true"] { background: var(--surface); color: var(--fg); font-weight: 500; box-shadow: 0 0 0 1px var(--line); }
+.uview .ustrip { display: flex; align-items: flex-end; gap: 3px; height: 72px; padding: 6px 8px 0; background: var(--surface); border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0; }
+.uview .ubar { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; border-bottom: 2px solid var(--line); }
+.uview .ubar i { display: block; width: 100%; background: var(--top); border-radius: 2px 2px 0 0; }
+.uview .ubar:hover i { background: var(--accent); }
+.uview .uaxis { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: var(--muted); padding: 4px 8px; background: var(--surface); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; margin-bottom: 14px; }
+.uview .scroll { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.utable { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.utable th, .utable td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.utable th { font-size: 12px; font-weight: 500; color: var(--muted); }
+.utable td:first-child { white-space: normal; min-width: 120px; }
+.utable .num { text-align: right; }
+.utable tbody tr:last-child td { border-bottom: 0; }
+.utable tfoot td { border-top: 2px solid var(--line); border-bottom: 0; font-weight: 500; }
+.utable .bad { color: var(--crit); font-weight: 600; }
+.utable .zero, .utable .untracked { color: var(--muted); }
+.uview .unote { margin-top: 10px; }
+/* On a phone the seven columns do not fit: a feature is a line, its name and cost first, the figures named after them. */
+@media (max-width: 700px) {
+  .utable thead { display: none; }
+  .utable, .utable tbody, .utable tfoot { display: block; }
+  .utable tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  .utable tbody tr:last-child { border-bottom: 0; }
+  .utable tfoot tr { border-top: 2px solid var(--line); border-bottom: 0; }
+  .utable td, .utable tfoot td { display: inline; padding: 0; border: 0; text-align: left; color: var(--muted); }
+  .utable td:first-child { flex: 1 1 calc(100% - 92px); min-width: 0; font-weight: 500; color: var(--fg); }
+  .utable td.cost { order: -1; flex: 0 0 auto; margin-left: auto; text-align: right; color: var(--fg); font-weight: 500; }
+  .utable td:first-child { order: -2; }
+  .utable td[data-l]::after { content: " " attr(data-l); }
+  .utable td.nofail { display: none; }
+}
+/* table.runs, never .runs: the Log's container in the Runs view is .log.runs too, and the table's min-width made a phone page scroll sideways */
+table.runs { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; } table.runs th, table.runs td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); } table.runs tr.bad td { color: var(--crit); }
 .bulk .remform { display: inline-flex; width: auto; }
 /* The phone's short bar (app.js shortBar): one line at 390 px, More opens a second; while rows are
    selected it is the only thing at the bottom, so the tray slides away and comes back with the
