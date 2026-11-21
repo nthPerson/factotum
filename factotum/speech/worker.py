@@ -26,6 +26,7 @@ MAX_TEXT = 1000
 FILES = {"fp32": "kokoro-v1.0.onnx", "int8": "kokoro-v1.0.int8.onnx", "voices": "voices-v1.0.bin"}
 CUDA, CPU = "CUDAExecutionProvider", "CPUExecutionProvider"
 ORT_ERRORS = 3                         # onnxruntime's severity: 0 verbose … 3 error, 4 fatal
+WARM_TEXT = "Ready."                    # spoken once while loading, never heard
 
 
 def one_line(text, cap: int = 300) -> str:
@@ -78,9 +79,19 @@ class KokoroEngine:
         return pcm.tobytes(), int(rate)
 
 
+def warm_up(engine) -> None:
+    """One short sentence in the first voice, the audio thrown away, before the ready line: the first real speak is
+    then not the slow one (0.49 s against 0.14 s on the GPU, measured 2026-11-20). What it raises fails the load."""
+    names = engine.voices()
+    if not names:
+        raise RuntimeError("the voices file holds no voice")
+    engine.speak(WARM_TEXT, names[0])
+
+
 def load_kokoro(models: str, device: str, threads: int):
-    """fp32 on the GPU when it is there (`auto`) or asked for (`gpu`); else, or when that session fails, int8 on the
-    CPU with `threads` threads (fp32 on the CPU when only fp32 is there)."""
+    """fp32 on the GPU when it is there (`auto`) or asked for (`gpu`); else, or when that session fails, fp32 on the
+    CPU with `threads` threads, int8 only when the fp32 file is missing (under onnxruntime-gpu int8 on the CPU took
+    about 2.4 s for twelve words, fp32 at 6 threads 0.61 s; measured 2026-11-20). Warmed up before it returns."""
     paths = {k: os.path.join(models, v) for k, v in FILES.items()}
     if not os.path.isfile(paths["voices"]):
         raise RuntimeError(f"the voices file is missing: {paths['voices']}")
@@ -113,9 +124,11 @@ def load_kokoro(models: str, device: str, threads: int):
     elif device == "gpu":
         note("no fp32 model for the GPU; using the CPU")
     if sess is None:
-        model = "int8" if os.path.isfile(paths["int8"]) else "fp32"
+        model = "fp32" if os.path.isfile(paths["fp32"]) else "int8"
         sess = rt.InferenceSession(paths[model], sess_options=options(threads), providers=[CPU])
-    return KokoroEngine(Kokoro.from_session(sess, paths["voices"]), where, model)
+    engine = KokoroEngine(Kokoro.from_session(sess, paths["voices"]), where, model)
+    warm_up(engine)
+    return engine
 
 
 def _send(out, obj: dict) -> None:

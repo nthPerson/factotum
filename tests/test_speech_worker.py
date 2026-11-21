@@ -125,3 +125,119 @@ def test_a_kokoro_that_cannot_load_says_why(tmp_path):
     ready = json.loads(lines[0])
     assert ready["ready"] is False and ready["error"].strip() and "\n" not in ready["error"]
     assert p.returncode == 2
+
+
+# --- the kokoro path with fake packages (the real one is checked by speech-check) -----------------------------------
+
+def _worker_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("factotum_speech_worker_under_test", WORKER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Engine:
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    def voices(self):
+        return ["af_heart", "bf_emma"]
+
+    def speak(self, text, voice):
+        self.calls.append((text, voice))
+        if self.fail:
+            raise self.fail
+        return b"\0\0", 24000
+
+
+def test_the_warm_up_speaks_once_in_the_first_voice():
+    w = _worker_module()
+    e = _Engine()
+    assert w.warm_up(e) is None                         # the audio is thrown away
+    assert e.calls == [(w.WARM_TEXT, "af_heart")] and w.WARM_TEXT.strip()
+
+
+def test_a_warm_up_that_fails_is_the_load_failure():
+    w = _worker_module()
+    import pytest
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        w.warm_up(_Engine(fail=RuntimeError("CUDA out of memory")))
+
+
+def _fake_packages(monkeypatch, cuda: bool, cuda_session: bool = True):
+    import types
+    made = []
+
+    class Options:
+        intra_op_num_threads = 0
+        log_severity_level = 2
+
+    class Session:
+        def __init__(self, path, sess_options=None, providers=()):
+            self.path, self.options, self.asked = path, sess_options, list(providers)
+            made.append(self)
+
+        def get_providers(self):
+            return [p for p in self.asked if p != "CUDAExecutionProvider" or cuda_session]
+
+    rt = types.ModuleType("onnxruntime")
+    rt.SessionOptions = Options
+    rt.InferenceSession = Session
+    rt.set_default_logger_severity = lambda n: None
+    rt.get_available_providers = lambda: (["CUDAExecutionProvider"] if cuda else []) + ["CPUExecutionProvider"]
+    rt.preload_dlls = lambda: None
+
+    class Kokoro:
+        def __init__(self, sess):
+            self.sess = sess
+
+        @classmethod
+        def from_session(cls, sess, voices_path):
+            return cls(sess)
+
+        def get_voices(self):
+            return ["af_heart"]
+    ko = types.ModuleType("kokoro_onnx")
+    ko.Kokoro = Kokoro
+    monkeypatch.setitem(sys.modules, "onnxruntime", rt)
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", ko)
+    return made
+
+
+def _models(tmp_path, *names):
+    d = tmp_path / "kokoro"
+    d.mkdir(exist_ok=True)
+    for n in names:
+        (d / n).write_bytes(b"x")
+    return str(d)
+
+
+def test_the_cpu_takes_fp32_with_the_threads_and_int8_only_when_fp32_is_missing(tmp_path, monkeypatch):
+    w = _worker_module()
+    warmed = []
+    monkeypatch.setattr(w, "warm_up", lambda engine: warmed.append(engine))
+    made = _fake_packages(monkeypatch, cuda=True)
+    models = _models(tmp_path, "kokoro-v1.0.onnx", "kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
+    e = w.load_kokoro(models, "cpu", 6)
+    s = made[-1]
+    assert e.info == {"engine": "kokoro", "device": "cpu", "model": "fp32"}
+    assert s.path.endswith("kokoro-v1.0.onnx") and s.asked == ["CPUExecutionProvider"] and s.options.intra_op_num_threads == 6
+    assert warmed == [e]                                # warmed before the ready line, inside the load
+    (tmp_path / "kokoro/kokoro-v1.0.onnx").unlink()
+    e = w.load_kokoro(models, "cpu", 4)
+    assert e.info["model"] == "int8" and made[-1].path.endswith("kokoro-v1.0.int8.onnx")
+    assert made[-1].options.intra_op_num_threads == 4
+
+
+def test_a_gpu_that_cannot_be_used_falls_back_to_fp32_on_the_cpu(tmp_path, monkeypatch):
+    w = _worker_module()
+    monkeypatch.setattr(w, "warm_up", lambda engine: None)
+    made = _fake_packages(monkeypatch, cuda=True, cuda_session=False)
+    models = _models(tmp_path, "kokoro-v1.0.onnx", "kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
+    e = w.load_kokoro(models, "auto", 6)
+    assert e.info == {"engine": "kokoro", "device": "cpu", "model": "fp32"}
+    assert made[-1].asked == ["CPUExecutionProvider"] and made[-1].options.intra_op_num_threads == 6
+    made = _fake_packages(monkeypatch, cuda=True)
+    e = w.load_kokoro(models, "auto", 6)
+    assert e.info == {"engine": "kokoro", "device": "gpu", "model": "fp32"} and made[-1].options.intra_op_num_threads == 0

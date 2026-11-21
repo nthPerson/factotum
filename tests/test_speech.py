@@ -1,4 +1,11 @@
+import os
+import signal
+import sys
+import threading
+import time
 from pathlib import Path
+
+import pytest
 
 from factotum import config as C
 from factotum import speech
@@ -48,3 +55,291 @@ def test_the_two_aloud_settings_keys():
     assert C.setting_problem("speech.voice", "bf_emma") is None
     assert isinstance(C.setting_problem("speech.voice", "../x"), str)
     assert isinstance(C.setting_problem("speech.voice", 3), str)
+
+
+# --- forgiving reads (Task 3's review) -----------------------------------------------------------------------------
+
+def test_a_mistyped_speech_key_is_read_as_unset(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    h = tmp_path / ".local/share/factotum-speech"
+    p = speech.paths({"speech": {"home": 3, "python": ["/x"], "models": 7.5}})
+    assert p == {"home": h, "python": h / "venv/bin/python", "kokoro": h / "models/kokoro"}
+    assert isinstance(speech.ready({"speech": {"home": 3}}), str)
+    cmd = speech.worker_command({"speech": {"cpu_threads": "many", "home": str(tmp_path)}})
+    assert cmd[-2:] == ["--threads", "6"]
+    for bad in (0, -2, True, "4", None):
+        assert speech.worker_command({"speech": {"cpu_threads": bad}})[-1] == "6"
+        assert speech.voice_for({"speech": {"idle_s": bad}}).idle_s == 300
+    assert speech.voice_for({"speech": {"idle_s": 12.5}}).idle_s == 12.5
+
+
+def _installed(tmp_path, *files):
+    py = tmp_path / "venv/bin/python"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text("")
+    py.chmod(0o755)
+    k = tmp_path / "models/kokoro"
+    k.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        (k / f).write_bytes(b"x")
+    return {"speech": {"home": str(tmp_path)}}
+
+
+def test_ready_without_the_voices_file(tmp_path):
+    cfg = _installed(tmp_path, "kokoro-v1.0.onnx")
+    assert speech.ready(cfg) == f"The reading voice's model is missing: {tmp_path}/models/kokoro/voices-v1.0.bin (docs/SETUP.md §23)."
+
+
+def test_ready_with_only_the_fp32_model(tmp_path):
+    assert speech.ready(_installed(tmp_path, "kokoro-v1.0.onnx", "voices-v1.0.bin")) is None
+
+
+def test_ready_when_the_python_is_a_directory(tmp_path):
+    d = tmp_path / "pydir"
+    d.mkdir()
+    cfg = {"speech": {"home": str(tmp_path), "python": str(d)}}
+    assert speech.ready(cfg) == f"Speech is not installed: there is no Python at {d} (docs/SETUP.md §23)."
+
+
+def test_ready_says_so_when_the_file_system_refuses_a_look(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads through a closed folder")
+    cfg = _installed(tmp_path, "kokoro-v1.0.onnx", "voices-v1.0.bin")
+    shut = tmp_path / "venv"
+    shut.chmod(0)
+    try:
+        why = speech.ready(cfg)
+    finally:
+        shut.chmod(0o755)
+    assert why.startswith("Speech could not be checked: ") and "Permission denied" in why and why.endswith(".")
+
+
+# --- the client --------------------------------------------------------------------------------------------------
+
+SILENT = [sys.executable, "-I", str(speech.WORKER), "--engine", "silent"]
+
+
+def _gone(pid: int) -> bool:
+    """The process has ended and been reaped (no zombie left behind)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _until(cond, within: float = 3.0) -> bool:
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+@pytest.fixture
+def voices():
+    made = []
+
+    def make(*a, **k):
+        v = speech.Voice(*a, **k)
+        made.append(v)
+        return v
+    yield make
+    for v in made:
+        v.stop()
+
+
+def test_speak_starts_one_worker_and_answers_wav(voices):
+    v = voices(SILENT)
+    assert not v.running and v.started == 0
+    a = v.speak("Keep this one for Friday.", "af_heart")
+    b = v.speak("And this one too.", "bf_emma")
+    assert a.startswith(b"RIFF") and b.startswith(b"RIFF") and len(a) > len(b)
+    assert v.started == 1 and v.running and v.last_error is None
+    pid = v.pid
+    v.stop()
+    assert not v.running and v.pid is None and _gone(pid)
+
+
+def test_voices_come_from_the_worker(voices):
+    assert voices(SILENT).voices() == ["af_heart", "am_michael", "bf_emma"]
+
+
+def test_warm_answers_the_ready_line(voices):
+    v = voices(SILENT)
+    r = v.warm()
+    assert r["ready"] is True and r["engine"] == "silent" and r["voices"] == ["af_heart", "am_michael", "bf_emma"]
+    assert v.warm() == r and v.started == 1
+
+
+def test_an_unknown_voice_is_a_speech_error_and_the_worker_lives_on(voices):
+    v = voices(SILENT)
+    with pytest.raises(speech.SpeechError, match="zz_none"):
+        v.speak("Hello there.", "zz_none")
+    assert "zz_none" in v.last_error
+    assert v.speak("Still here.", "af_heart").startswith(b"RIFF")
+    assert v.started == 1 and v.last_error is None
+
+
+def test_a_dead_worker_is_replaced_on_the_next_call(voices):
+    v = voices(SILENT)
+    v.warm()
+    os.kill(v.pid, signal.SIGKILL)
+    assert _until(lambda: not v.running)
+    assert v.speak("Back again.", "af_heart").startswith(b"RIFF")
+    assert v.started == 2 and v.running
+
+
+def test_a_worker_that_never_says_ready_fails_in_time(voices):
+    v = voices([sys.executable, "-c", "import time; time.sleep(30)"], start_timeout_s=0.5)
+    t = time.monotonic()
+    with pytest.raises(speech.SpeechError, match="took longer than 0.5 s"):
+        v.warm()
+    assert time.monotonic() - t < 3
+    assert not v.running and v.last_error == "the reading voice took longer than 0.5 s"
+
+
+HUNG = ("import json, sys, time\nprint(json.dumps({'ready': True, 'voices': ['af_heart']}), flush=True)\n"
+        "for line in sys.stdin:\n    if 'quit' in line: break\n    time.sleep(30)\n")
+
+
+def test_a_call_that_takes_too_long_kills_the_worker(voices):
+    v = voices([sys.executable, "-c", HUNG], call_timeout_s=0.5)
+    v.warm()
+    pid = v.pid
+    t = time.monotonic()
+    with pytest.raises(speech.SpeechError) as e:
+        v.speak("Hello there.", "af_heart")
+    assert str(e.value) == "the reading voice took longer than 0.5 s" and time.monotonic() - t < 3
+    assert not v.running and _gone(pid)
+    assert v.warm()["ready"] is True and v.started == 2          # the next call starts a fresh one
+
+
+def test_stop_kills_a_worker_that_does_not_quit(voices):
+    deaf = "import json, sys, time\nprint(json.dumps({'ready': True, 'voices': ['af_heart']}), flush=True)\ntime.sleep(30)\n"
+    v = voices([sys.executable, "-c", deaf])
+    v.warm()
+    pid = v.pid
+    t = time.monotonic()
+    v.stop()
+    assert 2.5 < time.monotonic() - t < 6 and _gone(pid) and not v.running     # quit, 3 s, then kill
+
+
+def test_a_worker_that_cannot_load_says_why(voices):
+    script = "import json; print(json.dumps({'ready': False, 'error': 'no model here'}), flush=True); raise SystemExit(2)"
+    v = voices([sys.executable, "-c", script])
+    with pytest.raises(speech.SpeechError) as e:
+        v.warm()
+    assert str(e.value) == "no model here" and v.last_error == "no model here" and not v.running
+
+
+def test_a_worker_that_ends_says_its_last_stderr_line(voices):
+    script = ("import json, sys; print(json.dumps({'ready': True, 'voices': ['af_heart']}), flush=True); "
+              "sys.stdin.readline(); print('first', file=sys.stderr); print('CUDA went away', file=sys.stderr); raise SystemExit(1)")
+    v = voices([sys.executable, "-c", script])
+    with pytest.raises(speech.SpeechError) as e:
+        v.speak("Hello there.", "af_heart")
+    assert str(e.value) == "CUDA went away" and not v.running
+
+
+def test_a_program_that_is_not_there_is_a_speech_error(voices, tmp_path):
+    v = voices([str(tmp_path / "no-python"), "-I", "worker.py"])
+    with pytest.raises(speech.SpeechError, match="could not start"):
+        v.warm()
+    assert v.started == 0 and not v.running
+
+
+def test_the_worker_stops_when_idle(voices):
+    v = voices(SILENT, idle_s=0.3)
+    v.speak("Hello there.", "af_heart")
+    pid = v.pid
+    assert v.running
+    assert _until(lambda: not v.running, 3.0) and _until(lambda: _gone(pid), 3.0)
+    assert v.speak("Hello again.", "af_heart").startswith(b"RIFF") and v.started == 2
+
+
+def test_a_call_keeps_the_idle_timer_away(voices):
+    v = voices(SILENT, idle_s=0.6)
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:                                # a call every 0.2 s for longer than idle_s
+        v.speak("Still reading.", "af_heart")
+        time.sleep(0.2)
+    assert v.running and v.started == 1
+
+
+def test_stop_waits_for_a_call_in_flight_and_the_voice_starts_again(voices):
+    v = voices(SILENT)
+    v.warm()
+    errors, done = [], []
+
+    def talk():
+        try:
+            for _ in range(20):
+                v.speak("One two three four five.", "af_heart")
+            done.append(True)
+        except speech.SpeechError as e:                           # a stop between two calls is fine; a hang is not
+            errors.append(str(e))
+    th = threading.Thread(target=talk)
+    th.start()
+    for _ in range(5):
+        v.stop()
+        time.sleep(0.02)
+    th.join(timeout=10)
+    assert not th.is_alive() and not errors and done
+    v.stop()
+    assert not v.running
+    assert v.speak("Again.", "af_heart").startswith(b"RIFF") and v.running
+
+
+def test_calls_from_several_threads_are_served_one_at_a_time(voices):
+    v = voices(SILENT)
+    out, errors = [], []
+
+    def talk(i):
+        try:
+            out.append(len(v.speak(" ".join(["word"] * (i + 1)), "af_heart")))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    ths = [threading.Thread(target=talk, args=(i,)) for i in range(8)]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join(timeout=10)
+    assert not errors and len(out) == 8 and len(set(out)) == 8 and v.started == 1
+
+
+def test_the_worker_gets_no_secrets(voices, monkeypatch):
+    monkeypatch.setenv("NOTION_TOKEN", "x")
+    script = "import json, os, sys; print(json.dumps({'ready': True, 'voices': sorted(os.environ)}), flush=True); sys.stdin.read()"
+    names = voices([sys.executable, "-c", script]).voices()
+    assert "NOTION_TOKEN" not in names and "HF_HUB_OFFLINE" in names
+    assert set(names) <= {"PATH", "HOME", "LANG", "HF_HUB_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "LC_CTYPE"}
+
+
+def test_speech_check_says_ready_or_why(tmp_path, monkeypatch, capsys):
+    from conftest import FIXTURE
+    from factotum import __main__ as cli
+    from factotum.db import connect, init_db
+    db = tmp_path / "check.db"
+    init_db(connect(db))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
+    monkeypatch.setenv("FACTOTUM_DB", str(db))
+    made = []
+    monkeypatch.setattr(speech, "voice_for", lambda cfg: made.append(speech.Voice(SILENT)) or made[-1])
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    assert cli.main(["speech-check"]) == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0].startswith("speech: ") and lines[1].startswith("models: ")
+    assert "worker: ready in" in out and "· cpu · silent · 3 voices" in out
+    assert "reading voice af_heart: 12 words in " in out and "s of audio" in out
+    assert made and not made[0].running                          # the check lets its worker go
+    monkeypatch.setattr(speech, "ready", lambda cfg: "Speech is not installed: there is no Python at /nowhere (docs/SETUP.md §23).")
+    assert cli.main(["speech-check"]) == 1
+    assert "Speech is not installed: there is no Python at /nowhere" in capsys.readouterr().out
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "voice_for", lambda cfg: speech.Voice([sys.executable, "-c", "print('{\"ready\": false, \"error\": \"no model here\"}')"]))
+    assert cli.main(["speech-check"]) == 1
+    assert "no model here" in capsys.readouterr().out
+    assert not connect(db).execute("SELECT COUNT(*) FROM runs").fetchone()[0]     # not a Claude run: no runs row

@@ -16,6 +16,7 @@
     python -m factotum links-check      # what the link detectors would suggest now; read-only
     python -m factotum chat-check       # the MCP server over a pipe, then one tiny Claude run that calls a tool through it
     python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real Claude run); --dry-run writes nothing
+    python -m factotum speech-check     # Review aloud's speech worker: starts it, reads one sentence, prints the timings
 """
 from __future__ import annotations
 
@@ -157,6 +158,47 @@ def _start_plaud_trigger(cfg: dict) -> None:
     plaud_trigger.PlaudTrigger(cfg, tconn, handle, account=imap["user"]).start(imap)
 
 
+CHECK_SENTENCE = "The linked task changed, so look at it again by Friday afternoon."   # twelve words
+
+
+def _speech_check(ecfg: dict) -> int:
+    """Review aloud's worker, for real: start it, read one sentence, say how long each took. Downloads nothing
+    (docs/SETUP.md §23 says where the files come from) and logs no run: it is not a Claude run."""
+    import io
+    import time
+    import wave
+    from . import speech
+    p = speech.paths(ecfg)
+    print(f"speech: {p['python']}")
+    print(f"models: {p['kokoro']}")
+    why = speech.ready(ecfg)
+    if why:
+        print(why)
+        return 1
+    voice = speech.voice_for(ecfg)
+    name = str(C.value(ecfg, "speech.voice"))
+    try:
+        t = time.perf_counter()
+        r = voice.warm()
+        up = time.perf_counter() - t
+        print(f"worker: ready in {up:.1f} s · {r.get('device')} · {r.get('model')} · {len(r.get('voices') or [])} voices")
+        t = time.perf_counter()
+        data = voice.speak(CHECK_SENTENCE, name)
+        took = time.perf_counter() - t
+        with wave.open(io.BytesIO(data)) as w:
+            audio = w.getnframes() / w.getframerate()
+        print(f"reading voice {name}: {len(CHECK_SENTENCE.split())} words in {took:.2f} s, {audio:.1f} s of audio")
+    except speech.SpeechError as e:
+        print(f"speech check failed: {e}")
+        return 1
+    except (wave.Error, EOFError) as e:
+        print(f"speech check failed: the reading voice answered something that is not a WAV ({e})")
+        return 1
+    finally:
+        voice.stop()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="factotum")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -207,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--canned", choices=["search_mail", "draft_reply"], default=None)
     sub.add_parser("chat-check", help="the MCP server over a pipe, then one tiny Claude run that calls tasks_query through it")
     sub.add_parser("claude-check", help="one tiny headless Claude call: is the login alive?")
+    sub.add_parser("speech-check", help="Review aloud's speech worker: start it, read one sentence aloud, print the timings (no Claude run)")
     sub.add_parser("plaud-check", help="the Plaud CLI, its login, today's recordings, and the trigger mailbox")
     sub.add_parser("mail-check", help="Mailbird's MCP from here: accounts it has versus the monitored ones")
     sub.add_parser("canvas-check", help="Canvas: the token, the items in the window, what a sweep would do")
@@ -386,6 +429,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"claude is logged in (model {C.get(ecfg, 'claude.models.check', 'haiku')}, {r.duration_ms} ms, ${r.cost_usd:.4f})")
         else:
             raise SystemExit(f"claude check failed: {r.error}\nRun `claude` once as this user and log in, then try again.")
+    elif a.cmd == "speech-check":
+        return _speech_check(ecfg)
     elif a.cmd == "plaud-check":
         import subprocess
         from . import plaud, plaud_trigger
