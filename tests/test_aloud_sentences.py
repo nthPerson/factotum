@@ -18,7 +18,7 @@ from test_aloud_turns import D
 from factotum import api, config as C, tray
 from factotum.aloud import assistant as A, session as S, turns as T
 from factotum.claude import runner
-from factotum.db import connect, get_settings, set_setting
+from factotum.db import begin_write, connect, get_settings, set_setting
 from factotum.speech import Heard
 
 SAY_KEYS = KEYS | {"claude"}
@@ -347,8 +347,95 @@ def test_the_assistant_is_made_on_first_need(on):
     polls = _reply(client, sid, 1)
     assert A.SAID["no_claude"] in _texts(polls) and all(s["id"] for p in polls for s in p["sentences"])
     assert _claude_seq(client, sid) is None
-    out = _say(client, sid, 2, "t:1", text="and who sent it then").json()     # Claude is missing: said in the Log once, then
-    assert out["claude"] == {"seq": 2}                                        # each sentence tries again (no dead login)
-    _reply(client, sid, 2)
+    out = _say(client, sid, 2, "t:1", text="and who sent it then").json()     # B4: a missing program is remembered for MISSING_S as a
+    assert out["claude"] is None                                              # dead login is: stage 3's reply and the reason, no start
+    assert A.SAID["no_claude"] in " ".join(x["text"] for x in out["reply"])
     client.app.state.assistant.end("test")
     _drain(client)
+
+
+# --- the whole-stage fix pass ----------------------------------------------------------------------------------------
+
+def test_a_reply_the_page_released_is_dropped_and_the_next_sentence_handed_off(sent):
+    """A8 (Ruling 29): the page let reply 1 go (an uncounted tap, a pause, a failed poll); its next say names it as `released`,
+    and the server drops that turn as it drops a passed one (the process first): the new sentence is handed off at once."""
+    client, sid, a, fake, clips = sent([[{"delta": "Still thinking. "}, {"hang": True}], [{"delta": "Fresh answer."}, {"result": {}}]])
+    assert _say(client, sid, 1, "t:1", text=WORDS).json()["claude"] == {"seq": 1}
+    assert [s["text"] for s in _poll(client, sid, 1, 0).json()["sentences"]] == ["Still thinking."]
+    t0 = time.monotonic()
+    out = _say(client, sid, 2, "t:1", text="and who sent it then", released=1).json()
+    assert time.monotonic() - t0 < runner.KEPT_KILL_WAIT_S + runner.KEPT_JOIN_S + 1
+    assert out["turn"]["how"] == "claude" and out["claude"] == {"seq": 2} and fake.procs[0].returncode is not None
+    assert _texts(_reply(client, sid, 2))[0] == "Fresh answer."
+
+
+def test_a_released_seq_that_is_not_the_open_turn_is_ignored(sent):
+    client, sid, a, fake, clips = sent([[{"delta": "Still thinking. "}, {"hang": True}]])
+    assert _say(client, sid, 1, "t:1", text=WORDS).json()["claude"] == {"seq": 1}
+    _poll(client, sid, 1, 0)
+    out = _say(client, sid, 2, "t:1", text="and who sent it then", released=3).json()
+    assert out["claude"] is None and out["turn"]["what"] == "busy" and fake.procs[0].returncode is None and _claude_seq(client, sid) == 1
+
+
+def test_a_short_answer_after_a_release_is_not_answered_busy(sent):
+    """The release is honoured before the match too: "keep" after a let-go reply drops the turn, so Claude stages nothing more."""
+    client, sid, a, fake, clips = sent([[{"delta": "Still thinking. "}, {"hang": True}]])
+    assert _say(client, sid, 1, "t:1", text=WORDS).json()["claude"] == {"seq": 1}
+    _poll(client, sid, 1, 0)
+    out = _say(client, sid, 2, "t:1", text="keep", released=1).json()
+    assert out["turn"]["how"] == "matched" and fake.procs[0].returncode is not None and _claude_seq(client, sid) is None
+
+
+@pytest.mark.parametrize("bad", [0, -1, "1", 1.5, True, 2 ** 63])
+def test_released_is_checked(sent, bad):
+    client, sid, a, fake, clips = sent()
+    r = _say(client, sid, 1, "t:1", text=WORDS, released=bad)
+    assert r.status_code == 400
+
+
+def test_a_busy_turn_with_no_thread_running_it_is_dropped_at_once(sent):
+    """B7: an open Claude turn on the row that no thread here runs (its thread died) is a leftover: the next sentence drops it
+    and is handed off, without the watchdog's minute; the turn row of the retried hand-off keeps no `busy`."""
+    client, sid, a, fake, clips = sent([[{"delta": "Fresh answer."}, {"result": {}}]])
+    c = connect(_db(client))
+    seq0 = 1
+    begin_write(c)
+    S.open_turn(c, sid, seq0, "t:1", "typed")
+    S.open_claude(c, sid, seq0, 0, "t:1")
+    c.commit()
+    c.close()
+    out = _say(client, sid, 2, "t:1", text=WORDS).json()
+    assert out["claude"] == {"seq": 2} and out["turn"]["how"] == "claude"
+    assert _turn(client, sid, 2)["what"] is None
+    assert _texts(_reply(client, sid, 2))[0] == "Fresh answer."
+
+
+def test_a_stop_ends_only_its_own_sessions_process(sent):
+    """B7: a stop's end job names the stopped session, so a late one never ends a newer session's process."""
+    client, sid, a, fake, clips = sent([[{"delta": "Fine."}, {"result": {}}]])
+    assert _say(client, sid, 1, "t:1", text=WORDS).json()["claude"] == {"seq": 1}
+    _reply(client, sid, 1)
+    assert len(fake.alive()) == 1
+    a.end("stopped", only=sid + 1)
+    assert len(fake.alive()) == 1
+    a.end("stopped", only=sid)
+    assert not fake.alive()
+
+
+def test_only_the_live_session_is_remembered_as_told(sent, monkeypatch):
+    client, sid, a, fake, clips = sent()
+    client.app.state.aloud_told = {sid + 5, sid + 6}
+    monkeypatch.setattr(a, "why_not", lambda *x, **k: A.SAID["no_claude"])
+    _say(client, sid, 1, "t:1", text=WORDS)
+    assert client.app.state.aloud_told == {sid}
+
+
+def test_pass_now_names_the_open_claude_turn(sent):
+    """B10: the page that let a reply go learns from the follow when the server's turn has ended."""
+    client, sid, a, fake, clips = sent([[{"delta": "Still thinking. "}, {"hang": True}]])
+    assert client.get("/api/review/pass/now").json()["aloud_claude"] is None
+    assert _say(client, sid, 1, "t:1", text=WORDS).json()["claude"] == {"seq": 1}
+    _poll(client, sid, 1, 0)
+    assert client.get("/api/review/pass/now").json()["aloud_claude"] == {"seq": 1}
+    a.drop(sid, 1)
+    assert client.get("/api/review/pass/now").json()["aloud_claude"] is None

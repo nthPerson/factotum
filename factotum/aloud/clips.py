@@ -11,6 +11,7 @@ voice's own (it hung, died, could not start) fails every clip still queued with 
 starts a fresh worker at once instead of waiting a timeout per queued clip. Nothing here touches the database."""
 from __future__ import annotations
 
+import contextlib
 import collections
 import hashlib
 import re
@@ -121,10 +122,13 @@ class Clips:
         self._cond = threading.Condition()
         self._clips: collections.OrderedDict[str, dict] = collections.OrderedDict()   # oldest first
         self._queue: collections.deque[str] = collections.deque()
+        self._front: set[str] = set()       # queued ids asked for `front` (a Claude reply's sentences), in the queue's lead
         self._thread: threading.Thread | None = None
 
-    def request(self, texts: list[str], voice: str) -> list[str]:
-        """The ids of `texts` in `voice`, in order; the ones not made yet (or failed) queued behind what is queued."""
+    def request(self, texts: list[str], voice: str, front: bool = False) -> list[str]:
+        """The ids of `texts` in `voice`, in order; the ones not made yet (or failed) queued behind what is queued, or with
+        `front` (B6: a Claude reply's sentence, which he waits for) ahead of everything but the front clips queued before
+        them, so an item's clips made ahead never delay a reply and a reply's sentences keep their order."""
         ids = []
         with self._cond:
             for t in texts:
@@ -132,7 +136,14 @@ class Clips:
                 c = self._clips.get(cid)
                 if c is None or c["state"] == "failed":
                     self._clips[cid] = {"text": t, "voice": voice, "state": "queued", "wav": None, "error": None}
-                    self._queue.append(cid)
+                    if front:
+                        self._to_front(cid)
+                    else:
+                        self._queue.append(cid)
+                elif front and c["state"] == "queued" and cid not in self._front:
+                    with contextlib.suppress(ValueError):
+                        self._queue.remove(cid)
+                    self._to_front(cid)
                 self._clips.move_to_end(cid)
                 ids.append(cid)
             self._trim()
@@ -163,6 +174,7 @@ class Clips:
         """Drop every clip that is only queued (Review aloud stopped): it leaves the store and a get waiting on it fails
         with DROPPED; the one being made is made and kept."""
         with self._cond:
+            self._front.clear()
             while self._queue:
                 cid = self._queue.popleft()
                 c = self._clips.get(cid)
@@ -184,6 +196,13 @@ class Clips:
 
     # --- inside the condition's lock ----------------------------------------------------------------------------
 
+    def _to_front(self, cid: str) -> None:
+        at = 0
+        while at < len(self._queue) and self._queue[at] in self._front:
+            at += 1
+        self._queue.insert(at, cid)
+        self._front.add(cid)
+
     def _trim(self) -> None:
         """The newest `cap`: the oldest made or failed clips go; one queued or being made stays until it is done."""
         over = len(self._clips) - self.cap
@@ -204,6 +223,7 @@ class Clips:
                         self._thread = None
                     return
                 cid = self._queue.popleft()
+                self._front.discard(cid)
                 c = self._clips.get(cid)
                 if c is None or c["state"] != "queued":
                     continue
@@ -219,6 +239,7 @@ class Clips:
             with self._cond:
                 c.update(state="ready" if err is None else "failed", wav=wav, error=err)
                 if fatal:                               # the maker itself failed: what waits behind fails with it
+                    self._front.clear()
                     while self._queue:
                         q = self._clips.get(self._queue.popleft())
                         if q is not None and q["state"] == "queued":

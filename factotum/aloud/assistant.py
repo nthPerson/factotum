@@ -29,6 +29,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -46,6 +47,7 @@ KIND, LOG_KIND = "aloud_turn", "aloud-turn"
 MAX_SPOKEN, SPOKEN_CHARS, SHOWN_CAP = 3, 450, 4000   # sentences and characters of the model's words said aloud; the rest only on the card
 BUSY_WAIT_S, WATCH_S = 5, 60
 SIGNED_OUT_S = 300            # after a dead login no process is started for this long (each start would die in a second)
+MISSING_S = 300               # nor after a start that found no `claude` program (each start would fail at once)
 SPEAKER_JOIN_S = 10           # for the sentence thread to finish what the turn left it
 REPLIES_KEPT = 4              # the newest Replies kept per session; an older seq answers as unknown
 CARD_TITLE = 60
@@ -57,6 +59,8 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing was staged.",
         "staged": "Staged: {parts}.", "more_on_card": "There's more on the card.", "a_number": "a number",
+        "took_back": "Taken back: {parts}.", "replaced_yours": "That replaces what you had staged: {parts}.",
+        "its": "its {parts}", "reminder": "reminder",
         "why_missing": "The claude program is not installed on this machine, so Review aloud takes only short answers.",
         "why_signed_out": "Claude is not signed in on this machine, so Review aloud takes only short answers."}
 UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # runner.unavailable_today's cause → its SAID sentence (GET /api/aloud)
@@ -65,40 +69,63 @@ UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # ru
 # (never information: a bare option word, a first-person claim) is dropped; tier 2 (the broad patterns) is said as it is, and
 # "Nothing was staged." follows once at the turn's end. When something was staged, only the bare option words are dropped (the
 # read-back says what happened). A sentence that ends with a question mark is never a claim.
-_P = r"(?:marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|staged|kept|dropped|snoozed|pinned|reopened|done)"
-BARE_RE = re.compile(r"^\W*(?:done|kept|dropped|pinned|undone|snoozed|reopened)(?:\s+(?:it(?:\s+for\s+you)?|that))?\W*$", re.I)
+# A4 (whole-stage review): the verbs of closing, removing and the rest of what a tool could do, in the forms the lists held.
+_MORE = r"closed|completed|finished|removed|deleted|cleared|cancell?ed|archived|resolved|unpinned"
+_P = (r"(?:marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|staged|kept|dropped|snoozed|pinned|reopened|done|"
+      + _MORE + ")")
+BARE_RE = re.compile(r"^\W*(?:done|kept|dropped|pinned|undone|snoozed|reopened|renamed|filed|scheduled|" + _MORE +
+                     r")(?:\s+(?:it(?:\s+for\s+you)?|that))?\W*$", re.I)
 CLAIM_RE = re.compile(r"\bI(?:'ve|\s+have)?(?:\s+(?:just|now|went\s+ahead\s+and|gone\s+ahead\s+and))*\s+(?:staged|changed|moved|set|updated|marked|"
-                      r"added|renamed|put|dropped|kept|noted|pinned|snoozed|scheduled|rescheduled|filed|saved|reopened|undid|"
+                      r"added|renamed|put|dropped|kept|noted|pinned|snoozed|scheduled|rescheduled|filed|saved|reopened|undid|" + _MORE + "|"
                       r"(?:took|taken|take)\s+(?:it|that)\s+back)\b")
 TIER2 = (re.compile(r"^\W*(?:done|marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|kept|dropped|snoozed|"
-                    r"pinned|reopened|undone)\b", re.I),
+                    r"pinned|reopened|undone|" + _MORE + r")\b", re.I),
          re.compile(r"(?:\b(?:has|have|had)|'s|'ve|'d)\s+(?:(?:now|already|just|also)\s+)?been\s+" + _P + r"\b", re.I),
          re.compile(r"(?:\b(?:is|are|was|were)|'s|'re)\s+(?:(?:now|already|just|also)\s+)?" + _P + r"\b", re.I),
          re.compile(r"^\W*(?:\S+\s+){0,3}" + _P + r"\W*$", re.I),          # "Reminder added.": a short sentence ending in one
          re.compile(r"\b(?:went ahead|taken care of|all set|live now|in place)\b", re.I))
 APPLIED_RE = re.compile(r"\bapplied\b", re.I)
+# A5: Factotum's own words for what a turn staged or took back; a model sentence in them is dropped (tier 1), staged or not.
+SERVER_WORDS_RE = re.compile(r"\bstag(?:ed|ing)\b|^\W*(?:taken back|nothing was staged)\b", re.I)
+# A claim that something was taken back, removed or cleared: true after a turn the server says "Taken back…" of (A1).
+UNDO_CLAIM_RE = re.compile(r"\b(?:(?:took|taken|take|put|set)\s+(?:\S+\s+){0,3}?back|undid|undone|removed|cleared|deleted|reverted)\b", re.I)
 _TASK_WORD = re.compile(r"\btask\s?#\s?[0-9]{1,9}\b|\btask\s+[0-9]{3,9}\b|\bT-[0-9]{1,9}\b", re.I)   # "task #4", "Task 412", "T-412";
                                                                                               # "Task 4" (a deliverable) stays; speakable takes Task-412
 _SLASH_DATE = re.compile(r"\b([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})\b")          # 11/27/2026 (27/11/2026 when that is no date)
 _DOT_DATE = re.compile(r"\b([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})\b")          # 27.11.2026 (11.27.2026 when that is no date)
 _PHONE = re.compile(r"(?<!\w)\+?\(?[0-9]{1,4}\)?(?:[ .-]\(?[0-9]{1,4}\)?){1,5}(?!\w)")
-UNKNOWN_TURN_USD = 0.05       # what a killed turn (no envelope, so no cost reported) is taken to have cost when the session's budget is summed:
-                              # a process's first turn, measured at $0.054 in task 7's paid check (2026-11-21; kept-open.md: $0.047)
+# What a turn with no reported cost (killed or timed out: no envelope) is counted as when the session's budget is summed (A7,
+# Ruling 26). The estimate prices the tokens the stream showed before the kill with these figures: a ceiling-side guess at API
+# list prices, for the budget only, never shown as a cost (the row's cost stays NULL: unknown).
+UNKNOWN_TURN_USD = 0.05       # a turn the say route dropped within DROP_EARLY_MS of its start: a process's first turn, $0.054 in task 7's paid check
+KILLED_TURN_USD = 0.25        # any other killed turn (its deadline, a takeover, no start): a 60 s turn that loops on lookups can cost tens of cents
+DROP_EARLY_MS = 10_000
+EST_IN_PER_MTOK, EST_CACHE_READ_PER_MTOK, EST_CACHE_WRITE_PER_MTOK, EST_OUT_PER_MTOK = 3.0, 0.30, 3.75, 15.0
+OTHERS_TOOLS = frozenset(("mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary", "slack_channels",
+                          "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages",
+                          "discord_search"))       # B3: what these answer is other people's words, marked or not
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
 _MARK = ""              # a probe: does the text so far end a sentence?
 
 
 # --- what the model's words may say aloud -----------------------------------------------------------------------------
 
-def clean_sentence(s: str, today, *, staged: bool) -> str | None:
+def clean_sentence(s: str, today, *, staged: bool, exempt=frozenset()) -> str | None:
     """One sentence of the model's as it may be said and shown, or None when it must not be: a word no one reads
     (`spoken.FORBIDDEN`), "applied" (only the owner applies; the server says so once), a tier-1 claim (`claim_tier`; when
     nothing was staged the server says "Nothing was staged." once). Kept: through `numbers` and `speakable` (a markdown mark, a
     list bullet, a task number, an id, an address, a link, a phone number, a date with its year said as a day), at most one
-    clip long. A tier-2 sentence is kept: the caller asks `claim_tier` and corrects it."""
+    clip long. A tier-2 sentence is kept: the caller asks `claim_tier` and corrects it. `exempt`: review_status's own sentences
+    this turn, as `_same` gives them (said by the model, they are no claim and not the server's words).
+    `staged` is never a tool's say-so: the caller reads it from the tray (`Assistant._staged_now`, A1)."""
     raw = spoken._MD_LINE.sub("", str(s if s is not None else "").strip())
-    if _dropped_why(raw, staged) or claim_tier(raw, staged) == 1:
+    if _dropped_why(raw, staged, exempt) or claim_tier(raw, staged, exempt) == 1:
         return None
+    return _spoken_form(raw, today)
+
+
+def _spoken_form(raw: str, today) -> str | None:
+    """A sentence through `numbers` and `speakable`, no check of what it claims."""
     out = review_mcp.speakable(_numbers(raw, today), clipmod.MAX_CHARS, today)
     if not out or not any(c.isalpha() for c in out) or spoken.FORBIDDEN.search(out) or APPLIED_RE.search(out):
         return None
@@ -107,12 +134,15 @@ def clean_sentence(s: str, today, *, staged: bool) -> str | None:
     return out
 
 
-def claim_tier(s: str, staged: bool) -> int | None:
-    """1: never information (a bare option word, staged or not; a first-person claim of a change when nothing was staged);
-    2: the broad patterns, when nothing was staged (said, then corrected); None: no claim, or a question."""
+def claim_tier(s: str, staged: bool, exempt=frozenset()) -> int | None:
+    """1: never information (a bare option word, staged or not; a sentence in Factotum's own words, "staged" or "Taken back…",
+    staged or not, A5; a first-person claim of a change when nothing was staged); 2: the broad patterns, when nothing was
+    staged (said, then corrected); None: no claim, a question, or one of review_status's sentences (`exempt`)."""
     plain = str(s or "").translate(_APOSTROPHES).strip()
     if plain.rstrip("”\"' ").endswith("?"):
         return None
+    if SERVER_WORDS_RE.search(plain) and _same(plain) not in exempt:
+        return 1
     if BARE_RE.match(plain):
         return 1
     if staged:
@@ -129,7 +159,7 @@ def _same(s: str) -> str:
     return " ".join(str(s or "").split()).casefold().rstrip(".").strip()
 
 
-def _dropped_why(s: str, staged: bool) -> str | None:
+def _dropped_why(s: str, staged: bool, exempt=frozenset()) -> str | None:
     """Why `clean_sentence` drops `s` in a way the server then answers: "applied" (it says `not_applied`), "claim" (a tier-1
     claim with nothing staged: it says `nothing_staged`); a forbidden word, or a bare option word with something staged,
     is dropped silently."""
@@ -138,8 +168,8 @@ def _dropped_why(s: str, staged: bool) -> str | None:
         return "forbidden"
     if APPLIED_RE.search(plain):
         return "applied"
-    if not staged and claim_tier(plain, staged) == 1:
-        return "claim"
+    if not staged and claim_tier(plain, staged, exempt) == 1:
+        return "undo_claim" if UNDO_CLAIM_RE.search(plain) else "claim"
     return None
 
 
@@ -320,6 +350,10 @@ class Reply:
 _END = object()
 
 
+class _Gone(Exception):
+    """The turn was dropped, passed or killed before its line was written: it starts nothing and writes nothing (A3)."""
+
+
 class _Turn:
     """One sentence's turn: its Reply, the events the process's listener puts on `q` (the listener never blocks), the
     sentences said and kept, and what the tools did."""
@@ -335,17 +369,20 @@ class _Turn:
         self.chars = 0
         self.full = False
         self.more = False
-        self.staged = False
-        self.others = False                 # a tool result this turn carried others' words (`data` / `from_others`)
+        self.others = False                 # a result of THIS turn's own call carried others' words (`data` / `from_others`, or an OTHERS_TOOLS call)
+        self.rev0: int | None = None        # the tray's revision when the turn began: "staged this turn" is its rows of origin assistant above it (A1)
+        self.snap: dict = {}                # the tray's rows then, {key: (entry, meta)}: what a turn took back or replaced is said (A2)
+        self.calls: dict = {}               # this turn's tool calls by their id: a result is read only as the result of ITS call (A6)
+        self.usage: dict = {}               # the stream's newest counts per model call: a killed turn's budget estimate (A7)
         self.stale_q: dict | None = None    # a question this turn asked about an item no longer in front: cleared, never said
         self.killed: str | None = None      # why this turn's process was killed under it: dropped | ended | replaced | no start
         self.item_others = False            # the item in the message carries others' words: a reply about it may quote them
         self.status_says: set[str] = set()  # review_status's sentences this turn, as `_same` gives them: said by the model, no claim
         self.reread: dict | None = None     # {key, entry, texts}: the item read again after `changed`
         self.changed = False                # review_decide answered `changed`: the item is read again, not only its question
-        self.undone: list[str] = []         # what review_undo said it took back: said by the server (an undo deletes rows, so no read-back)
+        self.undone: list[str] = []         # what this turn's review_undo said it took back: said by the server (an undo deletes rows, so no read-back)
         self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
-        self.dropped: set[str] = set()
+        self.dropped: set[str] = set()      # what the server answers at the end: claim, undo_claim, applied
         self.tools: list[dict] = []
         self.init_seen = False
         self.t_send: float | None = None
@@ -368,6 +405,70 @@ def _has_data(x) -> bool:
     return False
 
 
+def _seen_usage(t, model) -> runner.Usage | None:
+    """The tokens a turn's stream showed (each model call's newest counts, summed), as a Usage whose turns and API time are
+    unknown (None), or None when the stream showed none."""
+    if not t.usage:
+        return None
+    tot = {k: sum(int(u.get(k) or 0) for u in t.usage.values()) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")}
+    return runner.Usage(model, tot["input_tokens"], tot["output_tokens"], tot["cache_read_tokens"], tot["cache_write_tokens"], None, None, True)
+
+
+def estimate_usd(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) -> float:
+    """What the counts would cost at the EST_* figures: for the session's budget only, never shown as a cost."""
+    n = lambda v: max(0, int(v or 0))                    # noqa: E731
+    return (n(input_tokens) * EST_IN_PER_MTOK + n(cache_read_tokens) * EST_CACHE_READ_PER_MTOK + n(cache_write_tokens) * EST_CACHE_WRITE_PER_MTOK
+            + n(output_tokens) * EST_OUT_PER_MTOK) / 1_000_000
+
+
+def counted_usd(r) -> float:
+    """One `aloud-turn` row as the session's budget counts it (A7, Ruling 26): its cost when one was reported; a Claude row with
+    no cost (NULL, or the 0 an earlier build wrote with no tokens) is max(the floor, the estimate of the tokens it kept), where
+    the floor is UNKNOWN_TURN_USD for a turn the say route dropped within DROP_EARLY_MS and KILLED_TURN_USD for any other."""
+    cost = r["cost_usd"]
+    no_cost = cost is None or (r["claude"] == 1 and r["input_tokens"] is None and not float(cost or 0))
+    if not no_cost:
+        return float(cost or 0)
+    if r["claude"] != 1:
+        return 0.0
+    early = str(r["error"] or "").startswith("killed: dropped") and int(r["duration_ms"] or 0) < DROP_EARLY_MS
+    return max(UNKNOWN_TURN_USD if early else KILLED_TURN_USD,
+               estimate_usd(r["input_tokens"], r["output_tokens"], r["cache_read_tokens"], r["cache_write_tokens"]))
+
+
+def _parts(words: list[str]) -> str:
+    parts = words[:review_mcp.CLAUDE_PARTS] + ([review_mcp.SAID["and_more"]] if len(words) > review_mcp.CLAUDE_PARTS else [])
+    return ", ".join(parts)
+
+
+_EDIT_KEY = re.compile(r"[0-9]{1,12}:edit-([a-z_]{1,20})")
+_DUE_KEY = re.compile(r"[0-9]{1,12}:due")
+_REMIND_KEY = re.compile(r"[0-9]{1,12}:r")
+
+
+def _back_words(k: str, e: dict, m: dict, today) -> list[str]:
+    """A row taken back, in the words review_edit uses for a withdrawal ("its date left as it was"), else what it staged."""
+    x = _EDIT_KEY.fullmatch(k)
+    if x and x.group(1) in review_mcp.FIELD_SAID:
+        return [review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID[x.group(1)])]
+    if _DUE_KEY.fullmatch(k):
+        return [review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID["due"])]
+    return review_mcp._claude_words(k, e, m, today)
+
+
+def _yours_words(k: str, e: dict, m: dict, today) -> list[str]:
+    """What of the owner's a row of the assistant's replaced, in plain words: "its name", "its date", "its reminder", or the
+    decision's word ("kept")."""
+    x = _EDIT_KEY.fullmatch(k)
+    if x and x.group(1) in review_mcp.FIELD_SAID:
+        return [SAID["its"].format(parts=review_mcp.FIELD_SAID[x.group(1)])]
+    if _DUE_KEY.fullmatch(k):
+        return [SAID["its"].format(parts=review_mcp.FIELD_SAID["due"])]
+    if _REMIND_KEY.fullmatch(k):
+        return [SAID["its"].format(parts=SAID["reminder"])]
+    return review_mcp._claude_words(k, e, m, today)
+
+
 class Assistant:
     """`app.state.assistant`: at most one `claude` process, for one session. `cfg_fn()` is the effective config now,
     `clips_fn()` the clip store (or None), `voice_fn()` the reading voice's name."""
@@ -383,6 +484,7 @@ class Assistant:
         self._running: _Turn | None = None
         self._replies: dict[int, collections.OrderedDict] = {}
         self._signed_out_at: float | None = None
+        self._missing_at: float | None = None
         self._leftover: tuple | None = None
         self._watch: threading.Thread | None = None
         self._stop = threading.Event()
@@ -393,20 +495,32 @@ class Assistant:
         return float(C.get(cfg, f"claude.budgets_usd.{KIND}", runner.BUDGETS_USD[KIND]))
 
     def _spent(self, conn, session_id: int) -> float:
-        r = conn.execute("SELECT COALESCE(SUM(CASE WHEN claude = 1 AND input_tokens IS NULL AND COALESCE(cost_usd, 0) = 0 THEN ? "
-                         "ELSE COALESCE(cost_usd, 0) END), 0) FROM runs WHERE kind = ? AND session = ?",
-                         (UNKNOWN_TURN_USD, LOG_KIND, str(session_id))).fetchone()
-        return float(r[0] or 0)
+        """What this session's turns have cost, as the budget counts them (`counted_usd`). Reads only."""
+        cur = conn.execute("SELECT cost_usd, claude, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, error, duration_ms "
+                           "FROM runs WHERE kind = ? AND session = ?", (LOG_KIND, str(session_id)))
+        cols = [d[0] for d in cur.description]
+        return float(sum(counted_usd(dict(zip(cols, r))) for r in cur.fetchall()))
 
     def why_not(self, conn, cfg: dict, session_id: int, today) -> str | None:
-        """None when a sentence may go to Claude, else what to say instead: no_claude after a dead login (for SIGNED_OUT_S),
+        """None when a sentence may go to Claude, else what to say instead: no_claude after a dead login (for SIGNED_OUT_S) or a
+        start that found no program (for MISSING_S),
         spent when this session's turns have cost its budget. Whether sentences are on at all is the route's call. Reads only."""
         at = self._signed_out_at
         if at is not None and time.monotonic() - at < SIGNED_OUT_S:
             return SAID["no_claude"]
+        at = self._missing_at                                     # B4: no program found, remembered as a dead login is
+        if at is not None and time.monotonic() - at < MISSING_S:
+            return SAID["no_claude"]
         if self._spent(conn, session_id) >= self._budget(cfg) - 1e-9:
             return SAID["spent"]
         return None
+
+    def running(self, session_id: int, seq: int) -> bool:
+        """A thread here is running the Claude turn `seq` of `session_id` (B7: when none is, an open turn on the row is a
+        leftover, and the say route drops it at once rather than waiting for the watchdog)."""
+        with self._lock:
+            t = self._running
+            return t is not None and t.sid == session_id and t.seq == seq and t.thread is not None and t.thread.is_alive()
 
     def reply(self, session_id: int, seq: int) -> Reply | None:
         with self._lock:
@@ -418,6 +532,8 @@ class Assistant:
         r = Reply(seq)
         t = _Turn(r, session_id=session_id, seq=seq, front=front, presses=presses, words=words, by=by, today=today)
         with self._lock:
+            for other in [x for x in self._replies if x != session_id]:     # B5: another session's replies are never asked for again
+                del self._replies[other]
             slot = self._replies.setdefault(session_id, collections.OrderedDict())
             slot[seq] = r
             while len(slot) > REPLIES_KEPT:
@@ -430,10 +546,11 @@ class Assistant:
         t.thread.start()
         return r
 
-    def end(self, why: str, keep: int | None = None, final: bool = False) -> None:
+    def end(self, why: str, keep: int | None = None, final: bool = False, only: int | None = None) -> None:
         """The process closed (stdin, then the group); a turn running on it is passed. `keep` (a start's new session): the
-        process and a turn of that session are left alone, so an end that runs late never takes the new session's. `final` (the
-        app's shutdown): the watchdog stops too and no turn starts it again. Never raises."""
+        process and a turn of that session are left alone, so an end that runs late never takes the new session's. `only` (a
+        stop): only that session's process and turn are ended. `final` (the app's shutdown): the watchdog stops too and no turn
+        starts it again. Never raises."""
         if final:
             self._stop.set()
             w = self._watch
@@ -443,8 +560,12 @@ class Assistant:
             with self._lock:
                 if keep is not None and self._proc_sid == keep:
                     return
+                if only is not None and self._proc is not None and self._proc_sid != only:
+                    return
                 k, self._proc, self._proc_sid = self._proc, None, None
                 running = self._running
+            if only is not None and running is not None and running.sid != only:
+                running = None
             if running is not None and running.sid != keep and running.thread is not None and running.thread.is_alive():
                 running.killed = running.killed or "ended"
                 running.reply._set(passed=True)
@@ -463,12 +584,17 @@ class Assistant:
         KEPT_JOIN_S, 3 s) and one short write on a connection of its own; never waits for the turn's thread. Never raises."""
         try:
             with self._lock:
-                k = self._proc if self._proc_sid == session_id else None
-                if k is not None:
-                    self._proc, self._proc_sid = None, None
                 running = self._running
-            if running is not None and running.sid == session_id:
-                running.killed = running.killed or "dropped"
+                alive = running is not None and running.thread is not None and running.thread.is_alive()
+                mine = alive and running.sid == session_id and running.seq == seq
+                k = None
+                if mine or not alive:                            # B7: never the process or turn of a newer seq
+                    k = self._proc if self._proc_sid == session_id else None
+                    if k is not None:
+                        self._proc, self._proc_sid = None, None
+                if mine:
+                    running.killed = running.killed or "dropped"
+            if mine:
                 running.reply._set(passed=True, done=True)
             if k is not None:
                 k.kill()
@@ -535,11 +661,11 @@ class Assistant:
 
     # --- the process ------------------------------------------------------------------------------------------------
 
-    def _start(self, cfg: dict, session_id: int, budget_usd: float) -> runner.KeptOpen:
+    def _start(self, cfg: dict, session_id: int, budget_usd: float, nonce: str) -> runner.KeptOpen:
         run_dir = Path(self.db).resolve().parent / "runs" / "aloud" / str(session_id)
         run_dir.mkdir(parents=True, exist_ok=True)
         env_mcp = {"PYTHONPATH": str(C.ROOT), "FACTOTUM_DB": self.db, "FACTOTUM_ALOUD_SESSION": str(int(session_id)),
-                   "FACTOTUM_ALOUD_RUN_DIR": str(run_dir)}
+                   "FACTOTUM_ALOUD_RUN_DIR": str(run_dir), "FACTOTUM_ALOUD_NONCE": nonce}
         if cfg.get("_path"):
             env_mcp["FACTOTUM_CONFIG"] = str(cfg["_path"])
         servers = {"factotum": {"command": sys.executable, "args": ["-m", "factotum", "mcp"], "env": env_mcp}}
@@ -550,9 +676,18 @@ class Assistant:
         env["FACTOTUM_ALOUD"] = "1"
         return runner.KeptOpen(cmd, env=env, cwd=str(run_dir), stderr_path=str(run_dir / "stderr.txt"), popen_=self._popen, killpg_=self._killpg)
 
-    def _process(self, cfg: dict, session_id: int, conn) -> tuple[runner.KeptOpen | None, bool, str | None]:
-        """(the session's process, whether this turn is its first, a failure: missing | spent | start) — one per service."""
+    def _live(self, t: _Turn) -> bool:
+        """Under `self._lock`: `t` is still the running turn and nobody passed, killed or dropped it (A3)."""
+        return self._running is t and not t.reply.passed and t.killed is None
+
+    def _process(self, t: _Turn, cfg: dict, session_id: int, conn) -> tuple[runner.KeptOpen | None, bool, str | None]:
+        """(the session's process, whether this turn is its first, a failure: missing | spent | start | passed) — one per
+        service. A process is started, and stored, only for the running turn (A3): one started for a turn that died
+        meanwhile is ended at once. Each start writes a fresh nonce on the session row and hands the same to the MCP child
+        (`FACTOTUM_ALOUD_NONCE`, Ruling 28), so no child but the newest process's can pass the guard."""
         with self._lock:
+            if not self._live(t):
+                return None, False, "passed"
             k, sid = self._proc, self._proc_sid
             if k is not None and sid == session_id and k.alive:
                 return k, not getattr(k, "aloud_prompted", False), None
@@ -562,20 +697,35 @@ class Assistant:
         left = self._budget(cfg) - self._spent(conn, session_id)
         if left <= 0:
             return None, False, "spent"
-        k = self._start(cfg, session_id, left)
-        if k.start_error:
-            return k, True, "missing" if k.start_error.startswith(runner._MISSING) else "start"
+        nonce = secrets.token_hex(8)
+        if not session.set_nonce_for(self.db, session_id, nonce):
+            return None, False, "passed"                         # the session ended: nothing starts for it
         with self._lock:
-            self._proc, self._proc_sid = k, session_id
-        return k, True, None
+            if not self._live(t):
+                return None, False, "passed"
+        k = self._start(cfg, session_id, left, nonce)
+        if k.start_error:
+            if k.start_error.startswith(runner._MISSING):
+                self._missing_at = time.monotonic()
+                return k, True, "missing"
+            return k, True, "start"
+        with self._lock:
+            if self._live(t):
+                self._proc, self._proc_sid = k, session_id
+                return k, True, None
+        k.kill()                                                 # its turn died while it started: never left running untracked
+        return None, False, "passed"
 
     # --- the turn's thread --------------------------------------------------------------------------------------------
 
     def _run(self, t: _Turn, prev: _Turn | None) -> None:
-        res, fail, k = None, None, None
+        res, fail, k, first = None, None, None, False
         speaker = None
         cfg = None
         try:
+            with self._lock:
+                if not self._live(t):
+                    raise _Gone()
             if prev is not None and prev.thread is not None and prev.thread.is_alive():
                 prev.reply._set(passed=True)
                 prev.thread.join(BUSY_WAIT_S)
@@ -587,11 +737,15 @@ class Assistant:
                         prev.killed = prev.killed or "replaced"
                         old.kill()
                     prev.thread.join(runner.KEPT_KILL_WAIT_S + 1)
+            with self._lock:
+                if not self._live(t):                            # dropped or passed while it waited: it starts and writes nothing
+                    raise _Gone()
             cfg = self.cfg_fn()
             conn = connect(self.db)
             try:
-                t.rev0 = tray.rev(conn)
-                k, first, fail = self._process(cfg, t.sid, conn)
+                snap = tray.read(conn)
+                t.rev0, t.snap = int(snap["rev"]), {k_: (e_, m_) for k_, e_, m_ in snap["entries"]}
+                k, first, fail = self._process(t, cfg, t.sid, conn)
                 text = None
                 if fail is None:
                     text = message(conn, cfg, t.today, session_id=t.sid, seq=t.seq, front=t.front, words=t.words, by=t.by)
@@ -612,10 +766,18 @@ class Assistant:
                 deadline = float(C.get(cfg, f"claude.timeouts_s.{KIND}", runner.TIMEOUTS_S[KIND]))
                 t.t_send = time.monotonic()
                 try:
+                    with self._lock:
+                        if not self._live(t):                    # the last moment before its line is written
+                            raise _Gone()
                     res = k.turn(text, deadline_s=deadline, on_event=t.on_event)
                 finally:
                     if timer is not None:
                         timer.cancel()
+        except _Gone:
+            fail = "passed"
+            t.reply._set(passed=True)
+            if first and k is not None and res is None:
+                k.aloud_prompted = False                         # its line was never written: the next turn carries the prompt
         except BaseException as e:                               # noqa: BLE001: our own fault: said as failed, the turn closed
             print(f"factotum: Review aloud's turn {t.seq} failed: {type(e).__name__}: {e}", file=sys.stderr)
             fail = fail or "error"
@@ -647,10 +809,18 @@ class Assistant:
                             self._sentence(t, s, conn)
                         name = str(ev.get("name") or "")
                         inp = ev.get("input") if isinstance(ev.get("input"), dict) else {}
-                        t.tools.append({"name": name, "keys": sorted(str(x) for x in inp), "status": None})
+                        call = {"name": name, "keys": sorted(str(x) for x in inp), "status": None}
+                        t.tools.append(call)
+                        cid = ev.get("id")
+                        if isinstance(cid, str) and cid and cid not in t.calls:
+                            t.calls[cid] = call
                         t.reply._set(status=chat.FRIENDLY.get(name, LOOKING))
                     elif typ == "tool_result":
                         self._tool_result(t, ev)
+                    elif typ == "usage":
+                        mid = ev.get("message")
+                        if isinstance(mid, (str, int)) and len(t.usage) < 200:
+                            t.usage[mid] = {k: int(ev.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")}
                 except Exception as e:                           # noqa: BLE001: one bad event never ends the turn's speech
                     print(f"factotum: Review aloud's sentence: {type(e).__name__}: {e}", file=sys.stderr)
         finally:
@@ -658,40 +828,61 @@ class Assistant:
                 conn.close()
 
     def _tool_result(self, t: _Turn, ev: dict) -> None:
+        """A tool's result, read only as the result of ITS call (A6: matched by the call's id; a result with no id or an id
+        this turn never called is no tool's: it marks nothing and exempts nothing). What a result sets here: `asking`
+        (review_decide asked the owner: the model's words after it go to the card only, so only stricter), `changed`
+        (review_decide: the item is read again), `undone` (review_undo's own sentence, said by the server), `status_says`
+        (review_status's sentences: the model saying one of them is not corrected), `others` (the reply is marked as data).
+        Nothing here decides whether something was staged: the tray does (A1)."""
+        call = t.calls.get(ev.get("id")) if isinstance(ev.get("id"), str) else None
+        if call is None:
+            return
         try:
             d = json.loads(str(ev.get("text") or ""))
         except ValueError:
             d = None
         status = "error" if ev.get("is_error") else (d.get("status") if isinstance(d, dict) else None)
-        if t.tools and t.tools[-1]["status"] is None:
-            t.tools[-1]["status"] = str(status) if status is not None else "ok"
-        if status == "staged":
-            t.staged = True
-        if status == "asking":
+        if call["status"] is None:
+            call["status"] = str(status) if status is not None else "ok"
+        name = call["name"]
+        if status == "asking" and name == "review_decide":
             t.asking = True
-        if t.tools and t.tools[-1]["name"] == "review_status" and not ev.get("is_error") and isinstance(d, dict) and isinstance(d.get("say"), str):
+        if name == "review_status" and not ev.get("is_error") and isinstance(d, dict) and isinstance(d.get("say"), str):
             for x in clipmod.sentences(d["say"]):                # the status's own sentences: the model saying one of them is no claim
-                c = clean_sentence(x, t.today, staged=True)
+                t.status_says.add(_same(x))
+                c = _spoken_form(spoken._MD_LINE.sub("", x.strip()), t.today)
                 if c:
                     t.status_says.add(_same(c))
-        if status == "changed":
+        if status == "changed" and name == "review_decide":
             t.changed = True                                     # the item changed since it was read: it is read again at the end
-        if status == "undone" and isinstance(d, dict) and isinstance(d.get("say"), str):
+        if status == "undone" and name == "review_undo" and isinstance(d, dict) and isinstance(d.get("say"), str):
             t.undone.append(d["say"])                            # said by the server; not a staged change for the claim tiers
-        if _has_data(d):
+        if name in OTHERS_TOOLS or _has_data(d):
             t.others = True
             t.reply._set(others=True)
 
+    def _staged_now(self, t: _Turn, conn) -> bool:
+        """Something was staged this turn: the tray holds a row of origin `assistant` above the revision read when the turn
+        began (A1, Ruling 23: the same source as the read-back). Read on the turn's own connection when a sentence is judged;
+        no tool call or result can set it. Unreadable: False (the stricter reading)."""
+        if t.rev0 is None:
+            return False
+        try:
+            return conn.execute("SELECT 1 FROM tray WHERE origin = 'assistant' AND rev > ? LIMIT 1", (t.rev0,)).fetchone() is not None
+        except Exception:                                        # noqa: BLE001
+            return False
+
     def _sentence(self, t: _Turn, s: str, conn) -> None:
-        c = clean_sentence(s, t.today, staged=t.staged)
+        staged = self._staged_now(t, conn)
+        c = clean_sentence(s, t.today, staged=staged, exempt=t.status_says)
         if c is None:
-            why = _dropped_why(s, t.staged)
-            if why == "claim" and not self._would_say(t):
+            why = _dropped_why(s, staged, t.status_says)
+            if why in ("claim", "undo_claim") and not self._would_say(t):
                 why = None                                       # a tier-1 claim he would not have heard anyway: no correction for it
             if why:
                 t.dropped.add(why)
             return
-        claim = claim_tier(s, t.staged) == 2 and _same(c) not in t.status_says
+        claim = claim_tier(s, staged, t.status_says) == 2 and _same(c) not in t.status_says
         if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
             t.card.append(c)
         if t.item_others and not t.others:                      # it may quote the item's words, tool call or not
@@ -706,8 +897,8 @@ class Assistant:
             t.n_spoken += 1
             t.chars += len(c)
             t.last_model = c
-            if claim:
-                t.dropped.add("claim")                           # said as it is; "Nothing was staged." follows once at the end
+            if claim:                                            # said as it is; "Nothing was staged." follows once at the end
+                t.dropped.add("undo_claim" if UNDO_CLAIM_RE.search(str(s)) else "claim")
 
     @staticmethod
     def _would_say(t: _Turn) -> bool:
@@ -734,7 +925,7 @@ class Assistant:
         try:
             store = self.clips_fn()
             if store is not None:
-                cid = store.request([text], self.voice_fn())[0]
+                cid = store.request([text], self.voice_fn(), front=True)[0]      # B6: ahead of an item's clips made ahead
         except Exception as e:                                   # noqa: BLE001: the sentence is still shown
             print(f"factotum: Review aloud's clip: {type(e).__name__}: {e}", file=sys.stderr)
         t.spoken.append(text)
@@ -746,10 +937,39 @@ class Assistant:
     # --- the end of a turn ------------------------------------------------------------------------------------------
 
     def _staged_rows(self, t: _Turn, conn) -> list:
-        rev0 = getattr(t, "rev0", None)
+        rev0 = t.rev0
         if rev0 is None:
             return []
         return [(k, e, m) for k, e, m in tray.read(conn)["entries"] if m.get("origin") == "assistant" and int(m.get("rev") or 0) > rev0]
+
+    def _tray_diff(self, t: _Turn, conn) -> tuple[list[str], list[str]]:
+        """(what this turn took back, what of the owner's it replaced), in the server's words (A2, Ruling 25): the item in
+        front's rows in the tray when the turn began (`t.snap`) that are gone now ("its date left as it was", "a note added"),
+        and those a row of origin `assistant` written this turn replaced when the owner had staged them (origin page, carry
+        or said: "its name"). A deciding row review_undo took back, and the rows staged beside it, are its own sentence's
+        (`t.undone`), not said twice. Reads only."""
+        if t.rev0 is None or not t.snap:
+            return [], []
+        now = {k: (e, m) for k, e, m in tray.read(conn)["entries"]}
+        mine = [(k, e, m) for k, (e, m) in t.snap.items() if turns.of_item(k, e, m, t.front)]
+        gone = [(k, e, m) for k, e, m in mine if k not in now]
+        if t.undone:                                             # review_undo's sentence names the decision and what went with it
+            revs = {int(m.get("rev") or 0) for _, _, m in gone if m.get("decides")}
+            gone = [(k, e, m) for k, e, m in gone if not m.get("decides") and int(m.get("rev") or 0) not in revs]
+        took = [w for k, e, m in gone for w in _back_words(k, e, m, t.today)]
+        yours = [w for k, e, m in mine if k in now and m.get("origin") in ("page", "carry", "said") and now[k][1].get("origin") == "assistant"
+                 and int(now[k][1].get("rev") or 0) > t.rev0 for w in _yours_words(k, e, m, t.today)]
+        clean = lambda ws: [x for x in (review_mcp.speakable(w, 120, t.today) for w in ws) if x]       # noqa: E731
+        return clean(took), clean(yours)
+
+    def _item_question(self, t: _Turn, cfg, conn) -> tuple[str | None, dict | None]:
+        """(the item's own question, its entry) while the turn's item is still the one in front and undecided, else (None, None)."""
+        key = turns._item_key(t.front)
+        e = review_pass.entry(conn, cfg, t.today, key) if key and turns.front_seen(conn, cfg, t.today) == t.front else None
+        if e is None or e.get("state") not in review_pass.UNDECIDED:
+            return None, None
+        ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
+        return ask or None, e
 
     def _read_back(self, t: _Turn, rows: list) -> str | None:
         words = [review_mcp.speakable(x, 120, t.today) for k, e, m in rows for x in review_mcp._claude_words(k, e, m, t.today)]
@@ -760,6 +980,8 @@ class Assistant:
         return SAID["staged"].format(parts=", ".join(parts))
 
     def _outcome(self, k, res, fail) -> str:
+        if fail == "passed":
+            return "passed"
         if fail in ("missing", "spent"):
             return {"missing": "no_claude", "spent": "spent"}[fail]
         if fail is not None or res is None:
@@ -792,6 +1014,8 @@ class Assistant:
                     k.kill()
             if outcome == "no_claude" and (res is not None and res.auth_failed):
                 self._signed_out_at = time.monotonic()
+            if fail == "missing":
+                self._missing_at = time.monotonic()
             final = self._record(t, cfg, k, res, fail, outcome)
             closed = True
             if outcome == "ok":
@@ -834,20 +1058,31 @@ class Assistant:
 
     def _server_sentences(self, t: _Turn, cfg, conn, rows, outcome) -> tuple[list[str], dict | None, bool]:
         """(what the server says after the model, the question shown, whether Claude's own question is marked)."""
+        if outcome == "passed":
+            return [], None, False                               # a turn that never ran says nothing
         out: list[str] = []
         if t.more:
             out.append(SAID["more_on_card"])
         rb = self._read_back(t, rows)
         if rb:
             out.append(rb)
-        out += [x for x in (review_mcp.speakable(u, clipmod.MAX_CHARS, t.today) for u in t.undone) if x]
-        if not rb and "claim" in t.dropped:
+        took, yours = self._tray_diff(t, conn)
+        if yours:
+            out.append(SAID["replaced_yours"].format(parts=_parts(yours)))
+        undone = [x for x in (review_mcp.speakable(u, clipmod.MAX_CHARS, t.today) for u in t.undone) if x]
+        out += undone
+        if took:
+            out.append(SAID["took_back"].format(parts=_parts(took)))
+        # A1 / A2: with nothing staged, a claim is corrected once; a claim that something was taken back is true when the
+        # server says "Taken back…", and is then not corrected.
+        if not rb and ("claim" in t.dropped or ("undo_claim" in t.dropped and not (undone or took))):
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
         if outcome != "ok":
             out.append(SAID[outcome])
-            return out, None, False
+            ask, _ = self._item_question(t, cfg, conn)           # B2: what the microphone waits for, as after an ok turn
+            return out + ([ask] if ask else []), None, False
         q = session.question(conn, t.sid)
         if q and q.get("seq") == t.seq and q.get("front") and turns.front_seen(conn, cfg, t.today) != q["front"]:
             t.stale_q = q                                        # Ruling 17 (b): its item is no longer in front: never said, cleared
@@ -857,19 +1092,15 @@ class Assistant:
             out.append(ask)
             return out, {"seq": t.seq, "ask": ask, "kind": q.get("kind")}, False
         key = turns._item_key(t.front)
-        e = review_pass.entry(conn, cfg, t.today, key) if key and turns.front_seen(conn, cfg, t.today) == t.front else None
-        if e is not None and e.get("state") not in review_pass.UNDECIDED:
-            e = None
+        ask, e = self._item_question(t, cfg, conn)
         if e is not None and t.changed:                          # read again, as its description promises, whatever the model ended on
             parts = [x for _, x in clipmod.parts(e)]             # as the page reads an item: its say, basis and question
             t.reread = {"key": key, "entry": e, "texts": parts}  # recorded as read for the driver aloud once all of it was said
             return out + parts, None, False
         if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more:
             return out, None, True
-        if e is not None:
-            ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
-            if ask:
-                out.append(ask)
+        if ask:
+            out.append(ask)
         return out, None, False
 
     def _record(self, t: _Turn, cfg, k, res, fail, outcome) -> dict:
@@ -887,7 +1118,8 @@ class Assistant:
         ms = int(res.ms) if res is not None else 0
         w = connect(self.db)
         try:
-            thread = self._thread(w, t)                          # chat.new_thread commits on this connection, before the write below
+            ran = outcome != "passed" or bool(t.card)            # a turn dropped before its line was written leaves no exchange
+            thread = self._thread(w, t) if ran else None         # chat.new_thread commits on this connection, before the write below
             begin_write(w)
             if thread is not None:
                 w.execute("INSERT INTO chat_messages (thread_id, role, text, created_at, via) VALUES (?, 'user', ?, ?, 'aloud')",
@@ -957,13 +1189,16 @@ class Assistant:
             return log_run(w, LOG_KIND, int(res.ms) if res is not None else 0, ok=False, error=str(err)[:300], cost_usd=res.cost_usd if res else 0.0,
                            usage=res.usage if res is not None else None, session=str(t.sid), claude=fail != "missing", summary=summary)
         if res is None:
-            if fail in ("spent",):
+            if fail in ("spent", "passed"):
                 return None
             return log_run(w, LOG_KIND, 0, ok=False, error=str(fail or "failed")[:300], session=str(t.sid), claude=False, summary=summary)
         if not res.ok and (t.killed or res.timed_out):
-            # a killed turn reports no envelope: its cost is unknown (Usage shows +, `_spent` counts UNKNOWN_TURN_USD), never 0
+            # A7: a killed turn reports no envelope, so its cost is unknown: NULL, never 0 (Usage shows +). The tokens the stream
+            # showed before the kill are kept when any were seen, and `_spent` counts the row as max(the floor, their estimate).
             why = f"killed: {t.killed}" if t.killed else f"timed out: {res.error or 'no result'}"
-            return log_run(w, LOG_KIND, int(res.ms), ok=False, error=why[:300], cost_usd=0.0, usage=runner.usage_of(None, k.model if k is not None else None),
+            model = k.model if k is not None else None
+            seen = _seen_usage(t, model)
+            return log_run(w, LOG_KIND, int(res.ms), ok=False, error=why[:300], cost_usd=None, usage=seen or runner.usage_of(None, model),
                            session=str(t.sid), claude=True, summary=summary)
         return log_run(w, LOG_KIND, int(res.ms), ok=bool(res.ok), error=None if res.ok else str(res.error or outcome)[:300], cost_usd=res.cost_usd,
                        usage=res.usage, session=str(t.sid), claude=True, summary=summary)

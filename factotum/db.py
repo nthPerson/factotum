@@ -271,7 +271,8 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
               "aloud_sessions": {"turn_seq": "INTEGER NOT NULL DEFAULT 0", "presses": "INTEGER NOT NULL DEFAULT 0", "question_json": "TEXT",
                     # stage 4 (sentences): the open Claude turn, so a tool the kept-open process calls can check at every write that the
                     # owner has not tapped past it; claude_asked is {"front", "at"} as JSON, the item Claude's last reply asked about and when
-                    "claude_seq": "INTEGER", "claude_presses": "INTEGER", "claude_front": "TEXT", "claude_asked": "TEXT"},
+                    "claude_seq": "INTEGER", "claude_presses": "INTEGER", "claude_front": "TEXT", "claude_asked": "TEXT",
+                    "claude_nonce": "TEXT"},     # the newest kept-open process's nonce: only its MCP child passes assistant_guard (Ruling 28)
               "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
                               "said_others": "INTEGER",
                               "presses": "INTEGER"}}     # presses: the session's presses when a Claude turn opened

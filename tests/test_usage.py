@@ -541,26 +541,30 @@ def _sess(conn, at, device="Phone", ended=None, items=0):
     return cur.lastrowid
 
 
-def _turn(conn, sid, seq, how):
-    conn.execute("INSERT INTO aloud_turns (session_id, seq, at, by, how) VALUES (?, ?, '2026-11-20T18:00:00+00:00', 'voice', ?)", (sid, seq, how))
+def _turn(conn, sid, seq, how, run_id=None):
+    conn.execute("INSERT INTO aloud_turns (session_id, seq, at, by, how, run_id) VALUES (?, ?, '2026-11-20T18:00:00+00:00', 'voice', ?, ?)",
+                 (sid, seq, how, run_id))
 
 
 def test_sessions_sum_their_own_turns(conn, cfg):
     a = _sess(conn, "2026-11-20T18:00:00+00:00", ended="2026-11-20T18:09:00+00:00", items=4)
     b = _sess(conn, "2026-11-19T18:00:00+00:00", device=None)
-    for i, how in enumerate(["claude", "claude", "matched", "answered", "noise", "dropped", "asked", "failed", "not_understood"]):
-        _turn(conn, a, i + 1, how)
-    log_run(conn, "aloud-turn", 2000, ok=True, cost_usd=0.10, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:01:00+00:00", claude=True)
-    log_run(conn, "aloud-turn", 3000, ok=True, cost_usd=0.05, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:02:00+00:00", claude=True)
+    r1 = log_run(conn, "aloud-turn", 2000, ok=True, cost_usd=0.10, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:01:00+00:00", claude=True)
+    r2 = log_run(conn, "aloud-turn", 3000, ok=True, cost_usd=0.05, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:02:00+00:00", claude=True)
+    for i, (how, rid) in enumerate([("claude", r1), ("claude", r2), ("matched", None), ("answered", None), ("noise", None), ("dropped", None),
+                                    ("asked", None), ("failed", None), ("not_understood", None)]):
+        _turn(conn, a, i + 1, how, rid)
     log_run(conn, "aloud-turn", 9000, ok=False, cost_usd=0.0, usage=Usage(model="m", known=False), session=str(b), started_at="2026-11-19T18:01:00+00:00", claude=True)
     log_run(conn, "aloud-turn", 1000, ok=True, cost_usd=0.5, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(b + 10), started_at="2026-11-19T18:01:00+00:00", claude=True)
     log_run(conn, "chat-turn", 1000, ok=True, cost_usd=0.7, usage=Usage("m", 1, 2, 3, 4, 1, 5), session=str(a), started_at="2026-11-20T18:01:00+00:00", claude=True)
-    log_run(conn, "aloud-turn", 1000, ok=False, cost_usd=0.0, session=str(a), started_at="2026-11-20T18:03:00+00:00", claude=False)
+    r3 = log_run(conn, "aloud-turn", 1000, ok=False, cost_usd=0.0, session=str(a), started_at="2026-11-20T18:03:00+00:00", claude=False)
+    _turn(conn, a, 20, "claude", r3)                     # B8: handed to Claude, but no Claude ran (no program): not a sentence
+    _turn(conn, a, 21, "claude", None)                   # nor one whose run was never logged
     conn.commit()
     s = usage.sessions(conn, cfg, 7, NOW)
     assert [x["id"] for x in s] == [a, b]
     x, y = s
-    assert (x["sentences"], x["short"], x["items_read"], x["device"], x["minutes"]) == (2, 2, 4, "Phone", 9.0)
+    assert (x["sentences"], x["not_run"], x["short"], x["items_read"], x["device"], x["minutes"]) == (2, 2, 2, 4, "Phone", 9.0)
     assert x["cost_usd"] == pytest.approx(0.15) and x["unknown_cost"] == 0 and x["seconds"] == pytest.approx(5.0)
     assert (y["sentences"], y["short"], y["cost_usd"], y["unknown_cost"], y["device"]) == (0, 0, 0.0, 1, None)
 
@@ -591,3 +595,23 @@ def test_the_route_carries_the_sessions_and_how_many_more(client):
     c.commit()
     j = client.get("/api/usage").json()
     assert len(j["sessions"]) == 20 and j["sessions_more"] == 2
+
+
+def test_sessions_and_the_summary_count_the_same_rows(conn, cfg):
+    """B8: one predicate (`usage.COUNTS`) for both: a NULL flag with a cost above zero counts in the sessions table too."""
+    a = _sess(conn, "2026-11-20T18:00:00+00:00")
+    conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, session, claude) VALUES ('aloud-turn', '2026-11-20T18:01:00+00:00', 1000, 0.04, 1, ?, NULL)", (str(a),))
+    conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, session, claude) VALUES ('aloud-turn', '2026-11-20T18:02:00+00:00', 1000, 0.5, 1, ?, 0)", (str(a),))
+    conn.commit()
+    s = usage.sessions(conn, cfg, 7, NOW)[0]
+    f = next(x for x in usage.summary(conn, cfg, 7, NOW)["features"] if x["feature"] == "Review aloud")
+    assert s["cost_usd"] == pytest.approx(0.04) == pytest.approx(f["cost_usd"])
+
+
+def test_a_killed_turn_with_its_tokens_and_no_cost_is_an_unknown_cost(conn, cfg):
+    """A7: the row keeps the tokens the stream showed and a NULL cost; Usage marks it + (unknown), never $0."""
+    log_run(conn, "aloud-turn", 60000, ok=False, error="timed out", cost_usd=None, usage=Usage("m", 5, 3000, 40000, 100000, None, None),
+            started_at="2026-11-20T18:00:00+00:00", claude=True)
+    conn.commit()
+    f = usage.summary(conn, cfg, 7, NOW)["features"][0]
+    assert (f["unknown_cost"], f["untracked"], f["cost_usd"], f["cache_write_tokens"]) == (1, 0, 0.0, 100000)

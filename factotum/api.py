@@ -360,7 +360,8 @@ def _whole(v) -> bool:
 
 def say_body(b: Any) -> dict:
     """POST /api/aloud/say's body, checked: {session_id, seq, front, by, and text | answer, question | pcm (bytes), audio_ms}.
-    Optional: `showing` (the seq of the question the page's bar draws now) with pcm or text; `after_ms` (0 to SAY_AFTER_MAX)
+    Optional: `released` (the seq of a Claude reply the page let go, with any kind of say); `showing` (the seq of the
+    question the page's bar draws now) with pcm or text; `after_ms` (0 to SAY_AFTER_MAX)
     and `tail` (the text of the app's last clip, cut at SAY_TAIL_CAP) with pcm. Each is checked whenever it is sent (a
     wrong type or range is SAY_ONE) and kept only where it means something. ValueError with one of the SAY_ sentences
     otherwise (never the value that was sent)."""
@@ -370,8 +371,10 @@ def say_body(b: Any) -> dict:
     if not (_whole(sid) and 1 <= sid < 2 ** 63 and _whole(seq) and 1 <= seq <= SAY_SEQ_MAX
             and isinstance(front, str) and len(front) <= SAY_FRONT_CAP):
         raise ValueError(SAY_TURN)
-    showing, after, tail = b.get("showing"), b.get("after_ms"), b.get("tail")
+    showing, after, tail, released = b.get("showing"), b.get("after_ms"), b.get("tail"), b.get("released")
     if showing is not None and not (_whole(showing) and 1 <= showing <= SAY_SEQ_MAX):
+        raise ValueError(SAY_ONE)
+    if released is not None and not (_whole(released) and 1 <= released <= SAY_SEQ_MAX):
         raise ValueError(SAY_ONE)
     if after is not None and not (_whole(after) and 0 <= after <= SAY_AFTER_MAX):
         raise ValueError(SAY_ONE)
@@ -380,6 +383,8 @@ def say_body(b: Any) -> dict:
     out = {"session_id": sid, "seq": seq, "front": front}
     if showing is not None:
         out["showing"] = showing
+    if released is not None:
+        out["released"] = released                   # A8: the Claude reply this page let go, for any reason but a counted press
     sent = [k for k in ("pcm", "text", "answer") if b.get(k) is not None]
     if len(sent) != 1:
         raise ValueError(SAY_ONE)
@@ -976,11 +981,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/review/pass/now")
     def review_pass_now():
-        """{pass_id, rev, state, cursor_key, tray_rev, speaking, speaking_at, last_apply, day, today, aloud}: what a page following the pass compares
+        """{pass_id, rev, state, cursor_key, tray_rev, speaking, speaking_at, last_apply, day, today, aloud, aloud_claude}: what a page following the pass compares
         (`today`, Review's day now: a page that follows across midnight lets yesterday's pass go; review 2026-11-20; `aloud`, the live
-        Review aloud session or null: a page reading aloud learns it was taken over).
+        Review aloud session or null: a page reading aloud learns it was taken over; `aloud_claude`, {seq} of its open Claude turn
+        or null: a page that let a reply go reads the card's conversation again once it has ended).
         Two small reads; no lock (like /api/review/count)."""
-        return dict(review_pass.now(conn), **review_pass.now_more(conn), today=review_queue.today(cfg).isoformat(), aloud=aloud_session.live(conn))
+        live = aloud_session.live(conn)
+        ct = aloud_session.claude_turn(conn, live["id"]) if live else None
+        return dict(review_pass.now(conn), **review_pass.now_more(conn), today=review_queue.today(cfg).isoformat(), aloud=live,
+                    aloud_claude={"seq": ct["seq"]} if ct else None)
 
     @app.post("/api/review/pass")
     def review_pass_begin(body: PassBody):
@@ -1055,12 +1064,13 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     # with the entry built between (2026-11-21).
     aloud_lock = threading.Lock()                    # makes app.state.voice / clips once; never held with commit_lock
 
-    def _voice() -> speech.Voice:
-        """app.state.voice, made from Settings on first need (a test puts its own there)."""
+    def _voice(read_cfg=None) -> speech.Voice:
+        """app.state.voice, made from Settings on first need (a test puts its own there). `read_cfg`: how Settings are read
+        when it is made (the clip maker's thread passes `_own_cfg`: never the shared connection off a request, B7)."""
         with aloud_lock:
             v = getattr(app.state, "voice", None)
             if v is None:
-                v = app.state.voice = speech.voice_for(eff_cfg())
+                v = app.state.voice = speech.voice_for((read_cfg or eff_cfg)())
             return v
 
     def _ear() -> speech.Ear:
@@ -1089,12 +1099,13 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 a = app.state.assistant = aloud_assistant.Assistant(db_file, _own_cfg, _clips, lambda: _voice_name(_own_cfg()))
             return a
 
-    def _assistant_end(why: str, keep: int | None = None) -> None:
+    def _assistant_end(why: str, keep: int | None = None, only: int | None = None) -> None:
         """The assistant's process ends on a thread (`_aloud_job`), never on the request thread; nothing is made. `keep`: a
-        start's new session, whose process (should one start before this runs) is left alone."""
+        start's new session, whose process (should one start before this runs) is left alone; `only`: a stop's session, the
+        only one whose process it ends (B7: a newer session's is never taken by a stop that runs late)."""
         a = getattr(app.state, "assistant", None)
         if a is not None:
-            _aloud_job(lambda: a.end(why, keep=keep))
+            _aloud_job(lambda: a.end(why, keep=keep, only=only))
 
     def _worker_failed(e: Exception) -> bool:
         """The reading voice itself failed (it could not start, hung or died), not one request it refused."""
@@ -1104,7 +1115,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         with aloud_lock:
             c = getattr(app.state, "clips", None)
             if c is None:
-                c = app.state.clips = aloud_clips.Clips(lambda text, name: _voice().speak(text, name), is_fatal=_worker_failed)
+                c = app.state.clips = aloud_clips.Clips(lambda text, name: _voice(_own_cfg).speak(text, name), is_fatal=_worker_failed)
             return c
 
     def _aloud_job(fn) -> None:
@@ -1211,7 +1222,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if nothing_live and e is not None:
             _aloud_job(e.stop)
         if nothing_live:
-            _assistant_end(body.why)
+            _assistant_end(body.why, only=body.session_id)
         return {"ended": ended}
 
     @app.post("/api/aloud/speak")
@@ -1362,16 +1373,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 "reread": bool(out.get("reread")), "pause": bool(out.get("pause")), "stop": bool(out.get("stop")),
                 "applied": out.get("applied"), "tray": out.get("tray"), "pass": out.get("pass"), "claude": claude}
 
-    def _passed_claude(session_id: int) -> int | None:
-        """The seq of the open Claude turn when the owner has pressed since it opened (its presses are not the session's now),
-        else None. Committed state, read on a connection of its own (Ruling 16)."""
+    def _open_claude(session_id: int) -> tuple[int | None, bool]:
+        """(the seq of the open Claude turn or None, whether the owner has pressed since it opened: its presses are not the
+        session's now). Committed state, read on a connection of its own (Ruling 16)."""
         c = connect(db_file)
         try:
             ct = aloud_session.claude_turn(c, session_id)
             r = c.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
         finally:
             c.close()
-        return ct["seq"] if ct is not None and r is not None and ct["presses"] != r[0] else None
+        if ct is None:
+            return None, False
+        return ct["seq"], r is not None and ct["presses"] != r[0]
 
     def _claude_failed(session_id: int, seq: int) -> None:
         """A Claude turn opened that could not begin: closed on a fresh writer (so the next sentence is not answered busy) and
@@ -1408,14 +1421,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if why is not None:
             with aloud_lock:
                 told = sid in app.state.aloud_told
-                app.state.aloud_told.add(sid)
+                app.state.aloud_told = {sid}         # B5: only the live session is ever told; ended ones are dropped
             return dict(out, reply=list(out.get("reply") or []) + ([] if told else [why])), None
         hand = lambda: aloud_turns.hand_off(db_file, ecfg, today, session_id=sid, seq=seq, presses=t["presses"], front=s["front"], t0=t0)   # noqa: E731
         h = hand()
         if not h and h.why == "busy":
-            passed = _passed_claude(sid)
-            if passed is not None:
-                a.drop(sid, passed)                  # the process first, then that turn closed on the row
+            open_seq, passed = _open_claude(sid)
+            # Ruling 16: a turn the owner pressed past; B7: one no thread here is running any more (it died): dropped at once
+            if open_seq is not None and (passed or not a.running(sid, open_seq)):
+                a.drop(sid, open_seq)                # the process first, then that turn closed on the row
                 h = hand()
         if not h:
             return dict(out, how="dropped", what=h.why, reply=list(h.reply), question=None), None
@@ -1461,6 +1475,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if t is None:                                # a retry, or a turn overtaken before it got here: nothing is done
             return _say_out(seq, {"how": "dropped", "what": "old", "heard": None, "tray": tray.read(conn),
                                   "pass": review_pass.view(conn, ecfg, today)}, [])
+        if s.get("released") is not None:            # A8: the page let that reply go; it is dropped as a passed one is
+            open_seq, _ = _open_claude(sid)
+            if open_seq == s["released"]:
+                _assistant().drop(sid, open_seq)     # the process ended first, then the turn closed on the row
         _ear_touch()
         heard = None
         if s["by"] == "voice":

@@ -24,7 +24,8 @@ NO = frozenset({"no", "nope", "no thanks", "dont", "cancel", "never mind", "not 
 NO_ASKED = frozenset({"leave them", "leave it", "leave them for the screen", "not now"})     # a no only inside a question ("…or leave them for the screen?"); outside one "not now" is a Later
 
 COMMANDS = {
-    "stop": {"stop", "stop reading", "thats all", "thats it", "thats everything", "quit", "end review"},
+    "stop": {"stop", "stop reading", "thats all", "thats it", "thats everything", "quit", "end review", "im done", "were done",
+             "thats all for now", "thats it for now"},
     "pause": {"pause", "wait", "hold on"},
     "repeat": {"repeat", "repeat that", "again", "say that again", "read it again", "read that again", "what was that",
                "pardon", "come again", "what was the question", "repeat the question", "say it again", "what was the question again"},
@@ -41,6 +42,9 @@ COMMANDS = {
     "status": {"how many left", "how many are left", "how many more", "how much is left"},
 }
 CONTINUE = frozenset({"keep going", "continue", "go on", "carry on"})
+# B1 (whole-stage review): a courtesy word in front of a whole COMMAND ("thanks, that's all", "ok that's it") is taken off for
+# the commands only, never before an option's words ("ok keep it" stays what it was).
+COURTESY = ("thank you", "thanks", "okay", "ok", "alright", "all right")
 # Sounds a listener makes and words the recogniser invents from them: by voice, a whole utterance of one of these is noise and
 # never a sentence for Claude (`turns._turn`); compared on the cleaned words and on the normalised ones ("uh huh" normalises
 # to "huh", "okay then" to "okay").
@@ -279,8 +283,9 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
             return M("yes")
         if t in NO or t in NO_ASKED:
             return M("no")
+    bare = next((t[len(c) + 1:].strip() for c in COURTESY if t.startswith(c + " ")), None)
     for kind, ws in COMMANDS.items():
-        if t in ws:
+        if t in ws or (bare and bare in ws):
             if kind in ("next", "back", "one_by_one"):
                 if kind == "one_by_one" and "keep_all" not in ids:
                     continue

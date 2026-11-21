@@ -261,3 +261,16 @@ def test_every_template_and_synonym_matches_itself():
         for ws in d.values():
             for w in ws:
                 assert M.normalise(w) == w, (i, w)
+
+
+@pytest.mark.parametrize("text", ["Thanks, that's all", "ok that's all", "thank you that's it", "that's all", "that's it", "I'm done",
+                                  "we're done", "Okay, that's all.", "Alright, that's it.", "All right, that's everything"])
+def test_thats_all_stops_with_a_courtesy_word_in_front(text):
+    """B1: "that's all" and its courtesy forms are the matcher's stop; no Claude turn."""
+    assert m(text, task_opts()).kind == "stop"
+    assert m(text, task_opts(), question=True).kind == "stop"
+
+
+@pytest.mark.parametrize("text", ["ok keep it", "thanks done", "okay drop it", "thank you later friday"])
+def test_a_courtesy_word_is_never_taken_off_before_an_option(text):
+    assert m(text, task_opts()) is None

@@ -590,3 +590,23 @@ def test_the_voice_and_the_clips_are_made_on_first_need(cfg, tmp_path, monkeypat
     assert getattr(c.app.state, "clips", None) is not None
     assert c.get(f"/api/aloud/audio/{clip['id']}").content.startswith(b"RIFF")
     assert c.app.state.voice is not None and c.app.state.voice.started == 1
+
+
+def test_a_reply_clip_is_made_before_the_items_clips_queued_ahead():
+    """B6: a Claude reply's sentences (`front`) go ahead of an item's clips made ahead, in their own order."""
+    go, calls = threading.Event(), []
+
+    def make(t, v):
+        calls.append(t)
+        go.wait(5)
+        return b"RIFF"
+    c = K.Clips(make)
+    c.request(["Busy."], "af_heart")
+    assert _until(lambda: calls == ["Busy."])
+    c.request(["Item one.", "Item two."], "af_heart")
+    c.request(["Reply one."], "af_heart", front=True)
+    c.request(["Reply two."], "af_heart", front=True)
+    c.request(["Item two."], "af_heart", front=True)                  # an item clip asked again as a reply's: moved up behind them
+    go.set()
+    assert c.drain(5)
+    assert calls == ["Busy.", "Reply one.", "Reply two.", "Item two.", "Item one."]

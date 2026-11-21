@@ -53,6 +53,7 @@ SAID = {
     "moved": "That item moved before I took your answer; nothing was staged.",
     "unsure": "I heard “{heard}”, but not clearly enough. Say it again, or tap.",
     "busy_claude": "One moment: I'm still answering the last one.",
+    "took_back_claude": "Taken back what Claude staged here: {parts}.",
     "end_staged": "That's everything. {staged} Say apply to apply them, or stop to leave them for the screen.",
     "end_nothing": "That's everything. Nothing is staged.",
 }
@@ -632,6 +633,8 @@ def _act(ctx, reader, cfg, out: _Out, m: matcher.Match, *, key, front, e, scope,
     elif k == "more":
         _answer(out, _tool(review_mcp.more, ctx, {"ref": key, "what": "all"}), front, args={}, kind="more")
     elif k == "undo":
+        if key is not None and _undo_claude(ctx, out, key, front, scope=scope, session_id=session_id):
+            return
         scope["front"] = None
         _answer(out, _tool(review_mcp.undo, ctx, {}), front, args={}, kind="undo")
     elif k == "apply":
@@ -652,6 +655,53 @@ def _act(ctx, reader, cfg, out: _Out, m: matcher.Match, *, key, front, e, scope,
         out.reply = [review_mcp.SAID["no_rec"].format(choices=choices) if choices else SAID["nothing_asked"]]
     elif k == "no":
         out.reply = [SAID["nothing_asked"]]
+
+
+def of_item(k: str, e: dict, m: dict, key) -> bool:
+    """A tray row of the Review item `key`: what the assistant's tools can touch on it (its decision, its edits, its due date,
+    a note, a reminder, a link to it, a card's own row)."""
+    key = _item_key(key)
+    if not key or not isinstance(e, dict):
+        return False
+    if m.get("decides") == key:
+        return True
+    n = key[2:]
+    if not n.isdigit():
+        return False
+    if key.startswith("s:"):
+        return k == f"e:{n}"
+    f = e.get("fields") if isinstance(e.get("fields"), dict) else {}
+    tid = int(n)
+    return k == n or k.startswith(n + ":") or e.get("task_id") == tid or f.get("other") == tid or f.get("into") == tid
+
+
+def _claude_here(w, key: str, session_id: int) -> list:
+    """The rows Claude staged on `key` as the newest answer (A9, Ruling 27): origin `assistant`, of that item, above the
+    newest row that decides anything, and only after a Claude turn of this session on that item. Reads only."""
+    if w.execute("SELECT 1 FROM aloud_turns WHERE session_id = ? AND how = 'claude' AND front = ? LIMIT 1", (session_id, key)).fetchone() is None:
+        return []
+    rows = tray.read(w)["entries"]
+    newest = max([int(m.get("rev") or 0) for _, _, m in rows if m.get("decides")] or [0])
+    return [(k, e, m) for k, e, m in rows if m.get("origin") == "assistant" and int(m.get("rev") or 0) > newest and of_item(k, e, m, key)]
+
+
+def _undo_claude(ctx, out: _Out, key: str, front, *, scope, session_id: int) -> bool:
+    """"undo" right after a Claude turn staged changes on the item in front (A9, Ruling 27): those rows are taken back in one
+    guarded write, as the owner's own take-back (origin `said`), and nothing else; a second "undo" takes back the decision
+    before, as before. False when Claude staged nothing there as the newest answer."""
+    if not _claude_here(ctx.conn, key, session_id):
+        return False
+    scope["front"] = front
+    with review_mcp._tx(ctx) as w:
+        rows = _claude_here(w, key, session_id)
+        if not rows:
+            return False
+        today = review_mcp._today(ctx)
+        words = [x for x in (review_mcp.speakable(p, 120, today) for k, e, m in rows for p in review_mcp._claude_words(k, e, m, today)) if x]
+        tray.write(w, [{"del": k} for k, _, _ in rows], "said")
+    parts = words[:review_mcp.CLAUDE_PARTS] + ([review_mcp.SAID["and_more"]] if len(words) > review_mcp.CLAUDE_PARTS else [])
+    out.reply = [SAID["took_back_claude"].format(parts=", ".join(parts) or review_mcp.SAID["s_other"])]
+    return True
 
 
 def _catch_up(ctx, cfg, today, key: str) -> None:
@@ -748,7 +798,7 @@ def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pres
             if session.claude_turn(w, session_id) is not None:
                 raise session.Dropped("busy")
             session.open_claude(w, session_id, seq, presses, front)
-            w.execute("UPDATE aloud_turns SET how = 'claude', presses = ? WHERE session_id = ? AND seq = ?", (presses, session_id, seq))
+            w.execute("UPDATE aloud_turns SET how = 'claude', what = NULL, presses = ? WHERE session_id = ? AND seq = ?", (presses, session_id, seq))
             if e is not None:
                 session.read_out(w, today, session_id, key, e)
             w.commit()

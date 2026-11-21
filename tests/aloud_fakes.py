@@ -11,7 +11,12 @@ A turn is a list of steps, each a dict:
   {"text": text}           a whole text block as an `assistant` event (no partial messages)
   {"sleep": s}             a pause
   {"call": fn}             fn() run between two events (a press, a write the test makes)
-  {"tool": name, "input": {...}, "run": fn}   a tool_use event; fn() -> (text, is_error) is the tool's result (default "{}")
+  {"tool": name, "input": {...}, "run": fn}   a tool_use event; fn() -> (text, is_error) is the tool's result (default "{}");
+                           each call has an id of its own (`toolu_<n>`, or the step's "id"), and its result names it
+  {"tools": [tool step, ...], "order": [i, ...]}   several tool_use blocks in ONE assistant message, their results in
+                           `order` (default as listed), as the real CLI writes parallel calls
+  {"usage": {...}}         a model call's counts as the stream carries them (`message_start.message.usage`, Anthropic's
+                           names: input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens)
   {"result": {...}}        the result event; `total` sets the cumulative total_cost_usd (default + 0.0016)
   {"hang": True}           nothing more until the process is killed
   {"auth": True}           the dead-login result, then exit 1
@@ -32,6 +37,7 @@ import factotum.mcp_server as M
 
 TOOLS = ["mcp__factotum__" + t for t in M.ASSISTANT_TOOLS]
 _PIDS = itertools.count(980001)
+_TOOL_IDS = itertools.count(1)
 
 
 def ev_init(**kw) -> dict:
@@ -168,13 +174,19 @@ class FakeProc:
                 self.stdout.put({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": st["delta"]}}})
             elif "text" in st:
                 self.stdout.put({"type": "assistant", "message": {"content": [{"type": "text", "text": st["text"]}]}})
-            elif "tool" in st:
-                self.stdout.put({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu", "name": "mcp__factotum__" + st["tool"],
-                                                                               "input": st.get("input") or {}}]}})
-                text, err = st["run"]() if st.get("run") else ("{}", False)
-                self.fake.tool_results.append((st["tool"], text, err))
-                self.stdout.put({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu", "content": [{"type": "text", "text": text}],
-                                                                          "is_error": bool(err)}]}})
+            elif "tool" in st or "tools" in st:
+                calls = [dict(c, id=c.get("id") or f"toolu_{next(_TOOL_IDS)}") for c in (st["tools"] if "tools" in st else [st])]
+                self.stdout.put({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": c["id"], "name": "mcp__factotum__" + c["tool"],
+                                                                               "input": c.get("input") or {}} for c in calls]}})
+                for i in st.get("order") or range(len(calls)):
+                    c = calls[i]
+                    text, err = c["run"]() if c.get("run") else ("{}", False)
+                    self.fake.tool_results.append((c["tool"], text, err))
+                    self.stdout.put({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": c.get("result_id", c["id"]),
+                                                                              "content": [{"type": "text", "text": text}], "is_error": bool(err)}]}})
+                in_msg = False
+            elif "usage" in st:
+                self.stdout.put({"type": "stream_event", "event": {"type": "message_start", "message": {"id": f"msg_{next(_TOOL_IDS)}", "usage": dict(st["usage"])}}})
                 in_msg = False
             elif "result" in st:
                 r = dict(st["result"])
@@ -242,8 +254,10 @@ class FakeClips:
     def __init__(self):
         self.texts: list[str] = []
         self.at: list[float] = []
+        self.fronts: list[bool] = []
 
-    def request(self, texts, voice):
+    def request(self, texts, voice, front=False):
         self.texts += list(texts)
         self.at += [time.monotonic()] * len(texts)
+        self.fronts += [bool(front)] * len(texts)
         return [f"c{len(self.texts) - len(texts) + i}" for i in range(len(texts))]

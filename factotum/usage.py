@@ -10,6 +10,11 @@ from .db import get_settings
 FEATURES = {"sync-file": "Recordings", "mail-triage": "Mail triage", "planner-morning": "Planner", "today-summary": "Today summary",
             "chat-turn": "Chat and card conversations", "ripple": "Ripples", "filing": "Filing", "check": "Checks", "aloud-turn": "Review aloud"}
 
+# Which `runs` rows are Claude's, for every table here (B8: one predicate): a Claude process ran (`claude = 1`), or an older
+# build left the flag NULL and the row has a cost above zero. A flag of 0 never counts.
+COUNTS = "(claude = 1 OR (claude IS NULL AND cost_usd > 0))"
+COUNTS_R = COUNTS.replace("claude", "r.claude").replace("cost_usd", "r.cost_usd")      # the same, on `runs r`
+
 SUMS = ("runs", "failed", "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "seconds", "untracked", "unknown_cost")
 
 
@@ -33,8 +38,9 @@ def _add(into: dict, r) -> None:
         into[k] += int(r[k] or 0)
     into["seconds"] += (r["duration_ms"] or 0) / 1000
     into["untracked"] += 1 if r["input_tokens"] is None else 0
-    # a run that failed without reporting anything (a timeout, a crash): its cost is not known, which is not $0
-    into["unknown_cost"] += 1 if not r["ok"] and not float(r["cost_usd"] or 0) and r["input_tokens"] is None else 0
+    # a run that failed without reporting anything (a timeout, a crash), or a killed turn that kept only the tokens its stream
+    # showed (cost NULL, A7): its cost is not known, which is not $0
+    into["unknown_cost"] += 1 if not r["ok"] and (r["cost_usd"] is None or (not float(r["cost_usd"] or 0) and r["input_tokens"] is None)) else 0
 
 
 def _tokens(d: dict) -> int:
@@ -74,7 +80,7 @@ def summary(conn, cfg: dict, days: int, now: datetime | None = None) -> dict:
     total = _blank()
     today_d = {"runs": 0, "cost_usd": 0.0}
     cur = conn.execute("SELECT kind, started_at, duration_ms, cost_usd, ok, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM runs "
-                       "WHERE started_at >= ? AND (claude = 1 OR (claude IS NULL AND cost_usd > 0))", (since,))
+                       f"WHERE started_at >= ? AND {COUNTS}", (since,))
     for r in cur.fetchall():
         d = _day_of(r["started_at"], tz)
         if d is None or not (first <= d <= today):
@@ -99,8 +105,9 @@ SESSIONS_SHOWN = 20
 
 def sessions(conn, cfg: dict, days: int, now: datetime | None = None, *, more: list | None = None) -> list[dict]:
     """The window's Review aloud sessions, newest first, at most SESSIONS_SHOWN (`more`, when given, gets the number left out):
-    its sentences (turns handed to Claude), short answers (turns Python took), and what its `aloud-turn` runs cost. Reads only,
-    in four queries however many sessions there are."""
+    its sentences (turns handed to Claude that reached a Claude run, B8), `not_run` (turns handed to Claude that never ran one: no
+    program, a failed start), short answers (turns Python took), and what its `aloud-turn` runs cost, counted by the same
+    predicate as `summary` (COUNTS). Reads only, in four queries however many sessions there are."""
     days, tz, today, first, since = _window(cfg, days, now)
     rows = [r for r in conn.execute("SELECT id, started_at, device, items_read, ended_at, last_at FROM aloud_sessions WHERE started_at >= ? ORDER BY started_at DESC, id DESC", (since,)).fetchall()
             if (d := _day_of(r["started_at"], tz)) is not None and first <= d <= today]
@@ -112,11 +119,14 @@ def sessions(conn, cfg: dict, days: int, now: datetime | None = None, *, more: l
     ids = [r["id"] for r in rows]
     ph = ",".join("?" * len(ids))
     counts: dict[int, dict] = {}
-    for r in conn.execute(f"SELECT session_id, how, COUNT(*) AS n FROM aloud_turns WHERE session_id IN ({ph}) AND how IN ('claude', 'matched', 'answered') GROUP BY session_id, how", ids):
+    for r in conn.execute(f"SELECT t.session_id, CASE WHEN t.how = 'claude' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = t.run_id AND "
+                          f"{COUNTS_R}) "
+                          f"THEN 'not_run' ELSE t.how END AS how, COUNT(*) AS n FROM aloud_turns t WHERE t.session_id IN ({ph}) "
+                          f"AND t.how IN ('claude', 'matched', 'answered') GROUP BY 1, 2", ids):
         counts.setdefault(r["session_id"], {})[r["how"]] = r["n"]
     keys = {str(i): i for i in ids}
     spent: dict[int, dict] = {}
-    for r in conn.execute(f"SELECT session, ok, cost_usd, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM runs WHERE kind = 'aloud-turn' AND claude = 1 AND session IN ({ph})", list(keys)):
+    for r in conn.execute(f"SELECT session, ok, cost_usd, duration_ms, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM runs WHERE kind = 'aloud-turn' AND {COUNTS} AND session IN ({ph})", list(keys)):
         _add(spent.setdefault(keys[r["session"]], _blank()), r)
     out = []
     for r in rows:
@@ -129,7 +139,7 @@ def sessions(conn, cfg: dict, days: int, now: datetime | None = None, *, more: l
             minutes = round(max(0.0, (b - a).total_seconds()) / 60, 1)
         except (ValueError, TypeError):
             minutes = 0.0
-        out.append({"id": r["id"], "started_at": r["started_at"], "day": at.date().isoformat(), "clock": at.strftime("%H:%M"), "device": r["device"], "minutes": minutes, "sentences": c.get("claude", 0),
+        out.append({"id": r["id"], "started_at": r["started_at"], "day": at.date().isoformat(), "clock": at.strftime("%H:%M"), "device": r["device"], "minutes": minutes, "sentences": c.get("claude", 0), "not_run": c.get("not_run", 0),
                     "short": c.get("matched", 0) + c.get("answered", 0), "items_read": r["items_read"], "cost_usd": s["cost_usd"],
                     "unknown_cost": s["unknown_cost"], "seconds": s["seconds"]})
     return out

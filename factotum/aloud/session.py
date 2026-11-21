@@ -25,7 +25,7 @@ import sys
 from datetime import date, datetime, timezone
 
 from .. import config as C, review_mcp, review_pass, speech
-from ..db import begin_write, now_iso, rows
+from ..db import begin_write, connect, now_iso, rows
 
 STALE_S = 1800
 PAGE_WHY = ("stopped", "left", "closed")                 # what a page may say when it stops (idle and the rest are the server's)
@@ -39,7 +39,7 @@ BY = ("voice", "typed", "tap")
 HEARD_CAP = 300
 SAID_CAP = 600                                    # aloud_turns.said: what Claude's reply said, kept at most this long
 ASKED_S = 120                                     # Claude's own question (`mark_asked`) is answered by a yes for this long, no longer
-CLAUDE_COLS = "claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_asked = NULL"
+CLAUDE_COLS = "claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_asked = NULL, claude_nonce = NULL"
 KEEP = object()                                   # close_turn's default: the session's question left as it is
 PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
@@ -424,10 +424,33 @@ def close_claude(w: sqlite3.Connection, session_id: int, seq: int) -> None:
               "WHERE id = ? AND claude_seq = ?", (session_id, seq))
 
 
-def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None) -> None:
-    """`guard` for the open Claude turn, inside a write another module began: Dropped("closed") when no Claude turn is open,
-    else `guard` with that turn's seq, presses and (when `front_bound`) front, then Dropped("asking") when a question was stored
-    for this very turn (a tool asked the owner: nothing more is staged or moved in it; Ruling 17). Reads only."""
+def set_nonce_for(db: str, session_id: int, nonce: str) -> bool:
+    """A kept-open process is about to start for the session (Ruling 28): its nonce goes on the row, on a writer of its own,
+    committed before the process exists. False when the session has ended (nothing should start for it)."""
+    w = connect(db)
+    try:
+        begin_write(w)
+        n = w.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ? AND ended_at IS NULL", (str(nonce), session_id)).rowcount
+        w.commit()
+        return n == 1
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None, nonce: str | None = None) -> None:
+    """`guard` for the open Claude turn, inside a write another module began: Dropped("stale") when `nonce` (the MCP child's,
+    read once at its start) is not the row's `claude_nonce` (the newest process the assistant started: Ruling 28, so a child of
+    an older process writes nothing even if a kill missed it), Dropped("closed") when no Claude turn is open, else `guard` with
+    that turn's seq, presses and (when `front_bound`) front, then Dropped("asking") when a question was stored for this very
+    turn (a tool asked the owner: nothing more is staged or moved in it; Ruling 17). Reads only."""
+    r = w.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if r is None or r[0] != nonce:
+        raise Dropped("stale")
     t = claude_turn(w, session_id)
     if t is None:
         raise Dropped("closed")

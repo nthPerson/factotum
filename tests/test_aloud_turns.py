@@ -481,7 +481,7 @@ def test_stop_with_nothing_staged(a):
 
 def test_the_fixed_sentences_are_speakable(a):
     for k, s in T.SAID.items():
-        x = s.format(heard="keep it but remind me friday", choices=CHOICES, staged="One decision staged: one kept.")
+        x = s.format(heard="keep it but remind me friday", choices=CHOICES, staged="One decision staged: one kept.", parts="due Friday, a note added")
         assert RM.speakable(x) == x, k
     out = a.turn(text="keep it but remind me friday")
     for s in out["reply"]:

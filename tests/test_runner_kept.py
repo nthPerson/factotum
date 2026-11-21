@@ -157,8 +157,9 @@ def test_deltas_and_blocks_are_not_doubled(kept):
 
 
 def test_a_tool_call_its_result_and_a_second_message(kept):
-    tool = block({"type": "tool_use", "name": "mcp__factotum__task_get", "input": {"task_id": 7}})
-    out = {"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "text", "text": '{"id": 7}'}], "is_error": False}]}}
+    tool = block({"type": "tool_use", "id": "toolu_01A", "name": "mcp__factotum__task_get", "input": {"task_id": 7}})
+    out = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01A", "content": [{"type": "text", "text": '{"id": 7}'}],
+                                                    "is_error": False}]}}
     second = {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m2"}}}
     k = kept([{"events": [START, text_ev("Looking."), block({"type": "text", "text": "Looking."}), tool, out,
                           second, text_ev("Found it."), block({"type": "text", "text": "Found it."}), res("Found it.", num_turns=2)]}], mcp=True)
@@ -171,8 +172,8 @@ def test_a_tool_call_its_result_and_a_second_message(kept):
     assert t.ok and t.text == "Looking.\nFound it."
     assert "".join(e["text"] for e in seen if e["type"] == "text") == t.text        # what was passed on is the text, separator included
     assert seen[0] == {"type": "init", "ok": True}
-    assert {"type": "tool", "name": "task_get", "input": {"task_id": 7}} in seen
-    assert {"type": "tool_result", "text": '{"id": 7}', "is_error": False} in seen
+    assert {"type": "tool", "id": "toolu_01A", "name": "task_get", "input": {"task_id": 7}} in seen          # A6: the call's id, and
+    assert {"type": "tool_result", "id": "toolu_01A", "text": '{"id": 7}', "is_error": False} in seen     # its result names it
     assert {e["type"] for e in seen} == {"init", "text", "tool", "tool_result"}
     assert t.usage.turns == 2
     k.close()
@@ -401,3 +402,76 @@ def test_two_text_blocks_of_one_message_are_two_lines(kept):
     assert t.text == "First.\nSecond."
     assert "".join(e["text"] for e in seen if e["type"] == "text") == t.text
     k.close()
+
+
+# --- the whole-stage fix pass: one turn at a time, a kill or a close from another thread (A3), ids (A6), usage (A7) ----------
+
+def _in_thread(fn):
+    import threading
+    box = {}
+    th = threading.Thread(target=lambda: box.update(out=fn()), daemon=True)
+    th.start()
+    return th, box
+
+
+def test_a_second_turn_while_one_runs_is_busy(kept):
+    k = kept([{"mode": "hang"}])
+    th, box = _in_thread(lambda: k.turn("first", deadline_s=1.5))
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    t = k.turn("second", deadline_s=0.3)
+    assert not t.ok and t.error.startswith("busy") and time.monotonic() - t0 < 1
+    th.join(5)
+    assert box["out"].timed_out
+    assert len(k.log.read_text().splitlines()) == 1             # the second line was never written
+
+
+def test_a_kill_from_another_thread_ends_a_turn_at_once(kept):
+    k = kept([{"mode": "hang"}])
+    th, box = _in_thread(lambda: k.turn("first", deadline_s=30))
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    k.kill()
+    th.join(5)
+    assert not th.is_alive() and time.monotonic() - t0 < runner.KEPT_KILL_WAIT_S + runner.KEPT_JOIN_S + 1
+    assert box["out"].closed and not box["out"].ok and not k.alive
+
+
+def test_a_close_during_a_turn_ends_it(kept):
+    k = kept([{"mode": "hang"}])
+    th, box = _in_thread(lambda: k.turn("first", deadline_s=30))
+    time.sleep(0.3)
+    k.close(wait_s=0.3)
+    th.join(5)
+    assert not th.is_alive() and box["out"].closed and not k.alive
+
+
+def test_parallel_tool_calls_and_their_results_carry_ids(kept):
+    calls = block({"type": "tool_use", "id": "toolu_A", "name": "mcp__factotum__task_get", "input": {"task_id": 1}},
+                  {"type": "tool_use", "id": "toolu_B", "name": "mcp__factotum__task_get", "input": {"task_id": 2}})
+    out = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_B", "content": "two"},
+                                                   {"type": "tool_result", "tool_use_id": "toolu_A", "content": "one"},
+                                                   {"type": "tool_result", "content": "nobody's"}]}}
+    k = kept([{"events": [START, calls, out, res("ok")]}], mcp=True)
+    seen = []
+    assert k.turn("x", deadline_s=10, on_event=seen.append).ok
+    assert [(e["id"], e["input"]["task_id"]) for e in seen if e["type"] == "tool"] == [("toolu_A", 1), ("toolu_B", 2)]
+    assert [(e["id"], e["text"]) for e in seen if e["type"] == "tool_result"] == [("toolu_B", "two"), ("toolu_A", "one"), (None, "nobody's")]
+    k.close()
+
+
+def test_usage_is_passed_on_as_it_streams(kept):
+    """A7: message_start's usage and message_delta's, merged per model call, Anthropic's names made Usage's."""
+    ev = [se("message_start", message={"id": "msg_1", "usage": {"input_tokens": 3, "cache_read_input_tokens": 100,
+                                                                 "cache_creation_input_tokens": 50, "output_tokens": 1}}),
+          text_ev("Hi."), se("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 40}),
+          se("message_start", message={"id": "msg_2", "usage": {"input_tokens": 2, "cache_read_input_tokens": 150, "output_tokens": 1}}),
+          {"sleep": 5}]
+    k = kept([{"events": ev}])
+    seen = []
+    t = k.turn("x", deadline_s=1.0, on_event=seen.append)
+    assert t.timed_out
+    u = [e for e in seen if e["type"] == "usage"]
+    assert u[0] == {"type": "usage", "message": "msg_1", "input_tokens": 3, "cache_read_tokens": 100, "cache_write_tokens": 50, "output_tokens": 1}
+    assert u[1]["message"] == "msg_1" and u[1]["output_tokens"] == 40 and u[1]["input_tokens"] == 3
+    assert u[2] == {"type": "usage", "message": "msg_2", "input_tokens": 2, "cache_read_tokens": 150, "cache_write_tokens": 0, "output_tokens": 1}

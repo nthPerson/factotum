@@ -1659,12 +1659,14 @@ ALOUD_SESSION_RE = re.compile(r"[0-9]{1,18}")
 ALOUD_BAD = "factotum mcp: FACTOTUM_ALOUD_SESSION is not a session number; not starting"
 
 
-def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None = None) -> Context:
+def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None = None, nonce: str | None = None) -> Context:
     """The context of an aloud session's MCP server (what `serve_stdio` builds; tests build the same): the assistant's
     identity (source `assistant`, driver `aloud`), only ASSISTANT_TOOLS, never a direct write, the session's own question
     row, the page reading items out, and a guard that reads the open Claude turn from the session row inside EVERY review
     write (`aloud.session.assistant_guard`; the front too for FRONT_BOUND): nothing of a turn is held in this process.
-    With `raw` (the loaded YAML), Settings are read again before every call, as the skill server does."""
+    With `raw` (the loaded YAML), Settings are read again before every call, as the skill server does. `nonce` is this
+    process's identity (FACTOTUM_ALOUD_NONCE, read once at start): every write is refused unless it is the session row's
+    (the newest process the assistant started; Ruling 28)."""
     from . import review_pass, review_queue
     from .aloud import session as aloud_session, turns           # turns imports this module at its top: never at module level here
     from .db import connect, get_settings
@@ -1693,7 +1695,7 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
 
     def guard(w):
         bound = ctx.calling in FRONT_BOUND
-        aloud_session.assistant_guard(w, session_id, front_bound=bound,
+        aloud_session.assistant_guard(w, session_id, front_bound=bound, nonce=nonce,
                                       seen_front=lambda: turns.front_seen(w, ctx.cfg, review_queue.today(ctx.cfg)))
         if bound:
             on_front(w)
@@ -1888,7 +1890,7 @@ def serve_stdio() -> None:
     if aloud is not None:
         sid = int(aloud)
         run_dir = os.environ.get("FACTOTUM_ALOUD_RUN_DIR") or (C.ROOT / "data" / "runs" / "aloud" / f"{date.today().isoformat()}-{os.getpid()}")
-        ctx = aloud_context(conn, cfg, sid, db=C.db_path(), run_dir=run_dir, raw=raw)
+        ctx = aloud_context(conn, cfg, sid, db=C.db_path(), run_dir=run_dir, raw=raw, nonce=os.environ.get("FACTOTUM_ALOUD_NONCE") or None)
         print(f"factotum mcp: {sum(1 for t in TOOLS if _offered(ctx, t))} tools, db {C.db_path()}, aloud session {sid} (may stage)",
               file=sys.stderr, flush=True)
         serve(ctx, sys.stdin, sys.stdout)

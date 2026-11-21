@@ -119,9 +119,19 @@ def question_of(a, key):
         c.close()
 
 
-def mcp_call(a, tmp_path, name, args):
-    """A tool call as the aloud MCP server answers it (its guard reads the open Claude turn from the session row)."""
-    ctx = M.aloud_context(connect(a.db), a.cfg, a.sid, db=str(a.db), run_dir=tmp_path / "mcp-run")
+_ROW = object()
+
+
+def mcp_call(a, tmp_path, name, args, nonce=_ROW):
+    """A tool call as the aloud MCP server answers it (its guard reads the open Claude turn from the session row). By default
+    the call is the newest process's child: its nonce is the one the assistant wrote on the row when it started (Ruling 28)."""
+    if nonce is _ROW:
+        c = a.conn()
+        try:
+            nonce = c.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (a.sid,)).fetchone()[0]
+        finally:
+            c.close()
+    ctx = M.aloud_context(connect(a.db), a.cfg, a.sid, db=str(a.db), run_dir=tmp_path / "mcp-run", nonce=nonce)
     try:
         r = M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})["result"]
         return r["content"][0]["text"], r["isError"]
@@ -329,8 +339,8 @@ def _next_turn_works(w):
 ])
 def test_a_dead_login_and_tools_that_did_not_connect(a, world_of, steps, said):
     w = world_of([steps])
-    r, seq, _ = w.say("what is this")
-    assert texts(r) == [A.SAID[said]]
+    r, seq, front = w.say("what is this")
+    assert texts(r) == [A.SAID[said], question_of(a, front)]          # B2: the item's question, as after an ok turn
     runs = w.runs()
     assert len(runs) == 1 and runs[0]["ok"] == 0
     assert w.claude_seq() is None and _gone(w)
@@ -358,8 +368,8 @@ def test_a_dead_login(a, world_of):
 
 def test_tools_that_did_not_connect(a, world_of):
     w = world_of([[{"init": {"mcp_servers": [{"name": "factotum", "status": "connected"}], "tools": []}}, {"delta": "Thin air."}, {"result": {}}]])
-    r, _, _ = w.say("what is this")
-    assert texts(r) == [A.SAID["no_tools"]] and _gone(w) and w.claude_seq() is None
+    r, _, front = w.say("what is this")
+    assert texts(r) == [A.SAID["no_tools"], question_of(a, front)] and _gone(w) and w.claude_seq() is None
     _next_turn_works(w)
 
 
@@ -372,7 +382,7 @@ def test_a_hung_turn(a, world_of, tmp_path, monkeypatch):
     w = world_of([[{"tool": "review_edit", "run": edit}, {"hang": True}]])
     state["front"] = a.front()
     r, seq, _ = w.say("move it and wait")
-    assert texts(r) == ["Staged: due Friday, November twentieth.", A.SAID["too_long"]]
+    assert texts(r) == ["Staged: due Friday, November twentieth.", A.SAID["too_long"], question_of(a, state["front"])]
     assert len(w.runs()) == 1 and w.runs()[0]["ok"] == 0 and a.turn_row(seq)["what"] == "too_long"
     assert _gone(w) and w.claude_seq() is None
     _next_turn_works(w)
@@ -382,8 +392,8 @@ def test_a_hung_turn(a, world_of, tmp_path, monkeypatch):
 def test_a_process_that_never_says_it_started(a, world_of):
     w = world_of([[{"init": False}, {"hang": True}]], start_timeout_s=0.3)
     t0 = time.monotonic()
-    r, _, _ = w.say("what is this")
-    assert time.monotonic() - t0 < 3 and texts(r) == [A.SAID["failed"]] and _gone(w) and w.claude_seq() is None
+    r, _, front = w.say("what is this")
+    assert time.monotonic() - t0 < 3 and texts(r) == [A.SAID["failed"], question_of(a, front)] and _gone(w) and w.claude_seq() is None
 
 
 def _breaks_once(monkeypatch, owner, name):
@@ -400,8 +410,8 @@ def _breaks_once(monkeypatch, owner, name):
 def test_a_crash_of_our_own_code_still_closes_the_turn(a, world_of, monkeypatch):
     w = world_of([])
     _breaks_once(monkeypatch, A, "message")
-    r, _, _ = w.say("what is this")
-    assert r.done and texts(r) == [A.SAID["failed"]] and w.claude_seq() is None
+    r, _, front = w.say("what is this")
+    assert r.done and texts(r) == [A.SAID["failed"], question_of(a, front)] and w.claude_seq() is None
     _next_turn_works(w)
 
 
@@ -774,12 +784,13 @@ def _undo_steps(a, tmp_path, said):
 def test_an_undo_by_the_assistant_is_said_by_the_server(a, world_of, tmp_path):
     """Fix round 2: an undo stages nothing and deletes rows, so the read-back never said it: the tool's own sentence is said in
     the server's part. Fix round 3 (item 1): an undo is not a staged change for the claim tiers, so the model's "I took it
-    back." is a tier-1 claim with nothing staged: dropped, and "Nothing was staged." follows the server's own sentence."""
+    back." is a tier-1 claim with nothing staged: dropped. The whole-stage fix pass (A1): when every claim was an undo claim
+    and the server says "Taken back…", "Nothing was staged." is not added: he hears only the server's sentence."""
     said = {}
     front, steps = _undo_steps(a, tmp_path, said)
     w, r, _ = _turn_texts(world_of, ["I took it back."], steps_before=steps)
     assert said["say"].startswith("Taken back") and a.entries() == []
-    assert texts(r) == [RM.speakable(said["say"]), A.SAID["nothing_staged"], question_of(a, front)]
+    assert texts(r) == [RM.speakable(said["say"]), question_of(a, front)]
 
 
 def test_an_undo_alone_is_said_with_no_correction(a, world_of, tmp_path):
@@ -857,11 +868,11 @@ def test_a_killed_turn_logs_an_unknown_cost_and_the_budget_counts_it(a, world_of
     while len(w.runs()) < 2 and time.monotonic() < end:
         time.sleep(0.05)
     runs = w.runs()
-    assert [(x["ok"], x["input_tokens"], x["cost_usd"], x["claude"]) for x in runs] == [(0, None, 0.0, 1), (0, None, 0.0, 1)]
+    assert [(x["ok"], x["input_tokens"], x["cost_usd"], x["claude"]) for x in runs] == [(0, None, None, 1), (0, None, None, 1)]
     assert "timed out" in runs[0]["error"] and "dropped" in runs[1]["error"]
     c = a.conn()
-    try:
-        assert w.asst._spent(c, a.sid) == pytest.approx(2 * A.UNKNOWN_TURN_USD)
+    try:                                                     # A7: a deadline kill counts KILLED_TURN_USD, an early drop UNKNOWN_TURN_USD
+        assert w.asst._spent(c, a.sid) == pytest.approx(A.KILLED_TURN_USD + A.UNKNOWN_TURN_USD)
     finally:
         c.close()
 
@@ -993,3 +1004,362 @@ def test_after_changed_the_item_is_read_again_even_after_a_question(a, world_of)
     finally:
         c.close()
     assert texts(r) == ["Shall I keep it?"] + parts
+
+
+# --- the whole-stage fix pass ------------------------------------------------------------------------------------------
+
+def _owner_puts(a, ops):
+    from factotum import tray
+    c = a.conn()
+    tray.write(c, ops, "page")
+    c.commit()
+    c.close()
+
+
+def _edit_step(a, tmp_path, front, changes):
+    return {"tool": "review_edit", "input": {"ref": front, "changes": changes},
+            "run": lambda: mcp_call(a, tmp_path, "review_edit", {"ref": front, "changes": changes})}
+
+
+def _rename(tid, name):
+    return {"put": f"{tid}:edit-name", "entry": {"task_id": tid, "op": "set", "fields": {"name": name}, "label": "renamed"}}
+
+
+def test_a_no_op_edit_is_not_staged_for_the_claim_check(a, world_of, tmp_path):
+    """A1 (Ruling 23): review_edit answers staged for an edit that changes nothing (here the task's own, empty, due date); the
+    claim check asks the TRAY, so "I've moved it to Friday." is dropped and "Nothing was staged." is said."""
+    front = a.front()
+    w, r, _ = _turn_texts(world_of, ["I've moved it to Friday."], steps_before=[_edit_step(a, tmp_path, front, {"due": "none"})])
+    assert json.loads(w.fake.tool_results[0][1])["status"] == "staged" and a.entries() == []
+    assert texts(r) == [A.SAID["nothing_staged"], question_of(a, front)]
+
+
+def test_a_real_edit_then_the_same_claim_is_said_and_read_back(a, world_of, tmp_path):
+    front = a.front()
+    w, r, _ = _turn_texts(world_of, ["I've moved it to Friday."], steps_before=[_edit_step(a, tmp_path, front, {"due": "friday"})])
+    assert texts(r) == ["I've moved it to Friday.", "Staged: due Friday, November twentieth.", question_of(a, front)]
+
+
+def test_an_edit_that_replaces_the_owners_own_is_said(a, world_of, tmp_path):
+    """A2 (Ruling 25): the owner renamed it by hand; Claude's rename replaces his row: the server says so."""
+    front = a.front()
+    tid = int(front[2:])
+    _owner_puts(a, [_rename(tid, "The owner's own name")])
+    w, r, _ = _turn_texts(world_of, [], steps_before=[_edit_step(a, tmp_path, front, {"name": "Claude's new name"})])
+    assert texts(r) == ["Staged: renamed.", A.SAID["replaced_yours"].format(parts="its name"), question_of(a, front)]
+
+
+def test_an_edit_back_to_the_tasks_own_is_said_as_taken_back(a, world_of, tmp_path):
+    front = a.front()
+    tid = int(front[2:])
+    _owner_puts(a, [_rename(tid, "The owner's own name")])
+    w, r, _ = _turn_texts(world_of, ["I put the name back."], steps_before=[_edit_step(a, tmp_path, front, {"name": "Plain task one"})])
+    assert a.entries() == []
+    # the model's first-person claim is dropped (nothing staged), and it was an undo claim the server's "Taken back…" makes
+    # true, so no "Nothing was staged." follows (A1, A2)
+    assert texts(r) == ["Taken back: its name left as it was.", question_of(a, front)]
+
+
+def test_clearing_a_date_with_a_firm_date_staged_names_both(a, world_of, tmp_path):
+    from factotum import review_decide
+    front = a.front()
+    tid = int(front[2:])
+    c = a.conn()
+    review_decide.stage(c, a.cfg, front, "due", {"due": "2026-11-20"}, D, origin="page")
+    c.commit()
+    c.close()
+    _owner_puts(a, [{"put": f"{tid}:edit-hard", "entry": {"task_id": tid, "op": "set", "fields": {"hard": 1}, "label": "a firm date"}}])
+    w, r, _ = _turn_texts(world_of, [], steps_before=[_edit_step(a, tmp_path, front, {"due": "none"})])
+    assert a.entries() == []
+    assert texts(r) == ["Taken back: its date left as it was, its firm date left as it was.", question_of(a, front)]
+
+
+def test_a_changed_decision_names_what_it_replaced_and_what_went_with_it(a, world_of, tmp_path):
+    from factotum import review_decide
+    front = a.front()
+    c = a.conn()
+    review_decide.stage(c, a.cfg, front, "keep", {"note": "the venue changed"}, D, origin="page")
+    c.commit()
+    c.close()
+    a.read_out(front)
+    assert len(a.entries()) == 2
+    step = {"tool": "review_decide", "run": lambda: mcp_call(a, tmp_path, "review_decide", {"ref": front, "decision": "done"})}
+    w, r, _ = _turn_texts(world_of, [], steps_before=[step])
+    assert json.loads(w.fake.tool_results[0][1])["status"] == "staged", w.fake.tool_results
+    assert texts(r)[:3] == ["Staged: done.", A.SAID["replaced_yours"].format(parts="kept"), "Taken back: a note added."]
+
+
+# A3: a dropped or passed turn's thread starts no process and writes nothing; the process is bound to the row by a nonce.
+
+def test_a_turn_dropped_while_it_waits_starts_nothing(a, world_of, monkeypatch):
+    """The whole-stage review's sequence (I2): turn A's process is killed by a drop, its thread still records; turn B waits for
+    that thread; B is dropped meanwhile; turn C opens. B's thread must start no process and write nothing."""
+    monkeypatch.setattr(A, "BUSY_WAIT_S", 3)
+    real = A.Assistant._record
+    slow = {"seq": None}
+
+    def record(self, t, *x, **k):
+        if t.seq == slow["seq"]:
+            time.sleep(1.0)
+        return real(self, t, *x, **k)
+    monkeypatch.setattr(A.Assistant, "_record", record)
+    w = world_of([[{"delta": "Still thinking. "}, {"hang": True}], [{"delta": "For the third."}, {"result": {}}]])
+    ra, sa, _ = w.say("the first one", wait=False)
+    slow["seq"] = sa
+    ra.wait(0, 3)
+    w.asst.drop(a.sid, sa)                                       # the process killed; A's thread records slowly
+    rb, sb, _ = w.say("the second one", wait=False)              # B waits on A's thread
+    time.sleep(0.2)
+    w.asst.drop(a.sid, sb)                                       # B dropped while it waits
+    assert rb.passed and rb.done
+    rc, sc, _ = w.say("the third one")
+    end = time.monotonic() + 5
+    while (rb.done is False or any(t.name == "aloud-assistant" and t.is_alive() for t in threading.enumerate())) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert texts(rc)[0] == "For the third."
+    assert len(w.fake.procs) == 2 and len(w.fake.alive()) == 1   # A's (killed) and C's: none for B, none left untracked
+    said = [x["message"]["content"][0]["text"] for x in w.fake.lines if isinstance(x, dict)]
+    assert not any("the second one" in m for m in said)          # B's line was never written
+    assert not [r for r in w.runs() if f"turn {sb}:" in (r["summary"] or "")]
+    assert w.messages(a.front()) is not None
+
+
+def test_an_end_racing_a_process_start_leaves_no_process(a, world_of, monkeypatch):
+    """The parked Task 7 race: the session ends while its process is being started: the process is ended at once."""
+    w = world_of([])
+    real = A.Assistant._start
+
+    def start(self, *x, **k):
+        k_ = real(self, *x, **k)
+        self.end("stopped")                                      # lands after the Popen, before the process is stored
+        return k_
+    monkeypatch.setattr(A.Assistant, "_start", start)
+    r, _, _ = w.say("what is this")
+    assert r.passed and len(w.fake.procs) == 1 and not w.fake.alive() and w.asst._proc is None
+
+
+def _nonce(a):
+    c = a.conn()
+    try:
+        return c.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (a.sid,)).fetchone()[0]
+    finally:
+        c.close()
+
+
+def test_an_old_processs_child_is_refused_and_the_new_ones_writes(a, world_of, tmp_path):
+    """Ruling 28: each start writes a fresh nonce on the session row and hands it to the MCP child; a child with an older one
+    passes no guard even when its process outlived the kill."""
+    state = {}
+    front = a.front()
+    w = world_of([[{"delta": "Still thinking. "}, {"hang": True}],
+                  [{"call": lambda: state.update(old=mcp_call(a, tmp_path, "review_edit", {"ref": front, "changes": {"due": "friday"}}, nonce=state["n1"]),
+                                                 new=mcp_call(a, tmp_path, "review_edit", {"ref": front, "changes": {"due": "monday"}}))},
+                   {"result": {}}]])
+    r1, s1, _ = w.say("the first one", wait=False)
+    r1.wait(0, 3)
+    state["n1"] = _nonce(a)
+    env1 = json.loads(w.fake.cmds[0][w.fake.cmds[0].index("--mcp-config") + 1])["mcpServers"]["factotum"]["env"]
+    assert state["n1"] and env1["FACTOTUM_ALOUD_NONCE"] == state["n1"]
+    w.asst.drop(a.sid, s1)
+    w.say("the second one")
+    n2 = _nonce(a)
+    assert n2 and n2 != state["n1"]
+    assert state["old"] == (M.ASSISTANT_SAID["moved_on"], True)
+    assert state["new"][1] is False and json.loads(state["new"][0])["status"] == "staged"
+
+
+def test_a_session_end_clears_the_nonce(a, world_of):
+    w = world_of([])
+    w.say("what is this")
+    assert _nonce(a)
+    c = a.conn()
+    begin_write(c)
+    S.stop(c, a.sid, "stopped")
+    c.commit()
+    c.close()
+    assert _nonce(a) is None
+
+
+def test_drop_of_another_seq_leaves_the_running_turn_alone(a, world_of):
+    """B7: drop acts on the process and the running turn only when the running turn is that seq (or none runs)."""
+    w = world_of([[{"delta": "Still thinking. "}, {"hang": True}]])
+    r, seq, _ = w.say("a long one", wait=False)
+    r.wait(0, 3)
+    w.asst.drop(a.sid, seq + 7)
+    assert not r.passed and len(w.fake.alive()) == 1
+    w.asst.drop(a.sid, seq)
+    assert r.passed and not w.fake.alive()
+
+
+def test_other_sessions_replies_are_dropped_at_begin(a, world_of):
+    w = world_of([])
+    w.asst._replies[a.sid + 99] = {1: A.Reply(1)}
+    w.say("what is this")
+    assert set(w.asst._replies) == {a.sid}
+
+
+# A4, A5: more claim verbs, and the server's own words are the server's
+
+A4_CLAIMS = {"I've closed it.": 1, "I completed it.": 1, "I removed the due date.": 1, "I've finished that for you.": 1,
+             "I cleared the reminder.": 1, "I've deleted the note.": 1, "I cancelled it.": 1, "I archived it.": 1, "I resolved it.": 1,
+             "I unpinned it.": 1, "It has been completed.": 2, "It's closed now.": 2, "Closed.": 1, "Completed.": 1, "Removed.": 1,
+             "Cancelled.": 1, "Archived it.": 1, "Resolved.": 1, "Unpinned.": 1, "Renamed.": 1, "Scheduled.": 1, "Filed.": 1,
+             "The reminder was cleared.": 2, "Finished by Friday, she says.": 2}
+A4_REPORTS = ["The meeting was cancelled, she says.", "Her order has been completed.", "The ticket is resolved, the mail says."]
+
+
+@pytest.mark.parametrize("s, tier", sorted(A4_CLAIMS.items()))
+def test_the_closing_verbs_are_claims(s, tier):
+    assert A.claim_tier(s, staged=False) == tier, s
+    assert (A.clean_sentence(s, D, staged=False) is None) == (tier == 1), s
+
+
+@pytest.mark.parametrize("s", A4_REPORTS)
+def test_a_true_report_with_a_closing_verb_is_said_and_corrected_never_dropped(s):
+    assert A.claim_tier(s, staged=False) == 2 and A.clean_sentence(s, D, staged=False) == s
+
+
+SERVER_VOICE = ["Okay, that's staged to close.", "Staged: due Friday, November twenty-seventh, a note added.", "Taken back: its date left as it was.",
+                "Nothing was staged.", "I've staged it.", "Two changes were staged by Claude: renamed.", "STAGED."]
+
+
+@pytest.mark.parametrize("s", SERVER_VOICE)
+@pytest.mark.parametrize("staged", [False, True])
+def test_the_model_may_not_speak_in_the_servers_words(s, staged):
+    """A5: a model sentence with "staged" in it, or that opens with "Taken back" or "Nothing was staged", is dropped, staged or not."""
+    assert A.claim_tier(s, staged=staged) == 1 and A.clean_sentence(s, D, staged=staged) is None
+
+
+def test_a_question_and_a_status_sentence_may_say_staged():
+    assert A.clean_sentence("Shall I stage it?", D, staged=False) == "Shall I stage it?"
+    assert A.clean_sentence("Is anything staged?", D, staged=False) == "Is anything staged?"
+    ex = {A._same("One decision staged: kept.")}
+    assert A.clean_sentence("One decision staged: kept.", D, staged=False, exempt=ex) == "One decision staged: kept."
+
+
+def test_the_staged_doubling_is_gone(a, world_of, tmp_path):
+    """What Task 10's real run said: "Okay, that's staged to close." beside the server's "Staged: done." Only the server's is said."""
+    front = a.front()
+    a.read_out(front)
+    step = {"tool": "review_decide", "run": lambda: mcp_call(a, tmp_path, "review_decide", {"ref": front, "decision": "done"})}
+    w, r, _ = _turn_texts(world_of, ["Okay, that's staged to close."], steps_before=[step])
+    assert texts(r)[0] == "Staged: done." and not any("staged to close" in x for x in texts(r))
+
+
+# A6: results matched to their calls by id
+
+def test_parallel_results_are_read_as_their_own_calls(a, world_of):
+    status = {"tool": "review_status", "run": lambda: (json.dumps({"say": "One decision staged: kept.", "running": True}), False)}
+    more = {"tool": "review_more", "run": lambda: (json.dumps({"say": "Your task has been moved to Friday."}), False)}
+    w = world_of([[{"tools": [more, status], "order": [1, 0]},
+                   {"delta": "Your task has been moved to Friday. One decision staged: kept."}, {"result": {}}]])
+    r, _, front = w.say("what does it say and what is staged")
+    assert texts(r)[:2] == ["Your task has been moved to Friday.", "One decision staged: kept."]
+    assert A.SAID["nothing_staged"] in texts(r)                 # review_more's sentence is not the status's: corrected
+
+
+def test_a_result_for_no_call_of_this_turn_marks_nothing(a, world_of):
+    w = world_of([[{"tool": "review_more", "result_id": "toolu_not_called", "run": lambda: (json.dumps({"say": "x", "data": RM.DATA}), False)},
+                   {"delta": "She asks for slides."}, {"result": {}}]])
+    r, seq, _ = w.say("what else")
+    assert not r.others and a.turn_row(seq)["said_others"] == 0
+
+
+def test_a_mail_result_marks_the_reply_as_others_words(a, world_of):
+    """B3: a mail, Slack, Discord, recording or calendar result is other people's words, marked or not."""
+    w = world_of([[{"tool": "mail_search", "run": lambda: (json.dumps({"results": [{"subject": "Slides"}]}), False)},
+                   {"delta": "She asks for slides."}, {"result": {}}]])
+    r, seq, _ = w.say("any mail about it")
+    assert r.others and a.turn_row(seq)["said_others"] == 1
+
+
+# A7: a killed turn's budget figure
+
+BIG = {"input_tokens": 5, "cache_read_input_tokens": 40000, "cache_creation_input_tokens": 100000, "output_tokens": 3000}
+
+
+def test_a_killed_turn_keeps_the_tokens_it_showed_and_counts_at_least_the_floor(a, world_of, monkeypatch):
+    monkeypatch.setitem(runner.TIMEOUTS_S, "aloud_turn", 0.4)
+    w = world_of([[{"usage": BIG}, {"hang": True}]])
+    w.say("a long one")
+    run = w.runs()[-1]
+    assert (run["ok"], run["claude"], run["cost_usd"]) == (0, 1, None)
+    assert (run["input_tokens"], run["cache_read_tokens"], run["cache_write_tokens"], run["output_tokens"]) == (5, 40000, 100000, 3000)
+    assert run["turns"] is None and run["api_ms"] is None
+    est = A.estimate_usd(5, 3000, 40000, 100000)
+    assert est == pytest.approx((5 * 3.0 + 40000 * 0.30 + 100000 * 3.75 + 3000 * 15.0) / 1e6) and est > A.KILLED_TURN_USD
+    c = a.conn()
+    try:
+        assert w.asst._spent(c, a.sid) == pytest.approx(est)
+    finally:
+        c.close()
+
+
+def test_four_killed_turns_reach_the_sessions_budget(a, world_of, monkeypatch):
+    monkeypatch.setitem(runner.TIMEOUTS_S, "aloud_turn", 0.3)
+    w = world_of([[{"usage": {"input_tokens": 3, "output_tokens": 10}}, {"hang": True}] for _ in range(4)])
+    for i in range(4):
+        w.say(f"long one number {i}")
+    c = a.conn()
+    try:
+        assert w.asst._spent(c, a.sid) == pytest.approx(4 * A.KILLED_TURN_USD)
+        assert w.asst.why_not(c, a.cfg, a.sid, D) == A.SAID["spent"]
+    finally:
+        c.close()
+
+
+def test_the_budget_constants():
+    assert (A.KILLED_TURN_USD, A.UNKNOWN_TURN_USD, A.DROP_EARLY_MS) == (0.25, 0.05, 10_000)
+    assert (A.EST_IN_PER_MTOK, A.EST_CACHE_READ_PER_MTOK, A.EST_CACHE_WRITE_PER_MTOK, A.EST_OUT_PER_MTOK) == (3.0, 0.30, 3.75, 15.0)
+
+
+def test_a_reply_clip_goes_to_the_front_of_the_queue(a, world_of):
+    w = world_of([[{"delta": "Her mail asks for Friday."}, {"result": {}}]])
+    r, _, _ = w.say("what did her mail say")
+    assert w.clips.fronts and all(w.clips.fronts)
+
+
+# A9: "undo" takes back the whole last answer, Claude's edit included
+
+def test_undo_after_claude_staged_takes_back_claudes_rows_first(a, world_of, tmp_path):
+    """The page review's walk 2: he kept the item before; on this one Claude stages a due date and a note; "undo" takes back
+    Claude's two rows (and nothing else); a second "undo" takes back the keep before, as it always did."""
+    first = a.front()
+    out = a.turn(text="keep")
+    assert out["how"] == "matched" and decisions(a) == {int(first[2:]): "keep"}
+    front = a.front()
+    assert front != first
+    w = world_of([[_edit_step(a, tmp_path, front, {"due": "friday", "note": "the venue changed"}), {"result": {}}]])
+    r, _, _ = w.say("move it to friday and note the venue changed")
+    assert {m["origin"] for k, e, m in a.entries() if not m.get("decides")} == {"assistant"}
+    out = a.turn(text="undo")
+    assert out["reply"] == [T.SAID["took_back_claude"].format(parts="a note added, due Friday, November twentieth")]     # in the tray's order
+    assert decisions(a) == {int(first[2:]): "keep"} and all(m.get("decides") for k, e, m in a.entries())
+    out = a.turn(text="undo")
+    assert decisions(a) == {} and out["reply"][0].startswith("Taken back")
+
+
+def test_undo_when_claude_staged_nothing_is_as_before(a, world_of):
+    first = a.front()
+    a.turn(text="keep")
+    w = world_of([[{"delta": "Her mail asks for Friday."}, {"result": {}}]])
+    w.say("what did her mail say")
+    out = a.turn(text="undo")
+    assert decisions(a) == {} and out["reply"][0].startswith("Taken back")
+
+
+def test_a_turn_passed_before_its_line_leaves_the_prompt_for_the_next(a, world_of, monkeypatch):
+    """A3: a turn found dead at the last moment writes nothing; the process's first written line still carries the prompt."""
+    w = world_of([])
+    real = A.Assistant._live
+    calls = {"n": 0}
+
+    def live(self, t):
+        calls["n"] += 1
+        return real(self, t) and not (t.words == "the first one" and calls["n"] >= 6)      # the sixth: right before its line
+    monkeypatch.setattr(A.Assistant, "_live", live)
+    r, _, _ = w.say("the first one")
+    assert r.passed and w.fake.lines == [] and len(w.fake.procs) == 1
+    monkeypatch.setattr(A.Assistant, "_live", real)
+    w.say("the second one")
+    assert len(w.fake.lines) == 1 and A.head(a.cfg) in w.fake.lines[0]["message"]["content"][0]["text"]

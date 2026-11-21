@@ -405,6 +405,11 @@ def _servers_of(cmd: list[str]) -> set:
         return set()
 
 
+def _id_of(v) -> str | None:
+    """A tool call's id as the CLI wrote it (`toolu_…`), or None for anything that is not a short string."""
+    return v if isinstance(v, str) and 0 < len(v) <= 200 else None
+
+
 class _Late(Exception):
     """The turn's deadline passed while its listener ran."""
 
@@ -589,7 +594,12 @@ class KeptOpen:
         "ok"}, {"type": "text", "text"} (each delta; "\\n" between two messages' or two text blocks' texts, so the text passed
         on is the turn's `text`), {"type": "tool", "name" (without mcp__factotum__), "input"}, {"type": "tool_result", "text",
         "is_error"}; one that raises is ignored, and the deadline is checked after each call. An init that is not ok, a result
-        before any ok init, an end before the result or the deadline ends the process."""
+        before any ok init, an end before the result or the deadline ends the process. A tool call carries its `id` (the
+        `tool_use` block's) and its result the same `id` (the `tool_result` block's `tool_use_id`), None when the CLI wrote
+        none, so a result is matched to its call and never to the last one called. {"type": "usage", "message", "input_tokens",
+        "cache_read_tokens", "cache_write_tokens", "output_tokens"} is one model call's newest counts as they stream
+        (`message_start`, `message_delta`, an `assistant` event's own `usage`), so a turn killed before its `result` still
+        tells what it used; `message` names the call (its id, else a number)."""
         t0 = time.monotonic()
         end = t0 + max(float(deadline_s), 0.0)
         if not self._lock.acquire(timeout=max(float(deadline_s), 0.0)):
@@ -630,7 +640,7 @@ class KeptOpen:
         return self._out(t0, st, tools_failed=True, error="tools: " + why)
 
     def _turn(self, text: str, t0: float, end: float, deadline_s: float, on_event) -> KeptTurn:
-        st: dict = {"parts": [], "first": None, "sep": False, "deltas": False}
+        st: dict = {"parts": [], "first": None, "sep": False, "deltas": False, "msg": None, "n_msg": 0, "usage": {}}
         if self.proc is None:
             return self._out(t0, st, closed=True, error=self.start_error)
         while True:                                       # what a turn left behind is not carried into this one
@@ -700,6 +710,12 @@ class KeptOpen:
                 inner = ev.get("event") if isinstance(ev.get("event"), dict) else {}
                 if inner.get("type") == "message_start":
                     st["sep"], st["deltas"] = True, False
+                    m = inner.get("message") if isinstance(inner.get("message"), dict) else {}
+                    st["n_msg"] += 1
+                    st["msg"] = str(m["id"]) if isinstance(m.get("id"), str) and m["id"] else st["n_msg"]
+                    self._usage(st, st["msg"], m.get("usage"), emit)
+                elif inner.get("type") == "message_delta":
+                    self._usage(st, st["msg"], inner.get("usage"), emit)
                 elif inner.get("type") == "content_block_start":
                     st["sep"] = True                      # a second block of one message is a line of its own (A5)
                 elif inner.get("type") == "content_block_delta":
@@ -709,6 +725,15 @@ class KeptOpen:
                         add(d["text"], at)
             elif typ == "assistant":
                 msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+                if isinstance(msg.get("usage"), dict):
+                    if isinstance(msg.get("id"), str) and msg["id"]:
+                        mid = msg["id"]
+                    elif st["msg"] is not None:
+                        mid = st["msg"]
+                    else:
+                        st["n_msg"] += 1
+                        mid = st["msg"] = st["n_msg"]
+                    self._usage(st, mid, msg.get("usage"), emit)
                 for b in msg.get("content") or []:
                     if not isinstance(b, dict):
                         continue
@@ -717,7 +742,8 @@ class KeptOpen:
                         add(b["text"], at)
                     elif b.get("type") == "tool_use":
                         name = str(b.get("name") or "")
-                        emit({"type": "tool", "name": name[len(KEPT_PREFIX):] if name.startswith(KEPT_PREFIX) else name, "input": b.get("input")})
+                        emit({"type": "tool", "id": _id_of(b.get("id")), "name": name[len(KEPT_PREFIX):] if name.startswith(KEPT_PREFIX) else name,
+                              "input": b.get("input")})
             elif typ == "user":
                 msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
                 content = msg.get("content") if isinstance(msg.get("content"), list) else []
@@ -726,11 +752,26 @@ class KeptOpen:
                         c = b.get("content")
                         out = c if isinstance(c, str) else "".join(x.get("text", "") for x in (c or []) if isinstance(x, dict)
                                                                     and isinstance(x.get("text"), str))
-                        emit({"type": "tool_result", "text": out, "is_error": bool(b.get("is_error"))})
+                        emit({"type": "tool_result", "id": _id_of(b.get("tool_use_id")), "text": out, "is_error": bool(b.get("is_error"))})
             elif typ == "result":
                 return self._result(t0, st, ev, at)
         self.kill()
         return self._out(t0, st, timed_out=True, error=f"timeout after {deadline_s:g}s")
+
+    @staticmethod
+    def _usage(st: dict, mid, u, emit) -> None:
+        """One model call's counts merged with what it reported before (each event names the numbers it knows), and the
+        merged counts passed on when any changed."""
+        if mid is None or not isinstance(u, dict):
+            return
+        have = st["usage"].setdefault(mid, {"input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0})
+        before = dict(have)
+        for src, dst in (("input_tokens", "input_tokens"), ("cache_read_input_tokens", "cache_read_tokens"),
+                         ("cache_creation_input_tokens", "cache_write_tokens"), ("output_tokens", "output_tokens")):
+            if src in u and _finite(u[src]):
+                have[dst] = max(have[dst], _n(u[src]))
+        if have != before:
+            emit(dict({"type": "usage", "message": mid}, **have))
 
     def _result(self, t0: float, st: dict, ev: dict, at: float) -> KeptTurn:
         usage, cost = turn_usage(ev, self._prev, self.model)
