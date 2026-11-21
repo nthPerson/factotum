@@ -155,7 +155,7 @@ def test_the_file_only_speech_defaults_are_the_yaml_files_values():
     starter and the fixture say."""
     import yaml
     from conftest import FIXTURE
-    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s", "ear_model", "ear_cpu_model")
+    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s", "ear_model", "ear_cpu_model", "clip_format")
     assert set(speech.FILE_DEFAULTS) == set(keys)
     assert speech.FILE_DEFAULTS["cpu_threads"] == speech.CPU_THREADS == 6 and speech.FILE_DEFAULTS["idle_s"] == speech.IDLE_S == 300
     for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
@@ -163,6 +163,31 @@ def test_the_file_only_speech_defaults_are_the_yaml_files_values():
         assert {k: sp[k] for k in keys} == speech.FILE_DEFAULTS, path.name
     cmd = speech.worker_command({})                             # and the code reads them: absent is the table's value
     assert cmd[-4:] == ["--device", "auto", "--threads", "6"] and speech.voice_for({}).idle_s == 300
+
+
+def test_clip_format_bounds():
+    assert speech.clip_format({}) == "wav" and speech.FILE_DEFAULTS["clip_format"] == "wav"
+    assert speech.clip_format({"speech": {"clip_format": "mp3"}}) == "mp3"
+    for bad in ("ogg", "", 3, None, ["mp3"], "MP3x"):
+        assert speech.clip_format({"speech": {"clip_format": bad}}) == "wav"
+
+
+def test_clip_format_in_the_three_files():
+    import yaml
+    from conftest import FIXTURE
+    root = FIXTURE.parent.parent.parent / "config"
+    example = root / ("factotum." + "example.yaml")
+    for path in (example, root / "factotum.starter.yaml", FIXTURE):
+        assert yaml.safe_load(Path(path).read_text(encoding="utf-8"))["speech"]["clip_format"] == "wav", path.name
+
+
+def test_voice_speak_asks_for_the_format(tmp_path):
+    v = speech.Voice(SILENT)
+    try:
+        assert v.speak("Keep it now.", "af_heart", fmt="mp3")[:2] == b"\xff\xfb"
+        assert v.speak("Keep it now.", "af_heart").startswith(b"RIFF")
+    finally:
+        v.stop()
 
 
 # --- the client --------------------------------------------------------------------------------------------------
@@ -747,9 +772,10 @@ def test_speech_check_has_the_ear_lines(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", HEARS_SOUND])) or made[-1])
     assert cli.main(["speech-check"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 6 and lines[2].startswith("worker: ready in") and lines[3].startswith("reading voice af_heart: ")
-    assert lines[4].startswith("ear: ready in ") and lines[4].endswith(" s · cpu · fake-ear")
-    assert lines[5].startswith('heard "Keep it." in ') and lines[5].endswith(" s; silence: nothing heard")
+    assert len(lines) == 7 and lines[2].startswith("worker: ready in") and lines[3].startswith("reading voice af_heart: ")
+    assert lines[4].startswith("clip: MP3 could not be made here: ")      # the fake voice answers no MP3; WAV is the default, so not a failure
+    assert lines[5].startswith("ear: ready in ") and lines[5].endswith(" s · cpu · fake-ear")
+    assert lines[6].startswith('heard "Keep it." in ') and lines[6].endswith(" s; silence: nothing heard")
     assert len(made) == 2 and not any(w.running for w in made)   # both workers let go
     monkeypatch.setattr(speech, "ear_ready", lambda cfg: "The listening model is missing: /nowhere (docs/SETUP.md §23).")
     assert cli.main(["speech-check"]) == 1
@@ -762,6 +788,17 @@ def test_speech_check_has_the_ear_lines(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.splitlines()[-1] == "speech check failed: no ear here"
     assert not any(w.running for w in made)
     assert not connect(db).execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+
+def test_speech_check_fails_when_mp3_is_chosen_and_cannot_be_made(tmp_path, monkeypatch, capsys):
+    from factotum import __main__ as cli
+    _check_env(tmp_path, monkeypatch)
+    real = speech.clip_format
+    monkeypatch.setattr(speech, "clip_format", lambda cfg: "mp3")
+    monkeypatch.setattr(speech, "voice_for", lambda cfg: speech.Voice([sys.executable, "-c", TONE_VOICE]))
+    assert cli.main(["speech-check"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1] == "speech check failed: speech.clip_format is mp3 and MP3 could not be made" and real({}) == "wav"
 
 
 def test_speech_check_prints_only_the_silence_half_without_a_clip(tmp_path, monkeypatch, capsys):
@@ -797,9 +834,9 @@ def test_speech_check_says_whether_listening_works(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", _ear_hearing(sound, silence)])) or made[-1])
     assert cli.main(["speech-check"]) == code
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == (7 if why else 6) and lines[4].startswith("ear: ready in ")
-    assert re.fullmatch(re.escape(line).replace(re.escape("{t}"), r"\d+\.\d\d"), lines[5]), lines[5]
-    assert (lines[6] if why else None) == why
+    assert len(lines) == (8 if why else 7) and lines[5].startswith("ear: ready in ")
+    assert re.fullmatch(re.escape(line).replace(re.escape("{t}"), r"\d+\.\d\d"), lines[6]), lines[6]
+    assert (lines[7] if why else None) == why
     assert len(made) == 2 and not any(w.running for w in made)
 
 

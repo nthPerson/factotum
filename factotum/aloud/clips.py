@@ -101,8 +101,12 @@ def reply_parts(texts: list[str]) -> list[tuple[str, str]]:
     return out
 
 
-def clip_id(voice: str, text: str) -> str:
-    return hashlib.sha256(f"{voice}\n{text}".encode("utf-8")).hexdigest()[:24]
+CLIP_TYPES = {"wav": "audio/wav", "mp3": "audio/mpeg"}
+
+
+def clip_id(voice: str, fmt: str, text: str) -> str:
+    """The hash covers the format: a clip made as WAV is never served as MP3."""
+    return hashlib.sha256(f"{voice}\n{fmt}\n{text}".encode("utf-8")).hexdigest()[:24]
 
 
 class ClipFailed(Exception):
@@ -115,8 +119,10 @@ class Clips:
     an error that is the maker's own failure rather than this clip's: it fails every clip still queued. Safe from several
     threads."""
 
-    def __init__(self, make: Callable[[str, str], bytes], cap: int = 64, is_fatal: Callable[[Exception], bool] | None = None):
+    def __init__(self, make: Callable[..., bytes], cap: int = 64, is_fatal: Callable[[Exception], bool] | None = None,
+                 fmt: Callable[[], str] | None = None):
         self._make = make
+        self._fmt = fmt                     # read when a clip is requested; None: WAV, and `make(text, voice)` as before
         self._is_fatal = is_fatal
         self.cap = max(int(cap), 1)
         self._cond = threading.Condition()
@@ -130,12 +136,13 @@ class Clips:
         `front` (B6: a Claude reply's sentence, which he waits for) ahead of everything but the front clips queued before
         them, so an item's clips made ahead never delay a reply and a reply's sentences keep their order."""
         ids = []
+        fmt = "mp3" if self._fmt is not None and self._fmt() == "mp3" else "wav"
         with self._cond:
             for t in texts:
-                cid = clip_id(voice, t)
+                cid = clip_id(voice, fmt, t)
                 c = self._clips.get(cid)
                 if c is None or c["state"] == "failed":
-                    self._clips[cid] = {"text": t, "voice": voice, "state": "queued", "wav": None, "error": None}
+                    self._clips[cid] = {"text": t, "voice": voice, "fmt": fmt, "state": "queued", "wav": None, "error": None}
                     if front:
                         self._to_front(cid)
                     else:
@@ -169,6 +176,11 @@ class Clips:
             if c["state"] == "failed":
                 raise ClipFailed(c["error"])
             return c["wav"]
+
+    def fmt_of(self, clip_id: str) -> str:
+        """The format the clip was asked in ("wav" | "mp3"); KeyError for an id the store does not hold."""
+        with self._cond:
+            return self._clips[clip_id]["fmt"]
 
     def clear_queue(self) -> None:
         """Drop every clip that is only queued (Review aloud stopped): it leaves the store and a get waiting on it fails
@@ -230,7 +242,8 @@ class Clips:
                 c["state"] = "making"
             fatal = False
             try:
-                wav, err = self._make(c["text"], c["voice"]), None
+                wav, err = (self._make(c["text"], c["voice"]) if self._fmt is None
+                            else self._make(c["text"], c["voice"], c["fmt"])), None
                 if not wav:
                     wav, err = None, "the reading voice answered without a sound"
             except Exception as e:                      # the reading voice's sentence, or whatever went wrong

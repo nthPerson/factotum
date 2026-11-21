@@ -257,6 +257,7 @@ speech:                         # Review aloud's speech environment: a separate 
   idle_s: 300                   # file only. Seconds without a reading before the worker lets go of its memory
   ear_model: large-v3-turbo     # file only. The listening model on a GPU (a faster-whisper name, an org/name, or a folder)
   ear_cpu_model: small.en       # file only. The listening model when it runs on the CPU
+  clip_format: wav              # file only. wav | mp3: MP3 is about a sixth of the size over the tunnel; switch it only after the phone has played it (docs/SETUP.md §23, On the phone)
 
 claude:                         # headless `claude -p` runs (§2 for the CLI; `factotum claude-check` tests the login)
   binary: claude                # absolute path (`which claude`): the service has systemd's minimal PATH

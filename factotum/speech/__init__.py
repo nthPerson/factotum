@@ -29,7 +29,8 @@ WORKER = Path(__file__).with_name("worker.py")
 MODEL_FILES = {"fp32": "kokoro-v1.0.onnx", "int8": "kokoro-v1.0.int8.onnx", "voices": "voices-v1.0.bin"}
 IDLE_S, CPU_THREADS = 300, 6
 FILE_DEFAULTS = {"home": "", "python": "", "models": "", "device": "auto", "cpu_threads": CPU_THREADS, "idle_s": IDLE_S,
-                 "ear_model": "large-v3-turbo", "ear_cpu_model": "small.en"}
+                 "ear_model": "large-v3-turbo", "ear_cpu_model": "small.en",
+                 "clip_format": "wav"}
 EAR_REPOS = {"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "small.en": "Systran/faster-whisper-small.en"}
 #   the file-only speech.* keys as the code reads them when absent; the three YAML files carry the same values (a test)
 ENV_KEPT = ("PATH", "HOME")                                     # all the worker inherits; the rest is ENV_SET
@@ -50,6 +51,11 @@ def _text(cfg: dict, name: str) -> str:
     """A path key; anything but a string (a number, a list) is unset."""
     v = _key(cfg, name, FILE_DEFAULTS[name])
     return v if isinstance(v, str) else ""
+
+
+def clip_format(cfg: dict) -> str:
+    """The file-only `speech.clip_format`: "mp3", else "wav" (anything else is WAV)."""
+    return "mp3" if _key(cfg, "clip_format", FILE_DEFAULTS["clip_format"]) == "mp3" else "wav"
 
 
 def _positive(cfg: dict, name: str, default, kind=float):
@@ -504,12 +510,14 @@ class Voice(Worker):
 
     WHO = "the reading voice"
 
-    def speak(self, text: str, voice: str) -> bytes:
-        """A WAV (PCM16 mono) of `text` in `voice`."""
+    def speak(self, text: str, voice: str, *, fmt: str = "wav") -> bytes:
+        """A WAV (PCM16 mono) of `text` in `voice`, or with `fmt="mp3"` an MP3."""
+        fmt = "mp3" if fmt == "mp3" else "wav"
+
         def go():
-            ans = self._ask({"op": "speak", "text": text, "voice": voice})
+            ans = self._ask({"op": "speak", "text": text, "voice": voice, "format": fmt})
             try:
-                data = base64.b64decode(ans.get("wav") or "", validate=True)
+                data = base64.b64decode(ans.get(fmt) or "", validate=True)
             except (TypeError, ValueError):
                 raise Refused(f"{self.WHO} answered something that is not a sound") from None
             if not data:

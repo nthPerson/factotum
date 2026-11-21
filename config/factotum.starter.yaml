@@ -76,7 +76,7 @@ links: { suggestions_per_review: 5 }
 
 review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true, sentences: true, turns_keep_days: 90 } }
 
-speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en }   # Review aloud (docs/SETUP.md §23)
+speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en, clip_format: wav }   # Review aloud (docs/SETUP.md §23)
 
 claude:
   planner: { enabled: false }

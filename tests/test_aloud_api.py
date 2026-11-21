@@ -73,9 +73,23 @@ def test_empty_parts_are_left_out():
 
 
 def test_a_clip_id_is_the_voice_and_the_text():
-    a = K.clip_id("af_heart", "Keep it?")
+    a = K.clip_id("af_heart", "wav", "Keep it?")
     assert len(a) == 24 and all(c in "0123456789abcdef" for c in a)
-    assert a == K.clip_id("af_heart", "Keep it?") != K.clip_id("bf_emma", "Keep it?") != K.clip_id("af_heart", "Keep it.")
+    assert a == K.clip_id("af_heart", "wav", "Keep it?") != K.clip_id("bf_emma", "wav", "Keep it?") != K.clip_id("af_heart", "wav", "Keep it.")
+
+
+def test_clip_id_covers_the_format():
+    assert K.clip_id("af_heart", "wav", "Keep it?") != K.clip_id("af_heart", "mp3", "Keep it?")
+
+
+def test_clips_store_the_format_they_were_asked_in():
+    fmt = ["wav"]
+    c = K.Clips(lambda t, v, f: f"{f}:{t}".encode(), fmt=lambda: fmt[0])
+    a = c.request(["Keep it."], "af_heart")[0]
+    fmt[0] = "mp3"
+    b = c.request(["Keep it."], "af_heart")[0]
+    assert a != b and c.get(a) == b"wav:Keep it." and c.get(b) == b"mp3:Keep it."
+    assert c.fmt_of(a) == "wav" and c.fmt_of(b) == "mp3"
 
 
 # --- the store ---------------------------------------------------------------------------------------------------
@@ -455,9 +469,9 @@ def test_voices_and_the_sample_need_no_session(client, monkeypatch):
     assert client.app.state.voice.started == 0                     # listing the voices starts no worker; the sample does
     s = client.post("/api/aloud/sample", json={"voice": "bf_emma"}).json()
     assert [(c["part"], c["text"]) for c in s["clips"]] == [("sample", S.SAID["sample"])]
-    assert s["clips"][0]["id"] == K.clip_id("bf_emma", S.SAID["sample"])
+    assert s["clips"][0]["id"] == K.clip_id("bf_emma", "wav", S.SAID["sample"])
     assert client.get(f"/api/aloud/audio/{s['clips'][0]['id']}").content.startswith(b"RIFF")
-    assert client.post("/api/aloud/sample", json={}).json()["clips"][0]["id"] == K.clip_id("af_heart", S.SAID["sample"])
+    assert client.post("/api/aloud/sample", json={}).json()["clips"][0]["id"] == K.clip_id("af_heart", "wav", S.SAID["sample"])
     assert client.post("/api/aloud/sample", json={"voice": "Not A Voice"}).status_code == 400
 
 
@@ -610,3 +624,20 @@ def test_a_reply_clip_is_made_before_the_items_clips_queued_ahead():
     go.set()
     assert c.drain(5)
     assert calls == ["Busy.", "Reply one.", "Reply two.", "Item two.", "Item one."]
+
+
+def test_audio_route_type_follows_the_format(client, monkeypatch):
+    v = _on(client, monkeypatch)
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+
+    def first_clip():
+        client.app.state.clips = None
+        sp = client.post("/api/aloud/speak", json={"session_id": sid, "key": v["cursor_key"]}).json()
+        return client.get(f"/api/aloud/audio/{sp['clips'][0]['id']}")
+    a = first_clip()
+    assert a.headers["content-type"] == "audio/wav" and a.content.startswith(b"RIFF")
+    import factotum.config as Cfg
+    real = Cfg.get
+    monkeypatch.setattr(Cfg, "get", lambda cfg, key, default=None: "mp3" if key == "speech.clip_format" else real(cfg, key, default))
+    b = first_clip()
+    assert b.status_code == 200 and b.headers["content-type"] == "audio/mpeg" and b.content[:2] == b"\xff\xfb"

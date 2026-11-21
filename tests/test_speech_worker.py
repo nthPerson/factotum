@@ -528,3 +528,25 @@ def test_the_ear_hears_behind_its_gate_with_no_hint_words():
     assert kw == dict(language="en", beam_size=1, temperature=0.0, condition_on_previous_text=False, vad_filter=True,
                       without_timestamps=True)
     assert w.WhisperEngine(Model([], 0.0), "gpu", "t").hear(bytes(4), 16000) == {"text": "", "logprob": None, "speech_ms": 0}
+
+
+def test_speak_mp3_silent(tmp_path):
+    lines, _ = _session(tmp_path, [json.dumps({"id": 1, "op": "speak", "text": "Keep this one for Friday.",
+                                               "voice": "af_heart", "format": "mp3"})])
+    ans = json.loads(lines[1])
+    assert ans["ok"] is True and "wav" not in ans
+    data = base64.b64decode(ans["mp3"])
+    assert data[:2] == b"\xff\xfb" and len(data) > 0
+
+
+def test_unknown_format_is_refused_and_the_worker_lives(tmp_path):
+    p = _start(tmp_path, "--engine", "silent")
+    try:
+        assert json.loads(p.stdout.readline())["ready"] is True
+        assert _ask(p, {"id": 1, "op": "speak", "text": "Hello there.", "voice": "af_heart", "format": "ogg"}) == {
+            "id": 1, "ok": False, "error": "unknown format ogg"}
+        assert _ask(p, {"id": 2, "op": "speak", "text": "Still here.", "voice": "af_heart", "format": "wav"})["ok"] is True
+        assert _ask(p, {"id": 3, "op": "quit"}) == {"id": 3, "ok": True}
+    finally:
+        if p.poll() is None:
+            p.kill()

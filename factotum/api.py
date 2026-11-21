@@ -11,7 +11,7 @@
   GET  /api/review                      the whole review queue in Review's order, read only (exclude= accepted, ignored), each card's pending evidence, planner suggestions
   GET  /api/review/pass · /api/review/pass/now · POST /api/review/pass {fresh, device} · POST /api/review/pass/{id}/move {to, key?, from?, device}   Review as a pass: one order, one cursor
   GET  /api/aloud · POST /api/aloud/start {device} · /stop {session_id, why} · /speak {session_id, key|say} · /said {session_id, key}   Review aloud: the one live session, an item as clips
-  GET  /api/aloud/audio/{clip_id} · GET /api/aloud/voices · POST /api/aloud/sample {voice?}   a clip's WAV, the reading voices, the sample sentence
+  GET  /api/aloud/audio/{clip_id} · GET /api/aloud/voices · POST /api/aloud/sample {voice?}   a clip (WAV, or MP3 by speech.clip_format), the reading voices, the sample sentence
   POST /api/aloud/say {session_id, seq, front, pcm|text|answer+question}   one turn of listening: heard, typed or tapped; the reply as clips, the question, the state; a sentence handed to Claude (`claude: {seq}`)
   GET  /api/aloud/reply?session_id=&seq=&after=   a handed-off sentence's reply as it is made (long-poll, at most 10 s a request; reads only)
   GET  /vendor/vad/0.0.31/{name}             the in-browser voice detector's five files (aloud.detector), cached for a year
@@ -1115,7 +1115,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         with aloud_lock:
             c = getattr(app.state, "clips", None)
             if c is None:
-                c = app.state.clips = aloud_clips.Clips(lambda text, name: _voice(_own_cfg).speak(text, name), is_fatal=_worker_failed)
+                c = app.state.clips = aloud_clips.Clips(
+                    lambda text, name, fmt: _voice(_own_cfg).speak(text, name, fmt=fmt), is_fatal=_worker_failed,
+                    fmt=lambda: speech.clip_format(_own_cfg()))
             return c
 
     def _aloud_job(fn) -> None:
@@ -1265,14 +1267,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if not re.fullmatch(r"[0-9a-f]{24}", clip_id):
             return no(404, "no such clip")
         try:
-            wav = _clips().get(clip_id, CLIP_WAIT_S)
+            clips = _clips()
+            wav = clips.get(clip_id, CLIP_WAIT_S)
+            kind = aloud_clips.CLIP_TYPES[clips.fmt_of(clip_id)]
         except KeyError:
             return no(404, "no such clip")
         except aloud_clips.ClipFailed as e:
             return no(503, str(e))
         except TimeoutError:
             return no(503, f"The reading voice did not make this sentence in {CLIP_WAIT_S:g} s.")
-        return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+        return Response(content=wav, media_type=kind, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/aloud/said")
     def aloud_said(body: AloudSaidBody):

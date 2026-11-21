@@ -231,6 +231,18 @@ def _speech_check(ecfg: dict) -> int:
         with wave.open(io.BytesIO(data)) as w:
             audio = w.getnframes() / w.getframerate()
         print(f"reading voice {name}: {len(CHECK_SENTENCE.split())} words in {took:.2f} s, {audio:.1f} s of audio")
+        mp3_failed = None
+        try:
+            t = time.perf_counter()
+            mp3 = voice.speak(CHECK_SENTENCE, name, fmt="mp3")
+            enc = (time.perf_counter() - t) * 1000
+            print(f"clip: {len(data) / 1000:.0f} KB as WAV, {len(mp3) / 1000:.0f} KB as MP3 ({enc:.0f} ms to encode)")
+        except speech.SpeechError as e:
+            mp3_failed = " ".join(str(e).split())
+            print(f"clip: MP3 could not be made here: {mp3_failed}")
+        if mp3_failed and speech.clip_format(ecfg) == "mp3":
+            print("speech check failed: speech.clip_format is mp3 and MP3 could not be made")
+            return 1
         clip = _ear_clip(voice.speak(EAR_CHECK, name))
         why = speech.ear_ready(ecfg)
         if why:

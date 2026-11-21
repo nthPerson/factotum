@@ -55,6 +55,18 @@ def wav(pcm16: bytes, rate: int) -> bytes:
     return buf.getvalue()
 
 
+SILENT_MP3 = b"\xff\xfb\x90\x00" + bytes(413)      # the silent engine's MP3 per started second: plumbing only
+
+
+def encode_mp3(pcm16: bytes, rate: int) -> bytes:
+    """PCM16 mono as MP3 through soundfile's libsndfile (imported here: the worker's top is the standard library only)."""
+    import numpy as np
+    import soundfile as sf
+    buf = io.BytesIO()
+    sf.write(buf, np.frombuffer(pcm16, dtype="<i2"), rate, format="MP3", subtype="MPEG_LAYER_III")
+    return buf.getvalue()
+
+
 def pcm16(audio) -> bytes:
     """The model's float audio as little-endian PCM16: NaN made silence and an infinity full scale (`nan_to_num`) before
     the clip to ±1, so a sample the model got wrong is never cast from NaN (undefined) to an integer."""
@@ -276,14 +288,26 @@ def _answer(engine, voices: set, req: dict) -> dict:
         return {"id": rid, "ok": False, "error": f"text over {MAX_TEXT} characters"}
     if not isinstance(voice, str) or voice not in voices:
         return {"id": rid, "ok": False, "error": f"unknown voice {voice}"}
+    fmt = req.get("format", "wav")
+    if fmt not in ("wav", "mp3"):
+        return {"id": rid, "ok": False, "error": f"unknown format {one_line(fmt, 40)}"}
     t = time.perf_counter()
     try:
         pcm, rate = engine.speak(text, voice)
-        data = wav(pcm, rate)
     except Exception as e:  # noqa: BLE001 - the engine's message, and the worker lives on
         return {"id": rid, "ok": False, "error": one_line(e) or type(e).__name__}
+    try:
+        if fmt == "mp3":
+            if isinstance(engine, Silent):
+                data = SILENT_MP3 * max(1, -(-len(pcm) // (2 * rate)))
+            else:
+                data = encode_mp3(pcm, rate)
+        else:
+            data = wav(pcm, rate)
+    except Exception as e:  # noqa: BLE001 - the encoder's message, and the worker lives on
+        return {"id": rid, "ok": False, "error": ("mp3 could not be made: " if fmt == "mp3" else "") + (one_line(e) or type(e).__name__)}
     ms = round((time.perf_counter() - t) * 1000)
-    return {"id": rid, "ok": True, "wav": base64.b64encode(data).decode("ascii"),
+    return {"id": rid, "ok": True, fmt: base64.b64encode(data).decode("ascii"),
             "seconds": round(len(pcm) / 2 / rate, 2), "ms": ms}
 
 
