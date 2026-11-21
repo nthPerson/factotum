@@ -1513,6 +1513,19 @@ def review_apply(ctx: Context, args: dict) -> dict:
     return _rv.guarded(_rv.apply)(ctx, args)
 
 
+# ---- THROWAWAY (2026-11-20): one test tool with a card, to see what the Claude app draws; remove after the phone test ----
+
+from . import card_probe as _cp  # noqa: E402
+
+
+@tool("card_probe", _cp.DESC, {"pressed": {"type": "integer", "description": "set by the card's own button; leave it out"}}, skill_only=True)
+def card_probe(ctx: Context, args: dict) -> dict:
+    return _cp.answer(ctx, args)
+
+
+TOOLS[-1]["_meta"] = _cp.TOOL_META
+
+
 def _ok(id_, result) -> dict:
     return {"jsonrpc": "2.0", "id": id_, "result": result}
 
@@ -1530,11 +1543,19 @@ def dispatch(ctx: Context, msg) -> dict | None:
     if method.startswith("notifications/"):
         return None
     if method == "initialize":
-        return _ok(id_, {"protocolVersion": str(params.get("protocolVersion") or PROTOCOL), "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER_INFO})
+        caps = {"tools": {"listChanged": False}}
+        if any(t.get("_meta") and _offered(ctx, t) for t in TOOLS):          # THROWAWAY card probe (2026-11-20): an app's card
+            caps.update({"resources": {}, "extensions": {_cp.EXTENSION: {}}})
+        return _ok(id_, {"protocolVersion": str(params.get("protocolVersion") or PROTOCOL), "capabilities": caps, "serverInfo": SERVER_INFO})
+    if method == "resources/list":                                           # THROWAWAY card probe
+        return _ok(id_, {"resources": [_cp.RESOURCE] if any(t.get("_meta") and _offered(ctx, t) for t in TOOLS) else []})
+    if method == "resources/read":                                           # THROWAWAY card probe
+        got = _cp.read(str(params.get("uri") or "")) if any(t.get("_meta") and _offered(ctx, t) for t in TOOLS) else None
+        return _ok(id_, got) if got else _err(id_, -32002, "resource not found")
     if method == "ping":
         return _ok(id_, {})
     if method == "tools/list":
-        return _ok(id_, {"tools": [{k: t[k] for k in ("name", "description", "inputSchema", "annotations")} for t in TOOLS if _offered(ctx, t)]})
+        return _ok(id_, {"tools": [{k: t[k] for k in ("name", "description", "inputSchema", "annotations", "_meta") if k in t} for t in TOOLS if _offered(ctx, t)]})
     if method == "tools/call":
         name = str(params.get("name") or "")
         args = params.get("arguments") or {}
@@ -1554,7 +1575,10 @@ def dispatch(ctx: Context, msg) -> dict | None:
             res = t["fn"](ctx, args)
             ctx.tool_log.append((name, True))
             ctx.record("tools", {"tool": name, "ok": True})
-            return _ok(id_, _tool_result(json.dumps(res, ensure_ascii=False, default=str)))
+            out = _tool_result(json.dumps(res, ensure_ascii=False, default=str))
+            if t.get("_meta"):                                               # THROWAWAY card probe: what the card draws from
+                out["structuredContent"] = res
+            return _ok(id_, out)
         except ToolError as e:
             ctx.tool_log.append((name, False))
             ctx.record("tools", {"tool": name, "ok": False, "error": str(e)[:300]})
