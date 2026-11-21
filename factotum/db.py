@@ -237,6 +237,8 @@ def begin_write(conn: sqlite3.Connection) -> None:
 # Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS leaves an existing table
 # alone, so init_db adds these to databases created before them.
 MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"last_offered_at": "TEXT", "mirrored_at": "TEXT", "close_on_sent_since": "TEXT", "close_on_sent_to": "TEXT", "outcome": "TEXT", "neighbours_seen_at": "TEXT"},
+              "runs": {"model": "TEXT", "input_tokens": "INTEGER", "output_tokens": "INTEGER", "cache_read_tokens": "INTEGER", "cache_write_tokens": "INTEGER",
+                       "turns": "INTEGER", "api_ms": "INTEGER", "session": "TEXT", "claude": "INTEGER"},   # claude: 1 when a Claude process really ran (usage reported or cost > 0)
               "batches": {"cause_json": "TEXT"}, "changes": {"note": "TEXT"},
               "chat_threads": {"origin": "TEXT", "task_id": "INTEGER", "card_id": "INTEGER"},      # card_id: the suggestion card (evidence id) a `suggestion` thread is about
               "chat_messages": {"drafts_json": "TEXT", "rejected_json": "TEXT", "error": "TEXT", "duration_ms": "INTEGER", "read_json": "TEXT"}}
@@ -270,8 +272,20 @@ def _migration_1_needs_backup(conn: sqlite3.Connection) -> bool:
     return relations.migration_1_needs_backup(conn)
 
 
+def _migration_2(conn: sqlite3.Connection) -> None:
+    """Rows from before `claude` existed: paid ones were Claude runs, the rest are not known to be. The day is when usage totals became complete."""
+    conn.execute("UPDATE runs SET claude = CASE WHEN cost_usd > 0 THEN 1 ELSE 0 END WHERE claude IS NULL")
+    if "state.usage.complete_since" not in get_settings(conn):
+        set_setting(conn, "state.usage.complete_since", datetime.now().astimezone().date().isoformat())   # a migration has no config: the machine's zone
+
+
+def _migration_2_needs_backup(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM runs WHERE cost_usd > 0 AND claude IS NULL LIMIT 1").fetchone() is not None
+
+
 VERSIONED: list[Migration] = [   # data migrations, run once each in version order, tracked by PRAGMA user_version
     Migration(1, "import task links become same_as links or merge suggestions", _migration_1, _migration_1_needs_backup),
+    Migration(2, "runs know which rows were Claude runs", _migration_2, _migration_2_needs_backup),
 ]
 
 
@@ -368,11 +382,18 @@ def add_mention(conn: sqlite3.Connection, task_id: int, source_kind: str, source
 
 
 def log_run(conn: sqlite3.Connection, kind: str, duration_ms: int, *, ok: bool, summary: str | None = None,
-            error: str | None = None, cost_usd: float = 0.0, started_at: str | None = None) -> int:
-    """One row in `runs`: Claude runs with their cost, and the automations (cost 0) so the Log tab
-    shows what ran. The caller commits."""
-    cur = conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, summary, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (kind, started_at or now_iso(), duration_ms, cost_usd, 1 if ok else 0, summary, error))
+            error: str | None = None, cost_usd: float = 0.0, started_at: str | None = None, usage: Any = None,
+            session: str | None = None, claude: bool | None = None) -> int:
+    """One row in `runs`: Claude runs with their cost and what Claude reported (`usage`, a runner.Usage read
+    by attribute so db imports nothing from the runner), and the automations (cost 0) so the Log tab shows
+    what ran. `claude` says a Claude process really ran; left None it is true when usage came or cost > 0.
+    The caller commits."""
+    if claude is None:
+        claude = usage is not None or cost_usd > 0
+    u = [getattr(usage, a) for a in ("model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "turns", "api_ms")] if usage is not None else [None] * 7
+    cur = conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, summary, error, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns, api_ms, session, claude)"
+                       " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (kind, started_at or now_iso(), duration_ms, cost_usd, 1 if ok else 0, summary, error, *u, session, 1 if claude else 0))
     return int(cur.lastrowid)
 
 

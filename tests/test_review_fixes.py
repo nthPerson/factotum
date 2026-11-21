@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from factotum import api, batches
-from factotum.db import connect, init_db, now_iso, upsert_task
+from factotum.db import VERSIONED, connect, init_db, now_iso, upsert_task
 
 TODAY = date(2026, 11, 1)
 JSON = {"Content-Type": "application/json"}
@@ -501,7 +501,7 @@ def test_migration_1_same_as_rows_carry_the_duplicates_own_date_so_no_fade_clock
     c.close()
     c = connect(path)
     init_db(c)
-    assert schema_version(c) == 1
+    assert schema_version(c) == max(m.version for m in VERSIONED)
     got = {(r[0], r[1]): r[2] for r in c.execute("SELECT src, dst, created_at FROM relations WHERE kind = 'same_as'")}
     assert got == {(3, 4): "2025-02-03", (5, 6): "2025-01-15T00:00:00+00:00"}      # completed_at, else created_at
     ts = relations.annotate(c, [dict(r) for r in c.execute("SELECT * FROM tasks WHERE id IN (4, 6) ORDER BY id")])

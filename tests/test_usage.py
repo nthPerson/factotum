@@ -73,3 +73,54 @@ def test_a_stream_run_that_times_out_returns_usage_and_is_not_ok(cfg, monkeypatc
     monkeypatch.setattr(runner.threading, "Timer", Instant)
     res = runner.run(cfg, "chat_turn", "p", on_event=lambda e: None, popen_=FakeProc, timeout_s=1)
     assert not res.ok and "timeout" in res.error and res.usage is not None
+
+
+# ---- Task 1.2: `runs` stores it ----
+from factotum.db import log_run, get_settings, init_db, connect, schema_version
+
+
+def _row(conn, rid):
+    cur = conn.execute("SELECT * FROM runs WHERE id = ?", (rid,))
+    return dict(zip([c[0] for c in cur.description], cur.fetchone()))
+
+
+def test_a_paid_run_stores_model_tokens_and_the_claude_flag(conn):
+    rid = log_run(conn, "mail-triage", 2100, ok=True, cost_usd=0.0123, usage=Usage("claude-sonnet-5-5", 12, 345, 4000, 600, 3, 1900), session="a1")
+    r = _row(conn, rid)
+    assert (r["model"], r["input_tokens"], r["output_tokens"], r["cache_read_tokens"], r["cache_write_tokens"], r["turns"], r["api_ms"], r["session"], r["claude"]) == \
+           ("claude-sonnet-5-5", 12, 345, 4000, 600, 3, 1900, "a1", 1)
+
+
+def test_a_wrapper_row_that_shares_a_name_is_not_a_claude_run(conn):
+    r = _row(conn, log_run(conn, "filing", 40, ok=True, summary="2 filed"))
+    assert r["claude"] == 0 and r["output_tokens"] is None and r["model"] is None
+
+
+def test_a_timed_out_run_is_a_claude_run_with_no_cost(conn):
+    r = _row(conn, log_run(conn, "sync-file", 600000, ok=False, error="timeout after 600s", usage=Usage(model="sonnet")))
+    assert r["claude"] == 1 and r["cost_usd"] == 0 and r["output_tokens"] == 0
+
+
+def test_the_claude_argument_overrides_the_guess(conn):
+    assert _row(conn, log_run(conn, "x", 1, ok=True, cost_usd=0.5, claude=False))["claude"] == 0
+    assert _row(conn, log_run(conn, "x", 1, ok=True, claude=True))["claude"] == 1
+    assert _row(conn, log_run(conn, "x", 1, ok=True, cost_usd=0.01))["claude"] == 1
+
+
+def test_migration_2_flags_old_paid_rows_backs_up_first_and_records_the_day(tmp_path):
+    p = tmp_path / "old.db"
+    c = connect(p); init_db(c)
+    c.execute("UPDATE runs SET claude = NULL"); c.execute("PRAGMA user_version = 1")
+    c.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok) VALUES ('chat-turn', '2026-11-10T10:00:00+00:00', 9000, 0.06, 1), ('filing', '2026-11-10T10:00:00+00:00', 30, 0, 1)")
+    c.execute("DELETE FROM settings WHERE key = 'state.usage.complete_since'"); c.commit()
+    init_db(c)
+    assert [r[0] for r in c.execute("SELECT claude FROM runs ORDER BY id")] == [1, 0]
+    assert schema_version(c) == 2 and get_settings(c)["state.usage.complete_since"]
+    assert list((tmp_path / "backups").glob("*before-v2.db"))
+
+
+def test_a_fresh_database_has_the_columns_and_the_setting(tmp_path):
+    c = connect(tmp_path / "new.db"); init_db(c)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(runs)")}
+    assert {"model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "turns", "api_ms", "session", "claude"} <= cols
+    assert get_settings(c)["state.usage.complete_since"] and schema_version(c) == 2

@@ -278,7 +278,7 @@ def test_migration_1_turns_import_task_links_into_same_as_or_suggestions(conn, t
     for loser, ref in ((10, "11"), (12, "13"), (12, "not-a-number")):
         conn.execute("INSERT INTO links (task_id, kind, ref, label, created_at) VALUES (?, 'task', ?, 'duplicate source key in import', 'now')", (loser, ref))
     conn.execute("PRAGMA user_version = 0"); conn.commit()
-    assert db.migrate(conn) == ["import task links become same_as links or merge suggestions"]
+    assert db.migrate(conn, db.VERSIONED[:1]) == ["import task links become same_as links or merge suggestions"]
     assert active_rels(conn) == {(10, 11, "same_as")}
     assert one(conn, "SELECT source FROM relations WHERE src = 10")["source"] == "import"
     sg = rows(conn, "SELECT ref, judged_at FROM evidence WHERE kind = 'link_suggestion'")
@@ -286,7 +286,7 @@ def test_migration_1_turns_import_task_links_into_same_as_or_suggestions(conn, t
     assert json.loads(sg[0]["ref"]) == {"kind": "same_as", "a": 12, "b": 13, "why": "duplicate source key in import", "signal": "import"}
     assert not rows(conn, "SELECT 1 FROM links WHERE kind = 'task'")
     assert len(list((tmp_path / "backups").glob("*-before-v1.db"))) == 1
-    assert db.schema_version(conn) == 1 and db.migrate(conn) == []
+    assert db.schema_version(conn) == 1 and db.migrate(conn, db.VERSIONED[:1]) == []
 
 
 def test_the_importer_writes_relations_not_task_links(conn, cfg, tmp_path):
