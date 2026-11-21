@@ -792,8 +792,10 @@ def test_the_allowed_choices_are_the_ones_the_page_offers():
     page = (C.ROOT / "factotum" / "web" / "app.js").read_text(encoding="utf-8")
     body = page[page.index("function renderSettings"):]
     selects = set(re.findall(r'<select id="s-[^"]+" data-key="([a-z_.]+)"', body))
-    # every select is held: the ripple model by its pattern, the reading voice by VOICE_RE (its choices come from the worker)
-    assert selects == set(C.CHOICES) | {"claude.ripple.model", "speech.voice"}
+    # every select is held: the ripple model and Review aloud's sentence model by its pattern (C.FREE_MODELS), the reading
+    # voice by VOICE_RE (its choices come from the worker)
+    assert selects == set(C.CHOICES) | set(C.FREE_MODELS) | {"speech.voice"}
+    assert set(C.FREE_MODELS) == {"claude.ripple.model", "claude.aloud.model"}
     for key, allowed in C.CHOICES.items():
         line = next(l for l in body.splitlines() if f'data-key="{key}"' in l)
         offered = set(re.findall(r"\['([a-z]+)', '[^']*'\]", line)) | set(re.findall(r'<option value="([a-z]+)"', line))

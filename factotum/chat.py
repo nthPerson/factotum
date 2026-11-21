@@ -143,7 +143,7 @@ def messages(conn: sqlite3.Connection, thread_id: int) -> list[dict]:
     for m in rows(conn, "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY id", (thread_id,)):
         out.append({"id": m["id"], "role": m["role"], "text": m["text"] or "", "attached": _loads(m.get("attached_json"), []), "proposals": _loads(m.get("proposals_json"), []),
                     "drafts": _loads(m.get("drafts_json"), []), "rejected": _loads(m.get("rejected_json"), []), "cost_usd": m.get("cost_usd"), "duration_ms": m.get("duration_ms"), "error": m.get("error"), "created_at": m["created_at"],
-                    "read": _loads(m.get("read_json"), [])})
+                    "read": _loads(m.get("read_json"), []), "via": m.get("via")})      # via: "aloud" for an exchange of Review aloud
     return out
 
 

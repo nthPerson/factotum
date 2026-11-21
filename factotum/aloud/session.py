@@ -43,7 +43,8 @@ CLAUDE_COLS = "claude_seq = NULL, claude_presses = NULL, claude_front = NULL, cl
 KEEP = object()                                   # close_turn's default: the session's question left as it is
 PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
-        "sample": "This is how Review aloud will read your tasks. Keep it, mark it done, or later?"}
+        "sample": "This is how Review aloud will read your tasks. Keep it, mark it done, or later?",
+        "finished": "Everything is applied. Review aloud has stopped."}      # the page, when an Apply has ended the pass
 
 
 class NotLive(Exception):
