@@ -96,11 +96,15 @@ const noteBuild = () => {}, expired = r => r.type === 'opaqueredirect' || r.stat
 let signed = 0; const signedOut = () => { signed++; };
 const deviceLabel = () => 'Chrome on Linux';
 const typingNow = () => false;
-const toast = m => toasts.push(m), render = () => { renders.push(1); aloudBar(); }, afterPress = (k, f) => f();      // the page's render() draws the bar too
+const toastCalls = [];
+const toast = (m, undo, opts) => { toasts.push(m); toastCalls.push({ m, undo: !!undo, batch: opts && opts.batch != null ? opts.batch : null }); }, render = () => { renders.push(1); aloudBar(); }, afterPress = (k, f) => f();      // the page's render() draws the bar too
 let rp = { view: null, drawn: null };
 let ui = { tab: 'review', page: null };
 // An element a press lands on: `inside` is every selector it sits inside (itself included).
 const node = inside => ({ closest: sel => sel.split(',').map(s => s.trim()).some(s => inside.includes(s)) ? {} : null });
+// A press on a Review option ([data-opt]) inside the panel, or outside it.
+const optEl = (o, inPanel) => { const b = { dataset: { opt: o }, closest: s => s === '#panel' && inPanel !== false ? {} : null };
+  return { closest: s => s === '[data-opt]' ? b : s === '#aloud' ? null : s.split(',').map(x => x.trim()).some(x => x === 'button' || x === '[data-opt]') ? {} : null }; };
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(r => setImmediate(r)); };
 const said = () => calls.filter(c => c.path === '/api/aloud/said');
 const speaks = () => calls.filter(c => c.path === '/api/aloud/speak');
@@ -1248,7 +1252,7 @@ await listening('t:1');
 sayAnswer = turnWith({ question: asked });
 await utter();
 const out = { reading: aloud.state, yes: aloudBarHtml().includes('data-aloud="yes"') };
-aloudPress({ type: 'pointerdown', target: node(['button', '.card']) }); await settle();
+aloudPress({ type: 'pointerdown', target: optEl('keep') }); await settle();
 out.after = { state: aloud.state, question: aloud.question, yes: aloudBarHtml().includes('data-aloud="yes"') };
 console.log(JSON.stringify(out));""")
     assert r == {"reading": "speaking", "yes": True, "after": {"state": "listening", "question": None, "yes": False}}
@@ -1301,7 +1305,7 @@ aloudType(true); typedBox.value = draft.aloudType = '  later fri ';
 sayAnswer = fail(503);
 await aloudTypedSend(); await settle();
 out.posted = says().slice(-1)[0];
-out.failed = { text: draft.aloudType, box: typedBox.value, state: aloud.state };
+out.failed = { text: draft.aloudType, box: typedBox.value, state: aloud.state }; out.note = aloud.note;
 sayAnswer = fail(500); await aloudTypedSend(); await settle(); out.f500 = draft.aloudType;
 sayAnswer = body => { const e = new Error('Failed to fetch'); e.network = true; throw e; }; await aloudTypedSend(); await settle(); out.net = draft.aloudType;
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'later', heard: 'later fri' }, reply: [{ id: 'k' + body.seq, part: 'reply', text: 'Later, on Friday.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
@@ -1312,6 +1316,7 @@ console.log(JSON.stringify(out));""")
     p = r["posted"]
     assert p["text"] == "later fri" and p["front"] == "t:1" and p["session_id"] == 7 and "pcm" not in p and "answer" not in p
     assert r["failed"] == {"text": "  later fri ", "box": "  later fri ", "state": "listening"}
+    assert r["note"] == "That did not reach Factotum: The listening model did not answer."      # not "Could not hear that" (fix round 1)
     assert r["f500"] == r["net"] == "  later fri "
     assert r["ok"] == {"text": "", "box": "", "says": 4} and r["empty"] == 4
     # The 25-second bound: the line stays.
@@ -1323,7 +1328,7 @@ draft.aloudType = 'keep';
 const p = aloudTypedSend(); await sleep(120);
 pending['/api/aloud/say'][0]({ turn: { seq: 1, how: 'matched' }, reply: [], question: null }); await p; await settle();
 console.log(JSON.stringify({ text: draft.aloudType, note: aloud.note }));""")
-    assert r == {"text": "keep", "note": "Could not hear that: no answer from Factotum."}
+    assert r == {"text": "keep", "note": "That did not reach Factotum: no answer from Factotum."}      # a typed line's sentence (fix round 1)
 
 
 def test_a_typed_line_hushes_the_reading_first_and_works_with_no_microphone():
@@ -1439,8 +1444,10 @@ sayAnswer = turnWith({ question: { seq: 5, ask: 'Apply one decision: one kept?' 
 await utter(); audio.onended(); await settle();
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'yes' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: { batch_id: 77 }, tray: { rev: 3, entries: [] }, pass: null });
 aloudAnswerTap(true); await settle();
-console.log(JSON.stringify({ posted: says().slice(-1)[0].answer, lastBatch, applies: spokenApplies.length, toasts }));""")
-    assert r == {"posted": "yes", "lastBatch": 77, "applies": 1, "toasts": ["Applied"]}
+lastBatch = 999;      // a later Apply on the page meanwhile: the toast still names this one's batch
+await settle();
+console.log(JSON.stringify({ posted: says().slice(-1)[0].answer, applies: spokenApplies.length, toasts: toastCalls }));""")
+    assert r == {"posted": "yes", "applies": 1, "toasts": [{"m": "Applied", "undo": True, "batch": 77}]}
 
 
 # ---------- Task 9, fix round 2 (the scoped re-review and the lead's rulings 16a and 16b) ----------
@@ -1567,3 +1574,184 @@ const sig = calls.find(c => c.path === '/api/aloud/say').signal;
 console.log(JSON.stringify({ state: aloud.state, polls: polls.length, rereads: rereads.length, turn: aloud.turn, aborted: !!(sig && sig.aborted), bar: aloudBarHtml() }));""")
     assert r["state"] == "paused" and r["polls"] == 1 and r["rereads"] == 1 and r["turn"] == 0 and r["aborted"] is True
     assert "Could not hear that" not in r["bar"]
+
+
+# ---------- Task 10, fix round 1 (the task review, rulings 17 and 18, the minors, and aloudEnd from task 9's re-review) ----------
+
+def test_a_taps_reply_is_shown_on_the_bar_and_never_played():
+    """Ruling 17: a tapped answer's reply comes as words (`id` null): never fetched or played, shown on the bar as its note
+    (the last sentence, escaped; every sentence in the title), and then the owner's turn."""
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+const f = fetches.length, plays = audio.plays.length;
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no' }, reply: [{ id: null, part: 'reply', text: 'Not <done>.' }, { id: null, part: 'reply', text: 'Nothing was applied; everything staged stays in the tray.' }],
+  question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+aloudAnswerTap(false); await settle();
+const bar = aloudBarHtml();
+console.log(JSON.stringify({ fetched: fetches.length - f, played: audio.plays.length - plays, state: aloud.state, note: aloud.note, bar }));""")
+    assert r["fetched"] == 0 and r["played"] == 0 and r["state"] == "listening"
+    assert r["note"] == "Nothing was applied; everything staged stays in the tray."
+    assert '<span class="atext anote" title="Not &lt;done&gt;. Nothing was applied; everything staged stays in the tray.">Nothing was applied; everything staged stays in the tray.</span>' in r["bar"]
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no' }, reply: [{ id: null, part: 'reply', text: 'Nothing was applied.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+aloudAnswerTap(false); await settle();
+console.log(JSON.stringify({ bar: aloudBarHtml() }));""")
+    assert '<span class="atext anote">Nothing was applied.</span>' in r["bar"]      # one sentence: no title repeating it
+    # A lapsed tap: the server's sentence on the bar, no question left.
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'dropped', what: 'lapsed' }, reply: [{ id: null, part: 'reply', text: 'That question has lapsed.' }],
+  question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+aloudAnswerTap(true); await settle();
+console.log(JSON.stringify({ q: aloud.question, bar: aloudBarHtml(), plays: audio.plays.length }));""")
+    assert r["q"] is None and "That question has lapsed." in r["bar"] and 'data-aloud="yes"' not in r["bar"]
+
+
+def test_a_tap_that_does_not_reach_factotum_puts_the_question_back():
+    """Ruling 18 (a): a tap whose request fails (a 5xx, the network, the say bound) puts the question back as it was, with
+    Yes and No enabled, and says so; a 409 still ends the session."""
+    out = {}
+    for name, fail in (("s500", "body => { const e = new Error('500'); e.status = 500; e.detail = 'Review aloud could not take that; nothing was staged.'; throw e; }"),
+                       ("net", "body => { const e = new Error('Failed to fetch'); e.network = true; throw e; }"),
+                       ("late", "body => new Promise(() => {})")):
+        out[name] = _run(LISTEN + ASKED + """
+await listening('t:1');
+ALOUD_EAR.sayTimeoutMs = 60;
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+sayAnswer = """ + fail + """;
+aloudAnswerTap(true); await settle(); await sleep(120);
+const bar = aloudBarHtml();
+console.log(JSON.stringify({ q: aloud.question, state: aloud.state, note: aloud.note, yes: bar.includes('data-aloud="yes"'), disabled: bar.includes('disabled'), turn: aloud.turn }));""")
+    for name, r in out.items():
+        assert r["q"] == {"seq": 3, "ask": "Mark it done? Its firm date is tomorrow."}, name
+        assert r["state"] == "asking" and r["yes"] and not r["disabled"] and r["turn"] == 0, name
+        assert r["note"] == "That did not reach Factotum. Tap again.", name
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+sayAnswer = body => { const e = new Error('409'); e.status = 409; e.body = { why: 'taken_over', live: { id: 9, device: 'iPhone' } }; throw e; };
+aloudAnswerTap(true); await settle();
+console.log(JSON.stringify({ state: aloud.state, q: aloud.question }));""")
+    assert r == {"state": "off", "q": None}
+
+
+def test_only_a_press_the_server_counts_lets_a_question_go():
+    """Ruling 18 (b): a decision, a move, a group's answer or the tray's Apply lets the question go (the server drops it on
+    those four routes); a tab, the tray's toggle, the list, a link or "Show how it would be read" leave it, with Yes and No."""
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+const out = {};
+const keeps = { tab: node(['button', '#tabs']), trayToggle: node(['button', '#tray']), list: optEl('list'), say: optEl('say'), link: node(['a']),
+  laterMenu: optEl('later'), outside: optEl('keep', false), keyS: null };
+for (const [name, t] of Object.entries(keeps)) {
+  aloud.question = asked; aloud.state = 'asking';
+  aloudPress(name === 'keyS' ? { type: 'keydown', key: 's', target: node(['body']) } : { type: 'pointerdown', target: t });
+  out[name] = { q: !!aloud.question, state: aloud.state, yes: aloudBarHtml().includes('data-aloud="yes"') };
+}
+const drops = { keep: optEl('keep'), next: optEl('next'), back: optEl('back'), goto: optEl('goto:t:4'), member: optEl('member:t:5:done'), keepAll: optEl('keep_all'),
+  oneByOne: optEl('one_by_one'), rec: optEl('rec'), apply: node(['button', '#tray-apply']), applySel: node(['button', '#tray-apply-sel']), keyK: null, keyArrow: null };
+for (const [name, t] of Object.entries(drops)) {
+  aloud.question = asked; aloud.state = 'asking';
+  aloudPress(name === 'keyK' ? { type: 'keydown', key: 'k', target: node(['body']) } : name === 'keyArrow' ? { type: 'keydown', key: 'ArrowRight', target: node(['body']) } : { type: 'pointerdown', target: t });
+  out[name] = { q: !!aloud.question, state: aloud.state };
+}
+console.log(JSON.stringify(out));""")
+    for name in ("tab", "trayToggle", "list", "say", "link", "laterMenu", "outside", "keyS"):
+        assert r[name] == {"q": True, "state": "asking", "yes": True}, name
+    for name in ("keep", "next", "back", "goto", "member", "keepAll", "oneByOne", "rec", "apply", "applySel", "keyK", "keyArrow"):
+        assert r[name] == {"q": False, "state": "listening"}, name
+    # While the question is being read, a tab press stops the voice and keeps the question.
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter();
+const was = aloud.state, p = audio.pauses;
+aloudPress({ type: 'pointerdown', target: node(['button', '#tabs']) });
+console.log(JSON.stringify({ was, hushed: audio.pauses > p, q: !!aloud.question, state: aloud.state }));""")
+    assert r == {"was": "speaking", "hushed": True, "q": True, "state": "asking"}
+
+
+def test_enter_waits_while_a_turn_is_on_its_way_and_while_composing():
+    """Minor 2 and the IME: a typed line is not sent while a spoken turn is on its way (the text stays, nothing new is said),
+    nor by an Enter that commits a composition."""
+    r = _run(DEFER + LISTEN + """
+await listening('t:1');
+sayAnswer = body => later('/api/aloud/say');
+await utter();
+const n = says().length;
+draft.aloudType = 'keep'; await aloudTypedSend();
+const out = { held: says().length - n, text: draft.aloudType, state: aloud.state, note: aloud.note };
+pending['/api/aloud/say'][0]({ turn: { seq: 1, how: 'noise' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+await settle();
+const ev = extra => Object.assign({ key: 'Enter', isComposing: false, keyCode: 13, prevented: 0, stopped: 0, preventDefault() { this.prevented++; }, stopPropagation() { this.stopped++; } }, extra);
+const m = says().length;
+const a = ev({ isComposing: true }), b = ev({ keyCode: 229 });
+aloudTypeKey(a); aloudTypeKey(b); await settle();
+out.composing = { says: says().length - m, prevented: a.prevented + b.prevented };
+const c = ev({}); aloudTypeKey(c); await settle();
+out.enter = { says: says().length - m, prevented: c.prevented, text: says().slice(-1)[0].text };
+const esc = ev({ key: 'Escape' }); aloud.typeOpen = true; aloudTypeKey(esc);
+out.escape = { open: aloud.typeOpen, stopped: esc.stopped };
+console.log(JSON.stringify(out));""")
+    assert r["held"] == 0 and r["text"] == "keep" and r["state"] == "hearing" and r["note"] == ""
+    assert r["composing"] == {"says": 0, "prevented": 2}
+    assert r["enter"] == {"says": 1, "prevented": 1, "text": "keep"}
+    assert r["escape"] == {"open": False, "stopped": 1}
+    assert "aloudTypeKey" in JS[JS.index("const aloudBox = "):]
+
+
+def test_the_word_is_your_turn_while_the_typed_box_has_focus():
+    """Minor 3: the detector is paused while the box has focus, so the bar says Your turn, not Listening…"""
+    r = _run(LISTEN + """
+await listening('t:1');
+const out = { before: [aloudBarHtml().includes('Listening…'), bar.className] };
+typedBox.focus(); aloudTypeFocus(); await settle();
+out.focused = [aloudBarHtml().includes('Your turn'), aloudBarHtml().includes('Listening…'), bar.className, aloud.state];
+typedBox.blur(); aloudTypeBlur(); await sleep(20);
+out.blurred = [aloudBarHtml().includes('Listening…'), bar.className];
+console.log(JSON.stringify(out));""")
+    assert r["before"] == [True, "aloud st-listening"]
+    assert r["focused"] == [True, False, "aloud st-waiting", "listening"]
+    assert r["blurred"] == [True, "aloud st-listening"]
+
+
+def test_a_sessions_end_lets_everything_of_it_go():
+    """From task 9's re-review: a comment in the middle of aloudEnd's line had turned six resets into comment text."""
+    r = _run(LISTEN + ASKED + """
+const out = {};
+for (const how of ['stop', 'lost']) {
+  await listening('t:1');
+  const seq = aloud.turnSeq = 41;
+  Object.assign(aloud, { note: 'Could not hear that: x', noteSeen: true, question: asked, lead: [{ id: 'r', part: 'reply', text: 'x' }], then: 'stop', fetching: 9 });
+  if (how === 'stop') await aloudStop('stopped'); else aloudLost(null, 'restart');
+  out[how] = { note: aloud.note, noteSeen: aloud.noteSeen, question: aloud.question, lead: aloud.lead, then: aloud.then, fetching: aloud.fetching, turnSeq: aloud.turnSeq === seq };
+}
+console.log(JSON.stringify(out));""")
+    for how in ("stop", "lost"):
+        assert r[how] == {"note": "", "noteSeen": False, "question": None, "lead": None, "then": "listen", "fetching": 0, "turnSeq": True}, how
+    # Stop while a question is asked, start again: no old question, no Yes or No.
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+const was = aloud.state;
+await aloudStop('stopped'); await settle();
+await listening('t:1');
+console.log(JSON.stringify({ was, state: aloud.state, q: aloud.question, yes: aloudBarHtml().includes('data-aloud="yes"') }));""")
+    assert r == {"was": "asking", "state": "listening", "q": None, "yes": False}
+    # No line of the controller carries code after a // comment that looks like assignments.
+    block = JS[JS.index("// ---------- Review aloud (design"):JS.index("  // Above the card: Back, where the review stands")]
+    assert not [line for line in block.splitlines() if re.search(r"//.*;\s*aloud\.\w+\s*=", line)]
+    assert re.search(r"//.*;\s*aloud\.\w+\s*=", "  aloud.mic = '';      // a comment aloud.note = '';") is None      # the pin's own shape:
+    assert re.search(r"//.*;\s*aloud\.\w+\s*=", "  aloud.mic = '';      // a comment; aloud.note = '';")

@@ -160,7 +160,9 @@ def test_say_answers_a_question_by_tap(on):
     assert asked["turn"]["how"] == "matched" and set(q) == {"seq", "ask"} and q["seq"] == 1 and _decisions(client) == {}
     assert " ".join(c["text"] for c in asked["reply"]).endswith(q["ask"]) and len(asked["reply"]) >= 2      # said sentence by sentence
     out = _say(client, sid, 2, "t:6", answer="yes", question=q["seq"]).json()
-    assert set(out) == KEYS and out["turn"]["how"] == "answered" and out["reply"] == [] and out["question"] is None
+    # A tap's reply comes as words with no clip (ruling 17, fix round 1 of task 10): nothing is spoken after a tap.
+    assert set(out) == KEYS and out["turn"]["how"] == "answered" and out["question"] is None
+    assert out["reply"] and all(c["id"] is None and c["part"] == "reply" and c["text"] for c in out["reply"])
     assert _decisions(client) == {6: "done"} and _turn(client, sid, 2)["by"] == "tap" and _free(client)
     _drain(client)
 
@@ -375,3 +377,40 @@ def test_the_detector_files(cfg, tmp_path, voices):
         r = client.get(bad)
         assert r.status_code == 404 and "<html" not in r.text.lower(), bad
     assert not any(t in ("vendor",) for t in api.PAGE_TABS + api.SHORTCUT_PATHS)
+
+
+def test_a_taps_reply_is_words_and_no_clip(on):
+    """Ruling 17 (fix round 1 of task 10): a tapped answer's reply is the server's sentences as text, `id` null, and the
+    reading voice is not touched; a typed or spoken turn's reply keeps its clips."""
+    client, sid, p = on()
+    made = []
+
+    def fresh_voice():
+        _drain(client)
+        v = speech.Voice(SILENT)
+        made.append(v)
+        client.app.state.voice = v
+        return v
+
+    try:
+        assert _say(client, sid, 1, p["cursor_key"], text="keep").status_code == 200
+        asked = _say(client, sid, 2, "t:2", text="apply").json()
+        q = asked["question"]
+        assert q and asked["reply"] and all(isinstance(c["id"], str) for c in asked["reply"])      # typed: clips, as before
+        v = fresh_voice()
+        no = _say(client, sid, 3, "t:2", answer="no", question=q["seq"])
+        assert no.status_code == 200
+        assert no.json()["reply"] == [{"id": None, "part": "reply", "text": "Nothing was applied; everything staged stays in the tray."}]
+        _drain(client)
+        assert v.started == 0
+        asked = _say(client, sid, 4, "t:2", text="apply").json()
+        assert asked["question"]
+        v = fresh_voice()
+        lapsed = _say(client, sid, 5, "t:2", answer="yes", question=asked["question"]["seq"] + 100)
+        assert lapsed.status_code == 200 and lapsed.json()["turn"]["how"] == "dropped"
+        assert lapsed.json()["reply"] == [{"id": None, "part": "reply", "text": "That question has lapsed."}]
+        _drain(client)
+        assert v.started == 0 and _free(client)
+    finally:
+        for v in made:
+            v.stop()

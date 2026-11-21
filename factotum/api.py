@@ -1252,7 +1252,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         (base64 PCM16 mono at 16 kHz, at most 30 s), `text` (a typed line, at most 300 characters) or `answer` (a tapped
         yes / no, with the `question` it answers). The turn is opened on the session (one short write under commit_lock);
         a clip is heard by the listening model with no lock held and no transaction open; `turns.take` matches and acts on
-        connections of its own. {turn: {seq, how, what, heard}, reply: [{id, part, text}] (none for a tap), question:
+        connections of its own. {turn: {seq, how, what, heard}, reply: [{id, part, text}] (for a tap `id` is null: the
+        sentences as words for the page's bar, no clip made, the voice untouched), question:
         {seq, ask} | null, reread, pause, stop, applied, tray, pass}. 400 {detail} for a bad body or what keeps it from
         listening; 409 as speak for a session that is not live; 503 when the listening model failed (the turn is
         recorded failed); 500 {detail} when the turn could not be taken. Nothing of the clip is stored, logged or echoed."""
@@ -1299,7 +1300,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             _turn_failed(sid, seq, type(x).__name__[:60])
             changed = mark is None or _say_mark() != mark
             return JSONResponse({"detail": SAY_FAILED_CHANGED if changed else SAY_FAILED}, status_code=500)
-        pairs = [] if s["by"] == "tap" else aloud_clips.reply_parts(out.get("reply") or [])
+        pairs = aloud_clips.reply_parts(out.get("reply") or [])
+        if s["by"] == "tap":                         # after a tap nothing is spoken: the sentences as words, no clip made
+            return _say_out(seq, out, [{"id": None, "part": p, "text": t} for p, t in pairs])
         return _say_out(seq, out, _clip_list(pairs, _voice_name(ecfg)) if pairs else [])
 
     @app.get("/api/aloud/voices")
