@@ -12,8 +12,10 @@ from fastapi.testclient import TestClient
 from stage4_helpers import mk
 
 from factotum import speech
-from factotum.aloud import clips as K, session as S
+from factotum.aloud import clips as K, session as S, tune as TUNE
 from factotum.api import create_app
+
+TUNE_DEFAULTS = TUNE.page({})          # the fixture config carries the defaults (test_aloud_tune pins that)
 
 SILENT = [sys.executable, "-I", str(speech.WORKER), "--engine", "silent"]
 HUNG = ("import json, sys, time\nprint(json.dumps({'ready': True, 'voices': ['af_heart']}), flush=True)\n"
@@ -313,7 +315,7 @@ def _free(client) -> bool:
 def test_get_aloud_says_why_when_off(client):
     assert client.get("/api/aloud").json() == {"enabled": False, "ready": False, "why": "Review aloud is off: switch it on in Settings → Review.",
                                                "error": None, "voice": "af_heart", "live": None,
-                                               "listen": False, "listen_why": S.OFF, "ear_error": None, "sentences": True, "sentences_why": None}
+                                               "listen": False, "listen_why": S.OFF, "ear_error": None, "sentences": True, "sentences_why": None, "tune": TUNE_DEFAULTS}
     r = client.post("/api/aloud/start", json={"device": "Desk"})
     assert r.status_code == 400 and r.json() == {"detail": S.OFF}
     assert client.get("/api/review/pass/now").json()["aloud"] is None
@@ -323,7 +325,7 @@ def test_start_speak_hear_said_stop(client, monkeypatch):
     v = _on(client, monkeypatch)
     got = client.get("/api/aloud").json()
     assert got == {"enabled": True, "ready": True, "why": None, "error": None, "voice": "af_heart", "live": None,
-                   "listen": True, "listen_why": None, "ear_error": None, "sentences": True, "sentences_why": None}
+                   "listen": True, "listen_why": None, "ear_error": None, "sentences": True, "sentences_why": None, "tune": TUNE_DEFAULTS}
     st = client.post("/api/aloud/start", json={"device": "Chrome on Linux"}).json()
     sid = st["session"]["id"]
     assert st["took_over"] is None and st["voice"] == "af_heart" and st["session"]["device"] == "Chrome on Linux"

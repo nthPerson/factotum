@@ -75,6 +75,8 @@
   const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', answering: 'Answering', waiting: 'Your turn', paused: 'Paused', listening: 'Listening…', hearing: 'One moment', asking: 'Yes or no?', thinking: 'One moment…' };
   // The detector's pauses and thresholds, the one place they live (stage 5 tunes them): minSpeechMs, preSpeechPadMs, redemptionMs and the two thresholds go to the detector as they are (32 ms frames); a short answer (under shortSpeechMs of speech) ends after shortEndMs of quiet, any utterance at maxUtteranceMs; listening starts echoTailMs after the last clip; a pause (hidden or not) of hiddenCloseMs lets the microphone go; a turn with no answer in sayTimeoutMs is given up; one detector call is bounded by vadCallMs; one poll of a sentence's reply by pollMs (above the server's 10 s wait), the whole Claude turn by claudeMs (all timers: monotonic).
   const ALOUD_EAR = { minSpeechMs: 128, preSpeechPadMs: 320, redemptionMs: 1100, positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, shortSpeechMs: 1500, shortEndMs: 500, maxUtteranceMs: 30000, echoTailMs: 400, hiddenCloseMs: 60000, sayTimeoutMs: 25000, vadCallMs: 5000, pollMs: 25000, claudeMs: 95000 };
+  const ALOUD_EAR0 = Object.freeze(Object.assign({}, ALOUD_EAR));     // the literal defaults, kept for aloudTune
+  const ALOUD_TUNED = ['minSpeechMs', 'preSpeechPadMs', 'redemptionMs', 'positiveSpeechThreshold', 'negativeSpeechThreshold', 'shortSpeechMs', 'shortEndMs', 'echoTailMs'];
   // The detector's five files (aloud.detector), fetched only when a start listens: from this versioned folder, never /static/.
   const ALOUD_VAD = '/vendor/vad/0.0.31/';
   // What the bar says, once, when this page cannot listen: Review aloud then reads, and answers are tapped.
@@ -2734,8 +2736,19 @@
   // GET /api/aloud → aloud.info (a placeholder while the first one is on its way, so it is asked for once).
   async function aloudInfo() {
     if (aloud.info === null) aloud.info = { enabled: false, ready: false, why: null, error: null, voice: null, live: null, listen: false, listen_why: null, ear_error: null };
-    try { aloud.info = await api('/api/aloud'); } catch (_) {}
+    try { aloud.info = await api('/api/aloud'); aloudTune(aloud.info && aloud.info.tune); } catch (_) {}
     return aloud.info;
+  }
+  // The file's pauses and thresholds (review.aloud.tune, delivered by GET /api/aloud): only a finite number replaces a default;
+  // a negative threshold that reaches the positive one would throw inside the detector, so both go back to their defaults.
+  // The detector reads them at each MicVAD.new; aloudFrame reads them at every frame.
+  function aloudTune(t) {
+    if (!t || typeof t !== 'object') return;
+    for (const name of ALOUD_TUNED) if (typeof t[name] === 'number' && isFinite(t[name])) ALOUD_EAR[name] = t[name];
+    if (ALOUD_EAR.negativeSpeechThreshold >= ALOUD_EAR.positiveSpeechThreshold) {
+      ALOUD_EAR.negativeSpeechThreshold = ALOUD_EAR0.negativeSpeechThreshold;
+      ALOUD_EAR.positiveSpeechThreshold = ALOUD_EAR0.positiveSpeechThreshold;
+    }
   }
   // The "Review aloud" button beside the position: only where speech is ready and nothing is being read here. `ready` is the
   // switch and what is installed; a worker that failed last time (`error`) does not hide it: a start is the retry.

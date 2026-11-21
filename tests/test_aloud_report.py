@@ -148,3 +148,36 @@ def test_expire_job_prunes(conn, cfg):
     s.tick(datetime(2026, 11, 21, 3, 31))
     assert conn.execute("SELECT COUNT(*) FROM aloud_turns").fetchone()[0] == 0
     assert conn.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0] == "aloud turns pruned 1"
+
+
+def test_text_prints_only_figures_with_something_to_say(conn):
+    for ago in (1.0, 2.0, 3.0, 4.0, 5.0, 6.0):
+        _turn(conn, _session(conn, ago), 1, "matched", "next", by="tap", ago=ago)
+    conn.commit()
+    out = R.text(R.report(conn, now=NOW))
+    assert out.count("- session ") == 6 and "n=0" not in out and "None" not in out
+    assert len(out.splitlines()) < 40
+
+
+def test_a_session_is_listed_when_a_turn_is_inside_the_window(conn):
+    old = _session(conn, 40.0, ended=False)          # begun before the window, still talking inside it
+    _turn(conn, old, 1, "matched", "keep", ago=1.0)
+    quiet = _session(conn, 2.0)                      # begun inside, no turn at all
+    conn.commit()
+    rep = R.report(conn, days=30, now=NOW)
+    assert rep["overall"]["turns"] == 1 and [s["id"] for s in rep["sessions"]] == [old] and quiet not in [s["id"] for s in rep["sessions"]]
+
+
+def test_heard_text_is_one_line(conn):
+    s = _session(conn)
+    _turn(conn, s, 1, "not_understood", heard="first line\n\n  second\tline\r\nthird")
+    conn.commit()
+    out = R.text(R.report(conn, now=NOW))
+    assert "first line second line third" in out and "second\tline" not in out
+
+
+def test_text_carries_the_values_in_use(conn):
+    from factotum.aloud import tune
+    _seed(conn)
+    out = R.text(R.report(conn, now=NOW), tune.in_use({"review": {"aloud": {"tune": {"min_words": 3}}}}))
+    assert "Values in use: " in out and "min_words 3 (file)" in out and "low_logprob -1.0 (default)" in out

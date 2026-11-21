@@ -60,8 +60,8 @@ def _not_migrated(conn) -> str | None:
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
     """Review aloud's report. Reads only, like `links-check`: never `init_db`, so safe against a database the old service holds."""
     import json
-    from .aloud import report
-    C.load()
+    from .aloud import report, tune
+    cfg = C.load()
     path = C.db_path()
     if not path.exists():
         print(f"no database at {path}; nothing to report")
@@ -73,7 +73,7 @@ def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
             print(f"aloud-report reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
             return 1
         rep = report.report(conn, days=days or None, session=session)
-        print(json.dumps(rep, indent=2, default=str) if as_json else report.text(rep))
+        print(json.dumps(rep, indent=2, default=str) if as_json else report.text(rep, tune.in_use(cfg)))
     finally:
         conn.close()
     return 0

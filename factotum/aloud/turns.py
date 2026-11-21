@@ -22,7 +22,7 @@ from datetime import date
 from .. import mcp_server, review_mcp, review_pass, tray
 from ..db import begin_write, connect
 from ..speech import Heard
-from . import match as matcher, session
+from . import match as matcher, session, tune
 
 LOW_LOGPROB = -1.0           # under it a close is asked first ("Did you say …?") and a spoken yes does not count (`_sure_yes`); clean one-word clips measured -0.45 to -0.99 (speech.md §4); stage 5 tunes it from aloud_turns
 HEARD_CAP = 300              # characters of what was heard, kept and shown
@@ -129,11 +129,11 @@ def _valid_question(q) -> dict | None:
     return q
 
 
-def _echoed(norm: str, after_ms, tail) -> bool:
+def _echoed(norm: str, after_ms, tail, guard_ms: int = ECHO_GUARD_MS) -> bool:
     """A spoken turn that began under ECHO_GUARD_MS after the app's last clip ended and whose words are the last words of
     that clip (`tail`, the server's own sentence come back: a whole-word suffix, both through `match.normalise`): the app
     heard itself. `tail` is compared here only; it is never matched, stored or said."""
-    if type(after_ms) is not int or after_ms >= ECHO_GUARD_MS or not isinstance(tail, str):
+    if type(after_ms) is not int or after_ms >= guard_ms or not isinstance(tail, str):
         return False
     h, t = norm.split(), matcher.normalise(tail[-TAIL_CAP:]).split()        # the clip's LAST words (ruling 28, item 6)
     return bool(h) and len(h) <= len(t) and t[-len(h):] == h
@@ -375,10 +375,11 @@ def _said_write(db_writer, guard):
 def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, answer, question_seq, showing, after_ms, tail,
           late, session_id, scope, seq, sentences=False) -> None:
     norm = matcher.normalise(words)
+    low = tune.server(cfg, "low_logprob")
     if not norm:
         out.set("noise")
         return
-    if by == "voice" and _echoed(norm, after_ms, tail):
+    if by == "voice" and _echoed(norm, after_ms, tail, tune.server(cfg, "echo_guard_ms")):
         out.set("noise", "echo")                             # the app's own last words come back: nothing, as noise
         return
     late()
@@ -423,7 +424,7 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
     m = matcher.match(words, options=options, state=state, question=q is not None or claude_q, today=today,
                       now=review_mcp._local_now(cfg))
     if claude_q and m is not None and m.kind in ("yes", "no"):
-        if m.kind == "yes" and not _sure_yes(by, norm, heard):
+        if m.kind == "yes" and not _sure_yes(by, norm, heard, low):
             out.set("noise", "faint")                        # a soft or faint spoken yes: nothing, to Claude or to the item
             out.question = session.KEEP
             return
@@ -442,9 +443,9 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         if sentences and answer is None:
             if by != "voice":
                 out.sentence = True                          # typed on purpose: any length
-            elif len(norm.split()) >= MIN_WORDS:
+            elif len(norm.split()) >= tune.server(cfg, "min_words"):
                 lp = heard.logprob if heard is not None else None
-                if lp is not None and lp >= LOW_LOGPROB:
+                if lp is not None and lp >= low:
                     out.sentence = True
                 else:
                     out.set("not_understood", "unsure")      # a faint clip never reaches the model; its words say "say it again",
@@ -462,7 +463,7 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
             out.question = None                              # any ask-again, so A's question is never said while B is in front
             out.reply = [SAID["lapsed"]]
             return
-        if m.kind == "yes" and not _sure_yes(by, norm, heard):
+        if m.kind == "yes" and not _sure_yes(by, norm, heard, low):
             out.set("asked", "again")                        # a soft or faint spoken yes: the question again, as it stands
             out.question = session.KEEP
             out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": q.get("kind")}
@@ -486,7 +487,7 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
             out.how = "answered"
         return
     out.question = None                                      # any other match clears a question and goes on
-    if by == "voice" and heard is not None and heard.logprob is not None and heard.logprob < LOW_LOGPROB and _risky(m, e):
+    if by == "voice" and heard is not None and heard.logprob is not None and heard.logprob < low and _risky(m, e):
         out.set("asked", _what(m))
         out.question = {"kind": "heard", "match": dataclasses.asdict(m), "front": front, "ask": _say(SAID["did_you_say"].format(heard=_echo(m.words)))}
         out.reply = [out.question["ask"]]
@@ -560,14 +561,14 @@ def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, ke
     return True
 
 
-def _sure_yes(by: str, norm: str, heard: Heard | None) -> bool:
+def _sure_yes(by: str, norm: str, heard: Heard | None, low: float = LOW_LOGPROB) -> bool:
     """Whether a yes answers a pending question (ruling 10): a typed or tapped one always; a spoken one only when its words
     are a plain yes (`match.YES_PLAIN`, never a soft "okay" or "right") and the ear was sure of them (a logprob, not under
     LOW_LOGPROB; none at all is not sure). A no always counts: it stages nothing."""
     if by != "voice":
         return True
     lp = heard.logprob if heard is not None else None
-    return norm in matcher.YES_PLAIN and lp is not None and lp >= LOW_LOGPROB
+    return norm in matcher.YES_PLAIN and lp is not None and lp >= low
 
 
 def _tool(fn, ctx, args):

@@ -58,7 +58,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
 from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
-from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, session as aloud_session, turns as aloud_turns
+from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -1157,21 +1157,22 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/aloud")
     def aloud_state():
-        """{enabled, ready, why, error, voice, live, listen, listen_why, ear_error, sentences, sentences_why}: `ready` and `why` are static (the switch
+        """{enabled, ready, why, error, voice, live, listen, listen_why, ear_error, sentences, sentences_why, tune}: `ready` and `why` are static (the switch
         and what is installed: `why` is what keeps Review aloud from running, else null); `error` is the reading voice's
         newest worker-level failure, else null (2026-11-21: it no longer hides the start button, and a start, which warms
         the worker, is the retry). `listen` and `listen_why` are static too (`session.listen_ready`: listening switched on
         and the listening model installed); `ear_error` is the listening model's newest worker-level failure. `sentences` is
         the switch review.aloud.sentences (what a short answer does not cover goes to Claude), `sentences_why` the sentence
         Settings shows when Claude cannot run on this machine today (`runner.unavailable_today`: missing, signed out), else
-        null. Reads only; starts no worker, makes none, and starts or makes no assistant."""
+        null. `tune` is the file-only pauses and thresholds of listening (`aloud.tune.page`). Reads only; starts no worker, makes none, and starts or makes no assistant."""
         ecfg = eff_cfg()
         v, e = getattr(app.state, "voice", None), getattr(app.state, "ear", None)
         why, lwhy = aloud_session.ready(ecfg), aloud_session.listen_ready(ecfg)
         return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
                 "error": v.last_error if v is not None else None, "voice": _voice_name(ecfg), "live": aloud_session.live(conn),
                 "listen": lwhy is None, "listen_why": lwhy, "ear_error": e.last_error if e is not None else None,
-                "sentences": C.value(ecfg, "review.aloud.sentences") is True, "sentences_why": _sentences_why()}
+                "sentences": C.value(ecfg, "review.aloud.sentences") is True, "sentences_why": _sentences_why(),
+                "tune": aloud_tune.page(ecfg)}
 
     def _sentences_why() -> str | None:
         cause = claude_runner.unavailable_today(conn, date.today())       # the day Settings reads it for

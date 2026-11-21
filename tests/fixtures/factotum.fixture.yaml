@@ -272,7 +272,7 @@ notify:
 
 links: { suggestions_per_review: 5 }
 
-review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true, sentences: true, turns_keep_days: 90 } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
+review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true, sentences: true, turns_keep_days: 90, tune: { low_logprob: -1.0, min_words: 2, echo_guard_ms: 1500, min_speech_ms: 128, pre_speech_pad_ms: 320, redemption_ms: 1100, positive_speech_threshold: 0.3, negative_speech_threshold: 0.25, short_speech_ms: 1500, short_end_ms: 500, echo_tail_ms: 400 } } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
 
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en, clip_format: wav }
 

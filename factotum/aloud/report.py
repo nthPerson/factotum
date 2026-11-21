@@ -99,7 +99,9 @@ def report(conn, *, days: int | None = 30, session: int | None = None, now=None)
         srows = [dict(r) for r in conn.execute("SELECT * FROM aloud_sessions WHERE id = ?", (session,))]
     else:
         turns = [dict(r) for r in conn.execute(f"SELECT {cols} FROM aloud_turns WHERE (? IS NULL OR at >= ?) ORDER BY at, seq", (since, since))]
-        srows = [dict(r) for r in conn.execute("SELECT * FROM aloud_sessions WHERE (? IS NULL OR started_at >= ?) ORDER BY started_at DESC, id DESC", (since, since))]
+        ids_in = sorted({t["session_id"] for t in turns})          # a session is listed when it has a turn inside the window
+        ph0 = ",".join("?" * len(ids_in))
+        srows = [dict(r) for r in conn.execute(f"SELECT * FROM aloud_sessions WHERE id IN ({ph0}) ORDER BY started_at DESC, id DESC", ids_in)] if ids_in else []
     total_sessions = len(srows)
     srows = srows[:SHOWN]
     by_session: dict = {}
@@ -131,23 +133,38 @@ def _ms(d: dict) -> str:
 
 
 def _block(s: dict, label: str) -> list[str]:
+    """A figure line is printed only when it has something to say (an n above 0, a non-empty list)."""
     r = s["rates"]
-    out = [f"{label}: {s['turns']} turns (voice {s['by']['voice']}, typed {s['by']['typed']}, tap {s['by']['tap']})",
-           "  how: " + (", ".join(f"{k} {v}" for k, v in sorted(s["how"].items())) or "none"),
-           "  matched: " + (", ".join(f"{k} {v}" for k, v in sorted(s["what"].items(), key=lambda kv: str(kv[0]))) or "none"),
-           "  rates: " + ", ".join(f"{k} {v:.3f}" for k, v in r.items())]
+    out = [f"{label}: {s['turns']} turns (voice {s['by']['voice']}, typed {s['by']['typed']}, tap {s['by']['tap']})"]
+    if s["how"]:
+        out.append("  how: " + ", ".join(f"{k} {v}" for k, v in sorted(s["how"].items())))
+    if s["what"]:
+        out.append("  matched: " + ", ".join(f"{k} {v}" for k, v in sorted(s["what"].items(), key=lambda kv: str(kv[0]))))
+    if s["turns"]:
+        out.append("  rates: " + ", ".join(f"{k} {v:.3f}" for k, v in r.items()))
     for k, d in s["logprob"].items():
-        out.append(f"  logprob {k}: n={d['n']} min {d['min']} p10 {d['p10']} median {d['median']}")
+        if d["n"]:
+            out.append(f"  logprob {k}: n={d['n']} min {d['min']} p10 {d['p10']} median {d['median']}")
     sm = s["speech_ms_matched"]
-    out.append(f"  speech ms of matched voice turns: shortest {sm['shortest']} median {sm['median']}")
-    out.append("  ms: " + "; ".join(f"{k} {_ms(v)}" for k, v in s["ms"].items()))
+    if sm["shortest"]:
+        out.append(f"  speech ms of matched voice turns: shortest {sm['shortest']} median {sm['median']}")
+    ms = [f"{k} {_ms(v)}" for k, v in s["ms"].items() if v["n"]]
+    if ms:
+        out.append("  ms: " + "; ".join(ms))
     return out
 
 
-def text(rep: dict) -> str:
+def _tune_line(tune: dict) -> str:
+    return "Values in use: " + ", ".join(f"{k} {v[0]} ({v[1]})" for k, v in tune.items())
+
+
+def text(rep: dict, tune: dict | None = None) -> str:
+    """`tune` is `aloud.tune.in_use(cfg)` when the caller has the config; one line of the values in force."""
     w = rep["window"]
     span = f"session {w['session']}" if w["session"] is not None else (f"the last {w['days']} days" if w["days"] else "all time")
     lines = [f"Review aloud, {span}: {w['sessions']} sessions (dollar figures are what the runs would cost at API prices, not a bill)"]
+    if tune:
+        lines.append(_tune_line(tune))
     lines += _block(rep["overall"], "Overall")
     if rep["sessions"]:
         lines.append(f"Sessions, newest first (showing {len(rep['sessions'])} of {w['sessions']}):")
@@ -159,7 +176,7 @@ def text(rep: dict) -> str:
     if rep["heard"]:
         lines.append("Heard, not an answer (newest first):")
         for h in rep["heard"]:
-            lines.append(f"- session {h['session']} #{h['seq']} {h['how']}/{h['what'] or '-'}: {h['heard']}")
+            lines.append(f"- session {h['session']} #{h['seq']} {h['how']}/{h['what'] or '-'}: {' '.join(str(h['heard']).split())}")
     return "\n".join(lines)
 
 

@@ -246,6 +246,18 @@ review:                         # spoken Review (design §6.12). Settings → Re
     listen: true                # Settings → Review and lifecycle. With Review aloud on, the page also hears short spoken answers whenever it is not speaking (needs the listening model, docs/SETUP.md §23). Free; off keeps Review aloud read-only
     sentences: true             # Settings → Review and lifecycle. On = anything longer than a short answer goes to one Claude process kept open for the session (about a cent a sentence at API prices, five cents for a session's first; Log → Usage); off = only short answers are taken
     turns_keep_days: 90         # file only. Review aloud's turn records older than this many days are deleted at night (at least 31, so Log → Usage keeps its 30 days; 0 = never)
+    tune:                       # file only; the pauses and thresholds of listening (docs/SETUP.md §23, On the phone). A value out of its bounds is the default. Restart the service after a change.
+      low_logprob: -1.0               # the ear's score under which a spoken yes does not count and a close is asked first (-5 to 0)
+      min_words: 2                    # a spoken sentence has at least this many words (1 to 6)
+      echo_guard_ms: 1500             # speech this soon after the app's last clip, and that clip's last words, is its echo (0 to 5000)
+      min_speech_ms: 128              # the detector: shortest speech that counts (32 to 1000)
+      pre_speech_pad_ms: 320          # audio kept from before the speech began (0 to 1600)
+      redemption_ms: 1100             # a pause this long ends a long utterance (256 to 3000)
+      positive_speech_threshold: 0.3  # the detector's score from which a frame is speech (0.05 to 0.95)
+      negative_speech_threshold: 0.25 # the score under which a frame is quiet; always below the positive one (0.01 to 0.9)
+      short_speech_ms: 1500           # an utterance shorter than this is a short answer (0 to 5000)
+      short_end_ms: 500               # a short answer ends after this much quiet (128 to 3000)
+      echo_tail_ms: 400               # how long after a clip the microphone waits before it listens (0 to 2000)
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
