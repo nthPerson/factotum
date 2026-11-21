@@ -854,3 +854,38 @@ def test_pressed_with_no_transaction_open_writes_nothing(conn):
     assert not conn.in_transaction
     assert _row(conn, sid)["presses"] == 0
     assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 1
+
+
+# --- fix round 2: a late close of an older turn leaves a newer turn's token --------------------------------------------
+
+def _token(c):
+    r = c.execute("SELECT value_json FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()
+    return json.loads(r[0])["token"] if r else None
+
+
+def test_a_late_close_of_an_older_turn_leaves_the_newer_turns_token(conn):
+    sid = _live(conn)
+    n = _open(conn, sid, 1)["presses"]
+    set_setting(conn, S.CONFIRM_KEY, {"token": "T1", "what": "decide"})            # turn 1's tool asks
+    conn.commit()
+    _open(conn, sid, 2)
+    set_setting(conn, S.CONFIRM_KEY, {"token": "T2", "what": "decide"})            # turn 2's tool asks
+    assert S.close_turn(conn, sid, 2, how="asked", what="done", question=dict(QUESTION, token="T2"), presses=n) is True
+    conn.commit()
+    assert S.close_turn(conn, sid, 1, how="asked", what="keep", heard="keep it", question=dict(QUESTION, token="T1"), presses=n) is False
+    conn.commit()
+    assert _token(conn) == "T2" and S.question(conn, sid)["token"] == "T2" and S.question(conn, sid)["seq"] == 2
+    t = _turns(conn, sid)[0]
+    assert (t["seq"], t["how"], t["what"], t["heard"]) == (1, "asked", "keep", "keep it")
+
+
+def test_a_question_with_no_token_deletes_no_token_row(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    _open(conn, sid, 2)
+    set_setting(conn, S.CONFIRM_KEY, {"token": "T2"})
+    conn.commit()
+    q = {k: v for k, v in QUESTION.items() if k != "token"}
+    assert S.close_turn(conn, sid, 1, how="asked", what="done", question=q, presses=0) is False
+    conn.commit()
+    assert _token(conn) == "T2"

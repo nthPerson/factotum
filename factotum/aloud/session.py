@@ -328,6 +328,20 @@ def question(conn: sqlite3.Connection, session_id: int) -> dict | None:
     return q
 
 
+def _drop_token(w: sqlite3.Connection, token) -> None:
+    """Delete the CONFIRM_KEY row only when its stored token is `token` (read as review_mcp._confirm_take reads it):
+    a question with no token, an absent or unreadable row, or another question's token deletes nothing. No commit."""
+    if not isinstance(token, str) or not token:
+        return
+    r = w.execute("SELECT value_json FROM settings WHERE key = ?", (CONFIRM_KEY,)).fetchone()
+    try:
+        q = json.loads(r[0]) if r else None
+    except ValueError:
+        q = None
+    if isinstance(q, dict) and q.get("token") == token:
+        w.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+
+
 def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, what: str | None = None,
                heard: str | None = None, logprob=None, speech_ms=None, hear_ms=None, act_ms=None, question=KEEP,
                presses: int | None = None) -> bool:
@@ -336,8 +350,9 @@ def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, wh
     while the session is live and this is still its newest turn (`turn_seq` == `seq`). A dict is stored (`seq` and
     `at` filled in when missing) only while the session is live, `turn_seq` == `seq` and, when `presses` is given (what
     `open_turn` answered), no press has been counted since: a tap that cleared the question while the turn was asking
-    must not see it come back. A dict not stored deletes the CONFIRM_KEY row in the same write (its token must not
-    outlive the question) and the answer is False; otherwise True (stored, or nothing to store). No commit."""
+    must not see it come back. A dict not stored deletes the CONFIRM_KEY row in the same write when that row holds this
+    question's own token (it must not outlive the question; a newer turn's token, or none, is left alone: fix round 2)
+    and the answer is False; otherwise True (stored, or nothing to store). No commit."""
     begin_write(w)
     w.execute("UPDATE aloud_turns SET how = ?, what = ?, heard = COALESCE(?, heard), logprob = COALESCE(?, logprob), "
               "speech_ms = COALESCE(?, speech_ms), hear_ms = COALESCE(?, hear_ms), act_ms = COALESCE(?, act_ms) "
@@ -352,7 +367,7 @@ def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, wh
             w.execute("UPDATE aloud_sessions SET question_json = NULL WHERE id = ?", (session_id,))
         return True
     if not newest or (presses is not None and r[0]["presses"] != presses):
-        w.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+        _drop_token(w, question.get("token"))
         return False
     q = dict(question)
     q.setdefault("seq", seq)
