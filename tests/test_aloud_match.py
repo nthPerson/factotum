@@ -179,7 +179,53 @@ def test_well_is_not_a_filler():
     assert m("Um, keep it, please.", task_opts()).option == "keep"
 
 
+MORE_SAID = ["what else can you tell me", "what else can you tell me about it", "what else can you tell me about this",
+             "what else can you tell me about this one", "what else can you tell me about this task", "tell me more about it",
+             "tell me more about this", "tell me more about this task", "what else do you know", "what else do you know about it",
+             "what else do you know about this task"]
+REPEAT_SAID = ["what was the question", "repeat the question", "say it again"]
+
+
+def test_more_and_repeat_phrasings():
+    for w in MORE_SAID:
+        assert m(w, task_opts()).kind == "more", w
+    for w in REPEAT_SAID:
+        assert m(w, task_opts()).kind == "repeat", w
+    assert m("What else can you tell me about it?", task_opts()).kind == "more"
+    assert m("Um, say it again, please.", task_opts()).kind == "repeat"
+    for s in ("what else can you tell me about the budget meeting", "tell me more about the budget", "say it again to sahar",
+              "what was the question about the venue", "what else do you know about mallory", "can you tell me more about it later"):
+        assert m(s, task_opts()) is None, s
+
+
+def test_leave_them_at_the_end():
+    for st in ("end", "empty"):
+        for w in ("leave them", "Leave it.", "not now", "leave them for the screen", "no", "nope", "never mind"):
+            assert m(w, None, state=st).kind == "stop", (st, w)
+        assert m("leave them", None, state=st, question=True).kind == "no"          # a question asked: it is its no
+    assert m("leave them", task_opts()) is None                                    # on an item: nothing
+    assert m("no", task_opts()).kind == "no"
+    assert m("not now", task_opts()).option == "later"
+    assert m("leave them", None, state="checkpoint") is None
+
+
+def test_the_new_phrases_are_their_own():
+    """Each phrase added for stage 4 is a command of one kind only, never an option's words, a yes, a no or a synonym."""
+    others = set(M.TEMPLATE_WORDS) | M.YES | M.NO | M.NO_ASKED | M.CONTINUE
+    for ws in M.SYNONYMS.values():
+        others |= ws
+    for d in M.PHRASES.values():
+        for ws in d.values():
+            others |= ws
+    for w in MORE_SAID + REPEAT_SAID:
+        assert w not in others, w
+        assert [k for k, ws in M.COMMANDS.items() if w in ws] in (["more"], ["repeat"]), w
+
+
 def test_every_template_and_synonym_matches_itself():
+    for kind, ws in M.COMMANDS.items():
+        for w in ws:
+            assert M.normalise(w) == w, (kind, w)
     for w in M.TEMPLATE_WORDS:
         assert M.normalise(w) == w or M.normalise(w) == "", w
     for i, ws in M.SYNONYMS.items():

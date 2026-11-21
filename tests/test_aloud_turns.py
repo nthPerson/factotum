@@ -956,7 +956,7 @@ def test_a_yes_to_which_day_about_another_item_has_lapsed(a, cfg):
     assert a.question() is None and a.entries() == []
 
 
-@pytest.mark.parametrize("words", ["yes", "yeah", "no", "never mind"])
+@pytest.mark.parametrize("words", ["yes", "yeah", "no", "never mind", "not now", "leave them"])
 def test_a_yes_naming_a_gone_question_has_lapsed(a, words):
     """Ruling 28, item 2: `showing` names a question the server no longer holds (a tap's lost answer, a counted press):
     a yes or a no is lapsed, as a tap, never the item's suggested answer (Keep here)."""
@@ -1003,3 +1003,273 @@ def test_a_risky_question_stored_with_session_ask_is_answered_by_a_yes(tmp_path,
     assert a.question()["seq"] == seq and a.entries() == []
     yes = a.turn(text="yes", showing=seq)
     assert yes["how"] == "answered" and decisions(a) == {6: "done"} and a.question() is None
+
+
+# --- stage 4: what Python answers before Claude, and the hand-off --------------------------------------------------
+
+SAHAR = "What did Sahar's mail say?"
+
+
+def _mark(a, front):
+    w = a.conn()
+    try:
+        S.mark_asked(w, a.sid, front)
+        w.commit()
+    finally:
+        w.close()
+
+
+def _asked(a):
+    c = a.conn()
+    try:
+        return S.asked_on(c, a.sid)
+    finally:
+        c.close()
+
+
+def _claude(a):
+    c = a.conn()
+    try:
+        return S.claude_turn(c, a.sid)
+    finally:
+        c.close()
+
+
+def _hand(a, seq, presses, front, **kw):
+    return T.hand_off(a.db, a.cfg, D, session_id=a.sid, seq=seq, presses=presses, front=front, **kw)
+
+
+def test_a_sentence_is_marked(a):
+    a.read_out("t:1")
+    out = a.turn(text="what did Sahar's mail say", sentences=True)
+    assert out["sentence"] is True and out["how"] == "not_understood" and out["replay"] is False and out["others"] is False
+    assert out["heard"] == "what did Sahar's mail say" and a.entries() == []
+    assert a.turn_row(1)["said"] is None                                    # the route replaces the reply: nothing said yet
+    out = a.turn(by="voice", heard=Heard(SAHAR, -0.4, 900, 200), sentences=True)
+    assert out["sentence"] is True and out["heard"] == SAHAR                # the words as heard, never the normalised form
+    out = a.turn(by="voice", heard=Heard(SAHAR, -1.3, 900, 200), sentences=True)
+    assert out["sentence"] is False and out["how"] == "not_understood" and out["what"] == "unsure"
+    assert out["reply"] == ["I heard “What did Sahar's mail say”, but not clearly enough. Say it again, or tap."]
+    assert a.turn_row(3)["said"] == out["reply"][0]
+    out = a.turn(by="voice", heard=Heard(SAHAR, None, 900, 200), sentences=True)           # no score: not sure either
+    assert out["sentence"] is False and out["what"] == "unsure"
+    out = a.turn(by="voice", heard=Heard("Mallory.", -0.3, 300, 100), sentences=True)       # one word: stage 3's answer
+    assert out["sentence"] is False and out["how"] == "not_understood" and out["what"] is None
+    assert out["reply"] == [f"I heard “Mallory”, which isn't an answer here. You can say {CHOICES}, or tap."]
+    out = a.turn(by="voice", heard=Heard("Um, Mallory.", -0.3, 300, 100), sentences=True)   # a filler is not a word
+    assert out["sentence"] is False
+    assert a.turn(text="Mallory", sentences=True)["sentence"] is True                       # typed on purpose
+    for soft in ("okay", "Okay."):
+        out = a.turn(by="voice", heard=Heard(soft, -0.1, 300, 50), sentences=True)
+        assert out["how"] == "noise" and out["sentence"] is False
+    assert a.turn(text="ok", sentences=True)["how"] == "noise"
+    assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["sentence"] is False
+    out = a.turn(by="voice", heard=Heard("Leave them for the screen.", -0.2, 300, 50), after_ms=200,
+                 tail="Apply them now, or leave them for the screen?", sentences=True)
+    assert out["how"] == "noise" and out["what"] == "echo" and out["sentence"] is False
+    assert a.entries() == [] and "t:1" in a.said_by()
+
+
+def test_without_sentences_a_sentence_is_stage_threes(a):
+    a.read_out("t:1")
+    out = a.turn(by="voice", heard=Heard(SAHAR, -0.4, 900, 200))
+    assert out["sentence"] is False and out["how"] == "not_understood" and out["what"] is None
+    assert out["reply"] == [f"I heard “What did Sahar's mail say”, which isn't an answer here. You can say {CHOICES}, or tap."]
+    faint = a.turn(by="voice", heard=Heard(SAHAR, -1.3, 900, 200))
+    assert faint["what"] is None and faint["reply"] == out["reply"]
+    _mark(a, "t:1")
+    yes = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50))                         # no sentences: the suggested answer
+    assert yes["what"] == "rec" and decisions(a) == {1: "keep"} and yes["sentence"] is False
+
+
+def test_a_sentence_clears_a_pending_question(a):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    q = a.question()
+    out = a.turn(text="what did Sahar's mail say", showing=q["seq"], sentences=True)
+    assert out["sentence"] is True and out["question"] is None and a.question() is None and a.entries() == []
+
+
+def test_a_yes_after_claudes_question_is_claudes(a):
+    a.read_out("t:1")
+    assert a.said_by()["t:1"] == {"steps": ["keep"]}
+    _mark(a, "t:1")
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    assert out["sentence"] is True and out["how"] == "not_understood" and out["what"] == "yes"
+    assert out["reply"] == [] and out["question"] is None and a.entries() == [] and _asked(a) is None
+    rec = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)          # the mark lasts one turn
+    assert rec["what"] == "rec" and rec["sentence"] is False and decisions(a) == {1: "keep"}
+
+
+def test_claudes_mark_survives_noise_and_a_faint_yes(a):
+    a.read_out("t:1")
+    _mark(a, "t:1")
+    assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
+    faint = a.turn(by="voice", heard=Heard("Yes.", -1.4, 300, 50), sentences=True)       # not clear: nothing, to anyone
+    assert faint["how"] == "noise" and faint["sentence"] is False and a.entries() == []
+    okay = a.turn(by="voice", heard=Heard("Okay.", -0.1, 300, 50), sentences=True)       # a soft word spoken: nothing
+    assert okay["how"] == "noise" and okay["sentence"] is False
+    assert _asked(a) == "t:1"
+    typed = a.turn(text="okay", sentences=True)                                          # typed: any yes word
+    assert typed["sentence"] is True and typed["what"] == "yes" and _asked(a) is None and a.entries() == []
+    _mark(a, "t:1")
+    no = a.turn(by="voice", heard=Heard("Not now.", -1.5, 300, 50), sentences=True)       # a no always counts
+    assert no["sentence"] is True and no["what"] == "no" and a.entries() == [] and _asked(a) is None
+
+
+def test_claudes_mark_is_for_its_front_and_python_wins(a):
+    a.read_out("t:1")
+    _mark(a, "t:2")                                                                      # asked about another item
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50), sentences=True)
+    assert out["sentence"] is False and out["what"] == "rec" and decisions(a) == {1: "keep"} and _asked(a) is None
+    a.read_out("t:2")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))                             # Python's question about t:2
+    q = a.question()
+    _mark(a, "t:2")
+    yes = a.turn(text="yes", showing=q["seq"], sentences=True)
+    assert yes["how"] == "answered" and yes["sentence"] is False and decisions(a) == {1: "keep", 2: "done"}
+    assert _asked(a) is None
+    _mark(a, "t:3")
+    kept = a.turn(text="keep", sentences=True)                                           # any match: the mark goes
+    assert kept["how"] == "matched" and _asked(a) is None
+
+
+def test_a_tap_with_only_claudes_question_has_lapsed(a):
+    """The bar draws Yes / No only for a question of Python's; a tap that still arrives names none the server holds."""
+    a.read_out("t:1")
+    _mark(a, "t:1")
+    out = a.turn(by="tap", answer="yes", question_seq=1, sentences=True)
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and out["sentence"] is False and a.entries() == []
+
+
+def test_repeat_replays_the_last_reply(a):
+    a.read_out("t:1")
+    seq, presses, front = a.open()
+    assert a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)["sentence"] is True
+    assert _hand(a, seq, presses, front) is True
+    c = a.conn()
+    c.execute("UPDATE aloud_turns SET said = ?, said_others = 1 WHERE session_id = ? AND seq = ?", ("Her mail asks for Friday.", a.sid, seq))
+    c.commit()
+    c.close()
+    assert a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50), sentences=True)["how"] == "noise"
+    out = a.turn(by="voice", heard=Heard("Say it again.", -0.3, 300, 50), sentences=True)
+    assert out["replay"] is True and out["reply"] == ["Her mail asks for Friday."] and out["reread"] is False
+    assert out["others"] is True and out["how"] == "matched" and out["what"] == "repeat" and out["sentence"] is False
+    row = a.turn_row(a.seq)
+    assert row["said"] == "Her mail asks for Friday." and row["said_others"] == 1 and row["how"] == "matched"
+    again = a.turn(text="repeat", sentences=True)                                        # the newest is the replay now
+    assert again["replay"] is False and again["reread"] is True and again["reply"] == []
+    plain = a.turn(text="repeat")                                                        # no sentences: stage 3's re-read
+    assert plain["replay"] is False and plain["reread"] is True
+
+
+def test_repeat_after_a_claude_reply_on_another_front_reads_the_item(a, cfg):
+    a.read_out("t:1")
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    assert _hand(a, seq, presses, front) is True
+    c = a.conn()
+    c.execute("UPDATE aloud_turns SET said = 'Her mail asks for Friday.' WHERE session_id = ? AND seq = ?", (a.sid, seq))
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)
+    c.commit()
+    c.close()
+    out = a.turn(text="repeat", sentences=True)
+    assert out["replay"] is False and out["reread"] is True
+
+
+def test_hand_off_opens_the_turn(a):
+    seq, presses, front = a.open()
+    assert a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)["sentence"] is True
+    assert _hand(a, seq, presses, front) is True
+    assert _claude(a) == {"seq": seq, "presses": presses, "front": front}
+    row = a.turn_row(seq)
+    assert row["how"] == "claude" and row["presses"] == presses
+    seq2, presses2, front2 = a.open()
+    a.take(seq2, presses2, front2, text="and the venue", sentences=True)
+    c = a.conn()
+    begin_write(c)
+    S.pressed(c)
+    c.commit()
+    c.close()
+    assert _hand(a, seq2, presses2, front2) is False
+    row = a.turn_row(seq2)
+    assert row["how"] == "dropped" and row["what"] == "pressed"
+    assert _claude(a) == {"seq": seq, "presses": presses, "front": front}                 # nothing opened
+
+
+def test_hand_off_drops_a_late_a_moved_and_a_newer_turn(a, cfg):
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    assert _hand(a, seq, presses, front, t0=T.clock() - T.SAY_LATE_S - 5) is False
+    assert a.turn_row(seq)["what"] == "late" and _claude(a) is None
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    c = a.conn()
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)
+    c.commit()
+    c.close()
+    assert _hand(a, seq, presses, front, t0=T.clock()) is False
+    assert a.turn_row(seq)["what"] == "moved" and _claude(a) is None
+    seq, presses, front = a.open()
+    a.take(seq, presses, front, text="what did Sahar's mail say", sentences=True)
+    a.open()
+    assert _hand(a, seq, presses, front) is False and a.turn_row(seq)["what"] == "newer" and _claude(a) is None
+
+
+@pytest.mark.parametrize("by", ["typed", "voice"])
+def test_a_typed_sentence_counts_the_item_as_read(a, by):
+    assert "t:1" not in a.said_by()
+    seq, presses, front = a.open(by=by)
+    words = {"text": "what did Sahar's mail say"} if by == "typed" else {"heard": Heard(SAHAR, -0.3, 900, 200)}
+    assert a.take(seq, presses, front, by=by, sentences=True, **words)["sentence"] is True
+    assert "t:1" not in a.said_by()                                                      # nothing yet: the hand-off records it
+    assert _hand(a, seq, presses, front) is True
+    assert ("t:1" in a.said_by()) is (by == "typed")
+
+
+def test_every_turn_that_says_something_keeps_it(a):
+    out = a.turn(text="keep")
+    row = a.turn_row(1)
+    assert out["reply"] == ["Kept."] and row["said"] == "Kept." and row["said_others"] == 0 and out["others"] is False
+    a.turn(by="voice", heard=Heard("Thank you.", -0.1, 300, 50))
+    assert a.turn_row(2)["said"] is None and a.turn_row(2)["said_others"] is None
+
+
+def test_what_is_kept_is_cut_at_a_sentence_end():
+    long = ["One sentence here. " * 20, "Another one that runs on and on " * 20 + "."]
+    s, cap = T._said_text(long), S.SAID_CAP
+    assert len(s) <= cap and s.endswith(".") and s.startswith("One sentence here.")
+    words = T._said_text(["word " * 400])
+    assert len(words) <= cap and not words.endswith(" ")
+
+
+def test_the_tools_data_mark_is_kept(tmp_path, cfg):
+    from test_stage3_review_tools import world as tools_world
+    p = tmp_path / "tools.db"
+    c = connect(p)
+    init_db(c)
+    tools_world(c)
+    c.close()
+    a = Aloud(p, cfg)
+    c = a.conn()
+    P.move(c, cfg, D, P.live(c)["id"], "goto", key="s:4", by=BY)
+    c.commit()
+    c.close()
+    assert a.front() == "s:4"
+    out = a.turn(text="tell me more about it", sentences=True)
+    assert out["how"] == "matched" and out["what"] == "more" and out["others"] is True
+    row = a.turn_row(a.seq)
+    assert row["said_others"] == 1 and row["said"] == " ".join(out["reply"])[: S.SAID_CAP]
+    plain = a.turn(text="how many left")
+    assert plain["others"] is False and a.turn_row(a.seq)["said_others"] == 0
+
+
+def test_ending(a):
+    a.turn(text="keep")
+    a.turn(text="keep")
+    assert T.ending(a.db, a.cfg, D) == "That's everything. Two decisions: two kept. Apply them now, or leave them for the screen?"
+
+
+def test_the_unsure_sentence_is_speakable():
+    x = T.SAID["unsure"].format(heard="what did Sahar's mail say")
+    assert RM.speakable(x) == x and "blocked" not in x and "dependency" not in x

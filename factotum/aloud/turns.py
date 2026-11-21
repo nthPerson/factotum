@@ -19,7 +19,7 @@ import time
 from datetime import date
 
 from .. import mcp_server, review_mcp, review_pass, tray
-from ..db import connect
+from ..db import begin_write, connect
 from ..speech import Heard
 from . import match as matcher, session
 
@@ -30,6 +30,7 @@ ECHO_GUARD_MS = 1500         # an utterance that began this soon after the app's
 TAIL_CAP = 200               # characters of the last clip's text a say may carry (`tail`): compared, never matched, stored or said
 _YES_NO = matcher.YES | matcher.NO | matcher.NO_ASKED      # words that answer a question: a yes, a no, "leave them"
 SAY_LATE_S = 20              # a turn this long after its say arrived (monotonic) writes nothing: the page gave it up at 25 s
+MIN_WORDS = 2                # a spoken sentence has at least this many words (fillers out); a single unmatched word is "not an answer"
 
 
 def clock() -> float:
@@ -50,6 +51,7 @@ SAID = {
     "no_undo": "Nothing is staged to take back. An Apply is undone with Undo on the screen.",
     "day_no": "Left as it is.",
     "moved": "That item moved before I took your answer; nothing was staged.",
+    "unsure": "I heard “{heard}”, but not clearly enough. Say it again, or tap.",
 }
 
 KINDS = ("decide", "apply", "heard", "day")                # a question's kinds (session.question does not check them)
@@ -176,6 +178,9 @@ class _Out:
         self.late_q = None                        # a question a late turn would have asked: its token goes in the record
         self.reread = self.pause = self.stop = False
         self.applied = None
+        self.sentence = False                     # stage 4: the words go to Claude (`hand_off`); the reply here is replaced
+        self.others = False                       # the reply carries words others wrote (a tool's `data` / `from_others`)
+        self.replay = False                       # "repeat" right after Claude's reply on this front: that reply said again
 
     def set(self, how, what=None):
         self.how, self.what = how, what
@@ -184,7 +189,7 @@ class _Out:
 def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: str, presses: int, by: str,
          heard: Heard | None = None, text: str | None = None, answer: str | None = None, question_seq: int | None = None,
          showing: int | None = None, after_ms: int | None = None, tail: str | None = None, t0: float | None = None,
-         wake=None) -> dict:
+         wake=None, sentences: bool = False) -> dict:
     """One turn: the words (a tapped `answer`, else `text`, else what the ear heard), the session's pending question, the
     match, the act through the review tools (each write guarded by `session.guard`), the reply in the server's words and
     the record (`session.close_turn`, on a writer of its own). Answers {how, what, heard, reply, question, reread, pause,
@@ -197,7 +202,17 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
     item 2; other words are matched as with nothing asked). Words that are nothing (empty, a filler, the app's own echo,
     a soft word with nothing asked) leave the stored question as it is. `after_ms` (from the end of the app's last clip to the start of the speech) and `tail` (that
     clip's text) let a spoken turn be told from the app's own voice (`_echoed`). `t0` is `clock()` when the say arrived: a
-    turn past SAY_LATE_S writes nothing (`Dropped("late")` inside the guard)."""
+    turn past SAY_LATE_S writes nothing (`Dropped("late")` inside the guard).
+
+    `sentences` (stage 4, the switch review.aloud.sentences): words that match nothing, are not a soft word, noise or an
+    echo, and (by voice) were heard at or above LOW_LOGPROB with at least MIN_WORDS words, or were typed, are a
+    `sentence`: answered `not_understood` with stage 3's reply, which the route replaces after `hand_off`. A faint clip of
+    MIN_WORDS or more is answered `unsure`. With no Python question named and Claude's last reply asking about this front
+    (`session.asked_on`), a yes or a no is a sentence too (a spoken yes only when plain and clear, else nothing). "repeat"
+    right after Claude's reply on this front says that reply again (`replay`). Off, a turn is exactly stage 3's. The
+    answer also carries `sentence`, `others` (the reply carries words others wrote: a tool's `data` / `from_others`) and
+    `replay`. The words a sentence hands on are the answer's `heard`: as heard or typed, at most HEARD_CAP characters,
+    never the normalised form."""
     if by not in session.BY:
         raise ValueError(f"unknown by {str(by)[:20]!r}")
     if answer is not None and answer not in ("yes", "no"):
@@ -226,7 +241,7 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
             try:
                 _turn(ctx, reader, cfg, today, out, words=words, key=key, front=front, by=by, heard=heard, answer=answer,
                       question_seq=question_seq, showing=showing, after_ms=after_ms, tail=tail, late=late,
-                      session_id=session_id, scope=scope)
+                      session_id=session_id, scope=scope, seq=seq, sentences=sentences is True)
                 if isinstance(out.question, dict):
                     try:
                         late()                                # an ask stages nothing: a late one is dropped, its token too
@@ -236,9 +251,11 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
             except session.Dropped as d:
                 out.reply, out.question = ([SAID["moved"]] if d.why == "moved" and by == "voice" else []), session.KEEP
                 out.set("dropped", d.why)
+                out.sentence = out.replay = out.others = False
             except session.NotLive:
                 out.reply, out.question = [], session.KEEP
                 out.set("dropped", "ended")
+                out.sentence = out.replay = out.others = False
             out.reply = [x for x in (_last_guard(s) for s in out.reply if isinstance(s, str)) if x]       # the last guard on what is said
             if isinstance(out.question, dict):
                 out.question["ask"] = _last_guard(out.question.get("ask"))
@@ -251,6 +268,7 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
         shown = {"seq": seq, "ask": q.get("ask"), "kind": q.get("kind")} if q else out.again
         return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply, "question": shown,
                 "reread": out.reread, "pause": out.pause, "stop": out.stop, "applied": out.applied,
+                "sentence": out.sentence, "others": out.others, "replay": out.replay,
                 "tray": tray.read(reader), "pass": review_pass.view(reader, cfg, today)}
     finally:
         if ctx is not None:
@@ -276,10 +294,19 @@ def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: 
             session.close_turn(w, session_id, seq, how="dropped", what="pressed")
             out.set("dropped", "pressed")
             out.reply, out.question = [], session.KEEP
+            out.sentence = out.replay = out.others = False
         elif out.question is None and out.pending is not None:     # cleared: its own token goes with it, when this turn is still the newest
             r = w.execute("SELECT turn_seq, question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
             if r is not None and r[0] == seq and r[1] is None:
                 session._drop_token(w, out.pending.get("token"))
+        said = _said_text(out.reply) if not out.sentence else ""   # a sentence's reply is the route's to replace: nothing said yet
+        if said:                                                   # what this turn said aloud, for the next Claude turn's message
+            w.execute("UPDATE aloud_turns SET said = ?, said_others = ? WHERE session_id = ? AND seq = ?",
+                      (said, 1 if out.others else 0, session_id, seq))
+        if out.how not in ("noise", "dropped"):                    # Claude's question is answered by the very next turn or by none
+            r = w.execute("SELECT turn_seq FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+            if r is not None and r[0] == seq:
+                session.mark_asked(w, session_id, None)
         w.commit()
     except BaseException:
         with contextlib.suppress(Exception):
@@ -288,6 +315,21 @@ def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: 
     finally:
         with contextlib.suppress(Exception):
             w.close()
+
+
+def _said_text(reply) -> str:
+    """The reply's sentences joined, at most session.SAID_CAP characters: cut after the last sentence that fits whole, else
+    at the last space."""
+    s = " ".join(x.strip() for x in reply or [] if isinstance(x, str) and x.strip())
+    cap = session.SAID_CAP
+    if len(s) <= cap:
+        return s
+    ends = [i for i in range(cap) if s[i] in ".?!…" and (i + 1 == len(s) or s[i + 1] in " ”\"")]
+    ends += [i for i in range(1, cap) if s[i] in "”\"" and s[i - 1] in ".?!…" and (i + 1 == len(s) or s[i + 1] == " ")]
+    if ends:
+        return s[: max(ends) + 1].strip()
+    head = s[:cap]
+    return (head.rsplit(" ", 1)[0] if " " in head else head).strip()
 
 
 def _record_failed(db: str, session_id: int, seq: int, name: str, heard: str) -> None:
@@ -325,7 +367,7 @@ def _said_write(db_writer, guard):
 
 
 def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, answer, question_seq, showing, after_ms, tail,
-          late, session_id, scope) -> None:
+          late, session_id, scope, seq, sentences=False) -> None:
     norm = matcher.normalise(words)
     if not norm:
         out.set("noise")
@@ -359,7 +401,19 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         return
     if q is not None and q["kind"] == "day":
         q = None                                             # any other match clears it and goes on as with nothing asked
-    m = matcher.match(words, options=options, state=state, question=q is not None, today=today, now=review_mcp._local_now(cfg))
+    claude_q = (sentences and q is None and answer is None and isinstance(front, str) and front
+                and session.asked_on(reader, session_id) == front)       # Claude's last reply asked about this front; Python's question wins
+    m = matcher.match(words, options=options, state=state, question=q is not None or claude_q, today=today,
+                      now=review_mcp._local_now(cfg))
+    if claude_q and m is not None and m.kind in ("yes", "no"):
+        if m.kind == "yes" and not _sure_yes(by, norm, heard):
+            out.set("noise", "faint")                        # a soft or faint spoken yes: nothing, to Claude or to the item
+            out.question = session.KEEP
+            return
+        out.set("not_understood", m.kind)                    # Claude asked it: Claude hears the answer
+        out.question = None
+        out.sentence = True
+        return
     if m is None:
         if norm in matcher.SOFT:                             # "ok", "right" with nothing asked: noise, never "not understood"
             out.set("noise")
@@ -367,8 +421,19 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
             return
         out.set("not_understood")
         out.question = None
-        choices = review_mcp._choices(e) if e else ""
         heard_back = _echo(words)
+        if sentences and answer is None:
+            if by != "voice":
+                out.sentence = True                          # typed on purpose: any length
+            elif len(norm.split()) >= MIN_WORDS:
+                lp = heard.logprob if heard is not None else None
+                if lp is not None and lp >= LOW_LOGPROB:
+                    out.sentence = True
+                else:
+                    out.set("not_understood", "unsure")      # a faint clip never reaches the model
+                    out.reply = [_say(SAID["unsure"].format(heard=heard_back))]
+                    return
+        choices = review_mcp._choices(e) if e else ""
         out.reply = [_say(SAID["not_understood"].format(heard=heard_back, choices=choices) if choices
                           else SAID["not_understood_plain"].format(heard=heard_back))]
         return
@@ -408,7 +473,22 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         out.reply = [out.question["ask"]]
         return
     out.set("matched", _what(m))
+    if sentences and m.kind == "repeat":
+        last = _claude_said(reader, session_id, seq, front)
+        if last is not None:                                 # Claude's reply on this front, said again as it was: no model
+            out.reply, out.others, out.replay = [last[0]], last[1], True
+            return
     _act(ctx, reader, cfg, out, m, key=key, front=front, e=e, scope=scope, by=by, session_id=session_id)
+
+
+def _claude_said(reader, session_id: int, seq: int, front) -> tuple[str, bool] | None:
+    """(what Claude's reply said, whether it carried others' words) when the newest earlier turn of the session that was
+    not noise or dropped is a Claude turn on `front` that said something; else None. Reads only."""
+    r = reader.execute("SELECT how, front, said, said_others FROM aloud_turns WHERE session_id = ? AND seq < ? "
+                       "AND how NOT IN ('noise', 'dropped') ORDER BY seq DESC LIMIT 1", (session_id, seq)).fetchone()
+    if r is None or r[0] != "claude" or r[1] != front or not isinstance(r[2], str) or not r[2].strip():
+        return None
+    return r[2], bool(r[3])
 
 
 def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, key, front, e, scope, by, session_id) -> bool:
@@ -479,6 +559,8 @@ def _answer(out: _Out, res: dict, front, *, args: dict, kind: str) -> None:
             err = SAID["no_undo"] if kind == "undo" else SAID["no_review"]
         out.reply = [err]
         return
+    if res.get("data") or res.get("from_others"):
+        out.others = True                                    # the data mark travels with what is said
     st = res.get("status")
     if st == "confirm":
         ask = res.get("ask") or ""
@@ -601,3 +683,69 @@ def _decide(ctx, out: _Out, args: dict, key, front, *, typed: bool, session_id: 
         return
     _catch_up(ctx, ctx.cfg, review_mcp._today(ctx), key)
     _answer(out, _tool(review_mcp.decide, ctx, args), front, args=args, kind="decide")
+
+
+def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, t0: float | None = None) -> bool:
+    """A sentence (`take` answered `sentence`) goes to Claude: in ONE guarded write on a connection of its own, the stage-3
+    guard (the session live, this turn the newest, no press since it opened, the front unchanged or as the View draws it,
+    and not past SAY_LATE_S from `t0`), then `session.open_claude` and the turn row `how = 'claude'` with `presses`; a
+    typed sentence on an item also counts that item as read out for the driver `aloud` (`session.read_out`, the entry
+    built before the write: he is looking at it and typed about it; a spoken one never does). True when written. On
+    `Dropped` nothing is opened, the turn is recorded dropped with its why on a fresh writer, and the answer is False.
+    Never the API's shared connection, never the assistant."""
+    why = None
+    w = connect(db)
+    try:
+        r = w.execute("SELECT by FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+        key = _item_key(front)
+        e = review_pass.entry(w, cfg, today, key) if r is not None and r[0] == "typed" and key else None     # reads only, before the write
+        try:
+            begin_write(w)
+            if t0 is not None and clock() - t0 > SAY_LATE_S:
+                raise session.Dropped("late")
+            session.guard(w, session_id, seq, presses, front, seen_front=lambda: front_seen(w, cfg, today))
+            session.open_claude(w, session_id, seq, presses, front)
+            w.execute("UPDATE aloud_turns SET how = 'claude', presses = ? WHERE session_id = ? AND seq = ?", (presses, session_id, seq))
+            if e is not None:
+                session.read_out(w, today, session_id, key, e)
+            w.commit()
+            return True
+        except session.Dropped as d:
+            w.rollback()
+            why = d.why
+        except BaseException:
+            with contextlib.suppress(Exception):
+                w.rollback()
+            raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+    _record_dropped(db, session_id, seq, why)
+    return False
+
+
+def _record_dropped(db: str, session_id: int, seq: int, why: str) -> None:
+    """The turn's row as dropped with its why, on a fresh writer; the question is left as it is."""
+    w = connect(db)
+    try:
+        session.close_turn(w, session_id, seq, how="dropped", what=why)
+        w.commit()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def ending(db: str, cfg: dict, today: date) -> str:
+    """What the review tools say at the end, over the said context (it may apply, so the Apply question is asked): "That's
+    everything. Two decisions: two kept. Apply them now, or leave them for the screen?", or "That's everything. Nothing is
+    staged." Reads only, on a connection of its own."""
+    ctx = context(db, cfg, guard=None, today=today)
+    try:
+        return review_mcp._ending(ctx.conn, ctx)
+    finally:
+        with contextlib.suppress(Exception):
+            ctx.conn.close()

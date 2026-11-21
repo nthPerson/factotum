@@ -185,15 +185,23 @@ def said(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, key:
         return False
     with write():
         begin_write(conn)
-        _live_one(conn, session_id)
-        p = review_pass.live(conn)
-        if p is None or p["day"] != today.isoformat():
-            return False                                      # the pass ended between the two writes
-        review_pass.seen(conn, p["id"], "aloud", said=review_mcp._said_recs(e))
-        first = conn.execute("INSERT OR IGNORE INTO aloud_read (session_id, key, at) VALUES (?, ?, ?)",
-                             (session_id, key, now_iso())).rowcount == 1
-        if first:
-            conn.execute("UPDATE aloud_sessions SET items_read = items_read + 1 WHERE id = ?", (session_id,))
+        return read_out(conn, today, session_id, key, e)
+
+
+def read_out(conn: sqlite3.Connection, today: date, session_id: int, key: str, e: dict) -> bool:
+    """`said`'s record, inside a write the caller began (`e` is the item's entry, built before that write): NotLive when the
+    session is not live; False, with nothing written, when the live pass of `today` is gone; else `key` is recorded as read
+    for the driver `aloud` with the suggested answer `e` carries and counted once per session: True. No commit. A typed
+    sentence handed to Claude records the item on the screen here (`turns.hand_off`), inside its one guarded write."""
+    _live_one(conn, session_id)
+    p = review_pass.live(conn)
+    if p is None or p["day"] != today.isoformat():
+        return False                                          # the pass ended between the two writes
+    review_pass.seen(conn, p["id"], "aloud", said=review_mcp._said_recs(e))
+    first = conn.execute("INSERT OR IGNORE INTO aloud_read (session_id, key, at) VALUES (?, ?, ?)",
+                         (session_id, key, now_iso())).rowcount == 1
+    if first:
+        conn.execute("UPDATE aloud_sessions SET items_read = items_read + 1 WHERE id = ?", (session_id,))
     return True
 
 

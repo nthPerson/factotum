@@ -27,11 +27,15 @@ COMMANDS = {
     "stop": {"stop", "stop reading", "thats all", "thats it", "thats everything", "quit", "end review"},
     "pause": {"pause", "wait", "hold on"},
     "repeat": {"repeat", "repeat that", "again", "say that again", "read it again", "read that again", "what was that",
-               "pardon", "come again"},
+               "pardon", "come again", "what was the question", "repeat the question", "say it again"},
     "next": {"next", "next one", "skip", "skip it", "skip this", "skip this one", "pass", "move on"},
     "back": {"back", "go back", "previous", "the one before"},
     "one_by_one": {"one by one", "one at a time"},
-    "more": {"more", "what else", "tell me more", "why", "details"},
+    "more": {"more", "what else", "tell me more", "why", "details", "what else can you tell me", "what else can you tell me about it",
+             "what else can you tell me about this", "what else can you tell me about this one",
+             "what else can you tell me about this task", "tell me more about it", "tell me more about this",
+             "tell me more about this task", "what else do you know", "what else do you know about it",
+             "what else do you know about this task"},
     "undo": {"undo", "undo that", "take that back", "take it back", "scratch that"},
     "apply": {"apply", "apply them", "apply it", "apply all", "apply everything", "apply now"},
     "status": {"how many left", "how many are left", "how many more", "how much is left"},
@@ -270,6 +274,8 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
                     continue
                 return M("move", move=kind)
             return M(kind)
+    if state in ("end", "empty") and (t in NO or t in NO_ASKED):
+        return M("stop")                                   # the ending asks "Apply them now, or leave them for the screen?"
     if state == "checkpoint":
         if t in CONTINUE or t in YES:
             return M("continue")
