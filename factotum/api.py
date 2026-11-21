@@ -975,7 +975,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 by.setdefault(c.pop("batch_id"), []).append(dict(c, old=json.loads(c["old"]) if c["old"] else None, new=json.loads(c["new"]) if c["new"] else None))
             for b in bs:
                 b["changes"] = by.get(b["id"], [])
-        runs = rows(conn, "SELECT id, kind, started_at, duration_ms, cost_usd, ok, summary, error, model, input_tokens, output_tokens, claude FROM runs ORDER BY id DESC LIMIT ?", (limit,))
+        runs = rows(conn, "SELECT id, kind, started_at, duration_ms, cost_usd, ok, summary, error, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, claude FROM runs ORDER BY id DESC LIMIT ?", (limit,))
         # `more`: whether each list was cut at the limit. The Log's timeline merges the two by time and
         # must stop at the older list's last entry, or its tail would show only one kind.
         more = {"batches": conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0] > len(bs), "runs": conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] > len(runs)}

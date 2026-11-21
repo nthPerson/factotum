@@ -13,6 +13,7 @@ from factotum import api
 
 JS = (Path(api.__file__).parent / "web" / "app.js").read_text(encoding="utf-8")
 NODE = shutil.which("node")
+LEGEND = "+ some of these runs recorded no tokens or no cost; — none of them recorded tokens."
 NOTE = ("What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much "
         "of the plan's limit a run used.")
 FNS = ("usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageHtml")
@@ -38,7 +39,7 @@ def _html(summary):
 
 def _feat(name, **kw):
     f = {"feature": name, "runs": 0, "failed": 0, "cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0,
-         "cache_write_tokens": 0, "seconds": 0.0, "untracked": 0}
+         "cache_write_tokens": 0, "seconds": 0.0, "untracked": 0, "unknown_cost": 0}
     f.update(kw)
     return f
 
@@ -71,7 +72,8 @@ def test_usage_html_draws_the_features_the_total_and_the_note():
     for col in ("Feature", "Runs", "Failed", "Tokens in", "Tokens out", "At API prices", "Time"):
         assert f">{col}<" in h, col
     assert NOTE in h
-    assert "Tokens are recorded from" in h and "earlier runs show their cost only." in h
+    assert "Tokens are recorded from Wed Nov 18; earlier runs show only the cost logged at the time." in h
+    assert LEGEND not in h and "+" not in h
     assert "15.4k" in h and "11 min" in h and "42 s" in h
     assert h.count('class="ubar') == 7
     assert 'data-usagedays="7"' in h and 'data-usagedays="30"' in h
@@ -91,6 +93,7 @@ def test_usage_html_shows_a_dash_for_tokens_nobody_recorded():
     assert "10+" in tri and "200+" in tri and "$0.0040" in tri
     assert "Tokens are recorded from" not in h
     assert h.count('class="ubar') == 30
+    assert h.count(LEGEND) == 1 and h.index("</table>") < h.index(LEGEND) < h.index(NOTE)
     for bad in ("NaN", "undefined", "null"):
         assert bad not in h, bad
 
@@ -122,3 +125,68 @@ def test_the_log_offers_usage_and_remembers_it():
     runs = _fn("runsHtml")
     assert "<th>Tokens</th>" in runs
     assert "panel.querySelectorAll('[data-usagedays]')" in JS
+
+
+def test_a_feature_whose_only_run_timed_out_costs_0_plus_with_a_reason():
+    late = _feat("Recordings", runs=1, failed=1, cost_usd=0.0, seconds=600.0, untracked=1, unknown_cost=1)
+    paid = _feat("Planner", runs=2, cost_usd=0.6, input_tokens=10, output_tokens=20, seconds=60.0)
+    h = _html(_summary([late, paid]))
+    row = h[h.index("Recordings"):]
+    row = row[:row.index("</tr>")]
+    assert re.search(r'<span title="1 run ended without reporting a cost">\$0\.00\+</span>', row), row
+    total = h[h.index(">All<"):]
+    total = total[:total.index("</tr>")]
+    assert "$0.60+" in total and "1 run ended without reporting a cost" in total
+    plan = h[h.index("Planner"):]
+    assert "$0.60+" not in plan[:plan.index("</tr>")]
+    assert LEGEND in h
+    two = _html(_summary([_feat("Ripples", runs=2, failed=2, untracked=2, unknown_cost=2)]))
+    assert "2 runs ended without reporting a cost" in two and "$0.00+" in two
+
+
+def _run_js(fns, setup, expr):
+    if NODE is None:
+        pytest.skip("node is not installed")
+    esc = re.search(r"\n  const esc = .*\n", JS).group(0)
+    names = JS[JS.index("  const RUN_NAMES = {"):]
+    names = names[:names.index("};") + 2]
+    script = f"{esc}\n{names}\n{setup}\n" + "\n".join(_fn(n) for n in fns) + f"\nconsole.log(JSON.stringify({expr}));\n"
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+RUNS = [{"id": 3, "kind": "sync-file", "started_at": "2026-11-20T18:00:00+00:00", "duration_ms": 600000, "cost_usd": 0, "ok": 0, "error": "timeout after 600s",
+         "input_tokens": None, "output_tokens": None, "cache_read_tokens": None, "cache_write_tokens": None, "claude": 1},
+        {"id": 2, "kind": "chat-turn", "started_at": "2026-11-20T17:00:00+00:00", "duration_ms": 9000, "cost_usd": 0.07, "ok": 1, "summary": "thread 1",
+         "input_tokens": 12, "output_tokens": 345, "cache_read_tokens": 4000, "cache_write_tokens": 600, "claude": 1},
+        {"id": 1, "kind": "mail", "started_at": "2026-11-20T16:00:00+00:00", "duration_ms": 900, "cost_usd": 0, "ok": 1, "summary": "swept",
+         "input_tokens": None, "output_tokens": None, "cache_read_tokens": None, "cache_write_tokens": None, "claude": 0},
+        {"id": 0, "kind": "planner-morning", "started_at": "2026-11-20T15:00:00+00:00", "duration_ms": 9000, "cost_usd": 0.3, "ok": 1, "summary": "old row",
+         "input_tokens": None, "output_tokens": None, "cache_read_tokens": None, "cache_write_tokens": None, "claude": None}]
+LOG_SETUP = (f"const logData = {{batches: [], runs: {json.dumps(RUNS)}, more: {{}}}}; const shownRuns = () => logData.runs; const logWhen = s => s;"
+             " const logOpen = new Set(); const usageCount = n => String(n);")
+
+
+def test_the_runs_tokens_cell_is_all_four_counts_with_the_split_in_its_title():
+    h = _run_js(["runTokensHtml", "runsHtml"], LOG_SETUP, "runsHtml()")
+    rows = h.split("<tr")[2:]
+    assert "<td></td>" in rows[0] and "<td></td>" in rows[2]                 # nothing recorded: blank
+    assert '<td title="12 in · 4600 cached · 345 out">4957</td>' in rows[1], rows[1]
+
+
+def test_the_timeline_marks_a_claude_run_by_its_flag():
+    h = _run_js(["timelineHtml"], LOG_SETUP, "timelineHtml()")
+    tl = {m.group(2): m.group(1) for m in re.finditer(r'<div class="tl run ([^"]*)" data-tl="(r\d+)"', h)}
+    assert "claude" in tl["r3"].split()                                        # timed out, no cost: still a Claude run
+    assert "claude" in tl["r2"].split() and "claude" in tl["r0"].split()        # paid; and an old row with no flag but a cost
+    assert "claude" not in tl["r1"].split()
+
+
+def test_a_failed_refresh_shows_its_error_above_the_figures_it_kept():
+    data = _summary([_feat("Recordings", runs=1, cost_usd=0.2, input_tokens=1, output_tokens=2, seconds=10.0)])
+    data["stale"] = True
+    setup = f"let usageData = {json.dumps(data)}, usageDays = 7, usageLoading = 0, usageErr = 'network down'; function loadUsage() {{ throw new Error('no reload'); }}"
+    h = _run_js(["usageMoney", "usageCount", "usageTime", "usageDay", "usageSwitchHtml", "usageHtml", "usageBody"], setup, "usageBody()")
+    assert "Usage could not be read: network down" in h and "Recordings" in h
+    assert h.index("network down") < h.index("Recordings")

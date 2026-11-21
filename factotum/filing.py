@@ -130,7 +130,7 @@ def run(conn, cfg: dict, task_id: int, *, runner=None, dry_run: bool = False, to
     why = _runner.unavailable(res)
     if why and not dry_run:              # Claude cannot run here: noted for Settings, one failed row a day for it
         if _runner.note_unavailable(conn, KIND, why, today or date.today()):
-            log_run(conn, KIND, ms, ok=False, summary=f"Task-{task_id}", error=f"{(res.error or why)[:600]} · filing waits until Claude runs on this machine")
+            log_run(conn, KIND, ms, ok=False, summary=f"Task-{task_id}", error=f"{(res.error or why)[:600]} · filing waits until Claude runs on this machine", usage=res.usage)
         conn.commit()
         return {"ok": False, "error": res.error or why, "unavailable": why, "cost_usd": 0.0}
     if res.ok and not dry_run:

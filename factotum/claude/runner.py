@@ -16,6 +16,7 @@ SessionStart hook output and the user's permission mode in every run).
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -53,28 +54,42 @@ class Usage:
     cache_write_tokens: int = 0
     turns: int = 0
     api_ms: int = 0
+    known: bool = True     # False: the run ended without an envelope that reports usage (a timeout, a crash), so its tokens and cost are unknown, not 0
+
+
+def _num(v) -> float:
+    """A finite number at or above 0, else 0.0: `json.loads` accepts Infinity, NaN and integers too large for a float."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return 0.0
+    try:
+        f = float(v)
+    except OverflowError:
+        return 0.0
+    return f if math.isfinite(f) and f >= 0 else 0.0
 
 
 def _n(v) -> int:
-    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else 0
+    f = _num(v)
+    return int(f) if f < 2 ** 63 else 0          # SQLite's INTEGER is 64-bit
 
 
 def usage_of(env: dict | None, model: str | None = None) -> Usage:
     """Tokens, turns and the model from an envelope; never raises, anything missing or not a number is 0.
+    No envelope, or one without a `usage` object, is `known=False`: nothing was reported, which is not 0.
     The model is the `modelUsage` entry that cost most (a small side call may write more tokens than the
     model that answered; no costs: most output tokens), else the one asked for."""
     env = env if isinstance(env, dict) else {}
-    u = env.get("usage") if isinstance(env.get("usage"), dict) else {}
+    u = env.get("usage") if isinstance(env.get("usage"), dict) else None
     mu = env.get("modelUsage") if isinstance(env.get("modelUsage"), dict) else {}
 
     def rank(item):
         v = item[1] if isinstance(item[1], dict) else {}
-        c = v.get("costUSD")
-        return (float(c) if isinstance(c, (int, float)) and not isinstance(c, bool) else 0.0, _n(v.get("outputTokens")))
+        return (_num(v.get("costUSD")), _n(v.get("outputTokens")))
     answered = max(mu.items(), key=rank)[0] if mu else None
+    known, u = u is not None, u or {}
     return Usage(str(answered) if answered else model, _n(u.get("input_tokens")), _n(u.get("output_tokens")),
                  _n(u.get("cache_read_input_tokens")), _n(u.get("cache_creation_input_tokens")),
-                 _n(env.get("num_turns")), _n(env.get("duration_api_ms")))
+                 _n(env.get("num_turns")), _n(env.get("duration_api_ms")), known)
 
 
 @dataclass
@@ -106,9 +121,14 @@ def extract_json(text: str | None) -> dict | None:
     return v if isinstance(v, dict) else None
 
 
+def _asked(cfg: dict, kind: str, model: str | None = None) -> str:
+    """The model a run asks for: the caller's, else `claude.models.<kind>`, else the table's, else the default."""
+    return str(model if model is not None else C.get(cfg, f"claude.models.{kind}", MODELS.get(kind, DEFAULT_MODEL)))
+
+
 def command(cfg: dict, kind: str, allowed_tools: list[str] | tuple[str, ...] = (), *, mcp_servers: dict | None = None,
             resume: str | None = None, tools: str | None = None, stream: bool = False, model: str | None = None, budget_usd: float | None = None) -> list[str]:
-    model = str(model if model is not None else C.get(cfg, f"claude.models.{kind}", MODELS.get(kind, DEFAULT_MODEL)))
+    model = _asked(cfg, kind, model)
     budget = float(budget_usd if budget_usd is not None else C.get(cfg, f"claude.budgets_usd.{kind}", BUDGETS_USD.get(kind, DEFAULT_BUDGET_USD)))
     cmd = [str(C.get(cfg, "claude.binary", "claude")), "-p", "--model", model, "--output-format", "stream-json" if stream else "json",
            "--max-budget-usd", str(budget), "--max-turns", str(int(C.get(cfg, f"claude.max_turns.{kind}", DEFAULT_MAX_TURNS))),
@@ -201,7 +221,7 @@ def run(cfg: dict, kind: str, prompt: str, *, allowed_tools: list[str] | tuple[s
     final result) is passed to it as it arrives, so a chat turn can show "searching mail…" live."""
     timeout_s = timeout_s or int(C.get(cfg, f"claude.timeouts_s.{kind}", TIMEOUTS_S.get(kind, DEFAULT_TIMEOUT_S)))
     cwd = str(workdir) if workdir else None
-    asked = str(model if model is not None else C.get(cfg, f"claude.models.{kind}", MODELS.get(kind, DEFAULT_MODEL)))
+    asked = _asked(cfg, kind, model)
     cmd = command(cfg, kind, allowed_tools, mcp_servers=mcp_servers, resume=resume, tools=tools, stream=on_event is not None,
                   model=model, budget_usd=budget_usd)
     if on_event is not None:

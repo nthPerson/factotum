@@ -827,7 +827,7 @@ def _drop_queued(conn: sqlite3.Connection, b: dict) -> None:
         conn.execute("DELETE FROM ripple_queue WHERE task_id = ? AND last_batch_id = ?", (tid, last))
 
 
-def _cannot_run(conn: sqlite3.Connection, b: dict, why: str, err: str, ms: int, today: date) -> dict:
+def _cannot_run(conn: sqlite3.Connection, b: dict, why: str, err: str, ms: int, today: date, usage=None) -> dict:
     """Claude cannot run on this machine (no program, or not signed in): the group's rows, as the run read
     them, are set aside at once (a retry would fail the same way), the cause is noted for Settings, and one
     failed row a day is logged for it. Commits. `unavailable` tells the scheduler to log nothing more."""
@@ -836,7 +836,7 @@ def _cannot_run(conn: sqlite3.Connection, b: dict, why: str, err: str, ms: int, 
              if conn.execute("DELETE FROM ripple_queue WHERE task_id = ? AND last_batch_id = ?", (tid, last)).rowcount]
     if _runner.note_unavailable(conn, RUN_KIND, why, today):
         log_run(conn, RUN_KIND, ms, ok=False, summary="ripple",
-                error=f"{err[:600]} · ripples wait until Claude runs on this machine; set aside: {_tasks(aside) or 'nothing'}")
+                error=f"{err[:600]} · ripples wait until Claude runs on this machine; set aside: {_tasks(aside) or 'nothing'}", usage=usage)
     conn.commit()
     return {"ok": False, "error": err, "unavailable": why, "cost_usd": 0.0}
 
@@ -933,7 +933,7 @@ def run(conn: sqlite3.Connection, cfg: dict, task_ids: list[int], today: date | 
     ms = int((time.monotonic() - started) * 1000)
     why = _runner.unavailable(res)
     if why and not dry_run:
-        return _cannot_run(conn, b, why, res.error or why, ms, today)
+        return _cannot_run(conn, b, why, res.error or why, ms, today, res.usage)
     if not res.ok:
         return _failed(conn, b, res.error or "no JSON", ms, res.cost_usd, dry_run, usage=res.usage)
     if not dry_run:

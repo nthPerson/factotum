@@ -3640,9 +3640,15 @@
           ${b.undone_at ? `<span class="chip">undone ${logWhen(b.undone_at)}</span>` : b.changes.length ? `<span class="spacer"></span><button class="btn small" data-undo="${b.id}">Undo</button>` : ''}</div>
         ${changeLines(b)}</div>`).join('') || '<div class="empty">No batches yet.</div>';
   }
+  // One run's tokens: all four counts together, the split in the title; blank when the run recorded none.
+  function runTokensHtml(r) {
+    if ([r.input_tokens, r.cache_read_tokens, r.cache_write_tokens, r.output_tokens].every(v => v == null)) return '<td></td>';
+    const inn = Number(r.input_tokens) || 0, cached = (Number(r.cache_read_tokens) || 0) + (Number(r.cache_write_tokens) || 0), out = Number(r.output_tokens) || 0;
+    return `<td title="${usageCount(inn)} in · ${usageCount(cached)} cached · ${usageCount(out)} out">${usageCount(inn + cached + out)}</td>`;
+  }
   function runsHtml() {
     const runs = shownRuns();
-    return runs.length ? `<div class="scroll"><table class="runs"><tr><th>Run</th><th>Started</th><th>Took</th><th>Cost</th><th>Tokens</th><th>Result</th></tr>${runs.map(r => `<tr class="${r.ok ? '' : 'bad'}"><td>${esc(r.kind)}</td><td>${logWhen(r.started_at)}</td><td>${r.duration_ms ? Math.round(r.duration_ms / 1000) + ' s' : ''}</td><td>${r.cost_usd != null ? '$' + Number(r.cost_usd).toFixed(2) : ''}</td><td>${r.input_tokens == null && r.output_tokens == null ? '' : usageCount((Number(r.input_tokens) || 0) + (Number(r.output_tokens) || 0))}</td><td>${esc(r.error || r.summary || (r.ok ? 'ok' : ''))}</td></tr>`).join('')}</table></div>`
+    return runs.length ? `<div class="scroll"><table class="runs"><tr><th>Run</th><th>Started</th><th>Took</th><th>Cost</th><th>Tokens</th><th>Result</th></tr>${runs.map(r => `<tr class="${r.ok ? '' : 'bad'}"><td>${esc(r.kind)}</td><td>${logWhen(r.started_at)}</td><td>${r.duration_ms ? Math.round(r.duration_ms / 1000) + ' s' : ''}</td><td>${r.cost_usd != null ? '$' + Number(r.cost_usd).toFixed(2) : ''}</td>${runTokensHtml(r)}<td>${esc(r.error || r.summary || (r.ok ? 'ok' : ''))}</td></tr>`).join('')}</table></div>`
       : `<div class="note">${logData.runs.length ? 'Only routine runs in this window; untick “Hide routine runs” to see them.' : 'Nothing has run yet. Reminders, sweeps, the brief and the Claude runs with their cost land here when they do something.'}</div>`;
   }
   // Changes and runs as one list, newest first, under a heading per day. A row is one line; a click
@@ -3668,7 +3674,8 @@
           ${open ? `<div class="more">${batchDigest(b)}<div class="hint">Every field, old → new, is in the Changes view (#${b.id}).</div></div>` : ''}</div>`;
       } else {
         const r = i.r, key = 'r' + r.id, open = logOpen.has(key), text = r.error || r.summary || (r.ok ? 'ok' : 'failed');
-        out += `<div class="tl run ${r.ok ? '' : 'bad'} ${Number(r.cost_usd) ? 'claude' : ''} ${open ? 'open' : ''}" data-tl="${key}"><span class="t">${time(i.t)}</span><span class="chip k">${esc(RUN_NAMES[r.kind] || r.kind)}</span>
+        const claude = r.claude != null ? Number(r.claude) === 1 : Number(r.cost_usd) > 0;     // the flag; an older row without one: a cost
+        out += `<div class="tl run ${r.ok ? '' : 'bad'} ${claude ? 'claude' : ''} ${open ? 'open' : ''}" data-tl="${key}"><span class="t">${time(i.t)}</span><span class="chip k">${esc(RUN_NAMES[r.kind] || r.kind)}</span>
           <span class="m">${esc(text)}</span><span class="x">${Number(r.cost_usd) ? '$' + Number(r.cost_usd).toFixed(2) + ' · ' : ''}${r.duration_ms >= 1000 ? Math.round(r.duration_ms / 1000) + ' s' : ''}</span><span class="nobtn"></span><span class="car" aria-hidden="true"></span></div>`;
       }
     }
@@ -3718,7 +3725,7 @@
     const bars = days.map(d => {
       const c = Number(d.cost_usd) || 0, k = Number(d.runs) || 0;
       const h = c > 0 && max > 0 ? Math.max(4, Math.round(c / max * 100)) : k ? 4 : 0;
-      return `<span class="ubar${k ? '' : ' none'}" title="${esc(usageDay(d.day))}: ${usageMoney(c)}, ${runs(k)}"><i style="height:${h}%"></i></span>`;
+      return `<span class="ubar" title="${esc(usageDay(d.day))}: ${usageMoney(c)}, ${runs(k)}"><i style="height:${h}%"></i></span>`;
     }).join('');
     const strip = days.length ? `<div class="ustrip" role="img" aria-label="Cost per day">${bars}</div><div class="uaxis"><span>${esc(usageDay(days[0].day))}</span><span>${esc(usageDay(days[days.length - 1].day))}</span></div>` : '';
     // Tokens in counts what was read from and written to the cache too; a row whose runs never reported tokens is —, some of them +.
@@ -3728,25 +3735,33 @@
       const why = [title, un ? `${un} of ${r} runs recorded no tokens` : ''].filter(Boolean).join('; ');
       return `<span${why ? ` title="${esc(why)}"` : ''}>${usageCount(v)}${un ? '+' : ''}</span>`;
     };
+    // A cost with + : some runs ended without reporting one (a timeout, a crash), so the sum is at least this.
+    const cost = f => {
+      const k = Number(f.unknown_cost) || 0;
+      return k ? `<span title="${k} run${k === 1 ? '' : 's'} ended without reporting a cost">${usageMoney(f.cost_usd)}+</span>` : usageMoney(f.cost_usd);
+    };
     const row = (f, name, cls) => {
       const inn = (Number(f.input_tokens) || 0) + (Number(f.cache_read_tokens) || 0) + (Number(f.cache_write_tokens) || 0), bad = Number(f.failed) || 0;
       const split = `${usageCount(f.input_tokens)} new, ${usageCount(f.cache_read_tokens)} read from the cache, ${usageCount(f.cache_write_tokens)} written to it`;
       // data-l names a figure where a phone draws the row as a line instead of a table row (app.css)
       return `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num" data-l="runs">${Number(f.runs) || 0}</td><td class="num${bad ? '' : ' nofail'}" data-l="failed">${bad ? `<span class="bad">${bad}</span>` : '<span class="zero">0</span>'}</td>
-        <td class="num" data-l="in">${tok(f, inn, split)}</td><td class="num" data-l="out">${tok(f, f.output_tokens)}</td><td class="num cost">${usageMoney(f.cost_usd)}</td><td class="num">${usageTime(f.seconds)}</td></tr>`;
+        <td class="num" data-l="in">${tok(f, inn, split)}</td><td class="num" data-l="out">${tok(f, f.output_tokens)}</td><td class="num cost">${cost(f)}</td><td class="num">${usageTime(f.seconds)}</td></tr>`;
     };
     const table = `<div class="scroll"><table class="utable"><thead><tr><th>Feature</th><th class="num">Runs</th><th class="num">Failed</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">At API prices</th><th class="num">Time</th></tr></thead>
       <tbody>${feats.map(f => row(f, esc(f.feature))).join('')}</tbody>${feats.length > 1 ? `<tfoot>${row(t, 'All', 'total')}</tfoot>` : ''}</table></div>`;
     const cs = String(u.complete_since || '').slice(0, 10), inside = cs && days.length && cs >= String(days[0].day) && cs <= String(days[days.length - 1].day);
-    const note = `<p class="hint unote">What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much of the plan's limit a run used.${inside ? ` Tokens are recorded from ${esc(usageDay(cs))}; earlier runs show their cost only.` : ''}</p>`;
-    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${note}</div>`;
+    // what + and — mean, said once for a phone, where there are no titles to hover
+    const legend = feats.some(f => Number(f.untracked) || Number(f.unknown_cost)) ? '<p class="hint ulegend">+ some of these runs recorded no tokens or no cost; — none of them recorded tokens.</p>' : '';
+    const note = `<p class="hint unote">What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much of the plan's limit a run used.${inside ? ` Tokens are recorded from ${esc(usageDay(cs))}; earlier runs show only the cost logged at the time.` : ''}</p>`;
+    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${legend}${note}</div>`;
   }
   // The Usage view in the Log: the summary for the chosen window, asked for when missing, stale or for another window.
   function usageBody() {
     const have = usageData && usageData.days === usageDays;
     if ((!have || usageData.stale) && !usageLoading && !usageErr) loadUsage();
-    if (have) return usageHtml(usageData);
-    return `<div class="uview"><div class="uhead">${usageSwitchHtml(usageDays)}</div>${usageErr ? `<div class="note">Usage could not be read: ${esc(usageErr)}</div>` : '<div class="empty">Loading usage…</div>'}</div>`;
+    const err = usageErr ? `<div class="note">Usage could not be read: ${esc(usageErr)}</div>` : '';
+    if (have) return err + usageHtml(usageData);
+    return `<div class="uview"><div class="uhead">${usageSwitchHtml(usageDays)}</div>${err || '<div class="empty">Loading usage…</div>'}</div>`;
   }
   function renderLog() {
     if (!logData) { loadLog(); return '<div class="empty">Loading log…</div>'; }

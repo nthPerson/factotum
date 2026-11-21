@@ -22,10 +22,20 @@ def test_usage_of_reads_tokens_turns_and_the_model_that_answered():
     assert usage_of(ENV, "sonnet") == Usage("claude-sonnet-5-5", 12, 345, 4000, 600, 3, 1900)
 
 
-def test_usage_of_an_envelope_without_usage_is_zeros_with_the_model_asked_for():
-    assert usage_of({"result": "x", "is_error": True}, "sonnet") == Usage(model="sonnet")
-    assert usage_of(None, "haiku") == Usage(model="haiku")
-    assert usage_of({"usage": {"input_tokens": "many"}}, None) == Usage()
+def test_usage_of_an_envelope_without_usage_is_unknown_with_the_model_asked_for():
+    assert usage_of({"result": "x", "is_error": True}, "sonnet") == Usage(model="sonnet", known=False)
+    assert usage_of(None, "haiku") == Usage(model="haiku", known=False)
+    assert usage_of({"usage": {"input_tokens": "many"}}, None) == Usage()          # a usage that says nothing readable is known zeros
+    assert usage_of(ENV, "sonnet").known is True
+
+
+def test_usage_of_never_raises_on_numbers_json_accepts():
+    env = json.loads('{"usage": {"input_tokens": Infinity, "output_tokens": NaN, "cache_read_input_tokens": -Infinity, "cache_creation_input_tokens": 1e400},'
+                     ' "num_turns": 100000000000000000000000000000, "duration_api_ms": Infinity,'
+                     ' "modelUsage": {"a": {"costUSD": Infinity, "outputTokens": Infinity}, "b": {"costUSD": 100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000, "outputTokens": NaN}, "c": {"costUSD": 0.01, "outputTokens": 3}}}')
+    u = usage_of(env, "sonnet")
+    assert (u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.turns, u.api_ms) == (0, 0, 0, 0, 0, 0)
+    assert u.model == "c" and u.known is True
 
 
 def test_usage_of_reads_a_real_result_event():
@@ -53,13 +63,17 @@ def test_every_finished_run_carries_usage_also_a_failed_one():
 
 def test_a_run_through_run_asks_for_the_configured_model_and_a_timeout_still_has_usage(cfg):
     plain = runner.run(cfg, "sync_file", "p", exec_=lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(ENV), stderr=""))
-    assert plain.usage.output_tokens == 345 and plain.usage.model == "claude-sonnet-5-5"
+    assert plain.usage.output_tokens == 345 and plain.usage.model == "claude-sonnet-5-5" and plain.usage.known
 
     def boom(cmd, **kw):
         import subprocess
         raise subprocess.TimeoutExpired(cmd, 1)
     t = runner.run(cfg, "sync_file", "p", exec_=boom)
-    assert not t.ok and t.usage is not None and t.usage.output_tokens == 0 and t.usage.model
+    assert not t.ok and t.usage is not None and t.usage.output_tokens == 0 and t.usage.model and t.usage.known is False
+    garbled = runner.run(cfg, "sync_file", "p", exec_=lambda cmd, **kw: SimpleNamespace(returncode=1, stdout="Killed", stderr=""))
+    assert not garbled.ok and garbled.usage.known is False and garbled.usage.model == t.usage.model
+    errored = runner.run(cfg, "sync_file", "p", exec_=lambda cmd, **kw: SimpleNamespace(returncode=1, stdout=json.dumps(dict(ENV, is_error=True)), stderr=""))
+    assert not errored.ok and errored.usage.known is True and errored.usage.output_tokens == 345
 
     def missing(cmd, **kw):
         raise FileNotFoundError("claude")
@@ -82,8 +96,24 @@ def test_a_stream_run_that_times_out_returns_usage_and_is_not_ok(cfg, monkeypatc
     assert not res.ok and "timeout" in res.error and res.usage is not None
 
 
+def test_a_stream_with_no_result_event_is_unknown_usage(cfg):
+    res = runner.run(cfg, "chat_turn", "p", on_event=lambda e: None, popen_=lambda cmd, **kw: FakeProc(cmd, _events=[{"type": "system"}], _rc=1, **kw))
+    assert not res.ok and res.usage is not None and res.usage.known is False and res.usage.model == "sonnet"
+
+
+def test_command_and_run_ask_for_one_model(cfg, monkeypatch):
+    seen = {}
+
+    def exec_(cmd, **kw):
+        seen["cmd"] = cmd
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+    for kind, model in (("check", None), ("ripple", "haiku"), ("brand_new", None)):
+        res = runner.run(cfg, kind, "p", exec_=exec_, model=model)
+        assert seen["cmd"][seen["cmd"].index("--model") + 1] == res.usage.model == runner._asked(cfg, kind, model)
+
+
 # ---- Task 1.2: `runs` stores it ----
-from factotum.db import log_run, get_settings, init_db, connect, schema_version
+from factotum.db import log_run, get_settings, init_db, connect, schema_version, set_setting
 
 
 def _row(conn, rid):
@@ -104,8 +134,14 @@ def test_a_wrapper_row_that_shares_a_name_is_not_a_claude_run(conn):
 
 
 def test_a_timed_out_run_is_a_claude_run_with_no_cost(conn):
-    r = _row(conn, log_run(conn, "sync-file", 600000, ok=False, error="timeout after 600s", usage=Usage(model="sonnet")))
-    assert r["claude"] == 1 and r["cost_usd"] == 0 and r["output_tokens"] == 0
+    r = _row(conn, log_run(conn, "sync-file", 600000, ok=False, error="timeout after 600s", usage=Usage(model="sonnet", known=False)))
+    assert r["claude"] == 1 and r["cost_usd"] == 0 and r["model"] == "sonnet"
+    assert [r[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "turns", "api_ms")] == [None] * 6
+
+
+def test_a_usage_missing_a_field_still_logs_the_run(conn):
+    r = _row(conn, log_run(conn, "ripple", 900, ok=True, cost_usd=0.03, usage=SimpleNamespace(model="m", output_tokens=7)))
+    assert (r["claude"], r["model"], r["output_tokens"], r["input_tokens"], r["turns"]) == (1, "m", 7, None, None)
 
 
 def test_the_claude_argument_overrides_the_guess(conn):
@@ -124,6 +160,23 @@ def test_migration_2_flags_old_paid_rows_backs_up_first_and_records_the_day(tmp_
     assert [r[0] for r in c.execute("SELECT claude FROM runs ORDER BY id")] == [1, 0]
     assert schema_version(c) == 2 and get_settings(c)["state.usage.complete_since"]
     assert list((tmp_path / "backups").glob("*before-v2.db"))
+
+
+def test_migration_2_keeps_a_day_already_recorded(tmp_path):
+    c = connect(tmp_path / "old.db"); init_db(c)
+    c.execute("PRAGMA user_version = 1"); set_setting(c, "state.usage.complete_since", "2026-11-01"); c.commit()
+    init_db(c)
+    assert schema_version(c) == 2 and get_settings(c)["state.usage.complete_since"] == "2026-11-01"
+
+
+def test_migration_2_with_only_free_unflagged_rows_takes_no_backup_and_flags_them_0(tmp_path):
+    c = connect(tmp_path / "old.db"); init_db(c)
+    c.execute("UPDATE runs SET claude = NULL"); c.execute("PRAGMA user_version = 1")
+    c.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok) VALUES ('mail', '2026-11-10T10:00:00+00:00', 30, 0, 1), ('canvas', '2026-11-10T10:00:00+00:00', 30, 0, 0)")
+    c.commit()
+    init_db(c)
+    assert [r[0] for r in c.execute("SELECT claude FROM runs ORDER BY id")] == [0, 0] and schema_version(c) == 2
+    assert not (tmp_path / "backups").exists() or not list((tmp_path / "backups").glob("*before-v2.db"))
 
 
 def test_a_fresh_database_has_the_columns_and_the_setting(tmp_path):
@@ -256,6 +309,7 @@ def test_a_chat_turn_whose_saved_session_was_lost_logs_both_attempts(conn, cfg, 
     rs = [dict(r) for r in conn.execute("SELECT ok, summary, cost_usd, claude, output_tokens FROM runs WHERE kind = 'chat-turn' ORDER BY id")]
     assert [(r["ok"], r["cost_usd"], r["claude"], r["output_tokens"]) for r in rs] == [(0, 0.02, 1, 20), (1, 0.05, 1, 20)]
     assert "session" in rs[0]["summary"]
+    assert rs[0]["summary"].endswith("the resumed run failed; retrying with a fresh session") and "lost" not in rs[0]["summary"]
 
 
 def test_a_run_that_timed_out_is_logged_as_a_claude_run(conn, cfg, tmp_path, monkeypatch):
@@ -263,10 +317,27 @@ def test_a_run_that_timed_out_is_logged_as_a_claude_run(conn, cfg, tmp_path, mon
     from test_phase10 import _seed_triage
     monkeypatch.setattr(mail_triage, "RUNS_DIR", tmp_path / "runs")
     _seed_triage(conn)
-    late = RunResult(False, None, "", 0.0, 120000, error="timeout after 120s", usage=Usage(model="sonnet"))
+    late = RunResult(False, None, "", 0.0, 120000, error="timeout after 120s", usage=Usage(model="sonnet", known=False))
     assert not mail_triage.run(conn, cfg, date(2026, 11, 2), runner=lambda *a, **k: late, at="2026-11-02T10:00")["ok"]
     r = _newest(conn, "mail-triage")
-    assert (r["claude"], r["ok"], r["model"]) == (1, 0, "sonnet")
+    assert (r["claude"], r["ok"], r["model"], r["output_tokens"], r["input_tokens"]) == (1, 0, "sonnet", None, None)
+
+
+@pytest.mark.parametrize("answer", ["signed_out", "missing"])
+def test_filing_that_finds_claude_cannot_run_is_a_claude_run_only_when_a_process_started(conn, cfg, tmp_path, monkeypatch, answer):
+    from factotum import filing
+    from test_stage7_filing import _made
+    from stage4_helpers import TODAY as T4
+    monkeypatch.setattr(filing, "RUNS_DIR", tmp_path / "runs")
+    if answer == "signed_out":
+        res = RunResult(False, None, "Not logged in", 0.0, 50, error="auth: Not logged in", auth_failed=True, usage=Usage(model="sonnet", known=False))
+    else:
+        res = runner.run(cfg, "filing", "p", exec_=lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError(2, "No such file", "claude")))
+        assert res.usage is None
+    out = filing.run(conn, cfg, _made(conn), runner=lambda *a, **k: res, today=T4)
+    assert out["unavailable"] == answer
+    r = _newest(conn, "filing")
+    assert (r["ok"], r["claude"]) == (0, 1 if answer == "signed_out" else 0)
 
 
 def _cli(tmp_path, monkeypatch):
@@ -371,6 +442,49 @@ def test_a_naive_time_is_utc_and_an_unreadable_one_is_skipped_and_nulls_are_numb
     assert usage.summary(conn, cfg, 7, NOW)["features"][0]["feature"] == "Filing"
 
 
+def test_a_timed_out_run_is_untracked_with_an_unknown_cost(conn, cfg):
+    log_run(conn, "sync-file", 600000, ok=False, error="timeout after 600s", started_at="2026-11-20T18:00:00+00:00", usage=Usage(model="sonnet", known=False))
+    _run(conn, "sync-file", "2026-11-20T17:00:00+00:00", 0.2)
+    _run(conn, "sync-file", "2026-11-20T16:00:00+00:00", 0.1, ok=False)                         # failed with a cost: known
+    _run(conn, "ripple", "2026-11-20T16:00:00+00:00", 0.0, ok=False)                            # failed with zero tokens reported: known
+    conn.commit()
+    s = usage.summary(conn, cfg, 7, NOW)
+    rec = next(f for f in s["features"] if f["feature"] == "Recordings")
+    assert (rec["runs"], rec["failed"], rec["untracked"], rec["unknown_cost"]) == (3, 2, 1, 1)
+    assert next(f for f in s["features"] if f["feature"] == "Ripples")["unknown_cost"] == 0
+    assert s["total"]["unknown_cost"] == 1 and s["total"]["untracked"] == 1
+
+
+def test_the_first_day_of_the_window_begins_at_the_owners_midnight(conn, cfg):
+    _run(conn, "filing", "2026-11-14T08:00:00+00:00", 0.01)                                     # 00:00 on Nov 14 in Los Angeles: the window's first day
+    _run(conn, "filing", "2026-11-14T07:59:00+00:00", 0.02)                                     # 23:59 on Nov 13: outside
+    s = usage.summary(conn, cfg, 7, NOW)
+    assert s["by_day"][0]["day"] == "2026-11-14" and s["by_day"][0]["runs"] == 1
+    assert s["total"]["runs"] == 1 and s["total"]["cost_usd"] == pytest.approx(0.01)
+
+
+def test_a_30_day_window_across_the_end_of_daylight_time_has_30_days(conn, cfg):
+    _run(conn, "filing", "2026-11-02T07:30:00+00:00", 0.01)                                     # 23:30 on Nov 1, standard time
+    _run(conn, "filing", "2026-11-01T06:30:00+00:00", 0.02)                                     # 23:30 on Oct 31, daylight time
+    s = usage.summary(conn, cfg, 30, NOW)
+    days = [d["day"] for d in s["by_day"]]
+    assert len(days) == len(set(days)) == 30 and days[0] == "2026-10-22" and days[-1] == "2026-11-20"
+    per = {d["day"]: d["runs"] for d in s["by_day"]}
+    assert per["2026-11-01"] == 1 and per["2026-10-31"] == 1 and per["2026-11-02"] == 0
+
+
+def test_the_summary_reads_only_the_windows_rows(conn, cfg):
+    _run(conn, "filing", "2026-01-01T12:00:00+00:00", 0.01)
+    seen = []
+    conn.set_trace_callback(seen.append)
+    try:
+        usage.summary(conn, cfg, 7, NOW)
+    finally:
+        conn.set_trace_callback(None)
+    q = next(s for s in seen if "FROM runs" in s)
+    assert "started_at >=" in q and "2026-11-13T08:00:00+00:00" in q
+
+
 def test_a_kind_outside_the_table_is_its_own_feature(conn, cfg):
     _run(conn, "brand-new", "2026-11-20T18:00:00+00:00", 0.01)
     assert usage.summary(conn, cfg, 7, NOW)["features"][0]["feature"] == "brand-new"
@@ -391,3 +505,5 @@ def test_the_route_answers_the_summary_and_the_log_carries_tokens(client):
     assert r.json()["days"] == 30 and r.json()["total"]["runs"] == 1 and r.json()["total"]["input_tokens"] == 11
     first = client.get("/api/log").json()["runs"][0]
     assert (first["model"], first["input_tokens"], first["output_tokens"], first["claude"]) == ("claude-x", 11, 22, 1)
+    assert (first["cache_read_tokens"], first["cache_write_tokens"]) == (33, 44)
+    assert r.json()["total"]["unknown_cost"] == 0 and r.json()["features"][0]["unknown_cost"] == 0

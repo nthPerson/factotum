@@ -667,6 +667,7 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .utable tfoot td { border-top: 2px solid var(--line); border-bottom: 0; font-weight: 500; }
 .utable .bad { color: var(--crit); font-weight: 600; }
 .utable .zero, .utable .untracked { color: var(--muted); }
+.uview .ulegend { margin: 8px 0 0; }
 .uview .unote { margin-top: 10px; }
 /* On a phone the seven columns do not fit: a feature is a line, its name and cost first, the figures named after them. */
 @media (max-width: 700px) {
@@ -676,9 +677,8 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
   .utable tbody tr:last-child { border-bottom: 0; }
   .utable tfoot tr { border-top: 2px solid var(--line); border-bottom: 0; }
   .utable td, .utable tfoot td { display: inline; padding: 0; border: 0; text-align: left; color: var(--muted); }
-  .utable td:first-child { flex: 1 1 calc(100% - 92px); min-width: 0; font-weight: 500; color: var(--fg); }
+  .utable td:first-child { order: -2; flex: 1 1 calc(100% - 92px); min-width: 0; font-weight: 500; color: var(--fg); }
   .utable td.cost { order: -1; flex: 0 0 auto; margin-left: auto; text-align: right; color: var(--fg); font-weight: 500; }
-  .utable td:first-child { order: -2; }
   .utable td[data-l]::after { content: " " attr(data-l); }
   .utable td.nofail { display: none; }
 }
