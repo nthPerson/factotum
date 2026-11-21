@@ -147,3 +147,64 @@ def test_the_page_counts_the_assistant_as_claude():
         assert "=== 'connector'" not in b and "=== 'skill'" not in b, sig
     mw = js[js.index("function movedWhere"):js.index("\n  }", js.index("function movedWhere"))]
     assert "/^aloud/" in mw and "'by Review aloud'" in mw
+    for name in ("const WHO = {", "const SOURCE_NAMES = {"):                     # a batch from either never prints a raw key
+        m = js[js.index(name):js.index("};", js.index(name))]
+        assert "assistant: 'Claude, in Review aloud'" in m and "said: 'you, aloud'" in m, name
+
+
+# --- fix round 1 ----------------------------------------------------------------------------------------------
+# A batch's cause marks the tasks it changed "updated by a linked task" only when a ripple wrote it (relations.annotate);
+# a ripple still does: tests/test_stage5.py::test_review_says_what_the_linked_task_did_and_what_the_ripple_wrote and
+# tests/test_stage4_derived.py::test_changed_names_the_task_whose_batch_touched_this_one_since_last_seen pin it.
+
+def _no_linked_change(c, cfg, tid):
+    from factotum import lifecycle, relations
+    from factotum.db import get_task
+    t = relations.annotate(c, [get_task(c, tid)])[0]
+    assert t["rel"].get("changed") is None
+    assert "linked_changed" not in lifecycle.review_reasons(t, D, cfg, None)
+
+
+def test_create_on_a_card_does_not_mark_the_new_task_as_changed_by_a_linked_task(cfg, tmp_path):
+    from fastapi.testclient import TestClient
+    from factotum.api import create_app
+    app = create_app(cfg, db_path=str(tmp_path / "api.db"))
+    world(app.state.conn)
+    r = TestClient(app).post("/api/review/suggestions/4/create", json={})
+    assert r.status_code == 200, r.text
+    _no_linked_change(app.state.conn, cfg, r.json()["task_id"])
+
+
+def test_a_page_apply_through_the_tray_does_not_mark_its_task_as_changed_by_a_linked_task(cfg, tmp_path):
+    c = connect(tmp_path / "t.db")
+    init_db(c)
+    mk(c, 1, name="Book the room")
+    c.commit()
+    tray.write(c, [{"put": "1:due", "entry": {"task_id": 1, "op": "set", "fields": {"due": "2026-12-01"}, "label": "due Dec 1"}}], "page")
+    c.commit()
+    res = tray.apply(c, cfg, D, source="ui", cause={"applied_by": "page"})
+    assert res["batch_id"] and c.execute("SELECT due FROM tasks WHERE id = 1").fetchone()[0] == "2026-12-01"
+    _no_linked_change(c, cfg, 1)
+
+
+def _review_batch_adds_an_address(db, cause, source="review"):
+    c = connect(db)
+    mk(c, 40, name="Write back to the visitor")
+    c.commit()
+    batches.apply(c, [{"task_id": 40, "op": "set", "fields": {"counterpart": "eve@example.com"}}], source, D, cause=cause)
+    c.close()
+
+
+def test_an_address_from_a_review_batch_claude_staged_with_no_applier_is_not_trusted(cfg, db):
+    _review_batch_adds_an_address(db, {"staged_by": {"connector": 1}})
+    assert "eve@example.com" not in _known(db, cfg)
+
+
+def test_an_address_from_a_tray_claude_staged_and_the_owner_applied_by_his_word_is_trusted(cfg, db):
+    _review_batch_adds_an_address(db, {"applied_by": "said", "staged_by": {"connector": 1}})
+    assert "eve@example.com" in _known(db, cfg)
+
+
+def test_an_address_the_assistant_wrote_directly_is_not_trusted(cfg, db):
+    _review_batch_adds_an_address(db, None, source="assistant")
+    assert "eve@example.com" not in _known(db, cfg)
