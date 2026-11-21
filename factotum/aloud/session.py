@@ -37,8 +37,8 @@ CONFIRM_KEY = "state.review.confirm.aloud"        # the aloud context's confirm_
 QUESTION_S = review_mcp.CONFIRM_S                 # a question stands as long as its token counts (600 s)
 BY = ("voice", "typed", "tap")
 HEARD_CAP = 300
-KEEP = object()
-PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row                                   # close_turn's default: the session's question left as it is
+KEEP = object()                                   # close_turn's default: the session's question left as it is
+PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
         "sample": "This is how Review aloud will read your tasks. Keep it, mark it done, or later?"}
 
@@ -225,8 +225,12 @@ def open_turn(conn: sqlite3.Connection, session_id: int, seq: int, front: str | 
 
 def front_of(conn: sqlite3.Connection) -> str:
     """What the live pass has in front, as the page names it (`rp.drawing`): "checkpoint:<cursor>" at the checkpoint,
-    the cursor's key on an item, else the pass's state (end, empty), and "none" with no live pass. Reads only
-    (`review_pass.now`: the row as stored)."""
+    the cursor's key on an item, else the pass's state (end, empty), and "none" with no live pass. Reads only.
+
+    This is the STORED cursor (`review_pass.now`: the row as written), which may lag the View until the next pass write:
+    the item at the cursor gone (closed by a recording) or a group collapsed ("the cursor follows") are seen by `_plan`,
+    not written. `guard` therefore asks it first (cheap) and, when it differs from a turn's front, asks `seen_front`, the
+    front as the View would draw it now, which a later task supplies from the code that builds the View."""
     n = review_pass.now(conn)
     if n["pass_id"] is None:
         return "none"
@@ -237,11 +241,15 @@ def front_of(conn: sqlite3.Connection) -> str:
     return n["state"] or "none"
 
 
-def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str | None) -> None:
+def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str | None, *, seen_front=None) -> None:
     """Inside a review tool's write (right after its BEGIN IMMEDIATE, on its writer): raise Dropped unless this turn may
     still act. `ended` when the session is not live; `newer` when a later turn was opened; `pressed` when a decision or
     move route counted a press since the turn opened (`presses` is what `open_turn` answered); `moved` when `front` is
-    given and the pass has something else in front now. Reads only: never begins, commits or rolls back."""
+    given and the pass has something else in front now: first the stored front (`front_of`); when that differs and
+    `seen_front` is given (a callable of no arguments answering the front as the View would draw it now, in `front_of`'s
+    format), it is called once and the turn is dropped only when that differs too. `seen_front` is never called when the
+    stored front agrees, when `front` is None or after an earlier check dropped the turn, and what it raises propagates
+    (the caller's write rolls back). Reads only: never begins, commits or rolls back."""
     r = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
     if not r or r[0]["ended_at"] or _stale(r[0]):
         raise Dropped("ended")
@@ -250,15 +258,19 @@ def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front:
     if r[0]["presses"] != presses:
         raise Dropped("pressed")
     if front is not None and front_of(w) != front:
-        raise Dropped("moved")
+        if seen_front is None or seen_front() != front:
+            raise Dropped("moved")
 
 
 def pressed(conn: sqlite3.Connection) -> None:
     """The owner's hand on a Review control (a decision, a move, a regroup, the tray's Apply; any device): inside the
     route's own write, under the lock it holds and before its commit. With a live session: its `presses` + 1 (a turn in
     flight is then dropped by `guard`), its question cleared and the aloud confirm token deleted. With none: one indexed
-    read and nothing written. Never raises: a failure is undone to the savepoint taken here and said on stderr, so the
-    route's own work stands."""
+    read and nothing written. With no transaction open it does nothing at all (a SAVEPOINT would start one and its
+    RELEASE commit it: the hook adds no transaction of its own). Never raises: a failure is undone to the savepoint taken
+    here and said on stderr, so the route's own work stands."""
+    if not conn.in_transaction:
+        return
     try:
         r = rows(conn, PRESS_READ)
         row = r[0] if r else None
@@ -317,26 +329,33 @@ def question(conn: sqlite3.Connection, session_id: int) -> dict | None:
 
 
 def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, what: str | None = None,
-               heard: str | None = None, logprob=None, speech_ms=None, hear_ms=None, act_ms=None, question=KEEP) -> None:
+               heard: str | None = None, logprob=None, speech_ms=None, hear_ms=None, act_ms=None, question=KEEP,
+               presses: int | None = None) -> bool:
     """A turn ends. Its row is always updated, ended session or not (the record): `how`, `what`, and `heard` (at most
-    HEARD_CAP characters) and the timings where given. `question` KEEP leaves the session's question; a dict sets it
-    (`seq` and `at` filled in when missing) and None clears it, each only while the session is live and this is still
-    its newest turn (`turn_seq` == `seq`). No commit."""
+    HEARD_CAP characters) and the timings where given. `question` KEEP leaves the session's question. None clears it
+    while the session is live and this is still its newest turn (`turn_seq` == `seq`). A dict is stored (`seq` and
+    `at` filled in when missing) only while the session is live, `turn_seq` == `seq` and, when `presses` is given (what
+    `open_turn` answered), no press has been counted since: a tap that cleared the question while the turn was asking
+    must not see it come back. A dict not stored deletes the CONFIRM_KEY row in the same write (its token must not
+    outlive the question) and the answer is False; otherwise True (stored, or nothing to store). No commit."""
     begin_write(w)
     w.execute("UPDATE aloud_turns SET how = ?, what = ?, heard = COALESCE(?, heard), logprob = COALESCE(?, logprob), "
               "speech_ms = COALESCE(?, speech_ms), hear_ms = COALESCE(?, hear_ms), act_ms = COALESCE(?, act_ms) "
               "WHERE session_id = ? AND seq = ?",
               (how, what, None if heard is None else str(heard)[:HEARD_CAP], logprob, speech_ms, hear_ms, act_ms, session_id, seq))
     if question is KEEP:
-        return
+        return True
     r = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
-    if not r or r[0]["ended_at"] or _stale(r[0]) or r[0]["turn_seq"] != seq:
-        return
+    newest = bool(r) and not r[0]["ended_at"] and not _stale(r[0]) and r[0]["turn_seq"] == seq
     if question is None:
-        value = None
-    else:
-        q = dict(question)
-        q.setdefault("seq", seq)
-        q.setdefault("at", now_iso())
-        value = json.dumps(q)
-    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (value, session_id))
+        if newest:
+            w.execute("UPDATE aloud_sessions SET question_json = NULL WHERE id = ?", (session_id,))
+        return True
+    if not newest or (presses is not None and r[0]["presses"] != presses):
+        w.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+        return False
+    q = dict(question)
+    q.setdefault("seq", seq)
+    q.setdefault("at", now_iso())
+    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), session_id))
+    return True

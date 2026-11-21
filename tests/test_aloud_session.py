@@ -725,3 +725,132 @@ def test_a_failing_hook_never_fails_the_route(cfg, tmp_path, monkeypatch):
     r = client.post("/api/tray/apply", json={"seen_rev": tray.rev(c)})
     assert r.status_code == 200 and r.json()["batch_id"] and tray.read(c)["entries"] == []
     assert _row(c, sid)["presses"] == 0 and S.question(c, sid) is not None
+
+
+# --- fix round 1: a question after a press, the View's front, a press with no transaction ----------------------------
+
+def test_a_question_after_a_press_is_not_stored_and_its_token_goes(conn, tmp_path):
+    """The reviewer's order: the review tool asks (its token row written) and commits; the owner taps on another
+    connection; then close_turn with the press count open_turn gave stores nothing and deletes the token."""
+    sid = _live(conn)
+    n = _open(conn, sid, 1)["presses"]
+    set_setting(conn, S.CONFIRM_KEY, {"token": "tok", "what": "decide"})
+    conn.commit()
+    _press(connect(tmp_path / "t.db"))
+    assert S.close_turn(conn, sid, 1, how="asked", what="done", heard="done", question=dict(QUESTION), presses=n) is False
+    conn.commit()
+    assert S.question(conn, sid) is None and _row(conn, sid)["question_json"] is None
+    assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0
+    t = _turns(conn, sid)[0]
+    assert (t["how"], t["what"], t["heard"]) == ("asked", "done", "done")
+
+
+def test_a_question_with_no_press_between_is_stored(conn):
+    sid = _live(conn)
+    n = _open(conn, sid, 1)["presses"]
+    set_setting(conn, S.CONFIRM_KEY, {"token": "tok", "what": "decide"})
+    assert S.close_turn(conn, sid, 1, how="asked", what="done", question=dict(QUESTION), presses=n) is True
+    conn.commit()
+    assert S.question(conn, sid)["token"] == "tok"
+    assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 1
+
+
+def test_close_turn_without_presses_keeps_the_old_rule(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    _press(conn)
+    assert S.close_turn(conn, sid, 1, how="asked", what="done", question=dict(QUESTION)) is True     # presses=None
+    conn.commit()
+    assert S.question(conn, sid) is not None
+    assert S.close_turn(conn, sid, 1, how="answered", what="no", question=None) is True
+    assert S.close_turn(conn, sid, 1, how="noise") is True
+    conn.commit()
+    assert S.question(conn, sid) is None
+
+
+@pytest.mark.parametrize("why", ["newer", "ended"])
+def test_a_question_not_stored_for_another_reason_takes_its_token_too(conn, why):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    if why == "newer":
+        _open(conn, sid, 2)
+    else:
+        S.stop(conn, sid, "stopped")
+        conn.commit()
+    set_setting(conn, S.CONFIRM_KEY, {"token": "tok"})
+    conn.commit()
+    assert S.close_turn(conn, sid, 1, how="asked", what="done", question=dict(QUESTION), presses=0) is False
+    conn.commit()
+    assert _row(conn, sid)["question_json"] is None
+    assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0
+
+
+def _stored_front(conn, world, cfg, key):
+    """The pass row's cursor set directly: the stored front lags the View (an item gone, a group collapsed)."""
+    conn.execute("UPDATE review_passes SET cursor_key = ?, state = 'item' WHERE id = ?", (key, world["id"]))
+    conn.commit()
+
+
+def test_the_guard_asks_the_views_front_when_the_stored_one_differs(conn, cfg, world):
+    sid = _live(conn)
+    _open(conn, sid, 1, front="t:2")
+    _stored_front(conn, world, cfg, "t:1")
+    calls = []
+
+    def view_says(f):
+        def seen():
+            calls.append(f)
+            return f
+        return seen
+    begin_write(conn)
+    S.guard(conn, sid, 1, 0, "t:2", seen_front=view_says("t:2"))
+    assert calls == ["t:2"] and conn.in_transaction
+    conn.rollback()
+    calls.clear()
+    begin_write(conn)
+    with pytest.raises(S.Dropped) as e:
+        S.guard(conn, sid, 1, 0, "t:2", seen_front=view_says("t:3"))
+    conn.rollback()
+    assert e.value.why == "moved" and calls == ["t:3"]
+    assert _dropped(conn, sid, 1, 0, "t:2") == "moved"                      # no seen_front: as before
+
+
+def test_the_views_front_is_not_asked_when_it_need_not_be(conn, cfg, world):
+    sid = _live(conn)
+    _open(conn, sid, 1, front="t:1")
+    called = []
+
+    def seen():
+        called.append(1)
+        return "t:9"
+    begin_write(conn)
+    S.guard(conn, sid, 1, 0, "t:1", seen_front=seen)                         # the stored front agrees
+    S.guard(conn, sid, 1, 0, None, seen_front=seen)                          # no front given
+    with pytest.raises(S.Dropped) as e:
+        S.guard(conn, sid, 1, 1, "t:2", seen_front=seen)                     # an earlier check drops it
+    conn.rollback()
+    assert e.value.why == "pressed" and called == []
+
+
+def test_a_views_front_that_raises_propagates(conn, cfg, world):
+    sid = _live(conn)
+    _open(conn, sid, 1, front="t:2")
+
+    def seen():
+        raise RuntimeError("view broke")
+    begin_write(conn)
+    with pytest.raises(RuntimeError, match="view broke"):
+        S.guard(conn, sid, 1, 0, "t:2", seen_front=seen)
+    assert conn.in_transaction
+    conn.rollback()
+
+
+def test_pressed_with_no_transaction_open_writes_nothing(conn):
+    sid = _live(conn)
+    set_setting(conn, S.CONFIRM_KEY, {"token": "tok"})
+    conn.commit()
+    assert not conn.in_transaction
+    S.pressed(conn)
+    assert not conn.in_transaction
+    assert _row(conn, sid)["presses"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 1
