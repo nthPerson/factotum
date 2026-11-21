@@ -210,19 +210,22 @@ class AloudStartBody(BaseModel):
     device: str | None = None            # the bare device label ("Chrome on Linux", "iPhone")
 
 
+ALOUD_SID = Field(ge=1, lt=2 ** 63)     # a session's id: SQLite's integer range, else 422 like any bad body
+
+
 class AloudStopBody(BaseModel):
-    session_id: int
+    session_id: int = ALOUD_SID
     why: str                             # stopped | left | closed (aloud.session.PAGE_WHY)
 
 
 class AloudSpeakBody(BaseModel):
-    session_id: int
+    session_id: int = ALOUD_SID
     key: str | None = None               # an item of the live pass
     say: str | None = None               # or a fixed sentence's name (aloud.session.SAID)
 
 
 class AloudSaidBody(BaseModel):
-    session_id: int
+    session_id: int = ALOUD_SID
     key: str
 
 
@@ -896,11 +899,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 v = app.state.voice = speech.voice_for(eff_cfg())
             return v
 
+    def _worker_failed(e: Exception) -> bool:
+        """The reading voice itself failed (it could not start, hung or died), not one request it refused."""
+        return isinstance(e, speech.SpeechError) and not isinstance(e, speech.Refused)
+
     def _clips() -> aloud_clips.Clips:
         with aloud_lock:
             c = getattr(app.state, "clips", None)
             if c is None:
-                c = app.state.clips = aloud_clips.Clips(lambda text, name: _voice().speak(text, name))
+                c = app.state.clips = aloud_clips.Clips(lambda text, name: _voice().speak(text, name), is_fatal=_worker_failed)
             return c
 
     def _aloud_job(fn) -> None:
@@ -968,7 +975,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 raise
             conn.commit()
             nothing_live = aloud_session.live(conn) is None
-        v = getattr(app.state, "voice", None)
+        v, c = getattr(app.state, "voice", None), getattr(app.state, "clips", None)
+        if nothing_live and c is not None:
+            c.clear_queue()                          # clips made ahead would start the worker again after the stop
         if nothing_live and v is not None:
             _aloud_job(v.stop)
         return {"ended": ended}
@@ -1007,16 +1016,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def aloud_audio(clip_id: str):
         """One clip's WAV once it is made (waits up to 30 s; never under a lock of the API's). 404 an id the store does
         not hold, 503 {detail} when it could not be made or was not made in time."""
+        def no(status: int, words: str) -> JSONResponse:
+            return JSONResponse({"detail": words}, status_code=status, headers={"Cache-Control": "no-store"})
         if not re.fullmatch(r"[0-9a-f]{24}", clip_id):
-            return JSONResponse({"detail": "no such clip"}, status_code=404)
+            return no(404, "no such clip")
         try:
             wav = _clips().get(clip_id, CLIP_WAIT_S)
         except KeyError:
-            return JSONResponse({"detail": "no such clip"}, status_code=404)
+            return no(404, "no such clip")
         except aloud_clips.ClipFailed as e:
-            return JSONResponse({"detail": str(e)}, status_code=503)
+            return no(503, str(e))
         except TimeoutError:
-            return JSONResponse({"detail": f"The reading voice did not make this sentence in {CLIP_WAIT_S:g} s."}, status_code=503)
+            return no(503, f"The reading voice did not make this sentence in {CLIP_WAIT_S:g} s.")
         return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/aloud/said")

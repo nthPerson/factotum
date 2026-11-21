@@ -54,6 +54,19 @@ def test_parts_are_speakable_and_in_order():
     assert all("@" not in t and "http" not in t and 0 < len(t) <= 600 for _, t in ps)
 
 
+def test_a_long_say_keeps_its_tail():
+    """Fix round 1: `speakable` runs with a wide cap before `sentences` splits, so a whole `say` over 600 characters is
+    said to its end, each piece at most 600."""
+    ss = [f"Sentence {w} " + " ".join([w] * 29) + "." for w in ("alpha", "bravo", "charlie", "delta", "echo")]
+    say = " ".join(ss)
+    assert 900 < len(say) < 1000
+    ps = K.parts({"spoken": {"say": say, "basis": "", "question": "Keep it?"}})
+    says = [t for p, t in ps if p == "say"]
+    assert len(says) == 5 and all(len(t) <= 600 for t in says)
+    assert "echo echo" in " ".join(says) and says[-1].startswith("Sentence echo")
+    assert ps[-1] == ("question", "Keep it?")
+
+
 def test_empty_parts_are_left_out():
     assert K.parts(None) == [] and K.parts({}) == []
     assert K.parts({"spoken": {"say": "Keep this.", "basis": "", "question": ""}}) == [("say", "Keep this.")]
@@ -125,6 +138,71 @@ def test_get_waits_with_its_own_deadline_and_knows_no_stranger():
         c.get("0" * 24, 0.2)
     go.set()
     assert c.get(a, 5) == b"RIFF"
+
+
+class Fatal(Exception):
+    pass
+
+
+def test_a_fatal_failure_fails_the_queue_and_the_next_request_is_made_at_once():
+    """Fix round 1: the reviewer's probe. Five clips queued over a make that fails after 0.5 s as the worker would; once
+    the first fails with a fatal error the other four fail with it at once, and a sixth asked for when the worker
+    works again is made within a second."""
+    broken, calls = [True], []
+
+    def make(t, v):
+        calls.append(t)
+        if broken[0]:
+            time.sleep(0.5)
+            raise Fatal("the reading voice took longer than 0.5 s")
+        return b"RIFF" + t.encode()
+    c = K.Clips(make, is_fatal=lambda e: isinstance(e, Fatal))
+    ids = c.request([f"Clip {i}." for i in range(5)], "af_heart")
+    t = time.monotonic()
+    for i in ids:
+        with pytest.raises(K.ClipFailed, match="took longer than 0.5 s"):
+            c.get(i, 5)
+    assert time.monotonic() - t < 1.5 and calls == ["Clip 0."]
+    broken[0] = False
+    (six,) = c.request(["Clip 5."], "af_heart")
+    assert c.get(six, 1.0) == b"RIFFClip 5."
+    assert c.request(["Clip 1."], "af_heart") == ids[1:2] and c.get(ids[1], 1.0) == b"RIFFClip 1."   # made again on request
+
+
+def test_a_refused_clip_fails_alone():
+    calls = []
+
+    def make(t, v):
+        calls.append(t)
+        if t == "Bad.":
+            raise ValueError("unknown voice")
+        return b"RIFF"
+    c = K.Clips(make, is_fatal=lambda e: isinstance(e, Fatal))
+    a, b = c.request(["Bad.", "Good."], "af_heart")
+    with pytest.raises(K.ClipFailed):
+        c.get(a, 5)
+    assert c.get(b, 5) == b"RIFF" and calls == ["Bad.", "Good."]
+
+
+def test_clear_queue_drops_what_is_only_queued():
+    go, calls = threading.Event(), []
+
+    def make(t, v):
+        calls.append(t)
+        go.wait(5)
+        return b"RIFF"
+    c = K.Clips(make)
+    a, b, d = c.request(["One.", "Two.", "Three."], "af_heart")
+    assert _until(lambda: calls == ["One."])
+    c.clear_queue()
+    with pytest.raises((KeyError, K.ClipFailed)):
+        c.get(b, 0.5)
+    go.set()
+    assert c.get(a, 5) == b"RIFF"                                 # the one being made is not failed
+    assert c.drain(5) and calls == ["One."]
+    with pytest.raises(KeyError):
+        c.get(d, 0.1)
+    assert c.request(["Two."], "af_heart") == [b] and c.get(b, 5) == b"RIFF"
 
 
 def test_the_store_keeps_the_newest_cap_clips():
@@ -259,9 +337,9 @@ def test_the_routes_refuse_what_they_cannot_do(client, monkeypatch):
     assert r.status_code == 400 and S.live(client.app.state.conn)["id"] == sid and _free(client)
     r = client.post("/api/aloud/speak", json={"session_id": 999, "key": "t:1"})
     assert r.status_code == 409 and r.json()["why"] == "unknown" and r.json()["live"]["id"] == sid and _free(client)
-    for path in ("abc", "0" * 23, "G" * 24, "0" * 25):
-        assert client.get(f"/api/aloud/audio/{path}").status_code == 404
-    assert client.get("/api/aloud/audio/" + "0" * 24).status_code == 404
+    for path in ("abc", "0" * 23, "G" * 24, "0" * 25, "0" * 24):
+        a = client.get(f"/api/aloud/audio/{path}")
+        assert a.status_code == 404 and a.headers["cache-control"] == "no-store", path
 
 
 def test_a_second_start_takes_over_and_the_first_page_learns_it(client, monkeypatch):
@@ -296,8 +374,9 @@ def test_a_clip_that_cannot_be_made_is_503_and_an_unknown_one_404(client, monkey
     assert st["voice"] == "zz_none"
     c = client.post("/api/aloud/speak", json={"session_id": st["session"]["id"], "key": v["cursor_key"]}).json()["clips"][0]
     a = client.get(f"/api/aloud/audio/{c['id']}")
-    assert a.status_code == 503 and "zz_none" in a.json()["detail"]
-    assert client.get("/api/aloud/audio/abc").status_code == 404
+    assert a.status_code == 503 and "zz_none" in a.json()["detail"] and a.headers["cache-control"] == "no-store"
+    a = client.get("/api/aloud/audio/abc")
+    assert a.status_code == 404 and a.headers["cache-control"] == "no-store"
     got = client.get("/api/aloud").json()
     assert got["ready"] is True and got["why"] is None              # one unknown voice is not "speech is not ready"
 
@@ -309,10 +388,53 @@ def test_a_hung_worker_answers_503_in_time(client, monkeypatch, made):
     (c,) = client.post("/api/aloud/speak", json={"session_id": sid, "say": "paused"}).json()["clips"]
     t = time.monotonic()
     a = client.get(f"/api/aloud/audio/{c['id']}")
-    assert a.status_code == 503 and time.monotonic() - t < 4
+    assert a.status_code == 503 and time.monotonic() - t < 4 and a.headers["cache-control"] == "no-store"
     assert a.json()["detail"] == "the reading voice took longer than 0.5 s"
     assert client.app.state.voice.running is False                 # the hung worker was killed: the next call starts a fresh one
     assert client.get("/api/aloud").json()["why"] == "the reading voice took longer than 0.5 s"
+
+
+def test_after_a_hung_worker_the_queue_fails_and_a_fresh_worker_answers_at_once(client, monkeypatch, made):
+    """Fix round 1: every clip queued behind the one that hung fails with it, and the next request starts a fresh worker
+    (here the silent one) instead of waiting behind a timeout per queued clip."""
+    v = _on(client, monkeypatch)
+    client.app.state.voice = made([sys.executable, "-c", HUNG], call_timeout_s=0.5)
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    cl = client.post("/api/aloud/speak", json={"session_id": sid, "key": v["cursor_key"]}).json()["clips"]
+    assert len(cl) >= 2
+    first = client.get(f"/api/aloud/audio/{cl[0]['id']}")
+    assert first.status_code == 503 and first.json()["detail"] == "the reading voice took longer than 0.5 s"
+    t = time.monotonic()
+    for c in cl[1:]:
+        a = client.get(f"/api/aloud/audio/{c['id']}")
+        assert a.status_code == 503 and a.json()["detail"] == "the reading voice took longer than 0.5 s"
+    assert time.monotonic() - t < 0.5                               # failed already, not each after its own timeout
+    client.app.state.voice = made()
+    t = time.monotonic()
+    (c,) = client.post("/api/aloud/speak", json={"session_id": sid, "say": "paused"}).json()["clips"]
+    a = client.get(f"/api/aloud/audio/{c['id']}")
+    assert a.status_code == 200 and a.content.startswith(b"RIFF") and time.monotonic() - t < 3
+
+
+def test_a_stop_drops_the_clips_queued_ahead(client, monkeypatch):
+    v = _on(client, monkeypatch)
+    go, calls = threading.Event(), []
+    client.app.state.clips = K.Clips(lambda t, vo: calls.append(t) or go.wait(5) and b"RIFF")
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    cl = client.post("/api/aloud/speak", json={"session_id": sid, "key": v["cursor_key"]}).json()["clips"]
+    assert len(cl) >= 2 and _until(lambda: len(calls) == 1)
+    assert client.post("/api/aloud/stop", json={"session_id": sid, "why": "stopped"}).json() == {"ended": True}
+    go.set()
+    assert client.app.state.clips.drain(5) and len(calls) == 1      # nothing queued is made after the stop
+
+
+def test_a_session_id_out_of_range_is_a_bad_body(client, monkeypatch):
+    _on(client, monkeypatch)
+    for path, body in (("speak", {"say": "paused"}), ("said", {"key": "t:1"}), ("stop", {"why": "stopped"})):
+        for sid in (2 ** 63, 0, -1):
+            r = client.post(f"/api/aloud/{path}", json=dict(body, session_id=sid))
+            assert r.status_code in (400, 422), (path, sid, r.status_code)
+    assert _free(client)
 
 
 def test_voices_and_the_sample_need_no_session(client, monkeypatch):

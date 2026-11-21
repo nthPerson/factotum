@@ -6,7 +6,9 @@ one voice one clip, made once and kept in memory.
 comes after one sentence is made, not the whole item. A clip's id is the hash of the voice and the text, so one sentence
 in one voice is made once and the next item's clips, asked for ahead, are found by the same id. `Clips` keeps the newest
 `cap` in memory for the process's life (a clip of 15 s is about 0.7 MB) and makes them one at a time, in request order,
-on one daemon thread; a failed clip is made again when it is requested again. Nothing here touches the database."""
+on one daemon thread; a failed clip is made again when it is requested again. A failure `is_fatal` says is the reading
+voice's own (it hung, died, could not start) fails every clip still queued with the same sentence, so the next request
+starts a fresh worker at once instead of waiting a timeout per queued clip. Nothing here touches the database."""
 from __future__ import annotations
 
 import collections
@@ -23,6 +25,7 @@ ABBREV = ("dr.", "mr.", "mrs.", "ms.", "st.", "e.g.", "i.e.", "vs.")
 _QUOTED = re.compile(r"“[^“”]*”")        # a quotation, its close found; an open “ with no close quotes nothing
 _CLOSERS = "”\""
 _IDLE_S = 1.0                            # the making thread waits this long for more before it ends
+DROPPED = "Review aloud stopped before this sentence was made."
 
 
 def _cut(piece: str) -> str:
@@ -74,11 +77,12 @@ def sentences(text: str) -> list[str]:
 
 def parts(entry: dict | None) -> list[tuple[str, str]]:
     """[(part, text)] in the order they are said: `say`'s sentences, `basis`'s, then `question` whole. Each text has been
-    through `speakable` and is at most MAX_CHARS; an empty part is left out."""
+    through `speakable` and is at most MAX_CHARS; an empty part is left out. `say` and `basis` are cleaned with a wide cap
+    (4 × MAX_CHARS) before they are split, so a long one is said to its end in pieces, not cut at MAX_CHARS."""
     sp = (entry or {}).get("spoken") or {}
     out: list[tuple[str, str]] = []
     for part in ("say", "basis"):
-        out += [(part, s) for s in sentences(speakable(sp.get(part) or "", MAX_CHARS))]
+        out += [(part, s) for s in sentences(speakable(sp.get(part) or "", 4 * MAX_CHARS))]
     q = speakable(sp.get("question") or "", MAX_CHARS)
     if q:
         out.append(("question", q))
@@ -95,10 +99,13 @@ class ClipFailed(Exception):
 
 class Clips:
     """Clips in memory, made one at a time in request order by one daemon thread. `make(text, voice) -> WAV bytes` may
-    take as long as the reading voice's own deadline; `get` waits with a deadline of its own. Safe from several threads."""
+    take as long as the reading voice's own deadline; `get` waits with a deadline of its own. `is_fatal(error)` is true for
+    an error that is the maker's own failure rather than this clip's: it fails every clip still queued. Safe from several
+    threads."""
 
-    def __init__(self, make: Callable[[str, str], bytes], cap: int = 64):
+    def __init__(self, make: Callable[[str, str], bytes], cap: int = 64, is_fatal: Callable[[Exception], bool] | None = None):
         self._make = make
+        self._is_fatal = is_fatal
         self.cap = max(int(cap), 1)
         self._cond = threading.Condition()
         self._clips: collections.OrderedDict[str, dict] = collections.OrderedDict()   # oldest first
@@ -141,6 +148,18 @@ class Clips:
                 raise ClipFailed(c["error"])
             return c["wav"]
 
+    def clear_queue(self) -> None:
+        """Drop every clip that is only queued (Review aloud stopped): it leaves the store and a get waiting on it fails
+        with DROPPED; the one being made is made and kept."""
+        with self._cond:
+            while self._queue:
+                cid = self._queue.popleft()
+                c = self._clips.get(cid)
+                if c is not None and c["state"] == "queued":
+                    del self._clips[cid]
+                    c.update(state="failed", error=DROPPED)
+            self._cond.notify_all()
+
     def drain(self, timeout_s: float = 30.0) -> bool:
         """Wait until nothing is queued or being made: True, or False when `timeout_s` passed first."""
         deadline = time.monotonic() + timeout_s
@@ -178,13 +197,20 @@ class Clips:
                 if c is None or c["state"] != "queued":
                     continue
                 c["state"] = "making"
+            fatal = False
             try:
                 wav, err = self._make(c["text"], c["voice"]), None
                 if not wav:
                     wav, err = None, "the reading voice answered without a sound"
             except Exception as e:                      # the reading voice's sentence, or whatever went wrong
                 wav, err = None, str(e) or type(e).__name__
+                fatal = bool(self._is_fatal and self._is_fatal(e))
             with self._cond:
                 c.update(state="ready" if err is None else "failed", wav=wav, error=err)
+                if fatal:                               # the maker itself failed: what waits behind fails with it
+                    while self._queue:
+                        q = self._clips.get(self._queue.popleft())
+                        if q is not None and q["state"] == "queued":
+                            q.update(state="failed", error=err)
                 self._trim()
                 self._cond.notify_all()
