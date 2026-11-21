@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import re
 import sqlite3
 import time
@@ -675,14 +676,41 @@ def of_item(k: str, e: dict, m: dict, key) -> bool:
     return k == n or k.startswith(n + ":") or e.get("task_id") == tid or f.get("other") == tid or f.get("into") == tid
 
 
+def group_ids(conn, front) -> list[int]:
+    """The task ids of the group `front` names, as the live pass holds them (`review_pass_items.members_json`); [] for any other
+    front, no live pass or unreadable members. The one reading of "a member of the group in front" (the aloud server's front
+    check, the claim check's tray read). Reads only."""
+    if not (isinstance(front, str) and front.startswith("g:")):
+        return []
+    p = review_pass.live(conn)
+    r = conn.execute("SELECT members_json FROM review_pass_items WHERE pass_id = ? AND key = ?", (p["id"], front)).fetchone() if p else None
+    try:
+        ids = json.loads(r[0] or "[]") if r else []
+    except ValueError:
+        return []
+    return [i for i in ids if type(i) is int] if isinstance(ids, list) else []
+
+
+def front_keys(conn, front) -> list[str]:
+    """The item keys "the item in front" stands for: the front itself and, for a group, each member's `t:<id>` (`group_ids`).
+    A tray row is on the item in front when `of_item` takes it for one of them. Reads only."""
+    return ([front] if _item_key(front) else []) + [f"t:{i}" for i in group_ids(conn, front)]
+
+
 def _claude_here(w, key: str, session_id: int) -> list:
     """The rows Claude staged on `key` as the newest answer (A9, Ruling 27): origin `assistant`, of that item, above the
-    newest row that decides anything, and only after a Claude turn of this session on that item. Reads only."""
+    newest row that decides anything, and only after a Claude turn of this session on that item; and only while the tray's
+    newest write is Claude's (one of those rows carries the tray's current revision: M4, Ruling 27 in full). Once anything
+    was written to the tray after them (a row put, changed or deleted by anyone), [] and "undo" is the old one. Reads only."""
     if w.execute("SELECT 1 FROM aloud_turns WHERE session_id = ? AND how = 'claude' AND front = ? LIMIT 1", (session_id, key)).fetchone() is None:
         return []
-    rows = tray.read(w)["entries"]
+    snap = tray.read(w)
+    rows = snap["entries"]
     newest = max([int(m.get("rev") or 0) for _, _, m in rows if m.get("decides")] or [0])
-    return [(k, e, m) for k, e, m in rows if m.get("origin") == "assistant" and int(m.get("rev") or 0) > newest and of_item(k, e, m, key)]
+    mine = [(k, e, m) for k, e, m in rows if m.get("origin") == "assistant" and int(m.get("rev") or 0) > newest and of_item(k, e, m, key)]
+    if not mine or max(int(m.get("rev") or 0) for _, _, m in mine) != int(snap["rev"]):
+        return []
+    return mine
 
 
 def _undo_claude(ctx, out: _Out, key: str, front, *, scope, session_id: int) -> bool:

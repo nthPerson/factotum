@@ -1079,21 +1079,26 @@ goes to Claude too, for two minutes.
 **What Claude can do.** Look in your mail, calendar, Slack and Discord messages, recordings and tasks (it has no web search), and report what it
 finds. On the item in front it can change the name, the text, why now, the project, the effort, whether the date is firm, the due date, add a
 note, set a reminder, and decide it (keep, done, drop, later), taking its own question to you first when the decision looks risky. It acts only on
-the item in front. It cannot apply anything, send or draft mail, link or merge tasks, pin, or change another task; ask it and it says so.
+the item in front. It cannot apply anything, send or draft mail, link or merge tasks, pin, or change another task; ask it and it says so. A mail
+lookup needs this instance to reach Mailbird (its address and token in `.env`, section 3); where it cannot, Claude says that the mail could not be read.
 
 **Changes are staged, never applied.** What Claude changes goes into the tray as a staged change, like your own taps, and Factotum (not Claude)
 reads back what was staged ("Staged: a reminder Friday, and a note added."), what it took back ("Taken back: its date left as it was.") and
 what of yours it replaced ("That replaces what you had staged: its name."). Factotum decides what was staged from the tray itself, never from
-what Claude or a tool says. If Claude says something happened that did not, the sentence is dropped or followed by "Nothing was staged."; Claude
-may not speak in Factotum's words ("Staged…", "Taken back…"), so what you hear in them is always Factotum's account. Only you apply: say "apply"
+what Claude or a tool says. If Claude says something happened that did not, the sentence is dropped or followed by "Nothing new was staged.";
+when Claude describes a change already staged on the item ("…with a change to Monday staged."), you hear it and then "Nothing new was staged.",
+which means only that this answer staged nothing more. Claude may not open a sentence in Factotum's words ("Taken back…", "Nothing new was
+staged"), so what you hear in them is always Factotum's account. Only you apply: say "apply"
 and answer yes, or tap Apply. Saying "undo" right after Claude staged something on the item takes back what Claude staged there; say it again to
-take back your decision before. Take back, Undo and History work as for any change. Your own Apply is by hand: it is not counted against the
+take back your decision before (once anything else was put in the tray after Claude's change, "undo" takes back your decision as before; a staged
+change of yours that Claude's replaced does not come back). Take back, Undo and History work as for any change. Your own Apply is by hand: it is not counted against the
 hourly limit on direct writes.
 
 **A tap stops it.** Any press on a Review control while Claude is thinking or reading its answer stops the reading at once and lets that
 answer go; so do Pause and leaving the page, and your next sentence is taken at once (the page tells Factotum to let the old answer go). The
 bar says **Answering** while Claude's answer is read, and "No reply came in time." if none came. A line typed while Claude answers waits in the box
-("Wait for the reply."). Claude's words also appear in the card's conversation, marked "Said aloud", so you can read what you did not hear.
+("Wait for the reply."). Claude's words also appear in the card's conversation, marked "Said aloud", so you can read what you did not hear; an
+answer you let go ends there with "Let go before it was answered.".
 
 **What it costs.** About 5 cents for a session's first sentence (the process starts and loads its tools) and half a cent to 2 cents for each
 later one, measured on 2026-11-21 at API prices; on a subscription that is not a bill. So the session's $1.00 limit (`claude.budgets_usd.aloud_turn`)

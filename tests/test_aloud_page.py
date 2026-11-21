@@ -2532,6 +2532,60 @@ console.log(JSON.stringify(out));""")
     assert r == {"held": True, "uncounted": True, "cleared": None, "failed": True, "bound": True, "counted": False, "paused": True, "ended": None}
 
 
+def test_released_rides_on_a_typed_say_and_a_tapped_answer_and_is_set_by_a_hidden_page():
+    """F5 (final round): `released` rides on every kind of say (a typed line, a tapped Yes / No, not only a voice clip), and the
+    pause that comes from the page being hidden sets it as Pause does."""
+    r = _run(DEFER + LISTEN + CLAUDE + NOISE_SAY + ASKED + """
+await listening('t:1');
+const out = {};
+const gap = () => sleep(ALOUD_EAR.echoTailMs + 40);
+// a reply let go by an uncounted press; the next say is a typed line
+sayAnswer = handed; await utter();
+const s1 = says().slice(-1)[0].seq;
+aloudPress({ type: 'pointerdown', target: optEl('list') }); await settle();
+sayAnswer = noise;
+aloud.typeOpen = true; draft.aloudType = 'and the other one'; typedBox.value = draft.aloudType;
+await aloudTypedSend(); await settle();
+let b = says().slice(-1)[0];
+out.typed = { text: b.text, released: b.released === s1 }; out.cleared1 = aloud.released;
+// a reply let go by an uncounted press; the next say is a tapped No on the question the bar shows
+await gap(); sayAnswer = handed; await utter();
+const s2 = says().slice(-1)[0].seq;
+aloudPress({ type: 'pointerdown', target: optEl('list') }); await settle();
+aloud.question = asked;
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no', heard: null }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+aloudAnswerTap(false); await settle();
+b = says().slice(-1)[0];
+out.tapped = { answer: b.answer, released: b.released === s2 }; out.cleared2 = aloud.released;
+// a reply running when the page is hidden
+await gap(); sayAnswer = handed; await utter();
+const s3 = says().slice(-1)[0].seq;
+document.hidden = true; aloudHidden(true);
+out.hidden = { state: aloud.state, released: aloud.released === s3 };
+console.log(JSON.stringify(out));""")
+    assert r == {"typed": {"text": "and the other one", "released": True}, "cleared1": None,
+                 "tapped": {"answer": "no", "released": True}, "cleared2": None, "hidden": {"state": "paused", "released": True}}
+
+
+def test_the_wait_hint_is_set_only_while_the_typed_row_is_open():
+    """F5 (final round): a typed Enter held while the row is closed sets no hint, so opening the row later in the same reply
+    shows none; one held while it is open shows "Wait for the reply."."""
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+const hint = { hidden: true, textContent: '' };
+const get = document.getElementById; document.getElementById = id => id === 'aloud-hint' ? hint : get(id);
+sayAnswer = handed; await utter();
+aloud.typeOpen = false; draft.aloudType = 'and the other one';
+await aloudTypedSend(); aloudBar();
+const out = { closed: aloud.waitHint };
+aloudType(true);
+out.opened = { hidden: hint.hidden, wait: aloud.waitHint };
+await aloudTypedSend(); aloudBar();
+out.open = { hidden: hint.hidden, text: hint.textContent, wait: aloud.waitHint };
+console.log(JSON.stringify(out));""")
+    assert r == {"closed": False, "opened": {"hidden": True, "wait": False}, "open": {"hidden": False, "text": "Wait for the reply.", "wait": True}}
+
+
 def test_each_reply_sentences_clip_is_fetched_as_soon_as_it_comes():
     """B6: the third sentence's clip is fetched when the poll brings it, not when the one before it ends."""
     r = _run(DEFER + LISTEN + CLAUDE + """

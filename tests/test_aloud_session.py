@@ -969,23 +969,40 @@ def test_opening_a_claude_turn_clears_what_was_asked(conn):
     assert S.asked_on(conn, sid) is None
 
 
+def _set_nonce(c, sid, nonce):
+    c.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ?", (nonce, sid))
+    c.commit()
+
+
 def test_the_assistant_guard(conn, cfg, world, tmp_path):
     sid = _live(conn)
+    _set_nonce(conn, sid, "n1")
+    n = {"nonce": "n1"}
     _open(conn, sid, 1, front="t:1")
-    assert _assist(conn, sid, front_bound=True) == "closed"                       # none open
+    assert _assist(conn, sid, front_bound=True, **n) == "closed"                  # none open
     _open_claude(conn, sid, 1, presses=0, front="t:1")
-    assert _assist(conn, sid, front_bound=True) is None
+    assert _assist(conn, sid, front_bound=True, **n) is None
     _open(conn, sid, 2, front="t:1")                                              # a newer turn
-    assert _assist(conn, sid, front_bound=False) == "newer"
+    assert _assist(conn, sid, front_bound=False, **n) == "newer"
     _open_claude(conn, sid, 2, presses=0, front="t:1")
     other = connect(tmp_path / "t.db")
     _press(other)
-    assert _assist(conn, sid, front_bound=False) == "pressed"
+    assert _assist(conn, sid, front_bound=False, **n) == "pressed"
     _open(conn, sid, 3, front="t:A")
     _open_claude(conn, sid, 3, presses=1, front="t:A")                            # the pass holds t:1, the turn was about t:A
-    assert _assist(conn, sid, front_bound=True) == "moved"
-    assert _assist(conn, sid, front_bound=False) is None
-    assert _assist(conn, sid, front_bound=True, seen_front=lambda: "t:A") is None
+    assert _assist(conn, sid, front_bound=True, **n) == "moved"
+    assert _assist(conn, sid, front_bound=False, **n) is None
+    assert _assist(conn, sid, front_bound=True, seen_front=lambda: "t:A", **n) is None
+
+
+@pytest.mark.parametrize("row, mine", [(None, None), ("", ""), (None, "n1"), ("n1", None), ("n1", ""), ("", "n1"), ("n1", "n2")])
+def test_the_assistant_guard_refuses_a_missing_or_empty_nonce_on_either_side(conn, row, mine):
+    """M2 (final round): a NULL or empty nonce on the row or in the child is refused, even when both are missing."""
+    sid = _live(conn)
+    _set_nonce(conn, sid, row)
+    _open(conn, sid, 1, front="t:1")
+    _open_claude(conn, sid, 1, presses=0, front="t:1")
+    assert _assist(conn, sid, front_bound=False, nonce=mine) == "stale"
 
 
 def test_ask_stores_a_question_the_next_turn_names(conn):

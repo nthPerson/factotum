@@ -445,11 +445,11 @@ def set_nonce_for(db: str, session_id: int, nonce: str) -> bool:
 def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None, nonce: str | None = None) -> None:
     """`guard` for the open Claude turn, inside a write another module began: Dropped("stale") when `nonce` (the MCP child's,
     read once at its start) is not the row's `claude_nonce` (the newest process the assistant started: Ruling 28, so a child of
-    an older process writes nothing even if a kill missed it), Dropped("closed") when no Claude turn is open, else `guard` with
+    an older process writes nothing even if a kill missed it) or either is missing or empty, Dropped("closed") when no Claude turn is open, else `guard` with
     that turn's seq, presses and (when `front_bound`) front, then Dropped("asking") when a question was stored for this very
     turn (a tool asked the owner: nothing more is staged or moved in it; Ruling 17). Reads only."""
     r = w.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
-    if r is None or r[0] != nonce:
+    if r is None or not r[0] or not nonce or r[0] != nonce:      # M2: a missing or empty nonce on either side is refused
         raise Dropped("stale")
     t = claude_turn(w, session_id)
     if t is None:

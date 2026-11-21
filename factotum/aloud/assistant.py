@@ -57,7 +57,8 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "spent": "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap.",
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
-        "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing was staged.",
+        "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing new was staged.",
+        "let_go": "Let go before it was answered.",
         "staged": "Staged: {parts}.", "more_on_card": "There's more on the card.", "a_number": "a number",
         "took_back": "Taken back: {parts}.", "replaced_yours": "That replaces what you had staged: {parts}.",
         "its": "its {parts}", "reminder": "reminder",
@@ -67,7 +68,7 @@ UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # ru
 # A sentence that reads as a claim of a change (task 7, fix round 2, Ruling 19, replacing Ruling 18's one tier). A pattern cannot
 # tell a report of what a mail says from a claim, so a wrong match must cost little. When NOTHING was staged this turn: tier 1
 # (never information: a bare option word, a first-person claim) is dropped; tier 2 (the broad patterns) is said as it is, and
-# "Nothing was staged." follows once at the turn's end. When something was staged, only the bare option words are dropped (the
+# "Nothing new was staged." follows once at the turn's end. When something was staged, only the bare option words are dropped (the
 # read-back says what happened). A sentence that ends with a question mark is never a claim.
 # A4 (whole-stage review): the verbs of closing, removing and the rest of what a tool could do, in the forms the lists held.
 _MORE = r"closed|completed|finished|removed|deleted|cleared|cancell?ed|archived|resolved|unpinned"
@@ -85,8 +86,12 @@ TIER2 = (re.compile(r"^\W*(?:done|marked|moved|updated|changed|set|added|saved|n
          re.compile(r"^\W*(?:\S+\s+){0,3}" + _P + r"\W*$", re.I),          # "Reminder added.": a short sentence ending in one
          re.compile(r"\b(?:went ahead|taken care of|all set|live now|in place)\b", re.I))
 APPLIED_RE = re.compile(r"\bapplied\b", re.I)
-# A5: Factotum's own words for what a turn staged or took back; a model sentence in them is dropped (tier 1), staged or not.
-SERVER_WORDS_RE = re.compile(r"\bstag(?:ed|ing)\b|^\W*(?:taken back|nothing was staged)\b", re.I)
+# A5: Factotum's own words for what a turn staged or took back; a model sentence that opens in them is dropped (tier 1), staged
+# or not. F1 (Ruling 30) narrowed the rest of A5: a sentence with "staged" in it elsewhere (STAGED_RE) is dropped when this turn
+# staged (the read-back says it) or the tray holds no row on the item in front, and said then corrected (tier 2) when nothing was
+# staged this turn and a row is held there (it may describe that row: "…with a change to Monday staged.").
+SERVER_WORDS_RE = re.compile(r"^\W*(?:taken back|nothing (?:new )?was staged)\b", re.I)
+STAGED_RE = re.compile(r"\bstag(?:ed|ing)\b", re.I)
 # A claim that something was taken back, removed or cleared: true after a turn the server says "Taken back…" of (A1).
 UNDO_CLAIM_RE = re.compile(r"\b(?:(?:took|taken|take|put|set)\s+(?:\S+\s+){0,3}?back|undid|undone|removed|cleared|deleted|reverted)\b", re.I)
 _TASK_WORD = re.compile(r"\btask\s?#\s?[0-9]{1,9}\b|\btask\s+[0-9]{3,9}\b|\bT-[0-9]{1,9}\b", re.I)   # "task #4", "Task 412", "T-412";
@@ -110,16 +115,16 @@ _MARK = ""              # a probe: does the text so far end a sentence?
 
 # --- what the model's words may say aloud -----------------------------------------------------------------------------
 
-def clean_sentence(s: str, today, *, staged: bool, exempt=frozenset()) -> str | None:
+def clean_sentence(s: str, today, *, staged: bool, exempt=frozenset(), held: bool = False) -> str | None:
     """One sentence of the model's as it may be said and shown, or None when it must not be: a word no one reads
     (`spoken.FORBIDDEN`), "applied" (only the owner applies; the server says so once), a tier-1 claim (`claim_tier`; when
-    nothing was staged the server says "Nothing was staged." once). Kept: through `numbers` and `speakable` (a markdown mark, a
+    nothing was staged the server says "Nothing new was staged." once). Kept: through `numbers` and `speakable` (a markdown mark, a
     list bullet, a task number, an id, an address, a link, a phone number, a date with its year said as a day), at most one
     clip long. A tier-2 sentence is kept: the caller asks `claim_tier` and corrects it. `exempt`: review_status's own sentences
     this turn, as `_same` gives them (said by the model, they are no claim and not the server's words).
-    `staged` is never a tool's say-so: the caller reads it from the tray (`Assistant._staged_now`, A1)."""
+    `staged` and `held` are never a tool's say-so: the caller reads both from the tray (`Assistant._tray_now`, A1, F1)."""
     raw = spoken._MD_LINE.sub("", str(s if s is not None else "").strip())
-    if _dropped_why(raw, staged, exempt) or claim_tier(raw, staged, exempt) == 1:
+    if _dropped_why(raw, staged, exempt, held) or claim_tier(raw, staged, exempt, held) == 1:
         return None
     return _spoken_form(raw, today)
 
@@ -134,15 +139,20 @@ def _spoken_form(raw: str, today) -> str | None:
     return out
 
 
-def claim_tier(s: str, staged: bool, exempt=frozenset()) -> int | None:
-    """1: never information (a bare option word, staged or not; a sentence in Factotum's own words, "staged" or "Taken back…",
-    staged or not, A5; a first-person claim of a change when nothing was staged); 2: the broad patterns, when nothing was
-    staged (said, then corrected); None: no claim, a question, or one of review_status's sentences (`exempt`)."""
+def claim_tier(s: str, staged: bool, exempt=frozenset(), held: bool = False) -> int | None:
+    """1: never information (a bare option word, staged or not; a sentence that opens in Factotum's own words, "Taken back…",
+    "Nothing was staged…" or "Nothing new was staged…", staged or not, A5; one with "staged" in it when this turn staged or
+    the tray holds no row on the item in front, F1; a first-person claim of a change when nothing was staged); 2: the broad
+    patterns, and a sentence with "staged" in it while `held` (the tray holds a row on the item in front) and nothing was
+    staged this turn, F1 (said, then corrected); None: no claim, a question, or one of review_status's sentences (`exempt`)."""
     plain = str(s or "").translate(_APOSTROPHES).strip()
     if plain.rstrip("”\"' ").endswith("?"):
         return None
-    if SERVER_WORDS_RE.search(plain) and _same(plain) not in exempt:
-        return 1
+    if _same(plain) not in exempt:
+        if SERVER_WORDS_RE.search(plain):
+            return 1
+        if STAGED_RE.search(plain):
+            return 2 if held and not staged else 1
     if BARE_RE.match(plain):
         return 1
     if staged:
@@ -159,7 +169,7 @@ def _same(s: str) -> str:
     return " ".join(str(s or "").split()).casefold().rstrip(".").strip()
 
 
-def _dropped_why(s: str, staged: bool, exempt=frozenset()) -> str | None:
+def _dropped_why(s: str, staged: bool, exempt=frozenset(), held: bool = False) -> str | None:
     """Why `clean_sentence` drops `s` in a way the server then answers: "applied" (it says `not_applied`), "claim" (a tier-1
     claim with nothing staged: it says `nothing_staged`); a forbidden word, or a bare option word with something staged,
     is dropped silently."""
@@ -168,7 +178,7 @@ def _dropped_why(s: str, staged: bool, exempt=frozenset()) -> str | None:
         return "forbidden"
     if APPLIED_RE.search(plain):
         return "applied"
-    if not staged and claim_tier(plain, staged, exempt) == 1:
+    if not staged and claim_tier(plain, staged, exempt, held) == 1:
         return "undo_claim" if UNDO_CLAIM_RE.search(plain) else "claim"
     return None
 
@@ -538,12 +548,14 @@ class Assistant:
             slot[seq] = r
             while len(slot) > REPLIES_KEPT:
                 slot.popitem(last=False)
-            prev, self._running = self._running, t
+            prev = self._running
+            t.thread = threading.Thread(target=self._run, args=(t, prev), daemon=True, name="aloud-assistant")
+            self._running = t
+            t.thread.start()                                     # M1: under the lock, so `running`, `drop` and `_busy` never see the
+                                                                 # running turn with no thread, or one not started (its _run waits for the lock)
             if not self._stop.is_set() and (self._watch is None or not self._watch.is_alive()):
                 self._watch = threading.Thread(target=self._watch_loop, daemon=True, name="aloud-assistant-watch")
                 self._watch.start()
-        t.thread = threading.Thread(target=self._run, args=(t, prev), daemon=True, name="aloud-assistant")
-        t.thread.start()
         return r
 
     def end(self, why: str, keep: int | None = None, final: bool = False, only: int | None = None) -> None:
@@ -638,7 +650,7 @@ class Assistant:
             with self._lock:
                 sid = self._proc_sid
             if sid is not None and (lv is None or lv["id"] != sid):
-                self.end("not live")
+                self.end("not live", only=sid)                   # the session it watched: never one that took its place meanwhile
             t = session.claude_turn(conn, lv["id"]) if lv else None
             if t is None or self._busy():
                 self._leftover = None
@@ -861,28 +873,34 @@ class Assistant:
             t.others = True
             t.reply._set(others=True)
 
-    def _staged_now(self, t: _Turn, conn) -> bool:
-        """Something was staged this turn: the tray holds a row of origin `assistant` above the revision read when the turn
-        began (A1, Ruling 23: the same source as the read-back). Read on the turn's own connection when a sentence is judged;
-        no tool call or result can set it. Unreadable: False (the stricter reading)."""
+    def _tray_now(self, t: _Turn, conn) -> tuple[bool, bool]:
+        """(staged, held), from ONE read of the tray on the turn's own connection when a sentence is judged; no tool call or
+        result can set either. `staged`: something was staged this turn, a row of origin `assistant` above the revision read
+        when the turn began (A1, Ruling 23: the same source as the read-back). `held`: the tray holds a row, of any origin, on
+        the item in front, a member of the group in front included (`turns.front_keys`, `turns.of_item`; F1, Ruling 30).
+        Unreadable: (False, False) (the stricter reading)."""
         if t.rev0 is None:
-            return False
+            return False, False
         try:
-            return conn.execute("SELECT 1 FROM tray WHERE origin = 'assistant' AND rev > ? LIMIT 1", (t.rev0,)).fetchone() is not None
+            rows = tray.read(conn)["entries"]
+            keys = turns.front_keys(conn, t.front)
         except Exception:                                        # noqa: BLE001
-            return False
+            return False, False
+        staged = any(m.get("origin") == "assistant" and int(m.get("rev") or 0) > t.rev0 for _, _, m in rows)
+        held = any(turns.of_item(k, e, m, key) for k, e, m in rows for key in keys)
+        return staged, held
 
     def _sentence(self, t: _Turn, s: str, conn) -> None:
-        staged = self._staged_now(t, conn)
-        c = clean_sentence(s, t.today, staged=staged, exempt=t.status_says)
+        staged, held = self._tray_now(t, conn)
+        c = clean_sentence(s, t.today, staged=staged, exempt=t.status_says, held=held)
         if c is None:
-            why = _dropped_why(s, staged, t.status_says)
+            why = _dropped_why(s, staged, t.status_says, held)
             if why in ("claim", "undo_claim") and not self._would_say(t):
                 why = None                                       # a tier-1 claim he would not have heard anyway: no correction for it
             if why:
                 t.dropped.add(why)
             return
-        claim = claim_tier(s, staged, t.status_says) == 2 and _same(c) not in t.status_says
+        claim = claim_tier(s, staged, t.status_says, held) == 2 and _same(c) not in t.status_says
         if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
             t.card.append(c)
         if t.item_others and not t.others:                      # it may quote the item's words, tool call or not
@@ -897,7 +915,7 @@ class Assistant:
             t.n_spoken += 1
             t.chars += len(c)
             t.last_model = c
-            if claim:                                            # said as it is; "Nothing was staged." follows once at the end
+            if claim:                                            # said as it is; "Nothing new was staged." follows once at the end
                 t.dropped.add("undo_claim" if UNDO_CLAIM_RE.search(str(s)) else "claim")
 
     @staticmethod
@@ -1066,15 +1084,16 @@ class Assistant:
         rb = self._read_back(t, rows)
         if rb:
             out.append(rb)
-        took, yours = self._tray_diff(t, conn)
+        # M3: a passed turn says nothing of what the tray lost or gained meanwhile (a press, an Apply on any device may have done it)
+        took, yours = self._tray_diff(t, conn) if not t.reply.passed else ([], [])
         if yours:
             out.append(SAID["replaced_yours"].format(parts=_parts(yours)))
         undone = [x for x in (review_mcp.speakable(u, clipmod.MAX_CHARS, t.today) for u in t.undone) if x]
         out += undone
         if took:
             out.append(SAID["took_back"].format(parts=_parts(took)))
-        # A1 / A2: with nothing staged, a claim is corrected once; a claim that something was taken back is true when the
-        # server says "Taken back…", and is then not corrected.
+        # A1 / A2: with nothing staged, a claim is corrected once ("Nothing new was staged."); a claim that something was taken
+        # back is true when the server says "Taken back…", and is then not corrected.
         if not rb and ("claim" in t.dropped or ("undo_claim" in t.dropped and not (undone or took))):
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
@@ -1114,7 +1133,11 @@ class Assistant:
                      "pass": review_pass.view(reader, cfg, t.today)}
         finally:
             reader.close()
-        stored = " ".join(t.card + [s for s in server if s != SAID["more_on_card"]])[:SHOWN_CAP]
+        # F3: a turn that ended because the owner let it go (dropped by the say route, passed, replaced by his next sentence, its
+        # session ended) is no failure of its own: the card keeps what was said of it and "Let go before it was answered.",
+        # with no error. A turn that failed by itself (failed, too long, a timeout, no start) keeps its error.
+        let_go = outcome != "ok" and (fail == "passed" or t.killed in ("dropped", "ended", "replaced"))
+        stored = " ".join(t.card + ([SAID["let_go"]] if let_go else [s for s in server if s != SAID["more_on_card"]]))[:SHOWN_CAP]
         ms = int(res.ms) if res is not None else 0
         w = connect(self.db)
         try:
@@ -1127,7 +1150,7 @@ class Assistant:
                 w.execute("INSERT INTO chat_messages (thread_id, role, text, cost_usd, duration_ms, error, created_at, via) "
                           "VALUES (?, 'assistant', ?, ?, ?, ?, ?, 'aloud')",
                           (thread, stored, res.cost_usd if res is not None else 0.0, ms,
-                           None if outcome == "ok" else ((res.error if res is not None else None) or outcome)[:500], now_iso()))
+                           None if outcome == "ok" or let_go else ((res.error if res is not None else None) or outcome)[:500], now_iso()))
             run_id = self._log(w, t, k, res, fail, outcome, len(rows))
             said = turns._said_text(t.spoken)
             w.execute("UPDATE aloud_turns SET what = ?, claude_ms = ?, first_ms = ?, run_id = ?, cost_usd = ?, said = ?, said_others = ? "

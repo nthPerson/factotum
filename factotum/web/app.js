@@ -3739,7 +3739,7 @@
   // The box is cleared only on an answer; on any failure its text stays.
   async function aloudTypedSend() {
     const text = String(draft.aloudType || '').trim().slice(0, ALOUD_TYPED_CAP);
-    if (text && aloud.claude && !aloud.waitHint) { aloud.waitHint = true; aloudBar(); }      // B9: held while the reply is made or said: said once
+    if (text && aloud.claude && aloud.typeOpen && !aloud.waitHint) { aloud.waitHint = true; aloudBar(); }      // B9: held while the reply is made or said: said once, and only while the row is open (F5)
     if (!text || aloud.typed || aloud.turn || !aloud.session) return;      // a turn on its way: the line waits in the box
     if (!ALOUD_LIVE.includes(aloud.state)) { aloud.note = ALOUD_TYPED.paused; aloud.noteSeen = true; aloudBar(); return; }
     aloudCut();

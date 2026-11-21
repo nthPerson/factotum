@@ -41,7 +41,18 @@ def a(db, cfg):
 
 
 def ctx_of(a, tmp_path, cfg=None):
-    return M.aloud_context(connect(a.db), cfg or a.cfg, a.sid, db=a.db, run_dir=tmp_path / "run")
+    """The aloud server's context as the newest process's child: the session row carries a nonce (written here when it has
+    none, as `session.set_nonce_for` does at a start) and the context the same one (M2: an empty one passes no guard)."""
+    c = a.conn()
+    try:
+        nonce = c.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (a.sid,)).fetchone()[0]
+        if not nonce:
+            nonce = "test-nonce"
+            c.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ?", (nonce, a.sid))
+            c.commit()
+    finally:
+        c.close()
+    return M.aloud_context(connect(a.db), cfg or a.cfg, a.sid, db=a.db, run_dir=tmp_path / "run", nonce=nonce)
 
 
 def claude(a):

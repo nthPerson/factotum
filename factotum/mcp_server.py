@@ -1667,7 +1667,7 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
     With `raw` (the loaded YAML), Settings are read again before every call, as the skill server does. `nonce` is this
     process's identity (FACTOTUM_ALOUD_NONCE, read once at start): every write is refused unless it is the session row's
     (the newest process the assistant started; Ruling 28)."""
-    from . import review_pass, review_queue
+    from . import review_queue
     from .aloud import session as aloud_session, turns           # turns imports this module at its top: never at module level here
     from .db import connect, get_settings
     if type(session_id) is not int:
@@ -1683,13 +1683,7 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
             return
         if ctx.calling == "review_decide" and isinstance(front, str) and front.startswith("g:") and isinstance(ref, str) \
                 and ref.startswith("t:") and ref[2:].isdigit():
-            p = review_pass.live(w)
-            r = w.execute("SELECT members_json FROM review_pass_items WHERE pass_id = ? AND key = ?", (p["id"], front)).fetchone() if p else None
-            try:
-                ids = json.loads(r[0] or "[]") if r else []
-            except ValueError:
-                ids = []
-            if int(ref[2:]) in ids:
+            if int(ref[2:]) in turns.group_ids(w, front):        # the members as the pass holds them (one reading, F1)
                 return
         raise NotFront()
 
