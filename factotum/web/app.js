@@ -57,9 +57,9 @@
   // tells the app's own voice from the owner's; `muteT` the timer of a microphone track that went mute (lost after 2 s); `hideT`
   // is now the microphone's timer for any pause. `question` is {seq, ask, kind}: a `day` question has no Yes / No.
   // Sentences (stage 4, task 10): `state` also thinking (a sentence handed to Claude, its reply awaited, nothing to play).
-  // `claude` the Claude turn being followed ({seq, by, front, after, play, status, done}: its seq, how it was said, the
-  // item it is about, the sentences had so far, the play its clips belong to, the tool's friendly name while it works, the
-  // final come); `turn` stays its seq until its reply has been said. `replyReq` the poll on its way
+  // `claude` the Claude turn being followed ({seq, by, front, after, play, status, done, question}: its seq, how it was said,
+  // the item it is about, the sentences had so far, the play its clips belong to, the tool's friendly name while it works, the
+  // final come, the final's question held until its clips have been said); `turn` stays its seq until its reply has been said. `replyReq` the poll on its way
   // ({seq, after, ac}: its answer counts only while it is still this one, as sayReq's); `replyT` that poll's bound (pollMs);
   // `claudeT` the whole turn's bound (claudeMs); `endSaid` the pass whose ending was said. All let go by aloudEnd.
   const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null };
@@ -2875,9 +2875,11 @@
     const counted = aloudCounts(e);
     if (counted) aloud.question = null;
     if (st !== 'speaking' && st !== 'hearing' && st !== 'listening' && st !== 'asking' && st !== 'thinking') return;
-    // A sentence's reply (thinking, or speaking it): a press the server counts lets it go (the poll aborted, the voice stopped,
-    // nothing more of it said; the press's answer brings the next item, which is read); any other press leaves it going.
-    if (aloud.claude) { if (counted) { aloudLetGo(); aloud.turn = 0; aloudHush(); } return; }
+    // A sentence's reply (thinking, or speaking it): any press on a control lets it go (Ruling 22: the poll aborted, the voice
+    // stopped, nothing more of it said, its question never drawn). A counted press's answer brings the next item, which is
+    // read; after any other the tray and the pass are read again (the server's turn was not passed and may still stage) and
+    // it listens: he is doing what he tapped. The bar's own buttons never reach here.
+    if (aloud.claude) { aloudLetGo(); aloud.turn = 0; aloudHush(); if (!counted) aloudReread(); return; }
     if (st === 'speaking') {
       if (aloud.key && aloud.keyRead === aloud.key) aloudSaid(aloud.key);      // one of its own clips was heard, not only a reply before it
       aloudHush();
@@ -3098,7 +3100,7 @@
   // microphone is let go (the browser's indicator must not stay on while nothing listens; C6); Resume asks for it again.
   function aloudPause(why) {
     if (!ALOUD_LIVE.includes(aloud.state)) return;
-    if (aloud.claude) { aloudReplyGo(); aloud.turn = 0; }      // a sentence's reply is let go: nothing of it is said while paused
+    if (aloud.claude) { aloudReplyGo(); aloud.turn = 0; aloudReread(); }      // a sentence's reply is let go (nothing of it is said while paused); what it staged is read
     ++aloud.seq;
     aloudDeaf();
     const a = aloudAudio(); if (a) a.pause();
@@ -3570,18 +3572,19 @@
     if (r.tray) trayAnswer(r.tray, null);
     if (r.pass) passAnswer(r.pass);
     if (!r.tray || !r.pass) aloudReread();
-    aloud.question = r.question || null;
+    c.question = r.question || null;      // drawn once the reply's clips have ended (aloudClaudeEnd), never while one is said
     const m = /^([ts]):(\d+)$/.exec(c.front);
     if (m) afterPress('aloud-place', () => loadPlace(placeOf(m[1] === 't' ? 'review' : 'suggestion', +m[2])));      // a group, the checkpoint, the end: none
     if (!aloud.queue.length && aloud.state === 'thinking') aloudQueueEnd(); else aloudBar();
   }
   // The reply said to its end: the turn is over (typed lines and Yes / No go again); the item now in front is read when the
-  // reply moved it, else the owner's turn (asking, when the final brought a question).
+  // reply moved it, else the owner's turn, with the final's question drawn now that it has been said (asking).
   function aloudClaudeEnd() {
     const c = aloud.claude;
     aloudReplyGo();
     aloud.turn = 0;
     if (c && rp.drawn !== c.front) return aloudReadFront();
+    if (c && c.question) aloud.question = c.question;
     aloudListen();
   }
   // The reply could not be had: lost (409), signed out, or the turn failed as stage 3 says a turn fails ("Could not hear

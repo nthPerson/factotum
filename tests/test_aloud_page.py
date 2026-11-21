@@ -2168,16 +2168,71 @@ console.log(JSON.stringify(out));""")
     assert r["next"] == {"speak": "t:2", "plays": ["blob:2a"]}
 
 
-def test_a_press_the_server_does_not_count_leaves_the_reply_playing():
+def test_a_press_the_server_does_not_count_lets_the_reply_go_and_reads_again():
+    """Fix round 1, Ruling 22: any press on a Review control while a reply is said (or made) stops the voice at once and lets
+    the reply go: the poll aborted, a late answer ignored, the tray and the pass read again (the server's turn was not
+    passed), no item read by itself, listening after the echo's tail."""
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+sayAnswer = handed;
+await utter();
+await reply(0, R({ sentences: [S('r1', 'One.'), S('r2', 'Two.')] }));
+const p = audio.pauses, re = rereads.length, tp = polls.length, sp = speaks().length;
+aloudPress({ type: 'pointerdown', target: optEl('list') });
+const out = { paused: audio.pauses > p, aborted: replyCalls()[1].signal.aborted, claude: aloud.claude, turn: aloud.turn, now: aloud.state };
+await settle();
+out.rereads = rereads.length - re; out.trayPolls = polls.length - tp;
+const plays = audio.plays.length;
+await reply(1, R({ sentences: [S('r3', 'Late.')], done: true, tray: { rev: 9, entries: [{ key: '1:due' }] }, pass: item('t:1') }));
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.late = { plays: audio.plays.length - plays, trays: trayAnswers.length, reloaded: reloaded.length, polls: replyCalls().length };
+out.state = aloud.state; out.speaks = speaks().length - sp; out.vad = vads[0].listening;
+console.log(JSON.stringify(out));""")
+    assert r == {"paused": True, "aborted": True, "claude": None, "turn": 0, "now": "listening", "rereads": 1, "trayPolls": 1,
+                 "late": {"plays": 0, "trays": 0, "reloaded": 0, "polls": 2}, "state": "listening", "speaks": 0, "vad": True}
+
+
+def test_a_press_the_server_does_not_count_while_thinking_lets_the_reply_go():
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+sayAnswer = handed;
+await utter();
+const re = rereads.length, plays = audio.plays.length;
+aloudPress({ type: 'pointerdown', target: node(['a']) });      // a badge, a link on the card
+const out = { aborted: replyCalls()[0].signal.aborted, claude: aloud.claude, state: aloud.state };
+await settle();
+out.rereads = rereads.length - re;
+await reply(0, R({ sentences: [S('r1', 'Late.')], done: true, tray: { rev: 3, entries: [] }, pass: item('t:1') }));
+out.late = { plays: audio.plays.length - plays, trays: trayAnswers.length };
+// A counted press while thinking: as before (no read again of its own; its answer brings the next item).
+sayAnswer = handed;
+await sleep(ALOUD_EAR.echoTailMs + 40); await utter();
+const re2 = rereads.length;
+aloudPress({ type: 'pointerdown', target: optEl('next') });
+await settle();
+out.counted = { aborted: replyCalls().slice(-1)[0].signal.aborted, claude: aloud.claude, state: aloud.state, rereads: rereads.length - re2 };
+console.log(JSON.stringify(out));""")
+    assert r == {"aborted": True, "claude": None, "state": "listening", "rereads": 1, "late": {"plays": 0, "trays": 0},
+                 "counted": {"aborted": True, "claude": None, "state": "listening", "rereads": 0}}
+
+
+def test_the_bars_own_buttons_leave_a_reply_to_the_bar():
+    """The bar's own buttons are no press on the card: Type leaves the reply going; Pause and Stop do what they always did."""
     r = _run(DEFER + LISTEN + CLAUDE + """
 await listening('t:1');
 sayAnswer = handed;
 await utter();
 await reply(0, R({ sentences: [S('r1', 'One.')] }));
 const p = audio.pauses;
-aloudPress({ type: 'pointerdown', target: optEl('list') });
-console.log(JSON.stringify({ paused: audio.pauses > p, state: aloud.state, aborted: replyCalls()[1].signal.aborted, claude: !!aloud.claude }));""")
-    assert r == {"paused": False, "state": "speaking", "aborted": False, "claude": True}
+aloudPress({ type: 'pointerdown', target: node(['button', '#aloud']) });
+const out = { type: { paused: audio.pauses > p, state: aloud.state, claude: !!aloud.claude, aborted: replyCalls()[1].signal.aborted } };
+const re = rereads.length;
+aloudPause('pause'); await settle();
+out.pause = { state: aloud.state, claude: aloud.claude, aborted: replyCalls()[1].signal.aborted, rereads: rereads.length - re };
+await aloudResume(); await settle();
+console.log(JSON.stringify(out));""")
+    assert r["type"] == {"paused": False, "state": "speaking", "claude": True, "aborted": False}
+    assert r["pause"] == {"state": "paused", "claude": None, "aborted": True, "rereads": 1}
 
 
 def test_a_poll_that_fails_listens_again():
@@ -2242,19 +2297,47 @@ console.log(JSON.stringify(out));""")
 
 
 def test_a_question_in_the_final_is_drawn_not_spoken_again():
+    """Fix round 1: the final's question is drawn only once the reply's clips have ended; until then the bar shows the sentence
+    being said, and no say names it."""
     r = _run(DEFER + LISTEN + CLAUDE + """
 await listening('t:1');
 sayAnswer = handed;
 await utter();
 const q = { seq: 1, ask: 'Mark it done? Its firm date is tomorrow.', kind: 'risky' };
 await reply(0, R({ sentences: [S('r1', 'It looks finished.'), S('q1', 'Mark it done? Its firm date is tomorrow.')], done: true, question: q, tray: { rev: 2, entries: [] }, pass: item('t:1') }));
-const out = { question: aloud.question };
-audio.onended(); await settle(); audio.onended(); await settle();
+const out = { question: aloud.question, bar1: aloudBarHtml() };
+audio.onended(); await settle();
+out.question2 = aloud.question; out.bar2 = aloudBarHtml();
+audio.onended(); await settle();
+out.question3 = aloud.question;
 out.state = aloud.state; out.plays = audio.plays.filter(p => /blob:(r1|q1)/.test(p)); out.speaks = speaks().filter(c => c.body.say).length;
-out.yes = aloudBarHtml().includes('data-aloud="yes"');
+out.yes = aloudBarHtml().includes('data-aloud="yes"') && !aloudBarHtml().includes('data-aloud="yes" aria-describedby="aloud-q" disabled');
+await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = body => ({ turn: { seq: body.seq, how: 'noise', what: null, heard: null }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined, claude: null });
+await utter();
+out.showing = says().slice(-1)[0].showing;
 console.log(JSON.stringify(out));""")
-    assert r["question"] == {"seq": 1, "ask": "Mark it done? Its firm date is tomorrow.", "kind": "risky"}
+    assert r["question"] is None and "It looks finished." in r["bar1"] and 'data-aloud="yes"' not in r["bar1"]
+    assert r["question2"] is None and 'data-aloud="yes"' not in r["bar2"]
+    assert r["question3"] == {"seq": 1, "ask": "Mark it done? Its firm date is tomorrow.", "kind": "risky"}
     assert r["state"] == "asking" and r["plays"] == ["blob:r1", "blob:q1"] and r["speaks"] == 0 and r["yes"] is True
+    assert r["showing"] == 1
+
+
+def test_a_question_in_the_final_is_never_drawn_after_a_press_before_it_was_said():
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+sayAnswer = handed;
+await utter();
+const q = { seq: 1, ask: 'Mark it done?', kind: 'risky' };
+await reply(0, R({ sentences: [S('r1', 'It looks finished.'), S('q1', 'Mark it done?')], done: true, question: q, tray: { rev: 2, entries: [] }, pass: item('t:1') }));
+aloudPress({ type: 'pointerdown', target: optEl('list') });
+await settle(); await sleep(ALOUD_EAR.echoTailMs + 40);
+const out = { question: aloud.question, yes: aloudBarHtml().includes('data-aloud="yes"'), state: aloud.state };
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'noise', what: null, heard: null }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined, claude: null });
+await utter();
+out.showing = 'showing' in says().slice(-1)[0];
+console.log(JSON.stringify(out));""")
+    assert r == {"question": None, "yes": False, "state": "listening", "showing": False}
 
 
 def test_a_reply_that_moved_the_front_reads_the_new_item_after_it():
