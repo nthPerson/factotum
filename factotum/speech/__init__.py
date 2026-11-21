@@ -85,6 +85,10 @@ class SpeechError(Exception):
     """Why the reading voice could not answer, in one sentence."""
 
 
+class Refused(SpeechError):
+    """The worker is fine and refused this one request (an unknown voice, an answer without a sound): never `last_error`."""
+
+
 def _secs(s: float) -> str:
     return f"{s:g}"
 
@@ -209,7 +213,7 @@ class Voice:
         self.cmd = list(cmd)
         self.idle_s, self.start_timeout_s, self.call_timeout_s = idle_s, start_timeout_s, call_timeout_s
         self.started = 0
-        self.last_error: str | None = None
+        self.last_error: str | None = None                      # the worker's own failure (ruling 7), not a request it refused
         self._lock = threading.Lock()
         self._w: _Worker | None = None
         self._ready: dict | None = None
@@ -240,9 +244,9 @@ class Voice:
             try:
                 data = base64.b64decode(ans.get("wav") or "", validate=True)
             except (TypeError, ValueError):
-                raise SpeechError("the reading voice answered something that is not a sound") from None
+                raise Refused("the reading voice answered something that is not a sound") from None
             if not data:
-                raise SpeechError("the reading voice answered without a sound")
+                raise Refused("the reading voice answered without a sound")
             return data
         return self._call(go)
 
@@ -264,8 +268,11 @@ class Voice:
             try:
                 self._live()
                 out = fn()
+            except Refused:
+                self.last_error = None                          # it started and answered: the worker is fine
+                raise
             except SpeechError as e:
-                self.last_error = str(e)
+                self.last_error = str(e)                        # the worker itself: could not start, not ready, too slow, died
                 raise
             finally:
                 self._arm_timer()
@@ -323,7 +330,7 @@ class Voice:
             if got.get("id") != rid:
                 continue                                        # not this call's answer
             if not got.get("ok"):
-                raise SpeechError(str(got.get("error") or "the reading voice could not answer"))
+                raise Refused(str(got.get("error") or "the reading voice could not answer"))
             return got
 
     def _end(self, how: str) -> None:

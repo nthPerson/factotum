@@ -178,9 +178,29 @@ def test_an_unknown_voice_is_a_speech_error_and_the_worker_lives_on(voices):
     v = voices(SILENT)
     with pytest.raises(speech.SpeechError, match="zz_none"):
         v.speak("Hello there.", "zz_none")
-    assert "zz_none" in v.last_error
+    assert v.last_error is None                  # one request refused: the worker is fine (GET /api/aloud reads last_error)
     assert v.speak("Still here.", "af_heart").startswith(b"RIFF")
     assert v.started == 1 and v.last_error is None
+
+
+def test_last_error_is_the_workers_own_failure_and_a_success_clears_it(voices, tmp_path):
+    """Ruling 7: last_error records a worker that cannot start, says it is not ready, takes too long or dies; never an
+    error the worker answered for one request (an unknown voice, an answer without a sound)."""
+    v = voices([str(tmp_path / "no-python"), "-I", "worker.py"])
+    with pytest.raises(speech.SpeechError, match="could not start"):
+        v.speak("Hello there.", "af_heart")
+    assert v.last_error and "could not start" in v.last_error
+    v.cmd = list(SILENT)                                         # the program is there now
+    with pytest.raises(speech.SpeechError, match="zz_none"):
+        v.speak("Hello there.", "zz_none")
+    assert v.last_error is None                                  # it started and answered: the worker is fine
+    v.cmd = [str(tmp_path / "no-python")]
+    v.stop()
+    with pytest.raises(speech.SpeechError):
+        v.warm()
+    assert "could not start" in v.last_error
+    v.cmd = list(SILENT)
+    assert v.speak("Back.", "af_heart").startswith(b"RIFF") and v.last_error is None
 
 
 def test_a_dead_worker_is_replaced_on_the_next_call(voices):
@@ -418,4 +438,4 @@ def test_an_answer_without_a_sound_is_a_speech_error(voices):
         v = voices([sys.executable, "-c", script])
         with pytest.raises(speech.SpeechError) as e:
             v.speak("Hello there.", "af_heart")
-        assert str(e.value) == "the reading voice answered without a sound" and v.running
+        assert str(e.value) == "the reading voice answered without a sound" and v.running and v.last_error is None

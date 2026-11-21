@@ -10,6 +10,8 @@
   POST /api/batches/{id}/undo
   GET  /api/review                      the whole review queue in Review's order, read only (exclude= accepted, ignored), each card's pending evidence, planner suggestions
   GET  /api/review/pass · /api/review/pass/now · POST /api/review/pass {fresh, device} · POST /api/review/pass/{id}/move {to, key?, from?, device}   Review as a pass: one order, one cursor
+  GET  /api/aloud · POST /api/aloud/start {device} · /stop {session_id, why} · /speak {session_id, key|say} · /said {session_id, key}   Review aloud: the one live session, an item as clips
+  GET  /api/aloud/audio/{clip_id} · GET /api/aloud/voices · POST /api/aloud/sample {voice?}   a clip's WAV, the reading voices, the sample sentence
   POST /api/review/suggestions/{id}/create   the task a suggestion card describes, as one undoable review batch (evidence judged applied)
   GET  /api/settings · PUT /api/settings  Settings-tab overrides (whitelisted keys), accounts
   GET  /api/push · POST /api/push/subscribe|unsubscribe|test   this device's notifications: the public key, the devices, a test (stage 2)
@@ -32,6 +34,7 @@ import hashlib
 import json
 import re
 import queue
+import sys
 import threading
 from datetime import date
 from pathlib import Path
@@ -46,7 +49,8 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, summary, tray
+from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
+from .aloud import clips as aloud_clips, session as aloud_session
 from .db import connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -54,6 +58,7 @@ PAGE_TABS = ("today", "timeline", "projects", "review", "search", "chat", "log",
 # Page addresses that are not tabs: /new opens Today with New task (the app's long-press shortcut, stage 8).
 SHORTCUT_PATHS = ("new",)
 STAMPED = ("index.html", "app.js", "app.css", "manifest.webmanifest")
+CLIP_WAIT_S = 30.0                       # GET /api/aloud/audio/{id} waits this long for a clip being made
 
 
 _ID_RE = re.compile(r"-?[0-9]+")
@@ -201,6 +206,30 @@ class GroupBody(BaseModel):
     device: str | None = None
 
 
+class AloudStartBody(BaseModel):
+    device: str | None = None            # the bare device label ("Chrome on Linux", "iPhone")
+
+
+class AloudStopBody(BaseModel):
+    session_id: int
+    why: str                             # stopped | left | closed (aloud.session.PAGE_WHY)
+
+
+class AloudSpeakBody(BaseModel):
+    session_id: int
+    key: str | None = None               # an item of the live pass
+    say: str | None = None               # or a fixed sentence's name (aloud.session.SAID)
+
+
+class AloudSaidBody(BaseModel):
+    session_id: int
+    key: str
+
+
+class AloudSampleBody(BaseModel):
+    voice: str | None = None             # else Settings' speech.voice
+
+
 SUGGESTION_KINDS = review_queue.SUGGESTION_KINDS
 
 
@@ -341,6 +370,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     init_db(conn)
     if not cfg.get("_starter"):
         seed_accounts(conn, C.get(cfg, "sources.mail.seed_accounts", []))
+    with commit_lock:                    # a session that was reading before this start is over (design 6.4); never stops the start
+        try:
+            aloud_session.end_live(conn, "restart")
+            conn.commit()
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print(f"factotum: could not end the Review aloud session: {e}", file=sys.stderr)
     app = FastAPI(title="Factotum", version="0.1.0")
 
     def eff_cfg() -> dict:
@@ -774,10 +813,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/review/pass/now")
     def review_pass_now():
-        """{pass_id, rev, state, cursor_key, tray_rev, speaking, speaking_at, last_apply, day, today}: what a page following the pass compares
-        (`today`, Review's day now: a page that follows across midnight lets yesterday's pass go; review 2026-11-20).
+        """{pass_id, rev, state, cursor_key, tray_rev, speaking, speaking_at, last_apply, day, today, aloud}: what a page following the pass compares
+        (`today`, Review's day now: a page that follows across midnight lets yesterday's pass go; review 2026-11-20; `aloud`, the live
+        Review aloud session or null: a page reading aloud learns it was taken over).
         Two small reads; no lock (like /api/review/count)."""
-        return dict(review_pass.now(conn), **review_pass.now_more(conn), today=review_queue.today(cfg).isoformat())
+        return dict(review_pass.now(conn), **review_pass.now_more(conn), today=review_queue.today(cfg).isoformat(), aloud=aloud_session.live(conn))
 
     @app.post("/api/review/pass")
     def review_pass_begin(body: PassBody):
@@ -840,6 +880,186 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 raise
             conn.commit()
             return dict(out, **{"pass": review_pass.view(conn, ecfg, today)})
+
+    # ---- Review aloud (design 2026-11-20-review-aloud): the page reads each item; the owner answers by tapping ----
+    # One live session (aloud.session), the item in front as sound clips (aloud.clips) in the reading voice (speech).
+    # Every write takes commit_lock and SQLite's write lock (db.begin_write, inside session) and rolls back on any
+    # exception it does not answer; a NotLive is raised after that lock is taken, so its 409 rolls back first. The
+    # worker and a clip are never waited on under commit_lock: the speak route commits, lets go, then queues clips.
+    aloud_lock = threading.Lock()                    # makes app.state.voice / clips once; never held with commit_lock
+
+    def _voice() -> speech.Voice:
+        """app.state.voice, made from Settings on first need (a test puts its own there)."""
+        with aloud_lock:
+            v = getattr(app.state, "voice", None)
+            if v is None:
+                v = app.state.voice = speech.voice_for(eff_cfg())
+            return v
+
+    def _clips() -> aloud_clips.Clips:
+        with aloud_lock:
+            c = getattr(app.state, "clips", None)
+            if c is None:
+                c = app.state.clips = aloud_clips.Clips(lambda text, name: _voice().speak(text, name))
+            return c
+
+    def _aloud_job(fn) -> None:
+        """`fn` on a daemon thread after the answer's commit (a warm, a stop); its failure is the voice's last_error."""
+        def go():
+            try:
+                fn()
+            except speech.SpeechError:
+                pass
+        t = threading.Thread(target=go, daemon=True, name="aloud-job")
+        app.state.aloud_jobs = [j for j in app.state.aloud_jobs if j.is_alive()] + [t]
+        t.start()
+
+    def _voice_name(ecfg: dict) -> str:
+        return str(C.value(ecfg, "speech.voice"))
+
+    def _not_live(e: aloud_session.NotLive) -> JSONResponse:
+        conn.rollback()                              # touch took the write lock before it refused
+        return JSONResponse({"detail": str(e), "why": e.why, "live": e.live}, status_code=409)
+
+    def _clip_list(pairs: list[tuple[str, str]], name: str) -> list[dict]:
+        ids = _clips().request([t for _, t in pairs], name)
+        return [{"id": i, "part": p, "text": t} for i, (p, t) in zip(ids, pairs)]
+
+    @app.get("/api/aloud")
+    def aloud_state():
+        """{enabled, ready, why, voice, live}: `why` is what keeps Review aloud from running (off, speech missing), else
+        the reading voice's last failure, else null. Reads only; starts no worker."""
+        ecfg = eff_cfg()
+        v = getattr(app.state, "voice", None)
+        why = aloud_session.ready(ecfg) or (v.last_error if v is not None else None)
+        return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
+                "voice": _voice_name(ecfg), "live": aloud_session.live(conn)}
+
+    @app.post("/api/aloud/start")
+    def aloud_start(body: AloudStartBody):
+        """This device reads Review aloud now: {session, took_over, voice}. A live session elsewhere is taken over. 400
+        {detail} when Review aloud is off or speech is missing. The worker is warmed on a thread after the commit."""
+        ecfg = eff_cfg()
+        why = aloud_session.ready(ecfg)
+        if why:
+            return JSONResponse({"detail": why}, status_code=400)
+        with commit_lock:
+            try:
+                s, took = aloud_session.start(conn, _device(body.device))
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+        v = _voice()
+        _aloud_job(v.warm)
+        return {"session": s, "took_over": took, "voice": _voice_name(ecfg)}
+
+    @app.post("/api/aloud/stop")
+    def aloud_stop(body: AloudStopBody):
+        """The page stops reading: {ended}. `why` is stopped, left or closed (400 otherwise). With nothing live after it,
+        the worker is stopped on a thread."""
+        if body.why not in aloud_session.PAGE_WHY:
+            return JSONResponse({"detail": f"why is one of {', '.join(aloud_session.PAGE_WHY)}"}, status_code=400)
+        with commit_lock:
+            try:
+                ended = aloud_session.stop(conn, body.session_id, body.why)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+            nothing_live = aloud_session.live(conn) is None
+        v = getattr(app.state, "voice", None)
+        if nothing_live and v is not None:
+            _aloud_job(v.stop)
+        return {"ended": ended}
+
+    @app.post("/api/aloud/speak")
+    def aloud_speak(body: AloudSpeakBody):
+        """The clips of one item of the live pass (`key`), or of one fixed sentence (`say`, a name in session.SAID):
+        {key, clips: [{id, part, text}]} in the order they are said; each clip is fetched from /api/aloud/audio/{id}.
+        409 {detail, why, live} when the session is not the live one (taken over, stopped, idle, a restart); 404 a key the
+        pass does not hold; 400 otherwise."""
+        if (body.key is None) == (body.say is None):
+            return JSONResponse({"detail": "send key or say, one of them"}, status_code=400)
+        if body.say is not None and body.say not in aloud_session.SAID:
+            return JSONResponse({"detail": f"say is one of {', '.join(aloud_session.SAID)}"}, status_code=400)
+        ecfg = eff_cfg()
+        why = aloud_session.ready(ecfg)
+        if why:
+            return JSONResponse({"detail": why}, status_code=400)
+        today = review_queue.today(ecfg)
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, body.session_id)
+                e = review_pass.entry(conn, ecfg, today, body.key) if body.key is not None else None
+            except aloud_session.NotLive as nl:
+                return _not_live(nl)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()                            # the touch: the session did something, the key known or not
+        if body.key is not None and e is None:
+            return JSONResponse({"detail": "Review does not hold that item now."}, status_code=404)
+        pairs = aloud_clips.parts(e) if body.say is None else [("said", aloud_session.SAID[body.say])]
+        return {"key": body.key, "clips": _clip_list(pairs, _voice_name(ecfg))}
+
+    @app.get("/api/aloud/audio/{clip_id}")
+    def aloud_audio(clip_id: str):
+        """One clip's WAV once it is made (waits up to 30 s; never under a lock of the API's). 404 an id the store does
+        not hold, 503 {detail} when it could not be made or was not made in time."""
+        if not re.fullmatch(r"[0-9a-f]{24}", clip_id):
+            return JSONResponse({"detail": "no such clip"}, status_code=404)
+        try:
+            wav = _clips().get(clip_id, CLIP_WAIT_S)
+        except KeyError:
+            return JSONResponse({"detail": "no such clip"}, status_code=404)
+        except aloud_clips.ClipFailed as e:
+            return JSONResponse({"detail": str(e)}, status_code=503)
+        except TimeoutError:
+            return JSONResponse({"detail": f"The reading voice did not make this sentence in {CLIP_WAIT_S:g} s."}, status_code=503)
+        return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/aloud/said")
+    def aloud_said(body: AloudSaidBody):
+        """The page read `key` out (heard to the end, or cut short by a press on that card): {said}, false when the pass
+        does not hold it. 409 {detail, why, live} as speak."""
+        ecfg = eff_cfg()
+        with commit_lock:
+            try:
+                said = aloud_session.said(conn, ecfg, review_queue.today(ecfg), body.session_id, body.key)
+            except aloud_session.NotLive as nl:
+                return _not_live(nl)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()                            # false has still touched the session
+        return {"said": said}
+
+    @app.get("/api/aloud/voices")
+    def aloud_voices():
+        """{voices, voice, why}: the voices the worker has (it is started to ask). No session needed; `voices: []` with
+        `why` when speech is not ready or the worker fails."""
+        ecfg = eff_cfg()
+        why = speech.ready(ecfg)
+        if why:
+            return {"voices": [], "voice": _voice_name(ecfg), "why": why}
+        try:
+            return {"voices": _voice().voices(), "voice": _voice_name(ecfg), "why": None}
+        except speech.SpeechError as e:
+            return {"voices": [], "voice": _voice_name(ecfg), "why": str(e)}
+
+    @app.post("/api/aloud/sample")
+    def aloud_sample(body: AloudSampleBody):
+        """{clips}: the sample sentence in `voice` (else Settings' voice), so a voice can be heard before Review aloud is
+        switched on. 400 when speech is not ready or the voice's name is not one."""
+        ecfg = eff_cfg()
+        why = speech.ready(ecfg)
+        if why:
+            return JSONResponse({"detail": why}, status_code=400)
+        name = body.voice if body.voice is not None else _voice_name(ecfg)
+        if not C.VOICE_RE.fullmatch(name):
+            return JSONResponse({"detail": "not a voice's name"}, status_code=400)
+        return {"clips": _clip_list([("sample", aloud_session.SAID["sample"])], name)}
 
     @app.get("/api/settings")
     def settings():
@@ -1482,6 +1702,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     app.mount("/static", NoCacheStatic(directory=str(WEB)), name="static")
     app.state.conn = conn
+    app.state.voice = None                       # the reading voice (speech.Voice), made on first need; tests put their own
+    app.state.clips = None                       # Review aloud's clips (aloud.clips.Clips), made on first need
+    app.state.aloud_jobs = []                    # the warm / stop threads started after an answer
     app.state.push_transport = None              # tests set an httpx.MockTransport for the push services
     app.state.chat_busy = set()                  # threads with a turn in flight (they cannot be deleted meanwhile)
     app.state.cfg = cfg
