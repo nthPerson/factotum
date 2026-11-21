@@ -530,7 +530,7 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     block = js[js.index("\n  const aloud = {"):js.index("\n  const ALOUD_ICON")] + js[js.index("// ---------- Review aloud (design"):js.index("\n  function voiceOptionsHtml(")]
     lits = re.findall(r"'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`", block)
     page = [a or b for a, b in lits if (a or b) and " " in (a or b)]
-    assert len(page) > 40 and any("did not reach Factotum" in t for t in page)
+    assert len(page) > 40 and any("did not reach Factotum" in t for t in page) and any("The microphone stopped" in t for t in page)
     texts += page
     for t in texts:
         assert not re.search(r"\bblocked\b|\bdependenc", t, re.I), t[:120]
