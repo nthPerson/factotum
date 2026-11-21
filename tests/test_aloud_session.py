@@ -889,3 +889,23 @@ def test_a_question_with_no_token_deletes_no_token_row(conn):
     assert S.close_turn(conn, sid, 1, how="asked", what="done", question=q, presses=0) is False
     conn.commit()
     assert _token(conn) == "T2"
+
+
+# --- the clock fix (ruling 12): a stamp a little in the future is not an expired one -----------------------------------
+
+def _ahead(seconds: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).replace(microsecond=0).isoformat()
+
+
+@pytest.mark.parametrize("at, read", [(13, True), (61, False), (-599, True), (-600, False)])
+def test_a_question_reads_across_a_clock_that_steps_ahead(conn, at, read):
+    """`at` seconds ahead of now (negative: that long ago)."""
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    S.close_turn(conn, sid, 1, how="asked", what="done", question=dict(QUESTION))
+    conn.commit()
+    q = json.loads(_row(conn, sid)["question_json"])
+    q["at"] = _ahead(at)
+    conn.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), sid))
+    conn.commit()
+    assert (S.question(conn, sid) is not None) is read

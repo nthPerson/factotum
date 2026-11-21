@@ -13,6 +13,9 @@ from factotum import speech
 
 
 def test_speech_lives_under_the_users_home_unless_a_key_says_otherwise(monkeypatch, tmp_path):
+    from conftest import SPEECH_HOME
+    assert SPEECH_HOME == "~/.local/share/factotum-speech"
+    monkeypatch.setattr(speech, "HOME", SPEECH_HOME)           # the code's default (conftest moves it), read under a HOME in tmp
     monkeypatch.setenv("HOME", str(tmp_path))
     p = speech.paths({})
     h = tmp_path / ".local/share/factotum-speech"
@@ -61,6 +64,8 @@ def test_the_two_aloud_settings_keys():
 # --- forgiving reads (Task 3's review) -----------------------------------------------------------------------------
 
 def test_a_mistyped_speech_key_is_read_as_unset(monkeypatch, tmp_path):
+    from conftest import SPEECH_HOME
+    monkeypatch.setattr(speech, "HOME", SPEECH_HOME)           # the code's default (conftest moves it), read under a HOME in tmp
     monkeypatch.setenv("HOME", str(tmp_path))
     h = tmp_path / ".local/share/factotum-speech"
     p = speech.paths({"speech": {"home": 3, "python": ["/x"], "models": 7.5}})
@@ -796,3 +801,15 @@ def test_speech_check_says_whether_listening_works(tmp_path, monkeypatch, capsys
     assert re.fullmatch(re.escape(line).replace(re.escape("{t}"), r"\d+\.\d\d"), lines[5]), lines[5]
     assert (lines[6] if why else None) == why
     assert len(made) == 2 and not any(w.running for w in made)
+
+
+def test_the_suite_never_finds_the_owners_speech_install(cfg):
+    """Clock fix round, ruling 13: conftest points speech.HOME at a temp folder for every test, so the fixture config's
+    empty `speech.home` cannot reach the real install under the owner's home."""
+    import os
+    from pathlib import Path
+    real = Path(os.path.expanduser("~")).resolve()
+    home = speech.paths(cfg)["home"].resolve()
+    assert real not in home.parents and home != real
+    assert not home.is_relative_to(Path(os.path.expanduser("~/.local/share")).resolve())
+    assert speech.ready(cfg).startswith("Speech is not installed")

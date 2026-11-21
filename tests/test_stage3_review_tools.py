@@ -766,6 +766,34 @@ def test_a_confirm_token_is_used_once(cfg, db):
     w.close()
 
 
+def _shift_confirm(w, seconds: int) -> None:
+    """Move the confirm row's `at` by `seconds` (positive: into the future), as a stepping host clock would have stamped it."""
+    from datetime import timedelta, timezone
+    r = w.execute("SELECT value_json FROM settings WHERE key = ?", (RM.CONFIRM_KEY,)).fetchone()
+    q = json.loads(r[0])
+    q["at"] = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+    w.execute("UPDATE settings SET value_json = ? WHERE key = ?", (json.dumps(q), RM.CONFIRM_KEY))
+    w.commit()
+
+
+def test_a_confirm_stamped_a_little_ahead_still_takes_its_yes(cfg, db):
+    """Clock fix (ruling 12): this host's clock steps ahead by seconds and back; a stamp slightly in the future is not
+    an expired one. Up to CLOCK_SLACK_S ahead takes the yes; further ahead is refused and the row is left as it is."""
+    assert RM.CLOCK_SLACK_S == 60
+    ok(ctx_for(db, cfg), "review_start")
+    w = connect(db)
+    tok = RM._confirm_ask(w, "decide", ref="t:1", decision="done", tray_rev=0)
+    _shift_confirm(w, 13)
+    assert RM._confirm_take(w, tok, "decide", ref="t:1", decision="done", tray_rev=0) is True
+    w.commit()
+    tok = RM._confirm_ask(w, "decide", ref="t:1", decision="done", tray_rev=0)
+    _shift_confirm(w, 61)
+    before = w.execute("SELECT value_json FROM settings WHERE key = ?", (RM.CONFIRM_KEY,)).fetchone()[0]
+    assert RM._confirm_take(w, tok, "decide", ref="t:1", decision="done", tray_rev=0) is False
+    assert w.execute("SELECT value_json FROM settings WHERE key = ?", (RM.CONFIRM_KEY,)).fetchone()[0] == before
+    w.close()
+
+
 def test_closing_a_goal_with_open_steps_and_a_merge_always_ask(cfg, db):
     sm = _merge_world(db)
     ctx = ctx_for(db, cfg)

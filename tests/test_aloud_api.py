@@ -473,7 +473,7 @@ def test_voices_say_why_when_the_file_cannot_be_listed(client, monkeypatch, tmp_
     """Fix pass 2026-11-21, item 1: speech ready, but the voices file is not a zip: no voices, the sentence, no worker."""
     monkeypatch.setenv("HOME", str(tmp_path))                     # never the machine's own voices file
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
-    k = tmp_path / ".local/share/factotum-speech/models/kokoro"
+    k = speech.paths({})["kokoro"]                                # the suite's speech home (conftest), as the fixture config resolves it
     k.mkdir(parents=True)
     (k / "voices-v1.0.bin").write_bytes(b"not a zip")
     got = client.get("/api/aloud/voices").json()

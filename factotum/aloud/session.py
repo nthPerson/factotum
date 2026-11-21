@@ -312,7 +312,8 @@ def _age_s(at) -> float | None:
 
 def question(conn: sqlite3.Connection, session_id: int) -> dict | None:
     """The session's pending yes / no question: {seq, kind (decide | apply | heard), front, args, token, ask, at}; None
-    when there is none, it cannot be read, or it was asked QUESTION_S or more ago. Reads only."""
+    when there is none, it cannot be read, or it was asked QUESTION_S or more ago (or reads more than
+    review_mcp.CLOCK_SLACK_S in the future). Reads only."""
     r = conn.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
     if r is None or r[0] is None:
         return None
@@ -323,7 +324,7 @@ def question(conn: sqlite3.Connection, session_id: int) -> dict | None:
     if not isinstance(q, dict):
         return None
     age = _age_s(q.get("at"))
-    if age is None or not 0 <= age < QUESTION_S:
+    if age is None or not -review_mcp.CLOCK_SLACK_S <= age < QUESTION_S:     # a stamp a little ahead: a clock that stepped
         return None
     return q
 

@@ -802,6 +802,9 @@ def _merges(e: dict, opt: str) -> bool:
 
 CONFIRM_KEY = "state.review.confirm"     # the one outstanding question: a settings row (design §15 call 18)
 CONFIRM_S = 600                          # a yes counts for ten minutes
+CLOCK_SLACK_S = 60                       # how far in the future a stamp may read and still count: a host clock was seen to step ahead
+                                         # by seconds and back (12.8 s every 5 s, 2026-11-21), and a stamp written in such a step is
+                                         # slightly in the future a moment later; that is not an expired one
 
 
 def _canon(x) -> str:
@@ -819,7 +822,7 @@ def _confirm_ask(w, what: str, *, store: str = CONFIRM_KEY, **bound) -> str:
 
 def _confirm_take(w, token, what: str, *, store: str = CONFIRM_KEY, **bound) -> bool:
     """Whether `token` is the outstanding question's in the row `store`, about `what` and the same arguments, asked under
-    CONFIRM_S ago: then it is used up (the row deleted) and True. Anything else is False and leaves the row as it is. No
+    CONFIRM_S ago (or up to CLOCK_SLACK_S in the future: a clock that stepped): then it is used up (the row deleted) and True. Anything else is False and leaves the row as it is. No
     commit."""
     if not isinstance(token, str) or not token:
         return False
@@ -836,7 +839,7 @@ def _confirm_take(w, token, what: str, *, store: str = CONFIRM_KEY, **bound) -> 
         return False
     if at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)
-    if not 0 <= (datetime.now(timezone.utc) - at).total_seconds() < CONFIRM_S:
+    if not -CLOCK_SLACK_S <= (datetime.now(timezone.utc) - at).total_seconds() < CONFIRM_S:
         return False
     if _canon({k: q.get(k) for k in bound}) != _canon(bound) or set(q) - set(bound) - {"token", "what", "at"}:
         return False

@@ -11,6 +11,7 @@ from factotum.db import connect, init_db
 
 TODAY = date(2026, 11, 1)
 FIXTURE = Path(__file__).parent / "fixtures" / "factotum.fixture.yaml"
+SPEECH_HOME = __import__("factotum.speech", fromlist=["HOME"]).HOME   # the code's default, read before _no_real_speech moves it
 
 
 def _example_env_names() -> set[str]:
@@ -27,6 +28,15 @@ def _no_real_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     for name in [k for k in os.environ if k.startswith("SLACK_TOKEN_")]:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_speech(monkeypatch, tmp_path_factory):
+    """The fixture config's empty `speech.home` falls back to `speech.HOME`, which on the owner's machine is a real install
+    (it warmed a real model inside the suite once, and a glob read it another time): every test gets an empty folder
+    instead. A test that needs speech files builds them under its own tmp_path and names that home in its config."""
+    from factotum import speech
+    monkeypatch.setattr(speech, "HOME", str(tmp_path_factory.mktemp("speech-home")))
 
 
 @pytest.fixture
