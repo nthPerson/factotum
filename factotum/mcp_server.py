@@ -54,7 +54,10 @@ class Context:
     discord: object = None                   # factory(token) → discord.Client (tests)
     apply_writes: object = False             # server.mcp_writes == "apply": apply_changes is offered and writes a batch at once; a bool, or a
                                              # callable read on every list / call (the stdio server outlives a change of the setting)
-    source: str = "skill"                    # the batch / proposal source: "skill" (stdio from Claude Code) or "connector" (the HTTP route)
+    source: str = "skill"                    # the batch / proposal source: "skill" (stdio from Claude Code) or "connector" (the HTTP route);
+                                             # the review tools write it as a tray row's origin and a spoken Apply's applied_by
+    driver: str | None = None                # who walks the Review pass (review_pass.DRIVERS): what it read out and saw; the source
+                                             # when not given (the connector and the skill), "aloud" for an aloud session (design §5.1)
     refresh: object = None                   # called before every message (serve_stdio: the effective configuration read again, so a
                                              # change in Settings reaches a long-lived skill server; review 2026-11-20)
     wake: object = None                      # the scheduler's wake (the HTTP route sets it; None on stdio, where the next tick picks new tasks up):
@@ -78,6 +81,8 @@ class Context:
         return bool(self.apply_writes() if callable(self.apply_writes) else self.apply_writes) and self.writer is not None
 
     def __post_init__(self):
+        if self.driver is None:
+            self.driver = self.source
         self._auto_today = self.today is None                 # a long-lived server follows the calendar
         self.conn.execute("PRAGMA query_only = 1")
         self.run_dir = Path(self.run_dir) if self.run_dir else None      # created lazily by record(): an HTTP request that reads nothing leaves no directory
@@ -565,20 +570,24 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 EMAIL_FULL = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 
-SPOKE = ("skill", "connector")                 # who applies with nobody tapping Apply
-BY_HAND = {"page", "carry"}                    # tray origins the owner's own hand staged
+SPOKE = ("skill", "connector", "assistant")    # batch sources that are Claude's own writes, with nobody tapping Apply
+BY_HAND = {"page", "carry", "said"}            # tray origins the owner's own hand (or word, matched in Python) staged
+HAND_APPLIED = ("page", "said")                # a `review` batch's cause.applied_by when the owner applied it: a tap, or his "yes"
+_SQL_IN = lambda xs: "(" + ", ".join(f"'{x}'" for x in xs) + ")"      # noqa: E731 — the constants above, never input
 
 
 def _spoken_applies(conn: sqlite3.Connection) -> set[int]:
-    """The `review` batches a skill or connector applied by speech (`review_apply`: cause.applied_by) whose tray held
-    a row that was not staged by hand on the screen. `known_recipients` reads them as direct writes."""
+    """The `review` batches nobody known to be the owner applied (cause.applied_by outside HAND_APPLIED: a skill, a
+    connector, the assistant, or missing or unknown: it fails closed) whose tray held a row that was not staged by hand
+    (a staging origin outside BY_HAND, or no `staged_by` to tell). `known_recipients` reads them as direct writes. A
+    batch with no cause at all is the owner's: until 2026-11-20 only Create on a card (a tap) wrote one."""
     out = set()
     for r in rows(conn, "SELECT id, cause_json FROM batches WHERE source = 'review' AND cause_json IS NOT NULL"):
         try:
             cause = json.loads(r["cause_json"])
         except ValueError:
             continue
-        if not isinstance(cause, dict) or cause.get("applied_by") not in SPOKE:
+        if not isinstance(cause, dict) or cause.get("applied_by") in HAND_APPLIED:
             continue
         staged_by = cause.get("staged_by")
         if not isinstance(staged_by, dict) or not staged_by or not set(staged_by) <= BY_HAND:
@@ -589,11 +598,13 @@ def _spoken_applies(conn: sqlite3.Connection) -> set[int]:
 def direct_used(conn: sqlite3.Connection, since: str) -> int:
     """The `changes` rows Claude wrote since `since` with nobody tapping Apply: the hourly cap's count
     (`server.mcp_apply_hourly_cap`), shared by `apply_changes` and a spoken `review_apply` (security review 2026-11-20:
-    the spoken Apply was outside the cap). A batch the owner applied on the screen is not in it, whoever staged it."""
+    the spoken Apply was outside the cap). A `review` batch counts unless its cause's `applied_by` says the owner applied
+    it (HAND_APPLIED), whoever staged it; a missing or unknown one counts (it fails closed, design 2026-11-20 §5.1)."""
     return conn.execute(
         "SELECT COUNT(*) FROM changes c JOIN batches b ON b.id = c.batch_id WHERE b.applied_at > ? AND ("
-        "(b.source IN ('skill', 'connector') AND b.id NOT IN (SELECT batch_id FROM proposals WHERE batch_id IS NOT NULL)) OR "
-        "(b.source = 'review' AND CASE WHEN json_valid(b.cause_json) THEN json_extract(b.cause_json, '$.applied_by') END IN ('skill', 'connector')))",
+        f"(b.source IN {_SQL_IN(SPOKE)} AND b.id NOT IN (SELECT batch_id FROM proposals WHERE batch_id IS NOT NULL)) OR "
+        "(b.source = 'review' AND COALESCE(CASE WHEN json_valid(b.cause_json) THEN CASE WHEN json_type(b.cause_json, '$.applied_by') = 'text' "
+        f"THEN json_extract(b.cause_json, '$.applied_by') END END, '') NOT IN {_SQL_IN(HAND_APPLIED)}))",
         (since,)).fetchone()[0]
 
 
@@ -611,7 +622,7 @@ def known_recipients(ctx: Context) -> set[str]:
     out: set[str] = set(ctx.accounts()["by_email"]) | {str(r["address"] or "").lower() for r in rows(ctx.conn, "SELECT address FROM accounts")}
     emails = lambda v: {m.lower() for m in EMAIL_RE.findall(v if isinstance(v, str) else json.dumps(v) if v else "")}
     untrusted: dict[int, set] = {}
-    direct = {r["id"] for r in rows(ctx.conn, "SELECT id FROM batches WHERE source IN ('skill', 'connector') AND id NOT IN (SELECT batch_id FROM proposals WHERE batch_id IS NOT NULL)")}
+    direct = {r["id"] for r in rows(ctx.conn, f"SELECT id FROM batches WHERE source IN {_SQL_IN(SPOKE)} AND id NOT IN (SELECT batch_id FROM proposals WHERE batch_id IS NOT NULL)")}
     direct |= _spoken_applies(ctx.conn)
     if direct:
         for ch in rows(ctx.conn, "SELECT batch_id, task_id, field, old, new FROM changes WHERE field IN ('counterpart', 'waiting_on', 'created') ORDER BY id"):

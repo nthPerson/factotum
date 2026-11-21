@@ -30,7 +30,8 @@ _DIGITS = re.compile(r"[0-9]{1,15}")
 _E_KEY = re.compile(r"e:([0-9]{1,15})")
 _LEAD = re.compile(r"[0-9]{1,15}")
 DECIDING = ("done", "drop", "keep", "reopen")                          # the ops that decide a task under its bare id (and a `set` of snoozed_until)
-ORIGINS = ("page", "carry", "connector", "skill")
+ORIGINS = ("page", "carry", "connector", "skill", "said", "assistant")   # said: the owner's word matched in Python (his, as a tap);
+                                                                        # assistant: an aloud session's Claude process (Claude's)
 
 
 class Stale(Exception):

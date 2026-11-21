@@ -1689,8 +1689,11 @@
   }
   // A review batch applied through the connector or a skill (spoken Review, design 7.6): its cause's `applied_by`
   // (the page's Apply writes "page"); `staged_by` counts the rows each origin staged.
-  const throughClaude = cause => !!cause && (cause.applied_by === 'connector' || cause.applied_by === 'skill');
-  const saidToClaude = cause => !!cause && !!cause.staged_by && !!(cause.staged_by.connector || cause.staged_by.skill);
+  // Claude's own origins and appliers: the connector, a skill, and an aloud session's assistant (Review aloud, design 5.1);
+  // `said` (the owner's word, matched in Python) is his, as a tap is.
+  const CLAUDE_ORIGINS = ['connector', 'skill', 'assistant'];
+  const throughClaude = cause => !!cause && CLAUDE_ORIGINS.includes(cause.applied_by);
+  const saidToClaude = cause => !!cause && !!cause.staged_by && CLAUDE_ORIGINS.some(o => !!cause.staged_by[o]);
   // The Log's chip of a review batch applied through Claude: the Timeline's narrow column says "through Claude".
   const batchWho = (b, narrow) => b.source === 'review' && throughClaude(b.cause) ? (narrow ? 'through Claude' : 'you, through Claude') : '';
   // Who made a change, from its batch's source.
@@ -2262,10 +2265,11 @@
   // One look: what the pass and the tray are now, and when they moved, the pass read again (GET: never a begin) and the
   // tray asked for what changed. A pass ended elsewhere shows the finished screen (Start again begins one); one from another
   // day is let go, so the next draw begins today's. "Moved on <device>" when the cursor moved under this page.
-  // Where a move the page did not make came from, in words: the pass names its driver "page · <device>", "connector", "skill".
+  // Where a move the page did not make came from, in words: the pass names its driver "page · <device>", "connector", "skill", "aloud".
   function movedWhere(by) {
     const b = String(by || '');
     if (/^(connector|skill)/.test(b)) return 'by Claude';
+    if (/^aloud/.test(b)) return 'by Review aloud';
     const d = b.replace(/^page( · )?/, '');
     return !d ? 'on another device' : d === deviceLabel() ? 'in another window' : 'on ' + d;
   }
@@ -3853,15 +3857,15 @@
     const ap = document.getElementById('tray-apply');
     if (ap) { ap.disabled = !!tray.carryFailed; ap.title = tray.carryFailed ? 'The changes this browser kept before could not be handed over yet: ' + tray.carryFailed : ''; }
   }
-  // Who staged a row, when not this browser: another device, or Claude (a connector or a skill).
+  // Who staged a row, when not this browser: another device, or Claude (a connector, a skill or an aloud session's assistant).
   function trayFromWords(k) {
     const s = staged.get(k), m = tray.meta.get(k) || {};
     if (s && s.local) return s.deciding ? ' · staging…' : ' · kept in this browser, not handed over yet';      // a decision on its way, or an old tray not carried
-    if (m.origin === 'connector' || m.origin === 'skill') return ' · through Claude';
+    if (CLAUDE_ORIGINS.includes(m.origin)) return ' · through Claude';
     return m.device && m.device !== deviceLabel() ? ' · from ' + m.device : '';
   }
-  // A row a connector or a skill staged (spoken Review stage 3): the tray panel draws it a small "through Claude" chip.
-  const trayClaude = k => { const m = tray.meta.get(k) || {}, s = staged.get(k); return !(s && s.local) && (m.origin === 'connector' || m.origin === 'skill'); };
+  // A row Claude staged (a connector or a skill, spoken Review stage 3; an aloud session's assistant): a small "through Claude" chip.
+  const trayClaude = k => { const m = tray.meta.get(k) || {}, s = staged.get(k); return !(s && s.local) && CLAUDE_ORIGINS.includes(m.origin); };
   function renderTray() {
     const n = staged.size;
     document.getElementById('tray').classList.toggle('on', n > 0);

@@ -1490,7 +1490,7 @@ def test_the_page_shows_a_spoken_review_without_locking_anything():
     assert "' · said to Claude'" in _body("batchLine") and "saidToClaude(cause)" in _body("batchLine")
     assert "(narrow ? 'through Claude' : 'you, through Claude')" in JS and "batchWho(b) ||" in JS and "batchWho(b, true) ||" in JS      # the Changes view, the Timeline
     assert "!(p.speaking && /^(connector|skill)/.test(who))" in fc                                                  # the line, not a toast per spoken move
-    assert "applied_by === 'connector' || cause.applied_by === 'skill'" in JS
+    assert "const CLAUDE_ORIGINS = ['connector', 'skill', 'assistant'];" in JS and "CLAUDE_ORIGINS.includes(cause.applied_by)" in JS      # Review aloud §5.1: the assistant too
 
 
 # --- commit 9: the skill -------------------------------------------------------------------------------------------

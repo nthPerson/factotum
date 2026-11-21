@@ -600,7 +600,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             made = plan.summary
             if not plan.changes:                # a second tap: the same task, nothing written
                 return {"task_id": made["task_id"], "batch_id": None, "skipped": [], "reopened": False, "already": True}
-            res = batches.apply(conn, plan.changes, "review", today)
+            res = batches.apply(conn, plan.changes, "review", today, cause={"applied_by": "page"})     # a tap: the owner's (mcp_server.direct_used)
             if made["task_id"] is not None:     # Create after Undo (reopened), or a card whose task was closed since (judged only)
                 return {"task_id": made["task_id"], "batch_id": res["batch_id"], "skipped": [s["why"] for s in res["skipped"]],
                         "reopened": made["reopened"], "already": made["already"]}

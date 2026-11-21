@@ -35,7 +35,7 @@ SECONDS_PER_ITEM = 12                         # for "~n min" left
 SPEAKING_S = 600                              # a connector's or skill's last look this recent: it is speaking
 MOVES = ("next", "back", "goto", "first", "continue", "end")
 ENDS = ("applied", "finished", "replaced", "another_day")
-DRIVERS = ("page", "connector", "skill")
+DRIVERS = ("page", "connector", "skill", "aloud")   # aloud: one session that writes rows of origin said and assistant
 PASS_ONLY = ("rec", "keep_all")               # options only a pass offers (rec: 2c, keep_all: 2d); the rule refuses every other option itself
 UNDECIDED = ("waiting", "passed")
 SETTLED = ("decided", "answered")             # counted as decided for moving and counting
@@ -449,9 +449,16 @@ def _drivers(row: dict) -> dict:
     return d if isinstance(d, dict) else {}
 
 
+def driver_of(label: str | None) -> str:
+    """The driver a pass's `moved_by` / `started_by` label names: the page writes "page · <device>" (api `_by`), the
+    others their bare name. "" for none."""
+    return str(label or "").split(" · ", 1)[0]
+
+
 def _speaking_look(row: dict) -> tuple[str, str] | tuple[None, None]:
     """(driver, at): the connector or skill whose last look (stage 3 writes it through `seen`) is under SPEAKING_S
-    old, and when that was; (None, None) when neither is."""
+    old, and when that was; (None, None) when neither is. Not `aloud`: its look is the owner's own session, and the page
+    would draw "Through Claude" over it (stage 4 decides whether its assistant counts)."""
     now = datetime.now(timezone.utc)
     for drv in ("connector", "skill"):
         at = (_drivers(row).get(drv) or {}).get("at")
@@ -472,7 +479,7 @@ def _speaking(row: dict) -> str | None:
 
 
 def last_apply(conn: sqlite3.Connection) -> dict | None:
-    """The newest review batch not undone, {batch_id, by}: `by` is its cause's `applied_by` (page, connector, skill), so
+    """The newest review batch not undone, {batch_id, by}: `by` is its cause's `applied_by` (page, connector, skill, said), so
     a page following a spoken review can say an Apply was made through Claude. Reads only (one indexed row)."""
     r = conn.execute("SELECT id, cause_json FROM batches WHERE source = 'review' AND undone_at IS NULL ORDER BY id DESC LIMIT 1").fetchone()
     if r is None:
@@ -482,7 +489,7 @@ def last_apply(conn: sqlite3.Connection) -> dict | None:
     except ValueError:
         cause = {}
     by = cause.get("applied_by") if isinstance(cause, dict) else None
-    return {"batch_id": r[0], "by": by if by in ("page", "connector", "skill") else "page"}
+    return {"batch_id": r[0], "by": by if by in ("page", "connector", "skill", "said") else "page"}
 
 
 # --- one write to a pass -----------------------------------------------------------------------------------
