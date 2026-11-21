@@ -355,7 +355,11 @@ def test_chat_turn_retries_a_dead_session_without_resume_and_records_a_failure(c
     bad = chat.turn(conn, cfg, tid, "again", [], today=TODAY, runner=lambda *a, **k: RunResult(False, None, "Sorry, I cannot", 0.05, 300, error="final message has no JSON object: Sorry"))
     assert not bad["ok"] and "no JSON" in bad["error"]
     last = chat.messages(conn, tid)[-1]
-    assert last["role"] == "assistant" and last["error"] and one(conn, "SELECT COUNT(*) AS n FROM runs WHERE kind = 'chat-turn' AND ok = 0")["n"] == 1
+    # every failed attempt is a row (2026-11-20): the first turn's lost session, then the second turn's resume of
+    # NEW and its fresh retry, both failing; only the attempts the turn retried say the session was lost
+    failed = [r["summary"] for r in rows(conn, "SELECT summary FROM runs WHERE kind = 'chat-turn' AND ok = 0 ORDER BY id")]
+    assert last["role"] == "assistant" and last["error"] and len(failed) == 3
+    assert ["session" in s for s in failed] == [True, True, False]
 
 
 # --- T4 the chat API ----------------------------------------------------------------------------

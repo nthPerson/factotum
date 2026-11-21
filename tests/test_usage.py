@@ -124,3 +124,180 @@ def test_a_fresh_database_has_the_columns_and_the_setting(tmp_path):
     cols = {r[1] for r in c.execute("PRAGMA table_info(runs)")}
     assert {"model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "turns", "api_ms", "session", "claude"} <= cols
     assert get_settings(c)["state.usage.complete_since"] and schema_version(c) == 2
+
+
+# ---- Task 1.3: every paid call site reports it ----
+import dataclasses
+from datetime import date
+
+import pytest
+
+from factotum.claude.runner import RunResult
+
+U = Usage("claude-sonnet-5-5", 10, 20, 30, 40, 2, 900)
+
+
+def _with_usage(fake, usage=U):
+    """A module's own fake runner, its result carrying `usage` as a real run's does."""
+    return lambda *a, **k: dataclasses.replace(fake(*a, **k), usage=usage)
+
+
+def _newest(conn, kind):
+    cur = conn.execute("SELECT * FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (kind,))
+    return dict(zip([c[0] for c in cur.description], cur.fetchone()))
+
+
+def _mail_triage(conn, cfg, tmp_path, monkeypatch):
+    from factotum import mail_triage
+    from test_phase10 import GOOD, _seed_triage
+    monkeypatch.setattr(mail_triage, "RUNS_DIR", tmp_path / "runs")
+    _seed_triage(conn)
+    fake = lambda cfg, kind, prompt, **kw: RunResult(True, GOOD, json.dumps(GOOD), 0.07, 2500)      # noqa: E731  (test_phase10's)
+    assert mail_triage.run(conn, cfg, date(2026, 11, 2), runner=_with_usage(fake), at="2026-11-02T10:00")["ok"]
+
+
+def _planner(conn, cfg, tmp_path, monkeypatch):
+    from factotum import planner
+    from test_phase4 import _seed_planner
+    monkeypatch.setattr(planner, "RUNS_DIR", tmp_path / "runs")
+    _seed_planner(conn, cfg)
+    good = {"verdict": "Fine.", "why_now": [{"task_id": 1, "why_now": "x"}], "proposals": [], "dismiss": []}
+    fake = lambda cfg, kind, prompt, **kw: RunResult(True, good, json.dumps(good), 0.42, 3000)      # noqa: E731  (test_phase4's)
+    assert planner.run(conn, cfg, date(2026, 11, 2), runner=_with_usage(fake))["ok"]
+
+
+def _summary(conn, cfg, tmp_path, monkeypatch):
+    from factotum import summary
+    from test_phase4 import _seed_planner
+    monkeypatch.setattr(summary, "RUNS_DIR", tmp_path / "runs")
+    _seed_planner(conn, cfg)
+    good = {"summary": "PCA first.", "task_ids": [1]}
+    fake = lambda cfg, kind, prompt, **kw: RunResult(True, good, json.dumps(good), 0.05, 900)      # noqa: E731  (test_phase9's)
+    assert summary.run(conn, cfg, date(2026, 11, 2), runner=_with_usage(fake), at="2026-11-02T10:00")["ok"]
+
+
+def _filing(conn, cfg, tmp_path, monkeypatch):
+    from factotum import filing
+    from test_stage7_filing import GOODF, _made, _runner
+    from stage4_helpers import TODAY as T4
+    monkeypatch.setattr(filing, "RUNS_DIR", tmp_path / "runs")
+    assert filing.run(conn, cfg, _made(conn), runner=_with_usage(_runner(GOODF)), today=T4)["ok"]
+
+
+def _ripple(conn, cfg, tmp_path, monkeypatch):
+    from factotum import ripple
+    from stage5_helpers import entry, fake_runner
+    from test_stage5_run import _done_with_two_waiting
+    from conftest import TODAY as T
+    monkeypatch.setattr(ripple, "RUNS_DIR", tmp_path / "runs")
+    _done_with_two_waiting(conn, cfg)
+    fake = fake_runner({"ripples": [entry(2, context="Chair settled; send it. https://example.edu/form?id=3 Task-1")]})
+    assert ripple.run(conn, cfg, [1], T, runner=_with_usage(fake), at="2026-11-01T09:30")["ok"]
+
+
+def _chat(conn, cfg, tmp_path, monkeypatch):
+    from factotum import chat
+    from test_phase5 import _seed_chat
+    from conftest import TODAY as T
+    monkeypatch.setattr(chat, "RUNS_DIR", tmp_path)
+    _seed_chat(conn)
+    fake = lambda cfg, kind, prompt, **kw: RunResult(True, {"reply_md": "ok", "proposals": []}, "{}", 0.1, 100, session_id="S1")   # noqa: E731  (test_phase5's)
+    assert chat.turn(conn, cfg, chat.new_thread(conn), "hi", [], today=T, runner=_with_usage(fake))["ok"]
+
+
+@pytest.mark.parametrize("kind,drive", [("mail-triage", _mail_triage), ("planner-morning", _planner), ("today-summary", _summary),
+                                        ("filing", _filing), ("ripple", _ripple), ("chat-turn", _chat)])
+def test_each_claude_feature_logs_its_tokens(conn, cfg, tmp_path, monkeypatch, kind, drive):
+    drive(conn, cfg, tmp_path, monkeypatch)
+    r = _newest(conn, kind)
+    assert (r["output_tokens"], r["claude"], r["model"]) == (20, 1, "claude-sonnet-5-5")
+    assert (r["input_tokens"], r["cache_read_tokens"], r["cache_write_tokens"], r["turns"], r["api_ms"]) == (10, 30, 40, 2, 900)
+
+
+def test_a_recording_that_succeeds_on_its_second_attempt_is_counted_once(conn, cfg, tmp_path, monkeypatch):
+    from factotum import sync_file
+    from test_phase3 import GOOD, _fake_plaud, _runner_seq
+    from conftest import TODAY as T
+    plaud_run, _ = _fake_plaud(tmp_path)
+    monkeypatch.setattr(sync_file, "RUNS_DIR", tmp_path / "runs")
+    bad = RunResult(False, None, "Sorry.", 0.10, 900, error="final message has no JSON object: Sorry.", usage=U)
+    good = RunResult(True, GOOD, json.dumps(GOOD), 0.15, 1200, usage=dataclasses.replace(U, output_tokens=77))
+    runner, calls = _runner_seq(bad, good)
+    res = sync_file.run(conn, cfg, plaud_id="of_7a19f5574ec383b17337cc2fc4757834", subject="x", received="2026-11-02T05:42:09+00:00", today=T,
+                        runner=runner, plaud_run=plaud_run, notes=lambda *a, **k: "u", calendar=None, sleep=lambda s: None, alert=lambda t, b: None)
+    assert res["ok"] and len(calls) == 2
+    assert conn.execute("SELECT SUM(cost_usd) FROM runs WHERE kind = 'sync-file'").fetchone()[0] == pytest.approx(0.25)
+    assert res["cost_usd"] == pytest.approx(0.25)                    # what the caller prints is still the whole recording's cost
+    last = _newest(conn, "sync-file")
+    assert last["ok"] == 1 and last["cost_usd"] == pytest.approx(0.15) and last["output_tokens"] == 77 and last["claude"] == 1
+
+
+def test_a_chat_turn_whose_saved_session_was_lost_logs_both_attempts(conn, cfg, tmp_path, monkeypatch):
+    from factotum import chat
+    from test_phase5 import _seed_chat
+    from conftest import TODAY as T
+    monkeypatch.setattr(chat, "RUNS_DIR", tmp_path)
+    _seed_chat(conn)
+    tid = chat.new_thread(conn, "old thread")
+    conn.execute("UPDATE chat_threads SET claude_session_id = 'OLD' WHERE id = ?", (tid,)); conn.commit()
+
+    def flaky(cfg, kind, prompt, **kw):                              # test_phase5's: the saved session is gone, the fresh one answers
+        if kw.get("resume"):
+            return RunResult(False, None, "No conversation found with session ID: OLD", 0.02, 50, error="claude: No conversation found with session ID: OLD", usage=U)
+        return RunResult(True, {"reply_md": "fresh", "proposals": []}, "{}", 0.05, 800, session_id="NEW", usage=U)
+    assert chat.turn(conn, cfg, tid, "and now?", [], today=T, runner=flaky)["ok"]
+    rs = [dict(r) for r in conn.execute("SELECT ok, summary, cost_usd, claude, output_tokens FROM runs WHERE kind = 'chat-turn' ORDER BY id")]
+    assert [(r["ok"], r["cost_usd"], r["claude"], r["output_tokens"]) for r in rs] == [(0, 0.02, 1, 20), (1, 0.05, 1, 20)]
+    assert "session" in rs[0]["summary"]
+
+
+def test_a_run_that_timed_out_is_logged_as_a_claude_run(conn, cfg, tmp_path, monkeypatch):
+    from factotum import mail_triage
+    from test_phase10 import _seed_triage
+    monkeypatch.setattr(mail_triage, "RUNS_DIR", tmp_path / "runs")
+    _seed_triage(conn)
+    late = RunResult(False, None, "", 0.0, 120000, error="timeout after 120s", usage=Usage(model="sonnet"))
+    assert not mail_triage.run(conn, cfg, date(2026, 11, 2), runner=lambda *a, **k: late, at="2026-11-02T10:00")["ok"]
+    r = _newest(conn, "mail-triage")
+    assert (r["claude"], r["ok"], r["model"]) == (1, 0, "sonnet")
+
+
+def _cli(tmp_path, monkeypatch):
+    from conftest import FIXTURE
+    path = tmp_path / "cli.db"
+    c = connect(path); init_db(c)
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE)); monkeypatch.setenv("FACTOTUM_DB", str(path))
+    return c
+
+
+def _checks(c):
+    return [dict(r) for r in c.execute("SELECT ok, summary, error, cost_usd, claude, output_tokens FROM runs WHERE kind = 'check' ORDER BY id")]
+
+
+def test_the_check_commands_log_a_check_run(tmp_path, monkeypatch, capsys):
+    from factotum import __main__ as cli
+    c = _cli(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, "run", lambda *a, **k: RunResult(True, {"ok": True}, '{"ok": true}', 0.003, 700, usage=U))
+    assert cli.main(["claude-check"]) == 0
+    assert [(r["ok"], r["claude"], r["output_tokens"], r["cost_usd"]) for r in _checks(c)] == [(1, 1, 20, 0.003)]
+    monkeypatch.setattr(runner, "run", lambda *a, **k: RunResult(False, None, "Not logged in", 0.0, 50, error="auth: Not logged in", auth_failed=True, usage=U))
+    with pytest.raises(SystemExit):
+        cli.main(["claude-check"])
+    last = _checks(c)[-1]
+    assert (last["ok"], last["claude"]) == (0, 1) and "Not logged in" in last["error"]       # a failed check is logged before the command exits
+
+
+def test_chat_check_logs_a_check_run_too(tmp_path, monkeypatch, capsys):
+    from factotum import __main__ as cli, mcp_server
+
+    def no_mail(self):
+        raise mcp_server.ToolError("mail is off")
+    monkeypatch.setattr(mcp_server.Context, "mail_client", no_mail)
+    c = _cli(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, "run", lambda *a, **k: RunResult(True, {"ok": True, "n": 1}, "{}", 0.01, 900, usage=U))
+    assert cli.main(["chat-check"]) == 0
+    assert [(r["ok"], r["claude"], r["output_tokens"]) for r in _checks(c)] == [(1, 1, 20)]
+    monkeypatch.setattr(runner, "run", lambda *a, **k: RunResult(True, {"ok": False}, "{}", 0.01, 900, usage=U))
+    with pytest.raises(SystemExit):
+        cli.main(["chat-check"])
+    assert [r["ok"] for r in _checks(c)] == [1, 0]

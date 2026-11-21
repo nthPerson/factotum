@@ -523,7 +523,12 @@ def turn(conn: sqlite3.Connection, cfg: dict, thread_id: int, text: str, attache
     res = runner(cfg, "chat_turn", prompt, resume=session, **kw)
     if not res.ok and session and not res.auth_failed:
         # The saved session is gone (claude's store was cleaned, or the run directory moved): start a
-        # fresh one with the thread's record in the prompt instead of failing the turn.
+        # fresh one with the thread's record in the prompt instead of failing the turn. The attempt that
+        # failed ran and may have cost something, so it is a row of its own, written before the retry runs.
+        with _writing(conn, lock):
+            log_run(conn, "chat-turn", int(res.duration_ms or 0), ok=False, error=(res.error or "run failed")[:300], cost_usd=res.cost_usd, usage=res.usage,
+                    summary=f"thread {thread_id}: the saved session was lost; retrying with a fresh one")
+            conn.commit()
         emit({"type": "status", "text": "The saved session was lost; starting a fresh one with the thread's history"})
         prompt = build_prompt(cfg, conn, text, attached, today, canned=canned, first=True, history=prior, place=place, place_note=place_note)
         (run_dir / "prompt-retry.md").write_text(prompt, encoding="utf-8")
@@ -536,7 +541,7 @@ def turn(conn: sqlite3.Connection, cfg: dict, thread_id: int, text: str, attache
         with _writing(conn, lock):
             cur = conn.execute("INSERT INTO chat_messages (thread_id, role, text, cost_usd, duration_ms, error, read_json, created_at) VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
                                (thread_id, (res.result_text or "")[:2000], res.cost_usd, ms, (res.error or "run failed")[:500], json.dumps(read), now_iso()))
-            log_run(conn, "chat-turn", ms, ok=False, error=(res.error or "run failed")[:300], cost_usd=res.cost_usd, summary=f"thread {thread_id}")
+            log_run(conn, "chat-turn", ms, ok=False, error=(res.error or "run failed")[:300], cost_usd=res.cost_usd, usage=res.usage, summary=f"thread {thread_id}")
             conn.commit()
         return {"ok": False, "error": res.error, "thread_id": thread_id, "message_id": int(cur.lastrowid), "user_message_id": umid, "cost_usd": res.cost_usd, "duration_ms": ms,
                 "read": read, "named": named(conn, set(read)), "origin": origin, "task_id": place_task}
@@ -551,7 +556,7 @@ def turn(conn: sqlite3.Connection, cfg: dict, thread_id: int, text: str, attache
         amid = int(cur.lastrowid)
         if res.session_id:
             conn.execute("UPDATE chat_threads SET claude_session_id = ? WHERE id = ?", (res.session_id, thread_id))
-        log_run(conn, "chat-turn", ms, ok=True, cost_usd=res.cost_usd,
+        log_run(conn, "chat-turn", ms, ok=True, cost_usd=res.cost_usd, usage=res.usage,
                 summary=f"thread {thread_id}: {len(kept)} proposal{'s' if len(kept) != 1 else ''}, {len(drafts)} draft{'s' if len(drafts) != 1 else ''}" + (f", {len(rejected)} rejected" if rejected else ""))
         conn.commit()
     return {"ok": True, "thread_id": thread_id, "message_id": amid, "user_message_id": umid, "reply_md": reply, "proposals": kept, "drafts": drafts,

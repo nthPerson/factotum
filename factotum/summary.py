@@ -174,13 +174,13 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, calend
     text = P.unescape_reply(str(res.data.get("summary") or "")).strip() if res.ok and isinstance(res.data, dict) else ""      # the sections are HTML-escaped
     if not text:
         err = (res.error or "the reply had no summary")[:1000]
-        log_run(conn, "today-summary", ms, ok=False, summary="summary", error=err, cost_usd=res.cost_usd)
+        log_run(conn, "today-summary", ms, ok=False, summary="summary", error=err, cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": False, "error": err, "cost_usd": res.cost_usd}
     listed = {t["id"] for t in b["rows"]}
     ids = [i for i in (res.data.get("task_ids") or []) if type(i) is int and i in listed]
     s = store(conn, text, ids, today, "summary", at=at, snap=b["snap"])
-    log_run(conn, "today-summary", ms, ok=True, summary=s["text"][:300], cost_usd=res.cost_usd)
+    log_run(conn, "today-summary", ms, ok=True, summary=s["text"][:300], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return {"ok": True, "text": s["text"], "cost_usd": res.cost_usd}
 

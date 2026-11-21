@@ -841,7 +841,7 @@ def _cannot_run(conn: sqlite3.Connection, b: dict, why: str, err: str, ms: int, 
     return {"ok": False, "error": err, "unavailable": why, "cost_usd": 0.0}
 
 
-def _failed(conn: sqlite3.Connection, b: dict, err: str, ms: int, cost: float, dry_run: bool, run_id: int | None = None) -> dict:
+def _failed(conn: sqlite3.Connection, b: dict, err: str, ms: int, cost: float, dry_run: bool, run_id: int | None = None, usage=None) -> dict:
     """A run that failed: one more attempt on each of the group's rows still as the run read them, a
     row reaching `MAX_ATTEMPTS` set aside; the run logged with its cost. Commits."""
     if not dry_run:
@@ -856,7 +856,7 @@ def _failed(conn: sqlite3.Connection, b: dict, err: str, ms: int, cost: float, d
     if run_id is not None and conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone():
         conn.execute("UPDATE runs SET ok = 0, summary = 'ripple', error = ? WHERE id = ?", (err[:1000], run_id))
     else:
-        log_run(conn, RUN_KIND, ms, ok=False, summary="ripple", error=err[:1000], cost_usd=cost)
+        log_run(conn, RUN_KIND, ms, ok=False, summary="ripple", error=err[:1000], cost_usd=cost, usage=usage)
     conn.commit()
     return {"ok": False, "error": err, "cost_usd": cost}
 
@@ -935,16 +935,16 @@ def run(conn: sqlite3.Connection, cfg: dict, task_ids: list[int], today: date | 
     if why and not dry_run:
         return _cannot_run(conn, b, why, res.error or why, ms, today)
     if not res.ok:
-        return _failed(conn, b, res.error or "no JSON", ms, res.cost_usd, dry_run)
+        return _failed(conn, b, res.error or "no JSON", ms, res.cost_usd, dry_run, usage=res.usage)
     if not dry_run:
         _runner.clear_unavailable(conn)
     try:
         entries = parse(res.data, b)
     except ReplyError as e:
-        return _failed(conn, b, f"{SHAPE}: {'no list under ripples' if str(e) == SHAPE else e}", ms, res.cost_usd, dry_run)
+        return _failed(conn, b, f"{SHAPE}: {'no list under ripples' if str(e) == SHAPE else e}", ms, res.cost_usd, dry_run, usage=res.usage)
     if dry_run:
         preview = _preview(conn, cfg, b, entries)
-        log_run(conn, RUN_KIND, ms, ok=True, summary=f"dry run: {_tasks(b['from'])}, {len(entries)} entries", cost_usd=res.cost_usd)
+        log_run(conn, RUN_KIND, ms, ok=True, summary=f"dry run: {_tasks(b['from'])}, {len(entries)} entries", cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": True, "dry_run": True, "data": res.data, "entries": entries, "preview": preview, "prompt": prompt, "cost_usd": res.cost_usd}
     gone = [r["id"] for r in conn.execute(f"SELECT id FROM batches WHERE id IN ({','.join('?' * len(b['batches']))}) AND undone_at IS NOT NULL "
@@ -953,16 +953,16 @@ def run(conn: sqlite3.Connection, cfg: dict, task_ids: list[int], today: date | 
         # Undone while Claude was thinking: the reply answers a change that is no longer there. Nothing is
         # applied; undo already took that batch out of the queue, so what is left there ripples again.
         line = f"Ripple from {_tasks(b['from'])}: not applied, batch {', '.join(map(str, gone))} was undone during the run"
-        run_id = log_run(conn, RUN_KIND, ms, ok=True, summary=line, cost_usd=res.cost_usd)
+        run_id = log_run(conn, RUN_KIND, ms, ok=True, summary=line, cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": True, "line": line, "cost_usd": res.cost_usd, "run_id": run_id, "batch_id": None,
                 "rewritten": [], "noted": [], "staged": [], "refused": [], "skipped": []}
-    run_id = log_run(conn, RUN_KIND, ms, ok=True, summary="applying", cost_usd=res.cost_usd)
+    run_id = log_run(conn, RUN_KIND, ms, ok=True, summary="applying", cost_usd=res.cost_usd, usage=res.usage)
     try:
         out = apply(conn, cfg, b, entries, run_id, today)
     except Exception as e:                                   # the run is paid for: log it even when applying it fails
         conn.rollback()
-        return _failed(conn, b, f"applying the reply failed: {type(e).__name__}: {e}", ms, res.cost_usd, dry_run, run_id)
+        return _failed(conn, b, f"applying the reply failed: {type(e).__name__}: {e}", ms, res.cost_usd, dry_run, run_id, usage=res.usage)
     line = _line(b, out)
     conn.execute("UPDATE runs SET summary = ? WHERE id = ?", (line[:1000], run_id))
     _drop_queued(conn, b)

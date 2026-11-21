@@ -213,7 +213,7 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, at: st
             err += f" · failed twice on the same {len(cands)} mail: set aside unread"
         else:
             set_setting(conn, "state.mail_triage.failed", {"first": first})
-        log_run(conn, "mail-triage", ms, ok=False, summary="mail triage", error=err[:1000], cost_usd=res.cost_usd)
+        log_run(conn, "mail-triage", ms, ok=False, summary="mail triage", error=err[:1000], cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": False, "error": err[:1000], "cost_usd": res.cost_usd}
     set_setting(conn, "state.mail_triage.failed", None)
@@ -221,6 +221,6 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, at: st
     n = len(out["suggested"])
     line = (f"{len(cands)} mail: {n} suggested" + (" (" + "; ".join(s[:50] for s in out["suggested"][:3]) + ")" if n else "")
             + (f", {len(out['about'])} about a task" if out["about"] else "") + f", {out['set_aside']} set aside" + (f", {left} waiting for the next run" if left else ""))
-    log_run(conn, "mail-triage", ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd)
+    log_run(conn, "mail-triage", ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return dict(out, ok=True, left=left, cost_usd=res.cost_usd, line=line)

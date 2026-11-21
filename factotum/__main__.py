@@ -117,6 +117,15 @@ def _effective(keys: list[str], as_before: bool) -> int:
     return 0
 
 
+def _log_check(conn, name: str, r, passed: bool) -> None:
+    """A check command's Claude run is a paid run like any other: one `check` row, committed, also when the
+    check failed (logged before the command exits with its error)."""
+    from .db import log_run
+    log_run(conn, "check", int(r.duration_ms or 0), ok=passed, summary=name, error=None if passed else str(r.error or r.data or "check failed")[:1000],
+            cost_usd=r.cost_usd, usage=r.usage)
+    conn.commit()
+
+
 def _binary_note(name: str) -> str:
     """Where a configured binary resolves, and whether the service (systemd's PATH) would find it."""
     import shutil
@@ -361,7 +370,9 @@ def main(argv: list[str] | None = None) -> int:
             r = runner.run(ecfg, "check", 'Call tasks_query with status="open" and limit=1, then reply with only the JSON {"ok": true, "n": <the number of tasks returned>}. '
                            'If the tool is unavailable, reply {"ok": false}.', allowed_tools=chat.allowed_tools(), mcp_servers=chat.mcp_servers(ecfg, td), tools="",
                            on_event=lambda ev: None, workdir=td, timeout_s=120)
-        if r.ok and (r.data or {}).get("ok"):
+        passed = bool(r.ok and (r.data or {}).get("ok"))
+        _log_check(conn, "chat-check", r, passed)
+        if passed:
             print(f"Claude reached the server through the runner ({r.duration_ms} ms, ${r.cost_usd:.4f}); chat is ready")
         else:
             raise SystemExit(f"chat check failed: {r.error or r.data}\nIs the service's claude.binary absolute, and is `claude` logged in (claude-check)?")
@@ -369,7 +380,9 @@ def main(argv: list[str] | None = None) -> int:
         from .claude import runner
         r = runner.run(ecfg, "check", 'Reply with exactly the JSON object {"ok": true} and nothing else.', timeout_s=120)
         print("claude.binary", _binary_note(str(C.get(ecfg, "claude.binary", "claude"))))
-        if r.ok and r.data == {"ok": True}:
+        passed = bool(r.ok and r.data == {"ok": True})
+        _log_check(conn, "claude-check", r, passed)
+        if passed:
             print(f"claude is logged in (model {C.get(ecfg, 'claude.models.check', 'haiku')}, {r.duration_ms} ms, ${r.cost_usd:.4f})")
         else:
             raise SystemExit(f"claude check failed: {r.error}\nRun `claude` once as this user and log in, then try again.")

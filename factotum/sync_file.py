@@ -535,7 +535,7 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
         if res.ok and isinstance(res.data, dict) and isinstance(res.data.get("tasks", []), list):
             break
         why = res.error or "unexpected JSON shape"
-        log_run(conn, "sync-file", res.duration_ms, ok=False, summary=f"attempt {attempt}: {label[:160]}", error=why[:1000], cost_usd=res.cost_usd)
+        log_run(conn, "sync-file", res.duration_ms, ok=False, summary=f"attempt {attempt}: {label[:160]}", error=why[:1000], cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         if attempt == 1 and not res.auth_failed:
             sleep(delay)
@@ -543,7 +543,7 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
         return fail(("auth: " if res.auth_failed else "") + why, 0.0)
     data = res.data
     if dry_run:
-        log_run(conn, "sync-file", res.duration_ms, ok=True, summary=f"dry run: {rec['name'][:120]} → {len(data.get('tasks') or [])} tasks, {len(data.get('instructions') or [])} instructions", cost_usd=res.cost_usd)
+        log_run(conn, "sync-file", res.duration_ms, ok=True, summary=f"dry run: {rec['name'][:120]} → {len(data.get('tasks') or [])} tasks, {len(data.get('instructions') or [])} instructions", cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": True, "rec": rec, "data": data, "prompt": prompt, "cost_usd": cost}
     cal = _calendar_writer(cfg) if calendar == "auto" else calendar
@@ -571,6 +571,8 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
             f"{summary['reminders']} reminders, {summary['events']} events, {len(summary['unresolved'])} unresolved"
             + (f" · links: {summary['links']} said, {summary['link_suggestions']} suggested" if summary["links"] or summary["link_suggestions"] else "")
             + (f"; note: {note_url}" if note_url else "") + (f"; batch {summary['batch_id']}" if summary["batch_id"] else ""))
-    log_run(conn, "sync-file", int((_time.monotonic() - started) * 1000), ok=True, summary=line[:1000], error=note_err, cost_usd=cost)
+    # this attempt's cost and tokens only: a failed first attempt has its own row already, and the two
+    # summed here were counted twice in every total (the returned cost_usd is still the whole recording's)
+    log_run(conn, "sync-file", int((_time.monotonic() - started) * 1000), ok=True, summary=line[:1000], error=note_err, cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return {"ok": True, "rec": rec, "summary": summary, "note_url": note_url, "cost_usd": cost, "line": line}

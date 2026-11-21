@@ -308,11 +308,11 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, calend
     (workdir / "result.txt").write_text(res.result_text or "", encoding="utf-8")
     ms = int((time.monotonic() - started) * 1000)
     if not res.ok or not isinstance(res.data, dict):
-        log_run(conn, "planner-morning", ms, ok=False, summary="planner", error=(res.error or "no JSON")[:1000], cost_usd=res.cost_usd)
+        log_run(conn, "planner-morning", ms, ok=False, summary="planner", error=(res.error or "no JSON")[:1000], cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": False, "error": res.error or "no JSON", "cost_usd": res.cost_usd}
     if dry_run:
-        log_run(conn, "planner-morning", ms, ok=True, summary=f"dry run: {str(res.data.get('verdict') or '')[:120]}", cost_usd=res.cost_usd)
+        log_run(conn, "planner-morning", ms, ok=True, summary=f"dry run: {str(res.data.get('verdict') or '')[:120]}", cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": True, "dry_run": True, "data": res.data, "prompt": prompt, "cost_usd": res.cost_usd, "verdict": res.data.get("verdict")}
     s = apply(conn, cfg, res.data, b, today)
@@ -324,6 +324,6 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, calend
                       snap=b["snap"], live=mine + s["created"])       # as the model read them, except what this run itself changed
     line = (f"{s['verdict'][:160]} · why_now {s['why_now']}, applied {len(s['applied'])}, for Review {len(s['staged'])}, rejected {len(s['rejected'])}"
             + (f"; batch {s['batch_id']}" if s.get("batch_id") else ""))
-    log_run(conn, "planner-morning", ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd)
+    log_run(conn, "planner-morning", ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return dict(s, ok=True, cost_usd=res.cost_usd, line=line)

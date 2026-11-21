@@ -137,18 +137,18 @@ def run(conn, cfg: dict, task_id: int, *, runner=None, dry_run: bool = False, to
         _runner.clear_unavailable(conn)
     if not res.ok or not isinstance(res.data, dict):
         err = (res.error or "the run returned no JSON object")[:1000]
-        log_run(conn, KIND, ms, ok=False, summary=f"Task-{task_id}", error=err, cost_usd=res.cost_usd)
+        log_run(conn, KIND, ms, ok=False, summary=f"Task-{task_id}", error=err, cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": False, "error": err, "cost_usd": res.cost_usd}
     if dry_run:
-        log_run(conn, KIND, ms, ok=True, summary=f"dry run: Task-{task_id}", cost_usd=res.cost_usd)
+        log_run(conn, KIND, ms, ok=True, summary=f"dry run: Task-{task_id}", cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": True, "dry_run": True, "data": res.data, "prompt": prompt, "cost_usd": res.cost_usd}
     out = apply(conn, cfg, task_id, res.data, shown)
     stored, dropped = out["stored"], out["dropped"]
     line = (f"Task-{task_id}: {len(stored)} suggested" + (f" ({'; '.join(stored)})" if stored else "")
             + (f", {len(dropped)} dropped" if dropped else ""))
-    log_run(conn, KIND, ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd)
+    log_run(conn, KIND, ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return {"ok": True, "stored": stored, "dropped": dropped, "cost_usd": res.cost_usd, "line": line}
 
