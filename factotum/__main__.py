@@ -159,11 +159,29 @@ def _start_plaud_trigger(cfg: dict) -> None:
 
 
 CHECK_SENTENCE = "The linked task changed, so look at it again by Friday afternoon."   # twelve words
+EAR_CHECK = "Keep it."                                       # the reading voice says it, the ear should hear it back
+
+
+def _ear_clip(wav_bytes: bytes) -> bytes | None:
+    """The reading voice's WAV as the ear takes it: mono PCM16 at 16 kHz (linear resampling, standard library); None when
+    it is not mono PCM16."""
+    import io
+    import wave
+    from . import speech
+    try:
+        with wave.open(io.BytesIO(wav_bytes)) as w:
+            if w.getnchannels() != 1 or w.getsampwidth() != 2:
+                return None
+            rate, frames = w.getframerate(), w.readframes(w.getnframes())
+        return speech.resample(frames, rate, speech.EAR_RATE)[:speech.MAX_PCM]
+    except (wave.Error, EOFError, ValueError):
+        return None
 
 
 def _speech_check(ecfg: dict) -> int:
-    """Review aloud's worker, for real: start it, read one sentence, say how long each took. Downloads nothing
-    (docs/SETUP.md §23 says where the files come from) and logs no run: it is not a Claude run."""
+    """Review aloud's two workers, for real: start the reading voice, read one sentence; then start the ear, have it hear
+    the reading voice's "Keep it." and one second of silence; say how long each took. Downloads nothing (docs/SETUP.md §23
+    says where the files come from), writes nothing and logs no run: it is not a Claude run."""
     import io
     import time
     import wave
@@ -176,6 +194,7 @@ def _speech_check(ecfg: dict) -> int:
         print(why)
         return 1
     voice = speech.voice_for(ecfg)
+    ear = None
     name = str(C.value(ecfg, "speech.voice"))
     try:
         t = time.perf_counter()
@@ -188,6 +207,25 @@ def _speech_check(ecfg: dict) -> int:
         with wave.open(io.BytesIO(data)) as w:
             audio = w.getnframes() / w.getframerate()
         print(f"reading voice {name}: {len(CHECK_SENTENCE.split())} words in {took:.2f} s, {audio:.1f} s of audio")
+        clip = _ear_clip(voice.speak(EAR_CHECK, name))
+        why = speech.ear_ready(ecfg)
+        if why:
+            print(why)
+            return 1
+        ear = speech.ear_for(ecfg)
+        t = time.perf_counter()
+        r = ear.warm()
+        up = time.perf_counter() - t
+        print(f"ear: ready in {up:.1f} s · {r.get('device')} · {r.get('model')}")
+        halves = []
+        if clip is not None:
+            t = time.perf_counter()
+            h = ear.hear(clip)
+            took = time.perf_counter() - t
+            halves.append(f'heard "{" ".join(h.text.split())}" in {took:.2f} s' if h.text.strip() else f"heard nothing in {took:.2f} s")
+        h = ear.hear(bytes(2 * speech.EAR_RATE))                # one second of zeros
+        halves.append(f'silence: heard "{" ".join(h.text.split())}"' if h.text.strip() else "silence: nothing heard")
+        print("; ".join(halves))
     except speech.SpeechError as e:
         print(f"speech check failed: {e}")
         return 1
@@ -196,6 +234,8 @@ def _speech_check(ecfg: dict) -> int:
         return 1
     finally:
         voice.stop()
+        if ear is not None:
+            ear.stop()
     return 0
 
 
@@ -249,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--canned", choices=["search_mail", "draft_reply"], default=None)
     sub.add_parser("chat-check", help="the MCP server over a pipe, then one tiny Claude run that calls tasks_query through it")
     sub.add_parser("claude-check", help="one tiny headless Claude call: is the login alive?")
-    sub.add_parser("speech-check", help="Review aloud's speech worker: start it, read one sentence aloud, print the timings (no Claude run)")
+    sub.add_parser("speech-check", help="Review aloud's speech workers: the reading voice reads one sentence, the ear hears it back and a second of silence; the timings (no Claude run)")
     sub.add_parser("plaud-check", help="the Plaud CLI, its login, today's recordings, and the trigger mailbox")
     sub.add_parser("mail-check", help="Mailbird's MCP from here: accounts it has versus the monitored ones")
     sub.add_parser("canvas-check", help="Canvas: the token, the items in the window, what a sweep would do")

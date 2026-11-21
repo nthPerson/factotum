@@ -1,14 +1,16 @@
 """Review aloud's speech environment: where it lives, whether it can run, and the client that talks to its worker.
 
-`paths`, `ready` and `voice_names` read the file system only and start no process. `Voice` starts the worker (`worker.py`) under the
-speech environment's own Python, never this one, with an environment of its own (no secret of the service's), and
-speaks its JSON-lines protocol: one call at a time, every wait with a deadline, a dead worker replaced by the next
-call, an idle one stopped."""
+`paths`, `ready`, `ear_ready` and `voice_names` read the file system only and start no process. A `Worker` starts a worker
+process (`worker.py`) under the speech environment's own Python, never this one, with an environment of its own (no secret
+of the service's), and speaks its JSON-lines protocol: one call at a time, every wait with a deadline (a long clip's write
+too), a dead worker replaced by the next call, an idle one stopped. `Voice` is the reading voice's (speak), `Ear` the
+listening model's (hear): two processes, so a hear never waits behind a clip being made and a crash takes only one."""
 from __future__ import annotations
 
 import base64
 import collections
 import json
+import math
 import os
 import queue
 import signal
@@ -17,9 +19,10 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple
 
 from .. import config as C
+from .worker import EAR_RATE, MAX_PCM                           # the ear's rate and longest clip, as the worker checks them
 
 HOME = "~/.local/share/factotum-speech"
 WORKER = Path(__file__).with_name("worker.py")
@@ -35,6 +38,8 @@ STOP_GRACE_S = 3                                                # after quit, th
 KILL_WAIT_S = 2                                                 # for a killed worker to be reaped
 JOIN_S = 1                                                      # for both reader threads to end after the kill
 TAIL = 20                                                       # stderr lines kept
+INLINE_WRITE = 4096                                             # a request line longer than this is written on a thread of its own
+EAR_CALL_S = 15                                                 # a hear's deadline (a 30 s clip on the CPU model is the slow one)
 
 
 def _key(cfg: dict, name: str, default):
@@ -162,13 +167,41 @@ def ear_env(cfg: dict) -> dict[str, str]:
     return worker_env(extra)
 
 
+def resample(pcm16: bytes, src: int, dst: int) -> bytes:
+    """Mono PCM16 little-endian from `src` Hz to `dst` Hz, by linear interpolation; the standard library only. A last odd
+    byte is dropped. ValueError for a rate that is not a positive whole number."""
+    import array
+    import sys
+    for r in (src, dst):
+        if isinstance(r, bool) or not isinstance(r, int) or r <= 0:
+            raise ValueError(f"not a sample rate: {r!r}")
+    a = array.array("h")
+    a.frombytes(pcm16[:len(pcm16) - len(pcm16) % 2])
+    if src == dst or not a:
+        return bytes(a.tobytes())
+    if sys.byteorder == "big":
+        a.byteswap()
+    n, last, step = len(a) * dst // src, len(a) - 1, src / dst
+    out = array.array("h", bytes(2 * n))
+    for i in range(n):
+        x = i * step
+        j = int(x)
+        b = a[j + 1] if j < last else a[j]
+        out[i] = round(a[j] + (b - a[j]) * (x - j))
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
+
+
 class _Worker:
     """One worker process, its stdout lines on a queue (None at the end) and the last TAIL stderr lines."""
 
-    def __init__(self, cmd: list[str]):
+    def __init__(self, cmd: list[str], env: dict[str, str], who: str):
+        self.who = who
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     env=worker_env(), text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                     env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
                                      close_fds=True, start_new_session=True)     # its own group: a kill takes its children
+        self.writer: threading.Thread | None = None                 # a long line's write, while it lasts
         self.lines: queue.Queue = queue.Queue()
         self.tail: collections.deque = collections.deque(maxlen=TAIL)
         self.readers = [threading.Thread(target=self._out, daemon=True, name="speech-out"),
@@ -197,9 +230,37 @@ class _Worker:
     def alive(self) -> bool:
         return self.proc.poll() is None
 
-    def send(self, obj: dict) -> None:
-        self.proc.stdin.write(json.dumps(obj) + "\n")
+    def _write(self, data: str) -> None:
+        self.proc.stdin.write(data)
         self.proc.stdin.flush()
+
+    def send(self, obj: dict, deadline: float | None = None) -> bool:
+        """One request line. A short one is written here (it fits the pipe's buffer, which is empty between calls); a
+        longer one (a clip: up to 1.3 MB of base64) on a thread, waited for until `deadline`: False when it passed with
+        the write still blocked (a worker that does not read; the caller kills the group, which ends the write).
+        OSError or ValueError when the pipe is gone."""
+        data = json.dumps(obj) + "\n"
+        if deadline is None or len(data) <= INLINE_WRITE:
+            self._write(data)
+            return True
+        box: list = []
+
+        def go():
+            try:
+                self._write(data)
+                box.append(None)
+            except BaseException as e:  # noqa: BLE001 - handed to the caller's thread
+                box.append(e)
+        t = threading.Thread(target=go, daemon=True, name="speech-in")
+        self.writer = t
+        t.start()
+        t.join(timeout=max(deadline - time.monotonic(), 0.001))
+        if t.is_alive():
+            return False
+        self.writer = None
+        if box and box[0] is not None:
+            raise box[0]
+        return True
 
     def line(self, deadline: float):
         """The next stdout line as a dict; "timeout" when the deadline passes, None when the worker has ended."""
@@ -221,16 +282,24 @@ class _Worker:
     def end(self, quit: bool, grace: float) -> None:
         """quit (when asked) and `grace` seconds to go, then kill the worker's whole process group, so a child that
         holds one of its pipes goes too. Every wait here is bounded; a pipe whose reader is still in a read is left
-        to its daemon thread (closing it would wait for that read)."""
+        to its daemon thread (closing it would wait for that read), and so is stdin while a write is blocked in it (its
+        close would wait for that write; the kill comes first then, and ends it)."""
+        stuck = self.writer is not None and self.writer.is_alive()
+        if stuck:
+            self._kill_group()                                  # the worker's end of the pipe closes: the write fails
+            self.writer.join(timeout=JOIN_S)
+            stuck = self.writer.is_alive()
+            quit = False
         if quit and self.alive:
             try:
                 self.send({"id": 0, "op": "quit"})
             except (OSError, ValueError):
                 pass
-        try:
-            self.proc.stdin.close()
-        except (OSError, ValueError):
-            pass
+        if not stuck:
+            try:
+                self.proc.stdin.close()
+            except (OSError, ValueError):
+                pass
         try:
             self.proc.wait(timeout=max(grace, 0.001))
         except subprocess.TimeoutExpired:
@@ -264,15 +333,21 @@ class _Worker:
                 pass
 
     def last_words(self) -> str:
-        return self.tail[-1] if self.tail else f"the reading voice stopped (exit {self.proc.returncode})"
+        return self.tail[-1] if self.tail else f"{self.who} stopped (exit {self.proc.returncode})"
 
 
-class Voice:
-    """The service's side of the speech worker. Safe from several threads: one lock serialises the calls. A call
-    that finds no live worker starts one; a deadline that passes kills it; `idle_s` without a call stops it."""
+class Worker:
+    """The service's side of one speech worker process: what `Voice` and `Ear` share. Safe from several threads: one lock
+    serialises the calls. A call that finds no live worker starts one; a deadline that passes kills it; `idle_s` without
+    a call stops it. `env` is the worker's whole environment (None: `worker_env()`, made at each start). Errors name the
+    worker as `WHO` says."""
 
-    def __init__(self, cmd: list[str], *, idle_s: float = IDLE_S, start_timeout_s: float = 60, call_timeout_s: float = 30):
+    WHO = "the speech worker"
+
+    def __init__(self, cmd: list[str], *, env: dict | None = None, idle_s: float = IDLE_S, start_timeout_s: float = 60,
+                 call_timeout_s: float = 30):
         self.cmd = list(cmd)
+        self.env = dict(env) if env is not None else None
         self.idle_s, self.start_timeout_s, self.call_timeout_s = idle_s, start_timeout_s, call_timeout_s
         self.started = 0
         self.last_error: str | None = None                      # the worker's own failure (ruling 7), not a request it refused
@@ -298,23 +373,6 @@ class Voice:
     def warm(self) -> dict:
         """Starts the worker if none runs; its ready line."""
         return self._call(lambda: dict(self._ready))
-
-    def speak(self, text: str, voice: str) -> bytes:
-        """A WAV (PCM16 mono) of `text` in `voice`."""
-        def go():
-            ans = self._ask({"op": "speak", "text": text, "voice": voice})
-            try:
-                data = base64.b64decode(ans.get("wav") or "", validate=True)
-            except (TypeError, ValueError):
-                raise Refused("the reading voice answered something that is not a sound") from None
-            if not data:
-                raise Refused("the reading voice answered without a sound")
-            return data
-        return self._call(go)
-
-    def voices(self) -> list[str]:
-        """The voices the worker said it has when it came up."""
-        return [str(v) for v in self.warm().get("voices") or []]
 
     def stop(self) -> None:
         """quit, then kill after STOP_GRACE_S. Waits for a call in flight; the next call starts a worker again."""
@@ -347,52 +405,54 @@ class Voice:
             return True
         self._end("ended")
         try:
-            w = _Worker(self.cmd)
+            w = _Worker(self.cmd, self.env if self.env is not None else worker_env(), self.WHO)
         except (OSError, ValueError) as e:
-            raise SpeechError(f"the reading voice could not start: {e}") from None
+            raise SpeechError(f"{self.WHO} could not start: {e}") from None
         self._w, self.started = w, self.started + 1
         got = w.line(time.monotonic() + self.start_timeout_s)
         if got == "timeout":
             self._end("kill")
-            raise SpeechError(f"the reading voice took longer than {_secs(self.start_timeout_s)} s")
+            raise SpeechError(f"{self.WHO} took longer than {_secs(self.start_timeout_s)} s")
         if got is None:
             self._end("ended")
             raise SpeechError(w.last_words())
         if got.get("ready") is not True:
             self._end("ended")
             why = got.get("error") if not got.get("_bad") else None
-            raise SpeechError(str(why) if why else "the reading voice did not say it was ready")
+            raise SpeechError(str(why) if why else f"{self.WHO} did not say it was ready")
         self._ready = got
         return True
 
     def _ask(self, req: dict) -> dict:
+        """One request and its answer, within `call_timeout_s` from the start of its write."""
         self._seq += 1
         rid = self._seq
         w = self._w
         try:
-            w.send({"id": rid, **req})
+            deadline = time.monotonic() + self.call_timeout_s
+            sent = w.send({"id": rid, **req}, deadline)
         except (OSError, ValueError):                           # it ended since the last call: start one, once
             self._end("ended")
             self._live()
             w = self._w
             try:
-                w.send({"id": rid, **req})
+                deadline = time.monotonic() + self.call_timeout_s
+                sent = w.send({"id": rid, **req}, deadline)
             except (OSError, ValueError):
                 self._end("ended")
                 raise SpeechError(w.last_words()) from None
-        deadline = time.monotonic() + self.call_timeout_s
         while True:
-            got = w.line(deadline)
+            got = w.line(deadline) if sent else "timeout"
             if got == "timeout":
                 self._end("kill")
-                raise SpeechError(f"the reading voice took longer than {_secs(self.call_timeout_s)} s")
+                raise SpeechError(f"{self.WHO} took longer than {_secs(self.call_timeout_s)} s")
             if got is None:
                 self._end("ended")
                 raise SpeechError(w.last_words())
             if got.get("id") != rid:
                 continue                                        # not this call's answer
             if not got.get("ok"):
-                raise Refused(str(got.get("error") or "the reading voice could not answer"))
+                raise Refused(str(got.get("error") or f"{self.WHO} could not answer"))
             return got
 
     def _end(self, how: str) -> None:
@@ -422,10 +482,71 @@ class Voice:
                 self._end("stop")
 
 
+class Voice(Worker):
+    """The reading voice: text in, a WAV out."""
+
+    WHO = "the reading voice"
+
+    def speak(self, text: str, voice: str) -> bytes:
+        """A WAV (PCM16 mono) of `text` in `voice`."""
+        def go():
+            ans = self._ask({"op": "speak", "text": text, "voice": voice})
+            try:
+                data = base64.b64decode(ans.get("wav") or "", validate=True)
+            except (TypeError, ValueError):
+                raise Refused(f"{self.WHO} answered something that is not a sound") from None
+            if not data:
+                raise Refused(f"{self.WHO} answered without a sound")
+            return data
+        return self._call(go)
+
+    def voices(self) -> list[str]:
+        """The voices the worker said it has when it came up."""
+        return [str(v) for v in self.warm().get("voices") or []]
+
+
+class Heard(NamedTuple):
+    """What the ear made of one clip: `text` ("" when nothing was heard), the lowest segment's average log probability
+    (None with no text), the milliseconds of speech its gate let through, and the milliseconds the transcription took."""
+    text: str
+    logprob: float | None
+    speech_ms: int
+    ms: int
+
+
+def _count(v) -> int:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else 0
+
+
+class Ear(Worker):
+    """The listening model: a clip of the owner's speech in, its text out. Always behind the worker's voice gate, with
+    no hint words (speech.md §4)."""
+
+    WHO = "the listening model"
+
+    def hear(self, pcm16: bytes, rate: int = EAR_RATE) -> Heard:
+        """`pcm16`: mono PCM16 little-endian at `rate` (the worker takes only 16 kHz), at most MAX_PCM bytes (30 s). Refused
+        for an error the worker answered (a clip that is not 16 kHz, not PCM16, too long; refused here before it is sent
+        when too long); SpeechError for the worker itself."""
+        if len(pcm16) > MAX_PCM:
+            raise Refused("audio over 30 seconds")
+
+        def go():
+            ans = self._ask({"op": "hear", "pcm": base64.b64encode(pcm16).decode("ascii"), "rate": rate})
+            text = ans.get("text")
+            if not isinstance(text, str):
+                raise Refused(f"{self.WHO} answered something that is not text")
+            lp = ans.get("logprob")
+            lp = float(lp) if isinstance(lp, (int, float)) and not isinstance(lp, bool) and math.isfinite(lp) else None
+            return Heard(text, lp, _count(ans.get("speech_ms")), _count(ans.get("ms")))
+        return self._call(go)
+
+
 def voice_for(cfg: dict) -> Voice:
     return Voice(worker_command(cfg), idle_s=_positive(cfg, "idle_s", FILE_DEFAULTS["idle_s"]))
 
 
-class Ear(Protocol):
-    """Declared for stage 3; nothing implements it here."""
-    def hear(self, pcm16: bytes, rate: int, hints: list[str]) -> tuple[str, dict]: ...
+def ear_for(cfg: dict) -> Ear:
+    """The listening model's worker, as the config says (its own process beside the reading voice's)."""
+    return Ear(worker_command(cfg, "whisper"), env=ear_env(cfg), idle_s=_positive(cfg, "idle_s", FILE_DEFAULTS["idle_s"]),
+               call_timeout_s=EAR_CALL_S)

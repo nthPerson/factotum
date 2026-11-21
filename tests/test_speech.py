@@ -394,13 +394,15 @@ def test_speech_check_says_ready_or_why(tmp_path, monkeypatch, capsys):
     made = []
     monkeypatch.setattr(speech, "voice_for", lambda cfg: made.append(speech.Voice(SILENT)) or made[-1])
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)                  # stage 3: the ear's two lines follow
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear(SILENT)) or made[-1])
     assert cli.main(["speech-check"]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert lines[0].startswith("speech: ") and lines[1].startswith("models: ")
     assert "worker: ready in" in out and "· cpu · silent · 3 voices" in out
     assert "reading voice af_heart: 12 words in " in out and "s of audio" in out
-    assert made and not made[0].running                          # the check lets its worker go
+    assert made and not any(w.running for w in made)             # the check lets its workers go
     monkeypatch.setattr(speech, "ready", lambda cfg: "Speech is not installed: there is no Python at /nowhere (docs/SETUP.md §23).")
     assert cli.main(["speech-check"]) == 1
     assert "Speech is not installed: there is no Python at /nowhere" in capsys.readouterr().out
@@ -538,3 +540,218 @@ def test_the_listen_key():
     assert C.value({}, "review.aloud.listen") is True
     for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
         assert yaml.safe_load(Path(path).read_text(encoding="utf-8"))["review"]["aloud"]["listen"] is True, Path(path).name
+
+
+# --- stage 3: the ear's client (Review aloud, part 3, task 5) ------------------------------------------------------
+
+@pytest.fixture
+def ears():
+    made = []
+
+    def make(*a, **k):
+        e = speech.Ear(*a, **k)
+        made.append(e)
+        return e
+    yield make
+    for e in made:
+        e.stop()
+
+
+def _script(text: str, logprob=None) -> bytes:
+    """A clip the silent engine answers with `text` (padded to whole PCM16 samples)."""
+    import json
+    raw = b"SCRIPT:" + json.dumps({"text": text, "logprob": logprob}).encode()
+    return raw + b"\0" * (len(raw) % 2)
+
+
+def test_the_ear_hears_through_its_worker(ears):
+    e = ears(SILENT)
+    assert not e.running and e.started == 0
+    clip = _script("Keep.", -0.2)
+    h = e.hear(clip)
+    assert isinstance(h, speech.Heard) and isinstance(h, tuple)
+    assert (h.text, h.logprob, h.speech_ms) == ("Keep.", -0.2, round(len(clip) / 2 / 16000 * 1000))
+    assert isinstance(h.ms, int) and h.ms >= 0
+    assert e.hear(bytes(3200)) == speech.Heard("", None, 0, e.hear(bytes(3200)).ms)      # nothing heard
+    assert e.started == 1 and e.running and e.last_error is None
+    pid = e.pid
+    e.stop()
+    assert not e.running and e.pid is None and _gone(pid)
+
+
+def test_an_ear_refusal_is_not_last_error(ears):
+    e = ears(SILENT)
+    with pytest.raises(speech.Refused, match="not 16 kHz"):
+        e.hear(bytes(3200), 8000)
+    assert e.last_error is None and e.running
+    with pytest.raises(speech.Refused, match="not PCM16"):
+        e.hear(b"\x01\x02\x03")
+    assert e.last_error is None and e.hear(_script("Next.")).text == "Next." and e.started == 1
+
+
+def test_a_dead_ear_is_replaced(ears):
+    e = ears(SILENT)
+    e.warm()
+    os.kill(e.pid, signal.SIGKILL)
+    assert _until(lambda: not e.running)
+    assert e.hear(_script("Undo.")).text == "Undo."
+    assert e.started == 2 and e.running and e.last_error is None
+
+
+def test_voice_still_speaks(voices):
+    """Voice and Ear are one Worker: starting, deadlines, the group kill, the idle stop, last_error; each adds its calls."""
+    assert issubclass(speech.Voice, speech.Worker) and issubclass(speech.Ear, speech.Worker)
+    assert not hasattr(speech.Ear, "speak") and not hasattr(speech.Voice, "hear")
+    v = voices(SILENT)
+    assert v.speak("Keep this one.", "af_heart").startswith(b"RIFF") and v.started == 1 and v.last_error is None
+
+
+def test_the_ear_says_who_failed(ears):
+    e = ears([sys.executable, "-c", "import time; time.sleep(30)"], start_timeout_s=0.5)
+    with pytest.raises(speech.SpeechError, match="^the listening model took longer than 0.5 s$"):
+        e.warm()
+    assert e.last_error == "the listening model took longer than 0.5 s"
+    e = ears([sys.executable, "-c", "raise SystemExit(3)"])
+    with pytest.raises(speech.SpeechError, match="^the listening model stopped \\(exit 3\\)$"):
+        e.warm()
+
+
+def test_a_whole_30_second_clip_goes_through_the_pipe(ears):
+    """960,000 bytes of PCM is about 1.3 MB of base64 on one line: written whole, answered within the call's deadline."""
+    e = ears(SILENT, call_timeout_s=15)
+    t = time.monotonic()
+    h = e.hear(bytes(speech.MAX_PCM))
+    assert h.text == "" and h.logprob is None and time.monotonic() - t < 15
+    assert e.hear(_script("Keep it.")).text == "Keep it." and e.started == 1
+    with pytest.raises(speech.Refused, match="audio over 30 seconds"):
+        e.hear(bytes(speech.MAX_PCM + 2))
+    assert e.last_error is None and e.started == 1
+
+
+DEAF = "import json, time\nprint(json.dumps({'ready': True, 'voices': []}), flush=True)\ntime.sleep(30)\n"
+
+
+def test_a_clip_to_a_worker_that_never_reads_fails_in_time(ears):
+    """The pipe fills and the write would block for good: the write is bounded by the call's deadline too."""
+    e = ears([sys.executable, "-c", DEAF], call_timeout_s=0.5)
+    e.warm()
+    pid = e.pid
+    t = time.monotonic()
+    with pytest.raises(speech.SpeechError, match="^the listening model took longer than 0.5 s$"):
+        e.hear(bytes(speech.MAX_PCM))
+    assert time.monotonic() - t < 3 and _gone(pid) and not e.running
+    assert e.last_error == "the listening model took longer than 0.5 s"
+    t = time.monotonic()
+    e.stop()
+    assert time.monotonic() - t < 1
+
+
+def test_the_ear_gets_the_environment_it_is_given_and_no_secrets(ears, monkeypatch, tmp_path):
+    monkeypatch.setenv("NOTION_TOKEN", "x")
+    script = "import json, os, sys; print(json.dumps({'ready': True, 'voices': sorted(os.environ)}), flush=True); sys.stdin.read()"
+    cfg = {"speech": {"home": str(tmp_path)}}
+    names = ears([sys.executable, "-c", script], env=speech.ear_env(cfg)).warm()["voices"]
+    assert "HF_HOME" in names and "NOTION_TOKEN" not in names
+    names = ears([sys.executable, "-c", script]).warm()["voices"]                # no env given: worker_env()
+    assert "HF_HOME" not in names and "HF_HUB_OFFLINE" in names and "NOTION_TOKEN" not in names
+
+
+def test_ear_for_runs_the_whisper_engine(tmp_path):
+    cfg = {"speech": {"home": str(tmp_path), "idle_s": 40}}
+    e = speech.ear_for(cfg)
+    assert isinstance(e, speech.Ear) and e.cmd == speech.worker_command(cfg, "whisper") and e.env == speech.ear_env(cfg)
+    assert e.call_timeout_s == 15 and e.idle_s == 40 and e.started == 0 and not e.running
+    assert speech.ear_for({"speech": {"idle_s": "x"}}).idle_s == 300
+    assert not hasattr(speech, "Protocol")                         # stage 2's declared Ear is gone
+
+
+def test_the_ear_limits_are_the_workers():
+    from factotum.speech import worker
+    assert speech.MAX_PCM == worker.MAX_PCM == 960_000 and speech.EAR_RATE == worker.EAR_RATE == 16000
+
+
+def test_resample_is_linear():
+    import array
+    up = array.array("h", [0, 300, 600, 900, 1200, 1500]).tobytes()
+    out = array.array("h")
+    out.frombytes(speech.resample(up, 24000, 16000))
+    assert list(out) == [0, 450, 900, 1350]
+    assert speech.resample(up, 16000, 16000) == up and speech.resample(b"", 24000, 16000) == b""
+    assert len(speech.resample(bytes(2 * 24000), 24000, 16000)) == 2 * 16000
+    loud = array.array("h", [32767, -32768] * 50).tobytes()
+    assert len(speech.resample(loud, 24000, 16000)) == 2 * 66
+    with pytest.raises(ValueError):
+        speech.resample(up, 0, 16000)
+
+
+TONE_VOICE = (
+    "import base64, io, json, sys, wave\n"
+    "print(json.dumps({'ready': True, 'device': 'cpu', 'model': 'tone', 'voices': ['af_heart']}), flush=True)\n"
+    "for line in sys.stdin:\n"
+    "    req = json.loads(line)\n"
+    "    if req.get('op') == 'quit': break\n"
+    "    b = io.BytesIO()\n"
+    "    with wave.open(b, 'wb') as w:\n"
+    "        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)\n"
+    "        w.writeframes(b'\\x00\\x10' * (2400 * len(req['text'].split())))\n"
+    "    print(json.dumps({'id': req['id'], 'ok': True, 'wav': base64.b64encode(b.getvalue()).decode()}), flush=True)\n")
+HEARS_SOUND = (
+    "import base64, json, sys\n"
+    "print(json.dumps({'ready': True, 'device': 'cpu', 'model': 'fake-ear', 'voices': []}), flush=True)\n"
+    "for line in sys.stdin:\n"
+    "    req = json.loads(line)\n"
+    "    if req.get('op') == 'quit': break\n"
+    "    pcm = base64.b64decode(req['pcm'])\n"
+    "    said = 'Keep it.' if req['rate'] == 16000 and any(pcm) else ''\n"
+    "    print(json.dumps({'id': req['id'], 'ok': True, 'text': said, 'logprob': -0.1 if said else None,\n"
+    "                      'speech_ms': 0, 'ms': 1}), flush=True)\n")
+
+
+def test_speech_check_has_the_ear_lines(tmp_path, monkeypatch, capsys):
+    from conftest import FIXTURE
+    from factotum import __main__ as cli
+    from factotum.db import connect, init_db
+    db = tmp_path / "check.db"
+    init_db(connect(db))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
+    monkeypatch.setenv("FACTOTUM_DB", str(db))
+    made = []
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "voice_for", lambda cfg: made.append(speech.Voice([sys.executable, "-c", TONE_VOICE])) or made[-1])
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", HEARS_SOUND])) or made[-1])
+    assert cli.main(["speech-check"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 6 and lines[2].startswith("worker: ready in") and lines[3].startswith("reading voice af_heart: ")
+    assert lines[4].startswith("ear: ready in ") and lines[4].endswith(" s · cpu · fake-ear")
+    assert lines[5].startswith('heard "Keep it." in ') and lines[5].endswith(" s; silence: nothing heard")
+    assert len(made) == 2 and not any(w.running for w in made)   # both workers let go
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: "The listening model is missing: /nowhere (docs/SETUP.md §23).")
+    assert cli.main(["speech-check"]) == 1
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == "The listening model is missing: /nowhere (docs/SETUP.md §23)." and "Traceback" not in out
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    bad = "import json; print(json.dumps({'ready': False, 'error': 'no ear here'}), flush=True); raise SystemExit(2)"
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", bad])) or made[-1])
+    assert cli.main(["speech-check"]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == "speech check failed: no ear here"
+    assert not any(w.running for w in made)
+    assert not connect(db).execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+
+def test_speech_check_prints_only_the_silence_half_without_a_clip(tmp_path, monkeypatch, capsys):
+    """A reading voice whose sound cannot be made into a clip for the ear (not mono PCM16): only the silence half."""
+    from conftest import FIXTURE
+    from factotum import __main__ as cli
+    from factotum.db import connect, init_db
+    db = tmp_path / "check.db"
+    init_db(connect(db))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
+    monkeypatch.setenv("FACTOTUM_DB", str(db))
+    stereo = TONE_VOICE.replace("w.setnchannels(1)", "w.setnchannels(2)")
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "voice_for", lambda cfg: speech.Voice([sys.executable, "-c", stereo]))
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: speech.Ear([sys.executable, "-c", HEARS_SOUND]))
+    assert cli.main(["speech-check"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "silence: nothing heard"
