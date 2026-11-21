@@ -25,7 +25,9 @@ HOME = "~/.local/share/factotum-speech"
 WORKER = Path(__file__).with_name("worker.py")
 MODEL_FILES = {"fp32": "kokoro-v1.0.onnx", "int8": "kokoro-v1.0.int8.onnx", "voices": "voices-v1.0.bin"}
 IDLE_S, CPU_THREADS = 300, 6
-FILE_DEFAULTS = {"home": "", "python": "", "models": "", "device": "auto", "cpu_threads": CPU_THREADS, "idle_s": IDLE_S}
+FILE_DEFAULTS = {"home": "", "python": "", "models": "", "device": "auto", "cpu_threads": CPU_THREADS, "idle_s": IDLE_S,
+                 "ear_model": "large-v3-turbo", "ear_cpu_model": "small.en"}
+EAR_REPOS = {"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "small.en": "Systran/faster-whisper-small.en"}
 #   the file-only speech.* keys as the code reads them when absent; the three YAML files carry the same values (a test)
 ENV_KEPT = ("PATH", "HOME")                                     # all the worker inherits; the rest is ENV_SET
 ENV_SET = {"LANG": "C.UTF-8", "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
@@ -90,11 +92,45 @@ def voice_names(cfg: dict) -> list[str]:
     return sorted({n[:-4] for n in names if n.endswith(".npy") and "/" not in n and len(n) > 4})
 
 
+def ear_dir(cfg: dict, name: str) -> Path:
+    """Where the listening model `name` sits in the Hugging Face cache: <home>/models/hf/hub/models--<org>--<name> for a known
+    name or an "org/name"; any other name is a path."""
+    repo = EAR_REPOS.get(name) or (name if name.count("/") == 1 and not name.startswith(("/", ".", "~")) else None)
+    if repo is None:
+        return Path(os.path.expanduser(name))
+    return paths(cfg)["home"] / "models/hf/hub" / ("models--" + repo.replace("/", "--"))
+
+
+def ear_ready(cfg: dict) -> str | None:
+    """None when the listening model can be loaded, else one sentence for what is missing. Never raises."""
+    why = ready(cfg)
+    if why:
+        return why
+    try:
+        big, small = (ear_dir(cfg, _text(cfg, k) or FILE_DEFAULTS[k]) for k in ("ear_model", "ear_cpu_model"))
+        if not (big.is_dir() or small.is_dir()):
+            return f"The listening model is missing: {big} (docs/SETUP.md §23)."
+    except OSError as e:
+        return f"Speech could not be checked: {e}."
+    return None
+
+
+def cuda_libs(cfg: dict) -> list[str]:
+    """The speech environment's nvidia/*/lib directories (the GPU libraries its pip packages bring), sorted."""
+    venv = paths(cfg)["python"].parent.parent
+    return sorted(str(d) for d in venv.glob("lib/python3*/site-packages/nvidia/*/lib") if d.is_dir())
+
+
 def worker_command(cfg: dict, engine: str = "kokoro") -> list[str]:
     p = paths(cfg)
-    return [str(p["python"]), "-I", str(WORKER), "--engine", engine, "--models", str(p["kokoro"]),
-            "--device", str(_key(cfg, "device", FILE_DEFAULTS["device"])),
-            "--threads", str(_positive(cfg, "cpu_threads", FILE_DEFAULTS["cpu_threads"], int))]
+    cmd = [str(p["python"]), "-I", str(WORKER), "--engine", engine, "--models", str(p["kokoro"]),
+           "--device", str(_key(cfg, "device", FILE_DEFAULTS["device"])),
+           "--threads", str(_positive(cfg, "cpu_threads", FILE_DEFAULTS["cpu_threads"], int))]
+    if engine == "whisper":
+        cmd[cmd.index("--models") + 1] = str(p["home"] / "models/hf")
+        cmd += ["--ear-model", _text(cfg, "ear_model") or FILE_DEFAULTS["ear_model"],
+                "--cpu-ear-model", _text(cfg, "ear_cpu_model") or FILE_DEFAULTS["ear_cpu_model"]]
+    return cmd
 
 
 class SpeechError(Exception):
@@ -109,11 +145,21 @@ def _secs(s: float) -> str:
     return f"{s:g}"
 
 
-def worker_env() -> dict[str, str]:
-    """The worker's whole environment: PATH and HOME, and the fixed ENV_SET. The service's secrets never reach it."""
+def worker_env(extra: dict | None = None) -> dict[str, str]:
+    """The worker's whole environment: PATH and HOME, the fixed ENV_SET and `extra`. The service's secrets never reach it."""
     env = {k: os.environ[k] for k in ENV_KEPT if os.environ.get(k)}
     env.update(ENV_SET)
+    env.update(extra or {})
     return env
+
+
+def ear_env(cfg: dict) -> dict[str, str]:
+    """The listening worker's environment: the reading one's, the model cache, and the GPU libraries when the environment has them."""
+    extra = {"HF_HOME": str(paths(cfg)["home"] / "models/hf")}
+    libs = cuda_libs(cfg)
+    if libs:
+        extra["LD_LIBRARY_PATH"] = ":".join(libs)
+    return worker_env(extra)
 
 
 class _Worker:

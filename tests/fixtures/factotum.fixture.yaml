@@ -272,9 +272,9 @@ notify:
 
 links: { suggestions_per_review: 5 }
 
-review: { recommend: true, group_alike: true, aloud: { enabled: false } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
+review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
 
-speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300 }
+speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en }
 
 claude:
   binary: claude                # absolute path (`which claude`) for the same reason; `factotum claude-check` says which

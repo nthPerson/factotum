@@ -50,6 +50,7 @@ SETTINGS_KEYS = [
     "review.recommend",                                                   # spoken Review 2c
     "review.group_alike",                                                 # spoken Review 2d
     "review.aloud.enabled", "speech.voice",                               # Review aloud
+    "review.aloud.listen",                                                # Review aloud, listening
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -82,6 +83,7 @@ DEFAULTS: dict[str, Any] = {
     "review.recommend": True,       # spoken Review 2c: Python's reading of the database, free, sends nothing, stages nothing by itself
     "review.group_alike": True,     # spoken Review 2d: alike new tasks as one item in a pass; free, sends nothing
     "review.aloud.enabled": False,  # Review aloud: off until the owner sets the speech environment up and ticks it
+    "review.aloud.listen": True,    # Review aloud hears short spoken answers when it is not speaking; free, sends nothing, stages nothing by itself
     "speech.voice": "af_heart",     # the reading voice; its choices come from the worker, so VOICE_RE checks the shape
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")

@@ -243,6 +243,7 @@ review:                         # spoken Review (design §6.12). Settings → Re
   group_alike: true             # taste: a review offers the new tasks of one recording, one Canvas course or one mail thread together (2 to 8 at a time: Keep all, or one by one). Free; a review already begun keeps its groups when this changes
   aloud:
     enabled: false              # Settings → Review and lifecycle. Review aloud: the page reads each item in a synthetic voice. Needs the speech environment below (docs/SETUP.md §23); off until you tick it
+    listen: true                # Settings → Review and lifecycle. With Review aloud on, the page also hears short spoken answers whenever it is not speaking (needs the listening model, docs/SETUP.md §23). Free; off keeps Review aloud read-only
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
@@ -252,6 +253,8 @@ speech:                         # Review aloud's speech environment: a separate 
   device: auto                  # file only. auto | gpu | cpu: where the voice runs
   cpu_threads: 6                # file only. Threads when it runs on the CPU
   idle_s: 300                   # file only. Seconds without a reading before the worker lets go of its memory
+  ear_model: large-v3-turbo     # file only. The listening model on a GPU (a faster-whisper name, an org/name, or a folder)
+  ear_cpu_model: small.en       # file only. The listening model when it runs on the CPU
 
 claude:                         # headless `claude -p` runs (§2 for the CLI; `factotum claude-check` tests the login)
   binary: claude                # absolute path (`which claude`): the service has systemd's minimal PATH

@@ -24,6 +24,7 @@ PAGE_WHY = ("stopped", "left", "closed")                 # what a page may say w
 ENDS = PAGE_WHY + ("idle", "taken_over", "restart")      # every end_why the table holds
 DEVICE_CAP = 80
 OFF = "Review aloud is off: switch it on in Settings → Review."
+LISTEN_OFF = "Listening is off: switch it on in Settings → Review."
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
         "sample": "This is how Review aloud will read your tasks. Keep it, mark it done, or later?"}
 
@@ -43,6 +44,11 @@ def ready(cfg: dict) -> str | None:
     if C.value(cfg, "review.aloud.enabled") is not True:
         return OFF
     return speech.ready(cfg)
+
+
+def listen_ready(cfg: dict) -> str | None:
+    """None when Review aloud can listen, else one sentence: what `ready` says, then listening off, then the ear's model missing."""
+    return ready(cfg) or (LISTEN_OFF if C.value(cfg, "review.aloud.listen") is not True else None) or speech.ear_ready(cfg)
 
 
 def _stale(row: dict) -> bool:

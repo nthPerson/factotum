@@ -297,3 +297,24 @@ def test_the_fixed_sentences_are_speakable():
     for s in S.SAID.values():
         assert review_mcp.speakable(s) == s
     assert set(S.PAGE_WHY) <= set(S.ENDS) and {"idle", "taken_over", "restart"} <= set(S.ENDS)
+
+
+def test_listen_ready_says_why(cfg, tmp_path):
+    off = copy.deepcopy(cfg)
+    off["review"]["aloud"]["enabled"] = False
+    assert S.listen_ready(off) == S.OFF
+    on = copy.deepcopy(cfg)
+    on["review"]["aloud"].update(enabled=True, listen=False)
+    on["speech"]["home"] = str(tmp_path)
+    py = tmp_path / "venv/bin/python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    py.chmod(0o755)
+    k = tmp_path / "models/kokoro"
+    k.mkdir(parents=True)
+    for f in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
+        (k / f).write_bytes(b"x")
+    assert S.listen_ready(on) == S.LISTEN_OFF == "Listening is off: switch it on in Settings → Review."
+    assert review_mcp.speakable(S.LISTEN_OFF) == S.LISTEN_OFF
+    on["review"]["aloud"]["listen"] = True
+    assert S.listen_ready(on) == speech.ear_ready(on) and "listening model is missing" in S.listen_ready(on)

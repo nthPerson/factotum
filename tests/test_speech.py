@@ -150,7 +150,7 @@ def test_the_file_only_speech_defaults_are_the_yaml_files_values():
     starter and the fixture say."""
     import yaml
     from conftest import FIXTURE
-    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s")
+    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s", "ear_model", "ear_cpu_model")
     assert set(speech.FILE_DEFAULTS) == set(keys)
     assert speech.FILE_DEFAULTS["cpu_threads"] == speech.CPU_THREADS == 6 and speech.FILE_DEFAULTS["idle_s"] == speech.IDLE_S == 300
     for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
@@ -484,3 +484,57 @@ def test_an_answer_without_a_sound_is_a_speech_error(voices):
         with pytest.raises(speech.SpeechError) as e:
             v.speak("Hello there.", "af_heart")
         assert str(e.value) == "the reading voice answered without a sound" and v.running and v.last_error is None
+
+
+def _speech_home(home):
+    py = home / "venv/bin/python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    py.chmod(0o755)
+    k = home / "models/kokoro"
+    k.mkdir(parents=True)
+    for f in ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin"):
+        (k / f).write_bytes(b"x")
+
+
+def test_the_ear_lives_beside_the_voice(tmp_path):
+    cfg = {"speech": {"home": str(tmp_path), "device": "cpu", "cpu_threads": 4}}
+    assert speech.worker_command(cfg, "whisper") == [
+        str(tmp_path / "venv/bin/python"), "-I", str(speech.WORKER), "--engine", "whisper", "--models", str(tmp_path / "models/hf"),
+        "--device", "cpu", "--threads", "4", "--ear-model", "large-v3-turbo", "--cpu-ear-model", "small.en"]
+    assert speech.ear_dir(cfg, "small.en") == tmp_path / "models/hf/hub/models--Systran--faster-whisper-small.en"
+    assert speech.ear_dir(cfg, "me/mine") == tmp_path / "models/hf/hub/models--me--mine"
+    assert speech.ear_dir(cfg, "/opt/ear") == Path("/opt/ear")
+
+
+def test_ear_ready_says_what_is_missing(tmp_path):
+    cfg = {"speech": {"home": str(tmp_path)}}
+    assert speech.ear_ready(cfg) == speech.ready(cfg) and "no Python" in speech.ear_ready(cfg)
+    _speech_home(tmp_path)
+    turbo = tmp_path / "models/hf/hub/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo"
+    assert speech.ear_ready(cfg) == f"The listening model is missing: {turbo} (docs/SETUP.md §23)."
+    (tmp_path / "models/hf/hub/models--Systran--faster-whisper-small.en").mkdir(parents=True)
+    assert speech.ear_ready(cfg) is None
+
+
+def test_the_ear_gets_its_libraries_and_no_secrets(tmp_path, monkeypatch):
+    cfg = {"speech": {"home": str(tmp_path)}}
+    monkeypatch.setenv("NOTION_TOKEN", "secret")
+    assert "LD_LIBRARY_PATH" not in speech.ear_env(cfg)
+    for n in ("cudnn", "cublas"):
+        (tmp_path / f"venv/lib/python3.12/site-packages/nvidia/{n}/lib").mkdir(parents=True)
+    libs = speech.cuda_libs(cfg)
+    assert libs == sorted(libs) and len(libs) == 2 and libs[0].endswith("cublas/lib")
+    env = speech.ear_env(cfg)
+    assert env["LD_LIBRARY_PATH"] == ":".join(libs) and env["HF_HOME"] == str(tmp_path / "models/hf")
+    assert "NOTION_TOKEN" not in env and "NOTION_TOKEN" not in speech.worker_env()
+
+
+def test_the_listen_key():
+    import yaml
+    from conftest import FIXTURE
+    assert "review.aloud.listen" in C.SETTINGS_KEYS and C.DEFAULTS["review.aloud.listen"] is True
+    assert "review.aloud.listen" not in C.PAID_SWITCHES and "review.aloud.listen" not in C.ON_WHEN_NEW
+    assert C.value({}, "review.aloud.listen") is True
+    for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
+        assert yaml.safe_load(Path(path).read_text(encoding="utf-8"))["review"]["aloud"]["listen"] is True, Path(path).name
