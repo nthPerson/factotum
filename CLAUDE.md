@@ -93,7 +93,9 @@ card, strangers' quote marks out. Stage 3 (2026-11-20): Review by voice through 
 `/mcp` and the stdio skill server; the skill `skills/factotum-review`; `dates.resolve_spoken`; the question first with a single-use token; a
 spoken Apply bound to the tray's revision; `elsewhere`; the page's "Through Claude" line, chip, toast and Log words); then the review's fixes:
 undo takes back the whole answer and what a yes staged beside it, "next tuesday" is next week's, a reminder must be ahead, an item is read
-out by this client before it is decided, card names marked as data, the stdio server reads Settings per call.
+out by this client before it is decided, card names marked as data, the stdio server reads Settings per call. Usage monitoring (2026-11-20, plan `docs/superpowers/plans/2026-11-20-review-aloud-part-1.md`): a run's tokens, model and turns kept
+in `runs` (`runner.Usage`, `db.log_run`), `factotum/usage.py` and `GET /api/usage`, the Log's fifth view, Usage; Review aloud is designed and measured
+(`docs/superpowers/specs/2026-11-20-review-aloud-design.md`, `docs/superpowers/research/2026-11-20-review-aloud/`), not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -172,6 +174,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | Review by voice: the seven review tools, the wire item, a spoken day, the question first, undo, the spoken Apply, `elsewhere` | spoken Review design §7; SPEC §15 "Review through a connector or a skill", SETUP §22 | `factotum/review_mcp.py` (`TOOL_FNS`, `DESC`, `PROPS`, `SAID`, `GUIDE`, `DATA`, `speakable`, `item_out`, `_tx`, `_said_recs`, `_arrived`, `_ask`, `_confirm_ask`, `_confirm_take`, `_beside_with`, `_remind_at`, `elsewhere`, `_read_back`, `apply`), `dates.resolve_spoken`, `review_pass.py` (`entry`, `seen`, `said_by`, `SAID_KEPT`), `mcp_server.py` (`Context.refresh`, `Context.wake`, `woke`, `serve_stdio`), `tests/test_stage3_review_tools.py` |
 | the skill voice mode follows | design §7.7, SETUP §22 | `skills/factotum-review/SKILL.md` (its `skill-version`), `skills/factotum-planner/SKILL.md` (the "Review" line), `tests/test_stage3_review_tools.py` (the skill's checks), `tests/test_stage4_agent.py` (the planner's version pin) |
 | the page during a spoken review: the line, the chip, a spoken Apply, the Log's words | design §7.6, SPEC §9 "The page during a spoken review" | `web/app.js` (`spokenLineHtml`, `trayClaude`, `followCheck`, `spokenApply`, `afterSpokenApply`, `whoText`, `throughClaude`, `batchWho`, `saidToClaude`, `batchLine`), `review_pass.py` (`now_more`, `last_apply`, `_speaking`), `api.py` (`/api/review/pass/now`) |
+| what Claude runs cost and used: the tokens a run keeps, the Usage view | SPEC §13 | `factotum/usage.py` (`FEATURES`, `summary`), `runner.py` (`Usage`, `usage_of`, `RunResult.usage`), `db.py` (`log_run`, `MIGRATIONS`, `VERSIONED`), `api.py` (`/api/usage`), `web/app.js` (`usageHtml`, `usageBody`, `loadUsage`), `tests/test_usage.py`, `tests/test_usage_page.py` |
 | the Review count, the number on the app's icon, the shortcuts, `/new` | design §16, SPEC §9, §10 | `factotum/review_queue.py` (`queue`, `card_count`, `count`), `api.py` (`/api/review/count`, `SHORTCUT_PATHS`), `app_push.py` (`payload`, `with_badge`), `web/sw.js` (`badgeOf`, `setBadge`), `web/app.js` (`reviewShown`, `syncBadge`, `parseAddress`, `applyAddress`, `openNew`), `manifest.webmanifest` `shortcuts`, `tools/make_icons.py` (`shortcut`) |
 
 ## Commands
@@ -728,6 +731,19 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   skill session's work is not said. `review_status` reads only, so its `elsewhere` repeats until a turn that writes calls `seen`.
 - **The stdio skill server reads Settings again before every call** (2026-11-20, `Context.refresh`): a Claude Code session outlives a
   change in Settings; a chat turn's server (no writer) does not refresh.
+
+- **A new Claude run kind passes `usage=res.usage` to `db.log_run` and gets its line in `usage.FEATURES`** (2026-11-20): Usage counts only rows with
+  `claude = 1`, so a wrapper row may share a run's name; a row with a NULL flag (one an older build logged after a rollback) counts when its cost is
+  above zero, and a flag of 0 never does (`usage.summary`).
+- **A recording's retry logs each attempt's own cost, never a running total** (2026-11-20): the final row carries the last attempt's cost, and a chat
+  turn's failed first attempt is a row of its own.
+- **`total_cost_usd` is what a run would cost at API prices; say so wherever it is shown** (2026-11-20): on a subscription it is not a bill, and Claude
+  does not report how much of the plan's limit a run used.
+- **In a Claude process that stays open, `total_cost_usd` is cumulative** (measured 2026-11-20, `docs/superpowers/research/2026-11-20-review-aloud/kept-open.md`):
+  the figure for one turn is `model_usage_since_last_result`. No such process exists in the product yet; whoever builds one logs the per-turn figure.
+- **The envelope's `usage` is the run's own tokens; `modelUsage` can include a side call on another model with more output tokens** (2026-11-20):
+  `runner.usage_of` picks the model by cost.
+- **"Tokens in" on the Usage view is input plus cache read plus cache write** (2026-11-20, `usageBody`); the day bars' tokens add the output too.
 
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the

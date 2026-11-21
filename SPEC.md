@@ -1011,7 +1011,7 @@ send), the header has Delete thread (`DELETE /api/chat/threads/{id}`: the thread
 nothing it applied is undone and its runs stay in the Log; refused with 409 while a turn is running
 in it), Enter while a turn is running keeps the prompt in the box instead of dropping it, and the box stays at the bottom of the
 window while a long thread scrolls. **Review** shows a mail suggestion (§8.5) as its own card and
-re-reads the queue after Create, so the new row's card comes next. **Log** has four views,
+re-reads the queue after Create, so the new row's card comes next. **Log** has five views,
 remembered per browser: *Timeline* merges change batches and runs by time, newest first, under a
 heading per day with that day's counts and cost; each is one line (time, who or what, a one-line
 summary, cost and duration) with a stripe saying which it is (a change, a Claude run, an automation,
@@ -1020,7 +1020,8 @@ Nov 9", "note added: …"; bookkeeping fields are left to Changes), a run as its
 *Changes* and *Runs* are the two lists as before, *All* stacks them. "Hide routine runs" drops the
 mirror, the sweeps, reminders and the review nudge when they cost nothing and did not fail; "Show
 older" widens the window (`/api/log?limit=`, which also reports whether each list was cut, and the
-timeline stops at the older list's last entry so its tail never shows one kind only). A card layout
+timeline stops at the older list's last entry so its tail never shows one kind only). *Usage*, the fifth
+view, is described in §13. A card layout
 for the timeline was tried and dropped: one batch's field changes filled the screen. Settings →
 Inputs has "Tasks from mail" with its minimum interval.
 
@@ -1502,8 +1503,26 @@ owner's decision, 2026-11-11): each runs only after something the owner did (a l
 changed; a task added by hand with only a name), costs about 3 and 4 cents, and writes nothing History
 cannot undo. A chat turn runs only when the user sends one.
 
-Target under $4/day all in, versus ≈$9/day measured in September. Settings shows the rolling
-7-day total from `runs`. Headless allowlists exclude every destructive Mailbird tool; Python
+**What a run records, and the Usage view** (2026-11-20). Every row of `runs` that a Claude process wrote
+keeps what Claude reported: the model, the input, output, cache-read and cache-write tokens, the turns, the
+milliseconds the API took, the session and a `claude` flag (`db.log_run(..., usage=, session=, claude=)`; the
+numbers come from `runner.usage_of` on the result envelope and ride on `RunResult.usage`, also after a timeout
+or an error exit). The model is the `modelUsage` entry that cost most, because a real run also makes a small
+side call on another model. A recording that succeeds on its second attempt logs on its final row only that
+attempt's cost (the first has its own row), and a chat turn whose saved session was lost logs the failed first
+attempt as a row of its own. `claude-check` and `chat-check` log a `check` row.
+
+The Log's **Usage** view (`GET /api/usage?days=7|30`, `usage.summary`, read only) shows one line with today's
+and the window's cost and runs, a bar per day of the last 7 or 30 days (the owner's time zone), and a table
+per feature (`usage.FEATURES` names each run kind): runs, failures, tokens in (input plus cache read plus cache
+write) and out, the cost and the time, with the window's total. Only rows with `claude = 1` count (a row with
+no flag counts when its cost is above zero), so a wrapper row that shares a Claude run's name does not. Rows
+from before the tokens were recorded show a dash for them, and the view says since when they are recorded
+(`state.usage.complete_since`). The cost is `total_cost_usd`, what the run would cost at API prices; on a
+subscription it is not a bill, and Claude does not report how much of the plan's limit a run used. Settings
+shows no cost total and never did; `GET /api/stats` still answers `cost_7d_usd`, over every row.
+
+Target under $4/day all in, versus ≈$9/day measured in September. Headless allowlists exclude every destructive Mailbird tool; Python
 validates every proposal before writing (`batches.SETTABLE`); automatic closes always cite a
 link; every batch is undoable; sinks are write-only.
 
