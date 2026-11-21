@@ -1200,18 +1200,26 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 /* Review aloud (design 2026-11-20-review-aloud §6.1; app.js aloudBar): one line under the header, outside #panel, sticky
    so Pause and Stop stay in reach while the card scrolls. Hidden when Review aloud is off or Review is not in front. On a
    phone the buttons are icons with 44 px targets; nothing is added at the bottom of the screen. */
-.aloud { position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--bar-h, 52px)); z-index: 4; display: flex; align-items: center; gap: 10px;
-  min-height: 44px; padding-block: 4px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+.aloud { position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--bar-h, 52px)); z-index: 4;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
   background: var(--surface); border-bottom: 1px solid var(--line); font-size: 13px; }
 .aloud[hidden] { display: none; }
+.aloud #aloud-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding-block: 4px; }
 .aloud .adot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
 .aloud.st-speaking .adot { background: var(--accent); animation: aloud-pulse 1.2s ease-in-out infinite; }
 .aloud.st-waiting .adot { background: var(--ok); }
 .aloud.st-paused .adot, .aloud.st-starting .adot { background: var(--warn); }
+/* Listening (stage 3): a slow green breath while the microphone is open, a quick accent beat while a turn is on its way,
+   amber while a yes or no is asked. */
+.aloud.st-listening .adot { background: var(--ok); animation: aloud-pulse 2.4s ease-in-out infinite; }
+.aloud.st-hearing .adot { background: var(--accent); animation: aloud-pulse .6s ease-in-out infinite; }
+.aloud.st-asking .adot { background: var(--warn); animation: aloud-pulse 2.4s ease-in-out infinite; }
 .aloud .aword { font-weight: 600; white-space: nowrap; flex: none; }
-.aloud.st-speaking .aword { color: var(--accent); }
+.aloud.st-speaking .aword, .aloud.st-hearing .aword { color: var(--accent); }
+.aloud.st-listening .aword { color: var(--ok); }
 .aloud .atext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .aloud .atext.lost { color: var(--fg); }
+.aloud .atext.anote { white-space: normal; color: var(--fg); padding-block: 4px; }      /* the page's own sentence (a refused microphone, a turn not heard): read in full */
 .aloud .abtns { display: flex; gap: 6px; flex: none; }
 .aloud .ab { font: inherit; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 3px 10px; cursor: pointer;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg); }
@@ -1220,9 +1228,9 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .review .rvtop .aloud-go { border-color: var(--accent); color: var(--accent); white-space: nowrap; }
 .review .rvtop .aloud-slot { visibility: hidden; pointer-events: none; }      /* the start button's place while reading: nothing below moves */
 @keyframes aloud-pulse { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .aloud.st-speaking .adot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .aloud.st-speaking .adot, .aloud.st-listening .adot, .aloud.st-hearing .adot, .aloud.st-asking .adot { animation: none; } }
 @media (max-width: 700px) {
-  .aloud { gap: 8px; padding-block: 0; }
+  .aloud #aloud-row { gap: 8px; padding-block: 0; }
   .aloud .abtns { gap: 0; margin-right: -8px; }
   .aloud .ab { width: 44px; height: 44px; padding: 0; justify-content: center; border: 0; background: none; font-size: 17px; }
   .aloud .ab .al { display: none; }

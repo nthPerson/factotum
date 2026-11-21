@@ -33,13 +33,33 @@
   // screen wake lock; `ahead` the item whose clips were asked for ahead; `chain` the clip fetches made ahead, one at a time.
   // Settings: `voices` GET /api/aloud/voices as {list, why} (null until Settings opens; list null while it loads);
   // `sampleSeq` the play Play started; `sampleMsg` why Play could not play (the server's sentence).
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0 };
+  // Listening (stage 3, design §6.1, 7.1): `state` also listening | hearing | asking. `mic` '' (not asked) | asking | open |
+  // refused | missing | failed; `micP` the stream asked for in the tap; `micTok` the newest open (a close makes an older one's
+  // late stream let go); `stream`, `ctx`, `vad` the microphone, its audio context and the detector; `vadQ` the detector's
+  // start / pause calls one after another; `ears` true while the detector was started for listening; `earT` the echo's tail;
+  // `listenTok` the newest listen (a deaf or a newer listen makes an older tail start nothing); `turn` the seq of the turn
+  // whose answer is awaited (0: none; a press sets it to 0 and the answer is not drawn); `turnSeq` the last seq sent;
+  // `heard` what the last turn heard, not understood; `note` a sentence for the bar in place of the clip text (a microphone
+  // that cannot listen, a turn that failed), `noteSeen` once it was on the bar where no clip text covers it; `question`
+  // the answer's {seq, ask}; `lead` reply clips to play before the next item's own; `then` what the end of the queue does
+  // (listen | read | pause | stop); `fetching` the play whose item's clips are still on their way; `speech`, `quiet`,
+  // `frames` the frames of the utterance under way (speech, the quiet run, all since its first speech frame);
+  // `uttFront` the item drawn when that speech began (null: none under way); `discard` a press came during it; `ending`
+  // aloudEndNow is submitting it; `script` the detector's script loading.
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
   const ALOUD_CONTROLS = 'button, a, input, select, textarea, label, [data-opt]';
   const ALOUD_KEYS = ['ArrowRight', 'ArrowLeft', '[', ']', 'd', 'k', 's', 'x', 't', 'l', 'a', 'Enter', ' '];
-  const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', waiting: 'Your turn', paused: 'Paused' };
+  const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', waiting: 'Your turn', paused: 'Paused', listening: 'Listening…', hearing: 'One moment', asking: 'Yes or no?' };
+  // The detector's pauses and thresholds, the one place they live (stage 5 tunes them): minSpeechMs, preSpeechPadMs, redemptionMs and the two thresholds go to the detector as they are (32 ms frames); a short answer (under shortSpeechMs of speech) ends after shortEndMs of quiet, any utterance at maxUtteranceMs; listening starts echoTailMs after the last clip.
+  const ALOUD_EAR = { minSpeechMs: 128, preSpeechPadMs: 320, redemptionMs: 1100, positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, shortSpeechMs: 1500, shortEndMs: 500, maxUtteranceMs: 30000, echoTailMs: 250 };
+  // The detector's five files (aloud.detector), fetched only when a start listens: from this versioned folder, never /static/.
+  const ALOUD_VAD = '/vendor/vad/0.0.31/';
+  // What the bar says, once, when this page cannot listen: Review aloud then reads, and answers are tapped.
+  const ALOUD_MIC = { refused: 'The microphone was refused: answer by tapping or typing.', missing: 'No microphone here: answer by tapping or typing.', failed: 'Listening could not start: the detector did not load.' };
+  const ALOUD_LIVE = ['speaking', 'waiting', 'listening', 'hearing', 'asking'];      // a session reading or listening here (not starting, not paused)
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
   const SILENT_WAV = 'data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
@@ -2284,7 +2304,7 @@
   async function followTick() {
     rp.follow = null;
     if (ui.tab !== 'review' || document.hidden) return;
-    if (!(ui.page !== null || typingNow() || rp.inflight || rp.loading || pressing)) await followCheck();
+    if (!(ui.page !== null || typingNow() || rp.inflight || rp.loading || pressing || aloud.turn)) await followCheck();      // a spoken turn's own answer is the newer
     if (ui.tab === 'review' && !document.hidden) followPass();
   }
   // One look: what the pass and the tray are now, and when they moved, the pass read again (GET: never a begin) and the
@@ -2661,15 +2681,16 @@
   }
   // ---------- Review aloud (design 2026-11-20-review-aloud §6, 7.1) ----------
   // The page reads the item in front as the server's sentences made into clips (POST /api/aloud/speak, then each clip's
-  // audio), on the one <audio> element outside #panel; the owner answers by tapping as ever. Two hooks into the one path:
-  // wire()'s "a new item came in front" (aloudFront) and the capture-phase pointerdown, with Review's keys (aloudPress),
-  // which stops the voice before the settle guard and anything else. After a tap nothing is confirmed aloud: the next item
-  // is read. The page writes no words about a task: the bar shows the text of the clip the server sent.
+  // audio), on the one <audio> element outside #panel; the owner answers by tapping as ever, or, where listening is on
+  // (GET /api/aloud's `listen`), aloud. Two hooks into the one path: wire()'s "a new item came in front" (aloudFront) and
+  // the capture-phase pointerdown, with Review's keys (aloudPress), which stops the voice before the settle guard and
+  // anything else, and wins over a spoken answer on its way. After a tap nothing is confirmed aloud: the next item is
+  // read. The page writes no words about a task: the bar shows the text of the clip the server sent.
   function aloudOn() { return aloud.state !== 'off'; }
   function aloudAudio() { return document.getElementById('aloud-audio'); }
   // GET /api/aloud → aloud.info (a placeholder while the first one is on its way, so it is asked for once).
   async function aloudInfo() {
-    if (aloud.info === null) aloud.info = { enabled: false, ready: false, why: null, error: null, voice: null, live: null };
+    if (aloud.info === null) aloud.info = { enabled: false, ready: false, why: null, error: null, voice: null, live: null, listen: false, listen_why: null, ear_error: null };
     try { aloud.info = await api('/api/aloud'); } catch (_) {}
     return aloud.info;
   }
@@ -2727,23 +2748,28 @@
     aloudRedraw();
     aloudReadFront();
   }
-  // The tap on "Review aloud": the audio unlocked first, then the session, the wake lock, and the item in front read.
+  // The tap on "Review aloud": the audio unlocked and the microphone asked for first (both are allowed only inside a tap,
+  // before anything is awaited), then the session, the wake lock, and the item in front read. The detector loads beside.
   async function aloudStart() {
     if (aloud.state === 'starting') return;
     aloudUnlock();
+    aloudMicAsk();
     const tok = ++aloud.startTok;
     aloud.state = 'starting'; aloud.lost = ''; aloud.last = ''; aloud.key = null; aloud.saidKey = null; aloud.queue = []; aloud.ahead = null;
     aloudBar();
+    aloudMicOpen();
     if (!await aloudOpen(tok)) return;
     aloudOpened();
   }
-  // Everything this page holds for a session let go: the audio, the timer, the wake lock, the clips.
+  // Everything this page holds for a session let go: the audio, the timer, the wake lock, the clips, the microphone.
   function aloudEnd() {
     ++aloud.seq;
     const a = aloudAudio(); if (a) { a.onended = a.onerror = null; a.pause(); }
     clearTimeout(aloud.idle); aloud.idle = null;
     aloudRelease();
+    aloudMicClose();
     aloud.state = 'off'; aloud.session = null; aloud.key = null; aloud.saidKey = null; aloud.queue = []; aloud.last = ''; aloud.ahead = null;
+    aloud.mic = ''; aloud.turn = 0; aloud.turnSeq = 0; aloud.heard = ''; aloud.note = ''; aloud.noteSeen = false; aloud.question = null; aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0;
     for (const p of aloud.blobs.values()) p.then(u => URL.revokeObjectURL(u), () => {});
     aloud.blobs.clear();
   }
@@ -2766,37 +2792,51 @@
     if (isItem && (!cur || cur.key !== key || cur.spoken)) return aloudSpeak(key);
     aloudHush();
   }
-  // Hook 1, from wire(): a new item came in front (a press, a follow, a load).
+  // Hook 1, from wire(): a new item came in front (a press, a follow, a load, a spoken answer). A turn still on its way is
+  // not drawn when it comes (the front it was about has gone); reply clips a spoken answer left (`lead`) are said first.
   function aloudFront(key) {
-    if (aloud.state !== 'speaking' && aloud.state !== 'waiting') return;      // off; starting reads the front itself; paused waits for Resume
+    if (!ALOUD_LIVE.includes(aloud.state)) return;      // off; starting reads the front itself; paused waits for Resume
+    if (aloud.state === 'hearing') aloud.turn = 0;
     const v = rp.view;
     if (v && v.state === 'item' && v.cursor_key === key && v.current && v.current.spoken) aloudSpeak(key);
+    else if (aloud.lead) { const lead = aloud.lead; aloud.lead = null; aloudReply(lead); }
     else aloudHush();
   }
   // Hook 2, the capture-phase pointerdown (and Review's keydown): while reading, a press on a control, or one of Review's
   // keys on no text box, stops the voice at once; the press then does what it does. A finger on the card's text (a scroll)
-  // and the bar's own buttons do not. A reading cut short counts as read out. In `waiting` any press puts off the pause.
+  // and the bar's own buttons do not. A reading cut short counts as read out. While a turn is on its way (hearing) the
+  // press wins: that turn's answer is neither drawn nor played (the server drops the turn by its press count; the press's
+  // own answer and the follow bring what landed). While listening, an utterance under way is not sent, and a question
+  // asked is let go. In waiting, listening and asking any press puts off the pause.
   function aloudPress(e) {
-    if (aloud.state === 'waiting') { aloudIdle(); return; }
-    if (aloud.state !== 'speaking') return;
+    const st = aloud.state;
+    if (st === 'waiting' || st === 'listening' || st === 'asking') aloudIdle();
+    if (st !== 'speaking' && st !== 'hearing' && st !== 'listening' && st !== 'asking') return;
     const t = e && e.target;
     if (!t || !t.closest || t.closest('#aloud')) return;
     if (e.type === 'keydown') {
       if (e.ctrlKey || e.metaKey || e.altKey || t.closest('input, select, textarea, [contenteditable]') || !ALOUD_KEYS.includes(e.key)) return;
     } else if (!t.closest(ALOUD_CONTROLS)) return;
-    if (aloud.key && aloud.last) aloudSaid(aloud.key);
-    aloudHush();
+    if (st === 'speaking') {
+      if (aloud.key && aloud.last) aloudSaid(aloud.key);
+      aloudHush();
+      return;
+    }
+    aloud.question = null;
+    if (st === 'hearing') { aloud.turn = 0; aloudListen(); return; }
+    if (aloud.uttFront) aloud.discard = true;
+    if (st === 'asking') { aloud.state = 'listening'; aloudBar(); }
   }
-  // Audio off, `waiting`; the item stays what it was.
+  // Audio off; the item stays what it was; the owner's turn (listening, or waiting with no microphone).
   function aloudHush() {
     ++aloud.seq;
     const a = aloudAudio(); if (a) a.pause();
-    aloud.queue = []; aloud.state = 'waiting';
-    aloudIdle(); aloudBar();
+    aloud.queue = []; aloud.lead = null; aloud.fetching = 0; aloud.then = 'listen';
+    aloudListen();
   }
   function aloudIdle() {
     clearTimeout(aloud.idle);
-    aloud.idle = setTimeout(() => { if (aloud.state === 'waiting') aloudPause('idle'); }, ALOUD_IDLE_MS);
+    aloud.idle = setTimeout(() => { if (aloud.state === 'waiting' || aloud.state === 'listening' || aloud.state === 'asking') aloudPause('idle'); }, ALOUD_IDLE_MS);
   }
   // POST said once per item: the last `say` clip ended, or a press cut the reading short.
   function aloudSaid(key) {
@@ -2814,8 +2854,8 @@
     if (e && e.status === 400) { aloudEnd(); aloud.lost = 'Review aloud stopped: ' + aloudWhy(e); aloudInfo().then(aloudBar); aloudRedraw(); return; }
     ++aloud.seq;
     const a = aloudAudio(); if (a) a.pause();
-    aloud.queue = []; aloud.state = 'waiting'; aloud.last = 'Could not read this item: ' + aloudWhy(e);
-    aloudIdle(); aloudBar();
+    aloud.queue = []; aloud.lead = null; aloud.fetching = 0; aloud.then = 'listen'; aloud.last = 'Could not read this item: ' + aloudWhy(e);
+    aloudListen();
     if (e && e.status === 503) aloudInfo();      // the worker's failure is now GET /api/aloud's `error`: what Settings shows stays current
   }
   // One clip's audio as a blob URL: fetched once (the page's own fetch: the cookie, a redirect seen as a sign-out), kept
@@ -2840,38 +2880,52 @@
     return p;
   }
   // POST speak for the item; its clips queued and played in the server's order; then the item ahead made and fetched.
+  // Reply clips a spoken answer left (`lead`) play first, at once, while the item's own are asked for.
   async function aloudSpeak(key) {
     const seq = ++aloud.seq, s = aloud.session;
+    aloudDeaf();
     const a = aloudAudio(); if (a) a.pause();
     clearTimeout(aloud.idle);
-    aloud.key = key; aloud.queue = []; aloud.last = ''; aloud.state = 'speaking';
+    const lead = aloud.lead || []; aloud.lead = null;
+    if (!lead.length) aloud.question = null;
+    if (aloud.noteSeen) { aloud.note = ''; aloud.noteSeen = false; }
+    aloud.key = key; aloud.queue = lead.slice(); aloud.last = ''; aloud.heard = ''; aloud.then = 'listen'; aloud.state = 'speaking';
     aloudBar();
     if (!s) return;
+    aloud.fetching = seq;
+    if (aloud.queue.length) aloudPlayNext(seq);
     let r;
     try { r = await api('/api/aloud/speak', { method: 'POST', body: JSON.stringify({ session_id: s.id, key }) }); }
-    catch (e) { if (seq === aloud.seq) aloudFailed(e); return; }
+    catch (e) { if (seq === aloud.seq) { aloud.fetching = 0; aloudFailed(e); } return; }
     if (seq !== aloud.seq) return;
-    aloud.queue = (r.clips || []).slice();
-    aloudPlayNext(seq);
+    aloud.fetching = 0;
+    const idle = !aloud.queue.length;      // nothing playing: the lead has ended, or there was none
+    aloud.queue.push(...(r.clips || []));
+    if (idle) aloudPlayNext(seq);
     aloudAhead();
   }
   // The item ahead (the View's `ahead`), asked for once: the server makes its clips after this item's, and they are fetched
   // one at a time, so the next item plays at once after a tap.
   function aloudAhead() {
     const v = rp.view, n = v && v.ahead, s = aloud.session;
-    if (!s || !n || !n.spoken || n.key === aloud.ahead || (aloud.state !== 'speaking' && aloud.state !== 'waiting')) return;
+    if (!s || !n || !n.spoken || n.key === aloud.ahead || !ALOUD_LIVE.includes(aloud.state)) return;
     aloud.ahead = n.key;
     api('/api/aloud/speak', { method: 'POST', body: JSON.stringify({ session_id: s.id, key: n.key }) })
       .then(r => { for (const c of r.clips || []) aloud.chain = aloud.chain.then(() => aloud.session === s ? aloudClip(c.id).then(() => {}, () => {}) : null); })
       .catch(e => { if (e && e.status === 409 && aloud.session === s) aloudLost((e.body || {}).live, (e.body || {}).why); });
   }
   // The next clip of the queue, when `seq` is still the newest play. Its end plays the one after; the last `say` clip's end
-  // reports the item read out; the queue's end is the owner's turn.
+  // reports the item read out (so before anything is heard about it); the queue's end is the owner's turn (aloudQueueEnd).
+  // The detector is paused before every clip plays: the app never hears itself.
   // `fail` is what a failure does: a session's (aloudFailed), or Play's in Settings (aloudSampleFailed), which has no session.
   async function aloudPlayNext(seq, fail = aloudFailed) {
     if (seq !== aloud.seq) return;
     const c = aloud.queue[0], a = aloudAudio();
-    if (!c) { if (aloud.state === 'speaking') { aloud.state = 'waiting'; aloudIdle(); } aloudBar(); return; }
+    if (!c) {
+      if (aloud.fetching === seq) return;      // the item's own clips are still on their way: they play when they come
+      if (aloud.state === 'speaking') aloudQueueEnd(); else aloudBar();
+      return;
+    }
     let url;
     try { url = await aloudClip(c.id); }
     catch (e) { if (seq === aloud.seq) fail(e); return; }
@@ -2885,14 +2939,33 @@
       aloudAhead();
     };
     a.onerror = () => { if (seq === aloud.seq) fail({ detail: 'the sentence could not be played.' }); };
+    aloudDeaf();
     a.src = url;
     try { const p = a.play(); if (p && p.catch) p.catch(err => { if (seq === aloud.seq && err && err.name === 'NotAllowedError') { if (fail === aloudFailed) aloudPause('refused'); else fail(err); } }); } catch (_) {}
     aloudBar();
     if (aloud.queue[1]) aloudClip(aloud.queue[1].id).catch(() => {});      // the next sentence while this one plays
   }
+  // A queue played to its end: what the last answer asked for (read the front again, pause, stop), else the owner's turn.
+  function aloudQueueEnd() {
+    const then = aloud.then; aloud.then = 'listen';
+    if (then === 'read') return aloudReadFront();
+    if (then === 'pause') return aloudPause('asked');
+    if (then === 'stop') { aloudStop('stopped'); aloudRedraw(); return; }
+    aloudListen();
+  }
+  // The server's reply to a turn, played as a queue (the bar shows each clip's text), then `then`.
+  function aloudReply(clips) {
+    const seq = ++aloud.seq;
+    aloudDeaf();
+    clearTimeout(aloud.idle);
+    aloud.queue = (clips || []).slice(); aloud.fetching = 0; aloud.state = 'speaking';
+    aloudBar();
+    aloudPlayNext(seq);
+  }
   // A fixed sentence (session.SAID), played without changing the state.
   async function aloudSay(name) {
     const seq = ++aloud.seq, s = aloud.session; if (!s) return;
+    aloudDeaf();
     let r;
     try { r = await api('/api/aloud/speak', { method: 'POST', body: JSON.stringify({ session_id: s.id, say: name }) }); }
     catch (e) { if (seq === aloud.seq && e && e.status === 409) aloudLost((e.body || {}).live, (e.body || {}).why); return; }
@@ -2900,25 +2973,32 @@
     aloud.queue = (r.clips || []).slice();
     aloudPlayNext(seq);
   }
-  // In the background, under a task page, or quiet too long: the voice stops and the wake lock goes; Resume is a tap (iOS
-  // allows audio only inside one). Only a quiet pause says so aloud.
+  // In the background, under a task page, quiet too long, or asked aloud: the voice stops, the detector is paused (the
+  // microphone stays open) and the wake lock goes; Resume is a tap (iOS allows audio only inside one). Only a quiet pause
+  // says so aloud. A turn still on its way is drawn when it comes, and nothing of it is said.
   function aloudPause(why) {
-    if (aloud.state !== 'speaking' && aloud.state !== 'waiting') return;
+    if (!ALOUD_LIVE.includes(aloud.state)) return;
     ++aloud.seq;
+    aloudDeaf();
     const a = aloudAudio(); if (a) a.pause();
     clearTimeout(aloud.idle); aloud.idle = null;
-    aloud.queue = []; aloud.last = ''; aloud.state = 'paused';
+    aloud.queue = []; aloud.last = ''; aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0; aloud.question = null; aloud.state = 'paused';
     aloudRelease();
     aloudBar();
     if (why === 'idle') aloudSay('paused');
   }
-  // The tap on Resume: the audio unlocked first; a session the server ended meanwhile is started again; the front read.
+  // The tap on Resume: the audio unlocked first, the audio context woken and a microphone whose stream ended asked for again
+  // (all inside the tap); a session the server ended meanwhile is started again; the front read.
   async function aloudResume() {
     if (aloud.state !== 'paused') return;
     aloudUnlock();
+    const c = aloud.ctx; if (c && c.state === 'suspended') { try { Promise.resolve(c.resume()).catch(() => {}); } catch (_) {} }
+    const again = aloud.mic === 'open' && !aloudStreamLive();
+    if (again) { aloudMicClose(); aloud.mic = ''; aloudMicAsk(); }
     const s = aloud.session, tok = ++aloud.startTok;
     aloud.state = 'starting'; aloud.last = ''; aloud.lost = '';
     aloudBar();
+    if (again) aloudMicOpen();
     let info = null;
     try { info = aloud.info = await api('/api/aloud'); } catch (_) {}
     if (aloud.state !== 'starting' || tok !== aloud.startTok) return;
@@ -2932,9 +3012,243 @@
     aloud.lost = live ? `Review aloud moved to ${live.device || 'another device'}` : 'Review aloud stopped. Tap to start again.';
     aloudRedraw();
   }
+  // ---------- Review aloud listening (design §6.1, 7.1; stage 3) ----------
+  // Half-duplex, as the owner chose: the detector runs only while listening (or asking), never while a clip plays, and starts
+  // echoTailMs after the last one. A finished utterance goes up as 16 kHz PCM16 (POST /api/aloud/say) with the item that was
+  // drawn when the speech began; the answer is the server's reply, played before the next item, and the tray and the pass
+  // drawn as a decision's answer draws them.
+  // Inside the tap, before anything is awaited: the microphone asked for and the audio context made, only where listening
+  // is on. A browser with no microphone says so once.
+  function aloudMicAsk() {
+    if (!(aloud.info && aloud.info.listen) || aloud.mic === 'asking' || aloud.mic === 'open') return;
+    const md = navigator.mediaDevices;
+    if (!md || typeof md.getUserMedia !== 'function') { aloudMicFail('missing'); return; }
+    aloud.mic = 'asking';
+    try { aloud.micP = md.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }); }
+    catch (e) { aloud.micP = Promise.reject(e); }
+    aloud.micP.catch(() => {});
+    try { if (!aloud.ctx) aloud.ctx = new AudioContext(); } catch (_) { aloud.ctx = null; }
+  }
+  // The detector's script, added once (on the first start that listens, never at page load), from the versioned folder.
+  function aloudVadScript() {
+    if (window.vad && window.vad.MicVAD) return Promise.resolve(window.vad);
+    if (aloud.script) return aloud.script;
+    aloud.script = new Promise((ok, no) => {
+      const el = document.createElement('script');
+      el.src = ALOUD_VAD + 'bundle.min.js'; el.async = true;
+      el.onload = () => { if (window.vad && window.vad.MicVAD) ok(window.vad); else { aloud.script = null; no(new Error('no detector')); } };
+      el.onerror = () => { aloud.script = null; try { el.remove(); } catch (_) {} no(new Error('the detector did not load')); };
+      document.head.appendChild(el);
+    });
+    return aloud.script;
+  }
+  // The stream asked for in the tap, awaited; the detector loaded on it (paused, the stream kept open across pauses); then
+  // listening when the owner's turn has come meanwhile. A close (stop, lost, a failed start) meanwhile lets all of it go.
+  async function aloudMicOpen() {
+    const tok = aloud.micTok, p = aloud.micP;
+    if (!p || aloud.mic !== 'asking') return;
+    let stream;
+    try { stream = await p; }
+    catch (e) {
+      if (tok === aloud.micTok) aloudMicFail(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'PermissionDeniedError') ? 'refused' : 'missing');
+      return;
+    }
+    if (tok !== aloud.micTok) { try { stream.getTracks().forEach(t => t.stop()); } catch (_) {} return; }
+    aloud.stream = stream;
+    let v;
+    try {
+      const vad = await aloudVadScript();
+      if (tok !== aloud.micTok) return;      // closed meanwhile: the stream went with it
+      v = await vad.MicVAD.new({
+        model: 'v5', baseAssetPath: ALOUD_VAD, onnxWASMBasePath: ALOUD_VAD, audioContext: aloud.ctx || undefined,
+        getStream: async () => stream, resumeStream: async () => stream, pauseStream: async () => {},
+        startOnLoad: false, submitUserSpeechOnPause: true,
+        minSpeechMs: ALOUD_EAR.minSpeechMs, preSpeechPadMs: ALOUD_EAR.preSpeechPadMs, redemptionMs: ALOUD_EAR.redemptionMs,
+        positiveSpeechThreshold: ALOUD_EAR.positiveSpeechThreshold, negativeSpeechThreshold: ALOUD_EAR.negativeSpeechThreshold,
+        onSpeechStart: aloudSpeechStart, onSpeechEnd: aloudUtterance, onVADMisfire: aloudMisfire, onFrameProcessed: aloudFrame,
+      });
+      if (tok !== aloud.micTok) { Promise.resolve(v.destroy()).catch(() => {}); return; }
+      // The worklet loaded and the graph built now, so a failure is said at once and the first listen is quick; only while
+      // nothing plays (the detector never runs under the app's own voice), else the first listen does it.
+      const a = aloudAudio();
+      if (!a || a.paused) { await aloudVadDo(() => v.start()); await aloudVadDo(() => v.pause()); }
+      if (tok !== aloud.micTok) { Promise.resolve(v.destroy()).catch(() => {}); return; }
+    } catch (e) {
+      if (tok === aloud.micTok) { console.error('Review aloud: the detector did not load', e); if (v) Promise.resolve(v.destroy()).catch(() => {}); aloudMicFail('failed'); }
+      return;
+    }
+    aloud.vad = v; aloud.mic = 'open';
+    if (aloud.state === 'waiting' || aloud.state === 'listening' || aloud.state === 'asking') aloudListen();
+  }
+  function aloudStreamLive() {
+    const s = aloud.stream;
+    try { return !!(s && s.getAudioTracks().some(t => t.readyState === 'live')); } catch (_) { return false; }
+  }
+  // This page cannot listen: the microphone let go, said once on the bar, and the reading and waiting of stage 2 go on.
+  function aloudMicFail(kind) {
+    aloudMicClose();
+    aloud.mic = kind; aloud.note = ALOUD_MIC[kind] || '';
+    aloud.noteSeen = aloud.state === 'waiting' || aloud.state === 'listening' || aloud.state === 'asking';      // the owner's turn already: on the bar now
+    if (aloud.state === 'listening' || aloud.state === 'asking') { aloud.state = 'waiting'; aloudIdle(); }
+    aloudBar();
+  }
+  // The detector destroyed, the tracks stopped, the context closed: the browser's microphone light goes out.
+  function aloudMicClose() {
+    ++aloud.micTok; ++aloud.listenTok;
+    clearTimeout(aloud.earT); aloud.earT = null;
+    const v = aloud.vad, s = aloud.stream, c = aloud.ctx;
+    aloud.vad = null; aloud.stream = null; aloud.ctx = null; aloud.micP = null; aloud.ears = false; aloud.ending = false; aloud.uttFront = null;
+    aloud.speech = aloud.quiet = aloud.frames = 0;
+    if (v) { try { Promise.resolve(v.destroy()).catch(() => {}); } catch (_) {} }
+    if (s) { try { s.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    if (c) { try { Promise.resolve(c.close()).catch(() => {}); } catch (_) {} }
+  }
+  // One detector call at a time, in order (a start must not overtake the pause before it).
+  function aloudVadDo(f) { const p = aloud.vadQ.then(f, f); aloud.vadQ = p.catch(() => {}); return p; }
+  // The owner's turn: `listening` ('asking' with a question), the detector started after the echo's tail; `now` with no
+  // tail (nothing was playing). With no microphone it is stage 2's `waiting`. The quiet timer runs either way.
+  // A sentence of the page's own on the bar (`note`) counts as seen from here on: the next reading may take its place. Never
+  // from a mere draw: the start draws a moment of `waiting` before the reading, and the sentence was gone before anyone saw it.
+  function aloudListen(now) {
+    if (!ALOUD_LIVE.includes(aloud.state)) return;
+    if (aloud.note) aloud.noteSeen = true;
+    if (aloud.mic !== 'open' || !aloud.vad) { aloud.state = 'waiting'; aloudIdle(); aloudBar(); return; }
+    aloud.state = aloud.question ? 'asking' : 'listening';
+    aloudIdle(); aloudBar();
+    clearTimeout(aloud.earT);
+    const tok = ++aloud.listenTok;
+    aloud.earT = setTimeout(() => { if (tok !== aloud.listenTok) return; aloud.earT = null; aloudEars(); }, now ? 0 : ALOUD_EAR.echoTailMs);
+  }
+  function aloudEars() {
+    const v = aloud.vad;
+    if (!v || aloud.ears || (aloud.state !== 'listening' && aloud.state !== 'asking')) return;
+    aloud.speech = aloud.quiet = aloud.frames = 0; aloud.uttFront = null; aloud.discard = false; aloud.ending = false;
+    aloud.ears = true;
+    aloudVadDo(() => v.start()).catch(() => { if (aloud.vad === v) aloudMicFail('failed'); });
+  }
+  // The detector paused, nothing submitted: speaking, a turn on its way, paused (and, from task 10, the typed box focused).
+  function aloudDeaf() {
+    clearTimeout(aloud.earT); aloud.earT = null; ++aloud.listenTok;
+    if (aloud.uttFront && !aloud.ending) aloud.discard = true;
+    aloud.speech = aloud.quiet = aloud.frames = 0;
+    if (!aloud.ears) return;
+    aloud.ears = false;
+    const v = aloud.vad;
+    if (v) aloudVadDo(() => v.pause()).catch(() => {});
+  }
+  function aloudSpeechStart() {
+    if (!aloud.ears || aloud.ending) return;
+    aloud.uttFront = String(rp.drawn || 'none').slice(0, 200); aloud.discard = false;
+    aloudIdle();
+  }
+  function aloudMisfire() { aloud.uttFront = null; aloud.discard = false; aloud.speech = aloud.quiet = aloud.frames = 0; }
+  // Each 32 ms frame while listening: the speech and the quiet run counted from the first speech frame. A short answer
+  // (under shortSpeechMs of speech) ends after shortEndMs of quiet, not the detector's longer pause; nothing runs past
+  // maxUtteranceMs (with the pad before it).
+  function aloudFrame(p) {
+    if (!aloud.ears || aloud.ending) return;
+    const x = p && typeof p.isSpeech === 'number' ? p.isSpeech : 0;
+    if (x >= ALOUD_EAR.positiveSpeechThreshold) { aloud.speech++; aloud.quiet = 0; }
+    else if (aloud.speech && x < ALOUD_EAR.negativeSpeechThreshold) aloud.quiet++;
+    if (!aloud.speech) return;
+    aloud.frames++;
+    if (aloud.frames * 32 + ALOUD_EAR.preSpeechPadMs >= ALOUD_EAR.maxUtteranceMs || (aloud.speech * 32 < ALOUD_EAR.shortSpeechMs && aloud.quiet * 32 >= ALOUD_EAR.shortEndMs)) aloudEndNow();
+  }
+  // The utterance ends now: the detector's pause submits it (submitUserSpeechOnPause), and it stays paused until the answer.
+  // Nothing went up (too short for the detector, or let go): listening again at once.
+  async function aloudEndNow() {
+    const v = aloud.vad;
+    if (aloud.ending || !v || !aloud.ears) return;
+    aloud.ending = true; aloud.ears = false;
+    const tok = aloud.listenTok, sent = aloud.turnSeq;
+    try { await aloudVadDo(() => v.pause()); } catch (_) {}
+    aloud.ending = false;
+    if (tok === aloud.listenTok && aloud.turnSeq === sent) aloudListen(true);
+  }
+  // Float32 samples in -1..1 → base64 of PCM16 little-endian. Pure.
+  function aloudPcm16(f32) {
+    const n = f32.length, b = new Uint8Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const s = Math.max(-1, Math.min(1, f32[i] || 0)), v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+      b[2 * i] = v & 255; b[2 * i + 1] = (v >> 8) & 255;
+    }
+    let bin = '';
+    for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  // The detector's finished utterance (16 kHz mono): sent when it began while listening, nothing pressed during it, and the
+  // typed box has no focus; at most 30 s of it.
+  function aloudUtterance(f32) {
+    const front = aloud.uttFront, gone = aloud.discard;
+    aloud.uttFront = null; aloud.discard = false; aloud.speech = aloud.quiet = aloud.frames = 0;
+    if (!front || gone || !(aloud.ears || aloud.ending) || (aloud.state !== 'listening' && aloud.state !== 'asking')) return;
+    const f = document.activeElement; if (f && f.id === 'aloud-type') return;
+    aloudSend({ pcm: aloudPcm16(f32 && f32.length > 480000 ? f32.subarray(0, 480000) : f32 || []), front });
+  }
+  // One turn up (POST /api/aloud/say): the detector paused, `hearing`; the answer drawn by aloudAnswer, a failure by
+  // aloudTurnFailed. `body` is {pcm} (or, from task 10, {text} or {answer, question}); `front` the item it is about.
+  async function aloudSend(body) {
+    const s = aloud.session; if (!s) return;
+    const seq = ++aloud.turnSeq;
+    aloud.turn = seq;
+    aloudDeaf();
+    clearTimeout(aloud.idle); aloud.idle = null;
+    aloud.state = 'hearing'; aloud.heard = ''; aloud.note = ''; aloud.noteSeen = false;
+    aloudBar();
+    const front = String(body.front || rp.drawn || 'none').slice(0, 200);
+    let r;
+    try { r = await api('/api/aloud/say', { method: 'POST', body: JSON.stringify(Object.assign({}, body, { session_id: s.id, seq, front })) }); }
+    catch (e) { aloudTurnFailed(e, seq); return; }
+    aloudAnswer(r, seq);
+  }
+  // The answer of a turn, unless a press (or a new item in front) came since. The tray and the View are drawn as a
+  // decision's answer draws them; a spoken Apply is read in as the page's own. A new item in front: the reply is said
+  // first, then the item (`lead`, through aloudFront; played here when nothing was drawn). Otherwise the reply plays,
+  // then `then`. Noise says nothing, nor does a dropped turn (the server sends a sentence only for a lapsed question).
+  // Paused meanwhile: drawn, not said.
+  function aloudAnswer(r, seq) {
+    if (!r || aloud.turn !== seq) return;
+    aloud.turn = 0;
+    const t = r.turn || {}, how = t.how, live = aloud.state === 'hearing';
+    if (r.applied && r.applied.batch_id != null) { lastBatch = r.applied.batch_id; rp.lastApply = r.applied.batch_id; afterSpokenApply(); }
+    if (r.tray) trayAnswer(r.tray, null);
+    if (!live) { if (r.pass !== undefined) passAnswer(r.pass); return; }
+    // Noise and a dropped turn leave a question asked as it stands (the server keeps it); a lapsed one is gone.
+    if (how === 'dropped' && t.what === 'lapsed') aloud.question = null;
+    else if (how !== 'noise' && how !== 'dropped') aloud.question = r.question || null;
+    aloud.then = r.stop ? 'stop' : r.pause ? 'pause' : r.reread ? 'read' : 'listen';
+    if (how === 'not_understood') aloud.heard = String(t.heard || '');
+    else if (how === 'failed') aloud.note = 'Could not hear that: ' + (t.what || 'unknown');
+    const reply = how === 'noise' || !Array.isArray(r.reply) ? [] : r.reply;      // a dropped turn's is empty, but for a lapsed question's sentence
+    const p = r.pass, front = p ? (p.state === 'checkpoint' ? 'checkpoint:' + p.cursor_key : (p.state === 'item' && p.cursor_key) || p.state) : null;
+    if (p && front !== rp.drawn && aloud.then === 'listen') {
+      aloud.lead = reply;
+      passAnswer(p);
+      afterPress('aloud-lead', () => { if (aloud.lead === reply && aloud.state === 'hearing') { aloud.lead = null; aloudReply(reply); } });
+      return;
+    }
+    if (r.pass !== undefined) passAnswer(r.pass);
+    aloudReply(reply);
+  }
+  // A turn that could not be taken: lost (409), signed out, or said on the bar and listening again. After a 500 the tray and
+  // the pass are read again (something may have been staged); after a 400 or 503 GET /api/aloud again (listening may be off).
+  function aloudTurnFailed(e, seq) {
+    if (aloud.turn !== seq) return;
+    aloud.turn = 0;
+    if (e && e.status === 409) { aloudLost((e.body || {}).live, (e.body || {}).why); return; }
+    if (e && e.message === 'signed out') { aloudEnd(); aloudBar(); return; }
+    if (aloud.state !== 'hearing') return;
+    aloud.note = 'Could not hear that: ' + aloudWhy(e); aloud.noteSeen = false;
+    aloudListen(true);
+    if (e && e.status === 500) {
+      trayPoll({ force: true }).then(() => passReread()).then(() => afterPress('review', () => { if (ui.tab === 'review' && ui.page === null && !typingNow()) render(); }));
+    }
+    if (e && (e.status === 400 || e.status === 503)) aloudInfo().then(i => { if (i && i.listen === false && aloud.mic === 'open') { aloudMicClose(); aloud.mic = ''; aloudListen(true); } });
+  }
   // The bar: a dot and the state's word, the clip text being read (the server's, cut by CSS), Read again, Pause or
   // Resume, and Stop. Off, it says why this page stopped reading, if it did. The bar is the live region (#aloud's
   // role="status") for the state word and that reason; the clip text is aria-hidden, since the voice is saying it already.
+  // Once the owner's turn has come, a sentence of this page's own (`note`) or what the last turn heard takes the clip text's place.
   function aloudBarHtml() {
     const st = aloud.state;
     const btn = (k, icon, label) => `<button class="ab" data-aloud="${k}" aria-label="${label}" title="${label}"><span class="ai" aria-hidden="true">${icon}</span><span class="al">${label}</span></button>`;
@@ -2942,16 +3256,19 @@
       if (!aloud.lost) return '';
       return `<span class="adot" aria-hidden="true"></span><span class="atext lost">${esc(aloud.lost)}</span><span class="abtns">${aloud.info && aloud.info.ready ? btn('start', ALOUD_ICON.play, 'Start again') : ''}${btn('dismiss', '✕', 'Close')}</span>`;
     }
-    const buttons = (st === 'waiting' ? btn('again', '↻', 'Read again') : '')
+    const note = st !== 'speaking' && st !== 'starting' && st !== 'hearing' && aloud.note;      // never said aloud: announced, and wrapped rather than cut
+    const text = st === 'speaking' || st === 'starting' ? aloud.last : st === 'hearing' ? '' : note || (aloud.heard ? `Heard “${aloud.heard}”` : '') || aloud.last;
+    const buttons = (st === 'waiting' || st === 'listening' || st === 'asking' ? btn('again', '↻', 'Read again') : '')
       + (st === 'paused' ? btn('resume', ALOUD_ICON.play, 'Resume') : st === 'starting' ? '' : btn('pause', ALOUD_ICON.pause, 'Pause'))
       + btn('stop', '✕', 'Stop');
-    return `<span class="adot" aria-hidden="true"></span><b class="aword">${ALOUD_WORD[st] || ''}</b><span class="atext" aria-hidden="true">${esc(aloud.last)}</span><span class="abtns">${buttons}</span>`;
+    return `<span class="adot" aria-hidden="true"></span><b class="aword">${ALOUD_WORD[st] || ''}</b>${note ? `<span class="atext anote">${esc(text)}</span>` : `<span class="atext" aria-hidden="true">${esc(text)}</span>`}<span class="abtns">${buttons}</span>`;
   }
-  // Drawn when its markup changed; hidden off Review, under a task page, and when nothing is to be said.
+  // Drawn into #aloud-row when its markup changed (the typed box beside it is never redrawn); hidden off Review, under a
+  // task page, and when nothing is to be said.
   function aloudBar() {
-    const el = document.getElementById('aloud'); if (!el) return;
+    const el = document.getElementById('aloud'), row = document.getElementById('aloud-row'); if (!el || !row) return;
     const html = ui.tab === 'review' && ui.page === null ? aloudBarHtml() : '';
-    if (el.aloudHtml !== html) { el.innerHTML = html; el.aloudHtml = html; }
+    if (row.aloudHtml !== html) { row.innerHTML = html; row.aloudHtml = html; }
     el.hidden = !html;
     el.className = 'aloud ' + (aloud.state === 'off' ? 'st-lost' : 'st-' + aloud.state);
     if (document.body) document.body.classList.toggle('aloud-on', !!html);
