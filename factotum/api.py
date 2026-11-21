@@ -82,6 +82,8 @@ SAY_FAILED_CHANGED = "Review aloud could not finish that; something may have bee
 SAY_TEXT_CAP = 300                       # characters of a typed line (aloud.turns.HEARD_CAP)
 SAY_SEQ_MAX = 2 ** 31
 SAY_FRONT_CAP = 200
+SAY_AFTER_MAX = 600_000                  # `after_ms`: milliseconds from the end of the app's last clip to the start of the speech
+SAY_TAIL_CAP = 200                       # `tail`: the text of that clip, cut here (aloud.turns.TAIL_CAP)
 SAY_PCM_B64 = 4 * -(-speech.MAX_PCM // 3)    # base64 characters of the longest clip (30 s of PCM16 at 16 kHz): 1,280,000
 SAY_BODY_CAP = SAY_PCM_B64 + 16_384          # the whole body: the clip and a few small fields; anything longer is refused unread
 
@@ -351,14 +353,26 @@ def _whole(v) -> bool:
 
 def say_body(b: Any) -> dict:
     """POST /api/aloud/say's body, checked: {session_id, seq, front, by, and text | answer, question | pcm (bytes), audio_ms}.
-    ValueError with one of the SAY_ sentences otherwise (never the value that was sent)."""
+    Optional: `showing` (the seq of the question the page's bar draws now) with pcm or text; `after_ms` (0 to SAY_AFTER_MAX)
+    and `tail` (the text of the app's last clip, cut at SAY_TAIL_CAP) with pcm. Each is checked whenever it is sent (a
+    wrong type or range is SAY_ONE) and kept only where it means something. ValueError with one of the SAY_ sentences
+    otherwise (never the value that was sent)."""
     if not isinstance(b, dict):
         raise ValueError(SAY_ONE)
     sid, seq, front = b.get("session_id"), b.get("seq"), b.get("front")
     if not (_whole(sid) and 1 <= sid < 2 ** 63 and _whole(seq) and 1 <= seq <= SAY_SEQ_MAX
             and isinstance(front, str) and len(front) <= SAY_FRONT_CAP):
         raise ValueError(SAY_TURN)
+    showing, after, tail = b.get("showing"), b.get("after_ms"), b.get("tail")
+    if showing is not None and not (_whole(showing) and 1 <= showing <= SAY_SEQ_MAX):
+        raise ValueError(SAY_ONE)
+    if after is not None and not (_whole(after) and 0 <= after <= SAY_AFTER_MAX):
+        raise ValueError(SAY_ONE)
+    if tail is not None and not isinstance(tail, str):
+        raise ValueError(SAY_ONE)
     out = {"session_id": sid, "seq": seq, "front": front}
+    if showing is not None:
+        out["showing"] = showing
     sent = [k for k in ("pcm", "text", "answer") if b.get(k) is not None]
     if len(sent) != 1:
         raise ValueError(SAY_ONE)
@@ -375,7 +389,12 @@ def say_body(b: Any) -> dict:
         q = b.get("question")
         if not (_whole(q) and 1 <= q <= SAY_SEQ_MAX):
             raise ValueError(SAY_QUESTION)
+        out.pop("showing", None)                      # a tap names its question by `question`
         return dict(out, by="tap", answer=b["answer"], question=q)
+    if after is not None:
+        out["after_ms"] = after
+    if tail is not None:
+        out["tail"] = tail[:SAY_TAIL_CAP]
     pcm = b["pcm"]
     if not isinstance(pcm, str):
         raise ValueError(SAY_NOT_AUDIO)
@@ -1173,6 +1192,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 aloud_session.touch(conn, body.session_id)   # the session did something, the key known or not
         except aloud_session.NotLive as nl:
             return _not_live(nl)
+        _ear_touch()
         e = review_pass.entry(conn, ecfg, today, body.key) if body.key is not None else None   # reads; no transaction, no lock
         if body.key is not None and e is None:
             return JSONResponse({"detail": "Review does not hold that item now."}, status_code=404)
@@ -1206,6 +1226,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             said = aloud_session.said(conn, ecfg, review_queue.today(ecfg), body.session_id, body.key, write=_aloud_write)
         except aloud_session.NotLive as nl:
             return _not_live(nl)
+        _ear_touch()
         return {"said": said}                        # false has still touched the session
 
     def _turn_failed(session_id: int, seq: int, what: str) -> None:
@@ -1228,6 +1249,44 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 with contextlib.suppress(Exception):
                     w.close()
 
+    def _overtaken(session_id: int, seq: int, presses: int) -> str | None:
+        """Before the ear is asked (a cheap read, no lock, no transaction): `newer` when a later turn was opened, `pressed`
+        when a press was counted since this turn opened, else None (the guard checks again inside every write)."""
+        try:
+            r = conn.execute("SELECT turn_seq, presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+        except Exception:                            # noqa: BLE001 - the guard decides later
+            return None
+        if r is None:
+            return None
+        return "newer" if r[0] != seq else "pressed" if r[1] != presses else None
+
+    def _turn_dropped(session_id: int, seq: int, why: str) -> None:
+        """A turn dropped before it was heard, recorded on a connection of its own (never the shared one). Best effort."""
+        w = None
+        try:
+            w = connect(db_file)
+            aloud_session.close_turn(w, session_id, seq, how="dropped", what=why)
+            w.commit()
+        except Exception as x:                       # noqa: BLE001
+            print(f"factotum: Review aloud turn not recorded: {type(x).__name__}", file=sys.stderr)
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.rollback()
+        finally:
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.close()
+
+    def _ear_touch() -> None:
+        """A live session is in use: the listening model's idle clock starts again (it is not unloaded mid-session). Only an
+        ear already made, never under a lock of the API's; nothing is started."""
+        e = getattr(app.state, "ear", None)
+        if e is not None and hasattr(e, "touch"):
+            try:
+                e.touch()
+            except Exception:                        # noqa: BLE001 - a nicety
+                pass
+
     def _say_mark():
         """What a failed turn may have changed: the tray's revision, the pass and its revision, the newest batch. Reads only;
         None when it cannot be read (then a failure says something may have changed)."""
@@ -1238,11 +1297,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return None
 
     def _say_out(seq: int, out: dict, reply: list) -> dict:
-        """The answer of a turn: every key on every path, so the page never guesses. The question is only {seq, ask}: its
-        token and arguments stay on the session row."""
+        """The answer of a turn: every key on every path, so the page never guesses. The question is only {seq, ask, kind}
+        (kind `day` is answered by a day, not by Yes / No): its token and arguments stay on the session row."""
         q = out.get("question")
         return {"turn": {"seq": seq, "how": out.get("how"), "what": out.get("what"), "heard": out.get("heard")},
-                "reply": reply, "question": {"seq": q.get("seq"), "ask": q.get("ask")} if isinstance(q, dict) else None,
+                "reply": reply, "question": {"seq": q.get("seq"), "ask": q.get("ask"), "kind": q.get("kind")} if isinstance(q, dict) else None,
                 "reread": bool(out.get("reread")), "pause": bool(out.get("pause")), "stop": bool(out.get("stop")),
                 "applied": out.get("applied"), "tray": out.get("tray"), "pass": out.get("pass")}
 
@@ -1257,6 +1316,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         {seq, ask} | null, reread, pause, stop, applied, tray, pass}. 400 {detail} for a bad body or what keeps it from
         listening; 409 as speak for a session that is not live; 503 when the listening model failed (the turn is
         recorded failed); 500 {detail} when the turn could not be taken. Nothing of the clip is stored, logged or echoed."""
+        t0 = aloud_turns.clock()                     # when the say arrived (monotonic): a turn past turns.SAY_LATE_S writes nothing
         try:
             s = say_body(body)
         except ValueError as e:
@@ -1276,9 +1336,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if t is None:                                # a retry, or a turn overtaken before it got here: nothing is done
             return _say_out(seq, {"how": "dropped", "what": "old", "heard": None, "tray": tray.read(conn),
                                   "pass": review_pass.view(conn, ecfg, today)}, [])
+        _ear_touch()
         heard = None
         if s["by"] == "voice":
             pcm = s.pop("pcm")
+            gone = _overtaken(sid, seq, t["presses"])
+            if gone is not None:                     # a newer turn or a press came while it travelled: never transcribed
+                pcm = None
+                _turn_dropped(sid, seq, gone)
+                return _say_out(seq, {"how": "dropped", "what": gone, "heard": None, "tray": tray.read(conn),
+                                      "pass": review_pass.view(conn, ecfg, today)}, [])
             try:
                 heard = _ear().hear(pcm)             # no lock held, no transaction open: a tap meanwhile lands and wins
             except speech.Refused as e:
@@ -1294,7 +1361,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         try:
             out = aloud_turns.take(db_file, ecfg, today, session_id=sid, seq=seq, front=s["front"], presses=t["presses"],
                                    by=s["by"], heard=heard, text=s.get("text"), answer=s.get("answer"),
-                                   question_seq=s.get("question"), wake=sch.wake if sch is not None else None)
+                                   question_seq=s.get("question"), showing=s.get("showing"), after_ms=s.get("after_ms"),
+                                   tail=s.get("tail"), t0=t0, wake=sch.wake if sch is not None else None)
         except Exception as x:                       # noqa: BLE001 - take has recorded the turn failed where it could
             print(f"factotum: Review aloud turn failed: {type(x).__name__}", file=sys.stderr)
             _turn_failed(sid, seq, type(x).__name__[:60])

@@ -813,3 +813,22 @@ def test_the_suite_never_finds_the_owners_speech_install(cfg):
     assert real not in home.parents and home != real
     assert not home.is_relative_to(Path(os.path.expanduser("~/.local/share")).resolve())
     assert speech.ready(cfg).startswith("Speech is not installed")
+
+
+def test_touch_moves_a_running_workers_idle_clock_and_starts_nothing(voices):
+    """B8 (2026-11-21): a live aloud session touches the ear, so its model is not unloaded mid-session."""
+    v = voices(SILENT, idle_s=0.8)
+    v.warm()
+    first = v.idle_at
+    assert first is not None and v.running
+    time.sleep(0.3)
+    v.touch()
+    assert v.idle_at > first and v.running and v.started == 1
+    time.sleep(0.6)                                               # past the first deadline, before the touched one
+    assert v.running
+    assert _until(lambda: not v.running, 3.0) and v.idle_at is None
+    v.touch()                                                     # stopped: nothing starts, no timer
+    assert not v.running and v.started == 1 and v.idle_at is None and v._timer is None
+    cold = voices(SILENT, idle_s=0.8)
+    cold.touch()
+    assert cold.started == 0 and not cold.running and cold._timer is None

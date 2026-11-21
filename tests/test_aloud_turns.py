@@ -175,7 +175,7 @@ def test_a_quiet_close_is_asked_first(a, yes):
     a.read_out("t:1")
     out = a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
     assert out["how"] == "asked" and out["what"] == "done"
-    assert out["reply"] == ["Did you say “done”?"] and out["question"] == {"seq": 1, "ask": "Did you say “done”?"}
+    assert out["reply"] == ["Did you say “done”? Yes or no?"] and out["question"] == {"seq": 1, "ask": "Did you say “done”? Yes or no?", "kind": "heard"}
     assert a.entries() == [] and a.question()["kind"] == "heard"
     ans = a.turn(by="tap", answer="yes" if yes else "no", question_seq=1)
     assert ans["how"] == "answered" and a.question() is None
@@ -212,7 +212,7 @@ def test_a_risky_done_asks_through_the_aloud_row(tmp_path, cfg):
     assert out["how"] == "matched" and q["kind"] == "decide" and q["args"] == {"ref": "t:6", "decision": "done"}
     assert review_queue.RISKY["hard"] in out["question"]["ask"].lower() and out["reply"][-1] == out["question"]["ask"]
     assert a.entries() == [] and a.setting("state.review.confirm") is None and a.setting(S.CONFIRM_KEY)["token"] == q["token"]
-    yes = a.turn(text="yes")
+    yes = a.turn(text="yes", showing=q["seq"])
     assert yes["how"] == "answered" and yes["what"] == "yes" and decisions(a) == {6: "done"} and yes["reply"][0] == "Done."
     assert a.question() is None and a.setting(S.CONFIRM_KEY) is None
 
@@ -223,7 +223,7 @@ def test_apply_by_word(a, cfg):
     q = a.question()
     assert out["how"] == "matched" and out["what"] == "apply" and q["kind"] == "apply"
     assert out["reply"][0].startswith("Apply one decision") and out["question"]["ask"] == out["reply"][0]
-    yes = a.turn(text="yes")
+    yes = a.turn(text="yes", showing=q["seq"])
     assert yes["how"] == "answered" and yes["applied"]["batch_id"] and yes["reply"] == ["Applied. You can undo it in Factotum's History."]
     assert a.entries() == []
     c = a.conn()
@@ -239,7 +239,7 @@ def test_apply_by_word(a, cfg):
 def test_no_to_an_apply_applies_nothing(a):
     a.turn(text="keep")
     a.turn(text="apply")
-    out = a.turn(text="no")
+    out = a.turn(text="no", showing=a.question()["seq"])
     assert out["how"] == "answered" and out["reply"] == ["Nothing was applied; everything staged stays in the tray."]
     assert decisions(a) == {1: "keep"} and a.question() is None
 
@@ -254,7 +254,7 @@ def test_a_clip_about_one_item_never_decides_another(a, cfg):
     c.commit()
     c.close()
     out = a.take(seq, presses, front, by="voice", heard=Heard("Done.", -0.3, 300, 100))
-    assert out["how"] == "dropped" and out["what"] == "moved" and out["reply"] == [] and out["question"] is None
+    assert out["how"] == "dropped" and out["what"] == "moved" and out["reply"] == [T.SAID["moved"]] and out["question"] is None
     assert a.entries() == [] and a.turn_row(seq)["how"] == "dropped"
 
 
@@ -463,7 +463,7 @@ def test_next_repeat_more_undo_status_pause_and_stop(a):
     assert decisions(a) == {2: "keep"}
     undo = a.turn(text="undo")
     assert undo["what"] == "undo" and decisions(a) == {}
-    assert undo["reply"] == ["Taken back the keep you made on the screen, for Plain task two."]      # review_mcp.SCREEN holds `said`
+    assert undo["reply"] == ["Taken back the keep you made, for Plain task two."]      # a said row is not "made on the screen" (B2)
     st = a.turn(text="how many left")
     assert st["what"] == "status" and st["reply"][0].startswith("Five left")
     a.turn(text="keep")
@@ -500,7 +500,7 @@ def test_a_turn_closes_its_connections(a, monkeypatch):
     monkeypatch.setattr(T, "connect", counting)
     a.turn(text="keep")
     a.turn(text="apply")
-    a.turn(text="yes")
+    a.turn(text="yes", showing=a.question()["seq"])
     n = len(opened)
     assert n >= 6
 
@@ -531,20 +531,20 @@ def test_a_faint_spoken_yes_never_applies(a):
     """Ruling 10: a spoken yes heard faintly asks the question again, exactly as it stands; a sure one applies."""
     out, q = _apply_question(a)
     token = a.setting(S.CONFIRM_KEY)
-    again = a.turn(by="voice", heard=Heard("Yes.", -1.6, 300, 100))
+    again = a.turn(by="voice", heard=Heard("Yes.", -1.6, 300, 100), showing=q["seq"])
     assert again["how"] == "asked" and again["what"] == "again" and again["reply"] == [q["ask"]]
-    assert again["question"] == {"seq": q["seq"], "ask": q["ask"]} and again["applied"] is None
+    assert again["question"] == {"seq": q["seq"], "ask": q["ask"], "kind": "apply"} and again["applied"] is None
     assert a.question() == q and a.setting(S.CONFIRM_KEY) == token and decisions(a) == {1: "keep"}
     row = a.turn_row(a.seq)
     assert row["how"] == "asked" and row["what"] == "again"
-    yes = a.turn(by="voice", heard=Heard("Yes.", -0.3, 300, 100))
+    yes = a.turn(by="voice", heard=Heard("Yes.", -0.3, 300, 100), showing=q["seq"])
     assert yes["how"] == "answered" and yes["applied"]["batch_id"] and a.entries() == []
 
 
 @pytest.mark.parametrize("heard", [Heard("Yes.", None, 300, 100), Heard("Right.", -0.1, 300, 100), Heard("Sure.", -0.1, 300, 100)])
 def test_a_spoken_yes_with_no_logprob_or_a_soft_word_asks_again(a, heard):
     _, q = _apply_question(a)
-    out = a.turn(by="voice", heard=heard)
+    out = a.turn(by="voice", heard=heard, showing=q["seq"])
     assert out["how"] == "asked" and out["what"] == "again" and a.question() == q and decisions(a) == {1: "keep"}
 
 
@@ -562,10 +562,10 @@ def test_a_soft_spoken_okay_to_a_risky_question_asks_again_and_a_typed_one_stage
     a.turn(text="done")
     q = a.question()
     assert q["kind"] == "decide"
-    out = a.turn(by="voice", heard=Heard("Okay.", -0.2, 300, 100))
+    out = a.turn(by="voice", heard=Heard("Okay.", -0.2, 300, 100), showing=q["seq"])
     assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == [q["ask"]]
     assert a.entries() == [] and a.question() == q and a.setting(S.CONFIRM_KEY)["token"] == q["token"]
-    typed = a.turn(text="okay")
+    typed = a.turn(text="okay", showing=q["seq"])
     assert typed["how"] == "answered" and decisions(a) == {6: "done"}
 
 
@@ -573,15 +573,15 @@ def test_a_faint_yes_to_a_heard_question_asks_again(a):
     a.read_out("t:1")
     a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
     q = a.question()
-    out = a.turn(by="voice", heard=Heard("Yes.", -1.5, 300, 100))
-    assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == ["Did you say “done”?"]
+    out = a.turn(by="voice", heard=Heard("Yes.", -1.5, 300, 100), showing=q["seq"])
+    assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == ["Did you say “done”? Yes or no?"]
     assert a.question() == q and a.entries() == []
 
 
 def test_a_faint_spoken_no_counts(a):
     a.read_out("t:1")
     a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
-    out = a.turn(by="voice", heard=Heard("No.", -1.8, 300, 100))
+    out = a.turn(by="voice", heard=Heard("No.", -1.8, 300, 100), showing=a.question()["seq"])
     assert out["how"] == "answered" and out["what"] == "no" and out["reply"] == ["Then nothing is staged. Say it again, or tap."]
     assert a.question() is None and a.entries() == []
 
@@ -641,3 +641,286 @@ def test_a_typed_stop_after_the_screen_moved_still_stops(a, cfg):
     out = a.take(seq, presses, front, text="stop")
     assert out["stop"] is True and out["how"] == "matched" and out["reply"] == ["Review aloud stopped. Nothing is staged."]
     assert "t:1" not in a.said_by()
+
+
+# --- the fix pass after the whole-stage review (2026-11-21) -------------------------------------------------------
+
+def _batches(a):
+    c = a.conn()
+    try:
+        return c.execute("SELECT COUNT(*) FROM batches").fetchone()[0]
+    finally:
+        c.close()
+
+
+def test_a_yes_never_answers_a_question_the_page_is_not_showing(a):
+    """A1, the review's own sequence: "apply" asks; Read again drops the question on the page and the item is read; a
+    spoken "yes" that names no question is a yes outside one, never the hidden Apply."""
+    a.turn(text="keep")
+    asked = a.turn(text="apply")
+    q = a.question()
+    assert q["kind"] == "apply" and asked["question"]["seq"] == q["seq"] and a.setting(S.CONFIRM_KEY)
+    a.read_out("t:2")                                                       # Read again: the item in front is read
+    n = _batches(a)
+    yes = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50))
+    assert yes["applied"] is None and _batches(a) == n
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None        # the hidden question and its token are gone
+    assert yes["how"] == "matched" and yes["what"] == "rec" and decisions(a) == {1: "keep", 2: "keep"}     # a yes outside a question
+    asked = a.turn(text="apply")
+    applied = a.turn(text="yes", showing=asked["question"]["seq"])
+    assert applied["how"] == "answered" and applied["applied"]["batch_id"] and a.entries() == []
+
+
+def test_a_yes_for_the_suggested_answer_never_answers_a_hidden_risky_question(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    asked = a.turn(text="done")
+    assert a.question()["kind"] == "decide" and asked["question"]
+    a.read_out("t:6")                                                       # read again: its suggested answer is Keep
+    assert a.said_by()["t:6"] == {"steps": ["keep"]}
+    out = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 50))
+    assert out["what"] == "rec" and decisions(a) == {6: "keep"} and a.question() is None and a.setting(S.CONFIRM_KEY) is None
+
+
+def test_a_question_named_by_another_seq_is_cleared(a):
+    _, q = _apply_question(a)
+    out = a.turn(text="no", showing=q["seq"] + 5)
+    assert out["reply"] == ["Nothing is being asked right now."] and a.question() is None and decisions(a) == {1: "keep"}
+
+
+def test_noise_leaves_a_question_the_turn_does_not_name(a):
+    _, q = _apply_question(a)
+    a.turn(by="voice", heard=Heard("Thank you.", -0.2, 0, 4))
+    a.turn(by="voice", heard=Heard("Okay.", -0.2, 300, 50))
+    assert a.question() == q
+
+
+TAIL = "Done, keep, later, or drop?"
+
+
+@pytest.mark.parametrize("after_ms, staged", [(300, False), (2000, True), (None, True)])
+def test_the_apps_own_last_word_is_its_echo(a, after_ms, staged):
+    """B1: a spoken turn that began within ECHO_GUARD_MS of the last clip's end and is that clip's last words is noise."""
+    a.read_out("t:1")
+    kw = {"tail": TAIL} if after_ms is not None else {}
+    out = a.turn(by="voice", heard=Heard("Drop.", -0.2, 300, 50), after_ms=after_ms, **kw)
+    if staged:
+        assert out["how"] == "matched" and out["what"] == "drop" and decisions(a) == {1: "drop"}
+    else:
+        assert out["how"] == "noise" and out["what"] == "echo" and out["reply"] == [] and a.entries() == []
+        assert a.turn_row(a.seq)["what"] == "echo"
+
+
+def test_an_echo_is_only_a_suffix_of_the_tail(a):
+    a.read_out("t:1")
+    out = a.turn(by="voice", heard=Heard("Keep.", -0.2, 300, 50), after_ms=300, tail=TAIL)
+    assert out["how"] == "matched" and decisions(a) == {1: "keep"}
+    out = a.turn(by="voice", heard=Heard("Later or drop.", -0.2, 300, 50), after_ms=300, tail=TAIL)
+    assert out["how"] == "noise" and out["what"] == "echo"
+    typed = a.turn(text="drop", after_ms=300, tail="Keep it, or drop")        # a typed line is never an echo
+    assert typed["how"] == "matched"
+
+
+def test_a_pending_question_survives_an_echo(a):
+    _, q = _apply_question(a)
+    out = a.turn(by="voice", heard=Heard("Leave them for the screen.", -0.2, 300, 50), after_ms=200,
+                 tail="Apply one decision: one kept? Apply them now, or leave them for the screen?", showing=q["seq"])
+    assert out["how"] == "noise" and out["what"] == "echo" and a.question() == q and a.setting(S.CONFIRM_KEY)
+    no = a.turn(text="leave them", showing=q["seq"])                        # C1: inside a question, "leave them" is a no
+    assert no["how"] == "answered" and no["what"] == "no" and decisions(a) == {1: "keep"} and a.question() is None
+
+
+def test_not_now_outside_a_question_is_still_a_later(a):
+    a.read_out("t:1")
+    out = a.turn(text="not now")
+    assert out["question"]["kind"] == "day"
+
+
+# --- B2: what is said about rows the owner said, and after an Apply ends the review ---------------------------------
+
+def _page_keep(a, cfg, key):
+    c = a.conn()
+    P.decide(c, cfg, D, P.live(c)["id"], key, "keep", origin="page", by=BY)
+    c.commit()
+    c.close()
+
+
+def test_a_change_of_mind_on_a_said_row_is_not_made_on_the_screen(a):
+    a.turn(text="keep")
+    a.turn(text="back")
+    out = a.turn(text="done")
+    assert "Changed from kept to done." in out["reply"]
+
+
+def test_a_change_of_mind_on_a_page_row_is_made_on_the_screen(a, cfg):
+    _page_keep(a, cfg, "t:1")
+    a.turn(text="back")
+    out = a.turn(text="done")
+    assert "Changed from kept on the screen to done." in out["reply"]
+
+
+def test_undo_of_a_page_row_says_on_the_screen(a, cfg):
+    _page_keep(a, cfg, "t:1")
+    out = a.turn(text="undo")
+    assert out["reply"] == ["Taken back the keep you made on the screen, for Plain task one."]
+
+
+def test_the_read_back_remarks_only_on_rows_made_on_the_screen(a, cfg):
+    a.turn(text="keep")
+    said = a.turn(text="apply")
+    assert said["reply"] == ["Apply one decision: one kept?"]
+    a.turn(text="no", showing=said["question"]["seq"])
+    _page_keep(a, cfg, "t:2")
+    both = a.turn(text="apply")
+    assert both["reply"] == ["Apply two decisions: two kept? One of them was made on the screen."]
+
+
+def test_after_an_apply_that_ends_the_review(a):
+    for _ in range(5):
+        a.turn(text="keep")
+    asked = a.turn(text="apply")
+    done = a.turn(text="yes", showing=asked["question"]["seq"])
+    assert done["applied"]["batch_id"] and done["pass"] is None
+    assert a.turn(text="undo")["reply"] == ["Nothing is staged to take back. An Apply is undone with Undo on the screen."]
+    assert a.turn(text="next")["reply"] == ["Nothing is in review right now."]
+    assert a.turn(text="back")["reply"] == ["Nothing is in review right now."]
+
+
+# --- B3: "later", then the day ---------------------------------------------------------------------------------------
+
+def test_later_then_friday(a):
+    a.read_out("t:1")
+    asked = a.turn(by="voice", heard=Heard("Later.", -0.2, 300, 50))
+    q = a.question()
+    assert asked["how"] == "asked" and q["kind"] == "day" and q["front"] == "t:1" and "token" not in q
+    assert asked["question"] == {"seq": q["seq"], "ask": RM.SAID["which_day"], "kind": "day"} and asked["reply"] == [RM.SAID["which_day"]]
+    out = a.turn(by="voice", heard=Heard("Friday.", -0.3, 300, 50), showing=q["seq"])
+    assert out["how"] == "answered" and out["what"] == "later" and a.question() is None
+    e = {k: e for k, e, _ in a.entries()}["1"]
+    assert e["op"] == "set" and e["fields"]["snoozed_until"] == "2026-11-20"
+
+
+def test_later_then_until_monday_typed(a):
+    q = a.turn(text="later")["question"]
+    out = a.turn(text="until Monday", showing=q["seq"])
+    assert out["what"] == "later" and {k: e for k, e, _ in a.entries()}["1"]["fields"]["snoozed_until"] == "2026-11-23"
+
+
+def test_later_then_never_mind(a):
+    q = a.turn(text="later")["question"]
+    out = a.turn(text="never mind", showing=q["seq"])
+    assert out["reply"] == ["Left as it is."] and a.question() is None and a.entries() == []
+
+
+def test_later_then_keep(a):
+    q = a.turn(text="later")["question"]
+    out = a.turn(text="keep", showing=q["seq"])
+    assert out["how"] == "matched" and decisions(a) == {1: "keep"} and a.question() is None
+
+
+def test_a_bare_day_with_no_question_named_is_not_understood(a):
+    a.turn(text="later")
+    out = a.turn(text="Friday")
+    assert out["how"] == "not_understood" and a.question() is None and a.entries() == []
+
+
+def test_a_day_after_the_item_moved_has_lapsed(a, cfg):
+    q = a.turn(text="later")["question"]
+    c = a.conn()
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)
+    c.commit()
+    c.close()
+    out = a.turn(text="friday", showing=q["seq"])
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and a.entries() == [] and a.question() is None
+
+
+def test_a_tapped_answer_to_which_day(a):
+    q = a.turn(text="later")["question"]
+    again = a.turn(by="tap", answer="yes", question_seq=q["seq"])
+    assert again["how"] == "asked" and again["question"]["kind"] == "day" and a.question()["seq"] == q["seq"]
+    no = a.turn(by="tap", answer="no", question_seq=q["seq"])
+    assert no["reply"] == ["Left as it is."] and a.question() is None and a.entries() == []
+
+
+def test_match_day():
+    from factotum.aloud import match as Mt
+    assert Mt.day("Friday.", D) == "friday" and Mt.day("until next week", D) == "next week" and Mt.day("on the 3rd", D) == "the third"
+    assert Mt.day("keep", D) is None and Mt.day("later friday", D) is None and Mt.day("", D) is None
+
+
+# --- C11, B8 -------------------------------------------------------------------------------------------------------
+
+def test_a_faint_yes_to_a_question_about_another_item_lapses_and_is_not_asked_again(a, cfg):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))                 # "Did you say done?" about t:1
+    q = a.question()
+    c = a.conn()
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)       # t:2 comes in front (another device; no aloud press)
+    c.commit()
+    c.close()
+    out = a.turn(by="voice", heard=Heard("Yes.", -1.5, 300, 100), showing=q["seq"])
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and out["reply"] == ["That question has lapsed."]
+    assert a.question() is None and a.entries() == []
+
+
+def test_a_turn_that_comes_back_late_writes_nothing(a, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(T, "clock", lambda: now[0])
+    a.read_out("t:1")
+    seq, presses, front = a.open(by="voice")
+    now[0] += T.SAY_LATE_S + 1                                               # the ear took a model load
+    out = a.take(seq, presses, front, by="voice", heard=Heard("Drop.", -0.2, 300, 50), t0=100.0)
+    assert out["how"] == "dropped" and out["what"] == "late" and out["reply"] == [] and a.entries() == []
+    assert a.turn_row(seq)["how"] == "dropped" and a.turn_row(seq)["what"] == "late"
+    in_time = a.turn(by="voice", heard=Heard("Drop.", -0.2, 300, 50), t0=now[0] - 1)
+    assert in_time["how"] == "matched" and decisions(a) == {1: "drop"}
+
+
+def test_a_late_ask_leaves_no_question_or_token(a, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(T, "clock", lambda: now[0])
+    real = RM.apply
+
+    def slow(ctx, args):
+        out = real(ctx, args)
+        now[0] += T.SAY_LATE_S + 1
+        return out
+    a.turn(text="keep")
+    monkeypatch.setattr(RM, "apply", slow)
+    out = a.turn(text="apply", t0=100.0)
+    assert out["how"] == "dropped" and out["what"] == "late" and out["question"] is None
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None
+
+
+def test_a_start_and_a_stop_drop_the_aloud_token(a):
+    _apply_question(a)
+    assert a.setting(S.CONFIRM_KEY)
+    c = a.conn()
+    S.stop(c, a.sid, "stopped")
+    c.commit()
+    assert c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0
+    c.execute("INSERT INTO settings (key, value_json) VALUES (?, '{}')", (S.CONFIRM_KEY,))
+    c.commit()
+    S.start(c, "Desk")
+    c.commit()
+    assert c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0
+    c.execute("INSERT INTO settings (key, value_json) VALUES (?, '{}')", (S.CONFIRM_KEY,))
+    c.commit()
+    S.end_live(c, "restart")
+    c.commit()
+    assert c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0
+    c.close()
+
+
+def test_no_write_start_in_review_mcp_but_begin():
+    """C10: every write start in review_mcp goes through `_begin`, so the aloud guard runs inside it."""
+    import ast
+    import inspect
+    src = inspect.getsource(RM)
+    tree = ast.parse(src)
+    bad = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name != "_begin":
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "begin_write":
+                    bad.append(fn.name)
+    assert bad == [] and src.count("begin_write(") == 1

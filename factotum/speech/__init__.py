@@ -356,6 +356,7 @@ class Worker:
         self._ready: dict | None = None
         self._timer: threading.Timer | None = None
         self._gen = 0                                           # which idle timer is the current one
+        self.idle_at: float | None = None                       # when the idle timer stops it (time.monotonic()), None with no timer
         self._seq = 0
 
     @property
@@ -373,6 +374,19 @@ class Worker:
     def warm(self) -> dict:
         """Starts the worker if none runs; its ready line."""
         return self._call(lambda: dict(self._ready))
+
+    def touch(self) -> None:
+        """A live session is using this worker: its idle clock starts again, so the model is not unloaded in the middle
+        of one (2026-11-21). Only a running worker; nothing is started. Never waits: a call in flight re-arms the clock
+        itself when it ends."""
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if self.running and self._timer is not None:
+                self._cancel_timer()
+                self._arm_timer()
+        finally:
+            self._lock.release()
 
     def stop(self) -> None:
         """quit, then kill after STOP_GRACE_S. Waits for a call in flight; the next call starts a worker again."""
@@ -463,6 +477,7 @@ class Worker:
 
     def _cancel_timer(self) -> None:
         self._gen += 1
+        self.idle_at = None
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -471,6 +486,7 @@ class Worker:
         if not self.idle_s or self.idle_s <= 0 or self._w is None:
             return
         gen = self._gen
+        self.idle_at = time.monotonic() + self.idle_s
         self._timer = threading.Timer(self.idle_s, self._idle, args=(gen,))
         self._timer.daemon = True
         self._timer.start()
@@ -479,6 +495,7 @@ class Worker:
         with self._lock:
             if gen == self._gen:                                # no call since this timer was set
                 self._timer = None
+                self.idle_at = None
                 self._end("stop")
 
 

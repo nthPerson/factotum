@@ -21,6 +21,7 @@ YES_PLAIN = frozenset({"yes", "yeah", "yep", "yup", "yes please", "do it", "go a
 SOFT = frozenset({"ok", "okay", "right", "sure", "correct", "thats right"})
 YES = YES_PLAIN | SOFT
 NO = frozenset({"no", "nope", "no thanks", "dont", "cancel", "never mind", "not that", "wrong"})
+NO_ASKED = frozenset({"leave them", "leave it", "leave them for the screen", "not now"})     # a no only inside a question ("…or leave them for the screen?"); outside one "not now" is a Later
 
 COMMANDS = {
     "stop": {"stop", "stop reading", "thats all", "thats it", "thats everything", "quit", "end review"},
@@ -235,6 +236,18 @@ def _remind(rest: str | None, today: date, now: datetime) -> Match | None:
     return Match("remind", at=at.strftime("%Y-%m-%dT%H:%M"))
 
 
+_DAY_LEAD = re.compile(r"^(?:until|till|on) ")
+
+
+def day(text: str, today: date) -> str | None:
+    """The whole utterance as a day for Later, the answer to "Which day?": its words as said (normalised, a leading
+    "until", "till" or "on" taken off) when `dates.resolve_spoken` reads them, else None. Never a part of a sentence."""
+    t = _DAY_LEAD.sub("", normalise(text)).strip()
+    if not t or dates.resolve_spoken(t, today) is None:
+        return None
+    return t
+
+
 def match(text: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
     t = normalise(text)
     if not t:
@@ -248,7 +261,7 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
     if question:
         if t in YES:
             return M("yes")
-        if t in NO:
+        if t in NO or t in NO_ASKED:
             return M("no")
     for kind, ws in COMMANDS.items():
         if t in ws:

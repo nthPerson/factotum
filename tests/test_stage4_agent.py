@@ -459,7 +459,7 @@ def test_the_planner_skill_names_the_new_tools_and_phrases():
     assert "skill-version: 2026-11-20" in s and all(n in s for n in ("task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "can't start until", "break this into steps"))
 
 
-def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cfg):
+def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cfg, tmp_path):
     from factotum import review_decide
     from test_review_decide import _cases, _plan, _world
     texts = [p.read_text() for p in (C.ROOT / "prompts").glob("*.md")] + [p.read_text() for p in (C.ROOT / "skills").rglob("SKILL.md")]
@@ -506,6 +506,32 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     # Review aloud's turns (part 3, task 7): what a spoken, typed or tapped answer is told back.
     from factotum.aloud import turns
     texts += list(turns.SAID.values())
+    # Review aloud's say route, listening off, and what speech says is missing (fix pass 2026-11-21, C8).
+    from factotum import api
+    texts += [v for k, v in vars(api).items() if k.startswith("SAY_") and isinstance(v, str)] + [session.LISTEN_OFF, session.OFF]
+    from factotum import speech
+    home = tmp_path / "speech"
+    sc = {"speech": {"home": str(home)}}
+    texts += [speech.ready(sc) or "", speech.ear_ready(sc) or ""]                   # no Python there
+    py = home / "venv/bin/python"
+    py.parent.mkdir(parents=True)
+    py.write_text("#!/bin/sh\n")
+    py.chmod(0o755)
+    texts += [speech.ready(sc) or "", speech.ear_ready(sc) or ""]                   # the reading voice's model missing
+    k = home / "models/kokoro"
+    k.mkdir(parents=True)
+    (k / speech.MODEL_FILES["voices"]).write_bytes(b"")
+    texts += [speech.ready(sc) or ""]                                              # its onnx file missing
+    (k / speech.MODEL_FILES["fp32"]).write_bytes(b"")
+    texts += [speech.ear_ready(sc) or ""]                                          # the listening model missing
+    assert sum(1 for t in texts[-6:] if t) == 6
+    # The page's fixed sentences in the Review aloud block of app.js: every string literal from `const aloud` to the voices.
+    js = (C.ROOT / "factotum/web/app.js").read_text(encoding="utf-8")
+    block = js[js.index("\n  const aloud = {"):js.index("\n  const ALOUD_ICON")] + js[js.index("// ---------- Review aloud (design"):js.index("\n  function voiceOptionsHtml(")]
+    lits = re.findall(r"'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`", block)
+    page = [a or b for a, b in lits if (a or b) and " " in (a or b)]
+    assert len(page) > 40 and any("did not reach Factotum" in t for t in page)
+    texts += page
     for t in texts:
         assert not re.search(r"\bblocked\b|\bdependenc", t, re.I), t[:120]
 

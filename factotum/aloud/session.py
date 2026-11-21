@@ -54,7 +54,8 @@ class NotLive(Exception):
 
 
 class Dropped(Exception):
-    """A turn the owner has gone past (`guard`): `why` is old, newer, pressed, moved or ended."""
+    """A turn the owner has gone past (`guard`): `why` is old, newer, pressed, moved or ended; `late` when the turn came back
+    after turns.SAY_LATE_S (its guard)."""
 
     def __init__(self, why: str):
         super().__init__(f"Review aloud turn dropped: {why}")
@@ -119,6 +120,7 @@ def start(conn: sqlite3.Connection, device: str | None) -> tuple[dict, dict | No
         else:
             _end(conn, old["id"], "taken_over")
             took = {"id": old["id"], "device": old["device"]}
+    conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))      # no question of the new session names an old token
     p = review_pass.live(conn)
     at = now_iso()
     cur = conn.execute("INSERT INTO aloud_sessions (started_at, device, pass_id, last_at) VALUES (?, ?, ?, ?)",
@@ -132,7 +134,10 @@ def stop(conn: sqlite3.Connection, session_id: int, why: str) -> bool:
     if why not in ENDS:
         raise ValueError(f"unknown end {str(why)[:20]!r}")
     begin_write(conn)
-    return _end(conn, session_id, why)
+    ended = _end(conn, session_id, why)
+    if ended:
+        conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))  # its question went with it: so does the token
+    return ended
 
 
 def _live_one(conn: sqlite3.Connection, session_id: int) -> None:
@@ -195,8 +200,9 @@ def end_live(conn: sqlite3.Connection, why: str) -> int:
     if why not in ENDS:
         raise ValueError(f"unknown end {str(why)[:20]!r}")
     begin_write(conn)
-    return conn.execute("UPDATE aloud_sessions SET ended_at = ?, end_why = ? WHERE ended_at IS NULL",
-                        (now_iso(), why)).rowcount
+    n = conn.execute("UPDATE aloud_sessions SET ended_at = ?, end_why = ? WHERE ended_at IS NULL", (now_iso(), why)).rowcount
+    conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+    return n
 
 
 # --- stage 3: turns, presses and the question (Review aloud, listening) -------------------------------------------

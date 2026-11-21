@@ -157,7 +157,7 @@ def test_say_answers_a_question_by_tap(on):
     assert p["cursor_key"] == "t:6"
     asked = _say(client, sid, 1, "t:6", text="done").json()
     q = asked["question"]
-    assert asked["turn"]["how"] == "matched" and set(q) == {"seq", "ask"} and q["seq"] == 1 and _decisions(client) == {}
+    assert asked["turn"]["how"] == "matched" and set(q) == {"seq", "ask", "kind"} and q["kind"] == "decide" and q["seq"] == 1 and _decisions(client) == {}
     assert " ".join(c["text"] for c in asked["reply"]).endswith(q["ask"]) and len(asked["reply"]) >= 2      # said sentence by sentence
     out = _say(client, sid, 2, "t:6", answer="yes", question=q["seq"]).json()
     # A tap's reply comes as words with no clip (ruling 17, fix round 1 of task 10): nothing is spoken after a tap.
@@ -414,3 +414,112 @@ def test_a_taps_reply_is_words_and_no_clip(on):
     finally:
         for v in made:
             v.stop()
+
+
+# --- the fix pass after the whole-stage review (2026-11-21) -------------------------------------------------------
+
+def test_say_checks_showing_after_ms_and_tail(on):
+    client, sid, p = on()
+    body = {"session_id": sid, "seq": 1, "front": "t:1"}
+    one = "Send one of pcm, text or answer."
+    for extra in ({"text": "keep", "showing": "1"}, {"text": "keep", "showing": 0}, {"text": "keep", "showing": True},
+                  {"pcm": _pcm(), "after_ms": -1}, {"pcm": _pcm(), "after_ms": 600_001}, {"pcm": _pcm(), "after_ms": 1.5},
+                  {"pcm": _pcm(), "tail": 7}, {"pcm": _pcm(), "showing": 2 ** 31 + 1}):
+        r = client.post("/api/aloud/say", json=dict(body, **extra))
+        assert r.status_code == 400 and r.json() == {"detail": one}, extra
+    assert client.app.state.ear.calls == [] and _free(client)
+    s = api.say_body(dict(body, pcm=_pcm(), after_ms=300, tail="x" * 500, showing=4))
+    assert s["after_ms"] == 300 and s["tail"] == "x" * 200 and s["showing"] == 4
+    s = api.say_body(dict(body, text="keep", after_ms=300, tail="drop", showing=4))
+    assert s["showing"] == 4 and "after_ms" not in s and "tail" not in s
+    s = api.say_body(dict(body, answer="yes", question=3, showing=4))
+    assert s["question"] == 3 and "showing" not in s
+    _drain(client)
+
+
+def test_say_passes_showing_and_the_echo_fields_to_the_turn(on, monkeypatch):
+    client, sid, p = on()
+    got = {}
+    real = T.take
+
+    def spy(*a, **k):
+        got.update(k)
+        return real(*a, **k)
+    monkeypatch.setattr(T, "take", spy)
+    out = _say(client, sid, 1, "t:1", pcm=_pcm(), showing=9, after_ms=250, tail="Keep, or drop?").json()
+    assert got["showing"] == 9 and got["after_ms"] == 250 and got["tail"] == "Keep, or drop?" and isinstance(got["t0"], float)
+    assert out["turn"]["how"] in ("matched", "noise")
+    _drain(client)
+
+
+def test_a_turn_overtaken_before_it_is_heard_is_never_transcribed(on, monkeypatch):
+    """B8: a press (or a newer turn) committed between the turn's open and the ear: recorded dropped, the ear not asked."""
+    client, sid, p = on()
+    real = S.open_turn
+
+    def then_press(conn, *a, **k):
+        t = real(conn, *a, **k)
+        S.pressed(conn)                                          # a tap that lands right after, before the ear is asked
+        return t
+    monkeypatch.setattr(S, "open_turn", then_press)
+    out = _say(client, sid, 1, "t:1", pcm=_pcm()).json()
+    assert out["turn"] == {"seq": 1, "how": "dropped", "what": "pressed", "heard": None} and set(out) == KEYS
+    assert client.app.state.ear.calls == [] and _turn(client, sid, 1)["what"] == "pressed" and _free(client)
+
+    def then_newer(conn, session_id, seq, *a, **k):
+        t = real(conn, session_id, seq, *a, **k)
+        conn.execute("UPDATE aloud_sessions SET turn_seq = turn_seq + 1 WHERE id = ?", (session_id,))
+        return t
+    monkeypatch.setattr(S, "open_turn", then_newer)
+    out = _say(client, sid, 2, "t:1", pcm=_pcm()).json()
+    assert out["turn"]["what"] == "newer" and client.app.state.ear.calls == [] and _turn(client, sid, 2)["how"] == "dropped"
+    _drain(client)
+
+
+def test_a_turn_that_comes_back_late_is_dropped(on, monkeypatch):
+    """B8: the ear took a model load; the page gave the say up at 25 s: the Drop is never staged."""
+    now = [1000.0]
+    monkeypatch.setattr(T, "clock", lambda: now[0])
+
+    def slow(pcm):
+        now[0] += T.SAY_LATE_S + 5
+    client, sid, p = on(ear=FakeEar(Heard("Drop.", -0.2, 600, 120), during=slow))
+    out = _say(client, sid, 1, "t:1", pcm=_pcm()).json()
+    assert out["turn"]["how"] == "dropped" and out["turn"]["what"] == "late" and out["reply"] == []
+    assert _decisions(client) == {} and _turn(client, sid, 1)["what"] == "late" and _free(client)
+    _drain(client)
+
+
+def test_the_aloud_routes_touch_the_ear(on):
+    client, sid, p = on()
+    ear = client.app.state.ear
+    ear.touched = 0
+
+    def touch():
+        ear.touched += 1
+    ear.touch = touch
+    client.post("/api/aloud/speak", json={"session_id": sid, "key": "t:1"})
+    client.post("/api/aloud/said", json={"session_id": sid, "key": "t:1"})
+    _say(client, sid, 1, "t:1", text="keep")
+    assert ear.touched == 3
+    _drain(client)
+
+
+def test_the_detectors_notice_carries_the_licence_texts():
+    """C9: every copy carries the permission notices the ISC and MIT licences require; the tool writes the same notice, and
+    a package's own licence file, when it ships one, verbatim."""
+    import importlib.util
+    from factotum import config as C
+    text = (detector.DIR / "NOTICE.txt").read_text()
+    assert text.count("Permission is hereby granted, free of charge") == 2 and text.count("Permission to use, copy, modify") == 1
+    assert "Copyright (c) Microsoft Corporation" in text and "Silero Team" in text and "standard ISC text" in text
+    spec = importlib.util.spec_from_file_location("vendor_vad", C.ROOT / "tools" / "vendor_vad.py")
+    vv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vv)
+    vad = {"name": "@ricky0123/vad-web", "version": "0.0.31", "license": "ISC", "homepage": "https://github.com/ricky0123/vad"}
+    ort = {"name": "onnxruntime-web", "version": "1.22.0", "license": "MIT", "author": "fs-eire",
+           "repository": {"url": "https://github.com/Microsoft/onnxruntime.git"}}
+    banner = text[text.index("/*!"):text.index("*/") + 2]
+    assert vv.notice(vad, ort, banner) == text
+    own = vv.notice(vad, ort, banner, vad_own="Its own words, kept as they are.\n")
+    assert "ships its own licence file; verbatim:\n\nIts own words, kept as they are." in own and "standard ISC text" not in own

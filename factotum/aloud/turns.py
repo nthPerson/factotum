@@ -23,23 +23,35 @@ from ..db import connect
 from ..speech import Heard
 from . import match as matcher, session
 
-LOW_LOGPROB = -1.0           # under it a close is asked first ("Did you say …?"); clean one-word clips measured -0.45 to -0.99 (speech.md §4); stage 5 tunes it from aloud_turns
+LOW_LOGPROB = -1.0           # under it a close is asked first ("Did you say …?") and a spoken yes does not count (`_sure_yes`); clean one-word clips measured -0.45 to -0.99 (speech.md §4); stage 5 tunes it from aloud_turns
 HEARD_CAP = 300              # characters of what was heard, kept and shown
 SAID_CAP = 12                # words of what was heard, said back
+ECHO_GUARD_MS = 1500         # an utterance that began this soon after the app's last clip ended, and is that clip's last words, is its echo
+TAIL_CAP = 200               # characters of the last clip's text a say may carry (`tail`): compared, never matched, stored or said
+SAY_LATE_S = 20              # a turn this long after its say arrived (monotonic) writes nothing: the page gave it up at 25 s
+
+
+def clock() -> float:
+    """The monotonic clock a turn's late bound is measured on (never the wall clock: this machine's steps 12.8 s)."""
+    return time.monotonic()
 
 SAID = {
     "not_understood": "I heard “{heard}”, which isn't an answer here. You can say {choices}, or tap.",
     "not_understood_plain": "I heard “{heard}”, which isn't an answer here.",
-    "did_you_say": "Did you say “{heard}”?",
+    "did_you_say": "Did you say “{heard}”? Yes or no?",
     "heard_no": "Then nothing is staged. Say it again, or tap.",
     "decide_no": "Nothing is staged for it.",
     "apply_no": "Nothing was applied; everything staged stays in the tray.",
     "nothing_asked": "Nothing is being asked right now.",
     "lapsed": "That question has lapsed.",
     "stopped": "Review aloud stopped. {staged}",
+    "no_review": "Nothing is in review right now.",
+    "no_undo": "Nothing is staged to take back. An Apply is undone with Undo on the screen.",
+    "day_no": "Left as it is.",
+    "moved": "That item moved before I took your answer; nothing was staged.",
 }
 
-KINDS = ("decide", "apply", "heard")                       # a question's kinds (session.question does not check them)
+KINDS = ("decide", "apply", "heard", "day")                # a question's kinds (session.question does not check them)
 MATCH_KINDS = ("decide", "beside", "remind", "remind_unclear", "move", "continue", "repeat", "more", "undo", "apply", "status",
                "pause", "stop", "yes", "no")
 _QUOTES = re.compile(r"[\"“”„‟«»]")
@@ -104,7 +116,19 @@ def _valid_question(q) -> dict | None:
         return None
     if q["kind"] == "heard" and _match_of(q.get("match")) is None:
         return None
+    if q["kind"] == "day" and not (isinstance(q.get("ask"), str) and isinstance(q.get("front"), str)):
+        return None
     return q
+
+
+def _echoed(norm: str, after_ms, tail) -> bool:
+    """A spoken turn that began under ECHO_GUARD_MS after the app's last clip ended and whose words are the last words of
+    that clip (`tail`, the server's own sentence come back: a whole-word suffix, both through `match.normalise`): the app
+    heard itself. `tail` is compared here only; it is never matched, stored or said."""
+    if type(after_ms) is not int or after_ms >= ECHO_GUARD_MS or not isinstance(tail, str):
+        return False
+    h, t = norm.split(), matcher.normalise(tail[:TAIL_CAP]).split()
+    return bool(h) and len(h) <= len(t) and t[-len(h):] == h
 
 
 def _match_of(d) -> matcher.Match | None:
@@ -147,7 +171,8 @@ class _Out:
         self.reply: list[str] = []
         self.question = session.KEEP              # KEEP: the session's question left; None: cleared; a dict: asked
         self.pending = None                       # the question read at the start: its token goes when this turn clears it
-        self.again = None                         # a question asked again as it stands (a yes that does not count): {seq, ask}
+        self.again = None                         # a question asked again as it stands (a yes that does not count): {seq, ask, kind}
+        self.late_q = None                        # a question a late turn would have asked: its token goes in the record
         self.reread = self.pause = self.stop = False
         self.applied = None
 
@@ -157,23 +182,37 @@ class _Out:
 
 def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: str, presses: int, by: str,
          heard: Heard | None = None, text: str | None = None, answer: str | None = None, question_seq: int | None = None,
+         showing: int | None = None, after_ms: int | None = None, tail: str | None = None, t0: float | None = None,
          wake=None) -> dict:
     """One turn: the words (a tapped `answer`, else `text`, else what the ear heard), the session's pending question, the
     match, the act through the review tools (each write guarded by `session.guard`), the reply in the server's words and
     the record (`session.close_turn`, on a writer of its own). Answers {how, what, heard, reply, question, reread, pause,
-    stop, applied, tray, pass}."""
+    stop, applied, tray, pass}.
+
+    The pending question (A1, 2026-11-21): a spoken or typed turn answers the stored question only when it names it
+    (`showing`, the seq of the question the page's bar draws); a stored question the turn does not name is cleared before
+    the words are matched, which are then matched as with nothing asked. A tapped answer names it by `question_seq`, else
+    it has lapsed. Words that are nothing (empty, a filler, the app's own echo, a soft word with nothing asked) leave the
+    stored question as it is. `after_ms` (from the end of the app's last clip to the start of the speech) and `tail` (that
+    clip's text) let a spoken turn be told from the app's own voice (`_echoed`). `t0` is `clock()` when the say arrived: a
+    turn past SAY_LATE_S writes nothing (`Dropped("late")` inside the guard)."""
     if by not in session.BY:
         raise ValueError(f"unknown by {str(by)[:20]!r}")
     if answer is not None and answer not in ("yes", "no"):
         raise ValueError("an answer is yes or no")
-    t0 = time.monotonic()
+    start = time.monotonic()
     words = answer if answer is not None else text if text is not None else (heard.text if heard is not None else "")
     words = words if isinstance(words, str) else ""
     out = _Out(words)
     key = _item_key(front)
     scope = {"front": front}                                 # the front the guard holds a write to: None for a turn not about the item
 
+    def late():
+        if t0 is not None and clock() - t0 > SAY_LATE_S:
+            raise session.Dropped("late")
+
     def guard(w):
+        late()
         f = scope["front"]
         session.guard(w, session_id, seq, presses, f, seen_front=lambda: front_seen(w, cfg, today))
 
@@ -184,9 +223,16 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
         try:
             try:
                 _turn(ctx, reader, cfg, today, out, words=words, key=key, front=front, by=by, heard=heard, answer=answer,
-                      question_seq=question_seq, session_id=session_id, scope=scope)
+                      question_seq=question_seq, showing=showing, after_ms=after_ms, tail=tail, late=late,
+                      session_id=session_id, scope=scope)
+                if isinstance(out.question, dict):
+                    try:
+                        late()                                # an ask stages nothing: a late one is dropped, its token too
+                    except session.Dropped:
+                        out.late_q = out.question
+                        raise
             except session.Dropped as d:
-                out.reply, out.question = [], session.KEEP
+                out.reply, out.question = ([SAID["moved"]] if d.why == "moved" and by == "voice" else []), session.KEEP
                 out.set("dropped", d.why)
             except session.NotLive:
                 out.reply, out.question = [], session.KEEP
@@ -194,13 +240,13 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
             out.reply = [x for x in (_last_guard(s) for s in out.reply if isinstance(s, str)) if x]       # the last guard on what is said
             if isinstance(out.question, dict):
                 out.question["ask"] = _last_guard(out.question.get("ask"))
-            act_ms = int((time.monotonic() - t0) * 1000)
+            act_ms = int((time.monotonic() - start) * 1000)
             _record(db, out, session_id, seq, presses, heard, act_ms)
         except Exception as x:
             _record_failed(db, session_id, seq, type(x).__name__, out.heard)        # best effort; the route sees the exception
             raise
         q = out.question if isinstance(out.question, dict) else None
-        shown = {"seq": seq, "ask": q.get("ask")} if q else out.again
+        shown = {"seq": seq, "ask": q.get("ask"), "kind": q.get("kind")} if q else out.again
         return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply, "question": shown,
                 "reread": out.reread, "pause": out.pause, "stop": out.stop, "applied": out.applied,
                 "tray": tray.read(reader), "pass": review_pass.view(reader, cfg, today)}
@@ -222,6 +268,8 @@ def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: 
         if heard is not None:
             kw.update(logprob=heard.logprob, speech_ms=heard.speech_ms, hear_ms=heard.ms)
         stored = session.close_turn(w, session_id, seq, how=out.how, what=out.what, question=out.question, presses=presses, **kw)
+        if out.late_q is not None:                                 # a late turn's question is never stored: nor is its token kept
+            session._drop_token(w, out.late_q.get("token"))
         if not stored:
             session.close_turn(w, session_id, seq, how="dropped", what="pressed")
             out.set("dropped", "pressed")
@@ -274,43 +322,64 @@ def _said_write(db_writer, guard):
     return write
 
 
-def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, answer, question_seq, session_id, scope) -> None:
+def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, answer, question_seq, showing, after_ms, tail,
+          late, session_id, scope) -> None:
     norm = matcher.normalise(words)
     if not norm:
         out.set("noise")
         return
-    q = _valid_question(session.question(reader, session_id))
-    if answer is not None and (q is None or question_seq != q["seq"]):
-        out.set("dropped", "lapsed")
-        out.reply = [SAID["lapsed"]]
+    if by == "voice" and _echoed(norm, after_ms, tail):
+        out.set("noise", "echo")                             # the app's own last words come back: nothing, as noise
         return
+    late()
+    raw = session.question(reader, session_id)
+    stored = _valid_question(raw)
+    if answer is not None:
+        if stored is None or question_seq != stored["seq"]:
+            out.set("dropped", "lapsed")
+            out.reply = [SAID["lapsed"]]
+            return
+        q = stored
+    else:
+        q = stored if stored is not None and showing == stored["seq"] else None
+    out.pending = raw if isinstance(raw, dict) else None     # the question read now: its token goes when this turn clears it
+    if raw is not None and q is None:
+        out.question = None                                  # stored but not on the page's bar: cleared before the words are matched
     e = review_pass.entry(reader, cfg, today, key) if key else None
     state = "checkpoint" if isinstance(front, str) and front.startswith("checkpoint:") else ("item" if key else (front or "none"))
     options = (e.get("spoken") or {}).get("options") if e else None
+    if q is not None and q["kind"] == "day" and _day(ctx, reader, cfg, today, out, q, words=words, norm=norm, answer=answer,
+                                                      key=key, front=front, e=e, scope=scope, by=by, session_id=session_id):
+        return
+    if q is not None and q["kind"] == "day":
+        q = None                                             # any other match clears it and goes on as with nothing asked
     m = matcher.match(words, options=options, state=state, question=q is not None, today=today, now=review_mcp._local_now(cfg))
     if m is None:
         if norm in matcher.SOFT:                             # "ok", "right" with nothing asked: noise, never "not understood"
             out.set("noise")
+            out.question = session.KEEP                      # nothing was said: the stored question stays as it is
             return
         out.set("not_understood")
-        out.question, out.pending = None, q
+        out.question = None
         choices = review_mcp._choices(e) if e else ""
         heard_back = _echo(words)
         out.reply = [_say(SAID["not_understood"].format(heard=heard_back, choices=choices) if choices
                           else SAID["not_understood_plain"].format(heard=heard_back))]
         return
     if q is not None and m.kind in ("yes", "no"):
+        if q["kind"] in ("decide", "heard") and q.get("front") not in (None, front):
+            out.set("dropped", "lapsed")                     # asked about another item than the one on the screen now: before
+            out.question = None                              # any ask-again, so A's question is never said while B is in front
+            out.reply = [SAID["lapsed"]]
+            return
         if m.kind == "yes" and not _sure_yes(by, norm, heard):
             out.set("asked", "again")                        # a soft or faint spoken yes: the question again, as it stands
-            out.again = {"seq": q["seq"], "ask": q.get("ask")}
+            out.question = session.KEEP
+            out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": q.get("kind")}
             out.reply = [q.get("ask")]
             return
         out.set("answered", m.kind)
-        out.question, out.pending = None, q
-        if q["kind"] in ("decide", "heard") and q.get("front") not in (None, front):
-            out.set("dropped", "lapsed")                     # asked about another item than the one on the screen now
-            out.reply = [SAID["lapsed"]]
-            return
+        out.question = None
         if m.kind == "no":
             out.reply = [SAID[{"decide": "decide_no", "apply": "apply_no", "heard": "heard_no"}[q["kind"]]]]
             return
@@ -326,7 +395,7 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         if out.how != "dropped":
             out.how = "answered"
         return
-    out.question, out.pending = None, q                     # any other match clears a question and goes on
+    out.question = None                                      # any other match clears a question and goes on
     if by == "voice" and heard is not None and heard.logprob is not None and heard.logprob < LOW_LOGPROB and _risky(m, e):
         out.set("asked", _what(m))
         out.question = {"kind": "heard", "match": dataclasses.asdict(m), "front": front, "ask": _say(SAID["did_you_say"].format(heard=_echo(m.words)))}
@@ -334,6 +403,40 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         return
     out.set("matched", _what(m))
     _act(ctx, reader, cfg, out, m, key=key, front=front, e=e, scope=scope, by=by, session_id=session_id)
+
+
+def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, key, front, e, scope, by, session_id) -> bool:
+    """The answer to "Which day?" (a Later asked without one; ruling 24): a day `match.day` reads is a Later for that day on
+    the item it was asked about (a front that changed lapses it); a no leaves the item as it is; a tapped yes asks again.
+    False for anything else: the caller clears the question and matches the words as with nothing asked."""
+    if answer is not None:
+        if answer == "no":
+            out.set("answered", "no")
+            out.question, out.reply = None, [SAID["day_no"]]
+        else:
+            out.set("asked", "again")
+            out.question = session.KEEP
+            out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": "day"}
+            out.reply = [q.get("ask")]
+        return True
+    day = matcher.day(words, today)
+    if day is None:
+        m = matcher.match(words, options=None, state="item", question=True, today=today, now=review_mcp._local_now(cfg))
+        if m is None or m.kind != "no":
+            return False
+    out.question = None
+    if q.get("front") != front:
+        out.set("dropped", "lapsed")
+        out.reply = [SAID["lapsed"]]
+        return True
+    if day is None:
+        out.set("answered", "no")
+        out.reply = [SAID["day_no"]]
+        return True
+    out.set("answered", "later")
+    _act(ctx, reader, cfg, out, matcher.Match("decide", option="later", day=day, words=norm), key=key, front=front, e=e,
+         scope=scope, by=by, session_id=session_id)
+    return True
 
 
 def _sure_yes(by: str, norm: str, heard: Heard | None) -> bool:
@@ -358,7 +461,10 @@ def _tool(fn, ctx, args):
 def _answer(out: _Out, res: dict, front, *, args: dict, kind: str) -> None:
     """The reply from a tool's answer (`elsewhere` is never said: the screen is this page)."""
     if "error" in res:
-        out.reply = [res["error"]]
+        err = res["error"]
+        if err in (review_mcp.SAID["no_pass"], review_mcp.SAID["ended"]):      # the tools' words for a client that starts one
+            err = SAID["no_undo"] if kind == "undo" else SAID["no_review"]
+        out.reply = [err]
         return
     st = res.get("status")
     if st == "confirm":
@@ -386,6 +492,9 @@ def _act(ctx, reader, cfg, out: _Out, m: matcher.Match, *, key, front, e, scope,
         if m.day is not None:
             args["day"] = m.day
         _decide(ctx, out, args, key, front, typed=typed, session_id=session_id)
+        if m.option == "later" and m.day is None and out.reply == [review_mcp.SAID["which_day"]]:
+            out.set("asked", "later")                        # "Which day?" is a question the next words answer (ruling 24)
+            out.question = {"kind": "day", "front": front, "ask": out.reply[0]}
     elif k == "beside":
         _decide(ctx, out, {"ref": key, m.option: m.on}, key, front, typed=typed, session_id=session_id)
     elif k == "remind":
