@@ -31,7 +31,9 @@
   // `blobs` clip id → the promise of its blob URL (newest last, at most ALOUD_BLOBS); `lost` why this page no longer reads;
   // `last` the clip text on the bar (the server's), or why an item could not be read; `idle` the quiet timer; `wake` the
   // screen wake lock; `ahead` the item whose clips were asked for ahead; `chain` the clip fetches made ahead, one at a time.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve() };
+  // Settings: `voices` GET /api/aloud/voices as {list, why} (null until Settings opens; list null while it loads);
+  // `sampleSeq` the play Play started; `sampleMsg` why Play could not play (the server's sentence).
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '' };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -1823,6 +1825,8 @@
     // Review aloud: leaving Review ends the session; a task page over Review pauses it (Resume is a tap).
     if (ui.tab !== 'review') { if (aloudOn()) aloudStop('left'); aloud.lost = ''; }
     else if (ui.page !== null) aloudPause('page');
+    // Off Settings: a sample still playing stops, and the voices are asked again the next time it opens.
+    if (ui.tab !== 'settings') { aloudSampleStop(); aloud.voices = null; aloud.sampleMsg = ''; }
     p.innerHTML = ui.page !== null ? taskPageHtml() : starterHtml() + pendingHtml() + fns[ui.tab]();
     // The focus mark on the copy j / k reached, not on every copy of a task drawn twice
     const rowsNow = [...p.querySelectorAll('.row')];
@@ -2844,25 +2848,26 @@
   }
   // The next clip of the queue, when `seq` is still the newest play. Its end plays the one after; the last `say` clip's end
   // reports the item read out; the queue's end is the owner's turn.
-  async function aloudPlayNext(seq) {
+  // `fail` is what a failure does: a session's (aloudFailed), or Play's in Settings (aloudSampleFailed), which has no session.
+  async function aloudPlayNext(seq, fail = aloudFailed) {
     if (seq !== aloud.seq) return;
     const c = aloud.queue[0], a = aloudAudio();
     if (!c) { if (aloud.state === 'speaking') { aloud.state = 'waiting'; aloudIdle(); } aloudBar(); return; }
     let url;
     try { url = await aloudClip(c.id); }
-    catch (e) { if (seq === aloud.seq) aloudFailed(e); return; }
+    catch (e) { if (seq === aloud.seq) fail(e); return; }
     if (seq !== aloud.seq || !a) return;
     aloud.last = c.text || '';
     a.onended = () => {
       if (seq !== aloud.seq) return;
       aloud.queue.shift();
       if (c.part === 'say' && aloud.key && !aloud.queue.some(q => q.part === 'say')) aloudSaid(aloud.key);
-      aloudPlayNext(seq);
+      aloudPlayNext(seq, fail);
       aloudAhead();
     };
-    a.onerror = () => { if (seq === aloud.seq) aloudFailed({ detail: 'the sentence could not be played.' }); };
+    a.onerror = () => { if (seq === aloud.seq) fail({ detail: 'the sentence could not be played.' }); };
     a.src = url;
-    try { const p = a.play(); if (p && p.catch) p.catch(err => { if (seq === aloud.seq && err && err.name === 'NotAllowedError') aloudPause('refused'); }); } catch (_) {}
+    try { const p = a.play(); if (p && p.catch) p.catch(err => { if (seq === aloud.seq && err && err.name === 'NotAllowedError') { if (fail === aloudFailed) aloudPause('refused'); else fail(err); } }); } catch (_) {}
     aloudBar();
     if (aloud.queue[1]) aloudClip(aloud.queue[1].id).catch(() => {});      // the next sentence while this one plays
   }
@@ -2932,6 +2937,75 @@
     el.hidden = !html;
     el.className = 'aloud ' + (aloud.state === 'off' ? 'st-lost' : 'st-' + aloud.state);
     if (document.body) document.body.classList.toggle('aloud-on', !!html);
+  }
+  // ---------- Review aloud in Settings: the switch's sentence, the reading voice, Play ----------
+  // The voices as the installed model names them, by their first letter (a… American English, b… British English, the rest
+  // Other languages), each group sorted; the current value selected, and first on its own when the list lacks it (as
+  // rippleModels keeps a model the list does not name). Pure.
+  function voiceOptionsHtml(list, cur) {
+    const names = (list || []).map(String), want = cur == null ? '' : String(cur);
+    const opt = n => `<option value="${esc(n)}"${n === want ? ' selected' : ''}>${esc(n)}</option>`;
+    const groups = [['American English', n => n[0] === 'a'], ['British English', n => n[0] === 'b'], ['Other languages', n => n[0] !== 'a' && n[0] !== 'b']];
+    return (want && !names.includes(want) ? opt(want) : '')
+      + groups.map(([label, has]) => { const g = names.filter(has).sort(); return g.length ? `<optgroup label="${label}">${g.map(opt).join('')}</optgroup>` : ''; }).join('');
+  }
+  // GET /api/aloud/voices, asked each time Settings opens and never kept past the page (the worker is started to answer it,
+  // so it is never asked at page load). A failure is an empty list with its reason.
+  async function aloudVoices() {
+    const mine = aloud.voices = { list: null, why: null };
+    let r;
+    try { r = await api('/api/aloud/voices'); } catch (e) { r = { voices: [], why: aloudWhy(e) }; }
+    if (aloud.voices !== mine) return;      // Settings was left (or opened again) meanwhile
+    aloud.voices = { list: Array.isArray(r && r.voices) ? r.voices.map(String) : [], why: (r && r.why) || null };
+    aloudSettingsDrawn();
+  }
+  // Play needs the voices: while they load, or when speech is not ready, it is disabled.
+  function aloudSampleReady() { const v = aloud.voices; return !!(v && v.list && v.list.length); }
+  // The server's sentence under the switch: switched on, what keeps Review aloud from running (GET /api/aloud's why); off,
+  // what keeps speech from running, if anything (the voices' why), since "it is off" is what the switch already shows.
+  function aloudSettingsWhy() {
+    const i = aloud.info || {}, v = aloud.voices || {};
+    return (i.enabled && i.why) || v.why || '';
+  }
+  // The voice field, the Play button, the sentence and Play's failure brought up to date in place: the list arrives seconds
+  // after Settings is drawn, and a redraw of the panel would take what is being typed in another field.
+  function aloudSettingsDrawn() {
+    const sel = document.getElementById('s-speech.voice');
+    if (sel) { const cur = sel.value; sel.innerHTML = voiceOptionsHtml(aloud.voices && aloud.voices.list, cur); }
+    const b = document.getElementById('aloud-sample'); if (b) b.disabled = !aloudSampleReady();
+    const w = document.getElementById('aloud-why'); if (w) w.textContent = aloudSettingsWhy();
+    const m = document.getElementById('aloud-sample-msg'); if (m) m.textContent = aloud.sampleMsg;
+  }
+  // Play: the server's sample sentence in `voice` (the picker's, saved or not, Review aloud on or off), played as a queue of
+  // clips with no session. The audio is unlocked inside the tap, before anything is awaited; a second tap cuts the first and
+  // plays the voice chosen now. A session live on this page owns the audio, so Play then does nothing (none is live in
+  // Settings: leaving Review stops it).
+  async function aloudSample(voice) {
+    if (aloudOn()) return;
+    aloudUnlock();
+    const seq = aloud.sampleSeq = aloud.seq;
+    aloud.queue = []; aloud.sampleMsg = '';
+    aloudSettingsDrawn();
+    let r;
+    try { r = await api('/api/aloud/sample', { method: 'POST', body: JSON.stringify({ voice }) }); }
+    catch (e) { if (seq === aloud.seq) aloudSampleFailed(e); return; }
+    if (seq !== aloud.seq) return;
+    aloud.queue = (r && r.clips || []).slice();
+    aloudPlayNext(seq, aloudSampleFailed);
+  }
+  // Play could not play (a 400 or 503, a clip not fetched, a play refused): the server's sentence beside the button.
+  function aloudSampleFailed(e) {
+    ++aloud.seq;
+    const a = aloudAudio(); if (a) a.pause();
+    aloud.queue = []; aloud.sampleMsg = aloudWhy(e);
+    aloudSettingsDrawn();
+  }
+  // Off Settings: a sample still playing stops (never a session's reading).
+  function aloudSampleStop() {
+    if (aloudOn() || aloud.sampleSeq !== aloud.seq) return;
+    ++aloud.seq;
+    const a = aloudAudio(); if (a) { a.onended = a.onerror = null; a.pause(); }
+    aloud.queue = [];
   }
   // Above the card: Back, where the review stands, the list, Next. On a phone Back and Next are in the bar at the bottom.
   function navHtml(v) {
@@ -4092,6 +4166,7 @@
   function renderSettings() {
     if (!settings) { loadSettings(); return '<div class="empty">Loading settings…</div>'; }
     if (pushInfo === null) loadPush();
+    if (aloud.voices === null) aloudVoices();      // the reading voices, asked each time Settings opens
     const e = settings.effective;
     const f = (key, label, sub, control) => `<div class="field"><label for="s-${key}">${label}<span class="sub">${sub}</span></label><div>${control}</div></div>`;
     const num = (key, min, max) => `<input type="number" id="s-${key}" data-key="${key}" value="${e[key] == null ? '' : e[key]}" min="${min}" max="${max}" ${Number.isInteger(min) ? '' : 'step="0.05"'}>`;
@@ -4112,6 +4187,8 @@
       ${f('lifecycle.review_cap', 'Items per sitting', 'Review stops and asks before going on after this many.', num('lifecycle.review_cap', 5, 50))}
       ${f('review.recommend', 'Suggest an answer', 'Review offers one answer where what Factotum already knows supports it, with the reason under it (key a). Free: no Claude run. It stages nothing until you press it, and never suggests closing a task that is on Top, due firmly within two days, or linked to open work.', bool('review.recommend'))}
       ${f('review.group_alike', 'Group alike new tasks', 'The new tasks of one recording, one course or one mail thread come as one item: Keep all, or decide each, or One by one. Free. A review already begun keeps its groups when this changes.', bool('review.group_alike'))}
+      ${f('review.aloud.enabled', 'Review aloud', 'Review reads each item aloud from a tap on Review aloud; you answer by tapping. Needs the speech extra (docs/SETUP.md §23).', bool('review.aloud.enabled') + `<div class="hint warn aloud-why" id="aloud-why">${esc(aloudSettingsWhy())}</div>`)}
+      ${f('speech.voice', 'Reading voice', 'The voice Review aloud reads in, from every voice the installed model offers. Play says one sentence in the voice chosen here, saved or not, also while Review aloud is off.', `<span class="voicepick"><select id="s-speech.voice" data-key="speech.voice">${voiceOptionsHtml(aloud.voices && aloud.voices.list, settingsDirty.has('speech.voice') ? settingsDirty.get('speech.voice') : e['speech.voice'])}</select><button class="btn small" id="aloud-sample" data-aloud="sample" title="Play one sentence in the chosen voice" ${aloudSampleReady() ? '' : 'disabled'}>Play</button><span class="hint" id="aloud-sample-msg" role="status">${esc(aloud.sampleMsg)}</span></span>`)}
       ${f('links.suggestions_per_review', 'Suggested links', 'At most this many suggested links a day, in Review and as dashed badges; the rest wait for another day. 0 shows none (what was suggested for a task you just added still shows as chips on it).', num('links.suggestions_per_review', 0, 20) + ' a day')}
       <h3>Notifications</h3>
       ${f('notify.provider', 'Send reminders to', 'Reminders and the evening review nudge go here. ntfy needs its app and a topic; The app needs notifications turned on below, on each device.', `<select id="s-notify.provider" data-key="notify.provider">${[['ntfy', 'ntfy'], ['app', 'The app'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${e['notify.provider'] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
@@ -5375,6 +5452,8 @@
       const pOff = document.getElementById('push-off'); if (pOff) pOff.onclick = pushOff;
       const pTest = document.getElementById('push-test'); if (pTest) pTest.onclick = pushTest;
       panel.querySelectorAll('[data-push-remove]').forEach(b => b.onclick = () => pushRemove(+b.dataset.pushRemove));
+      // Play: the picker's voice as it stands, saved or not; aloudSample unlocks the audio before its first await.
+      panel.querySelectorAll('[data-aloud="sample"]').forEach(b => b.onclick = () => aloudSample((document.getElementById('s-speech.voice') || {}).value));
     }
     const accAdd = document.getElementById('acc-add'); if (accAdd) accAdd.onclick = () => { settings.accounts.push({ address: '', display: '', roles: ['monitor'], enabled: true }); render(); };
     wireRail();
@@ -5497,6 +5576,8 @@
       toast(waiting ? 'Settings saved · the new account row needs an address' : 'Settings saved');
       const held = heldSettingsBox();
       render(); restoreSettingsBox(held);
+      // The switch or the voice changed: GET /api/aloud again, so the sentence here and Review's start button follow it.
+      if (snap.has('review.aloud.enabled') || snap.has('speech.voice')) aloudInfo().then(aloudSettingsDrawn);
     } catch (e) {
       for (const [k, v] of snap) if (!settingsDirty.has(k)) settingsDirty.set(k, v);      // a newer change made meanwhile wins
       toast('Save failed: ' + e.message);

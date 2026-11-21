@@ -282,3 +282,115 @@ aloud.info = null; out.unknown = aloudStartHtml();
 console.log(JSON.stringify(out));""")
     assert r["notReady"] == "" and r["speaking"] == "" and r["unknown"] == ""
     assert 'data-aloud="start"' in r["ready"] and "Review aloud" in r["ready"]
+
+
+# ---------- Task 9: Settings: the switch, the reading voice, Play ----------
+
+def _node(script):
+    if NODE is None:
+        pytest.skip("node is not installed")
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_voice_options_group_by_language_and_keep_the_current():
+    esc = "const esc = s => String(s == null ? '' : s).replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n"
+    r = _node(esc + _fn("voiceOptionsHtml") + """
+const list = ["bf_emma", "af_heart", "jf_alpha", "am_adam"];
+console.log(JSON.stringify({ heart: voiceOptionsHtml(list, 'af_heart'), old: voiceOptionsHtml(list, 'zz_old'),
+  none: voiceOptionsHtml(null, 'af_heart'), empty: voiceOptionsHtml([], 'af_heart') }));""")
+    h = r["heart"]
+    groups = re.findall(r'<optgroup label="([^"]+)">(.*?)</optgroup>', h)
+    assert [g for g, _ in groups] == ["American English", "British English", "Other languages"]
+    assert [re.findall(r'value="([^"]+)"', body) for _, body in groups] == [["af_heart", "am_adam"], ["bf_emma"], ["jf_alpha"]]
+    assert re.findall(r'<option value="([^"]+)" selected', h) == ["af_heart"] and h.count("selected") == 1
+    o = r["old"]
+    assert o.startswith('<option value="zz_old" selected>zz_old</option><optgroup') and o.count("selected") == 1
+    # While the list loads, or when speech is not ready, the select holds only the current value.
+    assert r["none"] == r["empty"] == '<option value="af_heart" selected>af_heart</option>'
+
+
+def test_settings_has_the_switch_and_the_voice():
+    s = _fn("renderSettings")
+    assert ("f('review.aloud.enabled', 'Review aloud', 'Review reads each item aloud from a tap on Review aloud; you answer by tapping. "
+            "Needs the speech extra (docs/SETUP.md §23).', bool('review.aloud.enabled')") in s
+    assert "f('speech.voice', 'Reading voice', " in s
+    assert '<select id="s-speech.voice" data-key="speech.voice"' in s and "voiceOptionsHtml(" in s
+    assert 'data-aloud="sample"' in s and ">Play</button>" in s
+    assert s.index("f('review.aloud.enabled'") < s.index("<h3>Notifications</h3>")      # under "Review and lifecycle"
+    assert s.index("<h3>Review and lifecycle</h3>") < s.index("f('review.aloud.enabled'")
+    assert "aloud.voices === null" in s and "aloudVoices()" in s      # asked for when Settings opens
+    # Play posts the sample with the select's value; the audio is unlocked inside the tap, before anything is awaited.
+    assert "aloudSample((document.getElementById('s-speech.voice') || {}).value)" in _fn("wire")
+    smp = _fn("aloudSample")
+    assert "'/api/aloud/sample'" in smp and "JSON.stringify({ voice })" in smp
+    assert smp.index("aloudUnlock()") < smp.index("await")
+    # Off Settings the list is asked again next time and a sample still playing stops; a save of the switch reads GET /api/aloud again.
+    rend = _fn("render")
+    assert "aloudSampleStop()" in rend and "aloud.voices = null" in rend
+    assert "aloudInfo().then(aloudSettingsDrawn)" in _fn("saveSettings")
+
+
+def test_play_plays_the_sample_in_the_chosen_voice_with_no_session():
+    r = _run("""
+answer = (path, body) => path === '/api/aloud/sample' ? { clips: [{ id: 's' + body.voice, part: 'sample', text: 'This is how.' }] } : {};
+const out = {};
+const p = aloudSample('bf_emma');
+out.unlocked = audio.plays.slice();      // synchronously, inside the tap
+await p; await settle();
+out.posted = calls.filter(c => c.path === '/api/aloud/sample').map(c => c.body);
+out.plays = audio.plays.slice(); out.state = aloud.state;
+const first = audio.onended;
+aloudSample('am_michael'); await settle();
+first(); await settle();      // the first voice's late end plays nothing
+out.second = audio.plays.slice(-1)[0]; out.n = audio.plays.length;
+audio.onended(); await settle();
+out.after = { n: audio.plays.length, state: aloud.state, msg: aloud.sampleMsg, speaks: speaks().length, said: said().length };
+console.log(JSON.stringify(out));""")
+    assert r["unlocked"] and r["unlocked"][0].startswith("data:audio/wav")
+    assert r["posted"] == [{"voice": "bf_emma"}]
+    assert r["plays"][-1] == "blob:sbf_emma" and r["state"] == "off"
+    assert r["second"] == "blob:sam_michael"
+    assert r["after"] == {"n": r["n"], "state": "off", "msg": "", "speaks": 0, "said": 0}
+
+
+def test_play_says_the_servers_sentence_when_it_fails_and_leaves_a_live_session_alone():
+    r = _run("""
+const out = {};
+answer = path => { const e = new Error(400); e.status = 400; e.detail = 'Speech is not installed: there is no Python at /nonexistent/python (docs/SETUP.md §23).'; throw e; };
+await aloudSample('af_heart'); await settle();
+out.msg = aloud.sampleMsg; out.state = aloud.state; out.lost = aloud.lost;
+answer = (path, body) => ({ clips: [{ id: 'x', part: 'sample', text: 'T' }] }); clipFails = { x: { status: 503, detail: 'The reading voice did not make this sentence in 30 s.' } };
+await aloudSample('af_heart'); await settle();
+out.clip = aloud.sampleMsg; out.state2 = aloud.state;
+live(); const n = calls.length, plays = audio.plays.length, seq = aloud.seq;
+await aloudSample('bf_emma'); await settle();
+out.live = { calls: calls.length - n, plays: audio.plays.length - plays, seq: aloud.seq - seq, state: aloud.state };
+console.log(JSON.stringify(out));""")
+    assert r["msg"] == "Speech is not installed: there is no Python at /nonexistent/python (docs/SETUP.md §23)."
+    assert r["state"] == "off" and r["lost"] == ""
+    assert r["clip"] == "The reading voice did not make this sentence in 30 s." and r["state2"] == "off"
+    assert r["live"] == {"calls": 0, "plays": 0, "seq": 0, "state": "waiting"}
+
+
+def test_the_voices_are_asked_for_and_the_sentence_under_the_switch_is_the_servers():
+    r = _run("""
+const out = {};
+answer = path => path === '/api/aloud/voices' ? { voices: ['bf_emma', 'af_heart'], voice: 'af_heart', why: null } : {};
+const p = aloudVoices(); out.loading = { v: aloud.voices, ready: aloudSampleReady() };
+await p; out.ready = { v: aloud.voices, ready: aloudSampleReady() };
+answer = path => ({ voices: [], voice: 'af_heart', why: 'Speech is not installed.' });
+await aloudVoices(); out.missing = { ready: aloudSampleReady() };
+aloud.info = { enabled: false, why: 'Review aloud is off: switch it on in Settings → Review.' }; out.offMissing = aloudSettingsWhy();
+aloud.info = { enabled: true, why: 'The reading voice stopped.' }; out.on = aloudSettingsWhy();
+aloud.voices = { list: ['af_heart'], why: null }; aloud.info = { enabled: false, why: 'Review aloud is off: switch it on in Settings → Review.' }; out.off = aloudSettingsWhy();
+answer = path => { const e = new Error('500'); e.status = 500; throw e; };
+await aloudVoices(); out.failed = { v: aloud.voices, ready: aloudSampleReady() };
+console.log(JSON.stringify(out));""")
+    assert r["loading"] == {"v": {"list": None, "why": None}, "ready": False}
+    assert r["ready"] == {"v": {"list": ["bf_emma", "af_heart"], "why": None}, "ready": True}
+    assert r["missing"] == {"ready": False}
+    assert r["offMissing"] == "Speech is not installed."      # off: what keeps speech from running, not "it is off" beside the switch
+    assert r["on"] == "The reading voice stopped." and r["off"] == ""
+    assert r["failed"]["ready"] is False and r["failed"]["v"]["list"] == [] and r["failed"]["v"]["why"]

@@ -525,6 +525,15 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .settings .sub { display: block; font-size: 12px; color: var(--muted); font-weight: 400; }
 .settings input, .settings select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg); max-width: 100%; }
 .settings input[type=number] { width: 90px; }
+/* Review aloud: the server's sentence under the switch (nothing when there is none); the voice, Play and why Play failed on one line that wraps */
+.settings .aloud-why { margin: 4px 0 0; }
+.settings .aloud-why:empty { display: none; }
+.settings .voicepick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings .voicepick select { min-width: 0; flex: 0 1 auto; }
+.settings .voicepick .btn { min-height: 40px; min-width: 64px; }
+.settings .voicepick .btn:disabled { opacity: .5; cursor: default; }      /* the voices still loading, or speech not ready */
+.settings .voicepick .hint { margin: 0; flex: 1 1 100%; }
+.settings .voicepick .hint:empty { display: none; }
 /* A switch: the box and its word in one label; the row's title above or beside it is a label for the same box */
 .settings .field > label[for] { cursor: pointer; }
 .settings label.sw { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 400; vertical-align: middle; }

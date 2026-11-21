@@ -792,12 +792,14 @@ def test_the_allowed_choices_are_the_ones_the_page_offers():
     page = (C.ROOT / "factotum" / "web" / "app.js").read_text(encoding="utf-8")
     body = page[page.index("function renderSettings"):]
     selects = set(re.findall(r'<select id="s-[^"]+" data-key="([a-z_.]+)"', body))
-    assert selects == set(C.CHOICES) | {"claude.ripple.model"}                       # every select is held, the ripple model by its pattern
+    # every select is held: the ripple model by its pattern, the reading voice by VOICE_RE (its choices come from the worker)
+    assert selects == set(C.CHOICES) | {"claude.ripple.model", "speech.voice"}
     for key, allowed in C.CHOICES.items():
         line = next(l for l in body.splitlines() if f'data-key="{key}"' in l)
         offered = set(re.findall(r"\['([a-z]+)', '[^']*'\]", line)) | set(re.findall(r'<option value="([a-z]+)"', line))
         assert offered == set(allowed), key
     assert all(C.MODEL_RE.fullmatch(m) for m in ("sonnet", "haiku", "opus"))
+    assert all(C.VOICE_RE.fullmatch(v) for v in ("af_heart", "bf_emma", "am_michael", "zf_xiaoxiao", "jf_gongitsune"))
 
 
 # --- H14: the place's thread is the one written to last, whatever the wall clock said -----------------------
