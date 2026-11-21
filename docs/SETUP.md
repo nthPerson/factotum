@@ -849,3 +849,94 @@ while Claude is driving (it goes ten minutes after the last turn), a "through Cl
 speech, "Applied through Claude · Undo in History" after a spoken Apply. Nothing is locked: tap whatever you like.
 The Log shows the batch as "through Claude" with "· said to Claude", History as "you, through Claude".
 
+
+## 23. Review aloud: the speech extra
+
+Review aloud makes the Review tab read each item aloud in a synthetic voice while you answer by tapping, as ever
+(SPEC §9 "Review aloud"). The voice is Kokoro, a small local model: nothing is sent anywhere and no Claude run is
+involved. It needs a Python environment of its own, kept apart from Factotum's `.venv`, and three model files. This
+stage reads aloud only; it has no microphone and does not listen. Everything below is optional: without it the page
+looks as it always did and says why when asked.
+
+**1. The environment.** By default it lives at `~/.local/share/factotum-speech` (`venv/` and `models/kokoro/` inside).
+`speech.home` in `config/factotum.yaml` moves it; `speech.python` and `speech.models` name the interpreter and the model
+folder separately when they are not in the default places (all three are file-only keys, read once per service start).
+
+```bash
+python3 -m venv ~/.local/share/factotum-speech/venv
+~/.local/share/factotum-speech/venv/bin/pip install kokoro-onnx soundfile numpy
+```
+
+`kokoro-onnx` brings the speech-synthesis library it needs, espeak-ng included, so no system package is required. That
+gives the CPU build of `onnxruntime`, which is enough: twelve words take about 0.6 s on a 16-thread laptop CPU with
+`speech.cpu_threads` 6 (the default), and a card is read sentence by sentence with the next one made ahead.
+
+**For a GPU** (an NVIDIA card with a CUDA 12 driver; twelve words in 0.19 s measured on an RTX 3070), swap the runtime.
+`onnxruntime` and `onnxruntime-gpu` cannot be installed together, so remove the CPU package first:
+
+```bash
+~/.local/share/factotum-speech/venv/bin/pip uninstall -y onnxruntime
+~/.local/share/factotum-speech/venv/bin/pip install "onnxruntime-gpu[cuda,cudnn]==1.26.0"
+```
+
+1.26.0 is the newest `onnxruntime-gpu` built for CUDA 12; later ones need CUDA 13. It adds about 0.9 GB. `pip check`
+afterwards says kokoro-onnx "requires onnxruntime, which is not installed": that is metadata only, and both work.
+`speech.device` (`auto`, `gpu`, `cpu`; default `auto`) chooses where the voice runs: `auto` uses the GPU when onnxruntime
+sees one and the CPU otherwise.
+
+**2. The three model files**, from the kokoro-onnx release `model-files-v1.0` (github.com/thewh1teagle/kokoro-onnx,
+Releases), into `~/.local/share/factotum-speech/models/kokoro/`:
+
+| File | Size | sha256 begins |
+|---|---|---|
+| `kokoro-v1.0.onnx` (the full model, used) | 326 MB | `7d5df8ec` |
+| `voices-v1.0.bin` (every reading voice) | 28 MB | `bca610b8` |
+| `kokoro-v1.0.int8.onnx` (smaller; used only when the full one is missing) | 92 MB | `6e742170` |
+
+```bash
+mkdir -p ~/.local/share/factotum-speech/models/kokoro && cd ~/.local/share/factotum-speech/models/kokoro
+for f in kokoro-v1.0.onnx voices-v1.0.bin kokoro-v1.0.int8.onnx; do
+  curl -L -O "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$f"
+done
+sha256sum kokoro-v1.0.onnx voices-v1.0.bin kokoro-v1.0.int8.onnx     # compare the first eight characters
+```
+
+The two files that matter are about 0.43 GB with the full model; the environment as a whole is about 2.6 GB on the CPU
+build and 3.5 GB with the GPU one, plus the models. (The first machine's whole speech directory, with the recogniser's
+models a later stage will want, is 5.9 GB.)
+
+**3. Check it** (the service need not be stopped; this starts a worker of its own and downloads nothing):
+
+```bash
+.venv/bin/python -m factotum speech-check
+```
+
+It prints four lines: `speech:` (the Python it will run), `models:` (the folder), `worker: ready in 1.8 s · gpu · fp32 ·
+54 voices` (the device, the model and how many voices), and `reading voice af_heart: 12 words in 0.19 s, N s of audio` (N is the length of the clip).
+On the CPU the second timing is about 0.6 s. When something is missing it prints one sentence instead and exits 1
+("Speech is not installed: there is no Python at … (docs/SETUP.md §23)." or "The reading voice's model is missing: …").
+It is not a Claude run and costs nothing.
+
+**4. Switch it on.** Settings → Review and lifecycle → **Review aloud**. Under the switch the page shows, in the server's
+words, what is still keeping it from running (speech missing, a model file missing, the voice's last failure); nothing
+is shown when it is ready. Then on the Review tab press **Review aloud** (beside the position): the page plays a
+moment of silence inside your tap, which a phone needs before it will play anything later, then reads the item in front.
+A tap on any control, or one of Review's keys, stops the voice at once and then does what it does; the next item that
+comes in front is read. The bar at the top shows Reading, Your turn (Read again), or Paused (Resume), and Stop. One device
+reads at a time: starting on another takes the session over and the first says "Review aloud moved to <device>".
+
+**5. Choose the reading voice.** Settings → Review and lifecycle → **Reading voice** is a list of every voice the
+installed model offers (54 with `voices-v1.0.bin`), grouped as American English, British English and Other languages;
+the default is `af_heart`. **Play** says one sentence in the voice chosen in the list, saved or not, whether Review
+aloud is on or off; pick, Play, and compare. The list is asked for when Settings opens (that starts the worker), and
+Play is disabled until it has arrived or when speech is not ready.
+
+**What it uses.** The worker is started by the first thing that needs it (a Review aloud start, the voice list, Play) and
+holds about 1.2 GB of GPU memory (about 1.1 GB of RAM on the CPU) while it is up; it lets go after `speech.idle_s` (300)
+seconds with nothing to read and when the session ends. A service restart ends a live session (the page says so) and loses
+nothing else, since the worker is not a Claude run; a second `serve` on the same database does the same, so use
+`--no-scheduler` and a copy of the database for a test instance, as in CLAUDE.md.
+
+**When speech is not installed**, the Review aloud button is not drawn; with the switch on, Settings shows the sentence
+above under it and the voice list is empty with Play disabled. Nothing else changes. Starting it with speech gone
+(a deleted model file, say) answers the page with the same sentence and the bar says "Review aloud stopped: …".

@@ -177,7 +177,7 @@ tray(key PRIMARY KEY,                             -- spoken Review stage 1 (2026
      pos,                                         -- the order shown and applied; a key staged again keeps its place
      entry_json,                                  -- {task_id, op, fields, label, expect?, note?, from_chat?, ev?, fsug?, prop?}
      decides,                                     -- the Review item this row's decision settles (`t:412`, `s:186`), or NULL
-     origin, device,                              -- page|carry|connector|skill; the page's device label
+     origin, device,                              -- page|carry|connector|skill|said|assistant; the page's device label (said: the owner's word matched in Python, his as a tap is; assistant: Claude's, for a later stage of Review aloud)
      rev, staged_at, updated_at)                  -- rev: the tray revision of the row's last write
 tray_rev(id = 1, rev)                             -- the tray's revision, moved once by every write that changed something
 tray_carried(fp PRIMARY KEY, carry_id, at)        -- fingerprints of what a browser's old local tray handed over, so nothing is carried twice
@@ -187,10 +187,16 @@ review_passes(id, day, started_at, started_by,    -- spoken Review stage 2 (2026
      ended_at, end_why)                           -- applied|finished|replaced|another_day
                                                   -- drivers_json (stage 3, 2026-11-20): per driver ("page", "connector", "skill") what it last
                                                   --   saw: {tray_rev, decided, cursor, at, said: {item key: {steps, members} or {}}}, the
-                                                  --   items it read out (newest 40) and the suggested answer each carried
+                                                  --   items it read out (newest 40) and the suggested answer each carried; the driver `aloud`
+                                                  --   (Review aloud, 2026-11-21) keeps its own entry the same way
 review_pass_items(pass_id, key, pos, kind,        -- the pass's order: an item key (t:412, s:186, g:rec:<id>), its position (an arrival between two takes a fraction)
      members_json, added_at, arrived_at,          -- a group's task ids in order (else NULL); arrived_at: first time in front (the offered stamp was written then)
      passed_at, passes, done_batch_id)            -- left undecided with Next; the Apply that wrote its decision
+aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `factotum/aloud/session.py`): one session of reading Review aloud
+     last_at,                                     -- its last start, speak or said; one quiet for `STALE_S` (1800 s) is over for `live` and `touch`
+     items_read,                                  -- items whose own sentence was heard to the end (or cut short by a press), once each per session
+     ended_at, end_why)                           -- stopped|left|closed|idle|taken_over|restart; one live row at most (`idx_aloud_live`)
+aloud_read(session_id, key, at, PRIMARY KEY (session_id, key))   -- the items a session read out: `said` inserts with OR IGNORE and adds one to `items_read` only for a new row
 ```
 
 **The tray** (2026-11-19, `factotum/tray.py`; design `docs/superpowers/specs/2026-11-19-spoken-review-design.md`
@@ -1314,6 +1320,52 @@ for a review batch Claude applied; the Log's chip says so ("through Claude" in t
 line adds "· said to Claude" when the connector or a skill staged part of it. A tap on the screen mid-conversation
 goes through the same tray and cursor; the next spoken turn says it.
 
+**Review aloud (2026-11-21, design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`; setup in SETUP §23).** The
+page reads each Review item aloud in a synthetic reading voice and the owner answers by tapping, as ever; nothing is
+heard back and nothing is spoken but the server's own sentences. It is off until Settings → Review and lifecycle →
+"Review aloud" (`review.aloud.enabled`) is ticked and the speech environment is installed; then a "Review aloud"
+button sits beside the position on Review (`GET /api/aloud`: `enabled`, `ready`, `why`, `voice`, `live`). Settings
+also holds "Reading voice" (`speech.voice`, a select of every voice the installed model offers, from
+`GET /api/aloud/voices`, grouped into American English, British English and Other languages) with Play, which says
+the server's sample sentence in the voice chosen in the picker, saved or not, Review aloud on or off
+(`POST /api/aloud/sample`). Under the switch the server's sentence says what keeps Review aloud from running (speech
+not installed, a model file missing, the worker's last failure); the voices are asked for when Settings opens and
+never at page load, since asking starts the worker.
+
+*One live session.* The tap on the button is `POST /api/aloud/start {device}`: it ends the live session when there is
+one (`taken_over` while it was fresh, `idle` once quiet for `STALE_S`) and inserts its own, in one transaction. The
+page then reads the item in front: `POST /api/aloud/speak {session_id, key}` answers the item's clips in order,
+`{id, part, text}`, each one a sentence of the card's `spoken` (`say`, `basis`, `question`, split by `clips.parts` into
+pieces of at most 600 characters, never inside a quotation or after a title); `GET /api/aloud/audio/{id}` is one
+clip's WAV and waits up to 30 s for it. The page never sends words to speak: a key of the live pass, or the name of
+a fixed sentence (`session.SAID`: `paused`, `sample`). A clip's id is the hash of the reading voice and the text, so one
+sentence in one voice is made once; the newest 64 are kept in memory and made one at a time on one thread, the next
+item's ahead. A session that is not the live one (taken over by another device, stopped, idle, the service restarted)
+gets 409 `{detail, why, live}` and the page says "Review aloud moved to <device>". A tap on any Review control, or one
+of Review's keys, stops the voice at once, inside the capture-phase `pointerdown` before the settle guard, and then does
+what it does; a scroll and the bar's own buttons do not. After a tap nothing is confirmed aloud: the next item that
+comes in front is read.
+
+*Read out.* For the driver `aloud` an item is read out when its `say` was heard to the end or a press cut it short; the
+page posts `/api/aloud/said {session_id, key}` once per item, and `session.said` records it through `review_pass.seen`
+with the suggested answer it carried, as the Claude-app tools record theirs, and counts it once per session and key in
+`aloud_read` and `aloud_sessions.items_read`. States on the bar: Starting, Reading, Your turn (waiting for a tap; a
+Read again button), Paused (Pause and Resume; after two quiet minutes, under a task page, or in the background, saying
+so once), and Stop. The checkpoint is drawn as its own item (`checkpoint:<key>`): Keep going brings the next item in
+front anew and it is read. The bar and the one `<audio>` element sit outside `#panel`; the session never makes
+`typingNow()` true, and a new build waits while it reads. A service start ends the live session (`restart`); so does a
+second `serve` on the same database.
+
+*The reading voice.* `factotum/speech/__init__.py` (`Voice`, `ready`, `paths`) starts `factotum/speech/worker.py` under
+the speech environment's own Python (SETUP §23): one process, JSON lines, a base64 WAV per `speak`, `voices`, `quit`.
+It prefers the full (fp32) Kokoro model, on the GPU when there is one (`speech.device` auto), else on the CPU with
+`speech.cpu_threads` threads; the int8 file is used only when fp32 is missing. It speaks one throwaway sentence before it
+says ready, lets go of its memory after `speech.idle_s` (300 s) without a call or when the last session ends, and is
+started in its own process group with every wait bounded. `python -m factotum speech-check` starts it and reads one
+sentence. The worker's environment is built, not inherited: no secrets reach it. A worker-level failure fails every clip
+queued at once and the next request starts a new worker; a request the worker refused (an unknown voice) does not mark it
+failed. This stage reads aloud and takes answers by tapping only.
+
 ## 10. Reminders and push
 
 - The public ntfy.sh server caps delay at 3 days and 250 messages/day, so **the service owns the
@@ -1507,8 +1559,8 @@ cannot undo. A chat turn runs only when the user sends one.
 keeps what Claude reported: the model, the input, output, cache-read and cache-write tokens, the turns, the
 milliseconds the API took, the session and a `claude` flag (`db.log_run(..., usage=, session=, claude=)`; the
 numbers come from `runner.usage_of` on the result envelope and ride on `RunResult.usage`, also after a timeout
-or an error exit). A run that ended without an envelope reporting usage (a timeout, a crash, a stream with no
-result event) has `Usage.known` false: its model is kept and its token counts, turns and API time are stored
+or an error exit). A run that ended without any envelope (a timeout, a crash, a stream with no
+result event) has `Usage.known` false (an envelope with no `usage` object is a known zero): its model is kept and its token counts, turns and API time are stored
 NULL, never 0, because nothing was reported. The tokens are the answering model's own (the envelope's
 `usage`); the model is the `modelUsage` entry that cost most, because a real run also makes a small side call
 on another model, and the cost includes that side call when there is one (about 6 % of the tokens in the
@@ -1546,6 +1598,12 @@ readers can read both, which is why ntfy's topic must not be guessable (SETUP §
 
 The count on the app's icon (§9, §10) costs nothing: no run, no mail, no extra push; it travels encrypted inside
 pushes that are sent anyway.
+
+Review aloud (§9) costs nothing: no Claude run, no network, no mail; the voice is a local model. It is off until switched on.
+Its writes are the owner's taps, so a `review` batch applied on the page counts as his: the hourly cap on direct
+writes (`server.mcp_apply_hourly_cap`) counts a `review` batch unless its cause's `applied_by` is `page` or `said`
+(`mcp_server.HAND_APPLIED`); a missing or unknown `applied_by` counts (it fails closed), and Create on a card writes
+`applied_by: "page"`. A new path that writes a `review` batch names who applied it.
 
 ## 14. Build order
 
@@ -1704,6 +1762,15 @@ really writes, counted before its commit; over the cap it answers "apply these o
 carries the stranger's address). A tray applied on the screen, or staged wholly by hand and applied by speech, is the
 owner's. Every connector session shares
 one driver, `connector`.
+
+**Origins and drivers (2026-11-21, Review aloud).** A tray row's origin is one of `page`, `carry`, `connector`, `skill`,
+`said` (the owner's word matched in Python, his as a tap is: `mcp_server.BY_HAND`, `review_mcp.SCREEN`) and `assistant`
+(Claude's own, for a later stage; counted with `skill` and `connector` as Claude's writes, `mcp_server.SPOKE`). The
+Review pass has a fourth driver, `aloud` (`review_pass.DRIVERS`): `mcp_server.Context.driver` is who walks the pass (what
+was read out, what was seen) and `source` is what is written on a row; for the connector and the skill they are the same,
+and the aloud session reads the pass as driver `aloud` with nothing written under it. `review_pass._speaking_look` does
+not count `aloud`, so the page does not draw "Through Claude" over an owner's own session. `last_apply`'s `by` may be
+`said`. A `review` batch's `applied_by` is `page`, `said`, `connector` or `skill`; the first two are the owner's.
 
 ## 16. Open questions
 

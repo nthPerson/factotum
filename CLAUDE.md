@@ -94,8 +94,14 @@ card, strangers' quote marks out. Stage 3 (2026-11-20): Review by voice through 
 spoken Apply bound to the tray's revision; `elsewhere`; the page's "Through Claude" line, chip, toast and Log words); then the review's fixes:
 undo takes back the whole answer and what a yes staged beside it, "next tuesday" is next week's, a reminder must be ahead, an item is read
 out by this client before it is decided, card names marked as data, the stdio server reads Settings per call. Usage monitoring (2026-11-20, plan `docs/superpowers/plans/2026-11-20-review-aloud-part-1.md`): a run's tokens, model and turns kept
-in `runs` (`runner.Usage`, `db.log_run`), `factotum/usage.py` and `GET /api/usage`, the Log's fifth view, Usage; Review aloud is designed and measured
-(`docs/superpowers/specs/2026-11-20-review-aloud-design.md`, `docs/superpowers/research/2026-11-20-review-aloud/`), not built.
+in `runs` (`runner.Usage`, `db.log_run`), `factotum/usage.py` and `GET /api/usage`, the Log's fifth view, Usage; Review aloud, stage 2 (2026-11-21, design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, research
+`docs/superpowers/research/2026-11-20-review-aloud/`, plan `docs/superpowers/plans/2026-11-20-review-aloud-part-2.md`, built on the branch
+`review-aloud`): the page reads each Review item aloud in a reading voice (Kokoro, a local model run by `factotum/speech/worker.py` under its own Python,
+SETUP §23; `factotum/speech/__init__.py`, `python -m factotum speech-check`) from a tap on "Review aloud" (`review.aloud.enabled`, `speech.voice` with Play in
+Settings), as one live session (`factotum/aloud/session.py`, the tables `aloud_sessions`, `aloud_read`) whose clips (`factotum/aloud/clips.py`) the
+`/api/aloud*` routes serve; a tap on any Review control stops the voice; answers are by tapping, and nothing is heard back. Also the tray origins `said` and
+`assistant`, the pass driver `aloud`, and the hourly cap failing closed for a `review` batch not marked as the owner's. Listening, spoken answers and an
+assistant are later stages and not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -176,6 +182,10 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the page during a spoken review: the line, the chip, a spoken Apply, the Log's words | design §7.6, SPEC §9 "The page during a spoken review" | `web/app.js` (`spokenLineHtml`, `trayClaude`, `followCheck`, `spokenApply`, `afterSpokenApply`, `whoText`, `throughClaude`, `batchWho`, `saidToClaude`, `batchLine`), `review_pass.py` (`now_more`, `last_apply`, `_speaking`), `api.py` (`/api/review/pass/now`) |
 | what Claude runs cost and used: the tokens a run keeps, the Usage view | SPEC §13 | `factotum/usage.py` (`FEATURES`, `summary`), `runner.py` (`Usage`, `usage_of`, `RunResult.usage`), `db.py` (`log_run`, `MIGRATIONS`, `VERSIONED`), `api.py` (`/api/usage`), `web/app.js` (`usageHtml`, `usageBody`, `loadUsage`), `tests/test_usage.py`, `tests/test_usage_page.py` |
 | the Review count, the number on the app's icon, the shortcuts, `/new` | design §16, SPEC §9, §10 | `factotum/review_queue.py` (`queue`, `card_count`, `count`), `api.py` (`/api/review/count`, `SHORTCUT_PATHS`), `app_push.py` (`payload`, `with_badge`), `web/sw.js` (`badgeOf`, `setBadge`), `web/app.js` (`reviewShown`, `syncBadge`, `parseAddress`, `applyAddress`, `openNew`), `manifest.webmanifest` `shortcuts`, `tools/make_icons.py` (`shortcut`) |
+| Review aloud: the speech environment, the worker, the client, `ready`, `speech-check` | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, SPEC §9 "Review aloud", SETUP §23 | `factotum/speech/__init__.py` (`Voice`, `ready`, `paths`, `worker_env`, `voice_for`, `SpeechError`, `Refused`), `factotum/speech/worker.py` (`load_kokoro`, `Silent`), `__main__.py` (`_speech_check`), `tests/test_speech.py`, `tests/test_speech_worker.py` |
+| Review aloud: the live session, the clips, the routes | SPEC §4 "aloud_sessions", §9 | `factotum/aloud/session.py` (`ready`, `live`, `start`, `stop`, `touch`, `said`, `end_live`, `NotLive`, `SAID`), `factotum/aloud/clips.py` (`parts`, `Clips`), `api.py` (`/api/aloud*`, `_not_live`, `_worker_failed`), `tests/test_aloud_session.py`, `tests/test_aloud_api.py` |
+| Review aloud on the page: the bar, the hooks, Settings' switch, voice and Play | SPEC §9 "Review aloud" | `web/app.js` (`aloud`, `aloudFront`, `aloudPress`, `aloudBar`, `aloudSaid`, `aloudSpeak`, `aloudSample`, `voiceOptionsHtml`), `index.html` (`#aloud`, `#aloud-audio`), `app.css`, `tests/test_aloud_page.py` (the controller run in node) |
+| the origins `said` and `assistant`, the driver `aloud`, the cap that fails closed | SPEC §13, §15 "Origins and drivers" | `mcp_server.py` (`SPOKE`, `BY_HAND`, `HAND_APPLIED`, `direct_used`, `_spoken_applies`, `Context.driver`), `tray.ORIGINS`, `review_pass.DRIVERS`, `review_mcp.SCREEN`, `tests/test_aloud_origins.py` |
 
 ## Commands
 
@@ -745,10 +755,44 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `runner.usage_of` picks the model by cost.
 - **"Tokens in" on the Usage view is input plus cache read plus cache write** (2026-11-20, `usageHtml`); the day bars draw cost, and `by_day.tokens`
   (all four counts) is not drawn. The Runs table's Tokens is one run's four counts added up, the split in its title (`runTokensHtml`).
-- **`Usage.known` is False for a run that ended without an envelope reporting usage** (2026-11-20: a timeout, a crash, a stream with no result
-  event; `runner.usage_of`), and `db.log_run` stores its model with NULL tokens, turns and API time, never 0: nothing was reported. Usage counts
+- **`Usage.known` is False only for a run that ended with no envelope at all** (2026-11-20: a timeout, a crash, a stream with no result
+  event; `runner.usage_of`; corrected 2026-11-21: an envelope without a `usage` object is a known zero), and `db.log_run` stores its model with NULL tokens, turns and API time, never 0: nothing was reported. Usage counts
   such a failed row with no cost as `unknown_cost` and shows + on the cost; a new path that knows a run started but has no envelope passes
   `usage_of(None, model)`, never `Usage(model=…)`.
+
+- **`factotum/speech/worker.py` runs under the speech environment's Python, not Factotum's** (2026-11-21): the standard library at its top, never
+  `factotum.*`, stdout for protocol lines only (fd 1 is pointed at stderr before anything loads); a test reads its imports. The suite runs it with
+  `--engine silent` and never needs a GPU, a speech package or an audio device.
+- **The speech worker gets no secrets** (2026-11-21): `speech.worker_env` builds its environment (`PATH`, `HOME`, `ENV_SET`), nothing is inherited.
+- **`speech.Voice` bounds every wait and kills the group** (2026-11-21): the worker starts in its own process group and a kill hits the group; a pipe
+  whose reader thread is still blocked is never closed (a child of the worker holding its stderr made a 1 s timeout take 8 s). `last_error` is for
+  worker-level failures only; an error the worker answered for one request is `speech.Refused` and leaves it alone.
+- **The worker prefers the full model on the CPU** (2026-11-21; measured 2026-11-20 in the installed environment): fp32 at 6 threads took 0.6 s for twelve
+  words, int8 2.4 s under the GPU build of onnxruntime, so int8 is used only when the fp32 file is missing. It speaks one throwaway sentence before it says ready.
+- **The reading voice object is built once per service start** (2026-11-21) from the file-only `speech.*` keys (`home`, `python`, `models`, `device`,
+  `cpu_threads`, `idle_s`): changing one needs a restart. `speech.voice` (which voice) is a Settings key, read at every speak.
+- **A clip id is the hash of the reading voice and the text; the page sends item keys and fixed-sentence names, never words to speak** (2026-11-21,
+  `clips.parts`, `session.SAID`): every sentence comes from the server's `spoken` through `review_mcp.speakable`. A long `say` is cleaned with a wide cap
+  and split into sentences before any piece is capped at 600 characters.
+- **A worker-level failure fails every clip still queued at once** (2026-11-21, `Clips(is_fatal=…)`, `api._worker_failed`), so the next request starts a fresh
+  worker; a stop that leaves nothing live drops the queued clips (`Clips.clear_queue`).
+- **"Read out" for the driver `aloud` means the item's `say` was heard to the end or the owner cut it short with a press** (2026-11-21): the page says so once
+  per item (`POST /api/aloud/said`); `aloud_sessions.items_read` is exact per session through `aloud_read (session_id, key)` (the pass's `said` record keeps
+  only the newest 40).
+- **After a 409 for a session that is not live, the route rolls back first** (2026-11-21, `api._not_live`): `session.touch` and `said` raise `NotLive` after
+  `BEGIN IMMEDIATE` on the shared connection.
+- **A `review` batch names who applied it; one that does not counts toward the hourly cap** (2026-11-21): `create_suggestion` and the tray's Apply write
+  `cause={"applied_by": "page"}`; `mcp_server.HAND_APPLIED` is `page`, `said`; anything else, or no `applied_by`, counts in `direct_used`, and
+  `_spoken_applies` distrusts it unless its tray was staged wholly by hand. A new path that writes a `review` batch names its `applied_by`.
+- **`mcp_server.Context.driver` is who walks the pass, `source` is what is written on a row** (2026-11-21): for the connector and the skill they are the
+  same; an aloud session is driver `aloud`. `review_mcp.SCREEN` is `page`, `carry`, `said`; `review_pass._speaking_look` does not count `aloud`.
+- **Only a ripple's batch marks a task "updated by a linked task"** (2026-11-21): `relations.annotate` reads `b.source = 'ripple'`, not every batch with a
+  cause (tray Applies have written a cause since 2026-11-19 and were setting the marker wrongly; three open tasks on the live system had it).
+- **A service start ends the live aloud session** (2026-11-21, `session.end_live(conn, "restart")` in `create_app`): so does a second `serve` on the same
+  database. The speech worker under the service is not a Claude run: a restart with one running loses nothing but the session.
+- **The aloud bar and `<audio>` live outside `#panel`** (2026-11-21): the session never makes `typingNow()` true; a new item in front reaches it only
+  through `aloudFront` in `wire()`, a press only through `aloudPress` in the capture listeners (before the settle guard). The checkpoint is keyed
+  `checkpoint:<key>` in `rp.drawing`, so the item after "Keep going" counts as a new item in front (it is read, the settle guard restarts, the page scrolls up).
 
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
