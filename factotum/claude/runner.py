@@ -43,6 +43,40 @@ DEFAULT_MAX_TURNS = 40
 _AUTH_RE = re.compile(r"not logged in|please run /login|invalid.*(token|api key)|authentication", re.I)
 
 
+@dataclass(frozen=True)
+class Usage:
+    """What the final envelope reports about one run, kept so the cost of every feature can be audited."""
+    model: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    turns: int = 0
+    api_ms: int = 0
+
+
+def _n(v) -> int:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def usage_of(env: dict | None, model: str | None = None) -> Usage:
+    """Tokens, turns and the model from an envelope; never raises, anything missing or not a number is 0.
+    The model is the `modelUsage` entry that cost most (a small side call may write more tokens than the
+    model that answered; no costs: most output tokens), else the one asked for."""
+    env = env if isinstance(env, dict) else {}
+    u = env.get("usage") if isinstance(env.get("usage"), dict) else {}
+    mu = env.get("modelUsage") if isinstance(env.get("modelUsage"), dict) else {}
+
+    def rank(item):
+        v = item[1] if isinstance(item[1], dict) else {}
+        c = v.get("costUSD")
+        return (float(c) if isinstance(c, (int, float)) and not isinstance(c, bool) else 0.0, _n(v.get("outputTokens")))
+    answered = max(mu.items(), key=rank)[0] if mu else None
+    return Usage(str(answered) if answered else model, _n(u.get("input_tokens")), _n(u.get("output_tokens")),
+                 _n(u.get("cache_read_input_tokens")), _n(u.get("cache_creation_input_tokens")),
+                 _n(env.get("num_turns")), _n(env.get("duration_api_ms")))
+
+
 @dataclass
 class RunResult:
     ok: bool
@@ -54,6 +88,7 @@ class RunResult:
     auth_failed: bool = False
     envelope: dict | None = None
     session_id: str | None = None   # for --resume on the next turn of a chat thread
+    usage: Usage | None = None      # set whenever a process ran (also a timeout or an error exit); None when none started
 
 
 def extract_json(text: str | None) -> dict | None:
@@ -89,20 +124,21 @@ def command(cfg: dict, kind: str, allowed_tools: list[str] | tuple[str, ...] = (
     return cmd
 
 
-def _finish(env: dict, returncode: int, stderr: str) -> RunResult:
+def _finish(env: dict, returncode: int, stderr: str, model: str | None = None) -> RunResult:
     """One envelope (the json path's object or the stream's `result` event) → RunResult."""
     text = env.get("result") or ""
     cost = float(env.get("total_cost_usd") or 0.0)
     ms = int(env.get("duration_ms") or 0)
     sid = env.get("session_id")
+    usage = usage_of(env, model)
     if returncode != 0 or env.get("is_error"):
         auth = bool(_AUTH_RE.search(text))
         why = text[-400:] or (stderr or "")[-400:] or f"exit {returncode}"
-        return RunResult(False, None, text, cost, ms, error=("auth: " if auth else "claude: ") + why, auth_failed=auth, envelope=env, session_id=sid)
+        return RunResult(False, None, text, cost, ms, error=("auth: " if auth else "claude: ") + why, auth_failed=auth, envelope=env, session_id=sid, usage=usage)
     data = extract_json(text)
     if data is None:
-        return RunResult(False, None, text, cost, ms, error=f"final message has no JSON object: {text[-300:]}", envelope=env, session_id=sid)
-    return RunResult(True, data, text, cost, ms, envelope=env, session_id=sid)
+        return RunResult(False, None, text, cost, ms, error=f"final message has no JSON object: {text[-300:]}", envelope=env, session_id=sid, usage=usage)
+    return RunResult(True, data, text, cost, ms, envelope=env, session_id=sid, usage=usage)
 
 
 # --- a machine where Claude cannot run at all (no `claude` program, or not signed in) --------------------
@@ -165,14 +201,15 @@ def run(cfg: dict, kind: str, prompt: str, *, allowed_tools: list[str] | tuple[s
     final result) is passed to it as it arrives, so a chat turn can show "searching mail…" live."""
     timeout_s = timeout_s or int(C.get(cfg, f"claude.timeouts_s.{kind}", TIMEOUTS_S.get(kind, DEFAULT_TIMEOUT_S)))
     cwd = str(workdir) if workdir else None
+    asked = str(model if model is not None else C.get(cfg, f"claude.models.{kind}", MODELS.get(kind, DEFAULT_MODEL)))
     cmd = command(cfg, kind, allowed_tools, mcp_servers=mcp_servers, resume=resume, tools=tools, stream=on_event is not None,
                   model=model, budget_usd=budget_usd)
     if on_event is not None:
-        return _run_stream(cmd, prompt, cwd, timeout_s, on_event, popen_, _env(workdir))
+        return _run_stream(cmd, prompt, cwd, timeout_s, on_event, popen_, _env(workdir), asked)
     try:
         res = exec_(cmd, input=prompt, capture_output=True, text=True, timeout=timeout_s, cwd=cwd, env=_env(workdir))
     except subprocess.TimeoutExpired:
-        return RunResult(False, None, "", 0.0, timeout_s * 1000, error=f"timeout after {timeout_s}s")
+        return RunResult(False, None, "", 0.0, timeout_s * 1000, error=f"timeout after {timeout_s}s", usage=usage_of(None, asked))
     except FileNotFoundError as e:
         return RunResult(False, None, "", 0.0, 0, error=f"{_MISSING} ({e}): the service runs with systemd's minimal PATH, "
                                                       "so set claude.binary in config to the absolute path (`which claude`)")
@@ -182,11 +219,11 @@ def run(cfg: dict, kind: str, prompt: str, *, allowed_tools: list[str] | tuple[s
             raise ValueError
     except (json.JSONDecodeError, ValueError):
         tail = (res.stdout or "")[-1500:] or (res.stderr or "")[-1500:]
-        return RunResult(False, None, tail, 0.0, 0, error=f"claude exited {res.returncode} with no JSON envelope: {tail[-300:]}")
-    return _finish(env, res.returncode, res.stderr or "")
+        return RunResult(False, None, tail, 0.0, 0, error=f"claude exited {res.returncode} with no JSON envelope: {tail[-300:]}", usage=usage_of(None, asked))
+    return _finish(env, res.returncode, res.stderr or "", asked)
 
 
-def _run_stream(cmd: list[str], prompt: str, cwd: str | None, timeout_s: int, on_event, popen_, env: dict) -> RunResult:
+def _run_stream(cmd: list[str], prompt: str, cwd: str | None, timeout_s: int, on_event, popen_, env: dict, model: str | None = None) -> RunResult:
     try:
         proc = popen_(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd, env=env)
     except FileNotFoundError as e:
@@ -231,7 +268,8 @@ def _run_stream(cmd: list[str], prompt: str, cwd: str | None, timeout_s: int, on
     except Exception:
         pass
     if timed_out.is_set():
-        return RunResult(False, None, "", float((final or {}).get("total_cost_usd") or 0.0), timeout_s * 1000, error=f"timeout after {timeout_s}s")
+        return RunResult(False, None, "", float((final or {}).get("total_cost_usd") or 0.0), timeout_s * 1000, error=f"timeout after {timeout_s}s",
+                         usage=usage_of(final, model))
     if final is None:
-        return RunResult(False, None, stderr[-1500:], 0.0, 0, error=f"claude exited {rc} with no result event: {stderr[-300:]}")
-    return _finish(final, rc or 0, stderr)
+        return RunResult(False, None, stderr[-1500:], 0.0, 0, error=f"claude exited {rc} with no result event: {stderr[-300:]}", usage=usage_of(None, model))
+    return _finish(final, rc or 0, stderr, model)
