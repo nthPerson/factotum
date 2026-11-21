@@ -1832,7 +1832,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 from . import mcp_server
                 allowed = _mcp_allowed(ecfg)
                 direct = str(C.get(ecfg, "server.mcp_writes", "stage")) == "apply" and "apply_changes" in allowed
-                n = len([t for t in mcp_server.TOOLS if t["name"] in allowed and (direct or not t.get("apply_only"))])
+                n = len([t for t in mcp_server.TOOLS if t["name"] in allowed and (direct or not t.get("apply_only")) and not t.get("assistant_only")])
                 return HTMLResponse(_consent_page(req, oauth.consent_token(req), base, who, n, again, direct), headers=heads)
             if not oauth.consent_ok(req, params.get("csrf")):
                 return HTMLResponse(_page("Factotum", "This consent page has expired; go back to the connector and try again.", base), status_code=400, headers=heads)

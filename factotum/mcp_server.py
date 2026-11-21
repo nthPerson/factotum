@@ -225,20 +225,25 @@ WRITES = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": Fal
 WRITES_NOW = dict(WRITES, destructiveHint=True)                                                                    # changes task state at once (undoable in the Log)
 
 
-def tool(name: str, description: str, properties: dict, required: list[str] = (), skill_only: bool = False, apply_only: bool = False, annotations: dict | None = None):
+def tool(name: str, description: str, properties: dict, required: list[str] = (), skill_only: bool = False, apply_only: bool = False,
+         annotations: dict | None = None, assistant_only: bool = False):
     """`skill_only` tools are served to skills (stdio from Claude Code, the HTTP route) but left out
     of a chat turn's allowlist: a chat turn proposes in its JSON and the UI stages that. `apply_only`
     tools exist only when the deployment lets a connector write directly (`server.mcp_writes: apply`).
+    `assistant_only` tools exist only for an aloud session's Claude process (`Context.source` "assistant",
+    Review aloud stage 4): never for the connector, the skill or a chat turn, in the list and at a call.
     `annotations` are MCP's hints to the client (what to ask the user about); reads by default."""
     def deco(fn):
-        TOOLS.append({"name": name, "description": description, "skill_only": skill_only, "apply_only": apply_only, "annotations": dict(annotations or READ_ONLY),
+        TOOLS.append({"name": name, "description": description, "skill_only": skill_only, "apply_only": apply_only, "assistant_only": assistant_only,
+                      "annotations": dict(annotations or READ_ONLY),
                       "inputSchema": {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}, "fn": fn})
         return fn
     return deco
 
 
 def _offered(ctx, t: dict) -> bool:
-    return (ctx.allowed is None or t["name"] in ctx.allowed) and (not t.get("apply_only") or ctx.may_apply())
+    return (ctx.allowed is None or t["name"] in ctx.allowed) and (not t.get("apply_only") or ctx.may_apply()) \
+        and (not t.get("assistant_only") or ctx.source == "assistant")
 
 
 def _int(args: dict, key: str, default=None, lo=None, hi=None):
@@ -1535,6 +1540,11 @@ def review_undo(ctx: Context, args: dict) -> dict:
 @tool("review_apply", _rv.DESC["review_apply"], *_rv.PROPS["review_apply"], skill_only=True, apply_only=True, annotations=WRITES_NOW)
 def review_apply(ctx: Context, args: dict) -> dict:
     return _rv.guarded(_rv.apply)(ctx, args)
+
+
+@tool("review_edit", _rv.DESC["review_edit"], *_rv.PROPS["review_edit"], skill_only=True, assistant_only=True, annotations=WRITES)
+def review_edit(ctx: Context, args: dict) -> dict:
+    return _rv.guarded(_rv.edit)(ctx, args)
 
 
 def _ok(id_, result) -> dict:

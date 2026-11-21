@@ -50,7 +50,7 @@ LABELS = {
     "due_removed": "due date removed", "suggestion_seen": "suggestion seen", "thread_seen": "thread seen",
     "accepted": "suggestion accepted", "dismissed": "suggestion dismissed", "mail_accepted": "mail card accepted",
     "not_about": "not about this mail", "follows": "follows the mail thread", "not_same": "not the same as Task-",
-    "not_related": "not related to Task-", "new_task": "new task: ",
+    "not_related": "not related to Task-", "new_task": "new task: ", "no_project": "no project",
 }
 
 

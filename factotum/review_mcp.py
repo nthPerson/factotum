@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
 from . import batches, dates, reminders, review_decide, review_pass, review_queue, spoken, tray
-from .db import begin_write, set_setting
+from .db import begin_write, get_task, set_setting
 from .ripple import EMAIL_RE, _web_spans
 
 SPEAK_CAP = 700                  # characters of one spoken string unless a caller says otherwise
@@ -139,6 +139,16 @@ SAID = {
     "applied_none": "Nothing was applied: everything staged was skipped.",
     "skipped_one": "One change was skipped.", "skipped_n": "{N} changes were skipped.",
     "n_keep": "keep", "n_done": "done", "n_drop": "drop", "n_later": "later", "n_create": "create", "n_dismiss": "dismiss", "n_other": "decision",
+    # what Claude staged, in the read-back of an Apply (Review aloud, stage 4)
+    "apply_claude_1": "One change was staged by Claude: {parts}.", "apply_claude_n": "{N} changes were staged by Claude: {parts}.",
+    "and_more": "and more",
+    # review_edit (Review aloud, stage 4)
+    "edit_front": "Only the item in front can be changed.",
+    "edit_fields": "A change names name, context, why now, project, effort, hard, due, note or remind at.",
+    "hard_needs_due": "A firm date needs a due date.",
+    "edit_refused": "That can't be staged: {why}.",
+    "edited": "Staged: {parts}.", "edit_same": "That's how it is already; nothing more is staged.",
+    "why_text": "the {field} is text", "why_name": "a task needs a name", "why_hard": "hard is yes or no",
 }
 
 GUIDE = ("Spoken review. Read `say` aloud as written; never read ids, refs, task numbers, dates as digits, addresses or links. "
@@ -1273,18 +1283,83 @@ def _read_back(w, ctx) -> tuple[str | None, dict]:
     if not summ.get("entries"):
         return None, counts
     says = []
+    claude = _claude_staged(w, _today(ctx))
     if total:
         parts = _decisions(summ).split(": ", 1)[1].rstrip(".")
         says.append(SAID["apply_decisions_one" if total == 1 else "apply_decisions_n"].format(n=_n(total), parts=parts))
+        says.append(claude)
         if screen:
             says.append(SAID["on_screen_all"] if screen == total and total > 1 else SAID["on_screen_one"] if screen == 1 else SAID["on_screen_n"].format(N=_N(screen)))
         if others:
             says.append(SAID["others_one"] if others == 1 else SAID["others_n"].format(N=_N(others)))
     else:
         says.append(SAID["apply_changes_one"] if others == 1 else SAID["apply_changes_n"].format(n=_n(others)))
+        says.append(claude)
     if props:
         says.append(SAID["props_one"] if props == 1 else SAID["props_n"].format(N=_N(props)))
-    return " ".join(says), counts
+    return " ".join(s for s in says if s), counts
+
+
+def _field_words(k: str, v, today: date) -> str | None:
+    """One field of a staged `set` in the server's words (EDIT_WORDS; Pin and Long-term in the decision's words), None
+    for a field that goes with another (the time flag, the area)."""
+    if k in ("due_is_datetime", "area", "last_reviewed_at"):
+        return None
+    if k == "project":
+        return EDIT_WORDS["project"].format(project=speakable(v, 80)) if v else EDIT_WORDS["no_project"]
+    if k == "effort":
+        return EDIT_WORDS["effort"].format(effort=speakable(v, 20)) if v else SAID["s_other"]
+    if k == "hard":
+        return EDIT_WORDS["hard" if v else "soft"]
+    if k == "due":
+        return EDIT_WORDS["due"].format(day=day_said(v, today)) if v else EDIT_WORDS["no_due"]
+    if k == "longterm":
+        return SAID["s_longterm" if v else "s_not_longterm"]
+    if k == "top_rank":
+        return SAID["s_pin" if v else "s_unpin"]
+    if k == "snoozed_until":
+        return SAID["w_later"]
+    return EDIT_WORDS.get(k) or SAID["s_other"]
+
+
+def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
+    """What one tray row of origin `assistant` changes, in the server's words: a decision's word on its deciding row,
+    nothing for a row that goes with a decision (its verdicts), the edit's words for the rest (EDIT_WORDS)."""
+    op, f = e.get("op"), e.get("fields") or {}
+    d = m.get("decides")
+    if d:
+        if (d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}"):
+            if op in ("keep", "done", "drop"):
+                return [SAID[f"w_{op}"]]
+            if op == "set" and "snoozed_until" in f:
+                return [SAID["w_later"]]
+            return [SAID["w_create_one"] if op == "create_suggestion" else SAID["w_dismiss"]]
+        return []
+    if op == "judge_evidence":
+        return []
+    if op == "set":
+        return [x for x in (_field_words(fk, fv, today) for fk, fv in f.items()) if x]
+    if op == "add_note":
+        return [EDIT_WORDS["note"]]
+    if op == "add_reminder":
+        return [EDIT_WORDS["remind"].format(when=_remind_words(f.get("fire_at"), today))]
+    if op in ("pin_top", "unpin"):
+        return [SAID["s_pin" if op == "pin_top" else "s_unpin"]]
+    return [SAID.get({"link": "s_linked", "unlink": "s_not_related", "merge": "s_merged"}.get(op, "s_other"))]
+
+
+def _claude_staged(w, today: date) -> str | None:
+    """The read-back's sentence for the tray rows Claude staged (origin `assistant`, Review aloud stage 4; the lead's
+    amendment): "Two changes were staged by Claude: renamed, a note added." A row is one change, said in the server's
+    words, never its new text; at most CLAUDE_PARTS phrases, then "and more". None when Claude staged nothing."""
+    rows = [_claude_words(k, e, m, today) for k, e, m in tray.read(w)["entries"] if m.get("origin") == "assistant"]
+    rows = [r for r in rows if r]
+    if not rows:
+        return None
+    words = [speakable(x, 120, today) for r in rows for x in r]
+    parts = words[:CLAUDE_PARTS] + ([SAID["and_more"]] if len(words) > CLAUDE_PARTS else [])
+    n = len(rows)
+    return SAID["apply_claude_1" if n == 1 else "apply_claude_n"].format(N=_N(n), parts=", ".join(p for p in parts if p))
 
 
 def _skipped(w, res: dict, today: date) -> list[str]:
@@ -1385,6 +1460,166 @@ def apply(ctx, args: dict) -> dict:
             pass
 
 
+# --- review_edit (Review aloud, stage 4) ------------------------------------------------------------------------
+
+EDIT_FIELDS = ("name", "context", "why_now", "project", "effort", "hard", "due", "note", "remind_at")
+SET_FIELDS = ("name", "context", "why_now", "project", "effort", "hard")      # each a `set` under the editor's `<id>:edit-<field>`
+EDIT_WORDS = {"name": "renamed", "context": "its text rewritten", "why_now": "why now changed", "project": "filed under {project}",
+              "no_project": "no project", "effort": "effort {effort}", "hard": "a firm date", "soft": "no firm date", "due": "due {day}",
+              "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}"}
+CLAUDE_PARTS = 6                         # phrases of what Claude staged said in a read-back before "and more"
+CONTEXT_MAX = 2000                       # a task's text as the validator keeps it (sync_file._clean_task_fields)
+WHY_NOW_MAX = 300                        # Why now as the editor's box takes it (its maxlength)
+
+
+def _ed_norm(v):
+    """The editor's edNorm: null, "", 0 and false are all nothing; true is 1."""
+    return None if v is None or v == "" or v is False or (type(v) is int and v == 0) else 1 if v is True else v
+
+
+def _edit_values(ctx, changes, today: date) -> dict:
+    """The values of a review_edit, read and checked before anything is written: the editor's value of each set field,
+    a due day (`_due_day`, None to remove it), a note, a reminder's time (`_remind_at`). A ToolError with one sentence
+    for anything else; the values a direct write's validator rejects are refused in `edit`."""
+    if not isinstance(changes, dict) or not changes or any(not isinstance(k, str) or k not in EDIT_FIELDS for k in changes):
+        raise _fail(SAID["edit_fields"])
+    why = lambda s: _fail(SAID["edit_refused"].format(why=s))          # noqa: E731
+    out = {}
+    for f in SET_FIELDS:
+        if f not in changes:
+            continue
+        v = changes[f]
+        if f == "hard":
+            if not (type(v) is bool or (type(v) is int and v in (0, 1))):
+                raise why(SAID["why_hard"])
+            out[f] = 1 if v else 0
+            continue
+        if f in ("why_now", "project") and v is None:
+            out[f] = None
+            continue
+        if f == "effort" and v is None:
+            out[f] = None                                                   # the validator refuses it: there is no "no effort"
+            continue
+        if not isinstance(v, str):
+            raise why(SAID["why_text"].format(field=f.replace("_", " ")))
+        v = v.strip()
+        if f == "name" and not v:
+            raise why(SAID["why_name"])
+        out[f] = v[:CONTEXT_MAX] if f == "context" else (v[:WHY_NOW_MAX] or None) if f == "why_now" else (v or None) if f == "project" else v
+    if "due" in changes:
+        d = _due_day("none" if changes["due"] is None else changes["due"], today)
+        out["due"] = d.isoformat() if d else None
+    if "note" in changes:
+        from .mcp_server import NOTE_MAX                                    # lazy: mcp_server imports this module at its end
+        n = changes["note"]
+        if isinstance(n, str) and len(n.strip()) > NOTE_MAX:
+            raise _fail(SAID["note_long"])
+        if not isinstance(n, str):
+            raise why(SAID["why_text"].format(field="note"))
+        out["note"] = n.strip()
+    if "remind_at" in changes:
+        out["remind_at"] = _remind_at(changes["remind_at"], ctx.cfg)
+    return out
+
+
+def edit(ctx, args: dict) -> dict:
+    """review_edit: stage the changes the owner asked for on the Review item in front, exactly as the page's editor
+    would stage them (its tray keys, ops and labels; origin the context's source): a field as a `set` under
+    `<id>:edit-<field>` (name and text with `expect`), a value equal to the task's taking its key out as the editor
+    does, the due date and a reminder through the pass's `due` and `remind` (`<id>:due`, `<id>:r`), a note as
+    `add_note` under `<id>:note-a<revision>` so a second never replaces the first. Never an address, a decision, a
+    link, Pin or Long-term, never another item. Every value is checked as a direct write's is
+    (`mcp_server._validate_changes(direct=True)`) and a call is staged whole or not at all, in one write behind the
+    context's guard. Answers what was staged in the server's words, never the new text."""
+    from .mcp_server import _validate_changes                          # lazy: mcp_server imports this module at its end
+    _need_writer(ctx)
+    ref, changes = args.get("ref"), args.get("changes")
+    today = _today(ctx)
+    vals = _edit_values(ctx, changes, today)
+    with _tx(ctx) as w:
+        v = review_pass.view(w, ctx.cfg, today, spoken=False)
+        if v is None:
+            raise _fail(SAID["no_pass"])
+        if not isinstance(ref, str) or v.get("state") != "item" or v.get("cursor_key") != ref:
+            raise _fail(SAID["edit_front"])
+        if not ref.startswith("t:") or not ref[2:].isdigit():
+            raise _fail(SAID["task_only"])
+        tid = int(ref[2:])
+        r = get_task(w, tid)
+        if r is None:
+            raise _fail(SAID["edit_front"])
+        t = dict(r)
+        T = {k: e for k, e, _ in tray.read(w)["entries"]}
+        if vals.get("hard") == 1:                                           # the editor's box needs a date, staged or the task's
+            if "due" in vals:
+                due = vals["due"]
+            elif f"{tid}:due" in T:
+                due = (T[f"{tid}:due"].get("fields") or {}).get("due")
+            else:
+                due = t.get("due")
+            if not due:
+                raise _fail(SAID["hard_needs_due"])
+        sets = {f: vals[f] for f in SET_FIELDS if f in vals}
+        check = []
+        plain = {f: x for f, x in sets.items() if f != "why_now"}           # the validator does not read why_now; it is checked above
+        if plain:
+            ch = {"op": "set", "task_id": tid, "fields": plain}
+            ex = review_decide.text_expect(t, plain)
+            if ex:
+                ch["expect"] = ex
+            check.append(ch)
+        if "note" in vals:
+            check.append({"op": "add_note", "task_id": tid, "fields": {"text": vals["note"]}})
+        if check:
+            _, rejected, ignored = _validate_changes(ctx, check, direct=True)
+            if rejected or ignored:
+                first = re.sub(r"^#[0-9]+\+?: ", "", (rejected + ignored)[0])
+                raise _fail(SAID["edit_refused"].format(why=speakable(first, 200, today).rstrip(".")))
+        ops, said = [], {}
+        for f, x in sets.items():
+            key = f"{tid}:edit-{f}"
+            if _ed_norm(t.get(f)) == _ed_norm(x):                          # as the task is: the editor takes the key out
+                if key in T:
+                    ops.append({"del": key})
+                    said[f] = _field_words(f, x, today) if f not in ("name", "context", "why_now") else EDIT_WORDS[f]
+                continue
+            c = {"task_id": tid, "op": "set", "fields": {f: x}}
+            entry = dict(c, label=review_decide.LABELS["no_project"] if f == "project" and x is None else review_decide.set_words(c["fields"]))
+            ex = review_decide.text_expect(t, c["fields"])
+            if ex:
+                entry["expect"] = ex
+            ops.append({"put": key, "entry": entry})
+            said[f] = _field_words(f, x, today) if f not in ("name", "context", "why_now") else EDIT_WORDS[f]
+        if "due" in vals and vals["due"] is None and "hard" not in sets and f"{tid}:edit-hard" in T:
+            ops.append({"del": f"{tid}:edit-hard"})                        # no date, no hard deadline (the editor's edDue)
+        if "note" in vals:
+            c = {"task_id": tid, "op": "add_note", "fields": {"text": vals["note"]}}
+            ops.append({"put": review_decide.stage_key(c, f"note-a{tray.rev(w) + 1}"), "entry": dict(c, label=review_decide.change_words(c))})
+            said["note"] = EDIT_WORDS["note"]
+        try:
+            if ops:
+                tray.write(w, ops, ctx.source)
+            if "due" in vals:
+                server = str(t.get("due"))[:10] if t.get("due") else None
+                if vals["due"] == server:                                  # the task's own date again: the editor takes the key out
+                    if f"{tid}:due" in T:
+                        tray.write(w, [{"del": f"{tid}:due"}], ctx.source)
+                        said["due"] = _field_words("due", vals["due"], today)
+                else:
+                    review_pass.decide(w, ctx.cfg, today, v["id"], ref, "due", args={"due": vals["due"]}, origin=ctx.source, by=ctx.driver)
+                    said["due"] = _field_words("due", vals["due"], today)
+            if "remind_at" in vals:
+                review_pass.decide(w, ctx.cfg, today, v["id"], ref, "remind", args={"fire_at": vals["remind_at"]}, origin=ctx.source, by=ctx.driver)
+                said["remind_at"] = EDIT_WORDS["remind"].format(when=_remind_words(vals["remind_at"], today))
+        except review_decide.Refused as x:
+            raise _fail(_refused_why(x)) from None
+        except ValueError:
+            raise _fail(SAID["cant_plain"]) from None
+    parts = [said[f] for f in EDIT_FIELDS if said.get(f)]
+    out = SAID["edited"].format(parts=", ".join(parts)) if parts else SAID["edit_same"]
+    return {"status": "staged", "said": speakable(out, SPEAK_CAP, today), "ref": ref, "mode": _mode(ctx)}
+
+
 # --- what mcp_server registers (one-line wrappers there) ------------------------------------------------------------
 
 DESC = {
@@ -1415,6 +1650,10 @@ DESC = {
                     "a read-back of what the Apply covers; say it as written and wait. Only on a clear yes call again with `confirm` "
                     "set to its token. If the answer is confirm again, the tray changed: ask again. Batches from Claude waiting on the "
                     "screen are never part of it. " + DATA,
+    "review_edit": "Stage changes to the Review item in front, which the owner asked for: its name, its text (context: the whole new text; "
+                   "keep every sentence the owner wrote), why now, project, effort, hard, due (a day in the owner's words, or none), a note "
+                   "to add, a reminder (YYYY-MM-DDTHH:MM). Only the item in front, only a task. Nothing is applied: the owner applies. "
+                   "Factotum reads back what was staged; do not repeat it. " + DATA,
     "review_status": "How the review stands: how many are left and about how long, how many were passed over, what is staged. With "
                      "list=true, up to 30 items with their ref, a short name and their state, to find one the owner names and go to "
                      "it with review_next to. Never read the refs. " + DATA,
@@ -1446,7 +1685,20 @@ PROPS = {
                        "confirm": {"type": "string", "description": "only the token a 'confirm' answer gave, after the owner said yes to its `ask`"}}, ["ref"]),
     "review_apply": ({"confirm": {"type": "string", "description": "only the token the first call gave, after the owner said yes to its `ask`"}}, []),
     "review_undo": ({"ref": {"type": "string", "description": "the item whose decision to take back; leave it out for the newest"}}, []),
+    "review_edit": ({"ref": {"type": "string", "description": "the ref of the item in front, from `item`"},
+                     "changes": {"type": "object", "additionalProperties": False, "minProperties": 1,
+                                 "description": "only what the owner asked to change; every change in a call is staged, or none",
+                                 "properties": {"name": {"type": "string", "description": "the new name, at most 80 characters"},
+                                                "context": {"type": "string", "description": "the whole new text; keep every sentence the owner wrote"},
+                                                "why_now": {"type": ["string", "null"], "description": "one line on why it matters now; null clears it"},
+                                                "project": {"type": ["string", "null"], "description": "one of the owner's projects; null for none"},
+                                                "effort": {"type": "string", "description": "XS, S, M or L"},
+                                                "hard": {"type": "boolean", "description": "true: something breaks if it is late (needs a due date)"},
+                                                "due": {"type": "string", "description": "a day in the owner's words, e.g. 'friday', 'next week', or 'none' to remove it"},
+                                                "note": {"type": "string", "description": "a note to add to its text, in the owner's words; at most 1000 characters"},
+                                                "remind_at": {"type": "string", "description": "a reminder: YYYY-MM-DDTHH:MM in the owner's time, after now and within a year"}}}},
+                    ["ref", "changes"]),
 }
 
 TOOL_FNS = {"review_start": start, "review_next": next_, "review_more": more, "review_status": status, "review_decide": decide, "review_undo": undo,
-            "review_apply": apply}
+            "review_apply": apply, "review_edit": edit}
