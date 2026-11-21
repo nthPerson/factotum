@@ -35,6 +35,8 @@
     <button class="btn small update" id="update" hidden title="A newer version of Factotum is on the server">Update ready</button>
     <div class="remind" id="remind"></div>
   </header>
+  <!-- Review aloud (app.js aloudBar): one line under the header, outside #panel so render() never rebuilds it; the one <audio> every clip plays on. -->
+  <div class="aloud" id="aloud" role="status" hidden></div><audio id="aloud-audio" preload="none"></audio>
   <main>
     <aside class="rail collapsed" id="rail"></aside>
     <div class="panel" id="panel"><div class="empty">Loading…</div></div>
