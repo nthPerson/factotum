@@ -1568,31 +1568,47 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "front_decide": "Only the item in front can be decided. Nothing was staged.",
                   "front_undo": "Only the item in front can be taken back here. Nothing was changed.",
                   "no_extras": "A decision here carries nothing else. Use review_edit for a due date or a reminder, before deciding; "
-                               "Pin and Long-term are the owner's own."}
+                               "Pin and Long-term are the owner's own.",
+                  "after_asking": "The owner is being asked something, so nothing more can be staged or moved this turn. Say nothing more."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud review_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is review_edit's)
 DECIDE_CONFIRM_SENTENCE = ("When it is confirm, nothing is staged yet: ask its `ask` as written and wait; only on a clear yes call again with the "
                            "same arguments and `confirm` set to its token (never on silence, never on your own). ")
 ORDER_LINE = "Change first with review_edit, decide last: a decision moves on to the next item."
-ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling 8); the connector's and the skill's are review_mcp.DESC
+FACTOTUM_READS = "Factotum itself reads the item, its question and what was staged aloud: do not repeat them."
+ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling 8), and what each tool does and answers, never what to say
+                         # (task 7, fix round 1); the connector's and the skill's are review_mcp.DESC
     "review_decide": "Stage the owner's decision on the Review item in front, and only that one: `ref` is the ref of the item in the message "
                      "(when a group is in front, one of its members' refs is allowed too); `decision` is one option id from that item's "
                      "options (rec is a yes to the item's question; keep_all on a group, with `except` for the tasks decided otherwise). For "
                      "later pass `day` in the owner's own words. A decision carries nothing else: a note, a due date or a reminder is "
-                     "review_edit's, made before deciding; Pin and Long-term are the owner's own. " + ORDER_LINE + " Nothing is applied: say "
-                     "the answer's `said`. When the answer's status is changed or settled, say its `say`. When the answer's status is "
-                     "asking, the owner is being asked on the screen and aloud: say nothing more about it and do not call again. " + _rv.DATA,
+                     "review_edit's, made before deciding; Pin and Long-term are the owner's own. " + ORDER_LINE + " Nothing is applied. "
+                     "The answer's `status` is staged (`said` is Factotum's own sentence for it), changed or settled (the item changed "
+                     "meanwhile), or asking. When the answer's status is asking, the owner is being asked on the screen and aloud: say "
+                     "nothing more about it and do not call again. " + FACTOTUM_READS + " " + _rv.DATA,
     "review_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
                    "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. " + ORDER_LINE + " " + _rv.DATA,
     "review_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + ORDER_LINE + " " + _rv.DATA,
+    "review_more": "More about one Review item: why it is here, its text, its links, the mail or messages behind it, or all of these "
+                   "(`what`). The answer's `say` is that text, for you to answer the owner's question from; `from_others` names the "
+                   "parts other people wrote. " + FACTOTUM_READS + " " + _rv.DATA,
+    "review_next": "Move the Review cursor that the screen follows too. next leaves the item in front undecided (it comes round again at "
+                   "the end), back goes to the one before, repeat stays on it, to goes to the item a `ref` names, first_undecided, continue "
+                   "goes on after a pause, one_by_one takes a group's tasks one at a time. `from` is the ref of the item in the message "
+                   "(needed for next, back and one_by_one); when that item is no longer in front nothing moves. The answer's `item` is the "
+                   "item now in front. Move only when the owner asks to. " + FACTOTUM_READS + " " + _rv.DATA,
+    "review_status": "How the review stands: how many items are left and about how long, how many were passed over, what is staged "
+                     "(`say`, `counts`). With list=true, up to 30 items with their ref, a short name and their state, to find one the owner "
+                     "names. " + FACTOTUM_READS + " " + _rv.DATA,
 }
 
 
 def _aloud_listings() -> dict:
-    """review_decide, review_undo and review_edit as the aloud mode lists them: their own descriptions (ALOUD_DESC); review_decide's
-    schema holds only DECIDE_KEYS (no extras, no note, no `confirm`: only Python answers a question) and an exception no note;
-    review_undo's `ref` is required. The connector's and the skill's listing is the shared one."""
+    """review_decide, review_undo, review_edit, review_more, review_next and review_status as the aloud mode lists them: their own
+    descriptions (ALOUD_DESC); review_decide's schema holds only DECIDE_KEYS (no extras, no note, no `confirm`: only Python
+    answers a question) and an exception no note; review_undo's `ref` is required; the others keep the shared schema. The
+    connector's and the skill's listing is the shared one."""
     assert _rv.DESC["review_edit"].endswith(_rv.DATA) and DECIDE_CONFIRM_SENTENCE in _rv.DESC["review_decide"]
     out = {}
     for t in TOOLS:
@@ -1770,8 +1786,8 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
         raise ToolError(front_said)                              # a plain undo with no ref is the owner's own, by the matcher
     try:
         res = t["fn"](ctx, args)
-    except aloud_session.Dropped:
-        raise ToolError(ASSISTANT_SAID["moved_on"]) from None
+    except aloud_session.Dropped as d:
+        raise ToolError(ASSISTANT_SAID["after_asking" if d.why == "asking" else "moved_on"]) from None
     except NotFront:
         raise ToolError(front_said) from None
     if t["name"] == "review_decide" and isinstance(res, dict) and res.get("status") == "confirm":

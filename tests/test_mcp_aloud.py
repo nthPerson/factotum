@@ -118,7 +118,9 @@ def test_the_allowlist(a, tmp_path, cfg):
 
 
 def test_the_assistant_said_sentences():
-    assert set(M.ASSISTANT_SAID) == {"asking", "moved_on", "front_decide", "front_undo", "no_extras"}
+    assert set(M.ASSISTANT_SAID) == {"asking", "moved_on", "front_decide", "front_undo", "no_extras", "after_asking"}
+    assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
+                                                "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use review_edit for a due date or a reminder, before deciding; "
                                              "Pin and Long-term are the owner's own.")
     assert M.ASSISTANT_SAID["moved_on"] == "That item is no longer in front, so nothing was staged. Say nothing more about it."
@@ -247,8 +249,8 @@ def test_a_token_from_the_model_is_dropped(tmp_path, cfg):
     call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
     tok = a.setting(S.CONFIRM_KEY)["token"]                  # somehow seen by the model
     err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
-    assert not err and res["status"] == "asking"             # asked again; nothing staged on a token the model passed
-    assert a.entries() == [] and a.setting(S.CONFIRM_KEY)["token"] != tok and a.question()["token"] != tok
+    assert err and res == M.ASSISTANT_SAID["after_asking"]   # fix round 1 of task 7: nothing more this turn; nothing staged on its token
+    assert a.entries() == [] and a.question()["token"] == tok
     assert "confirm" not in a.question()["args"]
 
 
@@ -460,6 +462,46 @@ def test_question_args_hold_only_what_the_question_says():
     assert M._question_args({"ref": "t:6", "decision": "done", "day": "friday"}) == {"ref": "t:6", "decision": "done"}
 
 
+# --- task 7, fix round 1 (Ruling 17): once this turn asks, nothing more is written in it --------------------------
+
+@pytest.mark.parametrize("name, args", [
+    ("review_next", {"move": "next", "from": "t:6"}),
+    ("review_next", {"move": "to", "ref": "t:1"}),
+    ("review_edit", {"ref": "t:6", "changes": {"note": "the venue changed"}}),
+    ("review_decide", {"ref": "t:6", "decision": "keep"}),
+    ("review_undo", {"ref": "t:6"}),
+])
+def test_after_asking_nothing_more_is_staged_or_moved_this_turn(tmp_path, cfg, name, args):
+    a = _risky_world(tmp_path, cfg)
+    a.read_out("t:6")
+    seq, _, front = claude(a)
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    assert not err and res["status"] == "asking"
+    q, before = a.question(), a.entries()
+    err, res, _ = call(ctx, name, args)
+    assert err and res == M.ASSISTANT_SAID["after_asking"], (name, res)
+    assert cursor(a) == front and a.entries() == before and a.question() == q
+    assert not call(ctx, "review_status")[0] and not call(ctx, "review_more", {"ref": "t:6", "what": "why"})[0]      # reads are untouched
+
+
+def test_an_older_turns_question_does_not_hold_the_next_turn(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    a.read_out("t:6")
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    assert call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})[1]["status"] == "asking"
+    w = a.conn()
+    begin_write(w)
+    S.close_claude(w, a.sid, S.claude_turn(w, a.sid)["seq"])
+    w.commit()
+    w.close()
+    assert a.question() is not None                          # still standing on the row, for the older turn
+    claude(a)                                                # the next Claude turn
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:6", "changes": {"note": "the venue changed"}})
+    assert not err and res["status"] == "staged"
+
+
 # --- the aloud mode's own listing of review_decide, review_undo and review_edit (Rulings 9b, 14) ---------------------
 
 ALOUD_SENTENCE = "When the answer's status is asking, the owner is being asked on the screen and aloud: say nothing more about it and do not call again."
@@ -479,12 +521,18 @@ def test_the_aloud_listing_says_front_only(a, db, tmp_path, cfg):
         assert ORDER_LINE in d and "in front" in d and d.endswith(RM.DATA) and RM.speakable(d) is not None, k
         assert "last read out" not in d and "list=true" not in d and "without ref" not in d and "newest" not in d, k
     assert ALOUD_SENTENCE in dec["description"] and "member" in dec["description"]
+    for k in ("review_decide", "review_more", "review_next", "review_status"):     # task 7, fix round 1: nothing about what to say
+        d = mine[k]["description"]
+        assert M.FACTOTUM_READS in d and d.endswith(RM.DATA), k
+        for said in ("say the answer", "say its", "read its item", "come back to", "read `say`", "say it", "then read"):
+            assert said not in d, (k, said)
+        assert mine[k]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == k)["inputSchema"] or k == "review_decide", k
     assert mine["review_undo"]["inputSchema"]["required"] == ["ref"]
     assert mine["review_edit"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "review_edit")["inputSchema"]
     for src in ("connector", "skill"):
         ctx = M.Context(connect(db), cfg, writer=lambda: connect(db), source=src)
         theirs = by(ctx)
-        for k in ("review_decide", "review_undo"):
+        for k in ("review_decide", "review_undo", "review_more", "review_next", "review_status"):
             shared = {"description": RM.DESC[k], "inputSchema": {"type": "object", "properties": RM.PROPS[k][0], "required": RM.PROPS[k][1],
                                                                  "additionalProperties": False}}
             assert json.dumps({x: theirs[k][x] for x in ("description", "inputSchema")}, sort_keys=True) == json.dumps(shared, sort_keys=True), (src, k)

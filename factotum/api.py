@@ -2232,7 +2232,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         """The service stops: the assistant's process goes too (stdin closed, then the group; bounded, never raises)."""
         a = app.state.assistant
         if a is not None:
-            a.end("restart")
+            a.end("restart", final=True)              # the watchdog thread stops with it
     app.router.on_shutdown.append(_shutdown)
     app.state.push_transport = None              # tests set an httpx.MockTransport for the push services
     app.state.chat_busy = set()                  # threads with a turn in flight (they cannot be deleted meanwhile)

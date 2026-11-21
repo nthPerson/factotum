@@ -425,11 +425,24 @@ def close_claude(w: sqlite3.Connection, session_id: int, seq: int) -> None:
 
 def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None) -> None:
     """`guard` for the open Claude turn, inside a write another module began: Dropped("closed") when no Claude turn is open,
-    else `guard` with that turn's seq, presses and (when `front_bound`) front. Reads only."""
+    else `guard` with that turn's seq, presses and (when `front_bound`) front, then Dropped("asking") when a question was stored
+    for this very turn (a tool asked the owner: nothing more is staged or moved in it; Ruling 17). Reads only."""
     t = claude_turn(w, session_id)
     if t is None:
         raise Dropped("closed")
     guard(w, session_id, t["seq"], t["presses"], t["front"] if front_bound else None, seen_front=seen_front)
+    if _asked_this_turn(w, session_id, t["seq"]):
+        raise Dropped("asking")                       # Ruling 17: once this turn asked the owner, it writes nothing more
+
+
+def _asked_this_turn(w: sqlite3.Connection, session_id: int, seq: int) -> bool:
+    """The session row holds a question stored for the Claude turn `seq` (its `seq` is that turn's), whatever its age."""
+    r = w.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    try:
+        q = json.loads(r[0]) if r is not None and r[0] else None
+    except ValueError:
+        return False
+    return isinstance(q, dict) and q.get("seq") == seq
 
 
 ASK_KINDS = ("decide", "apply", "heard", "day")           # the kinds `turns.take` answers (turns.KINDS; a test holds the two equal)

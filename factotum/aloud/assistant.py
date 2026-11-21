@@ -36,7 +36,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .. import config as C, chat, prompts, review_mcp, review_pass, spoken, tray
+from .. import config as C, chat, dates, prompts, review_mcp, review_pass, spoken, tray
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
 from ..mcp_server import ASSISTANT_TOOLS
@@ -56,12 +56,26 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing was staged.",
-        "staged": "Staged: {parts}.", "more_on_card": "There's more on the card.",
+        "staged": "Staged: {parts}.", "more_on_card": "There's more on the card.", "a_number": "a number",
         "why_missing": "The claude program is not installed on this machine, so Review aloud takes only short answers.",
         "why_signed_out": "Claude is not signed in on this machine, so Review aloud takes only short answers."}
 UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # runner.unavailable_today's cause → its SAID sentence (GET /api/aloud)
+# A sentence that reads as a claim of a change (task 7, fix round 1, Ruling 18): dropped when nothing was staged this turn, and
+# "Nothing was staged." said once; said when something was (the server's read-back follows it).
 CLAIM_RE = re.compile(r"\bI(?:'ve| have)?\s+(?:now\s+)?(?:staged|changed|moved|set|updated|marked|added|renamed|put|dropped|kept|noted)\b")
+CLAIM_FIRST_RE = re.compile(r"^\W*(?:done|marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed)\b", re.I)
+CLAIM_PASSIVE_RE = re.compile(r"(?:\b(?:has|have)|'s|'ve)\s+been\s+(?:marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|"
+                              r"renamed|filed|staged)\b", re.I)
+CLAIM_PHRASE_RE = re.compile(r"\b(?:went ahead|taken care of|all set|live now|in place|is now|are now)\b", re.I)
+CLAIMS = (CLAIM_RE, CLAIM_FIRST_RE, CLAIM_PASSIVE_RE, CLAIM_PHRASE_RE)
+BARE_RE = re.compile(r"^\W*(?:done|kept|dropped)\W*$", re.I)       # Review's own option words alone: never said, staged or not
 APPLIED_RE = re.compile(r"\bapplied\b", re.I)
+_TASK_WORD = re.compile(r"\b(?:task\s?#?\s?|T-)[0-9]{1,9}\b", re.I)     # "Task 412", "task #412", "T-412" (speakable takes Task-412)
+_SLASH_DATE = re.compile(r"\b([0-9]{1,2})/([0-9]{1,2})(?:/([0-9]{4}|[0-9]{2}))?\b")   # 11/27/2026, 11/27: month first
+_DOT_DATE = re.compile(r"\b([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})\b")              # 27.11.2026: day first
+_PHONE = re.compile(r"(?<!\w)\+?\(?[0-9]{1,4}\)?(?:[ .-]\(?[0-9]{1,4}\)?){1,5}(?!\w)")
+UNKNOWN_TURN_USD = 0.05       # what a killed turn (no envelope, so no cost reported) is taken to have cost when the session's budget is summed:
+                              # a process's first turn, measured at $0.054 in task 7's paid check (2026-11-21; kept-open.md: $0.047)
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
 _MARK = ""              # a probe: does the text so far end a sentence?
 
@@ -74,24 +88,53 @@ def clean_sentence(s: str, today, *, staged: bool) -> str | None:
     (CLAIM_RE) when nothing was staged yet (the server says "Nothing was staged." once). Kept: through `speakable` (a
     markdown mark, a list bullet, a Task-N, an id, an address, a link, an ISO date said as a day), at most one clip long."""
     raw = spoken._MD_LINE.sub("", str(s if s is not None else "").strip())
-    plain = raw.translate(_APOSTROPHES)
-    if spoken.FORBIDDEN.search(plain) or APPLIED_RE.search(plain):
+    if _dropped_why(raw, staged) or BARE_RE.match(raw.translate(_APOSTROPHES)):
         return None
-    if not staged and CLAIM_RE.search(plain):
-        return None
-    out = review_mcp.speakable(raw, clipmod.MAX_CHARS, today)
+    out = review_mcp.speakable(_numbers(raw, today), clipmod.MAX_CHARS, today)
     if not out or not any(c.isalpha() for c in out) or spoken.FORBIDDEN.search(out) or APPLIED_RE.search(out):
         return None
+    if raw[:1].isupper() and out[:1].islower():
+        out = out[:1].upper() + out[1:]
     return out
 
 
+def _claims(plain: str) -> bool:
+    return any(r.search(plain) for r in CLAIMS)
+
+
 def _dropped_why(s: str, staged: bool) -> str | None:
+    """Why `clean_sentence` drops `s` in a way the server then answers: "applied" (it says `not_applied`), "claim" (nothing was
+    staged: it says `nothing_staged`); a forbidden word, or a bare option word with something staged, is dropped silently."""
     plain = str(s or "").translate(_APOSTROPHES)
+    if spoken.FORBIDDEN.search(plain):
+        return "forbidden"
     if APPLIED_RE.search(plain):
         return "applied"
-    if not staged and CLAIM_RE.search(plain):
+    if not staged and (_claims(plain) or BARE_RE.match(plain)):
         return "claim"
     return None
+
+
+def _day_words(y, m, d, today) -> str:
+    try:
+        return dates.say_day(date(int(y), int(m), int(d)).isoformat(), today) or ""
+    except (ValueError, TypeError):
+        return ""
+
+
+def _numbers(s: str, today) -> str:
+    """A task number in any written form as "another task", a date in digits (11/27/2026, 11/27, 27.11.2026, an ISO date) as
+    the day in words (removed when it is no date), a phone number (7 or more digits with separators) as "a number"."""
+    s = _TASK_WORD.sub(review_mcp.SAID["another_task"], s)
+    s = _SLASH_DATE.sub(lambda m: _day_words((int(m.group(3)) + (2000 if len(m.group(3)) == 2 else 0)) if m.group(3) else today.year,
+                                             m.group(1), m.group(2), today), s)
+    s = _DOT_DATE.sub(lambda m: _day_words(m.group(3), m.group(2), m.group(1), today), s)
+    s = spoken._ISO.sub(lambda m: dates.say_day(m.group(0), today) or "", s)
+
+    def phone(m):
+        t = m.group(0)
+        return SAID["a_number"] if sum(c.isdigit() for c in t) >= 7 and any(c in " .-()" for c in t.strip()) else t
+    return _PHONE.sub(phone, s)
 
 
 def _open_quote(line: str) -> int | None:
@@ -188,9 +231,14 @@ def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, w
     msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "state": _state(front), "item": item, "question": ask, "just_said": just,
            "since": since, "taps": taps,
            "today": {"date": today.isoformat(), "said": review_mcp.day_said(today, today), "time": review_mcp._local_now(cfg).strftime("%H:%M")}}
-    if (item and (item.get("from_others") or item.get("kind") == "card")) or (just and just["others"]):
+    if _item_others(item) or (just and just["others"]) or ask:      # a question may name a card, from a stranger's mail
         msg["data"] = review_mcp.DATA
     return prompts.json_breaks(json.dumps(msg, ensure_ascii=False))
+
+
+def _item_others(item) -> bool:
+    """The item on the wire carries words others wrote: its `from_others`, or a card (named by mail triage from a stranger's mail)."""
+    return bool(item) and (bool(item.get("from_others")) or item.get("kind") == "card")
 
 
 def head(cfg: dict | None = None) -> str:
@@ -259,6 +307,9 @@ class _Turn:
         self.more = False
         self.staged = False
         self.others = False                 # a tool result this turn carried others' words (`data` / `from_others`)
+        self.stale_q: dict | None = None    # a question this turn asked about an item no longer in front: cleared, never said
+        self.killed: str | None = None      # why this turn's process was killed under it: dropped | ended | replaced | no start
+        self.item_others = False            # the item in the message carries others' words: a reply about it may quote them
         self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
         self.dropped: set[str] = set()
         self.tools: list[dict] = []
@@ -308,7 +359,9 @@ class Assistant:
         return float(C.get(cfg, f"claude.budgets_usd.{KIND}", runner.BUDGETS_USD[KIND]))
 
     def _spent(self, conn, session_id: int) -> float:
-        r = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE kind = ? AND session = ?", (LOG_KIND, str(session_id))).fetchone()
+        r = conn.execute("SELECT COALESCE(SUM(CASE WHEN claude = 1 AND input_tokens IS NULL AND COALESCE(cost_usd, 0) = 0 THEN ? "
+                         "ELSE COALESCE(cost_usd, 0) END), 0) FROM runs WHERE kind = ? AND session = ?",
+                         (UNKNOWN_TURN_USD, LOG_KIND, str(session_id))).fetchone()
         return float(r[0] or 0)
 
     def why_not(self, conn, cfg: dict, session_id: int, today) -> str | None:
@@ -336,16 +389,22 @@ class Assistant:
             while len(slot) > REPLIES_KEPT:
                 slot.popitem(last=False)
             prev, self._running = self._running, t
-            if self._watch is None or not self._watch.is_alive():
+            if not self._stop.is_set() and (self._watch is None or not self._watch.is_alive()):
                 self._watch = threading.Thread(target=self._watch_loop, daemon=True, name="aloud-assistant-watch")
                 self._watch.start()
         t.thread = threading.Thread(target=self._run, args=(t, prev), daemon=True, name="aloud-assistant")
         t.thread.start()
         return r
 
-    def end(self, why: str, keep: int | None = None) -> None:
+    def end(self, why: str, keep: int | None = None, final: bool = False) -> None:
         """The process closed (stdin, then the group); a turn running on it is passed. `keep` (a start's new session): the
-        process and a turn of that session are left alone, so an end that runs late never takes the new session's. Never raises."""
+        process and a turn of that session are left alone, so an end that runs late never takes the new session's. `final` (the
+        app's shutdown): the watchdog stops too and no turn starts it again. Never raises."""
+        if final:
+            self._stop.set()
+            w = self._watch
+            if w is not None and w is not threading.current_thread():
+                w.join(2)
         try:
             with self._lock:
                 if keep is not None and self._proc_sid == keep:
@@ -353,6 +412,7 @@ class Assistant:
                 k, self._proc, self._proc_sid = self._proc, None, None
                 running = self._running
             if running is not None and running.sid != keep and running.thread is not None and running.thread.is_alive():
+                running.killed = running.killed or "ended"
                 running.reply._set(passed=True)
                 if k is not None:
                     k.kill()
@@ -374,6 +434,7 @@ class Assistant:
                     self._proc, self._proc_sid = None, None
                 running = self._running
             if running is not None and running.sid == session_id:
+                running.killed = running.killed or "dropped"
                 running.reply._set(passed=True, done=True)
             if k is not None:
                 k.kill()
@@ -489,6 +550,7 @@ class Assistant:
                         old = self._proc
                         self._proc, self._proc_sid = None, None
                     if old is not None:
+                        prev.killed = prev.killed or "replaced"
                         old.kill()
                     prev.thread.join(runner.KEPT_KILL_WAIT_S + 1)
             cfg = self.cfg_fn()
@@ -499,6 +561,7 @@ class Assistant:
                 text = None
                 if fail is None:
                     text = message(conn, cfg, t.today, session_id=t.sid, seq=t.seq, front=t.front, words=t.words, by=t.by)
+                    t.item_others = _item_others(json.loads(text).get("item"))
                     if first:
                         text = head(cfg) + "\n\n" + text
             finally:
@@ -509,7 +572,7 @@ class Assistant:
                 timer = None
                 if first:
                     k.aloud_prompted = True                 # the prompt rides on this process's first turn only
-                    timer = threading.Timer(self.start_timeout_s, lambda: (None if t.init_seen else k.kill()))
+                    timer = threading.Timer(self.start_timeout_s, lambda: (None if t.init_seen else (setattr(t, "killed", "no start"), k.kill())))
                     timer.daemon = True
                     timer.start()
                 deadline = float(C.get(cfg, f"claude.timeouts_s.{KIND}", runner.TIMEOUTS_S[KIND]))
@@ -585,6 +648,9 @@ class Assistant:
             return
         if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
             t.card.append(c)
+        if t.item_others and not t.others:                      # it may quote the item's words, tool call or not
+            t.others = True
+            t.reply._set(others=True)
         if t.asking:
             return                                               # the question Factotum puts to him comes next; nothing in front of it
         if t.full or t.n_spoken >= MAX_SPOKEN or t.chars + len(c) > SPOKEN_CHARS:
@@ -729,6 +795,9 @@ class Assistant:
             out.append(SAID[outcome])
             return out, None, False
         q = session.question(conn, t.sid)
+        if q and q.get("seq") == t.seq and q.get("front") and turns.front_seen(conn, cfg, t.today) != q["front"]:
+            t.stale_q = q                                        # Ruling 17 (b): its item is no longer in front: never said, cleared
+            return out, None, False
         if q and q.get("seq") == t.seq and q.get("ask"):
             ask = review_mcp.speakable(q["ask"], clipmod.MAX_CHARS, t.today)
             out.append(ask)
@@ -774,6 +843,16 @@ class Assistant:
                       "WHERE session_id = ? AND seq = ?",
                       (outcome if not t.reply.passed else "passed", ms if res is not None else None, t.first_ms, run_id,
                        res.cost_usd if res is not None else None, said or None, 1 if t.others else 0, t.sid, t.seq))
+            stale = getattr(t, "stale_q", None)
+            if stale is not None:
+                r = w.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+                try:
+                    now_q = json.loads(r[0]) if r is not None and r[0] else None
+                except ValueError:
+                    now_q = None
+                if isinstance(now_q, dict) and now_q.get("seq") == t.seq and now_q.get("token") == stale.get("token"):
+                    w.execute("UPDATE aloud_sessions SET question_json = NULL WHERE id = ?", (t.sid,))
+                session._drop_token(w, stale.get("token"))
             if mark and not t.reply.passed:
                 ct = session.claude_turn(w, t.sid)
                 if ct is not None and ct["seq"] == t.seq:
@@ -817,5 +896,10 @@ class Assistant:
             if fail in ("spent",):
                 return None
             return log_run(w, LOG_KIND, 0, ok=False, error=str(fail or "failed")[:300], session=str(t.sid), claude=False, summary=summary)
+        if not res.ok and (t.killed or res.timed_out):
+            # a killed turn reports no envelope: its cost is unknown (Usage shows +, `_spent` counts UNKNOWN_TURN_USD), never 0
+            why = f"killed: {t.killed}" if t.killed else f"timed out: {res.error or 'no result'}"
+            return log_run(w, LOG_KIND, int(res.ms), ok=False, error=why[:300], cost_usd=0.0, usage=runner.usage_of(None, k.model if k is not None else None),
+                           session=str(t.sid), claude=True, summary=summary)
         return log_run(w, LOG_KIND, int(res.ms), ok=bool(res.ok), error=None if res.ok else str(res.error or outcome)[:300], cost_usd=res.cost_usd,
                        usage=res.usage, session=str(t.sid), claude=True, summary=summary)
