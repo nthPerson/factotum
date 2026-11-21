@@ -1,9 +1,16 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from fastapi.testclient import TestClient
+
+from factotum import usage
+from factotum.api import create_app
 from factotum.claude import runner
 from factotum.claude.runner import Usage, usage_of
+from factotum.db import log_run
 from test_phase5 import FakeProc
 
 ENV = {"result": '{"ok": true}', "total_cost_usd": 0.0123, "duration_ms": 2100, "duration_api_ms": 1900, "num_turns": 3, "session_id": "s1",
@@ -301,3 +308,86 @@ def test_chat_check_logs_a_check_run_too(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.main(["chat-check"])
     assert [r["ok"] for r in _checks(c)] == [1, 0]
+
+
+# --- the summary and its route (task 1.4) ---------------------------------------------------------
+
+NOW = datetime(2026, 11, 20, 20, 0, tzinfo=timezone.utc)          # noon on Nov 20 in Los Angeles
+
+
+def _run(conn, kind, at, cost, tokens=(1, 2, 3, 4), ok=True, claude=None):
+    u = None if tokens is None else Usage("m", *tokens, 1, 100)
+    rid = log_run(conn, kind, 2000, ok=ok, cost_usd=cost, started_at=at, usage=u, claude=claude)
+    conn.commit()
+    return rid
+
+
+def test_summary_groups_by_feature_counts_only_claude_runs_and_sorts_by_cost(conn, cfg):
+    _run(conn, "mail-triage", "2026-11-20T18:00:00+00:00", 0.05)
+    _run(conn, "mail-triage", "2026-11-19T18:00:00+00:00", 0.04, ok=False)
+    _run(conn, "sync-file", "2026-11-18T18:00:00+00:00", 0.25)
+    _run(conn, "mail_triage", "2026-11-20T18:00:00+00:00", 0, tokens=None)       # the scheduler's wrapper row
+    s = usage.summary(conn, cfg, 7, NOW)
+    assert [(f["feature"], f["runs"], f["failed"], round(f["cost_usd"], 2)) for f in s["features"]] == [("Recordings", 1, 0, 0.25), ("Mail triage", 2, 1, 0.09)]
+    assert s["total"]["runs"] == 3 and s["total"]["input_tokens"] == 3 and s["today"] == {"runs": 1, "cost_usd": 0.05}
+    assert len(s["by_day"]) == 7 and s["by_day"][-1]["day"] == "2026-11-20" and s["by_day"][-1]["tokens"] == 10
+
+
+def test_a_run_late_in_the_owners_evening_counts_on_his_day(conn, cfg):
+    _run(conn, "chat-turn", "2026-11-20T07:30:00+00:00", 0.06)                   # 23:30 on Nov 19 in Los Angeles
+    s = usage.summary(conn, cfg, 7, NOW)
+    assert {d["day"]: d["runs"] for d in s["by_day"]}["2026-11-19"] == 1 and s["today"]["runs"] == 0
+
+
+def test_old_rows_without_tokens_are_counted_and_named_untracked(conn, cfg):
+    _run(conn, "chat-turn", "2026-11-18T18:00:00+00:00", 0.06, tokens=None, claude=True)
+    f = usage.summary(conn, cfg, 7, NOW)["features"][0]
+    assert f["runs"] == 1 and f["untracked"] == 1 and f["output_tokens"] == 0 and f["cost_usd"] == 0.06
+
+
+def test_the_window_and_the_days_argument(conn, cfg):
+    _run(conn, "ripple", "2026-11-01T18:00:00+00:00", 0.03)
+    assert usage.summary(conn, cfg, 7, NOW)["total"]["runs"] == 0 and usage.summary(conn, cfg, 30, NOW)["total"]["runs"] == 1
+    assert usage.summary(conn, cfg, 99, NOW)["days"] == 7
+
+
+def test_a_null_claude_flag_counts_only_with_a_cost_and_a_zero_flag_never(conn, cfg):
+    for cost in (0.05, 0):
+        conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, claude) VALUES ('ripple', '2026-11-20T18:00:00+00:00', 1000, ?, 1, NULL)", (cost,))
+    conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, claude) VALUES ('ripple', '2026-11-20T18:00:00+00:00', 1000, 0.5, 1, 0)")
+    conn.commit()
+    s = usage.summary(conn, cfg, 7, NOW)
+    assert s["total"]["runs"] == 1 and s["total"]["cost_usd"] == 0.05 and s["total"]["untracked"] == 1
+
+
+def test_a_naive_time_is_utc_and_an_unreadable_one_is_skipped_and_nulls_are_numbers(conn, cfg):
+    _run(conn, "filing", "2026-11-20T18:00:00", 0.04, tokens=None)
+    _run(conn, "filing", "not a time", 0.04)
+    conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, claude) VALUES ('filing', '2026-11-20T18:00:00+00:00', NULL, NULL, 1, 1)")
+    conn.commit()
+    s = usage.summary(conn, cfg, 7, NOW)
+    assert s["total"]["runs"] == 2 and s["total"]["seconds"] == 2.0
+    assert all(type(v) in (int, float) for v in s["total"].values()) and all(type(v) in (int, float) for f in s["features"] for k, v in f.items() if k != "feature")
+    assert usage.summary(conn, cfg, 7, NOW)["features"][0]["feature"] == "Filing"
+
+
+def test_a_kind_outside_the_table_is_its_own_feature(conn, cfg):
+    _run(conn, "brand-new", "2026-11-20T18:00:00+00:00", 0.01)
+    assert usage.summary(conn, cfg, 7, NOW)["features"][0]["feature"] == "brand-new"
+
+
+@pytest.fixture
+def client(cfg, tmp_path):
+    app = create_app(cfg, db_path=str(tmp_path / "api.db"))
+    return TestClient(app)
+
+
+def test_the_route_answers_the_summary_and_the_log_carries_tokens(client):
+    c = client.app.state.conn
+    log_run(c, "chat-turn", 1500, ok=True, cost_usd=0.07, usage=Usage("claude-x", 11, 22, 33, 44, 2, 900))
+    c.commit()
+    r = client.get("/api/usage", params={"days": 30})
+    assert r.status_code == 200 and set(r.json()) >= {"days", "features", "by_day", "total", "today", "complete_since"}
+    assert r.json()["days"] == 30 and r.json()["total"]["runs"] == 1 and r.json()["total"]["input_tokens"] == 11
+    first = client.get("/api/log").json()["runs"][0]
+    assert (first["model"], first["input_tokens"], first["output_tokens"], first["claude"]) == ("claude-x", 11, 22, 1)
