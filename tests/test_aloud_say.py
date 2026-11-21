@@ -21,6 +21,7 @@ from test_aloud_turns import D, world
 from factotum import api, review_mcp as RM, review_queue, speech, tray
 from factotum.aloud import clips as K, detector, session as S, turns as T
 from factotum.api import create_app
+from factotum.db import begin_write
 from factotum.speech import Heard
 
 from datetime import datetime
@@ -523,3 +524,42 @@ def test_the_detectors_notice_carries_the_licence_texts():
     assert vv.notice(vad, ort, banner) == text
     own = vv.notice(vad, ort, banner, vad_own="Its own words, kept as they are.\n")
     assert "ships its own licence file; verbatim:\n\nIts own words, kept as they are." in own and "standard ISC text" not in own
+
+
+# --- stage 4, task 1: stage 3's leftovers ----------------------------------------------------------------------------
+
+def test_overtaken_reads_committed_state(on):
+    """Ruling 28, item 5: a press another request has written on the shared connection and not committed (a refused Apply
+    rolls its press back) does not drop the turn before it is heard: the check reads committed state only."""
+    client, sid, p = on()
+    conn = client.app.state.conn
+    ear = client.app.state.ear
+    seen = {}
+
+    def touch():                                                 # runs after the turn's open committed, before the check
+        if "pressed" not in seen:
+            begin_write(conn)                                    # another request's own write, as a decide route takes it
+            S.pressed(conn)                                      # its press, not committed yet
+            seen["pressed"] = conn.in_transaction
+
+    def during(pcm):
+        conn.rollback()                                          # that request is refused: its press rolled back
+    assert client.post("/api/aloud/said", json={"session_id": sid, "key": "t:1"}).json() == {"said": True}
+    ear.touch, ear.during = touch, during
+    out = _say(client, sid, 1, "t:1", pcm=_pcm()).json()
+    assert seen["pressed"] is True and ear.calls != []
+    assert out["turn"]["how"] == "matched" and out["turn"]["what"] == "keep" and _decisions(client) == {1: "keep"}
+    assert _free(client)
+    _drain(client)
+
+
+def test_the_tail_keeps_its_end(on):
+    """Ruling 28, item 6: the server keeps the LAST SAY_TAIL_CAP characters of `tail`, so a long clip's echo is still caught."""
+    client, sid, p = on(ear=FakeEar(Heard("Drop.", -0.2, 300, 50)))
+    tail = "y" * 239 + " Done, keep, later, or drop?"
+    assert len(tail) > api.SAY_TAIL_CAP
+    body = {"session_id": sid, "seq": 1, "front": "t:1"}
+    assert api.say_body(dict(body, pcm=_pcm(), after_ms=300, tail=tail))["tail"] == tail[-api.SAY_TAIL_CAP:]
+    out = _say(client, sid, 1, "t:1", pcm=_pcm(), after_ms=300, tail=tail).json()
+    assert out["turn"]["how"] == "noise" and out["turn"]["what"] == "echo" and _decisions(client) == {}
+    _drain(client)

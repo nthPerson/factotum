@@ -683,8 +683,9 @@ def test_a_yes_for_the_suggested_answer_never_answers_a_hidden_risky_question(tm
 
 def test_a_question_named_by_another_seq_is_cleared(a):
     _, q = _apply_question(a)
-    out = a.turn(text="no", showing=q["seq"] + 5)
-    assert out["reply"] == ["Nothing is being asked right now."] and a.question() is None and decisions(a) == {1: "keep"}
+    out = a.turn(text="no", showing=q["seq"] + 5)                          # ruling 28, item 2: a no to a question gone is lapsed
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and out["reply"] == [T.SAID["lapsed"]]
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and decisions(a) == {1: "keep"}
 
 
 def test_noise_leaves_a_question_the_turn_does_not_name(a):
@@ -924,3 +925,58 @@ def test_no_write_start_in_review_mcp_but_begin():
                 if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "begin_write":
                     bad.append(fn.name)
     assert bad == [] and src.count("begin_write(") == 1
+
+
+# --- stage 4, task 1: stage 3's leftovers ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("by, words", [("typed", {"text": "yeah"}), ("voice", {"heard": Heard("Yeah.", -0.2, 300, 50)})])
+def test_yes_to_which_day_asks_again(a, by, words):
+    """Ruling 28, item 1: a spoken or typed yes to "Which day?" asks it again, as the tap does, and never takes the
+    suggested answer (the item's is Keep)."""
+    a.read_out("t:1")
+    asked = a.turn(text="later")
+    q = a.question()
+    assert q["kind"] == "day" and asked["question"]["seq"] == q["seq"]
+    out = a.turn(by=by, showing=q["seq"], **words)
+    assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == [RM.SAID["which_day"]]
+    assert out["question"] == {"seq": q["seq"], "ask": RM.SAID["which_day"], "kind": "day"}
+    assert a.question() == q and a.entries() == []
+    friday = a.turn(text="friday", showing=q["seq"])                        # the day still answers it
+    assert friday["what"] == "later" and {k: e for k, e, _ in a.entries()}["1"]["fields"]["snoozed_until"] == "2026-11-20"
+
+
+def test_a_yes_to_which_day_about_another_item_has_lapsed(a, cfg):
+    q = a.turn(text="later")["question"]
+    c = a.conn()
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)
+    c.commit()
+    c.close()
+    out = a.turn(text="yes", showing=q["seq"])
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and out["reply"] == [T.SAID["lapsed"]]
+    assert a.question() is None and a.entries() == []
+
+
+@pytest.mark.parametrize("words", ["yes", "yeah", "no", "never mind"])
+def test_a_yes_naming_a_gone_question_has_lapsed(a, words):
+    """Ruling 28, item 2: `showing` names a question the server no longer holds (a tap's lost answer, a counted press):
+    a yes or a no is lapsed, as a tap, never the item's suggested answer (Keep here)."""
+    a.read_out("t:1")
+    assert a.question() is None
+    out = a.turn(text=words, showing=99)
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and out["reply"] == [T.SAID["lapsed"]]
+    assert out["question"] is None and a.entries() == []
+
+
+def test_other_words_naming_a_gone_question_are_matched_as_before(a):
+    a.read_out("t:1")
+    out = a.turn(text="keep", showing=99)
+    assert out["how"] == "matched" and decisions(a) == {1: "keep"}
+    plain = a.turn(text="yes")                                              # no `showing`: stage 3's rule stands
+    assert plain["how"] == "matched" and plain["what"] == "rec" and decisions(a) == {1: "keep", 2: "keep"}
+
+
+def test_the_echo_compares_the_tails_end():
+    """Ruling 28, item 6: a tail longer than TAIL_CAP is compared on its last characters."""
+    tail = "x" * 240 + " Keep, later, or drop?"
+    assert len(tail) > T.TAIL_CAP
+    assert T._echoed("drop", 300, tail) is True

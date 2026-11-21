@@ -32,7 +32,7 @@ def _fn(name):
 
 def _controller():
     """`const aloud`, the ALOUD_* constants and every top-level `aloud…` function."""
-    consts = [m.group(0) for m in re.finditer(r"\n  const (?:aloud|ALOUD_\w+|SILENT_WAV) = .*", JS)]
+    consts = [m.group(0) for m in re.finditer(r"\n  const (?:aloud|ALOUD_\w+|SILENT_WAV|RV_SETTLE_MS|RV_FREE|rvSettles) = .*", JS)]
     assert any(c.startswith("\n  const aloud = ") for c in consts), "const aloud"
     names = sorted(set(re.findall(r"\n  (?:async )?function (aloud\w*)\(", JS)))
     return "\n".join(consts) + "\n" + "\n".join(_fn(n) for n in names)
@@ -1984,3 +1984,65 @@ const plays = audio.plays.length;
 await utter(); audio.onended(); await settle();
 console.log(JSON.stringify({ plays: audio.plays.slice(plays), key: aloud.key }));""")
     assert r["plays"][:2] == ["blob:mv", "blob:2a"] and r["key"] == "t:2"
+
+
+# --- stage 4, task 1: stage 3's leftovers ----------------------------------------------------------------------------
+
+def test_a_counted_press_clears_the_question_while_paused():
+    """Ruling 28, item 3: a press the server counts drops its question there in any session state, so a question kept
+    while paused is not drawn after Resume; a press it does not count, or a key typed in a box, keeps it."""
+    r = _run("""
+live(); aloud.state = 'paused';
+const asked = { seq: 3, ask: 'Apply one decision?', kind: 'apply' };
+const out = {};
+aloud.question = asked;
+aloudPress({ type: 'pointerdown', target: optEl('list') });
+out.list = aloud.question;
+aloudPress({ type: 'keydown', key: 'd', target: node(['textarea']) });
+out.typed = aloud.question;
+aloudPress({ type: 'pointerdown', target: optEl('done') });
+out.done = aloud.question; out.state = aloud.state;
+aloud.question = asked;
+aloudPress({ type: 'keydown', key: 'k', target: node(['body']) });
+out.key = aloud.question;
+for (const st of ['waiting', 'starting']) { aloud.state = st; aloud.question = asked; aloudPress({ type: 'pointerdown', target: optEl('keep') }); out[st] = aloud.question; }
+console.log(JSON.stringify(out));""")
+    assert r["list"] == r["typed"] == {"seq": 3, "ask": "Apply one decision?", "kind": "apply"}
+    assert r["done"] is None and r["state"] == "paused" and r["key"] is None
+    assert r["waiting"] is None and r["starting"] is None
+
+
+CARD_OPT = """
+// A press on a Review option inside the card in front (the settle guard holds these, rvSettles).
+const cardOpt = o => { const b = { dataset: { opt: o }, closest: s => s === '#panel' || s === '.review .card' ? {} : null };
+  return { closest: s => s === '[data-opt]' ? b : s === '#aloud' ? null : s.split(',').map(x => x.trim()).some(x => x === 'button' || x === '[data-opt]') ? {} : null }; };
+"""
+
+
+def test_a_press_the_settle_guard_drops_is_not_counted():
+    """Ruling 28, item 7: a press on the card that the settle guard drops (RV_SETTLE_MS after a new item came in front,
+    measured as the guard measures it) is not one the server counts, so the turn's answer and the question stay."""
+    r = _run(CARD_OPT + """
+const out = {};
+rp.drawnAt = Date.now();
+out.heldKeep = aloudCounts({ type: 'pointerdown', target: cardOpt('keep') });
+out.heldFree = aloudCounts({ type: 'pointerdown', target: cardOpt('next') });
+out.panelOnly = aloudCounts({ type: 'pointerdown', target: optEl('keep') });
+live(); aloud.state = 'asking'; aloud.question = { seq: 2, ask: 'Did you say done?', kind: 'heard' };
+aloudPress({ type: 'pointerdown', target: cardOpt('drop') });
+out.asking = { state: aloud.state, question: aloud.question };
+rp.drawnAt = Date.now() - RV_SETTLE_MS - 50;
+out.settled = aloudCounts({ type: 'pointerdown', target: cardOpt('keep') });
+aloudPress({ type: 'pointerdown', target: cardOpt('drop') });
+out.after = { state: aloud.state, question: aloud.question };
+console.log(JSON.stringify(out));""")
+    assert r["heldKeep"] is False and r["heldFree"] is True and r["panelOnly"] is True
+    assert r["asking"] == {"state": "asking", "question": {"seq": 2, "ask": "Did you say done?", "kind": "heard"}}
+    assert r["settled"] is True and r["after"] == {"state": "listening", "question": None}
+
+
+def test_the_count_mirrors_the_settle_guard():
+    # The same clock, constant and test as the guard on the card's options (wire()).
+    assert "rvSettles(b.dataset.opt, !!b.closest('.review .card')) && Date.now() - rp.drawnAt < RV_SETTLE_MS" in JS
+    counts = _fn("aloudCounts")
+    assert "rvSettles(" in counts and "Date.now() - rp.drawnAt < RV_SETTLE_MS" in counts and "'.review .card'" in counts

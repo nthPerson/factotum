@@ -28,6 +28,7 @@ HEARD_CAP = 300              # characters of what was heard, kept and shown
 SAID_CAP = 12                # words of what was heard, said back
 ECHO_GUARD_MS = 1500         # an utterance that began this soon after the app's last clip ended, and is that clip's last words, is its echo
 TAIL_CAP = 200               # characters of the last clip's text a say may carry (`tail`): compared, never matched, stored or said
+_YES_NO = matcher.YES | matcher.NO | matcher.NO_ASKED      # words that answer a question: a yes, a no, "leave them"
 SAY_LATE_S = 20              # a turn this long after its say arrived (monotonic) writes nothing: the page gave it up at 25 s
 
 
@@ -127,7 +128,7 @@ def _echoed(norm: str, after_ms, tail) -> bool:
     heard itself. `tail` is compared here only; it is never matched, stored or said."""
     if type(after_ms) is not int or after_ms >= ECHO_GUARD_MS or not isinstance(tail, str):
         return False
-    h, t = norm.split(), matcher.normalise(tail[:TAIL_CAP]).split()
+    h, t = norm.split(), matcher.normalise(tail[-TAIL_CAP:]).split()        # the clip's LAST words (ruling 28, item 6)
     return bool(h) and len(h) <= len(t) and t[-len(h):] == h
 
 
@@ -192,8 +193,9 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
     The pending question (A1, 2026-11-21): a spoken or typed turn answers the stored question only when it names it
     (`showing`, the seq of the question the page's bar draws); a stored question the turn does not name is cleared before
     the words are matched, which are then matched as with nothing asked. A tapped answer names it by `question_seq`, else
-    it has lapsed. Words that are nothing (empty, a filler, the app's own echo, a soft word with nothing asked) leave the
-    stored question as it is. `after_ms` (from the end of the app's last clip to the start of the speech) and `tail` (that
+    it has lapsed, and so has a yes or a no that names by `showing` a question the server no longer holds (ruling 28,
+    item 2; other words are matched as with nothing asked). Words that are nothing (empty, a filler, the app's own echo,
+    a soft word with nothing asked) leave the stored question as it is. `after_ms` (from the end of the app's last clip to the start of the speech) and `tail` (that
     clip's text) let a spoken turn be told from the app's own voice (`_echoed`). `t0` is `clock()` when the say arrived: a
     turn past SAY_LATE_S writes nothing (`Dropped("late")` inside the guard)."""
     if by not in session.BY:
@@ -345,6 +347,10 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
     out.pending = raw if isinstance(raw, dict) else None     # the question read now: its token goes when this turn clears it
     if raw is not None and q is None:
         out.question = None                                  # stored but not on the page's bar: cleared before the words are matched
+    if answer is None and showing is not None and q is None and norm in _YES_NO:
+        out.set("dropped", "lapsed")                         # the page's question is gone from the server (a counted press, a tap
+        out.reply = [SAID["lapsed"]]                         # whose answer was lost): a yes / no to it lapses, as a tap's
+        return
     e = review_pass.entry(reader, cfg, today, key) if key else None
     state = "checkpoint" if isinstance(front, str) and front.startswith("checkpoint:") else ("item" if key else (front or "none"))
     options = (e.get("spoken") or {}).get("options") if e else None
@@ -407,8 +413,9 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
 
 def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, key, front, e, scope, by, session_id) -> bool:
     """The answer to "Which day?" (a Later asked without one; ruling 24): a day `match.day` reads is a Later for that day on
-    the item it was asked about (a front that changed lapses it); a no leaves the item as it is; a tapped yes asks again.
-    False for anything else: the caller clears the question and matches the words as with nothing asked."""
+    the item it was asked about (a front that changed lapses it); a no leaves the item as it is; a yes, tapped, typed or
+    spoken, asks again (ruling 28, item 1: never the suggested answer). False for anything else: the caller clears the
+    question and matches the words as with nothing asked."""
     if answer is not None:
         if answer == "no":
             out.set("answered", "no")
@@ -422,12 +429,18 @@ def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, ke
     day = matcher.day(words, today)
     if day is None:
         m = matcher.match(words, options=None, state="item", question=True, today=today, now=review_mcp._local_now(cfg))
-        if m is None or m.kind != "no":
+        if m is None or m.kind not in ("yes", "no"):
             return False
     out.question = None
     if q.get("front") != front:
         out.set("dropped", "lapsed")
         out.reply = [SAID["lapsed"]]
+        return True
+    if day is None and m.kind == "yes":
+        out.set("asked", "again")                            # "yes" is not a day: the question again, as it stands
+        out.question = session.KEEP
+        out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": "day"}
+        out.reply = [q.get("ask")]
         return True
     if day is None:
         out.set("answered", "no")

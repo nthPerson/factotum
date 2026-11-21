@@ -394,7 +394,7 @@ def say_body(b: Any) -> dict:
     if after is not None:
         out["after_ms"] = after
     if tail is not None:
-        out["tail"] = tail[:SAY_TAIL_CAP]
+        out["tail"] = tail[-SAY_TAIL_CAP:]         # the clip's last words: an echo is its end
     pcm = b["pcm"]
     if not isinstance(pcm, str):
         raise ValueError(SAY_NOT_AUDIO)
@@ -1251,9 +1251,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     def _overtaken(session_id: int, seq: int, presses: int) -> str | None:
         """Before the ear is asked (a cheap read, no lock, no transaction): `newer` when a later turn was opened, `pressed`
-        when a press was counted since this turn opened, else None (the guard checks again inside every write)."""
+        when a press was counted since this turn opened, else None (the guard checks again inside every write). Read on a
+        connection of its own, opened and closed here: committed state only, never a press another request on the shared
+        connection has written and may still roll back (a refused Apply; ruling 28, item 5)."""
+        r = None
         try:
-            r = conn.execute("SELECT turn_seq, presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+            c = connect(db_file)
+            try:
+                r = c.execute("SELECT turn_seq, presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+            finally:
+                c.close()
         except Exception:                            # noqa: BLE001 - the guard decides later
             return None
         if r is None:
@@ -1312,10 +1319,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         yes / no, with the `question` it answers). The turn is opened on the session (one short write under commit_lock);
         a clip is heard by the listening model with no lock held and no transaction open; `turns.take` matches and acts on
         connections of its own. {turn: {seq, how, what, heard}, reply: [{id, part, text}] (for a tap `id` is null: the
-        sentences as words for the page's bar, no clip made, the voice untouched), question:
-        {seq, ask} | null, reread, pause, stop, applied, tray, pass}. 400 {detail} for a bad body or what keeps it from
-        listening; 409 as speak for a session that is not live; 503 when the listening model failed (the turn is
-        recorded failed); 500 {detail} when the turn could not be taken. Nothing of the clip is stored, logged or echoed."""
+        sentences as words for the page's bar, no clip made, the voice untouched), question: {seq, ask, kind} | null (kind
+        `day` is answered by a day, not by Yes / No), reread, pause, stop, applied, tray, pass}. 400 {detail} for a bad body
+        or what keeps it from listening; 409 as speak for a session that is not live; 503 when the listening model failed
+        (the turn is recorded failed); 500 {detail} when the turn could not be taken. Nothing of the clip is stored, logged or echoed."""
         t0 = aloud_turns.clock()                     # when the say arrived (monotonic): a turn past turns.SAY_LATE_S writes nothing
         try:
             s = say_body(body)

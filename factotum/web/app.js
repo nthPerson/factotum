@@ -2846,16 +2846,17 @@
   function aloudPress(e) {
     const st = aloud.state;
     if (st === 'waiting' || st === 'listening' || st === 'asking') aloudIdle();
-    if (st !== 'speaking' && st !== 'hearing' && st !== 'listening' && st !== 'asking') return;
     const t = e && e.target;
     if (!t || !t.closest || t.closest('#aloud')) return;
     if (e.type === 'keydown') {
       if (e.ctrlKey || e.metaKey || e.altKey || t.closest('input, select, textarea, [contenteditable]') || !ALOUD_KEYS.includes(e.key)) return;
     } else if (!t.closest(ALOUD_CONTROLS)) return;
-    // A question asked is let go by a press the server counts too (it drops the question then), also while it is being read;
-    // a tab, the tray's toggle, the list or a link keep it, with Yes and No (fix round 1).
+    // A question asked is let go by a press the server counts too (it drops the question then), in any state of the session:
+    // also while it is being read, and one kept while paused (ruling 28, item 3: Resume would draw it); a tab, the tray's
+    // toggle, the list or a link keep it, with Yes and No (fix round 1). The press's own redraw draws the bar.
     const counted = aloudCounts(e);
     if (counted) aloud.question = null;
+    if (st !== 'speaking' && st !== 'hearing' && st !== 'listening' && st !== 'asking') return;
     if (st === 'speaking') {
       if (aloud.key && aloud.keyRead === aloud.key) aloudSaid(aloud.key);      // one of its own clips was heard, not only a reply before it
       aloudHush();
@@ -2866,12 +2867,18 @@
     if (st === 'asking' && counted) { aloud.state = 'listening'; aloudBar(); }
   }
   // The press is one the server counts: one of Review's decision or move keys, a Review option in the panel that is not only
-  // drawn (the list, the reading line, Later's menu, a date picker, a reload), or the tray's Apply.
+  // drawn (the list, the reading line, Later's menu, a date picker, a reload) and that the settle guard lets through, or the
+  // tray's Apply. The settle guard's test is wire()'s own, on its clock (ruling 28, item 7): a press it drops reaches no
+  // route, so the turn's answer and the question stay.
   function aloudCounts(e) {
     const t = e && e.target;
     if (e.type === 'keydown' && ALOUD_PRESS_KEYS.includes(e.key)) return true;
     const b = t && t.closest && t.closest('[data-opt]');
-    if (b) return !!(b.closest && b.closest('#panel')) && !ALOUD_NOT_PRESS.test(String((b.dataset || {}).opt || ''));
+    if (b) {
+      const opt = String((b.dataset || {}).opt || '');
+      if (!(b.closest && b.closest('#panel')) || ALOUD_NOT_PRESS.test(opt)) return false;
+      return !(rvSettles(opt, !!b.closest('.review .card')) && Date.now() - rp.drawnAt < RV_SETTLE_MS);
+    }
     return !!(t && t.closest && t.closest('#tray-apply, #tray-apply-sel'));
   }
   // The say on its way is let go: aborted, its bound cleared; its answer or failure is never this page's.
