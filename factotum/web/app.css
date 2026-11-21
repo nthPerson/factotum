@@ -694,6 +694,7 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
   .utable td[data-l]::after { content: " " attr(data-l); }
   .utable td[data-l=""]::after { content: none; }
   .utable.usess td:nth-child(2) { flex: 1 0 100%; }
+  .utable.usess .unrun { display: none; }      /* said after "sentences" by its data-l instead */
   .utable td.nofail { display: none; }
 }
 /* table.runs, never .runs: the Log's container in the Runs view is .log.runs too, and the table's min-width made a phone page scroll sideways */
@@ -1248,6 +1249,8 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .aloud #aloud-typed { display: flex; padding-bottom: 8px; max-width: 720px; }
 .aloud .ab[aria-expanded="true"] { background: var(--surface-2); color: var(--accent); }      /* Type, while its row is open */
 .aloud #aloud-typed[hidden] { display: none; }
+.aloud #aloud-hint { font-size: 13px; color: var(--muted); padding-bottom: 8px; }
+.aloud #aloud-hint[hidden] { display: none; }
 .aloud #aloud-type { flex: 1; min-width: 0; font: inherit; font-size: 16px; min-height: 40px; padding: 6px 10px;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--fg); }
 .review .rvtop .aloud-go { border-color: var(--accent); color: var(--accent); white-space: nowrap; }

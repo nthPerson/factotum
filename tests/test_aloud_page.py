@@ -577,7 +577,9 @@ def test_the_clip_text_is_not_announced_and_the_silence_is_ten_milliseconds():
     import base64
     import io
     import wave
-    assert '<div class="aloud" id="aloud" hidden>' in HTML and not re.search(r'<[^>!]*role="status"', HTML)      # C7: on the state word, not the bar
+    # C7: on the state word, not the bar; the one static live region is the page's own "Wait for the reply." under the box (B9)
+    hint = '<div class="ahint" id="aloud-hint" role="status" hidden></div>'
+    assert '<div class="aloud" id="aloud" hidden>' in HTML and hint in HTML and not re.search(r'<[^>!]*role="status"', HTML.replace(hint, ''))
     r = _run("""
 live(); aloud.state = 'speaking'; aloud.last = 'Send the files.';
 console.log(JSON.stringify({ bar: aloudBarHtml() }));""")
@@ -973,7 +975,8 @@ def test_the_hooks_are_still_the_two():
 
 def test_the_typed_box_waits_outside_the_redrawn_bar():
     assert '<div class="aloud" id="aloud" hidden><div id="aloud-row"></div><form id="aloud-typed" hidden>' in HTML
-    assert '<input id="aloud-type" autocomplete="off" enterkeyhint="send" maxlength="300" placeholder="Type an answer: keep, done, later friday…" aria-label="Type an answer"></form></div>' in HTML
+    assert ('<input id="aloud-type" autocomplete="off" enterkeyhint="send" maxlength="300" placeholder="Type an answer: keep, done, later friday…" '
+            'aria-label="Type an answer"></form><div class="ahint" id="aloud-hint" role="status" hidden></div></div>') in HTML
     b = _fn("aloudBar")
     assert "getElementById('aloud-row')" in b and "row.innerHTML = html" in b
     assert "aloud-type" in _fn("aloudUtterance")      # an utterance while the typed box has focus is not sent
@@ -2102,8 +2105,9 @@ console.log(JSON.stringify(out));""")
     assert r["blips"] == [{"hz": 660, "s": 0.12, "gain": 0.08}]
     assert r["plays1"] == ["blob:r1"] and r["state2"] == "speaking" and "Her mail says Friday." in r["bar2"]
     assert r["poll2"]["after"] == "2"
-    assert r["plays2"] == ["blob:r1", "blob:r2"] and r["state3"] == "thinking"
-    assert "Searching mail" in r["bar3"] and "One moment…" in r["bar3"] and r["poll3"]["after"] == "2"
+    # B9: between two sentences of one reply the bar stays Answering (no flip to One moment…); the tool at work is shown
+    assert r["plays2"] == ["blob:r1", "blob:r2"] and r["state3"] == "speaking"
+    assert "Searching mail" in r["bar3"] and "Answering" in r["bar3"] and "One moment…" not in r["bar3"] and r["poll3"]["after"] == "2"
     assert r["state"] == "listening" and r["tray"] == [{"rev": 5, "entries": []}] and r["pass"] >= 1
     assert r["reloaded"] == ["review:1"] and r["turnEnd"] == 0 and r["claude"] is None
     assert r["polls"] == 3 and r["vad"] is True
@@ -2257,8 +2261,8 @@ ALOUD_EAR.pollMs = 25000; ALOUD_EAR.claudeMs = 150;
 replyAnswer = path => new Promise(res => setTimeout(() => res(R()), 20));
 await sleep(ALOUD_EAR.echoTailMs + 40); await utter(); await sleep(250);
 out.long = { state: aloud.state, bar: aloudBarHtml(), claude: aloud.claude };
-// A typed sentence that gets no answer: the stage-3 "did not reach" sentence.
-ALOUD_EAR.claudeMs = 75000;
+// A typed sentence that gets no answer: the page's own sentence about the request (B9).
+ALOUD_EAR.claudeMs = 95000;
 replyAnswer = path => { const e = new Error('Failed to fetch'); e.network = true; throw e; };
 draft.aloudType = 'can you look something up'; await aloudTypedSend(); await settle();
 out.typed = { state: aloud.state, bar: aloudBarHtml() };
@@ -2268,12 +2272,12 @@ await sleep(ALOUD_EAR.echoTailMs + 40); await utter();
 out.lost = { state: aloud.state, lost: aloud.lost };
 console.log(JSON.stringify(out));""")
     f = r["failed"]
-    assert f["state"] == "listening" and "Could not hear that: no answer from Factotum." in f["bar"]
+    assert f["state"] == "listening" and "No reply came in time." in f["bar"] and "Could not hear" not in f["bar"]      # B9
     assert f["polls"] >= 1 and f["rereads"] >= 1 and f["claude"] is None and f["turn"] == 0
     assert r["slow"]["state"] == "listening" and r["slow"]["aborted"] is True and r["slow"]["polls"] >= 2
     assert r["slowLate"] == 0
-    assert r["long"]["state"] == "listening" and "no answer from Factotum." in r["long"]["bar"] and r["long"]["claude"] is None
-    assert "That did not reach Factotum: no answer from Factotum." in r["typed"]["bar"]
+    assert r["long"]["state"] == "listening" and "No reply came in time." in r["long"]["bar"] and r["long"]["claude"] is None
+    assert "No reply came in time." in r["typed"]["bar"] and "did not reach" not in r["typed"]["bar"]
     assert r["lost"] == {"state": "off", "lost": "Review aloud moved to iPhone"}
 
 
@@ -2432,7 +2436,7 @@ console.log(JSON.stringify(out));""")
     assert r == {"aborted": True, "claude": None, "replyReq": None, "replyT": None, "claudeT": None, "endSaid": None,
                  "late": {"plays": 0, "trays": 0}}
     ear = re.search(r"\n  const ALOUD_EAR = \{.*\};", JS).group(0)
-    assert "pollMs: 25000" in ear and "claudeMs: 75000" in ear
+    assert "pollMs: 25000" in ear and "claudeMs: 95000" in ear              # A8: a 30 s start plus a 60 s turn
     assert "thinking: 'One moment…'" in re.search(r"\n  const ALOUD_WORD = \{.*\};", JS).group(0)
 
 
@@ -2481,3 +2485,133 @@ console.log(JSON.stringify({
     assert '<span class="chip aloud-via">Said aloud</span>' in r["user"] and "what did her &lt;mail&gt; say" in r["user"]
     assert '<span class="chip aloud-via">Said aloud</span>' in r["ai"]
     assert "Said aloud" not in r["typed"]
+
+
+# --- the whole-stage fix pass (2026-11-21): released (A8), the clips at once (B6), the bar's words (B9), the card again (B10) --
+
+NOISE_SAY = """
+const noise = body => ({ turn: { seq: body.seq, how: 'noise', what: null, heard: null }, reply: [], question: null, reread: false, pause: false,
+  stop: false, applied: null, tray: null, pass: undefined, claude: null });
+"""
+
+
+def test_a_reply_let_go_rides_on_the_next_say_as_released():
+    """A8 (Ruling 29): after an uncounted press, a pause, a failed poll or the page's own bound the next say names the reply
+    (`released`) so the server lets it go; after a counted press it does not (the server passed it already)."""
+    r = _run(DEFER + LISTEN + CLAUDE + NOISE_SAY + """
+await listening('t:1');
+const out = {};
+const next = async () => { await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = noise; await utter(); return says().slice(-1)[0]; };
+// an uncounted press (the list)
+sayAnswer = handed; await utter();
+const s1 = says().slice(-1)[0].seq;
+aloudPress({ type: 'pointerdown', target: optEl('list') }); await settle();
+out.held = aloud.released === s1;
+let b = await next(); out.uncounted = b.released === s1; out.cleared = aloud.released;
+// a failed poll
+replyAnswer = path => { const e = new Error(500); e.status = 500; throw e; };
+await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = handed; await utter();
+const s2 = says().slice(-1)[0].seq;
+b = await next(); out.failed = b.released === s2;
+// the page's own bound on the whole turn
+replyAnswer = path => new Promise(res => setTimeout(() => res(R()), 20)); ALOUD_EAR.claudeMs = 120;
+await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = handed; await utter(); await sleep(200);
+const s3 = says().filter(x => x.text == null).slice(-1)[0].seq;
+b = await next(); out.bound = b.released === s3;
+// a counted press: nothing rides on the next say
+ALOUD_EAR.claudeMs = 95000; replyAnswer = path => later('/api/aloud/reply');
+await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = handed; await utter();
+aloudPress({ type: 'pointerdown', target: optEl('next') }); await settle();
+b = await next(); out.counted = 'released' in b;
+// a pause
+await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = handed; await utter();
+const s5 = says().slice(-1)[0].seq;
+aloudPause('pause'); out.paused = aloud.released === s5;
+aloudEnd(); out.ended = aloud.released;
+console.log(JSON.stringify(out));""")
+    assert r == {"held": True, "uncounted": True, "cleared": None, "failed": True, "bound": True, "counted": False, "paused": True, "ended": None}
+
+
+def test_each_reply_sentences_clip_is_fetched_as_soon_as_it_comes():
+    """B6: the third sentence's clip is fetched when the poll brings it, not when the one before it ends."""
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+sayAnswer = handed; await utter();
+const f0 = fetches.length;
+await reply(0, R({ sentences: [S('r1', 'One.'), S('r2', 'Two.'), S('r3', 'Three.')] }));
+console.log(JSON.stringify({ fetched: fetches.slice(f0).map(f => f.path.split('/').pop()), plays: audio.plays.slice(-1) }));""")
+    assert set(r["fetched"]) >= {"r1", "r2", "r3"} and r["plays"] == ["blob:r1"]
+
+
+def test_the_bars_words_during_a_reply():
+    """B9: Claude's reply said is Answering (the item's own reading stays Reading); a typed Enter held meanwhile says "Wait for
+    the reply." under the box, once; on a phone what was heard comes first in the thinking line."""
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+const reading = aloudBarHtml();
+const hint = { hidden: true, textContent: '' };
+const get = document.getElementById; document.getElementById = id => id === 'aloud-hint' ? hint : get(id);
+globalThis.PHONE = () => true;
+sayAnswer = handed; await utter();
+await reply(0, R({ status: 'Searching mail' }));
+const out = { phone: aloudThinkingText() };
+globalThis.PHONE = () => false;
+out.desk = aloudThinkingText();
+aloud.typeOpen = true; draft.aloudType = 'and the other one'; typedBox.value = draft.aloudType;
+await aloudTypedSend(); aloudBar();
+out.hint = { hidden: hint.hidden, text: hint.textContent, sent: says().length };
+await reply(1, R({ sentences: [S('r1', 'One.')] }));
+out.answering = aloudBarHtml().includes('>Answering<') && !aloudBarHtml().includes('>Reading<');
+await reply(2, R({ done: true, tray: { rev: 2, entries: [] }, pass: item('t:1') }));
+audio.onended(); await settle(); aloudBar();
+out.after = { hint: hint.hidden, wait: aloud.waitHint };
+out.reading = reading.includes('>Reading<') || reading.includes('>Listening…<');
+console.log(JSON.stringify(out));""")
+    assert r["phone"] == "Heard “what did her <mail> say” · Searching mail" and r["desk"] == "Searching mail · Heard “what did her <mail> say”"
+    assert r["hint"] == {"hidden": False, "text": "Wait for the reply.", "sent": 1}
+    assert r["answering"] is True and r["after"] == {"hint": True, "wait": False} and r["reading"] is True
+    assert "answering: 'Answering'" in re.search(r"\n  const ALOUD_WORD = \{.*\};", JS).group(0)
+    assert "wait: 'Wait for the reply.'" in re.search(r"\n  const ALOUD_TYPED = \{.*\};", JS).group(0)
+    assert re.search(r"\n  const ALOUD_REPLY = \{ late: 'No reply came in time.' \};", JS)
+
+
+def test_a_pass_another_device_applied_while_a_reply_is_said_is_finished_here():
+    """B9 (page M8): the follow draws the finished screen while the reply is said; when the reply ends the finished sentence is
+    said and the session stops, as after this page's own Apply."""
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+answer = (path, body) => path.startsWith('/api/aloud/reply') ? replyAnswer(path) : path === '/api/aloud/speak' && body.say === 'finished'
+  ? { key: null, clips: [{ id: 'f1', part: 'said', text: 'Everything is applied. Review aloud has stopped.' }] } : routes(path, body);
+sayAnswer = handed; await utter();
+await reply(0, R({ sentences: [S('r1', 'One.')], done: true, tray: { rev: 2, entries: [] }, pass: item('t:1') }));
+rp.view = null; rp.finished = { why: 'applied', left: 0 }; rp.drawn = 'finished'; aloudFront('finished'); await settle();
+const out = { during: audio.plays.slice(-1) };
+audio.onended(); await settle();
+out.fin = { speaks: speaks().filter(c => c.body.say === 'finished').length, plays: audio.plays.slice(-1) };
+audio.onended(); await settle();
+out.state = aloud.state;
+console.log(JSON.stringify(out));""")
+    assert r == {"during": ["blob:r1"], "fin": {"speaks": 1, "plays": ["blob:f1"]}, "state": "off"}
+
+
+def test_a_sessions_end_clears_every_field_of_a_reply():
+    r = _run("""
+live(); aloud.discard = true; aloud.chain = null; aloud.released = 4; aloud.waitHint = true; aloud.placeAfter = { seq: 4, front: 't:1', left: 2 };
+aloudEnd();
+console.log(JSON.stringify({ discard: aloud.discard, chain: aloud.chain instanceof Promise, released: aloud.released, wait: aloud.waitHint, place: aloud.placeAfter }));""")
+    assert r == {"discard": False, "chain": True, "released": None, "wait": False, "place": None}
+
+
+def test_the_cards_conversation_is_read_again_after_an_uncounted_press():
+    """B10: a reply let go by an uncounted press: the card's conversation is read again once the server's turn has ended, on the
+    next say's answer (here) or the follow (`/api/review/pass/now`'s `aloud_claude`)."""
+    r = _run(DEFER + LISTEN + CLAUDE + NOISE_SAY + """
+await listening('t:1');
+sayAnswer = handed; await utter();
+aloudPress({ type: 'pointerdown', target: optEl('list') }); await settle();
+const before = reloaded.slice();
+await sleep(ALOUD_EAR.echoTailMs + 40); sayAnswer = noise; await utter();
+console.log(JSON.stringify({ before, after: reloaded.slice(), place: aloud.placeAfter && aloud.placeAfter.left }));""")
+    assert r["before"] == [] and r["after"] == ["review:1"] and r["place"] == 1
+    f = _fn("followCheck")
+    assert "aloud.placeAfter" in f and "n.aloud_claude" in f and "aloudPlaceReload(pa.front)" in f

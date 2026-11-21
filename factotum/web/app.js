@@ -62,22 +62,28 @@
   // final come, the final's question held until its clips have been said); `turn` stays its seq until its reply has been said. `replyReq` the poll on its way
   // ({seq, after, ac}: its answer counts only while it is still this one, as sayReq's); `replyT` that poll's bound (pollMs);
   // `claudeT` the whole turn's bound (claudeMs); `endSaid` the pass whose ending was said. All let go by aloudEnd.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null };
+  // The whole-stage fix pass (2026-11-21): `released` the seq of a Claude reply this page let go for any reason but a press the
+  // server counts (an uncounted tap, a pause, a failed or late poll): the next say carries it and the server drops that turn
+  // (A8); `waitHint` a typed Enter held while a reply is made or said (B9: "Wait for the reply." under the box, once);
+  // `placeAfter` {seq, front, left} the card whose conversation is read again once the server's turn has ended (B10).
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
   const ALOUD_CONTROLS = 'button, a, input, select, textarea, label, [data-opt]';
   const ALOUD_KEYS = ['ArrowRight', 'ArrowLeft', '[', ']', 'd', 'k', 's', 'x', 't', 'l', 'a', 'Enter', ' '];
-  const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', waiting: 'Your turn', paused: 'Paused', listening: 'Listening…', hearing: 'One moment', asking: 'Yes or no?', thinking: 'One moment…' };
+  const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', answering: 'Answering', waiting: 'Your turn', paused: 'Paused', listening: 'Listening…', hearing: 'One moment', asking: 'Yes or no?', thinking: 'One moment…' };
   // The detector's pauses and thresholds, the one place they live (stage 5 tunes them): minSpeechMs, preSpeechPadMs, redemptionMs and the two thresholds go to the detector as they are (32 ms frames); a short answer (under shortSpeechMs of speech) ends after shortEndMs of quiet, any utterance at maxUtteranceMs; listening starts echoTailMs after the last clip; a pause (hidden or not) of hiddenCloseMs lets the microphone go; a turn with no answer in sayTimeoutMs is given up; one detector call is bounded by vadCallMs; one poll of a sentence's reply by pollMs (above the server's 10 s wait), the whole Claude turn by claudeMs (all timers: monotonic).
-  const ALOUD_EAR = { minSpeechMs: 128, preSpeechPadMs: 320, redemptionMs: 1100, positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, shortSpeechMs: 1500, shortEndMs: 500, maxUtteranceMs: 30000, echoTailMs: 400, hiddenCloseMs: 60000, sayTimeoutMs: 25000, vadCallMs: 5000, pollMs: 25000, claudeMs: 75000 };
+  const ALOUD_EAR = { minSpeechMs: 128, preSpeechPadMs: 320, redemptionMs: 1100, positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, shortSpeechMs: 1500, shortEndMs: 500, maxUtteranceMs: 30000, echoTailMs: 400, hiddenCloseMs: 60000, sayTimeoutMs: 25000, vadCallMs: 5000, pollMs: 25000, claudeMs: 95000 };
   // The detector's five files (aloud.detector), fetched only when a start listens: from this versioned folder, never /static/.
   const ALOUD_VAD = '/vendor/vad/0.0.31/';
   // What the bar says, once, when this page cannot listen: Review aloud then reads, and answers are tapped.
   const ALOUD_MIC = { refused: 'The microphone was refused: answer by tapping or typing.', missing: 'No microphone here: answer by tapping or typing.', failed: 'Listening could not start: the detector did not load.', lost: 'The microphone stopped: tap Resume to listen again.' };
   const ALOUD_MUTE_MS = 2000;        // a microphone track muted this long is lost (a call, another app taking the audio)
   // What the bar says when a typed line cannot go now (paused or starting: Resume is a tap, so the answer waits in the box).
-  const ALOUD_TYPED = { paused: 'Paused: tap Resume, then send your answer.' };
+  const ALOUD_TYPED = { paused: 'Paused: tap Resume, then send your answer.', wait: 'Wait for the reply.' };
+  // A sentence's reply that did not come (a poll that failed or ran past its bound, the whole turn past claudeMs; B9).
+  const ALOUD_REPLY = { late: 'No reply came in time.' };
   // A tap or a typed line that did not reach the server (fix round 1): "Could not hear that" is for a spoken turn only.
   const ALOUD_REACH = { tap: 'That did not reach Factotum. Tap again.', typed: 'That did not reach Factotum: ' };
   // A press the server counts (aloud.session.pressed: /api/review/decide, the pass's move and group routes, /api/tray/apply)
@@ -2357,6 +2363,10 @@
       const mine = aloud.session;      // Review aloud: the session this page read with when it asked
       let n; try { n = await api('/api/review/pass/now'); } catch (_) { return; }
       if (mine && aloud.session === mine && (!n.aloud || n.aloud.id !== mine.id)) aloudLost(n.aloud, 'elsewhere');      // taken over, or ended by the server
+      // B10: a reply let go by an uncounted press: its card's conversation is read again once the server's turn has ended
+      // (twice: the exchange is written as the turn closes), here or on the next say's answer.
+      const pa = aloud.placeAfter;
+      if (pa && !(n.aloud_claude && n.aloud_claude.seq === pa.seq)) { pa.left -= 1; if (pa.left <= 0 && aloud.placeAfter === pa) aloud.placeAfter = null; aloudPlaceReload(pa.front); }
       if (typing) return;      // the lists are not read or redrawn under the text being typed
       // A new Review's day under a pass begun yesterday (midnight while following; review 2026-11-20): read it, and the GET
       // finds no pass of today, so this one is let go and the next draw begins today's.
@@ -2810,6 +2820,7 @@
     aloud.mic = ''; aloud.turn = 0; aloud.heard = ''; aloud.note = ''; aloud.noteSeen = false; aloud.noteFull = null; aloud.question = null; aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0;
     aloud.endAt = null; aloud.tail = ''; aloud.uttAt = null;      // no clip of this session has played; muteT went with aloudMicClose
     aloud.endSaid = null;      // the poll, its bounds and the Claude turn went with aloudLetGo
+    aloud.discard = false; aloud.chain = Promise.resolve(); aloud.released = null; aloud.waitHint = false; aloud.placeAfter = null;
     for (const p of aloud.blobs.values()) p.then(u => URL.revokeObjectURL(u), () => {});
     aloud.blobs.clear();
   }
@@ -2831,6 +2842,7 @@
     const isItem = typeof key === 'string' && /^[tsg]:/.test(key);
     if (isItem && (!cur || cur.key !== key || cur.spoken)) return aloudSpeak(key);
     if (key === 'end' || key === 'empty') return aloudSpeak(null, 'end');
+    if (key === 'finished' && rp.finished && rp.finished.why === 'applied') return aloudFinish();      // B9: an Apply elsewhere ended it
     aloudHush();
   }
   // The pass the ending belongs to: the View's id, else the screen's name (nothing to review has no pass).
@@ -2879,7 +2891,11 @@
     // stopped, nothing more of it said, its question never drawn). A counted press's answer brings the next item, which is
     // read; after any other the tray and the pass are read again (the server's turn was not passed and may still stage) and
     // it listens: he is doing what he tapped. The bar's own buttons never reach here.
-    if (aloud.claude) { aloudLetGo(); aloud.turn = 0; aloudHush(); if (!counted) aloudReread(); return; }
+    if (aloud.claude) {
+      const c = aloud.claude;
+      if (!counted) aloudReleased(c, true);      // the server's turn was not passed: the next say lets it go there (A8)
+      aloudLetGo(); aloud.turn = 0; aloudHush(); if (!counted) aloudReread(); return;
+    }
     if (st === 'speaking') {
       if (aloud.key && aloud.keyRead === aloud.key) aloudSaid(aloud.key);      // one of its own clips was heard, not only a reply before it
       aloudHush();
@@ -2912,12 +2928,25 @@
     if (req && req.ac) { try { req.ac.abort(); } catch (_) {} }
     aloudReplyGo();
   }
+  // A Claude reply let go for any reason but a press the server counts (A8): its seq rides on the next say (`released`), and
+  // with `place` (an uncounted press) the card's conversation is read again once the server's turn has ended (B10). Not after
+  // the reply's final came: the server's turn has ended by then.
+  function aloudReleased(c, place) {
+    if (!c || c.done) return;
+    aloud.released = c.seq;
+    if (place && /^[ts]:\d+$/.test(String(c.front || ''))) aloud.placeAfter = { seq: c.seq, front: c.front, left: 2 };
+  }
+  // The card's conversation of `front` read again (after the press that let its reply go, once the turn has ended).
+  function aloudPlaceReload(front) {
+    const m = /^([ts]):(\d+)$/.exec(String(front || ''));
+    if (m) afterPress('aloud-place', () => loadPlace(placeOf(m[1] === 't' ? 'review' : 'suggestion', +m[2])));
+  }
   // A sentence's reply let go: the poll aborted (its late answer is never this page's), both bounds cleared, the turn forgotten.
   // The caller says what comes next (aloud.turn, the voice, listening).
   function aloudReplyGo() {
     const req = aloud.replyReq; aloud.replyReq = null;
     clearTimeout(aloud.replyT); aloud.replyT = null; clearTimeout(aloud.claudeT); aloud.claudeT = null;
-    aloud.claude = null;
+    aloud.claude = null; aloud.waitHint = false;
     if (req && req.ac) { try { req.ac.abort(); } catch (_) {} }
   }
   // Audio off; the item stays what it was; the owner's turn (listening, or waiting with no microphone).
@@ -3019,7 +3048,9 @@
     const c = aloud.queue[0], a = aloudAudio();
     if (!c) {
       if (aloud.fetching === seq) {      // the item's own clips are still on their way: they play when they come
-        if (aloud.claude && aloud.state === 'speaking') { aloud.state = 'thinking'; aloudBar(); }      // a sentence's reply: more is being made
+        // A sentence's reply: more is being made. Between two of its sentences the bar stays Answering (B9: no flip to One
+        // moment… each time); `idle` says nothing is playing, so the next sentence that comes plays at once.
+        if (aloud.claude && aloud.state === 'speaking') { aloud.claude.idle = true; aloudBar(); }
         return;
       }
       if (aloud.state === 'speaking') aloudQueueEnd(); else aloudBar();
@@ -3100,7 +3131,7 @@
   // microphone is let go (the browser's indicator must not stay on while nothing listens; C6); Resume asks for it again.
   function aloudPause(why) {
     if (!ALOUD_LIVE.includes(aloud.state)) return;
-    if (aloud.claude) { aloudReplyGo(); aloud.turn = 0; aloudReread(); }      // a sentence's reply is let go (nothing of it is said while paused); what it staged is read
+    if (aloud.claude) { aloudReleased(aloud.claude); aloudReplyGo(); aloud.turn = 0; aloudReread(); }      // a sentence's reply is let go (nothing of it is said while paused); what it staged is read
     ++aloud.seq;
     aloudDeaf();
     const a = aloudAudio(); if (a) a.pause();
@@ -3375,6 +3406,8 @@
   async function aloudSend(body, asked) {
     const s = aloud.session; if (!s) return null;
     if (body.answer == null && aloud.question && aloud.question.seq != null) body = Object.assign({}, body, { showing: aloud.question.seq });
+    const released = aloud.released;      // A8: a reply this page let go rides on the next say of the session, whatever its kind
+    if (released != null) body = Object.assign({}, body, { released });
     const seq = ++aloud.turnSeq;
     aloud.turn = seq;
     aloudDeaf();
@@ -3405,6 +3438,8 @@
     }
     if (aloud.sayReq !== req) return null;
     aloud.sayReq = null; clearTimeout(aloud.sayT); aloud.sayT = null;
+    if (released != null && aloud.released === released) aloud.released = null;      // answered: the server has let it go
+    if (aloud.placeAfter && aloud.placeAfter.seq === released) { const f = aloud.placeAfter.front; aloud.placeAfter.left -= 1; if (aloud.placeAfter.left <= 0) aloud.placeAfter = null; aloudPlaceReload(f); }
     aloudAnswer(r, seq, req);
     return r;
   }
@@ -3559,7 +3594,8 @@
     if (r.done) { c.done = true; aloud.fetching = 0; clearTimeout(aloud.claudeT); aloud.claudeT = null; }
     if (got.length) {
       aloud.queue.push(...got);
-      if (aloud.state === 'thinking') { aloud.state = 'speaking'; aloudPlayNext(c.play); }
+      got.forEach(x => aloudClip(x.id).catch(() => {}));      // B6: each sentence's clip fetched as soon as it is known
+      if (aloud.state === 'thinking' || c.idle) { c.idle = false; aloud.state = 'speaking'; aloudPlayNext(c.play); }
     }
     if (r.done) return aloudFinal(r, c);
     aloudBar();
@@ -3575,7 +3611,7 @@
     c.question = r.question || null;      // drawn once the reply's clips have ended (aloudClaudeEnd), never while one is said
     const m = /^([ts]):(\d+)$/.exec(c.front);
     if (m) afterPress('aloud-place', () => loadPlace(placeOf(m[1] === 't' ? 'review' : 'suggestion', +m[2])));      // a group, the checkpoint, the end: none
-    if (!aloud.queue.length && aloud.state === 'thinking') aloudQueueEnd(); else aloudBar();
+    if (!aloud.queue.length && (aloud.state === 'thinking' || c.idle)) { c.idle = false; aloudQueueEnd(); } else aloudBar();
   }
   // The reply said to its end: the turn is over (typed lines and Yes / No go again); the item now in front is read when the
   // reply moved it, else the owner's turn, with the final's question drawn now that it has been said (asking).
@@ -3592,13 +3628,21 @@
   // and listening again.
   function aloudClaudeFailed(e) {
     const c = aloud.claude; if (!c) return;
+    const own = e && (e.status === 409 || e.message === 'signed out');
+    if (!own) aloudReleased(c);      // the server's turn may still be running: the next say lets it go there (A8)
     aloudReplyGo();
     ++aloud.seq;
     const a = aloudAudio(); if (a) a.pause();
     aloud.queue = []; aloud.fetching = 0; aloud.then = 'listen'; aloud.hold = false;
     if (aloud.state === 'speaking') aloud.state = 'thinking';
-    const own = e && (e.status === 409 || e.message === 'signed out');
-    aloudTurnFailed(own ? e : { detail: 'no answer from Factotum.', late: true }, c.seq, { by: c.by });
+    if (own) { aloudTurnFailed(e, c.seq, { by: c.by }); return; }
+    // B9: the page's own sentence about the request; the sentence was heard and reached Factotum, so never "Could not hear".
+    if (aloud.turn !== c.seq) return;
+    aloud.turn = 0;
+    aloudReread();      // something may have been staged
+    if (aloud.state !== 'thinking') return;
+    aloud.note = ALOUD_REPLY.late; aloud.noteSeen = false; aloud.noteFull = null;
+    aloudListen(true);
   }
   // The tray and the pass read again (after a final that did not carry them, or a reply the owner was pressed past elsewhere).
   function aloudReread() {
@@ -3695,6 +3739,7 @@
   // The box is cleared only on an answer; on any failure its text stays.
   async function aloudTypedSend() {
     const text = String(draft.aloudType || '').trim().slice(0, ALOUD_TYPED_CAP);
+    if (text && aloud.claude && !aloud.waitHint) { aloud.waitHint = true; aloudBar(); }      // B9: held while the reply is made or said: said once
     if (!text || aloud.typed || aloud.turn || !aloud.session) return;      // a turn on its way: the line waits in the box
     if (!ALOUD_LIVE.includes(aloud.state)) { aloud.note = ALOUD_TYPED.paused; aloud.noteSeen = true; aloudBar(); return; }
     aloudCut();
@@ -3722,7 +3767,8 @@
       return `<span class="adot" aria-hidden="true"></span><span class="atext lost" role="status">${esc(aloud.lost)}</span><span class="abtns">${aloud.info && aloud.info.ready ? btn('start', ALOUD_ICON.play, 'Start again') : ''}${btn('dismiss', '✕', 'Close')}</span>`;
     }
     const note = st !== 'speaking' && st !== 'starting' && st !== 'hearing' && st !== 'thinking' && aloud.note;      // never said aloud: announced, and wrapped rather than cut
-    let text = st === 'speaking' || st === 'starting' ? aloud.last : st === 'hearing' ? '' : st === 'thinking' ? aloudThinkingText() : note || (aloud.heard ? `Heard “${aloud.heard}”` : '') || aloud.last;
+    const between = st === 'speaking' && aloud.claude && aloud.claude.idle;      // between two sentences of a reply: the tool at work, if any
+    let text = between ? aloud.claude.status || aloud.last : st === 'speaking' || st === 'starting' ? aloud.last : st === 'hearing' ? '' : st === 'thinking' ? aloudThinkingText() : note || (aloud.heard ? `Heard “${aloud.heard}”` : '') || aloud.last;
     const mic = aloud.mic === 'open' && (st === 'speaking' || st === 'listening' || st === 'asking' || st === 'hearing' || st === 'thinking')
       ? btn('mic', ALOUD_ICON.mic, 'Listen', st === 'hearing' || aloud.claude ? ' disabled' : '') : '';
     const type = st !== 'starting' ? btn('type', ALOUD_ICON.type, 'Type', ` aria-expanded="${!!aloud.typeOpen}"`) : '';
@@ -3735,14 +3781,16 @@
     const yn = q && q.kind !== 'day';
     const ask = q ? `<div class="aask"><span class="aq" id="aloud-q" aria-hidden="true" title="${esc(q.ask)}">${esc(q.ask)}</span>` + (yn ? `<span class="ayn">`
       + `<button class="ayes" data-aloud="yes" aria-describedby="aloud-q"${off}>Yes</button><button class="ano" data-aloud="no" aria-describedby="aloud-q"${off}>No</button></span>` : '') + `</div>` : '';
-    const word = ALOUD_WORD[aloudShown()] || '';
+    const word = ALOUD_WORD[st === 'speaking' && aloud.claude ? 'answering' : aloudShown()] || '';      // B9: Claude's reply is Answering, the item's own reading Reading
     const full = note && aloud.noteFull && aloud.noteFull[0] === note && aloud.noteFull[1] !== note ? aloud.noteFull[1] : '';      // a reply of several sentences
     return `<span class="adot" aria-hidden="true"></span><b class="aword" role="status">${word}</b>${note ? `<span class="atext anote" role="status"${full ? ` title="${esc(full)}"` : ''}>${esc(text)}</span>` : `<span class="atext" aria-hidden="true">${esc(text)}</span>`}<span class="abtns">${buttons}</span>${ask}`;
   }
   // While Claude works on a sentence: the tool at work (the server's friendly name), then what was heard (escaped by the bar).
+  // On a phone, where the line shows a dozen characters, what was heard comes first (B9).
   function aloudThinkingText() {
-    const c = aloud.claude, heard = aloud.heard ? `Heard “${aloud.heard}”` : '';
-    return [c && c.status ? c.status : '', heard].filter(Boolean).join(' · ');
+    const c = aloud.claude, heard = aloud.heard ? `Heard “${aloud.heard}”` : '', status = c && c.status ? c.status : '';
+    let phone = false; try { phone = PHONE(); } catch (_) {}
+    return (phone ? [heard, status] : [status, heard]).filter(Boolean).join(' · ');
   }
   // The state as the bar shows it: listening with the typed box focused is the owner's turn (the detector is paused then).
   function aloudShown() { return aloud.state === 'listening' && aloudTyping() ? 'waiting' : aloud.state; }
@@ -3756,6 +3804,8 @@
     el.className = 'aloud ' + (aloud.state === 'off' ? 'st-lost' : 'st-' + aloudShown());
     const form = document.getElementById('aloud-typed'), box = document.getElementById('aloud-type');
     if (form && form.hidden !== !aloud.typeOpen) form.hidden = !aloud.typeOpen;
+    const hint = document.getElementById('aloud-hint'), wait = !!(aloud.typeOpen && aloud.waitHint);
+    if (hint) { if (hint.hidden !== !wait) hint.hidden = !wait; if (hint.textContent !== (wait ? ALOUD_TYPED.wait : '')) hint.textContent = wait ? ALOUD_TYPED.wait : ''; }
     if (box && document.activeElement !== box && box.value !== draft.aloudType) box.value = draft.aloudType;
     if (document.body) document.body.classList.toggle('aloud-on', !!html);
   }
@@ -4956,14 +5006,18 @@
     return k ? `<span title="${k} run${k === 1 ? '' : 's'} ended without reporting a cost">${usageMoney(f.cost_usd)}+</span>` : usageMoney(f.cost_usd);
   }
   // Review aloud's sessions of the window, newest first: a row each, also one that never needed Claude; nothing at all with none.
+  // Sentences count only turns that reached Claude; one handed off that never ran (no program, a failed start) is "(N did not
+  // run)" beside it (B8). The last column is the Claude turns' own seconds, not the session's length.
   function usageSessionsHtml(u) {
     const list = (u || {}).sessions || [], more = Number((u || {}).sessions_more) || 0;
     if (!list.length) return '';
     const row = x => {
-      const n = Number(x.sentences) || 0, sh = Number(x.short) || 0;
-      return `<tr><td>${esc(usageDay(x.day || x.started_at))}${x.clock ? ' ' + esc(x.clock) : ''}</td><td data-l="">${x.device ? esc(x.device) : '—'}</td><td class="num" data-l="${n === 1 ? 'sentence' : 'sentences'}">${n}</td><td class="num" data-l="short">${sh}</td><td class="num cost">${usageCost(x)}</td><td class="num">${usageTime(x.seconds)}</td></tr>`;
+      const n = Number(x.sentences) || 0, sh = Number(x.short) || 0, nr = Number(x.not_run) || 0;
+      const nrw = nr ? `(${nr} did not run)` : '', didnt = nr ? ` <span class="unrun" title="Handed to Claude, but no Claude run started">${nrw}</span>` : '';
+      // on a phone the figure's name follows it (data-l) and the "did not run" after that; the span is the table's
+      return `<tr><td>${esc(usageDay(x.day || x.started_at))}${x.clock ? ' ' + esc(x.clock) : ''}</td><td data-l="">${x.device ? esc(x.device) : '—'}</td><td class="num" data-l="${n === 1 ? 'sentence' : 'sentences'}${nr ? ' ' + nrw : ''}">${n}${didnt}</td><td class="num" data-l="short">${sh}</td><td class="num cost">${usageCost(x)}</td><td class="num">${usageTime(x.seconds)}</td></tr>`;
     };
-    return `<h3 class="usub">Review aloud sessions</h3><div class="scroll"><table class="utable usess"><thead><tr><th>Started</th><th>Device</th><th class="num">Sentences</th><th class="num">Short answers</th><th class="num">At API prices</th><th class="num">Time</th></tr></thead>
+    return `<h3 class="usub">Review aloud sessions</h3><div class="scroll"><table class="utable usess"><thead><tr><th>Started</th><th>Device</th><th class="num">Sentences</th><th class="num">Short answers</th><th class="num">At API prices</th><th class="num">Claude time</th></tr></thead>
       <tbody>${list.map(row).join('')}</tbody></table></div>${more ? `<p class="hint umore">and ${more} more in this window</p>` : ''}`;
   }
   // The route's answer drawn: one line, a bar per day, a row per feature with the window's total, the note.
@@ -5001,7 +5055,7 @@
     // what + and — mean, said once for a phone, where there are no titles to hover
     const legend = feats.some(f => Number(f.untracked) || Number(f.unknown_cost)) ? '<p class="hint ulegend">+ some of these runs recorded no tokens or no cost; — none of them recorded tokens.</p>' : '';
     const note = `<p class="hint unote">What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much of the plan's limit a run used.${inside ? ` Tokens are recorded from ${esc(usageDay(cs))}; earlier runs show only the cost logged at the time.` : ''}</p>`;
-    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${usageSessionsHtml(u)}${legend}${note}</div>`;
+    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${legend}${usageSessionsHtml(u)}${note}</div>`;      // the legend is the feature table's (B8)
   }
   // The Usage view in the Log: the summary for the chosen window, asked for when missing, stale or for another window.
   function usageBody() {

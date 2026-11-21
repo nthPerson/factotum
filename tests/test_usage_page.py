@@ -234,3 +234,17 @@ def test_no_session_draws_nothing_and_a_window_of_only_sessions_still_shows_them
     only.update(sessions=[_sess(sentences=0, cost_usd=0.0)], sessions_more=0)
     h = _html(only)
     assert "No Claude runs in this window." in h and "Review aloud sessions" in h and "more in this window" not in h
+
+
+
+def test_the_sessions_table_after_the_fix_pass():
+    """B8: the last column is "Claude time"; a sentence handed off that never ran is "(N did not run)"; the + / — legend stands
+    under the feature table, before the sessions table."""
+    base = _sessions([_sess(not_run=2), _sess(id=2, not_run=0)])
+    base["features"][0].update(untracked=1)
+    h = _html(base)
+    assert '<th class="num">Claude time</th>' in h and '<th class="num">Time</th>' in h          # the feature table keeps Time
+    t = h[h.index("Review aloud sessions"):]
+    rows = re.findall(r"<tr>(?!<th).*?</tr>", t, re.S)
+    assert "(2 did not run)" in rows[0] and "did not run" not in rows[1]
+    assert h.index('class="hint ulegend"') < h.index("Review aloud sessions") < h.index(NOTE)
