@@ -11,6 +11,7 @@ import collections
 import json
 import os
 import queue
+import signal
 import subprocess
 import threading
 import time
@@ -26,6 +27,8 @@ IDLE_S, CPU_THREADS = 300, 6
 ENV_KEPT = ("PATH", "HOME")                                     # all the worker inherits; the rest is ENV_SET
 ENV_SET = {"LANG": "C.UTF-8", "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
 STOP_GRACE_S = 3                                                # after quit, then kill
+KILL_WAIT_S = 2                                                 # for a killed worker to be reaped
+JOIN_S = 1                                                      # for both reader threads to end after the kill
 TAIL = 20                                                       # stderr lines kept
 
 
@@ -99,7 +102,7 @@ class _Worker:
     def __init__(self, cmd: list[str]):
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      env=worker_env(), text=True, encoding="utf-8", errors="replace", bufsize=1,
-                                     close_fds=True)
+                                     close_fds=True, start_new_session=True)     # its own group: a kill takes its children
         self.lines: queue.Queue = queue.Queue()
         self.tail: collections.deque = collections.deque(maxlen=TAIL)
         self.readers = [threading.Thread(target=self._out, daemon=True, name="speech-out"),
@@ -150,7 +153,9 @@ class _Worker:
         return obj if isinstance(obj, dict) else {"_bad": True}
 
     def end(self, quit: bool, grace: float) -> None:
-        """quit (when asked) and `grace` seconds to go, then kill; always waited for, so no zombie is left."""
+        """quit (when asked) and `grace` seconds to go, then kill the worker's whole process group, so a child that
+        holds one of its pipes goes too. Every wait here is bounded; a pipe whose reader is still in a read is left
+        to its daemon thread (closing it would wait for that read)."""
         if quit and self.alive:
             try:
                 self.send({"id": 0, "op": "quit"})
@@ -163,14 +168,33 @@ class _Worker:
         try:
             self.proc.wait(timeout=max(grace, 0.001))
         except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait()
-        for t in self.readers:
-            t.join(timeout=2)
-        for f in (self.proc.stdout, self.proc.stderr):
+            pass
+        self._kill_group()
+        try:
+            self.proc.wait(timeout=KILL_WAIT_S)                 # reaped, so no zombie
+        except subprocess.TimeoutExpired:
+            pass
+        until = time.monotonic() + JOIN_S
+        for t, f in zip(self.readers, (self.proc.stdout, self.proc.stderr)):
+            t.join(timeout=max(until - time.monotonic(), 0.01))
+            if t.is_alive():
+                continue
             try:
                 f.close()
             except (OSError, ValueError):
+                pass
+
+    def _kill_group(self) -> None:
+        """SIGKILL to the group the worker leads (its pid; it may have ended and left children there), else to it."""
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
+        if self.proc.poll() is None:
+            try:
+                self.proc.kill()
+            except ProcessLookupError:
                 pass
 
     def last_words(self) -> str:
@@ -214,9 +238,12 @@ class Voice:
         def go():
             ans = self._ask({"op": "speak", "text": text, "voice": voice})
             try:
-                return base64.b64decode(ans.get("wav") or "", validate=True)
-            except ValueError:
+                data = base64.b64decode(ans.get("wav") or "", validate=True)
+            except (TypeError, ValueError):
                 raise SpeechError("the reading voice answered something that is not a sound") from None
+            if not data:
+                raise SpeechError("the reading voice answered without a sound")
+            return data
         return self._call(go)
 
     def voices(self) -> list[str]:

@@ -241,3 +241,67 @@ def test_a_gpu_that_cannot_be_used_falls_back_to_fp32_on_the_cpu(tmp_path, monke
     made = _fake_packages(monkeypatch, cuda=True)
     e = w.load_kokoro(models, "auto", 6)
     assert e.info == {"engine": "kokoro", "device": "gpu", "model": "fp32"} and made[-1].options.intra_op_num_threads == 0
+
+
+# --- Ruling 6 through main(): the warm-up is part of the load ---------------------------------------------------------
+# main() points descriptor 1 at stderr for the rest of its process's life, so it runs in a process of its own: this
+# driver loads the worker by path, puts fake onnxruntime and kokoro_onnx modules in sys.modules (no speech package),
+# swaps warm_up for the one under test and calls main().
+DRIVER = '''
+import importlib.util, sys, time, types
+worker_path, models, how = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("speech_worker_driven", worker_path)
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+rt = types.ModuleType("onnxruntime")
+class Options:
+    intra_op_num_threads = 0
+    log_severity_level = 2
+class Session:
+    def __init__(self, path, sess_options=None, providers=()):
+        self.asked = list(providers)
+    def get_providers(self):
+        return self.asked
+rt.SessionOptions, rt.InferenceSession = Options, Session
+rt.set_default_logger_severity = lambda n: None
+rt.get_available_providers = lambda: ["CPUExecutionProvider"]
+ko = types.ModuleType("kokoro_onnx")
+class Kokoro:
+    @classmethod
+    def from_session(cls, sess, voices_path):
+        return cls()
+    def get_voices(self):
+        return ["af_heart"]
+ko.Kokoro = Kokoro
+sys.modules["onnxruntime"], sys.modules["kokoro_onnx"] = rt, ko
+def fail(engine):
+    raise RuntimeError("warm-up went wrong")
+def slow(engine):
+    time.sleep(0.2)
+w.warm_up = fail if how == "fail" else slow
+sys.exit(w.main(["--engine", "kokoro", "--models", models, "--device", "cpu", "--threads", "2"]))
+'''
+
+
+def _driven(tmp_path, how: str):
+    models = _models(tmp_path, "kokoro-v1.0.onnx", "voices-v1.0.bin")
+    p = subprocess.Popen([sys.executable, "-I", "-c", DRIVER, str(WORKER), models, how], cwd=tmp_path,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = p.communicate("", timeout=10)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    return [json.loads(line) for line in out.splitlines()], p.returncode, err
+
+
+def test_a_warm_up_that_raises_fails_the_load_through_main(tmp_path):
+    lines, code, err = _driven(tmp_path, "fail")
+    assert lines == [{"ready": False, "error": "warm-up went wrong"}] and code == 2
+
+
+def test_the_load_time_includes_the_warm_up(tmp_path):
+    lines, code, err = _driven(tmp_path, "slow")
+    assert len(lines) == 1 and code == 0, err
+    r = lines[0]
+    assert r["ready"] is True and r["engine"] == "kokoro" and r["model"] == "fp32" and r["load_ms"] >= 200

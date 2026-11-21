@@ -1,3 +1,4 @@
+import base64
 import os
 import signal
 import sys
@@ -343,3 +344,78 @@ def test_speech_check_says_ready_or_why(tmp_path, monkeypatch, capsys):
     assert cli.main(["speech-check"]) == 1
     assert "no model here" in capsys.readouterr().out
     assert not connect(db).execute("SELECT COUNT(*) FROM runs").fetchone()[0]     # not a Claude run: no runs row
+
+
+# --- fix round 1: a worker's descendant holding a pipe, an answer without a sound -----------------------------------
+
+HUNG_WITH_CHILD = (
+    "import json, subprocess, sys, time\n"
+    "c = subprocess.Popen(['sleep', '30'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"   # keeps our stderr
+    "print(json.dumps({'ready': True, 'voices': [str(c.pid)]}), flush=True)\n"
+    "sys.stdin.readline()\n"
+    "time.sleep(30)\n")
+
+
+def test_a_hung_worker_whose_child_holds_its_stderr_still_fails_in_time(voices):
+    v = voices([sys.executable, "-c", HUNG_WITH_CHILD], call_timeout_s=0.5)
+    child = int(v.voices()[0])
+    pid = v.pid
+    t = time.monotonic()
+    with pytest.raises(speech.SpeechError, match="took longer than 0.5 s"):
+        v.speak("Hello there.", "af_heart")
+    assert time.monotonic() - t < 3
+    t = time.monotonic()
+    v.stop()
+    assert time.monotonic() - t < 3
+    assert _gone(pid) and _until(lambda: _gone(child), 3.0)          # the worker and its child
+
+
+def test_a_stop_while_a_hung_worker_with_a_child_is_waited_on_returns_in_time(voices):
+    v = voices([sys.executable, "-c", HUNG_WITH_CHILD], call_timeout_s=0.5)
+    child = int(v.voices()[0])
+    errors = []
+    th = threading.Thread(target=lambda: errors.append(pytest.raises(speech.SpeechError, v.speak, "Hi.", "af_heart")))
+    th.start()
+    time.sleep(0.1)
+    t = time.monotonic()
+    v.stop()
+    assert time.monotonic() - t < 3
+    th.join(timeout=5)
+    assert not th.is_alive() and errors and _until(lambda: _gone(child), 3.0)
+
+
+WAV_B64 = base64.b64encode(b"RIFF" + bytes(40)).decode()
+DIES_ONCE_WITH_CHILD = (
+    "import json, os, subprocess, sys\n"
+    "mark = sys.argv[1]\n"
+    "c = subprocess.Popen(['sleep', '30'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+    "print(json.dumps({'ready': True, 'voices': [str(c.pid)]}), flush=True)\n"
+    "for line in sys.stdin:\n"
+    "    req = json.loads(line)\n"
+    "    if req.get('op') == 'quit': break\n"
+    "    if not os.path.exists(mark):\n"
+    "        open(mark, 'w').close()\n"
+    "        print('going away', file=sys.stderr, flush=True)\n"
+    "        os._exit(1)\n"                                                  # the child keeps our stderr open
+    f"    print(json.dumps({{'id': req['id'], 'ok': True, 'wav': '{WAV_B64}'}}), flush=True)\n")
+
+
+def test_a_worker_that_dies_leaving_a_child_on_its_stderr_is_replaced_in_time(voices, tmp_path):
+    v = voices([sys.executable, "-c", DIES_ONCE_WITH_CHILD, str(tmp_path / "died")], call_timeout_s=5)
+    child = int(v.voices()[0])
+    t = time.monotonic()
+    with pytest.raises(speech.SpeechError, match="going away"):
+        v.speak("Hello there.", "af_heart")
+    assert time.monotonic() - t < 3 and _until(lambda: _gone(child), 3.0)
+    assert v.speak("Hello again.", "af_heart").startswith(b"RIFF") and v.started == 2
+
+
+def test_an_answer_without_a_sound_is_a_speech_error(voices):
+    for wav in ("", None):
+        script = ("import json, sys\nprint(json.dumps({'ready': True, 'voices': ['af_heart']}), flush=True)\n"
+                  "for line in sys.stdin:\n    req = json.loads(line)\n    if req.get('op') == 'quit': break\n"
+                  f"    print(json.dumps({{'id': req['id'], 'ok': True, 'wav': {wav!r}}}), flush=True)\n")
+        v = voices([sys.executable, "-c", script])
+        with pytest.raises(speech.SpeechError) as e:
+            v.speak("Hello there.", "af_heart")
+        assert str(e.value) == "the reading voice answered without a sound" and v.running
