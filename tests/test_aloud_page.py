@@ -1441,3 +1441,129 @@ sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'yes' }, re
 aloudAnswerTap(true); await settle();
 console.log(JSON.stringify({ posted: says().slice(-1)[0].answer, lastBatch, applies: spokenApplies.length, toasts }));""")
     assert r == {"posted": "yes", "lastBatch": 77, "applies": 1, "toasts": ["Applied"]}
+
+
+# ---------- Task 9, fix round 2 (the scoped re-review and the lead's rulings 16a and 16b) ----------
+
+HOLDS = """
+const held = [];      // say requests answered by hand: {res, rej}
+const holdSay = body => new Promise((res, rej) => held.push({ res, rej }));
+"""
+
+
+def test_a_failed_reply_clip_after_a_stop_still_stops():
+    """1: a reply clip that fails (its fetch, or the element's error) does what the reply was to do next; the hold goes."""
+    for how in ("fetch", "onerror"):
+        r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved({ stop: true, reply: [{ id: 'st', part: 'reply', text: 'Review aloud stopped.' }, { id: 'st2', part: 'reply', text: 'Two staged.' }] });
+""" + ("clipFails = { st: { status: 503, detail: 'The reading voice did not make this sentence.' } };\nawait utter();"
+       if how == "fetch" else "await utter(); audio.onerror(); await settle();") + """
+await settle(); await sleep(ALOUD_EAR.echoTailMs + 40);
+console.log(JSON.stringify({ state: aloud.state, hold: aloud.hold, t2: spoke('t:2'), live: liveTracks(), lost: aloud.lost,
+  stops: calls.filter(c => c.path === '/api/aloud/stop').map(c => c.body.why), st2: audio.plays.includes('blob:st2') }));""")
+        assert r == {"state": "off", "hold": False, "t2": 0, "live": 0, "lost": r["lost"], "stops": ["stopped"], "st2": False}, how
+        assert r["lost"].startswith("Could not play the reply: "), how
+
+
+def test_a_failed_reply_clip_after_a_pause_still_pauses():
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved({ pause: true });
+clipFails = { r1: { status: 503, detail: 'The reading voice did not make this sentence.' } };
+await utter(); await sleep(ALOUD_EAR.echoTailMs + 40);
+console.log(JSON.stringify({ state: aloud.state, hold: aloud.hold, t2: spoke('t:2'), live: liveTracks(), bar: aloudBarHtml() }));""")
+    assert r["state"] == "paused" and r["hold"] is False and r["t2"] == 0 and r["live"] == 1
+    assert r["bar"].count("Could not play the reply: The reading voice did not make this sentence.") == 1
+
+
+def test_a_failed_reply_clip_after_read_again_reads_the_front():
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved({ reread: true });
+clipFails = { r1: { status: 503, detail: 'no clip' } };
+await utter(); await settle();
+const out = { state: aloud.state, hold: aloud.hold, t2: spoke('t:2'), last: audio.plays.slice(-1)[0] };
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.after = { state: aloud.state, bar: aloudBarHtml() };
+// After that, a new item brought in front is read (the hold did not stay).
+rp.view = item('t:3'); rp.drawn = 't:3'; aloudFront('t:3'); await settle();
+out.t3 = spoke('t:3');
+console.log(JSON.stringify(out));""")
+    assert r["state"] == "speaking" and r["hold"] is False and r["t2"] == 1 and r["last"] == "blob:2a"
+    assert r["after"]["state"] == "listening" and "Could not play the reply: no clip" in r["after"]["bar"]
+    assert r["t3"] == 1
+
+
+def test_a_failed_reply_clip_before_a_new_item_goes_on_to_its_reading():
+    r = _run(LISTEN + DRAWS + """
+await listening('t:1');
+sayAnswer = moved();
+clipFails = { r1: { status: 503, detail: 'no clip' } };
+await utter(); await settle();
+const out = { state: aloud.state, key: aloud.key, hold: aloud.hold, last: audio.plays.slice(-1)[0] };
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.after = { state: aloud.state, bar: aloudBarHtml(), said: said().map(c => c.body.key) };
+// A 409 on a reply clip mid-reply: lost, and nothing held.
+sayAnswer = moved({ stop: true, reply: [{ id: 'gone', part: 'reply', text: 'x' }] });
+clipFails = { gone: { status: 409, detail: 'not live' } };
+await utter(); await settle();
+out.lost = { state: aloud.state, hold: aloud.hold };
+console.log(JSON.stringify(out));""")
+    assert r["state"] == "speaking" and r["key"] == "t:2" and r["hold"] is False and r["last"] == "blob:2a"
+    assert r["after"]["state"] == "listening" and r["after"]["bar"].count("Could not play the reply: no clip") == 1 and "t:2" in r["after"]["said"]
+    assert r["lost"] == {"state": "off", "hold": False}
+
+
+def test_an_old_sessions_late_answer_never_touches_the_new_one():
+    """2 (ruling 16a): a stop aborts the say in flight; the turn counter keeps counting across sessions; the old request's
+    late 409 or 200 is ignored by its own identity."""
+    assert "aloud.turnSeq = 0" not in JS
+    for late in ("409", "200"):
+        r = _run(LISTEN + DRAWS + HOLDS + """
+await listening('t:1');
+sayAnswer = holdSay;
+await utter();
+await aloudStop('stopped'); await settle();
+const old = calls.filter(c => c.path === '/api/aloud/say')[0];
+await listening('t:1');
+await utter();
+const now = { seq: says().map(b => b.seq), turn: aloud.turn, state: aloud.state, timer: aloud.sayT !== null };
+const plays = audio.plays.length, draws = passAnswers.length, trays = trayAnswers.length;
+""" + ("const e = new Error('409'); e.status = 409; e.body = { detail: 'not live', why: 'stopped', live: null }; held[0].rej(e);"
+       if late == "409" else "held[0].res(moved()({ seq: 1 }));") + """
+await settle();
+console.log(JSON.stringify({ aborted: !!(old.signal && old.signal.aborted), now, after: { turn: aloud.turn, state: aloud.state, timer: aloud.sayT !== null,
+  lost: aloud.lost, plays: audio.plays.length - plays, draws: passAnswers.length - draws, trays: trayAnswers.length - trays } }));""")
+        assert r["aborted"] is True, late
+        assert r["now"] == {"seq": [1, 2], "turn": 2, "state": "hearing", "timer": True}, late
+        assert r["after"] == {"turn": 2, "state": "hearing", "timer": True, "lost": "", "plays": 0, "draws": 0, "trays": 0}, late
+
+
+def test_a_pause_while_hearing_draws_the_answer_and_says_nothing():
+    """3 (ruling 16b): paused while a turn is on its way, its answer is drawn (the tray and the pass), its reply not played."""
+    r = _run(LISTEN + DRAWS + HOLDS + """
+await listening('t:1');
+sayAnswer = holdSay;
+await utter();
+aloudPause('pause');
+const plays = audio.plays.length;
+held[0].res(moved()({ seq: 1 })); await settle();
+console.log(JSON.stringify({ state: aloud.state, plays: audio.plays.length - plays, draws: passAnswers.length, trays: trayAnswers.length, t2: spoke('t:2'), drawn: rp.drawn, turn: aloud.turn }));""")
+    assert r == {"state": "paused", "plays": 0, "draws": 1, "trays": 0, "t2": 0, "drawn": "t:2", "turn": 0}
+
+
+def test_a_turn_given_up_while_paused_still_reads_the_tray_and_the_pass_again():
+    r = _run(LISTEN + DRAWS + HOLDS + """
+ALOUD_EAR.sayTimeoutMs = 60;
+await listening('t:1');
+sayAnswer = holdSay;
+await utter();
+aloudPause('hidden');
+await sleep(120);
+const sig = calls.find(c => c.path === '/api/aloud/say').signal;
+console.log(JSON.stringify({ state: aloud.state, polls: polls.length, rereads: rereads.length, turn: aloud.turn, aborted: !!(sig && sig.aborted), bar: aloudBarHtml() }));""")
+    assert r["state"] == "paused" and r["polls"] == 1 and r["rereads"] == 1 and r["turn"] == 0 and r["aborted"] is True
+    assert "Could not hear that" not in r["bar"]
