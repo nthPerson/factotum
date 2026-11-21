@@ -240,7 +240,13 @@ def made():
         v = speech.Voice(cmd, **k)
         voices.append(v)
         return v
+
+    def ear(cmd=SILENT, **k):
+        e = speech.Ear(cmd, **k)
+        voices.append(e)
+        return e
     voice.apps = apps
+    voice.ear = ear
     yield voice
     for app in apps:
         for t in list(getattr(app.state, "aloud_jobs", [])):
@@ -248,9 +254,9 @@ def made():
         c = getattr(app.state, "clips", None)
         if c is not None:
             c.drain(10)
-        v = getattr(app.state, "voice", None)
-        if v is not None and v not in voices:
-            voices.append(v)
+        for v in (getattr(app.state, "voice", None), getattr(app.state, "ear", None)):
+            if v is not None and v not in voices:
+                voices.append(v)
     for v in voices:
         v.stop()
 
@@ -260,11 +266,13 @@ def client(cfg, tmp_path, made):
     c = TestClient(create_app(cfg, db_path=str(tmp_path / "a.db")))
     made.apps.append(c.app)
     c.app.state.voice = made()
+    c.app.state.ear = made.ear()          # a start warms the ear when listening is ready: the silent engine, never the owner's install
     return c
 
 
 def _on(client, monkeypatch, n=3):
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)      # never the owner's speech install, whatever this machine holds
     assert client.put("/api/settings", json={"values": {"review.aloud.enabled": True}}).status_code == 200
     for i in range(1, n + 1):
         mk(client.app.state.conn, i)
@@ -290,7 +298,8 @@ def _free(client) -> bool:
 
 def test_get_aloud_says_why_when_off(client):
     assert client.get("/api/aloud").json() == {"enabled": False, "ready": False, "why": "Review aloud is off: switch it on in Settings → Review.",
-                                               "error": None, "voice": "af_heart", "live": None}
+                                               "error": None, "voice": "af_heart", "live": None,
+                                               "listen": False, "listen_why": S.OFF, "ear_error": None}
     r = client.post("/api/aloud/start", json={"device": "Desk"})
     assert r.status_code == 400 and r.json() == {"detail": S.OFF}
     assert client.get("/api/review/pass/now").json()["aloud"] is None
@@ -299,7 +308,8 @@ def test_get_aloud_says_why_when_off(client):
 def test_start_speak_hear_said_stop(client, monkeypatch):
     v = _on(client, monkeypatch)
     got = client.get("/api/aloud").json()
-    assert got == {"enabled": True, "ready": True, "why": None, "error": None, "voice": "af_heart", "live": None}
+    assert got == {"enabled": True, "ready": True, "why": None, "error": None, "voice": "af_heart", "live": None,
+                   "listen": True, "listen_why": None, "ear_error": None}
     st = client.post("/api/aloud/start", json={"device": "Chrome on Linux"}).json()
     sid = st["session"]["id"]
     assert st["took_over"] is None and st["voice"] == "af_heart" and st["session"]["device"] == "Chrome on Linux"

@@ -1,0 +1,377 @@
+"""Review aloud, part 3, task 8 (listening): the server's door. `POST /api/aloud/say` takes a clip of speech, a typed
+line or a tapped yes / no, opens the turn on the session row (one short write under commit_lock), has the ear hear a clip
+with no lock held and no transaction open, hands the words to `aloud.turns.take` and answers the reply as clips in the
+reading voice, the pending question and the new state. `app.state.ear` is the listening model's worker, made on first
+need and warmed or stopped only on a thread. The detector's five files are vendored and served from
+`/vendor/vad/0.0.31/`. The suite hears through a Python fake and speaks with the worker's silent engine."""
+import base64
+import hashlib
+import json
+import sqlite3
+import sys
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_aloud_api import SILENT, _free
+from test_aloud_turns import D, world
+
+from factotum import api, review_mcp as RM, review_queue, speech, tray
+from factotum.aloud import clips as K, detector, session as S, turns as T
+from factotum.api import create_app
+from factotum.speech import Heard
+
+from datetime import datetime
+
+
+@pytest.fixture(autouse=True)
+def _reviews_day(monkeypatch):
+    monkeypatch.setattr(review_queue, "today", lambda cfg: D)
+    monkeypatch.setattr(RM, "_local_now", lambda cfg: datetime(2026, 11, 19, 8, 30))
+
+
+class FakeEar:
+    """The listening model, scripted: `hear` answers `heard` (or raises `error`), after `during(pcm)` when set."""
+
+    def __init__(self, heard=None, error=None, during=None):
+        self.heard, self.error, self.during = heard, error, during
+        self.started, self.last_error = 0, None
+        self.calls, self.warmed, self.stopped = [], [], []
+
+    def hear(self, pcm16, rate=16000):
+        self.calls.append(len(pcm16))
+        if self.during is not None:
+            self.during(pcm16)
+        if self.error is not None:
+            self.last_error = str(self.error)
+            raise self.error
+        return self.heard
+
+    def warm(self):
+        self.warmed.append(threading.current_thread().name)
+        return {}
+
+    def stop(self):
+        self.stopped.append(threading.current_thread().name)
+
+
+@pytest.fixture
+def voices():
+    made = []
+    yield made
+    for v in made:
+        v.stop()
+
+
+def _app(cfg, tmp_path, voices, hard=False, name="say.db"):
+    c = TestClient(create_app(cfg, db_path=str(tmp_path / name)))
+    v = speech.Voice(SILENT)
+    voices.append(v)
+    c.app.state.voice = v
+    world(c.app.state.conn, hard=hard)
+    c.app.state.conn.commit()
+    return c
+
+
+def _jobs(client):
+    for t in list(client.app.state.aloud_jobs):
+        t.join(10)
+
+
+def _drain(client):
+    _jobs(client)
+    k = client.app.state.clips
+    if k is not None:
+        k.drain(10)
+
+
+@pytest.fixture
+def on(cfg, tmp_path, voices, monkeypatch):
+    """Review aloud on, listening ready, a fake ear, a pass begun and a session started: (client, session id, pass)."""
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+
+    def make(hard=False, ear=None):
+        c = _app(cfg, tmp_path, voices, hard=hard)
+        c.app.state.ear = ear or FakeEar(Heard("Keep.", -0.3, 600, 120))
+        assert c.put("/api/settings", json={"values": {"review.aloud.enabled": True}}).status_code == 200
+        p = c.post("/api/review/pass", json={"device": "Desk"}).json()["pass"]
+        sid = c.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+        _jobs(c)
+        c.app.state._made = make
+        return c, sid, p
+    yield make
+
+
+KEYS = {"turn", "reply", "question", "reread", "pause", "stop", "applied", "tray", "pass"}
+
+
+def _say(client, sid, seq, front, **what):
+    return client.post("/api/aloud/say", json=dict({"session_id": sid, "seq": seq, "front": front}, **what))
+
+
+def _pcm(n=3200) -> str:
+    return base64.b64encode(bytes(n)).decode("ascii")
+
+
+def _turn(client, sid, seq):
+    r = client.app.state.conn.execute("SELECT * FROM aloud_turns WHERE session_id = ? AND seq = ?", (sid, seq)).fetchone()
+    cols = [d[0] for d in client.app.state.conn.execute("SELECT * FROM aloud_turns LIMIT 0").description]
+    return dict(zip(cols, r)) if r else None
+
+
+def _decisions(client):
+    return {int(m["decides"][2:]): e.get("op") for k, e, m in tray.read(client.app.state.conn)["entries"]
+            if m.get("decides") and k == m["decides"][2:]}
+
+
+# --- the turns ---------------------------------------------------------------------------------------------------
+
+def test_say_keep_by_text_and_by_voice(on):
+    client, sid, p = on()
+    assert p["cursor_key"] == "t:1"
+    r = _say(client, sid, 1, "t:1", text="keep")
+    assert r.status_code == 200 and _free(client)
+    out = r.json()
+    assert set(out) == KEYS and out["turn"] == {"seq": 1, "how": "matched", "what": "keep", "heard": "keep"}
+    assert [(c["part"], c["text"]) for c in out["reply"]] == [("reply", "Kept.")]
+    a = client.get(f"/api/aloud/audio/{out['reply'][0]['id']}")
+    assert a.status_code == 200 and a.headers["content-type"] == "audio/wav" and a.content.startswith(b"RIFF")
+    assert out["pass"]["cursor_key"] == "t:2" and out["question"] is None and _decisions(client) == {1: "keep"}
+    assert _turn(client, sid, 1)["by"] == "typed"
+    assert client.post("/api/aloud/said", json={"session_id": sid, "key": "t:2"}).json() == {"said": True}
+    client.app.state.ear.heard = Heard("Done.", -0.3, 600, 120)
+    r = _say(client, sid, 2, "t:2", pcm=_pcm(3200))
+    out = r.json()
+    assert r.status_code == 200 and out["turn"]["how"] == "matched" and out["turn"]["what"] == "done" and out["turn"]["heard"] == "Done."
+    assert _decisions(client) == {1: "keep", 2: "done"} and client.app.state.ear.calls == [3200] and _free(client)
+    row = _turn(client, sid, 2)
+    assert row["by"] == "voice" and row["audio_ms"] == 100 and row["logprob"] == -0.3 and row["hear_ms"] == 120
+    _drain(client)
+
+
+def test_say_answers_a_question_by_tap(on):
+    client, sid, p = on(hard=True)
+    assert p["cursor_key"] == "t:6"
+    asked = _say(client, sid, 1, "t:6", text="done").json()
+    q = asked["question"]
+    assert asked["turn"]["how"] == "matched" and set(q) == {"seq", "ask"} and q["seq"] == 1 and _decisions(client) == {}
+    assert " ".join(c["text"] for c in asked["reply"]).endswith(q["ask"]) and len(asked["reply"]) >= 2      # said sentence by sentence
+    out = _say(client, sid, 2, "t:6", answer="yes", question=q["seq"]).json()
+    assert set(out) == KEYS and out["turn"]["how"] == "answered" and out["reply"] == [] and out["question"] is None
+    assert _decisions(client) == {6: "done"} and _turn(client, sid, 2)["by"] == "tap" and _free(client)
+    _drain(client)
+
+
+def test_no_token_leaves_the_server(on):
+    client, sid, p = on(hard=True)
+    asked = _say(client, sid, 1, "t:6", text="done")
+    stored = S.question(client.app.state.conn, sid)
+    assert stored["token"] and stored["token"] not in asked.text and "token" not in asked.text
+    got = client.get("/api/aloud")
+    assert "token" not in got.text and stored["token"] not in got.text
+    _drain(client)
+
+
+def test_say_refuses_bad_bodies(on, monkeypatch):
+    client, sid, p = on()
+    body = {"session_id": sid, "seq": 1, "front": "t:1"}
+    one = "Send one of pcm, text or answer."
+    for extra in ({}, {"text": "keep", "answer": "yes", "question": 1}, {"text": "keep", "pcm": _pcm()}, {"answer": "maybe", "question": 1},
+                  {"text": ""}, {"text": 5}):
+        r = client.post("/api/aloud/say", json=dict(body, **extra))
+        assert r.status_code == 400 and r.json() == {"detail": one}, extra
+    r = client.post("/api/aloud/say", json=dict(body, pcm=_pcm(960_002)))
+    assert r.status_code == 400 and r.json() == {"detail": "A clip is at most 30 seconds."}
+    for bad in (base64.b64encode(bytes(3201)).decode(), "not base64 at all!", ""):
+        r = client.post("/api/aloud/say", json=dict(body, pcm=bad))
+        assert r.status_code == 400 and r.json() == {"detail": "The clip is not 16-bit audio."}, bad
+    for q in ({}, {"question": "1"}, {"question": 0}, {"question": True}):
+        r = client.post("/api/aloud/say", json=dict(body, answer="yes", **q))
+        assert r.status_code == 400 and r.json() == {"detail": "An answer names the question it answers."}, q
+    r = client.post("/api/aloud/say", json=dict(body, text="x" * 301))
+    assert r.status_code == 400 and r.json() == {"detail": "A typed line is at most 300 characters."}
+    for turn in ({"session_id": "x"}, {"seq": 0}, {"seq": 2 ** 31 + 1}, {"front": "t" * 201}, {"session_id": 0}, {"seq": True}):
+        r = client.post("/api/aloud/say", json=dict(body, text="keep", **turn))
+        assert r.status_code == 400 and r.json() == {"detail": api.SAY_TURN}, turn
+    for raw in (b"[1, 2]", b'"keep"', b"{not json"):
+        r = client.post("/api/aloud/say", content=raw, headers={"Content-Type": "application/json"})
+        assert r.status_code == 400 and r.json() == {"detail": one}, raw
+    assert client.app.state.ear.calls == [] and _decisions(client) == {} and _free(client)
+    assert client.app.state.conn.execute("SELECT COUNT(*) FROM aloud_turns").fetchone()[0] == 0
+    assert client.put("/api/settings", json={"values": {"review.aloud.listen": False}}).status_code == 200
+    r = _say(client, sid, 1, "t:1", pcm=_pcm())
+    assert r.status_code == 400 and r.json() == {"detail": S.LISTEN_OFF} and client.app.state.ear.calls == []
+    r = _say(client, sid, 1, "t:1", text="keep")                    # a typed line needs only Review aloud
+    assert r.status_code == 200 and r.json()["turn"]["how"] == "matched"
+    _drain(client)
+
+
+def test_a_bad_clip_is_never_echoed(on):
+    """The owner's audio never comes back in an answer: an oversized, malformed or mistyped body is refused with a
+    plain sentence."""
+    client, sid, p = on()
+    marker = base64.b64encode(b"\x01\x02" * 600_000).decode()       # 1.6 MB of base64: over the body's cap
+    r = _say(client, sid, 1, "t:1", pcm=marker)
+    assert r.status_code == 400 and len(r.content) < 200 and marker[:40] not in r.text
+    odd = base64.b64encode(b"\x07" * 4001).decode()
+    r = _say(client, sid, 1, "t:1", pcm=odd)
+    assert r.status_code == 400 and odd[:40] not in r.text
+    r = client.post("/api/aloud/say", json={"session_id": sid, "seq": 1, "front": "t:1", "pcm": ["AAAA" * 5000]})
+    assert r.status_code == 400 and "AAAA" not in r.text
+    r = client.post("/api/aloud/say", content=b'{"session_id": "' + b"Q" * 50_000 + b'", "pcm": "AAAA"}', headers={"Content-Type": "application/json"})
+    assert r.status_code == 400 and "QQQQ" not in r.text
+    assert client.app.state.ear.calls == [] and _free(client)
+
+
+def test_an_old_seq_is_dropped(on):
+    client, sid, p = on()
+    assert _say(client, sid, 2, "t:1", text="keep").json()["turn"]["how"] == "matched"
+    r = _say(client, sid, 1, "t:2", text="keep")
+    out = r.json()
+    assert r.status_code == 200 and set(out) == KEYS
+    assert out["turn"] == {"seq": 1, "how": "dropped", "what": "old", "heard": None}
+    assert out["reply"] == [] and out["question"] is None and out["reread"] is False and out["pause"] is False
+    assert out["stop"] is False and out["applied"] is None and out["tray"]["rev"] == tray.rev(client.app.state.conn)
+    assert out["pass"]["cursor_key"] == "t:2" and _decisions(client) == {1: "keep"} and _free(client)
+    _drain(client)
+
+
+def test_a_session_that_is_not_live_is_409(on):
+    client, sid, p = on()
+    client.post("/api/aloud/stop", json={"session_id": sid, "why": "stopped"})
+    r = _say(client, sid, 1, "t:1", text="keep")
+    assert r.status_code == 409 and r.json()["why"] == "stopped" and _free(client) and _decisions(client) == {}
+    _jobs(client)
+
+
+def test_the_say_route_holds_nothing_while_hearing(on):
+    seen = {}
+
+    def during(pcm):
+        c = client.app.state.conn
+        seen["in_transaction"] = c.in_transaction
+        seen["free"] = _free(client)
+        got = {}
+
+        def tap():
+            got["r"] = client.post("/api/review/decide", json={"key": "t:2", "option": "keep"})
+        t = threading.Thread(target=tap)
+        t0 = time.monotonic()
+        t.start()
+        t.join(5)
+        seen["decide"] = (got["r"].status_code if "r" in got else None, time.monotonic() - t0)
+
+    client, sid, p = on(ear=FakeEar(Heard("Done.", -0.3, 600, 120), during=during))
+    r = _say(client, sid, 1, "t:1", pcm=_pcm())
+    assert seen["in_transaction"] is False and seen["free"] is True
+    assert seen["decide"][0] == 200 and seen["decide"][1] < 5
+    out = r.json()
+    assert r.status_code == 200 and out["turn"]["how"] == "dropped" and out["turn"]["what"] == "pressed" and out["reply"] == []
+    assert _decisions(client) == {2: "keep"} and _turn(client, sid, 1)["how"] == "dropped" and _free(client)
+
+
+def test_a_failing_ear_is_503_and_recorded(on):
+    client, sid, p = on(ear=FakeEar(error=speech.SpeechError("the listening model died")))
+    r = _say(client, sid, 1, "t:1", pcm=_pcm())
+    assert r.status_code == 503 and r.json() == {"detail": "the listening model died"} and _free(client)
+    assert _turn(client, sid, 1)["how"] == "failed" and _decisions(client) == {}
+    assert client.get("/api/aloud").json()["ear_error"] == "the listening model died"
+    client.app.state.ear = FakeEar(error=speech.Refused("audio is not 16 kHz"))
+    r = _say(client, sid, 2, "t:1", pcm=_pcm())
+    assert r.status_code == 400 and r.json() == {"detail": "audio is not 16 kHz"} and _free(client)
+    assert _turn(client, sid, 2)["how"] == "failed"
+
+
+def test_a_failing_turn_is_500_and_frees_the_connection(on, monkeypatch):
+    client, sid, p = on()
+
+    def boom(*a, **k):
+        raise RuntimeError("an internal thing at /home/somewhere")
+    monkeypatch.setattr(T, "take", boom)
+    r = _say(client, sid, 1, "t:1", text="keep")
+    assert r.status_code == 500 and r.json() == {"detail": api.SAY_FAILED} and "somewhere" not in r.text and _free(client)
+
+    def staged_then_boom(db, *a, **k):
+        w = sqlite3.connect(db)
+        tray.write(w, [{"put": "1", "entry": {"op": "keep", "task_id": 1}, "decides": "t:1"}], "said")
+        w.commit()
+        w.close()
+        raise RuntimeError("after a write")
+    monkeypatch.setattr(T, "take", staged_then_boom)
+    r = _say(client, sid, 2, "t:1", text="keep")
+    assert r.status_code == 500 and r.json() == {"detail": api.SAY_FAILED_CHANGED} and _free(client)
+
+
+def test_get_aloud_says_whether_it_listens(cfg, tmp_path, voices, monkeypatch):
+    client = _app(cfg, tmp_path, voices)
+    ear = speech.Ear(SILENT)
+    client.app.state.ear = ear
+    got = client.get("/api/aloud").json()
+    assert got["listen"] is False and got["listen_why"] == S.OFF and got["ear_error"] is None
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: "The listening model is missing: /x (docs/SETUP.md §23).")
+    client.put("/api/settings", json={"values": {"review.aloud.enabled": True}})
+    got = client.get("/api/aloud").json()
+    assert got["ready"] is True and got["listen"] is False and got["listen_why"].startswith("The listening model is missing")
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    got = client.get("/api/aloud").json()
+    assert got["listen"] is True and got["listen_why"] is None and got["ear_error"] is None
+    ear.last_error = "the listening model could not start"
+    assert client.get("/api/aloud").json()["ear_error"] == "the listening model could not start"
+    client.put("/api/settings", json={"values": {"review.aloud.listen": False}})
+    assert client.get("/api/aloud").json()["listen_why"] == S.LISTEN_OFF
+    assert client.app.state.ear is ear and ear.started == 0 and not ear.running
+    assert client.app.state.voice.started == 0 and client.app.state.aloud_jobs == []
+
+
+def test_get_aloud_makes_no_ear(cfg, tmp_path, voices, monkeypatch):
+    made = []
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(1) or FakeEar())
+    client = _app(cfg, tmp_path, voices)
+    assert client.get("/api/aloud").json()["ear_error"] is None and made == [] and client.app.state.ear is None
+
+
+def test_start_warms_the_ear_and_stop_stops_it_on_a_thread(cfg, tmp_path, voices, monkeypatch):
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    ears = []
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: ears.append(FakeEar()) or ears[-1])
+    client = _app(cfg, tmp_path, voices)
+    client.put("/api/settings", json={"values": {"review.aloud.enabled": True}})
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+    assert len(ears) == 1 and client.app.state.ear is ears[0] and ears[0].warmed == ["aloud-job"]
+    assert client.post("/api/aloud/stop", json={"session_id": sid, "why": "stopped"}).json() == {"ended": True}
+    _jobs(client)
+    assert ears[0].stopped == ["aloud-job"]
+    client.put("/api/settings", json={"values": {"review.aloud.listen": False}})
+    client.post("/api/aloud/start", json={"device": "Desk"})
+    _jobs(client)
+    assert ears[0].warmed == ["aloud-job"] and len(ears) == 1               # listening off: no warm
+    client.app.state.voice.stop()
+
+
+# --- the detector's files ----------------------------------------------------------------------------------------
+
+def test_the_detector_files(cfg, tmp_path, voices):
+    client = _app(cfg, tmp_path, voices)
+    assert detector.VERSION == "0.0.31" and set(detector.FILES) == set(detector.SOURCES)
+    for name, (mtype, sha, size) in detector.FILES.items():
+        data = (detector.DIR / name).read_bytes()
+        assert len(data) == size and hashlib.sha256(data).hexdigest() == sha, name
+        r = client.get(f"/vendor/vad/0.0.31/{name}")
+        assert r.status_code == 200 and r.content == data, name
+        assert r.headers["content-type"].split(";")[0] == mtype, name
+        assert r.headers["cache-control"] == "private, max-age=31536000, immutable", name
+        assert name not in api.STAMPED
+    assert (detector.DIR / "NOTICE.txt").read_text().count("MIT") >= 2
+    for bad in ("README.md", "NOTICE.txt", "..%2Fapi.py", "..%2F..%2F..%2Fapi.py", "bundle.dev.js", ""):
+        r = client.get(f"/vendor/vad/0.0.31/{bad}")
+        assert r.status_code == 404 and "<html" not in r.text.lower(), bad
+    for bad in ("/vendor/vad/0.0.30/bundle.min.js", "/vendor/vad/0.0.31/sub/bundle.min.js", "/vendor/x", "/vendor"):
+        r = client.get(bad)
+        assert r.status_code == 404 and "<html" not in r.text.lower(), bad
+    assert not any(t in ("vendor",) for t in api.PAGE_TABS + api.SHORTCUT_PATHS)

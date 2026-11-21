@@ -1,0 +1,17 @@
+Review aloud's voice detector, vendored by tools/vendor_vad.py (factotum/aloud/detector.py, version 0.0.31).
+
+bundle.min.js, vad.worklet.bundle.min.js, silero_vad_v5.onnx
+  from @ricky0123/vad-web 0.0.31: licence ISC (its package.json); https://github.com/ricky0123/vad
+
+ort-wasm-simd-threaded.mjs, ort-wasm-simd-threaded.wasm
+  from onnxruntime-web 1.22.0: licence MIT (its package.json); https://github.com/Microsoft/onnxruntime.git
+
+bundle.min.js inlines ONNX Runtime Web's wasm build; its licence banner, vad-web's dist/bundle.min.js.LICENSE.txt, verbatim:
+
+/*!
+ * ONNX Runtime Web v1.22.0
+ * Copyright (c) Microsoft Corporation. All rights reserved.
+ * Licensed under the MIT License.
+ */
+
+Silero VAD v5 weights (silero_vad_v5.onnx): MIT upstream (snakers4/silero-vad); neither package states it.

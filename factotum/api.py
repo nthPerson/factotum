@@ -12,6 +12,8 @@
   GET  /api/review/pass · /api/review/pass/now · POST /api/review/pass {fresh, device} · POST /api/review/pass/{id}/move {to, key?, from?, device}   Review as a pass: one order, one cursor
   GET  /api/aloud · POST /api/aloud/start {device} · /stop {session_id, why} · /speak {session_id, key|say} · /said {session_id, key}   Review aloud: the one live session, an item as clips
   GET  /api/aloud/audio/{clip_id} · GET /api/aloud/voices · POST /api/aloud/sample {voice?}   a clip's WAV, the reading voices, the sample sentence
+  POST /api/aloud/say {session_id, seq, front, pcm|text|answer+question}   one turn of listening: heard, typed or tapped; the reply as clips, the question, the state
+  GET  /vendor/vad/0.0.31/{name}             the in-browser voice detector's five files (aloud.detector), cached for a year
   POST /api/review/suggestions/{id}/create   the task a suggestion card describes, as one undoable review batch (evidence judged applied)
   GET  /api/settings · PUT /api/settings  Settings-tab overrides (whitelisted keys), accounts
   GET  /api/push · POST /api/push/subscribe|unsubscribe|test   this device's notifications: the public key, the devices, a test (stage 2)
@@ -30,6 +32,8 @@
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import hashlib
 import json
@@ -42,7 +46,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from html import escape
 from urllib.parse import urlparse
 from fastapi.staticfiles import StaticFiles
@@ -51,7 +57,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
 from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
-from .aloud import clips as aloud_clips, session as aloud_session
+from .aloud import clips as aloud_clips, detector as aloud_detector, session as aloud_session, turns as aloud_turns
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -61,6 +67,23 @@ SHORTCUT_PATHS = ("new",)
 STAMPED = ("index.html", "app.js", "app.css", "manifest.webmanifest")
 VOICES_UNLISTED = "The reading voices could not be listed from the model's voices file."
 CLIP_WAIT_S = 30.0                       # GET /api/aloud/audio/{id} waits this long for a clip being made
+
+# POST /api/aloud/say (Review aloud, stage 3): what a turn's body may be, and what the route answers when it cannot take it.
+# None of these sentences repeats what was sent: the owner's audio is never echoed, stored or logged.
+SAY_PATH = "/api/aloud/say"
+SAY_ONE = "Send one of pcm, text or answer."
+SAY_LONG = "A clip is at most 30 seconds."
+SAY_NOT_AUDIO = "The clip is not 16-bit audio."
+SAY_QUESTION = "An answer names the question it answers."
+SAY_TYPED_LONG = "A typed line is at most 300 characters."
+SAY_TURN = "A turn names its session_id, its seq (1 to 2147483648) and the front it began on (at most 200 characters)."
+SAY_FAILED = "Review aloud could not take that; nothing was staged."
+SAY_FAILED_CHANGED = "Review aloud could not finish that; something may have been staged or moved, so look at Review before going on."
+SAY_TEXT_CAP = 300                       # characters of a typed line (aloud.turns.HEARD_CAP)
+SAY_SEQ_MAX = 2 ** 31
+SAY_FRONT_CAP = 200
+SAY_PCM_B64 = 4 * -(-speech.MAX_PCM // 3)    # base64 characters of the longest clip (30 s of PCM16 at 16 kHz): 1,280,000
+SAY_BODY_CAP = SAY_PCM_B64 + 16_384          # the whole body: the clip and a few small fields; anything longer is refused unread
 
 
 _ID_RE = re.compile(r"-?[0-9]+")
@@ -322,6 +345,92 @@ def _page(title: str, text: str, base: str, undo: bool = False, task_id: int | N
             f'<p style="color:#555">{escape(text)}</p>{hint}{freed}{form}<p><a href="{escape(back)}" style="color:#2a6">{escape(label)}</a></p></body>')
 
 
+def _whole(v) -> bool:
+    return type(v) is int
+
+
+def say_body(b: Any) -> dict:
+    """POST /api/aloud/say's body, checked: {session_id, seq, front, by, and text | answer, question | pcm (bytes), audio_ms}.
+    ValueError with one of the SAY_ sentences otherwise (never the value that was sent)."""
+    if not isinstance(b, dict):
+        raise ValueError(SAY_ONE)
+    sid, seq, front = b.get("session_id"), b.get("seq"), b.get("front")
+    if not (_whole(sid) and 1 <= sid < 2 ** 63 and _whole(seq) and 1 <= seq <= SAY_SEQ_MAX
+            and isinstance(front, str) and len(front) <= SAY_FRONT_CAP):
+        raise ValueError(SAY_TURN)
+    out = {"session_id": sid, "seq": seq, "front": front}
+    sent = [k for k in ("pcm", "text", "answer") if b.get(k) is not None]
+    if len(sent) != 1:
+        raise ValueError(SAY_ONE)
+    if sent[0] == "text":
+        t = b["text"]
+        if not isinstance(t, str) or not t.strip():
+            raise ValueError(SAY_ONE)
+        if len(t) > SAY_TEXT_CAP:
+            raise ValueError(SAY_TYPED_LONG)
+        return dict(out, by="typed", text=t)
+    if sent[0] == "answer":
+        if not isinstance(b["answer"], str) or b["answer"] not in ("yes", "no"):
+            raise ValueError(SAY_ONE)
+        q = b.get("question")
+        if not (_whole(q) and 1 <= q <= SAY_SEQ_MAX):
+            raise ValueError(SAY_QUESTION)
+        return dict(out, by="tap", answer=b["answer"], question=q)
+    pcm = b["pcm"]
+    if not isinstance(pcm, str):
+        raise ValueError(SAY_NOT_AUDIO)
+    if len(pcm) > SAY_PCM_B64:
+        raise ValueError(SAY_LONG)
+    try:
+        raw = base64.b64decode(pcm, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError(SAY_NOT_AUDIO) from None
+    if len(raw) > speech.MAX_PCM:
+        raise ValueError(SAY_LONG)
+    if not raw or len(raw) % 2:
+        raise ValueError(SAY_NOT_AUDIO)
+    return dict(out, by="voice", pcm=raw, audio_ms=len(raw) // 32)      # 16,000 samples of 2 bytes a second
+
+
+class SayBodyCap:
+    """A body for POST /api/aloud/say longer than SAY_BODY_CAP is refused before it is read whole (a stated length over
+    it at once; an unstated one as soon as the bytes pass it), with SAY_LONG and nothing of what was sent. Pure ASGI."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path") != SAY_PATH or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        refuse = JSONResponse({"detail": SAY_LONG}, status_code=400)
+        stated = next((v for k, v in scope.get("headers", []) if k == b"content-length"), None)
+        if stated is not None and (not stated.isdigit() or int(stated) > SAY_BODY_CAP):
+            await refuse(scope, receive, send)
+            return
+        chunks, size = [], 0
+        while True:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                return
+            part = m.get("body", b"")
+            size += len(part)
+            if size > SAY_BODY_CAP:
+                await refuse(scope, receive, send)
+                return
+            chunks.append(part)
+            if not m.get("more_body"):
+                break
+        body, given = b"".join(chunks), False
+
+        async def replay():
+            nonlocal given
+            if not given:
+                given = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+        await self.app(scope, replay, send)
+
+
 class JsonOnlyMutations:
     """Every state-changing /api call carries application/json (the UI's helper always sets it). A
     cross-site form or a bare fetch cannot, so a body-less POST (undo, apply a proposal, finish
@@ -360,7 +469,8 @@ class BuildStamp:
 
 def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=None) -> FastAPI:
     cfg = cfg or C.load()
-    conn = connect(db_path or C.db_path(), shared=True)      # one connection for every request thread: no statement cache (db.connect)
+    db_file = db_path or C.db_path()
+    conn = connect(db_file, shared=True)      # one connection for every request thread: no statement cache (db.connect)
     # Every write on that connection takes turns here, from its first write to its commit or rollback: the
     # request threads share ONE transaction, so one thread's commit committed another's half-written batch (a
     # batch row with its changes and no undo data) and a rollback threw another's work away; Applies then
@@ -390,8 +500,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def eff_cfg() -> dict:
         return C.effective(cfg, get_settings(conn))
 
+    app.add_middleware(SayBodyCap)                   # innermost: a non-JSON say is still JsonOnlyMutations' 415
     app.add_middleware(JsonOnlyMutations)
     app.add_middleware(BuildStamp)
+
+    @app.exception_handler(RequestValidationError)
+    async def _bad_body(request: Request, exc: RequestValidationError):
+        """A say body that is not JSON at all is SAY_ONE, never a 422 that repeats what was sent; elsewhere FastAPI's own."""
+        if request.url.path == SAY_PATH:
+            return JSONResponse({"detail": SAY_ONE}, status_code=400)
+        return await request_validation_exception_handler(request, exc)
 
     @app.get("/api/tasks")
     def list_tasks(status: str = "open", project: str | None = None):
@@ -919,6 +1037,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 v = app.state.voice = speech.voice_for(eff_cfg())
             return v
 
+    def _ear() -> speech.Ear:
+        """app.state.ear, the listening model's worker, made from Settings on first need (a test puts its own there). Never
+        called from a GET; its warm and stop run on a thread (`_aloud_job`), its hear with no lock and no transaction."""
+        with aloud_lock:
+            e = getattr(app.state, "ear", None)
+            if e is None:
+                e = app.state.ear = speech.ear_for(eff_cfg())
+            return e
+
     def _worker_failed(e: Exception) -> bool:
         """The reading voice itself failed (it could not start, hung or died), not one request it refused."""
         return isinstance(e, speech.SpeechError) and not isinstance(e, speech.Refused)
@@ -967,20 +1094,24 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/aloud")
     def aloud_state():
-        """{enabled, ready, why, error, voice, live}: `ready` and `why` are static (the switch and what is installed:
-        `why` is what keeps Review aloud from running, else null); `error` is the reading voice's newest worker-level
-        failure, else null (2026-11-21: it no longer hides the start button, and a start, which warms the worker, is the
-        retry). Reads only; starts no worker."""
+        """{enabled, ready, why, error, voice, live, listen, listen_why, ear_error}: `ready` and `why` are static (the switch
+        and what is installed: `why` is what keeps Review aloud from running, else null); `error` is the reading voice's
+        newest worker-level failure, else null (2026-11-21: it no longer hides the start button, and a start, which warms
+        the worker, is the retry). `listen` and `listen_why` are static too (`session.listen_ready`: listening switched on
+        and the listening model installed); `ear_error` is the listening model's newest worker-level failure. Reads only;
+        starts no worker and makes none."""
         ecfg = eff_cfg()
-        v = getattr(app.state, "voice", None)
-        why = aloud_session.ready(ecfg)
+        v, e = getattr(app.state, "voice", None), getattr(app.state, "ear", None)
+        why, lwhy = aloud_session.ready(ecfg), aloud_session.listen_ready(ecfg)
         return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
-                "error": v.last_error if v is not None else None, "voice": _voice_name(ecfg), "live": aloud_session.live(conn)}
+                "error": v.last_error if v is not None else None, "voice": _voice_name(ecfg), "live": aloud_session.live(conn),
+                "listen": lwhy is None, "listen_why": lwhy, "ear_error": e.last_error if e is not None else None}
 
     @app.post("/api/aloud/start")
     def aloud_start(body: AloudStartBody):
         """This device reads Review aloud now: {session, took_over, voice}. A live session elsewhere is taken over. 400
-        {detail} when Review aloud is off or speech is missing. The worker is warmed on a thread after the commit."""
+        {detail} when Review aloud is off or speech is missing. The worker is warmed on a thread after the commit, and the
+        listening model too when listening is ready (made on that thread on first need)."""
         ecfg = eff_cfg()
         why = aloud_session.ready(ecfg)
         if why:
@@ -994,12 +1125,14 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             conn.commit()
         v = _voice()
         _aloud_job(v.warm)
+        if aloud_session.listen_ready(ecfg) is None:
+            _aloud_job(lambda: _ear().warm())
         return {"session": s, "took_over": took, "voice": _voice_name(ecfg)}
 
     @app.post("/api/aloud/stop")
     def aloud_stop(body: AloudStopBody):
         """The page stops reading: {ended}. `why` is stopped, left or closed (400 otherwise). With nothing live after it,
-        the worker is stopped on a thread."""
+        the reading voice and the listening model are stopped on a thread (a stop waits behind a call in flight)."""
         if body.why not in aloud_session.PAGE_WHY:
             return JSONResponse({"detail": f"why is one of {', '.join(aloud_session.PAGE_WHY)}"}, status_code=400)
         with commit_lock:
@@ -1015,6 +1148,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             c.clear_queue()                          # clips made ahead would start the worker again after the stop
         if nothing_live and v is not None:
             _aloud_job(v.stop)
+        e = getattr(app.state, "ear", None)
+        if nothing_live and e is not None:
+            _aloud_job(e.stop)
         return {"ended": ended}
 
     @app.post("/api/aloud/speak")
@@ -1071,6 +1207,100 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         except aloud_session.NotLive as nl:
             return _not_live(nl)
         return {"said": said}                        # false has still touched the session
+
+    def _turn_failed(session_id: int, seq: int, what: str) -> None:
+        """A turn the route could not hand to `turns.take` (the ear failed or refused), or one `take` left `hearing`,
+        recorded as failed on a connection of its own (never the shared one). Best effort."""
+        w = None
+        try:
+            w = connect(db_file)
+            r = w.execute("SELECT how FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+            if r is not None and r[0] == "hearing":
+                aloud_session.close_turn(w, session_id, seq, how="failed", what=what)
+            w.commit()
+        except Exception as x:                       # noqa: BLE001
+            print(f"factotum: Review aloud turn not recorded: {type(x).__name__}", file=sys.stderr)
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.rollback()
+        finally:
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.close()
+
+    def _say_mark():
+        """What a failed turn may have changed: the tray's revision, the pass and its revision, the newest batch. Reads only;
+        None when it cannot be read (then a failure says something may have changed)."""
+        try:
+            n = review_pass.now(conn)
+            return (n["tray_rev"], n["pass_id"], n["rev"], conn.execute("SELECT MAX(id) FROM batches").fetchone()[0])
+        except Exception:                            # noqa: BLE001
+            return None
+
+    def _say_out(seq: int, out: dict, reply: list) -> dict:
+        """The answer of a turn: every key on every path, so the page never guesses. The question is only {seq, ask}: its
+        token and arguments stay on the session row."""
+        q = out.get("question")
+        return {"turn": {"seq": seq, "how": out.get("how"), "what": out.get("what"), "heard": out.get("heard")},
+                "reply": reply, "question": {"seq": q.get("seq"), "ask": q.get("ask")} if isinstance(q, dict) else None,
+                "reread": bool(out.get("reread")), "pause": bool(out.get("pause")), "stop": bool(out.get("stop")),
+                "applied": out.get("applied"), "tray": out.get("tray"), "pass": out.get("pass")}
+
+    @app.post(SAY_PATH)
+    def aloud_say(body: Any = Body(None)):
+        """One turn of listening (design 2026-11-20-review-aloud §6.1): {session_id, seq, front} and exactly one of `pcm`
+        (base64 PCM16 mono at 16 kHz, at most 30 s), `text` (a typed line, at most 300 characters) or `answer` (a tapped
+        yes / no, with the `question` it answers). The turn is opened on the session (one short write under commit_lock);
+        a clip is heard by the listening model with no lock held and no transaction open; `turns.take` matches and acts on
+        connections of its own. {turn: {seq, how, what, heard}, reply: [{id, part, text}] (none for a tap), question:
+        {seq, ask} | null, reread, pause, stop, applied, tray, pass}. 400 {detail} for a bad body or what keeps it from
+        listening; 409 as speak for a session that is not live; 503 when the listening model failed (the turn is
+        recorded failed); 500 {detail} when the turn could not be taken. Nothing of the clip is stored, logged or echoed."""
+        try:
+            s = say_body(body)
+        except ValueError as e:
+            return JSONResponse({"detail": str(e)}, status_code=400)
+        body = None                                  # the clip lives on only as `s["pcm"]`, until it is heard
+        ecfg = eff_cfg()
+        why = aloud_session.listen_ready(ecfg) if s["by"] == "voice" else aloud_session.ready(ecfg)
+        if why:
+            return JSONResponse({"detail": why}, status_code=400)
+        today = review_queue.today(ecfg)
+        sid, seq = s["session_id"], s["seq"]
+        try:
+            with _aloud_write():
+                t = aloud_session.open_turn(conn, sid, seq, s["front"], s["by"], s.get("audio_ms"))
+        except aloud_session.NotLive as nl:
+            return _not_live(nl)
+        if t is None:                                # a retry, or a turn overtaken before it got here: nothing is done
+            return _say_out(seq, {"how": "dropped", "what": "old", "heard": None, "tray": tray.read(conn),
+                                  "pass": review_pass.view(conn, ecfg, today)}, [])
+        heard = None
+        if s["by"] == "voice":
+            pcm = s.pop("pcm")
+            try:
+                heard = _ear().hear(pcm)             # no lock held, no transaction open: a tap meanwhile lands and wins
+            except speech.Refused as e:
+                _turn_failed(sid, seq, "refused")
+                return JSONResponse({"detail": str(e)}, status_code=400)
+            except speech.SpeechError as e:
+                _turn_failed(sid, seq, "ear")
+                return JSONResponse({"detail": str(e)}, status_code=503)
+            finally:
+                pcm = None
+        mark = _say_mark()
+        sch = getattr(app.state, "scheduler", None)
+        try:
+            out = aloud_turns.take(db_file, ecfg, today, session_id=sid, seq=seq, front=s["front"], presses=t["presses"],
+                                   by=s["by"], heard=heard, text=s.get("text"), answer=s.get("answer"),
+                                   question_seq=s.get("question"), wake=sch.wake if sch is not None else None)
+        except Exception as x:                       # noqa: BLE001 - take has recorded the turn failed where it could
+            print(f"factotum: Review aloud turn failed: {type(x).__name__}", file=sys.stderr)
+            _turn_failed(sid, seq, type(x).__name__[:60])
+            changed = mark is None or _say_mark() != mark
+            return JSONResponse({"detail": SAY_FAILED_CHANGED if changed else SAY_FAILED}, status_code=500)
+        pairs = [] if s["by"] == "tap" else aloud_clips.reply_parts(out.get("reply") or [])
+        return _say_out(seq, out, _clip_list(pairs, _voice_name(ecfg)) if pairs else [])
 
     @app.get("/api/aloud/voices")
     def aloud_voices():
@@ -1728,6 +1958,17 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     app.add_api_route("/sw.js", service_worker, methods=["GET"], include_in_schema=False)
 
+    # Review aloud's voice detector (aloud.detector): the five vendored files and nothing else under the versioned folder,
+    # each with the type the browser demands and a year's cache (the folder name is the version; not in STAMPED). Outside
+    # /api: no JSON middleware, no build stamp. Any other name is a 404, never the page.
+    def vendor_vad(name: str):
+        f = aloud_detector.path(name)
+        if f is None or not f.is_file():
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return FileResponse(f, media_type=aloud_detector.FILES[name][0], headers={"Cache-Control": aloud_detector.CACHE})
+
+    app.add_api_route(f"/vendor/vad/{aloud_detector.VERSION}/{{name}}", vendor_vad, methods=["GET"], include_in_schema=False)
+
     class NoCacheStatic(StaticFiles):
         async def get_response(self, path, scope):
             r = await super().get_response(path, scope)
@@ -1740,6 +1981,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.conn = conn
     app.state.voice = None                       # the reading voice (speech.Voice), made on first need; tests put their own
     app.state.clips = None                       # Review aloud's clips (aloud.clips.Clips), made on first need
+    app.state.ear = None                         # the listening model (speech.Ear), made on first need; tests put their own
     app.state.aloud_jobs = []                    # the warm / stop threads started after an answer
     app.state.push_transport = None              # tests set an httpx.MockTransport for the push services
     app.state.chat_busy = set()                  # threads with a turn in flight (they cannot be deleted meanwhile)

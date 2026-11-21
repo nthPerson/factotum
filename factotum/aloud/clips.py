@@ -89,6 +89,17 @@ def parts(entry: dict | None) -> list[tuple[str, str]]:
     return out
 
 
+def reply_parts(texts: list[str]) -> list[tuple[str, str]]:
+    """[("reply", sentence)] of a turn's reply (`turns.take`'s `reply`, the server's own sentences) in the order they are
+    said: each text through `speakable` with the wide cap, as `parts` cleans `say`, then split into sentences of at most
+    MAX_CHARS. An empty text is left out."""
+    out: list[tuple[str, str]] = []
+    for t in texts or []:
+        if isinstance(t, str):
+            out += [("reply", s) for s in sentences(speakable(t, 4 * MAX_CHARS))]
+    return out
+
+
 def clip_id(voice: str, text: str) -> str:
     return hashlib.sha256(f"{voice}\n{text}".encode("utf-8")).hexdigest()[:24]
 
