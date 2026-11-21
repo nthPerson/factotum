@@ -146,6 +146,8 @@ class _Out:
         self.heard = (words or "")[:HEARD_CAP]
         self.reply: list[str] = []
         self.question = session.KEEP              # KEEP: the session's question left; None: cleared; a dict: asked
+        self.pending = None                       # the question read at the start: its token goes when this turn clears it
+        self.again = None                         # a question asked again as it stands (a yes that does not count): {seq, ask}
         self.reread = self.pause = self.stop = False
         self.applied = None
 
@@ -180,22 +182,26 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
         ctx = context(db, cfg, guard=guard, wake=wake, today=today)
         reader = ctx.conn
         try:
-            _turn(ctx, reader, cfg, today, out, words=words, key=key, front=front, by=by, heard=heard, answer=answer,
-                  question_seq=question_seq, session_id=session_id, scope=scope)
-        except session.Dropped as d:
-            out.reply, out.question = [], session.KEEP
-            out.set("dropped", d.why)
-        except session.NotLive:
-            out.reply, out.question = [], session.KEEP
-            out.set("dropped", "ended")
-        out.reply = [x for x in (_last_guard(s) for s in out.reply if isinstance(s, str)) if x]       # the last guard on what is said
-        if isinstance(out.question, dict):
-            out.question["ask"] = _last_guard(out.question.get("ask"))
-        act_ms = int((time.monotonic() - t0) * 1000)
-        _record(db, out, session_id, seq, presses, heard, act_ms)
+            try:
+                _turn(ctx, reader, cfg, today, out, words=words, key=key, front=front, by=by, heard=heard, answer=answer,
+                      question_seq=question_seq, session_id=session_id, scope=scope)
+            except session.Dropped as d:
+                out.reply, out.question = [], session.KEEP
+                out.set("dropped", d.why)
+            except session.NotLive:
+                out.reply, out.question = [], session.KEEP
+                out.set("dropped", "ended")
+            out.reply = [x for x in (_last_guard(s) for s in out.reply if isinstance(s, str)) if x]       # the last guard on what is said
+            if isinstance(out.question, dict):
+                out.question["ask"] = _last_guard(out.question.get("ask"))
+            act_ms = int((time.monotonic() - t0) * 1000)
+            _record(db, out, session_id, seq, presses, heard, act_ms)
+        except Exception as x:
+            _record_failed(db, session_id, seq, type(x).__name__, out.heard)        # best effort; the route sees the exception
+            raise
         q = out.question if isinstance(out.question, dict) else None
-        return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply,
-                "question": {"seq": seq, "ask": q.get("ask")} if q else None,
+        shown = {"seq": seq, "ask": q.get("ask")} if q else out.again
+        return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply, "question": shown,
                 "reread": out.reread, "pause": out.pause, "stop": out.stop, "applied": out.applied,
                 "tray": tray.read(reader), "pass": review_pass.view(reader, cfg, today)}
     finally:
@@ -220,10 +226,10 @@ def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: 
             session.close_turn(w, session_id, seq, how="dropped", what="pressed")
             out.set("dropped", "pressed")
             out.reply, out.question = [], session.KEEP
-        elif out.question is None:                           # cleared: its token goes with it, when this turn is still the newest
+        elif out.question is None and out.pending is not None:     # cleared: its own token goes with it, when this turn is still the newest
             r = w.execute("SELECT turn_seq, question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
             if r is not None and r[0] == seq and r[1] is None:
-                w.execute("DELETE FROM settings WHERE key = ?", (session.CONFIRM_KEY,))
+                session._drop_token(w, out.pending.get("token"))
         w.commit()
     except BaseException:
         with contextlib.suppress(Exception):
@@ -232,6 +238,24 @@ def _record(db: str, out: _Out, session_id: int, seq: int, presses: int, heard: 
     finally:
         with contextlib.suppress(Exception):
             w.close()
+
+
+def _record_failed(db: str, session_id: int, seq: int, name: str, heard: str) -> None:
+    """The turn's row as `failed`, what failed named by the exception's class, on a fresh writer of the turn's own. Best
+    effort: a failure here is swallowed, so the exception the caller re-raises is the one that ended the turn."""
+    w = None
+    try:
+        w = connect(db)
+        session.close_turn(w, session_id, seq, how="failed", what=str(name)[:60], heard=heard or None)
+        w.commit()
+    except Exception:   # noqa: BLE001
+        if w is not None:
+            with contextlib.suppress(Exception):
+                w.rollback()
+    finally:
+        if w is not None:
+            with contextlib.suppress(Exception):
+                w.close()
 
 
 def _said_write(db_writer, guard):
@@ -260,13 +284,6 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         out.set("dropped", "lapsed")
         out.reply = [SAID["lapsed"]]
         return
-    if by == "typed" and key is not None:                    # a typed line is about the item on the screen: it counts as read
-        w = ctx.writer()
-        try:
-            session.said(w, cfg, today, session_id, key, write=_said_write(w, ctx.guard))
-        finally:
-            with contextlib.suppress(Exception):
-                w.close()
     e = review_pass.entry(reader, cfg, today, key) if key else None
     state = "checkpoint" if isinstance(front, str) and front.startswith("checkpoint:") else ("item" if key else (front or "none"))
     options = (e.get("spoken") or {}).get("options") if e else None
@@ -276,15 +293,20 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
             out.set("noise")
             return
         out.set("not_understood")
-        out.question = None
+        out.question, out.pending = None, q
         choices = review_mcp._choices(e) if e else ""
         heard_back = _echo(words)
         out.reply = [_say(SAID["not_understood"].format(heard=heard_back, choices=choices) if choices
                           else SAID["not_understood_plain"].format(heard=heard_back))]
         return
     if q is not None and m.kind in ("yes", "no"):
+        if m.kind == "yes" and not _sure_yes(by, norm, heard):
+            out.set("asked", "again")                        # a soft or faint spoken yes: the question again, as it stands
+            out.again = {"seq": q["seq"], "ask": q.get("ask")}
+            out.reply = [q.get("ask")]
+            return
         out.set("answered", m.kind)
-        out.question = None
+        out.question, out.pending = None, q
         if q["kind"] in ("decide", "heard") and q.get("front") not in (None, front):
             out.set("dropped", "lapsed")                     # asked about another item than the one on the screen now
             out.reply = [SAID["lapsed"]]
@@ -300,18 +322,28 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
             scope["front"] = None
             _answer(out, _tool(review_mcp.apply, ctx, {"confirm": q["token"]}), front, args={}, kind="apply")
         else:
-            _act(ctx, reader, cfg, out, _match_of(q["match"]), key=key, front=front, e=e, scope=scope)
+            _act(ctx, reader, cfg, out, _match_of(q["match"]), key=key, front=front, e=e, scope=scope, by=by, session_id=session_id)
         if out.how != "dropped":
             out.how = "answered"
         return
-    out.question = None                                      # any other match clears a question and goes on
+    out.question, out.pending = None, q                     # any other match clears a question and goes on
     if by == "voice" and heard is not None and heard.logprob is not None and heard.logprob < LOW_LOGPROB and _risky(m, e):
         out.set("asked", _what(m))
         out.question = {"kind": "heard", "match": dataclasses.asdict(m), "front": front, "ask": _say(SAID["did_you_say"].format(heard=_echo(m.words)))}
         out.reply = [out.question["ask"]]
         return
     out.set("matched", _what(m))
-    _act(ctx, reader, cfg, out, m, key=key, front=front, e=e, scope=scope)
+    _act(ctx, reader, cfg, out, m, key=key, front=front, e=e, scope=scope, by=by, session_id=session_id)
+
+
+def _sure_yes(by: str, norm: str, heard: Heard | None) -> bool:
+    """Whether a yes answers a pending question (ruling 10): a typed or tapped one always; a spoken one only when its words
+    are a plain yes (`match.YES_PLAIN`, never a soft "okay" or "right") and the ear was sure of them (a logprob, not under
+    LOW_LOGPROB; none at all is not sure). A no always counts: it stages nothing."""
+    if by != "voice":
+        return True
+    lp = heard.logprob if heard is not None else None
+    return norm in matcher.YES_PLAIN and lp is not None and lp >= LOW_LOGPROB
 
 
 def _tool(fn, ctx, args):
@@ -344,19 +376,20 @@ def _answer(out: _Out, res: dict, front, *, args: dict, kind: str) -> None:
             out.applied = {"batch_id": res["batch_id"]}
 
 
-def _act(ctx, reader, cfg, out: _Out, m: matcher.Match, *, key, front, e, scope) -> None:
+def _act(ctx, reader, cfg, out: _Out, m: matcher.Match, *, key, front, e, scope, by, session_id) -> None:
     """Step 6: the match acted on, by kind."""
     k = m.kind
     scope["front"] = front
+    typed = by == "typed"
     if k == "decide":
         args = {"ref": key, "decision": m.option}
         if m.day is not None:
             args["day"] = m.day
-        _decide(ctx, out, args, key, front)
+        _decide(ctx, out, args, key, front, typed=typed, session_id=session_id)
     elif k == "beside":
-        _decide(ctx, out, {"ref": key, m.option: m.on}, key, front)
+        _decide(ctx, out, {"ref": key, m.option: m.on}, key, front, typed=typed, session_id=session_id)
     elif k == "remind":
-        _decide(ctx, out, {"ref": key, "remind_at": m.at}, key, front)
+        _decide(ctx, out, {"ref": key, "remind_at": m.at}, key, front, typed=typed, session_id=session_id)
     elif k == "remind_unclear":
         out.reply = [review_mcp.SAID["bad_remind"]]
     elif k == "move":
@@ -411,13 +444,38 @@ def _catch_up(ctx, cfg, today, key: str) -> None:
             except (review_pass.Refused, review_pass.NoPass, review_pass.Ended):
                 w.rollback()
     except sqlite3.OperationalError as x:        # busy: the decision that follows says so in its own words
-        if "locked" not in str(x) and "busy" not in str(x):
+        if not _busy(x):
             raise
 
 
-def _decide(ctx, out: _Out, args: dict, key, front) -> None:
+def _busy(x: Exception) -> bool:
+    return "locked" in str(x) or "busy" in str(x)
+
+
+def _typed_read(ctx, session_id: int, key: str) -> bool:
+    """A typed answer is about the item on the screen (the lead's call, moved after the match by ruling 11): before a
+    decision typed on the item in front, it is recorded as read for the driver `aloud` (`session.said`, as POST
+    /api/aloud/said does) on a writer of the turn's own, the guard inside each of its two writes. False when the database
+    was busy (the caller says so, as the tools do); a guard's Dropped propagates."""
+    w = ctx.writer()
+    try:
+        session.said(w, ctx.cfg, review_mcp._today(ctx), session_id, key, write=_said_write(w, ctx.guard))
+        return True
+    except sqlite3.OperationalError as x:
+        if not _busy(x):
+            raise
+        return False
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def _decide(ctx, out: _Out, args: dict, key, front, *, typed: bool, session_id: int) -> None:
     if key is None:
         out.reply = [review_mcp.SAID["not_in"]]
+        return
+    if typed and not _typed_read(ctx, session_id, key):
+        out.reply = [review_mcp.SAID["busy"]]
         return
     _catch_up(ctx, ctx.cfg, review_mcp._today(ctx), key)
     _answer(out, _tool(review_mcp.decide, ctx, args), front, args=args, kind="decide")

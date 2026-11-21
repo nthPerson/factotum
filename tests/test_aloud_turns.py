@@ -510,7 +510,134 @@ def test_a_turn_closes_its_connections(a, monkeypatch):
     monkeypatch.setattr(RM, "decide", boom)
     with pytest.raises(RuntimeError):
         a.turn(text="keep")
+    assert a.turn_row(a.seq)["how"] == "failed"
     assert len(opened) > n
     for c in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             c.execute("SELECT 1")
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------------
+
+def _apply_question(a):
+    a.turn(text="keep")
+    out = a.turn(text="apply")
+    q = a.question()
+    assert q["kind"] == "apply"
+    return out, q
+
+
+def test_a_faint_spoken_yes_never_applies(a):
+    """Ruling 10: a spoken yes heard faintly asks the question again, exactly as it stands; a sure one applies."""
+    out, q = _apply_question(a)
+    token = a.setting(S.CONFIRM_KEY)
+    again = a.turn(by="voice", heard=Heard("Yes.", -1.6, 300, 100))
+    assert again["how"] == "asked" and again["what"] == "again" and again["reply"] == [q["ask"]]
+    assert again["question"] == {"seq": q["seq"], "ask": q["ask"]} and again["applied"] is None
+    assert a.question() == q and a.setting(S.CONFIRM_KEY) == token and decisions(a) == {1: "keep"}
+    row = a.turn_row(a.seq)
+    assert row["how"] == "asked" and row["what"] == "again"
+    yes = a.turn(by="voice", heard=Heard("Yes.", -0.3, 300, 100))
+    assert yes["how"] == "answered" and yes["applied"]["batch_id"] and a.entries() == []
+
+
+@pytest.mark.parametrize("heard", [Heard("Yes.", None, 300, 100), Heard("Right.", -0.1, 300, 100), Heard("Sure.", -0.1, 300, 100)])
+def test_a_spoken_yes_with_no_logprob_or_a_soft_word_asks_again(a, heard):
+    _, q = _apply_question(a)
+    out = a.turn(by="voice", heard=heard)
+    assert out["how"] == "asked" and out["what"] == "again" and a.question() == q and decisions(a) == {1: "keep"}
+
+
+def _risky_world(tmp_path, cfg):
+    p = tmp_path / "hard.db"
+    c = connect(p)
+    init_db(c)
+    world(c, hard=True)
+    c.close()
+    return Aloud(p, cfg)
+
+
+def test_a_soft_spoken_okay_to_a_risky_question_asks_again_and_a_typed_one_stages(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    a.turn(text="done")
+    q = a.question()
+    assert q["kind"] == "decide"
+    out = a.turn(by="voice", heard=Heard("Okay.", -0.2, 300, 100))
+    assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == [q["ask"]]
+    assert a.entries() == [] and a.question() == q and a.setting(S.CONFIRM_KEY)["token"] == q["token"]
+    typed = a.turn(text="okay")
+    assert typed["how"] == "answered" and decisions(a) == {6: "done"}
+
+
+def test_a_faint_yes_to_a_heard_question_asks_again(a):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    q = a.question()
+    out = a.turn(by="voice", heard=Heard("Yes.", -1.5, 300, 100))
+    assert out["how"] == "asked" and out["what"] == "again" and out["reply"] == ["Did you say “done”?"]
+    assert a.question() == q and a.entries() == []
+
+
+def test_a_faint_spoken_no_counts(a):
+    a.read_out("t:1")
+    a.turn(by="voice", heard=Heard("Done.", -1.4, 300, 200))
+    out = a.turn(by="voice", heard=Heard("No.", -1.8, 300, 100))
+    assert out["how"] == "answered" and out["what"] == "no" and out["reply"] == ["Then nothing is staged. Say it again, or tap."]
+    assert a.question() is None and a.entries() == []
+
+
+def test_a_cleared_question_takes_only_its_own_token(a):
+    """`_record` drops the aloud confirm row when it clears a question only when the row holds that question's token."""
+    _apply_question(a)
+    c = a.conn()
+    c.execute("UPDATE settings SET value_json = json_set(value_json, '$.token', 'someone-else') WHERE key = ?", (S.CONFIRM_KEY,))
+    c.commit()
+    c.close()
+    out = a.turn(text="keep it but remind me friday")
+    assert out["how"] == "not_understood" and a.question() is None
+    assert a.setting(S.CONFIRM_KEY)["token"] == "someone-else"
+
+
+def test_a_failure_inside_the_act_is_recorded_and_raised(a, monkeypatch):
+    """Finding 2: any other exception records the turn as failed, with the exception's class, and reaches the route."""
+    def boom(ctx, args):
+        raise RuntimeError("the tool broke")
+
+    monkeypatch.setattr(RM, "decide", boom)
+    seq, presses, front = a.open()
+    with pytest.raises(RuntimeError, match="the tool broke"):
+        a.take(seq, presses, front, text="keep")
+    row = a.turn_row(seq)
+    assert row["how"] == "failed" and row["what"] == "RuntimeError" and row["heard"] == "keep"
+    assert a.entries() == []
+
+
+def test_a_busy_database_on_the_typed_lines_write_is_said(a, monkeypatch):
+    def busy(*args, **kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(S, "said", busy)
+    seq, presses, front = a.open()
+    out = a.take(seq, presses, front, text="keep")
+    assert out["reply"] == ["Factotum is busy; try again."] and out["how"] == "matched" and a.entries() == []
+    assert a.turn_row(seq)["how"] == "matched"
+
+
+def test_a_typed_line_that_is_not_an_answer_does_not_count_the_item_as_read(a):
+    """Ruling 11: only a typed decision on the item in front marks it as read."""
+    out = a.turn(text="what is this about")
+    assert out["how"] == "not_understood" and "t:1" not in a.said_by()
+    for t in ("repeat", "how many left", "tell me more"):
+        a.turn(text=t)
+    assert "t:1" not in a.said_by()
+
+
+def test_a_typed_stop_after_the_screen_moved_still_stops(a, cfg):
+    seq, presses, front = a.open()
+    c = a.conn()
+    P.move(c, cfg, D, P.live(c)["id"], "next", from_key="t:1", by=BY)
+    c.commit()
+    c.close()
+    out = a.take(seq, presses, front, text="stop")
+    assert out["stop"] is True and out["how"] == "matched" and out["reply"] == ["Review aloud stopped. Nothing is staged."]
+    assert "t:1" not in a.said_by()
