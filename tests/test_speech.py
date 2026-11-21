@@ -391,11 +391,13 @@ def test_speech_check_says_ready_or_why(tmp_path, monkeypatch, capsys):
     init_db(connect(db))
     monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
     monkeypatch.setenv("FACTOTUM_DB", str(db))
+    monkeypatch.setenv("HOME", str(tmp_path))                    # nothing resolved names the owner's real speech install
     made = []
     monkeypatch.setattr(speech, "voice_for", lambda cfg: made.append(speech.Voice(SILENT)) or made[-1])
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
     monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)                  # stage 3: the ear's two lines follow
-    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear(SILENT)) or made[-1])
+    hears = _ear_hearing("Keep it.", short_is_sound=True)                           # the silent voice's clip is zeros
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", hears])) or made[-1])
     assert cli.main(["speech-check"]) == 0
     out = capsys.readouterr().out
     lines = out.splitlines()
@@ -572,7 +574,8 @@ def test_the_ear_hears_through_its_worker(ears):
     assert isinstance(h, speech.Heard) and isinstance(h, tuple)
     assert (h.text, h.logprob, h.speech_ms) == ("Keep.", -0.2, round(len(clip) / 2 / 16000 * 1000))
     assert isinstance(h.ms, int) and h.ms >= 0
-    assert e.hear(bytes(3200)) == speech.Heard("", None, 0, e.hear(bytes(3200)).ms)      # nothing heard
+    n = e.hear(bytes(3200))                                       # nothing heard
+    assert (n.text, n.logprob, n.speech_ms) == ("", None, 0) and isinstance(n.ms, int) and n.ms >= 0
     assert e.started == 1 and e.running and e.last_error is None
     pid = e.pid
     e.stop()
@@ -661,7 +664,7 @@ def test_ear_for_runs_the_whisper_engine(tmp_path):
     e = speech.ear_for(cfg)
     assert isinstance(e, speech.Ear) and e.cmd == speech.worker_command(cfg, "whisper") and e.env == speech.ear_env(cfg)
     assert e.call_timeout_s == 15 and e.idle_s == 40 and e.started == 0 and not e.running
-    assert speech.ear_for({"speech": {"idle_s": "x"}}).idle_s == 300
+    assert speech.ear_for({"speech": {"home": str(tmp_path), "idle_s": "x"}}).idle_s == 300
     assert not hasattr(speech, "Protocol")                         # stage 2's declared Ear is gone
 
 
@@ -695,29 +698,46 @@ TONE_VOICE = (
     "        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)\n"
     "        w.writeframes(b'\\x00\\x10' * (2400 * len(req['text'].split())))\n"
     "    print(json.dumps({'id': req['id'], 'ok': True, 'wav': base64.b64encode(b.getvalue()).decode()}), flush=True)\n")
-HEARS_SOUND = (
-    "import base64, json, sys\n"
-    "print(json.dumps({'ready': True, 'device': 'cpu', 'model': 'fake-ear', 'voices': []}), flush=True)\n"
-    "for line in sys.stdin:\n"
-    "    req = json.loads(line)\n"
-    "    if req.get('op') == 'quit': break\n"
-    "    pcm = base64.b64decode(req['pcm'])\n"
-    "    said = 'Keep it.' if req['rate'] == 16000 and any(pcm) else ''\n"
-    "    print(json.dumps({'id': req['id'], 'ok': True, 'text': said, 'logprob': -0.1 if said else None,\n"
-    "                      'speech_ms': 0, 'ms': 1}), flush=True)\n")
 
 
-def test_speech_check_has_the_ear_lines(tmp_path, monkeypatch, capsys):
+def _ear_hearing(sound: str, silence: str = "", short_is_sound: bool = False) -> str:
+    """A stand-in ear: `sound` for a 16 kHz clip that has any sound in it (or, with `short_is_sound`, that is shorter than
+    a second, as the silent reading voice's zeros are), `silence` for the rest."""
+    return ("import base64, json, sys\n"
+            "print(json.dumps({'ready': True, 'device': 'cpu', 'model': 'fake-ear', 'voices': []}), flush=True)\n"
+            "for line in sys.stdin:\n"
+            "    req = json.loads(line)\n"
+            "    if req.get('op') == 'quit': break\n"
+            "    pcm = base64.b64decode(req['pcm'])\n"
+            f"    loud = len(pcm) < 32000 if {short_is_sound!r} else any(pcm)\n"
+            f"    said = ({sound!r} if loud else {silence!r}) if req['rate'] == 16000 else ''\n"
+            "    print(json.dumps({'id': req['id'], 'ok': True, 'text': said, 'logprob': -0.1 if said else None,\n"
+            "                      'speech_ms': 0, 'ms': 1}), flush=True)\n")
+
+
+HEARS_SOUND = _ear_hearing("Keep it.")
+
+
+def _check_env(tmp_path, monkeypatch):
+    """speech-check's surroundings in tmp_path: the fixture's config, a database, and a HOME there, so nothing it resolves
+    names the owner's real speech install (the reads that would look there are monkeypatched as well)."""
     from conftest import FIXTURE
-    from factotum import __main__ as cli
     from factotum.db import connect, init_db
     db = tmp_path / "check.db"
     init_db(connect(db))
     monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
     monkeypatch.setenv("FACTOTUM_DB", str(db))
-    made = []
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
     monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    return db
+
+
+def test_speech_check_has_the_ear_lines(tmp_path, monkeypatch, capsys):
+    from factotum import __main__ as cli
+    from factotum.db import connect
+    db = _check_env(tmp_path, monkeypatch)
+    made = []
     monkeypatch.setattr(speech, "voice_for", lambda cfg: made.append(speech.Voice([sys.executable, "-c", TONE_VOICE])) or made[-1])
     monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", HEARS_SOUND])) or made[-1])
     assert cli.main(["speech-check"]) == 0
@@ -741,17 +761,38 @@ def test_speech_check_has_the_ear_lines(tmp_path, monkeypatch, capsys):
 
 def test_speech_check_prints_only_the_silence_half_without_a_clip(tmp_path, monkeypatch, capsys):
     """A reading voice whose sound cannot be made into a clip for the ear (not mono PCM16): only the silence half."""
-    from conftest import FIXTURE
     from factotum import __main__ as cli
-    from factotum.db import connect, init_db
-    db = tmp_path / "check.db"
-    init_db(connect(db))
-    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
-    monkeypatch.setenv("FACTOTUM_DB", str(db))
+    _check_env(tmp_path, monkeypatch)
     stereo = TONE_VOICE.replace("w.setnchannels(1)", "w.setnchannels(2)")
-    monkeypatch.setattr(speech, "ready", lambda cfg: None)
-    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
     monkeypatch.setattr(speech, "voice_for", lambda cfg: speech.Voice([sys.executable, "-c", stereo]))
     monkeypatch.setattr(speech, "ear_for", lambda cfg: speech.Ear([sys.executable, "-c", HEARS_SOUND]))
     assert cli.main(["speech-check"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "silence: nothing heard"
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: speech.Ear([sys.executable, "-c", _ear_hearing("", "Thank you.")]))
+    assert cli.main(["speech-check"]) == 1                       # words in silence: listening does not work
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        'silence: heard "Thank you."', "speech check failed: the listening model heard words in a second of silence"]
+
+
+@pytest.mark.parametrize("sound, silence, code, line, why", [
+    ("", "", 1, "heard nothing in {t} s; silence: nothing heard",
+     'speech check failed: the listening model heard nothing in the reading voice\'s "Keep it."'),
+    ("Keep it.", "Thank you.", 1, 'heard "Keep it." in {t} s; silence: heard "Thank you."',
+     "speech check failed: the listening model heard words in a second of silence"),
+    ("Keep hit.", "", 0, 'heard "Keep hit." in {t} s; silence: nothing heard', None),
+])
+def test_speech_check_says_whether_listening_works(tmp_path, monkeypatch, capsys, sound, silence, code, line, why):
+    """Ruling 7: nothing heard in the reading voice's clip, or words in silence, is a failed check (exit 1, the line still
+    printed, then why); other words than "Keep it." are only printed."""
+    import re
+    from factotum import __main__ as cli
+    _check_env(tmp_path, monkeypatch)
+    made = []
+    monkeypatch.setattr(speech, "voice_for", lambda cfg: made.append(speech.Voice([sys.executable, "-c", TONE_VOICE])) or made[-1])
+    monkeypatch.setattr(speech, "ear_for", lambda cfg: made.append(speech.Ear([sys.executable, "-c", _ear_hearing(sound, silence)])) or made[-1])
+    assert cli.main(["speech-check"]) == code
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == (7 if why else 6) and lines[4].startswith("ear: ready in ")
+    assert re.fullmatch(re.escape(line).replace(re.escape("{t}"), r"\d+\.\d\d"), lines[5]), lines[5]
+    assert (lines[6] if why else None) == why
+    assert len(made) == 2 and not any(w.running for w in made)

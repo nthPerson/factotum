@@ -180,8 +180,10 @@ def _ear_clip(wav_bytes: bytes) -> bytes | None:
 
 def _speech_check(ecfg: dict) -> int:
     """Review aloud's two workers, for real: start the reading voice, read one sentence; then start the ear, have it hear
-    the reading voice's "Keep it." and one second of silence; say how long each took. Downloads nothing (docs/SETUP.md §23
-    says where the files come from), writes nothing and logs no run: it is not a Claude run."""
+    the reading voice's "Keep it." and one second of silence; say how long each took. Exit 1 when either worker fails, the
+    ear is not installed, or listening does not work: nothing heard in the clip, or words heard in the silence (other
+    words than "Keep it." are only printed). Downloads nothing (docs/SETUP.md §23 says where the files come from), writes
+    nothing and logs no run: it is not a Claude run."""
     import io
     import time
     import wave
@@ -217,15 +219,26 @@ def _speech_check(ecfg: dict) -> int:
         r = ear.warm()
         up = time.perf_counter() - t
         print(f"ear: ready in {up:.1f} s · {r.get('device')} · {r.get('model')}")
-        halves = []
+        halves, wrong = [], None
         if clip is not None:
             t = time.perf_counter()
             h = ear.hear(clip)
             took = time.perf_counter() - t
-            halves.append(f'heard "{" ".join(h.text.split())}" in {took:.2f} s' if h.text.strip() else f"heard nothing in {took:.2f} s")
+            if h.text.strip():                                  # other words than "Keep it." are printed, not a failure
+                halves.append(f'heard "{" ".join(h.text.split())}" in {took:.2f} s')
+            else:
+                halves.append(f"heard nothing in {took:.2f} s")
+                wrong = f'the listening model heard nothing in the reading voice\'s "{EAR_CHECK}"'
         h = ear.hear(bytes(2 * speech.EAR_RATE))                # one second of zeros
-        halves.append(f'silence: heard "{" ".join(h.text.split())}"' if h.text.strip() else "silence: nothing heard")
+        if h.text.strip():
+            halves.append(f'silence: heard "{" ".join(h.text.split())}"')
+            wrong = wrong or "the listening model heard words in a second of silence"
+        else:
+            halves.append("silence: nothing heard")
         print("; ".join(halves))
+        if wrong:                                               # the check says whether listening works (ruling 7)
+            print(f"speech check failed: {wrong}")
+            return 1
     except speech.SpeechError as e:
         print(f"speech check failed: {e}")
         return 1
