@@ -1477,3 +1477,14 @@ def test_back_channel_sounds_by_voice_are_noise(a, words):
 
 def test_a_typed_back_channel_line_is_a_sentence(a):
     assert a.turn(text="you know", sentences=True)["sentence"] is True
+
+
+@pytest.mark.parametrize("kind", ["decide", "heard"])
+def test_asking_for_a_question_about_another_item_has_lapsed(a, tmp_path, cfg, kind):
+    """Task 7, A3: "what was the question" names a pending decide or heard question asked about item A while B is in front:
+    it lapses as a yes would (never A's question said while B is in front), the question and its token gone."""
+    a, q = _questions(a, tmp_path, cfg, kind)
+    other = "t:5" if q.get("front") != "t:5" else "t:4"
+    out = a.turn(text="what was the question", showing=q["seq"], front=other)
+    assert out["how"] == "dropped" and out["what"] == "lapsed" and out["reply"] == [T.SAID["lapsed"]], out
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None

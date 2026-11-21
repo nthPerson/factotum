@@ -335,14 +335,18 @@ def kept_command(cfg: dict, kind: str, *, allowed_tools: list[str] | tuple[str, 
 
 def kept_init_ok(ev: dict, asked) -> bool:
     """A `system/init` a kept process may go on after: every MCP server asked for (`asked`, names) reports `connected`, and
-    the session's `tools` is a list whose every name is one of Factotum's (`mcp__factotum__…`). No list, or any other tool
-    (Bash, Read, WebFetch…), is not ok: under a stranger's words the model must have nothing but the allowlisted tools."""
+    the session's `tools` is a list whose every name is one of Factotum's (`mcp__factotum__…`), and each server asked for lists
+    at least one tool of its own. No list, or any other tool (Bash, Read, WebFetch…), is not ok: under a stranger's words the
+    model must have nothing but the allowlisted tools."""
     tools = ev.get("tools")
     if not isinstance(tools, list) or any(not isinstance(t, str) or not t.startswith(KEPT_PREFIX) for t in tools):
         return False
     servers = ev.get("mcp_servers") if isinstance(ev.get("mcp_servers"), list) else []
     status = {s.get("name"): s.get("status") for s in servers if isinstance(s, dict)}
-    return all(status.get(name) == "connected" for name in asked)
+    if not all(status.get(name) == "connected" for name in asked):
+        return False
+    # a server asked for that lists none of its tools is as good as none: the model would answer from thin air (2026-11-02)
+    return all(any(t.startswith(f"mcp__{name}__") for t in tools) for name in asked)
 
 
 def _finite(v) -> bool:
@@ -401,6 +405,10 @@ def _servers_of(cmd: list[str]) -> set:
         return set()
 
 
+class _Late(Exception):
+    """The turn's deadline passed while its listener ran."""
+
+
 class KeptOpen:
     """One `claude` process kept open: `turn` writes one user line and reads that turn's events until its `result`,
     waiting on a queue a reader thread fills (never on the pipe), each wait bounded by the turn's deadline on the monotonic
@@ -421,6 +429,7 @@ class KeptOpen:
         self._dead = False               # ended by kill / close (or found ended)
         self._cleared = False            # the group has been killed after the process ended: never signal that pid again
         self._writer: threading.Thread | None = None
+        self._init_ok = False            # an ok init has been seen on this process: a result before one is not trusted
         self.start_error: str | None = None
         self.proc = None
         self.reader: threading.Thread | None = None
@@ -577,9 +586,10 @@ class KeptOpen:
 
     def turn(self, text: str, *, deadline_s: float, on_event=None) -> KeptTurn:
         """One user line and this turn's events to its `result`. `on_event` gets normalised events only: {"type": "init",
-        "ok"}, {"type": "text", "text"} (each delta; "\\n" between two messages' texts, so the text passed on is the turn's
-        `text`), {"type": "tool", "name" (without mcp__factotum__), "input"}, {"type": "tool_result", "text", "is_error"};
-        one that raises is ignored. An init that is not ok, an end before the result or the deadline ends the process."""
+        "ok"}, {"type": "text", "text"} (each delta; "\\n" between two messages' or two text blocks' texts, so the text passed
+        on is the turn's `text`), {"type": "tool", "name" (without mcp__factotum__), "input"}, {"type": "tool_result", "text",
+        "is_error"}; one that raises is ignored, and the deadline is checked after each call. An init that is not ok, a result
+        before any ok init, an end before the result or the deadline ends the process."""
         t0 = time.monotonic()
         end = t0 + max(float(deadline_s), 0.0)
         if not self._lock.acquire(timeout=max(float(deadline_s), 0.0)):
@@ -630,8 +640,10 @@ class KeptOpen:
                 break
             if ev is None:
                 return self._ended(t0, st)
-            if ev.get("type") == "system" and ev.get("subtype") == "init" and not kept_init_ok(ev, self.asked):
-                return self._bad_init(t0, st, ev)
+            if ev.get("type") == "system" and ev.get("subtype") == "init":
+                if not kept_init_ok(ev, self.asked):
+                    return self._bad_init(t0, st, ev)
+                self._init_ok = True
         if self._eof or self._dead or self.proc.poll() is not None:
             return self._ended(t0, st)
         line = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": str(text)}]}}) + "\n"
@@ -642,18 +654,31 @@ class KeptOpen:
         except (OSError, ValueError):
             return self._ended(t0, st)
 
+        def emit(ev: dict) -> None:
+            """The listener called, then the deadline checked: a slow listener cannot stretch the turn (A2, 2026-11-21)."""
+            self._emit(on_event, ev)
+            if time.monotonic() >= end:
+                raise _Late()
+
         def add(s: str, at: float) -> None:
             if not s:
                 return
             if st["sep"] and st["parts"]:
                 st["parts"].append("\n")
-                self._emit(on_event, {"type": "text", "text": "\n"})
+                emit({"type": "text", "text": "\n"})
             st["sep"] = False
             if st["first"] is None:
                 st["first"] = round((at - t0) * 1000)
             st["parts"].append(s)
-            self._emit(on_event, {"type": "text", "text": s})
+            emit({"type": "text", "text": s})
 
+        try:
+            return self._events(t0, st, end, deadline_s, emit, add, on_event)
+        except _Late:
+            self.kill()
+            return self._out(t0, st, timed_out=True, error=f"timeout after {deadline_s:g}s (the listener)")
+
+    def _events(self, t0: float, st: dict, end: float, deadline_s: float, emit, add, on_event) -> KeptTurn:
         while True:
             wait = end - time.monotonic()
             if wait <= 0:
@@ -666,14 +691,17 @@ class KeptOpen:
                 return self._ended(t0, st)
             typ = ev.get("type")
             if typ == "system" and ev.get("subtype") == "init":
-                ok = kept_init_ok(ev, self.asked)
-                self._emit(on_event, {"type": "init", "ok": ok})
-                if not ok:
+                if not kept_init_ok(ev, self.asked):
+                    self._emit(on_event, {"type": "init", "ok": False})
                     return self._bad_init(t0, st, ev)
+                self._init_ok = True
+                emit({"type": "init", "ok": True})
             elif typ == "stream_event":
                 inner = ev.get("event") if isinstance(ev.get("event"), dict) else {}
                 if inner.get("type") == "message_start":
                     st["sep"], st["deltas"] = True, False
+                elif inner.get("type") == "content_block_start":
+                    st["sep"] = True                      # a second block of one message is a line of its own (A5)
                 elif inner.get("type") == "content_block_delta":
                     d = inner.get("delta") if isinstance(inner.get("delta"), dict) else {}
                     if d.get("type") == "text_delta" and isinstance(d.get("text"), str) and d["text"]:
@@ -689,8 +717,7 @@ class KeptOpen:
                         add(b["text"], at)
                     elif b.get("type") == "tool_use":
                         name = str(b.get("name") or "")
-                        self._emit(on_event, {"type": "tool", "name": name[len(KEPT_PREFIX):] if name.startswith(KEPT_PREFIX) else name,
-                                              "input": b.get("input")})
+                        emit({"type": "tool", "name": name[len(KEPT_PREFIX):] if name.startswith(KEPT_PREFIX) else name, "input": b.get("input")})
             elif typ == "user":
                 msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
                 content = msg.get("content") if isinstance(msg.get("content"), list) else []
@@ -699,7 +726,7 @@ class KeptOpen:
                         c = b.get("content")
                         out = c if isinstance(c, str) else "".join(x.get("text", "") for x in (c or []) if isinstance(x, dict)
                                                                     and isinstance(x.get("text"), str))
-                        self._emit(on_event, {"type": "tool_result", "text": out, "is_error": bool(b.get("is_error"))})
+                        emit({"type": "tool_result", "text": out, "is_error": bool(b.get("is_error"))})
             elif typ == "result":
                 return self._result(t0, st, ev, at)
         self.kill()
@@ -712,6 +739,9 @@ class KeptOpen:
                 self._prev[k] = ev[k]
         said = ev.get("result") if isinstance(ev.get("result"), str) else ""
         ok = not ev.get("is_error") and ev.get("subtype") == "success"
+        if ok and not self._init_ok:                      # no ok init was ever seen: the tools are unknown (A2, 2026-11-21)
+            self.kill()
+            return self._out(t0, st, tools_failed=True, error="tools: a result before any init", usage=usage, cost=cost, at=at)
         if ok:
             if not st["parts"] and said:
                 st["parts"].append(said)                  # no text came as it was written: the final message

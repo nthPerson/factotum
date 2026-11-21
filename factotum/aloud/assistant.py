@@ -1,0 +1,782 @@
+"""Review aloud's assistant (design 2026-11-20-review-aloud §5.1-5.3, 6.3, 7.4, 8; stage 4): what the matcher does not take
+goes, as a sentence, to ONE `claude` process kept open for the session (`runner.KeptOpen`), which reaches Factotum only through
+`python -m factotum mcp` in its aloud mode (source `assistant`, driver `aloud`, the session's guard at every write).
+
+`turns.hand_off` writes the open Claude turn on the session row; `Assistant.begin` then runs that turn on a thread of its own:
+the process started at the session's first sentence (never at session start), one JSON message per turn (the filled
+`prompts/aloud.md` at the head of a process's first), the model's text made into spoken sentences as it arrives, each through
+`clean_sentence` (the ONLY door from the model's words to the owner's ears and the bar) and each checked against the session
+row before its clip is asked for (a press, a newer or closed turn: the turn is `passed`, nothing more is said). At the end the
+SERVER says what this turn really staged (the tray's rows of origin `assistant` written after it began), then a question a tool
+asked, or the item's own question again; the exchange goes in the card's conversation (`via = "aloud"`), the turn's own cost in
+one `runs` row, the timings on the turn's row, and the Claude turn is closed on every exit (A1).
+
+Trust, in one place. A stranger's mail reaches the model only as a tool result or inside `item` / `just_said`, both marked as
+data in the message and in the prompt. What it could make the model DO is bounded by the aloud server's tools: read, move the
+shared cursor, stage a decision (a close asks the owner first, through Python), stage an edit of the item in front (no
+address, no other task), take back a staged decision; nothing applies, sends or drafts. What it could make the model SAY is
+bounded by `clean_sentence` and followed by the server's read-back of the tray, so a false "I've done it" is dropped or
+contradicted. The stage-3 guard drops any write once the owner has moved on.
+
+Nothing here touches the API's shared connection or `commit_lock`: every read and write is on a connection of its own
+(`db.connect`), every write starts with `db.begin_write`, rolls back on any exception and is closed in `finally`. Intervals
+are measured on the monotonic clock (this machine's wall clock steps 12.8 s)."""
+from __future__ import annotations
+
+import collections
+import contextlib
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+from datetime import date
+from pathlib import Path
+
+from .. import config as C, chat, prompts, review_mcp, review_pass, spoken, tray
+from ..claude import runner
+from ..db import begin_write, connect, log_run, now_iso
+from ..mcp_server import ASSISTANT_TOOLS
+from . import clips as clipmod, session, turns
+
+KIND, LOG_KIND = "aloud_turn", "aloud-turn"
+MAX_SPOKEN, SPOKEN_CHARS, SHOWN_CAP = 3, 450, 4000   # sentences and characters of the model's words said aloud; the rest only on the card
+BUSY_WAIT_S, WATCH_S = 5, 60
+SIGNED_OUT_S = 300            # after a dead login no process is started for this long (each start would die in a second)
+SPEAKER_JOIN_S = 10           # for the sentence thread to finish what the turn left it
+REPLIES_KEPT = 4              # the newest Replies kept per session; an older seq answers as unknown
+CARD_TITLE = 60
+PROMPT = C.ROOT / "prompts" / "aloud.md"
+LOOKING = "Looking…"
+SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or tap.",
+        "spent": "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap.",
+        "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
+        "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
+        "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing was staged.",
+        "staged": "Staged: {parts}.", "more_on_card": "There's more on the card."}
+CLAIM_RE = re.compile(r"\bI(?:'ve| have)?\s+(?:now\s+)?(?:staged|changed|moved|set|updated|marked|added|renamed|put|dropped|kept|noted)\b")
+APPLIED_RE = re.compile(r"\bapplied\b", re.I)
+_APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
+_MARK = ""              # a probe: does the text so far end a sentence?
+
+
+# --- what the model's words may say aloud -----------------------------------------------------------------------------
+
+def clean_sentence(s: str, today, *, staged: bool) -> str | None:
+    """One sentence of the model's as it may be said and shown, or None when it must not be: a word no one reads
+    (`spoken.FORBIDDEN`), "applied" (only the owner applies; the server says so once), a first-person claim of a change
+    (CLAIM_RE) when nothing was staged yet (the server says "Nothing was staged." once). Kept: through `speakable` (a
+    markdown mark, a list bullet, a Task-N, an id, an address, a link, an ISO date said as a day), at most one clip long."""
+    raw = spoken._MD_LINE.sub("", str(s if s is not None else "").strip())
+    plain = raw.translate(_APOSTROPHES)
+    if spoken.FORBIDDEN.search(plain) or APPLIED_RE.search(plain):
+        return None
+    if not staged and CLAIM_RE.search(plain):
+        return None
+    out = review_mcp.speakable(raw, clipmod.MAX_CHARS, today)
+    if not out or not any(c.isalpha() for c in out) or spoken.FORBIDDEN.search(out) or APPLIED_RE.search(out):
+        return None
+    return out
+
+
+def _dropped_why(s: str, staged: bool) -> str | None:
+    plain = str(s or "").translate(_APOSTROPHES)
+    if APPLIED_RE.search(plain):
+        return "applied"
+    if not staged and CLAIM_RE.search(plain):
+        return "claim"
+    return None
+
+
+def _open_quote(line: str) -> int | None:
+    """Where an opening “ with no close yet stands in `line`, or None."""
+    depth, at = 0, None
+    for i, c in enumerate(line):
+        if c == "“":
+            if depth == 0:
+                at = i
+            depth += 1
+        elif c == "”" and depth:
+            depth -= 1
+    return at if depth else None
+
+
+def _complete(line: str, whole: bool) -> list[str]:
+    """The sentences of one line known to be complete: all of them when `whole` (a line break followed, a tool was called,
+    the turn ended); else those text follows, never one inside a quotation “…” still open."""
+    if whole:
+        return clipmod.sentences(line)
+    cut = _open_quote(line)
+    cand = line if cut is None else line[:cut]
+    pieces = clipmod.sentences(cand)
+    if not pieces:
+        return []
+    if cut is None and not cand[-1:].isspace():
+        return pieces[:-1]
+    probe = clipmod.sentences(cand.rstrip() + " " + _MARK)
+    return pieces if probe and probe[-1] == _MARK else pieces[:-1]
+
+
+class _Splitter:
+    """The model's text as it arrives, made into sentences once each is complete. A line break (between two messages or two
+    text blocks: `KeptOpen` passes one) ends a sentence, so "…first." and "Second…" are never one run of words."""
+
+    def __init__(self):
+        self.text = ""
+        self.done: dict[int, int] = {}
+
+    def feed(self, t: str) -> list[str]:
+        self.text += t
+        return self._take(final=False)
+
+    def flush(self) -> list[str]:
+        return self._take(final=True)
+
+    def _take(self, final: bool) -> list[str]:
+        lines = self.text.split("\n")
+        out = []
+        for i, line in enumerate(lines):
+            pieces = _complete(line, final or i < len(lines) - 1)
+            n = self.done.get(i, 0)
+            out += pieces[n:]
+            self.done[i] = max(n, len(pieces))
+        return out
+
+
+# --- the message ---------------------------------------------------------------------------------------------------
+
+def _state(front) -> str:
+    if isinstance(front, str) and front.startswith("checkpoint:"):
+        return "checkpoint"
+    if turns._item_key(front):
+        return "item"
+    return front if front in ("end", "empty") else "empty"
+
+
+def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, words: str, by: str) -> str:
+    """One turn's message, one JSON value on one line: what he said, where the review stands, the item in front as the review
+    tools give it, the pending Python question, what was last said to him on this front, what he answered since Claude's last
+    turn (fixed words only), how many times he tapped since then, the day and time, and `data` when anything in it is others'
+    words. Never a sentence the page wrote. Reads only."""
+    key = turns._item_key(front)
+    item = None
+    if key:
+        e = review_pass.entry(conn, cfg, today, key)
+        v = review_pass.view(conn, cfg, today)
+        item = review_mcp.item_out(e, v, today) if e and v else None
+    q = session.question(conn, session_id)
+    ask = review_mcp.speakable(q.get("ask"), today=today) if q and q.get("ask") else None
+    just = None
+    if isinstance(front, str):
+        r = conn.execute("SELECT said, said_others FROM aloud_turns WHERE session_id = ? AND seq < ? AND front = ? AND said IS NOT NULL "
+                         "AND said != '' ORDER BY seq DESC LIMIT 1", (session_id, seq, front)).fetchone()
+        if r is not None:
+            just = {"text": r[0], "others": bool(r[1])}
+    last = conn.execute("SELECT seq, presses FROM aloud_turns WHERE session_id = ? AND seq < ? AND how = 'claude' ORDER BY seq DESC LIMIT 1",
+                        (session_id, seq)).fetchone()
+    since = [{"by": r[0], "what": r[1]} for r in conn.execute(
+        "SELECT by, what FROM aloud_turns WHERE session_id = ? AND seq > ? AND seq < ? AND how IN ('matched', 'answered') ORDER BY seq",
+        (session_id, last[0] if last else 0, seq)).fetchall() if isinstance(r[1], str) and re.fullmatch(r"[a-z_:]{1,30}", r[1])][-10:]
+    now_p = conn.execute("SELECT presses FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+    taps = max(0, int(now_p[0] or 0) - int(last[1] or 0)) if last is not None and now_p is not None and now_p[0] is not None else 0
+    msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "state": _state(front), "item": item, "question": ask, "just_said": just,
+           "since": since, "taps": taps,
+           "today": {"date": today.isoformat(), "said": review_mcp.day_said(today, today), "time": review_mcp._local_now(cfg).strftime("%H:%M")}}
+    if (item and (item.get("from_others") or item.get("kind") == "card")) or (just and just["others"]):
+        msg["data"] = review_mcp.DATA
+    return prompts.json_breaks(json.dumps(msg, ensure_ascii=False))
+
+
+def head(cfg: dict | None = None) -> str:
+    """`prompts/aloud.md` filled in one pass with the server's words only."""
+    return prompts.fill(PROMPT.read_text(encoding="utf-8"), {"data": review_mcp.DATA, "max": "three"}).strip()
+
+
+# --- one turn's buffer --------------------------------------------------------------------------------------------
+
+class Reply:
+    """One turn's spoken reply as it is made, for the page's long-poll. `sentences` only grows ({text, id, part}); `status`
+    is the newest tool's friendly name, None once text comes after it; `passed` once the owner went past the turn; `done`
+    with `final` ({question, tray, pass}) when the turn has ended. Thread-safe."""
+
+    def __init__(self, seq: int):
+        self.seq = seq
+        self.sentences: list[dict] = []
+        self.status: str | None = None
+        self.done = False
+        self.passed = False
+        self.final: dict | None = None
+        self.others = False
+        self._cond = threading.Condition()
+
+    def _set(self, **kw) -> None:
+        with self._cond:
+            for k, v in kw.items():
+                setattr(self, k, v)
+            self._cond.notify_all()
+
+    def add(self, s: dict) -> None:
+        with self._cond:
+            self.sentences.append(s)
+            self._cond.notify_all()
+
+    def wait(self, after: int, timeout_s: float) -> dict:
+        """At once when there are sentences past `after`, or it is done or passed; else at the next change (a status, a
+        sentence, the end) or when `timeout_s` runs out."""
+        after = max(0, int(after or 0))
+        with self._cond:
+            if not (len(self.sentences) > after or self.done or self.passed):
+                self._cond.wait(max(0.0, float(timeout_s)))
+            return {"sentences": list(self.sentences[after:]), "status": self.status, "done": self.done, "passed": self.passed,
+                    "final": self.final, "others": self.others}
+
+
+# --- the turn -----------------------------------------------------------------------------------------------------
+
+_END = object()
+
+
+class _Turn:
+    """One sentence's turn: its Reply, the events the process's listener puts on `q` (the listener never blocks), the
+    sentences said and kept, and what the tools did."""
+
+    def __init__(self, reply: Reply, *, session_id, seq, front, presses, words, by, today):
+        self.reply = reply
+        self.sid, self.seq, self.front, self.presses, self.words, self.by, self.today = session_id, seq, front, presses, words, by, today
+        self.q: queue.Queue = queue.Queue()
+        self.split = _Splitter()
+        self.card: list[str] = []           # every cleaned sentence of the model's
+        self.spoken: list[str] = []         # every text said aloud, the model's and the server's, in order
+        self.n_spoken = 0
+        self.chars = 0
+        self.full = False
+        self.more = False
+        self.staged = False
+        self.others = False                 # a tool result this turn carried others' words (`data` / `from_others`)
+        self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
+        self.dropped: set[str] = set()
+        self.tools: list[dict] = []
+        self.init_seen = False
+        self.t_send: float | None = None
+        self.first_ms: int | None = None
+        self.last_model: str | None = None
+        self.thread: threading.Thread | None = None
+
+    def on_event(self, ev: dict) -> None:
+        """The process's listener: a field set or one put on the queue, and back. Never blocks."""
+        if isinstance(ev, dict) and ev.get("type") == "init":
+            self.init_seen = True
+        self.q.put(ev)
+
+
+def _has_data(x) -> bool:
+    if isinstance(x, dict):
+        return bool(x.get("data")) or bool(x.get("from_others")) or any(_has_data(v) for v in x.values())
+    if isinstance(x, list):
+        return any(_has_data(v) for v in x)
+    return False
+
+
+class Assistant:
+    """`app.state.assistant`: at most one `claude` process, for one session. `cfg_fn()` is the effective config now,
+    `clips_fn()` the clip store (or None), `voice_fn()` the reading voice's name."""
+
+    def __init__(self, db: str, cfg_fn, clips_fn, voice_fn, *, popen_=subprocess.Popen, killpg_=os.killpg, start_timeout_s=30):
+        self.db = str(db)
+        self.cfg_fn, self.clips_fn, self.voice_fn = cfg_fn, clips_fn, voice_fn
+        self._popen, self._killpg = popen_, killpg_
+        self.start_timeout_s = start_timeout_s
+        self._lock = threading.RLock()
+        self._proc: runner.KeptOpen | None = None
+        self._proc_sid: int | None = None
+        self._running: _Turn | None = None
+        self._replies: dict[int, collections.OrderedDict] = {}
+        self._signed_out_at: float | None = None
+        self._leftover: tuple | None = None
+        self._watch: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    # --- what the route asks ------------------------------------------------------------------------------------
+
+    def _budget(self, cfg: dict) -> float:
+        return float(C.get(cfg, f"claude.budgets_usd.{KIND}", runner.BUDGETS_USD[KIND]))
+
+    def _spent(self, conn, session_id: int) -> float:
+        r = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE kind = ? AND session = ?", (LOG_KIND, str(session_id))).fetchone()
+        return float(r[0] or 0)
+
+    def why_not(self, conn, cfg: dict, session_id: int, today) -> str | None:
+        """None when a sentence may go to Claude, else what to say instead: no_claude after a dead login (for SIGNED_OUT_S),
+        spent when this session's turns have cost its budget. Whether sentences are on at all is the route's call. Reads only."""
+        at = self._signed_out_at
+        if at is not None and time.monotonic() - at < SIGNED_OUT_S:
+            return SAID["no_claude"]
+        if self._spent(conn, session_id) >= self._budget(cfg) - 1e-9:
+            return SAID["spent"]
+        return None
+
+    def reply(self, session_id: int, seq: int) -> Reply | None:
+        with self._lock:
+            return (self._replies.get(session_id) or {}).get(seq)
+
+    def begin(self, *, session_id, seq, front, presses, words, by, today) -> Reply:
+        """The Claude turn `seq` (opened on the session row by `turns.hand_off`) on a thread of its own; answers its Reply at once.
+        A turn still running is marked passed; the new turn's thread waits for it up to BUSY_WAIT_S, then kills its process."""
+        r = Reply(seq)
+        t = _Turn(r, session_id=session_id, seq=seq, front=front, presses=presses, words=words, by=by, today=today)
+        with self._lock:
+            slot = self._replies.setdefault(session_id, collections.OrderedDict())
+            slot[seq] = r
+            while len(slot) > REPLIES_KEPT:
+                slot.popitem(last=False)
+            prev, self._running = self._running, t
+            if self._watch is None or not self._watch.is_alive():
+                self._watch = threading.Thread(target=self._watch_loop, daemon=True, name="aloud-assistant-watch")
+                self._watch.start()
+        t.thread = threading.Thread(target=self._run, args=(t, prev), daemon=True, name="aloud-assistant")
+        t.thread.start()
+        return r
+
+    def end(self, why: str) -> None:
+        """The process closed (stdin, then the group); a turn running on it is passed. Never raises."""
+        try:
+            with self._lock:
+                k, self._proc, self._proc_sid = self._proc, None, None
+                running = self._running
+            if running is not None and running.thread is not None and running.thread.is_alive():
+                running.reply._set(passed=True)
+                if k is not None:
+                    k.kill()
+            elif k is not None:
+                k.close(wait_s=2)
+        except Exception as e:                                   # noqa: BLE001: end never raises
+            print(f"factotum: Review aloud's assistant did not end cleanly ({why}): {e}", file=sys.stderr)
+
+    # --- the watchdog ---------------------------------------------------------------------------------------------
+
+    def _watch_loop(self) -> None:
+        while not self._stop.wait(WATCH_S):
+            try:
+                self.watch_once()
+            except Exception as e:                               # noqa: BLE001: the watch goes on
+                print(f"factotum: Review aloud's watch: {e}", file=sys.stderr)
+
+    def _busy(self) -> bool:
+        t = self._running
+        return t is not None and t.thread is not None and t.thread.is_alive()
+
+    def watch_once(self) -> None:
+        """The process ends when its session is no longer the live one (another instance took it over, it went quiet, it
+        stopped); a Claude turn left open on the live session's row while no turn runs here, seen so twice running, is
+        closed (A1: otherwise every later sentence would be refused as busy)."""
+        conn = connect(self.db)
+        try:
+            lv = session.live(conn)
+            with self._lock:
+                sid = self._proc_sid
+            if sid is not None and (lv is None or lv["id"] != sid):
+                self.end("not live")
+            t = session.claude_turn(conn, lv["id"]) if lv else None
+            if t is None or self._busy():
+                self._leftover = None
+                return
+            key = (lv["id"], t["seq"])
+            if self._leftover != key:
+                self._leftover = key
+                return
+            self._leftover = None
+            try:
+                session.close_claude(conn, lv["id"], t["seq"])
+                conn.commit()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                raise
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    # --- the process ------------------------------------------------------------------------------------------------
+
+    def _start(self, cfg: dict, session_id: int, budget_usd: float) -> runner.KeptOpen:
+        run_dir = Path(self.db).resolve().parent / "runs" / "aloud" / str(session_id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        env_mcp = {"PYTHONPATH": str(C.ROOT), "FACTOTUM_DB": self.db, "FACTOTUM_ALOUD_SESSION": str(int(session_id)),
+                   "FACTOTUM_ALOUD_RUN_DIR": str(run_dir)}
+        if cfg.get("_path"):
+            env_mcp["FACTOTUM_CONFIG"] = str(cfg["_path"])
+        servers = {"factotum": {"command": sys.executable, "args": ["-m", "factotum", "mcp"], "env": env_mcp}}
+        cmd = runner.kept_command(cfg, KIND, allowed_tools=["mcp__factotum__" + t for t in ASSISTANT_TOOLS], mcp_servers=servers,
+                                  model=str(C.value(cfg, "claude.aloud.model")), budget_usd=round(max(budget_usd, 0.0), 4))
+        env = dict(os.environ)
+        env.pop("FACTOTUM_RUN_DIR", None)                    # the child would take itself for a chat turn's server, with no writer
+        env["FACTOTUM_ALOUD"] = "1"
+        return runner.KeptOpen(cmd, env=env, cwd=str(run_dir), stderr_path=str(run_dir / "stderr.txt"), popen_=self._popen, killpg_=self._killpg)
+
+    def _process(self, cfg: dict, session_id: int, conn) -> tuple[runner.KeptOpen | None, bool, str | None]:
+        """(the session's process, whether this turn is its first, a failure: missing | spent | start) — one per service."""
+        with self._lock:
+            k, sid = self._proc, self._proc_sid
+            if k is not None and sid == session_id and k.alive:
+                return k, not getattr(k, "aloud_prompted", False), None
+            self._proc, self._proc_sid = None, None
+        if k is not None:
+            k.close(wait_s=2)                                    # another session's, or one that ended
+        left = self._budget(cfg) - self._spent(conn, session_id)
+        if left <= 0:
+            return None, False, "spent"
+        k = self._start(cfg, session_id, left)
+        if k.start_error:
+            return k, True, "missing" if k.start_error.startswith(runner._MISSING) else "start"
+        with self._lock:
+            self._proc, self._proc_sid = k, session_id
+        return k, True, None
+
+    # --- the turn's thread --------------------------------------------------------------------------------------------
+
+    def _run(self, t: _Turn, prev: _Turn | None) -> None:
+        res, fail, k = None, None, None
+        speaker = None
+        cfg = None
+        try:
+            if prev is not None and prev.thread is not None and prev.thread.is_alive():
+                prev.reply._set(passed=True)
+                prev.thread.join(BUSY_WAIT_S)
+                if prev.thread.is_alive():
+                    with self._lock:
+                        old = self._proc
+                        self._proc, self._proc_sid = None, None
+                    if old is not None:
+                        old.kill()
+                    prev.thread.join(runner.KEPT_KILL_WAIT_S + 1)
+            cfg = self.cfg_fn()
+            conn = connect(self.db)
+            try:
+                t.rev0 = tray.rev(conn)
+                k, first, fail = self._process(cfg, t.sid, conn)
+                text = None
+                if fail is None:
+                    text = message(conn, cfg, t.today, session_id=t.sid, seq=t.seq, front=t.front, words=t.words, by=t.by)
+                    if first:
+                        text = head(cfg) + "\n\n" + text
+            finally:
+                conn.close()
+            if fail is None:
+                speaker = threading.Thread(target=self._speak_loop, args=(t,), daemon=True, name="aloud-assistant-say")
+                speaker.start()
+                timer = None
+                if first:
+                    k.aloud_prompted = True                 # the prompt rides on this process's first turn only
+                    timer = threading.Timer(self.start_timeout_s, lambda: (None if t.init_seen else k.kill()))
+                    timer.daemon = True
+                    timer.start()
+                deadline = float(C.get(cfg, f"claude.timeouts_s.{KIND}", runner.TIMEOUTS_S[KIND]))
+                t.t_send = time.monotonic()
+                try:
+                    res = k.turn(text, deadline_s=deadline, on_event=t.on_event)
+                finally:
+                    if timer is not None:
+                        timer.cancel()
+        except BaseException as e:                               # noqa: BLE001: our own fault: said as failed, the turn closed
+            print(f"factotum: Review aloud's turn {t.seq} failed: {type(e).__name__}: {e}", file=sys.stderr)
+            fail = fail or "error"
+        finally:
+            if speaker is not None:
+                t.q.put(_END)
+                speaker.join(SPEAKER_JOIN_S)
+            self._finish(t, cfg, k, res, fail)
+
+    def _speak_loop(self, t: _Turn) -> None:
+        """The model's events into sentences and clips, on a connection of its own; ends at _END."""
+        conn = connect(self.db)
+        try:
+            while True:
+                ev = t.q.get()
+                if ev is _END:
+                    for s in t.split.flush():
+                        self._sentence(t, s, conn)
+                    return
+                typ = ev.get("type") if isinstance(ev, dict) else None
+                try:
+                    if typ == "text":
+                        if t.reply.status is not None:
+                            t.reply._set(status=None)
+                        for s in t.split.feed(str(ev.get("text") or "")):
+                            self._sentence(t, s, conn)
+                    elif typ == "tool":
+                        for s in t.split.flush():
+                            self._sentence(t, s, conn)
+                        name = str(ev.get("name") or "")
+                        inp = ev.get("input") if isinstance(ev.get("input"), dict) else {}
+                        t.tools.append({"name": name, "keys": sorted(str(x) for x in inp), "status": None})
+                        t.reply._set(status=chat.FRIENDLY.get(name, LOOKING))
+                    elif typ == "tool_result":
+                        self._tool_result(t, ev)
+                except Exception as e:                           # noqa: BLE001: one bad event never ends the turn's speech
+                    print(f"factotum: Review aloud's sentence: {type(e).__name__}: {e}", file=sys.stderr)
+        finally:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    def _tool_result(self, t: _Turn, ev: dict) -> None:
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            d = None
+        status = "error" if ev.get("is_error") else (d.get("status") if isinstance(d, dict) else None)
+        if t.tools and t.tools[-1]["status"] is None:
+            t.tools[-1]["status"] = str(status) if status is not None else "ok"
+        if status == "staged":
+            t.staged = True
+        if status == "asking":
+            t.asking = True
+        if _has_data(d):
+            t.others = True
+            t.reply._set(others=True)
+
+    def _sentence(self, t: _Turn, s: str, conn) -> None:
+        c = clean_sentence(s, t.today, staged=t.staged)
+        if c is None:
+            why = _dropped_why(s, t.staged)
+            if why:
+                t.dropped.add(why)
+            return
+        if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
+            t.card.append(c)
+        if t.asking:
+            return                                               # the question Factotum puts to him comes next; nothing in front of it
+        if t.full or t.n_spoken >= MAX_SPOKEN or t.chars + len(c) > SPOKEN_CHARS:
+            t.full = t.more = True
+            return
+        if self._say(t, c, conn, "model"):
+            t.n_spoken += 1
+            t.chars += len(c)
+            t.last_model = c
+
+    def _still_on(self, t: _Turn, conn) -> bool:
+        """The turn may still speak: the session not ended, this Claude turn still the open one, no press since it opened."""
+        r = conn.execute("SELECT presses, claude_seq, ended_at FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+        return r is not None and r[2] is None and r[1] == t.seq and r[0] == t.presses
+
+    def _say(self, t: _Turn, text: str, conn, part: str) -> bool:
+        """One clip asked for and handed to the Reply, unless the owner went past the turn (then it is passed: nothing more)."""
+        if t.reply.passed:
+            return False
+        try:
+            on = self._still_on(t, conn)
+        except Exception:                                        # noqa: BLE001: unreadable: say nothing rather than speak past a tap
+            on = False
+        if not on:
+            t.reply._set(passed=True)
+            return False
+        cid = None
+        try:
+            store = self.clips_fn()
+            if store is not None:
+                cid = store.request([text], self.voice_fn())[0]
+        except Exception as e:                                   # noqa: BLE001: the sentence is still shown
+            print(f"factotum: Review aloud's clip: {type(e).__name__}: {e}", file=sys.stderr)
+        t.spoken.append(text)
+        if t.first_ms is None and t.t_send is not None:
+            t.first_ms = int((time.monotonic() - t.t_send) * 1000)
+        t.reply.add({"text": text, "id": cid, "part": part})
+        return True
+
+    # --- the end of a turn ------------------------------------------------------------------------------------------
+
+    def _staged_rows(self, t: _Turn, conn) -> list:
+        rev0 = getattr(t, "rev0", None)
+        if rev0 is None:
+            return []
+        return [(k, e, m) for k, e, m in tray.read(conn)["entries"] if m.get("origin") == "assistant" and int(m.get("rev") or 0) > rev0]
+
+    def _read_back(self, t: _Turn, rows: list) -> str | None:
+        words = [review_mcp.speakable(x, 120, t.today) for k, e, m in rows for x in review_mcp._claude_words(k, e, m, t.today)]
+        words = [w for w in words if w]
+        if not words:
+            return None
+        parts = words[:review_mcp.CLAUDE_PARTS] + ([review_mcp.SAID["and_more"]] if len(words) > review_mcp.CLAUDE_PARTS else [])
+        return SAID["staged"].format(parts=", ".join(parts))
+
+    def _outcome(self, k, res, fail) -> str:
+        if fail in ("missing", "spent"):
+            return {"missing": "no_claude", "spent": "spent"}[fail]
+        if fail is not None or res is None:
+            return "failed"
+        if res.ok:
+            return "ok"
+        if res.auth_failed:
+            return "no_claude"
+        if res.tools_failed:
+            return "no_tools"
+        if res.timed_out:
+            return "too_long"
+        if "budget" in (res.error or "").lower():
+            return "spent"
+        return "failed"
+
+    def _finish(self, t: _Turn, cfg, k, res, fail) -> None:
+        """Everything after the process answered (or did not): the server's sentences, the record, the Claude turn closed.
+        A1: the Claude turn is closed on every exit, here or in the last resort below, and `done` is always set."""
+        closed = False
+        final = None
+        try:
+            cfg = cfg if cfg is not None else self.cfg_fn()
+            outcome = self._outcome(k, res, fail)
+            if outcome in ("no_claude", "no_tools", "too_long", "spent") or (outcome == "failed" and (res is None or res.closed)):
+                with self._lock:                                 # this process can do no more: the next sentence starts a fresh one
+                    if self._proc is k and k is not None:
+                        self._proc, self._proc_sid = None, None
+                if k is not None:
+                    k.kill()
+            if outcome == "no_claude" and (res is not None and res.auth_failed):
+                self._signed_out_at = time.monotonic()
+            final = self._record(t, cfg, k, res, fail, outcome)
+            closed = True
+            if outcome == "ok":
+                self._clear_unavailable()
+        except BaseException as e:                               # noqa: BLE001
+            print(f"factotum: Review aloud's turn {t.seq} was not recorded: {type(e).__name__}: {e}", file=sys.stderr)
+        finally:
+            if not closed:
+                self._close_only(t)
+            t.reply._set(done=True, final=final)
+
+    def _close_only(self, t: _Turn) -> None:
+        w = None
+        try:
+            w = connect(self.db)
+            session.close_claude(w, t.sid, t.seq)
+            w.commit()
+        except Exception as e:                                   # noqa: BLE001: the watch closes a leftover
+            print(f"factotum: Review aloud's turn {t.seq} could not be closed: {e}", file=sys.stderr)
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.rollback()
+        finally:
+            if w is not None:
+                with contextlib.suppress(Exception):
+                    w.close()
+
+    def _clear_unavailable(self) -> None:
+        w = connect(self.db)
+        try:
+            begin_write(w)
+            runner.clear_unavailable(w)
+            w.commit()
+        except Exception:                                        # noqa: BLE001: Settings' sentence clears at the next success
+            with contextlib.suppress(Exception):
+                w.rollback()
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+
+    def _server_sentences(self, t: _Turn, cfg, conn, rows, outcome) -> tuple[list[str], dict | None, bool]:
+        """(what the server says after the model, the question shown, whether Claude's own question is marked)."""
+        out: list[str] = []
+        if t.more:
+            out.append(SAID["more_on_card"])
+        rb = self._read_back(t, rows)
+        if rb:
+            out.append(rb)
+        elif "claim" in t.dropped:
+            out.append(SAID["nothing_staged"])
+        if "applied" in t.dropped:
+            out.append(SAID["not_applied"])
+        if outcome != "ok":
+            out.append(SAID[outcome])
+            return out, None, False
+        q = session.question(conn, t.sid)
+        if q and q.get("seq") == t.seq and q.get("ask"):
+            ask = review_mcp.speakable(q["ask"], clipmod.MAX_CHARS, t.today)
+            out.append(ask)
+            return out, {"seq": t.seq, "ask": ask, "kind": q.get("kind")}, False
+        if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more:
+            return out, None, True
+        key = turns._item_key(t.front)
+        if key and turns.front_seen(conn, cfg, t.today) == t.front:
+            e = review_pass.entry(conn, cfg, t.today, key)
+            if e and e.get("state") in review_pass.UNDECIDED:
+                ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
+                if ask:
+                    out.append(ask)
+        return out, None, False
+
+    def _record(self, t: _Turn, cfg, k, res, fail, outcome) -> dict:
+        reader = connect(self.db)
+        try:
+            rows = self._staged_rows(t, reader)
+            server, shown_q, mark = self._server_sentences(t, cfg, reader, rows, outcome)
+            for s in server:
+                self._say(t, s, reader, "server")
+            final = {"question": shown_q if not t.reply.passed else None, "tray": tray.read(reader),
+                     "pass": review_pass.view(reader, cfg, t.today)}
+        finally:
+            reader.close()
+        stored = " ".join(t.card + [s for s in server if s != SAID["more_on_card"]])[:SHOWN_CAP]
+        ms = int(res.ms) if res is not None else 0
+        w = connect(self.db)
+        try:
+            thread = self._thread(w, t)                          # chat.new_thread commits on this connection, before the write below
+            begin_write(w)
+            if thread is not None:
+                w.execute("INSERT INTO chat_messages (thread_id, role, text, created_at, via) VALUES (?, 'user', ?, ?, 'aloud')",
+                          (thread, str(t.words or "")[:session.HEARD_CAP], now_iso()))
+                w.execute("INSERT INTO chat_messages (thread_id, role, text, cost_usd, duration_ms, error, created_at, via) "
+                          "VALUES (?, 'assistant', ?, ?, ?, ?, ?, 'aloud')",
+                          (thread, stored, res.cost_usd if res is not None else 0.0, ms,
+                           None if outcome == "ok" else ((res.error if res is not None else None) or outcome)[:500], now_iso()))
+            run_id = self._log(w, t, k, res, fail, outcome, len(rows))
+            said = turns._said_text(t.spoken)
+            w.execute("UPDATE aloud_turns SET what = ?, claude_ms = ?, first_ms = ?, run_id = ?, cost_usd = ?, said = ?, said_others = ? "
+                      "WHERE session_id = ? AND seq = ?",
+                      (outcome if not t.reply.passed else "passed", ms if res is not None else None, t.first_ms, run_id,
+                       res.cost_usd if res is not None else None, said or None, 1 if t.others else 0, t.sid, t.seq))
+            if mark and not t.reply.passed:
+                ct = session.claude_turn(w, t.sid)
+                if ct is not None and ct["seq"] == t.seq:
+                    session.mark_asked(w, t.sid, t.front)
+            session.close_claude(w, t.sid, t.seq)
+            w.commit()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                w.rollback()
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+        return final
+
+    def _thread(self, w, t: _Turn) -> int | None:
+        """The card's conversation: a task's Review thread, a suggestion card's; none for a group, the checkpoint or the end."""
+        key = turns._item_key(t.front)
+        if not key or not key[2:].isdigit():
+            return None
+        n = int(key[2:])
+        title = str(t.words or "")[:CARD_TITLE] or None
+        if key.startswith("t:"):
+            return chat.place_thread(w, "review", n) or chat.new_thread(w, title, origin="review", task_id=n)
+        if key.startswith("s:"):
+            return chat.place_thread(w, "suggestion", None, card_id=n) or chat.new_thread(w, title, origin="suggestion", card_id=n)
+        return None
+
+    def _log(self, w, t: _Turn, k, res, fail, outcome, n_staged: int) -> int | None:
+        """One `runs` row for this turn with THIS turn's cost (A11); a cause where Claude cannot run (a missing program, a dead
+        login) once a day (`runner.note_unavailable`)."""
+        summary = f"session {t.sid} turn {t.seq}: {n_staged} staged"
+        if fail == "missing" or (res is not None and res.auth_failed):
+            why = "missing" if fail == "missing" else "signed_out"
+            if not runner.note_unavailable(w, KIND, why, t.today):
+                return None
+            err = (k.start_error if fail == "missing" and k is not None else (res.error if res is not None else None)) or why
+            return log_run(w, LOG_KIND, int(res.ms) if res is not None else 0, ok=False, error=str(err)[:300], cost_usd=res.cost_usd if res else 0.0,
+                           usage=res.usage if res is not None else None, session=str(t.sid), claude=fail != "missing", summary=summary)
+        if res is None:
+            if fail in ("spent",):
+                return None
+            return log_run(w, LOG_KIND, 0, ok=False, error=str(fail or "failed")[:300], session=str(t.sid), claude=False, summary=summary)
+        return log_run(w, LOG_KIND, int(res.ms), ok=bool(res.ok), error=None if res.ok else str(res.error or outcome)[:300], cost_usd=res.cost_usd,
+                       usage=res.usage, session=str(t.sid), claude=True, summary=summary)

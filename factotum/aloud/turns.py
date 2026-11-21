@@ -398,6 +398,11 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
         out.reply = [SAID["lapsed"]]                         # whose answer was lost): a yes / no to it lapses, as a tap's
         return
     if q is not None and answer is None and _asks_again(words, today, cfg):
+        if q["kind"] in ("decide", "heard") and q.get("front") not in (None, front):
+            out.set("dropped", "lapsed")                     # asked about another item than the one in front now: lapsed, as a
+            out.question = None                              # yes or a no to it is below, never A's question said while B is in front
+            out.reply = [SAID["lapsed"]]
+            return
         out.set("asked", "repeat")                           # "what was the question?": the question again, as it stands
         out.question = session.KEEP
         out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": q.get("kind")}

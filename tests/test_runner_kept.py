@@ -340,3 +340,64 @@ def test_a_long_line_is_written_whole(kept):
     assert k.turn(long, deadline_s=10).ok
     assert json.loads(k.log.read_text(encoding="utf-8"))["message"]["content"][0]["text"] == long
     k.close()
+
+
+# --- task 7's hardenings (A2) and the block boundary (A5) -----------------------------------------------------------
+
+def test_a_result_on_a_process_that_never_showed_an_ok_init_is_refused(kept):
+    k = kept([{"init": False, "events": [block({"type": "text", "text": "From thin air."}), res("From thin air.")]}])
+    seen = []
+    t = k.turn("hi", deadline_s=10, on_event=seen.append)
+    assert t.tools_failed and not t.ok and "init" in t.error
+    assert not k.alive
+
+
+def test_an_init_seen_on_an_earlier_turn_counts(kept):
+    k = kept([{"events": [res("first")]}, {"init": False, "events": [res("second")]}])
+    assert k.turn("one", deadline_s=10).ok
+    t = k.turn("two", deadline_s=10)
+    assert t.ok and t.text == "second"
+    k.close()
+
+
+def test_an_error_result_with_no_init_keeps_its_own_cause(kept):
+    k = kept([{"mode": "auth"}])                                  # the dead login writes no init: still a dead login
+    t = k.turn("hi", deadline_s=10)
+    assert t.auth_failed and not t.tools_failed
+
+
+def test_the_factotum_server_must_list_one_of_its_tools(kept):
+    ok = {"type": "system", "subtype": "init", "mcp_servers": [{"name": "factotum", "status": "connected"}], "tools": []}
+    assert runner.kept_init_ok(ok, {"factotum"}) is False                       # connected with nothing: the model answers from thin air
+    assert runner.kept_init_ok(dict(ok, tools=["mcp__factotum__task_get"]), {"factotum"}) is True
+    assert runner.kept_init_ok(dict(ok, mcp_servers=[], tools=[]), set()) is True
+    k = kept([{"events": [res("never")]}], mcp=True, init={"mcp_servers": [{"name": "factotum", "status": "connected"}], "tools": []})
+    t = k.turn("hi", deadline_s=10)
+    assert t.tools_failed and not k.alive
+
+
+def test_a_slow_listener_cannot_stretch_a_turn(kept):
+    many = block(*({"type": "text", "text": f"Part {i}."} for i in range(8)))
+    k = kept([{"events": [many, res("done")]}])
+
+    def slow(ev):
+        if ev["type"] == "text":
+            time.sleep(0.2)
+    t0 = time.monotonic()
+    t = k.turn("hi", deadline_s=0.5, on_event=slow)
+    took = time.monotonic() - t0
+    assert t.timed_out and not t.ok
+    assert took < 1.2, took                                       # checked after each call, not after the whole event (8 × 0.2 s)
+
+
+def test_two_text_blocks_of_one_message_are_two_lines(kept):
+    ev = [START, se("content_block_start", index=0, content_block={"type": "text", "text": ""}), text_ev("First."),
+          se("content_block_stop", index=0), se("content_block_start", index=1, content_block={"type": "text", "text": ""}),
+          text_ev("Second."), se("content_block_stop", index=1), block({"type": "text", "text": "First."}, {"type": "text", "text": "Second."}),
+          res("First.Second.")]
+    k = kept([{"events": ev}])
+    seen = []
+    t = k.turn("hi", deadline_s=10, on_event=seen.append)
+    assert t.text == "First.\nSecond."
+    assert "".join(e["text"] for e in seen if e["type"] == "text") == t.text
+    k.close()
