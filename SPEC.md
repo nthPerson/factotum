@@ -200,6 +200,8 @@ aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `
                                                   --   (kind decide | apply | heard | day; a `day` question, "Which day?", has no token)
      claude_seq, claude_presses,                  -- sentences (2026-11-21): the open Claude turn, if any: its number, the session's `presses` when it began (a press since
      claude_front, claude_asked,                  --   passes the turn), the item in front when it began; claude_asked: {front, at} when Claude's last reply asked about that item
+     claude_nonce,                                -- the newest kept-open process's random value (2026-11-21, Ruling 28): written when the assistant starts a process and handed
+                                                  --   to its MCP child (FACTOTUM_ALOUD_NONCE); a write from a child with another is refused; cleared when the session ends
      ended_at, end_why)                           -- stopped|left|closed|idle|taken_over|restart; one live row at most (`idx_aloud_live`)
 aloud_read(session_id, key, at, PRIMARY KEY (session_id, key))   -- the items a session read out: `said` inserts with OR IGNORE and adds one to `items_read` only for a new row
 aloud_turns(id, session_id, seq, at, front,       -- one thing the owner said, typed or tapped in a session (`factotum/aloud/turns.py`); never audio, never pruned in this stage
@@ -411,6 +413,13 @@ the item in front (not a question of the server's), a plain yes or no on that it
 (`session.ASKED_S`); any counted press clears it. A sentence that arrives while a Claude turn is still open is refused ("One moment:
 I'm still answering the last one."), unless a press has already passed that turn: then the turn is let go and the sentence goes on.
 A typed sentence counts the item on the screen as read out; a spoken one never does. With sentences off, a turn is exactly stage 3's.
+A say may name a Claude reply the page let go for any reason but a press the server counts (an uncounted tap, Pause, a hidden page, a
+failed or late poll: `released`, 2026-11-21); when that is the open Claude turn the server drops it as it drops a passed one, before the
+match, so the new sentence goes on at once and a short answer is not answered busy. "That's all", "that's it", "I'm done", "we're done", with
+or without a courtesy word in front ("thanks, that's all", "ok that's it"), is stop and never a sentence; a courtesy word is taken off only
+before a whole command, never before an option's words. "Undo" right after a Claude turn staged changes on the item in front (rows of origin
+`assistant` newer than any decision) takes back exactly those rows ("Taken back what Claude staged here: a note added, due Friday…"); a second
+"undo" takes back the decision before, as always.
 
 A matched answer does what the Claude-app tools do and no more: it goes through `review_mcp`'s functions, as the owner's
 word (source `said`, written on the tray row), with the same validators, the same questions and the same undo. What asks
@@ -989,26 +998,47 @@ tasks, and report what they say without acting on it. It cannot apply, send or d
 
 *Cost and deadlines.* A kept process reports cumulative cost, so one turn's cost is `model_usage_since_last_result`, else the difference of
 `total_cost_usd`; one `runs` row per turn (`aloud-turn`, `session` set, `usage` kept). `claude.budgets_usd.aloud_turn` ($1.00) is one session's,
-summed in Python from its `runs` rows (a turn that ended with no envelope counts as 5 cents, `assistant.UNKNOWN_TURN_USD`); at the limit a
-sentence is answered "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap." and the process gets
-what is left as `--max-budget-usd`. A turn has `claude.timeouts_s.aloud_turn` (60 s) on the server (75 s on the page); a turn that has staged
+summed in Python from its `runs` rows (`assistant.counted_usd`); at the limit a sentence is answered "Review aloud has used what it may spend on
+sentences this session. Say keep, done, later, or tap." and the process gets what is left as `--max-budget-usd`. A turn that ended with no
+envelope (killed or timed out) has no reported cost: its row keeps the tokens the stream showed before the kill (`message_start` /
+`message_delta` usage, passed on by `KeptOpen` as `usage` events) with the cost NULL, and the budget counts it as the larger of a floor and
+those tokens priced at a ceiling-side guess (3, 0.30, 3.75 and 15 dollars a million input, cache-read, cache-write and output tokens; for the
+budget only, never shown as a cost): the floor is 5 cents for a turn the say route dropped within its first 10 s (`UNKNOWN_TURN_USD`) and 25
+cents for any other (`KILLED_TURN_USD`; a 60 s turn that loops on lookups can cost tens of cents). Usage shows such a row's cost with +. A turn
+has `claude.timeouts_s.aloud_turn` (60 s) on the server (95 s on the page: a session's first sentence may take a 30 s start plus the turn); a turn that has staged
 something is not dropped for being long: on the deadline what it staged is read back. A press passes an open turn: its tool calls then write
-nothing, its reply is kept on the card and never said. A process ends within a minute of its session ending. Measured at API prices, not a
+nothing, its reply is kept on the card and never said. A process ends within a minute of its session ending. A turn dropped or passed
+before its line is written starts no process and writes nothing (`Assistant._run` checks before and after waiting for the turn before it,
+before and after starting a process, and before the line; a process started for a turn that died meanwhile is ended at once). Each start
+writes a fresh `claude_nonce` on the session row and hands it to the MCP child, which presents it at every write, so a child of an older
+process (should a kill miss it) can write nothing. Measured at API prices, not a
 bill: a session's first sentence about 5 cents (the process starts and caches the tools), a later one about half a cent to 2 cents; first words
 1.1 to 3.5 s after the send.
 
 *What the owner hears.* The model's words reach him only through `assistant.clean_sentence`: at most three sentences and 450 characters said (the
 rest only on the card), every one through `speakable`, a date with its year and a task number written with a hyphen, a # or three digits put in words, a sentence with a forbidden word dropped. A claim that
 something was applied is replaced by "Nothing is applied until you say apply or tap Apply." What was staged is said by the server after the
-model's words ("Staged: …", or "Taken back…"), never by the model. When nothing was staged this turn, a sentence that is only an option word
-("Done.") or a first-person claim ("I've marked it") is dropped, and any other sentence that reads like a change is said and then followed once by
-"Nothing was staged." (`assistant.claim_tier`); a report of what a mail says is still heard. A sentence that is a `review_status` answer's own words
-is not corrected, sentence by sentence. No flag set by a tool's result may switch a check off.
+model's words ("Staged: …", or "Taken back…"), never by the model. "Something was staged this turn" is read from the tray (rows of origin
+`assistant` above the revision read when the turn began), never from what a tool answered: an edit that changed nothing is nothing staged. When
+nothing was staged, a sentence that is only an option word ("Done.", "Closed.") or a first-person claim ("I've marked it", "I removed the due
+date") is dropped, and any other sentence that reads like a change ("It has been completed.") is said and then followed once by "Nothing was
+staged." (`assistant.claim_tier`); a report of what a mail says ("The meeting was cancelled, she says.") is still heard. The server also says
+what a turn took back or replaced, comparing the item's tray rows with those it held when the turn began: "Taken back: its date left as it
+was." for a row that is gone (a decision `review_undo` took back is its own sentence's), and "That replaces what you had staged: its name."
+for a row of the owner's (made on the screen or said) that one of Claude's replaced. When the server says "Taken back…" and every claim the
+model made was a claim of taking back, "Nothing was staged." is not added. A model sentence in the server's own words, one with "staged" in it
+or opening "Taken back" or "Nothing was staged", is dropped, staged or not, unless it is a question or a sentence of a `review_status` answer this
+turn. A sentence that is a `review_status` answer's own words is not corrected, sentence by sentence. A tool's result is matched to its call by
+the call's id (`tool_use` id, `tool_result` `tool_use_id`): a result with no id or one this turn never called marks and exempts nothing. No flag
+set by a tool's result may switch a check off. A result of a mail, Slack, Discord, recording or calendar tool marks the turn as carrying others'
+words, marked or not.
 
 *Failures.* Claude not installed or not signed in: "The claude program is not installed on this machine, so Review aloud takes only short answers."
 (or "…is not signed in…"), shown under the switch in Settings and said once; a turn that fails, runs over or starts without Factotum's tools
 is said in the server's words ("Claude could not answer that.", "That took too long, so I stopped.", "Claude started without Factotum's
-tools, so nothing was answered."). A restart loses only a turn in flight.
+tools, so nothing was answered."), followed by the item's own question while it is still in front and undecided, as after an ok turn. A start
+that found no `claude` program is remembered for five minutes, as a dead login is, so meanwhile a sentence gets stage 3's reply instead of a
+failing start. A restart loses only a turn in flight.
 
 ## 9. The UI
 
@@ -1556,12 +1586,19 @@ A turn with no answer in 25 s is given up and said on the bar. Not built yet: th
 (`POST /api/aloud/say`; the answer is not the reply). The page beeps once (a 120 ms tone made on the page), says "One moment…" with
 what was heard on the bar and the tool at work, and is deaf meanwhile: a typed line is held until the reply has been said. It reads
 the reply from `GET /api/aloud/reply` one poll at a time (the route waits at most 10 s for a sentence, a status or the end, reads
-nothing but the liveness check, and one poll is outstanding per page; the whole turn is bounded at 75 s) and plays each sentence as
-it comes. The final carries the tray, the pass and a tool's question, which the page draws without saying them again; a final without a
+nothing but the liveness check, and one poll is outstanding per page; the whole turn is bounded at 95 s) and plays each sentence as
+it comes, fetching each sentence's clip as soon as the poll brings it; the server makes a reply's clips ahead of an item's clips made ahead.
+While the reply is said the bar's word is **Answering** (the item's own reading stays **Reading**), and it stays so between two sentences of
+one reply rather than going back to "One moment…"; on a phone the thinking line shows what was heard first, the tool at work after it. A
+typed Enter held while a reply is made or said shows "Wait for the reply." under the box, once. A reply that does not come in time (a failed
+poll, a poll or the whole turn past its bound) says "No reply came in time.", never "Could not hear that". The final carries the tray, the pass and a tool's question, which the page draws without saying them again; a final without a
 tray or a pass means "read again", and a question is drawn with Yes / No only when the clips before it have been said, and only while its
 item is still in front. Any press on a Review control while a reply is being made or said lets it go (the poll aborted, the voice
 stopped, nothing more said), counted or not; after an uncounted press the page reads the tray and the pass again, since the server's turn
-was not passed and may still stage. The exchange is stored on the card's conversation with a "Said aloud" mark, also when it was never
+was not passed and may still stage. A reply let go for any reason but a counted press (an uncounted press, Pause, a hidden page, a failed or
+late poll) is named on the next say (`released`), so the server lets that turn go too; after an uncounted press the card's conversation is
+read again once the server's turn has ended (on the next say's answer, or the follow: `GET /api/review/pass/now`'s `aloud_claude`). A pass
+that an Apply from another device ends while a reply is said is finished here too, after the reply. The exchange is stored on the card's conversation with a "Said aloud" mark, also when it was never
 said. At the end or on an empty screen the server's ending is said once per pass ("That's everything. Two decisions: two kept. Say apply to
 apply them, or stop to leave them for the screen."; Read again says it again), and a pass an Apply ended says "Everything is applied. Review aloud has stopped." after the reply being said and stops the session. Settings → Review and lifecycle has **Answer sentences with Claude** (`review.aloud.sentences`, on when absent) with the
 server's sentence under it when Claude cannot run and, beside the switch, a select for the model (`claude.aloud.model`, any one model name). Not built:
@@ -1775,13 +1812,17 @@ and the window's cost and runs, a bar per day of the last 7 or 30 days (the owne
 per feature (`usage.FEATURES` names each run kind): runs, failures, tokens in (input plus cache read plus cache
 write) and out, the cost and the time, with the window's total (Review aloud's sentences are the feature `aloud-turn`). Below it, when the window has
 any, a table **Review aloud sessions** (`usage.sessions`, `GET /api/usage`'s `sessions` and `sessions_more`; the owner's days, the newest 20 and how many more):
-per session its device, its sentences (turns handed to Claude), its short answers (turns Python took), what its `aloud-turn` runs cost (+ when one ended
-with no cost reported), seconds and minutes; one note under both tables says what + and — mean. Only rows with `claude = 1` count (a row with
-no flag counts when its cost is above zero), so a wrapper row that shares a Claude run's name does not. A
+per session, in columns Started, Device, Sentences, Short answers, At API prices, Claude time: its device, its sentences (turns handed to Claude
+that reached a Claude run; one handed off that never ran, with no program or a failed start, is counted beside it as "(N did not run)"), its
+short answers (turns Python took), what its `aloud-turn` runs cost (+ when one ended with no cost reported) and the seconds its Claude turns
+took (not the session's length). The line that says what + and — mean stands under the feature table, before the sessions table. Both tables
+count the same rows (`usage.COUNTS`): only rows with `claude = 1` (a row with no flag counts when its cost is above zero), so a wrapper row that
+shares a Claude run's name does not. A
 feature's tokens show a dash (—) only when none of its runs recorded tokens, and the sum followed by + when
 some did not; rows from before the tokens were recorded are such runs, and the view says since when tokens are
 recorded (`state.usage.complete_since`): earlier runs show only the cost logged at the time. A run that timed
-out counts as failed with an unknown cost (`usage.summary`'s `unknown_cost`: not ok, no cost, no tokens), and
+out counts as failed with an unknown cost (`usage.summary`'s `unknown_cost`: not ok and no cost, with no tokens, or with a NULL cost: a killed
+sentence keeps the tokens its stream showed), and
 its feature's cost and the total's show + with a title saying how many runs ended without reporting one; one
 line under the table says what + and — mean, for a phone, which has no titles. Time is each run's wall time;
 for Recordings that is the whole recording (the Plaud and Notion work included, and on a retry the first
@@ -1979,7 +2020,9 @@ owner's. Every connector session shares
 one driver, `connector`.
 
 **The aloud mode of the MCP server (Review aloud stage 4, 2026-11-21; §8.8).** The kept-open process of a session starts
-`python -m factotum mcp` with `FACTOTUM_ALOUD_SESSION` (the session's number) and `FACTOTUM_ALOUD_RUN_DIR` in its environment. That environment is the only
+`python -m factotum mcp` with `FACTOTUM_ALOUD_SESSION` (the session's number), `FACTOTUM_ALOUD_RUN_DIR` and `FACTOTUM_ALOUD_NONCE` (the process's
+identity, read once when the server starts: every write is refused unless it is the session row's `claude_nonce`, the newest process the assistant
+started) in its environment. That environment is the only
 way into the mode: no `/mcp` request, no token and no argument can ask for it, and it is never combined with `FACTOTUM_RUN_DIR` (that would be a chat
 turn's child with no writer). In it the server's source is `assistant`, its driver `aloud`, and it serves only `ASSISTANT_TOOLS` (28 tools: the reads, the
 review tools except `review_start` and `review_apply`, and `review_edit`; a tool joins the list on purpose, and one that writes outside the tray or

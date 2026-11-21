@@ -119,7 +119,11 @@ when absent, `claude.aloud.model`), through the aloud mode of the stdio MCP serv
 the open turn on the session row) and a new tool, `review_edit`, so Claude stages changes with origin `assistant` on the item in front and the server reads
 them back (`assistant.clean_sentence`, `claim_tier`); the reply as it is made (`GET /api/aloud/reply`, the page's thinking state, `aloudPollReply`), the
 ending, "Said aloud" on a card's conversation (`chat_messages.via`), and sessions on Log → Usage (`usage.sessions`). Not built: interrupting a running turn
-by voice, warming the process at session start, the phone's tuning (stage 5), the Factotum card inside the Claude app.
+by voice, warming the process at session start, the phone's tuning (stage 5), the Factotum card inside the Claude app. Then the whole-stage review's fix pass
+(2026-11-21): "staged this turn" read from the tray and tool results matched to their calls by id; the server says what a turn took back or replaced; a dead
+turn's thread starts nothing and each process is bound to the session row by a nonce (`claude_nonce`); more claim verbs, and the model may not speak in the
+server's words; a killed turn counted by a floor or its streamed tokens; `released` on the next say; "undo" takes back Claude's rows first; "that's all"
+stops; the item's question after a failed turn; Answering and the bar's other words; Usage's one predicate and "did not run".
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -203,11 +207,11 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | Review aloud: the speech environment, the worker, the client, `ready`, `speech-check` | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, SPEC §9 "Review aloud", SETUP §23 | `factotum/speech/__init__.py` (`Voice`, `ready`, `paths`, `voice_names`, `FILE_DEFAULTS`, `worker_env`, `voice_for`, `SpeechError`, `Refused`), `factotum/speech/worker.py` (`load_kokoro`, `Silent`, `pcm16`), `__main__.py` (`_speech_check`), `tests/test_speech.py`, `tests/test_speech_worker.py` |
 | Review aloud: the live session, the clips, the routes | SPEC §4 "aloud_sessions", §9 | `factotum/aloud/session.py` (`ready`, `live`, `start`, `stop`, `touch`, `said`, `end_live`, `NotLive`, `SAID`), `factotum/aloud/clips.py` (`parts`, `Clips`), `api.py` (`/api/aloud*`, `_not_live`, `_worker_failed`), `tests/test_aloud_session.py`, `tests/test_aloud_api.py` |
 | Review aloud sentences: the kept-open process, its command line, init check, per-turn cost, deadlines | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md` §7.4, research `kept-open.md`; SPEC §8.8 | `factotum/claude/runner.py` (`kept_command`, `KeptOpen` `turn` / `close` / `kill`, `KeptTurn`, `turn_usage`, `kept_init_ok`, `DISALLOWED_KEPT`, `KEPT_PREFIX`), `tests/fake_claude.py`, `tests/test_runner_kept.py`, `conftest._no_real_claude` |
-| Review aloud sentences: the assistant, its prompt, the message, the reply's checks, the server's read-back, the budget, the watchdog | design §7, §6.3; SPEC §8.8 | `factotum/aloud/assistant.py` (`Assistant` `why_not` / `begin` / `reply` / `drop` / `end`, `Reply.wait`, `message`, `clean_sentence`, `claim_tier`, `SAID`, `MAX_SPOKEN`, `BUSY_WAIT_S`, `WATCH_S`, `UNKNOWN_TURN_USD`), `prompts/aloud.md`, `tests/aloud_fakes.py`, `tests/test_aloud_assistant.py` |
+| Review aloud sentences: the assistant, its prompt, the message, the reply's checks, the server's read-back, the budget, the watchdog | design §7, §6.3; SPEC §8.8 | `factotum/aloud/assistant.py` (`Assistant` `why_not` / `begin` / `reply` / `drop` / `end`, `Reply.wait`, `message`, `clean_sentence`, `claim_tier`, `SAID`, `MAX_SPOKEN`, `BUSY_WAIT_S`, `WATCH_S`, `UNKNOWN_TURN_USD`, `KILLED_TURN_USD`, `counted_usd`, `estimate_usd`, `_staged_now`, `_tray_diff`, `_run` / `_live` / `_process`, `running`), `prompts/aloud.md`, `tests/aloud_fakes.py`, `tests/test_aloud_assistant.py` |
 | what Python answers first, the hand-off, Claude's own question, the open turn on the session row | design §7.2; SPEC §5 "A sentence" | `factotum/aloud/turns.py` (`take` `sentences=`, `hand_off`, `HandOff`, `ending`, `MIN_WORDS`), `aloud/match.py` (`BACKCHANNEL`, `backchannel`), `aloud/session.py` (`open_claude`, `claude_turn`, `close_claude`, `assistant_guard`, `ask`, `mark_asked`, `asked_on`, `ASKED_S`, `read_out`), `tests/test_aloud_sentences.py`, `tests/test_aloud_turns.py` |
 | the aloud mode of the MCP server, `ASSISTANT_TOOLS`, the front-only tools, `review_edit` | design §7.3; SPEC §15 "The aloud mode" | `factotum/mcp_server.py` (`aloud_context`, `ASSISTANT_TOOLS`, `FRONT_BOUND`, `ASSISTANT_SAID`, `ALOUD_DESC`, `ALOUD_LISTED`, `serve_stdio`), `factotum/review_mcp.py` (`edit`, `EDIT_FIELDS`, `EDIT_WORDS`, the read-back), `tests/test_mcp_aloud.py`, `tests/test_review_edit.py` |
 | the say route's hand-off and the reply route; sentences in Settings and `GET /api/aloud` | SPEC §9 "Sentences on the page" | `factotum/api.py` (`aloud_say`, `aloud_reply`, `REPLY_WAIT_S`, `app.state.assistant`, the shutdown handler, `sentences` / `sentences_why`), `factotum/config.py` (`SETTINGS_KEYS`, `DEFAULTS`, `ON_WHEN_NEW`, `FREE_MODELS`), `tests/test_aloud_say.py`, `tests/test_aloud_api.py` |
-| the page's part of a reply: thinking, the poll, the tap, the card's "Said aloud", the ending | SPEC §9 "Sentences on the page" | `web/app.js` (`aloudPollReply`, `aloudBlip`, `aloudLetGo`, `aloudClaudeEnd`, `aloudClaudeFailed`, `aloudEnd`, `ALOUD_EAR` `pollMs` / `claudeMs`), `tests/test_aloud_page.py` |
+| the page's part of a reply: thinking, the poll, the tap, the card's "Said aloud", the ending | SPEC §9 "Sentences on the page" | `web/app.js` (`aloudPollReply`, `aloudBlip`, `aloudLetGo`, `aloudClaudeEnd`, `aloudClaudeFailed`, `aloudEnd`, `aloudReleased`, `aloudPlaceReload`, `ALOUD_EAR` `pollMs` / `claudeMs`, `ALOUD_REPLY`), `tests/test_aloud_page.py` |
 | sessions on the Usage view | SPEC §13 | `factotum/usage.py` (`sessions`, `SESSIONS_SHOWN`), `api.py` (`/api/usage`), `web/app.js` (`usageSessionsHtml`, `usageCost`), `tests/test_usage.py`, `tests/test_usage_page.py` |
 | Review aloud on the page: the bar, the hooks, Settings' switch, voice and Play | SPEC §9 "Review aloud" | `web/app.js` (`aloud`, `aloudFront`, `aloudPress`, `aloudBar`, `aloudSaid`, `aloudSpeak`, `aloudSample`, `voiceOptionsHtml`), `index.html` (`#aloud`, `#aloud-audio`), `app.css`, `tests/test_aloud_page.py` (the controller run in node) |
 | the origins `said` and `assistant`, the driver `aloud`, the cap that fails closed | SPEC §13, §15 "Origins and drivers" | `mcp_server.py` (`SPOKE`, `BY_HAND`, `HAND_APPLIED`, `direct_used`, `_spoken_applies`, `Context.driver`), `tray.ORIGINS`, `review_pass.DRIVERS`, `review_mcp.SCREEN`, `tests/test_aloud_origins.py` |
@@ -939,13 +943,27 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `model_usage_since_last_result` or the difference of `total_cost_usd` (`runner.turn_usage`). Never write a second user line while a turn is open (the CLI
   queues it as a turn of its own). stderr goes to a file, never a pipe; the process has its own group (a kill hits the group); every wait is bounded on the
   monotonic clock; the deadline is checked after every listener call, so a listener hands off and never blocks.
-- **The session's budget is summed in Python from `runs`, and a turn with no cost counts as a fixed figure** (2026-11-21, `Assistant._spent`,
-  `UNKNOWN_TURN_USD` = 5 cents): `claude.budgets_usd.aloud_turn` is one session's, not a turn's, and the process gets the remainder as `--max-budget-usd`
-  (what the CLI does at the cap was never measured). A killed turn reports no envelope, so counting it as 0 would let a looping session spend without limit.
+- **The session's budget is summed in Python from `runs`, and a turn with no cost counts as at least a floor** (2026-11-21, `Assistant._spent`,
+  `assistant.counted_usd`): `claude.budgets_usd.aloud_turn` is one session's, not a turn's, and the process gets the remainder as `--max-budget-usd`
+  (what the CLI does at the cap was never measured). A row with a reported cost counts that cost. A Claude row with none (a killed or timed-out turn: cost
+  NULL, or the 0 an earlier build wrote with no tokens) counts max(the floor, its kept tokens priced at `EST_IN_PER_MTOK` 3.0, `EST_CACHE_READ_PER_MTOK` 0.30,
+  `EST_CACHE_WRITE_PER_MTOK` 3.75, `EST_OUT_PER_MTOK` 15.0 dollars a million): the floor is `UNKNOWN_TURN_USD` (5 cents) for an error `killed: dropped` under
+  `DROP_EARLY_MS` (10 s) and `KILLED_TURN_USD` (25 cents) for any other; a row with `claude = 0` counts nothing (fix pass 2026-11-21, Ruling 26). A killed
+  turn's row keeps the tokens its stream showed (`KeptOpen`'s `usage` events, the newest per model call, `assistant._seen_usage`) with turns and API time
+  NULL and the cost NULL, never 0: the estimate is for the budget only and is never shown as a cost; Usage shows + for it (`usage._add`'s `unknown_cost`).
 - **The open Claude turn lives on the session row, and the MCP child reads it at EVERY write** (2026-11-21, `aloud_sessions.claude_seq` / `claude_presses` /
   `claude_front`, `session.assistant_guard`): nothing of a turn is held in that process or passed to it, so a press, a newer turn or a closed session stops
   its tools at once. The turn is closed on EVERY exit (`session.close_claude` in a `finally`, the watchdog, `Assistant.drop`), because an open one makes every
-  later sentence busy. `turns.hand_off` never overwrites an open turn; the say route drops a turn a press has passed (`Assistant.drop`) and tries once more.
+  later sentence busy. `turns.hand_off` never overwrites an open turn; the say route drops a turn a press has passed, or one no thread here runs any more
+  (`Assistant.running`), with `Assistant.drop` and tries once more. `drop` touches the process and the running turn only when the running turn IS that seq
+  (or none runs).
+- **A dead turn's thread starts nothing, and a process is bound to the session row by a nonce** (fix pass 2026-11-21, Ruling 28, `Assistant._run`, `_live`,
+  `_process`, `aloud_sessions.claude_nonce`, `session.set_nonce_for`, `assistant_guard(nonce=)`): `_run` checks under the lock that its turn is still the
+  running one and neither passed, killed nor dropped before waiting for the turn before it, after, before and after starting a process (one started for a
+  turn that died meanwhile is killed at once; the slot stores a process only for the running turn), and before writing the line. Each start writes a fresh
+  `secrets.token_hex(8)` on the row and hands it to the MCP child as `FACTOTUM_ALOUD_NONCE`; the child reads it once at its start and the guard refuses
+  every write (`Dropped("stale")`, said as `moved_on`) unless it equals the row's, read at the write. A new place that ends a session clears it with
+  `session.CLAUDE_COLS`; a test that plays the child passes the row's nonce (`tests/test_aloud_assistant.py::mcp_call`).
 - **The aloud mode is reachable only through the environment of the process that starts the stdio server** (2026-11-21, `mcp_server.aloud_context`,
   `FACTOTUM_ALOUD_SESSION`): never from a network caller, never from an argument, never beside `FACTOTUM_RUN_DIR` (that is a chat turn's child with no writer),
   and the assistant's process never writes `chat_threads.claude_session_id`. `ASSISTANT_TOOLS` is the whole surface: a tool joins it on purpose, and one that
@@ -959,9 +977,20 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   (text 2,000, why now 300, name 80) is refused and never cut (cutting would lose the end of the owner's own words at Apply), and a refusal never repeats the
   value. A note is `<id>:note-a<rev>`, so a second note never replaces the first. The Apply read-back names what Claude staged, a note beside a decision too.
 - **The model's words reach the owner only through `assistant.clean_sentence`** (2026-11-21): at most `MAX_SPOKEN` (3) sentences, the rest only on the card;
-  the server says what this turn staged after them. With nothing staged, tier 1 of `claim_tier` is dropped (a bare option word, a first-person claim) and tier 2
-  (any other claim-like sentence) is said and followed once by "Nothing was staged."; the `review_status` exemption is per sentence. No flag a tool's result sets
-  may switch a check off (a check a tool call can flip is not a guard). A prompt rule is not the check: the checks stand behind it.
+  the server says what this turn staged after them. "Staged this turn" is the TRAY's answer, read on the turn's own connection when a sentence is judged
+  (`Assistant._staged_now`: rows of origin `assistant` above the revision read when the turn began, the read-back's own source; fix pass 2026-11-21, Ruling 23):
+  a tool answering `staged` decides nothing (review_edit answers it for an edit that changed nothing). With nothing staged, tier 1 of `claim_tier` is dropped (a
+  bare option word, a first-person claim; the closing verbs too: closed, completed, finished, removed, deleted, cleared, cancelled, archived, resolved, unpinned)
+  and tier 2 (any other claim-like sentence) is said and followed once by "Nothing was staged."; the `review_status` exemption is per sentence. A model sentence
+  in the server's words (`SERVER_WORDS_RE`: "staged" anywhere, or opening "Taken back" / "Nothing was staged") is tier 1 staged or not, unless a question or a
+  `review_status` sentence of this turn. No flag a tool's result sets may switch a check off (a check a tool call can flip is not a guard), and a result counts
+  only as the result of ITS call: `KeptOpen` passes the `tool_use` id and the `tool_result`'s `tool_use_id` (`id` on both events) and `_tool_result` reads
+  `t.calls[id]`; a result with no id or another id marks and exempts nothing. A prompt rule is not the check: the checks stand behind it.
+- **The server says what a turn took back or replaced, from the tray, not from a tool** (fix pass 2026-11-21, Ruling 25, `Assistant._tray_diff`,
+  `turns.of_item`): the item's rows at the turn's start (`t.snap`) gone now are "Taken back: its date left as it was." (review_edit's `back` words for an
+  edit or a due date, the read-back's words otherwise), those of origin page, carry or said that an `assistant` row of this turn replaced are "That replaces
+  what you had staged: its name."; a decision review_undo took back (and what was staged beside it) is only review_undo's own sentence. With "Taken back…"
+  said and every claim an undo claim (`UNDO_CLAIM_RE`), "Nothing was staged." is not added; any other claim still gets it.
 - **A sentence is decided in Python first; noise never reaches the model** (2026-11-21, `turns.take`, `MIN_WORDS`, `match.BACKCHANNEL`): not matched, not soft,
   not a back-channel sound, two words and a clear clip by voice. Claude's own question takes a plain yes or no on its item for `session.ASKED_S` (120 s) and any
   counted press clears it. The prompt carries no stranger's text and no person's facts; the message is one JSON value on one line built by the server
@@ -969,8 +998,27 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   server does; the connector's and the skill's stay the shared ones.
 - **On the page ANY press on a Review control lets a Claude reply go** (2026-11-21, `aloudLetGo`, `aloudEnd`, `tests/test_aloud_page.py`): the poll aborted, the voice
   stopped, nothing more said, counted or not; after an uncounted press the tray and the pass are read again. One poll is outstanding per page; the final's question
-  is drawn only when its clips have ended; a final with a null tray or pass means "read again"; everything of a reply is cleared by `aloudEnd`. The reply route
-  (`GET /api/aloud/reply`) reads only the liveness check.
+  is drawn only when its clips have ended; a final with a null tray or pass means "read again"; everything of a reply is cleared by `aloudEnd` (`discard`,
+  `chain`, `released`, `waitHint`, `placeAfter` too). The reply route (`GET /api/aloud/reply`) reads only the liveness check. The whole turn's bound
+  (`ALOUD_EAR.claudeMs`) is 95 s: a session's first sentence may take a 30 s start plus a 60 s turn.
+- **A reply the page let go is named on the next say, or the server keeps it running and answers busy** (fix pass 2026-11-21, Ruling 29, `aloudReleased`,
+  `aloud.released`, `say_body` `released`, `api.aloud_say`): an uncounted press, Pause, a hidden page, a failed or late poll and the page's own bound all set
+  it (a counted press does not: the server passed that turn already); every kind of say carries it, the server drops that open turn (`Assistant.drop`,
+  process first) before the ear and the match, and it is cleared when that say is answered and by `aloudEnd`. A new way to let a reply go calls
+  `aloudReleased`. After an uncounted press the card's conversation is read again once the turn has ended (`aloud.placeAfter`: the next say's answer, or
+  the follow's `/api/review/pass/now` `aloud_claude`).
+- **The bar's words for a reply live in the `ALOUD_*` tables** (fix pass 2026-11-21): `ALOUD_WORD.answering` ("Answering") while Claude's reply is said
+  (the item's own reading stays "Reading"), kept between two sentences of one reply (`aloud.claude.idle`; never back to "One moment…"); `ALOUD_TYPED.wait`
+  under the box for a typed Enter held meanwhile (`#aloud-hint`, the one static `role="status"` in `index.html`); `ALOUD_REPLY.late` ("No reply came in time.")
+  for a reply that did not come, never "Could not hear that". A reply's clips are fetched as the poll brings them and made at the front of the voice's
+  queue (`clips.Clips.request(front=True)`, B6).
+- **"Undo" after a Claude turn takes back what Claude staged there first** (fix pass 2026-11-21, Ruling 27, `turns._undo_claude`, `_claude_here`): rows of origin
+  `assistant` of the item in front above the newest deciding row, after a Claude turn of this session on that item, are deleted in one guarded write as the
+  owner's (origin `said`), said as `turns.SAID["took_back_claude"]`; nothing else is undone by that turn. A second "undo" is the old one.
+- **A courtesy word before a whole command is taken off for the commands only** (fix pass 2026-11-21, `match.COURTESY`): "thanks, that's all" is stop and
+  costs no Claude turn; "ok keep it" stays what it was. Never strip a courtesy word before an option's words.
+- **Usage's two tables count the same rows** (fix pass 2026-11-21, `usage.COUNTS`): a new reader of `runs` for Usage uses the predicate; a session's Sentences
+  are turns whose run is a Claude run (`not_run` the rest, "(N did not run)").
 - **The suite cannot start a real `claude`, and a paid check runs only where a plan names it** (2026-11-21, `conftest._no_real_claude`, `tests/fake_claude.py`,
   `tests/aloud_fakes.py`): a paid check runs on a database copy under a stated ceiling, through the code under test.
 

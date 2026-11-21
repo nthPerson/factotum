@@ -853,8 +853,8 @@ The Log shows the batch as "through Claude" with "· said to Claude", History as
 ## 23. Review aloud: the speech extra
 
 Review aloud makes the Review tab read each item aloud in a synthetic voice; you answer by tapping or typing, and, with
-listening on ("Listening" below), by saying it (SPEC §9 "Review aloud"). The voice is Kokoro, a small local model: nothing is sent anywhere and no Claude run is
-involved. It needs a Python environment of its own, kept apart from Factotum's `.venv`, and three model files. Reading
+listening on ("Listening" below), by saying it (SPEC §9 "Review aloud"). The voice is Kokoro, a small local model: reading and listening send nothing
+anywhere and involve no Claude run. Sentences ("Sentences" below) are the exception: with them on, a sentence goes to Claude through your own login. It needs a Python environment of its own, kept apart from Factotum's `.venv`, and three model files. Reading
 aloud is parts 1 to 5 below; listening to your answers is its own part after them ("Listening"), with a second model.
 Everything is optional: without it the page looks as it always did and says why when asked.
 
@@ -1012,9 +1012,10 @@ it again. An expired sign-in ends Review aloud and lets the microphone go.
 **What you can say.** Short whole answers: the item's own button words ("keep it", "mark it done", "drop it", "link the
 second" on an item that offers it), the one-word forms ("keep", "done", "drop", "create", "dismiss", "keep all"), "later" with a day ("later Friday",
 "next week"), "remind me tomorrow at nine" (a reminder needs a time), "pin it" / "unpin it", and the commands next, back,
-repeat, more, undo, apply, how many are left, stop and pause; at a checkpoint, "keep going". "Yes" (or "do it") takes the
-answer Factotum suggested. Anything it does not take it says back ("I heard …, which isn't an answer here"), and nothing
-changes. Closing something that looks risky, a merge, an item you have not looked at yet, and Apply each ask a question
+repeat, more, undo, apply, how many are left, stop and pause ("that's all", "that's it", "I'm done", also with "thanks" or "ok"
+in front, is stop); at a checkpoint, "keep going". "Yes" (or "do it") takes the answer Factotum suggested. With sentences off,
+anything it does not take it says back ("I heard …, which isn't an answer here"), and nothing changes; with sentences on,
+anything of two or more clear words that it does not take goes to Claude instead ("Sentences" below). Closing something that looks risky, a merge, an item you have not looked at yet, and Apply each ask a question
 first; the bar shows **Yes** and **No** buttons for it, and you can answer by voice, tap or typing. To "Apply them now, or
 leave them for the screen?" you can also say "leave them". A question counts only while the bar shows it: once it is gone
 (you pressed Read again, paused, or the next item was read), a "yes" is a yes to the item in front, never to that question.
@@ -1060,9 +1061,14 @@ that is what stage 5 is for; the numbers are in `ALOUD_EAR` in `factotum/web/app
 With sentences on, Review aloud also takes a whole sentence: "move it to Friday", "add a note that she wants the draft first", "what did
 her mail say", "is anything on my calendar that day", "rename it to ...". It is the one part of Review aloud that runs Claude.
 
+**Read this before you try it.** With Review aloud on, the end of a review is now spoken ("That's everything. …") and a review that an Apply
+finished stops the session, even with sentences off. Do not leave a session listening beside a television or other people talking: every
+clear phrase of two or more words becomes a sentence to Claude until the session's $1.00 limit, and after that each is answered "I heard …".
+Pause or Stop when you step away.
+
 **What it needs.** The `claude` program and its login, nothing more that is new. Check them with `.venv/bin/python -m factotum claude-check`. If
-Claude is not installed or not signed in, Settings says so under **Answer sentences with Claude**, Review aloud says so once, and everything else
-works as before: short answers by voice, tapping and typing.
+Claude is not installed or not signed in, Settings says so under **Answer sentences with Claude**, Review aloud says so once (and tries again five
+minutes later), and everything else works as before: short answers by voice, tapping and typing.
 
 **What goes to Claude and what does not.** Python still answers by itself, with no Claude run: keep, done, drop, later with a day, remind me,
 next, back, undo, apply, yes and no, more, repeat, "what was the question", how many are left, stop and pause. Noise never reaches Claude: a
@@ -1076,18 +1082,27 @@ note, set a reminder, and decide it (keep, done, drop, later), taking its own qu
 the item in front. It cannot apply anything, send or draft mail, link or merge tasks, pin, or change another task; ask it and it says so.
 
 **Changes are staged, never applied.** What Claude changes goes into the tray as a staged change, like your own taps, and Factotum (not Claude)
-reads back what was staged ("Staged: a reminder Friday, and a note added."). If Claude says something happened that did not, the sentence is
-dropped or followed by "Nothing was staged."; you hear the server's account of what was staged. Only you apply: say "apply" and answer yes, or tap
-Apply. Take back, Undo and History work as for any change. Your own Apply is by hand: it is not counted against the hourly limit on direct writes.
+reads back what was staged ("Staged: a reminder Friday, and a note added."), what it took back ("Taken back: its date left as it was.") and
+what of yours it replaced ("That replaces what you had staged: its name."). Factotum decides what was staged from the tray itself, never from
+what Claude or a tool says. If Claude says something happened that did not, the sentence is dropped or followed by "Nothing was staged."; Claude
+may not speak in Factotum's words ("Staged…", "Taken back…"), so what you hear in them is always Factotum's account. Only you apply: say "apply"
+and answer yes, or tap Apply. Saying "undo" right after Claude staged something on the item takes back what Claude staged there; say it again to
+take back your decision before. Take back, Undo and History work as for any change. Your own Apply is by hand: it is not counted against the
+hourly limit on direct writes.
 
 **A tap stops it.** Any press on a Review control while Claude is thinking or reading its answer stops the reading at once and lets that
-answer go. Claude's words also appear in the card's conversation, marked "Said aloud", so you can read what you did not hear.
+answer go; so do Pause and leaving the page, and your next sentence is taken at once (the page tells Factotum to let the old answer go). The
+bar says **Answering** while Claude's answer is read, and "No reply came in time." if none came. A line typed while Claude answers waits in the box
+("Wait for the reply."). Claude's words also appear in the card's conversation, marked "Said aloud", so you can read what you did not hear.
 
 **What it costs.** About 5 cents for a session's first sentence (the process starts and loads its tools) and half a cent to 2 cents for each
-later one, measured on 2026-11-21 at API prices; on a subscription that is not a bill. The first sentence of a session takes about 3.5 s, later ones
-about half a second to two seconds before the first words are heard. A session is limited to $1.00 (`claude.budgets_usd.aloud_turn`, about 150 sentences);
-when it is used up Factotum says "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap." See what
-sessions cost in the Log tab, Usage view, under **Review aloud sessions**; the feature table there shows them as `aloud-turn`.
+later one, measured on 2026-11-21 at API prices; on a subscription that is not a bill. So the session's $1.00 limit (`claude.budgets_usd.aloud_turn`)
+is some dozens to a few hundred sentences, depending on how much Claude looks up. The first words are heard about 1 to 3.5 seconds after you stop
+speaking (a session's first sentence 3.3 to 3.8 s). An answer that is stopped or runs out of time reports no cost; Factotum counts it as at least 25
+cents (5 for one let go in its first ten seconds), more if what it had read so far was more, so a session that keeps timing out cannot spend without
+limit. When the limit is used up Factotum says "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap."
+See what sessions cost in the Log tab, Usage view, under **Review aloud sessions** (a sentence that never reached Claude, for example with the
+program missing, is shown as "did not run"); the feature table there shows them as `aloud-turn`.
 
 **Settings.** Settings → Review and lifecycle → **Answer sentences with Claude** (`review.aloud.sentences`, on when absent). Off: a sentence is
 answered "I heard …, which isn't an answer here" as in stage 3, and no Claude process is ever started. The model select beside it
