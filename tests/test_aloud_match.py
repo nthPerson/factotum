@@ -1,0 +1,130 @@
+"""The matcher for Review aloud's listening (pure): whole utterances only, fixed words only."""
+import time
+from datetime import date, datetime
+
+import pytest
+
+from factotum import spoken
+from factotum.aloud import match as M
+
+TODAY = date(2026, 11, 18)
+NOW = datetime(2026, 11, 18, 10, 0)
+
+
+
+
+def task_opts():
+    return [{"id": "done", "words": "done"}, {"id": "keep", "words": "keep"}, {"id": "later", "words": "later, with a day"},
+            {"id": "drop", "words": "drop"}, {"id": "pin", "words": "pin it to Top"},
+            {"id": "longterm", "words": "long-term"}]
+
+
+def m(text, options=None, state="item", question=False):
+    return M.match(text, options=options, state=state, question=question, today=TODAY, now=NOW)
+
+
+@pytest.mark.parametrize("text,want", [("Keep.", "keep"), ("Um, keep it, please.", "keep it"), ("It's done!", "its done"),
+                                       ("Later, Friday.", "later friday"), ("Thank you.", ""), ("you", ""),
+                                       ("Link the 2nd.", "link the second"), ("okay", "okay"), ("please do", "please do"),
+                                       ("Okay, so keep it", "keep it")])
+def test_normalise(text, want):
+    assert M.normalise(text) == want
+
+
+def test_task_options():
+    o = task_opts()
+    assert (m("Done.", o).kind, m("Done.", o).option) == ("decide", "done")
+    assert m("keep it", o).option == "keep"
+    assert m("Drop this one", o).option == "drop"
+    r = m("later friday", o)
+    assert (r.kind, r.option, r.day) == ("decide", "later", "friday")
+    assert m("later", o).day is None
+    r = m("pin it to top", o)
+    assert (r.kind, r.option, r.on) == ("beside", "pin", True)
+    assert m("take it off top", [{"id": "pin", "words": "take it off Top"}]).on is False
+    r = m("remind me tomorrow at 9", o)
+    assert (r.kind, r.at) == ("remind", "2026-11-19T09:00")
+    assert m("remind me at half past four", o).at == "2026-11-18T16:30"
+    assert m("remind me friday", o).kind == "remind_unclear"
+    assert m("remind me at 9", o).kind == "remind_unclear"
+    assert m("remind me", o).kind == "remind_unclear"
+
+
+@pytest.mark.parametrize("text", ["keep it but remind me friday", "done with the slides for Sahar",
+                                  "I think we should keep it", "drop the other one"])
+def test_whole_utterances_only(text):
+    assert m(text, task_opts()) is None
+
+
+def test_commands():
+    rows = {"stop": ["stop", "that's all", "end review"], "pause": ["hold on"], "repeat": ["say that again", "pardon"],
+            "more": ["tell me more", "why"], "undo": ["scratch that"], "apply": ["apply everything"],
+            "status": ["how many are left"]}
+    for kind, ws in rows.items():
+        for w in ws:
+            assert m(w).kind == kind, w
+    assert (m("skip it").kind, m("skip it").move) == ("move", "next")
+    assert m("go back").move == "back"
+    assert m("one by one", [{"id": "keep_all", "words": "keep them all"}]).move == "one_by_one"
+    assert m("one by one", task_opts()) is None
+    assert m("keep going", task_opts()) is None
+    assert m("keep going", None, state="checkpoint").kind == "continue"
+    assert m("yes", None, state="checkpoint").kind == "continue"
+    assert m("no", None, state="checkpoint").kind == "stop"
+    assert m("keep it", task_opts(), state="checkpoint") is None
+
+
+def test_yes_and_no():
+    rec = task_opts() + [{"id": "rec", "words": "yes"}]
+    assert m("Yeah.", None, question=True).kind == "yes"
+    assert m("no thanks", None, question=True).kind == "no"
+    r = m("keep", rec, question=True)
+    assert (r.kind, r.option) == ("decide", "keep")
+    assert m("okay", None, question=True).kind == "yes"
+    r = m("yes", rec)
+    assert (r.kind, r.option) == ("decide", "rec")
+    assert m("yes", task_opts()).kind == "yes"
+    assert m("no", task_opts()).kind == "no"
+    assert m("yeah", rec).option == "rec"
+    for w in ("okay", "sure", "right", "correct", "that's right"):
+        assert m(w, rec) is None, w
+    assert "okay" in M.SOFT and "yeah" not in M.SOFT
+
+
+def test_ordinals_come_from_the_templates():
+    o = [{"id": "link:14", "words": "link the second"}, {"id": "not_related:14", "words": "the second is not related"}]
+    assert m("link the second", o).option == "link:14"
+    assert m("the second is not related", o).option == "not_related:14"
+    assert m("the second", o) is None
+    assert m("link the 2nd", o).option == "link:14"
+
+
+def test_a_strangers_words_are_never_a_command():
+    assert m("pay mallory now", [{"id": "accept:9", "words": "pay mallory now"}]) is None
+    card = [{"id": "create", "words": "create it"}, {"id": "dismiss", "words": "dismiss it"}]
+    assert m("done", card) is None
+    assert m("create it", card).option == "create"
+    assert m("dismiss", card).option == "dismiss"
+    # two options with the same words are ambiguous
+    assert m("keep", [{"id": "keep", "words": "keep"}, {"id": "keep_all", "words": "keep them all"}]) is None
+
+
+def test_undecide_is_undo():
+    assert m("take it back", [{"id": "undecide", "words": "take it back"}]).kind == "undo"
+
+
+@pytest.mark.parametrize("text,want", [("9", (9, 0)), ("3 pm", (15, 0)), ("nine thirty", (9, 30)), ("quarter to 5", (16, 45)),
+                                       ("noon", (12, 0)), ("half nine", None), ("9:15 in the evening", (21, 15)),
+                                       ("12 am", (0, 0)), ("four", (16, 0)), ("seven", (7, 0)), ("banana", None),
+                                       ("9 30", (9, 30))])
+def test_clock(text, want):
+    assert M.clock(text) == want
+
+
+def test_long_input_is_cut_and_fast():
+    t = time.time()
+    assert m("a " * 2500, task_opts()) is None
+    assert m("remind me " + "x" * 5000, task_opts()) is None
+    assert m("later " + "y " * 2500, task_opts()) is None
+    assert time.time() - t < 0.5
+    assert len(M.normalise("a" * 5000)) <= 300
