@@ -81,7 +81,7 @@ _WRITERS = {("batches", "apply"), ("batches", "undo"), (None, "set_setting"), (N
             ("summary", "request_refresh"), ("oauth", "arm"), ("oauth", "revoke_client"), ("suggestions", "session"),
             ("tray", "write"), ("tray", "carry"), ("tray", "apply"), ("review_decide", "stage"),
             ("review_pass", "begin_or_resume"), ("review_pass", "move"), ("review_pass", "decide"), ("review_pass", "regroup"),
-            ("review_pass", "end"), ("review_pass", "after_apply"), ("review_pass", "seen")}
+            ("review_pass", "end"), ("review_pass", "after_apply"), ("review_pass", "seen"), ("aloud_session", "pressed")}
 _DML = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 
 

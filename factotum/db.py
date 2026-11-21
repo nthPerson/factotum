@@ -205,6 +205,17 @@ CREATE TABLE IF NOT EXISTS aloud_read (            -- the items a Review aloud s
   session_id INTEGER NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL,
   PRIMARY KEY (session_id, key)
 );
+CREATE TABLE IF NOT EXISTS aloud_turns (           -- one thing the owner said, typed or tapped in a Review aloud session (aloud/turns.py); never audio
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL, seq INTEGER NOT NULL, at TEXT NOT NULL,
+  front TEXT,                                      -- the item drawn in front when it began (rp.drawn)
+  by TEXT NOT NULL,                                -- voice | typed | tap
+  heard TEXT,                                      -- what the ear wrote, or what was typed: at most 300 characters
+  how TEXT NOT NULL,                               -- hearing | matched | asked | answered | not_understood | noise | dropped | failed
+  what TEXT,                                       -- the match (keep, later, next, apply, yes, …) or why it was dropped (old, newer, pressed, moved, ended, lapsed)
+  logprob REAL, speech_ms INTEGER, audio_ms INTEGER, hear_ms INTEGER, act_ms INTEGER,
+  UNIQUE (session_id, seq)
+);
 """
 
 TASK_FIELDS = [
@@ -253,7 +264,10 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                        "turns": "INTEGER", "api_ms": "INTEGER", "session": "TEXT", "claude": "INTEGER"},   # claude: 1 when a Claude process really ran (usage reported or cost > 0)
               "batches": {"cause_json": "TEXT"}, "changes": {"note": "TEXT"},
               "chat_threads": {"origin": "TEXT", "task_id": "INTEGER", "card_id": "INTEGER"},      # card_id: the suggestion card (evidence id) a `suggestion` thread is about
-              "chat_messages": {"drafts_json": "TEXT", "rejected_json": "TEXT", "error": "TEXT", "duration_ms": "INTEGER", "read_json": "TEXT"}}
+              "chat_messages": {"drafts_json": "TEXT", "rejected_json": "TEXT", "error": "TEXT", "duration_ms": "INTEGER", "read_json": "TEXT"},
+              # Review aloud, stage 3 (listening): the newest turn's number, the presses counted by the decision and move routes,
+              # and the one pending yes / no question (aloud/session.py); stage 2 shipped aloud_sessions without them
+              "aloud_sessions": {"turn_seq": "INTEGER NOT NULL DEFAULT 0", "presses": "INTEGER NOT NULL DEFAULT 0", "question_json": "TEXT"}}
 
 
 def init_db(conn: sqlite3.Connection) -> None:

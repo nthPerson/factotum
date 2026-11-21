@@ -52,7 +52,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .claude import runner as claude_runner
 from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
 from .aloud import clips as aloud_clips, session as aloud_session
-from .db import connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
+from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
 PAGE_TABS = ("today", "timeline", "projects", "review", "search", "chat", "log", "settings")
@@ -745,6 +745,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             conn.commit()
             return dict(tray.read(conn), **out)
 
+    def _pressed() -> None:
+        """The owner's hand on Review (Review aloud, stage 3): a live aloud session counts a press and its pending
+        question goes (aloud_session.pressed), inside the calling route's own write, under the commit_lock it holds, before
+        its commit. Never fails the route: `pressed` undoes its own part and swallows; anything that still escapes is
+        said on stderr and the route's work stands."""
+        try:
+            aloud_session.pressed(conn)
+        except Exception as e:                       # noqa: BLE001
+            print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
+
     @app.post("/api/tray/apply")
     def tray_apply(body: TrayApplyBody):
         """Apply the tray, or `keys` of it, as one batch (tray.apply): 409 {detail, changed, tray} when a row
@@ -754,6 +764,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         ecfg = eff_cfg()
         with chat._CREATE_LOCK, commit_lock:         # a chat create in the tray and its Create button never make two
             try:
+                begin_write(conn)                    # the press rides in tray.apply's own transaction (its begin_write leaves
+                _pressed()                           # this one open): committed with the batch, rolled back with a refusal
                 res = tray.apply(conn, ecfg, review_queue.today(ecfg), keys=body.keys, seen_rev=body.seen_rev, source=body.source,
                                  finish=body.finish, whole_tray=body.whole_tray, cause={"applied_by": "page"})
             except tray.Stale as e:
@@ -793,6 +805,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                                              origin="page", device=dev, by=_by(dev))
                 else:
                     out = review_decide.stage(conn, ecfg, body.key, body.option, args, today, origin="page", device=dev, from_chat=body.from_chat)
+                if out.get("keys") or out.get("removed"):
+                    _pressed()                       # something staged: a spoken turn in flight is dropped
             except (review_decide.Gone, review_pass.NoPass) as e:
                 return _tray_error(404, str(e), with_pass=True)
             except (review_decide.Stale, review_pass.Ended) as e:
@@ -860,6 +874,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             if out.get("moved") is False:
                 conn.rollback()                      # a move from a stale item writes nothing
             else:
+                _pressed()                           # something moved: a spoken turn in flight is dropped
                 conn.commit()
             return dict(out, **{"pass": review_pass.view(conn, ecfg, today)})
 
@@ -873,6 +888,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         with commit_lock:
             try:
                 out = review_pass.regroup(conn, ecfg, today, pass_id, body.key, body.op, task_id=body.task_id, by=_by(_device(body.device)))
+                _pressed()                           # the pass changed: a spoken turn in flight is dropped
             except review_pass.NoPass as e:
                 conn.rollback()
                 return JSONResponse({"detail": str(e)}, status_code=404)

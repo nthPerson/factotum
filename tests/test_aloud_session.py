@@ -3,6 +3,7 @@ second start takes over), when it was last active (a session quiet for STALE_S i
 driver `aloud` that an item was read out, with the suggested answer it carried. Nothing in `session` commits: the caller
 does, as every pass and tray write's caller does."""
 import copy
+import json
 import threading
 from datetime import date, datetime, timedelta, timezone
 
@@ -318,3 +319,409 @@ def test_listen_ready_says_why(cfg, tmp_path):
     assert review_mcp.speakable(S.LISTEN_OFF) == S.LISTEN_OFF
     on["review"]["aloud"]["listen"] = True
     assert S.listen_ready(on) == speech.ear_ready(on) and "listening model is missing" in S.listen_ready(on)
+
+
+# --- stage 3, task 6: turns, presses and the question on the session row ------------------------------------------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from factotum import tray  # noqa: E402
+from factotum.api import create_app  # noqa: E402
+from factotum.db import begin_write, set_setting  # noqa: E402
+
+QUESTION = {"kind": "decide", "front": "t:1", "args": {"option": "done"}, "token": "tok", "ask": "Mark it done?"}
+
+
+def _live(c, device="Desk") -> int:
+    return _start(c, device)[0]["id"]
+
+
+def _open(c, sid, seq, front="t:1", by="voice", **kw):
+    out = S.open_turn(c, sid, seq, front, by, **kw)
+    c.commit()
+    return out
+
+
+def _turns(c, sid) -> list[dict]:
+    return [dict(r) for r in c.execute("SELECT * FROM aloud_turns WHERE session_id = ? ORDER BY seq", (sid,))]
+
+
+def _press(c):
+    begin_write(c)
+    S.pressed(c)
+    c.commit()
+
+
+def _dropped(c, *a) -> str:
+    begin_write(c)
+    try:
+        with pytest.raises(S.Dropped) as e:
+            S.guard(c, *a)
+    finally:
+        c.rollback()
+    return e.value.why
+
+
+def test_the_new_columns_and_the_turns_table_on_a_fresh_database(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(aloud_sessions)")}
+    assert {"turn_seq", "presses", "question_json"} <= cols
+    tcols = [r[1] for r in conn.execute("PRAGMA table_info(aloud_turns)")]
+    assert tcols == ["id", "session_id", "seq", "at", "front", "by", "heard", "how", "what", "logprob", "speech_ms",
+                     "audio_ms", "hear_ms", "act_ms"]
+    s, _ = _start(conn, "Desk")
+    assert s["turn_seq"] == 0 and s["presses"] == 0 and s["question_json"] is None
+
+
+def test_a_database_from_stage_2_gains_the_columns(tmp_path):
+    """Stage 2 is deployed: its aloud_sessions has none of the three columns; init_db adds them (db.MIGRATIONS)."""
+    import sqlite3
+    old = sqlite3.connect(tmp_path / "old.db")
+    old.executescript("""
+CREATE TABLE aloud_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, device TEXT, pass_id INTEGER,
+  last_at TEXT NOT NULL, items_read INTEGER NOT NULL DEFAULT 0, ended_at TEXT, end_why TEXT);
+INSERT INTO aloud_sessions (started_at, device, last_at, ended_at, end_why) VALUES ('2026-11-21T08:00:00+00:00', 'Desk',
+  '2026-11-21T08:00:00+00:00', '2026-11-21T08:10:00+00:00', 'stopped');
+""")
+    old.commit()
+    old.close()
+    c = connect(tmp_path / "old.db")
+    init_db(c)
+    r = _row(c, 1)
+    assert r["turn_seq"] == 0 and r["presses"] == 0 and r["question_json"] is None and r["device"] == "Desk"
+    sid = _live(c)
+    assert _open(c, sid, 1) == {"presses": 0} and len(_turns(c, sid)) == 1
+
+
+def test_a_turn_opens_once_per_newer_seq(conn):
+    sid = _live(conn)
+    assert _open(conn, sid, 1, audio_ms=1200) == {"presses": 0}
+    t = _turns(conn, sid)
+    assert len(t) == 1 and t[0]["how"] == "hearing" and t[0]["front"] == "t:1" and t[0]["by"] == "voice" and t[0]["audio_ms"] == 1200
+    assert _open(conn, sid, 1) is None and len(_turns(conn, sid)) == 1
+    assert _open(conn, sid, 3, by="typed") == {"presses": 0}
+    assert [x["seq"] for x in _turns(conn, sid)] == [1, 3] and _row(conn, sid)["turn_seq"] == 3
+    assert _open(conn, sid, 2) is None and len(_turns(conn, sid)) == 2
+    _press(conn)
+    assert _open(conn, sid, 4) == {"presses": 1}
+
+
+def test_a_turn_on_a_session_not_live_is_refused_and_a_bad_by_too(conn):
+    sid = _live(conn)
+    S.stop(conn, sid, "stopped")
+    conn.commit()
+    with pytest.raises(S.NotLive) as e:
+        S.open_turn(conn, sid, 1, "t:1", "voice")
+    conn.rollback()
+    assert e.value.why == "stopped" and _turns(conn, sid) == []
+    sid = _live(conn)
+    with pytest.raises(ValueError):
+        S.open_turn(conn, sid, 1, "t:1", "shout")
+    conn.rollback()
+    assert _turns(conn, sid) == []
+
+
+def test_opening_a_turn_moves_last_at(conn):
+    sid = _live(conn)
+    conn.execute("UPDATE aloud_sessions SET last_at = ? WHERE id = ?", (_ago(20), sid))
+    conn.commit()
+    before = _row(conn, sid)["last_at"]
+    _open(conn, sid, 1)
+    assert _row(conn, sid)["last_at"] > before
+
+
+def test_the_guard_passes_a_turn_nothing_overtook(conn, cfg, world):
+    sid = _live(conn)
+    _open(conn, sid, 1, front=S.front_of(conn))
+    assert S.front_of(conn) == "t:1"
+    begin_write(conn)
+    S.guard(conn, sid, 1, 0, "t:1")                          # reads only, in a write another module began
+    S.guard(conn, sid, 1, 0, None)
+    assert conn.in_transaction
+    conn.rollback()
+
+
+def test_the_guard_drops_a_turn_the_owner_tapped_past(conn, tmp_path):
+    sid = _live(conn)
+    _open(conn, sid, 2)
+    other = connect(tmp_path / "t.db")                       # the press lands on another connection, as a route's does
+    _press(other)
+    assert _dropped(conn, sid, 2, 0, None) == "pressed"
+    assert _row(conn, sid)["presses"] == 1
+
+
+def test_the_guard_drops_a_turn_about_another_item(conn, cfg, world):
+    sid = _live(conn)
+    _open(conn, sid, 1, front="t:1")
+    P.move(conn, cfg, D, world["id"], "next", from_key="t:1", by="page · Desk")
+    conn.commit()
+    assert S.front_of(conn) == "t:2"
+    assert _dropped(conn, sid, 1, 0, "t:1") == "moved"
+    # at a checkpoint the front is the checkpoint before the cursor's item
+    two = copy.deepcopy(cfg)
+    two["lifecycle"]["review_cap"] = 2
+    P.move(conn, two, D, world["id"], "next", from_key="t:2", by="page · Desk")
+    conn.commit()
+    assert P.now(conn)["state"] == "checkpoint" and S.front_of(conn) == "checkpoint:t:3"
+    _open(conn, sid, 2, front="checkpoint:t:3")
+    begin_write(conn)
+    S.guard(conn, sid, 2, 0, "checkpoint:t:3")
+    conn.rollback()
+    assert _dropped(conn, sid, 2, 0, "t:3") == "moved"
+
+
+def test_front_of_with_no_pass_and_at_the_end(conn, cfg, world):
+    conn.execute("UPDATE review_passes SET state = 'end', cursor_key = NULL WHERE id = ?", (world["id"],))   # the row as stored
+    conn.commit()
+    assert S.front_of(conn) == P.now(conn)["state"] == "end"
+    P.end(conn, world["id"], "finished")
+    conn.commit()
+    assert P.now(conn)["pass_id"] is None and S.front_of(conn) == "none"
+
+
+def test_the_guard_drops_an_older_turn(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    _open(conn, sid, 2)
+    assert _dropped(conn, sid, 1, 0, None) == "newer"
+    begin_write(conn)
+    S.guard(conn, sid, 2, 0, None)
+    conn.rollback()
+
+
+def test_the_guard_drops_a_turn_of_a_session_that_ended(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    S.stop(conn, sid, "stopped")
+    conn.commit()
+    assert _dropped(conn, sid, 1, 0, None) == "ended"
+    sid2 = _live(conn)
+    _open(conn, sid2, 1)
+    conn.execute("UPDATE aloud_sessions SET last_at = ? WHERE id = ?", (_ago(31), sid2))
+    conn.commit()
+    assert _dropped(conn, sid2, 1, 0, None) == "ended"          # quiet for STALE_S: not live
+    assert _dropped(conn, 999, 1, 0, None) == "ended"
+
+
+def test_a_press_with_no_session_reads_the_open_row_by_its_index(conn):
+    plan = " ".join(str(tuple(r)) for r in conn.execute("EXPLAIN QUERY PLAN " + S.PRESS_READ))
+    assert "idx_aloud_live" in plan
+
+
+def test_pressed_does_nothing_with_no_live_session(conn):
+    sid = _live(conn)
+    S.stop(conn, sid, "stopped")
+    conn.commit()
+    set_setting(conn, S.CONFIRM_KEY, {"token": "t"})
+    conn.commit()
+    _press(conn)
+    assert _row(conn, sid)["presses"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 1
+
+
+def test_pressed_counts_clears_and_never_raises(conn, monkeypatch):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    S.close_turn(conn, sid, 1, how="asked", what="done", question=dict(QUESTION))
+    set_setting(conn, S.CONFIRM_KEY, {"token": "tok"})
+    set_setting(conn, review_mcp.CONFIRM_KEY, {"token": "connector's"})
+    conn.commit()
+    _press(conn)
+    r = _row(conn, sid)
+    assert r["presses"] == 1 and r["question_json"] is None
+    assert conn.execute("SELECT key FROM settings WHERE key LIKE 'state.review.confirm%'").fetchall()[0][0] == review_mcp.CONFIRM_KEY
+    # a failure half way leaves nothing of the hook and the transaction it is in still open
+    begin_write(conn)
+    conn.execute("UPDATE aloud_sessions SET device = 'Kept' WHERE id = ?", (sid,))
+    real = conn.execute
+
+    class Boom:
+        def __getattr__(self, n):
+            return getattr(conn, n)
+
+        def execute(self, sql, *a):
+            if sql.lstrip().upper().startswith("DELETE"):
+                raise RuntimeError("boom")
+            return real(sql, *a)
+    S.pressed(Boom())
+    assert conn.in_transaction
+    conn.commit()
+    r = _row(conn, sid)
+    assert r["presses"] == 1 and r["device"] == "Kept"
+
+
+def test_a_question_is_kept_by_close_and_read_back(conn):
+    sid = _live(conn)
+    assert S.question(conn, sid) is None
+    _open(conn, sid, 1)
+    S.close_turn(conn, sid, 1, how="asked", what="done", heard="done", logprob=-0.2, speech_ms=600, hear_ms=300, act_ms=40,
+                 question=dict(QUESTION))
+    conn.commit()
+    q = S.question(conn, sid)
+    assert {k: q[k] for k in QUESTION} == QUESTION and q["seq"] == 1 and q["at"]
+    t = _turns(conn, sid)[0]
+    assert (t["how"], t["what"], t["heard"], t["logprob"], t["speech_ms"], t["hear_ms"], t["act_ms"]) == ("asked", "done", "done", -0.2, 600, 300, 40)
+    # KEEP leaves it; None clears it
+    _open(conn, sid, 2)
+    S.close_turn(conn, sid, 2, how="noise")
+    conn.commit()
+    assert S.question(conn, sid)["seq"] == 1
+    _open(conn, sid, 3)
+    S.close_turn(conn, sid, 3, how="answered", what="no", question=None)
+    conn.commit()
+    assert S.question(conn, sid) is None and _row(conn, sid)["question_json"] is None
+
+
+def test_a_closed_turn_overtaken_sets_no_question_and_heard_is_capped(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    _open(conn, sid, 2)
+    S.close_turn(conn, sid, 1, how="asked", what="done", heard="x" * 400, question=dict(QUESTION))
+    conn.commit()
+    assert S.question(conn, sid) is None
+    t = _turns(conn, sid)[0]
+    assert t["how"] == "asked" and len(t["heard"]) == 300
+
+
+def test_a_question_lapses(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    S.close_turn(conn, sid, 1, how="asked", what="done", question=dict(QUESTION))
+    conn.commit()
+    q = json.loads(_row(conn, sid)["question_json"])
+    q["at"] = _ago(11)
+    conn.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), sid))
+    conn.commit()
+    assert S.QUESTION_S == review_mcp.CONFIRM_S == 600
+    assert S.question(conn, sid) is None
+    q["at"] = _ago(9)
+    conn.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), sid))
+    conn.commit()
+    assert S.question(conn, sid)["token"] == "tok"
+    conn.execute("UPDATE aloud_sessions SET question_json = 'not json' WHERE id = ?", (sid,))
+    conn.commit()
+    assert S.question(conn, sid) is None
+
+
+def test_close_records_even_when_ended(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    S.close_turn(conn, sid, 1, how="asked", what="apply", question=dict(QUESTION, kind="apply"))
+    conn.commit()
+    stored = _row(conn, sid)["question_json"]
+    S.stop(conn, sid, "stopped")
+    conn.commit()
+    S.close_turn(conn, sid, 1, how="dropped", what="ended", question=None)
+    conn.commit()
+    assert _turns(conn, sid)[0]["how"] == "dropped" and _turns(conn, sid)[0]["what"] == "ended"
+    assert _row(conn, sid)["question_json"] == stored
+
+
+# --- the press hook on the routes ----------------------------------------------------------------------------------
+
+def _client(cfg, tmp_path):
+    client = TestClient(create_app(cfg, db_path=str(tmp_path / "p.db")))
+    c = client.app.state.conn
+    for i in (1, 2, 3):
+        mk(c, i)
+    c.commit()
+    p = client.post("/api/review/pass", json={}).json()["pass"]
+    return client, c, p
+
+
+def _asked(c, sid, seq=1):
+    _open(c, sid, seq, front="t:1")
+    S.close_turn(c, sid, seq, how="asked", what="done", question=dict(QUESTION))
+    set_setting(c, S.CONFIRM_KEY, {"token": "tok", "what": "decide"})
+    c.commit()
+
+
+def _confirm_row(c):
+    return c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0]
+
+
+def test_a_press_clears_the_question(cfg, tmp_path):
+    client, c, p = _client(cfg, tmp_path)
+    sid = _live(c)
+    _asked(c, sid)
+    assert S.question(c, sid) is not None and _confirm_row(c) == 1
+    r = client.post("/api/review/decide", json={"key": p["cursor_key"], "option": "keep"})
+    assert r.status_code == 200 and r.json()["keys"] and not c.in_transaction
+    assert S.question(c, sid) is None and _row(c, sid)["presses"] == 1 and _confirm_row(c) == 0
+
+
+def test_a_refused_decision_is_no_press(cfg, tmp_path):
+    client, c, p = _client(cfg, tmp_path)
+    sid = _live(c)
+    _asked(c, sid)
+    r = client.post("/api/review/decide", json={"key": p["cursor_key"], "option": "explode"})
+    assert r.status_code == 400 and not c.in_transaction
+    assert _row(c, sid)["presses"] == 0 and S.question(c, sid) is not None and _confirm_row(c) == 1
+
+
+def test_a_move_presses_only_when_it_moved(cfg, tmp_path):
+    client, c, p = _client(cfg, tmp_path)
+    sid = _live(c)
+    r = client.post(f"/api/review/pass/{p['id']}/move", json={"to": "next", "from": "t:3"})
+    assert r.status_code == 200 and r.json()["moved"] is False and _row(c, sid)["presses"] == 0
+    r = client.post(f"/api/review/pass/{p['id']}/move", json={"to": "next", "from": p["cursor_key"]})
+    assert r.status_code == 200 and r.json()["moved"] is not False and _row(c, sid)["presses"] == 1 and not c.in_transaction
+    assert client.get("/api/review/pass").status_code == 200 and _row(c, sid)["presses"] == 1     # a read is no press
+
+
+def test_the_group_route_presses(cfg, tmp_path):
+    from test_review_groups import new
+    client = TestClient(create_app(cfg, db_path=str(tmp_path / "g.db")))
+    c = client.app.state.conn
+    for i in (1, 2, 3):
+        new(c, i, rec="of_aaa")
+    p = client.post("/api/review/pass", json={}).json()["pass"]
+    sid = _live(c)
+    r = client.post(f"/api/review/pass/{p['id']}/group", json={"key": "g:rec:of_aaa", "op": "explode"})
+    assert r.status_code == 400 and _row(c, sid)["presses"] == 0
+    r = client.post(f"/api/review/pass/{p['id']}/group", json={"key": "g:rec:of_aaa", "op": "take_out", "task_id": 2})
+    assert r.status_code == 200 and _row(c, sid)["presses"] == 1 and not c.in_transaction
+
+
+def test_the_trays_apply_presses_in_its_own_transaction(cfg, tmp_path):
+    client, c, p = _client(cfg, tmp_path)
+    sid = _live(c)
+    client.post("/api/review/decide", json={"key": p["cursor_key"], "option": "keep"})
+    assert _row(c, sid)["presses"] == 1
+    _asked(c, sid, seq=2)
+    rev = tray.rev(c)
+    r = client.post("/api/tray/apply", json={"seen_rev": rev - 1})                  # refused: the tray changed since: no press
+    assert r.status_code == 409 and _row(c, sid)["presses"] == 1 and S.question(c, sid) is not None and not c.in_transaction
+    r = client.post("/api/tray/apply", json={"seen_rev": rev})
+    assert r.status_code == 200 and r.json()["batch_id"] and not c.in_transaction
+    assert _row(c, sid)["presses"] == 2 and S.question(c, sid) is None and _confirm_row(c) == 0
+
+
+def test_with_no_live_session_a_press_writes_nothing_of_aloud(cfg, tmp_path):
+    client, c, p = _client(cfg, tmp_path)
+    sid = _live(c)
+    S.stop(c, sid, "stopped")
+    c.commit()
+    r = client.post("/api/review/decide", json={"key": p["cursor_key"], "option": "keep"})
+    assert r.status_code == 200 and _row(c, sid)["presses"] == 0
+
+
+def test_a_failing_hook_never_fails_the_route(cfg, tmp_path, monkeypatch):
+    client, c, p = _client(cfg, tmp_path)
+    sid = _live(c)
+    _asked(c, sid)
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(S, "_stale", boom)                   # inside the hook
+    r = client.post("/api/review/decide", json={"key": p["cursor_key"], "option": "keep"})
+    assert r.status_code == 200 and r.json()["keys"] == ["1"] and not c.in_transaction
+    assert "1" in [k for k, _, _ in tray.read(c)["entries"]]
+    monkeypatch.undo()
+    monkeypatch.setattr(S, "pressed", boom)                  # the hook itself
+    r = client.post("/api/review/decide", json={"key": "t:2", "option": "keep"})
+    assert r.status_code == 200 and r.json()["keys"] == ["2"] and not c.in_transaction
+    r = client.post(f"/api/review/pass/{p['id']}/move", json={"to": "next", "from": r.json()["pass"]["cursor_key"]})
+    assert r.status_code == 200
+    r = client.post("/api/tray/apply", json={"seen_rev": tray.rev(c)})
+    assert r.status_code == 200 and r.json()["batch_id"] and tray.read(c)["entries"] == []
+    assert _row(c, sid)["presses"] == 0 and S.question(c, sid) is not None

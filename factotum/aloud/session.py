@@ -8,12 +8,20 @@ transaction. A session quiet for STALE_S is over for `live` and `touch` though i
 that very card: the page reports either once), with the suggested answer it carried, through the same
 `review_pass.seen` the Claude-app tools use.
 
+Stage 3 (listening) keeps on the row what a spoken turn needs: `turn_seq`, the newest turn opened (`open_turn`; a turn
+row in `aloud_turns` each, closed by `close_turn`), `presses`, counted by the decision and move routes (`pressed`), so a
+turn the owner tapped past is dropped by `guard` inside the review tool's own write, and `question_json`, the one pending
+yes / no question (`question`), which a press clears.
+
 Nothing here commits or rolls back: the caller (a route) does both (`said` through the `write` it is given). Every write
-starts with `db.begin_write` and reads after it; `live` and `ready` only read."""
+starts with `db.begin_write` and reads after it (`pressed` writes inside a write the route began); `live`, `ready`,
+`front_of`, `guard` and `question` only read."""
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
+import sys
 from datetime import date, datetime, timezone
 
 from .. import config as C, review_mcp, review_pass, speech
@@ -25,6 +33,12 @@ ENDS = PAGE_WHY + ("idle", "taken_over", "restart")      # every end_why the tab
 DEVICE_CAP = 80
 OFF = "Review aloud is off: switch it on in Settings → Review."
 LISTEN_OFF = "Listening is off: switch it on in Settings → Review."
+CONFIRM_KEY = "state.review.confirm.aloud"        # the aloud context's confirm_key: its one question's token row in settings
+QUESTION_S = review_mcp.CONFIRM_S                 # a question stands as long as its token counts (600 s)
+BY = ("voice", "typed", "tap")
+HEARD_CAP = 300
+KEEP = object()
+PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row                                   # close_turn's default: the session's question left as it is
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
         "sample": "This is how Review aloud will read your tasks. Keep it, mark it done, or later?"}
 
@@ -37,6 +51,14 @@ class NotLive(Exception):
         super().__init__(f"Review aloud session not live: {why}")
         self.why = why
         self.live = live
+
+
+class Dropped(Exception):
+    """A turn the owner has gone past (`guard`): `why` is old, newer, pressed, moved or ended."""
+
+    def __init__(self, why: str):
+        super().__init__(f"Review aloud turn dropped: {why}")
+        self.why = why
 
 
 def ready(cfg: dict) -> str | None:
@@ -175,3 +197,146 @@ def end_live(conn: sqlite3.Connection, why: str) -> int:
     begin_write(conn)
     return conn.execute("UPDATE aloud_sessions SET ended_at = ?, end_why = ? WHERE ended_at IS NULL",
                         (now_iso(), why)).rowcount
+
+
+# --- stage 3: turns, presses and the question (Review aloud, listening) -------------------------------------------
+
+def open_turn(conn: sqlite3.Connection, session_id: int, seq: int, front: str | None, by: str,
+              audio_ms: int | None = None) -> dict | None:
+    """A turn begins: the owner said (`voice`), typed or tapped something while `front` was drawn. NotLive as `touch`;
+    None, with nothing written, when `seq` is not newer than the session's `turn_seq` (a retry, or a turn overtaken
+    before it reached the server); else the session's last_at moves, `turn_seq` becomes `seq`, the turn's row is
+    inserted (`hearing`) and the answer is {"presses": the session's press count now}, which the turn hands to `guard`."""
+    if by not in BY:
+        raise ValueError(f"unknown by {str(by)[:20]!r}")
+    if type(seq) is not int:
+        raise ValueError("seq is a whole number")
+    begin_write(conn)
+    _live_one(conn, session_id)
+    r = conn.execute("SELECT turn_seq, presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if seq <= r[0]:
+        return None
+    at = now_iso()
+    conn.execute("UPDATE aloud_sessions SET last_at = ?, turn_seq = ? WHERE id = ?", (at, seq, session_id))
+    conn.execute("INSERT INTO aloud_turns (session_id, seq, at, front, by, how, audio_ms) VALUES (?, ?, ?, ?, ?, 'hearing', ?)",
+                 (session_id, seq, at, None if front is None else str(front)[:200], by, audio_ms))
+    return {"presses": r[1]}
+
+
+def front_of(conn: sqlite3.Connection) -> str:
+    """What the live pass has in front, as the page names it (`rp.drawing`): "checkpoint:<cursor>" at the checkpoint,
+    the cursor's key on an item, else the pass's state (end, empty), and "none" with no live pass. Reads only
+    (`review_pass.now`: the row as stored)."""
+    n = review_pass.now(conn)
+    if n["pass_id"] is None:
+        return "none"
+    if n["cursor_key"] and n["state"] == "checkpoint":
+        return f"checkpoint:{n['cursor_key']}"
+    if n["cursor_key"] and n["state"] == "item":
+        return n["cursor_key"]
+    return n["state"] or "none"
+
+
+def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str | None) -> None:
+    """Inside a review tool's write (right after its BEGIN IMMEDIATE, on its writer): raise Dropped unless this turn may
+    still act. `ended` when the session is not live; `newer` when a later turn was opened; `pressed` when a decision or
+    move route counted a press since the turn opened (`presses` is what `open_turn` answered); `moved` when `front` is
+    given and the pass has something else in front now. Reads only: never begins, commits or rolls back."""
+    r = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
+    if not r or r[0]["ended_at"] or _stale(r[0]):
+        raise Dropped("ended")
+    if r[0]["turn_seq"] != seq:
+        raise Dropped("newer")
+    if r[0]["presses"] != presses:
+        raise Dropped("pressed")
+    if front is not None and front_of(w) != front:
+        raise Dropped("moved")
+
+
+def pressed(conn: sqlite3.Connection) -> None:
+    """The owner's hand on a Review control (a decision, a move, a regroup, the tray's Apply; any device): inside the
+    route's own write, under the lock it holds and before its commit. With a live session: its `presses` + 1 (a turn in
+    flight is then dropped by `guard`), its question cleared and the aloud confirm token deleted. With none: one indexed
+    read and nothing written. Never raises: a failure is undone to the savepoint taken here and said on stderr, so the
+    route's own work stands."""
+    try:
+        r = rows(conn, PRESS_READ)
+        row = r[0] if r else None
+        if row is None or _stale(row):
+            return
+    except Exception as e:                                      # noqa: BLE001: a press never fails its route
+        print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
+        return
+    try:
+        conn.execute("SAVEPOINT aloud_press")
+    except Exception as e:                                      # noqa: BLE001
+        print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
+        return
+    try:
+        conn.execute("UPDATE aloud_sessions SET presses = presses + 1, question_json = NULL WHERE id = ?", (row["id"],))
+        conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+    except Exception as e:                                      # noqa: BLE001
+        try:
+            conn.execute("ROLLBACK TO aloud_press")
+        except Exception:                                       # noqa: BLE001
+            pass
+        print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
+    finally:
+        try:
+            conn.execute("RELEASE aloud_press")
+        except Exception:                                       # noqa: BLE001
+            pass
+
+
+def _age_s(at) -> float | None:
+    try:
+        t = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - t).total_seconds()
+
+
+def question(conn: sqlite3.Connection, session_id: int) -> dict | None:
+    """The session's pending yes / no question: {seq, kind (decide | apply | heard), front, args, token, ask, at}; None
+    when there is none, it cannot be read, or it was asked QUESTION_S or more ago. Reads only."""
+    r = conn.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if r is None or r[0] is None:
+        return None
+    try:
+        q = json.loads(r[0])
+    except ValueError:
+        return None
+    if not isinstance(q, dict):
+        return None
+    age = _age_s(q.get("at"))
+    if age is None or not 0 <= age < QUESTION_S:
+        return None
+    return q
+
+
+def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, what: str | None = None,
+               heard: str | None = None, logprob=None, speech_ms=None, hear_ms=None, act_ms=None, question=KEEP) -> None:
+    """A turn ends. Its row is always updated, ended session or not (the record): `how`, `what`, and `heard` (at most
+    HEARD_CAP characters) and the timings where given. `question` KEEP leaves the session's question; a dict sets it
+    (`seq` and `at` filled in when missing) and None clears it, each only while the session is live and this is still
+    its newest turn (`turn_seq` == `seq`). No commit."""
+    begin_write(w)
+    w.execute("UPDATE aloud_turns SET how = ?, what = ?, heard = COALESCE(?, heard), logprob = COALESCE(?, logprob), "
+              "speech_ms = COALESCE(?, speech_ms), hear_ms = COALESCE(?, hear_ms), act_ms = COALESCE(?, act_ms) "
+              "WHERE session_id = ? AND seq = ?",
+              (how, what, None if heard is None else str(heard)[:HEARD_CAP], logprob, speech_ms, hear_ms, act_ms, session_id, seq))
+    if question is KEEP:
+        return
+    r = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
+    if not r or r[0]["ended_at"] or _stale(r[0]) or r[0]["turn_seq"] != seq:
+        return
+    if question is None:
+        value = None
+    else:
+        q = dict(question)
+        q.setdefault("seq", seq)
+        q.setdefault("at", now_iso())
+        value = json.dumps(q)
+    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (value, session_id))
