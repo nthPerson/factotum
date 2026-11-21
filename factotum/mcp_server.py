@@ -1576,7 +1576,7 @@ EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all a
 DECIDE_CONFIRM_SENTENCE = ("When it is confirm, nothing is staged yet: ask its `ask` as written and wait; only on a clear yes call again with the "
                            "same arguments and `confirm` set to its token (never on silence, never on your own). ")
 ORDER_LINE = "Change first with review_edit, decide last: a decision moves on to the next item."
-FACTOTUM_READS = "Factotum itself reads the item, its question and what was staged aloud: do not repeat them."
+FACTOTUM_READS = "Factotum itself reads the item, its question and what this turn staged aloud: do not repeat them."
 ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling 8), and what each tool does and answers, never what to say
                          # (task 7, fix round 1); the connector's and the skill's are review_mcp.DESC
     "review_decide": "Stage the owner's decision on the Review item in front, and only that one: `ref` is the ref of the item in the message "
@@ -1584,8 +1584,9 @@ ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling
                      "options (rec is a yes to the item's question; keep_all on a group, with `except` for the tasks decided otherwise). For "
                      "later pass `day` in the owner's own words. A decision carries nothing else: a note, a due date or a reminder is "
                      "review_edit's, made before deciding; Pin and Long-term are the owner's own. " + ORDER_LINE + " Nothing is applied. "
-                     "The answer's `status` is staged (`said` is Factotum's own sentence for it), changed or settled (the item changed "
-                     "meanwhile), or asking. When the answer's status is asking, the owner is being asked on the screen and aloud: say "
+                     "The answer's `status` is staged (`said` is Factotum's own sentence for it); changed (the item changed since it was "
+                     "read: nothing was staged, and Factotum reads the item again); settled (it was decided meanwhile: nothing was "
+                     "staged); or asking. When the answer's status is asking, the owner is being asked on the screen and aloud: say "
                      "nothing more about it and do not call again. " + FACTOTUM_READS + " " + _rv.DATA,
     "review_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
                    "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. " + ORDER_LINE + " " + _rv.DATA,
@@ -1598,9 +1599,10 @@ ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling
                    "goes on after a pause, one_by_one takes a group's tasks one at a time. `from` is the ref of the item in the message "
                    "(needed for next, back and one_by_one); when that item is no longer in front nothing moves. The answer's `item` is the "
                    "item now in front. Move only when the owner asks to. " + FACTOTUM_READS + " " + _rv.DATA,
-    "review_status": "How the review stands: how many items are left and about how long, how many were passed over, what is staged "
-                     "(`say`, `counts`). With list=true, up to 30 items with their ref, a short name and their state, to find one the owner "
-                     "names. " + FACTOTUM_READS + " " + _rv.DATA,
+    "review_status": "How the review stands. Its `say` answers what is staged in all (this turn's and earlier, by anyone) and how many "
+                     "items are left, about how long, and how many were passed over; `counts` holds the numbers. When the owner asks what "
+                     "is staged or how much is left, say its `say`: Factotum does not read a status out by itself. With list=true, up to "
+                     "30 items with their ref, a short name and their state, to find one the owner names. " + _rv.DATA,
 }
 
 

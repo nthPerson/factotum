@@ -60,19 +60,26 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "why_missing": "The claude program is not installed on this machine, so Review aloud takes only short answers.",
         "why_signed_out": "Claude is not signed in on this machine, so Review aloud takes only short answers."}
 UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # runner.unavailable_today's cause → its SAID sentence (GET /api/aloud)
-# A sentence that reads as a claim of a change (task 7, fix round 1, Ruling 18): dropped when nothing was staged this turn, and
-# "Nothing was staged." said once; said when something was (the server's read-back follows it).
-CLAIM_RE = re.compile(r"\bI(?:'ve| have)?\s+(?:now\s+)?(?:staged|changed|moved|set|updated|marked|added|renamed|put|dropped|kept|noted)\b")
-CLAIM_FIRST_RE = re.compile(r"^\W*(?:done|marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed)\b", re.I)
-CLAIM_PASSIVE_RE = re.compile(r"(?:\b(?:has|have)|'s|'ve)\s+been\s+(?:marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|"
-                              r"renamed|filed|staged)\b", re.I)
-CLAIM_PHRASE_RE = re.compile(r"\b(?:went ahead|taken care of|all set|live now|in place|is now|are now)\b", re.I)
-CLAIMS = (CLAIM_RE, CLAIM_FIRST_RE, CLAIM_PASSIVE_RE, CLAIM_PHRASE_RE)
-BARE_RE = re.compile(r"^\W*(?:done|kept|dropped)\W*$", re.I)       # Review's own option words alone: never said, staged or not
+# A sentence that reads as a claim of a change (task 7, fix round 2, Ruling 19, replacing Ruling 18's one tier). A pattern cannot
+# tell a report of what a mail says from a claim, so a wrong match must cost little. When NOTHING was staged this turn: tier 1
+# (never information: a bare option word, a first-person claim) is dropped; tier 2 (the broad patterns) is said as it is, and
+# "Nothing was staged." follows once at the turn's end. When something was staged, only the bare option words are dropped (the
+# read-back says what happened). A sentence that ends with a question mark is never a claim.
+_P = r"(?:marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|staged|kept|dropped|snoozed|pinned|reopened|done)"
+BARE_RE = re.compile(r"^\W*(?:done|kept|dropped|pinned|undone|snoozed|reopened)(?:\s+(?:it(?:\s+for\s+you)?|that))?\W*$", re.I)
+CLAIM_RE = re.compile(r"\bI(?:'ve|\s+have)?(?:\s+(?:just|now|went\s+ahead\s+and))*\s+(?:staged|changed|moved|set|updated|marked|added|renamed|put|"
+                      r"dropped|kept|noted|pinned|snoozed|scheduled|rescheduled|filed|saved|reopened|undid|took\s+(?:it|that)\s+back)\b")
+TIER2 = (re.compile(r"^\W*(?:done|marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|kept|dropped|snoozed|"
+                    r"pinned|reopened|undone)\b", re.I),
+         re.compile(r"(?:\b(?:has|have|had)|'s|'ve|'d)\s+been\s+" + _P + r"\b", re.I),
+         re.compile(r"(?:\b(?:is|are|was|were)|'s|'re)\s+" + _P + r"\b", re.I),
+         re.compile(r"^\W*(?:\S+\s+){0,3}" + _P + r"\W*$", re.I),          # "Reminder added.": a short sentence ending in one
+         re.compile(r"\b(?:went ahead|taken care of|all set|live now|in place)\b", re.I))
 APPLIED_RE = re.compile(r"\bapplied\b", re.I)
-_TASK_WORD = re.compile(r"\b(?:task\s?#?\s?|T-)[0-9]{1,9}\b", re.I)     # "Task 412", "task #412", "T-412" (speakable takes Task-412)
-_SLASH_DATE = re.compile(r"\b([0-9]{1,2})/([0-9]{1,2})(?:/([0-9]{4}|[0-9]{2}))?\b")   # 11/27/2026, 11/27: month first
-_DOT_DATE = re.compile(r"\b([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})\b")              # 27.11.2026: day first
+_TASK_WORD = re.compile(r"\btask\s?#\s?[0-9]{1,9}\b|\btask\s+[0-9]{3,9}\b|\bT-[0-9]{1,9}\b", re.I)   # "task #4", "Task 412", "T-412";
+                                                                                              # "Task 4" (a deliverable) stays; speakable takes Task-412
+_SLASH_DATE = re.compile(r"\b([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})\b")          # 11/27/2026 (27/11/2026 when that is no date)
+_DOT_DATE = re.compile(r"\b([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})\b")          # 27.11.2026 (11.27.2026 when that is no date)
 _PHONE = re.compile(r"(?<!\w)\+?\(?[0-9]{1,4}\)?(?:[ .-]\(?[0-9]{1,4}\)?){1,5}(?!\w)")
 UNKNOWN_TURN_USD = 0.05       # what a killed turn (no envelope, so no cost reported) is taken to have cost when the session's budget is summed:
                               # a process's first turn, measured at $0.054 in task 7's paid check (2026-11-21; kept-open.md: $0.047)
@@ -84,11 +91,12 @@ _MARK = ""              # a probe: does the text so far end a sentence?
 
 def clean_sentence(s: str, today, *, staged: bool) -> str | None:
     """One sentence of the model's as it may be said and shown, or None when it must not be: a word no one reads
-    (`spoken.FORBIDDEN`), "applied" (only the owner applies; the server says so once), a first-person claim of a change
-    (CLAIM_RE) when nothing was staged yet (the server says "Nothing was staged." once). Kept: through `speakable` (a
-    markdown mark, a list bullet, a Task-N, an id, an address, a link, an ISO date said as a day), at most one clip long."""
+    (`spoken.FORBIDDEN`), "applied" (only the owner applies; the server says so once), a tier-1 claim (`claim_tier`; when
+    nothing was staged the server says "Nothing was staged." once). Kept: through `numbers` and `speakable` (a markdown mark, a
+    list bullet, a task number, an id, an address, a link, a phone number, a date with its year said as a day), at most one
+    clip long. A tier-2 sentence is kept: the caller asks `claim_tier` and corrects it."""
     raw = spoken._MD_LINE.sub("", str(s if s is not None else "").strip())
-    if _dropped_why(raw, staged) or BARE_RE.match(raw.translate(_APOSTROPHES)):
+    if _dropped_why(raw, staged) or claim_tier(raw, staged) == 1:
         return None
     out = review_mcp.speakable(_numbers(raw, today), clipmod.MAX_CHARS, today)
     if not out or not any(c.isalpha() for c in out) or spoken.FORBIDDEN.search(out) or APPLIED_RE.search(out):
@@ -98,37 +106,53 @@ def clean_sentence(s: str, today, *, staged: bool) -> str | None:
     return out
 
 
-def _claims(plain: str) -> bool:
-    return any(r.search(plain) for r in CLAIMS)
+def claim_tier(s: str, staged: bool) -> int | None:
+    """1: never information (a bare option word, staged or not; a first-person claim of a change when nothing was staged);
+    2: the broad patterns, when nothing was staged (said, then corrected); None: no claim, or a question."""
+    plain = str(s or "").translate(_APOSTROPHES).strip()
+    if plain.rstrip("”\"' ").endswith("?"):
+        return None
+    if BARE_RE.match(plain):
+        return 1
+    if staged:
+        return None
+    if CLAIM_RE.search(plain):
+        return 1
+    if any(r.search(plain) for r in TIER2):
+        return 2
+    return None
 
 
 def _dropped_why(s: str, staged: bool) -> str | None:
-    """Why `clean_sentence` drops `s` in a way the server then answers: "applied" (it says `not_applied`), "claim" (nothing was
-    staged: it says `nothing_staged`); a forbidden word, or a bare option word with something staged, is dropped silently."""
+    """Why `clean_sentence` drops `s` in a way the server then answers: "applied" (it says `not_applied`), "claim" (a tier-1
+    claim with nothing staged: it says `nothing_staged`); a forbidden word, or a bare option word with something staged,
+    is dropped silently."""
     plain = str(s or "").translate(_APOSTROPHES)
     if spoken.FORBIDDEN.search(plain):
         return "forbidden"
     if APPLIED_RE.search(plain):
         return "applied"
-    if not staged and (_claims(plain) or BARE_RE.match(plain)):
+    if not staged and claim_tier(plain, staged) == 1:
         return "claim"
     return None
 
 
-def _day_words(y, m, d, today) -> str:
+def _day_words(y, m, d, today) -> str | None:
     try:
-        return dates.say_day(date(int(y), int(m), int(d)).isoformat(), today) or ""
+        return dates.say_day(date(int(y), int(m), int(d)).isoformat(), today) or None
     except (ValueError, TypeError):
-        return ""
+        return None
 
 
 def _numbers(s: str, today) -> str:
-    """A task number in any written form as "another task", a date in digits (11/27/2026, 11/27, 27.11.2026, an ISO date) as
-    the day in words (removed when it is no date), a phone number (7 or more digits with separators) as "a number"."""
+    """A task number written with a hyphen, a # or three digits or more as "another task"; a date in digits WITH its year
+    (11/27/2026 or 27/11/2026, 27.11.2026 or 11.27.2026, an ISO date) as the day in words; a phone number (7 or more digits with
+    separators) as "a number". A day without a year, a fraction ("3/4"), "24/7" and "Task 4" stay exactly as written."""
     s = _TASK_WORD.sub(review_mcp.SAID["another_task"], s)
-    s = _SLASH_DATE.sub(lambda m: _day_words((int(m.group(3)) + (2000 if len(m.group(3)) == 2 else 0)) if m.group(3) else today.year,
-                                             m.group(1), m.group(2), today), s)
-    s = _DOT_DATE.sub(lambda m: _day_words(m.group(3), m.group(2), m.group(1), today), s)
+    s = _SLASH_DATE.sub(lambda m: _day_words(m.group(3), m.group(1), m.group(2), today) or _day_words(m.group(3), m.group(2), m.group(1), today)
+                        or m.group(0), s)
+    s = _DOT_DATE.sub(lambda m: _day_words(m.group(3), m.group(2), m.group(1), today) or _day_words(m.group(3), m.group(1), m.group(2), today)
+                      or m.group(0), s)
     s = spoken._ISO.sub(lambda m: dates.say_day(m.group(0), today) or "", s)
 
     def phone(m):
@@ -310,6 +334,9 @@ class _Turn:
         self.stale_q: dict | None = None    # a question this turn asked about an item no longer in front: cleared, never said
         self.killed: str | None = None      # why this turn's process was killed under it: dropped | ended | replaced | no start
         self.item_others = False            # the item in the message carries others' words: a reply about it may quote them
+        self.status_read = False            # review_status answered this turn: no "Nothing was staged." after its words
+        self.changed = False                # review_decide answered `changed`: the item is read again, not only its question
+        self.undone: list[str] = []         # what review_undo said it took back: said by the server (an undo deletes rows, so no read-back)
         self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
         self.dropped: set[str] = set()
         self.tools: list[dict] = []
@@ -635,6 +662,13 @@ class Assistant:
             t.staged = True
         if status == "asking":
             t.asking = True
+        if t.tools and t.tools[-1]["name"] == "review_status" and not ev.get("is_error"):
+            t.status_read = True                                 # what is staged was read: a sentence saying it is the status, not a claim
+        if status == "changed":
+            t.changed = True                                     # the item changed since it was read: it is read again at the end
+        if status == "undone" and isinstance(d, dict) and isinstance(d.get("say"), str):
+            t.staged = True                                      # the tray changed this turn: no correction after it
+            t.undone.append(d["say"])
         if _has_data(d):
             t.others = True
             t.reply._set(others=True)
@@ -646,6 +680,8 @@ class Assistant:
             if why:
                 t.dropped.add(why)
             return
+        if claim_tier(s, t.staged) == 2:
+            t.dropped.add("claim")                               # said as it is; "Nothing was staged." follows once at the end
         if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
             t.card.append(c)
         if t.item_others and not t.others:                      # it may quote the item's words, tool call or not
@@ -787,7 +823,8 @@ class Assistant:
         rb = self._read_back(t, rows)
         if rb:
             out.append(rb)
-        elif "claim" in t.dropped:
+        out += [x for x in (review_mcp.speakable(u, clipmod.MAX_CHARS, t.today) for u in t.undone) if x]
+        if not rb and not t.undone and not t.status_read and "claim" in t.dropped:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
@@ -808,9 +845,12 @@ class Assistant:
         if key and turns.front_seen(conn, cfg, t.today) == t.front:
             e = review_pass.entry(conn, cfg, t.today, key)
             if e and e.get("state") in review_pass.UNDECIDED:
-                ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
-                if ask:
-                    out.append(ask)
+                if t.changed:
+                    out += [x for _, x in clipmod.parts(e)]       # as the page reads an item: its say, basis and question
+                else:
+                    ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
+                    if ask:
+                        out.append(ask)
         return out, None, False
 
     def _record(self, t: _Turn, cfg, k, res, fail, outcome) -> dict:

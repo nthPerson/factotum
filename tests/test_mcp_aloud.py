@@ -242,7 +242,7 @@ def test_a_read_out_risky_close_is_asked_too(tmp_path, cfg):
     assert a.question()["ask"].startswith("Mark Book the lab done?") and a.entries() == []
 
 
-def test_a_token_from_the_model_is_dropped(tmp_path, cfg):
+def test_a_second_decide_in_the_turn_that_asked_is_refused(tmp_path, cfg):
     a = _risky_world(tmp_path, cfg)
     claude(a)
     ctx = ctx_of(a, tmp_path)
@@ -251,6 +251,34 @@ def test_a_token_from_the_model_is_dropped(tmp_path, cfg):
     err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
     assert err and res == M.ASSISTANT_SAID["after_asking"]   # fix round 1 of task 7: nothing more this turn; nothing staged on its token
     assert a.entries() == [] and a.question()["token"] == tok
+    assert "confirm" not in a.question()["args"]
+
+
+def test_a_token_from_the_model_is_dropped(tmp_path, cfg, monkeypatch):
+    """Fix round 2 of task 7: in a NEW Claude turn the model passes the previous turn's token as `confirm`: the aloud server
+    takes it out before the call (the tool never sees it), so it stages nothing; the decision is asked again."""
+    a = _risky_world(tmp_path, cfg)
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    tok = a.setting(S.CONFIRM_KEY)["token"]                  # somehow seen by the model
+    w = a.conn()
+    begin_write(w)
+    S.close_claude(w, a.sid, S.claude_turn(w, a.sid)["seq"])
+    w.commit()
+    w.close()
+    claude(a)                                                # the next Claude turn
+    seen = []
+    real = RM.decide
+
+    def spy(c, args):
+        seen.append(dict(args))
+        return real(c, args)
+    monkeypatch.setattr(RM, "decide", spy)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
+    assert not err and res["status"] == "asking"             # asked again, never staged on the passed token
+    assert seen and all("confirm" not in x for x in seen)
+    assert a.entries() == [] and a.setting(S.CONFIRM_KEY)["token"] != tok and a.question()["token"] != tok
     assert "confirm" not in a.question()["args"]
 
 
@@ -521,12 +549,17 @@ def test_the_aloud_listing_says_front_only(a, db, tmp_path, cfg):
         assert ORDER_LINE in d and "in front" in d and d.endswith(RM.DATA) and RM.speakable(d) is not None, k
         assert "last read out" not in d and "list=true" not in d and "without ref" not in d and "newest" not in d, k
     assert ALOUD_SENTENCE in dec["description"] and "member" in dec["description"]
-    for k in ("review_decide", "review_more", "review_next", "review_status"):     # task 7, fix round 1: nothing about what to say
+    assert M.FACTOTUM_READS == "Factotum itself reads the item, its question and what this turn staged aloud: do not repeat them."
+    for k in ("review_decide", "review_more", "review_next"):          # task 7, fix rounds 1 and 2: nothing about what to say
         d = mine[k]["description"]
         assert M.FACTOTUM_READS in d and d.endswith(RM.DATA), k
         for said in ("say the answer", "say its", "read its item", "come back to", "read `say`", "say it", "then read"):
             assert said not in d, (k, said)
         assert mine[k]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == k)["inputSchema"] or k == "review_decide", k
+    st = mine["review_status"]["description"]                          # fix round 2 (Ruling 20a): the status is the model's to say
+    assert M.FACTOTUM_READS not in st and "say its `say`" in st and "staged in all" in st and st.endswith(RM.DATA)
+    assert mine["review_status"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "review_status")["inputSchema"]
+    assert "changed since it was read" in dec["description"] and "Factotum reads the item again" in dec["description"]
     assert mine["review_undo"]["inputSchema"]["required"] == ["ref"]
     assert mine["review_edit"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "review_edit")["inputSchema"]
     for src in ("connector", "skill"):
