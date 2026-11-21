@@ -93,6 +93,98 @@ def test_stdout_holds_protocol_lines_only(tmp_path):
     assert [json.loads(line).get("id") for line in lines[1:]] == [2, None, 3, 4, 5, 6]
 
 
+# --- hear: the silent engine's script (the real ear is checked by hand, never here) ---------------------------------
+
+def _hear(rid, pcm: bytes, rate: int = 16000) -> dict:
+    return {"id": rid, "op": "hear", "pcm": base64.b64encode(pcm).decode("ascii"), "rate": rate}
+
+
+def _script(obj: dict) -> bytes:
+    """A scripted clip: b"SCRIPT:" and the JSON, padded with zero bytes to an even length (PCM16 is two bytes a sample)."""
+    data = b"SCRIPT:" + json.dumps(obj).encode()
+    return data + b"\0" * (len(data) % 2) + b"\0" * 8
+
+
+def test_hear_answers_the_script(tmp_path):
+    lines, code = _session(tmp_path, [json.dumps(_hear(5, _script({"text": "Later, Friday.", "logprob": -0.4})))])
+    ans = json.loads(lines[1])
+    assert ans["id"] == 5 and ans["ok"] is True and code == 0
+    assert ans["text"] == "Later, Friday." and ans["logprob"] == -0.4
+    assert ans["ms"] >= 0 and isinstance(ans["speech_ms"], int)
+
+
+def test_hear_of_silence_is_nothing(tmp_path):
+    lines, _ = _session(tmp_path, [json.dumps(_hear(6, bytes(6400)))])
+    ans = json.loads(lines[1])
+    assert ans["id"] == 6 and ans["ok"] is True
+    assert ans["text"] == "" and ans["logprob"] is None and ans["speech_ms"] == 0 and ans["ms"] >= 0
+
+
+def test_hear_refuses_bad_audio(tmp_path):
+    p = _start(tmp_path, "--engine", "silent")
+    try:
+        assert json.loads(p.stdout.readline())["ready"] is True
+        assert _ask(p, _hear(1, bytes(3200), rate=8000)) == {"id": 1, "ok": False, "error": "not 16 kHz"}
+        assert _ask(p, _hear(2, bytes(3201))) == {"id": 2, "ok": False, "error": "not PCM16"}
+        assert _ask(p, _hear(3, bytes(960_002))) == {"id": 3, "ok": False, "error": "audio over 30 seconds"}
+        assert _ask(p, {"id": 4, "op": "hear", "pcm": "!!", "rate": 16000}) == {"id": 4, "ok": False, "error": "no audio"}
+        assert _ask(p, _hear(5, b"")) == {"id": 5, "ok": False, "error": "no audio"}
+        assert _ask(p, {"id": 6, "op": "hear", "rate": 16000}) == {"id": 6, "ok": False, "error": "no audio"}
+        ok = _ask(p, _hear(7, bytes(960_000)))          # exactly 30 seconds is allowed
+        assert ok["id"] == 7 and ok["ok"] is True and ok["text"] == ""
+        assert _ask(p, {"id": 8, "op": "quit"}) == {"id": 8, "ok": True}
+        assert p.wait(timeout=5) == 0
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdin.close()
+        p.stdout.close()
+        p.stderr.close()
+
+
+def test_a_whisper_that_cannot_load_says_why(tmp_path):
+    """Factotum's own Python has no ctranslate2 or faster_whisper: the load fails and says so in one line."""
+    p = _start(tmp_path, "--engine", "whisper", "--models", str(tmp_path / "hf"), "--device", "cpu", "--threads", "2",
+               "--ear-model", "large-v3-turbo", "--cpu-ear-model", "small.en")
+    try:
+        out, _ = p.communicate("", timeout=30)
+    finally:
+        if p.poll() is None:
+            p.kill()
+    lines = out.splitlines()
+    assert len(lines) == 1
+    ready = json.loads(lines[0])
+    assert ready["ready"] is False and ready["error"].strip() and "\n" not in ready["error"]
+    assert "bad command line" not in ready["error"]     # whisper and its flags are known: the packages are what is missing
+    assert p.returncode == 2
+
+
+def test_each_engine_answers_only_its_own_ops():
+    w = _worker_module()
+
+    class Kokoro:
+        def voices(self):
+            return ["af_heart"]
+
+        def speak(self, text, voice):
+            return b"\0\0", 24000
+
+    class Ear:
+        def voices(self):
+            return []
+
+        def hear(self, pcm, rate):
+            return {"text": "Keep.", "logprob": -0.31, "speech_ms": 420}
+
+    assert w._answer(Kokoro(), {"af_heart"}, _hear(1, bytes(64))) == {"id": 1, "ok": False, "error": "unknown op hear"}
+    assert w._answer(Ear(), set(), {"id": 2, "op": "speak", "text": "Hi.", "voice": "af_heart"}) == {
+        "id": 2, "ok": False, "error": "unknown op speak"}
+    got = w._answer(Ear(), set(), _hear(3, bytes(64)))
+    assert {k: got[k] for k in ("id", "ok", "text", "logprob", "speech_ms")} == {
+        "id": 3, "ok": True, "text": "Keep.", "logprob": -0.31, "speech_ms": 420}
+    assert w.MAX_PCM == 960_000
+
+
 def _imported(node) -> set[str]:
     if isinstance(node, ast.Import):
         return {a.name.split(".")[0] for a in node.names}
@@ -345,3 +437,94 @@ def test_the_load_time_includes_the_warm_up(tmp_path):
     assert len(lines) == 1 and code == 0, err
     r = lines[0]
     assert r["ready"] is True and r["engine"] == "kokoro" and r["model"] == "fp32" and r["load_ms"] >= 200
+
+
+# --- the whisper load with fake packages (the real one is checked by hand) -------------------------------------------
+
+def _fake_whisper(monkeypatch, devices: int, cuda_fails: bool = False):
+    import types
+    made = []
+
+    class WhisperModel:
+        def __init__(self, name, device="auto", compute_type="default", cpu_threads=0, download_root=None,
+                     local_files_only=False, **kw):
+            made.append(dict(name=name, device=device, compute_type=compute_type, cpu_threads=cpu_threads,
+                             download_root=download_root, local_files_only=local_files_only, **kw))
+            if device == "cuda" and cuda_fails:
+                raise RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+    ct = types.ModuleType("ctranslate2")
+    ct.get_cuda_device_count = lambda: devices
+    fw = types.ModuleType("faster_whisper")
+    fw.WhisperModel = WhisperModel
+    monkeypatch.setitem(sys.modules, "ctranslate2", ct)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fw)
+    return made
+
+
+def test_the_ear_takes_the_gpu_when_it_is_there_and_the_small_model_on_the_cpu_otherwise(tmp_path, monkeypatch):
+    w = _worker_module()
+    warmed = []
+    monkeypatch.setattr(w, "warm_ear", lambda m: warmed.append(m))
+    hf = str(tmp_path / "hf")
+    made = _fake_whisper(monkeypatch, devices=1)
+    e = w.load_whisper(hf, "auto", 6, "large-v3-turbo", "small.en")
+    assert e.info == {"engine": "whisper", "device": "gpu", "model": "large-v3-turbo"} and e.voices() == []
+    assert made == [dict(name="large-v3-turbo", device="cuda", compute_type="int8_float16", cpu_threads=0,
+                         download_root=str(tmp_path / "hf" / "hub"), local_files_only=True)]
+    assert len(warmed) == 1                             # warmed before the ready line, inside the load
+    made = _fake_whisper(monkeypatch, devices=0)
+    e = w.load_whisper(hf, "gpu", 4, "large-v3-turbo", "small.en")
+    assert e.info == {"engine": "whisper", "device": "cpu", "model": "small.en"}
+    assert made == [dict(name="small.en", device="cpu", compute_type="int8", cpu_threads=4,
+                         download_root=str(tmp_path / "hf" / "hub"), local_files_only=True)]
+    made = _fake_whisper(monkeypatch, devices=1)
+    e = w.load_whisper(hf, "cpu", 6, "large-v3-turbo", "small.en")
+    assert e.info["device"] == "cpu" and [m["device"] for m in made] == ["cpu"]   # cpu never asks for the GPU
+
+
+def test_a_gpu_ear_that_fails_falls_back_to_the_cpu(tmp_path, monkeypatch, capsys):
+    w = _worker_module()
+    monkeypatch.setattr(w, "warm_ear", lambda m: None)
+    made = _fake_whisper(monkeypatch, devices=1, cuda_fails=True)
+    e = w.load_whisper(str(tmp_path), "auto", 6, "large-v3-turbo", "small.en")
+    assert e.info == {"engine": "whisper", "device": "cpu", "model": "small.en"}
+    assert [m["device"] for m in made] == ["cuda", "cpu"]
+    assert "libcublas" in capsys.readouterr().err       # noted on stderr, never on stdout
+
+
+def test_a_gpu_ear_whose_warm_up_fails_falls_back_to_the_cpu(tmp_path, monkeypatch):
+    """A missing CUDA library shows at the first transcription, not at load: the GPU warm-up is inside the GPU try."""
+    w = _worker_module()
+    made = _fake_whisper(monkeypatch, devices=1)
+
+    def warm(m):
+        if made[-1]["device"] == "cuda":
+            raise RuntimeError("cuBLAS failed")
+    monkeypatch.setattr(w, "warm_ear", warm)
+    e = w.load_whisper(str(tmp_path), "auto", 6, "large-v3-turbo", "small.en")
+    assert e.info["device"] == "cpu" and [m["device"] for m in made] == ["cuda", "cpu"]
+
+
+def test_the_ear_hears_behind_its_gate_with_no_hint_words():
+    """Skipped where numpy is missing (Factotum's own Python has none)."""
+    import pytest
+    pytest.importorskip("numpy")
+    import types
+    w = _worker_module()
+    calls = []
+
+    class Model:
+        def __init__(self, segs, after):
+            self.segs, self.after = segs, after
+
+        def transcribe(self, audio, **kw):
+            calls.append((audio, kw))
+            return iter(self.segs), types.SimpleNamespace(duration_after_vad=self.after)
+    seg = lambda t, lp: types.SimpleNamespace(text=t, avg_logprob=lp, no_speech_prob=0.99)
+    e = w.WhisperEngine(Model([seg(" Later, ", -0.21), seg(" Friday. ", -0.4567)], 0.42), "gpu", "large-v3-turbo")
+    assert e.hear(bytes([0, 0x80, 0xff, 0x7f]), 16000) == {"text": "Later, Friday.", "logprob": -0.457, "speech_ms": 420}
+    audio, kw = calls[0]
+    assert audio.tolist() == [-1.0, 32767 / 32768]
+    assert kw == dict(language="en", beam_size=1, temperature=0.0, condition_on_previous_text=False, vad_filter=True,
+                      without_timestamps=True)
+    assert w.WhisperEngine(Model([], 0.0), "gpu", "t").hear(bytes(4), 16000) == {"text": "", "logprob": None, "speech_ms": 0}
