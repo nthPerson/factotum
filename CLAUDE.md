@@ -182,7 +182,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the page during a spoken review: the line, the chip, a spoken Apply, the Log's words | design §7.6, SPEC §9 "The page during a spoken review" | `web/app.js` (`spokenLineHtml`, `trayClaude`, `followCheck`, `spokenApply`, `afterSpokenApply`, `whoText`, `throughClaude`, `batchWho`, `saidToClaude`, `batchLine`), `review_pass.py` (`now_more`, `last_apply`, `_speaking`), `api.py` (`/api/review/pass/now`) |
 | what Claude runs cost and used: the tokens a run keeps, the Usage view | SPEC §13 | `factotum/usage.py` (`FEATURES`, `summary`), `runner.py` (`Usage`, `usage_of`, `RunResult.usage`), `db.py` (`log_run`, `MIGRATIONS`, `VERSIONED`), `api.py` (`/api/usage`), `web/app.js` (`usageHtml`, `usageBody`, `loadUsage`), `tests/test_usage.py`, `tests/test_usage_page.py` |
 | the Review count, the number on the app's icon, the shortcuts, `/new` | design §16, SPEC §9, §10 | `factotum/review_queue.py` (`queue`, `card_count`, `count`), `api.py` (`/api/review/count`, `SHORTCUT_PATHS`), `app_push.py` (`payload`, `with_badge`), `web/sw.js` (`badgeOf`, `setBadge`), `web/app.js` (`reviewShown`, `syncBadge`, `parseAddress`, `applyAddress`, `openNew`), `manifest.webmanifest` `shortcuts`, `tools/make_icons.py` (`shortcut`) |
-| Review aloud: the speech environment, the worker, the client, `ready`, `speech-check` | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, SPEC §9 "Review aloud", SETUP §23 | `factotum/speech/__init__.py` (`Voice`, `ready`, `paths`, `worker_env`, `voice_for`, `SpeechError`, `Refused`), `factotum/speech/worker.py` (`load_kokoro`, `Silent`), `__main__.py` (`_speech_check`), `tests/test_speech.py`, `tests/test_speech_worker.py` |
+| Review aloud: the speech environment, the worker, the client, `ready`, `speech-check` | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, SPEC §9 "Review aloud", SETUP §23 | `factotum/speech/__init__.py` (`Voice`, `ready`, `paths`, `voice_names`, `FILE_DEFAULTS`, `worker_env`, `voice_for`, `SpeechError`, `Refused`), `factotum/speech/worker.py` (`load_kokoro`, `Silent`, `pcm16`), `__main__.py` (`_speech_check`), `tests/test_speech.py`, `tests/test_speech_worker.py` |
 | Review aloud: the live session, the clips, the routes | SPEC §4 "aloud_sessions", §9 | `factotum/aloud/session.py` (`ready`, `live`, `start`, `stop`, `touch`, `said`, `end_live`, `NotLive`, `SAID`), `factotum/aloud/clips.py` (`parts`, `Clips`), `api.py` (`/api/aloud*`, `_not_live`, `_worker_failed`), `tests/test_aloud_session.py`, `tests/test_aloud_api.py` |
 | Review aloud on the page: the bar, the hooks, Settings' switch, voice and Play | SPEC §9 "Review aloud" | `web/app.js` (`aloud`, `aloudFront`, `aloudPress`, `aloudBar`, `aloudSaid`, `aloudSpeak`, `aloudSample`, `voiceOptionsHtml`), `index.html` (`#aloud`, `#aloud-audio`), `app.css`, `tests/test_aloud_page.py` (the controller run in node) |
 | the origins `said` and `assistant`, the driver `aloud`, the cap that fails closed | SPEC §13, §15 "Origins and drivers" | `mcp_server.py` (`SPOKE`, `BY_HAND`, `HAND_APPLIED`, `direct_used`, `_spoken_applies`, `Context.driver`), `tray.ORIGINS`, `review_pass.DRIVERS`, `review_mcp.SCREEN`, `tests/test_aloud_origins.py` |
@@ -218,6 +218,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python -m factotum find "words or 412"          # any task, open or closed, by number or words
 .venv/bin/python -m factotum search "words" [--fuzzy] [--status open done] [--project NAME] [--date-field due|created|closed|changed --from D --to D] [--only hard linked …]   # the Search tab's search; reads only
 .venv/bin/python -m factotum file-task ID [--dry-run]    # one filing run for a task (a real run, ~$0.04 on sonnet, the default; measured 2026-11-11); --dry-run writes nothing
+.venv/bin/python -m factotum speech-check                # Review aloud's speech environment: starts a worker of its own, reads one sentence; free, not a Claude run (SETUP §23)
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -779,8 +780,19 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **"Read out" for the driver `aloud` means the item's `say` was heard to the end or the owner cut it short with a press** (2026-11-21): the page says so once
   per item (`POST /api/aloud/said`); `aloud_sessions.items_read` is exact per session through `aloud_read (session_id, key)` (the pass's `said` record keeps
   only the newest 40).
-- **After a 409 for a session that is not live, the route rolls back first** (2026-11-21, `api._not_live`): `session.touch` and `said` raise `NotLive` after
-  `BEGIN IMMEDIATE` on the shared connection.
+- **After a 409 for a session that is not live, the rollback has happened first** (2026-11-21): `session.touch` and `said` raise `NotLive` after
+  `BEGIN IMMEDIATE` on the shared connection, inside `api._aloud_write`, which rolls back under `commit_lock` and re-raises; `_not_live` only answers
+  (a rollback there, outside the lock, would throw away another request's transaction).
+- **`said` and speak never build an item's entry inside a write transaction** (fix pass 2026-11-21): the entry is the whole queue, a tray read and the
+  spoken sentences, and the page posts `said` at the press, just before the decision. speak touches and commits, then builds it; `session.said` writes
+  twice through the `write` context it is given (the route's `_aloud_write`: `commit_lock`, commit, rollback), the entry built between, and the second
+  write checks the session again. `commit_lock` is held only round each short write.
+- **The reading voices are listed from the voices file, with no worker** (fix pass 2026-11-21, `speech.voice_names`): `voices-v1.0.bin` is a zip of
+  `<name>.npy`; a missing or unreadable file, or one that is not a zip, is `[]` and `GET /api/aloud/voices` says why. Asking the worker loaded the model
+  (about 1.2 GB of GPU memory for five minutes) on every visit to Settings with the feature off. Only Play, a session start and a clip start the worker.
+- **`GET /api/aloud`'s `ready` and `why` are static; a worker failure is `error`** (fix pass 2026-11-21): `ready` is the switch and what is installed
+  (`session.ready`), and the start button is drawn whenever it is true; `voice.last_error` is `error`, shown under the switch in Settings. A start warms
+  the worker, so pressing Review aloud is the retry; after a failed start or a 503 the page reads `GET /api/aloud` again.
 - **A `review` batch names who applied it; one that does not counts toward the hourly cap** (2026-11-21): `create_suggestion` and the tray's Apply write
   `cause={"applied_by": "page"}`; `mcp_server.HAND_APPLIED` is `page`, `said`; anything else, or no `applied_by`, counts in `direct_used`, and
   `_spoken_applies` distrusts it unless its tray was staged wholly by hand. A new path that writes a `review` batch names its `applied_by`.

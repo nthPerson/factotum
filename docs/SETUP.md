@@ -864,7 +864,7 @@ folder separately when they are not in the default places (all three are file-on
 
 ```bash
 python3 -m venv ~/.local/share/factotum-speech/venv
-~/.local/share/factotum-speech/venv/bin/pip install kokoro-onnx soundfile numpy
+~/.local/share/factotum-speech/venv/bin/pip install kokoro-onnx numpy
 ```
 
 `kokoro-onnx` brings the speech-synthesis library it needs, espeak-ng included, so no system package is required. That
@@ -901,7 +901,7 @@ done
 sha256sum kokoro-v1.0.onnx voices-v1.0.bin kokoro-v1.0.int8.onnx     # compare the first eight characters
 ```
 
-The two files that matter are about 0.43 GB with the full model; the environment as a whole is about 2.6 GB on the CPU
+The two files that matter (the full model and the voices) are about 0.35 GB, all three about 0.45 GB; the environment as a whole is about 2.6 GB on the CPU
 build and 3.5 GB with the GPU one, plus the models. (The first machine's whole speech directory, with the recogniser's
 models a later stage will want, is 5.9 GB.)
 
@@ -918,8 +918,9 @@ On the CPU the second timing is about 0.6 s. When something is missing it prints
 It is not a Claude run and costs nothing.
 
 **4. Switch it on.** Settings → Review and lifecycle → **Review aloud**. Under the switch the page shows, in the server's
-words, what is still keeping it from running (speech missing, a model file missing, the voice's last failure); nothing
-is shown when it is ready. Then on the Review tab press **Review aloud** (beside the position): the page plays a
+words, what is still keeping it from running (speech missing, a model file missing); nothing is shown when it is
+ready. A second line shows the reading voice's last failure, if there was one; it does not hide the Review aloud
+button, since starting again is the retry. Then on the Review tab press **Review aloud** (beside the position): the page plays a
 moment of silence inside your tap, which a phone needs before it will play anything later, then reads the item in front.
 A tap on any control, or one of Review's keys, stops the voice at once and then does what it does; the next item that
 comes in front is read. The bar at the top shows Reading, Your turn (Read again), or Paused (Resume), and Stop. One device
@@ -928,10 +929,11 @@ reads at a time: starting on another takes the session over and the first says "
 **5. Choose the reading voice.** Settings → Review and lifecycle → **Reading voice** is a list of every voice the
 installed model offers (54 with `voices-v1.0.bin`), grouped as American English, British English and Other languages;
 the default is `af_heart`. **Play** says one sentence in the voice chosen in the list, saved or not, whether Review
-aloud is on or off; pick, Play, and compare. The list is asked for when Settings opens (that starts the worker), and
-Play is disabled until it has arrived or when speech is not ready.
+aloud is on or off; pick, Play, and compare. The list is asked for when Settings opens and is read from `voices-v1.0.bin`
+itself, so opening Settings starts no worker; Play is disabled until it has arrived or when speech is not ready.
 
-**What it uses.** The worker is started by the first thing that needs it (a Review aloud start, the voice list, Play) and
+**What it uses.** The worker is started by the first thing that needs it (a Review aloud start, a clip, Play; never Settings
+opening) and
 holds about 1.2 GB of GPU memory (about 1.1 GB of RAM on the CPU) while it is up; it lets go after `speech.idle_s` (300)
 seconds with nothing to read and when the session ends. A service restart ends a live session (the page says so) and loses
 nothing else, since the worker is not a Claude run; a second `serve` on the same database does the same, so use

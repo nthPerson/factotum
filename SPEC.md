@@ -177,7 +177,7 @@ tray(key PRIMARY KEY,                             -- spoken Review stage 1 (2026
      pos,                                         -- the order shown and applied; a key staged again keeps its place
      entry_json,                                  -- {task_id, op, fields, label, expect?, note?, from_chat?, ev?, fsug?, prop?}
      decides,                                     -- the Review item this row's decision settles (`t:412`, `s:186`), or NULL
-     origin, device,                              -- page|carry|connector|skill|said|assistant; the page's device label (said: the owner's word matched in Python, his as a tap is; assistant: Claude's, for a later stage of Review aloud)
+     origin, device,                              -- page|carry|connector|skill|said|assistant; the page's device label (said: the owner's word matched in Python, his as a tap is; assistant: Claude's, for a later stage of Review aloud; nothing writes either yet: the next stage writes `said`)
      rev, staged_at, updated_at)                  -- rev: the tray revision of the row's last write
 tray_rev(id = 1, rev)                             -- the tray's revision, moved once by every write that changed something
 tray_carried(fp PRIMARY KEY, carry_id, at)        -- fingerprints of what a browser's old local tray handed over, so nothing is carried twice
@@ -1324,13 +1324,16 @@ goes through the same tray and cursor; the next spoken turn says it.
 page reads each Review item aloud in a synthetic reading voice and the owner answers by tapping, as ever; nothing is
 heard back and nothing is spoken but the server's own sentences. It is off until Settings → Review and lifecycle →
 "Review aloud" (`review.aloud.enabled`) is ticked and the speech environment is installed; then a "Review aloud"
-button sits beside the position on Review (`GET /api/aloud`: `enabled`, `ready`, `why`, `voice`, `live`). Settings
+button sits beside the position on Review (`GET /api/aloud`: `enabled`, `ready`, `why`, `error`, `voice`, `live`). Settings
 also holds "Reading voice" (`speech.voice`, a select of every voice the installed model offers, from
 `GET /api/aloud/voices`, grouped into American English, British English and Other languages) with Play, which says
 the server's sample sentence in the voice chosen in the picker, saved or not, Review aloud on or off
 (`POST /api/aloud/sample`). Under the switch the server's sentence says what keeps Review aloud from running (speech
-not installed, a model file missing, the worker's last failure); the voices are asked for when Settings opens and
-never at page load, since asking starts the worker.
+not installed, a model file missing: `ready` and `why` are static), and a second line the reading voice's newest
+worker-level failure (`error`, 2026-11-21), which does not hide the button: a start warms the worker, so it is the retry,
+and a worker call that succeeds clears it. The voices are listed by the service from the model's voices file
+(`speech.voice_names`: a zip of `<name>.npy` members) and asking for them starts no worker (2026-11-21; it used to load
+the model on every visit to Settings); only Play, a session start and a clip start the worker.
 
 *One live session.* The tap on the button is `POST /api/aloud/start {device}`: it ends the live session when there is
 one (`taken_over` while it was fresh, `idle` once quiet for `STALE_S`) and inserts its own, in one transaction. The
@@ -1349,7 +1352,10 @@ comes in front is read.
 *Read out.* For the driver `aloud` an item is read out when its `say` was heard to the end or a press cut it short; the
 page posts `/api/aloud/said {session_id, key}` once per item, and `session.said` records it through `review_pass.seen`
 with the suggested answer it carried, as the Claude-app tools record theirs, and counts it once per session and key in
-`aloud_read` and `aloud_sessions.items_read`. States on the bar: Starting, Reading, Your turn (waiting for a tap; a
+`aloud_read` and `aloud_sessions.items_read`. Neither `said` nor speak builds the item's entry (the whole queue) inside a
+write transaction (2026-11-21): speak touches the session and commits first; `said` writes twice, the touch and then the
+record, with the entry built between them, so the decision the page sends right after it never waits behind a queue
+build. States on the bar: Starting, Reading, Your turn (waiting for a tap; a
 Read again button), Paused (Pause and Resume; after two quiet minutes, under a task page, or in the background, saying
 so once), and Stop. The checkpoint is drawn as its own item (`checkpoint:<key>`): Keep going brings the next item in
 front anew and it is read. The bar and the one `<audio>` element sit outside `#panel`; the session never makes
@@ -1603,7 +1609,9 @@ Review aloud (§9) costs nothing: no Claude run, no network, no mail; the voice 
 Its writes are the owner's taps, so a `review` batch applied on the page counts as his: the hourly cap on direct
 writes (`server.mcp_apply_hourly_cap`) counts a `review` batch unless its cause's `applied_by` is `page` or `said`
 (`mcp_server.HAND_APPLIED`); a missing or unknown `applied_by` counts (it fails closed), and Create on a card writes
-`applied_by: "page"`. A new path that writes a `review` batch names who applied it.
+`applied_by: "page"`. A new path that writes a `review` batch names who applied it. A `review` batch with no cause
+predates 2026-11-21: it counts toward the cap for the hour it is in the window and its addresses stay the owner's
+(`direct_used` and `_spoken_applies` read it differently on purpose).
 
 ## 14. Build order
 
