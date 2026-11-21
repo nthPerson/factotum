@@ -197,11 +197,13 @@ aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `
      items_read,                                  -- items whose own sentence was heard to the end (or cut short by a press), once each per session
      turn_seq, presses, question_json,            -- listening (2026-11-21): the newest turn's number; presses counted by the decision, move, group and Apply routes (a turn
                                                   --   that began before one and has not written is dropped); the question the owner was asked, {seq, kind, ask, front, …}, or NULL
+                                                  --   (kind decide | apply | heard | day; a `day` question, "Which day?", has no token)
      ended_at, end_why)                           -- stopped|left|closed|idle|taken_over|restart; one live row at most (`idx_aloud_live`)
 aloud_read(session_id, key, at, PRIMARY KEY (session_id, key))   -- the items a session read out: `said` inserts with OR IGNORE and adds one to `items_read` only for a new row
 aloud_turns(id, session_id, seq, at, front,       -- one thing the owner said, typed or tapped in a session (`factotum/aloud/turns.py`); never audio, never pruned in this stage
      by, heard, how, what,                        -- by: voice|typed|tap; heard: what the ear wrote or what was typed, at most 300 characters;
-                                                  --   how: hearing|matched|asked|answered|not_understood|noise|dropped|failed; what: the match (keep, later, yes, …) or why dropped
+                                                  --   how: hearing|matched|asked|answered|not_understood|noise|dropped|failed; what: the match (keep, later, yes, …), why dropped
+                                                  --   (old, newer, pressed, moved, ended, lapsed, late) or, for noise, `echo` (the app's own last words heard back)
      logprob, speech_ms, audio_ms, hear_ms,       -- the ear's confidence (a log probability), the speech the detector found, the clip's length, the time to hear it
      act_ms, UNIQUE (session_id, seq))            --   and to act on it, for tuning the pauses from real turns (stage 5)
 ```
@@ -380,7 +382,12 @@ ahead"): it takes the suggested answer when the item has one; the soft words ("o
 are a yes only inside a question when typed or tapped, and at a checkpoint; alone they are noise and nothing is said back.
 Pin and Long-term are taken in the direction the owner said ("pin it", "unpin it"; "not long term"), and when that is not
 the direction the item offers nothing matches. Later takes a day only when `dates.resolve_spoken` reads it ("later Friday",
-"next week"); "later" alone stages nothing and asks which day; a day that cannot be read is not a Later. A reminder
+"next week"); a day that cannot be read is not a Later. "later" alone stages nothing and asks "Which day: tomorrow, Friday,
+or next week?", a question of kind `day` (fix pass 2026-11-21, `turns._day`): the next turn that names it answers it with a
+bare day ("Friday", "until Monday", `match.day`: the whole utterance, a leading until / till / on taken off) as a Later on
+the item it was asked about, or a no ("never mind": "Left as it is."); any other answer clears it and is taken as usual.
+Inside a question "leave them", "leave it", "leave them for the screen" and "not now" are a no (the Apply question offers
+"or leave them for the screen?"); outside one "not now" is still a Later. A reminder
 ("remind me tomorrow at nine") needs a time. Anything else, and anything that is not a whole answer, gets "I heard …,
 which isn't an answer here. You can say …, or tap." and changes nothing; sentences are a later stage's.
 
@@ -391,15 +398,35 @@ not looked at yet, a close that was heard faintly ("Did you say “done”?": th
 Apply, which always reads back what it will write. A spoken yes to a pending question counts only when it is a plain yes
 word that was heard clearly; a faint or soft one asks the question again. A spoken no always counts. A typed or tapped
 answer takes any yes word. A question is the server's: it lives on the session row, lapses after ten minutes or when the
-owner presses anything that decides or moves, and is answered by Yes / No on the bar as well. A typed answer counts the item
+owner presses anything that decides or moves, and is answered by Yes / No on the bar as well. **Every turn names the
+question the page shows** (fix pass 2026-11-21): a spoken or typed turn sends the seq of the question the bar draws
+(`showing`), a tap the one it answers; the server answers that question and no other, and a question it holds that the
+turn does not name is cleared with its token before the words are matched as with nothing asked (the page had dropped it:
+Read again, a pause, a new item read). A filler, a soft word with nothing asked and the app's own echo leave it as it is.
+Before this, a "yes" meant for the item just read answered an Apply question the page no longer showed. A typed answer counts the item
 on the screen as read out (it is on his screen, and he typed it); a spoken one never does, since the page tells the server
 when it was heard to the end.
 
 Each turn names the item the page drew in front and a sequence number. Before it writes, a guard checks that the session is
 live, that no press of the owner's (a decision, a move, a group's answer, the tray's Apply, from any device) has counted
 since the turn began, and that the item is still the one in front (as the stored cursor has it, else as the View would
-draw it); a turn that fails the guard writes nothing and says so ("lapsed"). A press after the turn's write is not undone:
-the tap then changes the decision, as a changed mind would.
+draw it); a turn that fails the guard writes nothing and says so ("lapsed"; a spoken turn whose item moved: "That item moved
+before I took your answer; nothing was staged."). A turn more than 20 s after its say reached the server (`turns.SAY_LATE_S`,
+measured on the monotonic clock: the page gave it up at 25 s) writes nothing and asks nothing (`late`). A press after the
+turn's write is not undone: the tap then changes the decision, as a changed mind would.
+
+**The app's own voice is not an answer** (fix pass 2026-11-21, `turns._echoed`). Most items' questions end on a word the
+matcher takes ("…or drop?"), and on a slow output (Bluetooth) the end of the clip can reach the microphone after the
+detector has started. A spoken say carries how long after the end of the app's last clip the speech began (`after_ms`) and
+that clip's text (`tail`, at most 200 characters); a spoken turn under `ECHO_GUARD_MS` (1.5 s) whose words are the last
+words of the tail is noise (`echo`): nothing said, nothing staged, a question kept. `tail` is compared and never matched,
+stored or said. "Did you say …? Yes or no?" ends on "no" for the same reason.
+
+**What is said about whose rows** (fix pass 2026-11-21): "made on the screen" is said only of rows made there (origin `page`
+or `carry`, `review_mcp.ON_SCREEN`); a row the owner said or typed is his word, so a change of mind is "Changed from kept to
+done." and an undo "Taken back the done you made, for …", and the read-back before an Apply counts only screen rows. After an
+Apply that ended the review, "undo" says "Nothing is staged to take back. An Apply is undone with Undo on the screen." and
+any other step "Nothing is in review right now."
 
 **Review's day** is
 `review_queue.today(cfg)`, the date where the owner is (2026-11-19): every Review route, the rule, the finish
@@ -1411,7 +1438,8 @@ It prefers the full (fp32) Kokoro model, on the GPU when there is one (`speech.d
 `speech.cpu_threads` threads; the int8 file is used only when fp32 is missing. It speaks one throwaway sentence before it
 says ready, lets go of its memory after `speech.idle_s` (300 s) without a call or when the last session ends, and is
 started in its own process group with every wait bounded. `python -m factotum speech-check` starts it and reads one
-sentence. The worker's environment is built, not inherited: no secrets reach it. A worker-level failure fails every clip
+sentence; with listening installed (stage 3) it also starts the ear's worker and has it hear that sentence and a second of
+silence (SETUP §23). The worker's environment is built, not inherited: no secrets reach it. A worker-level failure fails every clip
 queued at once and the next request starts a new worker; a request the worker refused (an unknown voice) does not mark it
 failed.
 
@@ -1419,26 +1447,34 @@ failed.
 (`review.aloud.listen`, Settings → Review and lifecycle, on when absent, free, sending nothing) on and the listening model
 installed (`GET /api/aloud`: `listen`, `listen_why`, `ear_error`, all static or the model's last failure), the tap that starts
 Review aloud also asks the browser for the microphone, inside the tap. The page then listens whenever it is not
-speaking: half-duplex, the detector never runs while a clip plays and starts a quarter of a second after the last one.
+speaking: half-duplex, the detector never runs while a clip plays and starts 0.4 s after the last one (`echoTailMs`).
 The detector (Silero VAD v5 through `@ricky0123/vad-web` 0.0.31, run in the browser; its five files are Factotum's own,
 served from `/vendor/vad/0.0.31/` and loaded only when a session first listens) finds where speech starts and ends; a short
 answer (under 1.5 s of speech) ends after half a second of quiet, any utterance at 30 s; the pauses are the constants in
 `ALOUD_EAR` in `app.js` and nowhere else. A finished utterance goes up as 16-bit audio, 16 kHz, with the item drawn when
-the speech began and the turn's number, to `POST /api/aloud/say`; the server answers with the reply's sentences as clips
-(or, for a typed line or a tap, as text) and `{seq, ask}` when a question is now asked. The page plays the reply before the
+the speech began and the turn's number, to `POST /api/aloud/say`, with `showing` (the question the bar draws), `after_ms`
+and `tail` (the echo rule, §5); the server answers with the reply's sentences as clips (or, for a tap, as text) and
+`{seq, ask, kind}` when a question is now asked (a `day` question has no Yes / No: the bar shows its line alone). The page plays the reply before the
 next item (a lead), then acts on what it said: stop stops, pause pauses, read again reads the front again, an item that
-moved is read. A tap or a key wins over a turn: an answer that comes back after one is neither drawn nor played.
+moved is read. A press the server counts (a decision, a move, a group's answer, the tray's Apply) wins over a turn: its
+say is let go and an answer that comes back after one is neither drawn nor played; any other press (a tab, the list, a link)
+leaves the answer to be drawn and said. After an Apply by word, typing or tap that ended the pass the page reads the pass
+with GET, never begins one. Before the ear is asked the route reads the session again: a turn a newer one or a press has
+overtaken is recorded dropped and never transcribed. The ear's idle clock starts again on every speak, said and say, so a
+live session does not wait for the model to load again.
 
 *The ear.* The server hears the clip with `faster-whisper` (large-v3-turbo on the GPU, small.en on the CPU when there is
 none or it fails), in a worker process of its own beside the reading voice's, started with the session and let go when it
 ends. It is always behind the voice gate, is given no hint words, and its no-speech score is not used (turbo's is always
-0); its log probability only decides whether a close is asked first. No audio is kept: the clip is read, heard and
+0); its log probability decides two things: whether a close is asked first and whether a spoken yes counts
+(`turns._sure_yes`). No audio is kept: the clip is read, heard and
 dropped, never echoed back or logged, and `aloud_turns` keeps only what was heard as text (at most 300 characters). The
 route holds the shared lock only to open the turn, not while it hears or acts, and refuses a body longer than a 30 s clip.
 
 *Yes / No and the typed box.* When the server asks a question the bar shows it on a line of its own with Yes and No
 buttons (disabled while a turn is on its way); a tap sends `{answer, question}` and is not confirmed aloud: the reply is
-shown on the bar. A tap that did not reach Factotum puts the question back with "That did not reach Factotum. Tap again."
+shown on the bar. A tap that did not reach Factotum (a 5xx, the network, the 25 s bound) puts the question back with "That
+did not reach Factotum. Tap again.", also while paused; a tap or typed line Factotum refused (a 4xx) shows its sentence alone.
 Type opens a box on the bar (300 characters): Enter sends the line as the owner's word, with or without a microphone;
 with the box focused the detector is paused and the bar says Your turn; while Review aloud is paused the line waits and
 the bar says to Resume. A typed line that failed keeps its text. Listen, drawn with the microphone open, ends the
@@ -1447,8 +1483,13 @@ utterance now. An Apply answered by voice, typing or a tap offers its Undo as th
 *When it cannot listen.* No microphone permission, no microphone (or a page that is not a secure context), or a detector
 that does not load: the bar says so once ("The microphone was refused: answer by tapping or typing.", "No microphone
 here: …", "Listening could not start: the detector did not load.") and Review aloud goes on reading and waiting, as in
-stage 2; the typed box and the buttons work. A page hidden for a minute lets the microphone go, stays paused, and asks
-for it again at Resume. Stop, a lost session, leaving Review or the page closing close the microphone; Pause keeps it.
+stage 2; the typed box and the buttons work. A minute of any pause (hidden, under a task page, the quiet pause, asked
+aloud) lets the microphone go; Review aloud stays paused and asks for it again at Resume. Stop, a lost session, leaving
+Review, a sign-in that expired or the page closing close the microphone at once. A microphone lost while listening (its
+track ended, muted for two seconds, the audio context closed) is closed properly, the bar says "The microphone stopped: tap
+Resume to listen again." and Review aloud pauses; an audio context that is not running (WebKit's `interrupted` too) is
+woken before listening and in Resume. The state word, the reason it stopped and the page's own sentence are each a live
+region (`role="status"`); the typed box and the clip text are not.
 A turn with no answer in 25 s is given up and said on the bar. Not built yet: sentences (stage 4), the phone's own tuning of
 the pauses (stage 5).
 
@@ -1839,8 +1880,9 @@ back the whole last answer (every item the newest write decided, so all of a Kee
 staged beside it (a yes's link, the planner's change and its judge), and a second decision on a task drops what the
 first staged beside it the same way; what the owner staged in a write of its own stays. Every answer says in
 `elsewhere` what happened on the screen since this client's last turn (decisions made, changed or taken back there,
-an Apply there, the cursor moved there), from what `review_pass.seen` kept. **`review_apply`** exists only when
-`server.mcp_writes` is `apply` (hidden and refused otherwise, on both servers): the first call writes nothing and
+an Apply there, the cursor moved there), from what `review_pass.seen` kept. **`review_apply`** exists for the connector
+and the skill only when `server.mcp_writes` is `apply` (hidden and refused otherwise, on both servers; the owner's own word
+in Review aloud applies in either mode, §13): the first call writes nothing and
 answers a read-back (the decisions by kind, how many were made on the screen, the other staged changes that go with
 them, the batches from Claude that wait on the screen and are not part of it) with a token bound to the tray's
 revision; the second applies exactly that tray through `tray.apply` as one `review` batch with cause `{kind: review,

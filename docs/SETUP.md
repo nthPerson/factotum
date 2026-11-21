@@ -852,8 +852,8 @@ The Log shows the batch as "through Claude" with "· said to Claude", History as
 
 ## 23. Review aloud: the speech extra
 
-Review aloud makes the Review tab read each item aloud in a synthetic voice while you answer by tapping, as ever
-(SPEC §9 "Review aloud"). The voice is Kokoro, a small local model: nothing is sent anywhere and no Claude run is
+Review aloud makes the Review tab read each item aloud in a synthetic voice; you answer by tapping or typing, and, with
+listening on ("Listening" below), by saying it (SPEC §9 "Review aloud"). The voice is Kokoro, a small local model: nothing is sent anywhere and no Claude run is
 involved. It needs a Python environment of its own, kept apart from Factotum's `.venv`, and three model files. Reading
 aloud is parts 1 to 5 below; listening to your answers is its own part after them ("Listening"), with a second model.
 Everything is optional: without it the page looks as it always did and says why when asked.
@@ -902,8 +902,8 @@ sha256sum kokoro-v1.0.onnx voices-v1.0.bin kokoro-v1.0.int8.onnx     # compare t
 ```
 
 The two files that matter (the full model and the voices) are about 0.35 GB, all three about 0.45 GB; the environment as a whole is about 2.6 GB on the CPU
-build and 3.5 GB with the GPU one, plus the models. (The first machine's whole speech directory, with the recogniser's
-models a later stage will want, is 5.9 GB.)
+build and 3.5 GB with the GPU one, plus the models. (The first machine's whole speech directory, with the listening
+models of "Listening" below, is 5.9 GB.)
 
 **3. Check it** (the service need not be stopped; this starts a worker of its own and downloads nothing):
 
@@ -924,7 +924,9 @@ ready. A second line shows the reading voice's last failure, if there was one; i
 button, since starting again is the retry. Then on the Review tab press **Review aloud** (beside the position): the page plays a
 moment of silence inside your tap, which a phone needs before it will play anything later, then reads the item in front.
 A tap on any control, or one of Review's keys, stops the voice at once and then does what it does; the next item that
-comes in front is read. The bar at the top shows Reading, Your turn (Read again), or Paused (Resume), and Stop. One device
+comes in front is read. The bar at the top shows Reading, Your turn (Read again), or Paused (Resume), and Stop; with
+listening on also Listening…, One moment (what you said is being heard) and Yes or no? (a question, with Yes and No buttons),
+and Listen and Type. One device
 reads at a time: starting on another takes the session over and the first says "Review aloud moved to <device>".
 
 **5. Choose the reading voice.** Settings → Review and lifecycle → **Reading voice** is a list of every voice the
@@ -986,11 +988,15 @@ heard "Keep it." in 0.31 s; silence: nothing heard
 The first says how long the model took to load and where it runs; the second plays the reading voice's clip of "Keep it."
 to the ear and then a second of silence. It exits 1 and says why when the ear hears nothing in the voice's clip (it is not
 hearing) or hears words in the silence (it makes things up); other words than "Keep it." for the clip are printed and are
-not a failure. If the listening model is missing it prints "The listening model is missing: … (docs/SETUP.md §23)." and
-exits 1. It is not a Claude run and costs nothing.
+not a failure. If the listening model is missing it prints its four lines, then "The listening model is missing: …
+(docs/SETUP.md §23)." and exits 1: that is expected when you installed only the reading voice (Review aloud then reads and
+you answer by tapping or typing; Settings shows the same sentence under **Listen for answers**). It is not a Claude run and costs nothing.
 
 **What it uses.** With both models up on a GPU, about 1.9 GB of GPU memory (1,916 MiB measured on an RTX 3070, the reading voice's 1.2 GB included);
-Factotum gives it back when the session ends, or after `speech.idle_s` (300 s) with nothing heard. The CPU works too, only
+Factotum gives it back when the session ends, or after `speech.idle_s` (300 s) in which the session read, heard and was told
+nothing (each item read and each answer starts that clock again, so a live session does not wait for the model to load again).
+A spoken answer that takes Factotum more than 20 s to hear (a model loading on a busy GPU) is dropped rather than acted on,
+since the page has stopped waiting for it at 25 s; say it again. The CPU works too, only
 slower (the CPU model is `small.en`, and a long utterance is the slow one).
 
 **The microphone.** Pressing **Review aloud** asks the browser for the microphone, inside the tap (a phone refuses to ask
@@ -998,17 +1004,30 @@ from anywhere else). A browser gives a page the microphone only on a secure orig
 or `http://localhost`; on plain `http://` to another machine it says there is none. The permission is the browser's: if it
 was refused, change it in the browser's site settings. If the page has no microphone, or the answer to the permission is no,
 or the detector's files do not load, the bar says so once and Review aloud carries on reading and waiting as before: you
-answer by tapping or typing. A page left in the background for a minute lets the microphone go and stays paused; **Resume**
-asks again.
+answer by tapping or typing. Review aloud paused for a minute (in the background, under a task page, quiet too long, or
+paused by you) lets the microphone go and stays paused; **Resume** asks again. If the bar says **"The microphone stopped: tap
+Resume to listen again."**, something took the microphone (a call, another app, a headset connecting): tap **Resume** and allow
+it again. An expired sign-in ends Review aloud and lets the microphone go.
 
 **What you can say.** Short whole answers: the item's own button words ("keep it", "mark it done", "drop it", "link the
-second"), the one-word forms ("keep", "done", "drop", "create", "dismiss", "keep all"), "later" with a day ("later Friday",
+second" on an item that offers it), the one-word forms ("keep", "done", "drop", "create", "dismiss", "keep all"), "later" with a day ("later Friday",
 "next week"), "remind me tomorrow at nine" (a reminder needs a time), "pin it" / "unpin it", and the commands next, back,
 repeat, more, undo, apply, how many are left, stop and pause; at a checkpoint, "keep going". "Yes" (or "do it") takes the
 answer Factotum suggested. Anything it does not take it says back ("I heard …, which isn't an answer here"), and nothing
 changes. Closing something that looks risky, a merge, an item you have not looked at yet, and Apply each ask a question
-first; the bar shows **Yes** and **No** buttons for it, and you can answer by voice, tap or typing. Sentences ("keep it but
-add a note") are not understood yet.
+first; the bar shows **Yes** and **No** buttons for it, and you can answer by voice, tap or typing. To "Apply them now, or
+leave them for the screen?" you can also say "leave them". A question counts only while the bar shows it: once it is gone
+(you pressed Read again, paused, or the next item was read), a "yes" is a yes to the item in front, never to that question.
+
+**Say the day.** "Later" alone is answered "Which day: tomorrow, Friday, or next week?"; say (or type) just the day:
+"Friday", "tomorrow", "next week", "until Monday". There are no Yes / No buttons for it. "Never mind" leaves the item as it
+is, and any other answer ("keep") is taken instead.
+
+**It ignores its own voice.** A word heard within a second and a half of the end of its own sentence, when it is that
+sentence's last words ("…or drop?" heard back as "drop"), is taken as its echo and nothing happens. If you really meant it,
+say it again a moment later. With a speaker that lags (Bluetooth), this is what keeps the voice from answering itself.
+
+Sentences ("keep it but add a note") are not understood yet.
 
 **What is kept.** No audio at all: each clip is heard and dropped, and nothing writes it to disk or the log. The table
 `aloud_turns` keeps, per turn, what was heard as text (at most 300 characters), how it was taken, and some timings, so the

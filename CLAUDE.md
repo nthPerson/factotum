@@ -99,7 +99,7 @@ in `runs` (`runner.Usage`, `db.log_run`), `factotum/usage.py` and `GET /api/usag
 `review-aloud`): the page reads each Review item aloud in a reading voice (Kokoro, a local model run by `factotum/speech/worker.py` under its own Python,
 SETUP §23; `factotum/speech/__init__.py`, `python -m factotum speech-check`) from a tap on "Review aloud" (`review.aloud.enabled`, `speech.voice` with Play in
 Settings), as one live session (`factotum/aloud/session.py`, the tables `aloud_sessions`, `aloud_read`) whose clips (`factotum/aloud/clips.py`) the
-`/api/aloud*` routes serve; a tap on any Review control stops the voice; answers are by tapping, and nothing is heard back. Also the tray origins `said` and
+`/api/aloud*` routes serve; a tap on any Review control stops the voice; answers were by tapping and nothing was heard back until stage 3 (below). Also the tray origins `said` and
 `assistant`, the pass driver `aloud`, and the hourly cap failing closed for a `review` batch not marked as the owner's. Stage 3, listening (2026-11-21, plan
 `docs/superpowers/plans/2026-11-21-review-aloud-part-3.md`, same branch): the page listens between the voice's sentences (a detector that runs in the browser, vendored
 under `factotum/web/vendor/vad/0.0.31/` by `tools/vendor_vad.py` and served from `/vendor/vad/0.0.31/`; the clip goes up to `POST /api/aloud/say`; a second local
@@ -108,7 +108,10 @@ model, the ear, `faster-whisper` under the speech environment's own Python, in a
 only through `review_mcp`'s functions as the owner's word (source `said`, which is now written, a spoken Apply by hand), a question the owner answers Yes / No by voice,
 tap or typed line (the bar's Yes / No and its typed box), the table `aloud_turns` and three columns on `aloud_sessions`, `review.aloud.listen` ("Listen for answers"),
 `speech-check`'s two new lines. No Claude run anywhere in it. Sentences (what the matcher does not take is answered "I heard …, which isn't an answer here") are
-stage 4's, the phone's tuning stage 5's; the assistant origin is still not written.
+stage 4's, the phone's tuning stage 5's; the assistant origin is still not written. Then the whole-stage review's fix pass (2026-11-21): every say names the question
+the bar shows (`showing`) and the server answers no other; the app's own last words come back are noise (`after_ms`, `tail`, `turns.ECHO_GUARD_MS`); "on the screen"
+only of screen rows; "Which day?" as a question a bare day answers (`kind: day`); a late turn writes nothing (`turns.SAY_LATE_S`) and an overtaken one is not heard;
+the ear's idle clock touched by a live session; the microphone closed after a minute of any pause, at sign-out and when it is lost; the licence texts in the detector's notice.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -194,11 +197,11 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | Review aloud on the page: the bar, the hooks, Settings' switch, voice and Play | SPEC §9 "Review aloud" | `web/app.js` (`aloud`, `aloudFront`, `aloudPress`, `aloudBar`, `aloudSaid`, `aloudSpeak`, `aloudSample`, `voiceOptionsHtml`), `index.html` (`#aloud`, `#aloud-audio`), `app.css`, `tests/test_aloud_page.py` (the controller run in node) |
 | the origins `said` and `assistant`, the driver `aloud`, the cap that fails closed | SPEC §13, §15 "Origins and drivers" | `mcp_server.py` (`SPOKE`, `BY_HAND`, `HAND_APPLIED`, `direct_used`, `_spoken_applies`, `Context.driver`), `tray.ORIGINS`, `review_pass.DRIVERS`, `review_mcp.SCREEN`, `tests/test_aloud_origins.py` |
 | Review aloud listening: the matcher (whole utterances, the fixed words, yes / no, a day, a time) | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md` §6.4, §7; SPEC §5 "Listening" | `factotum/aloud/match.py` (`normalise`, `match`, `Match`, `YES_PLAIN`, `SOFT`, `NO`, `COMMANDS`, `SYNONYMS`, `PHRASES`, `clock`), `spoken.TEMPLATES` (an option's `o_` words), `tests/test_aloud_match.py` |
-| Review aloud listening: one turn (guard, question, what a match does, the reply, typed and tapped answers) | design §5.2, §5.3, §7; SPEC §5 "Listening", §15 "The aloud context" | `factotum/aloud/turns.py` (`take`, `context`, `front_seen`, `_catch_up`, `_typed_read`, `_sure_yes`, `SAID`, `LOW_LOGPROB`, `HEARD_CAP`), `review_mcp.py` (`_begin`, `Context.guard`, `CLOCK_SLACK_S`, `apply` for a hand), `mcp_server.py` (`Context.confirm_key`, `reads_out`, `HAND_APPLIED`), `tests/test_aloud_turns.py`, `tests/test_aloud_hand.py` |
+| Review aloud listening: one turn (guard, question, what a match does, the reply, typed and tapped answers) | design §5.2, §5.3, §7; SPEC §5 "Listening", §15 "The aloud context" | `factotum/aloud/turns.py` (`take` with `showing`, `after_ms`, `tail`, `t0`; `_turn`, `_day`, `_echoed`, `_answer`, `context`, `front_seen`, `_catch_up`, `_typed_read`, `_sure_yes`, `SAID`, `LOW_LOGPROB`, `ECHO_GUARD_MS`, `SAY_LATE_S`, `clock`, `HEARD_CAP`), `aloud/match.py` (`day`, `NO_ASKED`), `review_mcp.py` (`_begin`, `Context.guard`, `CLOCK_SLACK_S`, `apply` for a hand, `ON_SCREEN`), `mcp_server.py` (`Context.confirm_key`, `reads_out`, `HAND_APPLIED`), `tests/test_aloud_turns.py`, `tests/test_aloud_hand.py` |
 | Review aloud listening: the session row's turns, presses and question, `aloud_turns` | SPEC §4 "aloud_turns" | `factotum/aloud/session.py` (`open_turn`, `front_of`, `guard`, `pressed`, `question`, `close_turn`, `_drop_token`, `Dropped`, `CONFIRM_KEY`, `QUESTION_S`, `listen_ready`, `LISTEN_OFF`), `db.py` (`MIGRATIONS`, `aloud_turns`), `api.py` (the press hooks in `/api/review/decide`, the pass's move and group routes, `/api/tray/apply`), `tests/test_aloud_session.py` |
-| Review aloud listening: the say route, the ear on the server, the ear's worker | design §7.3; SPEC §9 "Listening" | `api.py` (`POST /api/aloud/say`, `say_body`, `SayBodyCap`, `_say_out`, `SAY_*`, `app.state.ear`, `GET /api/aloud` `listen`), `factotum/speech/__init__.py` (`Worker`, `Ear`, `Heard`, `ear_for`, `ear_ready`, `ear_dir`, `ear_env`, `cuda_libs`, `resample`, `EAR_REPOS`), `factotum/speech/worker.py` (`load_whisper`, op `hear`, `MAX_PCM`, the `silent` engine's scripted ear), `__main__.py` (`_speech_check`), `tests/test_aloud_say.py`, `tests/test_speech.py`, `tests/test_speech_worker.py` |
+| Review aloud listening: the say route, the ear on the server, the ear's worker | design §7.3; SPEC §9 "Listening" | `api.py` (`POST /api/aloud/say`, `say_body`, `SayBodyCap`, `_say_out`, `_overtaken`, `_ear_touch`, `SAY_*`, `app.state.ear`, `GET /api/aloud` `listen`), `factotum/speech/__init__.py` (`Worker`, `Worker.touch`, `Ear`, `Heard`, `ear_for`, `ear_ready`, `ear_dir`, `ear_env`, `cuda_libs`, `resample`, `EAR_REPOS`), `factotum/speech/worker.py` (`load_whisper`, op `hear`, `MAX_PCM`, the `silent` engine's scripted ear), `__main__.py` (`_speech_check`), `tests/test_aloud_say.py`, `tests/test_speech.py`, `tests/test_speech_worker.py` |
 | Review aloud listening: the detector's files and how they are refreshed | design §7.1; SETUP §23 "Listening" | `factotum/aloud/detector.py` (`VERSION`, `FILES`, `TARBALLS`, `path`), `tools/vendor_vad.py`, `factotum/web/vendor/vad/<version>/`, `api.py` (`vendor_vad`) |
-| Review aloud listening on the page: the microphone, the detector, an utterance, a reply, the pauses | design §7.1, §7.4; SPEC §9 "Listening" | `web/app.js` (`ALOUD_EAR`, `ALOUD_VAD`, `ALOUD_MIC`, `aloudMicAsk`, `aloudMicOpen`, `aloudVadScript`, `aloudListen`, `aloudDeaf`, `aloudFrame`, `aloudEndNow`, `aloudPcm16`, `aloudUtterance`, `aloudSend`, `aloudAnswer`, `aloudReply`, `aloudTurnFailed`, `aloudMicClose`, `aloud.sayReq`, `aloud.hold`), `tests/test_aloud_page.py` |
+| Review aloud listening on the page: the microphone, the detector, an utterance, a reply, the pauses | design §7.1, §7.4; SPEC §9 "Listening" | `web/app.js` (`ALOUD_EAR`, `ALOUD_VAD`, `ALOUD_MIC`, `aloudMicAsk`, `aloudMicOpen`, `aloudVadScript`, `aloudListen`, `aloudDeaf`, `aloudFrame`, `aloudEndNow`, `aloudPcm16`, `aloudUtterance`, `aloudSend`, `aloudAnswer`, `aloudPassOf`, `aloudReply`, `aloudTurnFailed`, `aloudMicClose`, `aloudMicWatch`, `aloudMicGone`, `aloudCtxWake`, `aloudLetGo`, `aloud.sayReq`, `aloud.hold`, `aloud.endAt` / `tail` / `uttAt`, `followCheck(typing)`), `tests/test_aloud_page.py` |
 | Review aloud: Yes / No, the typed box, the Settings switch | SPEC §9 "Listening" | `web/app.js` (`aloudAnswerTap`, `aloudTypedOpen`, `aloudTyping`, `draft.aloudType`, `ALOUD_TYPED`, `ALOUD_REACH`, `aloudListenWhy`, Settings' `review.aloud.listen`), `index.html` (`#aloud-row`, the typed row), `config.py` (`SETTINGS_KEYS`, `DEFAULTS`), `tests/test_aloud_page.py` |
 
 ## Commands
@@ -733,8 +736,9 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   without asking; it guarantees the question reached it.
 - **`review_apply` is two calls bound to the tray's revision** (2026-11-20): the first writes nothing and reads back; the second runs
   `tray.apply(seen_rev=…)` with source `review` and cause `{kind: review, pass, applied_by}` (`staged_by` added by the tray). It never
-  applies `stage_changes` proposals (the owner's banner), and exists only in apply mode, on both
-  servers. The page knows a spoken Apply from `/api/review/pass/now`'s `last_apply`.
+  applies `stage_changes` proposals (the owner's banner), and for the connector and the skill exists only in apply mode, on both
+  servers; the owner's own word in Review aloud (source `said`, a hand) applies in either mode (SPEC §13). The page knows a spoken Apply from
+  `/api/review/pass/now`'s `last_apply`.
 - **A spoken Apply is a direct write for the two bounds on direct writes** (security review 2026-11-20, the owner agreed; the design
   had it outside both): nobody taps Apply on it either. Its rows count toward `server.mcp_apply_hourly_cap` with `apply_changes`'
   (`mcp_server.direct_used`, one count for both, in `changes` rows; `review_mcp._under_cap` refuses before the question what is
@@ -845,8 +849,8 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   the server: the say answer carries only `{seq, ask}`.
 - **A spoken yes must be a plain yes heard clearly; typed and tapped answers take any yes word** (2026-11-21, `turns._sure_yes`, `LOW_LOGPROB`): a
   spoken `YES_PLAIN` at or above `LOW_LOGPROB` (-1.0) answers the question, else the question is kept and asked again (`how = "asked"`, `what =
-  "again"`); a spoken no always counts. `LOW_LOGPROB` also decides only whether a close is asked first ("Did you say …?"); nothing else reads the
-  ear's score. A typed answer counts the item on the screen as read out, after the match and only for a match that acts on the item
+  "again"`); a spoken no always counts. `LOW_LOGPROB` decides two things and nothing else reads the ear's score: whether a spoken yes counts
+  (`_sure_yes`) and whether a close is asked first ("Did you say …? Yes or no?"). A typed answer counts the item on the screen as read out, after the match and only for a match that acts on the item
   (`_typed_read`); a voice turn never does, the page's `POST /api/aloud/said` is its only record (`aloud.keyRead`).
 - **The ear gets no hint words, is always behind the voice gate, and `no_speech_prob` is not used** (2026-11-21, `speech/worker.py` `load_whisper`,
   `docs/superpowers/research/2026-11-20-review-aloud/speech.md` §4): hints made noise come back as the card's words, without the gate silence came
@@ -863,7 +867,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **No audio is kept; `aloud_turns.heard` is at most 300 characters** (2026-11-21, `turns.HEARD_CAP`, `api.SAY_BODY_CAP`): the clip is heard and dropped;
   the table keeps text, the match and the timings, for tuning. It is not pruned in stage 3.
 - **The pauses live in `ALOUD_EAR` in `app.js`, and nowhere else** (2026-11-21): stage 5 tunes them from `aloud_turns`; the design's file-only keys were
-  not built. Timers and intervals on the page use monotonic clocks.
+  not built. Timers and intervals on the page use `setTimeout` and `performance.now()`, never differences of `Date.now()`.
 - **On the page a say's answer counts only while it is still `aloud.sayReq`; the turn counter never restarts within a page load** (2026-11-21,
   `aloudSend`, `aloudEnd`, `tests/test_aloud_page.py`): an older session's late 409 or answer must not end or redraw the new one, and a reused number
   would collide with `UNIQUE (session_id, seq)`. `aloudEnd` clears everything of a session (the question, the note, the lead, what comes next, the
@@ -876,7 +880,41 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   needs the ear uses the `silent` engine's scripted ear (`b"SCRIPT:"` + JSON in the PCM), so no GPU, model or network is needed.
 - **A stamp slightly in the future is not expired** (2026-11-21, `review_mcp.CLOCK_SLACK_S` = 60, used by `_confirm_take` and `session.question`): on
   this WSL2 machine the wall clock was seen stepping 12.8 s forward for about 150 ms every 5 s, and a question asked in that window read as not yet
-  asked, then lapsed. A test that fails once and passes alone may be the clock, not the code; intervals are measured on monotonic clocks.
+  asked, then lapsed. A test that fails once and passes alone may be the clock, not the code. Python measures an interval with
+  `time.monotonic()` (`turns.clock`, the echo guard's and the late bound's); the page with `setTimeout` / `performance.now()`, never
+  differences of `Date.now()`.
+- **A say names the question the page's bar shows, and the server answers that one and no other** (fix pass 2026-11-21, `turns.take` `showing`,
+  `aloudSend`): a spoken or typed turn sends `showing` (the question's seq) while the bar draws one; a stored question the turn does not name is
+  cleared with its own token before the words are matched, which are then matched as with nothing asked; a tap names it by `question` (else
+  lapsed). Words that are nothing (empty, a filler, the app's echo, a soft word with nothing asked) leave it as it is. Before this a "yes" meant
+  for the item just read answered an Apply the page had stopped showing (Read again, a pause), and applied the tray. The page's own rules for
+  dropping its question stay; a new place that drops or draws a question needs nothing on the server, only that the next say names what is drawn.
+- **The app's own last words are its echo, not an answer** (fix pass 2026-11-21, `turns._echoed`, `ECHO_GUARD_MS` = 1500, `ALOUD_EAR.echoTailMs` =
+  400): a `pcm` say carries `after_ms` (from the end of the last clip, `aloud.endAt` set only on a clip's `ended`, to the speech's start,
+  `aloud.uttAt`) and `tail` (that clip's text, its last 200 characters); a voice turn under the guard whose words are a whole-word suffix of the
+  tail (`match.normalise` on both) is `noise` / `echo`, a question kept. `tail` is compared only: never matched, stored or said. A clip cut short
+  leaves no tail (`endAt` null), so nothing is dropped as its echo.
+- **"On the screen" is said only of rows made there** (fix pass 2026-11-21, `review_mcp.ON_SCREEN` = page, carry): `SCREEN` (with `said`) stays
+  what `elsewhere` reports; the read-back counts screen rows only, a change of mind or an undo of a said row uses `replaced` / `undo_said`. The
+  connector's and the skill's words for page and carry rows are unchanged (`tests/test_stage3_review_tools.py` pins them). The tools' "start one
+  with review_start" never reaches the owner: `turns._answer` says `turns.SAID` `no_review` / `no_undo` for `no_pass` and `ended`.
+- **"Which day?" is a question of kind `day`** (fix pass 2026-11-21, `turns._day`, `match.day`): stored on the session row with no token, answered
+  only when named by `showing` by a whole utterance `dates.resolve_spoken` reads (a leading until / till / on taken off), on the item it was
+  asked about; a no is "Left as it is."; any other match clears it and goes on. The say answer's question is `{seq, ask, kind}` and the page draws
+  no Yes / No for `day` (state `listening`, not `asking`); a tap is never sent for it.
+- **A turn has a monotonic age, and an overtaken one is never heard** (fix pass 2026-11-21, `turns.SAY_LATE_S` = 20, `turns.clock`, `api._overtaken`):
+  the say route notes `turns.clock()` on arrival; the guard drops a turn past the bound as `late` inside any write, and a question a late turn
+  would ask is not stored (its token goes). Before the ear is asked the route reads `turn_seq` and `presses` and records `newer` / `pressed`
+  without transcribing. `speech.Worker.touch()` restarts a running worker's idle clock (never starts one, never waits on a call) from speak,
+  said and say, outside every lock.
+- **On the page, the microphone is let go after `hiddenCloseMs` of any pause, at sign-out, and when it is lost** (fix pass 2026-11-21, `aloudPause`'s
+  `hideT`, `signedOut`, `aloudMicWatch`, `aloudMicGone`): a track's `ended`, a `mute` lasting `ALOUD_MUTE_MS` (2 s) or a closed context closes it,
+  says `ALOUD_MIC.lost` once and pauses (Resume asks again inside its tap); a context not `running` (WebKit's `interrupted` too) is resumed before
+  listening and in Resume (`aloudCtxWake`). A new aloud timer or listener is set with the session's token and cleared in `aloudEnd` or
+  `aloudMicClose`. While hearing only a press the server counts drops the turn's answer and aborts its say (`aloudLetGo`); the follow still reads
+  `/pass/now` while something is typed, for the takeover only (`followCheck(typing)`). After an Apply by word that ended the pass the page reads it
+  with GET (`aloudPassOf` → `passReread(true)`). `role="status"` sits on the state word, the stopped reason and the page's own sentence, never on
+  `#aloud` (the typed form and the clip text are in no live region).
 
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
