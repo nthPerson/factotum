@@ -580,7 +580,10 @@ def _spoken_applies(conn: sqlite3.Connection) -> set[int]:
     """The `review` batches nobody known to be the owner applied (cause.applied_by outside HAND_APPLIED: a skill, a
     connector, the assistant, or missing or unknown: it fails closed) whose tray held a row that was not staged by hand
     (a staging origin outside BY_HAND, or no `staged_by` to tell). `known_recipients` reads them as direct writes. A
-    batch with no cause at all is the owner's: until 2026-11-20 only Create on a card (a tap) wrote one."""
+    batch with no cause at all is the owner's: until 2026-11-20 only Create on a card (a tap) wrote one. `direct_used`
+    counts that same batch toward the cap; the two differ on purpose (ruled 2026-11-21, left as is): a `review` batch with
+    no cause predates 2026-11-21: it counts toward the cap for the hour it is in the window and its addresses stay the
+    owner's."""
     out = set()
     for r in rows(conn, "SELECT id, cause_json FROM batches WHERE source = 'review' AND cause_json IS NOT NULL"):
         try:
@@ -599,7 +602,10 @@ def direct_used(conn: sqlite3.Connection, since: str) -> int:
     """The `changes` rows Claude wrote since `since` with nobody tapping Apply: the hourly cap's count
     (`server.mcp_apply_hourly_cap`), shared by `apply_changes` and a spoken `review_apply` (security review 2026-11-20:
     the spoken Apply was outside the cap). A `review` batch counts unless its cause's `applied_by` says the owner applied
-    it (HAND_APPLIED), whoever staged it; a missing or unknown one counts (it fails closed, design 2026-11-20 §5.1)."""
+    it (HAND_APPLIED), whoever staged it; a missing or unknown one counts (it fails closed, design 2026-11-20 §5.1). A
+    `review` batch with no cause at all counts too, while `_spoken_applies` trusts its addresses; ruled 2026-11-21 to leave
+    both: such a batch predates 2026-11-21, so it counts toward the cap only for the hour it is in the window and its
+    addresses stay the owner's."""
     return conn.execute(
         "SELECT COUNT(*) FROM changes c JOIN batches b ON b.id = c.batch_id WHERE b.applied_at > ? AND ("
         f"(b.source IN {_SQL_IN(SPOKE)} AND b.id NOT IN (SELECT batch_id FROM proposals WHERE batch_id IS NOT NULL)) OR "

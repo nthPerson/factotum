@@ -289,7 +289,7 @@ def _run_stream(cmd: list[str], prompt: str, cwd: str | None, timeout_s: int, on
     except Exception:
         pass
     if timed_out.is_set():
-        return RunResult(False, None, "", float((final or {}).get("total_cost_usd") or 0.0), timeout_s * 1000, error=f"timeout after {timeout_s}s",
+        return RunResult(False, None, "", _num((final or {}).get("total_cost_usd")), timeout_s * 1000, error=f"timeout after {timeout_s}s",
                          usage=usage_of(final, model))
     if final is None:
         return RunResult(False, None, stderr[-1500:], 0.0, 0, error=f"claude exited {rc} with no result event: {stderr[-300:]}", usage=usage_of(None, model))

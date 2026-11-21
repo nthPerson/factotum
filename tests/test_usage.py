@@ -96,6 +96,27 @@ def test_a_stream_run_that_times_out_returns_usage_and_is_not_ok(cfg, monkeypatc
     assert not res.ok and "timeout" in res.error and res.usage is not None
 
 
+def test_a_stream_run_that_times_out_reads_its_cost_as_a_number_or_zero(cfg, monkeypatch):
+    """Fix pass 2026-11-21, item 4: the timeout's cost goes through `_num` like `_finish`'s: a string or Infinity in the
+    result event is 0.0, never an exception and never passed through."""
+    class Instant:
+        def __init__(self, s, fn):
+            self.fn = fn
+            self.daemon = False
+
+        def start(self):
+            self.fn()
+
+        def cancel(self):
+            pass
+    monkeypatch.setattr(runner.threading, "Timer", Instant)
+    for cost, want in (("0.5", 0.0), (float("inf"), 0.0), ("lots", 0.0), (-1, 0.0), (0.25, 0.25)):
+        ev = {"type": "result", "subtype": "success", "is_error": False, "result": "x", "total_cost_usd": cost, "duration_ms": 9}
+        res = runner.run(cfg, "chat_turn", "p", on_event=lambda e: None, timeout_s=1,
+                         popen_=lambda cmd, **kw: FakeProc(cmd, _events=[ev], **kw))
+        assert not res.ok and "timeout" in res.error and res.cost_usd == want and type(res.cost_usd) is float, cost
+
+
 def test_a_stream_with_no_result_event_is_unknown_usage(cfg):
     res = runner.run(cfg, "chat_turn", "p", on_event=lambda e: None, popen_=lambda cmd, **kw: FakeProc(cmd, _events=[{"type": "system"}], _rc=1, **kw))
     assert not res.ok and res.usage is not None and res.usage.known is False and res.usage.model == "sonnet"

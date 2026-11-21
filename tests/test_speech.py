@@ -115,6 +115,51 @@ def test_ready_says_so_when_the_file_system_refuses_a_look(tmp_path):
     assert why.startswith("Speech could not be checked: ") and "Permission denied" in why and why.endswith(".")
 
 
+def _voices_zip(path, members):
+    import zipfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        for m in members:
+            z.writestr(m, b"\x93NUMPY")
+
+
+def test_voice_names_come_from_the_voices_file(tmp_path):
+    """Fix pass 2026-11-21, item 1: the voices are listed from the zip with no worker: the `.npy` members, sorted."""
+    cfg = {"speech": {"home": str(tmp_path)}}
+    _voices_zip(tmp_path / "models/kokoro/voices-v1.0.bin", ["bf_emma.npy", "af_heart.npy", "README.txt"])
+    assert speech.voice_names(cfg) == ["af_heart", "bf_emma"]
+    assert speech.voice_names({"speech": {"models": str(tmp_path / "models/kokoro")}}) == ["af_heart", "bf_emma"]
+
+
+def test_voice_names_of_a_missing_file_is_empty(tmp_path):
+    assert speech.voice_names({"speech": {"home": str(tmp_path)}}) == []
+
+
+def test_voice_names_of_a_file_that_is_not_a_zip_is_empty(tmp_path):
+    k = tmp_path / "models/kokoro"
+    k.mkdir(parents=True)
+    (k / "voices-v1.0.bin").write_bytes(b"x" * 100)
+    assert speech.voice_names({"speech": {"home": str(tmp_path)}}) == []
+    (k / "voices-v1.0.bin").unlink()
+    (k / "voices-v1.0.bin").mkdir()                             # a folder where the file should be
+    assert speech.voice_names({"speech": {"home": str(tmp_path)}}) == []
+
+
+def test_the_file_only_speech_defaults_are_the_yaml_files_values():
+    """Fix pass 2026-11-21, item 6: what the code reads for an absent file-only `speech.*` key is what the example, the
+    starter and the fixture say."""
+    import yaml
+    from conftest import FIXTURE
+    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s")
+    assert set(speech.FILE_DEFAULTS) == set(keys)
+    assert speech.FILE_DEFAULTS["cpu_threads"] == speech.CPU_THREADS == 6 and speech.FILE_DEFAULTS["idle_s"] == speech.IDLE_S == 300
+    for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):
+        sp = yaml.safe_load(Path(path).read_text(encoding="utf-8"))["speech"]
+        assert {k: sp[k] for k in keys} == speech.FILE_DEFAULTS, path.name
+    cmd = speech.worker_command({})                             # and the code reads them: absent is the table's value
+    assert cmd[-4:] == ["--device", "auto", "--threads", "6"] and speech.voice_for({}).idle_s == 300
+
+
 # --- the client --------------------------------------------------------------------------------------------------
 
 SILENT = [sys.executable, "-I", str(speech.WORKER), "--engine", "silent"]

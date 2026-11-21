@@ -157,6 +157,12 @@ def test_the_page_counts_the_assistant_as_claude():
 # a ripple still does: tests/test_stage5.py::test_review_says_what_the_linked_task_did_and_what_the_ripple_wrote and
 # tests/test_stage4_derived.py::test_changed_names_the_task_whose_batch_touched_this_one_since_last_seen pin it.
 
+def test_the_ripple_source_annotate_reads_is_the_ripples_run_kind():
+    """Fix pass 2026-11-21, item 5: relations cannot import ripple (ripple imports relations), so the value is pinned here."""
+    from factotum import relations, ripple
+    assert relations.RIPPLE_SOURCE == ripple.RUN_KIND == "ripple"
+
+
 def _no_linked_change(c, cfg, tid):
     from factotum import lifecycle, relations
     from factotum.db import get_task

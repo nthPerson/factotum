@@ -1,6 +1,6 @@
 """Review aloud's speech environment: where it lives, whether it can run, and the client that talks to its worker.
 
-`paths` and `ready` read the file system only and start no process. `Voice` starts the worker (`worker.py`) under the
+`paths`, `ready` and `voice_names` read the file system only and start no process. `Voice` starts the worker (`worker.py`) under the
 speech environment's own Python, never this one, with an environment of its own (no secret of the service's), and
 speaks its JSON-lines protocol: one call at a time, every wait with a deadline, a dead worker replaced by the next
 call, an idle one stopped."""
@@ -15,6 +15,7 @@ import signal
 import subprocess
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Protocol
 
@@ -24,6 +25,8 @@ HOME = "~/.local/share/factotum-speech"
 WORKER = Path(__file__).with_name("worker.py")
 MODEL_FILES = {"fp32": "kokoro-v1.0.onnx", "int8": "kokoro-v1.0.int8.onnx", "voices": "voices-v1.0.bin"}
 IDLE_S, CPU_THREADS = 300, 6
+FILE_DEFAULTS = {"home": "", "python": "", "models": "", "device": "auto", "cpu_threads": CPU_THREADS, "idle_s": IDLE_S}
+#   the file-only speech.* keys as the code reads them when absent; the three YAML files carry the same values (a test)
 ENV_KEPT = ("PATH", "HOME")                                     # all the worker inherits; the rest is ENV_SET
 ENV_SET = {"LANG": "C.UTF-8", "HF_HUB_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
 STOP_GRACE_S = 3                                                # after quit, then kill
@@ -38,7 +41,7 @@ def _key(cfg: dict, name: str, default):
 
 def _text(cfg: dict, name: str) -> str:
     """A path key; anything but a string (a number, a list) is unset."""
-    v = _key(cfg, name, "")
+    v = _key(cfg, name, FILE_DEFAULTS[name])
     return v if isinstance(v, str) else ""
 
 
@@ -75,10 +78,23 @@ def ready(cfg: dict) -> str | None:
     return None
 
 
+def voice_names(cfg: dict) -> list[str]:
+    """The reading voices the installed model offers, read from its voices file with no worker (2026-11-21: asking the
+    worker loaded the model on every visit to Settings). The file is a zip archive of `<name>.npy` members; the names,
+    sorted. Never raises: a missing or unreadable file, or one that is not a zip, gives []."""
+    try:
+        with zipfile.ZipFile(paths(cfg)["kokoro"] / MODEL_FILES["voices"]) as z:
+            names = z.namelist()
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+        return []
+    return sorted({n[:-4] for n in names if n.endswith(".npy") and "/" not in n and len(n) > 4})
+
+
 def worker_command(cfg: dict, engine: str = "kokoro") -> list[str]:
     p = paths(cfg)
     return [str(p["python"]), "-I", str(WORKER), "--engine", engine, "--models", str(p["kokoro"]),
-            "--device", str(_key(cfg, "device", "auto")), "--threads", str(_positive(cfg, "cpu_threads", CPU_THREADS, int))]
+            "--device", str(_key(cfg, "device", FILE_DEFAULTS["device"])),
+            "--threads", str(_positive(cfg, "cpu_threads", FILE_DEFAULTS["cpu_threads"], int))]
 
 
 class SpeechError(Exception):
@@ -361,7 +377,7 @@ class Voice:
 
 
 def voice_for(cfg: dict) -> Voice:
-    return Voice(worker_command(cfg), idle_s=_positive(cfg, "idle_s", IDLE_S))
+    return Voice(worker_command(cfg), idle_s=_positive(cfg, "idle_s", FILE_DEFAULTS["idle_s"]))
 
 
 class Ear(Protocol):

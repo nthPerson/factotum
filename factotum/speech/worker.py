@@ -48,6 +48,14 @@ def wav(pcm16: bytes, rate: int) -> bytes:
     return buf.getvalue()
 
 
+def pcm16(audio) -> bytes:
+    """The model's float audio as little-endian PCM16: NaN made silence and an infinity full scale (`nan_to_num`) before
+    the clip to ±1, so a sample the model got wrong is never cast from NaN (undefined) to an integer."""
+    import numpy as np
+    a = np.nan_to_num(np.asarray(audio, dtype=np.float32), nan=0.0, posinf=1.0, neginf=-1.0)
+    return (np.clip(a, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
 class Silent:
     """An engine that needs no package: 0.06 s of zeros a word, for the suite."""
 
@@ -72,11 +80,9 @@ class KokoroEngine:
         return list(self._voices)
 
     def speak(self, text: str, voice: str) -> tuple:
-        import numpy as np
         lang = "en-gb" if voice.startswith("b") else "en-us"     # every text is English
         audio, rate = self.k.create(text, voice=voice, lang=lang)
-        pcm = (np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0) * 32767.0).astype("<i2")
-        return pcm.tobytes(), int(rate)
+        return pcm16(audio), int(rate)
 
 
 def warm_up(engine) -> None:

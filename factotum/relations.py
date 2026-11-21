@@ -20,6 +20,7 @@ WHY_MAX = 160
 WORDS = {"part_of": "part of", "waits_on": "waits on", "same_as": "same as"}
 CYCLE_DEPTH = 50
 SURVIVOR_HOPS = 5
+RIPPLE_SOURCE = "ripple"                      # ripple.RUN_KIND (ripple imports this module, so not imported; a test pins the two)
 NEEDED_BY_DEPTH = 5                           # `needed_by` follows `frees` edges this many hops (design §7.1)
 # Suggested links (design §5.4): `evidence` rows, never `relations` rows. `any` is a pair Python found
 # without knowing the kind; `same_as` and `any` name an unordered pair, the others a directed one.
@@ -366,11 +367,11 @@ def annotate(db: Db, tasks: list[dict]) -> list[dict]:
             cands.append((hard_due(g), g, "goal"))
         return min(cands) if cands else None
 
-    changed: dict[int, dict] = {}            # only a ripple's batch (source ripple.RUN_KIND, 'ripple': no import, ripple imports this
-    for r in db.execute(                     # module) is a linked task's doing; a tray Apply's or a card's cause names who applied it
+    changed: dict[int, dict] = {}            # only a ripple's batch (source RIPPLE_SOURCE) is a linked task's doing; a tray
+    for r in db.execute(                     # Apply's or a card's cause names who applied it
             "SELECT c.task_id, b.id, b.applied_at, b.cause_json FROM changes c JOIN batches b ON b.id = c.batch_id JOIN tasks t ON t.id = c.task_id "
-            "WHERE b.source = 'ripple' AND b.cause_json IS NOT NULL AND b.undone_at IS NULL AND c.task_id IN (SELECT value FROM json_each(?)) "
-            "AND (t.neighbours_seen_at IS NULL OR b.applied_at > t.neighbours_seen_at) ORDER BY b.id", (json.dumps(ids),)):
+            "WHERE b.source = ? AND b.cause_json IS NOT NULL AND b.undone_at IS NULL AND c.task_id IN (SELECT value FROM json_each(?)) "
+            "AND (t.neighbours_seen_at IS NULL OR b.applied_at > t.neighbours_seen_at) ORDER BY b.id", (RIPPLE_SOURCE, json.dumps(ids))):
         changed[r["task_id"]] = {"by": _cause_from(r["cause_json"]), "at": r["applied_at"], "batch_id": r["id"]}
     sugg = pending_suggestions(db, set(ids))
     shown = shown_ids(db)

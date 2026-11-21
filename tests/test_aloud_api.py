@@ -290,7 +290,7 @@ def _free(client) -> bool:
 
 def test_get_aloud_says_why_when_off(client):
     assert client.get("/api/aloud").json() == {"enabled": False, "ready": False, "why": "Review aloud is off: switch it on in Settings → Review.",
-                                               "voice": "af_heart", "live": None}
+                                               "error": None, "voice": "af_heart", "live": None}
     r = client.post("/api/aloud/start", json={"device": "Desk"})
     assert r.status_code == 400 and r.json() == {"detail": S.OFF}
     assert client.get("/api/review/pass/now").json()["aloud"] is None
@@ -299,7 +299,7 @@ def test_get_aloud_says_why_when_off(client):
 def test_start_speak_hear_said_stop(client, monkeypatch):
     v = _on(client, monkeypatch)
     got = client.get("/api/aloud").json()
-    assert got == {"enabled": True, "ready": True, "why": None, "voice": "af_heart", "live": None}
+    assert got == {"enabled": True, "ready": True, "why": None, "error": None, "voice": "af_heart", "live": None}
     st = client.post("/api/aloud/start", json={"device": "Chrome on Linux"}).json()
     sid = st["session"]["id"]
     assert st["took_over"] is None and st["voice"] == "af_heart" and st["session"]["device"] == "Chrome on Linux"
@@ -378,7 +378,7 @@ def test_a_clip_that_cannot_be_made_is_503_and_an_unknown_one_404(client, monkey
     a = client.get("/api/aloud/audio/abc")
     assert a.status_code == 404 and a.headers["cache-control"] == "no-store"
     got = client.get("/api/aloud").json()
-    assert got["ready"] is True and got["why"] is None              # one unknown voice is not "speech is not ready"
+    assert got["ready"] is True and got["why"] is None and got["error"] is None   # one unknown voice is not "speech is not ready"
 
 
 def test_a_hung_worker_answers_503_in_time(client, monkeypatch, made):
@@ -391,7 +391,8 @@ def test_a_hung_worker_answers_503_in_time(client, monkeypatch, made):
     assert a.status_code == 503 and time.monotonic() - t < 4 and a.headers["cache-control"] == "no-store"
     assert a.json()["detail"] == "the reading voice took longer than 0.5 s"
     assert client.app.state.voice.running is False                 # the hung worker was killed: the next call starts a fresh one
-    assert client.get("/api/aloud").json()["why"] == "the reading voice took longer than 0.5 s"
+    got = client.get("/api/aloud").json()
+    assert got["error"] == "the reading voice took longer than 0.5 s" and got["ready"] is True and got["why"] is None
 
 
 def test_after_a_hung_worker_the_queue_fails_and_a_fresh_worker_answers_at_once(client, monkeypatch, made):
@@ -439,7 +440,9 @@ def test_a_session_id_out_of_range_is_a_bad_body(client, monkeypatch):
 
 def test_voices_and_the_sample_need_no_session(client, monkeypatch):
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "voice_names", lambda cfg: ["af_heart", "am_michael", "bf_emma"])
     assert client.get("/api/aloud/voices").json() == {"voices": ["af_heart", "am_michael", "bf_emma"], "voice": "af_heart", "why": None}
+    assert client.app.state.voice.started == 0                     # listing the voices starts no worker; the sample does
     s = client.post("/api/aloud/sample", json={"voice": "bf_emma"}).json()
     assert [(c["part"], c["text"]) for c in s["clips"]] == [("sample", S.SAID["sample"])]
     assert s["clips"][0]["id"] == K.clip_id("bf_emma", S.SAID["sample"])
@@ -456,11 +459,94 @@ def test_voices_and_the_sample_say_why_when_speech_is_not_ready(client, monkeypa
     assert client.app.state.voice.started == 0
 
 
-def test_voices_say_why_when_the_worker_fails(client, monkeypatch, made, tmp_path):
+def test_voices_say_why_when_the_file_cannot_be_listed(client, monkeypatch, tmp_path):
+    """Fix pass 2026-11-21, item 1: speech ready, but the voices file is not a zip: no voices, the sentence, no worker."""
+    monkeypatch.setenv("HOME", str(tmp_path))                     # never the machine's own voices file
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
-    client.app.state.voice = made([str(tmp_path / "no-python")])
+    k = tmp_path / ".local/share/factotum-speech/models/kokoro"
+    k.mkdir(parents=True)
+    (k / "voices-v1.0.bin").write_bytes(b"not a zip")
     got = client.get("/api/aloud/voices").json()
-    assert got["voices"] == [] and "could not start" in got["why"]
+    assert got == {"voices": [], "voice": "af_heart", "why": "The reading voices could not be listed from the model's voices file."}
+    assert client.app.state.voice.started == 0
+
+
+def test_settings_opening_with_the_feature_off_starts_no_worker(cfg, tmp_path, monkeypatch, made):
+    """Fix pass 2026-11-21, item 1: what Settings asks for (GET /api/aloud and /api/aloud/voices) with Review aloud off
+    lists the voices from the file and starts nothing."""
+    import zipfile
+    k = tmp_path / "kokoro"
+    k.mkdir()
+    with zipfile.ZipFile(k / "voices-v1.0.bin", "w") as z:
+        for m in ("bf_emma.npy", "af_heart.npy"):
+            z.writestr(m, b"")
+    cfg = dict(cfg, speech=dict(cfg["speech"], models=str(k)))
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    c = TestClient(create_app(cfg, db_path=str(tmp_path / "a.db")))
+    made.apps.append(c.app)
+    c.app.state.voice = made()
+    assert c.get("/api/aloud").json()["enabled"] is False
+    assert c.get("/api/aloud/voices").json() == {"voices": ["af_heart", "bf_emma"], "voice": "af_heart", "why": None}
+    assert c.app.state.voice.started == 0 and not c.app.state.voice.running and c.app.state.aloud_jobs == []
+
+
+def test_a_worker_failure_is_error_and_leaves_the_start_ready(client, monkeypatch, made, tmp_path):
+    """Fix pass 2026-11-21, item 2: `ready` and `why` are static; the worker's newest failure is `error`, and a start
+    (which warms the worker) is the retry."""
+    _on(client, monkeypatch)
+    v = client.app.state.voice = made([str(tmp_path / "no-python")])
+    with pytest.raises(speech.SpeechError):
+        v.warm()
+    got = client.get("/api/aloud").json()
+    assert got["ready"] is True and got["why"] is None and "could not start" in got["error"]
+    assert client.post("/api/aloud/start", json={"device": "Desk"}).status_code == 200
+    for t in list(client.app.state.aloud_jobs):
+        t.join(10)
+    assert "could not start" in client.get("/api/aloud").json()["error"]
+    client.app.state.voice.cmd = list(SILENT)                      # speech works again: the start's warm clears it
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    for t in list(client.app.state.aloud_jobs):
+        t.join(10)
+    assert client.get("/api/aloud").json()["error"] is None and S.live(client.app.state.conn)["id"] == sid
+
+
+def test_speak_and_said_build_the_entry_outside_any_transaction(client, monkeypatch):
+    """Fix pass 2026-11-21, item 3: the entry (the whole queue) is built after the touch has committed, with SQLite's
+    write lock free, so a decision posted right after `said` does not wait behind it."""
+    from factotum import review_pass
+    v = _on(client, monkeypatch)
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    real, calls = review_pass.entry, []
+
+    def spy(conn, *a, **k):
+        calls.append((conn.in_transaction, _free(client)))
+        return real(conn, *a, **k)
+    monkeypatch.setattr(review_pass, "entry", spy)
+    key = v["cursor_key"]
+    assert client.post("/api/aloud/speak", json={"session_id": sid, "key": key}).status_code == 200
+    assert client.post("/api/aloud/said", json={"session_id": sid, "key": key}).json() == {"said": True}
+    assert calls == [(False, True), (False, True)] and _free(client)
+    assert client.app.state.conn.execute("SELECT items_read FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0] == 1
+
+
+def test_a_session_ended_while_said_builds_the_entry_answers_409(client, monkeypatch):
+    """The second short write of `said` checks the session again: a stop between the two writes is a 409 and nothing
+    is recorded."""
+    from factotum import review_pass
+    v = _on(client, monkeypatch)
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    real = review_pass.entry
+
+    def stop_meanwhile(conn, *a, **k):
+        o = sqlite3.connect(conn.execute("PRAGMA database_list").fetchone()[2])
+        o.execute("UPDATE aloud_sessions SET ended_at = '2026-11-21T00:00:00', end_why = 'stopped' WHERE id = ?", (sid,))
+        o.commit()
+        o.close()
+        return real(conn, *a, **k)
+    monkeypatch.setattr(review_pass, "entry", stop_meanwhile)
+    r = client.post("/api/aloud/said", json={"session_id": sid, "key": v["cursor_key"]})
+    assert r.status_code == 409 and r.json()["why"] == "stopped" and _free(client)
+    assert client.app.state.conn.execute("SELECT COUNT(*) FROM aloud_read").fetchone()[0] == 0
 
 
 def test_a_restart_ends_the_live_session(client, monkeypatch, cfg, tmp_path, made):
@@ -490,5 +576,7 @@ def test_the_voice_and_the_clips_are_made_on_first_need(cfg, tmp_path, monkeypat
     assert getattr(c.app.state, "voice", None) is None and getattr(c.app.state, "clips", None) is None
     monkeypatch.setattr(speech, "voice_for", lambda cfg: made())
     monkeypatch.setattr(speech, "ready", lambda cfg: None)
-    assert c.get("/api/aloud/voices").json()["voices"] == ["af_heart", "am_michael", "bf_emma"]
-    assert c.app.state.voice is not None
+    (clip,) = c.post("/api/aloud/sample", json={}).json()["clips"]
+    assert getattr(c.app.state, "clips", None) is not None
+    assert c.get(f"/api/aloud/audio/{clip['id']}").content.startswith(b"RIFF")
+    assert c.app.state.voice is not None and c.app.state.voice.started == 1

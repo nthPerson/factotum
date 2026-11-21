@@ -8,10 +8,11 @@ transaction. A session quiet for STALE_S is over for `live` and `touch` though i
 that very card: the page reports either once), with the suggested answer it carried, through the same
 `review_pass.seen` the Claude-app tools use.
 
-Nothing here commits or rolls back: the caller (a route) does both. Every write starts with `db.begin_write` and reads
-after it; `live` and `ready` only read."""
+Nothing here commits or rolls back: the caller (a route) does both (`said` through the `write` it is given). Every write
+starts with `db.begin_write` and reads after it; `live` and `ready` only read."""
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from datetime import date, datetime, timezone
 
@@ -124,22 +125,40 @@ def touch(conn: sqlite3.Connection, session_id: int) -> None:
     conn.execute("UPDATE aloud_sessions SET last_at = ? WHERE id = ?", (now_iso(), session_id))
 
 
-def said(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, key: str) -> bool:
+@contextlib.contextmanager
+def _inline():
+    """The default `write` of `said`: nothing of its own; the caller commits or rolls back."""
+    yield
+
+
+def said(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, key: str, *, write=_inline) -> bool:
     """The page read `key` out (heard to the end, or cut short by a press on that card). Touches the session (NotLive
     when it is not live), then, when the live pass of `today` holds the key, records it for the driver `aloud` with the
     suggested answer it carries (`review_mcp._said_recs`, as the review tools record theirs) and counts it in
     `items_read` once per session (`aloud_read`): True. False, with nothing recorded, when the pass does not hold it. An
-    item this session read already is recorded for the driver again (its answer as it is now) but not counted twice."""
-    touch(conn, session_id)
-    e = review_pass.entry(conn, cfg, today, key)
+    item this session read already is recorded for the driver again (its answer as it is now) but not counted twice.
+
+    Two short writes with the entry built between them, outside any transaction (2026-11-21: the page posts this at the
+    press, just before the decision, and building the entry under the write lock made every decision wait behind it).
+    `write` is a context manager wrapped round each write: the route's takes commit_lock, commits, and rolls back on any
+    exception; the default does nothing, so a caller that passes none commits itself (and then the entry is read inside
+    its transaction). A session that ended between the two writes raises NotLive in the second, as in the first."""
+    with write():
+        touch(conn, session_id)
+    e = review_pass.entry(conn, cfg, today, key)              # reads only: the queue, the tray, the spoken sentences
     if e is None:
         return False
-    p = review_pass.live(conn)
-    review_pass.seen(conn, p["id"], "aloud", said=review_mcp._said_recs(e))
-    first = conn.execute("INSERT OR IGNORE INTO aloud_read (session_id, key, at) VALUES (?, ?, ?)",
-                         (session_id, key, now_iso())).rowcount == 1
-    if first:
-        conn.execute("UPDATE aloud_sessions SET items_read = items_read + 1 WHERE id = ?", (session_id,))
+    with write():
+        begin_write(conn)
+        _live_one(conn, session_id)
+        p = review_pass.live(conn)
+        if p is None or p["day"] != today.isoformat():
+            return False                                      # the pass ended between the two writes
+        review_pass.seen(conn, p["id"], "aloud", said=review_mcp._said_recs(e))
+        first = conn.execute("INSERT OR IGNORE INTO aloud_read (session_id, key, at) VALUES (?, ?, ?)",
+                             (session_id, key, now_iso())).rowcount == 1
+        if first:
+            conn.execute("UPDATE aloud_sessions SET items_read = items_read + 1 WHERE id = ?", (session_id,))
     return True
 
 

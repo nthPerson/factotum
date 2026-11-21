@@ -30,6 +30,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -58,6 +59,7 @@ PAGE_TABS = ("today", "timeline", "projects", "review", "search", "chat", "log",
 # Page addresses that are not tabs: /new opens Today with New task (the app's long-press shortcut, stage 8).
 SHORTCUT_PATHS = ("new",)
 STAMPED = ("index.html", "app.js", "app.css", "manifest.webmanifest")
+VOICES_UNLISTED = "The reading voices could not be listed from the model's voices file."
 CLIP_WAIT_S = 30.0                       # GET /api/aloud/audio/{id} waits this long for a clip being made
 
 
@@ -887,8 +889,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     # ---- Review aloud (design 2026-11-20-review-aloud): the page reads each item; the owner answers by tapping ----
     # One live session (aloud.session), the item in front as sound clips (aloud.clips) in the reading voice (speech).
     # Every write takes commit_lock and SQLite's write lock (db.begin_write, inside session) and rolls back on any
-    # exception it does not answer; a NotLive is raised after that lock is taken, so its 409 rolls back first. The
-    # worker and a clip are never waited on under commit_lock: the speak route commits, lets go, then queues clips.
+    # exception it does not answer; a NotLive is raised after that lock is taken, so its 409 comes after the rollback
+    # (`_aloud_write`). The worker, a clip and an item's entry (the whole queue) are never waited on under commit_lock
+    # or inside a transaction: speak touches and commits, then builds the entry and queues clips; said writes twice
+    # with the entry built between (2026-11-21).
     aloud_lock = threading.Lock()                    # makes app.state.voice / clips once; never held with commit_lock
 
     def _voice() -> speech.Voice:
@@ -925,8 +929,21 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         return str(C.value(ecfg, "speech.voice"))
 
     def _not_live(e: aloud_session.NotLive) -> JSONResponse:
-        conn.rollback()                              # touch took the write lock before it refused
+        """409 for a session that is not the live one. `_aloud_write` has rolled back already (touch took the write lock
+        before it refused); a rollback here, outside commit_lock, could throw away another request's transaction."""
         return JSONResponse({"detail": str(e), "why": e.why, "live": e.live}, status_code=409)
+
+    @contextlib.contextmanager
+    def _aloud_write():
+        """One short write of Review aloud's on the shared connection: commit_lock, then commit, or a rollback on any
+        exception (re-raised). Never wrapped round an entry build, the worker or a clip (2026-11-21)."""
+        with commit_lock:
+            try:
+                yield
+            except BaseException:
+                conn.rollback()
+                raise
+            conn.commit()
 
     def _clip_list(pairs: list[tuple[str, str]], name: str) -> list[dict]:
         ids = _clips().request([t for _, t in pairs], name)
@@ -934,13 +951,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/aloud")
     def aloud_state():
-        """{enabled, ready, why, voice, live}: `why` is what keeps Review aloud from running (off, speech missing), else
-        the reading voice's last failure, else null. Reads only; starts no worker."""
+        """{enabled, ready, why, error, voice, live}: `ready` and `why` are static (the switch and what is installed:
+        `why` is what keeps Review aloud from running, else null); `error` is the reading voice's newest worker-level
+        failure, else null (2026-11-21: it no longer hides the start button, and a start, which warms the worker, is the
+        retry). Reads only; starts no worker."""
         ecfg = eff_cfg()
         v = getattr(app.state, "voice", None)
-        why = aloud_session.ready(ecfg) or (v.last_error if v is not None else None)
+        why = aloud_session.ready(ecfg)
         return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
-                "voice": _voice_name(ecfg), "live": aloud_session.live(conn)}
+                "error": v.last_error if v is not None else None, "voice": _voice_name(ecfg), "live": aloud_session.live(conn)}
 
     @app.post("/api/aloud/start")
     def aloud_start(body: AloudStartBody):
@@ -997,16 +1016,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if why:
             return JSONResponse({"detail": why}, status_code=400)
         today = review_queue.today(ecfg)
-        with commit_lock:
-            try:
-                aloud_session.touch(conn, body.session_id)
-                e = review_pass.entry(conn, ecfg, today, body.key) if body.key is not None else None
-            except aloud_session.NotLive as nl:
-                return _not_live(nl)
-            except Exception:
-                conn.rollback()
-                raise
-            conn.commit()                            # the touch: the session did something, the key known or not
+        try:
+            with _aloud_write():
+                aloud_session.touch(conn, body.session_id)   # the session did something, the key known or not
+        except aloud_session.NotLive as nl:
+            return _not_live(nl)
+        e = review_pass.entry(conn, ecfg, today, body.key) if body.key is not None else None   # reads; no transaction, no lock
         if body.key is not None and e is None:
             return JSONResponse({"detail": "Review does not hold that item now."}, status_code=404)
         pairs = aloud_clips.parts(e) if body.say is None else [("said", aloud_session.SAID[body.say])]
@@ -1035,29 +1050,23 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         """The page read `key` out (heard to the end, or cut short by a press on that card): {said}, false when the pass
         does not hold it. 409 {detail, why, live} as speak."""
         ecfg = eff_cfg()
-        with commit_lock:
-            try:
-                said = aloud_session.said(conn, ecfg, review_queue.today(ecfg), body.session_id, body.key)
-            except aloud_session.NotLive as nl:
-                return _not_live(nl)
-            except Exception:
-                conn.rollback()
-                raise
-            conn.commit()                            # false has still touched the session
-        return {"said": said}
+        try:                                         # two short writes, the entry built between them with no lock held
+            said = aloud_session.said(conn, ecfg, review_queue.today(ecfg), body.session_id, body.key, write=_aloud_write)
+        except aloud_session.NotLive as nl:
+            return _not_live(nl)
+        return {"said": said}                        # false has still touched the session
 
     @app.get("/api/aloud/voices")
     def aloud_voices():
-        """{voices, voice, why}: the voices the worker has (it is started to ask). No session needed; `voices: []` with
-        `why` when speech is not ready or the worker fails."""
+        """{voices, voice, why}: the voices the installed model offers, listed from its voices file (`speech.voice_names`);
+        starts no worker (2026-11-21: asking the worker loaded the model on every visit to Settings). No session needed;
+        `voices: []` with `why` when speech is not ready or the file cannot be listed."""
         ecfg = eff_cfg()
         why = speech.ready(ecfg)
         if why:
             return {"voices": [], "voice": _voice_name(ecfg), "why": why}
-        try:
-            return {"voices": _voice().voices(), "voice": _voice_name(ecfg), "why": None}
-        except speech.SpeechError as e:
-            return {"voices": [], "voice": _voice_name(ecfg), "why": str(e)}
+        names = speech.voice_names(ecfg)
+        return {"voices": names, "voice": _voice_name(ecfg), "why": None if names else VOICES_UNLISTED}
 
     @app.post("/api/aloud/sample")
     def aloud_sample(body: AloudSampleBody):

@@ -93,15 +93,55 @@ def test_stdout_holds_protocol_lines_only(tmp_path):
     assert [json.loads(line).get("id") for line in lines[1:]] == [2, None, 3, 4, 5, 6]
 
 
+def _imported(node) -> set[str]:
+    if isinstance(node, ast.Import):
+        return {a.name.split(".")[0] for a in node.names}
+    if isinstance(node, ast.ImportFrom):
+        return {"." if node.level else (node.module or "").split(".")[0]}
+    return set()
+
+
+def _imports_outside_functions(tree) -> set[str]:
+    """Every module imported anywhere a function body does not hide it: the module's top, a module-level `try:` or
+    `if`, a class body (it runs at import too). What is inside a `def` or a lambda runs only when called."""
+    out: set[str] = set()
+
+    def walk(node):
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            out.update(_imported(ch))
+            walk(ch)
+    walk(tree)
+    return out
+
+
 def test_the_worker_imports_only_the_standard_library_at_its_top():
+    """Fix pass 2026-11-21, item 8: the whole file is walked. No import of `factotum` anywhere (inside functions too,
+    nor a relative one); every import that runs when the module loads is the standard library's."""
     tree = ast.parse(WORKER.read_text())
-    names = set()
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            names |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            names.add((node.module or "").split(".")[0])
-    assert names <= ALLOWED and not any(n.startswith("factotum") for n in names)
+    everywhere = set().union(*(_imported(n) for n in ast.walk(tree)))
+    assert not any(n.startswith("factotum") for n in everywhere) and "." not in everywhere, everywhere
+    top = _imports_outside_functions(tree)
+    assert top and top <= ALLOWED, top - ALLOWED
+
+
+def test_the_import_check_sees_what_a_block_hides():
+    src = ("import json\ntry:\n    import numpy\nexcept ImportError:\n    pass\nif True:\n    from kokoro_onnx import Kokoro\n"
+           "class A:\n    import onnxruntime\ndef f():\n    import soundfile\n    from factotum import db\n")
+    tree = ast.parse(src)
+    assert _imports_outside_functions(tree) == {"json", "numpy", "kokoro_onnx", "onnxruntime"}
+    assert "factotum" in set().union(*(_imported(n) for n in ast.walk(tree)))
+
+
+def test_pcm16_cleans_nan_and_infinity_before_the_clip():
+    """Fix pass 2026-11-21, item 7. Skipped where numpy is missing (Factotum's own Python has none; the speech
+    environment's has)."""
+    import pytest
+    np = pytest.importorskip("numpy")
+    w = _worker_module()
+    got = np.frombuffer(w.pcm16([0.0, 0.5, -0.5, 2.0, -2.0, float("nan"), float("inf"), float("-inf")]), dtype="<i2")
+    assert got.tolist() == [0, 16383, -16383, 32767, -32767, 0, 32767, -32767]
 
 
 def test_a_bad_command_line_still_answers_ready_false(tmp_path):
