@@ -241,6 +241,17 @@ links:                          # stage 7: suggested links between tasks (design
 review:                         # spoken Review (design §6.12). Settings → Review and lifecycle
   recommend: true               # taste: Review suggests one answer where what Factotum knows supports it (new: Keep; all steps done: Done; a suggested link: Link), with the reason under it. Free (no Claude run); it stages nothing until you press it
   group_alike: true             # taste: a review offers the new tasks of one recording, one Canvas course or one mail thread together (2 to 8 at a time: Keep all, or one by one). Free; a review already begun keeps its groups when this changes
+  aloud:
+    enabled: false              # Settings → Review and lifecycle. Review aloud: the page reads each item in a synthetic voice. Needs the speech environment below (docs/SETUP.md §23); off until you tick it
+
+speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
+  voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
+  home: ""                      # file only. Where the environment lives; empty = ~/.local/share/factotum-speech (venv/ and models/kokoro/ inside)
+  python: ""                    # file only. The Python that runs the worker; empty = <home>/venv/bin/python
+  models: ""                    # file only. The Kokoro model folder; empty = <home>/models/kokoro
+  device: auto                  # file only. auto | gpu | cpu: where the voice runs
+  cpu_threads: 6                # file only. Threads when it runs on the CPU
+  idle_s: 300                   # file only. Seconds without a reading before the worker lets go of its memory
 
 claude:                         # headless `claude -p` runs (§2 for the CLI; `factotum claude-check` tests the login)
   binary: claude                # absolute path (`which claude`): the service has systemd's minimal PATH

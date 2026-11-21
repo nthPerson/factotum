@@ -272,7 +272,9 @@ notify:
 
 links: { suggestions_per_review: 5 }
 
-review: { recommend: true, group_alike: true }      # a suggested answer on Review (2c); alike new tasks together (2d)
+review: { recommend: true, group_alike: true, aloud: { enabled: false } }      # a suggested answer on Review (2c); alike new tasks together (2d); Review aloud off
+
+speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300 }
 
 claude:
   binary: claude                # absolute path (`which claude`) for the same reason; `factotum claude-check` says which

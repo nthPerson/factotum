@@ -49,6 +49,7 @@ SETTINGS_KEYS = [
     "claude.filing.enabled",                                              # stage 7
     "review.recommend",                                                   # spoken Review 2c
     "review.group_alike",                                                 # spoken Review 2d
+    "review.aloud.enabled", "speech.voice",                               # Review aloud
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -80,6 +81,8 @@ DEFAULTS: dict[str, Any] = {
     "claude.filing.enabled": True,                                        # stage 7
     "review.recommend": True,       # spoken Review 2c: Python's reading of the database, free, sends nothing, stages nothing by itself
     "review.group_alike": True,     # spoken Review 2d: alike new tasks as one item in a pass; free, sends nothing
+    "review.aloud.enabled": False,  # Review aloud: off until the owner sets the speech environment up and ticks it
+    "speech.voice": "af_heart",     # the reading voice; its choices come from the worker, so VOICE_RE checks the shape
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.
@@ -105,6 +108,7 @@ MINIMA: dict[str, float] = {
 CHOICES: dict[str, tuple[str, ...]] = {"notify.provider": ("ntfy", "app", "both"), "server.mcp_writes": ("stage", "apply")}
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")
 FREE_MODELS = ("claude.ripple.model",)
+VOICE_RE = re.compile(r"[a-z]{1,3}_[a-z0-9]{1,30}")
 
 
 def setting_problem(key: str, v: Any) -> str | None:
@@ -131,6 +135,8 @@ def setting_problem(key: str, v: Any) -> str | None:
         return f"{key} must be one of {', '.join(CHOICES[key])}, not {json.dumps(v)}"
     if key in FREE_MODELS and not MODEL_RE.fullmatch(v):
         return f"{key} must be a model name (letters, digits, '-', '.', '_'), not {json.dumps(v)[:60]}"
+    if key == "speech.voice" and not VOICE_RE.fullmatch(v):
+        return f"{key} must be a voice name such as af_heart, not {json.dumps(v)[:60]}"
     return None
 
 
