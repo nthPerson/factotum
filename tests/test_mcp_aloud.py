@@ -1,0 +1,405 @@
+"""Review aloud, part 4, task 5: the MCP server's aloud mode. The kept-open `claude` process of an aloud session reaches
+Factotum only through `python -m factotum mcp` started with FACTOTUM_ALOUD_SESSION in its environment: then the server
+answers exactly ASSISTANT_TOOLS, writes as the assistant (tray origin `assistant`, driver `aloud`), runs the session's
+guard at EVERY write with the open Claude turn read from the session row there and then (a turn the owner tapped past, a
+closed turn or, for the tools that act on the item in front, a moved front writes nothing: `moved_on`), and stores a
+question a tool must ask on the session row for Python to put to the owner, telling the model only that he is being asked.
+The connector's route and the plain skill server are what they were."""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from test_aloud_turns import BY, D, Aloud, _reviews_day, _risky_world, decisions, world  # noqa: F401 — the autouse fixture by name
+from conftest import FIXTURE
+
+from factotum import config as C, mcp_server as M, review_mcp as RM, review_pass as P, tray
+from factotum.aloud import session as S
+from factotum.db import begin_write, connect, init_db
+
+ROOT = C.ROOT
+REFUSED = ("review_apply", "apply_changes", "stage_changes", "review_start", "mail_draft_new", "mail_draft_reply")
+
+
+@pytest.fixture
+def db(tmp_path):
+    p = tmp_path / "aloud.db"
+    c = connect(p)
+    init_db(c)
+    world(c)
+    c.close()
+    return p
+
+
+@pytest.fixture
+def a(db, cfg):
+    return Aloud(db, cfg)
+
+
+def ctx_of(a, tmp_path, cfg=None):
+    return M.aloud_context(connect(a.db), cfg or a.cfg, a.sid, db=a.db, run_dir=tmp_path / "run")
+
+
+def claude(a):
+    """A sentence turn handed to Claude, as `turns.hand_off` does: the say's turn opened, then the Claude turn on the row."""
+    seq, presses, front = a.open()
+    w = a.conn()
+    try:
+        begin_write(w)
+        S.open_claude(w, a.sid, seq, presses, front)
+        w.commit()
+    finally:
+        w.close()
+    return seq, presses, front
+
+
+def press(a):
+    """The owner's hand on a Review control (any route that decides or moves calls this inside its write)."""
+    c = a.conn()
+    try:
+        begin_write(c)
+        S.pressed(c)
+        c.commit()
+    finally:
+        c.close()
+
+
+def call(ctx, name, args=None, id_=1):
+    r = M.dispatch(ctx, {"jsonrpc": "2.0", "id": id_, "method": "tools/call", "params": {"name": name, "arguments": args or {}}})["result"]
+    text = r["content"][0]["text"]
+    return r["isError"], (text if r["isError"] else json.loads(text)), text
+
+
+def listed(ctx):
+    return [t["name"] for t in M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
+
+
+def rows(a):
+    return {k: (e.get("op"), m.get("origin")) for k, e, m in a.entries()}
+
+
+def cursor(a):
+    c = a.conn()
+    try:
+        return P.view(c, a.cfg, D, spoken=False)["cursor_key"]
+    finally:
+        c.close()
+
+
+# --- the allowlist --------------------------------------------------------------------------------------------------
+
+def test_the_allowlist(a, tmp_path, cfg):
+    names = {t["name"] for t in M.TOOLS}
+    assert len(M.ASSISTANT_TOOLS) == 28 == len(set(M.ASSISTANT_TOOLS)) and set(M.ASSISTANT_TOOLS) <= names
+    assert M.FRONT_BOUND == ("review_decide", "review_edit") and set(M.FRONT_BOUND) <= set(M.ASSISTANT_TOOLS)
+    assert not set(REFUSED) & set(M.ASSISTANT_TOOLS)
+    apply_cfg = dict(cfg, server=dict(cfg.get("server") or {}, mcp_writes="apply"))
+    c = a.conn()
+    c.execute("INSERT OR REPLACE INTO settings (key, value_json) VALUES ('server.mcp_writes', '\"apply\"')")
+    c.commit()
+    c.close()
+    for conf in (cfg, apply_cfg):
+        ctx = ctx_of(a, tmp_path, conf)
+        assert sorted(listed(ctx)) == sorted(M.ASSISTANT_TOOLS)
+        assert not ctx.may_apply()
+        for name in REFUSED:
+            err, res, _ = call(ctx, name, {"confirm": "x"} if name == "review_apply" else {})
+            assert err and res == f"{name} is not available in this run", name
+        err, res, _ = call(ctx, "no_such_tool")
+        assert err and res == "unknown tool 'no_such_tool'"
+        ctx.allowed = None                                   # the allowlist holds even when `allowed` would let everything through
+        assert sorted(listed(ctx)) == sorted(M.ASSISTANT_TOOLS)
+        assert call(ctx, "stage_changes", {"changes": []})[0]
+    assert a.entries() == []
+
+
+def test_the_assistant_said_sentences():
+    assert set(M.ASSISTANT_SAID) == {"asking", "moved_on"}
+    for s in M.ASSISTANT_SAID.values():
+        assert RM.speakable(s) == s
+
+
+def test_the_context_is_the_assistants(a, tmp_path):
+    ctx = ctx_of(a, tmp_path)
+    assert (ctx.source, ctx.driver, ctx.reads_out, ctx.confirm_key, ctx.session_id) == ("assistant", "aloud", False, S.CONFIRM_KEY, a.sid)
+    assert ctx.allowed == set(M.ASSISTANT_TOOLS) and ctx.apply_writes is False and ctx.writer is not None and callable(ctx.guard)
+    assert ctx.calling is None
+    assert ctx.conn.execute("PRAGMA query_only").fetchone()[0] == 1
+    call(ctx, "review_status")
+    assert ctx.calling == "review_status"                    # dispatch names the tool before the call
+
+
+# --- the guard at every write -----------------------------------------------------------------------------------
+
+def test_the_server_reads_the_open_turn_at_every_call(a, tmp_path):
+    a.open()
+    a.open()                                                 # turns 1 and 2 were the owner's own words
+    seq, presses, front = claude(a)
+    assert seq == 3 and front == "t:1"
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"note": "The venue changed."}})
+    assert not err and res["status"] == "staged"
+    before = rows(a)
+    assert [v for v in before.values()] == [("add_note", "assistant")]
+    press(a)                                                 # the owner taps: the same context, the same process
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"name": "Plain task one, renamed"}})
+    assert err and res == M.ASSISTANT_SAID["moved_on"]
+    assert rows(a) == before
+    seq4, presses4, front4 = claude(a)                       # the next sentence: a new turn with the new press count
+    assert (seq4, presses4, front4) == (4, presses + 1, "t:1")
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"name": "Plain task one, renamed"}})
+    assert not err and res["status"] == "staged"
+    assert rows(a)["1:edit-name"] == ("set", "assistant")
+
+
+def test_a_closed_turn_writes_nothing(a, tmp_path):
+    ctx = ctx_of(a, tmp_path)
+    for name, args in (("review_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("review_decide", {"ref": "t:1", "decision": "keep"}),
+                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {})):
+        err, res, _ = call(ctx, name, args)                  # no Claude turn was ever opened
+        assert err and res == M.ASSISTANT_SAID["moved_on"], name
+    seq, _, _ = claude(a)
+    w = a.conn()
+    S.close_claude(w, a.sid, seq)
+    w.commit()
+    w.close()
+    for name, args in (("review_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("review_decide", {"ref": "t:1", "decision": "keep"}),
+                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {})):
+        err, res, _ = call(ctx, name, args)
+        assert err and res == M.ASSISTANT_SAID["moved_on"], name
+    assert a.entries() == [] and cursor(a) == "t:1"
+    for name, args in (("review_status", {}), ("review_more", {"ref": "t:1"}), ("tasks_query", {})):
+        assert not call(ctx, name, args)[0], name           # reads work
+
+
+def test_front_bound_tools_check_the_front(a, tmp_path, cfg):
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    c = a.conn()
+    begin_write(c)
+    pid = P.live(c)["id"]
+    P.move(c, cfg, D, pid, "next", from_key="t:1", by=BY)   # the pass moved without a counted press
+    c.commit()
+    c.close()
+    assert cursor(a) == "t:2"
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:2", "decision": "keep"})
+    assert err and res == M.ASSISTANT_SAID["moved_on"]
+    err, res, _ = call(ctx, "review_edit", {"ref": "t:2", "changes": {"note": "n"}})
+    assert err and res == M.ASSISTANT_SAID["moved_on"]
+    assert a.entries() == []
+    err, res, _ = call(ctx, "review_next", {"move": "next", "from": "t:2"})       # not bound to the front: answers as today
+    assert not err and res["moved"] is True and cursor(a) == "t:3"
+
+
+def test_a_press_refuses_every_review_write(a, tmp_path):
+    claude(a)
+    press(a)
+    ctx = ctx_of(a, tmp_path)
+    err, res, _ = call(ctx, "review_next", {"move": "next", "from": "t:1"})
+    assert err and res == M.ASSISTANT_SAID["moved_on"] and cursor(a) == "t:1"
+
+
+# --- a question is Python's ---------------------------------------------------------------------------------------
+
+def test_a_risky_close_asks_through_the_session(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    seq, _, front = claude(a)
+    assert front == "t:6"
+    ctx = ctx_of(a, tmp_path)
+    err, res, text = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    assert not err and res == {"status": "asking", "say": M.ASSISTANT_SAID["asking"]}
+    q = a.question()
+    tok = a.setting(S.CONFIRM_KEY)["token"]
+    assert "confirm" not in text and tok not in text and "Book the lab" not in text and "t:6" not in text
+    assert q["kind"] == "decide" and q["args"] == {"ref": "t:6", "decision": "done"} and q["token"] == tok
+    assert q["seq"] == seq and q["front"] == "t:6"
+    assert q["ask"].startswith("That's Book the lab, not looked at yet.")     # the page had not reported it read: read back, then asked
+    assert "firm date" in q["ask"]
+    assert a.entries() == [] and a.setting("state.review.confirm") is None
+    yes = a.turn(text="yes", showing=seq)
+    assert yes["how"] == "answered" and decisions(a) == {6: "done"}
+    assert [m["origin"] for k, e, m in a.entries() if k == "6"] == ["said"]
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None
+
+
+def test_a_read_out_risky_close_is_asked_too(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    a.read_out("t:6")
+    claude(a)
+    err, res, _ = call(ctx_of(a, tmp_path), "review_decide", {"ref": "t:6", "decision": "done"})
+    assert not err and res["status"] == "asking"
+    assert a.question()["ask"].startswith("Mark Book the lab done?") and a.entries() == []
+
+
+def test_a_token_from_the_model_is_dropped(tmp_path, cfg):
+    a = _risky_world(tmp_path, cfg)
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    tok = a.setting(S.CONFIRM_KEY)["token"]                  # somehow seen by the model
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
+    assert not err and res["status"] == "asking"             # asked again; nothing staged on a token the model passed
+    assert a.entries() == [] and a.setting(S.CONFIRM_KEY)["token"] != tok and a.question()["token"] != tok
+    assert "confirm" not in a.question()["args"]
+
+
+def test_a_question_that_is_not_stored_is_moved_on(tmp_path, cfg, monkeypatch):
+    a = _risky_world(tmp_path, cfg)
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    monkeypatch.setattr(S, "ask", lambda w, sid, seq, q: None)        # as `ask` on a session that has ended: nothing written
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    assert err and res == M.ASSISTANT_SAID["moved_on"]
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
+
+
+def test_a_malformed_question_is_a_tool_error(tmp_path, cfg, monkeypatch):
+    a = _risky_world(tmp_path, cfg)
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+
+    def bad(w, sid, seq, q):
+        raise ValueError("a question no answer could take: no token")
+
+    monkeypatch.setattr(S, "ask", bad)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    assert err and res == RM.SAID["cant_plain"]
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
+    assert not call(ctx, "review_status")[0]                 # the server goes on
+
+
+def test_a_press_between_the_question_and_its_storing_moves_on(tmp_path, cfg, monkeypatch):
+    a = _risky_world(tmp_path, cfg)
+    claude(a)
+    ctx = ctx_of(a, tmp_path)
+    real = RM.decide
+
+    def decide_then_press(c, args):
+        out = real(c, args)
+        press(a)                                             # the owner taps while the answer is on its way
+        return out
+
+    monkeypatch.setattr(M._rv, "decide", decide_then_press)
+    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    assert err and res == M.ASSISTANT_SAID["moved_on"]
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
+
+
+# --- the stdio server -------------------------------------------------------------------------------------------
+
+LAUNCH = "from factotum import config as C; C.load_dotenv = lambda *a, **k: False; import runpy; runpy.run_module('factotum', run_name='__main__', alter_sys=True)"
+
+
+def _env(db, **extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FACTOTUM_")}
+    env.update(PYTHONPATH=str(ROOT), FACTOTUM_DB=str(db), FACTOTUM_CONFIG=str(FIXTURE))
+    env.update({k: str(v) for k, v in extra.items()})
+    return env
+
+
+def _serve(db, lines, **extra):
+    """`python -m factotum mcp` as a process of its own (`.env` never loaded): its stdout, stderr and exit code."""
+    inp = "".join(json.dumps(m) + "\n" for m in lines)
+    r = subprocess.run([sys.executable, "-c", LAUNCH, "mcp"], input=inp, capture_output=True, text=True, timeout=60,
+                       env=_env(db, **extra), cwd=str(db.parent))
+    return r.stdout, r.stderr, r.returncode
+
+
+def _rpc_lines(out: str) -> list[dict]:
+    got = [json.loads(line) for line in out.splitlines()]
+    assert all(m.get("jsonrpc") == "2.0" for m in got)
+    return got
+
+
+MSGS = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": M.PROTOCOL}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "review_edit", "arguments": {"ref": "t:1", "changes": {"note": "n"}}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "review_status", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "stage_changes", "arguments": {"changes": []}}}]
+
+
+def test_serve_stdio_in_the_aloud_mode(a, db, tmp_path):
+    out, err, code = _serve(db, MSGS, FACTOTUM_ALOUD_SESSION=a.sid, FACTOTUM_ALOUD_RUN_DIR=tmp_path / "run")
+    assert code == 0, err
+    got = _rpc_lines(out)
+    assert [m["id"] for m in got] == [1, 2, 3, 4, 5]
+    assert len(got[1]["result"]["tools"]) == 28 and sorted(t["name"] for t in got[1]["result"]["tools"]) == sorted(M.ASSISTANT_TOOLS)
+    assert got[2]["result"]["isError"] and got[2]["result"]["content"][0]["text"] == M.ASSISTANT_SAID["moved_on"]     # no Claude turn open
+    assert not got[3]["result"]["isError"]                                                                               # reads work
+    assert got[4]["result"]["isError"] and "not available" in got[4]["result"]["content"][0]["text"]
+    assert f"factotum mcp: 28 tools, db {db}, aloud session {a.sid} (may stage)" in err
+    assert a.entries() == []
+
+
+def test_serve_stdio_for_a_session_that_is_not_live(a, db, tmp_path):
+    c = a.conn()
+    S.stop(c, a.sid, "stopped")
+    c.commit()
+    c.close()
+    out, err, code = _serve(db, MSGS, FACTOTUM_ALOUD_SESSION=a.sid + 40, FACTOTUM_ALOUD_RUN_DIR=tmp_path / "run")
+    assert code == 0, err
+    got = _rpc_lines(out)
+    assert len(got) == 5 and got[2]["result"]["content"][0]["text"] == M.ASSISTANT_SAID["moved_on"] and not got[3]["result"]["isError"]
+
+
+@pytest.mark.parametrize("value", ["1;x", "", "-3", "1 ", "x", "٣", "1" * 19])
+def test_a_bad_session_value_exits(db, value):
+    out, err, code = _serve(db, MSGS, FACTOTUM_ALOUD_SESSION=value)
+    assert code == 2 and out == ""
+    assert err.strip().splitlines()[-1] == "factotum mcp: FACTOTUM_ALOUD_SESSION is not a session number; not starting"
+
+
+def test_the_skill_and_the_connector_are_unchanged(a, db, cfg, tmp_path, monkeypatch):
+    out, err, code = _serve(db, MSGS[:3])
+    assert code == 0, err
+    names = {t["name"] for t in _rpc_lines(out)[1]["result"]["tools"]}
+    assert "review_edit" not in names and {"stage_changes", "review_start", "mail_draft_new"} <= names
+    assert f"factotum mcp: {len(M.TOOLS)} tools, db {db}, skill (may stage)" in err
+    seen = []
+    monkeypatch.setattr(M, "serve", lambda ctx, inp, out: seen.append(ctx))
+    monkeypatch.setenv("FACTOTUM_DB", str(db))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
+    monkeypatch.delenv("FACTOTUM_ALOUD_SESSION", raising=False)
+    monkeypatch.delenv("FACTOTUM_RUN_DIR", raising=False)
+    M.serve_stdio()                                          # the skill's server
+    monkeypatch.setenv("FACTOTUM_RUN_DIR", str(tmp_path / "chat"))
+    M.serve_stdio()                                          # a chat turn's
+    monkeypatch.delenv("FACTOTUM_RUN_DIR")
+    monkeypatch.setenv("FACTOTUM_ALOUD_SESSION", str(a.sid))
+    monkeypatch.setenv("FACTOTUM_ALOUD_RUN_DIR", str(tmp_path / "run"))
+    M.serve_stdio()                                          # the aloud one
+    skill, chat_turn, aloud = seen
+    for x in (skill, chat_turn):
+        assert x.source == "skill" and x.driver == "skill" and x.guard is None and x.session_id is None and x.reads_out is True
+        assert x.confirm_key == RM.CONFIRM_KEY and x.allowed is None and "review_edit" not in listed(x)
+    assert skill.writer is not None and callable(skill.refresh) and chat_turn.writer is None and chat_turn.refresh is None
+    assert aloud.source == "assistant" and aloud.session_id == a.sid and aloud.confirm_key == S.CONFIRM_KEY and callable(aloud.refresh)
+    assert sorted(listed(aloud)) == sorted(M.ASSISTANT_TOOLS)
+    for x in seen:
+        x.conn.close()
+    # the connector's route: its context is the connector's, whatever a request sends
+    from fastapi.testclient import TestClient
+    from factotum.api import create_app
+    monkeypatch.setenv("FACTOTUM_MCP_TOKEN", "s3cret")
+    ctxs = []
+    real = M.dispatch
+    monkeypatch.setattr(M, "dispatch", lambda ctx, msg: (ctxs.append(ctx), real(ctx, msg))[1])
+    client = TestClient(create_app(cfg, db_path=str(db)))
+    h = {"Authorization": "Bearer s3cret"}
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"source": "assistant", "session_id": a.sid}}, headers=h).json()
+    assert "review_edit" not in {t["name"] for t in r["result"]["tools"]} and "stage_changes" in {t["name"] for t in r["result"]["tools"]}
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "review_edit", "arguments": {"ref": "t:1", "changes": {"note": "n"}}}},
+                    headers=h).json()
+    assert r["result"]["isError"] and "not available" in r["result"]["content"][0]["text"]
+    for x in ctxs:
+        assert x.source == "connector" and x.guard is None and x.session_id is None and x.reads_out is True and x.confirm_key == RM.CONFIRM_KEY
+
+
+def test_mcp_server_imports_alone_in_a_fresh_interpreter():
+    for mod in ("factotum.mcp_server", "factotum.aloud.turns", "factotum.aloud.session"):
+        r = subprocess.run([sys.executable, "-c", f"import {mod}"], capture_output=True, text=True, timeout=60, cwd=str(ROOT),
+                           env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"})
+        assert r.returncode == 0, (mod, r.stderr)

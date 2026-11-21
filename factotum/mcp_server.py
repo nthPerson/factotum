@@ -69,6 +69,10 @@ class Context:
                                              # question (review_mcp._confirm_ask): an aloud session's never replaces a connector's
     reads_out: bool = field(default=True, kw_only=True)        # the caller reads a tool's items aloud itself when False: the tools then
                                              # record no `said` for the driver (the page's POST /api/aloud/said is the one record)
+    calling: str | None = field(default=None, kw_only=True)    # the tool being called: set by `dispatch` before each call and by
+                                             # nothing else (the aloud guard reads it: FRONT_BOUND)
+    session_id: int | None = field(default=None, kw_only=True)  # the Review aloud session an assistant context serves: set only by
+                                             # `aloud_context`, from the stdio server's own environment, never from a request
     tool_log: list = field(default_factory=list)
     _mail: object = field(default=None, repr=False)
     _accounts: dict | None = field(default=None, repr=False)
@@ -243,7 +247,8 @@ def tool(name: str, description: str, properties: dict, required: list[str] = ()
 
 def _offered(ctx, t: dict) -> bool:
     return (ctx.allowed is None or t["name"] in ctx.allowed) and (not t.get("apply_only") or ctx.may_apply()) \
-        and (not t.get("assistant_only") or ctx.source == "assistant")
+        and (not t.get("assistant_only") or ctx.source == "assistant") \
+        and (ctx.source != "assistant" or t["name"] in ASSISTANT_TOOLS)      # the aloud allowlist holds whatever `allowed` says
 
 
 def _int(args: dict, key: str, default=None, lo=None, hi=None):
@@ -1547,6 +1552,121 @@ def review_edit(ctx: Context, args: dict) -> dict:
     return _rv.guarded(_rv.edit)(ctx, args)
 
 
+# ---- Review aloud's assistant (stage 4): the aloud mode of the stdio server ------------------------------------------
+# The kept-open `claude` process of an aloud session starts `python -m factotum mcp` with FACTOTUM_ALOUD_SESSION in its
+# environment; nothing a network caller sends can reach this mode (the /mcp route builds a `connector` context).
+
+ASSISTANT_TOOLS = ("tasks_query", "tasks_search", "task_get", "task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "reminders_list",
+                   "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
+                   "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
+                   "review_more", "review_status", "review_next", "review_decide", "review_undo", "review_edit")
+FRONT_BOUND = ("review_decide", "review_edit")      # the tools that act on the item in front: their writes also need the turn's front
+ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and aloud. Do not call again and do not ask it yourself; say nothing more about it.",
+                  "moved_on": "The owner moved on from that item, so nothing was staged. Say nothing more about it."}
+ALOUD_SESSION_RE = re.compile(r"[0-9]{1,18}")
+ALOUD_BAD = "factotum mcp: FACTOTUM_ALOUD_SESSION is not a session number; not starting"
+
+
+def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None = None) -> Context:
+    """The context of an aloud session's MCP server (what `serve_stdio` builds; tests build the same): the assistant's
+    identity (source `assistant`, driver `aloud`), only ASSISTANT_TOOLS, never a direct write, the session's own question
+    row, the page reading items out, and a guard that reads the open Claude turn from the session row inside EVERY review
+    write (`aloud.session.assistant_guard`; the front too for FRONT_BOUND): nothing of a turn is held in this process.
+    With `raw` (the loaded YAML), Settings are read again before every call, as the skill server does."""
+    from . import review_queue
+    from .aloud import session as aloud_session, turns           # turns imports this module at its top: never at module level here
+    from .db import connect, get_settings
+    if type(session_id) is not int:
+        raise ValueError("session_id is a whole number")
+    ctx: Context
+
+    def guard(w):
+        aloud_session.assistant_guard(w, session_id, front_bound=ctx.calling in FRONT_BOUND,
+                                      seen_front=lambda: turns.front_seen(w, ctx.cfg, review_queue.today(ctx.cfg)))
+
+    ctx = Context(conn, cfg, run_dir=run_dir, writer=lambda: connect(db), allowed=set(ASSISTANT_TOOLS), apply_writes=False,
+                  source="assistant", driver="aloud", reads_out=False, confirm_key=aloud_session.CONFIRM_KEY, guard=guard,
+                  session_id=session_id)
+    if raw is not None:
+        ctx.refresh = lambda: setattr(ctx, "cfg", C.effective(raw, get_settings(conn)))
+    return ctx
+
+
+def _drop_question_token(ctx: Context, token) -> None:
+    """Best effort, on a writer of its own: delete the context's question row when it still holds `token` (a question that
+    was not put to the owner must not leave its token standing)."""
+    if not isinstance(token, str) or not token or ctx.writer is None:
+        return
+    from .db import begin_write
+    w = None
+    try:
+        w = ctx.writer()
+        begin_write(w)
+        r = w.execute("SELECT value_json FROM settings WHERE key = ?", (ctx.confirm_key,)).fetchone()
+        try:
+            q = json.loads(r[0]) if r else None
+        except ValueError:
+            q = None
+        if isinstance(q, dict) and q.get("token") == token:
+            w.execute("DELETE FROM settings WHERE key = ?", (ctx.confirm_key,))
+        w.commit()
+    except Exception:   # noqa: BLE001 — the token lapses in ten minutes and a press deletes it anyway
+        if w is not None:
+            try:
+                w.rollback()
+            except Exception:   # noqa: BLE001
+                pass
+    finally:
+        if w is not None:
+            try:
+                w.close()
+            except Exception:   # noqa: BLE001
+                pass
+
+
+def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
+    """A `review_decide` that must ask first: the question goes on the session row (`aloud.session.ask`) in one write behind
+    the guard, read back there, for Python to put to the owner (`turns.take` answers it); the model is told only that he is
+    being asked. Not stored (the owner moved on, the session ended): `moved_on`, its token dropped."""
+    from .aloud import session as aloud_session
+    token = res.get("confirm")
+    if ctx.session_id is None:
+        _drop_question_token(ctx, token)
+        raise ToolError(_rv.SAID["cant_plain"])
+    try:
+        with _rv._tx(ctx) as w:                                  # the guard runs first (front-bound: this is review_decide)
+            t = aloud_session.claude_turn(w, ctx.session_id)
+            if t is None:
+                raise aloud_session.Dropped("closed")
+            aloud_session.ask(w, ctx.session_id, t["seq"], {"kind": "decide", "args": dict(args), "token": token, "ask": res.get("ask"),
+                                                             "front": t["front"]})
+            q = aloud_session.question(w, ctx.session_id)
+            if not q or q.get("token") != token or q.get("seq") != t["seq"]:
+                raise aloud_session.Dropped("ended")
+    except aloud_session.Dropped:
+        _drop_question_token(ctx, token)
+        raise ToolError(ASSISTANT_SAID["moved_on"]) from None
+    except ValueError:                                           # a question no answer could take: never a crash of the server
+        _drop_question_token(ctx, token)
+        raise ToolError(_rv.SAID["cant_plain"]) from None
+    return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
+
+
+def _assistant_answer(ctx: Context, t: dict, args: dict):
+    """One call in the aloud mode: a `confirm` the model passes is dropped (only Python answers a question), a write the
+    guard refuses is `moved_on`, and a `review_decide` answer that asks (status confirm) becomes a question on the session
+    row: the model gets `asking`, never the token, the question or its arguments."""
+    from .aloud import session as aloud_session
+    args = {k: v for k, v in args.items() if k != "confirm"}
+    try:
+        res = t["fn"](ctx, args)
+    except aloud_session.Dropped:
+        raise ToolError(ASSISTANT_SAID["moved_on"]) from None
+    if t["name"] == "review_decide" and isinstance(res, dict) and res.get("status") == "confirm":
+        return _assistant_ask(ctx, args, res)
+    return res
+
+
 def _ok(id_, result) -> dict:
     return {"jsonrpc": "2.0", "id": id_, "result": result}
 
@@ -1584,8 +1704,9 @@ def dispatch(ctx: Context, msg) -> dict | None:
             return _ok(id_, _tool_result("arguments must be an object", True))
         if getattr(ctx, "_auto_today", False):
             ctx.today = date.today()
+        ctx.calling = name
         try:
-            res = t["fn"](ctx, args)
+            res = _assistant_answer(ctx, t, args) if ctx.source == "assistant" else t["fn"](ctx, args)
             ctx.tool_log.append((name, True))
             ctx.record("tools", {"tool": name, "ok": True})
             return _ok(id_, _tool_result(json.dumps(res, ensure_ascii=False, default=str)))
@@ -1623,11 +1744,25 @@ def serve(ctx: Context, inp, out) -> None:
 
 def serve_stdio() -> None:
     """`python -m factotum mcp`: the DB and config as the service sees them, the run directory from
-    $FACTOTUM_RUN_DIR (set by the runner), logs to stderr only — stdout is the protocol."""
+    $FACTOTUM_RUN_DIR (set by the runner), logs to stderr only — stdout is the protocol. With $FACTOTUM_ALOUD_SESSION
+    (a session number; anything else exits 2 before anything is read) it is an aloud session's server (`aloud_context`),
+    its run directory $FACTOTUM_ALOUD_RUN_DIR."""
     from .db import connect, get_settings
+    aloud = os.environ.get("FACTOTUM_ALOUD_SESSION")
+    if aloud is not None and not ALOUD_SESSION_RE.fullmatch(aloud):
+        print(ALOUD_BAD, file=sys.stderr, flush=True)
+        sys.exit(2)
     raw = C.load()
     conn = connect(C.db_path())
     cfg = C.effective(raw, get_settings(conn))
+    if aloud is not None:
+        sid = int(aloud)
+        run_dir = os.environ.get("FACTOTUM_ALOUD_RUN_DIR") or (C.ROOT / "data" / "runs" / "aloud" / f"{date.today().isoformat()}-{os.getpid()}")
+        ctx = aloud_context(conn, cfg, sid, db=C.db_path(), run_dir=run_dir, raw=raw)
+        print(f"factotum mcp: {sum(1 for t in TOOLS if _offered(ctx, t))} tools, db {C.db_path()}, aloud session {sid} (may stage)",
+              file=sys.stderr, flush=True)
+        serve(ctx, sys.stdin, sys.stdout)
+        return
     # Chat turns set FACTOTUM_RUN_DIR and get no writer (their proposals travel in the run's JSON);
     # a skill's server (Claude Code's own `claude mcp add`, no run dir) may stage proposals.
     run_dir = os.environ.get("FACTOTUM_RUN_DIR") or None
