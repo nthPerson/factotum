@@ -1218,6 +1218,7 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 @media (hover: hover) { .aloud .ab:hover { background: var(--surface-2); } }      /* a tapped button on a phone keeps no hover */
 .aloud .ab .ai { line-height: 1; display: inline-flex; }
 .review .rvtop .aloud-go { border-color: var(--accent); color: var(--accent); white-space: nowrap; }
+.review .rvtop .aloud-slot { visibility: hidden; pointer-events: none; }      /* the start button's place while reading: nothing below moves */
 @keyframes aloud-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .aloud.st-speaking .adot { animation: none; } }
 @media (max-width: 700px) {

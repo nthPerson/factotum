@@ -33,7 +33,7 @@
   // screen wake lock; `ahead` the item whose clips were asked for ahead; `chain` the clip fetches made ahead, one at a time.
   // Settings: `voices` GET /api/aloud/voices as {list, why} (null until Settings opens; list null while it loads);
   // `sampleSeq` the play Play started; `sampleMsg` why Play could not play (the server's sentence).
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '' };
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0 };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -41,7 +41,7 @@
   const ALOUD_KEYS = ['ArrowRight', 'ArrowLeft', '[', ']', 'd', 'k', 's', 'x', 't', 'l', 'a', 'Enter', ' '];
   const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', waiting: 'Your turn', paused: 'Paused' };
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>' };
-  // A tenth of a second of silence: played inside the tap that starts or resumes, so the browser lets the element play later.
+  // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
   const SILENT_WAV = 'data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
   const RV_SETTLE_MS = 400;      // a tap on the decisions this soon after a new item came in front is not taken
   // Which presses the settle guard holds: every control inside the card (the bar, the suggested answer, a group's task
@@ -2669,13 +2669,17 @@
   function aloudAudio() { return document.getElementById('aloud-audio'); }
   // GET /api/aloud → aloud.info (a placeholder while the first one is on its way, so it is asked for once).
   async function aloudInfo() {
-    if (aloud.info === null) aloud.info = { enabled: false, ready: false, why: null, voice: null, live: null };
+    if (aloud.info === null) aloud.info = { enabled: false, ready: false, why: null, error: null, voice: null, live: null };
     try { aloud.info = await api('/api/aloud'); } catch (_) {}
     return aloud.info;
   }
-  // The "Review aloud" button beside the position: only where speech is ready and nothing is being read here.
+  // The "Review aloud" button beside the position: only where speech is ready and nothing is being read here. `ready` is the
+  // switch and what is installed; a worker that failed last time (`error`) does not hide it: a start is the retry.
+  // While this page reads, the button keeps its slot, unseen and inert: on a phone the position line wraps around it, and
+  // without it the line re-wrapped and the card moved a moment after the tap that started or stopped (2026-11-21).
   function aloudStartHtml() {
-    if (!(aloud.info && aloud.info.ready) || aloud.state !== 'off') return '';
+    if (!(aloud.info && aloud.info.ready)) return '';
+    if (aloud.state !== 'off') return '<span class="btn small aloud-go aloud-slot" aria-hidden="true">Review aloud</span>';
     return '<button class="btn small aloud-go" data-aloud="start" title="Read each item aloud; answer by tapping as ever">Review aloud</button>';
   }
   // Inside the tap, before anything is awaited: the element plays a moment of silence, which lets it play later (iOS).
@@ -2698,29 +2702,40 @@
   function aloudRedraw() {
     afterPress('aloud', () => { if (ui.tab === 'review' && ui.page === null && !typingNow()) render(); else aloudBar(); });
   }
-  // POST start: true when this page now holds the live session (a start that comes back after a stop is stopped again).
-  async function aloudOpen() {
+  // POST start: true when this page now holds the live session. Each start (or Resume) has its own token: the answer of a
+  // start that was given up (Stop, or Stop and Start again inside one round trip) is never taken as the session, and the
+  // session it opened on the server is stopped again.
+  async function aloudOpen(tok) {
     let r;
     try { r = await api('/api/aloud/start', { method: 'POST', body: JSON.stringify({ device: deviceLabel() }) }); }
     catch (e) {
-      if (aloud.state === 'starting') { aloudEnd(); aloud.lost = 'Could not start Review aloud: ' + aloudWhy(e); aloudInfo().then(aloudBar); aloudRedraw(); }
+      if (aloud.state === 'starting' && tok === aloud.startTok) { aloudEnd(); aloud.lost = 'Could not start Review aloud: ' + aloudWhy(e); aloudInfo().then(aloudBar); aloudRedraw(); }
       return false;
     }
-    if (aloud.state !== 'starting') { api('/api/aloud/stop', { method: 'POST', body: JSON.stringify({ session_id: r.session.id, why: 'stopped' }) }).catch(() => {}); return false; }
+    if (aloud.state !== 'starting' || tok !== aloud.startTok) {
+      if (r && r.session) api('/api/aloud/stop', { method: 'POST', body: JSON.stringify({ session_id: r.session.id, why: 'stopped' }) }).catch(() => {});
+      return false;
+    }
     aloud.session = r.session;
     return true;
+  }
+  // The open came back: read the front, unless the page went to the background meanwhile (then paused, as a hidden page is).
+  function aloudOpened() {
+    aloud.state = 'waiting';
+    if (document.hidden) { aloudPause('hidden'); aloudRedraw(); return; }
+    aloudWake();
+    aloudRedraw();
+    aloudReadFront();
   }
   // The tap on "Review aloud": the audio unlocked first, then the session, the wake lock, and the item in front read.
   async function aloudStart() {
     if (aloud.state === 'starting') return;
     aloudUnlock();
+    const tok = ++aloud.startTok;
     aloud.state = 'starting'; aloud.lost = ''; aloud.last = ''; aloud.key = null; aloud.saidKey = null; aloud.queue = []; aloud.ahead = null;
     aloudBar();
-    if (!await aloudOpen()) return;
-    aloud.state = 'waiting';
-    aloudWake();
-    aloudRedraw();
-    aloudReadFront();
+    if (!await aloudOpen(tok)) return;
+    aloudOpened();
   }
   // Everything this page holds for a session let go: the audio, the timer, the wake lock, the clips.
   function aloudEnd() {
@@ -2742,10 +2757,13 @@
     if (why === 'closed') { try { fetch('/api/aloud/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true, redirect: 'manual' }).catch(() => {}); } catch (_) {} return; }
     try { await api('/api/aloud/stop', { method: 'POST', body }); } catch (_) {}
   }
-  // Read the item in front, when it is an item with sentences (the checkpoint, the end and a finished pass are silent).
+  // Read the item that is drawn (rp.drawn, not the View's cursor, which runs ahead of the screen while a box has focus),
+  // when it is an item with sentences: the checkpoint, the end and a finished pass are silent. When the View is ahead the
+  // drawn item's sentences are the server's to find (POST speak by key).
   function aloudReadFront() {
-    const v = rp.view;
-    if (v && v.state === 'item' && v.current && v.current.spoken && v.cursor_key === v.current.key) return aloudSpeak(v.cursor_key);
+    const key = rp.drawn, v = rp.view, cur = v && v.current;
+    const isItem = typeof key === 'string' && /^[tsg]:/.test(key);
+    if (isItem && (!cur || cur.key !== key || cur.spoken)) return aloudSpeak(key);
     aloudHush();
   }
   // Hook 1, from wire(): a new item came in front (a press, a follow, a load).
@@ -2798,6 +2816,7 @@
     const a = aloudAudio(); if (a) a.pause();
     aloud.queue = []; aloud.state = 'waiting'; aloud.last = 'Could not read this item: ' + aloudWhy(e);
     aloudIdle(); aloudBar();
+    if (e && e.status === 503) aloudInfo();      // the worker's failure is now GET /api/aloud's `error`: what Settings shows stays current
   }
   // One clip's audio as a blob URL: fetched once (the page's own fetch: the cookie, a redirect seen as a sign-out), kept
   // newest last, the oldest not in the queue revoked past ALOUD_BLOBS.
@@ -2897,16 +2916,14 @@
   async function aloudResume() {
     if (aloud.state !== 'paused') return;
     aloudUnlock();
-    const s = aloud.session;
+    const s = aloud.session, tok = ++aloud.startTok;
     aloud.state = 'starting'; aloud.last = ''; aloud.lost = '';
     aloudBar();
     let info = null;
     try { info = aloud.info = await api('/api/aloud'); } catch (_) {}
-    if (aloud.state !== 'starting') return;
-    if (!(info && info.live && s && info.live.id === s.id) && !await aloudOpen()) return;
-    aloud.state = 'waiting';
-    aloudWake();
-    aloudReadFront();
+    if (aloud.state !== 'starting' || tok !== aloud.startTok) return;
+    if (!(info && info.live && s && info.live.id === s.id) && !await aloudOpen(tok)) return;
+    aloudOpened();
   }
   // Not this page's any more: another device took it over, or the server ended it (a restart, quiet too long).
   function aloudLost(live, why) {
@@ -2916,7 +2933,8 @@
     aloudRedraw();
   }
   // The bar: a dot and the state's word, the clip text being read (the server's, cut by CSS), Read again, Pause or
-  // Resume, and Stop. Off, it says why this page stopped reading, if it did.
+  // Resume, and Stop. Off, it says why this page stopped reading, if it did. The bar is the live region (#aloud's
+  // role="status") for the state word and that reason; the clip text is aria-hidden, since the voice is saying it already.
   function aloudBarHtml() {
     const st = aloud.state;
     const btn = (k, icon, label) => `<button class="ab" data-aloud="${k}" aria-label="${label}" title="${label}"><span class="ai" aria-hidden="true">${icon}</span><span class="al">${label}</span></button>`;
@@ -2927,7 +2945,7 @@
     const buttons = (st === 'waiting' ? btn('again', '↻', 'Read again') : '')
       + (st === 'paused' ? btn('resume', ALOUD_ICON.play, 'Resume') : st === 'starting' ? '' : btn('pause', ALOUD_ICON.pause, 'Pause'))
       + btn('stop', '✕', 'Stop');
-    return `<span class="adot" aria-hidden="true"></span><b class="aword">${ALOUD_WORD[st] || ''}</b><span class="atext">${esc(aloud.last)}</span><span class="abtns">${buttons}</span>`;
+    return `<span class="adot" aria-hidden="true"></span><b class="aword">${ALOUD_WORD[st] || ''}</b><span class="atext" aria-hidden="true">${esc(aloud.last)}</span><span class="abtns">${buttons}</span>`;
   }
   // Drawn when its markup changed; hidden off Review, under a task page, and when nothing is to be said.
   function aloudBar() {
@@ -2949,8 +2967,8 @@
     return (want && !names.includes(want) ? opt(want) : '')
       + groups.map(([label, has]) => { const g = names.filter(has).sort(); return g.length ? `<optgroup label="${label}">${g.map(opt).join('')}</optgroup>` : ''; }).join('');
   }
-  // GET /api/aloud/voices, asked each time Settings opens and never kept past the page (the worker is started to answer it,
-  // so it is never asked at page load). A failure is an empty list with its reason.
+  // GET /api/aloud/voices, asked each time Settings opens and never kept past it. The server lists them from the model's
+  // voices file and starts no worker (2026-11-21). A failure is an empty list with its reason.
   async function aloudVoices() {
     const mine = aloud.voices = { list: null, why: null };
     let r;
@@ -2967,6 +2985,12 @@
     const i = aloud.info || {}, v = aloud.voices || {};
     return (i.enabled && i.why) || v.why || '';
   }
+  // The reading voice's newest failure (GET /api/aloud's `error`), under the switch beside the sentence: it does not stop a
+  // start, which is the retry; a worker call that succeeds clears it.
+  function aloudSettingsError() {
+    const err = aloud.info && aloud.info.error;
+    return err ? 'The reading voice failed last time: ' + err : '';
+  }
   // The voice field, the Play button, the sentence and Play's failure brought up to date in place: the list arrives seconds
   // after Settings is drawn, and a redraw of the panel would take what is being typed in another field.
   function aloudSettingsDrawn() {
@@ -2974,6 +2998,7 @@
     if (sel) { const cur = sel.value; sel.innerHTML = voiceOptionsHtml(aloud.voices && aloud.voices.list, cur); }
     const b = document.getElementById('aloud-sample'); if (b) b.disabled = !aloudSampleReady();
     const w = document.getElementById('aloud-why'); if (w) w.textContent = aloudSettingsWhy();
+    const x = document.getElementById('aloud-error'); if (x) x.textContent = aloudSettingsError();
     const m = document.getElementById('aloud-sample-msg'); if (m) m.textContent = aloud.sampleMsg;
   }
   // Play: the server's sample sentence in `voice` (the picker's, saved or not, Review aloud on or off), played as a queue of
@@ -2999,6 +3024,7 @@
     const a = aloudAudio(); if (a) a.pause();
     aloud.queue = []; aloud.sampleMsg = aloudWhy(e);
     aloudSettingsDrawn();
+    if (e && e.status === 503) aloudInfo().then(aloudSettingsDrawn);      // the worker's failure under the switch
   }
   // Off Settings: a sample still playing stops (never a session's reading).
   function aloudSampleStop() {
@@ -4187,7 +4213,7 @@
       ${f('lifecycle.review_cap', 'Items per sitting', 'Review stops and asks before going on after this many.', num('lifecycle.review_cap', 5, 50))}
       ${f('review.recommend', 'Suggest an answer', 'Review offers one answer where what Factotum already knows supports it, with the reason under it (key a). Free: no Claude run. It stages nothing until you press it, and never suggests closing a task that is on Top, due firmly within two days, or linked to open work.', bool('review.recommend'))}
       ${f('review.group_alike', 'Group alike new tasks', 'The new tasks of one recording, one course or one mail thread come as one item: Keep all, or decide each, or One by one. Free. A review already begun keeps its groups when this changes.', bool('review.group_alike'))}
-      ${f('review.aloud.enabled', 'Review aloud', 'Review reads each item aloud from a tap on Review aloud; you answer by tapping. Needs the speech extra (docs/SETUP.md §23).', bool('review.aloud.enabled') + `<div class="hint warn aloud-why" id="aloud-why">${esc(aloudSettingsWhy())}</div>`)}
+      ${f('review.aloud.enabled', 'Review aloud', 'Review reads each item aloud from a tap on Review aloud; you answer by tapping. Needs the speech extra (docs/SETUP.md §23).', bool('review.aloud.enabled') + `<div class="hint warn aloud-why" id="aloud-why">${esc(aloudSettingsWhy())}</div><div class="hint warn aloud-why" id="aloud-error">${esc(aloudSettingsError())}</div>`)}
       ${f('speech.voice', 'Reading voice', 'The voice Review aloud reads in, from every voice the installed model offers. Play says one sentence in the voice chosen here, saved or not, also while Review aloud is off.', `<span class="voicepick"><select id="s-speech.voice" data-key="speech.voice">${voiceOptionsHtml(aloud.voices && aloud.voices.list, settingsDirty.has('speech.voice') ? settingsDirty.get('speech.voice') : e['speech.voice'])}</select><button class="btn small" id="aloud-sample" data-aloud="sample" title="Play one sentence in the chosen voice" ${aloudSampleReady() ? '' : 'disabled'}>Play</button><span class="hint" id="aloud-sample-msg" role="status">${esc(aloud.sampleMsg)}</span></span>`)}
       ${f('links.suggestions_per_review', 'Suggested links', 'At most this many suggested links a day, in Review and as dashed badges; the rest wait for another day. 0 shows none (what was suggested for a task you just added still shows as chips on it).', num('links.suggestions_per_review', 0, 20) + ' a day')}
       <h3>Notifications</h3>

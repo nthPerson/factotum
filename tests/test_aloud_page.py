@@ -280,8 +280,12 @@ aloud.info = { ready: true }; aloud.state = 'speaking'; out.speaking = aloudStar
 aloud.state = 'off'; out.ready = aloudStartHtml();
 aloud.info = null; out.unknown = aloudStartHtml();
 console.log(JSON.stringify(out));""")
-    assert r["notReady"] == "" and r["speaking"] == "" and r["unknown"] == ""
+    assert r["notReady"] == "" and r["unknown"] == ""
+    # While reading, the button's slot stays, unseen and inert (fix pass 2026-11-21, item 14: the phone's position line re-wrapped).
+    assert 'data-aloud' not in r["speaking"] and 'aloud-slot' in r["speaking"] and 'aria-hidden="true"' in r["speaking"] and "<button" not in r["speaking"]
     assert 'data-aloud="start"' in r["ready"] and "Review aloud" in r["ready"]
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    assert re.search(r"\.review \.rvtop \.aloud-slot \{ visibility: hidden; pointer-events: none; \}", css)
 
 
 # ---------- Task 9: Settings: the switch, the reading voice, Play ----------
@@ -394,3 +398,150 @@ console.log(JSON.stringify(out));""")
     assert r["offMissing"] == "Speech is not installed."      # off: what keeps speech from running, not "it is off" beside the switch
     assert r["on"] == "The reading voice stopped." and r["off"] == ""
     assert r["failed"]["ready"] is False and r["failed"]["v"]["list"] == [] and r["failed"]["v"]["why"]
+
+
+# ---------- the fix pass after the whole-stage review (2026-11-21) ----------
+
+DEFER = """
+const pending = {};      // path -> [resolve, …] for the answers a test hands back by hand
+const later = path => new Promise(res => (pending[path] = pending[path] || []).push(res));
+"""
+
+
+def test_a_late_answer_of_a_start_given_up_is_not_the_session():
+    """Item 9: Start, Stop, Start inside one start round trip: the first start's late answer is ignored and the session
+    it opened on the server is stopped; the second start's answer is the session."""
+    r = _run(DEFER + """
+answer = (path, body) => path === '/api/aloud/start' ? later(path) : path === '/api/aloud/speak' ? { key: body.key, clips: CLIPS } : {};
+rp.view = item('t:1'); rp.drawn = 't:1';
+aloudStart(); await settle();
+await aloudStop('stopped'); await settle();
+aloudStart(); await settle();
+pending['/api/aloud/start'][0]({ session: { id: 1, device: 'Chrome on Linux' } }); await settle();
+const out = { first: { state: aloud.state, session: aloud.session, speaks: speaks().length } };
+pending['/api/aloud/start'][1]({ session: { id: 2, device: 'Chrome on Linux' } }); await settle();
+out.second = { state: aloud.state, session: aloud.session && aloud.session.id, speaks: speaks().map(c => c.body) };
+out.stops = calls.filter(c => c.path === '/api/aloud/stop').map(c => c.body);
+console.log(JSON.stringify(out));""")
+    assert r["first"] == {"state": "starting", "session": None, "speaks": 0}
+    assert r["second"] == {"state": "speaking", "session": 2, "speaks": [{"session_id": 2, "key": "t:1"}]}
+    assert r["stops"] == [{"session_id": 1, "why": "stopped"}]
+
+
+def test_stop_while_starting_stops_the_session_its_answer_brings():
+    """Item 11: Stop during `starting`: nothing is read, and the session the start opened is stopped when its answer comes."""
+    r = _run(DEFER + """
+answer = (path, body) => path === '/api/aloud/start' ? later(path) : {};
+rp.view = item('t:1'); rp.drawn = 't:1';
+aloudStart(); await settle();
+const during = aloud.state;
+await aloudStop('stopped'); await settle();
+const stopsBefore = calls.filter(c => c.path === '/api/aloud/stop').length;
+pending['/api/aloud/start'][0]({ session: { id: 5, device: 'Chrome on Linux' } }); await settle();
+console.log(JSON.stringify({ during, stopsBefore, state: aloud.state, session: aloud.session, speaks: speaks().length,
+  stops: calls.filter(c => c.path === '/api/aloud/stop').map(c => c.body), bar: aloudBarHtml() }));""")
+    assert r["during"] == "starting" and r["stopsBefore"] == 0
+    assert r["state"] == "off" and r["session"] is None and r["speaks"] == 0 and r["bar"] == ""
+    assert r["stops"] == [{"session_id": 5, "why": "stopped"}]
+
+
+def test_a_page_hidden_while_starting_pauses_instead_of_reading():
+    """Item 10: the page went to the background while the start (or Resume's) was on its way: paused, nothing read."""
+    r = _run(DEFER + """
+answer = (path, body) => path === '/api/aloud/start' ? later(path) : path === '/api/aloud' ? later(path) : path === '/api/aloud/speak' ? { key: body.key, clips: CLIPS } : {};
+rp.view = item('t:1'); rp.drawn = 't:1';
+aloudStart(); await settle();
+document.hidden = true; aloudPause('hidden');      // what visibilitychange does; nothing yet while starting
+pending['/api/aloud/start'][0]({ session: { id: 3, device: 'Chrome on Linux' } }); await settle();
+const out = { start: { state: aloud.state, session: aloud.session && aloud.session.id, speaks: speaks().length, plays: audio.plays.length } };
+document.hidden = false;
+aloudResume(); await settle();
+document.hidden = true;
+pending['/api/aloud'][0]({ enabled: true, ready: true, why: null, error: null, live: { id: 3, device: 'Chrome on Linux' } }); await settle();
+out.resume = { state: aloud.state, session: aloud.session && aloud.session.id, speaks: speaks().length };
+document.hidden = false;
+aloudResume(); await settle();
+pending['/api/aloud'][1]({ enabled: true, ready: true, why: null, error: null, live: { id: 3, device: 'Chrome on Linux' } }); await settle();
+out.visible = { state: aloud.state, speaks: speaks().map(c => c.body) };
+console.log(JSON.stringify(out));""")
+    assert r["start"] == {"state": "paused", "session": 3, "speaks": 0, "plays": 1}      # the one play is the unlock's silence
+    assert r["resume"] == {"state": "paused", "session": 3, "speaks": 0}
+    assert r["visible"] == {"state": "speaking", "speaks": [{"session_id": 3, "key": "t:1"}]}
+
+
+def test_a_speak_in_flight_when_the_next_item_comes_in_front_plays_only_the_newer():
+    """Item 11: the older item's late answer plays nothing and is never reported read out."""
+    r = _run(DEFER + """
+const own = key => ({ key, clips: [{ id: key.slice(2) + 'a', part: 'say', text: key + ' says.' }, { id: key.slice(2) + 'q', part: 'question', text: 'Keep it?' }] });
+const waits = {};
+answer = (path, body) => path === '/api/aloud/speak' ? new Promise(res => { waits[body.key] = () => res(own(body.key)); }) : path === '/api/aloud/said' ? { said: true } : {};
+live(); rp.view = item('t:1');
+aloudFront('t:1'); await settle();
+rp.view = item('t:2'); aloudFront('t:2'); await settle();
+waits['t:2'](); await settle();
+waits['t:1'](); await settle();
+const out = { plays: audio.plays.slice(), key: aloud.key };
+audio.onended(); await settle();
+audio.onended(); await settle();
+out.after = audio.plays.slice(); out.said = said().map(c => c.body.key); out.state = aloud.state;
+console.log(JSON.stringify(out));""")
+    assert r["plays"] == ["blob:2a"] and r["key"] == "t:2"
+    assert r["after"] == ["blob:2a", "blob:2q"] and r["said"] == ["t:2"] and r["state"] == "waiting"
+
+
+def test_read_again_reads_the_item_drawn_not_the_cursor_ahead():
+    """Item 12: while a box has focus the View's cursor can be ahead of the screen; Read again reads what is drawn."""
+    r = _run("""
+live(); rp.view = item('t:2'); rp.drawn = 't:1';
+aloudReadFront(); await settle();
+const out = { ahead: speaks().map(c => c.body.key) };
+rp.view = item('t:3'); rp.drawn = 't:3'; aloudReadFront(); await settle();
+out.same = speaks().map(c => c.body.key);
+for (const d of ['checkpoint:t:4', 'end', 'finished', null]) { rp.drawn = d; aloudReadFront(); await settle(); }
+out.silent = speaks().length; out.state = aloud.state;
+const settled = item('t:5'); delete settled.current.spoken; rp.view = settled; rp.drawn = 't:5'; aloudReadFront(); await settle();
+out.unspoken = speaks().length;
+console.log(JSON.stringify(out));""")
+    assert r["ahead"] == ["t:1"] and r["same"] == ["t:1", "t:3"]
+    assert r["silent"] == 2 and r["state"] == "waiting" and r["unspoken"] == 2
+
+
+def test_the_start_button_stays_when_the_worker_failed_last_time_and_settings_says_why():
+    """Item 2: `ready` is static; the worker's newest failure is `error`, shown under the switch, and the button stays."""
+    r = _run("""
+const out = {};
+aloud.info = { enabled: true, ready: true, why: null, error: 'the reading voice could not start: no python' };
+out.button = aloudStartHtml(); out.error = aloudSettingsError(); out.why = aloudSettingsWhy();
+aloud.info = { enabled: true, ready: true, why: null, error: null }; out.none = aloudSettingsError();
+console.log(JSON.stringify(out));""")
+    assert 'data-aloud="start"' in r["button"]
+    assert r["error"] == "The reading voice failed last time: the reading voice could not start: no python"
+    assert r["why"] == "" and r["none"] == ""
+    s = _fn("renderSettings")
+    assert '<div class="hint warn aloud-why" id="aloud-error">${esc(aloudSettingsError())}</div>' in s
+    assert "document.getElementById('aloud-error')" in _fn("aloudSettingsDrawn") and "aloudSettingsError()" in _fn("aloudSettingsDrawn")
+
+
+def test_a_503_reads_get_aloud_again():
+    r = _run("""
+live(); rp.view = item('t:1'); clipFails = { a: { status: 503, detail: 'the reading voice took longer than 30 s' } };
+answer = (path, body) => path === '/api/aloud/speak' ? { key: body.key, clips: CLIPS } : path === '/api/aloud' ? { enabled: true, ready: true, why: null, error: 'the reading voice took longer than 30 s' } : {};
+aloudFront('t:1'); await settle();
+console.log(JSON.stringify({ gets: calls.filter(c => c.path === '/api/aloud').length, error: aloud.info && aloud.info.error }));""")
+    assert r == {"gets": 1, "error": "the reading voice took longer than 30 s"}
+
+
+def test_the_clip_text_is_not_announced_and_the_silence_is_ten_milliseconds():
+    """Item 13: the bar is the live region for the state word; the clip text the voice is saying is aria-hidden."""
+    import base64
+    import io
+    import wave
+    assert 'id="aloud" role="status"' in HTML
+    r = _run("""
+live(); aloud.state = 'speaking'; aloud.last = 'Send the files.';
+console.log(JSON.stringify({ bar: aloudBarHtml() }));""")
+    assert '<span class="atext" aria-hidden="true">Send the files.</span>' in r["bar"]
+    m = re.search(r"\n  // (.*)\n  const SILENT_WAV = 'data:audio/wav;base64,([^']+)'", JS)
+    with wave.open(io.BytesIO(base64.b64decode(m.group(2)))) as w:
+        ms = 1000 * w.getnframes() / w.getframerate()
+    assert ms == 10 and m.group(1).startswith("Ten milliseconds of silence")
