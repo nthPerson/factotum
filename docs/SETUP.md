@@ -854,9 +854,9 @@ The Log shows the batch as "through Claude" with "· said to Claude", History as
 
 Review aloud makes the Review tab read each item aloud in a synthetic voice while you answer by tapping, as ever
 (SPEC §9 "Review aloud"). The voice is Kokoro, a small local model: nothing is sent anywhere and no Claude run is
-involved. It needs a Python environment of its own, kept apart from Factotum's `.venv`, and three model files. This
-stage reads aloud only; it has no microphone and does not listen. Everything below is optional: without it the page
-looks as it always did and says why when asked.
+involved. It needs a Python environment of its own, kept apart from Factotum's `.venv`, and three model files. Reading
+aloud is parts 1 to 5 below; listening to your answers is its own part after them ("Listening"), with a second model.
+Everything is optional: without it the page looks as it always did and says why when asked.
 
 **1. The environment.** By default it lives at `~/.local/share/factotum-speech` (`venv/` and `models/kokoro/` inside).
 `speech.home` in `config/factotum.yaml` moves it; `speech.python` and `speech.models` name the interpreter and the model
@@ -911,7 +911,8 @@ models a later stage will want, is 5.9 GB.)
 .venv/bin/python -m factotum speech-check
 ```
 
-It prints four lines: `speech:` (the Python it will run), `models:` (the folder), `worker: ready in 1.8 s · gpu · fp32 ·
+It prints four lines when the listening model is not installed, six when it is (the last two are in "Listening" below):
+`speech:` (the Python it will run), `models:` (the folder), `worker: ready in 1.8 s · gpu · fp32 ·
 54 voices` (the device, the model and how many voices), and `reading voice af_heart: 12 words in 0.19 s, N s of audio` (N is the length of the clip).
 On the CPU the second timing is about 0.6 s. When something is missing it prints one sentence instead and exits 1
 ("Speech is not installed: there is no Python at … (docs/SETUP.md §23)." or "The reading voice's model is missing: …").
@@ -942,3 +943,96 @@ nothing else, since the worker is not a Claude run; a second `serve` on the same
 **When speech is not installed**, the Review aloud button is not drawn; with the switch on, Settings shows the sentence
 above under it and the voice list is empty with Play disabled. Nothing else changes. Starting it with speech gone
 (a deleted model file, say) answers the page with the same sentence and the bar says "Review aloud stopped: …".
+
+### Listening (Review aloud, stage 3; still part of §23)
+
+With listening on, Review aloud also hears short answers. You say "keep", "done", "drop it", "later Friday", "remind me
+tomorrow at nine", "next", "back", "repeat", "more", "undo", "apply", "yes", "no", "stop" or "pause", and Factotum does
+what a tap on that button does; a line typed into the bar's Type box does the same (SPEC §5 "Listening", §9 "Listening").
+It is an extra on top of the reading voice: all of part 1 to 5 above must work first.
+
+**What it needs.** A second package in the same speech environment, a second pair of models, and a browser that will give
+the page the microphone. Nothing leaves your machine: the voice detector runs in your browser from files Factotum itself
+serves, the clip goes only to Factotum, `faster-whisper` hears it on this machine, and there is no Claude run in any of it.
+
+```bash
+~/.local/share/factotum-speech/venv/bin/pip install faster-whisper==1.2.1
+```
+
+That brings `ctranslate2` 4.9.0. On a GPU the CUDA libraries it needs are the `nvidia-*` packages the voice's
+`onnxruntime-gpu[cuda,cudnn]` install already put there; Factotum puts them on the worker's `LD_LIBRARY_PATH` itself, so
+nothing needs exporting. The environment as a whole, with the reading voice, is about 3.5 GB.
+
+The two listening models are downloaded once, with the network on (the workers themselves run offline, so a missing model
+is an error, never a download):
+
+```bash
+HF_HOME=~/.local/share/factotum-speech/models/hf ~/.local/share/factotum-speech/venv/bin/python -c \
+  "from faster_whisper import download_model as d; d('large-v3-turbo'); d('small.en')"
+```
+
+`large-v3-turbo` is about 1.6 GB on disk and is used on a GPU; `small.en` is about 0.46 GB and is used on the CPU, or when
+the GPU one cannot load. They land in `~/.local/share/factotum-speech/models/hf/hub/`. `speech.ear_model` and
+`speech.ear_cpu_model` (file-only keys, with `speech.home`) name other ones. With both models the speech directory is about
+5.9 GB on the first machine.
+
+**Check it** with the same command as before. With the listening model in place it prints two more lines (the times will differ):
+
+```
+ear: ready in 3.1 s · gpu · large-v3-turbo
+heard "Keep it." in 0.31 s; silence: nothing heard
+```
+
+The first says how long the model took to load and where it runs; the second plays the reading voice's clip of "Keep it."
+to the ear and then a second of silence. It exits 1 and says why when the ear hears nothing in the voice's clip (it is not
+hearing) or hears words in the silence (it makes things up); other words than "Keep it." for the clip are printed and are
+not a failure. If the listening model is missing it prints "The listening model is missing: … (docs/SETUP.md §23)." and
+exits 1. It is not a Claude run and costs nothing.
+
+**What it uses.** With both models up on a GPU, about 1.9 GB of GPU memory (1,916 MiB measured on an RTX 3070, the reading voice's 1.2 GB included);
+Factotum gives it back when the session ends, or after `speech.idle_s` (300 s) with nothing heard. The CPU works too, only
+slower (the CPU model is `small.en`, and a long utterance is the slow one).
+
+**The microphone.** Pressing **Review aloud** asks the browser for the microphone, inside the tap (a phone refuses to ask
+from anywhere else). A browser gives a page the microphone only on a secure origin: `https://` (your Cloudflare hostname)
+or `http://localhost`; on plain `http://` to another machine it says there is none. The permission is the browser's: if it
+was refused, change it in the browser's site settings. If the page has no microphone, or the answer to the permission is no,
+or the detector's files do not load, the bar says so once and Review aloud carries on reading and waiting as before: you
+answer by tapping or typing. A page left in the background for a minute lets the microphone go and stays paused; **Resume**
+asks again.
+
+**What you can say.** Short whole answers: the item's own button words ("keep it", "mark it done", "drop it", "link the
+second"), the one-word forms ("keep", "done", "drop", "create", "dismiss", "keep all"), "later" with a day ("later Friday",
+"next week"), "remind me tomorrow at nine" (a reminder needs a time), "pin it" / "unpin it", and the commands next, back,
+repeat, more, undo, apply, how many are left, stop and pause; at a checkpoint, "keep going". "Yes" (or "do it") takes the
+answer Factotum suggested. Anything it does not take it says back ("I heard …, which isn't an answer here"), and nothing
+changes. Closing something that looks risky, a merge, an item you have not looked at yet, and Apply each ask a question
+first; the bar shows **Yes** and **No** buttons for it, and you can answer by voice, tap or typing. Sentences ("keep it but
+add a note") are not understood yet.
+
+**What is kept.** No audio at all: each clip is heard and dropped, and nothing writes it to disk or the log. The table
+`aloud_turns` keeps, per turn, what was heard as text (at most 300 characters), how it was taken, and some timings, so the
+pauses can be tuned later. Everything an answer stages is in the tray and in History, and can be undone like any change.
+
+**Switch it off and keep reading.** Settings → Review and lifecycle → **Listen for answers** (`review.aloud.listen`, on when
+absent). Off: Review aloud reads and waits for taps and typing, the microphone is never asked for, and the ear's models
+are not loaded. Under the switch Factotum says, in words, what keeps listening from working (the model missing) and the
+ear's last failure.
+
+**The detector's files.** The in-browser voice detector (Silero VAD v5 through `@ricky0123/vad-web` 0.0.31, and the plain
+WebAssembly build of `onnxruntime-web` 1.22.0 it runs on) is five files, 13.6 MB, kept in the repository under
+`factotum/web/vendor/vad/0.0.31/` with their licences in `NOTICE.txt`. You do not install anything for them. To refresh
+them, or to move to a newer version, fetch the two npm tarballs in an empty folder and run the tool, which checks each
+tarball and each file against the checksums in `factotum/aloud/detector.py` and writes nothing if any fails:
+
+```bash
+npm pack @ricky0123/vad-web@0.0.31 onnxruntime-web@1.22.0
+.venv/bin/python tools/vendor_vad.py ricky0123-vad-web-0.0.31.tgz onnxruntime-web-1.22.0.tgz
+```
+
+A new version needs a new `VERSION` folder and a new table in `detector.py` (the page's address for the files changes with
+it, so old pages keep working until they reload); do not overwrite a version's files.
+
+**Not in this stage.** Sentences (a spoken instruction with more than one part is answered, not acted on; that is stage 4)
+and tuning the pauses on a phone (stage 5). If a short answer waits a second before it is taken, or a quiet one is missed,
+that is what stage 5 is for; the numbers are in `ALOUD_EAR` in `factotum/web/app.js`.
