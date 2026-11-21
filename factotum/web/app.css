@@ -1225,6 +1225,25 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg); }
 @media (hover: hover) { .aloud .ab:hover { background: var(--surface-2); } }      /* a tapped button on a phone keeps no hover */
 .aloud .ab .ai { line-height: 1; display: inline-flex; }
+.aloud .ab:disabled { opacity: .45; cursor: default; }
+/* Task 10: a question asked (the server's ask) on a line of its own under the state line, at most three lines (the whole
+   question in its title), with Yes and No beside it; on a phone Yes and No take a row of their own under it. The row wraps
+   only for it: the clip text's basis is 0 (flex: 1), so it never pushes the buttons onto a second line. */
+.aloud #aloud-row { flex-wrap: wrap; }
+.aloud .aask { flex: 1 0 100%; display: flex; align-items: center; gap: 10px; padding-bottom: 4px; min-width: 0; }
+.aloud .aq { flex: 1; min-width: 0; white-space: normal; font-weight: 600; color: var(--fg);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.aloud .ayn { display: flex; gap: 8px; flex: none; }
+.aloud .ayn button { font: inherit; font-weight: 600; min-height: 36px; min-width: 72px; padding: 4px 16px; cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); color: var(--fg); }
+.aloud .ayn .ayes { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.aloud .ayn button:disabled { opacity: .45; cursor: default; }
+/* The typed answer's row (index.html; Type opens it): one row under the bar, never redrawn with it. 16px: an iPhone does not zoom. */
+.aloud #aloud-typed { display: flex; padding-bottom: 8px; max-width: 720px; }
+.aloud .ab[aria-expanded="true"] { background: var(--surface-2); color: var(--accent); }      /* Type, while its row is open */
+.aloud #aloud-typed[hidden] { display: none; }
+.aloud #aloud-type { flex: 1; min-width: 0; font: inherit; font-size: 16px; min-height: 40px; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--fg); }
 .review .rvtop .aloud-go { border-color: var(--accent); color: var(--accent); white-space: nowrap; }
 .review .rvtop .aloud-slot { visibility: hidden; pointer-events: none; }      /* the start button's place while reading: nothing below moves */
 @keyframes aloud-pulse { 50% { opacity: .35; } }
@@ -1234,5 +1253,12 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   .aloud .abtns { gap: 0; margin-right: -8px; }
   .aloud .ab { width: 44px; height: 44px; padding: 0; justify-content: center; border: 0; background: none; font-size: 17px; }
   .aloud .ab .al { display: none; }
+  /* The page's own sentence takes a line of its own under the state line: beside four or five 44 px buttons it was a
+     column a word wide. The question comes after it. */
+  .aloud .abtns { margin-left: auto; }
+  .aloud .atext.anote { order: 1; flex: 1 0 100%; padding-top: 0; padding-bottom: 6px; }
+  .aloud .aask { order: 2; flex-direction: column; align-items: stretch; gap: 6px; padding-bottom: 8px; }
+  .aloud .ayn button { flex: 1; min-height: 44px; }
+  .aloud #aloud-type { min-height: 44px; }
   body.page-on .aloud { display: none; }
 }

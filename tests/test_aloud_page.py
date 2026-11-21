@@ -75,7 +75,11 @@ const fakeVad = { MicVAD: { new: async o => {
     pause: async () => { ops.push('pause'); const was = v.listening; v.listening = false; if (was && v.pending) { const a = v.pending; v.pending = null; o.onSpeechEnd(a); } },
     destroy: async () => { ops.push('destroy'); v.destroyed = true; v.listening = false; } };
   vads.push(v); return v; } } };
-const document = { hidden: false, activeElement: null, getElementById: id => id === 'aloud-audio' ? audio : id === 'aloud' || id === 'aloud-row' ? bar : null,
+// The typed row (index.html's #aloud-typed form and its #aloud-type box), outside #aloud-row: the bar never redraws it.
+const typedForm = { hidden: true };
+const typedBox = { id: 'aloud-type', value: '', focus() { document.activeElement = this; }, blur() { if (document.activeElement === this) document.activeElement = null; } };
+const draft = { aloudType: '' };
+const document = { hidden: false, activeElement: null, getElementById: id => id === 'aloud-audio' ? audio : id === 'aloud' || id === 'aloud-row' ? bar : id === 'aloud-typed' ? typedForm : id === 'aloud-type' ? typedBox : null,
   body: { classList: { toggle() {} } },
   createElement: tag => ({ tag, remove() {} }),
   head: { appendChild(el) { scripts.push(el.src); setImmediate(() => { if (scriptFail) el.onerror(); else { window.vad = fakeVad; el.onload(); } }); } } };
@@ -257,7 +261,8 @@ def test_the_hooks_sit_in_the_one_path():
     assert "document.addEventListener('pointerdown', () => { pressing = true; }, true);" not in JS
     assert re.search(r"document\.addEventListener\('keydown', e => \{ if \(ui\.tab === 'review'\) aloudPress\(e\); \}, true\);", JS)
     assert "rvSettles" not in _fn("aloudPress")
-    assert "aloud" not in _fn("typingNow")
+    # The session never makes typingNow() true; the typed box's text counts only while its row is shown (task 10).
+    assert "aloud" not in _fn("typingNow").replace("aloudTypedOpen() ? draft.aloudType : ''", "")
     assert "if (typingNow() || trayUnsent() || aloudOn())" in _fn("onReturn")
     rend = _fn("render")
     assert "aloudStop('left')" in rend and "aloudBar();" in rend and "aloudPause('page')" in rend
@@ -927,7 +932,8 @@ def test_the_hooks_are_still_the_two():
     outside = re.sub(r"\n  (?:async )?function aloud\w*\([^\n]*\n(?:    [^\n]*\n|\n)*?  \}", "", JS)
     assert outside.count("aloudPress(") == 2      # the capture-phase pointerdown and Review's keydown
     assert outside.count("aloudFront(") == 1 and "aloudFront(rp.drawn)" in outside      # wire()'s new item in front
-    assert "aloud" not in _fn("typingNow")
+    # The session never makes typingNow() true; the typed box's text counts only while its row is shown (task 10).
+    assert "aloud" not in _fn("typingNow").replace("aloudTypedOpen() ? draft.aloudType : ''", "")
     assert "aloud.turn" in _fn("followTick")      # no follow read while a turn's own answer is awaited
     press = _fn("aloudPress")
     assert "aloud.turn = 0" in press and "aloud.discard = true" in press and "aloud.question = null" in press
@@ -935,7 +941,7 @@ def test_the_hooks_are_still_the_two():
 
 def test_the_typed_box_waits_outside_the_redrawn_bar():
     assert '<div class="aloud" id="aloud" role="status" hidden><div id="aloud-row"></div><form id="aloud-typed" hidden>' in HTML
-    assert '<input id="aloud-type" autocomplete="off" enterkeyhint="send" placeholder="Type an answer: keep, done, later friday…" aria-label="Type an answer"></form></div>' in HTML
+    assert '<input id="aloud-type" autocomplete="off" enterkeyhint="send" maxlength="300" placeholder="Type an answer: keep, done, later friday…" aria-label="Type an answer"></form></div>' in HTML
     b = _fn("aloudBar")
     assert "getElementById('aloud-row')" in b and "row.innerHTML = html" in b
     assert "aloud-type" in _fn("aloudUtterance")      # an utterance while the typed box has focus is not sent
@@ -1176,3 +1182,262 @@ def test_the_detectors_script_is_loaded_only_by_the_microphones_open():
     callers = {n for n in names if n != "aloudVadScript" and "aloudVadScript(" in _fn(n)}
     assert callers == {"aloudMicOpen"}
     assert JS.count("aloudVadScript(") == 2      # its definition and the one call
+
+
+# ---------- Task 10: Yes / No, the typed box, Listen, Settings' switch ----------
+
+ASKED = """
+const asked = { seq: 3, ask: 'Mark it done? Its firm date is tomorrow.' };
+const turnWith = extra => body => Object.assign({ turn: { seq: body.seq, how: 'asked', what: 'risky', heard: 'done' }, reply: [{ id: 'q' + body.seq, part: 'reply', text: 'Mark it done?' }],
+  question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined }, extra || {});
+"""
+
+
+def test_a_question_shows_yes_and_no():
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter(); audio.onended(); await settle();
+const out = { state: aloud.state, bar: aloudBarHtml() };
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no', heard: null }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+const n = says().length;
+aloudAnswerTap(true); aloudAnswerTap(true);      // a second tap while the first is on its way sends nothing
+out.cleared = aloud.question; out.hearing = aloudBarHtml();
+await settle();
+out.posted = says().slice(n).map(b => ({ answer: b.answer, question: b.question, text: b.text, pcm: b.pcm }));
+out.after = aloud.state;
+aloud.question = asked; aloud.turn = 9; aloud.state = 'hearing'; out.disabled = aloudBarHtml(); aloud.turn = 0;
+console.log(JSON.stringify(out));""")
+    assert r["state"] == "asking"
+    assert "Mark it done? Its firm date is tomorrow." in r["bar"] and 'data-aloud="yes"' in r["bar"] and 'data-aloud="no"' in r["bar"]
+    assert ">Yes</button>" in r["bar"] and ">No</button>" in r["bar"]
+    assert r["cleared"] is None and 'data-aloud="yes"' not in r["hearing"]
+    assert r["posted"] == [{"answer": "yes", "question": 3}]
+    assert r["after"] == "listening"
+    assert r["disabled"].count(" disabled") >= 2 and 'data-aloud="yes"' in r["disabled"]
+    # The ask is escaped, kept whole in the title, and cut to three lines by CSS on a line of its own.
+    r = _run("""
+live(); aloud.question = { seq: 4, ask: 'Apply <three> & go?' }; aloud.state = 'waiting';
+console.log(JSON.stringify({ bar: aloudBarHtml() }));""")
+    assert "Apply &lt;three&gt; &amp; go?" in r["bar"] and "<three>" not in r["bar"] and 'title="Apply &lt;three&gt; &amp; go?"' in r["bar"]
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    assert "-webkit-line-clamp: 3" in css and ".aloud .aq" in css
+
+
+def test_yes_and_no_with_no_microphone_and_a_tap_while_the_question_is_read():
+    r = _run(LISTEN + ASKED + """
+aloud.info = { ready: true, listen: false }; rp.view = item('t:1'); rp.drawn = 't:1';
+await aloudStart(); await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+const out = { state0: aloud.state, mic: aloud.mic };
+// A typed apply: the server reads back and asks; the question's own clip is being read when No is tapped.
+sayAnswer = turnWith({ question: asked });
+draft.aloudType = 'apply'; await aloudTypedSend(); await settle();
+out.reading = { state: aloud.state, yes: aloudBarHtml().includes('data-aloud="yes"') };
+const p = audio.pauses;
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+aloudAnswerTap(false); await settle();
+out.no = { hushed: audio.pauses > p, posted: says().slice(-1)[0].answer, state: aloud.state, yes: aloudBarHtml().includes('data-aloud="yes"') };
+console.log(JSON.stringify(out));""")
+    assert r["state0"] == "waiting" and r["mic"] == ""
+    assert r["reading"] == {"state": "speaking", "yes": True}
+    assert r["no"] == {"hushed": True, "posted": "no", "state": "waiting", "yes": False}
+    # A press on the card while the question is being read lets it go: no Yes or No left for a question the server dropped.
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: asked });
+await utter();
+const out = { reading: aloud.state, yes: aloudBarHtml().includes('data-aloud="yes"') };
+aloudPress({ type: 'pointerdown', target: node(['button', '.card']) }); await settle();
+out.after = { state: aloud.state, question: aloud.question, yes: aloudBarHtml().includes('data-aloud="yes"') };
+console.log(JSON.stringify(out));""")
+    assert r == {"reading": "speaking", "yes": True, "after": {"state": "listening", "question": None, "yes": False}}
+
+
+def test_the_typed_box_survives_redraws():
+    r = _run("""
+const out = { html: [] };
+live();
+for (const st of ['speaking', 'waiting', 'listening', 'hearing', 'asking', 'paused', 'starting']) { aloud.state = st; aloud.question = st === 'asking' ? { seq: 1, ask: 'Sure?' } : null; out.html.push(aloudBarHtml()); }
+aloud.state = 'listening'; aloud.question = null;
+aloudType(true);
+out.opened = { hidden: typedForm.hidden, focus: document.activeElement === typedBox };
+typedBox.value = 'later fri'; draft.aloudType = 'later fri'; typedBox.selectionStart = 5;
+aloud.state = 'asking'; aloudBar(); aloud.state = 'hearing'; aloudBar(); render();
+out.kept = { value: typedBox.value, focus: document.activeElement === typedBox, caret: typedBox.selectionStart, hidden: typedForm.hidden, draft: draft.aloudType };
+// Something did rebuild the box: its text comes back from draft.
+typedBox.value = ''; document.activeElement = null; aloudBar(); out.restored = typedBox.value;
+console.log(JSON.stringify(out));""")
+    for h in r["html"]:
+        assert "aloud-type" not in h and "<input" not in h and "<form" not in h
+    assert any('data-aloud="type"' in h for h in r["html"])
+    assert r["opened"] == {"hidden": False, "focus": True}
+    assert r["kept"] == {"value": "later fri", "focus": True, "caret": 5, "hidden": False, "draft": "later fri"}
+    assert r["restored"] == "later fri"
+    # A text box of the page's: in DRAFT_BOXES, with its draft entry, counted by typingNow only while its row is shown.
+    assert "'aloud-type'" in re.search(r"\n  const DRAFT_BOXES = \[.*\];", JS).group(0)
+    assert "aloudType: ''" in re.search(r"\n  const draft = \{.*?\};", JS, re.S).group(0)
+    m = re.search(r"\n  const DRAFT_BOXES = .*", JS).group(0)
+    real = _fn("typingNow").replace("function typingNow(", "function realTypingNow(")      # the harness's typingNow is a stub
+    r = _run(m + "\n" + _fn("isDraftBox") + "\n" + real + "\n" + """
+const drawn = () => false, rvNoteNow = () => '', edTyped = () => false; const chat = { busy: false };
+ui.remOpen = null; ui.dueOpen = null; ui.findOpen = false;
+Object.assign(draft, { cmd: '', ask: '', pick: '', outcome: '', askToday: '', askSearch: '', askSg: '', newLine: '', newName: '', askTask: '', findQ: '', picks: {}, edit: {}, step: {} });
+const out = { box: isDraftBox('aloud-type') };
+live(); draft.aloudType = 'later fri';
+aloud.typeOpen = true; aloudBar(); out.shown = realTypingNow();
+aloud.typeOpen = false; aloudBar(); out.hidden = realTypingNow();
+aloud.typeOpen = true; aloudEnd(); aloudBar(); out.ended = { typing: realTypingNow(), text: draft.aloudType };
+console.log(JSON.stringify(out));""")
+    assert r == {"box": True, "shown": True, "hidden": False, "ended": {"typing": False, "text": "later fri"}}
+
+
+def test_a_typed_line_is_sent_and_kept_on_a_failure():
+    r = _run(LISTEN + """
+await listening('t:1');
+const out = {};
+const fail = status => body => { const e = new Error(String(status)); e.status = status; e.detail = 'The listening model did not answer.'; throw e; };
+aloudType(true); typedBox.value = draft.aloudType = '  later fri ';
+sayAnswer = fail(503);
+await aloudTypedSend(); await settle();
+out.posted = says().slice(-1)[0];
+out.failed = { text: draft.aloudType, box: typedBox.value, state: aloud.state };
+sayAnswer = fail(500); await aloudTypedSend(); await settle(); out.f500 = draft.aloudType;
+sayAnswer = body => { const e = new Error('Failed to fetch'); e.network = true; throw e; }; await aloudTypedSend(); await settle(); out.net = draft.aloudType;
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'later', heard: 'later fri' }, reply: [{ id: 'k' + body.seq, part: 'reply', text: 'Later, on Friday.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+await aloudTypedSend(); await settle();
+out.ok = { text: draft.aloudType, box: typedBox.value, says: says().length };
+await aloudTypedSend(); out.empty = says().length;      // nothing to send
+console.log(JSON.stringify(out));""")
+    p = r["posted"]
+    assert p["text"] == "later fri" and p["front"] == "t:1" and p["session_id"] == 7 and "pcm" not in p and "answer" not in p
+    assert r["failed"] == {"text": "  later fri ", "box": "  later fri ", "state": "listening"}
+    assert r["f500"] == r["net"] == "  later fri "
+    assert r["ok"] == {"text": "", "box": "", "says": 4} and r["empty"] == 4
+    # The 25-second bound: the line stays.
+    r = _run(LISTEN + DEFER + """
+await listening('t:1');
+ALOUD_EAR.sayTimeoutMs = 50;
+answer = (path, body) => path === '/api/aloud/say' ? later(path) : routes(path, body);
+draft.aloudType = 'keep';
+const p = aloudTypedSend(); await sleep(120);
+pending['/api/aloud/say'][0]({ turn: { seq: 1, how: 'matched' }, reply: [], question: null }); await p; await settle();
+console.log(JSON.stringify({ text: draft.aloudType, note: aloud.note }));""")
+    assert r == {"text": "keep", "note": "Could not hear that: no answer from Factotum."}
+
+
+def test_a_typed_line_hushes_the_reading_first_and_works_with_no_microphone():
+    r = _run(LISTEN + """
+aloud.info = { ready: true, listen: false }; rp.view = item('t:1'); rp.drawn = 't:1';
+await aloudStart(); await settle();
+audio.onended(); await settle();      // the item's first own clip heard: a cut counts it read out
+const out = { state: aloud.state, mic: aloud.mic };
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'keep', heard: 'keep' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
+draft.aloudType = 'keep';
+const p = audio.pauses, sent = aloudTypedSend();
+out.cut = { hushed: audio.pauses > p, said: said().map(c => c.body.key), state: aloud.state };
+await sent; await settle();
+out.sent = says().map(b => b.text); out.after = aloud.state;
+// Paused: nothing is sent, the text stays, and the bar says why.
+aloudPause('pause'); draft.aloudType = 'done';
+await aloudTypedSend();
+out.paused = { says: says().length, text: draft.aloudType, bar: aloudBarHtml() };
+console.log(JSON.stringify(out));""")
+    assert r["state"] == "speaking" and r["mic"] == ""
+    assert r["cut"] == {"hushed": True, "said": ["t:1"], "state": "hearing"}
+    assert r["sent"] == ["keep"] and r["after"] == "waiting"
+    assert r["paused"]["says"] == 1 and r["paused"]["text"] == "done"
+    assert "Paused: tap Resume, then send your answer." in r["paused"]["bar"]
+
+
+def test_while_the_typed_box_has_focus_nothing_heard_is_sent():
+    r = _run(LISTEN + """
+await listening('t:1');
+const out = { before: vads[0].listening };
+typedBox.focus(); aloudTypeFocus(); await settle();
+out.focused = { listening: vads[0].listening, state: aloud.state };
+aloudListen(true); await sleep(20);
+out.relisten = vads[0].listening;      // a listen while the box has focus starts nothing
+vadOpts.onSpeechStart(); vadOpts.onSpeechEnd(new Float32Array([0.1])); await settle();
+out.says = says().length;
+typedBox.blur(); aloudTypeBlur(); await sleep(20);
+out.blurred = { listening: vads[0].listening, state: aloud.state };
+console.log(JSON.stringify(out));""")
+    assert r == {"before": True, "focused": {"listening": False, "state": "listening"}, "relisten": False, "says": 0,
+                 "blurred": {"listening": True, "state": "listening"}}
+
+
+def test_listen_cuts_the_reading_or_ends_the_utterance():
+    r = _run(LISTEN + """
+await listening('t:1');
+const out = { listening: aloudBarHtml().includes('data-aloud="mic"') };
+rp.view = item('t:2'); rp.drawn = 't:2'; aloudFront('t:2'); await settle();
+out.speaking = { state: aloud.state, mic: aloudBarHtml().includes('data-aloud="mic"') };
+const p = audio.pauses;
+aloudMicPress(); await sleep(ALOUD_EAR.echoTailMs + 40);
+out.cut = { hushed: audio.pauses > p, said: said().map(c => c.body.key), state: aloud.state, ears: vads[0].listening };
+vadOpts.onSpeechStart(); vads[0].pending = new Float32Array([0.2, -0.2]);
+aloudMicPress(); await settle();
+out.ended = says().length;
+console.log(JSON.stringify(out));""")
+    assert r["listening"] is True and r["speaking"] == {"state": "speaking", "mic": True}
+    assert r["cut"] == {"hushed": True, "said": ["t:1", "t:2"], "state": "listening", "ears": True}
+    assert r["ended"] == 1
+    r = _run("""
+live(); const out = {};
+for (const st of ['speaking', 'waiting', 'listening']) { aloud.state = st; out[st] = aloudBarHtml().includes('data-aloud="mic"'); }
+console.log(JSON.stringify(out));""")
+    assert r == {"speaking": False, "waiting": False, "listening": False}      # no microphone open: no Listen
+
+
+def test_the_typed_row_and_the_question_on_a_phone():
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    assert re.search(r"\.aloud #aloud-typed\[hidden\] \{ display: none; \}", css)
+    assert "font-size: 16px" in css[css.index(".aloud #aloud-type"):]      # no zoom on an iPhone
+    # One cap for a typed line: the box's maxlength, the page's trim and the server's refusal.
+    assert f"const ALOUD_TYPED_CAP = {api.SAY_TEXT_CAP};" in JS and f'maxlength="{api.SAY_TEXT_CAP}"' in HTML
+    # The typed box joins the phone's kb-open rule (the bottom bars hide), and is never scrolled into view (the bar is sticky).
+    assert "#panel, #sheet, #aloud" in JS
+    fi = JS[JS.index("document.addEventListener('focusin'"):]
+    fi = fi[:fi.index("});")]
+    assert "closest('#aloud')" in fi and fi.index("kb-open") < fi.index("closest('#aloud')")
+    # The form never submits the page; Escape closes the row; focus and blur reach the controller.
+    for s in ("addEventListener('submit'", "aloudTypedSend()", "aloudTypeFocus", "aloudTypeBlur", "draft.aloudType = "):
+        assert s in JS, s
+
+
+def test_settings_has_the_listen_switch():
+    s = _fn("renderSettings")
+    assert ("f('review.aloud.listen', 'Listen for answers', 'While Review aloud is on, the app listens between its sentences and takes short "
+            "answers (keep, done, later Friday, next, undo, apply). Off: it only reads; you answer by tapping or typing.', bool('review.aloud.listen')") in s
+    assert s.index("f('review.aloud.enabled'") < s.index("f('review.aloud.listen'") < s.index("f('speech.voice'")
+    assert 'id="aloud-listen-why"' in s and 'id="aloud-listen-error"' in s
+    assert "snap.has('review.aloud.listen')" in _fn("saveSettings")
+    d = _fn("aloudSettingsDrawn")
+    assert "aloud-listen-why" in d and "aloud-listen-error" in d
+    r = _run("""
+const out = {};
+aloud.info = { enabled: true, why: null, listen: false, listen_why: 'The listening model is not installed <here>.', ear_error: null };
+out.on = [aloudListenWhy(true), aloudListenError(true)];
+out.off = [aloudListenWhy(false), aloudListenError(false)];
+aloud.info = { enabled: false, why: 'Review aloud is off.', listen: false, listen_why: 'Review aloud is off.', ear_error: 'x' };
+out.aloudOff = [aloudListenWhy(true), aloudListenError(true)];
+aloud.info = { enabled: true, why: 'Speech is not installed.', listen: false, listen_why: 'Speech is not installed.', ear_error: null };
+out.same = aloudListenWhy(true);
+aloud.info = { enabled: true, why: null, listen: true, listen_why: null, ear_error: 'The listening model stopped.' };
+out.err = aloudListenError(true);
+console.log(JSON.stringify(out));""")
+    assert r["on"] == ["The listening model is not installed <here>.", ""] and r["off"] == ["", ""]
+    assert r["aloudOff"] == ["", ""] and r["same"] == ""      # not said twice: the switch above says it
+    assert r["err"] == "Listening failed last time: The listening model stopped."
+
+
+def test_an_apply_by_yes_offers_its_undo_as_the_pages_own():
+    r = _run(LISTEN + ASKED + """
+await listening('t:1');
+sayAnswer = turnWith({ question: { seq: 5, ask: 'Apply one decision: one kept?' } });
+await utter(); audio.onended(); await settle();
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'yes' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: { batch_id: 77 }, tray: { rev: 3, entries: [] }, pass: null });
+aloudAnswerTap(true); await settle();
+console.log(JSON.stringify({ posted: says().slice(-1)[0].answer, lastBatch, applies: spokenApplies.length, toasts }));""")
+    assert r == {"posted": "yes", "lastBatch": 77, "applies": 1, "toasts": ["Applied"]}

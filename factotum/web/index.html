@@ -36,8 +36,8 @@
     <div class="remind" id="remind"></div>
   </header>
   <!-- Review aloud (app.js aloudBar): one line under the header, outside #panel so render() never rebuilds it; the bar redraws only #aloud-row,
-       so the typed answer's box beside it (task 10 wires it) keeps what is typed; the one <audio> every clip plays on. -->
-  <div class="aloud" id="aloud" role="status" hidden><div id="aloud-row"></div><form id="aloud-typed" hidden><input id="aloud-type" autocomplete="off" enterkeyhint="send" placeholder="Type an answer: keep, done, later friday…" aria-label="Type an answer"></form></div><audio id="aloud-audio" preload="none"></audio>
+       so the typed answer's row under it (Type opens it; its text lives in draft.aloudType) keeps what is typed and its caret; the one <audio> every clip plays on. -->
+  <div class="aloud" id="aloud" role="status" hidden><div id="aloud-row"></div><form id="aloud-typed" hidden><input id="aloud-type" autocomplete="off" enterkeyhint="send" maxlength="300" placeholder="Type an answer: keep, done, later friday…" aria-label="Type an answer"></form></div><audio id="aloud-audio" preload="none"></audio>
   <main>
     <aside class="rail collapsed" id="rail"></aside>
     <div class="panel" id="panel"><div class="empty">Loading…</div></div>
