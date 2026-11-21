@@ -393,7 +393,7 @@ def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, wh
 def open_claude(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str) -> None:
     """A Claude turn opens: inside a write the caller began and guarded. `claude_seq`, `claude_presses` and `claude_front` are
     set and `claude_asked` is cleared (whatever the last reply asked is over). No commit."""
-    w.execute("UPDATE aloud_sessions SET claude_seq = ?, claude_presses = ?, claude_front = ?, claude_asked = NULL WHERE id = ?",
+    w.execute("UPDATE aloud_sessions SET claude_seq = ?, claude_presses = ?, claude_front = ?, claude_asked = NULL WHERE id = ? AND ended_at IS NULL",
               (seq, presses, front, session_id))
 
 
@@ -422,20 +422,45 @@ def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool
     guard(w, session_id, t["seq"], t["presses"], t["front"] if front_bound else None, seen_front=seen_front)
 
 
+ASK_KINDS = ("decide", "apply", "heard", "day")           # the kinds `turns.take` answers (turns.KINDS; a test holds the two equal)
+
+
+def _ask_problem(question) -> str | None:
+    """Why `turns.take` could not answer `question`, as a short reason, or None. The shape `turns._valid_question` requires,
+    less the seq (`ask` fills it): turns imports this module, so the check is kept here and a test compares the two."""
+    if not isinstance(question, dict) or question.get("kind") not in ASK_KINDS:
+        return "an unknown kind"
+    kind = question["kind"]
+    if kind in ("decide", "apply") and not (isinstance(question.get("token"), str) and question["token"]):
+        return "no token"
+    if kind == "decide" and not (isinstance(question.get("args"), dict) and isinstance(question["args"].get("ref"), str)):
+        return "no ref in args"
+    if kind == "heard":
+        from . import turns                                   # a call-time import: turns imports this module
+        if turns._match_of(question.get("match")) is None:
+            return "no match"
+    if kind == "day" and not (isinstance(question.get("ask"), str) and isinstance(question.get("front"), str)):
+        return "no ask or front"
+    return None
+
+
 def ask(w: sqlite3.Connection, session_id: int, seq: int, question: dict) -> None:
-    """Inside a guarded write: the session's pending question is `question` with `seq` and `at` filled in. Writes only;
-    no begin, commit or rollback."""
+    """Inside a guarded write: the session's pending question is `question` with `seq` and `at` filled in. ValueError, with
+    nothing written, when no yes could answer it (`_ask_problem`). Writes only; no begin, commit or rollback."""
+    bad = _ask_problem(question)
+    if bad:
+        raise ValueError(f"a question no answer could take: {bad}")
     q = dict(question)
     q["seq"] = seq
     q["at"] = now_iso()
-    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), session_id))
+    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ? AND ended_at IS NULL", (json.dumps(q), session_id))
 
 
 def mark_asked(w: sqlite3.Connection, session_id: int, front: str | None) -> None:
     """Claude's own reply ended on a question about `front` (an item key, never text), or None for no question. Begins its
     own write; the caller commits."""
     begin_write(w)
-    w.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ?", (front, session_id))
+    w.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ? AND ended_at IS NULL", (front, session_id))
 
 
 def asked_on(conn: sqlite3.Connection, session_id: int) -> str | None:

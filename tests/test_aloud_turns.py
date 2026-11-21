@@ -980,3 +980,26 @@ def test_the_echo_compares_the_tails_end():
     tail = "x" * 240 + " Keep, later, or drop?"
     assert len(tail) > T.TAIL_CAP
     assert T._echoed("drop", 300, tail) is True
+
+
+def test_a_risky_question_stored_with_session_ask_is_answered_by_a_yes(tmp_path, cfg):
+    """The question as the review tools ask it (token row really written), kept by `session.ask`, then taken by `turns.take`."""
+    a = _risky_world(tmp_path, cfg)
+    seq, presses, front = a.open()
+    assert front == "t:6"
+    ctx = T.context(a.db, cfg, guard=lambda w: None, today=D)
+    try:
+        res = RM.guarded(RM.decide)(ctx, {"ref": "t:6", "decision": "done"})
+    finally:
+        ctx.conn.close()
+    assert res["status"] == "confirm" and res["confirm"] and a.setting(S.CONFIRM_KEY)["token"] == res["confirm"]
+    w = a.conn()
+    try:
+        begin_write(w)
+        S.ask(w, a.sid, seq, {"kind": "decide", "args": {"ref": "t:6", "decision": "done"}, "token": res["confirm"], "ask": res["ask"], "front": front})
+        w.commit()
+    finally:
+        w.close()
+    assert a.question()["seq"] == seq and a.entries() == []
+    yes = a.turn(text="yes", showing=seq)
+    assert yes["how"] == "answered" and decisions(a) == {6: "done"} and a.question() is None

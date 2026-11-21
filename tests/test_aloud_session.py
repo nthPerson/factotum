@@ -993,7 +993,7 @@ def test_ask_stores_a_question_the_next_turn_names(conn):
     _open(conn, sid, 5)
     _open_claude(conn, sid, 5)
     begin_write(conn)
-    S.ask(conn, sid, 5, {"kind": "decide", "front": "t:1", "args": {"option": "done"}, "token": "tok", "ask": "Done?"})
+    S.ask(conn, sid, 5, {"kind": "decide", "front": "t:1", "args": {"ref": "t:1", "decision": "done"}, "token": "tok", "ask": "Done?"})
     conn.commit()
     q = S.question(conn, sid)
     assert q["seq"] == 5 and q["at"] and q["ask"] == "Done?"
@@ -1052,3 +1052,40 @@ def test_a_fresh_database_has_the_columns(conn):
     assert {"claude_seq", "claude_presses", "claude_front", "claude_asked"} <= have
     assert {"via"} <= {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}
     assert S.SAID_CAP == 600
+
+
+def test_ask_refuses_a_question_no_yes_could_answer(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    good = {"kind": "decide", "front": "t:1", "args": {"ref": "t:1"}, "token": "tok", "ask": "Done?"}
+    for bad in ({**good, "args": {"decision": "done"}}, {**good, "token": ""}, {k: v for k, v in good.items() if k != "token"},
+                {**good, "kind": "shout"}, {**good, "kind": "day", "ask": None}, {**good, "kind": "heard", "match": {}}, "x"):
+        begin_write(conn)
+        with pytest.raises(ValueError):
+            S.ask(conn, sid, 1, bad)
+        conn.rollback()
+        assert S.question(conn, sid) is None and _row(conn, sid)["question_json"] is None
+
+
+def test_the_asks_check_agrees_with_the_turns_check(conn):
+    from factotum.aloud import turns as T
+    assert S.ASK_KINDS == T.KINDS
+    good = {"kind": "decide", "front": "t:1", "args": {"ref": "t:1"}, "token": "tok", "ask": "Done?", "seq": 1}
+    samples = [good, {**good, "token": ""}, {**good, "args": {}}, {**good, "kind": "apply", "token": "t"}, {**good, "kind": "apply", "token": None},
+               {**good, "kind": "day", "token": None}, {**good, "kind": "day", "front": None}, {**good, "kind": "heard", "match": {"kind": "keep"}},
+               {**good, "kind": "heard", "match": {"kind": "nonsense"}}, {**good, "kind": "nope"}, {**good, "args": []}]
+    for q in samples:
+        assert (S._ask_problem(q) is None) == (T._valid_question(q) is not None), q
+
+
+def test_a_write_after_the_session_ended_changes_nothing(conn):
+    sid = _live(conn)
+    _open(conn, sid, 1)
+    begin_write(conn)
+    S.stop(conn, sid, "stopped")
+    S.open_claude(conn, sid, 1, 0, "t:1")
+    S.mark_asked(conn, sid, "t:1")
+    S.ask(conn, sid, 1, {"kind": "decide", "front": "t:1", "args": {"ref": "t:1"}, "token": "tok", "ask": "Done?"})
+    conn.commit()
+    r = _row(conn, sid)
+    assert r["claude_seq"] is None and r["claude_front"] is None and r["claude_asked"] is None and r["question_json"] is None
