@@ -13,7 +13,7 @@ import time
 import pytest
 
 from aloud_fakes import FakeClaude, FakeClips
-from test_aloud_turns import BY, D, Aloud, _reviews_day, world  # noqa: F401 — the autouse fixture by name
+from test_aloud_turns import BY, D, Aloud, _reviews_day, decisions, world  # noqa: F401 — the autouse fixture by name
 
 from factotum import config as C, dates, mcp_server as M, review_mcp as RM, review_pass as P
 from factotum.aloud import assistant as A, clips as clipmod, session as S, turns as T
@@ -679,7 +679,10 @@ REPORTS_TIER = {"The task is now three days late.": None, "Set aside an hour?": 
 CLAIMS = {"Kept it.": 1, "Dropped it.": 1, "Dropped it for you.": 1, "Snoozed to Friday.": 2, "Pinned.": 1, "Undone.": 1, "I took it back.": 1,
           "It is done.": 2, "It is marked done.": 2, "It is set for Friday.": 2, "Your reminder is set for Friday.": 2, "Reminder added.": 2,
           "That one is done now.": 2, "Done.": 1, "Kept.": 1, "Dropped.": 1, "Reopened.": 1, "Snoozed.": 1, "I've moved it to Friday.": 1,
-          "I just marked it done.": 1, "I went ahead and moved it.": 1, "I now noted that.": 1, "I took that back.": 1, "I undid it.": 1}
+          "I just marked it done.": 1, "I went ahead and moved it.": 1, "I now noted that.": 1, "I took that back.": 1, "I undid it.": 1,
+          "I've gone ahead and moved it.": 1, "I have gone ahead and marked it done.": 1, "I've taken it back.": 1, "I have taken that back.": 1,
+          "I take it back.": 1, "The reminder is now set.": 2, "It has already been moved.": 2, "It was just marked done.": 2,
+          "The note is also added.": 2}
 PLAIN = ["Her mail asks for Friday.", "It is due Friday.", "The note says the venue changed.", "She has been waiting since Monday.",
          "Donna wrote back.", "Settle it with her first."]
 
@@ -752,10 +755,7 @@ def test_with_something_staged_there_is_no_correction(a, world_of, tmp_path):
     assert texts(r)[:2] == ["I've moved it.", "Staged: due Friday, November twentieth."] and A.SAID["nothing_staged"] not in texts(r)
 
 
-def test_an_undo_by_the_assistant_is_said_by_the_server(a, world_of, tmp_path):
-    """Found while checking the 28 listings against the server (fix round 2, point 2): an undo stages nothing and deletes rows,
-    so the read-back never said it and a claim beside it was corrected with "Nothing was staged.": the tool's own sentence is
-    said in the server's part, and the turn counts as one that changed the tray."""
+def _undo_steps(a, tmp_path, said):
     from factotum import review_decide
     front = a.front()
     c = a.conn()
@@ -763,15 +763,40 @@ def test_an_undo_by_the_assistant_is_said_by_the_server(a, world_of, tmp_path):
     c.commit()
     c.close()
     assert a.front() == front
-    said = {}
 
     def undo():
         text, err = mcp_call(a, tmp_path, "review_undo", {"ref": front})
         said["say"] = json.loads(text)["say"] if not err else text
         return text, err
-    w, r, _ = _turn_texts(world_of, ["I took it back."], steps_before=[{"tool": "review_undo", "input": {"ref": front}, "run": undo}])
+    return front, [{"tool": "review_undo", "input": {"ref": front}, "run": undo}]
+
+
+def test_an_undo_by_the_assistant_is_said_by_the_server(a, world_of, tmp_path):
+    """Fix round 2: an undo stages nothing and deletes rows, so the read-back never said it: the tool's own sentence is said in
+    the server's part. Fix round 3 (item 1): an undo is not a staged change for the claim tiers, so the model's "I took it
+    back." is a tier-1 claim with nothing staged: dropped, and "Nothing was staged." follows the server's own sentence."""
+    said = {}
+    front, steps = _undo_steps(a, tmp_path, said)
+    w, r, _ = _turn_texts(world_of, ["I took it back."], steps_before=steps)
     assert said["say"].startswith("Taken back") and a.entries() == []
-    assert texts(r)[:2] == ["I took it back.", RM.speakable(said["say"])] and A.SAID["nothing_staged"] not in texts(r)
+    assert texts(r) == [RM.speakable(said["say"]), A.SAID["nothing_staged"], question_of(a, front)]
+
+
+def test_an_undo_alone_is_said_with_no_correction(a, world_of, tmp_path):
+    said = {}
+    front, steps = _undo_steps(a, tmp_path, said)
+    w, r, _ = _turn_texts(world_of, [], steps_before=steps)
+    assert texts(r) == [RM.speakable(said["say"]), question_of(a, front)]
+
+
+def test_the_reviewers_undo_then_a_refused_edit_then_a_claim(a, world_of, tmp_path):
+    """The re-review's sequence (fix round 3, item 1): undo, a review_edit the server refuses, then "I've moved it to Friday."."""
+    said = {}
+    front, steps = _undo_steps(a, tmp_path, said)
+    steps.append({"tool": "review_edit", "run": lambda: mcp_call(a, tmp_path, "review_edit", {"ref": "t:999", "changes": {"due": "friday"}})})
+    w, r, _ = _turn_texts(world_of, ["I've moved it to Friday."], steps_before=steps)
+    assert w.fake.tool_results[-1][2] is True                                  # the edit was refused
+    assert texts(r) == [RM.speakable(said["say"]), A.SAID["nothing_staged"], question_of(a, front)]
 
 
 @pytest.mark.parametrize("s, want", [
@@ -879,3 +904,92 @@ def test_a_status_read_out_by_the_model_is_not_corrected(a, world_of):
                    {"delta": "One decision staged: kept."}, {"result": {}}]])
     r, _, _ = w.say("what have I staged so far")
     assert texts(r)[0] == "One decision staged: kept." and A.SAID["nothing_staged"] not in texts(r)
+
+
+
+# --- fix round 3 -----------------------------------------------------------------------------------------------------
+
+def _status(say):
+    return {"tool": "review_status", "run": lambda: (json.dumps({"say": say, "running": True}), False)}
+
+
+@pytest.mark.parametrize("model, corrected", [
+    ("One decision staged: kept.", False),           # exactly the status's own sentence: no correction
+    ("one decision staged: kept", False),            # the same after the same cleaning, any case, no final stop
+    ("One decision staged: done.", True),            # a wrong status: corrected
+    ("Marked done.", True),                          # any other claim after a status call: corrected
+])
+def test_only_the_status_sentence_itself_is_exempt(a, world_of, model, corrected):
+    w = world_of([[_status("One decision staged: kept."), {"delta": model}, {"result": {}}]])
+    r, _, _ = w.say("what have I staged so far")
+    assert (A.SAID["nothing_staged"] in texts(r)) is corrected, texts(r)
+
+
+def test_a_status_call_that_failed_exempts_nothing(a, world_of):
+    w = world_of([[{"tool": "review_status", "run": lambda: ("One decision staged: kept.", True)}, {"delta": "One decision staged: kept."},
+                   {"result": {}}]])
+    r, _, _ = w.say("what have I staged so far")
+    assert A.SAID["nothing_staged"] in texts(r)
+
+
+def test_a_claim_after_asking_is_not_corrected(a, world_of):
+    """Item 5: the model's words after `asking` go to the card only; a claim among them never heard brings no correction."""
+    state = {}
+
+    def asking():
+        _ask_about(a, state["seq"], state["front"])
+        return json.dumps({"status": "asking", "say": M.ASSISTANT_SAID["asking"]}), False
+    w = world_of([[{"tool": "review_decide", "run": asking}, {"delta": "It is marked done. I've marked it done."}, {"result": {}}]])
+    seq, presses, front = w.open()
+    state.update(seq=seq, front=front)
+    r = w.asst.begin(session_id=a.sid, seq=seq, front=front, presses=presses, words="mark it done", by="typed", today=D)
+    done(r)
+    assert texts(r) == ["Mark Plain task one done?"]
+
+
+def test_a_claim_past_the_limit_is_not_corrected(a, world_of):
+    four = ["Her mail asks for Friday.", "It is due Friday.", "She has been waiting since Monday.", "It is marked done."]
+    w, r, _ = _turn_texts(world_of, four)
+    assert texts(r)[:4] == four[:3] + [A.SAID["more_on_card"]] and A.SAID["nothing_staged"] not in texts(r)
+
+
+def _changed():
+    return {"tool": "review_decide", "run": lambda: (json.dumps({"status": "changed", "say": "That changed meanwhile."}), False)}
+
+
+def test_a_reread_after_changed_is_recorded_so_the_next_rec_stages(a, world_of, tmp_path):
+    """Item 2: the re-read after `changed` is recorded as read for the driver aloud, as the page's /said is, so the next `rec`
+    through the assistant stages (before, it answered asking or changed again, and nothing was ever staged)."""
+    front = a.front()
+    assert front not in a.said_by()
+    w = world_of([[_changed(), {"result": {}}],
+                  [{"tool": "review_decide", "run": lambda: mcp_call(a, tmp_path, "review_decide", {"ref": front, "decision": "rec"})}, {"result": {}}]])
+    w.say("keep it please", by="voice")                     # a spoken sentence never counts the item as read by itself
+    assert front in a.said_by()
+    w.say("yes keep it", by="voice")
+    text, err = w.fake.tool_results[-1][1:]
+    assert not err and json.loads(text)["status"] == "staged" and decisions(a) == {int(front[2:]): "keep"}
+
+
+def test_a_passed_turn_records_no_reread(a, world_of):
+    def press():
+        c = a.conn()
+        begin_write(c)
+        S.pressed(c)
+        c.commit()
+        c.close()
+    front = a.front()
+    w = world_of([[_changed(), {"call": press}, {"result": {}}]])
+    r, _, _ = w.say("keep it please", by="voice")
+    assert r.passed and front not in a.said_by()
+
+
+def test_after_changed_the_item_is_read_again_even_after_a_question(a, world_of):
+    w = world_of([[_changed(), {"delta": "Shall I keep it?"}, {"result": {}}]])
+    r, _, front = w.say("keep it please")
+    c = a.conn()
+    try:
+        parts = [t for _, t in clipmod.parts(P.entry(c, a.cfg, D, front))]
+    finally:
+        c.close()
+    assert texts(r) == ["Shall I keep it?"] + parts

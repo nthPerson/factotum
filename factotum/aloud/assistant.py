@@ -67,12 +67,13 @@ UNAVAILABLE = {"missing": "why_missing", "signed_out": "why_signed_out"}    # ru
 # read-back says what happened). A sentence that ends with a question mark is never a claim.
 _P = r"(?:marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|staged|kept|dropped|snoozed|pinned|reopened|done)"
 BARE_RE = re.compile(r"^\W*(?:done|kept|dropped|pinned|undone|snoozed|reopened)(?:\s+(?:it(?:\s+for\s+you)?|that))?\W*$", re.I)
-CLAIM_RE = re.compile(r"\bI(?:'ve|\s+have)?(?:\s+(?:just|now|went\s+ahead\s+and))*\s+(?:staged|changed|moved|set|updated|marked|added|renamed|put|"
-                      r"dropped|kept|noted|pinned|snoozed|scheduled|rescheduled|filed|saved|reopened|undid|took\s+(?:it|that)\s+back)\b")
+CLAIM_RE = re.compile(r"\bI(?:'ve|\s+have)?(?:\s+(?:just|now|went\s+ahead\s+and|gone\s+ahead\s+and))*\s+(?:staged|changed|moved|set|updated|marked|"
+                      r"added|renamed|put|dropped|kept|noted|pinned|snoozed|scheduled|rescheduled|filed|saved|reopened|undid|"
+                      r"(?:took|taken|take)\s+(?:it|that)\s+back)\b")
 TIER2 = (re.compile(r"^\W*(?:done|marked|moved|updated|changed|set|added|saved|noted|scheduled|rescheduled|renamed|filed|kept|dropped|snoozed|"
                     r"pinned|reopened|undone)\b", re.I),
-         re.compile(r"(?:\b(?:has|have|had)|'s|'ve|'d)\s+been\s+" + _P + r"\b", re.I),
-         re.compile(r"(?:\b(?:is|are|was|were)|'s|'re)\s+" + _P + r"\b", re.I),
+         re.compile(r"(?:\b(?:has|have|had)|'s|'ve|'d)\s+(?:(?:now|already|just|also)\s+)?been\s+" + _P + r"\b", re.I),
+         re.compile(r"(?:\b(?:is|are|was|were)|'s|'re)\s+(?:(?:now|already|just|also)\s+)?" + _P + r"\b", re.I),
          re.compile(r"^\W*(?:\S+\s+){0,3}" + _P + r"\W*$", re.I),          # "Reminder added.": a short sentence ending in one
          re.compile(r"\b(?:went ahead|taken care of|all set|live now|in place)\b", re.I))
 APPLIED_RE = re.compile(r"\bapplied\b", re.I)
@@ -121,6 +122,11 @@ def claim_tier(s: str, staged: bool) -> int | None:
     if any(r.search(plain) for r in TIER2):
         return 2
     return None
+
+
+def _same(s: str) -> str:
+    """A sentence as two are compared: one space, any case, no final full stop."""
+    return " ".join(str(s or "").split()).casefold().rstrip(".").strip()
 
 
 def _dropped_why(s: str, staged: bool) -> str | None:
@@ -334,7 +340,8 @@ class _Turn:
         self.stale_q: dict | None = None    # a question this turn asked about an item no longer in front: cleared, never said
         self.killed: str | None = None      # why this turn's process was killed under it: dropped | ended | replaced | no start
         self.item_others = False            # the item in the message carries others' words: a reply about it may quote them
-        self.status_read = False            # review_status answered this turn: no "Nothing was staged." after its words
+        self.status_says: set[str] = set()  # review_status's sentences this turn, as `_same` gives them: said by the model, no claim
+        self.reread: dict | None = None     # {key, entry, texts}: the item read again after `changed`
         self.changed = False                # review_decide answered `changed`: the item is read again, not only its question
         self.undone: list[str] = []         # what review_undo said it took back: said by the server (an undo deletes rows, so no read-back)
         self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
@@ -662,13 +669,15 @@ class Assistant:
             t.staged = True
         if status == "asking":
             t.asking = True
-        if t.tools and t.tools[-1]["name"] == "review_status" and not ev.get("is_error"):
-            t.status_read = True                                 # what is staged was read: a sentence saying it is the status, not a claim
+        if t.tools and t.tools[-1]["name"] == "review_status" and not ev.get("is_error") and isinstance(d, dict) and isinstance(d.get("say"), str):
+            for x in clipmod.sentences(d["say"]):                # the status's own sentences: the model saying one of them is no claim
+                c = clean_sentence(x, t.today, staged=True)
+                if c:
+                    t.status_says.add(_same(c))
         if status == "changed":
             t.changed = True                                     # the item changed since it was read: it is read again at the end
         if status == "undone" and isinstance(d, dict) and isinstance(d.get("say"), str):
-            t.staged = True                                      # the tray changed this turn: no correction after it
-            t.undone.append(d["say"])
+            t.undone.append(d["say"])                            # said by the server; not a staged change for the claim tiers
         if _has_data(d):
             t.others = True
             t.reply._set(others=True)
@@ -677,11 +686,12 @@ class Assistant:
         c = clean_sentence(s, t.today, staged=t.staged)
         if c is None:
             why = _dropped_why(s, t.staged)
+            if why == "claim" and not self._would_say(t):
+                why = None                                       # a tier-1 claim he would not have heard anyway: no correction for it
             if why:
                 t.dropped.add(why)
             return
-        if claim_tier(s, t.staged) == 2:
-            t.dropped.add("claim")                               # said as it is; "Nothing was staged." follows once at the end
+        claim = claim_tier(s, t.staged) == 2 and _same(c) not in t.status_says
         if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
             t.card.append(c)
         if t.item_others and not t.others:                      # it may quote the item's words, tool call or not
@@ -696,6 +706,13 @@ class Assistant:
             t.n_spoken += 1
             t.chars += len(c)
             t.last_model = c
+            if claim:
+                t.dropped.add("claim")                           # said as it is; "Nothing was staged." follows once at the end
+
+    @staticmethod
+    def _would_say(t: _Turn) -> bool:
+        """A model sentence at this point would be said: not after `asking`, within the limit, the turn not passed."""
+        return not t.asking and not t.full and t.n_spoken < MAX_SPOKEN and not t.reply.passed
 
     def _still_on(self, t: _Turn, conn) -> bool:
         """The turn may still speak: the session not ended, this Claude turn still the open one, no press since it opened."""
@@ -824,7 +841,7 @@ class Assistant:
         if rb:
             out.append(rb)
         out += [x for x in (review_mcp.speakable(u, clipmod.MAX_CHARS, t.today) for u in t.undone) if x]
-        if not rb and not t.undone and not t.status_read and "claim" in t.dropped:
+        if not rb and "claim" in t.dropped:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
@@ -839,18 +856,20 @@ class Assistant:
             ask = review_mcp.speakable(q["ask"], clipmod.MAX_CHARS, t.today)
             out.append(ask)
             return out, {"seq": t.seq, "ask": ask, "kind": q.get("kind")}, False
+        key = turns._item_key(t.front)
+        e = review_pass.entry(conn, cfg, t.today, key) if key and turns.front_seen(conn, cfg, t.today) == t.front else None
+        if e is not None and e.get("state") not in review_pass.UNDECIDED:
+            e = None
+        if e is not None and t.changed:                          # read again, as its description promises, whatever the model ended on
+            parts = [x for _, x in clipmod.parts(e)]             # as the page reads an item: its say, basis and question
+            t.reread = {"key": key, "entry": e, "texts": parts}  # recorded as read for the driver aloud once all of it was said
+            return out + parts, None, False
         if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more:
             return out, None, True
-        key = turns._item_key(t.front)
-        if key and turns.front_seen(conn, cfg, t.today) == t.front:
-            e = review_pass.entry(conn, cfg, t.today, key)
-            if e and e.get("state") in review_pass.UNDECIDED:
-                if t.changed:
-                    out += [x for _, x in clipmod.parts(e)]       # as the page reads an item: its say, basis and question
-                else:
-                    ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
-                    if ask:
-                        out.append(ask)
+        if e is not None:
+            ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
+            if ask:
+                out.append(ask)
         return out, None, False
 
     def _record(self, t: _Turn, cfg, k, res, fail, outcome) -> dict:
@@ -858,8 +877,8 @@ class Assistant:
         try:
             rows = self._staged_rows(t, reader)
             server, shown_q, mark = self._server_sentences(t, cfg, reader, rows, outcome)
-            for s in server:
-                self._say(t, s, reader, "server")
+            said_now = [x for x in server if self._say(t, x, reader, "server")]
+            reread = t.reread if t.reread and not t.reply.passed and all(x in said_now for x in t.reread["texts"]) else None
             final = {"question": shown_q if not t.reply.passed else None, "tray": tray.read(reader),
                      "pass": review_pass.view(reader, cfg, t.today)}
         finally:
@@ -883,6 +902,11 @@ class Assistant:
                       "WHERE session_id = ? AND seq = ?",
                       (outcome if not t.reply.passed else "passed", ms if res is not None else None, t.first_ms, run_id,
                        res.cost_usd if res is not None else None, said or None, 1 if t.others else 0, t.sid, t.seq))
+            if reread is not None:                               # the re-read, recorded as the page's /said records its own reading
+                try:
+                    session.read_out(w, t.today, t.sid, reread["key"], reread["entry"])
+                except session.NotLive:
+                    pass
             stale = getattr(t, "stale_q", None)
             if stale is not None:
                 r = w.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
