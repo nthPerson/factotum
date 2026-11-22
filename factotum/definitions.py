@@ -174,3 +174,30 @@ ORDERS: dict[str, Callable[[dict], tuple]] = {
     "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
     "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, t["id"]),      # an unranked row last
 }
+
+
+# The screen's groups (Today's and Timeline's sections) as data, in drawing order. "members" names a rule
+# `views.screen_lists` applies; "order" is a key of ORDERS, except "urgent", which is ORDERS[URGENT_ORDER] read at call
+# time (a module attribute), so one assignment, or a monkeypatch, switches S2 everywhere.
+GROUPS = (
+    {"key": "today:overdue", "tab": "today", "title": "Overdue · hard deadlines", "cls": "crit", "members": "overdue", "order": "urgent"},
+    {"key": "today:today", "tab": "today", "title": "Due today", "cls": "warn", "members": "today", "order": "urgent"},
+    {"key": "today:tomorrow", "tab": "today", "title": "Due tomorrow", "cls": "", "members": "tomorrow", "order": "urgent"},
+    {"key": "today:starting", "tab": "today", "title": "Starting soon · reminders set", "cls": "", "members": "starting", "order": "due"},
+    {"key": "today:week", "tab": "today", "title": "Rest of the week", "cls": "", "members": "week", "order": "due"},
+    {"key": "timeline:overdue", "tab": "timeline", "title": "Overdue", "cls": "crit", "members": "overdue", "order": "urgent"},
+    {"key": "timeline:slipped", "tab": "timeline", "title": "Soft dates passed", "cls": "", "members": "slipped", "order": "slipped"},
+    {"key": "timeline:today", "tab": "timeline", "title": "Today", "cls": "warn", "members": "today", "order": "due"},
+    {"key": "timeline:week", "tab": "timeline", "title": "This week", "cls": "", "members": "days_1_7", "order": "due"},
+    {"key": "timeline:nextweek", "tab": "timeline", "title": "Next week", "cls": "", "members": "next_week", "order": "due"},
+    {"key": "timeline:later", "tab": "timeline", "title": "Later", "cls": "", "members": "later_dated", "order": "due"},
+    {"key": "timeline:longterm", "tab": "timeline", "title": "Undated · long-term", "cls": "", "members": "undated_longterm", "order": "due"},
+    {"key": "timeline:backlog", "tab": "timeline", "title": "Undated · backlog", "cls": "", "members": "undated", "order": "score"},
+    {"key": "timeline:recent", "tab": "timeline", "title": "Recently added · newest first", "cls": "", "members": "recent", "order": "added"},
+)
+RECENT_CAP = 30            # Timeline's "Recently added": the newest this many open tasks
+
+
+def group_order(name: str) -> Callable[[dict], tuple]:
+    """A group's sort key: ORDERS[name], with "urgent" read as ORDERS[URGENT_ORDER] now."""
+    return ORDERS[URGENT_ORDER if name == "urgent" else name]

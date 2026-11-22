@@ -112,6 +112,9 @@ def test_every_surface_reads_annotated_rows(conn, cfg, tmp_path, monkeypatch, ca
     assert [t["score"] for t in client.get("/api/tasks").json()["tasks"]] == [77, 77, 77], "API GET /api/tasks"
     assert client.get("/api/tasks/1").json()["score"] == 77, "API GET /api/tasks/1"
     assert client.get("/api/review").json()["total"] == 3, "API GET /api/review"
+    assert client.get("/api/lists").status_code == 200, "API GET /api/lists"
+    from factotum import views
+    assert [r["score"] for r in views.screen_lists(conn, cfg, today=D, keep_rows=True)["rows"].values()] == [77, 77, 77], "views.screen_lists"
 
     assert "Review holds 3 items" in brief.build(conn, cfg, D)["text"], "brief.build"
     b = planner.bundle(conn, cfg, D)

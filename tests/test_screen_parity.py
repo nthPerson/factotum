@@ -17,7 +17,6 @@ from screen_helpers import page_input, run_old, world, world_client  # noqa: F40
 
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
-pytestmark = pytest.mark.xfail(strict=True, reason="written first: GET /api/tasks answers no lists until views.screen_lists exists")
 
 LVS = ("all", "ready")
 URGENT = ("today:overdue", "today:today", "today:tomorrow", "timeline:overdue")
@@ -156,3 +155,27 @@ def test_the_world_reaches_every_group(world_client):
         assert w[case] not in every, case
     for g in lists["today"]["ready"] + lists["timeline"]["ready"]:
         assert w["waiting_child"] not in g["ids"], g["key"]
+
+
+@needs_node
+def test_recently_added_keeps_the_old_order_for_rows_made_together(conn, cfg, tmp_path, monkeypatch):
+    """Found on a copy of a real database, not in the world: tasks a recording makes share one created_at stamp, and the
+    page's stable sort kept them in its own order (due, then id), not by id. "Recently added" must keep that order."""
+    from datetime import datetime
+    from fastapi.testclient import TestClient
+    from factotum import reminders
+    from factotum.api import create_app
+    from factotum.db import upsert_task
+    from screen_helpers import D
+    monkeypatch.setattr(reminders, "local_now", lambda c: datetime(D.year, D.month, D.day, 9, 0))
+    stamp = "2026-11-20T15:28:37+00:00"
+    for name, due in (("made together, no date", None), ("made together, due later", "2026-12-20"),
+                      ("made together, due sooner", "2026-11-30"), ("made alone, newer", None)):
+        upsert_task(conn, dict(name=name, project="COMPE 510", status="open", hard=0, mentions=1, due=due, last_mention_at="2026-11-20",
+                               created_at="2026-11-21T08:00:00+00:00" if "alone" in name else stamp, edited_at=stamp))
+    conn.commit()
+    client = TestClient(create_app(cfg, db_path=str(tmp_path / "t.db")))
+    data, entries = page_input(client)
+    old = run_old(data, entries, OLD_BODY)
+    for lv in LVS:
+        assert _new_groups(data["lists"], lv)["timeline:recent"]["ids"] == _ids(_old_groups(old, lv)["timeline:recent"]) == [4, 3, 2, 1]

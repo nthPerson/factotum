@@ -58,7 +58,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
+from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray, views
 from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
@@ -579,8 +579,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         for t in out:
             if t["id"] in chips:
                 t["filing"] = chips[t["id"]]
-        return {"today": today.isoformat(), "tasks": out, "neighbours": {str(k): v for k, v in neighbours.items()},
-                "projects": C.project_names(ecfg), "top_cap": C.get(ecfg, "lifecycle.top_cap", 7)}
+        res = {"today": today.isoformat(), "tasks": out, "neighbours": {str(k): v for k, v in neighbours.items()},
+               "projects": C.project_names(ecfg), "top_cap": C.get(ecfg, "lifecycle.top_cap", 7)}
+        if status == "open" and not project:          # the screen's groups, with the tray laid over (views.screen_lists)
+            res["lists"] = views.screen_lists(conn, ecfg, today=today)
+        return res
+
+    @app.get("/api/lists")
+    def get_lists():
+        """Today's and Timeline's groups over the open rows as the tray will leave them (views.screen_lists). Reads only:
+        no write and no lock."""
+        ecfg = eff_cfg()
+        return views.screen_lists(conn, ecfg, today=definitions.today(ecfg))
 
     def history(task_id: int, before: int | None, limit: int) -> dict:
         """One page of the task's History, newest first (plan "GET /api/tasks/{id}"): each change with

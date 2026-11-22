@@ -537,6 +537,9 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     page = [a or b for a, b in lits if (a or b) and " " in (a or b)]
     assert len(page) > 40 and any("did not reach Factotum" in t for t in page) and any("The microphone stopped" in t for t in page)
     texts += page
+    # The screen's group titles (the assistant's stage 0, Task 4): Today's and Timeline's sections as Python names them.
+    from factotum import definitions
+    texts += [g["title"] for g in definitions.GROUPS]
     for t in texts:
         assert not re.search(r"\bblocked\b|\bdependenc", t, re.I), t[:120]
 

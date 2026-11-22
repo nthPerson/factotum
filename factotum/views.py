@@ -2,13 +2,19 @@
 
 `overlay` and `as_applied` come first: the tray laid over the rows, the Python twin of the page's `view()` and
 `overlayRel` (factotum/web/app.js at db5dfbc, frozen in tests/js/screen_db5dfbc.js and compared row for row by
-tests/test_as_applied_parity.py). They read only: no write, no stamp, no commit, safe on a `query_only` connection."""
+tests/test_as_applied_parity.py). They read only: no write, no stamp, no commit, safe on a `query_only` connection.
+
+`screen_lists` follows: Today's and Timeline's groups (definitions.GROUPS) over the rows as applied, the page's
+`todayGroups`, `timelineGroups`, `arrangeToday` and `nestWaiting` in Python (compared by tests/test_screen_parity.py),
+with S1 and S2 of the design the only differences. It reads only, too."""
 from __future__ import annotations
 
 import sqlite3
+from datetime import date
 from typing import Callable, Iterable
 
 from . import tray
+from .dates import parse_date
 
 # --- the tray laid over (app.js view() and overlayRel, step for step) ------------------------------------------------
 
@@ -196,3 +202,181 @@ def as_applied(conn: sqlite3.Connection, rows: list[dict], *, entries: Iterable 
             seen[i] = r[0] if r else None
         return seen[i]
     return overlay(rows, entries, status_of)
+
+
+# --- the screen's groups (Today's and Timeline's sections, definitions.GROUPS) ---------------------------------------
+
+_REMINDERS_SQL = "SELECT task_id, id, fire_at, label, repeat, status FROM reminders WHERE status IN ('pending','snoozed')"
+
+
+def _open_rows(conn: sqlite3.Connection) -> list[dict]:
+    """Every open row once, in GET /api/tasks' order, with its pending and snoozed reminders (api.py list_tasks)."""
+    out = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE status = 'open' ORDER BY COALESCE(due, '9999'), id")]
+    by_r: dict[int, list] = {}
+    for r in conn.execute(_REMINDERS_SQL):
+        r = dict(r)
+        by_r.setdefault(r["task_id"], []).append(r)
+    for t in out:
+        t["reminders"] = by_r.get(t["id"], [])
+    return out
+
+
+def _waiting(t: dict) -> bool:
+    """app.js isWaiting: it waits on an open task."""
+    return bool((t.get("rel") or {}).get("waits_on_open"))
+
+
+def _reminded_soon(t: dict, today: date) -> bool:
+    """A reminder whose day is at most one day after today, a past one included (app.js:2221)."""
+    for r in t.get("reminders") or []:
+        d = parse_date(str(r.get("fire_at") or "")[:10])
+        if d is not None and (d - today).days <= 1:
+            return True
+    return False
+
+
+def _member(rule: str, t: dict, dc: str, today: date) -> bool:
+    if rule == "starting":
+        return dc not in ("today", "tomorrow") and _reminded_soon(t, today)
+    if rule == "days_1_7":
+        return dc in ("tomorrow", "week")
+    return dc == rule
+
+
+def _nest(rows: list[dict]) -> list[tuple[dict, bool]]:
+    """app.js nestWaiting: a row that waits on another row of the same group is drawn under it, (row, under) each; a
+    row of a loop no root reaches is drawn where it stands, its own waiting rows under it."""
+    ids = {x["id"] for x in rows}
+    parent: dict[int, int] = {}
+    kids: dict[int, list[dict]] = {}
+    for w in rows:
+        p = next((i for i in (w.get("rel") or {}).get("waits_on_open") or [] if i != w["id"] and i in ids), None)
+        if p is None:
+            continue
+        parent[w["id"]] = p
+        kids.setdefault(p, []).append(w)
+    if not parent:
+        return [(x, False) for x in rows]
+    out: list[tuple[dict, bool]] = []
+    seen: set[int] = set()
+
+    def walk(root: dict) -> None:
+        stack = [(root, False)]
+        while stack:
+            x, child = stack.pop()
+            if x["id"] in seen:
+                continue
+            seen.add(x["id"])
+            out.append((x, child))
+            stack.extend((k, True) for k in reversed(kids.get(x["id"], [])))
+
+    for x in rows:
+        if x["id"] not in parent:
+            walk(x)
+    for x in rows:                                   # rows of a loop, which no root reaches
+        walk(x)
+    return out
+
+
+def _arrange_today(groups: list[dict], rows: list[dict]) -> list[dict]:
+    """app.js arrangeToday: a row that frees a firm-dated task (`needed_by` via frees or chain) is drawn just before that
+    task, in its group, unless it is in that group or an earlier one already, or waits itself with a firm date of its own
+    (each pull recorded in the group's `pulled`, the row's id → the task it frees); then each group is nested (`_nest`).
+    `rows` are the groups' rows in `due` order; the groups' own lists are copied, never changed."""
+    gs = [dict(g, rows=list(g["rows"]), pulled={}) for g in groups]
+    holds = lambda g, i: any(y["id"] == i for y in g["rows"])          # noqa: E731
+    for x in rows:
+        r = x.get("rel") or {}
+        if not r.get("needed_by") or r.get("needed_by_id") is None or r.get("needed_by_via") not in ("frees", "chain"):
+            continue
+        if _waiting(x) and x.get("hard") and x.get("due"):
+            continue
+        H = r["needed_by_id"]
+        h = next((n for n, g in enumerate(gs) if holds(g, H)), -1)
+        if h < 0 or any(holds(g, x["id"]) for g in gs[:h + 1]):
+            continue
+        for g in gs[h + 1:]:
+            g["rows"] = [y for y in g["rows"] if y["id"] != x["id"]]
+        at = next(n for n, y in enumerate(gs[h]["rows"]) if y["id"] == H)
+        gs[h]["rows"].insert(at, x)
+        gs[h]["pulled"][str(x["id"])] = H
+    for g in gs:
+        g["nested"] = _nest(g["rows"])
+    return gs
+
+
+def _out(g: dict, nested: list[tuple[dict, bool]] | None = None) -> dict:
+    nested = nested if nested is not None else [(x, False) for x in g["rows"]]
+    return {"key": g["key"], "title": g["title"], "cls": g["cls"], "ids": [x["id"] for x, _ in nested],
+            "under": [x["id"] for x, u in nested if u], "pulled": dict(g.get("pulled") or {})}
+
+
+def _grouped(rows: list[dict], tab: str, today: date, cfg: dict) -> list[dict]:
+    """The tab's groups over `rows` (already filtered), each its members in its order, as {key, title, cls, rows}."""
+    from . import definitions as Df
+    classes = {t["id"]: Df.due_class(t, today, cfg) for t in rows}
+    out = []
+    for spec in Df.GROUPS:
+        if spec["tab"] != tab:
+            continue
+        if spec["members"] == "recent":
+            # newest first by created_at alone, a stable sort over the read order: rows made together (one recording's
+            # tasks share a stamp) keep GET /api/tasks' order, due then id, as the page's own sort kept them
+            members = sorted(rows, key=lambda t: Df.ORDERS["added"](t)[0])[:Df.RECENT_CAP]
+        else:
+            members = sorted((t for t in rows if _member(spec["members"], t, classes[t["id"]], today)), key=Df.group_order(spec["order"]))
+        out.append({"key": spec["key"], "title": spec["title"], "cls": spec["cls"], "rows": members})
+    return out
+
+
+def _today_groups(rows: list[dict], today: date, cfg: dict) -> list[dict]:
+    from . import definitions as Df
+    arranged = _arrange_today(_grouped(rows, "today", today, cfg), sorted(rows, key=Df.ORDERS["due"]))
+    return [_out(g, g["nested"]) for g in arranged]
+
+
+def _ids_of(gs: list[dict]) -> set[int]:
+    return {i for g in gs for i in g["ids"]}
+
+
+def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = None, entries: Iterable | None = None,
+                 keep_rows: bool = False) -> dict:
+    """Today's and Timeline's groups (definitions.GROUPS) over the open rows with the tray laid over, for both link
+    filters ("all", and "ready": only rows that are `ready_now`); every group always, empty or not.
+
+    {"day": iso, "rev": the tray revision laid over (None when `entries` is given),
+     "today": {"all": [G…5], "ready": [G…5], "later_only": {"all": [ids], "ready": [ids]}},
+     "timeline": {"all": [G…9], "ready": [G…9]},
+     "top": [ids by top_rank], "ready": [ids of open rows that are ready_now], "open": int,
+     "rows": {id: row} only with `keep_rows`},
+    G = {"key", "title", "cls", "ids": drawn order, "under": ids drawn under the row above, "pulled": {"<id>": the id
+    of the firm-dated task it frees}}. Every open row is read once, annotated, laid over (`as_applied`), then scored
+    and given its `longterm_effective` (both after the overlay, so a staged date, Long-term or link moves its row);
+    rows the overlay closes leave. Today's groups leave out Later rows and are arranged (pulls, then nesting);
+    `later_only` is what Today would hold with Later rows kept, sorted. Reads only."""
+    from . import definitions as Df, lifecycle, relations
+    if today is None:
+        today = Df.today(cfg)
+    if entries is None:
+        tr = tray.read(conn)
+        rev, entries = tr["rev"], [(k, e) for k, e, _ in tr["entries"]]
+    else:
+        rev = None
+    rows = relations.annotate(conn, _open_rows(conn))
+    rows = [t for t in as_applied(conn, rows, entries=entries) if t.get("status") == "open"]
+    for t in rows:
+        t["score"], t["priority"], t["score_reasons"] = relations.score_one(t, today, cfg)
+        t["longterm_effective"] = lifecycle.is_long_term(t, cfg)
+    ready = [t for t in rows if Df.ready_now(t)]
+    out: dict = {"day": today.isoformat(), "rev": rev, "today": {"later_only": {}}, "timeline": {}}
+    for lv, base in (("all", rows), ("ready", ready)):
+        shown = _today_groups([t for t in base if not Df.is_later(t, today)], today, cfg)
+        out["today"][lv] = shown
+        out["today"]["later_only"][lv] = sorted(_ids_of(_today_groups(base, today, cfg)) - _ids_of(shown))
+        out["timeline"][lv] = [_out(g) for g in _grouped(base, "timeline", today, cfg)]
+    out["top"] = [t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.ORDERS["top"])]
+    out["ready"] = [t["id"] for t in ready]
+    out["open"] = len(rows)
+    if keep_rows:
+        out["rows"] = {t["id"]: t for t in rows}
+    return out
