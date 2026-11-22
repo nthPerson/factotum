@@ -69,7 +69,7 @@
   // Part 5, task 6, the two switches of this device (ALOUD_DEVICE), read once when a session starts: `earbud` lets the microphone
   // go while a clip plays and sets the media keys (`keys`: the handlers are set), `stype` tells WebKit's Audio Session when it
   // speaks and when it listens; `reopening` the micTok of a stream being asked for again outside a tap. All let go by aloudEnd.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null };
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -91,6 +91,8 @@
   const ALOUD_DEVICE = { earbud: 'factotum.aloud.earbud', session: 'factotum.aloud.sessiontype' };
   const ALOUD_MEDIA = ['play', 'pause', 'stop', 'nexttrack', 'previoustrack'];      // the media keys earbud mode answers
   const ALOUD_MUTE_MS = 2000;        // a microphone track muted this long is lost (a call, another app taking the audio)
+  // Part 5, task 8: what this device says of the microphone before the first tap (navigator.permissions, aloudPermission); nothing where it cannot say.
+  const ALOUD_PERM = { granted: 'This device lets Review aloud use the microphone.', prompt: 'This device will ask for the microphone when Review aloud starts.', denied: 'This device refused the microphone. Allow it in the browser or the phone settings, then start again.' };
   // What the bar says when a typed line cannot go now (paused or starting: Resume is a tap, so the answer waits in the box).
   const ALOUD_TYPED = { paused: 'Paused: tap Resume, then send your answer.', wait: 'Wait for the reply.' };
   // A sentence's reply that did not come (a poll that failed or ran past its bound, the whole turn past claudeMs; B9).
@@ -2746,7 +2748,46 @@
   async function aloudInfo() {
     if (aloud.info === null) aloud.info = { enabled: false, ready: false, why: null, error: null, voice: null, live: null, listen: false, listen_why: null, ear_error: null };
     try { aloud.info = await api('/api/aloud'); aloudTune(aloud.info && aloud.info.tune); } catch (_) {}
+    aloudPermission();
     return aloud.info;
+  }
+  // Whether this device lets the page use the microphone, before any tap (part 5, task 8): navigator.permissions.query, in
+  // try, as aloud.perm, one of ALOUD_PERM's keys or null where the browser cannot say (no API, a name it does not know, a
+  // state it does not name). Asked from aloudInfo only, never inside a tap: an await before getUserMedia makes iOS refuse
+  // the microphone. The status's onchange (the newest one's alone) redraws the Settings line and the start button's title.
+  async function aloudPermission() {
+    let st = null, status = null;
+    try {
+      const p = navigator.permissions;
+      if (p && typeof p.query === 'function') status = await p.query({ name: 'microphone' });
+    } catch (_) { status = null; }
+    const old = aloud.permStatus;
+    if (old && old !== status) { try { old.onchange = null; } catch (_) {} }
+    aloud.permStatus = status;
+    if (status) {
+      st = Object.prototype.hasOwnProperty.call(ALOUD_PERM, status.state) ? status.state : null;
+      try { status.onchange = () => { if (aloud.permStatus !== status) return; aloud.perm = Object.prototype.hasOwnProperty.call(ALOUD_PERM, status.state) ? status.state : null; aloudPermDrawn(); }; } catch (_) {}
+    }
+    aloud.perm = st;
+    aloudPermDrawn();
+    return st;
+  }
+  // The sentence for this device, only where listening is `on` (the microphone is asked for only then); else nothing.
+  function aloudPermText(on) { return on && aloud.perm && ALOUD_PERM[aloud.perm] || ''; }
+  // The start button's title: what it does, and what this device says of the microphone when the session would listen.
+  function aloudStartTitle() {
+    const perm = aloudPermText(!!(aloud.info && aloud.info.listen));
+    return 'Read each item aloud; answer by tapping as ever' + (perm ? ' ' + perm : '');
+  }
+  // In place: the line under Listen for answers (as its switch is drawn) and the start button's title, never a redraw.
+  function aloudPermDrawn() {
+    const line = document.getElementById('aloud-perm');
+    if (line) {
+      const text = aloudPermText(!!(document.getElementById('s-review.aloud.listen') || {}).checked);
+      if (line.textContent !== text) line.textContent = text;
+      line.className = 'hint aloud-why' + (text && aloud.perm === 'denied' ? ' warn' : '');
+    }
+    const b = document.getElementById('aloud-start'); if (b) b.title = aloudStartTitle();
   }
   // The file's pauses and thresholds (review.aloud.tune, delivered by GET /api/aloud): only a finite number replaces a default;
   // a negative threshold that reaches the positive one would throw inside the detector, so both go back to their defaults.
@@ -2766,7 +2807,7 @@
   function aloudStartHtml() {
     if (!(aloud.info && aloud.info.ready)) return '';
     if (aloud.state !== 'off') return '<span class="btn small aloud-go aloud-slot" aria-hidden="true">Review aloud</span>';
-    return '<button class="btn small aloud-go" data-aloud="start" title="Read each item aloud; answer by tapping as ever">Review aloud</button>';
+    return `<button class="btn small aloud-go" id="aloud-start" data-aloud="start" title="${esc(aloudStartTitle())}">Review aloud</button>`;
   }
   // Inside the tap, before anything is awaited: the element plays a moment of silence, which lets it play later (iOS).
   function aloudUnlock() {
@@ -4025,6 +4066,7 @@
     const on = !!(document.getElementById('s-review.aloud.listen') || {}).checked;
     const lw = document.getElementById('aloud-listen-why'); if (lw) lw.textContent = aloudListenWhy(on);
     const le = document.getElementById('aloud-listen-error'); if (le) le.textContent = aloudListenError(on);
+    aloudPermDrawn();
     const son = !!(document.getElementById('s-review.aloud.sentences') || {}).checked;
     const sw = document.getElementById('aloud-sentences-why'); if (sw) sw.textContent = aloudSentencesWhy(son);
     const m = document.getElementById('aloud-sample-msg'); if (m) m.textContent = aloud.sampleMsg;
@@ -5263,7 +5305,7 @@
       ${f('review.recommend', 'Suggest an answer', 'Review offers one answer where what Factotum already knows supports it, with the reason under it (key a). Free: no Claude run. It stages nothing until you press it, and never suggests closing a task that is on Top, due firmly within two days, or linked to open work.', bool('review.recommend'))}
       ${f('review.group_alike', 'Group alike new tasks', 'The new tasks of one recording, one course or one mail thread come as one item: Keep all, or decide each, or One by one. Free. A review already begun keeps its groups when this changes.', bool('review.group_alike'))}
       ${f('review.aloud.enabled', 'Review aloud', 'Factotum reads each Review item aloud. You answer by tapping, typing or, with listening on, speaking. Needs the speech extra (docs/SETUP.md §23).', bool('review.aloud.enabled') + `<div class="hint warn aloud-why" id="aloud-why">${esc(aloudSettingsWhy())}</div><div class="hint warn aloud-why" id="aloud-error">${esc(aloudSettingsError())}</div>`)}
-      ${f('review.aloud.listen', 'Listen for answers', 'While Review aloud is on, the app listens between its sentences and takes short answers (keep, done, later Friday, next, undo, apply). Off: it only reads; you answer by tapping or typing.', bool('review.aloud.listen') + `<div class="hint warn aloud-why" id="aloud-listen-why">${esc(aloudListenWhy(listenOn))}</div><div class="hint warn aloud-why" id="aloud-listen-error">${esc(aloudListenError(listenOn))}</div>`)}
+      ${f('review.aloud.listen', 'Listen for answers', 'While Review aloud is on, the app listens between its sentences and takes short answers (keep, done, later Friday, next, undo, apply). Off: it only reads; you answer by tapping or typing.', bool('review.aloud.listen') + `<div class="hint warn aloud-why" id="aloud-listen-why">${esc(aloudListenWhy(listenOn))}</div><div class="hint warn aloud-why" id="aloud-listen-error">${esc(aloudListenError(listenOn))}</div><div class="hint aloud-why${aloudPermText(listenOn) && aloud.perm === 'denied' ? ' warn' : ''}" id="aloud-perm">${esc(aloudPermText(listenOn))}</div>`)}
       ${f('review.aloud.sentences', 'Answer sentences with Claude', 'While Review aloud listens, anything longer than a short answer (“what did her mail say”, “move it to Friday”) goes to one Claude process kept open for the session. A change it makes is staged and read back; only you apply. About a cent a sentence at API prices, five cents for a session\'s first; see Log → Usage.', bool('review.aloud.sentences') + ' &nbsp; ' + `<select id="s-claude.aloud.model" data-key="claude.aloud.model" aria-label="Sentence model">${rippleModels(e['claude.aloud.model']).map(m => `<option value="${esc(m)}" ${(e['claude.aloud.model'] || 'sonnet') === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` + `<div class="hint warn aloud-why" id="aloud-sentences-why">${esc(aloudSentencesWhy(sentencesOn))}</div>`)}
       ${f('speech.voice', 'Reading voice', 'The voice Review aloud reads in, from every voice the installed model offers. Play says one sentence in the voice chosen here, saved or not, also while Review aloud is off.', `<span class="voicepick"><select id="s-speech.voice" data-key="speech.voice">${voiceOptionsHtml(aloud.voices && aloud.voices.list, settingsDirty.has('speech.voice') ? settingsDirty.get('speech.voice') : e['speech.voice'])}</select><button class="btn small" id="aloud-sample" data-aloud="sample" title="Play one sentence in the chosen voice" ${aloudSampleReady() ? '' : 'disabled'}>Play</button><span class="hint" id="aloud-sample-msg" role="status">${esc(aloud.sampleMsg)}</span></span>`)}
       ${aloudDeviceHtml()}

@@ -3029,3 +3029,125 @@ console.log(JSON.stringify(out));""")
     assert lost["state"] == "off" and lost["lost"] == "Review aloud stopped. Tap to start again."
     assert "Review aloud stopped. Tap to start again." in lost["bar"] and "No reply came in time." not in lost["bar"]
     assert 'data-aloud="start"' in lost["bar"] and lost["plays"] == 0 and lost["live"] == 0
+
+
+# ---------- Part 5, task 8: the phone layout and the microphone's permission ----------
+
+PERM = """
+const permEl = { textContent: '', className: '' }, startEl = { title: '' }, listenBox = { checked: true };      // Settings' Listen for answers, ticked
+const gid0 = document.getElementById;
+document.getElementById = id => id === 'aloud-perm' ? permEl : id === 'aloud-start' ? startEl : id === 's-review.aloud.listen' ? listenBox : gid0(id);
+let permState = 'granted', permThrow = null, permQueries = 0;
+const statuses = [];
+navigator.permissions = { query: async d => {
+  permQueries++; ops.push('perm:' + d.name);
+  if (permThrow) throw permThrow;
+  const s = { state: permState, onchange: null }; statuses.push(s); return s; } };
+"""
+
+
+def test_permission_line():
+    """Part 5, task 8: before the first tap the page says whether this device will let Review aloud use the microphone
+    (navigator.permissions.query, asked from aloudInfo): one of the three sentences, or nothing where the browser cannot
+    say; a change of the permission redraws the Settings line and the start button's title. The query never runs inside
+    the start tap before getUserMedia (an await before it makes iOS refuse the microphone)."""
+    assert "const ALOUD_PERM = { granted: 'This device lets Review aloud use the microphone.', prompt: 'This device will ask for the microphone when Review aloud starts.', denied: 'This device refused the microphone. Allow it in the browser or the phone settings, then start again.' };" in JS
+    for name in ("aloudStart", "aloudResume", "aloudMicAsk", "aloudMicOpen", "aloudUnlock"):
+        assert "aloudPermission" not in _fn(name) and "permissions" not in _fn(name), name
+    assert "aloudPermission()" in _fn("aloudInfo")
+    s = _fn("renderSettings")
+    assert 'id="aloud-perm"' in s and s.index("f('review.aloud.listen'") < s.index('id="aloud-perm"') < s.index("f('review.aloud.sentences'")
+    assert "aloud-perm" in _fn("aloudSettingsDrawn") or "aloudPermDrawn()" in _fn("aloudSettingsDrawn")
+    r = _run(PERM + LISTEN + """
+const out = {};
+aloud.info = { ready: true, listen: true };
+for (const st of ['granted', 'prompt', 'denied']) {
+  permState = st; await aloudPermission();
+  out[st] = { perm: aloud.perm, line: aloudPermText(true), el: permEl.textContent, title: startEl.title, start: aloudStartHtml() };
+}
+out.offLine = aloudPermText(false);
+listenBox.checked = false; aloudPermDrawn(); out.boxOff = permEl.textContent; listenBox.checked = true; aloudPermDrawn();
+// The permission changes while the page is open (allowed in the browser's settings): the line and the title follow.
+const s = statuses[statuses.length - 1]; s.state = 'granted'; s.onchange();
+out.changed = { perm: aloud.perm, el: permEl.textContent, title: startEl.title };
+out.oldCleared = statuses.slice(0, -1).every(x => x.onchange === null);
+// A browser that cannot say: a query that throws, one that answers a state it does not know, no Permissions API.
+permThrow = new TypeError("'microphone' is not a valid value"); await aloudPermission();
+out.thrown = { perm: aloud.perm, line: aloudPermText(true), el: permEl.textContent, title: startEl.title };
+permThrow = null; permState = 'weird'; await aloudPermission();
+out.weird = aloud.perm;
+const p = navigator.permissions; delete navigator.permissions; await aloudPermission();
+out.none = aloud.perm; navigator.permissions = p;
+// Listening off: the start button's title says nothing of the microphone (it is never asked for).
+permState = 'prompt'; await aloudPermission(); aloud.info = { ready: true, listen: false };
+out.listenOff = aloudStartHtml();
+// GET /api/aloud asks it; the start tap never does before getUserMedia.
+const q0 = permQueries; answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: true } : routes(path, body);
+await aloudInfo(); await settle();
+out.infoAsked = permQueries - q0;
+answer = routes; ops.length = 0;
+await listening('t:1');
+out.startOps = ops.slice(0, ops.indexOf('gum') + 1);
+out.startPerm = ops.filter(o => o.startsWith('perm')).length;
+console.log(JSON.stringify(out));""")
+    G = "This device lets Review aloud use the microphone."
+    P = "This device will ask for the microphone when Review aloud starts."
+    D = "This device refused the microphone. Allow it in the browser or the phone settings, then start again."
+    for st, want in (("granted", G), ("prompt", P), ("denied", D)):
+        o = r[st]
+        assert o["perm"] == st and o["line"] == want and o["el"] == want, st
+        assert want in o["title"] and o["title"].startswith("Read each item aloud; answer by tapping as ever"), st
+        assert want in o["start"], st
+    assert r["offLine"] == "" and r["boxOff"] == ""      # Listen for answers unticked: the microphone is never asked for
+    assert r["changed"] == {"perm": "granted", "el": G, "title": r["changed"]["title"]} and G in r["changed"]["title"]
+    assert r["oldCleared"]
+    assert r["thrown"]["perm"] is None and r["thrown"]["line"] == "" and r["thrown"]["el"] == ""
+    assert r["thrown"]["title"] == "Read each item aloud; answer by tapping as ever"
+    assert r["weird"] is None and r["none"] is None
+    assert P not in r["listenOff"] and "Read each item aloud; answer by tapping as ever" in r["listenOff"]
+    assert r["infoAsked"] == 1
+    assert r["startOps"][-1] == "gum" and r["startPerm"] == 0
+
+
+def _phone_aloud_block(css):
+    """The phone media block that holds the bar's rules (`.aloud #aloud-row` inside `@media (max-width: 700px)`)."""
+    for m in re.finditer(r"@media \(max-width: 700px\) \{", css):
+        depth, i = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(css[i], 0)
+            i += 1
+        block = css[m.end():i - 1]
+        if ".aloud #aloud-row" in block:
+            return block
+    raise AssertionError("no phone block for .aloud")
+
+
+def _rules(block):
+    return [(sel.strip(), body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", block, flags=re.S))]
+
+
+def test_phone_rules():
+    """Part 5, task 8: at phone width Yes and No are at least 44 px high and 64 px wide, every button of the bar 44 px high,
+    the question at most two lines (its whole text in the title, and the voice says it), nothing of the bar at the bottom of
+    the screen, and the sticky bar counts the safe area at the top once (the header's height, then the inset)."""
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    rules = _rules(_phone_aloud_block(css))
+    def body_of(*sels):
+        got = [b for s, b in rules if all(x in [p.strip() for p in s.split(",")] for x in sels)]
+        assert got, sels
+        return " ".join(got)
+    yn = body_of(".aloud .ayes", ".aloud .ano")
+    assert "min-height: 44px" in yn and "min-width: 64px" in yn
+    ab = body_of(".aloud .ab")
+    assert "height: 44px" in ab and "width: 44px" in ab
+    assert "-webkit-line-clamp: 2" in body_of(".aloud .aq")
+    # While Claude works: what was heard and the tool at work on a row of their own, two lines at most (at 390 px, beside four
+    # 44 px buttons, the line showed 'Heard “…' and never the tool).
+    th = body_of(".aloud.st-thinking .atext")
+    assert "flex: 1 0 100%" in th and "-webkit-line-clamp: 2" in th and "white-space: normal" in th
+    assert "min-height: 44px" in body_of(".aloud #aloud-type")
+    for s, b in _rules(css[css.index("/* Review aloud (design"):css.index(".pmsg .chip.aloud-via")] + _phone_aloud_block(css)):
+        if ".aloud" in s:
+            assert "position: fixed" not in b and not re.search(r"(^|[;\s])bottom:", b), s
+    top = re.search(r"\n\.aloud \{ position: sticky; top: ([^;]+);", css).group(1)
+    assert top.count("safe-area-inset-top") == 1 and "var(--bar-h" in top

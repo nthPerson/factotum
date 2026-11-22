@@ -1269,6 +1269,12 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   .aloud .atext.anote { order: 1; flex: 1 0 100%; padding-top: 0; padding-bottom: 6px; }
   .aloud .aask { order: 2; flex-direction: column; align-items: stretch; gap: 6px; padding-bottom: 8px; }
   .aloud .ayn button { flex: 1; min-height: 44px; }
+  .aloud .ayes, .aloud .ano { min-height: 44px; min-width: 64px; }      /* part 5, task 8: a thumb's target each */
+  .aloud .aq { -webkit-line-clamp: 2; }      /* two lines at most above Yes and No: the voice says it whole, the title holds it */
+  /* While Claude works on a sentence the line under the state says what was heard and the tool at work: beside four 44 px
+     buttons it showed "Heard “…" and never the tool (part 5, task 8, seen at 390 px). Two lines at most, its own row. */
+  .aloud.st-thinking .atext { order: 1; flex: 1 0 100%; white-space: normal; padding-bottom: 6px;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .aloud #aloud-type { min-height: 44px; }
   body.page-on .aloud { display: none; }
 }
