@@ -16,7 +16,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import batches, config as C, notify, relations
+from . import batches, config as C, definitions, notify, relations
 from .dates import parse_date
 from .db import get_settings, now_iso, rows, set_setting
 
@@ -205,12 +205,12 @@ def act(conn: sqlite3.Connection, cfg: dict, token: str, action: str, now_local:
     # Done and Snooze are one batch each (source `ntfy`): the reminder that fired is marked in it, so an Undo of
     # the Done re-arms it, and a Snooze (a new reminder an hour on) is in the Log with its Undo.
     if action == "done":
-        res = batches.apply(conn, [{"task_id": r["task_id"], "op": "done", "reminder_status": {"id": r["id"], "status": "done"}}], "ntfy")
+        res = batches.apply(conn, [{"task_id": r["task_id"], "op": "done", "reminder_status": {"id": r["id"], "status": "done"}}], "ntfy", definitions.today(cfg))
         return {"action": "done", "task_id": r["task_id"], "task_name": r["task_name"], "batch_id": res["batch_id"]}
     if action == "snooze":
         at = (now_local + SNOOZE).strftime("%Y-%m-%dT%H:%M")
         res = batches.apply(conn, [{"task_id": r["task_id"], "op": "add_reminder", "fields": {"fire_at": at, "label": r.get("label")},
-                                    "reminder_status": {"id": r["id"], "status": "snoozed"}}], "ntfy")
+                                    "reminder_status": {"id": r["id"], "status": "snoozed"}}], "ntfy", definitions.today(cfg))
         return {"action": "snooze", "task_id": r["task_id"], "task_name": r["task_name"], "fire_at": at, "batch_id": res["batch_id"]}
     raise TokenError(400, f"unknown action {action!r}")
 
@@ -247,5 +247,5 @@ def save_outcome(conn: sqlite3.Connection, cfg: dict, token: str, text: str) -> 
     text = (text or "").strip()[:300]
     if not text:
         return {"saved": False, "task_id": tid, "task_name": r["task_name"]}
-    res = batches.apply(conn, [{"task_id": tid, "op": "set", "fields": {"outcome": text}, "reminder_status": {"id": r["id"], "status": SAID}}], "ntfy")
+    res = batches.apply(conn, [{"task_id": tid, "op": "set", "fields": {"outcome": text}, "reminder_status": {"id": r["id"], "status": SAID}}], "ntfy", definitions.today(cfg))
     return {"saved": True, "task_id": tid, "task_name": r["task_name"], "batch_id": res["batch_id"], "outcome": text}

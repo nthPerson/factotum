@@ -176,7 +176,7 @@ def _start_plaud_trigger(cfg: dict) -> None:
 
     def handle(subject: str, received: str) -> dict:
         ecfg = C.effective(cfg, get_settings(tconn))
-        res = sync_file.run(tconn, ecfg, subject=subject, received=received)
+        res = sync_file.run(tconn, ecfg, subject=subject, received=received, today=definitions.today(ecfg))
         print("sync-file:", res.get("line") or res.get("error"), flush=True)
         return res
     plaud_trigger.PlaudTrigger(cfg, tconn, handle, account=imap["user"]).start(imap)

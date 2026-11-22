@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import config as C, relations
+from . import config as C, definitions, relations
 from .db import rows
 
 NOTION = "https://api.notion.com/v1"
@@ -206,7 +206,7 @@ def sweep(conn: sqlite3.Connection, cfg: dict, *, all_rows: bool = False, dry_ru
     parent = {"type": "data_source_id", "data_source_id": ds} if ds else {"type": "database_id", "database_id": db}
     version = "2025-09-03" if ds else "2022-06-28"
     pause = PAUSE_S if pause is None and transport is None else (pause or 0)
-    today = date.today()
+    today = definitions.today(cfg)
     created = updated = 0
     failed: list[str] = []
     with httpx.Client(timeout=60, transport=transport) as client:
