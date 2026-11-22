@@ -1138,7 +1138,8 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
 - **Tuning without a deploy.** Eight page values and three server values are file-only keys under `review.aloud.tune` in `config/factotum.yaml`,
   read when the service starts (an edit, a restart and a page reload; there is no Settings control). A value that is not a number, is out
   of its bounds or is not finite is the default, so a typo never reaches the detector; a negative threshold at or above the positive one puts
-  both back. `python -m factotum aloud-report` prints the values in use and names any that came from the file.
+  both back (also a number too large for a float, or anything else YAML can hold). `python -m factotum aloud-report` prints the values in use, names any that came from the file, and names any key
+  under `review.aloud.tune` that nothing reads ("Not read:", a misspelt name; names only, never values).
 
   | Key | Default | Bounds | What it decides |
   |---|---|---|---|
@@ -1157,15 +1158,17 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
   The same defaults are in `config/factotum.example.yaml`, the starter and the test fixture, and in `app.js` (`ALOUD_EAR`) and `factotum/aloud/tune.py`.
 - **`aloud-report`.** `.venv/bin/python -m factotum aloud-report [--days N] [--session ID] [--json]` reads the turn, session and run records
   (counts, rates of noise, echo, late and dropped turns, the ear's score and timings, cost per session at API prices, and heard text only for turns
-  that were not answers). It reads only and never migrates: on a database older than the code it says so and asks for a copy.
+  that were not answers). It reads only and never migrates: on a database older than the code it says so and asks for a copy; with no database file at the path it says so in one line on stderr and exits 2.
   The turn records of ended sessions older than `review.aloud.turns_keep_days` (file-only, 90, never under 31, 0 = never) are deleted in the nightly expire job.
 - **MP3 clips.** `speech.clip_format: mp3` (file-only; `wav` by default and for anything else) makes the reading voice's clips MP3 through the speech environment's
   own `soundfile`, nothing new to install. Measured by `speech-check` on this machine: about 31 KB against 175 KB as WAV for the same clip (16.7 to 18.4 % on a dev server).
-  WAV stays the default until the phone has played MP3 (checklist 12). `speech-check` prints both sizes and fails only when `mp3` is chosen and cannot be made.
+  WAV stays the default until the phone has played MP3 (checklist 12). `speech-check` prints both sizes and the time a speak as MP3 took (`clip: N KB as WAV, M KB as MP3 (T ms to make as MP3)`) and fails only when `mp3` is chosen and cannot be made.
+  With `mp3` chosen, a clip the worker could not make as MP3 is made again as WAV and sent as WAV; when that worked, Settings shows "MP3 could not be made here, so clips are sent as WAV: …" under Review aloud.
 - **A warm start.** With sentences on, starting a session also starts the Claude process, so the first sentence does not wait for it. It spawns the process and
   writes no `runs` row; it was not measured to be free: at most a fraction of a cent a session (a first turn cost $0.0140 warm against $0.0170 cold). It follows
   `review.aloud.sentences`; there is no second switch. Measured on this machine, both with a warm prompt cache and one sample per order: first words of a session's
-  first sentence 1.69 s with the warm start against 2.84 s without. A start that fails is not remembered as a missing program, and a first turn waits at most 5 s for a warm start in flight.
+  first sentence 1.69 s with the warm start against 2.84 s without. A start that fails is not remembered as a missing program, and a first turn waits at most 5 s for a warm start in flight, then up to 5 s more for it
+  to end, so two Claude processes never run side by side.
 - **A warm voice.** While a session is live and did something in the last `speech.keep_warm_s` seconds (file-only, 900, 0 = off, at most 1800), a keeper touches the
   speech workers' idle clocks every 30 s, so a pause does not unload the reading voice. It only touches: it never starts a worker. A paused session therefore holds
   the GPU at most `keep_warm_s + speech.idle_s` (15 + 5 minutes by default). Measured with `idle_s` 60 and `keep_warm_s` 120: still loaded after 90 s quiet, gone after 200 s.
@@ -1175,11 +1178,19 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
   answers the media keys: play, pause and stop cut the voice and listen (or resume when paused), next is Next, previous reads the item again. **Tell the phone when it speaks
   and when it listens (this device)** is drawn only where the browser has an Audio Session: it sets `playback` before a clip, `play-and-record` before listening and `auto` at the end.
   With both off a session makes the calls it made in stage 4 (a test pins it); a switch is read when a session starts. Each is a workaround reported for iPhones and unproven on yours.
+  Since the stage's fix pass: in earbud mode the bar says Your turn after a clip until the microphone is open again, then Listening…, and if the detector hears nothing at all within 1.5 s of opening it again
+  the session pauses with "The microphone did not open again: tap Resume to listen."; a media key does nothing under the New task sheet, in a box being typed in, behind the sign-in screen or while the page
+  is hidden, Previous does nothing while a spoken stop or pause is being answered, and a key's play never takes Review aloud over from another device (it says it moved; a tap on Resume does take it over).
+  With the second switch on, the phone is told `auto` again whenever the microphone is closed (the minute's pause, a lost microphone, one that did not open again).
 - **The microphone line.** Under Listen for answers the page says whether this device lets Review aloud use the microphone ("This device lets Review aloud use the
   microphone.", "This device will ask for the microphone when Review aloud starts.", "This device refused the microphone. Allow it in the browser or the phone settings, then start again."),
   asked through the browser's permission query when Settings loads, never inside the start tap. It is empty where the browser cannot say or listening is off. The same sentence
-  is the start button's title (an iPhone never shows a title, so Settings is where it is seen).
-- **A phone-sized bar.** Yes and No at least 44 by 64 px, the question at most two lines, and while Claude works the heard words and the tool take a row of their own.
+  is the start button's title (an iPhone never shows a title, so Settings is where it is seen). When the device refused it and listening is on, the refused sentence also stands under
+  the line with Review aloud's start button, until a session starts; it goes as soon as the permission is given.
+- **A phone-sized bar.** Yes and No at least 44 by 64 px, the question at most three lines, and while Claude works the heard words and the tool take a row of their own, kept the same height until the
+  reply has been said, so the card does not move when the first sentence starts.
+- **A voice that stops by itself.** While Review aloud reads, a clip whose playback stands still for 8 s, or that the phone pauses (a call, Siri, the earbuds taken off), pauses the session with
+  "The voice stopped: tap Resume to go on." on the bar; Resume reads the item again (checklist 10b). A clip that buffers more than 8 s on a bad connection is paused the same way.
 - **A restart in the middle.** The speech worker watches its parent from its first line and ends within a second of the parent going (also in the middle of a load); the app's
   shutdown stops both workers and the Claude process. See the unit file's note in §8: that handler is best effort, and the unit's `KillMode=control-group` sends the stop to every
   child anyway. `tools/aloud_restart.py` kills a second server on a copy in the middle of a reply and checks what survived (see below).
@@ -1191,10 +1202,13 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
   a loose close is always asked back first, and a yes, a no, a day or a Later is never loosened (SPEC §5 "Listening").
 - **Three tools by hand**, all free, none imported by a test, all on a copy of the database and never the live one:
   `tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]`; `tools/aloud_restart.py --copy-of DB [--port N] [--early] [--real-claude] [--out DIR]`
-  (`--real-claude` is the one paid round, at most $0.05; the rest uses a stand-in Claude); `tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences 0..5]` (twenty minutes by
-  default; `--sentences` above 0 is a paid run under the tool's $0.30 ceiling, 0 is free). The browser tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`).
-  The soak found two things for a later pass: a clip whose playback clock stops leaves the bar on Reading (seen only through this machine's audio device), and the heap grows by V8's own warm-up
-  in the first minutes, not by a leak.
+  (`--real-claude` is the one paid round, at most $0.05; the rest uses a stand-in Claude; `--early` fails unless a speech worker was seen under the server before the kill; its config copy is made 0600);
+  `tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences N] [--dry-sentences] [--check-gate]` (twenty minutes by default). The soak is free as typed: `--sentences` is 0 unless you ask; a paid run is
+  asked for with `--sentences N` (1 to 5, under the tool's $0.30 ceiling), and a dollar gate reads the copy's runs before every answer that could reach Claude and refuses one that could pass the ceiling
+  (a Claude row with no cost counts $0.25); `--dry-sentences --check-gate` shows the gate refusing at no cost. Any finding fails the run, and so do too few turns answered by matched words; the heap after
+  Stop is compared with a sample taken at a quarter of the run (V8's own warm-up in the first minutes is not a leak). `--out` may not be inside the repository: its files hold task names. The browser
+  tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`). The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
+  audio device): that is now the watchdog above.
 
 **The checklist.** Try these on the phone, in this order, in the installed app. For each: what to do, what it should look and sound like, what to switch if not, what to note. The tuning keys go under
 `review.aloud.tune` in `config/factotum.yaml`; restart the service after editing and reload the page. Item 5's starting point is the table in
@@ -1228,7 +1242,7 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
 
 **11b. A mail lookup.** *Do:* On a task that follows a mail thread, say “what does the latest mail on this say?” *Should be:* Claude answers from the mail and names its sender. (The build could never try this: its test instance has no mail connection.) *If not:* If it says the mail could not be read, send the sentence and the line under Settings, Claude. *Note:* What it said.
 
-**12. Clips as MP3.** *Do:* In `config/factotum.yaml` set `speech.clip_format: mp3`, restart the service, reload the page and let it read a few items. *Should be:* Every clip plays and starts no later than before. *If not:* If any clip does not play or starts later, set it back to `wav` and restart the service. *Note:* Plays, and whether it feels slower.
+**12. Clips as MP3.** *Do:* In `config/factotum.yaml` set `speech.clip_format: mp3`, restart the service, reload the page and let it read a few items. *Should be:* Every clip plays and starts no later than before. A clip the server could not make as MP3 is sent as WAV, and then Settings, Review and lifecycle says “MP3 could not be made here, so clips are sent as WAV” under Review aloud. *If not:* If any clip does not play or starts later, set it back to `wav` and restart the service. *Note:* Plays, and whether it feels slower.
 
 **13. The look.** *Do:* With Review aloud on, open the keyboard (the Type box) and look at the bar. *Should be:* Yes and No are easy to hit, the card’s first line is in view, nothing is under the notch. *If not:* Note what is cramped, with a screenshot if you can. *Note:* Anything cramped.
 

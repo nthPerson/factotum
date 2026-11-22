@@ -408,6 +408,7 @@ more when its first word is one of the small words the ear puts before a short a
 command spelt in `COMMANDS` (stop, pause, repeat, more, undo, apply, status) can be loose; a yes, a no, the suggested answer, a Later with a day, a day, a reminder and a time
 never are (`_loose_ok`). A spoken loose close is asked first, whatever the ear's score ("Did you say …? Yes or no?", `turns._turn`: `(m.loose or quiet) and _risky`); a
 loose keep or stop acts as a plain match does; a typed line is never asked. "or drop" inside the echo guard is the app's own echo, outside it no answer; "and drop" is asked first.
+A filler `normalise` takes off ("oh", "uh", "um") may stand before the small word ("uh and keep" is a loose keep, "uh and done" is asked first by voice), never three words ("uh and the keep" is nothing) (fix pass 2026-11-21).
 Measured with `tools/aloud_words.py` on 180 required one-word cases: 162 taken as the word's own answer, 4 loose at once, 2 loose and asked first, 12 not taken, 0 taken as a different
 answer; all 24 must-not cases held. The numbers come from synthetic voices; the owner's voice on his phone is the real measurement.
 
@@ -415,8 +416,8 @@ answer; all 24 must-not cases held. The numbers come from synthetic voices; the 
 `min_speech_ms`, `pre_speech_pad_ms`, `redemption_ms`, `positive_speech_threshold`, `negative_speech_threshold`, `short_speech_ms`, `short_end_ms` and `echo_tail_ms` (what the detector
 and the half-duplex wait do), delivered by `GET /api/aloud`'s `tune` and applied by `aloudTune` over the page's literal defaults (`ALOUD_EAR`); on the server `low_logprob` (whether a spoken yes counts and
 whether a close is asked back), `min_words` (the words a spoken phrase needs to be a sentence) and `echo_guard_ms` (the echo guard), read by `turns.take` through `tune.server`. A value that is not a
-number of its kind, is out of its bounds (`tune.SERVER`, `tune.PAGE`) or is not finite is the default; a negative threshold at or above the positive one puts both back. With no `tune` the
-session is stage 4's, and `aloud-report` names the values in use and which came from the file. A value read after the microphone is open applies to five of the eight page values at the next microphone open.
+number of its kind, is out of its bounds (`tune.SERVER`, `tune.PAGE`), is not finite or is too large for a float is the default (anything YAML can hold; `tune._value` never raises); a negative threshold at or above the positive one puts both back. With no `tune` the
+session is stage 4's, and `aloud-report` names the values in use and which came from the file, and any key under `review.aloud.tune` nothing reads ("Not read:", names only; fix pass 2026-11-21). A value read after the microphone is open applies to five of the eight page values at the next microphone open.
 
 **A sentence** (Review aloud stage 4, 2026-11-21; `turns.take`, `turns.hand_off`). Python decides first, and noise never reaches
 Claude. Words that match nothing, are not a soft word, not a back-channel sound ("mm hmm", "uh huh", "you know", "thank you so
@@ -432,7 +433,7 @@ I'm still answering the last one."), unless a press has already passed that turn
 A typed sentence counts the item on the screen as read out; a spoken one never does. With sentences off, a turn is exactly stage 3's.
 A say may name a Claude reply the page let go for any reason but a press the server counts (an uncounted tap, Pause, a hidden page, a
 failed or late poll: `released`, 2026-11-21); when that is the open Claude turn the server drops it as it drops a passed one, before the
-match, so the new sentence goes on at once and a short answer is not answered busy. "That's all", "that's it", "I'm done", "we're done", with
+match, so the new sentence goes on at once and a short answer is not answered busy. "That's all", "that's it", "I'm done", "we're done", "stop it", "let's stop" (fix pass 2026-11-21), with
 or without a courtesy word in front ("thanks, that's all", "ok that's it"), is stop and never a sentence; a courtesy word is taken off only
 before a whole command, never before an option's words. "Undo" right after a Claude turn staged changes on the item in front (rows of origin
 `assistant` newer than any decision, while the tray's newest write is that turn's) takes back exactly those rows ("Taken back what Claude staged
@@ -1636,18 +1637,28 @@ interrupting a running turn by voice (the process is warmed at the session's sta
 *Two device switches*, in this browser's storage (`factotum.aloud.earbud`, `factotum.aloud.sessiontype`), never Settings keys, never saved by `settingsDirty`, both off, read at a session's start:
 **Earbud press interrupts (this device)** stops the microphone's tracks just before each clip plays (`aloudMicLetGo`, never read as a lost microphone), so an earbud press can reach the page, and the
 detector asks for the stream again when it is the owner's turn (`aloudStreamNow`; refused, failed or hung it pauses with "The microphone did not open again: tap Resume to listen."); in this mode only
-the page sets Media Session handlers: play, pause and stop cut the voice and listen (or resume when paused), next is Review's `]` key (Next), previous reads the item again. **Tell the phone when it
-speaks and when it listens (this device)**, drawn only where `navigator.audioSession` exists, sets `playback` before a clip, `play-and-record` before the detector starts and `auto` at the end. With both
+the page sets Media Session handlers: play, pause and stop cut the voice and listen (or resume when paused), next is Review's `]` key (Next), previous reads the item again. A key acts only where a real key would
+(fix pass 2026-11-21): never under the New task sheet, in a focused box or behind the sign-in screen (nothing is dispatched or counted), never on a hidden page, Previous never while a spoken stop, pause or read
+again is being said, and a key's Resume never takes over a session another device holds (Ruling 9: the page says it moved; a Resume tap takes over, as before). In earbud mode the bar says Your turn until the
+detector's start (the stream asked for again) has resolved, then Listening…, and a start after which the detector gets no frame within 1.5 s pauses with "The microphone did not open again: tap Resume to listen. **Tell the phone when it
+speaks and when it listens (this device)**, drawn only where `navigator.audioSession` exists, sets `playback` before a clip, `play-and-record` before the detector starts and `auto` at the end and wherever the microphone is closed (a pause's minute, a lost microphone, one not opened again). With both
 off a whole session makes exactly the calls of stage 4. *The permission line*: `aloudPermission` asks `navigator.permissions.query({name: 'microphone'})` from `aloudInfo` (never inside the start tap)
-and Settings → Review shows `ALOUD_PERM`'s sentence under Listen for answers (also the start button's title); it is empty where the browser cannot say or listening is off. *A phone-sized bar*: Yes and No
-44 by 64 px at least, the question at most two lines, the heard words and the tool on a row of their own while Claude works. *MP3 clips*: file-only `speech.clip_format` (`wav` by default; any other
+and Settings → Review shows `ALOUD_PERM`'s sentence under Listen for answers (also the start button's title); it is empty where the browser cannot say or listening is off. Where the state is `denied` and listening is on (Settings' checkbox as drawn, else `GET /api/aloud`'s
+`listen`: `aloudListenOn`), the same refused sentence also stands beside the start button while nothing is read (`aloudDeniedHtml`, updated in place when the permission changes; an iPhone shows no
+titles), Ruling 4. *A phone-sized bar*: Yes and No
+44 by 64 px at least, the question at most three lines (Ruling 5), the heard words and the tool on a row of their own while Claude works, kept two lines high from the reply's start to its end (the bar's
+`claude` class), so the card does not move when the first sentence starts. *A voice that stops by itself* (Ruling 6, `aloudWatch`): while a session's clip plays, a playback clock that stands still 8 s
+(`ALOUD_EAR.stallMs`) or a `pause` the page did not cause pauses the session as Pause does, with "The voice stopped: tap Resume to go on." on the bar (never said); the `pause` an element fires just before
+`ended`, every pause of the page's own, one on a hidden page and the gap between clips are not that. A clip that buffers over 8 s on a bad connection pauses a session that would have gone on (one tap). *MP3 clips*: file-only `speech.clip_format` (`wav` by default; any other
 value is `wav`); the worker's `speak` takes `format` (and `speed`, 0.5 to 2.0, which only the measuring tool passes), a clip's id and its stored type cover the format, the audio route answers `audio/mpeg`
-or `audio/wav`; measured about 31 KB against 175 KB for one clip, nothing new to install; WAV stays the default until the phone confirms. *The warm process and voice*: `POST /api/aloud/start`
+or `audio/wav`; measured about 31 KB against 175 KB for one clip, nothing new to install; WAV stays the default until the phone confirms. An MP3 the worker refuses is made again as WAV for that clip and served
+as WAV; when that retry succeeds `GET /api/aloud`'s `error` says "MP3 could not be made here, so clips are sent as WAV: …" (shown under the switch in Settings); when it fails too the clip fails with its first error. *The warm process and voice*: `POST /api/aloud/start`
 also starts the Claude process (`Assistant.warm`, only with sentences on and Claude able to run) without writing a user line or a `runs` row, and begins the keeper (`factotum/aloud/keep.py`), which
 touches the speech workers' idle clocks every 30 s while the live session did something within `speech.keep_warm_s` (file-only, 900, 0 = off, at most 1800) and never starts a worker. The warm start
 was not measured to be free; its cost is at most a fraction of a cent a session (a first turn $0.0140 warm against $0.0170 cold); first words of a session's first sentence 1.69 s warm against 2.84 s
-cold (one sample per order, warm prompt cache). *A restart in the middle*: the speech worker ends within a second of its parent going (`watch_parent`), and the shutdown handler stops both workers
-(best effort). Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
+cold (one sample per order, warm prompt cache). A first turn waits 5 s for a warm start in flight, cancels it and waits up to 5 s more for it to end, so two `claude` processes never run side by side; a late
+warm start of an ended session leaves the live one's process alone. *A restart in the middle*: the speech worker ends within a second of its parent going (`watch_parent`), and the shutdown handler stops both workers
+(best effort); it marks the app shutting down first, so a warm start that runs after it starts nothing. Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
 
 ## 10. Reminders and push
 
@@ -1895,7 +1906,7 @@ until switched on. Sentences (§8.8) are the one paid part: Sonnet, one process 
 $1.00 a session (`claude.budgets_usd.aloud_turn`), about 5 cents for a session's first sentence and half a cent to 2 cents for a later one,
 measured at API prices (on a subscription not a bill). They are on unless switched off (`review.aloud.sentences`, in `ON_WHEN_NEW`, not in
 `PAID_SWITCHES`), because they run only after the owner spoke or typed a sentence and write nothing Take back and History cannot undo.
-Listening itself adds no Claude run: the matcher is Python and the ear is a local model. Since stage 5 the Claude process of a session is started when the session starts (with sentences on), not at the first sentence: the start writes no `runs` row and was not measured to be free (at most a fraction of a cent a session; a first turn cost $0.0140 warm against $0.0170 cold). `python -m factotum aloud-report [--days N] [--session ID] [--json]` reads the aloud tables and `runs` and prints turns, rates, the ear's score and timings, cost per session at API prices (not a bill) and the values in use; it reads only and never migrates (`tools/aloud_words.py`, `aloud_restart.py` and `aloud_soak.py` are hand-run tools on database copies; the soak with sentences above 0 and `aloud_restart.py --real-claude` are the only paid runs, under $0.30 and $0.05). An Apply
+Listening itself adds no Claude run: the matcher is Python and the ear is a local model. Since stage 5 the Claude process of a session is started when the session starts (with sentences on), not at the first sentence: the start writes no `runs` row and was not measured to be free (at most a fraction of a cent a session; a first turn cost $0.0140 warm against $0.0170 cold). `python -m factotum aloud-report [--days N] [--session ID] [--json]` reads the aloud tables and `runs` and prints turns, rates, the ear's score and timings, cost per session at API prices (not a bill) and the values in use; it reads only and never migrates, names tuning keys nothing reads, and with no database file says so on stderr and exits 2 (`tools/aloud_words.py`, `aloud_restart.py` and `aloud_soak.py` are hand-run tools on database copies; the soak is free unless a paid run is asked for with `--sentences N`, and that and `aloud_restart.py --real-claude` are the only paid runs, under $0.30 and $0.05; the soak fails on any finding, and its dollar gate stands before every answer that could reach Claude). An Apply
 by the owner's word is by hand: it is not refused in stage mode, it is outside the hourly cap, and its batch's cause says
 `applied_by: "said"` (`mcp_server.HAND_APPLIED`); it reads back what it will write and waits for a yes first. Its writes
 are the owner's taps, so a `review` batch applied on the page counts as his: the hourly cap on direct

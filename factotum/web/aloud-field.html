@@ -129,7 +129,7 @@ a { color: var(--accent); }
 <section id="i12"><h2><span class="n">12</span> Clips as MP3</h2>
 <dl>
 <dt>Do</dt><dd>In <code>config/factotum.yaml</code> set <code>speech.clip_format: mp3</code>, restart the service, reload the page and let it read a few items.</dd>
-<dt>Should look and sound like</dt><dd>Every clip plays and starts no later than before.</dd>
+<dt>Should look and sound like</dt><dd>Every clip plays and starts no later than before. A clip the server could not make as MP3 is sent as WAV, and then Settings, Review and lifecycle says “MP3 could not be made here, so clips are sent as WAV” under Review aloud.</dd>
 <dt>If not</dt><dd>If any clip does not play or starts later, set it back to <code>wav</code> and restart the service.</dd>
 <dt>Note</dt><dd>Plays, and whether it feels slower.</dd>
 </dl></section>
