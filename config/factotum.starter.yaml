@@ -16,10 +16,11 @@ owner:
 taxonomy:
   areas: [Work, Personal]
   projects:
-    - { name: Work,     area: Work,     weight: medium, description: "Work and study: anything done for a job, a course or a team." }
+    - { name: Work,     area: Work,     weight: medium, heard_as: [], description: "Work and study: anything done for a job, a course or a team." }
     - { name: Personal, area: Personal, weight: medium, description: "Personal life: home, health, errands, money, plans." }
     - { name: Other,    area: Personal, weight: medium, description: "Anything that fits neither of the others." }
   efforts: [XS, S, M, L]
+  effort_minutes: { XS: 15, S: 60, M: 240, L: null }
   tie_breakers: ""
   note_types:
     - { name: Meeting, description: a conversation with more than one participant }

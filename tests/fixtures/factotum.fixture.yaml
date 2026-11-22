@@ -22,6 +22,7 @@ taxonomy:
     - name: BDA M.S.
       area: Academics
       weight: high
+      heard_as: []
       never_fade: true
       description: "SDSU Big Data Analytics M.S. degree ADMIN only: program of study, electives approval, advising, candidacy, BDA 600 capstone / BDA 799A thesis logistics, graduation. Course content goes to the course; thesis research goes to its research project."
     - name: GEOG 582
@@ -87,6 +88,7 @@ taxonomy:
       weight: medium
       description: "ONLY a work/academic/research note with no identifiable project. Never for a personal note: that is Personal."
   efforts: [XS, S, M, L]
+  effort_minutes: { XS: 15, S: 60, M: 240, L: null }
   # Tie-breakers the sync run applies when a recording could file under two projects.
   tie_breakers: |
     - Prefer the most specific project: construction digital twins are Evidential Deep Learning, not DiCE Lab.

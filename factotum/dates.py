@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, timedelta
+from typing import NamedTuple
 
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
@@ -257,3 +258,58 @@ def say_whose(day, today: date) -> str:
     if -6 <= n <= 6:
         return DAY_NAMES[d.weekday()] + "'s"
     return f"{MONTH_NAMES[d.month - 1]} {ordinal_words(d.day)}'s"
+
+
+class Window(NamedTuple):
+    key: str
+    start: date
+    end: date
+    starts_today: bool
+
+
+WINDOW_KEYS = ("today", "tomorrow", "week", "days_n", "next_week", "by_day", "on_day", "month")
+_WINDOW_NUM = {**{w: n for w, n in _NUM_WORDS.items() if w not in ("a", "an", "a couple of", "zero")},
+               "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+               "twenty one": 21, "twenty two": 22, "twenty three": 23, "twenty four": 24, "twenty five": 25,
+               "twenty six": 26, "twenty seven": 27, "twenty eight": 28, "twenty nine": 29, "thirty": 30,
+               "thirty one": 31}
+
+
+def resolve_window(text, today: date) -> Window | None:
+    """A span of days as it is said ("today", "this week", "the next ten days", "next week", "by friday", "on friday",
+    "this month"), from the owner's day; None when it is not one of these whole phrases. Pure; never raises."""
+    if not isinstance(text, str):
+        return None
+    t = re.sub(r"\s+", " ", text.strip().lower()[:80]).strip().rstrip("?.!").strip()
+    t = t.replace("-", " ")
+    if not t:
+        return None
+    day = timedelta(days=1)
+    if t in ("today", "tonight"):
+        return Window("today", today, today, True)
+    if t == "tomorrow":
+        return Window("tomorrow", today + day, today + day, False)
+    if t in ("this week", "the next week", "the next seven days", "in the next week", "over the next week"):
+        return Window("week", today, today + 7 * day, True)
+    m = re.fullmatch(r"(?:(?:in|over) )?the next ([0-9]{1,2}|[a-z]+(?: [a-z]+)?) days?", t)
+    if m:
+        n = int(m.group(1)) if m.group(1).isdigit() else _WINDOW_NUM.get(m.group(1))
+        if n is not None and 1 <= n <= 31:
+            return Window("days_n", today, today + n * day, True)
+        return None
+    if t in ("next week", "the week after"):
+        return Window("next_week", today + 8 * day, today + 14 * day, False)
+    if t in ("the end of the week", "end of the week", "by the end of the week"):
+        return Window("by_day", today, today + timedelta(days=(6 - today.weekday()) % 7), True)
+    if t in ("this month", "by the end of the month", "the end of the month", "end of the month"):
+        nxt = date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)
+        return Window("month", today, nxt - day, True)
+    m = re.fullmatch(r"(by|before|until|till) (.+)", t)
+    if m:
+        d = resolve_spoken(m.group(2), today)
+        return Window("by_day", today, d, True) if d is not None and d >= today else None
+    if t.startswith(("next month", "the start of next month", "the beginning of next month")):
+        return None
+    body = t[3:] if t.startswith("on ") else t
+    d = resolve_spoken(body, today)
+    return Window("on_day", d, d, False) if d is not None and d >= today else None

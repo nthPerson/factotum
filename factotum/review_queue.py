@@ -75,8 +75,8 @@ def queue(conn, cfg: dict, today: date, open_tasks: list[dict] | None = None, fl
 def today(cfg: dict) -> date:
     """Review's day: the date where the owner is (`owner.timezone`), never the machine's. Every Review route,
     the decision rule, the tray's finish write and the connector use it."""
-    from . import reminders                  # lazy, like the rest of this module's heavier neighbours
-    return reminders.local_now(cfg).date()
+    from . import definitions                # lazy, like the rest of this module's heavier neighbours
+    return definitions.today(cfg)
 
 
 def items(conn, cfg: dict, today: date) -> dict:
