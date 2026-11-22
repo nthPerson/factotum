@@ -1,0 +1,528 @@
+// Review aloud for twenty minutes in Chromium, for tools/aloud_soak.py (run by it; by hand only for a check).
+//
+//   node tools/aloud_soak.mjs --base http://127.0.0.1:8751 --clips CLIPS.json --minutes 20 --sentences 5 --out PAGE.json
+//                             [--shots DIR] [--real-audio 1] [--dry-sentences 1] [--heap-snapshots DIR] [--playwright DIR] [--chromium PATH]
+//
+// One phone-sized page (390×844, touch) on /review. Its microphone is this script's: an init script replaces
+// navigator.mediaDevices.getUserMedia with the stream of a MediaStreamAudioDestinationNode on an AudioContext of its own
+// (a -60 dBFS noise floor under everything), and window.__soak.say(name) plays one of CLIPS (the reading voice's WAVs, base64)
+// into it, so the page's real detector and the server's real ear hear what is said. The same init script counts, from
+// outside the page's closure: timers outstanding (setTimeout / setInterval set, minus fired and cleared, by the line that set
+// them), listeners added minus removed (by target kind and type; `once` and `signal` honoured), navigator.wakeLock.request
+// calls and their sentinels' release (the native lock when it answers, a stub sentinel when it refuses), getUserMedia calls,
+// and the bar's state sampled every 500 ms (transitions only). document.visibilityState / hidden are overridable
+// (window.__soak.setHidden) and `visibilitychange` is dispatched; __soak.lose() dispatches `ended` on the live tracks;
+// __soak.tracks() reports every stream's readyState. The soak's own sampler and its own listeners use the original functions,
+// so they are not counted.
+//
+// The timeline (minutes scaled by --minutes / 20; the timed checks keep their real lengths): answers by spoken words from the
+// start, the clip chosen by what the screen shows and said only when the bar says Listening… or Yes or no?; at 4, the
+// sentences (up to four typed in the typed box, the fifth spoken); at 7, Pause for 70 s, then Resume; at 10, hidden for 20 s,
+// shown, Resume; at 12, the microphone lost, Resume; at 14, silence for 130 s, Resume; answers to the end; Stop. Never Apply:
+// a question about applying is answered No, the end screen is looked at again from the start, nothing else touches the tray.
+//
+// stdout carries one JSON line per mark ({"mark": "session"|"stop"|"done", …}); notes go to stderr; PAGE.json gets the
+// whole record (checks, turns, transitions, snapshots, console errors). The page talks only to --base: any other request is
+// aborted, so nothing touches the network but the dev server.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+
+function args(argv) {
+  const a = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    if (!argv[i].startsWith('--')) throw new Error(`unexpected ${argv[i]}`);
+    a[argv[i].slice(2)] = argv[i + 1];
+  }
+  for (const k of ['base', 'clips', 'out']) if (!a[k]) throw new Error(`--${k} is required`);
+  return a;
+}
+
+const note = s => process.stderr.write(`aloud_soak.mjs ${new Date().toTimeString().slice(0, 8)}: ${s}\n`);
+const mark = o => process.stdout.write(JSON.stringify(o) + '\n');
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+// Every interval the driver measures is on the monotonic clock: this machine's wall clock steps 12.8 s now and then.
+const now = () => performance.timeOrigin + performance.now();
+
+// What the brief's sentences are: information only, never a change.
+const TYPED = ['what is this task about', 'when is it due', 'what is it linked to', 'is its date firm'];
+const SPOKEN = 'sentence';                       // the clip "What does the latest mail on this say?"
+// The answers, in turn, on an item; one the item does not offer is "next".
+const CYCLE = ['keep', 'next', 'done', 'keep', 'later friday', 'next', 'drop', 'undo', 'keep', 'next'];
+const LIVE_SAY = ['st-listening', 'st-asking'];
+const MIC_LOST = 'The microphone stopped: tap Resume to listen again.';      // app.js ALOUD_MIC.lost
+const PAUSED_SAID = 'paused';                                                   // the speak name of "Review aloud paused. Tap Resume to go on."
+const READING_STUCK_MS = 90000;                // no item's reading takes this long: the loop records it and taps Next, as the owner would
+const SAY_AFTER_MS = 1800;                       // after Listening… appears: past the 400 ms echo tail and the server's 1500 ms echo guard
+
+const INIT = String.raw`(() => {
+  if (window.__soak) return;
+  const S = window.__soak = {};
+  const oST = window.setTimeout, oCT = window.clearTimeout, oSI = window.setInterval, oCI = window.clearInterval;
+  const live = new Map();
+  S.set = 0; S.fired = 0; S.cleared = 0;
+  const site = () => {
+    const l = ((new Error().stack || '').split('\n')[3] || '').trim();
+    return l.replace(/^at /, '').replace(/https?:\/\/[^/]+/, '').replace(/\?v=[^:)]+/, '').slice(0, 140);
+  };
+  window.setTimeout = function (fn, ms, ...rest) {
+    const where = site();
+    let id;
+    id = oST.call(window, function () { if (live.delete(id)) S.fired++; if (typeof fn === 'function') return fn.apply(this, rest); }, ms);
+    live.set(id, { kind: 'timeout', where }); S.set++;
+    return id;
+  };
+  window.setInterval = function (fn, ms, ...rest) {
+    const id = oSI.call(window, fn, ms, ...rest);
+    live.set(id, { kind: 'interval', where: site() }); S.set++;
+    return id;
+  };
+  window.clearTimeout = function (id) { if (live.delete(id)) S.cleared++; return oCT.call(window, id); };
+  window.clearInterval = function (id) { if (live.delete(id)) S.cleared++; return oCI.call(window, id); };
+
+  const oAdd = EventTarget.prototype.addEventListener, oRem = EventTarget.prototype.removeEventListener;
+  const reg = new WeakMap();
+  // Every listener added and not removed, as a tag holding its target WEAKLY and never the listener (a listener that closes over
+  // its element would keep a detached element alive: the first twenty-minute run measured that, 2,525 of them, as heap). The
+  // listener itself lives only in reg, a WeakMap on the target. Counted by target at a snapshot (a node not in the page is not).
+  const every = new Set();
+  S.added = 0; S.removed = 0;
+  const kindOf = t => t === window ? 'Window' : t === document ? 'Document' : (t && t.constructor && t.constructor.name) || 'Other';
+  const capOf = o => typeof o === 'boolean' ? o : !!(o && o.capture);
+  const slot = (t, type, cap) => { let m = reg.get(t); if (!m) { m = new Map(); reg.set(t, m); } const k = type + '|' + cap; let s = m.get(k); if (!s) { s = new Map(); m.set(k, s); } return s; };
+  EventTarget.prototype.addEventListener = function (type, l, o) {
+    if (!l || (typeof l !== 'function' && typeof l !== 'object')) return oAdd.call(this, type, l, o);
+    const cap = capOf(o), s = slot(this, String(type), cap);
+    if (s.has(l)) return;
+    const k = kindOf(this) + ':' + type;
+    const sig = o && typeof o === 'object' ? o.signal : null;
+    if (sig && sig.aborted) return;
+    const tag = { k, ref: new WeakRef(this), node: typeof Node !== 'undefined' && this instanceof Node };
+    const e = { tag };
+    const gone = () => { if (s.get(l) === e) { s.delete(l); every.delete(tag); S.removed++; } };
+    e.real = o && typeof o === 'object' && o.once ? function (ev) { gone(); return typeof l === 'function' ? l.call(this, ev) : l.handleEvent(ev); } : l;
+    if (sig) oAdd.call(sig, 'abort', gone, { once: true });
+    s.set(l, e); every.add(tag); S.added++;
+    return oAdd.call(this, type, e.real, o);
+  };
+  EventTarget.prototype.removeEventListener = function (type, l, o) {
+    if (!l) return oRem.call(this, type, l, o);
+    const cap = capOf(o), m = reg.get(this), s = m && m.get(String(type) + '|' + cap), e = s && s.get(l);
+    if (e) { s.delete(l); every.delete(e.tag); S.removed++; return oRem.call(this, type, e.real, o); }
+    return oRem.call(this, type, l, o);
+  };
+
+  // The wake lock: every request and every release counted; the native sentinel when it is granted, a stub when it is not.
+  const nat = navigator.wakeLock && navigator.wakeLock.request ? navigator.wakeLock.request.bind(navigator.wakeLock) : null;
+  S.wake = { requests: 0, releases: 0, held: 0, native: !!nat, stubbed: 0 };
+  const counted = s => { const r = s.release.bind(s); let done = false; s.release = async () => { if (!done) { done = true; S.wake.releases++; S.wake.held--; } return r(); }; return s; };
+  const stub = () => { const t = new EventTarget(); let rel = false; Object.defineProperty(t, 'released', { get: () => rel }); t.type = 'screen'; t.release = async () => { rel = true; }; return t; };
+  try {
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: async type => {
+      S.wake.requests++; S.wake.held++;
+      if (nat) { try { return counted(await nat(type)); } catch (_) {} }
+      S.wake.stubbed++;
+      return counted(stub());
+    } } });
+  } catch (_) {}
+
+  // The page's visibility, overridable.
+  S.hidden = false;
+  const dVis = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState'), dHid = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get() { return S.hidden ? 'hidden' : dVis.get.call(document); } });
+  Object.defineProperty(document, 'hidden', { configurable: true, get() { return S.hidden || dHid.get.call(document); } });
+  S.setHidden = h => { S.hidden = !!h; document.dispatchEvent(new Event('visibilitychange')); };
+
+  // The microphone: one AudioContext of the soak's own, a bus with a -60 dBFS floor, a destination per getUserMedia.
+  let ctx = null, bus = null;
+  const dests = [];
+  S.gum = 0; S.clips = {};
+  const ensure = () => {
+    if (!ctx) {
+      ctx = new AudioContext({ sampleRate: 48000 });
+      bus = ctx.createGain();
+      const n = ctx.createBuffer(1, 48000 * 2, 48000), d = n.getChannelData(0), a = 0.001 * Math.sqrt(3);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * a;
+      const src = ctx.createBufferSource(); src.buffer = n; src.loop = true; src.connect(bus); src.start();
+    }
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  };
+  const ended = st => st.getAudioTracks().every(t => t.readyState === 'ended');
+  const gum = async function () {
+    S.gum++;
+    ensure();
+    for (const d of dests) if (!d.cut && ended(d.stream)) { try { bus.disconnect(d); } catch (_) {} d.cut = true; }
+    const dest = ctx.createMediaStreamDestination();
+    bus.connect(dest); dests.push(dest);
+    return dest.stream;
+  };
+  try { MediaDevices.prototype.getUserMedia = gum; } catch (_) {}
+  try { if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = gum; } catch (_) {}
+  S.load = async (name, b64) => {
+    ensure();
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    S.clips[name] = await ctx.decodeAudioData(bytes.buffer);
+    return S.clips[name].duration;
+  };
+  S.say = name => new Promise((ok, no) => {
+    ensure();
+    const b = S.clips[name]; if (!b) { no(new Error('no clip ' + name)); return; }
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(bus);
+    let done = false;
+    const fin = d => { if (done) return; done = true; try { s.disconnect(); } catch (_) {} ok(d); };
+    s.onended = () => fin(b.duration);
+    oST.call(window, () => fin(-1), (b.duration + 5) * 1000);      // the soak's own audio clock stalled: said as -1, never a hang
+    s.start();
+  });
+  S.lose = () => { let n = 0; const d = dests[dests.length - 1]; if (d) for (const t of d.stream.getAudioTracks()) if (t.readyState === 'live') { t.dispatchEvent(new Event('ended')); n++; } return n; };
+  S.tracks = () => dests.map(d => d.stream.getAudioTracks().map(t => t.readyState));
+  S.snap = () => {
+    const bySite = {}, kinds = { timeout: 0, interval: 0 };
+    for (const v of live.values()) { kinds[v.kind]++; const k = v.kind + ' ' + v.where; bySite[k] = (bySite[k] || 0) + 1; }
+    const counts = {}; let listeners = 0, detached = 0;
+    for (const e of every) {
+      const t = e.ref.deref();
+      if (!t) { every.delete(e); continue; }
+      if (e.node && !t.isConnected) { detached++; continue; }
+      counts[e.k] = (counts[e.k] || 0) + 1; listeners++;
+    }
+    return { detached, at: performance.now(), timeouts: kinds.timeout, intervals: kinds.interval, set: S.set, fired: S.fired, cleared: S.cleared, bySite,
+             listeners, byKind: Object.assign({}, counts), added: S.added, removed: S.removed, wake: Object.assign({}, S.wake), gum: S.gum, tracks: S.tracks() };
+  };
+
+  // The page's <audio id="aloud-audio">: its media events (a capture listener on the document, added with the original
+  // addEventListener, so not counted) and, while the bar says Reading or Answering, its state every 5 s.
+  S.media = [];
+  const aud = () => document.getElementById('aloud-audio');
+  const astate = a => ({ paused: a.paused, ended: a.ended, ct: Math.round(a.currentTime * 100) / 100, dur: isFinite(a.duration) ? Math.round(a.duration * 100) / 100 : null,
+    rs: a.readyState, ns: a.networkState, err: a.error ? a.error.code : null, src: String(a.src || '').slice(0, 5) });
+  for (const k of ['play', 'playing', 'pause', 'ended', 'error', 'stalled', 'waiting', 'emptied', 'abort']) {
+    oAdd.call(document, k, e => { const a = e.target; if (a && a.id === 'aloud-audio' && S.media.length < 4000) S.media.push(Object.assign({ t: performance.now(), k }, astate(a))); }, true);
+  }
+  let lastA = 0;
+  // The bar, every 500 ms, on the original setInterval (never counted): transitions only.
+  S.trans = [];
+  let last = '';
+  oSI.call(window, () => {
+    const el = document.getElementById('aloud'); if (!el) return;
+    const w = el.querySelector('.aword'), st = (/\bst-([a-z]+)/.exec(el.className) || [])[1] || '';
+    const word = w ? w.textContent : '', shown = !el.hidden;
+    const k = st + '|' + word + '|' + shown;
+    if (k !== last) { last = k; S.trans.push({ t: performance.now(), st, word, shown, text: shown ? el.innerText.replace(/\s+/g, ' ').trim().slice(0, 160) : '' }); }
+    const now = performance.now(), au = aud();
+    if (st === 'speaking' && au && now - lastA >= 5000 && S.media.length < 4000) { lastA = now; S.media.push(Object.assign({ t: now, k: 'sample' }, astate(au))); }
+  }, 500);
+})();`;
+
+async function main() {
+  const a = args(process.argv.slice(2));
+  const minutes = Number(a.minutes || 20), nSent = Math.max(0, Math.min(5, Number(a.sentences || 0)));
+  const scale = minutes / 20;
+  const clips = JSON.parse(readFileSync(resolve(a.clips), 'utf8'));
+  const req = createRequire(import.meta.url);
+  const pw = a.playwright ? req(resolve(a.playwright)) : req('playwright-core');
+  const base = a.base.replace(/\/$/, ''), origin = new URL(base).origin;
+  // The page's audio goes to Chromium's fake output (a clock, no device) unless --real-audio 1: on this machine (WSL2) the real
+  // output once in about fifteen Resumes froze an <audio> element's clock mid-clip (no event at all), which is the device's,
+  // not the page's (task 9's report).
+  const audioArgs = a['real-audio'] === '1' ? [] : ['--disable-audio-output'];
+  const browser = await pw.chromium.launch({ executablePath: a.chromium || undefined, headless: true, args: ['--autoplay-policy=no-user-gesture-required'].concat(audioArgs) });
+  const R = { minutes, sentences: nSent, metrics: [], checks: [], turns: [], findings: [], events: [], errors: [], speaks: [], says: [], snaps: {}, heap: {}, trans: [] };
+  const check = (name, ok, detail) => { R.checks.push({ name, ok: !!ok, detail: detail || '' }); note(`${ok ? 'pass' : 'FAIL'} ${name}${detail ? ': ' + detail : ''}`); return ok; };
+  const finding = (what, detail) => { R.findings.push({ t: now(), what, detail: detail || '' }); note(`finding: ${what} ${detail || ''}`); };
+  const event = (what, extra) => { R.events.push(Object.assign({ t: now(), what }, extra || {})); note(what); };
+  let page, cdp, t0 = now();
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await ctx.addInitScript(INIT);
+    page = await ctx.newPage();
+    page.on('pageerror', e => R.errors.push({ t: now(), e: `pageerror: ${String(e)}`.slice(0, 300) }));
+    page.on('console', m => { if (m.type() === 'error') R.errors.push({ t: now(), e: `console: ${m.text()}`.slice(0, 300) }); });
+    page.on('request', r => {
+      const p = new URL(r.url()).pathname;
+      if (p === '/api/aloud/speak') { let b = {}; try { b = JSON.parse(r.postData() || '{}'); } catch (_) {} R.speaks.push({ t: now(), say: b.say || null, key: b.key || null }); }
+    });
+    page.on('response', async r => {
+      if (new URL(r.url()).pathname !== '/api/aloud/say' || r.request().method() !== 'POST') return;
+      const t = now();
+      let b = null; try { b = await r.json(); } catch (_) {}
+      R.says.push({ t, status: r.status(), turn: b && b.turn, claude: !!(b && b.claude), question: b && b.question ? b.question.ask : null, reply: b && Array.isArray(b.reply) ? b.reply.length : 0 });
+    });
+    await page.route('**/*', route => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
+    cdp = await ctx.newCDPSession(page);
+    await cdp.send('Performance.enable');
+    const heap = async () => {
+      for (let i = 0; i < 2; i++) { try { await cdp.send('HeapProfiler.collectGarbage'); } catch (_) {} }
+      const m = await cdp.send('Performance.getMetrics');
+      const get = n => { const v = (m.metrics || []).find(x => x.name === n); return v ? v.value : null; };
+      R.metrics.push({ at: now(), heap: get('JSHeapUsedSize'), nodes: get('Nodes'), listeners: get('JSEventListeners'), docs: get('Documents') });
+      return get('JSHeapUsedSize');
+    };
+    const snap = () => page.evaluate(() => window.__soak.snap());
+    // --heap-snapshots DIR: a V8 heap snapshot (after the forced GC) at the session's start and after Stop, for aloud_soak.py to diff.
+    const heapFile = async name => {
+      if (!a['heap-snapshots']) return;
+      const parts = [], take = d => parts.push(d.chunk);
+      cdp.on('HeapProfiler.addHeapSnapshotChunk', take);
+      try { await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }); } finally { cdp.off('HeapProfiler.addHeapSnapshotChunk', take); }
+      writeFileSync(join(a['heap-snapshots'], `${name}.heapsnapshot`), parts.join(''));
+    };
+    const shot = async name => { if (a.shots) { try { await page.screenshot({ path: join(a.shots, `${name}.png`) }); } catch (_) {} } };
+    const look = () => page.evaluate(() => {
+      const p = document.getElementById('panel'), el = document.getElementById('aloud');
+      const w = el && el.querySelector('.aword'), q = el && el.querySelector('#aloud-q'), fin = p && p.querySelector('.finish h2');
+      return { st: el ? ((/\bst-([a-z]+)/.exec(el.className) || [])[1] || '') : '', word: w ? w.textContent : '', shown: !!el && !el.hidden,
+        text: el && !el.hidden ? el.innerText.replace(/\s+/g, ' ').trim().slice(0, 200) : '', q: q ? q.textContent : null,
+        check: !!(p && p.querySelector('.rvcheck')), fin: fin ? fin.textContent : null,
+        opts: p ? [...p.querySelectorAll('.review [data-opt]')].map(b => b.dataset.opt) : [],
+        held: (() => { const t = window.__soak.trans; return t.length ? performance.now() - t[t.length - 1].t : 0; })() };
+    });
+    const click = async sel => { const b = await page.$(sel); if (!b) return false; try { await b.click({ timeout: 5000 }); return true; } catch (_) { return false; } };
+    const waitFor = async (pred, ms, poll = 250) => { const end = now() + ms; let s; while (now() < end) { s = await look(); if (pred(s)) return s; await sleep(poll); } return null; };
+
+    // --- the page, the clips, the baseline ---------------------------------------------------------------------------------
+    await page.goto(`${origin}/review`);
+    await page.waitForSelector('[data-aloud="start"]', { timeout: 60000 });
+    for (const [name, b64] of Object.entries(clips)) await page.evaluate(([n, b]) => window.__soak.load(n, b), [name, b64]);
+    await sleep(5000);
+    R.heap.baseline = await heap();
+    R.snaps.baseline = await snap();
+    await shot('baseline');
+
+    // --- start ----------------------------------------------------------------------------------------------------------------
+    await page.click('[data-aloud="start"]');
+    const first = await waitFor(s => LIVE_SAY.includes('st-' + s.st), 120000);
+    check('Start read the first item and listens', !!first, first ? first.word : 'no Listening… within 120 s');
+    if (!first) throw new Error('the session did not reach Listening…');
+    let sid = null;
+    try { const r = await fetch(`${base}/api/aloud`); const j = await r.json(); sid = j.live && j.live.id; } catch (_) {}
+    R.session = sid;
+    mark({ mark: 'session', id: sid });
+    t0 = now();
+    await sleep(3000);
+    R.heap.start = await heap();
+    R.snaps.start = await snap();
+    await heapFile('start');
+    await shot('started');
+
+    // --- answering ---------------------------------------------------------------------------------------------------------
+    let cyc = 0, yn = 0, listenAt = now(), lastSt = '', afterSentence = false, waitingSince = null;
+    const offered = (w, s) => {
+      const o = s.opts;
+      if (w === 'next' || w === 'undo') return true;
+      if (w === 'keep') return o.includes('keep') || o.includes('keep_all');
+      if (w === 'later friday') return o.includes('later') || o.some(x => x.startsWith('until:'));
+      return o.includes(w);
+    };
+    const saysNow = () => R.says.length;
+    const say = async (word, s) => {
+      const n = saysNow(), at = now();
+      const dur = await page.evaluate(w => window.__soak.say(w), word);
+      if (dur < 0) finding('the soak microphone\'s own audio clock stalled while saying', word);
+      let resp = null;
+      const end = now() + 30000;
+      while (now() < end) { if (R.says.length > n) { resp = R.says[n]; break; } await sleep(100); }
+      const turn = { t: at, word, screen: s.check ? 'checkpoint' : s.q ? 'question' : 'item', q: s.q, clip_s: Math.round(dur * 100) / 100,
+        heard: resp && resp.turn ? resp.turn.heard : null, how: resp && resp.turn ? resp.turn.how : null, what: resp && resp.turn ? resp.turn.what : null,
+        claude: resp ? resp.claude : false, status: resp ? resp.status : null, ms: resp ? Math.round(resp.t - at) : null };
+      R.turns.push(turn);
+      note(`said ${word} on ${turn.screen}: heard ${JSON.stringify(turn.heard)}, ${turn.how} ${turn.what}${turn.claude ? ' (to Claude)' : ''}`);
+      if (!resp) finding('a spoken word got no say answer within 30 s', word);
+      else if (turn.how === 'not_understood') finding('a spoken word was not understood', `${word} heard as ${turn.heard}`);
+      else if (resp.claude && word !== SPOKEN) finding('a word went to Claude as a sentence', `${word} heard as ${turn.heard}`);
+      return turn;
+    };
+    // One step of the loop: say what the screen calls for, or recover from a state the timeline did not ask for.
+    const step = async () => {
+      const s = await look();
+      if (s.st !== lastSt) { if (LIVE_SAY.includes('st-' + s.st)) listenAt = now(); lastSt = s.st; }
+      if (s.st === 'waiting') { waitingSince = waitingSince || now(); if (now() - waitingSince > 15000) { finding('Your turn for 15 s with no microphone', s.text); waitingSince = now(); } }
+      else waitingSince = null;
+      if (s.st === 'paused') { finding('paused outside a scheduled check', s.text); await click('#aloud [data-aloud="resume"]'); await sleep(1000); return; }
+      if (s.st === 'lost' || !s.shown) {
+        finding('the session stopped outside the timeline', s.text);
+        if (await click('#aloud [data-aloud="start"]') || await click('[data-aloud="start"]')) await sleep(2000);
+        return;
+      }
+      if (s.st === 'speaking' && s.word === 'Reading' && s.held > READING_STUCK_MS) {
+        finding('Reading held past ' + READING_STUCK_MS / 1000 + ' s: Next pressed', s.text);
+        await page.keyboard.press(']'); await sleep(2000); return;
+      }
+      if (!LIVE_SAY.includes('st-' + s.st)) { await sleep(250); return; }
+      if (s.fin && /^All /.test(s.fin)) { event('the end screen: looked at again from the start'); await click('.finish [data-opt^="goto:"]'); await sleep(1500); return; }
+      if (s.fin && /finished/i.test(s.fin)) { event('a finished pass: started again'); await click('[data-opt="restart"]'); await sleep(1500); return; }
+      if (now() - listenAt < SAY_AFTER_MS) { await sleep(SAY_AFTER_MS - (now() - listenAt)); return; }
+      let word;
+      if (s.check) word = 'keep going';
+      else if (s.st === 'asking') word = (s.q && /apply/i.test(s.q)) || afterSentence ? 'no' : (yn++ % 2 === 0 ? 'yes' : 'no');
+      else { word = CYCLE[cyc++ % CYCLE.length]; if (!offered(word, s)) word = 'next'; }
+      afterSentence = false;
+      await say(word, s);
+      lastSt = '';
+    };
+    const answerUntil = async atMin => {
+      const end = t0 + atMin * 60000;
+      while (now() < end) await step();
+    };
+    const toListening = async (ms = 60000) => {
+      const end = now() + ms;
+      while (now() < end) { const s = await look(); if (LIVE_SAY.includes('st-' + s.st)) return s; if (s.st === 'paused') { await click('#aloud [data-aloud="resume"]'); } await sleep(250); }
+      return null;
+    };
+    const resumed = async () => { const ok = await click('#aloud [data-aloud="resume"]'); const s = ok && await waitFor(x => LIVE_SAY.includes('st-' + x.st) || x.st === 'speaking', 60000); return s; };
+
+    await answerUntil(4 * scale);
+
+    // --- minute 4: the sentences ---------------------------------------------------------------------------------------------
+    if (nSent > 0) {
+      event('the sentences');
+      for (let i = 0; i < nSent; i++) {
+        const s = await toListening(90000);
+        if (!s) { check(`sentence ${i + 1}: Listening… before it`, false, 'not reached in 90 s'); continue; }
+        await sleep(SAY_AFTER_MS);
+        const n = R.says.length, at = now();
+        let text;
+        if (i < Math.min(nSent, 4) && i < 4) {
+          text = TYPED[i];
+          if (!(await page.$('#aloud-type:visible'))) await click('#aloud [data-aloud="type"]');
+          await page.waitForSelector('#aloud-type', { state: 'visible', timeout: 10000 });
+          await page.fill('#aloud-type', text);
+          await page.press('#aloud-type', 'Enter');
+          await sleep(300);
+          await page.evaluate(() => { const b = document.getElementById('aloud-type'); if (b) b.blur(); });
+        } else {
+          text = 'spoken: what does the latest mail on this say';
+          await page.evaluate(w => window.__soak.say(w), SPOKEN);
+        }
+        let resp = null; const until = now() + 30000;
+        while (now() < until) { if (R.says.length > n) { resp = R.says[n]; break; } await sleep(100); }
+        const answered = a['dry-sentences'] === '1' ? null : await waitFor(x => x.word === 'Answering', 100000, 200);
+        const back = await waitFor(x => LIVE_SAY.includes('st-' + x.st) || x.st === 'waiting', 120000, 300);
+        const turn = { t: at, word: text, screen: 'sentence', heard: resp && resp.turn ? resp.turn.heard : null, how: resp && resp.turn ? resp.turn.how : null,
+          what: resp && resp.turn ? resp.turn.what : null, claude: !!(resp && resp.claude), answering: !!answered, back_ms: back ? Math.round(now() - at) : null };
+        R.turns.push(turn);
+        check(`sentence ${i + 1} went to Claude and was answered`, !!(resp && resp.claude && answered && back), `${text}; heard ${turn.heard}; ${back ? Math.round((now() - at) / 1000) + ' s' : 'no return to listening'}`);
+        afterSentence = true;
+        if (await page.$('#aloud-type:visible')) await click('#aloud [data-aloud="type"]');
+      }
+    }
+    await answerUntil(7 * scale);
+
+    // --- minute 7: Pause for 70 s ------------------------------------------------------------------------------------------
+    {
+      await toListening();
+      const w0 = (await snap()).wake;
+      event('pause for 70 s');
+      await click('#aloud [data-aloud="pause"]');
+      const p = await waitFor(x => x.st === 'paused', 3000, 100);
+      check('Pause: the bar says Paused', !!(p && p.word === 'Paused'), p ? p.word : 'not paused');
+      await sleep(1000);
+      const w1 = (await snap()).wake;
+      check('Pause: the wake lock released', w1.releases > w0.releases && w1.held === 0, `releases ${w0.releases}→${w1.releases}, held ${w1.held}`);
+      await sleep(29000);
+      const tr30 = await page.evaluate(() => window.__soak.tracks());
+      const last30 = tr30[tr30.length - 1] || [];
+      check('Pause: the microphone still held at 30 s', last30.length && last30.every(x => x === 'live'), JSON.stringify(last30));
+      await sleep(40000);
+      const tr70 = await page.evaluate(() => window.__soak.tracks());
+      check('Pause: every microphone track ended after a paused minute (70 s)', tr70.length && tr70.every(t => t.every(x => x === 'ended')), JSON.stringify(tr70));
+      await shot('paused-70s');
+      const g0 = (await snap()).gum;
+      const r = await resumed();
+      await sleep(4000);
+      const s1 = await snap();
+      check('Pause: Resume reads on and asks for the microphone again', !!r && s1.gum > g0 && s1.tracks[s1.tracks.length - 1].every(x => x === 'live'), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s1.gum}`);
+      check('Pause: Resume takes the wake lock again', s1.wake.requests > w1.requests && s1.wake.held === 1, `requests ${w1.requests}→${s1.wake.requests}, held ${s1.wake.held}`);
+    }
+    await answerUntil(10 * scale);
+
+    // --- minute 10: hidden for 20 s ------------------------------------------------------------------------------------------
+    {
+      await toListening();
+      const w0 = (await snap()).wake;
+      event('hidden for 20 s');
+      await page.evaluate(() => window.__soak.setHidden(true));
+      const p = await waitFor(x => x.st === 'paused', 3000, 100);
+      check('Hidden: paused', !!p, p ? p.word : 'not paused');
+      await sleep(1000);
+      const w1 = (await snap()).wake;
+      check('Hidden: the wake lock released', w1.releases > w0.releases && w1.held === 0, `releases ${w0.releases}→${w1.releases}, held ${w1.held}`);
+      await sleep(19000);
+      const tr = await page.evaluate(() => window.__soak.tracks());
+      check('Hidden: the microphone still held at 20 s', (tr[tr.length - 1] || []).every(x => x === 'live'), JSON.stringify(tr[tr.length - 1]));
+      await page.evaluate(() => window.__soak.setHidden(false));
+      await sleep(1500);
+      const s2 = await look();
+      check('Shown again: still paused (Resume is a tap)', s2.st === 'paused', s2.word);
+      const g0 = (await snap()).gum;
+      const r = await resumed();
+      await sleep(3000);
+      const s3 = await snap();
+      check('Hidden: Resume reads on with the same microphone', !!r && s3.gum === g0, `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s3.gum}`);
+      check('Hidden: a new wake-lock request after the release', s3.wake.requests > w1.requests && s3.wake.held === 1, `requests ${w1.requests}→${s3.wake.requests}, held ${s3.wake.held}`);
+    }
+    await answerUntil(12 * scale);
+
+    // --- minute 12: the microphone lost --------------------------------------------------------------------------------------
+    {
+      await toListening();
+      event('the microphone lost');
+      const n = await page.evaluate(() => window.__soak.lose());
+      const p = await waitFor(x => x.st === 'paused', 4000, 100);
+      check('Lost: paused with the lost sentence', !!(p && p.text.includes(MIC_LOST)), p ? p.text : `not paused (${n} tracks ended)`);
+      await shot('mic-lost');
+      const tr = await page.evaluate(() => window.__soak.tracks());
+      check('Lost: the microphone let go', tr.every(t => t.every(x => x === 'ended')), JSON.stringify(tr.slice(-2)));
+      const g0 = (await snap()).gum;
+      const r = await resumed();
+      await sleep(4000);
+      const s1 = await snap();
+      check('Lost: Resume asks for the microphone again and listens', !!r && s1.gum > g0 && (s1.tracks[s1.tracks.length - 1] || []).every(x => x === 'live'), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s1.gum}`);
+    }
+    await answerUntil(14 * scale);
+
+    // --- minute 14: silence for 130 s ----------------------------------------------------------------------------------------
+    {
+      const s = await toListening();
+      const at = now(), sp0 = R.speaks.filter(x => x.say === PAUSED_SAID).length;
+      event('silence for 130 s');
+      let pausedAt = null;
+      while (now() - at < 130000) { const x = await look(); if (x.st === 'paused' && !pausedAt) pausedAt = now(); await sleep(500); }
+      const x = await look();
+      const said = R.speaks.filter(y => y.say === PAUSED_SAID).length - sp0;
+      check('Silence: paused after two minutes', !!s && x.st === 'paused' && pausedAt && pausedAt - at >= 115000 && pausedAt - at <= 125000, pausedAt ? `paused at ${Math.round((pausedAt - at) / 1000)} s` : `not paused (${x.word})`);
+      check('Silence: "Review aloud paused. Tap Resume to go on." said once', said === 1, `${said} speak(paused)`);
+      await shot('silence-paused');
+      const r = await resumed();
+      check('Silence: Resume reads on', !!r, r ? r.word : 'not resumed');
+    }
+    await answerUntil(minutes);
+
+    // --- Stop ----------------------------------------------------------------------------------------------------------------
+    R.snaps.before_stop = await snap();
+    mark({ mark: 'stop' });
+    event('stop');
+    await click('#aloud [data-aloud="stop"]');
+    const off = await waitFor(x => !x.shown || x.st === 'lost', 5000, 100);
+    check('Stop: the bar goes', !!off, off ? off.text : 'still shown');
+    await sleep(8000);
+    R.heap.after_stop = await heap();
+    R.snaps.after_stop = await snap();
+    await heapFile('after_stop');
+    const tr = R.snaps.after_stop.tracks;
+    check('Stop: every microphone track ended', tr.every(t => t.every(y => y === 'ended')), JSON.stringify(tr.slice(-2)));
+    check('Stop: no wake lock held', R.snaps.after_stop.wake.held === 0, JSON.stringify(R.snaps.after_stop.wake));
+    await shot('stopped');
+  } catch (e) {
+    R.fatal = String(e && e.stack || e).slice(0, 600);
+    note(`fatal: ${R.fatal}`);
+  } finally {
+    try { R.trans = await page.evaluate(() => window.__soak.trans); R.media = await page.evaluate(() => window.__soak.media); R.perf_at_end = await page.evaluate(() => performance.now()); } catch (_) {}
+    R.wall_start = t0;
+    writeFileSync(a.out, JSON.stringify(R, null, 1));
+    mark({ mark: 'done', out: a.out });
+    await browser.close();
+  }
+}
+
+main().then(() => process.exit(0), e => { note(e && e.stack || e); process.exit(1); });
