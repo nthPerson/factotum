@@ -46,7 +46,9 @@ Values: `minSpeechMs` 128, `preSpeechPadMs` 320, `redemptionMs` 1100, `positiveS
 Must not become an answer: **24 of 24 hold**. No utterance from the floor alone, none from any of the 18 coughs (at -10 dBFS
 neither), no misfire anywhere. The voice's tail at -30 dBFS was an utterance in each voice, heard as "Drop." and taken by
 `_echoed` (it began during the tail, `after_ms` 0, and "drop" is the tail's last word): the server would drop it as the app's
-echo. The page never listens while a clip plays and waits `echoTailMs` (400) after, so on the page this case starts later
+echo. The tool's `after_ms` for this case is 0 by construction (the utterance starts inside the clip), while the page never
+sends less than `echoTailMs` (400): so the case shows the echo rule's text comparison (a whole-word suffix of the tail), not
+its timing. The page never listens while a clip plays and waits those 400 ms after, so on the page this case starts later
 than here; how much of a real room's echo is left by then is not measured.
 
 The `--quick` run (af_heart, 1.0x, 0 and -12 dB) passed 20 of 20 and 8 of 8.
@@ -66,12 +68,24 @@ the required words' median is -0.22), so `LOW_LOGPROB` (-1.0) does not catch the
 was either still the same answer ("Keep it", "Drop it") or nothing the matcher takes, which the owner hears as "I heard …,
 which isn't an answer here" and says again.
 
-**The same words fail with no browser at all.** The 90 clips (3 voices, 10 words, 3 speeds) sent straight to the ear at
-16 kHz with 320 ms of the floor before and 500 ms after (what the detector's pad and the short cut give it): 78 of 90 heard as
-the word, and the twelve that were not are the same words in the same voices ("Keeper" and "Reply" in am_michael; "Heben.",
-"and keep.", "supply", "They stop", "The drop.", "Drop it.", "Stop it.", "Keep it." in bf_emma; "Keep it." and "And do." in
-af_heart at 1.2x). So these are the synthetic voice's pronunciations as this ear reads them; the detector's values cannot
-change them. (bf_emma is British English: Kokoro's "Keep." in that voice is the hardest word here.)
+**The same words fail with no browser at all.** `python tools/aloud_words.py --config … --out DIR --ear-only` sends each of
+the 90 clean clips (3 voices, 10 words, 3 speeds, gain 0) straight to the ear at 16 kHz under the same -60 dBFS floor, with
+`preSpeechPadMs` (320 ms) of it before the word and `shortEndMs` (500 ms) after (what the detector's pad and the short cut hand
+on), with no browser and no detector. Run twice (fix round 1, after Task 5b's matcher; the same 75 both times, the noise being
+seeded), it gave **75 of 90 heard as the word**, and by the server's reading 79 taken as the word's own answer ("Keeper." and
+"Keep it." are), 2 taken loose and acted on at once ("is stop.", "and keep."), 1 taken loose and asked first ("The drop."), 8
+not taken, none as another answer:
+
+| Voice | Heard as the word | Not heard as the word (gain 0) |
+|---|---|---|
+| af_heart | 27 of 30 | keep 1.2x "Keep it.", undo 1.2x "And do.", stop 0.85x "is stop." |
+| am_michael | 27 of 30 | keep 1.0x "Keeper.", apply 0.85x "Reply", stop 0.85x "Is darp." |
+| bf_emma | 21 of 30 | keep at all three speeds ("and keep.", "Heep.", "Keep it."), no 0.85x "You know.", drop 0.85x "The drop." and 1.2x "Drop it.", apply 0.85x "supply", stop 0.85x "Let's stop" and 1.2x "Stop it." |
+
+They are the same words in the same voices that failed through the browser. So these are the synthetic voice's
+pronunciations as this ear reads them; the detector's values cannot change them. (bf_emma is British English: Kokoro's "Keep."
+in that voice is the hardest word here.) An earlier one-off script that was not kept, with another noise seed, gave 78 of 90 on
+the same clips; the table above is the tool's.
 
 Other figures, today's run: frames over the positive threshold per utterance 11 to 42 (median 17, so even the shortest word
 was about three times `minSpeechMs`); clip sent to the ear 1.18 to 2.21 s (median 1.38 s: pad, word, the short cut's quiet);
@@ -79,8 +93,13 @@ the ear took 175 ms (median, at most 217 ms); utterance start against the word's
 -94 to +271 ms (median +13 ms).
 
 **The browser's gain control levels the input.** With `autoGainControl` on (as the page asks), the words at -12 dB and -24 dB
-reached the detector at the same peak level, about -11 dBFS (af_heart, 1.0x: -8.3 to -13.3 dBFS at both gains), and those at
-0 dB at about -5 dBFS. So the gain sweep tested Chromium's gain control as much as the detector: in this setup a quiet word is
+reached the detector at the same peak level, and those at 0 dB about 6 dB higher. Median peak of the utterances the detector
+handed on, all speeds: af_heart -5.6 / -11.2 / -11.1 dBFS at 0 / -12 / -24 dB, am_michael -4.6 / -10.4 / -9.9, bf_emma -4.2 /
+-11.1 / -10.0. These were worked out after the run from its saved utterances (`detector-<voice>.json`), with the tool's own
+`judge` and a stand-in ear (a peak does not depend on the ear), not printed by the run itself; since fix round 1 the tool records
+each utterance's `peak_dbfs` and prints these medians by gain at the end of every browser run, but the full run was not repeated
+to show it. (The first version of this note quoted af_heart 1.0x alone, -8.3 to -13.3 dBFS at both gains, from a one-off script
+that was not kept.) So the gain sweep tested Chromium's gain control as much as the detector: in this setup a quiet word is
 lifted before the detector sees it, which is why -24 dB did as well as 0 dB. Safari's processing on the phone is not this one.
 
 ## Values tried (Step 6), each a full run
@@ -111,7 +130,8 @@ What each changed:
 The run-to-run spread is real: the same timeline with the same values gives a slightly different clip each time (the 32 ms
 frames fall at other places in the audio), and the ear's reading of a borderline word moves with it. Between today's run and
 run 1 (whose one change is inert here), 13 of 270 word cells changed the words heard (after `match.normalise`) and 9
-changed between pass and fail, while the totals moved by one. No candidate set is distinguishable from today's values on these figures.
+changed between pass and fail, while the totals moved by one. (That count came from a one-off comparison of the two runs'
+`results.json` files that was not kept; the tool does not compare runs.) No candidate set is distinguishable from today's values on these figures.
 
 **Kept: today's values, no default moved.** No candidate made every required case pass, because what fails is the ear's
 reading of a few synthetic words, which no detector value reaches. The detector itself passed every required and every

@@ -1,6 +1,6 @@
 """One-word answers through Review aloud's real detector and real ear (stage 5, task 5): run by hand, never by a test.
 
-    python tools/aloud_words.py --config PATH --out DIR [--quick] [--set name=value,…]
+    python tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]
                                 [--playwright DIR] [--chromium PATH] [--node PATH]
 
 For each reading voice it builds one timeline, a 48 kHz mono PCM16 WAV: every word of WORDS read by the real reading voice
@@ -19,8 +19,17 @@ voices at once. Each utterance it hands on is heard by the real ear (`speech.ear
 Pass: every word, voice and speed at gains 0 and -12 dB is detected as exactly one utterance (whose start falls in its
 window) and heard as the word, normalised; -24 dB is reported, not required. The floor alone: no utterance. A cough: no
 utterance, or one the ear hears as nothing the server would take (`match.normalise` gives ""). The voice's tail: no
-utterance, or one heard as nothing or as the server's `turns._echoed` would take it. Exit 1 when a required case or a
-must-not case fails, 2 on a bad argument or a run that could not be made.
+utterance, or one heard as nothing or as the server's `turns._echoed` would take it. Beside the pass, each word is counted
+as the server would take it: its own answer, loose (Task 5b's `Match.loose`) and acted on at once, loose and asked first
+(`turns._risky`), not taken, or a DIFFERENT answer. A voice whose calibration word was not heard first, as itself, with the
+browser's clock within a second of the timeline is not judged at all (its cases would be misplaced) and the run exits 2.
+Exit 1 when a required case or a must-not case fails, 2 on a bad argument, an uncalibrated voice or a run that could not
+be made.
+
+`--ear-only`: no browser and no detector. Each clean clip goes straight to the ear at 16 kHz under the same floor, with
+`preSpeechPadMs` of it before the word and `shortEndMs` after (what the detector's pad and the short cut hand on), and the
+same per-word table is printed (gain 0, the run's speeds): whether a word the ear mishears is the path's or the voice's.
+Exit 0 whatever it heard.
 
 It reads the config file (only its `speech` and `review.aloud.tune` keys matter), writes only under --out, never opens a
 database and makes no Claude run. The two speech workers it starts and the browsers are stopped when it ends, also on an
@@ -303,30 +312,62 @@ def run_browsers(jobs: list[dict], args, log) -> None:
             errf.close()
 
 
+CAL_SLACK_S = 2.0                              # the calibration utterance starts before the end of its window plus this
+CAL_MAX_S = 1.0                                # and the browser's clock is at most this far from the timeline's
+E_ITEM = {"task": {"id": 1, "status": "open"}, "evidence": []}       # the item `turns._risky` is asked about (no proposals)
+
+
+def hear(ear, pcm: bytes) -> dict:
+    """One clip through the ear, the normaliser and the matcher on the Keep-recommended item; its peak level too."""
+    a = samples(pcm)
+    peak = max((abs(x) for x in a), default=0)
+    h = ear.hear(pcm)
+    m = match.match(h.text, options=OPTIONS, state="item", question=False, today=TODAY, now=NOW)
+    return {"text": h.text, "logprob": h.logprob, "speech_ms": h.speech_ms, "ear_ms": h.ms, "norm": match.normalise(h.text),
+            "peak_dbfs": round(20 * math.log10(peak / 32767), 1) if peak else None,
+            "match": None if m is None else {"kind": m.kind, "option": m.option, "day": m.day, "move": m.move,
+                                             "loose": bool(getattr(m, "loose", False))}}
+
+
 def judge(cases: list[dict], det: dict, ear, cfg: dict, log) -> tuple[list[dict], dict]:
-    """Every utterance placed on the timeline (through the calibration word), heard, and each case judged."""
+    """Every utterance placed on the timeline through the calibration word, heard, and each case judged. The calibration
+    word must come first, be heard as itself and put the browser's clock within CAL_MAX_S of the timeline's; when it does
+    not, nothing of this voice is judged (`calibrated` False and `why`): every case would be misplaced, and a must-not case
+    could pass only because its utterance landed outside every window."""
     utts, misf = det["utterances"], det["misfires"]
     cal = next(c for c in cases if c["kind"] == "calibration")
-    first = [u for u in utts if u["start_ms"] is not None and u["start_ms"] / 1000 < cal["end_s"] + 2]
-    cal_u = first[0] if first else None
-    offset = (cal_u["start_ms"] / 1000 - cal["onset_s"]) if cal_u else 0.0
+    meta = {"calibrated": False, "why": None, "offset_s": None, "cuts": det.get("cuts"), "misfires": len(misf),
+            "utterances": len(utts), "ctx_rate": det.get("ctxRate"), "errors": det.get("errors"),
+            "console": det.get("console"), "frames": det.get("frames"), "ready_ms": det.get("ready_ms"), "stray": []}
+    first = [u for u in utts if u["start_ms"] is not None and u["start_ms"] / 1000 < cal["end_s"] + CAL_SLACK_S]
+    if not first:
+        meta["why"] = "the calibration word was not detected"
+        return cases, meta
+    cal_u = first[0]
+    cal_u.update(hear(ear, base64.b64decode(cal_u.pop("pcm"))))
+    offset = cal_u["start_ms"] / 1000 - cal["onset_s"]
+    meta["offset_s"] = round(offset, 3)
+    if cal_u["norm"] != match.normalise(say_text(cal["word"])):
+        meta["why"] = f"the calibration word was heard as {cal_u['text']!r}"
+        return cases, meta
+    if abs(offset) > CAL_MAX_S:
+        meta["why"] = f"the calibration word put the clock {offset:+.2f} s from the timeline"
+        return cases, meta
+    meta["calibrated"] = True
     guard = tune.server(cfg, "echo_guard_ms")
     for u in utts:
         u["t_s"] = (u["start_ms"] / 1000 - offset) if u["start_ms"] is not None else None
-        pcm = base64.b64decode(u.pop("pcm"))
         u["clip_ms"] = round(1000 * u["samples"] / 16000)
-        h = ear.hear(pcm)
-        u.update(text=h.text, logprob=h.logprob, speech_ms=h.speech_ms, ear_ms=h.ms, norm=match.normalise(h.text))
-        m = match.match(h.text, options=OPTIONS, state="item", question=False, today=TODAY, now=NOW)
-        u["match"] = None if m is None else {"kind": m.kind, "option": m.option, "day": m.day, "move": m.move}
+        if "pcm" in u:
+            u.update(hear(ear, base64.b64decode(u.pop("pcm"))))
     for f in misf:
         f["t_s"] = ((f["start_ms"] if f["start_ms"] is not None else f["at_ms"]) / 1000) - offset
     placed = set()
     for c in cases:
         mine = [u for u in utts if u["t_s"] is not None and c["start_s"] <= u["t_s"] < c["end_s"]]
         placed.update(id(u) for u in mine)
-        c["utterances"] = [{k: u.get(k) for k in ("t_s", "clip_ms", "over", "text", "norm", "logprob", "speech_ms", "ear_ms", "match")}
-                           for u in mine]
+        c["utterances"] = [{k: u.get(k) for k in ("t_s", "clip_ms", "over", "text", "norm", "logprob", "speech_ms", "ear_ms",
+                                                  "peak_dbfs", "match")} for u in mine]
         c["misfires"] = sum(1 for f in misf if c["start_s"] <= f["t_s"] < c["end_s"])
         k = c["kind"]
         if k in ("word", "calibration"):
@@ -345,26 +386,69 @@ def judge(cases: list[dict], det: dict, ear, cfg: dict, log) -> tuple[list[dict]
                 u["after_ms"] = max(0, round(1000 * (u["t_s"] - c["clip_end_s"])))
                 u["echoed"] = turns._echoed(u["norm"], u["after_ms"], c["text"], guard)
             c["ok"] = all(u["norm"] == "" or u["echoed"] for u in c["utterances"])
-    stray = [{k: u.get(k) for k in ("t_s", "clip_ms", "text", "norm")} for u in utts if id(u) not in placed]
-    meta = {"offset_s": round(offset, 3), "calibrated": cal_u is not None, "stray": stray, "cuts": det.get("cuts"),
-            "misfires": len(misf), "utterances": len(utts), "ctx_rate": det.get("ctxRate"), "errors": det.get("errors"),
-            "console": det.get("console"), "frames": det.get("frames"), "ready_ms": det.get("ready_ms")}
+    meta["stray"] = [{k: u.get(k) for k in ("t_s", "clip_ms", "text", "norm")} for u in utts if id(u) not in placed]
     return cases, meta
+
+
+def ear_only(voice_obj, ear, voices: list[str], speeds: list[float], vals: dict, log) -> list[dict]:
+    """Each clean clip straight to the ear, no browser and no detector: the word at 16 kHz under the floor, with
+    `preSpeechPadMs` of the floor before it and `shortEndMs` after (what the detector's pad and the short cut hand on).
+    Whether a word the ear mishears is the path's fault or the voice's."""
+    rng = random.Random(f"{SEED}:ear-only")
+    sd = db_to_amp(FLOOR_DB)
+    pre, post = speech.EAR_RATE * vals["preSpeechPadMs"] // 1000, speech.EAR_RATE * vals["shortEndMs"] // 1000
+    cases = []
+    for v in voices:
+        for w in WORDS:
+            for sp in speeds:
+                pcm, rate = wav_pcm(voice_obj.speak(say_text(w), v, speed=sp))
+                a = samples(speech.resample(pcm, rate, speech.EAR_RATE))
+                s = [rng.gauss(0, sd) for _ in range(pre)] + [x + rng.gauss(0, sd) for x in a] + [rng.gauss(0, sd) for _ in range(post)]
+                b = array("h", (max(-32768, min(32767, round(x))) for x in s))
+                if sys.byteorder == "big":
+                    b.byteswap()
+                u = hear(ear, b.tobytes())
+                u["clip_ms"] = round(1000 * len(s) / speech.EAR_RATE)
+                cases.append({"kind": "word", "voice": v, "word": w, "speed": sp, "gain": 0, "required": True, "misfires": 0,
+                              "utterances": [u], "ok": u["norm"] == match.normalise(say_text(w))})
+        log(f"  {v}: {sum(c['ok'] for c in cases if c['voice'] == v)} of {len(WORDS) * len(speeds)} heard as the word")
+    return cases
 
 
 # What `match.match` should make of each word on the Keep-recommended item: (kind, option or move).
 ANSWER = {"done": ("decide", "done"), "keep": ("decide", "keep"), "yes": ("decide", "rec"), "no": ("no", None),
           "drop": ("decide", "drop"), "undo": ("undo", None), "next": ("move", "next"), "apply": ("apply", None),
           "stop": ("stop", None), "later friday": ("decide", "later")}
+TAKEN = {"own": "taken as the word's own answer", "loose_now": "taken loose (the ear's extra word off) and acted on at once",
+         "loose_asked": "taken loose and asked first (a close: turns._risky)", "none": "not taken",
+         "other": "taken as a DIFFERENT answer"}
 
 
 def taken(c: dict) -> str:
-    """"same": one utterance the matcher takes as the word's own answer (a mishearing like "Keep it" may still be); "other":
-    one it takes as a DIFFERENT answer (the dangerous case); "none": nothing it would act on."""
+    """How the server would take the case's one utterance (one of TAKEN): "own" also covers a mishearing the matcher still
+    reads as the word ("Keep it"); a loose match (Task 5b's `Match.loose`) of the right answer is acted on at once, or asked
+    first when `turns._risky` says a mishearing must not stage it; "other" is the dangerous case."""
     if len(c["utterances"]) != 1 or not c["utterances"][0]["match"]:
         return "none"
     m, (kind, opt) = c["utterances"][0]["match"], ANSWER[c["word"]]
-    return "same" if m["kind"] == kind and (opt is None or opt in (m["option"], m["move"])) else "other"
+    if not (m["kind"] == kind and (opt is None or opt in (m["option"], m["move"]))):
+        return "other"
+    if not m.get("loose"):
+        return "own"
+    risky = turns._risky(match.Match(m["kind"], option=m["option"], day=m["day"], move=m["move"], loose=True), E_ITEM)
+    return "loose_asked" if risky else "loose_now"
+
+
+def taken_lines(cases: list[dict], label: str) -> list[str]:
+    if not cases:
+        return []
+    n = {k: [c for c in cases if taken(c) == k] for k in TAKEN}
+    out = [f"Of the {len(cases)} {label}: " + ", ".join(f"{len(n[k])} {TAKEN[k]}" for k in TAKEN)]
+    for k in ("loose_now", "loose_asked", "other"):
+        if n[k]:
+            out.append(f"  {TAKEN[k]}: " + ", ".join(f"{c['voice']} {c['word']} {c['speed']}x {c['gain']} dB "
+                                                    f"{c['utterances'][0]['text']!r}" for c in n[k]))
+    return out
 
 
 def cell(c: dict) -> str:
@@ -408,6 +492,7 @@ def main(argv=None) -> int:
     p.add_argument("--config", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--quick", action="store_true")
+    p.add_argument("--ear-only", action="store_true", help="each clean clip straight to the ear, no browser")
     p.add_argument("--set", default="")
     p.add_argument("--playwright", default=os.environ.get("PLAYWRIGHT_CORE", ""))
     p.add_argument("--chromium", default=os.environ.get("CHROMIUM", ""))
@@ -419,47 +504,66 @@ def main(argv=None) -> int:
         cfg = yaml.safe_load(f) or {}
     sets = parse_set(a.set)
     vals = page_values(cfg, sets)
-    voices, speeds, gains = QUICK if a.quick else (VOICES, SPEEDS, GAINS_DB)
     logf = open(out / "run.log", "a", encoding="utf-8")
+    try:
+        def log(s):
+            print(s, flush=True)
+            logf.write(s + "\n")
+            logf.flush()
 
-    def log(s):
-        print(s, flush=True)
-        logf.write(s + "\n")
-        logf.flush()
+        def on_term(*_):
+            raise SystemExit(143)
+        signal.signal(signal.SIGTERM, on_term)
+        why = speech.ear_ready(cfg)
+        if why:
+            log(why)
+            return 2
+        return run(a, cfg, sets, vals, out, log)
+    finally:
+        logf.close()
 
-    def on_term(*_):
-        raise SystemExit(143)
-    signal.signal(signal.SIGTERM, on_term)
-    why = speech.ear_ready(cfg)
-    if why:
-        log(why)
-        return 2
+
+def run(a, cfg: dict, sets: dict, vals: dict, out: Path, log) -> int:
+    voices, speeds, gains = QUICK if a.quick else (VOICES, SPEEDS, GAINS_DB)
     voice_obj, ear = speech.voice_for(cfg), speech.ear_for(cfg)
     t_start = time.monotonic()
+    metas: dict = {}
     try:
-        log(f"aloud_words: {'quick' if a.quick else 'full'} run, detector values {json.dumps(vals)}")
-        jobs = []
-        for v in voices:
-            path, secs, cases, levels = build(voice_obj, v, speeds, gains, out, log)
-            jobs.append({"voice": v, "timeline": path, "seconds": secs, "cases": cases, "levels": levels, "tune": vals,
-                         "det": out / f"detector-{v}.json"})
-        voice_obj.stop()                                          # its GPU memory back before the browsers run
-        run_browsers(jobs, a, log)
-        log(f"  browsers done after {time.monotonic() - t_start:.0f} s; hearing")
-        all_cases, metas = [], {}
-        for j in jobs:
-            det = json.loads(j["det"].read_text())
-            cases, meta = judge(j["cases"], det, ear, cfg, log)
-            meta["levels"] = j["levels"]
-            all_cases += cases
-            metas[j["voice"]] = meta
-            log(f"  {j['voice']}: {meta['utterances']} utterances, {meta['misfires']} misfires, offset {meta['offset_s']} s"
-                f"{'' if meta['calibrated'] else ' (NOT calibrated: the calibration word was not heard)'}; "
-                f"{len(meta['stray'])} outside every case")
-        ear_info = ear.warm()
+        try:
+            if a.ear_only:
+                log(f"aloud_words: ear only, no browser; {vals['preSpeechPadMs']} ms of the floor before each word and "
+                    f"{vals['shortEndMs']} ms after")
+                all_cases = ear_only(voice_obj, ear, voices, speeds, vals, log)
+            else:
+                log(f"aloud_words: {'quick' if a.quick else 'full'} run, detector values {json.dumps(vals)}")
+                jobs = []
+                for v in voices:
+                    path, secs, cases, levels = build(voice_obj, v, speeds, gains, out, log)
+                    jobs.append({"voice": v, "timeline": path, "seconds": secs, "cases": cases, "levels": levels,
+                                 "tune": vals, "det": out / f"detector-{v}.json"})
+                voice_obj.stop()                                  # its GPU memory back before the browsers run
+                run_browsers(jobs, a, log)
+                log(f"  browsers done after {time.monotonic() - t_start:.0f} s; hearing")
+                all_cases = []
+                for j in jobs:
+                    det = json.loads(j["det"].read_text())
+                    cases, meta = judge(j["cases"], det, ear, cfg, log)
+                    meta["levels"] = j["levels"]
+                    all_cases += cases
+                    metas[j["voice"]] = meta
+                    log(f"  {j['voice']}: {meta['utterances']} utterances, {meta['misfires']} misfires, offset {meta['offset_s']} s; "
+                        + (f"{len(meta['stray'])} outside every case" if meta["calibrated"]
+                           else f"NOT calibrated ({meta['why']}): nothing of this voice is judged"))
+            ear_info = ear.warm()
+        finally:
+            voice_obj.stop()
     finally:
-        voice_obj.stop()
         ear.stop()
+    if a.ear_only:
+        return ear_report(all_cases, voices, speeds, vals, sets, ear_info, out, log, t_start)
+    uncal = [v for v in voices if not metas[v]["calibrated"]]
+    measured = [v for v in voices if v not in uncal]
+    all_cases = [c for c in all_cases if c["voice"] in measured]
     req = [c for c in all_cases if c["kind"] == "word" and c["required"]]
     req_fail = [c for c in req if not c["ok"]]
     mustnot = [c for c in all_cases if c["kind"] in ("floor", "cough", "tail")]
@@ -467,39 +571,67 @@ def main(argv=None) -> int:
     rep = [c for c in all_cases if c["kind"] == "word" and not c["required"]]
     lp = sorted(u["logprob"] for c in req for u in c["utterances"] if u.get("logprob") is not None)
     lags = sorted(c["lag_ms"] for c in req if "lag_ms" in c)
+    peaks = {g: sorted(u["peak_dbfs"] for c in all_cases if c["kind"] == "word" and c["gain"] == g for u in c["utterances"]
+                       if u.get("peak_dbfs") is not None) for g in gains}
     summary = {"values": vals, "set": sets, "quick": a.quick, "voices": voices, "speeds": speeds, "gains": gains,
+               "not_calibrated": {v: metas[v]["why"] for v in uncal},
                "ear": {k: ear_info.get(k) for k in ("engine", "device", "model")},
                "required": [len(req) - len(req_fail), len(req)], "must_not": [len(mustnot) - len(mn_fail), len(mustnot)],
                "reported_minus24": [sum(c["ok"] for c in rep), len(rep)],
                "detected_one": {"required": [sum(len(c["utterances"]) == 1 for c in req), len(req)],
                                 "minus24": [sum(len(c["utterances"]) == 1 for c in rep), len(rep)]},
-               "taken_same": {"required": sum(taken(c) == "same" for c in req), "minus24": sum(taken(c) == "same" for c in rep)},
-               "taken_other": [{k: c.get(k) for k in ("voice", "word", "speed", "gain")} | {"heard": c["utterances"][0]["text"]}
-                               for c in req + rep if taken(c) == "other"],
+               "taken": {"required": {k: sum(taken(c) == k for c in req) for k in TAKEN},
+                         "minus24": {k: sum(taken(c) == k for c in rep) for k in TAKEN}},
                "required_failures": [{k: c.get(k) for k in ("voice", "word", "speed", "gain")} | {"what": cell(c)} for c in req_fail],
                "must_not_failures": [{k: c.get(k) for k in ("voice", "kind", "db", "n")} | {"utterances": c["utterances"]} for c in mn_fail],
                "logprob_required": {"min": lp[0], "median": lp[len(lp) // 2]} if lp else None,
                "start_lag_ms": {"min": lags[0], "median": lags[len(lags) // 2], "max": lags[-1]} if lags else None,
+               "word_peak_dbfs_median": {g: (v[len(v) // 2] if v else None) for g, v in peaks.items()},
                "meta": metas, "minutes": round((time.monotonic() - t_start) / 60, 1)}
     (out / "results.json").write_text(json.dumps({"summary": summary, "cases": all_cases}, indent=1))
     lines = [f"Detector values: {json.dumps(vals)}", f"Ear: {summary['ear']}", ""]
-    for v in voices:
+    for v in uncal:
+        lines += [f"### {v}", "", f"NOT calibrated ({metas[v]['why']}): no result for this voice; the run fails.", ""]
+    for v in measured:
         lines += table(v, all_cases, speeds, gains) + [""]
-    lines += [f"Required (gains 0 and -12): {summary['required'][0]} of {summary['required'][1]} pass",
-              f"Must not become an answer: {summary['must_not'][0]} of {summary['must_not'][1]} hold",
-              f"Reported (-24 dB): {summary['reported_minus24'][0]} of {summary['reported_minus24'][1]} pass"
-              if rep else "Reported (-24 dB): not in this run",
-              f"Detected as exactly one utterance: {summary['detected_one']['required'][0]} of {len(req)} required"
-              + (f", {summary['detected_one']['minus24'][0]} of {len(rep)} at -24 dB" if rep else ""),
-              f"Taken by the matcher as the word's own answer: {summary['taken_same']['required']} of {len(req)} required"
-              + (f", {summary['taken_same']['minus24']} of {len(rep)} at -24 dB" if rep else ""),
-              f"Taken as ANOTHER answer: {summary['taken_other'] or 'none'}",
-              f"Log probability of required words: {summary['logprob_required']}",
-              f"Start lag (utterance start minus word onset, ms): {summary['start_lag_ms']}"]
+    if measured:
+        lines += [f"Required (gains 0 and -12): {summary['required'][0]} of {summary['required'][1]} pass",
+                  f"Must not become an answer: {summary['must_not'][0]} of {summary['must_not'][1]} hold",
+                  f"Reported (-24 dB): {summary['reported_minus24'][0]} of {summary['reported_minus24'][1]} pass"
+                  if rep else "Reported (-24 dB): not in this run",
+                  f"Detected as exactly one utterance: {summary['detected_one']['required'][0]} of {len(req)} required"
+                  + (f", {summary['detected_one']['minus24'][0]} of {len(rep)} at -24 dB" if rep else "")]
+        lines += taken_lines(req, "required") + taken_lines(rep, "at -24 dB")
+        lines += [f"Log probability of required words: {summary['logprob_required']}",
+                  f"Start lag (utterance start minus word onset, ms): {summary['start_lag_ms']}",
+                  "Median peak of the words as the detector handed them on, by gain (dBFS): "
+                  + ", ".join(f"{g} dB: {m}" for g, m in summary["word_peak_dbfs_median"].items())]
+    if uncal:
+        lines.append(f"NOT calibrated: {', '.join(uncal)}: exit 2")
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     log("\n".join(lines))
-    logf.close()
+    if uncal:
+        return 2
     return 1 if req_fail or mn_fail else 0
+
+
+def ear_report(cases: list[dict], voices, speeds, vals, sets, ear_info, out: Path, log, t_start) -> int:
+    """--ear-only's tables and counts (gain 0, the speeds of the run); a diagnostic: exit 0 whatever it heard."""
+    summary = {"ear_only": True, "values": vals, "set": sets, "voices": voices, "speeds": speeds,
+               "ear": {k: ear_info.get(k) for k in ("engine", "device", "model")},
+               "heard_as_word": [sum(c["ok"] for c in cases), len(cases)],
+               "taken": {k: sum(taken(c) == k for c in cases) for k in TAKEN},
+               "minutes": round((time.monotonic() - t_start) / 60, 1)}
+    (out / "results-ear-only.json").write_text(json.dumps({"summary": summary, "cases": cases}, indent=1))
+    lines = [f"Ear only (no browser, no detector): {vals['preSpeechPadMs']} ms of the floor before each word, "
+             f"{vals['shortEndMs']} ms after", f"Ear: {summary['ear']}", ""]
+    for v in voices:
+        lines += table(v, cases, speeds, [0]) + [""]
+    lines += [f"Heard as the word: {summary['heard_as_word'][0]} of {summary['heard_as_word'][1]}"]
+    lines += taken_lines(cases, "clips")
+    (out / "summary-ear-only.md").write_text("\n".join(lines) + "\n")
+    log("\n".join(lines))
+    return 0
 
 
 if __name__ == "__main__":
