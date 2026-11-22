@@ -25,7 +25,7 @@ import json
 import sys
 from datetime import date
 
-from . import batches, config as C, lifecycle, relations
+from . import batches, config as C, definitions, lifecycle, relations
 from .db import connect, get_settings, init_db, rows
 
 
@@ -386,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     conn = connect(C.db_path())
     init_db(conn)
     ecfg = C.effective(cfg, get_settings(conn))
-    today = date.today()
+    today = definitions.today(ecfg)
 
     if a.cmd == "init-db":
         print(f"database ready at {C.db_path()}")
@@ -458,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Task-{r['id']}  {r['status']}{when}{merged}  {r['name']}")
     elif a.cmd == "search":
         from . import search
-        r = search.run(conn, ecfg, date.today(), q=a.q, mode="fuzzy" if a.fuzzy else "match", within=a.within, status=a.status, project=a.project,
+        r = search.run(conn, ecfg, today, q=a.q, mode="fuzzy" if a.fuzzy else "match", within=a.within, status=a.status, project=a.project,
                        date_field=a.date_field, date_from=a.date_from, date_to=a.date_to, flags=a.only, sort=a.sort, limit=a.limit)
         print(f"{r['total']} match{'' if r['total'] == 1 else 'es'}: {r['said']}" + (" (nothing as written; these are close)" if r["fell_back"] else ""))
         for x in r["results"]:

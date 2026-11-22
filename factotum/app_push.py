@@ -25,7 +25,6 @@ import json
 import os
 import re
 import sqlite3
-from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -315,7 +314,7 @@ def with_badge(conn: sqlite3.Connection, cfg: dict, notice: dict) -> dict:
         return notice
     try:
         from . import review_queue
-        return dict(notice, badge=review_queue.count(conn, cfg, date.today()))
+        return dict(notice, badge=review_queue.count(conn, cfg, review_queue.today(cfg)))
     except Exception:
         return notice               # the number is never a reason not to send
 

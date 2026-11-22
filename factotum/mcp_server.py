@@ -26,7 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config as C, relations
+from . import config as C, definitions, relations
 from .db import rows, one
 
 PROTOCOL = "2025-06-18"
@@ -99,7 +99,7 @@ class Context:
         self._auto_today = self.today is None                 # a long-lived server follows the calendar
         self.conn.execute("PRAGMA query_only = 1")
         self.run_dir = Path(self.run_dir) if self.run_dir else None      # created lazily by record(): an HTTP request that reads nothing leaves no directory
-        self.today = self.today or date.today()
+        self.today = self.today or definitions.today(self.cfg)
         if self.allowed is not None:
             self.allowed = set(self.allowed)
 
@@ -1829,7 +1829,7 @@ def dispatch(ctx: Context, msg) -> dict | None:
             ctx.tool_log.append((name, False))
             return _ok(id_, _tool_result("arguments must be an object", True))
         if getattr(ctx, "_auto_today", False):
-            ctx.today = date.today()
+            ctx.today = definitions.today(ctx.cfg)
         ctx.calling = name
         try:
             res = _assistant_answer(ctx, t, args) if ctx.source == "assistant" else t["fn"](ctx, args)

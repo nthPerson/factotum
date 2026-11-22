@@ -58,7 +58,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
+from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
 from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
@@ -545,7 +545,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/tasks")
     def list_tasks(status: str = "open", project: str | None = None):
-        today = date.today()
+        today = definitions.today(eff_cfg())
         ecfg = eff_cfg()
         where, params = [], ()
         if status != "all":
@@ -615,7 +615,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if not t:
             raise HTTPException(404)
         limit = max(1, min(int(limit), 100))
-        relations.decorate(conn, [t], date.today(), eff_cfg())
+        relations.decorate(conn, [t], definitions.today(eff_cfg()), eff_cfg())
         t["rel"] = relations.compact(t.get("rel") or {}, keep_empty=True)
         t["links"] = rows(conn, "SELECT * FROM links WHERE task_id = ? AND kind != 'task'", (task_id,))
         t["reminders"] = rows(conn, "SELECT * FROM reminders WHERE task_id = ?", (task_id,))
@@ -637,14 +637,14 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.post("/api/commands")
     def parse_command(body: CommandBody):
-        ch = commands.parse(body.text, date.today())
+        ch = commands.parse(body.text, definitions.today(eff_cfg()))
         if ch is None:
             return JSONResponse({"is_command": False, "changes": []})
         return {"is_command": True, "changes": ch}
 
     @app.get("/api/add/preview")
     def add_preview(text: str = "", verb: bool = False):
-        return by_hand.preview(conn, eff_cfg(), text, date.today(), verb=verb)
+        return by_hand.preview(conn, eff_cfg(), text, definitions.today(eff_cfg()), verb=verb)
 
     @app.get("/api/search")
     def search_tasks(q: str = "", limit: int = 12):
@@ -657,13 +657,13 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                         limit: int = 50, offset: int = 0):
         """The Search tab's search (search.run): words as written or close spellings, a date range, filters, with the
         counts beside each filter. Reads only; `/api/search` above stays the picker's."""
-        return search.run(conn, eff_cfg(), date.today(), q=q, mode=mode, within=within, status=status, project=project, source=source, effort=effort,
+        return search.run(conn, eff_cfg(), definitions.today(eff_cfg()), q=q, mode=mode, within=within, status=status, project=project, source=source, effort=effort,
                           date_field=date_field, date_from=date_from, date_to=date_to, flags=flags, sort=sort, limit=limit, offset=offset)
 
     @app.post("/api/add")
     def add_task(body: AddBody):
         try:
-            res = by_hand.add(conn, eff_cfg(), text=body.text, fields=body.fields, key=body.key, today=date.today(), verb=body.verb, lock=commit_lock)
+            res = by_hand.add(conn, eff_cfg(), text=body.text, fields=body.fields, key=body.key, today=definitions.today(eff_cfg()), verb=body.verb, lock=commit_lock)
         except ValueError as e:
             raise HTTPException(400, str(e))
         sch = getattr(app.state, "scheduler", None)
@@ -682,7 +682,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 changes = chat.resolve_staged(conn, eff_cfg(), changes, left_out)
                 if not changes:                      # every entry was a create made already: no empty batch row, no Undo for nothing
                     return {"batch_id": None, "applied": 0, "skipped": left_out, "created": [], "refs": {}, "ripple_queued": []}
-                res = batches.apply(conn, changes, body.source, date.today())
+                res = batches.apply(conn, changes, body.source, definitions.today(eff_cfg()))
                 res["skipped"] = left_out + res["skipped"]
                 chat.mark_staged(conn, changes, res)
         except ValueError as e:
@@ -1842,7 +1842,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             if body.origin != th["origin"]:
                 pass                                         # continued from the Chat tab: no search and no card in view there
             elif th["origin"] == "search":
-                attached, place_note = chat.search_place(conn, eff_cfg(), date.today(), body.search, attached)
+                attached, place_note = chat.search_place(conn, eff_cfg(), definitions.today(eff_cfg()), body.search, attached)
             elif th["origin"] == "suggestion":
                 e = review_cards.row(conn, th["card_id"]) if th["card_id"] is not None else None
                 if e:
@@ -1856,7 +1856,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
         def work():
             try:
-                res = chat.turn(conn, eff_cfg(), thread_id, body.text, attached, today=date.today(), canned=body.canned, runner=runner, on_event=q.put,
+                res = chat.turn(conn, eff_cfg(), thread_id, body.text, attached, today=definitions.today(eff_cfg()), canned=body.canned, runner=runner, on_event=q.put,
                                  asked=(body.origin, body.task_id),      # the prompt says where it was asked (a card and a task share a thread)
                                  lock=commit_lock,                       # taken for each write, never across the run
                                  place_note=place_note)
@@ -1889,7 +1889,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     @app.post("/api/chat/create")
     def chat_create(body: CreateBody):
         try:
-            tid = chat.create_from_proposal(conn, eff_cfg(), body.message_id, body.index, date.today(), lock=commit_lock)
+            tid = chat.create_from_proposal(conn, eff_cfg(), body.message_id, body.index, definitions.today(eff_cfg()), lock=commit_lock)
         except ValueError as e:
             raise HTTPException(400, str(e))
         (m,) = rows(conn, "SELECT proposals_json FROM chat_messages WHERE id = ?", (body.message_id,))
@@ -1949,7 +1949,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if claimed != 1:
             raise HTTPException(409, "already applied")
         try:
-            res = batches.apply(conn, json.loads(p["changes_json"] or "[]"), p["source"] if p["source"] in ("skill", "connector") else "skill", date.today())
+            res = batches.apply(conn, json.loads(p["changes_json"] or "[]"), p["source"] if p["source"] in ("skill", "connector") else "skill", definitions.today(eff_cfg()))
         except Exception as e:
             conn.rollback()
             conn.execute("UPDATE proposals SET applied_at = NULL WHERE id = ?", (pid,))
