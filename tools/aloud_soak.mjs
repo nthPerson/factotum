@@ -1,11 +1,13 @@
 // Review aloud for twenty minutes in Chromium, for tools/aloud_soak.py (run by it; by hand only for a check).
 //
 //   node tools/aloud_soak.mjs --base http://127.0.0.1:8751 --clips CLIPS.json --minutes 20 --sentences N --out PAGE.json
-//                             --spend SPEND.json --ceiling USD --turn-worst USD
+//                             --spend SPEND.json --ceiling USD --turn-worst USD [--min-words N] [--first-word WORD]
 //                             [--shots DIR] [--real-audio 1] [--dry-sentences 1] [--heap-snapshots DIR] [--playwright DIR] [--chromium PATH]
 //
-// Before every sentence it reads SPEND.json (aloud_soak.py rewrites it every 2 s from the copy's runs) and sends nothing once
-// the counted sum plus --turn-worst would pass --ceiling, or when the file cannot be believed (`gate`, fails closed). Every
+// With --sentences above 0, before every sentence AND every spoken answer of --min-words words or more (what the server could
+// hand to Claude when it does not match), it reads SPEND.json (aloud_soak.py rewrites it every 2 s from the copy's runs) and
+// sends nothing once the counted sum plus --turn-worst would pass --ceiling, or when the file cannot be believed (`gate`, fails
+// closed); a refused answer is replaced by a one-word one. --first-word (aloud_soak.py --check-gate only) is the first answer. Every
 // finding (a state the timeline did not ask for, a word not heard or not understood, a refusal) fails the run in aloud_soak.py.
 // Importing this file runs nothing: the pure checks (`allLive`, `newestLive`, `allEnded`, `gate`) can be tried alone.
 //
@@ -263,8 +265,9 @@ async function main() {
   const finding = (what, detail) => { R.findings.push({ t: now(), what, detail: detail || '' }); note(`finding: ${what} ${detail || ''}`); };
   const event = (what, extra) => { R.events.push(Object.assign({ t: now(), what }, extra || {})); note(what); };
   const recovery = (what, ok) => { R.recoveries.push({ t: now(), what, pressed: !!ok }); note(`recovery: ${what}${ok ? '' : ' (the button was not there)'}`); };
-  let stopped = false;
+  let stopped = false, answerRefused = false, firstWord = a['first-word'] || '';
   const ceiling = Number(a.ceiling), worst = Number(a['turn-worst']);
+  const minWords = Number(a['min-words']) >= 1 ? Number(a['min-words']) : 2;      // turns.MIN_WORDS's default when aloud_soak.py gave none
   let page, cdp, t0 = now();
   try {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -401,7 +404,27 @@ async function main() {
       let word;
       if (s.check) word = 'keep going';
       else if (s.st === 'asking') word = (s.q && /apply/i.test(s.q)) || afterSentence ? 'no' : (yn++ % 2 === 0 ? 'yes' : 'no');
+      else if (firstWord) { word = firstWord; firstWord = ''; }      // --first-word (--check-gate only): this answer first, offered or not; the gate decides
       else { word = CYCLE[cyc++ % CYCLE.length]; if (!offered(word, s)) word = 'next'; }
+      // The dollar gate in the answering loop too (fix round 2), when this run has sentences on: the server hands a VOICE turn to
+      // Claude only when it is not matched and has at least turns.MIN_WORDS words (the tune key review.aloud.tune.min_words; the
+      // value in use comes from aloud_soak.py as --min-words, read from the config the server runs with). So "later friday" or
+      // "keep going" misheard could cost a turn, and a one-word answer never can: those need no gate. A refused answer is never
+      // said; a one-word answer the screen offers is said instead ("yes" at the checkpoint, Keep when offered, else Next).
+      if (nSent > 0 && word.split(/\s+/).filter(Boolean).length >= minWords) {
+        let text0 = '';
+        try { text0 = a.spend ? readFileSync(a.spend, 'utf8') : ''; } catch (_) { text0 = ''; }
+        const g = gate(text0, Date.now(), ceiling, worst);
+        R.gate.push({ t: now(), sentence: null, answer: word, ok: g.ok, spent: g.spent === undefined ? null : g.spent, why: g.why || '' });
+        if (!g.ok) {
+          const instead = s.check ? 'yes' : offered('keep', s) ? 'keep' : 'next';
+          if (!answerRefused) finding('an answer of ' + minWords + ' or more words refused by the dollar gate', `"${word}" not said, "${instead}" said instead: ${g.why}`);
+          answerRefused = true;
+          R.gate[R.gate.length - 1].instead = instead;
+          note(`gate: "${word}" refused, "${instead}" said instead`);
+          word = instead;
+        }
+      }
       afterSentence = false;
       await say(word, s);
       lastSt = '';

@@ -32,9 +32,15 @@ The dollar gate. A thread rewrites DIR/spend.json every 2 s from the copy's `run
 sum of their costs, a Claude row with no cost (a killed turn) counted at the product's floor, $0.25 (`KILLED_TURN_USD`). The
 driver reads it before every sentence and sends nothing once that sum plus one turn's worst case ($0.06: the largest turn
 measured, a session's first at $0.053) would pass $0.30, or when the file is missing, unreadable, carries an error or is over
-30 s old; a refusal is a finding, so the run fails. The same floor counts in the final sum, and the floored rows are named.
-`--check-gate` (with --sentences above 0 and --dry-sentences, so it costs nothing) puts two rows into the copy after the start
-id is read, $0.04 and one with no cost, to show the gate refusing the first sentence.
+30 s old; a refusal is a finding, so the run fails. With --sentences above 0 the gate is also read before every spoken answer
+of the answering loop that has at least `turns.MIN_WORDS` words (the server's `review.aloud.tune.min_words`, read here from the
+config copy with `tune.server` and passed to the driver: only an unmatched voice turn of that many words goes to Claude, so a
+one-word answer needs no gate); a refused answer is not said, a one-word one the screen offers is said instead, and the finding
+is recorded once. With --sentences 0 the gate is never read. If the spend file cannot be written, its writer stops, the gate
+refuses on the stale file, and the report says when the writer stopped. The same floor counts in the final sum, and the floored
+rows are named. `--check-gate` (with --sentences above 0 and --dry-sentences, so it costs nothing) puts two rows into the copy
+once the server has migrated it, $0.04 and one with no cost, and makes the first answer "later friday", to show the gate
+refusing that answer and then the first sentence.
 
 DIR/soak.md and DIR/soak.json (a warning on the first line of each: they hold task names from the owner's database and must
 never be committed; --out inside the repository is refused): stuck states (starting, hearing or thinking held over 30 s,
@@ -76,6 +82,9 @@ import yaml  # noqa: E402
 
 from aloud_restart import Procs, Server, copy_db, one, port_free, wait_gone  # noqa: E402
 from factotum import speech  # noqa: E402
+from factotum.aloud import tune  # noqa: E402
+
+GATE_FIRST_WORD = "later friday"        # --check-gate: the driver's first answer, two words, so the answering loop's gate is tried
 
 VOICE, SPEED = "af_heart", 1.0
 CLIPS = {"keep": "Keep.", "next": "Next.", "done": "Done.", "later friday": "Later friday.", "drop": "Drop.", "undo": "Undo.",
@@ -175,11 +184,13 @@ def counted(rows: list) -> tuple[float, list]:
 
 class Spend:
     """DIR/spend.json, rewritten every SPEND_EVERY_S from the copy's runs above `since`, for the driver's gate. On any error the
-    file says so (the gate refuses)."""
+    file says so (the gate refuses). When the file itself cannot be written (a disk error), the writer stops and keeps why and
+    when (`died`); the file then goes stale, so the gate refuses (fails closed), and the report says the writer stopped."""
 
     def __init__(self, db: Path, since: int, path: Path):
         self.db, self.since, self.path, self.stop = db, since, path, threading.Event()
         self.t = threading.Thread(target=self._run, daemon=True)
+        self.writes, self.died, self.t0 = 0, None, time.monotonic()
 
     def write_once(self) -> dict:
         try:
@@ -189,19 +200,28 @@ class Spend:
         except Exception as e:  # noqa: BLE001 - the gate refuses on it
             d = {"error": f"{type(e).__name__}: {e}"[:200]}
         d["written_ms"] = int(time.time() * 1000)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(d))
-        os.replace(tmp, self.path)
+        try:
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps(d))
+            os.replace(tmp, self.path)
+            self.writes += 1
+        except Exception as e:  # noqa: BLE001 - the writer stops, says why; the gate refuses on the stale file
+            self.died = {"after_s": round(time.monotonic() - self.t0, 1), "why": f"{type(e).__name__}: {e}"[:200]}
+            print(f"aloud_soak: the spend writer stopped: {self.died['why']}", file=sys.stderr)
         return d
 
     def _run(self):
-        while not self.stop.is_set():
+        while not self.stop.is_set() and self.died is None:
             self.write_once()
             self.stop.wait(SPEND_EVERY_S)
 
     def start(self):
         self.write_once()
         self.t.start()
+
+    def state(self) -> str:
+        return (f"stopped after {self.died['after_s']} s ({self.died['why']}); {self.writes} writes" if self.died
+                else f"ran to the end; {self.writes} writes")
 
     def end(self):
         self.stop.set()
@@ -274,7 +294,10 @@ class Driver:
             cmd += ["--dry-sentences", "1"]
         if a.heap_snapshots:
             cmd += ["--heap-snapshots", str(out)]
-        cmd += ["--spend", str(out / "spend.json"), "--ceiling", str(CEILING_USD), "--turn-worst", str(TURN_WORST_USD)]
+        cmd += ["--spend", str(out / "spend.json"), "--ceiling", str(CEILING_USD), "--turn-worst", str(TURN_WORST_USD),
+                "--min-words", str(a.min_words)]
+        if a.check_gate:
+            cmd += ["--first-word", GATE_FIRST_WORD]
         self.errf = open(out / "driver.log", "a")
         self.p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.errf, text=True, start_new_session=True)
         procs.add(self.p.pid, "driver", "node aloud_soak.mjs")
@@ -413,7 +436,8 @@ def mb(kb):
     return f"{kb / 1024:.0f} MB" if kb else "-"
 
 
-def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, rows: list, prepared: int, end_checks: list) -> int:
+def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, rows: list, prepared: int, end_checks: list,
+           spend_state: str | None = None) -> int:
     checks = list(page.get("checks", []))
     trans = page.get("trans", [])
     stuck, longest = stuck_states(trans, page.get("perf_at_end"))
@@ -461,9 +485,20 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
                    "detail": f"${spent} over {len(rows)} rows" + (f"; floored rows {floored}" if floored else "")})
     gate = page.get("gate", [])
     usd = lambda v: "-" if v is None else f"${v}"      # noqa: E731
+
+    def what(g):                                        # a sentence of the minute-4 loop, or an answer of the answering loop
+        return f"sentence {g['sentence']}" if g.get("sentence") else f"answer \"{g.get('answer')}\""
+
+    def gate_line(g):
+        if g["ok"]:
+            return f"{what(g)}: sent, counted {usd(g['spent'])}"
+        instead = f"; \"{g['instead']}\" said instead" if g.get("instead") else ""
+        return f"{what(g)}: refused, counted {usd(g['spent'])}: {g['why']}{instead}"
     if gate:
-        checks.append({"name": "the dollar gate let every sentence go", "ok": all(g.get("ok") for g in gate),
-                       "detail": "; ".join(f"#{g['sentence']} {'sent' if g['ok'] else 'refused'} at {usd(g['spent'])}" + ("" if g["ok"] else f" ({g['why']})") for g in gate)[:220]})
+        checks.append({"name": "the dollar gate let every sentence and two-word answer go", "ok": all(g.get("ok") for g in gate),
+                       "detail": "; ".join(gate_line(g) for g in gate)[:220]})
+    if spend_state is not None and a.sentences > 0:
+        checks.append({"name": "the spend writer ran to the end (the gate's figures)", "ok": spend_state.startswith("ran to the end"), "detail": spend_state})
     checks += end_checks
     if page.get("fatal"):
         checks.append({"name": "the driver ran to the end", "ok": False, "detail": page["fatal"][:200]})
@@ -504,8 +539,10 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     lines += ["", "## Events", ""] + [f"- {round((e['t'] - w0) / 1000)} s: {e['what']}" for e in page.get("events", [])]
     lines += ["", "## Recoveries (each also a finding)", ""] + ([f"- {round((r['t'] - w0) / 1000)} s: {r['what']}{'' if r['pressed'] else ' (not there to press)'}"
                                                               for r in page.get("recoveries", [])] or ["- none"])
-    lines += ["", "## The dollar gate", ""] + ([f"- sentence {g['sentence']}: {'sent' if g['ok'] else 'refused'}, counted {usd(g['spent'])}"
-                                                 + ("" if g["ok"] else f": {g['why']}") for g in gate] or ["- no sentence was asked for"])
+    lines += ["", "## The dollar gate", ""] + ([f"- {gate_line(g)}" for g in gate]
+                                                 or ["- not read: no sentence was asked for" if a.sentences == 0 else "- nothing reached it"])
+    if spend_state is not None:
+        lines += [f"- the spend writer {spend_state}"]
     lines += ["", "## aloud-report --session", "", "```", rep_text.rstrip(), "```", "",
               f"## runs rows ({SPEND_COLS})", ""] + ([f"- {list(r)}" for r in rows] or ["- none"])
     lines += ["", f"Total counted: ${spent}" + (f" (rows {floored} had no cost and count ${NULL_COST_FLOOR_USD} each)" if floored else "")]
@@ -581,7 +618,14 @@ def main(argv=None) -> int:
             return 2
         clips = make_clips(cfg, out, log)
         runs_before = one(db, "SELECT COALESCE(MAX(id), 0) FROM runs")[0][0]
+        a.min_words = tune.server(cfg, "min_words")     # turns.MIN_WORDS as the server will read it from this config copy (file-only)
+        srv = Server(argparse.Namespace(port=a.port, python=a.python, app_root=a.app_root), db, cfg_path, out / "server.log", procs, "server")
+        if not srv.ready():
+            log("the server did not start")
+            return 2
         if a.check_gate:
+            # After srv.ready(): the server answers GET /api/aloud only once create_app has run init_db, so the copy is migrated
+            # (the runs table has `claude` and `started_at`) before these rows go in; the server writes no runs row meanwhile.
             c = sqlite3.connect(str(db))
             try:
                 for cost in (0.04, None):
@@ -593,10 +637,6 @@ def main(argv=None) -> int:
             log("--check-gate: two aloud-turn rows put into the copy's runs ($0.04 and one with no cost)")
         spend = Spend(db, runs_before, out / "spend.json")
         spend.start()
-        srv = Server(argparse.Namespace(port=a.port, python=a.python, app_root=a.app_root), db, cfg_path, out / "server.log", procs, "server")
-        if not srv.ready():
-            log("the server did not start")
-            return 2
         on = a.sentences > 0 and not a.dry_sentences
         srv.put("/api/settings", {"values": {"review.aloud.enabled": True, "review.aloud.listen": True, "review.aloud.sentences": on}})
         info = srv.get("/api/aloud")
@@ -646,7 +686,8 @@ def main(argv=None) -> int:
                              capture_output=True, text=True, timeout=120) if sid else None
         rep_text = (rep.stdout + rep.stderr) if rep else "no session id"
         rows = one(db, f"SELECT {SPEND_COLS} FROM runs WHERE id > ? ORDER BY id", (runs_before,))
-        code = report(a, out, page, mon, marks, rep_text, rows, prepared, end_checks)
+        spend.end()                                     # stopped before the report, so its state is final
+        code = report(a, out, page, mon, marks, rep_text, rows, prepared, end_checks, spend.state())
     except Exception as e:  # noqa: BLE001 - the clean-up still comes
         print(f"aloud_soak: the run could not be made: {type(e).__name__}: {e}", file=sys.stderr)
         code = 2
