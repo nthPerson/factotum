@@ -14,6 +14,13 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/robert/factotum/.venv/bin/python -m factotum serve
 Restart=always
 RestartSec=10
+# Every child dies with the service: Review aloud's kept-open `claude` process (with its MCP server, `python -m factotum
+# mcp`) and the two speech workers (the reading voice and the ear) each run in a process group of their own, and the
+# control group takes them all whatever their group (systemd's default, written out). The app's own shutdown ends the
+# assistant's process and stops both workers first, within about 5 s, after uvicorn has let open requests finish (a
+# reply's poll waits up to 10 s); TimeoutStopSec leaves room for both before the SIGKILL.
+KillMode=control-group
+TimeoutStopSec=20
 
 [Install]
 WantedBy=multi-user.target

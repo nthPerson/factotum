@@ -16,6 +16,12 @@ answers only the ops it has (`unknown op hear` from the reading voice, `unknown 
 answers `{"id", "ok": false, "error"}` and the worker lives on. stdout carries protocol lines only: file descriptor 1 is
 pointed at stderr before anything is loaded, so what a library or its native code prints lands on stderr, and the
 protocol is written to a private duplicate of the original stdout.
+
+A worker whose parent goes ends itself (part 5, task 7): `watch_parent` looks every PARENT_POLL_S whether the parent it
+was started by is still its parent, and exits at once when not. The end of stdin ends a worker that is waiting for a
+request, but not one in the middle of loading a model or of a request, and a service killed with SIGKILL leaves the
+worker (in a process group of its own) behind; the watch is what ends that one. It compares with the parent's pid read
+when the worker starts, never with 1: an orphan goes to init or to the nearest subreaper, whatever its pid.
 """
 import argparse
 import base64
@@ -23,6 +29,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import wave
 
@@ -36,6 +43,7 @@ EAR_RATE = 16000                        # what Whisper hears; the client resampl
 MAX_PCM = 960_000                       # 30 s of PCM16 at 16 kHz: one Whisper window
 SCRIPT = b"SCRIPT:"                     # the silent engine's scripted clip (the suite only)
 SPEEDS = (0.5, 2.0)                     # a speak's `speed` (1.0 when absent): tools/aloud_words.py reads slower and faster
+PARENT_POLL_S = 1.0                     # how often the worker looks whether its parent is still there (watch_parent)
 
 
 def one_line(text, cap: int = 300) -> str:
@@ -316,6 +324,21 @@ def _answer(engine, voices: set, req: dict) -> dict:
             "seconds": round(len(pcm) / 2 / rate, 2), "ms": ms}
 
 
+def watch_parent(ppid: int, poll_s: float = PARENT_POLL_S) -> threading.Thread:
+    """A daemon thread that ends the process (`os._exit(0)`, at once: no cleanup can hang on a model or a pipe) when its
+    parent is no longer `ppid`: the parent died and the worker was handed to init or a subreaper. Started first thing in
+    `main`, so it watches through the load too."""
+    def look():
+        while True:
+            time.sleep(poll_s)
+            if os.getppid() != ppid:
+                os._exit(0)
+                return                                           # only when _exit is not the real one (a test)
+    t = threading.Thread(target=look, daemon=True, name="parent-watch")
+    t.start()
+    return t
+
+
 def serve(engine, inp, out) -> int:
     info = engine.info
     _send(out, {"ready": True, "engine": info.get("engine"), "device": info.get("device"), "model": info.get("model"),
@@ -341,6 +364,7 @@ def serve(engine, inp, out) -> int:
 
 
 def main(argv=None) -> int:
+    watch_parent(os.getppid())
     # The protocol gets a private copy of stdout; descriptor 1 (and Python's sys.stdout) become stderr, so nothing a
     # library prints, in Python or in native code, can land between two protocol lines.
     proto = os.fdopen(os.dup(1), "w", encoding="utf-8")

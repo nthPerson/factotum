@@ -14,11 +14,19 @@ is one turn (written to `log` when one is named) and takes the next entry, in or
   {"mode": "mcp_failed"}  an init whose factotum server failed, then nothing (the runner ends it)
 A line with no entry left is answered with a plain "ok" turn. stdin closed: exit 0, or with "ignore_eof": true in the
 script, sleep (close must kill it). With "start": [events] in the script,
-those are written before the first line is read."""
+those are written before the first line is read.
+
+With "mode": "serve_mcp" in the script (part 5, task 7; tools/aloud_restart.py), the fake first reads --mcp-config and starts
+the `factotum` server's command, with that server's `env` laid over its own, as its own child, stdin a pipe it keeps (as the
+real CLI starts an MCP server), then answers turns from `events` as above. Its stdin is read on a thread: when it ends, even
+in the middle of a turn's events (a sleep), the child's stdin is closed and the fake exits at once. That the real CLI ends
+at its stdin's end in the middle of a turn was not measured; tools/aloud_restart.py --real-claude measures it idle."""
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 
 INIT = {"type": "system", "subtype": "init", "mcp_servers": [], "tools": [], "session_id": "fake-session"}
@@ -56,13 +64,47 @@ def forever() -> None:
         time.sleep(60)
 
 
+def mcp_child(argv: list[str]):
+    """The `factotum` server of --mcp-config started as this process's child (stdin a pipe kept here), or None."""
+    if "--mcp-config" not in argv:
+        return None
+    servers = json.loads(argv[argv.index("--mcp-config") + 1]).get("mcpServers") or {}
+    s = servers.get("factotum")
+    if not s:
+        return None
+    return subprocess.Popen([s["command"], *(s.get("args") or [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            env=dict(os.environ, **(s.get("env") or {})))
+
+
+def lines_until_eof(child) -> "queue.Queue":
+    """stdin's lines on a queue, read on a daemon thread; at its end the child's stdin is closed and the process exits."""
+    q: queue.Queue = queue.Queue()
+
+    def read():
+        for line in sys.stdin:
+            q.put(line)
+        if child is not None:
+            try:
+                child.stdin.close()
+                child.wait(2)
+            except Exception:  # noqa: BLE001 - the fake ends whatever the child does
+                pass
+        os._exit(0)
+    threading.Thread(target=read, daemon=True).start()
+    return q
+
+
 def main() -> int:
     script = json.load(open(os.environ["FAKE_CLAUDE_SCRIPT"]))
+    inp = sys.stdin
+    if script.get("mode") == "serve_mcp":
+        q = lines_until_eof(mcp_child(sys.argv))
+        inp = iter(q.get, None)
     init = dict(INIT, **script["init"]) if isinstance(script.get("init"), dict) else (None if script.get("init") is False else dict(INIT))
     turns = list(script.get("turns") or [])
     log = script.get("log")
     emit(script.get("start") or [])
-    for line in sys.stdin:
+    for line in inp:
         if log:
             with open(log, "a") as f:
                 f.write(line)

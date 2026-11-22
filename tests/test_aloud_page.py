@@ -2994,3 +2994,38 @@ console.log(JSON.stringify({ html, checked, noApi, dirty: settingsDirty.size, st
     w = _fn("wire")
     assert "panel.querySelectorAll('[data-aloud-dev]').forEach(el => el.addEventListener('change', () => aloudDeviceSet(el.dataset.aloudDev, el.checked)));" in w
     assert "aloud-dev" not in _fn("saveSettings") and "aloud-dev" not in _fn("controlValue")
+
+
+def test_a_restart_mid_reply_says_stopped():
+    """Part 5, task 7: the service restarts while a Claude reply is being said. The reply's poll fails with a network error
+    (the server is gone), then the follow's /api/review/pass/now (the new server) has no live session: the bar says the
+    session stopped, with Start again, never "No reply came in time." left over; a clip's late end plays nothing."""
+    follow = _fn("followCheck")
+    r = _run(DEFER + LISTEN + CLAUDE + """
+let spokenApply = () => false;
+""" + follow + """
+const out = {};
+await listening('t:1');
+rp.view = Object.assign(item('t:1'), { id: 1, rev: 1, tray_rev: 1 });
+sayAnswer = handed;
+let failPoll = null;
+await utter();
+replyAnswer = path => new Promise((res, rej) => { failPoll = rej; });
+await reply(0, R({ sentences: [S('r1', 'That item comes from your course reading.')] }));
+out.answering = { state: aloud.state, bar: aloudBarHtml() };
+const e = new TypeError('Failed to fetch'); e.network = true;
+failPoll(e); await settle();
+out.failed = { state: aloud.state, claude: aloud.claude, turn: aloud.turn };
+answer = (path, body) => path === '/api/review/pass/now' ? { pass_id: 1, rev: 1, tray_rev: 1, aloud: null } : routes(path, body);
+await followCheck(false); await settle();
+const plays = audio.plays.length;
+if (audio.onended) audio.onended();
+await settle();
+out.lost = { state: aloud.state, lost: aloud.lost, bar: aloudBarHtml(), plays: audio.plays.length - plays, live: tracks.filter(t => t.readyState === 'live').length };
+console.log(JSON.stringify(out));""")
+    assert r["answering"]["state"] == "speaking" and "Answering" in r["answering"]["bar"]
+    assert r["failed"]["claude"] is None and r["failed"]["turn"] == 0
+    lost = r["lost"]
+    assert lost["state"] == "off" and lost["lost"] == "Review aloud stopped. Tap to start again."
+    assert "Review aloud stopped. Tap to start again." in lost["bar"] and "No reply came in time." not in lost["bar"]
+    assert 'data-aloud="start"' in lost["bar"] and lost["plays"] == 0 and lost["live"] == 0

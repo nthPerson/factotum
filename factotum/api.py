@@ -42,6 +42,7 @@ import re
 import queue
 import sys
 import threading
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -2267,12 +2268,33 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.keeper = aloud_keep.Keeper(db_file, lambda: [app.state.voice, app.state.ear], _own_cfg)   # the speech workers kept loaded in a live session
 
     def _shutdown() -> None:
-        """The service stops: the assistant's process goes too (stdin closed, then the group; bounded, never raises), and
-        the keeper's thread."""
-        app.state.keeper.stop()
+        """The service stops: the keeper's thread; the clips queued ahead dropped (one would start the voice again); the
+        reading voice and the listening model stopped, each on a thread of its own joined at most speech.STOP_GRACE_S + 1 s
+        (a stop waits behind a call in flight; one still going after that is left to its daemon thread, and the worker to
+        its stdin's end and its parent watch); the assistant's process ended (stdin closed, then the group; bounded). Never
+        raises (part 5, task 7: before, the two workers ran on until systemd killed the unit's group)."""
+        def quietly(what: str, fn) -> None:
+            try:
+                fn()
+            except Exception as e:                    # noqa: BLE001: the shutdown goes on whatever one part does
+                print(f"factotum: at shutdown, {what}: {type(e).__name__}: {e}", file=sys.stderr)
+        quietly("the keeper", app.state.keeper.stop)
+        c = getattr(app.state, "clips", None)
+        if c is not None:
+            quietly("the clips", c.clear_queue)
+        bound = time.monotonic() + speech.STOP_GRACE_S + 1
+        stops = []
+        for name in ("voice", "ear"):
+            w = getattr(app.state, name, None)
+            if w is not None:
+                t = threading.Thread(target=quietly, args=(f"the {name}", w.stop), daemon=True, name=f"stop-{name}")
+                t.start()
+                stops.append(t)
         a = app.state.assistant
         if a is not None:
-            a.end("restart", final=True)              # the watchdog thread stops with it
+            quietly("the assistant", lambda: a.end("restart", final=True))    # the watchdog thread stops with it
+        for t in stops:
+            t.join(max(bound - time.monotonic(), 0.0))
     app.router.on_shutdown.append(_shutdown)
     app.state.push_transport = None              # tests set an httpx.MockTransport for the push services
     app.state.chat_busy = set()                  # threads with a turn in flight (they cannot be deleted meanwhile)

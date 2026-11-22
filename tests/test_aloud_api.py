@@ -672,3 +672,55 @@ def test_start_route_warms_only_with_sentences_on(client, monkeypatch):
     c.commit()
     start()
     assert calls == [s1] and len(begun) == 3
+
+
+def test_shutdown_stops_both_workers(cfg, tmp_path, monkeypatch, made):
+    """Part 5, task 7: the service stops, and the reading voice and the listening model are stopped with it (each on a
+    thread joined at most speech.STOP_GRACE_S + 1 s), the clips queued ahead dropped first, the keeper stopped, the
+    assistant ended as before; a stop that hangs or raises holds nothing past that bound and the handler never raises."""
+    class Fake:
+        def __init__(self, how=None):
+            self.how, self.stops, self.release = how, [], threading.Event()
+
+        def stop(self):
+            self.stops.append(time.monotonic())
+            if self.how == "hang":
+                self.release.wait(30)
+            if self.how == "raise":
+                raise RuntimeError("the worker would not stop")
+
+    class Clips:
+        cleared = 0
+
+        def clear_queue(self):
+            Clips.cleared += 1
+
+    class Asst:
+        ended = []
+
+        def end(self, why, keep=None, final=False, only=None):
+            Asst.ended.append((why, final))
+
+    def shut(voice, ear):
+        c = TestClient(create_app(cfg, db_path=str(tmp_path / f"s{len(Asst.ended)}.db")))
+        made.apps.append(c.app)
+        c.app.state.voice, c.app.state.ear, c.app.state.clips, c.app.state.assistant = voice, ear, Clips(), Asst()
+        t0 = time.monotonic()
+        for h in c.app.router.on_shutdown:
+            h()
+        took = time.monotonic() - t0
+        c.app.state.voice = c.app.state.ear = c.app.state.clips = c.app.state.assistant = None   # fakes: nothing for `made` to stop
+        return took
+    v, e = Fake(), Fake()
+    assert shut(v, e) < 1.5
+    assert len(v.stops) == 1 and len(e.stops) == 1 and Clips.cleared == 1 and Asst.ended == [("restart", True)]
+    monkeypatch.setattr(speech, "STOP_GRACE_S", 0.3)
+    hung, ear = Fake("hang"), Fake()
+    took = shut(hung, ear)
+    assert took < 0.3 + 1 + 0.7, took                                # the bound holds; the hung stop is left to its daemon thread
+    assert len(hung.stops) == 1 and len(ear.stops) == 1 and Clips.cleared == 2 and len(Asst.ended) == 2
+    hung.release.set()
+    raises, ear2 = Fake("raise"), Fake()
+    assert shut(raises, ear2) < 1.5                                    # never raises; the other worker is still stopped
+    assert len(raises.stops) == 1 and len(ear2.stops) == 1 and len(Asst.ended) == 3
+    assert shut(None, None) < 1.5                                     # nothing made: nothing to stop

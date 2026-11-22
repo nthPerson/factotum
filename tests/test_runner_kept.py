@@ -4,6 +4,7 @@ subprocess speaking the same stream-json protocol, so the pipes, the reader thre
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -475,3 +476,56 @@ def test_usage_is_passed_on_as_it_streams(kept):
     assert u[0] == {"type": "usage", "message": "msg_1", "input_tokens": 3, "cache_read_tokens": 100, "cache_write_tokens": 50, "output_tokens": 1}
     assert u[1]["message"] == "msg_1" and u[1]["output_tokens"] == 40 and u[1]["input_tokens"] == 3
     assert u[2] == {"type": "usage", "message": "msg_2", "input_tokens": 2, "cache_read_tokens": 150, "cache_write_tokens": 0, "output_tokens": 1}
+
+
+# --- Part 5, task 7: the fake's serve_mcp mode, as tools/aloud_restart.py runs it ------------------------------------
+
+STUB_SERVER = ("import json, os, sys\n"
+               "open(sys.argv[1], 'w').write(json.dumps({'pid': os.getpid(), 'ppid': os.getppid(), 'mark': os.environ.get('STUB_MARK')}))\n"
+               "sys.stdin.read()\n")
+
+
+def test_serve_mcp_mode_starts_its_child(tmp_path):
+    """In mode serve_mcp the fake reads --mcp-config and starts the factotum server's command, with that server's env laid
+    over its own, as its own child whose stdin is a pipe it keeps; it prints the init and answers turns from `events`. When
+    its stdin closes, even in the middle of a turn's events, it ends at once and so does the child (its stdin's end)."""
+    info = tmp_path / "child.json"
+    servers = {"factotum": {"command": sys.executable, "args": ["-I", "-c", STUB_SERVER, str(info)], "env": {"STUB_MARK": "from-config"}}}
+    init = {"mcp_servers": [{"name": "factotum", "status": "connected"}], "tools": ["mcp__factotum__task_get"]}
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({"mode": "serve_mcp", "init": init,
+                                  "turns": [{"events": [text_ev("One. "), res("One.")]},
+                                            {"events": [text_ev("Two. "), {"sleep": 20}, text_ev("Three."), res("Two. Three.")]}]}))
+    cmd = [sys.executable, str(FAKE), "--model", "sonnet", "--mcp-config", json.dumps({"mcpServers": servers})]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                         env=dict(os.environ, FAKE_CLAUDE_SCRIPT=str(script)), start_new_session=True)
+    child = None
+    try:
+        deadline = time.monotonic() + 5
+        while not (info.exists() and info.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        got = json.loads(info.read_text())                         # started before any turn: as a warm process's would be
+        child = got["pid"]
+        assert got["ppid"] == p.pid and got["mark"] == "from-config" and not _gone(child)
+        p.stdin.write(json.dumps({"type": "user"}) + "\n")
+        p.stdin.flush()
+        first = [json.loads(p.stdout.readline()) for _ in range(3)]
+        assert first[0]["type"] == "system" and first[0]["mcp_servers"] == init["mcp_servers"]
+        assert first[1] == text_ev("One. ") and first[2]["type"] == "result"
+        p.stdin.write(json.dumps({"type": "user"}) + "\n")
+        p.stdin.flush()
+        assert json.loads(p.stdout.readline())["type"] == "system"
+        assert json.loads(p.stdout.readline()) == text_ev("Two. ")      # now in the turn's 20 s sleep
+        assert not _gone(child)
+        t0 = time.monotonic()
+        p.stdin.close()
+        p.wait(timeout=3)
+        end = time.monotonic() + 3
+        while not _gone(child) and time.monotonic() < end:
+            time.sleep(0.02)
+        assert _gone(child) and time.monotonic() - t0 < 3
+    finally:
+        if p.poll() is None:
+            p.kill()
+        if child is not None and not _gone(child):
+            os.kill(child, signal.SIGKILL)

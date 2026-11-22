@@ -245,7 +245,14 @@ systemctl status factotum && curl -s http://127.0.0.1:8750/api/stats
 journalctl -u factotum -f
 ```
 The unit runs the venv interpreter, as user robert, with `HOME=/home/robert` so headless Claude
-runs (phase 3+) inherit the interactive login and the user-scope MCP servers.
+runs (phase 3+) inherit the interactive login and the user-scope MCP servers. A stop or restart takes every
+child of the service with it (`KillMode=control-group`, systemd's default, written out since 2026-11-21):
+Review aloud's `claude` process and its MCP server, and the two speech workers; the app ends them itself first
+and `TimeoutStopSec=20` gives it the time. An install made before that has the default 90 s stop timeout,
+which also works; copy the unit again and `sudo systemctl daemon-reload` to pick the new one up. Run
+`.venv/bin/python tools/aloud_restart.py --copy-of data/factotum.db --port 8751` (with `PLAYWRIGHT_CORE` and
+`CHROMIUM`, or `--playwright` and `--chromium`, naming a Playwright and a Chromium) to see a restart in the middle of a
+Review aloud session lose nothing and leave nothing running (free; database copies, a second server, a fake Claude).
 
 Without `config/factotum.yaml` the service still starts, on the starter settings
 (`config/factotum.starter.yaml`: every input, output, notification and scheduled paid Claude run off; ripples

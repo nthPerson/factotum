@@ -6,11 +6,14 @@ import io
 import json
 import subprocess
 import sys
+import time
 import wave
+
+import pytest
 
 from factotum.speech import WORKER
 
-ALLOWED = {"argparse", "base64", "io", "json", "os", "sys", "time", "wave"}
+ALLOWED = {"argparse", "base64", "io", "json", "os", "sys", "threading", "time", "wave"}
 
 
 def _start(tmp_path, *args):
@@ -587,3 +590,107 @@ def test_unknown_format_is_refused_and_the_worker_lives(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
+
+
+# --- Part 5, task 7: a worker whose parent goes ends itself ------------------------------------------------------------
+# The driver below is the grandparent: it starts a parent (a plain Python process standing for the service), which starts
+# the silent worker in a process group of its own, as `speech._Worker` does, with stdin a pipe whose write end the driver
+# keeps open (so the end of stdin cannot be what ends it: only the parent watch can). The parent says the worker is ready,
+# then the driver kills it with SIGKILL and looks for the worker for 3 s. With `subreaper` the driver has made itself the
+# child subreaper first, so the orphaned worker's new parent is the driver (neither the dead parent nor 1) and the driver
+# reaps it; without, the worker goes to whoever reaps orphans here.
+PARENT_GOES = r'''
+import ctypes, json, os, signal, subprocess, sys, time
+worker, subreaper = sys.argv[1], sys.argv[2] == "1"
+if subreaper:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:                      # PR_SET_CHILD_SUBREAPER
+        print(json.dumps({"skip": "no subreaper here"})); sys.exit(0)
+r, w = os.pipe()
+PARENT = """
+import subprocess, sys, time
+p = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--engine", "silent"], stdin=int(sys.argv[2]), stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+print(p.pid, flush=True)
+print(p.stdout.readline().strip(), flush=True)
+time.sleep(120)
+"""
+parent = subprocess.Popen([sys.executable, "-I", "-c", PARENT, worker, str(r)], pass_fds=(r,), stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True)
+os.close(r)
+try:
+    wpid = int(parent.stdout.readline())
+    ready = json.loads(parent.stdout.readline())
+finally:
+    os.kill(parent.pid, signal.SIGKILL)                       # whatever happened, the parent goes (that is the test)
+parent.wait()
+t0 = time.monotonic()
+
+def state():
+    try:
+        with open(f"/proc/{wpid}/stat") as f:
+            s = f.read().rsplit(")", 1)[1].split()
+        return s[0], int(s[1])
+    except (FileNotFoundError, ProcessLookupError, IndexError):
+        return None, None
+
+st, ppid = state()
+adopted = ppid == os.getpid()
+gone = False
+while time.monotonic() - t0 < 3:
+    if subreaper:
+        try:
+            if os.waitpid(wpid, os.WNOHANG)[0] == wpid:
+                gone = True
+        except ChildProcessError:
+            gone = True
+    st, _ = state()
+    if gone or st in (None, "Z"):
+        gone = True
+        break
+    time.sleep(0.05)
+took = time.monotonic() - t0
+if not gone:
+    os.kill(wpid, signal.SIGKILL)                             # never left running by the test
+os.close(w)
+print(json.dumps({"ready": ready.get("ready"), "gone": gone, "s": round(took, 2), "adopted": adopted}))
+'''
+
+
+@pytest.mark.parametrize("subreaper", [False, True])
+def test_worker_ends_when_its_parent_goes(tmp_path, subreaper):
+    out = subprocess.run([sys.executable, "-I", "-c", PARENT_GOES, str(WORKER), "1" if subreaper else "0"], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    r = json.loads(out.stdout.strip().splitlines()[-1])
+    if "skip" in r:
+        pytest.skip(r["skip"])
+    assert r["ready"] is True
+    assert r["gone"] is True, r
+    assert r["s"] < 3
+    if subreaper:
+        assert r["adopted"] is True                                # its new parent is neither the dead one nor 1: it still went
+
+
+def test_the_parent_watch_ends_only_on_a_change(monkeypatch):
+    """watch_parent compares with the pid it was given, never with 1: a worker whose parent was init from the start, or
+    under a subreaper, is judged by the change only."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("speech_worker_under_test", WORKER)
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    assert w.PARENT_POLL_S == 1.0
+    exits, now = [], {"ppid": 1}
+    monkeypatch.setattr(w.os, "getppid", lambda: now["ppid"])
+    monkeypatch.setattr(w.os, "_exit", lambda code: exits.append(code))
+    t = w.watch_parent(1, poll_s=0.01)
+    assert t.daemon
+    time.sleep(0.1)
+    assert exits == []                                              # the parent it was given is still the parent, even when it is 1
+    now["ppid"] = 4242
+    deadline = time.monotonic() + 2
+    while not exits and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert exits[:1] == [0]
+    t.join(2)
+    assert not t.is_alive()                                         # it ends with its exit (patched here): nothing polls on after the test
