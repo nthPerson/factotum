@@ -5,7 +5,17 @@ node over what GET /api/tasks and GET /api/tray answer, and Python's answer over
 What this leaves out on purpose: the score and every order (the overlay never re-scores; Planner's call 2 re-scores in
 `views.run` / `screen_lists`), `longterm_effective` (the page copies the server's, Python computes it after the overlay in
 `screen_lists`, Planner's call 3, pinned there by `test_a_staged_long_term_moves_its_row`), where a staged date places a
-row (grouping, Task 4's `test_a_staged_date_orders_by_its_new_date`), and a staged create (no row holds it)."""
+row (grouping, Task 4's `test_a_staged_date_orders_by_its_new_date`), and a staged create (no row holds it).
+
+What the row-for-row comparison reads (FIELDS, REL_KEYS, the links as `[kind, dir, other, staged]`, the suggestions'
+evidence ids) and what it leaves out on purpose:
+- a link's `id`: the server's rows carry their relation id, a staged link has none on either side (it is drawn, not stored);
+- a suggestion's fields beside `evidence_id` (`kind`, `other`, `why`, `signal`, …): both sides keep or drop whole
+  suggestions and never change one, so the id says which are there;
+- the `rel` keys only `relations.annotate` makes (`waits_on_closed`, `freed_at`, `freed_by`, `neighbour_activity_at`,
+  `merged_at`): the page never receives them (the API ships `relations.compact`), and neither overlay touches them;
+- the row's other keys (`score`, `priority`, `tier`, `fade_at`, `reminders`, `links`, `created_at`, …): `view()` lays over
+  only what the tray's entries set, and the world's and the tests' entries set nothing outside FIELDS."""
 import copy
 import json
 import sqlite3
@@ -23,7 +33,8 @@ needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 FIELDS = ("status", "due", "hard", "top_rank", "longterm", "snoozed_until", "name", "project", "effort", "counterpart",
           "waiting_on", "why_now", "context")
-REL_KEYS = ("waits_on_open", "frees_open", "goal_id", "steps_open", "steps_total", "needed_by", "needed_by_id", "needed_by_via")
+REL_KEYS = ("waits_on_open", "frees_open", "goal_id", "steps_open", "steps_total", "needed_by", "needed_by_id", "needed_by_via",
+            "changed")      # `changed` is copied by both sides, never laid over: compared so a copy that lost it would show
 
 # Every row's view(t), its rel (or emptyRel()) in the compared keys, as one JSON line.
 OLD_BODY = f"""
@@ -32,7 +43,7 @@ for (const t of data.tasks) {{
   const v = view(t), r = v.rel || emptyRel(), o = {{}};
   for (const k of FIELDS) o[k] = v[k] === undefined ? null : v[k];
   for (const k of REL_KEYS) o['rel.' + k] = r[k] === undefined ? null : r[k];
-  o['rel.links'] = (r.links || []).map(l => [l.kind, l.dir, l.other]).sort();
+  o['rel.links'] = (r.links || []).map(l => [l.kind, l.dir, l.other, !!l.staged]).sort();
   o['rel.suggestions'] = (r.suggestions || []).map(s => s.evidence_id).sort((a, b) => a - b);
   out[t.id] = o;
 }}
@@ -50,19 +61,21 @@ def _status_of(conn):
 
 
 def _compact(v: dict) -> dict:
-    r = v.get("rel") or {}
+    r = v.get("rel") or _hand_rel()                  # as OLD_BODY's `v.rel || emptyRel()`
     o = {k: v.get(k) for k in FIELDS}
     for k in REL_KEYS:
         o["rel." + k] = r.get(k)
-    o["rel.links"] = sorted([l["kind"], l["dir"], l["other"]] for l in r.get("links") or [])
+    o["rel.links"] = sorted([l["kind"], l["dir"], l["other"], bool(l.get("staged"))] for l in r.get("links") or [])
     o["rel.suggestions"] = sorted(s["evidence_id"] for s in r.get("suggestions") or [])
     return o
 
 
-def _compare(conn, data, entries):
+def _compare(conn, data, entries, rows=None, status_of=None):
+    """`rows` / `status_of` for hand-built rows (the same rows are `data["tasks"]` for the page); else the world's."""
     from factotum import views
     old = run_old(data, entries, OLD_BODY)
-    new = {str(v["id"]): _compact(v) for v in views.overlay(_open_rows(conn), entries, _status_of(conn))}
+    rows = _open_rows(conn) if rows is None else rows
+    new = {str(v["id"]): _compact(v) for v in views.overlay(rows, entries, status_of or _status_of(conn))}
     assert set(old) == set(new)
     bad = {i: {k: (old[i][k], new[i][k]) for k in old[i] if old[i][k] != new[i][k]} for i in old if old[i] != new[i]}
     assert not bad, bad
@@ -136,12 +149,112 @@ def test_as_applied_matches_the_old_view_for_unlinks_steps_and_refs(conn, world_
     assert s("waiting_parent")["rel.frees_open"] == [] and s("waiting_child")["rel.waits_on_open"] == []
     assert s("soft_day15")["rel.steps_total"] == 2 and s("soft_day15")["rel.steps_open"] == 1
     assert s("soft_day14")["rel.goal_id"] == w["soft_day15"] and s("filler_1")["rel.goal_id"] is None
-    assert ["waits_on", "out", "m7-0"] not in s("filler_5")["rel.links"]
+    assert not [l for l in s("filler_5")["rel.links"] if l[2] == "m7-0"]
     assert s("filler_6")["longterm"] == 1 and s("filler_7")["longterm"] == 1 and s("filler_8")["longterm"] == 1
     assert s("firm_old_top")["top_rank"] is None and s("top_undated")["top_rank"] is None and s("filler_9")["top_rank"] == 3
     assert s("filler_10")["name"] == "renamed" and s("filler_10")["waiting_on"] == "someone" and s("filler_10")["hard"] == 1
     assert s("soft_day3")["rel.suggestions"] == [] and s("soft_day8")["rel.suggestions"] == []
     assert s("filler_12")["top_rank"] == 4 and s("filler_13")["top_rank"] == 5
+
+
+@needs_node
+def test_as_applied_matches_the_old_view_for_merged_suggestions_orders_and_closed_ends(conn, world_client):
+    """More entries over the world's rows (its tray's own rows untouched, the judged suggestion left out so it is pending
+    here): a merge of the suggestion's pair settles it on both ends (the duplicate's through `task_id`, the survivor's
+    through `into`); a second task waiting on `puller` goes after the one it frees already, a second task
+    `waiting_child` waits on goes before the one it waits on already; a link to the closed task waits on nothing open;
+    Pin as the decision on a row with no rank; an unlink of a step that is not there takes nothing off the goal."""
+    client, w = world_client
+    data, entries = page_input(client)
+    eid = w["suggested"]
+    e = lambda key, tid, op, fields: [key, {"task_id": tid, "op": op, "fields": fields}, {}]   # noqa: E731
+    more = [
+        e(f"rel:{w['soft_day3']}:same_as:{w['soft_day8']}", w["soft_day3"], "merge", {"into": w["soft_day8"]}),
+        e(f"rel:{w['filler_14']}:waits_on:{w['puller']}", w["filler_14"], "link", {"kind": "waits_on", "other": w["puller"]}),
+        e(f"rel:{w['waiting_child']}:waits_on:{w['filler_15']}", w["waiting_child"], "link", {"kind": "waits_on", "other": w["filler_15"]}),
+        e(f"rel:{w['filler_16']}:waits_on:{w['closed_done']}", w["filler_16"], "link", {"kind": "waits_on", "other": w["closed_done"]}),
+        e(str(w["filler_17"]), w["filler_17"], "pin_top", {}),
+        e(f"rel:{w['filler_19']}:part_of:{w['soft_day15']}", w["filler_19"], "link", {"kind": "part_of", "other": w["soft_day15"]}),
+        e(f"rel:{w['filler_18']}:part_of:{w['soft_day15']}", w["filler_18"], "unlink", {"kind": "part_of", "other": w["soft_day15"]}),
+    ]
+    old, new = _compare(conn, data, [x for x in entries if x[0] != f"e:{eid}"] + more)
+    s = lambda case: new[str(w[case])]        # noqa: E731
+    assert old[str(w["soft_day3"])]["rel.suggestions"] == [] and s("soft_day8")["rel.suggestions"] == []
+    assert s("soft_day3")["status"] == "dropped"
+    assert s("puller")["rel.frees_open"] == [w["firm_needed"], w["filler_14"]]
+    assert s("waiting_child")["rel.waits_on_open"] == [w["filler_15"], w["waiting_parent"]]
+    assert s("filler_16")["rel.waits_on_open"] == [] and ["waits_on", "out", w["closed_done"], True] in s("filler_16")["rel.links"]
+    assert s("filler_17")["top_rank"] == 99
+    assert s("soft_day15")["rel.steps_total"] == 1 and s("soft_day15")["rel.steps_open"] == 1
+
+
+def _hand_rel(**kw) -> dict:
+    rel = {"links": [], "waits_on_open": [], "frees_open": [], "goal_id": None, "steps_open": 0, "steps_total": 0,
+           "needed_by": None, "needed_by_id": None, "needed_by_via": None, "changed": None, "suggestions": []}
+    rel.update(kw)
+    return rel
+
+
+@needs_node
+def test_as_applied_matches_the_old_view_on_hand_built_rows(conn):
+    """Arrangements the fixture world has no rows for, built by hand and given to both sides as they are (the page's
+    `data.tasks` and `neighbours`, Python's rows and `status_of`): a goal taken back that is not the one in front (the
+    next goal is the staged one, not the first link); a closed step taken off a goal (its open count stays); a step
+    count that is already zero (it never goes below); a `needed_by` that comes from a goal (it stays when nothing is
+    freed); Pin beside with fields of its own (they are not laid over); the first of two goals taken back (the other is
+    the goal now). And two rows whose `rel` names a task they free with nothing in `frees_open` (no row annotate makes,
+    but the page's rule is defined on it): a decision that is not a link change, and nothing staged at all, leave their
+    `rel` as the server sent it, so `needed_by` stays."""
+    L = lambda kind, d, other, i: {"id": i, "kind": kind, "dir": d, "other": other}      # noqa: E731
+    rows = [
+        {"id": 101, "status": "open", "name": "two goals", "rel": _hand_rel(links=[L("part_of", "out", 201, 1), L("part_of", "out", 202, 2)], goal_id=201)},
+        {"id": 201, "status": "open", "name": "goal a", "rel": _hand_rel(links=[L("part_of", "in", 101, 1)], steps_open=1, steps_total=1)},
+        {"id": 202, "status": "open", "name": "goal b", "rel": _hand_rel(links=[L("part_of", "in", 101, 2)], steps_open=1, steps_total=1)},
+        {"id": 203, "status": "open", "name": "goal c"},
+        {"id": 110, "status": "open", "name": "a goal", "rel": _hand_rel(links=[L("part_of", "in", 111, 3), L("part_of", "in", 112, 4)], steps_open=1, steps_total=2)},
+        {"id": 111, "status": "open", "name": "an open step", "rel": _hand_rel(links=[L("part_of", "out", 110, 3)], goal_id=110)},
+        {"id": 120, "status": "open", "name": "a count of zero", "rel": _hand_rel(links=[L("part_of", "in", 121, 5)])},
+        {"id": 121, "status": "open", "name": "its step", "rel": _hand_rel(links=[L("part_of", "out", 120, 5)], goal_id=120)},
+        {"id": 130, "status": "open", "name": "needed by its goal", "rel": _hand_rel(links=[L("part_of", "out", 131, 6)], goal_id=131,
+                                                                                    needed_by="2026-11-25", needed_by_id=131, needed_by_via="goal")},
+        {"id": 131, "status": "open", "name": "the goal", "hard": 1, "due": "2026-11-25", "rel": _hand_rel(links=[L("part_of", "in", 130, 6)], steps_open=1, steps_total=1)},
+        {"id": 132, "status": "open", "name": "something to wait on"},
+        {"id": 140, "status": "open", "name": "pinned beside"},
+        {"id": 150, "status": "open", "name": "kept", "rel": _hand_rel(needed_by="2026-11-25", needed_by_id=131, needed_by_via="frees")},
+        {"id": 151, "status": "open", "name": "nothing staged", "rel": _hand_rel(needed_by="2026-11-25", needed_by_id=131, needed_by_via="chain")},
+        {"id": 160, "status": "open", "name": "first goal taken back", "rel": _hand_rel(links=[L("part_of", "out", 161, 7), L("part_of", "out", 162, 8)], goal_id=161)},
+        {"id": 161, "status": "open", "name": "goal d", "rel": _hand_rel(links=[L("part_of", "in", 160, 7)], steps_open=1, steps_total=1)},
+        {"id": 162, "status": "open", "name": "goal e", "rel": _hand_rel(links=[L("part_of", "in", 160, 8)], steps_open=1, steps_total=1)},
+    ]
+    closed = {112: {"id": 112, "name": "a closed step", "status": "done"}}
+    entries = [
+        ["rel:101:part_of:203", {"task_id": 101, "op": "link", "fields": {"kind": "part_of", "other": 203}}, {}],
+        ["rel:101:part_of:202", {"task_id": 101, "op": "unlink", "fields": {"kind": "part_of", "other": 202}}, {}],
+        ["rel:112:part_of:110", {"task_id": 112, "op": "unlink", "fields": {"kind": "part_of", "other": 110}}, {}],
+        ["rel:121:part_of:120", {"task_id": 121, "op": "unlink", "fields": {"kind": "part_of", "other": 120}}, {}],
+        ["rel:130:waits_on:132", {"task_id": 130, "op": "link", "fields": {"kind": "waits_on", "other": 132}}, {}],
+        ["140:top", {"task_id": 140, "op": "pin_top", "fields": {"top_rank": 7}}, {}],
+        ["150", {"task_id": 150, "op": "keep", "fields": {}}, {}],
+        ["rel:160:part_of:161", {"task_id": 160, "op": "unlink", "fields": {"kind": "part_of", "other": 161}}, {}],
+    ]
+    data = {"today": "2026-11-22", "tasks": rows, "neighbours": {str(k): v for k, v in closed.items()}}
+    old, new = _compare(conn, data, entries, rows=rows, status_of=lambda i: (closed.get(i) or {}).get("status"))
+    assert new["101"]["rel.goal_id"] == 203
+    assert new["110"]["rel.steps_total"] == 1 and new["110"]["rel.steps_open"] == 1
+    assert new["120"]["rel.steps_total"] == 0 and new["120"]["rel.steps_open"] == 0
+    assert new["130"]["rel.needed_by_via"] == "goal" and new["130"]["rel.waits_on_open"] == [132]
+    assert new["140"]["top_rank"] == 99
+    assert new["150"]["rel.needed_by_via"] == "frees" and new["151"]["rel.needed_by_via"] == "chain"
+    assert new["160"]["rel.goal_id"] == 162
+
+
+def test_a_task_outside_the_rows_is_asked_status_of():
+    """The page holds every open task in its list; Python may be given fewer rows, and `status_of` answers for the rest."""
+    from factotum import views
+    row = {"id": 1, "status": "open", "rel": _hand_rel()}
+    link = [("rel:1:waits_on:2", {"task_id": 1, "op": "link", "fields": {"kind": "waits_on", "other": 2}})]
+    assert views.overlay([row], link, lambda i: "open")[0]["rel"]["waits_on_open"] == [2]
+    assert views.overlay([row], link, lambda i: "done")[0]["rel"]["waits_on_open"] == []
 
 
 def test_as_applied_reads_the_servers_tray(conn, world):
@@ -162,6 +275,8 @@ def test_overlay_never_changes_its_rows(conn, world):
     assert all(a is not b for a, b in zip(rows, out))
     for v in out:                                    # changing the answer leaves the rows alone, nested lists included
         v["status"] = "x"
+        for d in [*(v.get("rel") or {}).get("links", []), *(v.get("rel") or {}).get("suggestions", []), *v.get("reminders", [])]:
+            d["other"] = "x"                         # the link and suggestion dicts inside are copies too
         for k in ("links", "waits_on_open", "frees_open", "suggestions"):
             (v.get("rel") or {}).get(k, []).append("x")
     assert rows == before

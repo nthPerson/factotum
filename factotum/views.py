@@ -9,6 +9,7 @@ tests/test_as_applied_parity.py). They read only: no write, no stamp, no commit,
 with S1 and S2 of the design the only differences. It reads only, too."""
 from __future__ import annotations
 
+import copy
 import sqlite3
 from datetime import date
 from typing import Callable, Iterable
@@ -20,7 +21,6 @@ from .dates import parse_date
 
 EDIT_FIELDS = ("name", "context", "why_now", "project", "effort", "hard", "who")      # app.js EDIT_FIELDS; "<id>:edit-<f>"
 REL_OPS = ("link", "unlink", "merge")
-_REL_LISTS = ("links", "waits_on_open", "frees_open", "suggestions")
 
 
 def _is(a, b) -> bool:
@@ -44,12 +44,9 @@ def _empty_rel() -> dict:
 
 
 def _fresh(t: dict) -> dict:
-    """A new row dict with a new `rel` and new lists in it: whatever a caller does to the answer leaves the row alone."""
-    v = dict(t)
-    rel = t.get("rel")
-    if isinstance(rel, dict):
-        v["rel"] = {k: (list(x) if k in _REL_LISTS and isinstance(x, list) else x) for k, x in rel.items()}
-    return v
+    """A new row dict whose lists and dicts (its `rel`, the links and suggestions in it, its reminders) are copies too:
+    whatever a caller does to the answer leaves the row alone."""
+    return {k: (copy.deepcopy(x) if isinstance(x, (list, dict)) else x) for k, x in t.items()}
 
 
 def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str | None]) -> list[dict]:
@@ -150,8 +147,8 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
         top, lt = staged.get(f"{tid}:top"), staged.get(f"{tid}:lt")
         edits = [staged[f"{tid}:edit-{f}"] for f in EDIT_FIELDS if f"{tid}:edit-{f}" in staged]
         merged = any(s.get("op") == "merge" and _is(s.get("task_id"), tid) for s in values)
-        rel = overlay_rel(t)
         v = _fresh(t)
+        rel = overlay_rel(v)                         # read from the copy, so the answer's links and suggestions are its own
         if st is None and due is None and rel is None and not merged and not edits and top is None and lt is None:
             out_rows.append(v)
             continue
