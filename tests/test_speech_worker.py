@@ -54,6 +54,43 @@ def test_speak_answers_a_wav(tmp_path):
         assert w.getnframes() == 5 * 1440               # 0.06 s a word at 24 kHz
 
 
+def test_speak_speed(tmp_path):
+    """`speed` in [0.5, 2.0], 1.0 when absent: the silent engine's length is divided by it; anything else is refused and the
+    worker lives on (tools/aloud_words.py reads each word at 0.85, 1.0 and 1.2)."""
+    def frames(ans):
+        with wave.open(io.BytesIO(base64.b64decode(ans["wav"]))) as w:
+            return w.getnframes()
+    p = _start(tmp_path, "--engine", "silent")
+    try:
+        assert json.loads(p.stdout.readline())["ready"] is True
+        say = {"op": "speak", "text": "Keep this one now.", "voice": "af_heart"}
+        plain = _ask(p, {"id": 1, **say})
+        one = _ask(p, {"id": 2, **say, "speed": 1.0})
+        two = _ask(p, {"id": 3, **say, "speed": 2.0})
+        assert plain["ok"] and one["ok"] and two["ok"]
+        assert frames(plain) == frames(one) == 4 * 1440 and frames(two) == frames(one) // 2
+        assert len(base64.b64decode(two["wav"])) - 44 == (len(base64.b64decode(one["wav"])) - 44) // 2
+        assert _ask(p, {"id": 4, **say, "speed": 0.5})["ok"] and _ask(p, {"id": 5, **say, "speed": 2})["ok"]
+        for rid, bad in ((6, 0.3), (7, "fast"), (8, 2.01), (9, True), (10, None), (11, float("nan"))):
+            got = _ask(p, json.dumps({"id": rid, **say, "speed": bad}) if bad == bad else
+                       '{"id": %d, "op": "speak", "text": "Keep this one now.", "voice": "af_heart", "speed": NaN}' % rid)
+            assert got["id"] == rid and got["ok"] is False and got["error"].startswith("speed"), (bad, got)
+        assert _ask(p, {"id": 12, **say, "speed": 0.85})["ok"] is True          # it lives on
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdin.close()
+        p.stdout.close()
+        p.stderr.close()
+    from factotum import speech
+    v = speech.Voice([sys.executable, "-I", str(WORKER), "--engine", "silent"])
+    try:
+        a, b = v.speak("Keep this one now.", "af_heart"), v.speak("Keep this one now.", "af_heart", speed=2.0)
+        assert len(b) - 44 == (len(a) - 44) // 2
+    finally:
+        v.stop()
+
+
 def test_errors_name_the_request_and_the_worker_lives_on(tmp_path):
     p = _start(tmp_path, "--engine", "silent")
     try:

@@ -9,8 +9,9 @@ from the network; the model files are local (`local_files_only`).
 
 The protocol is JSON lines. The first line on stdout says ready (`{"ready": true, "engine", "device", "model",
 "voices", "load_ms"}`) or why not (`{"ready": false, "error"}`, exit 2). Then one request per stdin line and one
-answer per stdout line, in order: `speak` (a base64 WAV, PCM16 mono), `hear` (base64 PCM16 little-endian mono at
-16 kHz in; `text`, `logprob`, `speech_ms`, `ms` out, `text` "" when nothing was heard), `voices`, `quit`; an engine
+answer per stdout line, in order: `speak` (a base64 WAV, PCM16 mono; `speed` from 0.5 to 2.0, 1.0 when absent),
+`hear` (base64 PCM16 little-endian mono at 16 kHz in; `text`, `logprob`, `speech_ms`, `ms` out, `text` "" when nothing
+was heard), `voices`, `quit`; an engine
 answers only the ops it has (`unknown op hear` from the reading voice, `unknown op speak` from the ear). An error
 answers `{"id", "ok": false, "error"}` and the worker lives on. stdout carries protocol lines only: file descriptor 1 is
 pointed at stderr before anything is loaded, so what a library or its native code prints lands on stderr, and the
@@ -34,6 +35,7 @@ WARM_TEXT = "Ready."                    # spoken once while loading, never heard
 EAR_RATE = 16000                        # what Whisper hears; the client resamples
 MAX_PCM = 960_000                       # 30 s of PCM16 at 16 kHz: one Whisper window
 SCRIPT = b"SCRIPT:"                     # the silent engine's scripted clip (the suite only)
+SPEEDS = (0.5, 2.0)                     # a speak's `speed` (1.0 when absent): tools/aloud_words.py reads slower and faster
 
 
 def one_line(text, cap: int = 300) -> str:
@@ -84,8 +86,8 @@ class Silent:
     def voices(self) -> list:
         return ["af_heart", "am_michael", "bf_emma"]
 
-    def speak(self, text: str, voice: str) -> tuple:
-        frames = int(0.06 * RATE) * len(text.split())
+    def speak(self, text: str, voice: str, speed: float = 1.0) -> tuple:
+        frames = int(int(0.06 * RATE) * len(text.split()) / speed)
         return bytes(2 * frames), RATE
 
     def hear(self, pcm: bytes, rate: int) -> dict:
@@ -107,9 +109,9 @@ class KokoroEngine:
     def voices(self) -> list:
         return list(self._voices)
 
-    def speak(self, text: str, voice: str) -> tuple:
+    def speak(self, text: str, voice: str, speed: float = 1.0) -> tuple:
         lang = "en-gb" if voice.startswith("b") else "en-us"     # every text is English
-        audio, rate = self.k.create(text, voice=voice, lang=lang)
+        audio, rate = self.k.create(text, voice=voice, speed=speed, lang=lang)
         return pcm16(audio), int(rate)
 
 
@@ -291,9 +293,12 @@ def _answer(engine, voices: set, req: dict) -> dict:
     fmt = req.get("format", "wav")
     if fmt not in ("wav", "mp3"):
         return {"id": rid, "ok": False, "error": f"unknown format {one_line(fmt, 40)}"}
+    speed = req.get("speed", 1.0)
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SPEEDS[0] <= speed <= SPEEDS[1]:
+        return {"id": rid, "ok": False, "error": f"speed not a number from {SPEEDS[0]} to {SPEEDS[1]}"}
     t = time.perf_counter()
     try:
-        pcm, rate = engine.speak(text, voice)
+        pcm, rate = engine.speak(text, voice) if speed == 1.0 else engine.speak(text, voice, float(speed))
     except Exception as e:  # noqa: BLE001 - the engine's message, and the worker lives on
         return {"id": rid, "ok": False, "error": one_line(e) or type(e).__name__}
     try:

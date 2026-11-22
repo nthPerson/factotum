@@ -510,12 +510,16 @@ class Voice(Worker):
 
     WHO = "the reading voice"
 
-    def speak(self, text: str, voice: str, *, fmt: str = "wav") -> bytes:
-        """A WAV (PCM16 mono) of `text` in `voice`, or with `fmt="mp3"` an MP3."""
+    def speak(self, text: str, voice: str, *, fmt: str = "wav", speed: float = 1.0) -> bytes:
+        """A WAV (PCM16 mono) of `text` in `voice`, or with `fmt="mp3"` an MP3; `speed` (0.5 to 2.0, the worker refuses
+        anything else) is the voice's pace, sent only when it is not 1.0."""
         fmt = "mp3" if fmt == "mp3" else "wav"
+        req = {"op": "speak", "text": text, "voice": voice, "format": fmt}
+        if speed != 1.0:
+            req["speed"] = speed
 
         def go():
-            ans = self._ask({"op": "speak", "text": text, "voice": voice, "format": fmt})
+            ans = self._ask(req)
             try:
                 data = base64.b64decode(ans.get(fmt) or "", validate=True)
             except (TypeError, ValueError):

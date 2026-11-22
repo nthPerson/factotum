@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Review aloud: one-word answers</title>
+<!--
+  The page tools/aloud_words.mjs opens in Chromium, whose microphone is a WAV file (the fake audio capture). It is not
+  part of the app: it runs the vendored detector with the page's own options, and the page's own short-answer cut
+  (`aloudFrame`, cut out of factotum/web/app.js and served as /cut.js with `ALOUD_EAR` and `aloudPcm16`), and records
+  every utterance it hands on, every misfire, and when each began. The detector's five files are served from disk by
+  the script, under the same folder name the app uses.
+-->
+<script src="/vendor/vad/0.0.31/bundle.min.js"></script>
+<script src="/cut.js"></script>
+</head>
+<body>
+<p id="state">loading</p>
+<script>
+// The constraints the page asks the microphone with (aloudMicAsk); the script checks app.js still says the same.
+const CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+const VAD = '/vendor/vad/0.0.31/';
+
+// `aloud` is the page's state object as far as aloudFrame reads and writes it; `v` the detector.
+let aloud = { ears: false, ending: false, speech: 0, quiet: 0, frames: 0 };
+let v = null, t0 = 0;
+const out = { utterances: [], misfires: [], starts: [], cuts: 0, errors: [], frames: 0, framesOver: 0 };
+let seg = 0, segStart = null;
+
+// The page's aloudEndNow, less what belongs to the app (the turn counter, the bar): pause, which submits the utterance
+// (submitUserSpeechOnPause), then listen again at once (the page listens again after the answer).
+async function aloudEndNow() {
+  if (aloud.ending || !v || !aloud.ears) return;
+  aloud.ending = true; aloud.ears = false; out.cuts++;
+  try { await v.pause(); } catch (e) { out.errors.push('pause: ' + e); }
+  aloud.ending = false;
+  aloud.speech = aloud.quiet = aloud.frames = 0;
+  try { await v.start(); } catch (e) { out.errors.push('start: ' + e); }
+  aloud.ears = true;
+}
+
+function now() { return performance.now() - t0; }
+
+async function run(opts) {
+  Object.assign(ALOUD_EAR, opts.tune || {});
+  const p = navigator.mediaDevices.getUserMedia({ audio: CONSTRAINTS });
+  const ctx = new AudioContext();
+  const stream = await p;
+  t0 = performance.now();
+  out.ctxRate = ctx.sampleRate;
+  out.track = stream.getAudioTracks().map(t => t.label);
+  v = await vad.MicVAD.new({
+    model: 'v5', baseAssetPath: VAD, onnxWASMBasePath: VAD, audioContext: ctx,
+    getStream: async () => stream, resumeStream: async () => stream, pauseStream: async () => {},
+    startOnLoad: false, submitUserSpeechOnPause: true,
+    minSpeechMs: ALOUD_EAR.minSpeechMs, preSpeechPadMs: ALOUD_EAR.preSpeechPadMs, redemptionMs: ALOUD_EAR.redemptionMs,
+    positiveSpeechThreshold: ALOUD_EAR.positiveSpeechThreshold, negativeSpeechThreshold: ALOUD_EAR.negativeSpeechThreshold,
+    onSpeechStart: () => { if (!aloud.ears || aloud.ending) return; segStart = now(); out.starts.push(segStart); },
+    onSpeechEnd: (f32) => {
+      out.utterances.push({ start_ms: segStart, end_ms: now(), samples: f32.length, over: seg, pcm: aloudPcm16(f32) });
+      seg = 0; segStart = null; aloud.speech = aloud.quiet = aloud.frames = 0;
+    },
+    onVADMisfire: () => { out.misfires.push({ start_ms: segStart, at_ms: now(), over: seg }); seg = 0; segStart = null; aloud.speech = aloud.quiet = aloud.frames = 0; },
+    onFrameProcessed: (probs) => {
+      out.frames++;
+      if (probs && probs.isSpeech >= ALOUD_EAR.positiveSpeechThreshold) { seg++; out.framesOver++; }
+      aloudFrame(probs);
+    },
+  });
+  out.ready_ms = now();
+  await v.start();
+  aloud.ears = true;
+  document.getElementById('state').textContent = 'listening';
+  await new Promise(ok => setTimeout(ok, opts.durationMs));
+  aloud.ears = false;
+  try { await v.destroy(); } catch (e) { out.errors.push('destroy: ' + e); }
+  try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+  try { await ctx.close(); } catch (_) {}
+  out.tune = Object.assign({}, ALOUD_EAR);
+  out.total_ms = now();
+  document.getElementById('state').textContent = 'done';
+  return out;
+}
+window.aloudWordsRun = run;
+</script>
+</body>
+</html>
