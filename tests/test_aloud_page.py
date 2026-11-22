@@ -66,6 +66,21 @@ const tracks = [], ctxs = [], vads = [], scripts = [];
 let gumFail = null, gumCalls = 0, gumArgs = null, scriptFail = false, vadFail = null, vadOpts = null, gumHold = null, gumGive = null, vadStart = null;
 const mkStream = () => { const t = { readyState: 'live', stop() { this.readyState = 'ended'; } }; tracks.push(t); return { getTracks: () => [t], getAudioTracks: () => [t] }; };
 const navigator = { userAgent: 'node', mediaDevices: { getUserMedia(c) { gumCalls++; gumArgs = c; ops.push('gum'); return gumFail ? Promise.reject(gumFail) : gumHold ? new Promise(res => { gumGive = () => res(mkStream()); }) : Promise.resolve(mkStream()); } } };
+// Part 5, task 6: browser storage, the Media Session and WebKit's Audio Session, faked and recorded (with both switches off
+// nothing may touch the last two). `lsThrow` makes every storage call throw, as a private window or site data turned off can.
+const lsStore = {}; let lsThrow = false;
+const localStorage = { getItem(k) { if (lsThrow) throw new Error('SecurityError'); return Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null; },
+  setItem(k, v) { if (lsThrow) throw new Error('QuotaExceededError'); lsStore[k] = String(v); },
+  removeItem(k) { if (lsThrow) throw new Error('SecurityError'); delete lsStore[k]; } };
+const msCalls = [], msState = [], asWrites = [];
+navigator.mediaSession = { handlers: {}, meta: null, pbs: 'none',
+  setActionHandler(a, h) { msCalls.push([a, typeof h === 'function' ? 'fn' : h]); this.handlers[a] = h; },
+  get metadata() { return this.meta; }, set metadata(m) { msState.push(['metadata', m && m.title || null]); this.meta = m; },
+  get playbackState() { return this.pbs; }, set playbackState(v) { msState.push(['state', v]); this.pbs = v; } };
+navigator.audioSession = { t: 'auto', get type() { return this.t; }, set type(v) { asWrites.push(v); ops.push('type:' + v); this.t = v; } };
+class MediaMetadata { constructor(o) { Object.assign(this, o || {}); } }
+class KeyboardEvent { constructor(type, o) { Object.assign(this, { type, ctrlKey: false, metaKey: false, altKey: false }, o || {}); } }
+const keydowns = [];      // keys dispatched on the body: the capture listener (aloudPress, on Review) runs on each, as app.js wires it
 class AudioContext { constructor() { this.state = 'running'; ctxs.push(this); } close() { this.state = 'closed'; return Promise.resolve(); } resume() { this.state = 'running'; return Promise.resolve(); } }
 // The fake detector: start / pause / destroy recorded; a pause with `pending` audio submits it (submitUserSpeechOnPause).
 const fakeVad = { MicVAD: { new: async o => {
@@ -81,7 +96,8 @@ const typedForm = { hidden: true };
 const typedBox = { id: 'aloud-type', value: '', focus() { document.activeElement = this; }, blur() { if (document.activeElement === this) document.activeElement = null; } };
 const draft = { aloudType: '' };
 const document = { hidden: false, activeElement: null, getElementById: id => id === 'aloud-audio' ? audio : id === 'aloud' || id === 'aloud-row' ? bar : id === 'aloud-typed' ? typedForm : id === 'aloud-type' ? typedBox : null,
-  body: { classList: { toggle() {} } },
+  body: { classList: { toggle() {} }, closest: () => null, matches: () => false,
+    dispatchEvent(e) { e.target = document.body; keydowns.push(e.key); if (ui.tab === 'review') aloudPress(e); return true; } },
   createElement: tag => ({ tag, remove() {} }),
   head: { appendChild(el) { scripts.push(el.src); setImmediate(() => { if (scriptFail) el.onerror(); else { window.vad = fakeVad; el.onload(); } }); } } };
 // The page's own functions an answer of POST /api/aloud/say is drawn through (app.js), recorded.
@@ -2669,3 +2685,312 @@ console.log(JSON.stringify({ before, after: reloaded.slice(), place: aloud.place
     assert r["before"] == [] and r["after"] == ["review:1"] and r["place"] == 1
     f = _fn("followCheck")
     assert "aloud.placeAfter" in f and "n.aloud_claude" in f and "aloudPlaceReload(pa.front)" in f
+
+
+# ---------- Review aloud, part 5, task 6: the earbud option and the audio session (per device, off by default) ----------
+# Two switches kept in this browser's storage, never Settings keys. Earbud mode lets the microphone go while a clip plays (so
+# an earbud press reaches the page as a media key) and asks for it again when the owner's turn comes; the session type tells
+# WebKit when the app speaks and when it listens. With both off a session makes exactly the calls it made before.
+
+# One whole session: the start, the first item read, listening, a spoken answer that moves to the next item, its reading,
+# listening, a pause, a resume, the end.
+WHOLE_SESSION = """
+aloud.info = { ready: true, listen: true }; rp.view = item('t:1'); rp.drawn = 't:1';
+sayAnswer = moved();
+await aloudStart(); await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+await utter(); await settle();
+for (let i = 0; i < 4; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+const listened = aloud.state;
+aloudPause('pause'); await settle();
+const paused = aloud.state;
+await aloudResume(); await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+const resumed = aloud.state;
+await aloudStop('stopped'); await settle();
+"""
+# The trace the code made before task 6 (fc1a7f6), captured by running WHOLE_SESSION against it in this harness.
+SILENT = re.search(r"const SILENT_WAV = '([^']+)'", JS).group(1)
+BEFORE_OPS = ["play", "gum", "/api/aloud/start", "/api/aloud/speak", "play", "play", "/api/aloud/said", "play", "start", "/api/aloud/say",
+              "/api/aloud/speak", "pause", "play", "play", "play", "/api/aloud/said", "play", "start", "pause", "play", "/api/aloud",
+              "/api/aloud/start", "/api/aloud/speak", "play", "play", "play", "start", "destroy", "/api/aloud/stop"]
+BEFORE_PLAYS = [SILENT, "blob:1a", "blob:1b", "blob:1c", "blob:r1", "blob:2a", "blob:2b", "blob:2c", SILENT, "blob:2a", "blob:2b", "blob:2c"]
+# The detector's own start / resume as MicVAD does them (detector.md §4): the first start takes getStream, every later one
+# resumeStream, and a stream that cannot be had fails the start.
+REAL_START = """
+vadStart = async v => { v.starts = (v.starts || 0) + 1; await (v.starts === 1 ? vadOpts.getStream() : vadOpts.resumeStream()); v.listening = true; };
+const atPlay = []; const realPlay = audio.play; audio.play = function () { atPlay.push(liveTracks()); return realPlay.call(this); };
+"""
+
+
+@pytest.mark.parametrize("stored", ["absent", "zero", "throws"])
+def test_both_switches_off_change_nothing(stored):
+    """With both per-device switches off (never set, set to anything but '1', or storage that throws) a whole session makes
+    exactly the calls it made before task 6: one getUserMedia, no Media Session handler or state, no Audio Session type."""
+    setup = {"absent": "", "zero": "lsStore['factotum.aloud.earbud'] = '0'; lsStore['factotum.aloud.sessiontype'] = 'true';",
+             "throws": "lsThrow = true;"}[stored]
+    r = _run(LISTEN + DRAWS + REAL_START + setup + WHOLE_SESSION + """
+console.log(JSON.stringify({ ops, gum: gumCalls, plays: audio.plays, live: liveTracks(), ms: msCalls, msState, as: asWrites, listened, paused, resumed,
+  end: aloud.state, keep: vadOpts.resumeStream !== aloudStreamNow && vadOpts.getStream !== aloudStreamNow, atPlay: atPlay.filter(n => n === 0).length }));""")
+    assert r["ops"] == BEFORE_OPS and r["plays"] == BEFORE_PLAYS
+    assert r["gum"] == 1 and r["ms"] == [] and r["msState"] == [] and r["as"] == []
+    assert (r["listened"], r["paused"], r["resumed"], r["end"], r["live"]) == ("listening", "paused", "listening", "off", 0)
+    assert r["keep"] is True      # the detector keeps the one stream: getStream / resumeStream as before
+    assert r["atPlay"] == 1       # only the silent unlock plays before the microphone is open; every clip plays with it open
+
+
+def test_earbud_lets_the_microphone_go_while_speaking():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+await listening('t:1');
+const out = { first: { gum: gumCalls, state: aloud.state, mic: aloud.mic, live: liveTracks(), vads: vads.length },
+  fns: vadOpts.getStream === aloudStreamNow && vadOpts.resumeStream === aloudStreamNow };
+// A mute under way when the voice starts: letting go on purpose is never read as a lost microphone.
+const t1 = tracks[tracks.length - 1]; t1.onmute();
+atPlay.length = 0; ops.length = 0;
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();
+out.speaking = { atPlay: atPlay.slice(), live: liveTracks(), mic: aloud.mic, state: aloud.state, handlers: [t1.onended, t1.onmute, t1.onunmute], gum: gumCalls };
+await sleep(ALOUD_MUTE_MS + 100);
+out.afterMute = { mic: aloud.mic, state: aloud.state, note: aloud.note };
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+const gumAtEnd = gumCalls;
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.again = { gumAtEnd, gum: gumCalls, state: aloud.state, mic: aloud.mic, live: liveTracks(), vads: vads.length, destroyed: vads[0].destroyed,
+  order: ops.filter(o => o === 'gum' || o === 'start' || o === 'play') };
+// The new stream is watched with the session's token: its end is a lost microphone.
+const t2 = tracks[tracks.length - 1]; t2.readyState = 'ended'; t2.onended(); await settle();
+out.lost = { state: aloud.state, note: aloud.note };
+console.log(JSON.stringify(out));""")
+    assert r["first"] == {"gum": 2, "state": "listening", "mic": "open", "live": 1, "vads": 1}      # the tap's stream, let go under the first clip, then asked again
+    assert r["fns"] is True
+    s = r["speaking"]
+    assert s["atPlay"] == [0] and s["live"] == 0 and s["mic"] == "open" and s["state"] == "speaking" and s["gum"] == 2
+    assert s["handlers"] == [None, None, None]
+    assert r["afterMute"] == {"mic": "open", "state": "speaking", "note": ""}
+    a = r["again"]
+    assert a["gumAtEnd"] == 2 and a["gum"] == 3 and a["state"] == "listening" and a["mic"] == "open" and a["live"] == 1
+    assert a["vads"] == 1 and a["destroyed"] is False      # the detector object kept: only the stream went
+    assert a["order"][-2:] == ["start", "gum"]      # the detector's start asks for the stream (resumeStream), after the echo's tail
+    assert r["lost"] == {"state": "paused", "note": "The microphone stopped: tap Resume to listen again."}
+
+
+@pytest.mark.parametrize("how", ["refused", "security", "hung"])
+def test_a_refused_reopen_pauses_with_the_sentence(how):
+    """A reopen refused (NotAllowedError, SecurityError) or never answered (the detector's call bound): the microphone let go,
+    paused with the sentence that names Resume; Resume asks again inside its tap. A stream that comes after is stopped."""
+    fail = {"refused": "gumFail = Object.assign(new Error('no'), { name: 'NotAllowedError' });",
+            "security": "gumFail = Object.assign(new Error('no'), { name: 'SecurityError' });",
+            "hung": "gumHold = true; ALOUD_EAR.vadCallMs = 150;"}[how]
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+await listening('t:1');
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();
+""" + fail + """
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40 + (gumHold ? 250 : 0));
+const out = { state: aloud.state, mic: aloud.mic, note: aloud.note, live: liveTracks(), destroyed: vads.every(v => v.destroyed), resume: aloudBarHtml().includes('Resume'),
+  noted: aloudBarHtml().includes('The microphone did not open again: tap Resume to listen.') };
+if (gumHold) { gumHold = null; gumGive(); await settle(); out.lateLive = liveTracks(); }
+gumFail = null;
+const n = gumCalls; const p = aloudResume(); out.inTap = gumCalls - n;
+await p; await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.resumed = { state: aloud.state, mic: aloud.mic };
+console.log(JSON.stringify(out));""")
+    assert r["state"] == "paused" and r["mic"] == "" and r["live"] == 0 and r["destroyed"] is True
+    assert r["note"] == "The microphone did not open again: tap Resume to listen." and r["resume"] and r["noted"]
+    if how == "hung":
+        assert r["lateLive"] == 0      # the stream that came after the bound is stopped at once
+    assert r["inTap"] == 1 and r["resumed"]["state"] == "listening" and r["resumed"]["mic"] == "open"
+
+
+def test_storage_that_throws_is_off():
+    r = _run(LISTEN + DRAWS + """
+const out = {};
+lsStore['factotum.aloud.earbud'] = '1'; lsStore['factotum.aloud.sessiontype'] = '1';
+out.on = [aloudDevice('earbud'), aloudDevice('session')];
+lsStore['factotum.aloud.earbud'] = 'true'; lsStore['factotum.aloud.sessiontype'] = 'yes';
+out.notOne = [aloudDevice('earbud'), aloudDevice('session')];
+lsThrow = true;
+out.throws = [aloudDevice('earbud'), aloudDevice('session'), aloudDevice('nothing')];
+let threw = false; try { aloudDeviceSet('earbud', true); aloudDeviceSet('session', false); } catch (_) { threw = true; }
+out.setThrew = threw;
+await listening('t:1');
+out.session = { gum: gumCalls, ms: msCalls.length, as: asWrites.length, earbud: aloud.earbud, stype: aloud.stype, state: aloud.state };
+lsThrow = false;
+aloudDeviceSet('earbud', true); aloudDeviceSet('session', true);
+out.set = Object.assign({}, lsStore);
+aloudDeviceSet('earbud', false);
+out.unset = Object.assign({}, lsStore);
+console.log(JSON.stringify(out));""")
+    assert r["on"] == [True, True] and r["notOne"] == [False, False] and r["throws"] == [False, False, False]
+    assert r["setThrew"] is False
+    assert r["session"] == {"gum": 1, "ms": 0, "as": 0, "earbud": False, "stype": False, "state": "listening"}
+    assert r["set"] == {"factotum.aloud.earbud": "1", "factotum.aloud.sessiontype": "1"}
+    assert r["unset"] == {"factotum.aloud.sessiontype": "1"}
+    assert re.search(r"const ALOUD_DEVICE = \{ earbud: 'factotum\.aloud\.earbud', session: 'factotum\.aloud\.sessiontype' \};", JS)
+
+
+def test_media_keys():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+const h = navigator.mediaSession.handlers;
+await listening('t:1');
+const out = { set: msCalls.slice(), meta: navigator.mediaSession.metadata && [navigator.mediaSession.metadata.title, navigator.mediaSession.metadata.artist], pbs: navigator.mediaSession.playbackState };
+// Listening: play / pause do nothing (the microphone is open: on the phone no press arrives then anyway).
+const p0 = audio.pauses; h.pause(); h.play(); await settle();
+out.listening = { state: aloud.state, paused: audio.pauses - p0, speaks: speaks().length };
+// Speaking: pause stops the voice, the item counts as read (its own clip was heard), then listening.
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();
+out.speakingPbs = navigator.mediaSession.playbackState;
+const saidBefore = said().length;
+h.pause(); await settle();
+out.cut = { state: aloud.state, saidT2: said().length - saidBefore, saidKey: said().slice(-1)[0].body.key, audioPaused: audio.paused, pbs: navigator.mediaSession.playbackState };
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.afterCut = aloud.state;
+// nexttrack: Review's ] key, dispatched so that the capture listener (aloudPress) and Review's key handler see it as the key.
+aloud.question = { seq: 1, ask: 'Keep it?' };
+h.nexttrack(); await settle();
+out.next = { keys: keydowns.slice(), question: aloud.question };
+// nexttrack while speaking: the key stops the voice as the key does.
+aloudSpeak('t:2'); await settle();
+h.nexttrack(); await settle();
+out.nextSpeaking = { keys: keydowns.length, state: aloud.state };
+await sleep(ALOUD_EAR.echoTailMs + 40);
+// previoustrack: the item read again.
+const sp = speaks().filter(c => c.body.key === 't:2').length;
+h.previoustrack(); await settle();
+out.prev = { again: speaks().filter(c => c.body.key === 't:2').length - sp, state: aloud.state };
+// A Claude reply being said: the press lets it go as an uncounted press does.
+aloud.claude = { seq: 5, front: 't:2', done: false }; aloud.turn = 5; aloud.state = 'speaking';
+h.pause(); await settle();
+out.claude = { claude: aloud.claude, released: aloud.released, turn: aloud.turn };
+await sleep(ALOUD_EAR.echoTailMs + 40);
+// Off Review, or under a task page: nothing.
+aloudSpeak('t:2'); await settle();
+ui.tab = 'search'; h.pause(); h.nexttrack(); await settle();
+out.offReview = { state: aloud.state, keys: keydowns.length };
+ui.tab = 'review'; ui.page = 5; h.pause(); await settle();
+out.page = aloud.state; ui.page = null;
+// Paused: play resumes.
+aloudPause('pause'); await settle();
+const starts = calls.filter(c => c.path === '/api/aloud').length;
+h.play(); await settle();
+out.resume = { asked: calls.filter(c => c.path === '/api/aloud').length - starts, state: aloud.state };
+// The end: every handler set back to null; a handler kept from before does nothing.
+const stale = h.pause, staleNext = h.nexttrack;
+const n0 = msCalls.length;
+await aloudStop('stopped'); await settle();
+out.cleared = msCalls.slice(n0);
+const k0 = keydowns.length; stale(); staleNext(); await settle();
+out.stale = { state: aloud.state, keys: keydowns.length - k0, meta: navigator.mediaSession.metadata, pbs: navigator.mediaSession.playbackState };
+console.log(JSON.stringify(out));""")
+    acts = ["play", "pause", "stop", "nexttrack", "previoustrack"]
+    assert r["set"] == [[a, "fn"] for a in acts]
+    assert r["meta"] == ["Review aloud", "Factotum"] and r["pbs"] == "paused"
+    assert r["listening"] == {"state": "listening", "paused": 0, "speaks": r["listening"]["speaks"]}
+    assert r["speakingPbs"] == "playing"
+    assert r["cut"] == {"state": "listening", "saidT2": 1, "saidKey": "t:2", "audioPaused": True, "pbs": "paused"}
+    assert r["afterCut"] == "listening"
+    assert r["next"] == {"keys": ["]"], "question": None}      # a counted press: the question goes, as for the key
+    assert r["nextSpeaking"] == {"keys": 2, "state": "listening"}
+    assert r["prev"]["again"] == 1 and r["prev"]["state"] == "speaking"
+    assert r["claude"] == {"claude": None, "released": 5, "turn": 0}
+    assert r["offReview"] == {"state": "speaking", "keys": 2} and r["page"] == "speaking"
+    assert r["resume"]["asked"] == 1
+    assert r["cleared"] == [[a, None] for a in acts]
+    assert r["stale"] == {"state": "off", "keys": 0, "meta": None, "pbs": "none"}
+    # Next is dispatched on the body, where aloudPress (target.closest) and Review's key handler (target.matches) can read it.
+    assert "document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }))" in _fn("aloudMediaAction")
+    assert "document.addEventListener('keydown', e => { if (ui.tab === 'review') aloudPress(e); }, true);" in JS
+
+
+def test_earbud_switched_off_clears_the_handlers():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+await listening('t:1');
+const n0 = msCalls.length;
+aloudDeviceSet('earbud', false);
+const out = { cleared: msCalls.slice(n0), earbud: aloud.earbud, keys: aloud.keys };
+const g = gumCalls;
+rp.view = item('t:2'); rp.drawn = 't:2'; aloudSpeak('t:2'); await settle();
+out.live = liveTracks();      // off: the microphone stays open under the voice, as before
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.after = { gum: gumCalls - g, state: aloud.state };
+console.log(JSON.stringify(out));""")
+    assert r["cleared"] == [[a, None] for a in ["play", "pause", "stop", "nexttrack", "previoustrack"]]
+    assert r["earbud"] is False and r["keys"] is False and r["live"] == 1 and r["after"] == {"gum": 0, "state": "listening"}
+
+
+def test_session_type_follows_speaking_and_listening():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.sessiontype'] = '1';
+await listening('t:1');
+const out = { first: ops.filter(o => o.startsWith('type:') || o === 'play' || o === 'start') };
+ops.length = 0;
+rp.view = item('t:2'); rp.drawn = 't:2'; aloudSpeak('t:2'); await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.second = ops.filter(o => o.startsWith('type:') || o === 'play' || o === 'start');
+out.live = liveTracks();      // the session type alone never lets the microphone go
+await aloudStop('stopped'); await settle();
+out.end = asWrites.slice(-1)[0]; out.ms = msCalls.length;
+// Switched off: never written. The API absent with the switch on: never written, nothing thrown, no checkbox drawn.
+const w = asWrites.length;
+lsStore['factotum.aloud.sessiontype'] = '0';
+await aloudStart(); await settle(); for (let i = 0; i < 3; i++) { audio.onended(); await settle(); } await sleep(ALOUD_EAR.echoTailMs + 40);
+await aloudStop('stopped'); await settle();
+out.off = asWrites.length - w;
+lsStore['factotum.aloud.sessiontype'] = '1';
+const as = navigator.audioSession; delete navigator.audioSession;
+await aloudStart(); await settle(); for (let i = 0; i < 3; i++) { audio.onended(); await settle(); } await sleep(ALOUD_EAR.echoTailMs + 40);
+out.absent = { state: aloud.state, stype: aloud.stype, checkbox: aloudDeviceHtml().includes('aloud-dev-session') };
+await aloudStop('stopped'); await settle();
+out.absentWrites = asWrites.length - w;
+navigator.audioSession = as;
+console.log(JSON.stringify(out));""")
+    # The first clip plays before listening ever starts; each clip is preceded by playback, each detector start by play-and-record.
+    f = r["first"]
+    assert f[0] == "play" and f[1] == "type:playback" and f[2] == "play"      # the silent unlock, then the first clip
+    assert f[-2:] == ["type:play-and-record", "start"]
+    s = r["second"]
+    assert s[:2] == ["type:playback", "play"] and s[-2:] == ["type:play-and-record", "start"]
+    assert s.count("type:playback") == 1      # written when it changes, not before every clip
+    assert r["live"] == 1 and r["end"] == "auto" and r["ms"] == 0
+    assert r["off"] == 0
+    assert r["absent"] == {"state": "listening", "stype": False, "checkbox": False} and r["absentWrites"] == 0
+
+
+def test_device_checkboxes_are_not_settings():
+    r = _run("""
+const settingsDirty = new Map();
+const html = aloudDeviceHtml();
+lsStore['factotum.aloud.earbud'] = '1';
+const checked = aloudDeviceHtml();
+aloudDeviceSet('session', true);
+const as = navigator.audioSession; delete navigator.audioSession;
+const noApi = aloudDeviceHtml();
+navigator.audioSession = as;
+console.log(JSON.stringify({ html, checked, noApi, dirty: settingsDirty.size, store: Object.assign({}, lsStore) }));""")
+    h = r["html"]
+    assert 'id="aloud-dev-earbud"' in h and 'id="aloud-dev-session"' in h
+    assert 'id="s-' not in h and "data-key" not in h and "checked" not in h
+    assert ("Earbud press interrupts (this device)<span class=\"sub\">The microphone closes while Review aloud speaks, so an earbud press "
+            "can stop the voice, and the phone plays at full loudness. Listening starts a moment later.</span>") in h
+    assert "Tell the phone when it speaks and when it listens (this device)<span class=\"sub\">Try this if the voice is quiet while listening is on.</span>" in h
+    assert 'id="aloud-dev-earbud" data-aloud-dev="earbud" checked' in r["checked"]
+    assert "aloud-dev-session" not in r["noApi"] and "aloud-dev-earbud" in r["noApi"]
+    assert r["dirty"] == 0 and r["store"] == {"factotum.aloud.earbud": "1", "factotum.aloud.sessiontype": "1"}
+    s = _fn("renderSettings")
+    assert s.index("f('speech.voice'") < s.index("aloudDeviceHtml()") < s.index("f('links.suggestions_per_review'")
+    w = _fn("wire")
+    assert "panel.querySelectorAll('[data-aloud-dev]').forEach(el => el.addEventListener('change', () => aloudDeviceSet(el.dataset.aloudDev, el.checked)));" in w
+    assert "aloud-dev" not in _fn("saveSettings") and "aloud-dev" not in _fn("controlValue")
