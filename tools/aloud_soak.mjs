@@ -1,7 +1,13 @@
 // Review aloud for twenty minutes in Chromium, for tools/aloud_soak.py (run by it; by hand only for a check).
 //
-//   node tools/aloud_soak.mjs --base http://127.0.0.1:8751 --clips CLIPS.json --minutes 20 --sentences 5 --out PAGE.json
+//   node tools/aloud_soak.mjs --base http://127.0.0.1:8751 --clips CLIPS.json --minutes 20 --sentences N --out PAGE.json
+//                             --spend SPEND.json --ceiling USD --turn-worst USD
 //                             [--shots DIR] [--real-audio 1] [--dry-sentences 1] [--heap-snapshots DIR] [--playwright DIR] [--chromium PATH]
+//
+// Before every sentence it reads SPEND.json (aloud_soak.py rewrites it every 2 s from the copy's runs) and sends nothing once
+// the counted sum plus --turn-worst would pass --ceiling, or when the file cannot be believed (`gate`, fails closed). Every
+// finding (a state the timeline did not ask for, a word not heard or not understood, a refusal) fails the run in aloud_soak.py.
+// Importing this file runs nothing: the pure checks (`allLive`, `newestLive`, `allEnded`, `gate`) can be tried alone.
 //
 // One phone-sized page (390×844, touch) on /review. Its microphone is this script's: an init script replaces
 // navigator.mediaDevices.getUserMedia with the stream of a MediaStreamAudioDestinationNode on an AudioContext of its own
@@ -27,6 +33,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 function args(argv) {
   const a = {};
@@ -54,6 +61,30 @@ const MIC_LOST = 'The microphone stopped: tap Resume to listen again.';      // 
 const PAUSED_SAID = 'paused';                                                   // the speak name of "Review aloud paused. Tap Resume to go on."
 const READING_STUCK_MS = 90000;                // no item's reading takes this long: the loop records it and taps Next, as the owner would
 const SAY_AFTER_MS = 1800;                       // after Listening… appears: past the 400 ms echo tail and the server's 1500 ms echo guard
+const STALE_SPEND_MS = 30000;                    // a spend file older than this (or over 15 s ahead: the wall clock steps) is not believed
+
+// --- pure checks, exported so they can be tried alone (fix round 1: none passes on an empty list) ---------------------------
+// Every track of one stream live; an empty list (no stream, no track) is not "held".
+export function allLive(list) { return Array.isArray(list) && list.length > 0 && list.every(x => x === 'live'); }
+// The newest stream's tracks all live.
+export function newestLive(streams) { return Array.isArray(streams) && streams.length > 0 && allLive(streams[streams.length - 1]); }
+// Every track of every stream ended; no stream, or a stream with no track, is not "let go".
+export function allEnded(streams) { return Array.isArray(streams) && streams.length > 0 && streams.every(t => Array.isArray(t) && t.length > 0 && t.every(x => x === 'ended')); }
+// The dollar gate before each sentence. aloud_soak.py rewrites the spend file every 2 s from the copy's runs (a Claude row with
+// no cost counted at the product's $0.25 floor). It fails closed: unreadable, no figure, an error, stale, no ceiling, or a sum
+// that one more turn's worst case would take past the ceiling all refuse.
+export function gate(text, nowMs, ceiling, worst) {
+  let s;
+  try { s = JSON.parse(text); } catch (_) { return { ok: false, why: 'the spend file could not be read' }; }
+  if (!s || typeof s !== 'object') return { ok: false, why: 'the spend file holds nothing' };
+  if (s.error) return { ok: false, why: 'the copy\'s runs could not be read: ' + String(s.error).slice(0, 120) };
+  if (typeof s.counted_usd !== 'number' || !isFinite(s.counted_usd) || typeof s.written_ms !== 'number') return { ok: false, why: 'the spend file has no figure' };
+  if (!(typeof ceiling === 'number' && isFinite(ceiling) && typeof worst === 'number' && isFinite(worst))) return { ok: false, why: 'no ceiling given' };
+  const age = nowMs - s.written_ms;
+  if (!(age >= -15000 && age <= STALE_SPEND_MS)) return { ok: false, why: 'the spend file is ' + Math.round(age / 1000) + ' s old' };
+  if (s.counted_usd + worst > ceiling) return { ok: false, spent: s.counted_usd, why: s.counted_usd.toFixed(4) + ' USD counted, and one more turn (up to ' + worst + ') could pass the ' + ceiling + ' USD ceiling' };
+  return { ok: true, spent: s.counted_usd };
+}
 
 const INIT = String.raw`(() => {
   if (window.__soak) return;
@@ -227,10 +258,13 @@ async function main() {
   // not the page's (task 9's report).
   const audioArgs = a['real-audio'] === '1' ? [] : ['--disable-audio-output'];
   const browser = await pw.chromium.launch({ executablePath: a.chromium || undefined, headless: true, args: ['--autoplay-policy=no-user-gesture-required'].concat(audioArgs) });
-  const R = { minutes, sentences: nSent, metrics: [], checks: [], turns: [], findings: [], events: [], errors: [], speaks: [], says: [], snaps: {}, heap: {}, trans: [] };
+  const R = { minutes, sentences: nSent, metrics: [], gate: [], answer_s: 0, recoveries: [], checks: [], turns: [], findings: [], events: [], errors: [], speaks: [], says: [], snaps: {}, heap: {}, trans: [] };
   const check = (name, ok, detail) => { R.checks.push({ name, ok: !!ok, detail: detail || '' }); note(`${ok ? 'pass' : 'FAIL'} ${name}${detail ? ': ' + detail : ''}`); return ok; };
   const finding = (what, detail) => { R.findings.push({ t: now(), what, detail: detail || '' }); note(`finding: ${what} ${detail || ''}`); };
   const event = (what, extra) => { R.events.push(Object.assign({ t: now(), what }, extra || {})); note(what); };
+  const recovery = (what, ok) => { R.recoveries.push({ t: now(), what, pressed: !!ok }); note(`recovery: ${what}${ok ? '' : ' (the button was not there)'}`); };
+  let stopped = false;
+  const ceiling = Number(a.ceiling), worst = Number(a['turn-worst']);
   let page, cdp, t0 = now();
   try {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
@@ -251,12 +285,14 @@ async function main() {
     await page.route('**/*', route => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
     cdp = await ctx.newCDPSession(page);
     await cdp.send('Performance.enable');
-    const heap = async () => {
+    // A forced GC, then Chromium's own counts, kept under `label` (baseline, start, quarter, after_stop).
+    const heap = async label => {
       for (let i = 0; i < 2; i++) { try { await cdp.send('HeapProfiler.collectGarbage'); } catch (_) {} }
       const m = await cdp.send('Performance.getMetrics');
       const get = n => { const v = (m.metrics || []).find(x => x.name === n); return v ? v.value : null; };
-      R.metrics.push({ at: now(), heap: get('JSHeapUsedSize'), nodes: get('Nodes'), listeners: get('JSEventListeners'), docs: get('Documents') });
-      return get('JSHeapUsedSize');
+      R.metrics.push({ label, at: now(), heap: get('JSHeapUsedSize'), nodes: get('Nodes'), listeners: get('JSEventListeners'), docs: get('Documents') });
+      R.heap[label] = get('JSHeapUsedSize');
+      return R.heap[label];
     };
     const snap = () => page.evaluate(() => window.__soak.snap());
     // --heap-snapshots DIR: a V8 heap snapshot (after the forced GC) at the session's start and after Stop, for aloud_soak.py to diff.
@@ -285,7 +321,7 @@ async function main() {
     await page.waitForSelector('[data-aloud="start"]', { timeout: 60000 });
     for (const [name, b64] of Object.entries(clips)) await page.evaluate(([n, b]) => window.__soak.load(n, b), [name, b64]);
     await sleep(5000);
-    R.heap.baseline = await heap();
+    await heap('baseline');
     R.snaps.baseline = await snap();
     await shot('baseline');
 
@@ -300,7 +336,7 @@ async function main() {
     mark({ mark: 'session', id: sid });
     t0 = now();
     await sleep(3000);
-    R.heap.start = await heap();
+    await heap('start');
     R.snaps.start = await snap();
     await heapFile('start');
     await shot('started');
@@ -338,10 +374,20 @@ async function main() {
       if (s.st !== lastSt) { if (LIVE_SAY.includes('st-' + s.st)) listenAt = now(); lastSt = s.st; }
       if (s.st === 'waiting') { waitingSince = waitingSince || now(); if (now() - waitingSince > 15000) { finding('Your turn for 15 s with no microphone', s.text); waitingSince = now(); } }
       else waitingSince = null;
-      if (s.st === 'paused') { finding('paused outside a scheduled check', s.text); await click('#aloud [data-aloud="resume"]'); await sleep(1000); return; }
+      // A state the timeline did not ask for is a finding (the run fails); the loop then recovers so the rest can still be seen,
+      // and says so: Resume on the bar for a pause, the bar's own "Start again" for a session that stopped (never the Review
+      // tab's start button, and never once the timeline's own Stop has been pressed).
+      if (s.st === 'paused') {
+        finding('paused outside a scheduled check', s.text);
+        const ok = await click('#aloud [data-aloud="resume"]');
+        recovery('Resume pressed after a pause the timeline did not ask for', ok); await sleep(1000); return;
+      }
       if (s.st === 'lost' || !s.shown) {
         finding('the session stopped outside the timeline', s.text);
-        if (await click('#aloud [data-aloud="start"]') || await click('[data-aloud="start"]')) await sleep(2000);
+        if (stopped) return;
+        const ok = await click('#aloud [data-aloud="start"]');
+        recovery('the bar\'s Start again pressed after the session stopped by itself', ok);
+        await sleep(2000);
         return;
       }
       if (s.st === 'speaking' && s.word === 'Reading' && s.held > READING_STUCK_MS) {
@@ -360,9 +406,28 @@ async function main() {
       await say(word, s);
       lastSt = '';
     };
+    // The quarter-run heap sample (the lead's Ruling 7: the heap check compares the end with the JIT warmed), taken once, between
+    // turns, at the first chance after a quarter of --minutes.
+    let quarterDone = false;
+    const quarterMaybe = async () => {
+      if (quarterDone || now() < t0 + minutes * 60000 / 4) return;
+      quarterDone = true;
+      await heap('quarter');
+      R.snaps.quarter = await snap();
+      note(`quarter-run sample: ${Math.round(R.heap.quarter / 1024)} KB`);
+    };
     const answerUntil = async atMin => {
-      const end = t0 + atMin * 60000;
-      while (now() < end) await step();
+      const end = t0 + atMin * 60000, from = now();
+      while (now() < end) { await quarterMaybe(); await step(); }
+      R.answer_s += Math.max(0, now() - from) / 1000;
+    };
+    // Before a scheduled check: the owner's turn must come (Listening… or Yes or no?); it not coming is a failed check, not a
+    // check made in whatever state the bar is in.
+    const ready = async name => {
+      await quarterMaybe();
+      const s = await toListening();
+      check(`${name}: the owner's turn came before it`, !!s, s ? s.word : 'no Listening… or Yes or no? within 60 s');
+      return s;
     };
     const toListening = async (ms = 60000) => {
       const end = now() + ms;
@@ -377,6 +442,17 @@ async function main() {
     if (nSent > 0) {
       event('the sentences');
       for (let i = 0; i < nSent; i++) {
+        // The dollar gate, read before every sentence, typed or spoken (and with --dry-sentences too, so it can be tried free).
+        let text0 = '';
+        try { text0 = a.spend ? readFileSync(a.spend, 'utf8') : ''; } catch (_) { text0 = ''; }
+        const g = gate(text0, Date.now(), ceiling, worst);
+        R.gate.push({ t: now(), sentence: i + 1, ok: g.ok, spent: g.spent === undefined ? null : g.spent, why: g.why || '' });
+        if (!g.ok) {
+          finding('a sentence refused by the dollar gate', g.why);
+          check(`sentence ${i + 1}: the dollar gate let it go`, false, g.why);
+          for (let j = i + 1; j < nSent; j++) R.gate.push({ t: now(), sentence: j + 1, ok: false, spent: null, why: 'not tried after a refusal' });
+          break;
+        }
         const s = await toListening(90000);
         if (!s) { check(`sentence ${i + 1}: Listening… before it`, false, 'not reached in 90 s'); continue; }
         await sleep(SAY_AFTER_MS);
@@ -410,7 +486,7 @@ async function main() {
 
     // --- minute 7: Pause for 70 s ------------------------------------------------------------------------------------------
     {
-      await toListening();
+      await ready('Pause');
       const w0 = (await snap()).wake;
       event('pause for 70 s');
       await click('#aloud [data-aloud="pause"]');
@@ -421,24 +497,23 @@ async function main() {
       check('Pause: the wake lock released', w1.releases > w0.releases && w1.held === 0, `releases ${w0.releases}→${w1.releases}, held ${w1.held}`);
       await sleep(29000);
       const tr30 = await page.evaluate(() => window.__soak.tracks());
-      const last30 = tr30[tr30.length - 1] || [];
-      check('Pause: the microphone still held at 30 s', last30.length && last30.every(x => x === 'live'), JSON.stringify(last30));
+      check('Pause: the microphone still held at 30 s', newestLive(tr30), JSON.stringify(tr30.slice(-1)));
       await sleep(40000);
       const tr70 = await page.evaluate(() => window.__soak.tracks());
-      check('Pause: every microphone track ended after a paused minute (70 s)', tr70.length && tr70.every(t => t.every(x => x === 'ended')), JSON.stringify(tr70));
+      check('Pause: every microphone track ended after a paused minute (70 s)', allEnded(tr70), JSON.stringify(tr70));
       await shot('paused-70s');
       const g0 = (await snap()).gum;
       const r = await resumed();
       await sleep(4000);
       const s1 = await snap();
-      check('Pause: Resume reads on and asks for the microphone again', !!r && s1.gum > g0 && s1.tracks[s1.tracks.length - 1].every(x => x === 'live'), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s1.gum}`);
+      check('Pause: Resume reads on and asks for the microphone again', !!r && s1.gum > g0 && newestLive(s1.tracks), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s1.gum}`);
       check('Pause: Resume takes the wake lock again', s1.wake.requests > w1.requests && s1.wake.held === 1, `requests ${w1.requests}→${s1.wake.requests}, held ${s1.wake.held}`);
     }
     await answerUntil(10 * scale);
 
     // --- minute 10: hidden for 20 s ------------------------------------------------------------------------------------------
     {
-      await toListening();
+      await ready('Hidden');
       const w0 = (await snap()).wake;
       event('hidden for 20 s');
       await page.evaluate(() => window.__soak.setHidden(true));
@@ -449,7 +524,7 @@ async function main() {
       check('Hidden: the wake lock released', w1.releases > w0.releases && w1.held === 0, `releases ${w0.releases}→${w1.releases}, held ${w1.held}`);
       await sleep(19000);
       const tr = await page.evaluate(() => window.__soak.tracks());
-      check('Hidden: the microphone still held at 20 s', (tr[tr.length - 1] || []).every(x => x === 'live'), JSON.stringify(tr[tr.length - 1]));
+      check('Hidden: the microphone still held at 20 s', newestLive(tr), JSON.stringify(tr.slice(-1)));
       await page.evaluate(() => window.__soak.setHidden(false));
       await sleep(1500);
       const s2 = await look();
@@ -458,32 +533,32 @@ async function main() {
       const r = await resumed();
       await sleep(3000);
       const s3 = await snap();
-      check('Hidden: Resume reads on with the same microphone', !!r && s3.gum === g0, `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s3.gum}`);
+      check('Hidden: Resume reads on with the same microphone', !!r && s3.gum === g0 && newestLive(s3.tracks), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s3.gum}`);
       check('Hidden: a new wake-lock request after the release', s3.wake.requests > w1.requests && s3.wake.held === 1, `requests ${w1.requests}→${s3.wake.requests}, held ${s3.wake.held}`);
     }
     await answerUntil(12 * scale);
 
     // --- minute 12: the microphone lost --------------------------------------------------------------------------------------
     {
-      await toListening();
+      await ready('Lost');
       event('the microphone lost');
       const n = await page.evaluate(() => window.__soak.lose());
       const p = await waitFor(x => x.st === 'paused', 4000, 100);
       check('Lost: paused with the lost sentence', !!(p && p.text.includes(MIC_LOST)), p ? p.text : `not paused (${n} tracks ended)`);
       await shot('mic-lost');
       const tr = await page.evaluate(() => window.__soak.tracks());
-      check('Lost: the microphone let go', tr.every(t => t.every(x => x === 'ended')), JSON.stringify(tr.slice(-2)));
+      check('Lost: the microphone let go', n > 0 && allEnded(tr), `${n} track(s) ended by lose(); ` + JSON.stringify(tr.slice(-2)));
       const g0 = (await snap()).gum;
       const r = await resumed();
       await sleep(4000);
       const s1 = await snap();
-      check('Lost: Resume asks for the microphone again and listens', !!r && s1.gum > g0 && (s1.tracks[s1.tracks.length - 1] || []).every(x => x === 'live'), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s1.gum}`);
+      check('Lost: Resume asks for the microphone again and listens', !!r && s1.gum > g0 && newestLive(s1.tracks), `${r ? r.word : 'not resumed'}; getUserMedia ${g0}→${s1.gum}`);
     }
     await answerUntil(14 * scale);
 
     // --- minute 14: silence for 130 s ----------------------------------------------------------------------------------------
     {
-      const s = await toListening();
+      const s = await ready('Silence');
       const at = now(), sp0 = R.speaks.filter(x => x.say === PAUSED_SAID).length;
       event('silence for 130 s');
       let pausedAt = null;
@@ -497,20 +572,22 @@ async function main() {
       check('Silence: Resume reads on', !!r, r ? r.word : 'not resumed');
     }
     await answerUntil(minutes);
+    await quarterMaybe();      // a run shorter than its scheduled checks reaches the quarter here at the latest
 
     // --- Stop ----------------------------------------------------------------------------------------------------------------
     R.snaps.before_stop = await snap();
     mark({ mark: 'stop' });
     event('stop');
-    await click('#aloud [data-aloud="stop"]');
+    stopped = true;
+    check('Stop: the bar\'s Stop was there to press', await click('#aloud [data-aloud="stop"]'), '');
     const off = await waitFor(x => !x.shown || x.st === 'lost', 5000, 100);
     check('Stop: the bar goes', !!off, off ? off.text : 'still shown');
     await sleep(8000);
-    R.heap.after_stop = await heap();
+    await heap('after_stop');
     R.snaps.after_stop = await snap();
     await heapFile('after_stop');
     const tr = R.snaps.after_stop.tracks;
-    check('Stop: every microphone track ended', tr.every(t => t.every(y => y === 'ended')), JSON.stringify(tr.slice(-2)));
+    check('Stop: every microphone track ended', allEnded(tr), JSON.stringify(tr.slice(-2)));
     check('Stop: no wake lock held', R.snaps.after_stop.wake.held === 0, JSON.stringify(R.snaps.after_stop.wake));
     await shot('stopped');
   } catch (e) {
@@ -525,4 +602,6 @@ async function main() {
   }
 }
 
-main().then(() => process.exit(0), e => { note(e && e.stack || e); process.exit(1); });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().then(() => process.exit(0), e => { note(e && e.stack || e); process.exit(1); });
+}

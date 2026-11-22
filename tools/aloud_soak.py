@@ -1,7 +1,11 @@
 """Twenty minutes of Review aloud, run by a machine (part 5, task 9): run by hand, never by a test.
 
-    python tools/aloud_soak.py --copy-of DB --port 8751 --minutes 20 --sentences 5 --out DIR
-                               [--config PATH] [--app-root DIR] [--real-audio-out] [--playwright DIR] [--chromium PATH] [--node PATH]
+    python tools/aloud_soak.py --copy-of DB [--port 8751] [--minutes 20] [--sentences 0] [--out DIR]
+                               [--config PATH] [--app-root DIR] [--real-audio-out] [--dry-sentences] [--check-gate]
+                               [--heap-snapshots] [--playwright DIR] [--chromium PATH] [--node PATH]
+
+FREE BY DEFAULT: --sentences is 0 unless asked for; `--sentences N` (1 to 5) is a paid run (real Claude turns, under the
+tool's $0.30 ceiling, enforced before every sentence; see "The dollar gate" below).
 
 It makes a COPY of DB (SQLite's backup API, the source opened read-only) under DIR and, on the copy only, clears
 `last_reviewed_at` on every open task so each is New on Review (the live queue holds a handful of items; a twenty-minute
@@ -24,13 +28,28 @@ the reading voice, the ear and the Claude process (`/proc/<pid>/status` VmRSS). 
 (SIGTERM, then SIGKILL), ends by PID whatever it recorded that is still alive, runs `python -m factotum aloud-report --session
 <id>` on the copy and reads the copy's `runs` rows written during the run.
 
-DIR/soak.md and DIR/soak.json: stuck states (starting, hearing or thinking held over 30 s; Answering over 95 s), each
-scheduled check, timers and listeners at the baseline, after Stop and the difference by the line that set them, the JS heap
-(after a forced GC) and the workers' RSS at start and end, the turns, the session's aloud-report and the runs rows. Pass: no
-stuck state, every check, after Stop no more timers and listeners than the baseline except the page's own pollers (POLLERS),
-the heap at the end within 20 % of the start, each worker's RSS within 15 %, and the runs' total under $0.30. Exit 1 on a
-fail, 2 when the run could not be made. Never the live database but to read it once, never port 8750, no Claude run but the
---sentences ones; everything it started is ended by PID on any exit (Ctrl-C and SIGTERM too)."""
+The dollar gate. A thread rewrites DIR/spend.json every 2 s from the copy's `runs` above the id the copy started with: the
+sum of their costs, a Claude row with no cost (a killed turn) counted at the product's floor, $0.25 (`KILLED_TURN_USD`). The
+driver reads it before every sentence and sends nothing once that sum plus one turn's worst case ($0.06: the largest turn
+measured, a session's first at $0.053) would pass $0.30, or when the file is missing, unreadable, carries an error or is over
+30 s old; a refusal is a finding, so the run fails. The same floor counts in the final sum, and the floored rows are named.
+`--check-gate` (with --sentences above 0 and --dry-sentences, so it costs nothing) puts two rows into the copy after the start
+id is read, $0.04 and one with no cost, to show the gate refusing the first sentence.
+
+DIR/soak.md and DIR/soak.json (a warning on the first line of each: they hold task names from the owner's database and must
+never be committed; --out inside the repository is refused): stuck states (starting, hearing or thinking held over 30 s,
+Reading over 60 s; Answering over 95 s), each scheduled check, timers and listeners at the baseline, after Stop and the
+difference by the line that set them, the JS heap and Chromium's own counts (after a forced GC) at the baseline, the session's
+start, a quarter of the run and after Stop, the workers' RSS, the turns, the findings, the session's aloud-report and the runs
+rows. Pass: no finding at all; no stuck state; every scheduled check; at least max(2, answering seconds / 30) turns answered by
+matched words (the timeline's answering windows, the scheduled checks left out; about one turn in 12 to 15 s was measured);
+after Stop no more timers than the baseline but one outstanding timer at most of each page poller named in POLLERS, and no
+more listeners than the baseline (the init script's count) nor more than the quarter-run figure plus 10 % (Chromium's
+JSEventListeners); the heap after Stop within 20 % of the quarter-run figure (the session-start figure and the fresh baseline
+are reported beside it, as information); the reading voice's and the ear's RSS within 15 %, the same process from the first
+sample to the last (a worker that exited or was replaced fails, said as such); and the runs' counted total within $0.30. Exit
+1 on a fail, 2 when the run could not be made. Never the live database but to read it once, never port 8750, no Claude run
+but the --sentences ones; everything it started is ended by PID on any exit (Ctrl-C and SIGTERM too)."""
 from __future__ import annotations
 
 import argparse
@@ -55,22 +74,28 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import yaml  # noqa: E402
 
-from aloud_restart import RUN_COLS, Procs, Server, copy_db, one, port_free, wait_gone  # noqa: E402
+from aloud_restart import Procs, Server, copy_db, one, port_free, wait_gone  # noqa: E402
 from factotum import speech  # noqa: E402
 
 VOICE, SPEED = "af_heart", 1.0
 CLIPS = {"keep": "Keep.", "next": "Next.", "done": "Done.", "later friday": "Later friday.", "drop": "Drop.", "undo": "Undo.",
          "yes": "Yes.", "no": "No.", "keep going": "Keep going.", "sentence": "What does the latest mail on this say?"}
 CEILING_USD = 0.30
+TURN_WORST_USD = 0.06                   # one more turn's worst case for the gate: the largest measured (a first turn, $0.053)
+NULL_COST_FLOOR_USD = 0.25              # a Claude row with no cost: the product's KILLED_TURN_USD (factotum/aloud/assistant.py)
+SPEND_EVERY_S = 2
 SAMPLE_S = 5
 STUCK_S = {"starting": 30, "hearing": 30, "thinking": 30, "speaking": 60}     # the brief's three, and Reading (no item takes a minute)
 ANSWERING_S = 95
-HEAP_PCT, RSS_PCT = 20, 15
+HEAP_PCT, RSS_PCT, LISTENERS_PCT = 20, 15, 10
+TURN_EVERY_S = 30                       # at least one matched turn per this many seconds of answering time, and at least 2
 WORKER_START_S = 60                     # the workers' "start" figure: the first sample this long after the session began
-# The page's own pollers: lines that keep one timer outstanding whether or not a session ran (named in the report when they
-# account for a difference after Stop).
-POLLERS = ("followPass", "followCheck", "trayPoll", "pollSummary", "syncBadge", "reviewPoll", "showCount", "tick")
+# The page's own pollers, exactly as observed (fix round 1): the two timers outstanding at the baseline of every run, by the
+# function that set them. One outstanding timer of each is excused after Stop; any other line, or a second timer of one, is not.
+POLLERS = ("followPass", "watchSummary")
 STOP_WAIT_S = 20
+WARNING = ("WARNING: this file holds task names and text from the owner's database (a copy); keep it out of the repository "
+           "and never commit it.")
 
 
 def now() -> str:
@@ -106,9 +131,81 @@ def config_copy(owner_cfg: Path, out: Path) -> tuple[Path, dict]:
     have = b.get("aloud_turn")
     b["aloud_turn"] = min(float(have), CEILING_USD) if isinstance(have, (int, float)) else CEILING_USD
     path = out / "factotum.soak.yaml"
-    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
-    path.chmod(0o600)
+    path.unlink(missing_ok=True)                     # a rerun into the same --out: made again, never opened as it was
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)      # 0600 from its first byte; never printed
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(yaml.safe_dump(cfg, sort_keys=False))
     return path, cfg
+
+
+def repo_roots() -> list[Path]:
+    """This checkout and the repository it belongs to (a worktree's main checkout holds every worktree): --out may be in neither."""
+    roots = [ROOT.resolve()]
+    try:
+        common = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=10).stdout.strip()
+        if common:
+            roots.append(Path(common).resolve().parent)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return roots
+
+
+def inside(path: Path, roots: list[Path]) -> Path | None:
+    p = path.resolve()
+    return next((r for r in roots if p == r or r in p.parents), None)
+
+
+SPEND_COLS = "id, kind, cost_usd, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, duration_ms, claude"
+
+
+def counted(rows: list) -> tuple[float, list]:
+    """The rows' cost as the gate and the final sum count it (rows in SPEND_COLS order): a reported cost as it is, a Claude row
+    (claude = 1, or an aloud-turn) with none at NULL_COST_FLOOR_USD. Returns (sum, the floored rows' ids)."""
+    total, floored = 0.0, []
+    for r in rows:
+        cost, kind, claude = r[2], r[1], r[8]
+        if cost is not None:
+            total += float(cost)
+        elif claude == 1 or kind == "aloud-turn":
+            total += NULL_COST_FLOOR_USD
+            floored.append(r[0])
+    return round(total, 6), floored
+
+
+class Spend:
+    """DIR/spend.json, rewritten every SPEND_EVERY_S from the copy's runs above `since`, for the driver's gate. On any error the
+    file says so (the gate refuses)."""
+
+    def __init__(self, db: Path, since: int, path: Path):
+        self.db, self.since, self.path, self.stop = db, since, path, threading.Event()
+        self.t = threading.Thread(target=self._run, daemon=True)
+
+    def write_once(self) -> dict:
+        try:
+            rows = one(self.db, f"SELECT {SPEND_COLS} FROM runs WHERE id > ? ORDER BY id", (self.since,))
+            total, floored = counted(rows)
+            d = {"counted_usd": total, "rows": len(rows), "floored": floored, "ceiling": CEILING_USD}
+        except Exception as e:  # noqa: BLE001 - the gate refuses on it
+            d = {"error": f"{type(e).__name__}: {e}"[:200]}
+        d["written_ms"] = int(time.time() * 1000)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(json.dumps(d))
+        os.replace(tmp, self.path)
+        return d
+
+    def _run(self):
+        while not self.stop.is_set():
+            self.write_once()
+            self.stop.wait(SPEND_EVERY_S)
+
+    def start(self):
+        self.write_once()
+        self.t.start()
+
+    def end(self):
+        self.stop.set()
+        self.t.join(timeout=SPEND_EVERY_S + 5)
 
 
 def make_clips(cfg: dict, out: Path, log) -> Path:
@@ -177,6 +274,7 @@ class Driver:
             cmd += ["--dry-sentences", "1"]
         if a.heap_snapshots:
             cmd += ["--heap-snapshots", str(out)]
+        cmd += ["--spend", str(out / "spend.json"), "--ceiling", str(CEILING_USD), "--turn-worst", str(TURN_WORST_USD)]
         self.errf = open(out / "driver.log", "a")
         self.p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=self.errf, text=True, start_new_session=True)
         procs.add(self.p.pid, "driver", "node aloud_soak.mjs")
@@ -242,28 +340,42 @@ def diff_sites(a: dict, b: dict) -> list:
 
 
 def is_poller(site: str) -> bool:
-    return any(p in site for p in POLLERS)
+    """A timer line set by exactly one of POLLERS (its function's name, not a substring of it)."""
+    return site.startswith("timeout ") and site_name(site.split(" ", 1)[1]) in POLLERS
+
+
+def extra_timers(tdiff: list) -> list:
+    """The timer lines that make "after Stop" more than the baseline: any line that grew, except a poller's that stayed at one."""
+    return [r for r in tdiff if r[3] > 0 and not (is_poller(r[0]) and r[2] <= 1)]
 
 
 def worker_rss(samples: list, t_session: float | None, t_stop: float | None) -> dict:
+    """Per kind, from the first sample WORKER_START_S after the session's start to the last before Stop: the RSS at both ends of
+    the SAME process. A worker missing from the last sample is `exited at N s` (after the session's start); another PID than the
+    first one is `restarted`; either way `pct` is None (not measured), which the check fails."""
     out = {}
     for kind in ("voice", "ear", "claude", "mcp"):
-        start = end = None
-        for s in samples:
-            if t_session is None or s["t"] < t_session + WORKER_START_S:
-                continue
-            if t_stop is not None and s["t"] > t_stop:
-                break
-            vals = [v for _, v in s["kinds"].get(kind, []) if v]
-            if not vals:
-                continue
-            if start is None:
-                start = sum(vals)
-            end = sum(vals)
+        window = [s for s in samples if t_session is not None and s["t"] >= t_session + WORKER_START_S
+                  and (t_stop is None or s["t"] <= t_stop)]
+        seen = [(s, {p: v for p, v in s["kinds"].get(kind, [])}) for s in window]
+        first = next(((s, d) for s, d in seen if d), None)
+        status, start, end = "not seen", None, None
+        if first:
+            pids0 = set(first[1])
+            start = sum(v for v in first[1].values() if v) or None
+            last_s, last_d = seen[-1]
+            if not last_d:
+                gone = next(s for s, d in reversed(seen) if d)
+                status = f"exited at {round(gone['t'] - t_session)} s"
+            elif set(last_d) != pids0:
+                status = f"restarted ({sorted(pids0)} → {sorted(last_d)})"
+            else:
+                status = "same process"
+                end = sum(v for v in last_d.values() if v) or None
         peak = max((sum(v for _, v in s["kinds"].get(kind, []) if v) for s in samples), default=0)
         pids = sorted({p for s in samples for p, _ in s["kinds"].get(kind, [])})
-        out[kind] = {"start_kb": start, "end_kb": end, "peak_kb": peak, "pids": pids,
-                     "pct": round(100 * (end - start) / start, 1) if start and end else None}
+        out[kind] = {"start_kb": start, "end_kb": end, "peak_kb": peak, "pids": pids, "status": status,
+                     "pct": round(100 * (end - start) / start, 1) if start and end and status == "same process" else None}
     return out
 
 
@@ -309,34 +421,55 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     base, after = sn.get("baseline") or {}, sn.get("after_stop") or {}
     tdiff = diff_sites(base.get("bySite", {}), after.get("bySite", {}))
     ldiff = diff_sites(base.get("byKind", {}), after.get("byKind", {}))
-    extra_t = [r for r in tdiff if r[3] > 0 and not is_poller(r[0])]
+    extra_t = extra_timers(tdiff)
     extra_l = [r for r in ldiff if r[3] > 0]
     heap = page.get("heap", {})
-    h0, h1 = heap.get("start"), heap.get("after_stop")
-    hpct = round(100 * (h1 - h0) / h0, 1) if h0 and h1 else None
+    hq, h1, hs = heap.get("quarter"), heap.get("after_stop"), heap.get("start")
+    hpct = round(100 * (h1 - hq) / hq, 1) if hq and h1 else None
+    hspct = round(100 * (h1 - hs) / hs, 1) if hs and h1 else None
+    met = {m.get("label"): m for m in page.get("metrics", []) if m.get("label")}
+    lq, l1 = (met.get("quarter") or {}).get("listeners"), (met.get("after_stop") or {}).get("listeners")
     rss = worker_rss(mon.samples, marks.get("session"), marks.get("stop"))
-    spent = round(sum((r[2] or 0) for r in rows), 4)
+    spent, floored = counted(rows)
     turns = page.get("turns", [])
     acted = [t for t in turns if t.get("how") in ("matched", "answered")]
+    answer_s = float(page.get("answer_s") or 0)
+    need = max(2, int(answer_s // TURN_EVERY_S))
+    findings = page.get("findings", [])
+    checks.append({"name": "no finding during the run", "ok": not findings and "findings" in page,
+                   "detail": "; ".join(f"{f['what']} {f['detail']}"[:90] for f in findings[:4]) + (f" (+{len(findings) - 4} more)" if len(findings) > 4 else "")})
+    checks.append({"name": f"at least max(2, answering s / {TURN_EVERY_S}) turns answered by matched words", "ok": len(acted) >= need,
+                   "detail": f"{len(acted)} of {len(turns)} turns matched or answered; {round(answer_s)} s of answering: at least {need}"})
     checks.append({"name": "no stuck state", "ok": not stuck, "detail": "; ".join(f"{s['state']} {s['held_s']} s" for s in stuck) or f"longest: {longest}"})
-    checks.append({"name": "timers after Stop ≤ baseline (the page's pollers excepted)", "ok": bool(after) and not extra_t,
+    checks.append({"name": "timers after Stop ≤ baseline (one outstanding timer each of followPass, watchSummary excused)", "ok": bool(after) and not extra_t,
                    "detail": f"timeouts {base.get('timeouts')}→{after.get('timeouts')}, intervals {base.get('intervals')}→{after.get('intervals')}"
-                             + (f"; not pollers: {extra_t[:4]}" if extra_t else "")})
-    checks.append({"name": "listeners after Stop ≤ baseline", "ok": bool(after) and not extra_l,
-                   "detail": f"{base.get('listeners')}→{after.get('listeners')}" + (f"; up: {extra_l[:6]}" if extra_l else "")})
-    checks.append({"name": f"JS heap after Stop within {HEAP_PCT} % of the start (after a forced GC)", "ok": hpct is not None and hpct <= HEAP_PCT,
-                   "detail": f"{h0 and round(h0 / 1048576, 1)} MB → {h1 and round(h1 / 1048576, 1)} MB ({hpct} %)"})
+                             + (f"; more: {extra_t[:4]}" if extra_t else "")})
+    checks.append({"name": "listeners after Stop ≤ baseline (the init script's count)", "ok": bool(after) and not extra_l,
+                   "detail": f"{base.get('listeners')}→{after.get('listeners')}; on detached nodes {base.get('detached')}→{after.get('detached')}"
+                             + (f"; up: {extra_l[:6]}" if extra_l else "")})
+    checks.append({"name": f"Chromium's JSEventListeners after Stop ≤ the quarter-run figure + {LISTENERS_PCT} %",
+                   "ok": lq is not None and l1 is not None and l1 <= lq * (1 + LISTENERS_PCT / 100),
+                   "detail": f"{lq} → {l1} (baseline {(met.get('baseline') or {}).get('listeners')}, session start {(met.get('start') or {}).get('listeners')})"})
+    checks.append({"name": f"JS heap after Stop within {HEAP_PCT} % of the quarter-run sample (after a forced GC)", "ok": hpct is not None and hpct <= HEAP_PCT,
+                   "detail": f"{hq and round(hq / 1048576, 2)} MB → {h1 and round(h1 / 1048576, 2)} MB ({hpct} %); from the session's start "
+                             f"{hs and round(hs / 1048576, 2)} MB ({hspct} %, information), fresh baseline {heap.get('baseline') and round(heap['baseline'] / 1048576, 2)} MB"})
     for k in ("voice", "ear"):
         r = rss[k]
-        checks.append({"name": f"the {k} worker's RSS within {RSS_PCT} %", "ok": r["pct"] is not None and abs(r["pct"]) <= RSS_PCT,
-                       "detail": f"{mb(r['start_kb'])} → {mb(r['end_kb'])} ({r['pct']} %), peak {mb(r['peak_kb'])}, pids {r['pids']}"})
-    checks.append({"name": f"the runs' total within ${CEILING_USD:.2f}", "ok": spent <= CEILING_USD, "detail": f"${spent} over {len(rows)} rows"})
+        checks.append({"name": f"the {k} worker's RSS within {RSS_PCT} %, the same process throughout", "ok": r["pct"] is not None and abs(r["pct"]) <= RSS_PCT,
+                       "detail": f"{r['status']}: {mb(r['start_kb'])} → {mb(r['end_kb'])} ({r['pct']} %), peak {mb(r['peak_kb'])}, pids {r['pids']}"})
+    checks.append({"name": f"the runs' counted total within ${CEILING_USD:.2f} (a Claude row with no cost at ${NULL_COST_FLOOR_USD})", "ok": spent <= CEILING_USD,
+                   "detail": f"${spent} over {len(rows)} rows" + (f"; floored rows {floored}" if floored else "")})
+    gate = page.get("gate", [])
+    usd = lambda v: "-" if v is None else f"${v}"      # noqa: E731
+    if gate:
+        checks.append({"name": "the dollar gate let every sentence go", "ok": all(g.get("ok") for g in gate),
+                       "detail": "; ".join(f"#{g['sentence']} {'sent' if g['ok'] else 'refused'} at {usd(g['spent'])}" + ("" if g["ok"] else f" ({g['why']})") for g in gate)[:220]})
     checks += end_checks
     if page.get("fatal"):
         checks.append({"name": "the driver ran to the end", "ok": False, "detail": page["fatal"][:200]})
     ok = all(c["ok"] for c in checks)
 
-    lines = [f"# Review aloud soak, {datetime.now():%Y-%m-%d %H:%M}", "",
+    lines = [WARNING, "", f"# Review aloud soak, {datetime.now():%Y-%m-%d %H:%M}", "",
              f"--minutes {a.minutes} --sentences {a.sentences}; copy of {a.copy_of} with last_reviewed_at cleared on {prepared} open tasks; "
              f"session {page.get('session')}; {len(turns)} turns said ({len(acted)} acted on); result: **{'PASS' if ok else 'FAIL'}**", "",
              "## Checks", "", "| check | result | detail |", "|---|---|---|"]
@@ -354,13 +487,13 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
               "", "Timers that differ, by the line that set them (baseline, after Stop):", ""]
     lines += [f"- {r[0]}: {r[1]} → {r[2]}{' (a page poller)' if is_poller(r[0]) else ''}" for r in tdiff] or ["- none"]
     lines += ["", "Listeners that differ, by target and type:", ""] + ([f"- {r[0]}: {r[1]} → {r[2]}" for r in ldiff] or ["- none"])
-    lines += ["", "## Memory", "", f"JS heap (forced GC): baseline {heap.get('baseline') and round(heap['baseline'] / 1048576, 1)} MB, "
-              f"session start {h0 and round(h0 / 1048576, 1)} MB, after Stop {h1 and round(h1 / 1048576, 1)} MB. Chromium's counts at "
-              "the same three moments (DOM nodes, JS event listeners): " + "; ".join(f"{m.get('nodes')} nodes, {m.get('listeners')} listeners"
-                                                                             for m in page.get("metrics", [])) + ".", "",
-              "| process | start | end | change | peak | pids |", "|---|---|---|---|---|---|"]
+    lines += ["", "## Memory", "", "After a forced GC (the check compares the quarter-run sample with after Stop; the session's start is information):", "",
+              "| moment | JS heap | DOM nodes | JS event listeners |", "|---|---|---|---|"]
+    lines += [f"| {m.get('label')} | {m.get('heap') and round(m['heap'] / 1048576, 2)} MB | {m.get('nodes')} | {m.get('listeners')} |"
+              for m in page.get("metrics", [])]
+    lines += ["", "| process | status | start | end | change | peak | pids |", "|---|---|---|---|---|---|---|"]
     for k, r in rss.items():
-        lines.append(f"| {k} | {mb(r['start_kb'])} | {mb(r['end_kb'])} | {r['pct']} % | {mb(r['peak_kb'])} | {r['pids']} |")
+        lines.append(f"| {k} | {r['status']} | {mb(r['start_kb'])} | {mb(r['end_kb'])} | {r['pct']} % | {mb(r['peak_kb'])} | {r['pids']} |")
     lines += heap_diff(out)
     lines += ["", "## Turns", "", "| at (s) | said | screen | heard | how | what | ms |", "|---|---|---|---|---|---|---|"]
     w0 = page.get("wall_start") or 0
@@ -369,13 +502,18 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     lines += ["", "## Findings", ""] + ([f"- {round((f['t'] - w0) / 1000)} s: {f['what']} {f['detail']}" for f in page.get("findings", [])] or ["- none"])
     lines += ["", "## Console errors", ""] + ([f"- {round((e['t'] - w0) / 1000)} s: {e['e']}" for e in page.get("errors", [])] or ["- none"])
     lines += ["", "## Events", ""] + [f"- {round((e['t'] - w0) / 1000)} s: {e['what']}" for e in page.get("events", [])]
+    lines += ["", "## Recoveries (each also a finding)", ""] + ([f"- {round((r['t'] - w0) / 1000)} s: {r['what']}{'' if r['pressed'] else ' (not there to press)'}"
+                                                              for r in page.get("recoveries", [])] or ["- none"])
+    lines += ["", "## The dollar gate", ""] + ([f"- sentence {g['sentence']}: {'sent' if g['ok'] else 'refused'}, counted {usd(g['spent'])}"
+                                                 + ("" if g["ok"] else f": {g['why']}") for g in gate] or ["- no sentence was asked for"])
     lines += ["", "## aloud-report --session", "", "```", rep_text.rstrip(), "```", "",
-              f"## runs rows ({RUN_COLS})", ""] + ([f"- {list(r)}" for r in rows] or ["- none"]) + [f"", f"Total: ${spent}"]
+              f"## runs rows ({SPEND_COLS})", ""] + ([f"- {list(r)}" for r in rows] or ["- none"])
+    lines += ["", f"Total counted: ${spent}" + (f" (rows {floored} had no cost and count ${NULL_COST_FLOOR_USD} each)" if floored else "")]
     (out / "soak.md").write_text("\n".join(lines) + "\n")
-    (out / "soak.json").write_text(json.dumps({"ok": ok, "checks": checks, "stuck": stuck, "longest": longest, "timers_diff": tdiff,
+    (out / "soak.json").write_text(json.dumps({"warning": WARNING, "ok": ok, "checks": checks, "stuck": stuck, "longest": longest, "timers_diff": tdiff,
                                                "listeners_diff": ldiff, "heap": heap, "rss": rss, "runs": [list(r) for r in rows],
-                                               "spent": spent, "page": page, "samples": mon.samples[-3:]}, indent=1, default=str))
-    print("\n".join(lines[:len(checks) + 8]))
+                                               "spent": spent, "floored": floored, "page": page, "samples": mon.samples[-3:]}, indent=1, default=str))
+    print("\n".join(lines[:len(checks) + 10]))
     return 0 if ok else 1
 
 
@@ -384,8 +522,11 @@ def main(argv=None) -> int:
     p.add_argument("--copy-of", required=True)
     p.add_argument("--port", type=int, default=8751)
     p.add_argument("--minutes", type=float, default=20)
-    p.add_argument("--sentences", type=int, default=5, choices=range(0, 6))
-    p.add_argument("--out", default="")
+    p.add_argument("--sentences", type=int, default=0, choices=range(0, 6),
+                   help="0 (the default) is free; 1 to 5 is a PAID run: that many real Claude turns at minute 4 (four typed, the fifth "
+                        "spoken), each let go only while the copy's counted runs stay under the $0.30 ceiling")
+    p.add_argument("--out", default="", help="where the copy, the clips and soak.md go (a new temporary folder when absent); "
+                                             "never inside the repository, since they hold the owner's task names")
     p.add_argument("--config", default=os.environ.get("FACTOTUM_CONFIG") or str(ROOT / "config" / "factotum.yaml"))
     p.add_argument("--app-root", default=str(ROOT))
     p.add_argument("--python", default=sys.executable)
@@ -395,9 +536,19 @@ def main(argv=None) -> int:
     p.add_argument("--dry-sentences", action="store_true", help="type and say the sentences with sentences off (no Claude turn): a check of the tool")
     p.add_argument("--heap-snapshots", action="store_true", help="V8 heap snapshots at the session's start and after Stop, diffed by constructor in soak.md")
     p.add_argument("--real-audio-out", action="store_true", help="the page plays to the machine's audio device, not Chromium's fake output")
+    p.add_argument("--check-gate", action="store_true", help="a check of the dollar gate: with --sentences above 0 and --dry-sentences, two "
+                                                             "rows ($0.04 and one with no cost) go into the copy's runs first, so the first sentence is refused")
     a = p.parse_args(argv)
     if a.port == 8750:
         print("aloud_soak: never port 8750 (the live service)", file=sys.stderr)
+        return 2
+    if a.out:
+        hit = inside(Path(a.out), repo_roots())
+        if hit:
+            print(f"aloud_soak: --out must not be inside the repository ({hit}): its files hold the owner's task names", file=sys.stderr)
+            return 2
+    if a.check_gate and not (a.sentences > 0 and a.dry_sentences):
+        print("aloud_soak: --check-gate needs --sentences above 0 and --dry-sentences (so no Claude turn can start)", file=sys.stderr)
         return 2
     if not Path(a.config).is_file():
         print(f"aloud_soak: no config at {a.config}", file=sys.stderr)
@@ -416,7 +567,7 @@ def main(argv=None) -> int:
         raise SystemExit(143)
     signal.signal(signal.SIGTERM, on_term)
     procs = Procs()
-    srv = drv = mon = None
+    srv = drv = mon = spend = None
     end_checks: list = []
     code = 0
     try:
@@ -430,6 +581,18 @@ def main(argv=None) -> int:
             return 2
         clips = make_clips(cfg, out, log)
         runs_before = one(db, "SELECT COALESCE(MAX(id), 0) FROM runs")[0][0]
+        if a.check_gate:
+            c = sqlite3.connect(str(db))
+            try:
+                for cost in (0.04, None):
+                    c.execute("INSERT INTO runs (kind, started_at, cost_usd, ok, summary, claude) VALUES ('aloud-turn', ?, ?, 0, ?, 1)",
+                              (datetime.now().isoformat(timespec="seconds"), cost, "soak --check-gate: a row put in by the tool"))
+                c.commit()
+            finally:
+                c.close()
+            log("--check-gate: two aloud-turn rows put into the copy's runs ($0.04 and one with no cost)")
+        spend = Spend(db, runs_before, out / "spend.json")
+        spend.start()
         srv = Server(argparse.Namespace(port=a.port, python=a.python, app_root=a.app_root), db, cfg_path, out / "server.log", procs, "server")
         if not srv.ready():
             log("the server did not start")
@@ -482,7 +645,7 @@ def main(argv=None) -> int:
         rep = subprocess.run([a.python, "-m", "factotum", "aloud-report", "--session", str(sid)], cwd=str(a.app_root), env=env,
                              capture_output=True, text=True, timeout=120) if sid else None
         rep_text = (rep.stdout + rep.stderr) if rep else "no session id"
-        rows = one(db, f"SELECT {RUN_COLS} FROM runs WHERE id > ? ORDER BY id", (runs_before,))
+        rows = one(db, f"SELECT {SPEND_COLS} FROM runs WHERE id > ? ORDER BY id", (runs_before,))
         code = report(a, out, page, mon, marks, rep_text, rows, prepared, end_checks)
     except Exception as e:  # noqa: BLE001 - the clean-up still comes
         print(f"aloud_soak: the run could not be made: {type(e).__name__}: {e}", file=sys.stderr)
@@ -490,6 +653,8 @@ def main(argv=None) -> int:
     finally:
         if mon is not None:
             mon.end()
+        if spend is not None:
+            spend.end()
         if drv is not None and drv.p.poll() is None:
             drv.end()
         if srv is not None and srv.p.poll() is None:
@@ -506,8 +671,9 @@ def main(argv=None) -> int:
                + ("none alive" if not alive else f"STILL ALIVE: {alive}") + f"; port {a.port} " + ("free" if port_free(a.port) else "IN USE"))
         log(msg)
         (out / "recorded.json").write_text(json.dumps({str(k): v for k, v in procs.rec.items()}, indent=1))
+        fresh = not (out / "soak.md").is_file()
         with open(out / "soak.md", "a") as f:
-            f.write(f"\n## The end\n\n{msg}\n")
+            f.write((WARNING + "\n" if fresh else "") + f"\n## The end\n\n{msg}\n")
         if alive or not port_free(a.port):
             code = code or 1
     print(f"output under {out}")
