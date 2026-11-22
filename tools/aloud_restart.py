@@ -22,7 +22,8 @@ session is stopped, the browser closed, and the second server's descendants reco
 `--early`: a third round, SIGKILL one second after Start is pressed, while the workers are still loading (what the end of
 stdin cannot end; the parent watch does); it fails unless a voice or an ear worker was recorded under the server before the
 kill (looked for up to 4 s more), so it never passes on an empty list. A round that stops early records the server's
-descendants before it kills the server, so the end's check sees what that leaves. The config copy is created 0600. `--real-claude` (a paid check; no turn is written, so it should cost nothing): one
+descendants before it kills the server, so the end's check sees what that leaves. The config copy is created 0600. `--real-claude` (a paid check; no turn is written, and the warm start writes no `runs` row; not measured to be free: at
+most a fraction of a cent): one
 round on the owner's config as it is (the real `claude`), sentences on: the session is started, the warm start awaited (the
 `claude` process and its MCP child among the descendants) and the server killed with SIGKILL before any turn; the copy's
 `runs` rows written meanwhile are printed. `--app-root`: run the server from another checkout (to measure the code before a
@@ -488,7 +489,7 @@ def run_round(a, n: int, how: str, out: Path, procs: Procs, owner_cfg: Path, wav
         r.note(f"runs rows written in this round ({RUN_COLS}): {rows if rows else 'none'}")
         if real:
             spent = sum(x[2] or 0 for x in rows)
-            r.check("the paid check cost nothing (ceiling $0.05)", spent <= 0.05, f"${spent:.4f}")
+            r.check("the paid check stayed under its ceiling ($0.05; not measured to be free: at most a fraction of a cent)", spent <= 0.05, f"${spent:.4f}")
         return r
     finally:
         if drv is not None:

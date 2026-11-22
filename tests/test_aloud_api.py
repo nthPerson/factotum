@@ -795,3 +795,33 @@ def test_the_fallback_reaches_the_audio_route_and_get_aloud_once(client, monkeyp
     client.app.state.voice.last_error = None
     client.app.state.clips = None
     assert client.get("/api/aloud").json()["error"] is None
+
+
+def test_mp3_error_is_set_only_when_the_wav_retry_of_that_clip_succeeds():
+    """N2 (last round): the WAV retry succeeding is the proof the fault was the MP3 encoding; only then is `mp3_error` set."""
+    calls = []
+    c = K.Clips(_mp3_refused(calls), fmt=lambda: "mp3")
+    c.mp3_error = None
+    a = c.request(["Keep it."], "af_heart")[0]
+    assert c.get(a, 5) == b"RIFFKeep it." and c.fmt_of(a) == "wav"
+    assert c.mp3_error == K.MP3_FELL_BACK.format(why="mp3 could not be made: no lame here")
+
+
+def test_a_clip_whose_wav_retry_fails_too_is_the_clips_own_failure():
+    """N2 (last round): an MP3 refusal that the WAV retry repeats is not about MP3: the clip fails as it did before the
+    fallback existed (its first error, its format as asked) and `mp3_error` stays as it was."""
+    calls = []
+
+    def make(t, v, f):
+        calls.append(f)
+        raise speech.Refused("the reading voice has no such voice")
+    c = K.Clips(make, fmt=lambda: "mp3", is_fatal=lambda e: isinstance(e, speech.SpeechError) and not isinstance(e, speech.Refused))
+    a = c.request(["Keep it."], "af_heart")[0]
+    with pytest.raises(K.ClipFailed, match="no such voice"):
+        c.get(a, 5)
+    assert calls == ["mp3", "wav"] and c.mp3_error is None and c.fmt_of(a) == "mp3"
+    c.mp3_error = "an earlier fallback"
+    b = c.request(["Drop it."], "af_heart")[0]
+    with pytest.raises(K.ClipFailed):
+        c.get(b, 5)
+    assert c.mp3_error == "an earlier fallback"                     # left as it was

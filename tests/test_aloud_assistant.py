@@ -1866,3 +1866,30 @@ def test_a_cancelled_warm_start_ends_before_the_turn_starts_its_own(a, world_of,
     assert len(w.fake.procs) == 2 and len(w.fake.alive()) == 1 and w.fake.procs[0].returncode is not None
     assert _nonce(a) == writes[1][1] == _env_nonce(w, 1) and w.asst._proc.proc is w.fake.procs[1]
     _next_turn_works(w)
+
+
+def test_a_turn_of_its_own_session_beginning_while_the_warm_start_reads_is_not_busy(a, world_of, monkeypatch):
+    """N1 (last round): the warm start has registered and is reading whether its session is live when that session's first
+    turn begins (and waits for it). A turn of its OWN session is not "busy": the warm start goes on, its process is stored and
+    the turn takes it. Forced in that order with an event on the warm thread's `session.live`, never a sleep."""
+    w = world_of([])
+    go, at_live = threading.Event(), threading.Event()
+    real = A.session.live
+
+    def live(conn):
+        if threading.current_thread().name == "warm-under-test":
+            at_live.set()
+            assert go.wait(5), "the test never let the warm start go on"
+        return real(conn)
+    monkeypatch.setattr(A.session, "live", live)
+    out = {}
+    th = threading.Thread(target=lambda: out.update(why=w.asst.warm(a.sid)), daemon=True, name="warm-under-test")
+    th.start()
+    assert at_live.wait(3) and a.sid in w.asst._warming
+    r, seq, _ = w.say("what is this", wait=False)
+    assert _until(lambda: w.asst.running(a.sid, seq))         # the turn runs, waiting for this very warm start
+    go.set()
+    th.join(5)
+    done(r)
+    assert out["why"] is None and texts(r)[0] == "Fine."
+    assert len(w.fake.procs) == 1 and len(w.fake.alive()) == 1 and _nonce(a) == _env_nonce(w, 0)

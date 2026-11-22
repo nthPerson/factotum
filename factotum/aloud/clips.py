@@ -257,16 +257,19 @@ class Clips:
                 if err is None:
                     self.mp3_error = None
                 else:                                   # S5: this clip falls back to WAV (its id still covers the format asked;
-                    why = " ".join(err.split())[:200]   # `fmt_of` answers what was made, so the type is right); said once
-                    self.mp3_error = MP3_FELL_BACK.format(why=why)
-                    fmt = "wav"
+                    first = err                         # `fmt_of` answers what was made, so the type is right); said once
                     try:
-                        wav, err = self._make(c["text"], c["voice"], fmt), None
+                        wav, err = self._make(c["text"], c["voice"], "wav"), None
                         if not wav:
                             wav, err = None, "the reading voice answered without a sound"
                     except Exception as e:              # noqa: BLE001: as above
                         wav, err = None, str(e) or type(e).__name__
                         fatal = bool(self._is_fatal and self._is_fatal(e))
+                    if err is None:                     # the WAV made: the fault was the MP3 encoding (N2)
+                        fmt = "wav"
+                        self.mp3_error = MP3_FELL_BACK.format(why=" ".join(first.split())[:200])
+                    elif not fatal:
+                        err = first                     # the clip's own failure, as before the fallback: mp3_error untouched
             with self._cond:
                 c.update(state="ready" if err is None else "failed", wav=wav, error=err, fmt=fmt)
                 if fatal:                               # the maker itself failed: what waits behind fails with it

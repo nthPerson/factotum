@@ -618,8 +618,9 @@ class Assistant:
                 with self._lock:
                     if w.cancelled or self._stop.is_set():
                         return "passed"
-                    if self._busy():
-                        return "busy"
+                    if self._busy() and self._running.sid != session_id:
+                        return "busy"                            # another session's turn; one of this session (which may be
+                                                                 # waiting for this very start) is not, as at the store below
                     if self._proc is not None and self._proc_sid == session_id and self._proc.alive:
                         return None                              # a turn of this session started one meanwhile
                     old, self._proc, self._proc_sid = self._proc, None, None
