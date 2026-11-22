@@ -135,7 +135,7 @@ a restart in the middle that leaves nothing behind (the worker's `watch_parent`,
 soak (`tools/aloud_soak.py`); and the owner's field checklist (SETUP §23 "On the phone", served at `/static/aloud-field.html`, linked from Settings → Review). Left for the phone: the owner's checklist decides the two
 device switches' defaults, `speech.clip_format`, the tuning values, and whether the iPhone keeps the microphone permission across launches. Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
 Then the whole-stage review's fix pass (2026-11-21): a watchdog for a clip that stops without ending (`aloudWatch`: Paused, "The voice stopped: tap Resume to go on."), a refused microphone said beside
-the start button, the bar's question three lines on a phone and the reply's row kept its height, a media key acting only where a real key would and never on a hidden page or to take a session over,
+the start button, the bar's question three lines on a phone and the reply's row kept its height, Next and Previous by media key only where a real key would, no key on a hidden page or taking a session over,
 earbud mode's Your turn until the microphone is open again and its no-frames check, the session type back to `auto` when the microphone closes; a failed MP3 sent as WAV, misspelt tuning keys
 named by `aloud-report`, "stop it" and "let's stop", the shutdown, the warm start and the keeper tightened; the soak tool free by default and failing on any finding.
 Retiring the old Notion
@@ -943,9 +943,9 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   a WAV retry that fails too is the clip's own failure, and a worker-level failure never falls back.
 - **The device switches are browser storage, never Settings keys; with both off the session is stage 4's** (2026-11-21, `ALOUD_DEVICE`, `aloudDevice`): `factotum.aloud.earbud` and `factotum.aloud.sessiontype`, read once at `aloudStart` and inside `try`,
   not in `SETTINGS_KEYS`, no `data-key`, never `settingsDirty`. With both off a whole session makes exactly the calls stage 4 made (`test_both_switches_off_change_nothing`); every refusal in earbud mode lands in a paused state with a sentence that names Resume.
-  The media keys exist only in earbud mode (with the microphone open iOS does not deliver them); next dispatches Review's `]` on `document.body`, never on `document`. A key acts only where a real key would
-  (fix pass 2026-11-21, `aloudMediaAction`): never with `ui.sheet`, a focused input, select, textarea or contenteditable, or the sign-in screen, so the page never counts a press it does not send; never on a
-  hidden page; Previous never while `aloud.hold` (it would cancel a spoken stop); and Resume by a key never opens a session another device holds (Ruling 9: `aloudLost`; a Resume TAP takes over as designed).
+  The media keys exist only in earbud mode (with the microphone open iOS does not deliver them); next dispatches Review's `]` on `document.body`, never on `document`. No key acts on a hidden page
+  or behind the sign-in screen (fix pass 2026-11-21, `aloudMediaAction`); Next and Previous act only where a real key would, never with `ui.sheet` or a focused input, select, textarea or contenteditable, so the
+  page never counts a press it does not send; play, pause and stop act there too (Ruling 11: the typed box keeps the caret after Enter, and the earbuds must still stop the reply); Previous never while `aloud.hold` (it would cancel a spoken stop); and Resume by a key never opens a session another device holds (Ruling 9: `aloudLost`; a Resume TAP takes over as designed).
   In earbud mode the bar says Your turn, not Listening…, until the detector's start (the stream asked for again) has resolved (`aloud.earWait`, `aloudShown`), and a start after which no frame comes within
   `ALOUD_EAR.noFramesMs` (1.5 s) is `aloudMicAgain` (`aloud.frameT`, set with the session's `micTok`, cleared by a frame, `aloudDeaf` and `aloudMicClose`). With the session-type switch on the type goes back
   to `auto` wherever the microphone is closed for a pause (`aloudPause`'s minute), lost or not opened again; the next listen writes `play-and-record`.
@@ -957,7 +957,8 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `ALOUD_EAR.stallMs` (8 s) with the clock standing, or a `pause` the page did not cause, sets `ALOUD_MIC.stalled` ("The voice stopped: tap Resume to go on.", never said) and `aloudPause('stalled')`.
   At a clip's natural end the element fires `pause` (with `ended` true) just before `ended`: an `onpause` that does not check `a.ended` would pause every session at every clip's end. Also ignored: another seq
   (every page pause bumps `aloud.seq` first), a state that is not speaking, a hidden page (the ordinary hidden pause), a stale event (`!a.paused`), and in earbud mode a pause while the page reopens or lets go of
-  the microphone (`aloud.reopening`, `aloud.letGoing`: played once, then the timer judges). Disarmed in `onended` before the next clip is fetched (the gap and a reply's wait never count), in the `failed` closure before
+  the microphone (`aloud.reopening`, `aloud.letGoing`, held by every stop in `aloudMicLetGo` for `ALOUD_EAR.letGoMs`, 1.5 s, since the event comes after the stop: played once, then the timer judges); after
+  it the element keeps no clip (`removeAttribute('src')`), so a system media key's play plays nothing under the Paused bar. Disarmed in `onended` before the next clip is fetched (the gap and a reply's wait never count), in the `failed` closure before
   `fail` or `aloudReplyFailed` (which pauses the element with the SAME seq), and in `aloudEnd`, `aloudUnlock`, `aloudSampleStop` (`aloudUnwatch` nulls `onplaying`, `onpause`, `ontimeupdate`). It is always on and inert in a
   healthy session: `test_both_switches_off_change_nothing` runs the whole session with the element's own events and a 300 ms bound and finds the same calls.
 - **The matcher's loose path is one small word, start-only, and never a yes, a no, a day or a Later** (2026-11-21, `match.EAR_LEAD`, `Match.loose`, `_loose_ok`, "keeper" as keep): a spoken loose close is asked first ("Did you say …? Yes or no?") whatever the

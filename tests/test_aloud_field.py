@@ -92,7 +92,7 @@ def test_the_way_back_is_settings_and_the_new_checks_are_there():
     assert '<a href="/settings">Back to the app</a>' in TEXT and 'href="/"' not in TEXT
     items = _page_items()
     assert "if it is not there, this phone’s browser does not offer it" in items["3"][3]
-    assert "Your turn" in items["8"][2] and "Listening…" in items["8"][2] and "nothing is heard" in items["8"][3]
+    assert "Your turn" in items["8"][2] and "Listening…" in items["8"][2] and "no sound at all arrives from the microphone" in items["8"][3] and "a silent room does not count" in items["8"][3]
     assert "The voice stopped: tap Resume to go on." in items["10b"][2] and "8 seconds" in items["10b"][2]
 
 

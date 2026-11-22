@@ -62,7 +62,8 @@ const URL = { createObjectURL: b => 'blob:' + b, revokeObjectURL: u => revoked.p
 let audioEvents = false;
 const audio = { src: '', paused: true, ended: false, currentTime: 0, plays: [], pauses: 0, onended: null, onerror: null, onplaying: null, onpause: null, ontimeupdate: null,
   play() { this.paused = false; this.ended = false; this.plays.push(this.src); ops.push('play'); if (audioEvents) setImmediate(() => { if (this.onplaying) this.onplaying(); }); return Promise.resolve(); },
-  pause() { const was = this.paused; this.paused = true; this.pauses++; if (audioEvents && !was) setImmediate(() => { if (this.onpause) this.onpause(); }); } };
+  pause() { const was = this.paused; this.paused = true; this.pauses++; if (audioEvents && !was) setImmediate(() => { if (this.onpause) this.onpause(); }); },
+  removeAttribute(n) { if (n === 'src') this.src = ''; }, load() { ops.push('load'); } };
 const clipEnd = () => { audio.currentTime += 1; audio.paused = true; audio.ended = true; if (audio.onpause) audio.onpause(); if (audio.onended) audio.onended(); };
 const advance = () => { audio.currentTime += 0.25; if (audio.ontimeupdate) audio.ontimeupdate(); };
 const bar = { innerHTML: '', hidden: true, className: '' };
@@ -2904,7 +2905,7 @@ out.next = { keys: keydowns.slice(), question: aloud.question, runs: runs.slice(
 // nothing either: nothing is dispatched, so nothing is counted, and a question or a Claude reply stays.
 const k1 = keydowns.length;
 aloud.question = { seq: 2, ask: 'Keep it?' };
-ui.sheet = 'new'; h.nexttrack(); h.pause(); await settle(); ui.sheet = null;
+ui.sheet = 'new'; h.nexttrack(); h.previoustrack(); await settle(); ui.sheet = null;
 document.activeElement = { id: 'cmd', matches: sel => sel.split(',').map(x => x.trim()).includes('textarea') }; h.nexttrack(); await settle(); document.activeElement = null;
 signedEl.hidden = false; h.nexttrack(); await settle(); signedEl.hidden = true;
 out.inert = { keys: keydowns.length - k1, question: aloud.question, runs: runs.length };
@@ -3559,3 +3560,123 @@ console.log(JSON.stringify(out));""")
     nav = _fn("navHtml")
     assert "${aloudDeniedHtml()}" in nav
     assert "aloudListenOn()" in _fn("aloudStartTitle") and "aloudListenOn()" in _fn("aloudPermDrawn")
+
+
+
+# ---------- Part 5's fix pass, the page half, the last small round (2026-11-21) ----------
+
+# N1: in earbud mode the page's own stop of the capture under a clip may make the phone pause the element (a route change);
+# that pause is the page's, for ALOUD_EAR.letGoMs after every stop: played once, then the stall timer judges.
+@pytest.mark.parametrize("path", ["clip", "first-open", "reopen", "none"])
+def test_a_pause_from_the_pages_own_let_go_is_not_a_stall(path):
+    setup = {
+        "clip": """
+await listening('t:1');
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();      // aloudDeaf(true) stops the capture just before the clip plays
+""",
+        "first-open": """
+aloud.info = { ready: true, listen: true }; rp.view = item('t:1'); rp.drawn = 't:1';
+gumHold = true;
+await aloudStart(); await settle();      // the clip plays while the tap's stream is still on its way
+gumHold = null; gumGive(); await settle(); await settle();      // it comes under the clip: let go at once (aloudMicOpen)
+""",
+        "reopen": """
+await listening('t:1');
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();
+gumHold = true;
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);      // the reopen is asked for and held
+rp.view = item('t:3'); rp.drawn = 't:3';
+aloudSpeak('t:3'); await settle();      // a clip plays before the stream comes
+gumHold = null; gumGive(); await settle(); await settle();      // it comes under the clip: let go once the detector is paused
+""",
+        "none": """
+await listening('t:1');
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();
+for (let i = 0; i < 5; i++) { await sleep(45); advance(); }      // the let-go's effect is long past (the clip plays on): a pause now is not the page's
+""",
+    }[path]
+    r = _run(LISTEN + DRAWS + REAL_START + STALL + "lsStore['factotum.aloud.earbud'] = '1'; ALOUD_EAR.letGoMs = 150;" + setup + """
+const before = { state: aloud.state, live: liveTracks(), plays: audio.plays.length };
+audio.paused = true; audio.onpause(); await settle();
+const out = { before, at: { state: aloud.state, replayed: audio.plays.length - before.plays, note: aloud.note } };
+for (let i = 0; i < 6; i++) { await sleep(40); advance(); }      // the clip plays on
+out.after = { state: aloud.state, note: aloud.note, letGoing: aloud.letGoing };
+console.log(JSON.stringify(out));""")
+    assert r["before"]["state"] == "speaking" and r["before"]["live"] == 0, r["before"]      # the capture was stopped under the clip
+    if path == "none":
+        assert r["at"]["state"] == "paused" and r["at"]["note"] == STALL_SAID      # as today
+    else:
+        assert r["at"] == {"state": "speaking", "replayed": 1, "note": ""}, path
+        assert r["after"] == {"state": "speaking", "note": "", "letGoing": False}, path
+
+
+# N2: after the watchdog's pause the element holds no clip, so a play the page did not start (a system media key) plays nothing.
+def test_a_play_after_the_watchdogs_pause_plays_nothing():
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+await sleep(300);
+const out = { stalled: aloud.state, src: audio.src };
+audio.play(); await settle();      // the browser's default play, from a headset button
+out.played = { src: audio.src, state: aloud.state, bar: aloudBarHtml().includes('Paused'), timer: aloud.stallT };
+answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: false, live: { id: 7 } } : routes(path, body);
+await aloudResume(); await settle();
+out.resumed = { state: aloud.state, key: speaks().slice(-1)[0].body.key, src: audio.src };
+console.log(JSON.stringify(out));""")
+    assert r["stalled"] == "paused" and r["src"] == ""
+    assert r["played"] == {"src": "", "state": "paused", "bar": True, "timer": None}
+    assert r["resumed"]["state"] == "speaking" and r["resumed"]["key"] == "t:1" and r["resumed"]["src"].startswith("blob:")
+
+
+# N3: a listen that comes while an earbud start is still pending (ears already on) leaves the start's end to clear Your turn
+# and to arm the no-frames check.
+def test_a_listen_during_a_pending_earbud_start_still_clears_your_turn():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+await listening('t:1');
+vadFrames = false;
+rp.view = item('t:2'); rp.drawn = 't:2';
+aloudSpeak('t:2'); await settle();
+gumHold = true;
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);      // the start is pending on the held stream, ears on
+const pending = { ears: aloud.ears, wait: aloud.earWait };
+aloudListen(true); await settle();      // e.g. aloudHush from aloudFront while the reopen is held
+gumHold = null; gumGive(); await settle(); await settle();
+console.log(JSON.stringify({ pending, wait: aloud.earWait, word: aloudBarHtml().includes('Listening…'), frameT: aloud.frameT !== null, cls: bar.className }));""")
+    assert r["pending"] == {"ears": True, "wait": True}
+    assert r == dict(r, wait=False, word=True, frameT=True, cls="aloud st-listening")
+
+
+# N4 (Ruling 11): the sheet and focused-box guard is Next's and Previous's only; play, pause and stop act wherever the page is
+# shown and signed in, so the earbuds can stop a reply while the typed box keeps the caret after Enter.
+@pytest.mark.parametrize("where", ["typed", "sheet"])
+def test_pause_by_key_works_with_the_typed_box_focused_or_the_sheet_open(where):
+    r = _run(DEFER + LISTEN + CLAUDE + REVIEW_KEYS + _review_keys() + """
+lsStore['factotum.aloud.earbud'] = '1';
+const h = navigator.mediaSession.handlers;
+await listening('t:1');
+sayAnswer = handed;
+await utter();
+await reply(0, R({ sentences: [S('r1', 'The last mail on it came from the registrar.')] }));
+""" + ("typedBox.matches = sel => sel.split(',').map(x => x.trim()).includes('input'); typedBox.focus();" if where == "typed" else "ui.sheet = 'new';") + """
+const out = { speaking: aloud.state, claude: !!aloud.claude };
+const k0 = keydowns.length, r0 = runs.length;
+h.nexttrack(); h.previoustrack(); await settle();
+out.next = { keys: keydowns.length - k0, runs: runs.length - r0, claude: !!aloud.claude, state: aloud.state };
+h.pause(); await settle();
+out.paused = { claude: aloud.claude, released: aloud.released, state: aloud.state, audioPaused: audio.paused };
+// Hidden or signed out, still nothing.
+aloudSpeak('t:1'); await settle();
+document.hidden = true; h.pause(); await settle(); out.hidden = aloud.state; document.hidden = false;
+signedEl.hidden = false; h.pause(); await settle(); out.signedOut = aloud.state; signedEl.hidden = true;
+console.log(JSON.stringify(out));""")
+    assert r["speaking"] == "speaking" and r["claude"] is True
+    assert r["next"] == {"keys": 0, "runs": 0, "claude": True, "state": "speaking"}
+    p = r["paused"]
+    assert p["claude"] is None and p["released"] is not None and p["audioPaused"] is True and p["state"] != "speaking"
+    assert r["hidden"] == "speaking" and r["signedOut"] == "speaking"
