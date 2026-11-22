@@ -643,3 +643,32 @@ def test_audio_route_type_follows_the_format(client, monkeypatch):
     monkeypatch.setattr(Cfg, "get", lambda cfg, key, default=None: "mp3" if key == "speech.clip_format" else real(cfg, key, default))
     b = first_clip()
     assert b.status_code == 200 and b.headers["content-type"] == "audio/mpeg" and b.content[:2] == b"\xff\xfb"
+
+
+def test_start_route_warms_only_with_sentences_on(client, monkeypatch):
+    """Stage 5, task 4: a start warms the assistant's process (on a job thread, after the commit) only with sentences on and
+    Claude not found unable to run today; the keeper is begun either way."""
+    from datetime import date
+    from factotum.aloud import assistant as A
+    from factotum.claude import runner
+    _on(client, monkeypatch)
+    calls, begun = [], []
+    monkeypatch.setattr(A.Assistant, "warm", lambda self, sid: calls.append(sid))
+    monkeypatch.setattr(client.app.state.keeper, "begin", lambda: begun.append(1))
+
+    def start():
+        sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+        for t in list(client.app.state.aloud_jobs):
+            t.join(10)
+        return sid
+    s1 = start()
+    assert calls == [s1] and len(begun) == 1
+    assert client.put("/api/settings", json={"values": {"review.aloud.sentences": False}}).status_code == 200
+    start()
+    assert calls == [s1] and len(begun) == 2
+    assert client.put("/api/settings", json={"values": {"review.aloud.sentences": True}}).status_code == 200
+    c = client.app.state.conn
+    runner.note_unavailable(c, "aloud_turn", "signed_out", date.today())
+    c.commit()
+    start()
+    assert calls == [s1] and len(begun) == 3

@@ -155,7 +155,7 @@ def test_the_file_only_speech_defaults_are_the_yaml_files_values():
     starter and the fixture say."""
     import yaml
     from conftest import FIXTURE
-    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s", "ear_model", "ear_cpu_model", "clip_format")
+    keys = ("home", "python", "models", "device", "cpu_threads", "idle_s", "ear_model", "ear_cpu_model", "clip_format", "keep_warm_s")
     assert set(speech.FILE_DEFAULTS) == set(keys)
     assert speech.FILE_DEFAULTS["cpu_threads"] == speech.CPU_THREADS == 6 and speech.FILE_DEFAULTS["idle_s"] == speech.IDLE_S == 300
     for path in (C.EXAMPLE_CONFIG, C.STARTER_CONFIG, FIXTURE):

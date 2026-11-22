@@ -1600,3 +1600,203 @@ def test_a_begun_turn_has_its_thread_before_it_runs(a, world_of):
     r.wait(0, 3)
     w.asst.drop(a.sid, seq)
     assert bad == []
+
+
+# --- stage 5, task 4: the process started when the session starts ---------------------------------------------------
+
+def _env_nonce(w, i):
+    cmd = w.fake.cmds[i]
+    return json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["factotum"]["env"]["FACTOTUM_ALOUD_NONCE"]
+
+
+def _slow(w, s, only_first=True):
+    """The fake's Popen, taking `s` seconds (the first spawn only, by default)."""
+    fake, n = w.fake, [0]
+
+    def popen(cmd, **kw):
+        n[0] += 1
+        if n[0] == 1 or not only_first:
+            time.sleep(s)
+        return fake(cmd, **kw)
+    w.asst._popen = popen
+
+
+def _warm_on_thread(w, sid):
+    out = {}
+    th = threading.Thread(target=lambda: out.update(why=w.asst.warm(sid)), daemon=True)
+    th.start()
+    return th, out
+
+
+def test_warm_spawns_and_writes_nothing(a, world_of):
+    w = world_of([])
+    assert w.asst.warm(a.sid) is None
+    assert len(w.fake.procs) == 1 and len(w.fake.alive()) == 1 and w.fake.lines == []
+    assert w.runs() == [] and w.claude_seq() is None and w.messages(a.front()) == []
+    assert _nonce(a) and _nonce(a) == _env_nonce(w, 0)
+    assert w.asst._proc is not None and w.asst._proc_sid == a.sid and not getattr(w.asst._proc, "aloud_prompted", False)
+    assert w.asst.warm(a.sid) is None and len(w.fake.procs) == 1          # one already waits: nothing more
+
+
+def test_first_turn_uses_the_warm_process_and_carries_the_prompt(a, world_of):
+    w = world_of([])
+    assert w.asst.warm(a.sid) is None
+    n = _nonce(a)
+    r, _, _ = w.say("what is this")
+    assert texts(r)[0] == "Fine." and len(w.fake.procs) == 1 and _nonce(a) == n
+    assert w.fake.lines[0]["message"]["content"][0]["text"].startswith(A.head(a.cfg))
+    w.say("and the next one")
+    assert A.head(a.cfg) not in w.fake.lines[1]["message"]["content"][0]["text"] and len(w.fake.procs) == 1
+
+
+def test_a_turn_waits_for_a_warm_start_in_flight(a, world_of):
+    w = world_of([])
+    _slow(w, 1.0)
+    th, out = _warm_on_thread(w, a.sid)
+    time.sleep(0.15)
+    t0 = time.monotonic()
+    r, _, _ = w.say("what is this")
+    th.join(5)
+    assert out["why"] is None and texts(r)[0] == "Fine." and time.monotonic() - t0 > 0.5
+    assert len(w.fake.procs) == 1 and len(w.fake.alive()) == 1 and _nonce(a) == _env_nonce(w, 0)
+    assert w.fake.lines[0]["message"]["content"][0]["text"].startswith(A.head(a.cfg))
+
+
+def test_a_warm_start_that_lands_after_the_turn_gave_up_is_killed_and_keeps_no_nonce(a, world_of, monkeypatch):
+    """Review Focus 3: the turn waits WARM_WAIT_S, starts its own; the warm one, landing after, is ended and its nonce never
+    replaces the turn's process's."""
+    monkeypatch.setattr(A, "WARM_WAIT_S", 0.3)
+    w = world_of([])
+    _slow(w, 1.2)
+    th, out = _warm_on_thread(w, a.sid)
+    time.sleep(0.1)
+    r, _, _ = w.say("what is this")
+    th.join(5)
+    assert texts(r)[0] == "Fine." and out["why"] == "passed"
+    assert len(w.fake.procs) == 2 and len(w.fake.alive()) == 1
+    live = w.fake.alive()[0]                             # the turn's: the warm one, still asleep in its Popen when the turn gave up, was ended
+    alive_i = w.fake.procs.index(live)
+    assert _nonce(a) == _env_nonce(w, alive_i) and w.asst._proc.proc is live
+    _next_turn_works(w)
+    assert len(w.fake.procs) == 2
+
+
+def test_a_stop_during_a_warm_start_leaves_no_process(a, world_of):
+    w = world_of([])
+    _slow(w, 0.6)
+    th, out = _warm_on_thread(w, a.sid)
+    time.sleep(0.15)
+    c = a.conn()
+    begin_write(c)
+    S.stop(c, a.sid, "stopped")
+    c.commit()
+    c.close()
+    w.asst.end("stopped", only=a.sid)                    # the stop route's end, while the start is in flight
+    th.join(5)
+    assert out["why"] == "passed" and len(w.fake.procs) == 1 and _gone(w) and w.asst._proc is None
+
+
+def test_a_session_ended_meanwhile_is_caught_without_the_end(a, world_of, monkeypatch):
+    w = world_of([])
+    real = A.Assistant._start
+
+    def start(self, *x, **k):
+        k_ = real(self, *x, **k)
+        c = a.conn()
+        begin_write(c)
+        S.stop(c, a.sid, "stopped")
+        c.commit()
+        c.close()
+        return k_
+    monkeypatch.setattr(A.Assistant, "_start", start)
+    assert w.asst.warm(a.sid) == "passed"
+    assert len(w.fake.procs) == 1 and _gone(w) and w.asst._proc is None
+
+
+def test_a_final_end_during_a_warm_start_leaves_no_process(a, world_of):
+    w = world_of([])
+    _slow(w, 0.6)
+    th, out = _warm_on_thread(w, a.sid)
+    time.sleep(0.15)
+    w.asst.end("restart", final=True)
+    th.join(5)
+    assert out["why"] == "passed" and _gone(w) and w.asst._proc is None
+
+
+def test_a_takeover_during_a_warm_start_leaves_no_process(a, world_of):
+    w = world_of([])
+    _slow(w, 0.6)
+    th, out = _warm_on_thread(w, a.sid)
+    time.sleep(0.15)
+    c = a.conn()
+    new = S.start(c, "Phone")[0]["id"]
+    c.commit()
+    c.close()
+    w.asst.end("taken_over", keep=new)
+    th.join(5)
+    assert out["why"] == "passed" and _gone(w) and w.asst._proc is None
+
+
+def test_a_failed_warm_start_is_silent(a, world_of):
+    w = world_of([])
+
+    def refuse(cmd, **kw):
+        raise FileNotFoundError("no claude here")
+    w.asst._popen = refuse
+    assert w.asst.warm(a.sid) == "start"
+    assert w.asst._missing_at is None and w.asst._proc is None and w.runs() == []
+    c = a.conn()
+    try:
+        assert w.asst.why_not(c, a.cfg, a.sid, D) is None and runner.unavailable_today(c, D) is None
+    finally:
+        c.close()
+    w.asst._popen = w.fake
+    r, _, _ = w.say("what is this")
+    assert texts(r)[0] == "Fine." and len(w.fake.procs) == 1
+
+
+def test_a_dead_warm_process_is_replaced(a, world_of):
+    w = world_of([])
+    assert w.asst.warm(a.sid) is None
+    n1 = _nonce(a)
+    w.fake.procs[0].kill()
+    r, _, _ = w.say("what is this")
+    assert texts(r)[0] == "Fine." and len(w.fake.procs) == 2 and len(w.fake.alive()) == 1
+    assert _nonce(a) != n1 and _nonce(a) == _env_nonce(w, 1)
+    assert w.fake.lines[0]["message"]["content"][0]["text"].startswith(A.head(a.cfg))
+
+
+def test_warm_refused(a, world_of):
+    w = world_of([[{"delta": "Still thinking. "}, {"hang": True}]])
+    r, seq, _ = w.say("a long one", wait=False)
+    r.wait(0, 3)
+    assert w.asst.warm(a.sid) == "busy" and len(w.fake.procs) == 1
+    w.asst.drop(a.sid, seq)
+    done(r)
+
+    w2 = world_of([])
+    w2.asst._signed_out_at = time.monotonic()
+    assert w2.asst.warm(a.sid) == "unavailable" and w2.fake.procs == []
+    w2.asst._signed_out_at = None
+    w2.asst._missing_at = time.monotonic()
+    assert w2.asst.warm(a.sid) == "unavailable" and w2.fake.procs == []
+
+    w3 = world_of([])
+    c = a.conn()
+    log_run(c, "aloud-turn", 100, ok=True, cost_usd=1.0, session=str(a.sid), claude=True)
+    c.commit()
+    c.close()
+    assert w3.asst.warm(a.sid) == "spent" and w3.fake.procs == []
+
+    w4 = world_of([])
+    c = a.conn()
+    a.sid = S.start(c, "Phone")[0]["id"]                 # a new session: the old one is no longer live
+    c.commit()
+    c.close()
+    assert w4.asst.warm(a.sid - 1) == "passed" and w4.fake.procs == []
+    c = a.conn()
+    begin_write(c)
+    S.stop(c, a.sid, "stopped")
+    c.commit()
+    c.close()
+    assert w4.asst.warm(a.sid) == "passed" and w4.fake.procs == []

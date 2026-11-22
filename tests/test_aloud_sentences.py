@@ -293,19 +293,21 @@ def test_a_takeover_ends_the_process(sent):
     _say(client, sid, 1, "t:1", text=WORDS)
     _reply(client, sid, 1)
     assert len(fake.alive()) == 1                               # kept open for the session's next sentence
+    first = fake.procs[0]
     took = client.post("/api/aloud/start", json={"device": "Phone"}).json()
     assert took["took_over"] and took["took_over"]["id"] == sid
     _jobs(client)
-    assert fake.alive() == []
+    assert first.returncode is not None and len(fake.alive()) == 1    # the first session's process ended; the new one's waits (stage 5: warm)
     sid2 = took["session"]["id"]
     _say(client, sid2, 1, "t:1", text=WORDS)
     _reply(client, sid2, 1)
-    assert len(fake.alive()) == 1
+    assert len(fake.alive()) == 1 and len(fake.procs) == 2          # the warm process answered: no start at the sentence
     assert client.post("/api/aloud/stop", json={"session_id": sid2, "why": "stopped"}).json() == {"ended": True}
     _jobs(client)
     assert fake.alive() == []
     sid3 = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
     _jobs(client)
+    assert len(fake.alive()) == 1
     _say(client, sid3, 1, "t:1", text=WORDS)
     _reply(client, sid3, 1)
     assert len(fake.alive()) == 1
@@ -335,15 +337,18 @@ def test_the_gets_start_nothing(sent):
 
 
 def test_the_assistant_is_made_on_first_need(on):
-    """No assistant put in by the test: the API makes the real one at the first sentence (never at a GET), on connections of
-    its own. The suite's Popen refuses (conftest `_no_real_claude`), so the turn says Claude cannot be reached."""
+    """No assistant put in by the test: the API makes the real one at a start with sentences on (stage 5: its warm start;
+    never at a GET), on connections of its own. The suite's Popen refuses (conftest `_no_real_claude`): the warm start says
+    nothing and remembers nothing, and the first sentence's turn says Claude cannot be reached."""
     client, sid, p = on()
-    assert client.app.state.assistant is None
+    _jobs(client)
+    a0 = client.app.state.assistant
+    assert isinstance(a0, A.Assistant) and a0._proc is None and a0._missing_at is None
     client.get("/api/aloud")
     _poll(client, sid, 1)
-    assert client.app.state.assistant is None
+    assert client.app.state.assistant is a0
     out = _say(client, sid, 1, "t:1", text=WORDS).json()
-    assert out["claude"] == {"seq": 1} and isinstance(client.app.state.assistant, A.Assistant)
+    assert out["claude"] == {"seq": 1} and client.app.state.assistant is a0
     polls = _reply(client, sid, 1)
     assert A.SAID["no_claude"] in _texts(polls) and all(s["id"] for p in polls for s in p["sentences"])
     assert _claude_seq(client, sid) is None

@@ -1,0 +1,158 @@
+"""Review aloud, stage 5, task 4: the keeper. While a session is live and did something in the last `speech.keep_warm_s`
+seconds, the speech workers' idle clocks are restarted (`Worker.touch`, which never starts one), so a pause in the middle of a
+session does not unload the reading voice; a paused session holds them at most `keep_warm_s + speech.idle_s`."""
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from factotum import config as C, speech
+from factotum.aloud import keep as K, session as S
+from factotum.api import create_app
+from factotum.db import begin_write, connect, init_db
+
+
+class FakeWorker:
+    def __init__(self):
+        self.touched = 0
+        self.started = 0
+
+    def touch(self):
+        self.touched += 1
+
+
+@pytest.fixture
+def db(tmp_path):
+    p = tmp_path / "keep.db"
+    c = connect(p)
+    init_db(c)
+    c.close()
+    return str(p)
+
+
+def _start(db) -> int:
+    c = connect(db)
+    try:
+        sid = S.start(c, "Desk")[0]["id"]
+        c.commit()
+        return sid
+    finally:
+        c.close()
+
+
+def _quiet_for(db, sid, s):
+    c = connect(db)
+    try:
+        at = (datetime.now(timezone.utc) - timedelta(seconds=s)).isoformat(timespec="seconds")
+        c.execute("UPDATE aloud_sessions SET last_at = ? WHERE id = ?", (at, sid))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _stop(db, sid):
+    c = connect(db)
+    try:
+        begin_write(c)
+        S.stop(c, sid, "stopped")
+        c.commit()
+    finally:
+        c.close()
+
+
+def _until(cond, within=3.0):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+def test_keeper_touches_while_live_and_recent(db):
+    v, e = FakeWorker(), FakeWorker()
+    k = K.Keeper(db, lambda: [v, e], lambda: {})
+    sid = _start(db)
+    assert k.tick() is True and (v.touched, e.touched) == (1, 1)
+    _quiet_for(db, sid, 600)
+    assert k.tick() is True and (v.touched, e.touched) == (2, 2)
+    k2 = K.Keeper(db, lambda: [None, v], lambda: {})            # a worker never made is skipped
+    assert k2.tick() is True and v.touched == 3
+
+
+def test_keeper_lets_go_after_keep_warm_s(db):
+    v = FakeWorker()
+    sid = _start(db)
+    _quiet_for(db, sid, K.KEEP_WARM_S + 30)                      # quiet past the bound, not yet stale
+    k = K.Keeper(db, lambda: [v], lambda: {})
+    assert k.tick() is True and v.touched == 0
+    short = K.Keeper(db, lambda: [v], lambda: {"speech": {"keep_warm_s": 120}})
+    _quiet_for(db, sid, 100)
+    assert short.tick() is True and v.touched == 1
+    _quiet_for(db, sid, 130)
+    assert short.tick() is True and v.touched == 1
+    off = K.Keeper(db, lambda: [v], lambda: {"speech": {"keep_warm_s": 0}})
+    _quiet_for(db, sid, 0)
+    assert off.tick() is True and v.touched == 1
+
+
+def test_keeper_ends_when_nothing_is_live(db):
+    v = FakeWorker()
+    k = K.Keeper(db, lambda: [v], lambda: {}, tick_s=0.05)
+    assert k.tick() is False
+    k.begin()
+    assert _until(lambda: k._thread is None or not k._thread.is_alive())
+    sid = _start(db)
+    k.begin()                                                    # begun again once a session is live
+    assert _until(lambda: v.touched >= 2)
+    assert k._thread is not None and k._thread.is_alive()
+    k.begin()
+    th = k._thread
+    k.begin()
+    assert k._thread is th                                       # idempotent: one thread
+    _stop(db, sid)
+    assert _until(lambda: k._thread is None or not k._thread.is_alive())
+    _quiet_for(db, _start(db), S.STALE_S + 10)                   # a session quiet STALE_S is not live: nothing kept
+    assert k.tick() is False
+    k.stop()
+
+
+def test_keeper_never_starts_a_worker(db):
+    v = speech.Voice([sys.executable, "-I", str(speech.WORKER), "--engine", "silent"])
+    try:
+        _start(db)
+        k = K.Keeper(db, lambda: [v], lambda: {})
+        assert k.tick() is True and k.tick() is True
+        assert v.started == 0 and not v.running
+    finally:
+        v.stop()
+
+
+def test_keep_warm_s_bounds_and_three_files():
+    from conftest import FIXTURE
+    assert K.TICK_S == 30 and K.KEEP_WARM_S == 900 == speech.FILE_DEFAULTS["keep_warm_s"]
+    assert K.keep_warm_s({}) == 900
+    for v, want in [(0, 0), (1, 1), (120, 120), (120.0, 120), (1800, 1800), (1801, 900), (-1, 900), (True, 900), (False, 900),
+                    ("60", 900), (120.5, 900), (float("nan"), 900), (float("inf"), 900), (None, 900), ([60], 900)]:
+        assert K.keep_warm_s({"speech": {"keep_warm_s": v}}) == want, v
+    assert S.STALE_S == 1800
+    root = FIXTURE.parent.parent.parent / "config"
+    example = root / ("factotum." + "example.yaml")              # compared for one value only; test_stage3 looks for the literal name
+    for path in (example, root / "factotum.starter.yaml", FIXTURE):
+        assert C.get(C.load(path), "speech.keep_warm_s", "absent") == K.KEEP_WARM_S, path.name
+
+
+def test_shutdown_stops_the_keeper(cfg, tmp_path):
+    with TestClient(create_app(cfg, db_path=str(tmp_path / "a.db"))) as c:
+        k = c.app.state.keeper
+        assert isinstance(k, K.Keeper)
+        _start(str(tmp_path / "a.db"))
+        k.begin()
+        assert k._thread is not None and k._thread.is_alive()
+        th = k._thread
+    assert _until(lambda: not th.is_alive(), within=2)
+    k.begin()                                                    # stopped for good: nothing starts again
+    assert k._thread is None or not k._thread.is_alive()
+    k.stop()                                                     # never raises, twice

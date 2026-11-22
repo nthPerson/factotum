@@ -424,13 +424,21 @@ def close_claude(w: sqlite3.Connection, session_id: int, seq: int) -> None:
               "WHERE id = ? AND claude_seq = ?", (session_id, seq))
 
 
-def set_nonce_for(db: str, session_id: int, nonce: str) -> bool:
+_ANY = object()
+
+
+def set_nonce_for(db: str, session_id: int, nonce: str, *, expect=_ANY) -> bool:
     """A kept-open process is about to start for the session (Ruling 28): its nonce goes on the row, on a writer of its own,
-    committed before the process exists. False when the session has ended (nothing should start for it)."""
+    committed before the process exists. False when the session has ended (nothing should start for it). `expect` (the warm
+    start, stage 5): written only while the row still holds that nonce (None for none), so a warm start that lands late never
+    replaces the nonce of a process a turn started meanwhile."""
     w = connect(db)
     try:
         begin_write(w)
-        n = w.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ? AND ended_at IS NULL", (str(nonce), session_id)).rowcount
+        sql, args = "UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ? AND ended_at IS NULL", [str(nonce), session_id]
+        if expect is not _ANY:
+            sql, args = sql + " AND claude_nonce IS ?", args + [expect]
+        n = w.execute(sql, args).rowcount
         w.commit()
         return n == 1
     except BaseException:

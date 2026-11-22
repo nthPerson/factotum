@@ -30,7 +30,7 @@ MODEL_FILES = {"fp32": "kokoro-v1.0.onnx", "int8": "kokoro-v1.0.int8.onnx", "voi
 IDLE_S, CPU_THREADS = 300, 6
 FILE_DEFAULTS = {"home": "", "python": "", "models": "", "device": "auto", "cpu_threads": CPU_THREADS, "idle_s": IDLE_S,
                  "ear_model": "large-v3-turbo", "ear_cpu_model": "small.en",
-                 "clip_format": "wav"}
+                 "clip_format": "wav", "keep_warm_s": 900}
 EAR_REPOS = {"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "small.en": "Systran/faster-whisper-small.en"}
 #   the file-only speech.* keys as the code reads them when absent; the three YAML files carry the same values (a test)
 ENV_KEPT = ("PATH", "HOME")                                     # all the worker inherits; the rest is ENV_SET

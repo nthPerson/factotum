@@ -58,7 +58,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
 from . import app_push, batches, by_hand, commands, config as C, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray
-from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, session as aloud_session, tune as aloud_tune, turns as aloud_turns
+from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -1091,8 +1091,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             c.close()
 
     def _assistant() -> aloud_assistant.Assistant:
-        """app.state.assistant, Review aloud's one kept-open Claude process for a session's sentences, made on a sentence's
-        first need (a test puts its own there); never from a GET. The object starts nothing: its process starts at a turn."""
+        """app.state.assistant, Review aloud's one kept-open Claude process for a session's sentences, made on a start's or a
+        sentence's first need (a test puts its own there); never from a GET. Making the object starts nothing: its process
+        starts at a session's start (`warm`, with sentences on) or else at its first turn."""
         with aloud_lock:
             a = getattr(app.state, "assistant", None)
             if a is None:
@@ -1183,7 +1184,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def aloud_start(body: AloudStartBody):
         """This device reads Review aloud now: {session, took_over, voice}. A live session elsewhere is taken over. 400
         {detail} when Review aloud is off or speech is missing. The worker is warmed on a thread after the commit, and the
-        listening model too when listening is ready (made on that thread on first need)."""
+        listening model too when listening is ready (made on that thread on first need). With sentences on and Claude not
+        found unable to run here today, the assistant's process is started on a thread too (`Assistant.warm`: nothing is
+        written to it, so a start costs nothing; the first sentence no longer pays the process start). The keeper is begun:
+        it keeps the speech workers loaded while the session is live and recently active (`aloud.keep`)."""
         ecfg = eff_cfg()
         why = aloud_session.ready(ecfg)
         if why:
@@ -1200,6 +1204,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         _aloud_job(v.warm)
         if aloud_session.listen_ready(ecfg) is None:
             _aloud_job(lambda: _ear().warm())
+        if C.value(ecfg, "review.aloud.sentences") is True and claude_runner.unavailable_today(conn, date.today()) is None:
+            sid = s["id"]
+            _aloud_job(lambda: _assistant().warm(sid))
+        app.state.keeper.begin()
         return {"session": s, "took_over": took, "voice": _voice_name(ecfg)}
 
     @app.post("/api/aloud/stop")
@@ -2256,8 +2264,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.assistant = None                   # Review aloud's assistant (aloud.assistant.Assistant), made at a sentence's first need; tests put their own
     app.state.aloud_told = set()                 # the sessions told once why their sentences cannot go to Claude
 
+    app.state.keeper = aloud_keep.Keeper(db_file, lambda: [app.state.voice, app.state.ear], _own_cfg)   # the speech workers kept loaded in a live session
+
     def _shutdown() -> None:
-        """The service stops: the assistant's process goes too (stdin closed, then the group; bounded, never raises)."""
+        """The service stops: the assistant's process goes too (stdin closed, then the group; bounded, never raises), and
+        the keeper's thread."""
+        app.state.keeper.stop()
         a = app.state.assistant
         if a is not None:
             a.end("restart", final=True)              # the watchdog thread stops with it

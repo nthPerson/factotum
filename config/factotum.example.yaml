@@ -270,6 +270,7 @@ speech:                         # Review aloud's speech environment: a separate 
   ear_model: large-v3-turbo     # file only. The listening model on a GPU (a faster-whisper name, an org/name, or a folder)
   ear_cpu_model: small.en       # file only. The listening model when it runs on the CPU
   clip_format: wav              # file only. wav | mp3: MP3 is about a sixth of the size over the tunnel; switch it only after the phone has played it (docs/SETUP.md §23, On the phone)
+  keep_warm_s: 900              # file only. While a Review aloud session is live and did something in the last this many seconds, its speech workers are kept loaded (0 = off; at most 1800)
 
 claude:                         # headless `claude -p` runs (§2 for the CLI; `factotum claude-check` tests the login)
   binary: claude                # absolute path (`which claude`): the service has systemd's minimal PATH
