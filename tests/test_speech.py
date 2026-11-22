@@ -434,6 +434,7 @@ def test_speech_check_says_ready_or_why(tmp_path, monkeypatch, capsys):
     assert lines[0].startswith("speech: ") and lines[1].startswith("models: ")
     assert "worker: ready in" in out and "· cpu · silent · 3 voices" in out
     assert "reading voice af_heart: 12 words in " in out and "s of audio" in out
+    assert " ms to make as MP3)" in out and "to encode" not in out   # S5: it times a whole speak, not the encode alone
     assert made and not any(w.running for w in made)             # the check lets its workers go
     monkeypatch.setattr(speech, "ready", lambda cfg: "Speech is not installed: there is no Python at /nowhere (docs/SETUP.md §23).")
     assert cli.main(["speech-check"]) == 1

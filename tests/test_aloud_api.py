@@ -724,3 +724,74 @@ def test_shutdown_stops_both_workers(cfg, tmp_path, monkeypatch, made):
     assert shut(raises, ear2) < 1.5                                    # never raises; the other worker is still stopped
     assert len(raises.stops) == 1 and len(ear2.stops) == 1 and len(Asst.ended) == 3
     assert shut(None, None) < 1.5                                     # nothing made: nothing to stop
+
+
+def test_a_warm_job_after_the_shutdown_starts_nothing(client, monkeypatch):
+    """M6: a start's warm job whose thread first runs after the shutdown makes no new assistant and starts no `claude`: the
+    shutdown sets `app.state.shutting_down` first, and `_assistant()` then hands out a stopped one, never stored."""
+    from factotum.aloud import assistant as A
+    _on(client, monkeypatch)
+    starts = []
+    monkeypatch.setattr(A.Assistant, "_start", lambda self, *a, **k: starts.append(a) or (_ for _ in ()).throw(RuntimeError("started")))
+    assert client.app.state.assistant is None and client.app.state.shutting_down is False
+    for h in client.app.router.on_shutdown:
+        h()
+    assert client.app.state.shutting_down is True
+    r = client.post("/api/aloud/start", json={"device": "Desk"})         # its warm job runs after the shutdown
+    assert r.status_code == 200
+    for t in list(client.app.state.aloud_jobs):
+        t.join(10)
+    assert starts == [] and client.app.state.assistant is None
+
+
+# --- S5: a clip whose MP3 could not be made falls back to WAV, said once -------------------------------------------
+
+def _mp3_refused(calls, fatal=False):
+    def make(t, v, f):
+        calls.append(f)
+        if f == "mp3":
+            raise (speech.SpeechError if fatal else speech.Refused)("mp3 could not be made: no lame here")
+        return b"RIFF" + t.encode()
+    return make
+
+
+def test_a_clip_whose_mp3_fails_falls_back_to_wav_and_says_so_once():
+    calls = []
+    c = K.Clips(_mp3_refused(calls), fmt=lambda: "mp3", is_fatal=lambda e: isinstance(e, speech.SpeechError) and not isinstance(e, speech.Refused))
+    a, b = c.request(["Keep it.", "Drop it."], "af_heart")
+    assert a == K.clip_id("af_heart", "mp3", "Keep it.")              # the id still covers the format asked
+    assert c.get(a, 5) == b"RIFFKeep it." and c.get(b, 5) == b"RIFFDrop it."
+    assert c.fmt_of(a) == "wav" and c.fmt_of(b) == "wav" and K.CLIP_TYPES[c.fmt_of(a)] == "audio/wav"
+    assert calls == ["mp3", "wav", "mp3", "wav"]                     # each clip tries MP3 first, then WAV for that clip
+    assert c.mp3_error == K.MP3_FELL_BACK.format(why="mp3 could not be made: no lame here")
+    assert c.request(["Keep it."], "af_heart") == [a] and calls == ["mp3", "wav", "mp3", "wav"]   # made once, kept as WAV
+    ok = K.Clips(lambda t, v, f: b"\xff\xfb" + t.encode(), fmt=lambda: "mp3")
+    ok.mp3_error = "an older failure"
+    x = ok.request(["Fine."], "af_heart")[0]
+    assert ok.get(x, 5) == b"\xff\xfbFine." and ok.fmt_of(x) == "mp3" and ok.mp3_error is None   # an MP3 made clears it
+
+
+def test_a_fatal_failure_on_an_mp3_clip_does_not_fall_back():
+    calls = []
+    c = K.Clips(_mp3_refused(calls, fatal=True), fmt=lambda: "mp3", is_fatal=lambda e: isinstance(e, speech.SpeechError) and not isinstance(e, speech.Refused))
+    a = c.request(["Keep it."], "af_heart")[0]
+    with pytest.raises(K.ClipFailed):
+        c.get(a, 5)
+    assert calls == ["mp3"] and c.mp3_error is None and c.fmt_of(a) == "mp3"
+
+
+def test_the_fallback_reaches_the_audio_route_and_get_aloud_once(client, monkeypatch):
+    _on(client, monkeypatch)
+    calls = []
+    store = client.app.state.clips = K.Clips(_mp3_refused(calls), fmt=lambda: "mp3")
+    ids = store.request(["Keep it.", "Drop it.", "Later."], "af_heart")
+    for cid in ids:
+        r = client.get(f"/api/aloud/audio/{cid}")
+        assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content.startswith(b"RIFF")
+    st = client.get("/api/aloud").json()
+    assert st["error"] == K.MP3_FELL_BACK.format(why="mp3 could not be made: no lame here")   # one sentence, not one per clip
+    client.app.state.voice.last_error = "the reading voice could not start"
+    assert client.get("/api/aloud").json()["error"] == "the reading voice could not start"   # the worker's own failure first
+    client.app.state.voice.last_error = None
+    client.app.state.clips = None
+    assert client.get("/api/aloud").json()["error"] is None

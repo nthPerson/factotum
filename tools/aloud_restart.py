@@ -20,7 +20,9 @@ pass rows must equal the recorded ones and the session row's end_why be `restart
 session is stopped, the browser closed, and the second server's descendants recorded and ended with SIGTERM.
 
 `--early`: a third round, SIGKILL one second after Start is pressed, while the workers are still loading (what the end of
-stdin cannot end; the parent watch does). `--real-claude` (a paid check; no turn is written, so it should cost nothing): one
+stdin cannot end; the parent watch does); it fails unless a voice or an ear worker was recorded under the server before the
+kill (looked for up to 4 s more), so it never passes on an empty list. A round that stops early records the server's
+descendants before it kills the server, so the end's check sees what that leaves. The config copy is created 0600. `--real-claude` (a paid check; no turn is written, so it should cost nothing): one
 round on the owner's config as it is (the real `claude`), sentences on: the session is started, the warm start awaited (the
 `claude` process and its MCP child among the descendants) and the server killed with SIGKILL before any turn; the copy's
 `runs` rows written meanwhile are printed. `--app-root`: run the server from another checkout (to measure the code before a
@@ -187,8 +189,10 @@ def fake_config(owner_cfg: Path, out: Path, python: str) -> Path:
         cfg = yaml.safe_load(f) or {}
     cfg.setdefault("claude", {})["binary"] = str(shim)
     path = out / "factotum.fake-claude.yaml"
-    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
-    path.chmod(0o600)
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)     # 0600 from its first byte: it holds the owner's config
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(yaml.safe_dump(cfg, sort_keys=False))
     return path
 
 
@@ -385,6 +389,12 @@ def run_round(a, n: int, how: str, out: Path, procs: Procs, owner_cfg: Path, wav
             time.sleep(1.0)
             kids = procs.tree(srv.pid, "child of server 1")
             r.note(f"one second after Start: {describe(kids)}")
+            end = time.monotonic() + 4
+            while not {"voice", "ear"} & {k["kind"] for k in kids} and time.monotonic() < end:
+                time.sleep(0.1)                                          # killed as soon as one is there, still loading
+                kids = procs.tree(srv.pid, "child of server 1")
+            r.check("a voice or an ear worker was recorded before the kill", bool({"voice", "ear"} & {k["kind"] for k in kids}),
+                    describe(kids) or "nothing under the server")
         else:
             o = drv.cmd({"cmd": "start"})
             r.check("Start read the item and listens", o.get("ok"), f"{o.get('ms')} ms; bar: {(o.get('bar') or {}).get('text', '')[:80]}")
@@ -483,8 +493,9 @@ def run_round(a, n: int, how: str, out: Path, procs: Procs, owner_cfg: Path, wav
     finally:
         if drv is not None:
             drv.close(procs)
-        for s in (srv, srv2):
+        for i, s in enumerate((srv, srv2), 1):
             if s is not None and s.p.poll() is None:
+                procs.tree(s.pid, f"child of server {i}")                # recorded first, so the end's check sees what it leaves
                 s.kill(signal.SIGKILL)
                 s.wait(5)
             if s is not None and not s.logf.closed:

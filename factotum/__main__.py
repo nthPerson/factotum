@@ -64,8 +64,8 @@ def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
     cfg = C.load()
     path = C.db_path()
     if not path.exists():
-        print(f"no database at {path}; nothing to report")
-        return 0
+        print(f"aloud-report: no database at {path}; it reads only and never makes one", file=sys.stderr)
+        return 2
     conn = _open_reading(path)
     try:
         why = _not_migrated(conn)
@@ -73,7 +73,9 @@ def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
             print(f"aloud-report reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
             return 1
         rep = report.report(conn, days=days or None, session=session)
-        print(json.dumps(rep, indent=2, default=str) if as_json else report.text(rep, tune.in_use(cfg)))
+        unread = tune.not_read(cfg)
+        print(json.dumps({**rep, "tune_not_read": unread}, indent=2, default=str) if as_json
+              else report.text(rep, tune.in_use(cfg), unread))
     finally:
         conn.close()
     return 0
@@ -236,7 +238,7 @@ def _speech_check(ecfg: dict) -> int:
             t = time.perf_counter()
             mp3 = voice.speak(CHECK_SENTENCE, name, fmt="mp3")
             enc = (time.perf_counter() - t) * 1000
-            print(f"clip: {len(data) / 1000:.0f} KB as WAV, {len(mp3) / 1000:.0f} KB as MP3 ({enc:.0f} ms to encode)")
+            print(f"clip: {len(data) / 1000:.0f} KB as WAV, {len(mp3) / 1000:.0f} KB as MP3 ({enc:.0f} ms to make as MP3)")
         except speech.SpeechError as e:
             mp3_failed = " ".join(str(e).split())
             print(f"clip: MP3 could not be made here: {mp3_failed}")

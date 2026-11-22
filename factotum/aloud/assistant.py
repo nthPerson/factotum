@@ -3,7 +3,8 @@ goes, as a sentence, to ONE `claude` process kept open for the session (`runner.
 `python -m factotum mcp` in its aloud mode (source `assistant`, driver `aloud`, the session's guard at every write).
 
 `turns.hand_off` writes the open Claude turn on the session row; `Assistant.begin` then runs that turn on a thread of its own:
-the process started when the session starts (`warm`, stage 5: a start writes nothing to it, so only a turn costs) or else at
+the process started when the session starts (`warm`, stage 5: a start writes nothing to it and no `runs` row; not measured
+to be free: at most a fraction of a cent a session) or else at
 the session's first sentence, one JSON message per turn (the filled
 `prompts/aloud.md` at the head of a process's first), the model's text made into spoken sentences as it arrives, each through
 `clean_sentence` (the ONLY door from the model's words to the owner's ears and the bar) and each checked against the session
@@ -48,6 +49,7 @@ KIND, LOG_KIND = "aloud_turn", "aloud-turn"
 MAX_SPOKEN, SPOKEN_CHARS, SHOWN_CAP = 3, 450, 4000   # sentences and characters of the model's words said aloud; the rest only on the card
 BUSY_WAIT_S, WATCH_S = 5, 60
 WARM_WAIT_S = 5               # a first turn waits this long for a warm start in flight for its session, then starts its own
+WARM_CANCEL_WAIT_S = 5        # then, having cancelled it, this long more for it to end what it started, before starting its own
 SIGNED_OUT_S = 300            # after a dead login no process is started for this long (each start would die in a second)
 MISSING_S = 300               # nor after a start that found no `claude` program (each start would fail at once)
 SPEAKER_JOIN_S = 10           # for the sentence thread to finish what the turn left it
@@ -576,18 +578,21 @@ class Assistant:
             self._watch.start()
 
     def warm(self, session_id: int) -> str | None:
-        """The session's process started now, before its first sentence (stage 5, task 4): nothing is written to it, so it
-        costs nothing until a turn; the prompt still rides on the first turn (`aloud_prompted` stays False). None: a process
+        """The session's process started now, before its first sentence (stage 5, task 4): nothing is written to it and it
+        writes no `runs` row; not measured to be free: at most a fraction of a cent a session (Ruling 1). The prompt still rides
+        on the first turn (`aloud_prompted` stays False). None: a process
         for this session now waits (or one already did). Else why not: busy (a turn runs), unavailable (`why_not` would
         refuse, or Claude was found unable to run here today), spent, passed (the session is not live, it ended or was taken
         over meanwhile, an end or a turn that stopped waiting cancelled it, or the nonce on the row moved), start (the
         process could not start; silent: the first turn tries again as before). Never raises, logs no run, writes no line.
 
-        The same steps as `_process`'s start, in an order that never takes a turn's place: the budget left; the process
+        The same steps as `_process`'s start, in an order that never takes a turn's place: the session the live one BEFORE a
+        stored process is taken out (a late warm of an ended session never closes the live session's, S3); the budget left; the process
         started with a fresh nonce; that nonce put on the row only while the row still holds the one read before the start
         (`set_nonce_for(expect=)`: a turn that started its own meanwhile wrote its own, which stays); the session still the
         live one; then, under the lock, stored only when no end cancelled it, no process is there and no turn runs but one
-        waiting for this very start (`_process` waits up to WARM_WAIT_S, then cancels it and starts its own). Whatever is
+        waiting for this very start (`_process` waits up to WARM_WAIT_S, then cancels it, waits up to WARM_CANCEL_WAIT_S more
+        for it to end and only then starts its own, S4). Whatever is
         not stored is killed. No lock is held across the start, the kill or a database write."""
         w = _Warm(session_id)
         old = None
@@ -602,16 +607,24 @@ class Assistant:
                     return None                                  # one is on its way
                 if self._proc is not None and self._proc_sid == session_id and self._proc.alive:
                     return None
-                old, self._proc, self._proc_sid = self._proc, None, None
                 self._warming[session_id] = w
-            if old is not None:
-                old.close(wait_s=2)                              # another session's, or one that ended
             cfg = self.cfg_fn()
             conn = connect(self.db)
             try:
                 lv = session.live(conn)
                 if lv is None or lv["id"] != session_id:
-                    return "passed"
+                    return "passed"                              # S3: before anything stored is touched: a late warm of an
+                                                                 # ended session never closes the live session's process
+                with self._lock:
+                    if w.cancelled or self._stop.is_set():
+                        return "passed"
+                    if self._busy():
+                        return "busy"
+                    if self._proc is not None and self._proc_sid == session_id and self._proc.alive:
+                        return None                              # a turn of this session started one meanwhile
+                    old, self._proc, self._proc_sid = self._proc, None, None
+                if old is not None:
+                    old.close(wait_s=2)                          # another session's, or one that ended
                 today = date.today()
                 why = self.why_not(conn, cfg, session_id, today)
                 if why == SAID["spent"]:
@@ -807,12 +820,14 @@ class Assistant:
             warm = self._warming.get(session_id)
         if warm is not None:
             warm.done.wait(WARM_WAIT_S)                          # a warm start for this session in flight: its process, if it lands in time
-        with self._lock:
-            if warm is not None:
+            with self._lock:
                 if not warm.done.is_set():
-                    warm.cancelled = True                        # given up on: it ends what it starts, and its nonce never lands
-                if not self._live(t):
-                    return None, False, "passed"
+                    warm.cancelled = True                        # given up on: it ends what it starts, and it never stores its process
+            warm.done.wait(WARM_CANCEL_WAIT_S)                   # S4: and the turn starts its own only once that is done (bounded),
+                                                                 # so two `claude` processes never run side by side
+        with self._lock:
+            if warm is not None and not self._live(t):
+                return None, False, "passed"
             k, sid = self._proc, self._proc_sid
             if k is not None and sid == session_id and k.alive:
                 return k, not getattr(k, "aloud_prompted", False), None

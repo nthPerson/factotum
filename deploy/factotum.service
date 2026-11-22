@@ -16,9 +16,11 @@ Restart=always
 RestartSec=10
 # Every child dies with the service: Review aloud's kept-open `claude` process (with its MCP server, `python -m factotum
 # mcp`) and the two speech workers (the reading voice and the ear) each run in a process group of their own, and the
-# control group takes them all whatever their group (systemd's default, written out). The app's own shutdown ends the
-# assistant's process and stops both workers first, within about 5 s, after uvicorn has let open requests finish (a
-# reply's poll waits up to 10 s); TimeoutStopSec leaves room for both before the SIGKILL.
+# control group takes them all whatever their group (systemd's default, written out): the stop's SIGTERM reaches every
+# child anyway. The app's own shutdown (ending the assistant's process, stopping both workers) is best effort: it runs only
+# after uvicorn has let open requests finish, and an open stream (a reply's poll, a chat turn) can hold uvicorn up to
+# TimeoutStopSec, after which systemd sends SIGKILL to the whole group; the workers also end by themselves when their
+# parent goes (the parent watch), and the `claude` process at its stdin's end.
 KillMode=control-group
 TimeoutStopSec=20
 

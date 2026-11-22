@@ -26,7 +26,7 @@ NO_ASKED = frozenset({"leave them", "leave it", "leave them for the screen", "no
 
 COMMANDS = {
     "stop": {"stop", "stop reading", "thats all", "thats it", "thats everything", "quit", "end review", "im done", "were done",
-             "thats all for now", "thats it for now"},
+             "thats all for now", "thats it for now", "stop it", "lets stop"},      # "let's stop" normalises to "lets stop"
     "pause": {"pause", "wait", "hold on"},
     "repeat": {"repeat", "repeat that", "again", "say that again", "read it again", "read that again", "what was that",
                "pardon", "come again", "what was the question", "repeat the question", "say it again", "what was the question again"},
@@ -71,6 +71,8 @@ PHRASES = {
 # One small word the ear puts in front of a short answer ("and keep.", "is stop.", "the drop."): measured 2026-11-21
 # (docs/superpowers/research/2026-11-20-review-aloud/one-word.md). Taken off once, only at the start, only when the rest is
 # an option of the item or a fixed command; never before a yes, a no, a day, a Later with a day, a reminder or a time.
+# A filler `normalise` takes off (LEAD: "oh", "uh", "um" …) comes off before it, so "oh and keep" and "uh and keep" lose two
+# words in all and are a loose keep; a close said so ("uh and done") is still asked first by voice (`turns._turn`).
 EAR_LEAD = frozenset({"and", "is", "the", "a", "so", "oh"})
 
 _LATER = re.compile(r"(?:later|snooze it|snooze|put it off(?: until| till)?|not now(?: until| till)?)"
@@ -293,6 +295,9 @@ def _loose_ok(r: Match, rest: str) -> bool:
 
 
 def match(text: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
+    """The whole utterance's match, else with one EAR_LEAD word taken off the front (`loose`, `_loose_ok`), else None. The
+    fillers `normalise` takes off go first, so "oh and keep" is a loose keep with two words off in all; a close said so is
+    still asked first by voice."""
     t = normalise(text)
     if not t:
         return None

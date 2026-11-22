@@ -24,14 +24,14 @@ from ..db import begin_write, connect
 from ..speech import Heard
 from . import match as matcher, session, tune
 
-LOW_LOGPROB = -1.0           # under it a close is asked first ("Did you say …?") and a spoken yes does not count (`_sure_yes`); clean one-word clips measured -0.45 to -0.99 (speech.md §4); stage 5 tunes it from aloud_turns
+LOW_LOGPROB = -1.0           # under it a close is asked first ("Did you say …?") and a spoken yes does not count (`_sure_yes`); clean one-word clips measured -0.45 to -0.99 (speech.md §4); the default of the file-only review.aloud.tune.low_logprob (`tune.server`, read at every turn)
 HEARD_CAP = 300              # characters of what was heard, kept and shown
 SAID_CAP = 12                # words of what was heard, said back
-ECHO_GUARD_MS = 1500         # an utterance that began this soon after the app's last clip ended, and is that clip's last words, is its echo
+ECHO_GUARD_MS = 1500         # an utterance that began this soon after the app's last clip ended, and is that clip's last words, is its echo; the default of review.aloud.tune.echo_guard_ms
 TAIL_CAP = 200               # characters of the last clip's text a say may carry (`tail`): compared, never matched, stored or said
 _YES_NO = matcher.YES | matcher.NO | matcher.NO_ASKED      # words that answer a question: a yes, a no, "leave them"
 SAY_LATE_S = 20              # a turn this long after its say arrived (monotonic) writes nothing: the page gave it up at 25 s
-MIN_WORDS = 2                # a spoken sentence has at least this many words (fillers out); a single unmatched word is "not an answer"
+MIN_WORDS = 2                # a spoken sentence has at least this many words (fillers out); a single unmatched word is "not an answer"; the default of review.aloud.tune.min_words
 
 
 def clock() -> float:
@@ -130,7 +130,7 @@ def _valid_question(q) -> dict | None:
 
 
 def _echoed(norm: str, after_ms, tail, guard_ms: int = ECHO_GUARD_MS) -> bool:
-    """A spoken turn that began under ECHO_GUARD_MS after the app's last clip ended and whose words are the last words of
+    """A spoken turn that began under `guard_ms` (review.aloud.tune.echo_guard_ms, ECHO_GUARD_MS by default) after the app's last clip ended and whose words are the last words of
     that clip (`tail`, the server's own sentence come back: a whole-word suffix, both through `match.normalise`): the app
     heard itself. `tail` is compared here only; it is never matched, stored or said."""
     if type(after_ms) is not int or after_ms >= guard_ms or not isinstance(tail, str):
@@ -211,9 +211,10 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, front: s
     turn past SAY_LATE_S writes nothing (`Dropped("late")` inside the guard).
 
     `sentences` (stage 4, the switch review.aloud.sentences): words that match nothing, are not a soft word, noise or an
-    echo, and (by voice) were heard at or above LOW_LOGPROB with at least MIN_WORDS words, or were typed, are a
+    echo, and (by voice) were heard at or above low_logprob with at least min_words words, or were typed, are a
     `sentence`: answered `not_understood` with stage 3's reply, which the route replaces after `hand_off`. A faint clip of
-    MIN_WORDS or more is answered `unsure`. With no Python question named and Claude's last reply asking about this front
+    min_words or more is answered `unsure`. (Both are the file-only review.aloud.tune values, `tune.server`, LOW_LOGPROB and
+    MIN_WORDS by default.) With no Python question named and Claude's last reply asking about this front
     (`session.asked_on`), a yes or a no is a sentence too (a spoken yes only when plain and clear, else nothing). "repeat"
     right after Claude's reply on this front says that reply again (`replay`). Off, a turn is exactly stage 3's. The
     answer also carries `sentence`, `others` (the reply carries words others wrote: a tool's `data` / `from_others`) and
@@ -565,7 +566,7 @@ def _day(ctx, reader, cfg, today, out: _Out, q: dict, *, words, norm, answer, ke
 def _sure_yes(by: str, norm: str, heard: Heard | None, low: float = LOW_LOGPROB) -> bool:
     """Whether a yes answers a pending question (ruling 10): a typed or tapped one always; a spoken one only when its words
     are a plain yes (`match.YES_PLAIN`, never a soft "okay" or "right") and the ear was sure of them (a logprob, not under
-    LOW_LOGPROB; none at all is not sure). A no always counts: it stages nothing."""
+    `low`: review.aloud.tune.low_logprob, LOW_LOGPROB by default; none at all is not sure). A no always counts: it stages nothing."""
     if by != "voice":
         return True
     lp = heard.logprob if heard is not None else None

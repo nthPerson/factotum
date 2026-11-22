@@ -154,17 +154,22 @@ def _block(s: dict, label: str) -> list[str]:
     return out
 
 
-def _tune_line(tune: dict) -> str:
-    return "Values in use: " + ", ".join(f"{k} {v[0]} ({v[1]})" for k, v in tune.items())
+def _tune_line(tune: dict, not_read: dict | None = None) -> str:
+    line = "Values in use: " + ", ".join(f"{k} {v[0]} ({v[1]})" for k, v in tune.items())
+    if not_read and not_read.get("names"):
+        more = f" and {not_read['more']} more" if not_read.get("more") else ""
+        line += "; Not read: " + ", ".join(not_read["names"]) + more
+    return line
 
 
-def text(rep: dict, tune: dict | None = None) -> str:
-    """`tune` is `aloud.tune.in_use(cfg)` when the caller has the config; one line of the values in force."""
+def text(rep: dict, tune: dict | None = None, not_read: dict | None = None) -> str:
+    """`tune` is `aloud.tune.in_use(cfg)` when the caller has the config; one line of the values in force, ending with
+    "Not read: <names>" when `not_read` (`aloud.tune.not_read(cfg)`) names keys under review.aloud.tune that nothing reads."""
     w = rep["window"]
     span = f"session {w['session']}" if w["session"] is not None else (f"the last {w['days']} days" if w["days"] else "all time")
     lines = [f"Review aloud, {span}: {w['sessions']} sessions (dollar figures are what the runs would cost at API prices, not a bill)"]
     if tune:
-        lines.append(_tune_line(tune))
+        lines.append(_tune_line(tune, not_read))
     lines += _block(rep["overall"], "Overall")
     if rep["sessions"]:
         lines.append(f"Sessions, newest first (showing {len(rep['sessions'])} of {w['sessions']}):")

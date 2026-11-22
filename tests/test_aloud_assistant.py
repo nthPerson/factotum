@@ -1610,13 +1610,18 @@ def _env_nonce(w, i):
 
 
 def _slow(w, s, only_first=True):
-    """The fake's Popen, taking `s` seconds (the first spawn only, by default)."""
+    """The fake's Popen, taking `s` seconds (the first spawn only, by default). `w.entered` is set when the first spawn
+    begins; `w.alive_at_spawn` is how many of the fake's processes were alive as each spawn ended (S4: never one)."""
     fake, n = w.fake, [0]
+    w.entered = threading.Event()
+    w.alive_at_spawn = []
 
     def popen(cmd, **kw):
         n[0] += 1
+        w.entered.set()
         if n[0] == 1 or not only_first:
             time.sleep(s)
+        w.alive_at_spawn.append(len(fake.alive()))
         return fake(cmd, **kw)
     w.asst._popen = popen
 
@@ -1626,6 +1631,23 @@ def _warm_on_thread(w, sid):
     th = threading.Thread(target=lambda: out.update(why=w.asst.warm(sid)), daemon=True)
     th.start()
     return th, out
+
+
+def _until(cond, within=3.0):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+def _warming(w, sid, spawning=False):
+    """M7: wait (bounded) on the assistant's own state instead of a fixed sleep: the warm start registered for `sid`, and,
+    with `spawning`, its slow spawn begun."""
+    assert _until(lambda: sid in w.asst._warming), "the warm start never registered"
+    if spawning:
+        assert w.entered.wait(3), "the warm start never began its spawn"
 
 
 def test_warm_spawns_and_writes_nothing(a, world_of):
@@ -1653,7 +1675,7 @@ def test_a_turn_waits_for_a_warm_start_in_flight(a, world_of):
     w = world_of([])
     _slow(w, 1.0)
     th, out = _warm_on_thread(w, a.sid)
-    time.sleep(0.15)
+    _warming(w, a.sid)
     t0 = time.monotonic()
     r, _, _ = w.say("what is this")
     th.join(5)
@@ -1669,7 +1691,7 @@ def test_a_warm_start_that_lands_after_the_turn_gave_up_is_killed_and_keeps_no_n
     w = world_of([])
     _slow(w, 1.2)
     th, out = _warm_on_thread(w, a.sid)
-    time.sleep(0.1)
+    _warming(w, a.sid, spawning=True)
     r, _, _ = w.say("what is this")
     th.join(5)
     assert texts(r)[0] == "Fine." and out["why"] == "passed"
@@ -1685,7 +1707,7 @@ def test_a_stop_during_a_warm_start_leaves_no_process(a, world_of):
     w = world_of([])
     _slow(w, 0.6)
     th, out = _warm_on_thread(w, a.sid)
-    time.sleep(0.15)
+    _warming(w, a.sid, spawning=True)
     c = a.conn()
     begin_write(c)
     S.stop(c, a.sid, "stopped")
@@ -1717,7 +1739,7 @@ def test_a_final_end_during_a_warm_start_leaves_no_process(a, world_of):
     w = world_of([])
     _slow(w, 0.6)
     th, out = _warm_on_thread(w, a.sid)
-    time.sleep(0.15)
+    _warming(w, a.sid, spawning=True)
     w.asst.end("restart", final=True)
     th.join(5)
     assert out["why"] == "passed" and _gone(w) and w.asst._proc is None
@@ -1727,7 +1749,7 @@ def test_a_takeover_during_a_warm_start_leaves_no_process(a, world_of):
     w = world_of([])
     _slow(w, 0.6)
     th, out = _warm_on_thread(w, a.sid)
-    time.sleep(0.15)
+    _warming(w, a.sid, spawning=True)
     c = a.conn()
     new = S.start(c, "Phone")[0]["id"]
     c.commit()
@@ -1800,3 +1822,47 @@ def test_warm_refused(a, world_of):
     c.commit()
     c.close()
     assert w4.asst.warm(a.sid) == "passed" and w4.fake.procs == []
+
+
+def test_a_late_warm_of_an_ended_session_leaves_the_live_sessions_process_alone(a, world_of):
+    """S3: session 1 ended and session 2 started and warmed; a warm(1) that runs only now (its job was late) checks that its
+    session is live BEFORE it takes the stored process out, so session 2's waiting process is never closed."""
+    w = world_of([])
+    old = a.sid
+    c = a.conn()
+    new = S.start(c, "Phone")[0]["id"]                   # a new session: the old one is no longer live
+    c.commit()
+    c.close()
+    assert w.asst.warm(new) is None and w.asst._proc_sid == new
+    k = w.asst._proc
+    assert w.asst.warm(old) == "passed"
+    assert w.asst._proc is k and w.asst._proc_sid == new and k.alive and len(w.fake.alive()) == 1 and len(w.fake.procs) == 1
+
+
+def test_a_cancelled_warm_start_ends_before_the_turn_starts_its_own(a, world_of, monkeypatch):
+    """S4: the turn gives up on a slow warm start after WARM_WAIT_S and cancels it, then waits (bounded, WARM_CANCEL_WAIT_S)
+    for it to end what it started before starting its own: two `claude` processes never run side by side. In this order the
+    warm start's nonce write lands first (the row still held the nonce it read) and the turn's after it, so the row ends with
+    the turn's process's nonce."""
+    monkeypatch.setattr(A, "WARM_WAIT_S", 0.3)
+    assert A.WARM_CANCEL_WAIT_S == 5
+    w = world_of([])
+    _slow(w, 1.2)
+    writes = []
+    real = S.set_nonce_for
+
+    def rec(db, sid, nonce, **kw):
+        ok = real(db, sid, nonce, **kw)
+        writes.append(("warm" if "expect" in kw else "turn", nonce, ok))
+        return ok
+    monkeypatch.setattr(S, "set_nonce_for", rec)
+    th, out = _warm_on_thread(w, a.sid)
+    _warming(w, a.sid, spawning=True)
+    r, _, _ = w.say("what is this")
+    th.join(5)
+    assert texts(r)[0] == "Fine." and out["why"] == "passed"
+    assert w.alive_at_spawn == [0, 0]                    # the warm one was ended before the turn's spawn: never two at once
+    assert [(who, ok) for who, _, ok in writes] == [("warm", True), ("turn", True)]
+    assert len(w.fake.procs) == 2 and len(w.fake.alive()) == 1 and w.fake.procs[0].returncode is not None
+    assert _nonce(a) == writes[1][1] == _env_nonce(w, 1) and w.asst._proc.proc is w.fake.procs[1]
+    _next_turn_works(w)

@@ -1094,11 +1094,17 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def _assistant() -> aloud_assistant.Assistant:
         """app.state.assistant, Review aloud's one kept-open Claude process for a session's sentences, made on a start's or a
         sentence's first need (a test puts its own there); never from a GET. Making the object starts nothing: its process
-        starts at a session's start (`warm`, with sentences on) or else at its first turn."""
+        starts at a session's start (`warm`, with sentences on) or else at its first turn. Once the shutdown has begun
+        (`app.state.shutting_down`, set under the same lock) no new one is stored: a warm job whose thread first runs after it
+        gets the old one or a stopped one (`end(final=True)`), which starts nothing."""
         with aloud_lock:
             a = getattr(app.state, "assistant", None)
             if a is None:
-                a = app.state.assistant = aloud_assistant.Assistant(db_file, _own_cfg, _clips, lambda: _voice_name(_own_cfg()))
+                a = aloud_assistant.Assistant(db_file, _own_cfg, _clips, lambda: _voice_name(_own_cfg()))
+                if getattr(app.state, "shutting_down", False):
+                    a.end("restart", final=True)
+                else:
+                    app.state.assistant = a
             return a
 
     def _assistant_end(why: str, keep: int | None = None, only: int | None = None) -> None:
@@ -1161,17 +1167,19 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def aloud_state():
         """{enabled, ready, why, error, voice, live, listen, listen_why, ear_error, sentences, sentences_why, tune}: `ready` and `why` are static (the switch
         and what is installed: `why` is what keeps Review aloud from running, else null); `error` is the reading voice's
-        newest worker-level failure, else null (2026-11-21: it no longer hides the start button, and a start, which warms
-        the worker, is the retry). `listen` and `listen_why` are static too (`session.listen_ready`: listening switched on
+        newest worker-level failure, else (S5) the one sentence saying MP3 could not be made and clips go as WAV
+        (`clips.MP3_FELL_BACK`, the newest such failure, never one per clip), else null (2026-11-21: it no longer hides the
+        start button, and a start, which warms the worker, is the retry). `listen` and `listen_why` are static too (`session.listen_ready`: listening switched on
         and the listening model installed); `ear_error` is the listening model's newest worker-level failure. `sentences` is
         the switch review.aloud.sentences (what a short answer does not cover goes to Claude), `sentences_why` the sentence
         Settings shows when Claude cannot run on this machine today (`runner.unavailable_today`: missing, signed out), else
         null. `tune` is the file-only pauses and thresholds of listening (`aloud.tune.page`). Reads only; starts no worker, makes none, and starts or makes no assistant."""
         ecfg = eff_cfg()
         v, e = getattr(app.state, "voice", None), getattr(app.state, "ear", None)
+        cl = getattr(app.state, "clips", None)
         why, lwhy = aloud_session.ready(ecfg), aloud_session.listen_ready(ecfg)
         return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
-                "error": v.last_error if v is not None else None, "voice": _voice_name(ecfg), "live": aloud_session.live(conn),
+                "error": (v.last_error if v is not None else None) or getattr(cl, "mp3_error", None), "voice": _voice_name(ecfg), "live": aloud_session.live(conn),
                 "listen": lwhy is None, "listen_why": lwhy, "ear_error": e.last_error if e is not None else None,
                 "sentences": C.value(ecfg, "review.aloud.sentences") is True, "sentences_why": _sentences_why(),
                 "tune": aloud_tune.page(ecfg)}
@@ -1187,7 +1195,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         {detail} when Review aloud is off or speech is missing. The worker is warmed on a thread after the commit, and the
         listening model too when listening is ready (made on that thread on first need). With sentences on and Claude not
         found unable to run here today, the assistant's process is started on a thread too (`Assistant.warm`: nothing is
-        written to it, so a start costs nothing; the first sentence no longer pays the process start). The keeper is begun:
+        written to it and it writes no `runs` row; not measured to be free: at most a fraction of a cent a session; the first
+        sentence no longer pays the process start). The keeper is begun:
         it keeps the speech workers loaded while the session is live and recently active (`aloud.keep`)."""
         ecfg = eff_cfg()
         why = aloud_session.ready(ecfg)
@@ -1270,8 +1279,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/aloud/audio/{clip_id}")
     def aloud_audio(clip_id: str):
-        """One clip's WAV once it is made (waits up to 30 s; never under a lock of the API's). 404 an id the store does
-        not hold, 503 {detail} when it could not be made or was not made in time."""
+        """One clip's audio once it is made (waits up to 30 s; never under a lock of the API's), as the type it was made in
+        (`speech.clip_format`: WAV, or MP3; a clip whose MP3 could not be made is WAV, S5). 404 an id the store does not
+        hold, 503 {detail} when it could not be made or was not made in time."""
         def no(status: int, words: str) -> JSONResponse:
             return JSONResponse({"detail": words}, status_code=status, headers={"Cache-Control": "no-store"})
         if not re.fullmatch(r"[0-9a-f]{24}", clip_id):
@@ -2262,6 +2272,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.clips = None                       # Review aloud's clips (aloud.clips.Clips), made on first need
     app.state.ear = None                         # the listening model (speech.Ear), made on first need; tests put their own
     app.state.aloud_jobs = []                    # the warm / stop threads started after an answer
+    app.state.shutting_down = False              # set first by the shutdown handler: no assistant is made after it (M6)
     app.state.assistant = None                   # Review aloud's assistant (aloud.assistant.Assistant), made at a sentence's first need; tests put their own
     app.state.aloud_told = set()                 # the sessions told once why their sentences cannot go to Claude
 
@@ -2278,6 +2289,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 fn()
             except Exception as e:                    # noqa: BLE001: the shutdown goes on whatever one part does
                 print(f"factotum: at shutdown, {what}: {type(e).__name__}: {e}", file=sys.stderr)
+        with aloud_lock:                              # first: a warm job that runs after this makes no new assistant (`_assistant`)
+            app.state.shutting_down = True
+            a = app.state.assistant
         quietly("the keeper", app.state.keeper.stop)
         c = getattr(app.state, "clips", None)
         if c is not None:
@@ -2290,7 +2304,6 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 t = threading.Thread(target=quietly, args=(f"the {name}", w.stop), daemon=True, name=f"stop-{name}")
                 t.start()
                 stops.append(t)
-        a = app.state.assistant
         if a is not None:
             quietly("the assistant", lambda: a.end("restart", final=True))    # the watchdog thread stops with it
         for t in stops:

@@ -100,10 +100,14 @@ class Keeper:
                     on = self.tick()
                 except Exception as e:                           # noqa: BLE001: a look that fails ends the loop; the next start begins it again
                     print(f"factotum: Review aloud's keeper: {type(e).__name__}: {e}", file=sys.stderr)
-                    return
+                    on = None
                 if not on:
+                    # Decide to end and clear `_thread` in ONE lock hold: a begin() after this release sees no thread and
+                    # starts one; one before it set the kick, and the loop looks once more.
                     with self._lock:
                         if not self._kick:
+                            if self._thread is me:
+                                self._thread = None
                             return
                     continue
                 self._stop.wait(self.tick_s)

@@ -185,6 +185,8 @@ class Scheduler:
         from .aloud import report
         keep = report.keep_days(ecfg)
         pruned = report.prune(self.conn, keep) if keep else 0
+        if keep:
+            self.conn.commit()                       # M2: the DELETE's write lock is let go before expire reads every open task
         pruned_part = f"aloud turns pruned {pruned}" if pruned > 0 else None
         due = lifecycle.expire(self._open(), today, ecfg)
         if not due:

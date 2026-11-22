@@ -181,3 +181,108 @@ def test_text_carries_the_values_in_use(conn):
     _seed(conn)
     out = R.text(R.report(conn, now=NOW), tune.in_use({"review": {"aloud": {"tune": {"min_words": 3}}}}))
     assert "Values in use: " in out and "min_words 3 (file)" in out and "low_logprob -1.0 (default)" in out
+
+
+def test_values_in_use_names_what_is_not_read(conn):
+    """M5: "Not read: <names>" at the end of the Values in use line; nothing when every key is read."""
+    from factotum.aloud import tune
+    _seed(conn)
+    cfg = {"review": {"aloud": {"tune": {"redemtion_ms": 1234, "min_words": 3}}}}
+    out = R.text(R.report(conn, now=NOW), tune.in_use(cfg), tune.not_read(cfg))
+    line = next(x for x in out.splitlines() if x.startswith("Values in use: "))
+    assert line.endswith("; Not read: redemtion_ms") and "redemption_ms 1100 (default)" in line and "1234" not in out
+    ok = {"review": {"aloud": {"tune": {"min_words": 3}}}}
+    assert "Not read" not in R.text(R.report(conn, now=NOW), tune.in_use(ok), tune.not_read(ok))
+    many = {"review": {"aloud": {"tune": {f"x{i:02d}": i for i in range(12)}}}}
+    assert "; Not read: x00, x01, x02, x03, x04, x05, x06, x07, x08, x09 and 2 more" in R.text(R.report(conn, now=NOW), tune.in_use(many), tune.not_read(many))
+
+
+def test_the_command_says_not_read_in_text_and_json(tmp_path, monkeypatch, capsys):
+    import json
+    from factotum.__main__ import main
+    from conftest import FIXTURE
+    p, c = _file_db(tmp_path)
+    _seed(c)
+    c.close()
+    cfg_path = tmp_path / "c.yaml"
+    import yaml
+    data = yaml.safe_load(FIXTURE.read_text())
+    data["review"]["aloud"]["tune"]["redemtion_ms"] = 1234
+    cfg_path.write_text(yaml.safe_dump(data))
+    monkeypatch.setenv("FACTOTUM_DB", str(p))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(cfg_path))
+    assert main(["aloud-report", "--days", "3650"]) == 0
+    assert "; Not read: redemtion_ms" in capsys.readouterr().out
+    assert main(["aloud-report", "--days", "3650", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["tune_not_read"] == {"names": ["redemtion_ms"], "more": 0}
+
+
+def test_the_command_on_a_missing_database_exits_2(tmp_path, monkeypatch, capsys):
+    """S10: no database file: exit 2 with one line on stderr; nothing is created or migrated."""
+    from factotum.__main__ import main
+    p = tmp_path / "none.db"
+    monkeypatch.setenv("FACTOTUM_DB", str(p))
+    assert main(["aloud-report"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and len(err.strip().splitlines()) == 1 and str(p) in err
+    assert sorted(x.name for x in tmp_path.iterdir()) == []
+
+
+def test_days_0_is_all_time_and_the_sessions_shown_are_capped(conn):
+    """S10: `--days 0` (days None) reads every turn, however old; at most SHOWN sessions are listed, newest first, the total
+    said."""
+    old = _session(conn, 4000.0)
+    _turn(conn, old, 1, "matched", "keep", ago=4000.0)
+    for i in range(R.SHOWN + 4):
+        _turn(conn, _session(conn, 1.0 + i / 100), 1, "matched", "next", by="tap", ago=1.0 + i / 100)
+    conn.commit()
+    assert R.report(conn, days=30, now=NOW)["window"]["sessions"] == R.SHOWN + 4
+    rep = R.report(conn, days=None, now=NOW)
+    assert rep["window"]["since"] is None and rep["overall"]["turns"] == R.SHOWN + 5
+    assert rep["window"]["sessions"] == R.SHOWN + 5 and rep["window"]["shown"] == len(rep["sessions"]) == R.SHOWN == 20
+    assert old not in [s["id"] for s in rep["sessions"]]
+    out = R.text(rep)
+    assert "Review aloud, all time:" in out and f"(showing {R.SHOWN} of {R.SHOWN + 5})" in out and out.count("- session ") == R.SHOWN
+
+
+def test_the_command_passes_days_0_as_all_time(tmp_path, monkeypatch, capsys):
+    from factotum.__main__ import main
+    p, c = _file_db(tmp_path)
+    old = _session(c, 4000.0)
+    _turn(c, old, 1, "matched", "keep", ago=4000.0)
+    c.commit()
+    c.close()
+    monkeypatch.setenv("FACTOTUM_DB", str(p))
+    assert main(["aloud-report", "--days", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "Review aloud, all time: 1 sessions" in out and f"- session {old} " in out
+
+
+def test_the_prune_does_not_hold_the_write_lock_across_expire(conn, cfg, tmp_path, monkeypatch):
+    """M2: the nightly prune commits before `lifecycle.expire` reads and annotates every open task, so an Apply from the page
+    at 03:30 never waits on the scheduler's write lock for work that needs none."""
+    import sqlite3
+    from factotum import scheduler as SCH
+    from factotum.scheduler import Scheduler
+    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
+    sid = _session(conn, 400)
+    _turn(conn, sid, 1, "matched", "keep", ago=400)
+    conn.commit()
+    seen = []
+    real = SCH.lifecycle.expire
+
+    def expire(c, today, ecfg):
+        other = sqlite3.connect(str(tmp_path / "t.db"), timeout=0, isolation_level=None)
+        try:
+            other.execute("BEGIN IMMEDIATE")             # would raise "database is locked" with the prune's DELETE still open
+            other.execute("ROLLBACK")
+            seen.append((conn.in_transaction, "free"))
+        finally:
+            other.close()
+        return real(c, today, ecfg)
+    monkeypatch.setattr(SCH.lifecycle, "expire", expire)
+    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+    s.tick(datetime(2026, 11, 21, 3, 31))
+    assert seen == [(False, "free")]
+    assert conn.execute("SELECT COUNT(*) FROM aloud_turns").fetchone()[0] == 0
+    assert conn.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0] == "aloud turns pruned 1"

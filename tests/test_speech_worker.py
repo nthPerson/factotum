@@ -672,25 +672,51 @@ def test_worker_ends_when_its_parent_goes(tmp_path, subreaper):
         assert r["adopted"] is True                                # its new parent is neither the dead one nor 1: it still went
 
 
-def test_the_parent_watch_ends_only_on_a_change(monkeypatch):
+def test_the_parent_watch_ends_only_on_a_change():
     """watch_parent compares with the pid it was given, never with 1: a worker whose parent was init from the start, or
-    under a subreaper, is judged by the change only."""
+    under a subreaper, is judged by the change only. Nothing global is patched: the two functions are passed in, and the
+    thread is stopped in a `finally`, so a failed assertion can never leave it calling the real `os._exit` in pytest."""
     import importlib.util
+    import threading
     spec = importlib.util.spec_from_file_location("speech_worker_under_test", WORKER)
     w = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(w)
     assert w.PARENT_POLL_S == 1.0
-    exits, now = [], {"ppid": 1}
-    monkeypatch.setattr(w.os, "getppid", lambda: now["ppid"])
-    monkeypatch.setattr(w.os, "_exit", lambda code: exits.append(code))
-    t = w.watch_parent(1, poll_s=0.01)
-    assert t.daemon
-    time.sleep(0.1)
-    assert exits == []                                              # the parent it was given is still the parent, even when it is 1
-    now["ppid"] = 4242
-    deadline = time.monotonic() + 2
-    while not exits and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert exits[:1] == [0]
-    t.join(2)
-    assert not t.is_alive()                                         # it ends with its exit (patched here): nothing polls on after the test
+    exits, now, stop = [], {"ppid": 1}, threading.Event()
+    t = w.watch_parent(1, poll_s=0.01, getppid=lambda: now["ppid"], exit_=lambda code: exits.append(code), stop=stop)
+    try:
+        assert t.daemon
+        time.sleep(0.1)
+        assert exits == []                                          # the parent it was given is still the parent, even when it is 1
+        now["ppid"] = 4242
+        deadline = time.monotonic() + 2
+        while not exits and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert exits[:1] == [0]
+        t.join(2)
+        assert not t.is_alive()                                     # it ends with its exit (a stand-in here): nothing polls on after
+    finally:
+        stop.set()
+        t.join(2)
+
+
+def test_the_parent_watch_stops_on_its_event_and_defaults_to_the_real_functions():
+    """`stop` ends the thread without an exit; with no stand-ins the real `os.getppid` and `os._exit` are what it calls (read
+    from the source, never run)."""
+    import importlib.util
+    import inspect
+    import threading
+    spec = importlib.util.spec_from_file_location("speech_worker_under_test2", WORKER)
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    exits, stop = [], threading.Event()
+    t = w.watch_parent(7, poll_s=0.01, getppid=lambda: 7, exit_=lambda code: exits.append(code), stop=stop)
+    try:
+        time.sleep(0.05)
+    finally:
+        stop.set()
+        t.join(2)
+    assert not t.is_alive() and exits == []
+    src = inspect.getsource(w.watch_parent)
+    assert "getppid or os.getppid" in src and "exit_ or os._exit" in src
+    assert "watch_parent(os.getppid())" in inspect.getsource(w.main)

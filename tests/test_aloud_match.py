@@ -310,7 +310,7 @@ def test_a_yes_or_a_no_is_never_loose(text, question):
                                   "is yes", "the yes please", "and unknown"])
 def test_nothing_else_is_loose(text):
     r = _loose(text)
-    assert r is None or r.loose is False
+    assert r is None
 
 
 def test_a_loose_match_needs_the_item_to_offer_it():
@@ -323,12 +323,12 @@ def test_the_end_and_the_checkpoint_never_take_a_loose_yes_or_no():
     for state in ("end", "empty"):
         for text in ("and yes", "and no", "and not now", "and leave it"):
             r = m(text, [], state=state)
-            assert r is None or r.loose is False
+            assert r is None
         assert m("and apply", [], state=state).loose is True
         assert m("is stop", [], state=state).loose is True
     for text in ("and yes", "and ok", "and no"):
         r = m(text, [], state="checkpoint")
-        assert r is None or r.loose is False
+        assert r is None
     r = m("and continue", [], state="checkpoint")
     assert r.kind == "continue" and r.loose is True
 
@@ -337,7 +337,7 @@ def test_a_suggested_answer_is_never_loose():
     o = task_opts() + [{"id": "rec", "words": "keep"}]
     for text in ("and yes", "and do it", "and go ahead"):
         r = m(text, o)
-        assert r is None or r.loose is False
+        assert r is None
 
 
 def test_loose_commands():
@@ -348,14 +348,15 @@ def test_loose_commands():
 
 def test_only_one_word_is_taken_off():
     assert _loose("and the keep") is None
-    assert _loose("and so keep") is None or _loose("and so keep").loose is False
+    assert _loose("and so keep") is None
 
 
 def test_every_existing_row_still_matches_as_before():
     for text in ("Done.", "keep it", "Drop this one", "later friday", "pin it to top", "remind me tomorrow at 9", "its done",
-                 "next", "stop", "apply", "undo", "keep going", "yes", "no", "what else can you tell me"):
+                 "next", "stop", "apply", "undo", "yes", "no", "what else can you tell me"):
         r = m(text, task_opts())
-        assert r is None or r.loose is False
+        assert r is not None and r.loose is False, text
+    assert m("keep going", task_opts()) is None                  # "keep going" is the checkpoint's word only
 
 
 def test_a_bare_later_is_loose_outside_a_question_and_a_no_inside_one_is_refused():
@@ -363,3 +364,59 @@ def test_a_bare_later_is_loose_outside_a_question_and_a_no_inside_one_is_refused
     assert (r.kind, r.option, r.day, r.loose) == ("decide", "later", None, True)    # an option of the item that closes nothing
     r = m("and not now", task_opts(), question=True)
     assert r is None                                                                  # inside a question "not now" is a no: refused
+
+
+# --- fix pass (S7): the filler-plus-lead double strip, the stop phrases, nothing loose yields an answer -------------
+
+@pytest.mark.parametrize("question", [False, True])
+@pytest.mark.parametrize("text,option", [("oh and keep", "keep"), ("uh and keep", "keep"), ("Um, and drop.", "drop"),
+                                         ("uh and done", "done"), ("oh the keep", "keep")])
+def test_a_filler_then_an_ear_word_is_two_words_off_and_loose(text, option, question):
+    """The filler goes in `normalise`, the ear's word in `match`'s loose step: two words off in all, and `loose` says so (a
+    close said so is asked first by voice: tests/test_aloud_turns.py)."""
+    r = m(text, task_opts(), question=question)
+    assert (r.kind, r.option, r.loose) == ("decide", option, True) and len(r.words.split()) == len(M.normalise(text).split()) - 1
+    assert m("uh and the keep", task_opts(), question=question) is None             # never three
+
+
+@pytest.mark.parametrize("question", [False, True])
+@pytest.mark.parametrize("state", ["item", "checkpoint", "end", "empty", "none"])
+@pytest.mark.parametrize("text", ["stop it", "Stop it.", "lets stop", "let's stop", "Let’s stop.", "um, let's stop", "stop it please"])
+def test_stop_it_and_lets_stop_are_stop(text, state, question):
+    r = m(text, task_opts() if state == "item" else [], state=state, question=question)
+    assert (r.kind, r.loose) == ("stop", False)
+    assert M.normalise("let's stop") == "lets stop" and "lets stop" in M.COMMANDS["stop"] and "stop it" in M.COMMANDS["stop"]
+
+
+@pytest.mark.parametrize("question", [False, True])
+@pytest.mark.parametrize("text", ["and stop it", "and lets stop", "is let's stop", "the stop it"])
+def test_a_loose_stop_phrase_is_only_ever_stop(text, question):
+    r = m(text, task_opts(), question=question)
+    assert (r.kind, r.loose) == ("stop", True)
+
+
+LOOSE_PROBES = ["and yes", "and no", "so yes", "the yeah", "a no", "is ok", "and okay", "and sure", "and right", "and leave it",
+                "and leave them", "and not now", "and do it", "and go ahead", "and yes please", "and please do", "and friday",
+                "and tomorrow", "the 5th", "and next tuesday", "and later friday", "and later tomorrow", "and remind me tomorrow at 9",
+                "and 9", "and 9 am", "and apply", "is apply them", "and stop it", "and lets stop", "oh and keep", "uh and done",
+                "and continue", "and keep going", "and keep all", "and create it", "and dismiss", "the pin it", "and long term",
+                "and next", "and undo", "and repeat", "and more", "and pause"]
+
+
+@pytest.mark.parametrize("question", [False, True])
+@pytest.mark.parametrize("state", ["item", "checkpoint", "end", "empty"])
+def test_no_loose_or_new_phrase_is_a_yes_a_no_a_day_the_suggested_answer_or_an_apply_it_was_not(state, question):
+    """Safe by construction: whatever a loose step or a new stop phrase yields, it is never a yes, a no, a day (a Later with
+    one, a reminder, a time) or the suggested answer; and an apply only when the words after the ear's word ARE apply's own."""
+    opts = task_opts() + [{"id": "rec", "words": "keep"}, {"id": "keep_all", "words": "keep all"}, {"id": "create", "words": "create"},
+                          {"id": "dismiss", "words": "dismiss"}]
+    for text in LOOSE_PROBES + ["stop it", "lets stop", "let's stop"]:
+        r = m(text, opts if state == "item" else [], state=state, question=question)
+        if r is None or not (r.loose or text in ("stop it", "lets stop", "let's stop")):
+            continue
+        assert r.kind not in ("yes", "no", "remind", "remind_unclear"), (text, r)
+        assert r.day is None and r.at is None and r.option != "rec", (text, r)
+        if r.kind == "apply":
+            assert r.words in M.COMMANDS["apply"], (text, r)
+        if text in ("stop it", "lets stop", "let's stop"):
+            assert r.kind == "stop", (text, r)

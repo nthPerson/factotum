@@ -21,18 +21,24 @@ def _node(cfg, name):
 
 
 def _value(cfg, name, default, lo, hi, kind):
+    """The value, or `default` for anything else YAML can hold: a bool, a string, a list, a dict, NaN, an infinity, a
+    fraction for an int, a number out of bounds, and an integer too large for a float (a 309-digit one: `float()` raises
+    OverflowError). Never raises: `server(cfg, "low_logprob")` is read at the top of every turn (`turns._turn`)."""
     v = _node(cfg, name)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return default
-    if kind is int:
-        if isinstance(v, float) and not (math.isfinite(v) and v == int(v)):
-            return default
-        v = int(v)
-    else:
-        v = float(v)
-        if not math.isfinite(v):
-            return default
-    return v if lo <= v <= hi else default
+    try:
+        if kind is int:
+            if isinstance(v, float) and not (math.isfinite(v) and v == int(v)):
+                return default
+            v = int(v)
+        else:
+            v = float(v)
+            if not math.isfinite(v):
+                return default
+        return v if lo <= v <= hi else default
+    except (TypeError, ValueError, ArithmeticError):
+        return default
 
 
 def server(cfg, name: str):
@@ -43,7 +49,9 @@ def server(cfg, name: str):
 
 def page(cfg) -> dict:
     """camelCase → value for all eight page values. A negative threshold at or above the positive one would throw inside the
-    detector: both go back to their defaults."""
+    detector: both go back to their defaults. The page reads them from `GET /api/aloud`, which may answer after a session's
+    microphone opened: the five the detector takes when it is made (min_speech_ms, pre_speech_pad_ms, redemption_ms and the
+    two thresholds) then apply only from the next microphone open; the other three at once."""
     out = {camel: _value(cfg, name, d, lo, hi, kind) for name, (camel, d, lo, hi, kind) in PAGE.items()}
     if out["negativeSpeechThreshold"] >= out["positiveSpeechThreshold"]:
         out["positiveSpeechThreshold"] = PAGE["positive_speech_threshold"][1]
@@ -67,4 +75,23 @@ def in_use(cfg) -> dict:
 
 def _used(cfg, name, v) -> bool:
     raw = _node(cfg, name)
-    return not isinstance(raw, bool) and isinstance(raw, (int, float)) and raw == v
+    try:
+        return not isinstance(raw, bool) and isinstance(raw, (int, float)) and raw == v
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+
+
+NOT_READ_SHOWN, NOT_READ_CHARS = 10, 40      # names listed, characters of each
+
+
+def not_read(cfg) -> dict:
+    """The names under `review.aloud.tune` that are neither in SERVER nor PAGE (a misspelt key is otherwise ignored without a
+    word, M5): {"names": the first NOT_READ_SHOWN in sorted order, each one line of at most NOT_READ_CHARS characters, "more":
+    how many beyond those}. Names only, never values."""
+    node = cfg
+    for part in ("review", "aloud", "tune"):
+        node = node.get(part) if isinstance(node, dict) else None
+    if not isinstance(node, dict):
+        return {"names": [], "more": 0}
+    bad = sorted({" ".join(str(k).split())[:NOT_READ_CHARS] for k in node if k not in SERVER and k not in PAGE})
+    return {"names": bad[:NOT_READ_SHOWN], "more": max(len(bad) - NOT_READ_SHOWN, 0)}

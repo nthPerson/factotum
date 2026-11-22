@@ -102,6 +102,7 @@ def reply_parts(texts: list[str]) -> list[tuple[str, str]]:
 
 
 CLIP_TYPES = {"wav": "audio/wav", "mp3": "audio/mpeg"}
+MP3_FELL_BACK = "MP3 could not be made here, so clips are sent as WAV: {why}"   # GET /api/aloud's `error`, once, never per clip
 
 
 def clip_id(voice: str, fmt: str, text: str) -> str:
@@ -130,6 +131,7 @@ class Clips:
         self._queue: collections.deque[str] = collections.deque()
         self._front: set[str] = set()       # queued ids asked for `front` (a Claude reply's sentences), in the queue's lead
         self._thread: threading.Thread | None = None
+        self.mp3_error: str | None = None   # MP3_FELL_BACK with the newest MP3 failure; cleared by the next MP3 made
 
     def request(self, texts: list[str], voice: str, front: bool = False) -> list[str]:
         """The ids of `texts` in `voice`, in order; the ones not made yet (or failed) queued behind what is queued, or with
@@ -161,7 +163,7 @@ class Clips:
         return ids
 
     def get(self, clip_id: str, timeout_s: float = 30.0) -> bytes:
-        """The clip's WAV once made: KeyError for an id the store does not hold, ClipFailed when it could not be made,
+        """The clip's audio (WAV or MP3, `fmt_of`) once made: KeyError for an id the store does not hold, ClipFailed when it could not be made,
         TimeoutError when it is not made within `timeout_s`."""
         deadline = time.monotonic() + timeout_s
         with self._cond:
@@ -178,7 +180,8 @@ class Clips:
             return c["wav"]
 
     def fmt_of(self, clip_id: str) -> str:
-        """The format the clip was asked in ("wav" | "mp3"); KeyError for an id the store does not hold."""
+        """The clip's format ("wav" | "mp3"): the one it was asked in, or "wav" once an MP3 that could not be made fell back
+        (S5); KeyError for an id the store does not hold."""
         with self._cond:
             return self._clips[clip_id]["fmt"]
 
@@ -241,16 +244,31 @@ class Clips:
                     continue
                 c["state"] = "making"
             fatal = False
+            fmt = c["fmt"]
             try:
                 wav, err = (self._make(c["text"], c["voice"]) if self._fmt is None
-                            else self._make(c["text"], c["voice"], c["fmt"])), None
+                            else self._make(c["text"], c["voice"], fmt)), None
                 if not wav:
                     wav, err = None, "the reading voice answered without a sound"
             except Exception as e:                      # the reading voice's sentence, or whatever went wrong
                 wav, err = None, str(e) or type(e).__name__
                 fatal = bool(self._is_fatal and self._is_fatal(e))
+            if fmt == "mp3" and not fatal:
+                if err is None:
+                    self.mp3_error = None
+                else:                                   # S5: this clip falls back to WAV (its id still covers the format asked;
+                    why = " ".join(err.split())[:200]   # `fmt_of` answers what was made, so the type is right); said once
+                    self.mp3_error = MP3_FELL_BACK.format(why=why)
+                    fmt = "wav"
+                    try:
+                        wav, err = self._make(c["text"], c["voice"], fmt), None
+                        if not wav:
+                            wav, err = None, "the reading voice answered without a sound"
+                    except Exception as e:              # noqa: BLE001: as above
+                        wav, err = None, str(e) or type(e).__name__
+                        fatal = bool(self._is_fatal and self._is_fatal(e))
             with self._cond:
-                c.update(state="ready" if err is None else "failed", wav=wav, error=err)
+                c.update(state="ready" if err is None else "failed", wav=wav, error=err, fmt=fmt)
                 if fatal:                               # the maker itself failed: what waits behind fails with it
                     self._front.clear()
                     while self._queue:

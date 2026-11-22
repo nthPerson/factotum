@@ -116,3 +116,48 @@ answer = path => path === '/api/aloud' ? { enabled: true, ready: true } : {};
 await aloudInfo();
 console.log(JSON.stringify({ same: JSON.stringify(ALOUD_EAR) === before, zero: JSON.stringify(ALOUD_EAR) === JSON.stringify(ALOUD_EAR0) }));""")
     assert r == {"same": True, "zero": True}
+
+
+BIG = int("9" * 309)                     # a 309-digit integer: float() raises OverflowError on it
+YAML_SHAPES = [BIG, -BIG, float("inf"), float("-inf"), float("nan"), True, False, [1], {"a": 1}, "1500", None]
+
+
+@pytest.mark.parametrize("bad", YAML_SHAPES, ids=lambda v: type(v).__name__ + ("-big" if v in (BIG, -BIG) else ""))
+def test_every_yaml_shape_is_the_default_at_every_reader(bad, tmp_path):
+    """S6: anything YAML can hold where a number belongs is the default, never an exception, at each reader: `tune.server`
+    (read at the top of every turn), `tune.page`, `tune.in_use` (aloud-report's line), GET /api/aloud's `tune`."""
+    from fastapi.testclient import TestClient
+    from factotum.aloud import report as R
+    from factotum.api import create_app
+    every = {**{n: bad for n in TU.SERVER}, **{n: bad for n in TU.PAGE}}
+    for name in TU.SERVER:
+        assert TU.server(_cfg(**{name: bad}), name) == TU.SERVER[name][0], name
+    assert TU.page(_cfg(**every)) == TU.page({})
+    u = TU.in_use(_cfg(**every))
+    assert u == TU.in_use({}) and all(src == "default" for _, src in u.values())
+    line = R._tune_line(u, TU.not_read(_cfg(**every)))
+    assert line.startswith("Values in use: ") and "Not read" not in line and "(file)" not in line
+    cfg = C.load(FIXTURE)
+    cfg["review"]["aloud"]["tune"] = every
+    c = TestClient(create_app(cfg, db_path=str(tmp_path / "t.db")))
+    r = c.get("/api/aloud")
+    assert r.status_code == 200 and r.json()["tune"] == TU.page({})
+
+
+def test_a_turn_survives_a_309_digit_low_logprob(a):
+    """S6: `tune.server(cfg, "low_logprob")` runs at the top of every `turns._turn`; one bad value failed every turn."""
+    a.read_out("t:1")
+    a.cfg.setdefault("review", {}).setdefault("aloud", {})["tune"] = {"low_logprob": BIG, "min_words": BIG, "echo_guard_ms": -BIG}
+    out = a.turn(by="voice", heard=Heard("Keep.", -0.2, 300, 100))
+    assert out["how"] == "matched" and out["what"] == "keep"
+
+
+def test_not_read_names_misspelt_keys_only():
+    """M5: a key under review.aloud.tune that nothing reads is named (names only, never values; bounded)."""
+    assert TU.not_read({}) == {"names": [], "more": 0} and TU.not_read(_cfg(min_words=3, redemption_ms=900)) == {"names": [], "more": 0}
+    assert TU.not_read({"review": {"aloud": {"tune": [1, 2]}}}) == {"names": [], "more": 0}
+    got = TU.not_read(_cfg(redemtion_ms=1500, min_words=3, **{"secret value\nnext": 7}))
+    assert got == {"names": ["redemtion_ms", "secret value next"], "more": 0}
+    many = TU.not_read(_cfg(**{f"k{i:02d}" + "x" * 60: i for i in range(13)}))
+    assert len(many["names"]) == TU.NOT_READ_SHOWN == 10 and many["more"] == 3
+    assert all(len(n) <= TU.NOT_READ_CHARS == 40 for n in many["names"])

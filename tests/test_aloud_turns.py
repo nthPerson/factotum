@@ -1525,3 +1525,44 @@ def test_an_and_drop_inside_the_echo_window_is_asked_and_an_or_drop_is_the_echo(
     assert out["how"] == "asked" and out["what"] == "drop" and a.entries() == []        # a guess never closes: asked first
     out = a.turn(by="voice", heard=Heard("Or drop.", -0.3, 300, 100), after_ms=5000, tail=tail)
     assert out["how"] == "not_understood" and a.entries() == []
+
+
+# --- fix pass (S7): a loose match with a question open; the stored question's round trip with loose=True ---------
+
+def test_the_stored_heard_question_keeps_loose_through_its_round_trip(a):
+    """A loose close by voice is stored as a `heard` question whose match carries loose=True; it is read back as a valid
+    question with the same match, and the yes acts on it once, without asking again."""
+    a.read_out("t:1")
+    out = a.turn(by="voice", heard=Heard("Uh, and done.", -0.2, 300, 200))
+    assert out["how"] == "asked" and out["what"] == "done" and out["reply"] == ["Did you say “done”? Yes or no?"]
+    q = a.question()
+    assert q["kind"] == "heard" and q["match"]["loose"] is True and q["match"]["option"] == "done" and q["match"]["words"] == "done"
+    from factotum.aloud import match as M
+    assert T._valid_question(q) is q and T._match_of(q["match"]) == M.Match("decide", option="done", words="done", loose=True)
+    ans = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 100), showing=q["seq"])
+    assert ans["how"] == "answered" and ans["what"] == "yes" and decisions(a) == {1: "done"} and a.question() is None
+
+
+def test_a_loose_keep_while_a_question_is_open_clears_it_and_keeps(a):
+    """A loose match is not a yes or a no: with the Apply question on the bar, "and keep" by voice clears that question
+    (and its token) and keeps the item in front, as any other match does."""
+    _, q = _apply_question(a)
+    front = a.front()
+    a.read_out(front)
+    out = a.turn(by="voice", heard=Heard("And keep.", -0.3, 300, 100), showing=q["seq"])
+    assert out["how"] == "matched" and out["what"] == "keep" and out["applied"] is None
+    assert a.question() is None and a.setting(S.CONFIRM_KEY) is None
+    assert decisions(a)[int(front[2:])] == "keep"
+
+
+def test_a_loose_close_while_a_question_is_open_is_asked_first_in_its_place(a):
+    _, q = _apply_question(a)
+    front = a.front()
+    a.read_out(front)
+    out = a.turn(by="voice", heard=Heard("And drop.", -0.2, 300, 100), showing=q["seq"])
+    assert out["how"] == "asked" and out["what"] == "drop" and out["applied"] is None
+    nq = a.question()
+    assert nq["kind"] == "heard" and nq["match"]["loose"] is True and nq["seq"] != q["seq"] and "token" not in nq
+    assert int(front[2:]) not in decisions(a)
+    no = a.turn(by="voice", heard=Heard("No.", -0.2, 300, 100), showing=nq["seq"])
+    assert no["how"] == "answered" and no["what"] == "no" and int(front[2:]) not in decisions(a) and a.question() is None

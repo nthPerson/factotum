@@ -85,13 +85,13 @@ def test_keeper_touches_while_live_and_recent(db):
 def test_keeper_lets_go_after_keep_warm_s(db):
     v = FakeWorker()
     sid = _start(db)
-    _quiet_for(db, sid, K.KEEP_WARM_S + 30)                      # quiet past the bound, not yet stale
+    _quiet_for(db, sid, K.KEEP_WARM_S + 120)                     # quiet past the bound, not yet stale
     k = K.Keeper(db, lambda: [v], lambda: {})
     assert k.tick() is True and v.touched == 0
     short = K.Keeper(db, lambda: [v], lambda: {"speech": {"keep_warm_s": 120}})
-    _quiet_for(db, sid, 100)
+    _quiet_for(db, sid, 60)                                      # margins of 60 s and more: this machine's wall clock steps +12.8 s
     assert short.tick() is True and v.touched == 1
-    _quiet_for(db, sid, 130)
+    _quiet_for(db, sid, 200)
     assert short.tick() is True and v.touched == 1
     off = K.Keeper(db, lambda: [v], lambda: {"speech": {"keep_warm_s": 0}})
     _quiet_for(db, sid, 0)
@@ -114,7 +114,7 @@ def test_keeper_ends_when_nothing_is_live(db):
     assert k._thread is th                                       # idempotent: one thread
     _stop(db, sid)
     assert _until(lambda: k._thread is None or not k._thread.is_alive())
-    _quiet_for(db, _start(db), S.STALE_S + 10)                   # a session quiet STALE_S is not live: nothing kept
+    _quiet_for(db, _start(db), S.STALE_S + 120)                  # a session quiet STALE_S is not live: nothing kept (60 s+ margin)
     assert k.tick() is False
     k.stop()
 
@@ -156,3 +156,53 @@ def test_shutdown_stops_the_keeper(cfg, tmp_path):
     k.begin()                                                    # stopped for good: nothing starts again
     assert k._thread is None or not k._thread.is_alive()
     k.stop()                                                     # never raises, twice
+
+
+class _HookLock:
+    """The keeper's lock with one hook: armed by a look that found nothing live, it runs `hook` once, in the loop's thread,
+    right after the NEXT release there (the release of the loop's decision to end), before the loop goes on."""
+
+    def __init__(self):
+        self._l = __import__("threading").Lock()
+        self.armed = False
+        self.hook = None
+
+    def __enter__(self):
+        self._l.acquire()
+        return self
+
+    def __exit__(self, *a):
+        self._l.release()
+        import threading
+        if self.armed and threading.current_thread().name == "aloud-keeper":
+            self.armed = False
+            self.hook()
+        return False
+
+
+def test_a_begin_right_after_the_loop_decides_to_end_still_gets_a_keeper(db):
+    """S2: the loop decided to end ("nothing live", no kick) and a session's start called begin() before the thread had
+    cleared `_thread`: begin() saw a live thread and started none, so the new session had no keeper. The decision and the
+    clearing are one lock hold now; a begin() just after it starts a new thread."""
+    import threading
+    looks, second = [], threading.Event()
+    lock = _HookLock()
+
+    class K2(K.Keeper):
+        def tick(self):
+            looks.append(threading.current_thread())
+            if len(looks) == 1:
+                lock.armed = True                                # the next release in this thread is the decision to end
+                return False
+            second.set()                                         # a second look: a keeper runs for the new session
+            return False
+
+    k = K2(db, lambda: [], lambda: {}, tick_s=0.05)
+    k._lock = lock
+    lock.hook = k.begin                                          # the session's start lands in the gap
+    try:
+        k.begin()
+        assert second.wait(3), "begin() in the gap after the decision to end started no keeper"
+        assert len(looks) >= 2 and looks[1] is not looks[0]      # a new thread, begun by that begin()
+    finally:
+        k.stop()

@@ -324,16 +324,21 @@ def _answer(engine, voices: set, req: dict) -> dict:
             "seconds": round(len(pcm) / 2 / rate, 2), "ms": ms}
 
 
-def watch_parent(ppid: int, poll_s: float = PARENT_POLL_S) -> threading.Thread:
+def watch_parent(ppid: int, poll_s: float = PARENT_POLL_S, getppid=None, exit_=None,
+                 stop: "threading.Event | None" = None) -> threading.Thread:
     """A daemon thread that ends the process (`os._exit(0)`, at once: no cleanup can hang on a model or a pipe) when its
     parent is no longer `ppid`: the parent died and the worker was handed to init or a subreaper. Started first thing in
-    `main`, so it watches through the load too."""
+    `main`, so it watches through the load too. `getppid`, `exit_` and `stop` are for a test only (the real `os.getppid`
+    and `os._exit` when absent, never stopped): a test passes its own instead of patching `os`, so a failed assertion can
+    never leave a thread that calls the real `os._exit` inside pytest."""
+    getppid = getppid or os.getppid
+    exit_ = exit_ or os._exit
+
     def look():
-        while True:
-            time.sleep(poll_s)
-            if os.getppid() != ppid:
-                os._exit(0)
-                return                                           # only when _exit is not the real one (a test)
+        while not (stop.wait(poll_s) if stop is not None else time.sleep(poll_s)):
+            if getppid() != ppid:
+                exit_(0)
+                return                                           # only when exit_ is not the real one (a test)
     t = threading.Thread(target=look, daemon=True, name="parent-watch")
     t.start()
     return t
