@@ -172,5 +172,5 @@ ORDERS: dict[str, Callable[[dict], tuple]] = {
     "slipped": lambda t: (_inv(t.get("due")), t["id"]),
     "waiting": lambda t: (t.get("waiting_since") or t.get("created_at") or "", t["id"]),
     "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
-    "top": lambda t: (t.get("top_rank") or 0, t["id"]),
+    "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, t["id"]),      # an unranked row last
 }

@@ -289,11 +289,14 @@ def resolve_window(text, today: date) -> Window | None:
         return Window("today", today, today, True)
     if t == "tomorrow":
         return Window("tomorrow", today + day, today + day, False)
-    if t in ("this week", "the next week", "the next seven days", "in the next week", "over the next week"):
+    t = re.sub(r"^(?:in|within|over) (?=the next )", "", t)      # "in the next week", "within the next ten days"
+    if t in ("this week", "the next week", "by next week", "before next week"):     # "by next week": before next week begins
         return Window("week", today, today + 7 * day, True)
-    m = re.fullmatch(r"(?:(?:in|over) )?the next ([0-9]{1,2}|[a-z]+(?: [a-z]+)?) days?", t)
+    m = re.fullmatch(r"the next ([0-9]{1,2}|[a-z]+(?: [a-z]+)?) days?", t)
     if m:
         n = int(m.group(1)) if m.group(1).isdigit() else _WINDOW_NUM.get(m.group(1))
+        if n == 7:                                                  # seven days is the week, however it is worded
+            return Window("week", today, today + 7 * day, True)
         if n is not None and 1 <= n <= 31:
             return Window("days_n", today, today + n * day, True)
         return None

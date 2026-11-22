@@ -134,3 +134,30 @@ def test_effort_minutes_and_heard_as_in_the_three_files():
         assert projects[0].get("heard_as") == [], path.name
         assert all(isinstance(p.get("heard_as", []), list) for p in projects)
         assert definitions.heard_as(c)[projects[0]["name"]] == []
+
+
+@pytest.mark.parametrize("today", [date(2026, 11, 22), date(2026, 11, 25), date(2026, 11, 28)])
+@pytest.mark.parametrize("text", ["by next week", "before next week", "By next week?", "in the next week", "over the next week",
+                                  "within the next week", "in the next seven days", "the next seven days", "the next 7 days",
+                                  "in the next 7 days", "within the next 7 days", "over the next seven days"])
+def test_the_week_windows(text, today):
+    w = dates.resolve_window(text, today)
+    assert w == dates.resolve_window("this week", today) == ("week", today, today + timedelta(days=7), True)
+
+
+@pytest.mark.parametrize("text,n", [("in the next 10 days", 10), ("within the next ten days", 10), ("over the next 3 days", 3),
+                                    ("the next three days", 3), ("in the next five days", 5)])
+def test_n_day_windows_with_a_lead_word(text, n):
+    assert tuple(dates.resolve_window(text, D)) == ("days_n", D, D + timedelta(days=n), True)
+
+
+def test_next_week_is_unchanged():
+    assert tuple(dates.resolve_window("next week", D)) == ("next_week", D8, D14, False)
+    assert dates.resolve_window("in the next 40 days", D) is None
+
+
+def test_top_order_puts_an_unranked_row_last():
+    rows = [{"id": 1, "top_rank": 2}, {"id": 2, "top_rank": None}, {"id": 3, "top_rank": 1}, {"id": 0}]
+    assert [t["id"] for t in sorted(rows, key=definitions.ORDERS["top"])] == [3, 1, 0, 2]
+    imp = [{"id": 1, "top_rank": 2, "score": 1}, {"id": 2, "top_rank": None, "score": 99}, {"id": 3, "top_rank": 1, "score": 1}]
+    assert [t["id"] for t in sorted(imp, key=definitions.ORDERS["important"])] == [3, 1, 2]
