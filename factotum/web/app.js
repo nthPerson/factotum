@@ -69,21 +69,24 @@
   // Part 5, task 6, the two switches of this device (ALOUD_DEVICE), read once when a session starts: `earbud` lets the microphone
   // go while a clip plays and sets the media keys (`keys`: the handlers are set), `stype` tells WebKit's Audio Session when it
   // speaks and when it listens; `reopening` the micTok of a stream being asked for again outside a tap. All let go by aloudEnd.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null };
+  // Part 5's fix pass: `stallT` / `stallPos` / `stallLoose` / `stallReplayed` the watchdog of a clip that stops (aloudWatch),
+  // `letGoing` a stream that came under a clip and is being let go, `earWait` Your turn until an earbud reopen is open,
+  // `frameT` the check that frames come after it (aloudEars).
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, earWait: false, frameT: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
   const ALOUD_CONTROLS = 'button, a, input, select, textarea, label, [data-opt]';
   const ALOUD_KEYS = ['ArrowRight', 'ArrowLeft', '[', ']', 'd', 'k', 's', 'x', 't', 'l', 'a', 'Enter', ' '];
   const ALOUD_WORD = { starting: 'Starting…', speaking: 'Reading', answering: 'Answering', waiting: 'Your turn', paused: 'Paused', listening: 'Listening…', hearing: 'One moment', asking: 'Yes or no?', thinking: 'One moment…' };
-  // The detector's pauses and thresholds, the one place they live (stage 5 tunes them): minSpeechMs, preSpeechPadMs, redemptionMs and the two thresholds go to the detector as they are (32 ms frames); a short answer (under shortSpeechMs of speech) ends after shortEndMs of quiet, any utterance at maxUtteranceMs; listening starts echoTailMs after the last clip; a pause (hidden or not) of hiddenCloseMs lets the microphone go; a turn with no answer in sayTimeoutMs is given up; one detector call is bounded by vadCallMs; one poll of a sentence's reply by pollMs (above the server's 10 s wait), the whole Claude turn by claudeMs (all timers: monotonic).
-  const ALOUD_EAR = { minSpeechMs: 128, preSpeechPadMs: 320, redemptionMs: 1100, positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, shortSpeechMs: 1500, shortEndMs: 500, maxUtteranceMs: 30000, echoTailMs: 400, hiddenCloseMs: 60000, sayTimeoutMs: 25000, vadCallMs: 5000, pollMs: 25000, claudeMs: 95000 };
+  // The detector's pauses and thresholds, the one place they live (stage 5 tunes them): minSpeechMs, preSpeechPadMs, redemptionMs and the two thresholds go to the detector as they are (32 ms frames); a short answer (under shortSpeechMs of speech) ends after shortEndMs of quiet, any utterance at maxUtteranceMs; listening starts echoTailMs after the last clip; a pause (hidden or not) of hiddenCloseMs lets the microphone go; a turn with no answer in sayTimeoutMs is given up; one detector call is bounded by vadCallMs; one poll of a sentence's reply by pollMs (above the server's 10 s wait), the whole Claude turn by claudeMs; a session's clip whose playback clock stands still stallMs is a voice that stopped (aloudWatch); in earbud mode a detector that has had no frame noFramesMs after its start is a microphone that did not open again (all timers: monotonic).
+  const ALOUD_EAR = { minSpeechMs: 128, preSpeechPadMs: 320, redemptionMs: 1100, positiveSpeechThreshold: 0.3, negativeSpeechThreshold: 0.25, shortSpeechMs: 1500, shortEndMs: 500, maxUtteranceMs: 30000, echoTailMs: 400, hiddenCloseMs: 60000, sayTimeoutMs: 25000, vadCallMs: 5000, pollMs: 25000, claudeMs: 95000, stallMs: 8000, noFramesMs: 1500 };
   const ALOUD_EAR0 = Object.freeze(Object.assign({}, ALOUD_EAR));     // the literal defaults, kept for aloudTune
   const ALOUD_TUNED = ['minSpeechMs', 'preSpeechPadMs', 'redemptionMs', 'positiveSpeechThreshold', 'negativeSpeechThreshold', 'shortSpeechMs', 'shortEndMs', 'echoTailMs'];
   // The detector's five files (aloud.detector), fetched only when a start listens: from this versioned folder, never /static/.
   const ALOUD_VAD = '/vendor/vad/0.0.31/';
   // What the bar says, once, when this page cannot listen: Review aloud then reads, and answers are tapped.
-  const ALOUD_MIC = { refused: 'The microphone was refused: answer by tapping or typing.', missing: 'No microphone here: answer by tapping or typing.', failed: 'Listening could not start: the detector did not load.', lost: 'The microphone stopped: tap Resume to listen again.', again: 'The microphone did not open again: tap Resume to listen.' };
+  const ALOUD_MIC = { refused: 'The microphone was refused: answer by tapping or typing.', missing: 'No microphone here: answer by tapping or typing.', failed: 'Listening could not start: the detector did not load.', lost: 'The microphone stopped: tap Resume to listen again.', again: 'The microphone did not open again: tap Resume to listen.', stalled: 'The voice stopped: tap Resume to go on.' };
   // What the microphone is asked for, at the start tap and, in earbud mode, again when the owner's turn comes.
   const ALOUD_MIC_WANT = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
   // This device's two switches (Settings → Review, never Settings keys): browser storage, '1' = on, anything else or a storage
@@ -2774,20 +2777,34 @@
   }
   // The sentence for this device, only where listening is `on` (the microphone is asked for only then); else nothing.
   function aloudPermText(on) { return on && aloud.perm && ALOUD_PERM[aloud.perm] || ''; }
+  // Whether listening is on, as far as the page knows: Settings' Listen for answers as drawn (a change not saved yet), else
+  // GET /api/aloud's `listen` (the switch AND the ear ready). The Settings line, the start button's title and the line beside it.
+  function aloudListenOn() {
+    const box = document.getElementById('s-review.aloud.listen');
+    return box ? !!box.checked : !!(aloud.info && aloud.info.listen);
+  }
   // The start button's title: what it does, and what this device says of the microphone when the session would listen.
   function aloudStartTitle() {
-    const perm = aloudPermText(!!(aloud.info && aloud.info.listen));
+    const perm = aloudPermText(aloudListenOn());
     return 'Read each item aloud; answer by tapping as ever' + (perm ? ' ' + perm : '');
   }
   // In place: the line under Listen for answers (as its switch is drawn) and the start button's title, never a redraw.
   function aloudPermDrawn() {
     const line = document.getElementById('aloud-perm');
     if (line) {
-      const text = aloudPermText(!!(document.getElementById('s-review.aloud.listen') || {}).checked);
+      const text = aloudPermText(aloudListenOn());
       if (line.textContent !== text) line.textContent = text;
       line.className = 'hint aloud-why' + (text && aloud.perm === 'denied' ? ' warn' : '');
     }
     const b = document.getElementById('aloud-start'); if (b) b.title = aloudStartTitle();
+    const d = document.getElementById('aloud-denied'); if (d) { const t = aloudDeniedText(); if (d.textContent !== t) d.textContent = t; }
+  }
+  // Beside the start button, only while nothing is read here: a device that refused the microphone, where listening is on
+  // (an iPhone never shows the button's title). Start still reads and takes taps; the bar then says the microphone was refused.
+  function aloudDeniedText() { return aloud.state === 'off' && aloud.perm === 'denied' && aloudListenOn() ? ALOUD_PERM.denied : ''; }
+  function aloudDeniedHtml() {
+    if (!(aloud.info && aloud.info.ready)) return '';
+    return `<div class="hint warn aloud-denied" id="aloud-denied">${esc(aloudDeniedText())}</div>`;
   }
   // The file's pauses and thresholds (review.aloud.tune, delivered by GET /api/aloud): only a finite number replaces a default;
   // a negative threshold that reaches the positive one would throw inside the detector, so both go back to their defaults.
@@ -2813,7 +2830,7 @@
   function aloudUnlock() {
     const a = aloudAudio(); if (!a) return;
     ++aloud.seq;
-    a.onended = a.onerror = null;
+    a.onended = a.onerror = null; aloudUnwatch(a);
     a.src = SILENT_WAV;
     try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
   }
@@ -2873,13 +2890,13 @@
   // Everything this page holds for a session let go: the audio, the timer, the wake lock, the clips, the microphone.
   function aloudEnd() {
     ++aloud.seq;
-    const a = aloudAudio(); if (a) { a.onended = a.onerror = null; a.pause(); }
+    const a = aloudAudio(); if (a) { a.onended = a.onerror = null; aloudUnwatch(a); a.pause(); }
     clearTimeout(aloud.idle); aloud.idle = null;
     aloudRelease();
     aloudMicClose();
     if (aloud.keys) aloudMediaKeys(false);
     if (aloud.stype) aloudSessionType('end');
-    aloud.earbud = false; aloud.stype = false;
+    aloud.earbud = false; aloud.stype = false; aloud.reopening = null; aloud.letGoing = false; aloud.earWait = false;
     aloud.state = 'off'; aloud.session = null; aloud.key = null; aloud.saidKey = null; aloud.queue = []; aloud.last = ''; aloud.ahead = null;
     clearTimeout(aloud.hideT); aloud.hideT = null; clearTimeout(aloud.sayT); aloud.sayT = null;
     aloudLetGo();      // a say in flight is aborted: its late answer is never this page's
@@ -3131,7 +3148,7 @@
     }
     // A reply clip that fails (its fetch, or the element's error) is skipped with the rest of the reply; what was to come after
     // it still happens (aloudReplyFailed). Any other clip's failure is `fail`'s.
-    const failed = e => { if (seq !== aloud.seq) return; if (c.part === 'reply' && fail === aloudFailed) aloudReplyFailed(e, seq); else fail(e); };
+    const failed = e => { if (seq !== aloud.seq) return; if (a) aloudUnwatch(a); if (c.part === 'reply' && fail === aloudFailed) aloudReplyFailed(e, seq); else fail(e); };      // the watch goes first: aloudReplyFailed pauses the element with this seq
     let url;
     try { url = await aloudClip(c.id); }
     catch (e) { failed(e); return; }
@@ -3139,6 +3156,7 @@
     aloud.last = c.text || '';
     a.onended = () => {
       if (seq !== aloud.seq) return;
+      aloudUnwatch(a);      // the gap before the next clip, and a reply's wait for its next sentence, never count
       aloud.endAt = performance.now(); aloud.tail = String(c.text || '');      // the app's last words: a say tells its echo from the owner
       aloud.queue.shift();
       if (c.part === 'say' && aloud.key && !aloud.queue.some(q => q.part === 'say')) aloudSaid(aloud.key);
@@ -3146,6 +3164,7 @@
       aloudAhead();
     };
     a.onerror = () => failed({ detail: 'the sentence could not be played.' });
+    if (fail === aloudFailed && aloud.session) aloudWatch(a, seq);      // a session's clip only: never Settings' Play, never the unlock
     aloudDeaf(true);      // a clip is about to play: in earbud mode the microphone goes too, before play()
     if (aloud.stype) aloudSessionType('speak');
     aloud.endAt = null; aloud.tail = '';      // a clip plays: nothing has ended yet (one cut short leaves no tail to compare)
@@ -3154,6 +3173,51 @@
     try { const p = a.play(); if (p && p.catch) p.catch(err => { if (seq === aloud.seq && err && err.name === 'NotAllowedError') { if (fail === aloudFailed) aloudPause('refused'); else fail(err); } }); } catch (_) {}
     aloudBar();
     if (aloud.queue[1]) aloudClip(aloud.queue[1].id).catch(() => {});      // the next sentence while this one plays
+  }
+  // The watchdog for a clip that stops without ending (part 5's fix pass, R6): a session's clip, once it plays (`playing`),
+  // whose playback clock stands still ALOUD_EAR.stallMs, or a `pause` the page did not cause, pauses the session as Pause
+  // does, with ALOUD_MIC.stalled on the bar. The page's own pauses bump aloud.seq first, so they are not it; nor is the
+  // `pause` the spec fires just before `ended` at a clip's natural end (a.ended), one on a hidden page (the ordinary hidden
+  // pause), one after the element plays again (a stale event), or, in earbud mode, one while the page reopens or lets go of the
+  // microphone (played once, then the timer judges). Set in aloudPlayNext; taken off at a clip's end, its failure, aloudEnd,
+  // aloudUnlock and aloudSampleStop.
+  function aloudWatch(a, seq) {
+    aloud.stallReplayed = false;
+    a.onplaying = () => { if (seq === aloud.seq) aloudStallArm(a, seq, false); };
+    a.ontimeupdate = () => { if (seq === aloud.seq && aloud.stallT && a.currentTime !== aloud.stallPos) aloudStallArm(a, seq, false); };
+    a.onpause = () => {
+      if (seq !== aloud.seq || a.ended || !a.paused || aloud.state !== 'speaking' || document.hidden) return;
+      if (aloud.earbud && (aloud.reopening === aloud.micTok || aloud.letGoing)) {
+        if (!aloud.stallReplayed) { aloud.stallReplayed = true; try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {} }
+        aloudStallArm(a, seq, true);
+        return;
+      }
+      aloudStalled();
+    };
+  }
+  // The timer, from now: it acts only when this clip is still the one, the session still reads, the page is shown and the
+  // clock has not moved (moved: set again). `loose`: after the page's own pause in earbud mode a paused element counts too.
+  function aloudStallArm(a, seq, loose) {
+    clearTimeout(aloud.stallT);
+    const at = a.currentTime;
+    aloud.stallPos = at; aloud.stallLoose = !!loose;
+    aloud.stallT = setTimeout(() => {
+      aloud.stallT = null;
+      if (seq !== aloud.seq || aloud.state !== 'speaking' || a.ended || document.hidden || (a.paused && !aloud.stallLoose)) return;
+      if (a.currentTime !== at) { aloudStallArm(a, seq, false); return; }
+      aloudStalled();
+    }, ALOUD_EAR.stallMs);
+  }
+  function aloudUnwatch(a) {
+    clearTimeout(aloud.stallT); aloud.stallT = null; aloud.stallLoose = false;
+    if (a) a.onplaying = a.onpause = a.ontimeupdate = null;
+  }
+  // The voice stopped by itself: as a lost microphone is said (aloudMicGone), the sentence on the bar, then paused; never said
+  // aloud (only a quiet pause speaks), and a Claude reply is let go by the pause (`released`). Resume reads the item again.
+  function aloudStalled() {
+    aloudUnwatch(aloudAudio());
+    aloud.note = ALOUD_MIC.stalled; aloud.noteSeen = true; aloud.noteFull = null;
+    aloudPause('stalled');
   }
   // A queue played to its end: what the last answer asked for (read the front again, pause, stop), else the owner's turn.
   function aloudQueueEnd() {
@@ -3217,6 +3281,7 @@
       aloud.hideT = null;
       if (aloud.state !== 'paused' || !(aloud.mic === 'open' || aloud.mic === 'asking')) return;
       aloudMicClose(); aloud.mic = '';
+      aloudSessionType('end');      // nothing is captured now: the phone is told so (the next listen says play-and-record again)
       aloudBar();
     }, ALOUD_EAR.hiddenCloseMs);
     aloudBar();
@@ -3241,7 +3306,10 @@
     let info = null;
     try { info = aloud.info = await api('/api/aloud'); } catch (_) {}
     if (aloud.state !== 'starting' || tok !== aloud.startTok) return;
-    if (!(info && info.live && s && info.live.id === s.id) && !await aloudOpen(tok)) return;
+    if (!(info && info.live && s && info.live.id === s.id)) {
+      if (byKey) { aloudLost(info && info.live); return; }      // a key never takes a session over (M2): a Resume tap does
+      if (!await aloudOpen(tok)) return;
+    }
     aloudOpened();
   }
   // The page went to the background: paused, as before (the pause's own timer lets the microphone go after hiddenCloseMs,
@@ -3344,6 +3412,7 @@
   function aloudMicGone(tok) {
     if (tok !== aloud.micTok || aloud.mic !== 'open' || !aloudOn()) return;
     aloudMicClose(); aloud.mic = '';
+    aloudSessionType('end');
     aloud.note = ALOUD_MIC.lost; aloud.noteSeen = true; aloud.noteFull = null;
     if (ALOUD_LIVE.includes(aloud.state)) aloudPause('mic'); else aloudBar();
   }
@@ -3367,7 +3436,7 @@
   // The detector destroyed, the tracks stopped, the context closed: the browser's microphone light goes out.
   function aloudMicClose() {
     ++aloud.micTok; ++aloud.listenTok;
-    clearTimeout(aloud.earT); aloud.earT = null;
+    clearTimeout(aloud.earT); aloud.earT = null; clearTimeout(aloud.frameT); aloud.frameT = null;
     const v = aloud.vad, s = aloud.stream, c = aloud.ctx;
     aloud.vad = null; aloud.stream = null; aloud.ctx = null; aloud.micP = null; aloud.ears = false; aloud.ending = false; aloud.uttFront = null; aloud.uttAt = null;
     clearTimeout(aloud.muteT); aloud.muteT = null;
@@ -3426,7 +3495,10 @@
     aloud.reopening = null;
     aloud.stream = s;
     aloudMicWatch(s, aloud.ctx, tok);
-    if (!aloud.ears && aloud.state === 'speaking') aloudVadDo(() => { if (!aloud.ears && aloud.state === 'speaking') aloudMicLetGo(); }).catch(() => {});
+    if (!aloud.ears && aloud.state === 'speaking') {      // the capture started under a clip: a pause of the element until it is let go is the page's own (aloudWatch)
+      aloud.letGoing = true;
+      aloudVadDo(() => { aloud.letGoing = false; if (!aloud.ears && aloud.state === 'speaking') aloudMicLetGo(); }).catch(() => { aloud.letGoing = false; });
+    }
     return s;
   }
   // Earbud mode, a clip about to play: the stream's tracks stopped (the phone then lets an earbud press through, and plays at
@@ -3445,6 +3517,7 @@
   function aloudMicAgain() {
     if (!aloudOn()) return;
     aloudMicClose(); aloud.mic = '';
+    aloudSessionType('end');
     aloud.note = ALOUD_MIC.again; aloud.noteSeen = true; aloud.noteFull = null;
     if (ALOUD_LIVE.includes(aloud.state)) aloudPause('mic'); else aloudBar();
   }
@@ -3472,12 +3545,17 @@
   // microphone let go after the pause's minute would need asking outside a tap: then nothing, and Resume is a tap); while
   // listening nothing. Next is Review's ] key, so aloudPress and Review's key handler run as for the key; Previous reads the
   // item again, as Read again. Nothing off Review, under a task page, or with no session (a stale handler included).
+  // A key acts only where a real key would (part 5's fix pass, M1): never with the New task sheet open, a box holding the
+  // focus or the sign-in screen up (Review's key handler's own conditions; the page never counts a press it does not send),
+  // and never on a hidden page (M2, Ruling 9: a pocket's or a lock screen's event is not a press).
   function aloudMediaAction(action) {
-    if (!aloud.keys || !aloud.session || ui.tab !== 'review' || ui.page !== null) return;
+    if (!aloud.keys || !aloud.session || ui.tab !== 'review' || ui.page !== null || ui.sheet || document.hidden) return;
+    const f = document.activeElement, so = document.getElementById('signedout');
+    if ((f && typeof f.matches === 'function' && f.matches('input, select, textarea, [contenteditable]')) || (so && !so.hidden)) return;
     const st = aloud.state;
     if (st === 'off' || st === 'starting') return;
     if (action === 'nexttrack') { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true })); return; }
-    if (action === 'previoustrack') { if (st === 'waiting' || st === 'listening' || st === 'asking' || (st === 'speaking' && !aloud.claude)) aloudReadFront(); return; }
+    if (action === 'previoustrack') { if (!aloud.hold && (st === 'waiting' || st === 'listening' || st === 'asking' || (st === 'speaking' && !aloud.claude))) aloudReadFront(); return; }
     if (st === 'speaking') { if (aloud.claude) aloudLetReplyGo(false); else aloudCut(); return; }
     if (st === 'paused' && !(aloud.info && aloud.info.listen && aloud.mic === '')) aloudResume(true);
   }
@@ -3513,6 +3591,7 @@
     if (aloud.note) aloud.noteSeen = true;
     if (aloud.mic !== 'open' || !aloud.vad) { aloud.state = 'waiting'; aloudIdle(); aloudBar(); return; }
     aloud.state = aloud.question && aloud.question.kind !== 'day' ? 'asking' : 'listening';      // "Which day?" is answered by a day
+    if (aloud.earbud && !aloud.ears) aloud.earWait = true;      // earbud mode: Your turn until the microphone is open again (aloudEars)
     aloudIdle(); aloudBar();
     clearTimeout(aloud.earT);
     const tok = ++aloud.listenTok;
@@ -3526,13 +3605,20 @@
     aloudCtxWake();
     if (aloud.stype) aloudSessionType('listen');
     aloud.ears = true;
-    aloudVadDo(() => v.start()).catch(() => { if (aloud.vad === v) aloudMicFail('failed'); });
+    const tok = aloud.listenTok, mic = aloud.micTok;
+    aloudVadDo(() => v.start()).then(() => {
+      if (!aloud.earbud || tok !== aloud.listenTok || mic !== aloud.micTok || !aloud.ears) return;
+      aloud.earWait = false; aloudBar();      // the microphone is open again: Listening… now (M4)
+      // No frame within noFramesMs of the start: the stream was asked for again but nothing reaches the detector (M6).
+      clearTimeout(aloud.frameT);
+      aloud.frameT = setTimeout(() => { aloud.frameT = null; if (mic === aloud.micTok && aloud.ears && aloud.vad === v) aloudMicAgain(); }, ALOUD_EAR.noFramesMs);
+    }, () => { if (aloud.vad === v) aloudMicFail('failed'); });
   }
   // The detector paused, nothing submitted: speaking, a turn on its way, paused, the typed box focused (aloudTypeFocus).
   // `play`: a clip is about to play (aloudPlayNext), where earbud mode lets the microphone go (aloudMicLetGo); never while
   // hearing or thinking, where the half-duplex above already holds.
   function aloudDeaf(play) {
-    clearTimeout(aloud.earT); aloud.earT = null; ++aloud.listenTok;
+    clearTimeout(aloud.earT); aloud.earT = null; ++aloud.listenTok; clearTimeout(aloud.frameT); aloud.frameT = null;
     if (aloud.uttFront && !aloud.ending) aloud.discard = true;
     aloud.speech = aloud.quiet = aloud.frames = 0;
     if (aloud.ears) {
@@ -3552,6 +3638,7 @@
   // (under shortSpeechMs of speech) ends after shortEndMs of quiet, not the detector's longer pause; nothing runs past
   // maxUtteranceMs (with the pad before it).
   function aloudFrame(p) {
+    if (aloud.frameT) { clearTimeout(aloud.frameT); aloud.frameT = null; }      // a frame came: the detector is fed (M6)
     if (!aloud.ears || aloud.ending) return;
     const x = p && typeof p.isSpeech === 'number' ? p.isSpeech : 0;
     if (x >= ALOUD_EAR.positiveSpeechThreshold) { aloud.speech++; aloud.quiet = 0; }
@@ -3991,7 +4078,8 @@
     return (phone ? [heard, status] : [status, heard]).filter(Boolean).join(' · ');
   }
   // The state as the bar shows it: listening with the typed box focused is the owner's turn (the detector is paused then).
-  function aloudShown() { return aloud.state === 'listening' && aloudTyping() ? 'waiting' : aloud.state; }
+  // In earbud mode also until the detector's start has resolved: the microphone is asked for again then (M4).
+  function aloudShown() { return aloud.state === 'listening' && (aloudTyping() || aloud.earWait) ? 'waiting' : aloud.state; }
   // Drawn into #aloud-row when its markup changed (the typed row under it is never redrawn: only shown or hidden, its text put
   // back from draft should anything have rebuilt it); hidden off Review, under a task page, and when nothing is to be said.
   function aloudBar() {
@@ -4000,7 +4088,7 @@
     const html = ui.tab === 'review' && ui.page === null ? aloudBarHtml() : '';
     if (row.aloudHtml !== html) { row.innerHTML = html; row.aloudHtml = html; }
     el.hidden = !html;
-    el.className = 'aloud ' + (aloud.state === 'off' ? 'st-lost' : 'st-' + aloudShown());
+    el.className = 'aloud ' + (aloud.state === 'off' ? 'st-lost' : 'st-' + aloudShown()) + (aloud.claude && aloud.state !== 'off' ? ' claude' : '');      // claude: the reply's row keeps its height (P5)
     const form = document.getElementById('aloud-typed'), box = document.getElementById('aloud-type');
     if (form && form.hidden !== !aloud.typeOpen) form.hidden = !aloud.typeOpen;
     const hint = document.getElementById('aloud-hint'), wait = !!(aloud.typeOpen && aloud.waitHint);
@@ -4105,7 +4193,7 @@
   function aloudSampleStop() {
     if (aloudOn() || aloud.sampleSeq !== aloud.seq) return;
     ++aloud.seq;
-    const a = aloudAudio(); if (a) { a.onended = a.onerror = null; a.pause(); }
+    const a = aloudAudio(); if (a) { a.onended = a.onerror = null; aloudUnwatch(a); a.pause(); }
     aloud.queue = [];
   }
   // Above the card: Back, where the review stands, the list, Next. On a phone Back and Next are in the bar at the bottom.
@@ -4113,7 +4201,7 @@
     const c = v.counts || {};
     const where = rp.said ? `<b>${esc(rp.said)}</b>` : `${c.position ? `${c.position} of ${c.items}` : `${c.items} item${c.items === 1 ? '' : 's'}`} · ${c.left} left undecided${staged.size ? ` · ${staged.size} staged` : ''}${c.left ? ` · ~${Math.max(1, c.minutes_left || 1)} min` : ''}`;
     return `${spokenLineHtml(v)}<div class="rvtop"><button class="btn small rvb" data-opt="back" title="Back: the item before this one (← or [)">‹ Back</button><span class="rvpos">${where}</span>${aloudStartHtml()}`
-      + `<button class="btn small" data-opt="list" aria-expanded="${!!ui.rvList}">List ${ui.rvList ? '▴' : '▾'}</button><button class="btn small rvn" data-opt="next" title="Next: leave this one undecided; it comes round again (→ or ])">Next ›</button></div>${ui.rvList ? listHtml(v) : ''}`;
+      + `<button class="btn small" data-opt="list" aria-expanded="${!!ui.rvList}">List ${ui.rvList ? '▴' : '▾'}</button><button class="btn small rvn" data-opt="next" title="Next: leave this one undecided; it comes round again (→ or ])">Next ›</button></div>${aloudDeniedHtml()}${ui.rvList ? listHtml(v) : ''}`;
   }
   // The phone's row of moves, above the decisions in the bar at the bottom.
   function rvnavHtml(v) {

@@ -1255,6 +1255,8 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--fg); }
 .review .rvtop .aloud-go { border-color: var(--accent); color: var(--accent); white-space: nowrap; }
 .review .rvtop .aloud-slot { visibility: hidden; pointer-events: none; }      /* the start button's place while reading: nothing below moves */
+.review .aloud-denied { margin: -4px 0 10px; }      /* under the start button's line: this device refused the microphone */
+.review .aloud-denied:empty { display: none; }
 @keyframes aloud-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .aloud.st-speaking .adot, .aloud.st-listening .adot, .aloud.st-hearing .adot, .aloud.st-asking .adot, .aloud.st-thinking .adot { animation: none; } }
 .pmsg .chip.aloud-via { margin-left: 6px; font-size: 11px; vertical-align: 1px; }      /* an exchange of Review aloud, on the card's conversation */
@@ -1270,10 +1272,12 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   .aloud .aask { order: 2; flex-direction: column; align-items: stretch; gap: 6px; padding-bottom: 8px; }
   .aloud .ayn button { flex: 1; min-height: 44px; }
   .aloud .ayes, .aloud .ano { min-height: 44px; min-width: 64px; }      /* part 5, task 8: a thumb's target each */
-  .aloud .aq { -webkit-line-clamp: 2; }      /* two lines at most above Yes and No: the voice says it whole, the title holds it */
+  .aloud .aq { -webkit-line-clamp: 3; }      /* three lines at most above Yes and No: the voice says it whole, the title holds it */
   /* While Claude works on a sentence the line under the state says what was heard and the tool at work: beside four 44 px
-     buttons it showed "Heard “…" and never the tool (part 5, task 8, seen at 390 px). Two lines at most, its own row. */
-  .aloud.st-thinking .atext { order: 1; flex: 1 0 100%; white-space: normal; padding-bottom: 6px;
+     buttons it showed "Heard “…" and never the tool (part 5, task 8, seen at 390 px). Two lines at most, its own row.
+     The row stays two lines high from the reply's start to its end (`claude`, app.js aloudBar), so the card does not move when
+     the first sentence starts; the bar changes height only when the reply begins and when it ends (part 5's fix pass, P5). */
+  .aloud.st-thinking .atext, .aloud.claude .atext { order: 1; flex: 1 0 100%; white-space: normal; padding-bottom: 6px; line-height: 1.45; min-height: calc(2.9em + 6px);
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .aloud #aloud-type { min-height: 44px; }
   body.page-on .aloud { display: none; }

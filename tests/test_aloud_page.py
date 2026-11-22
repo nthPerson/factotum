@@ -56,9 +56,15 @@ const fetch = async (path, opts) => {
   return { ok: true, status: 200, type: 'basic', headers: { get: () => '' }, blob: async () => id };
 };
 const URL = { createObjectURL: b => 'blob:' + b, revokeObjectURL: u => revoked.push(u) };
-const audio = { src: '', paused: true, plays: [], pauses: 0, onended: null, onerror: null,
-  play() { this.paused = false; this.plays.push(this.src); ops.push('play'); return Promise.resolve(); },
-  pause() { this.paused = true; this.pauses++; } };
+// The element's own events are opt-in (`audioEvents`, part 5's fix pass, R6): with it play() fires `playing` and pause() of a
+// playing element fires `pause`, each a task later, as a browser queues them; clipEnd() ends a clip as the spec does (paused,
+// `pause`, then `ended`) and advance() moves the playback clock with a `timeupdate`. Off, nothing fires by itself (as before).
+let audioEvents = false;
+const audio = { src: '', paused: true, ended: false, currentTime: 0, plays: [], pauses: 0, onended: null, onerror: null, onplaying: null, onpause: null, ontimeupdate: null,
+  play() { this.paused = false; this.ended = false; this.plays.push(this.src); ops.push('play'); if (audioEvents) setImmediate(() => { if (this.onplaying) this.onplaying(); }); return Promise.resolve(); },
+  pause() { const was = this.paused; this.paused = true; this.pauses++; if (audioEvents && !was) setImmediate(() => { if (this.onpause) this.onpause(); }); } };
+const clipEnd = () => { audio.currentTime += 1; audio.paused = true; audio.ended = true; if (audio.onpause) audio.onpause(); if (audio.onended) audio.onended(); };
+const advance = () => { audio.currentTime += 0.25; if (audio.ontimeupdate) audio.ontimeupdate(); };
 const bar = { innerHTML: '', hidden: true, className: '' };
 // The microphone, the audio context, the detector's script and the detector itself, faked: each records what it was asked.
 const window = {};
@@ -79,8 +85,9 @@ navigator.mediaSession = { handlers: {}, meta: null, pbs: 'none',
   get playbackState() { return this.pbs; }, set playbackState(v) { msState.push(['state', v]); this.pbs = v; } };
 navigator.audioSession = { t: 'auto', get type() { return this.t; }, set type(v) { asWrites.push(v); ops.push('type:' + v); this.t = v; } };
 class MediaMetadata { constructor(o) { Object.assign(this, o || {}); } }
-class KeyboardEvent { constructor(type, o) { Object.assign(this, { type, ctrlKey: false, metaKey: false, altKey: false }, o || {}); } }
+class KeyboardEvent { constructor(type, o) { Object.assign(this, { type, ctrlKey: false, metaKey: false, altKey: false }, o || {}); } preventDefault() {} }
 const keydowns = [];      // keys dispatched on the body: the capture listener (aloudPress, on Review) runs on each, as app.js wires it
+let reviewKeys = null;      // Review's bubbling key handler (app.js), when a test cuts it out: it runs after the capture listener
 class AudioContext { constructor() { this.state = 'running'; ctxs.push(this); } close() { this.state = 'closed'; return Promise.resolve(); } resume() { this.state = 'running'; return Promise.resolve(); } }
 // The fake detector: start / pause / destroy recorded; a pause with `pending` audio submits it (submitUserSpeechOnPause).
 const fakeVad = { MicVAD: { new: async o => {
@@ -97,7 +104,7 @@ const typedBox = { id: 'aloud-type', value: '', focus() { document.activeElement
 const draft = { aloudType: '' };
 const document = { hidden: false, activeElement: null, getElementById: id => id === 'aloud-audio' ? audio : id === 'aloud' || id === 'aloud-row' ? bar : id === 'aloud-typed' ? typedForm : id === 'aloud-type' ? typedBox : null,
   body: { classList: { toggle() {} }, closest: () => null, matches: () => false,
-    dispatchEvent(e) { e.target = document.body; keydowns.push(e.key); if (ui.tab === 'review') aloudPress(e); return true; } },
+    dispatchEvent(e) { e.target = document.body; keydowns.push(e.key); if (ui.tab === 'review') aloudPress(e); if (reviewKeys) reviewKeys(e); return true; } },
   createElement: tag => ({ tag, remove() {} }),
   head: { appendChild(el) { scripts.push(el.src); setImmediate(() => { if (scriptFail) el.onerror(); else { window.vad = fakeVad; el.onload(); } }); } } };
 // The page's own functions an answer of POST /api/aloud/say is drawn through (app.js), recorded.
@@ -2721,7 +2728,9 @@ BEFORE_PLAYS = [SILENT, "blob:1a", "blob:1b", "blob:1c", "blob:r1", "blob:2a", "
 # The detector's own start / resume as MicVAD does them (detector.md §4): the first start takes getStream, every later one
 # resumeStream, and a stream that cannot be had fails the start.
 REAL_START = """
-vadStart = async v => { v.starts = (v.starts || 0) + 1; await (v.starts === 1 ? vadOpts.getStream() : vadOpts.resumeStream()); v.listening = true; };
+// The detector processes frames once started (one is enough for the page's check after an earbud reopen); `vadFrames = false`: none come.
+let vadFrames = true;
+vadStart = async v => { v.starts = (v.starts || 0) + 1; await (v.starts === 1 ? vadOpts.getStream() : vadOpts.resumeStream()); v.listening = true; if (vadFrames) setImmediate(() => vadOpts.onFrameProcessed({ isSpeech: 0 })); };
 const atPlay = []; const realPlay = audio.play; audio.play = function () { atPlay.push(liveTracks()); return realPlay.call(this); };
 """
 
@@ -2732,14 +2741,25 @@ def test_both_switches_off_change_nothing(stored):
     exactly the calls it made before task 6: one getUserMedia, no Media Session handler or state, no Audio Session type."""
     setup = {"absent": "", "zero": "lsStore['factotum.aloud.earbud'] = '0'; lsStore['factotum.aloud.sessiontype'] = 'true';",
              "throws": "lsThrow = true;"}[stored]
-    r = _run(LISTEN + DRAWS + REAL_START + setup + WHOLE_SESSION + """
+    # Part 5's fix pass (R6): the element fires its own events here (`playing` after play(), `pause` after the page's own
+    # pause() of a playing clip) and the watchdog's bound is short, so the always-on watchdog is armed on every clip of this
+    # session. It adds no call to the trace: it sets three handlers on the element and one timer, and acts only on a clip that
+    # stands still or pauses by itself, which never happens here.
+    watch = """
+audioEvents = true; ALOUD_EAR.stallMs = 300;
+const armedAt = []; const playW = audio.play; audio.play = function () { const r = playW.call(this); setImmediate(() => setImmediate(() => armedAt.push(aloud.stallT !== null))); return r; };
+"""
+    r = _run(LISTEN + DRAWS + REAL_START + setup + watch + WHOLE_SESSION + """
 console.log(JSON.stringify({ ops, gum: gumCalls, plays: audio.plays, live: liveTracks(), ms: msCalls, msState, as: asWrites, listened, paused, resumed,
-  end: aloud.state, keep: vadOpts.resumeStream !== aloudStreamNow && vadOpts.getStream !== aloudStreamNow, atPlay: atPlay.filter(n => n === 0).length }));""")
+  end: aloud.state, keep: vadOpts.resumeStream !== aloudStreamNow && vadOpts.getStream !== aloudStreamNow, atPlay: atPlay.filter(n => n === 0).length,
+  armed: armedAt.filter(Boolean).length, stallT: aloud.stallT, note: aloud.note, handlers: [audio.onplaying, audio.onpause, audio.ontimeupdate] }));""")
     assert r["ops"] == BEFORE_OPS and r["plays"] == BEFORE_PLAYS
     assert r["gum"] == 1 and r["ms"] == [] and r["msState"] == [] and r["as"] == []
     assert (r["listened"], r["paused"], r["resumed"], r["end"], r["live"]) == ("listening", "paused", "listening", "off", 0)
     assert r["keep"] is True      # the detector keeps the one stream: getStream / resumeStream as before
     assert r["atPlay"] == 1       # only the silent unlock plays before the microphone is open; every clip plays with it open
+    # The watchdog: armed while the session's clips played (never for the two silent unlocks), inert, and gone at the end.
+    assert r["armed"] >= 9 and r["stallT"] is None and r["note"] == "" and r["handlers"] == [None, None, None]
 
 
 def test_earbud_lets_the_microphone_go_while_speaking():
@@ -2837,15 +2857,34 @@ console.log(JSON.stringify(out));""")
     assert re.search(r"const ALOUD_DEVICE = \{ earbud: 'factotum\.aloud\.earbud', session: 'factotum\.aloud\.sessiontype' \};", JS)
 
 
+def _review_keys():
+    """Review's own bubbling key handler, cut out of app.js (the document's keydown listener after Settings' saver)."""
+    start = JS.index("  document.addEventListener('keydown', e => {\n    if (!document.getElementById('signedout').hidden) return;")
+    body = JS[JS.index("{", JS.index("e => ", start)):JS.index("\n  });", start) + 4]
+    return "reviewKeys = e => " + body.rstrip(");") + ";\n"
+
+
+# Review's key handler as it runs in the page: its stubs record the option and move the pass (DRAWS' passAnswer draws it).
+REVIEW_KEYS = """
+const signedEl = { hidden: true };
+const gidK = document.getElementById; document.getElementById = id => id === 'signedout' ? signedEl : gidK(id);
+const runs = [], LIST_TABS = ['today', 'timeline', 'projects', 'search'];
+let nextKey = 't:3';
+const reviewCurrent = () => ({ state: 'item', kind: 'task', entry: { settled: false } });
+const reviewRun = o => { runs.push(o); if (o === 'next') passAnswer(item(nextKey)); };
+const openNew = () => runs.push('new'), openFind = () => runs.push('find'), closeSheet = () => runs.push('closeSheet');
+"""
+
+
 def test_media_keys():
-    r = _run(LISTEN + DRAWS + REAL_START + """
+    r = _run(LISTEN + DRAWS + REAL_START + REVIEW_KEYS + """
 lsStore['factotum.aloud.earbud'] = '1';
 const h = navigator.mediaSession.handlers;
 await listening('t:1');
 const out = { set: msCalls.slice(), meta: navigator.mediaSession.metadata && [navigator.mediaSession.metadata.title, navigator.mediaSession.metadata.artist], pbs: navigator.mediaSession.playbackState };
 // Listening: play / pause do nothing (the microphone is open: on the phone no press arrives then anyway).
-const p0 = audio.pauses; h.pause(); h.play(); await settle();
-out.listening = { state: aloud.state, paused: audio.pauses - p0, speaks: speaks().length };
+const p0 = audio.pauses, s0 = speaks().length; h.pause(); h.play(); await settle();
+out.listening = { state: aloud.state, paused: audio.pauses - p0, speaks: speaks().length - s0 };
 // Speaking: pause stops the voice, the item counts as read (its own clip was heard), then listening.
 rp.view = item('t:2'); rp.drawn = 't:2';
 aloudSpeak('t:2'); await settle();
@@ -2856,9 +2895,20 @@ out.cut = { state: aloud.state, saidT2: said().length - saidBefore, saidKey: sai
 await sleep(ALOUD_EAR.echoTailMs + 40);
 out.afterCut = aloud.state;
 // nexttrack: Review's ] key, dispatched so that the capture listener (aloudPress) and Review's key handler see it as the key.
+// Part 5's fix pass (P2): Review's own handler runs after the capture listener, so Next reaches reviewRun and the pass moves.
+""" + _review_keys() + """
 aloud.question = { seq: 1, ask: 'Keep it?' };
 h.nexttrack(); await settle();
-out.next = { keys: keydowns.slice(), question: aloud.question };
+out.next = { keys: keydowns.slice(), question: aloud.question, runs: runs.slice(), drawn: rp.drawn, read: spoke('t:3') };
+// M1: where a real ] would do nothing (the New task sheet open, a box with the focus, the sign-in screen), the key does
+// nothing either: nothing is dispatched, so nothing is counted, and a question or a Claude reply stays.
+const k1 = keydowns.length;
+aloud.question = { seq: 2, ask: 'Keep it?' };
+ui.sheet = 'new'; h.nexttrack(); h.pause(); await settle(); ui.sheet = null;
+document.activeElement = { id: 'cmd', matches: sel => sel.split(',').map(x => x.trim()).includes('textarea') }; h.nexttrack(); await settle(); document.activeElement = null;
+signedEl.hidden = false; h.nexttrack(); await settle(); signedEl.hidden = true;
+out.inert = { keys: keydowns.length - k1, question: aloud.question, runs: runs.length };
+reviewKeys = null; rp.view = item('t:2'); rp.drawn = 't:2';
 // nexttrack while speaking: the key stops the voice as the key does.
 aloudSpeak('t:2'); await settle();
 h.nexttrack(); await settle();
@@ -2879,9 +2929,10 @@ ui.tab = 'search'; h.pause(); h.nexttrack(); await settle();
 out.offReview = { state: aloud.state, keys: keydowns.length };
 ui.tab = 'review'; ui.page = 5; h.pause(); await settle();
 out.page = aloud.state; ui.page = null;
-// Paused: play resumes.
+// Paused: play resumes (the server's live session is this page's: a key never takes one over, M2).
 aloudPause('pause'); await settle();
 const starts = calls.filter(c => c.path === '/api/aloud').length;
+answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 7 } } : routes(path, body);
 h.play(); await settle();
 out.resume = { asked: calls.filter(c => c.path === '/api/aloud').length - starts, state: aloud.state };
 // The end: every handler set back to null; a handler kept from before does nothing.
@@ -2895,11 +2946,12 @@ console.log(JSON.stringify(out));""")
     acts = ["play", "pause", "stop", "nexttrack", "previoustrack"]
     assert r["set"] == [[a, "fn"] for a in acts]
     assert r["meta"] == ["Review aloud", "Factotum"] and r["pbs"] == "paused"
-    assert r["listening"] == {"state": "listening", "paused": 0, "speaks": r["listening"]["speaks"]}
+    assert r["listening"] == {"state": "listening", "paused": 0, "speaks": 0}
     assert r["speakingPbs"] == "playing"
     assert r["cut"] == {"state": "listening", "saidT2": 1, "saidKey": "t:2", "audioPaused": True, "pbs": "paused"}
     assert r["afterCut"] == "listening"
-    assert r["next"] == {"keys": ["]"], "question": None}      # a counted press: the question goes, as for the key
+    assert r["next"] == {"keys": ["]"], "question": None, "runs": ["next"], "drawn": "t:3", "read": 1}      # a counted press: the question goes, the pass moves
+    assert r["inert"] == {"keys": 0, "question": {"seq": 2, "ask": "Keep it?"}, "runs": 1}
     assert r["nextSpeaking"] == {"keys": 2, "state": "listening"}
     assert r["prev"]["again"] == 1 and r["prev"]["state"] == "speaking"
     assert r["claude"] == {"claude": None, "released": 5, "turn": 0}
@@ -3036,7 +3088,8 @@ console.log(JSON.stringify(out));""")
 PERM = """
 const permEl = { textContent: '', className: '' }, startEl = { title: '' }, listenBox = { checked: true };      // Settings' Listen for answers, ticked
 const gid0 = document.getElementById;
-document.getElementById = id => id === 'aloud-perm' ? permEl : id === 'aloud-start' ? startEl : id === 's-review.aloud.listen' ? listenBox : gid0(id);
+let listenShown = true;      // Settings' checkbox is in the DOM (on Review it is not: then GET /api/aloud's listen counts)
+document.getElementById = id => id === 'aloud-perm' ? permEl : id === 'aloud-start' ? startEl : id === 's-review.aloud.listen' ? (listenShown ? listenBox : null) : gid0(id);
 let permState = 'granted', permThrow = null, permQueries = 0;
 const statuses = [];
 navigator.permissions = { query: async d => {
@@ -3079,8 +3132,8 @@ out.weird = aloud.perm;
 const p = navigator.permissions; delete navigator.permissions; await aloudPermission();
 out.none = aloud.perm; navigator.permissions = p;
 // Listening off: the start button's title says nothing of the microphone (it is never asked for).
-permState = 'prompt'; await aloudPermission(); aloud.info = { ready: true, listen: false };
-out.listenOff = aloudStartHtml();
+permState = 'prompt'; await aloudPermission(); aloud.info = { ready: true, listen: false }; listenShown = false;
+out.listenOff = aloudStartHtml(); listenShown = true;
 // GET /api/aloud asks it; the start tap never does before getUserMedia.
 const q0 = permQueries; answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: true } : routes(path, body);
 await aloudInfo(); await settle();
@@ -3128,7 +3181,7 @@ def _rules(block):
 
 def test_phone_rules():
     """Part 5, task 8: at phone width Yes and No are at least 44 px high and 64 px wide, every button of the bar 44 px high,
-    the question at most two lines (its whole text in the title, and the voice says it), nothing of the bar at the bottom of
+    the question at most three lines (R5; its whole text in the title, and the voice says it), nothing of the bar at the bottom of
     the screen, and the sticky bar counts the safe area at the top once (the header's height, then the inset)."""
     css = (WEB / "app.css").read_text(encoding="utf-8")
     rules = _rules(_phone_aloud_block(css))
@@ -3140,7 +3193,7 @@ def test_phone_rules():
     assert "min-height: 44px" in yn and "min-width: 64px" in yn
     ab = body_of(".aloud .ab")
     assert "height: 44px" in ab and "width: 44px" in ab
-    assert "-webkit-line-clamp: 2" in body_of(".aloud .aq")
+    assert "-webkit-line-clamp: 3" in body_of(".aloud .aq")
     # While Claude works: what was heard and the tool at work on a row of their own, two lines at most (at 390 px, beside four
     # 44 px buttons, the line showed 'Heard “…' and never the tool).
     th = body_of(".aloud.st-thinking .atext")
@@ -3157,7 +3210,352 @@ def test_settings_links_the_field_checklist():
     r = _run("console.log(JSON.stringify({ h: aloudFieldHtml() }));")
     assert '<a id="aloud-field-link" href="/static/aloud-field.html">What to try on the phone</a>' in r["h"]
     assert "data-key" not in r["h"] and 'id="s-' not in r["h"]
-    # drawn in Settings → Review beside the device switches, and the file is not a stamped page asset
-    assert "${aloudDeviceHtml()}\n      ${aloudFieldHtml()}" in JS
+    # drawn in Settings → Review right after the device switches, and the file is not a stamped page asset
+    s = _fn("renderSettings")
+    assert re.search(r"\$\{aloudDeviceHtml\(\)\}\s*\$\{aloudFieldHtml\(\)\}", s)
     from factotum import api
     assert "aloud-field.html" not in api.STAMPED
+
+
+# ---------- Part 5's fix pass, the page half (2026-11-21) ----------
+# R6: a watchdog for a clip that stops without ending. While a clip of the session plays, a playback clock that stands still
+# ALOUD_EAR.stallMs, or a `pause` the page did not cause, pauses the session as Pause does, with one sentence on the bar.
+
+STALL_SAID = "The voice stopped: tap Resume to go on."
+STALL = """
+audioEvents = true; ALOUD_EAR.stallMs = 120;
+const stallNote = () => aloud.note === 'The voice stopped: tap Resume to go on.';
+const watched = () => ({ t: aloud.stallT !== null, h: [audio.onplaying, audio.onpause, audio.ontimeupdate].map(f => typeof f) });
+"""
+
+
+def test_a_clip_whose_clock_stands_still_pauses_once_with_the_sentence():
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+const out = { armed: aloud.stallT !== null, playing: aloud.state };
+const s0 = speaks().length, p0 = audio.pauses;
+await sleep(300);
+out.stalled = { state: aloud.state, note: stallNote(), bar: aloudBarHtml(), speaks: speaks().length - s0, pauses: audio.pauses - p0, timer: aloud.stallT };
+await sleep(300);
+out.later = { state: aloud.state, speaks: speaks().length - s0, pauses: audio.pauses - p0 };
+// Resume is the ordinary one: the item read from its start, the sentence gone.
+answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: false, live: { id: 7 } } : routes(path, body);
+await aloudResume(); await settle();
+out.resumed = { state: aloud.state, key: speaks().slice(-1)[0].body.key, note: aloud.note, armed: aloud.stallT !== null };
+console.log(JSON.stringify(out));""")
+    assert r["armed"] is True and r["playing"] == "speaking"
+    s = r["stalled"]
+    assert s["state"] == "paused" and s["note"] is True and STALL_SAID in s["bar"] and "Resume" in s["bar"]
+    assert s["speaks"] == 0 and s["pauses"] == 1 and s["timer"] is None      # nothing said aloud: only an idle pause speaks
+    assert r["later"] == {"state": "paused", "speaks": 0, "pauses": 1}      # once
+    assert r["resumed"] == {"state": "speaking", "key": "t:1", "note": "", "armed": True}
+
+
+def test_a_pause_the_page_did_not_cause_pauses_with_the_sentence():
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+audio.paused = true; audio.onpause(); await settle();
+console.log(JSON.stringify({ state: aloud.state, note: stallNote(), bar: aloudBarHtml() }));""")
+    assert r["state"] == "paused" and r["note"] is True and STALL_SAID in r["bar"]
+
+
+def test_a_natural_end_progress_and_the_gaps_between_clips_never_count():
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+const out = {};
+// Progress: the clock moves, the timer is set again each time; well past stallMs in all.
+for (let i = 0; i < 8; i++) { await sleep(50); advance(); }
+out.progress = aloud.state;
+// The natural end: `pause` (with ended) then `ended`; disarmed before the next clip is fetched.
+clipEnd();
+out.gap = aloud.stallT;
+await settle();
+out.next = { state: aloud.state, armed: aloud.stallT !== null, plays: audio.plays.length };
+clipEnd(); await settle(); clipEnd(); await settle();
+out.end = { state: aloud.state, timer: aloud.stallT };
+await sleep(300);
+out.after = { state: aloud.state, note: aloud.note };
+console.log(JSON.stringify(out));""")
+    assert r["progress"] == "speaking"
+    assert r["gap"] is None and r["next"] == {"state": "speaking", "armed": True, "plays": 2}
+    assert r["end"] == {"state": "waiting", "timer": None}
+    assert r["after"] == {"state": "waiting", "note": ""}
+
+
+@pytest.mark.parametrize("how", ["pause", "press", "again", "hidden", "hidden-clock", "stop"])
+def test_the_pages_own_pauses_and_a_hidden_page_are_not_a_stall(how):
+    act = {"pause": "aloudPause('pause');",
+           "press": "aloudPress({ type: 'pointerdown', target: node(['button', '.card']) });",
+           "again": "aloudReadFront();",
+           "hidden": "document.hidden = true; audio.paused = true; audio.onpause();",
+           "hidden-clock": "document.hidden = true;",      # hidden with the clock standing: the timer leaves it to the hidden pause
+           "stop": "await aloudStop('stopped');"}[how]
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+""" + act + """
+await settle();
+for (let i = 0; i < 6; i++) { await sleep(50); if (!document.hidden) advance(); }      // a reading begun again plays on; hidden, the clock stands
+console.log(JSON.stringify({ state: aloud.state, note: stallNote(), pauses: audio.pauses }));""")
+    assert r["note"] is False, how
+    want = {"pause": "paused", "press": "waiting", "again": "speaking", "hidden": "speaking", "hidden-clock": "speaking", "stop": "off"}[how]
+    assert r["state"] == want, how      # hidden: the page's own hidden pause (visibilitychange) is not the watchdog's
+
+
+def test_a_reply_waiting_for_its_next_sentence_never_counts():
+    r = _run(DEFER + LISTEN + CLAUDE + STALL + """
+await listening('t:1');
+sayAnswer = handed;
+await utter();
+await reply(0, R({ sentences: [S('r1', 'Let me look.')] }));
+const out = { speaking: aloud.state, armed: aloud.stallT !== null };
+clipEnd(); await settle();
+out.idle = { idle: aloud.claude && aloud.claude.idle, timer: aloud.stallT };
+await sleep(300);
+out.after = { state: aloud.state, note: aloud.note, claude: !!aloud.claude };
+console.log(JSON.stringify(out));""")
+    assert r["speaking"] == "speaking" and r["armed"] is True
+    assert r["idle"] == {"idle": True, "timer": None}
+    assert r["after"] == {"state": "speaking", "note": "", "claude": True}
+
+
+def test_a_failed_reply_clip_pausing_the_element_with_the_same_seq_is_not_a_stall():
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloud.lead = [{ id: 'r9', part: 'reply', text: 'Kept.' }];
+aloudFront('t:1'); await settle();
+const playing = audio.plays.slice(-1)[0];
+audio.onerror(); await settle(); await settle();
+const out = { playing, then: audio.plays.slice(-1)[0], state: aloud.state, note: aloud.note, armed: aloud.stallT !== null };
+console.log(JSON.stringify(out));""")
+    assert r["playing"] == "blob:r9" and r["then"] == "blob:1a"
+    assert r["state"] == "speaking" and r["armed"] is True and r["note"].startswith("Could not play the reply")
+
+
+def test_earbud_a_pause_while_the_microphone_reopens_is_the_pages_own():
+    r = _run(LISTEN + STALL + """
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+aloud.earbud = true; aloud.reopening = aloud.micTok;
+const n = audio.plays.length;
+audio.paused = true; audio.onpause(); await settle();
+const out = { replayed: audio.plays.length - n, state: aloud.state, note: aloud.note };
+await sleep(300);      // the replay played but the clock never moved: the stall timer judges
+out.judged = { state: aloud.state, note: stallNote() };
+console.log(JSON.stringify(out));""")
+    assert r["replayed"] == 1 and r["state"] == "speaking" and r["note"] == ""
+    assert r["judged"] == {"state": "paused", "note": True}
+
+
+def test_settings_play_and_the_unlock_are_never_watched_and_the_end_clears_it():
+    r = _run(LISTEN + STALL + """
+answer = (path, body) => path === '/api/aloud/sample' ? { clips: [{ id: 's1', part: 'sample', text: 'This is how.' }] } : routes(path, body);
+const out = {};
+await aloudSample('af_heart'); await settle();
+out.sample = watched();
+await sleep(300);
+out.sampleMsg = aloud.sampleMsg;
+live(); rp.view = item('t:1'); rp.drawn = 't:1';
+aloudFront('t:1'); await settle();
+out.session = watched();
+aloudEnd();
+out.ended = watched();
+live(); aloudFront('t:1'); await settle();
+aloudUnlock();
+out.unlocked = watched();
+aloudEnd();
+aloudSample('af_heart'); await settle();
+aloudSampleStop();
+out.stopped = watched();
+console.log(JSON.stringify(out));""")
+    none = {"t": False, "h": ["object", "object", "object"]}
+    assert r["sample"] == none and r["sampleMsg"] == ""
+    assert r["session"] == {"t": True, "h": ["function", "function", "function"]}
+    assert r["ended"] == none and r["unlocked"] == none and r["stopped"] == none
+
+
+def test_the_watchdog_is_armed_only_in_play_next_for_a_sessions_clip():
+    nxt = _fn("aloudPlayNext")
+    assert "fail === aloudFailed && aloud.session" in nxt
+    failed = re.search(r"const failed = e => \{(.*?)\};", nxt).group(1)
+    assert failed.index("aloudUnwatch(") < failed.index("aloudReplyFailed(") and failed.index("aloudUnwatch(") < failed.index("fail(e)")
+    ended = re.search(r"a\.onended = \(\) => \{(.*?)\};", nxt, re.S).group(1)
+    assert ended.index("aloudUnwatch(") < ended.index("aloudPlayNext(")
+    for name in ("aloudEnd", "aloudUnlock", "aloudSampleStop"):
+        assert "aloudUnwatch(" in _fn(name), name
+    assert "Date.now" not in _fn("aloudWatch") + _fn("aloudStallArm") + _fn("aloudStalled")
+    assert re.search(r"const ALOUD_MIC = \{[^\n]*stalled: 'The voice stopped: tap Resume to go on\.'", JS)
+
+
+# M2 (Ruling 9): a media key never acts on a hidden page, and never takes a live session over from another device.
+def test_a_media_key_never_acts_hidden_nor_takes_a_session_over():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+const h = navigator.mediaSession.handlers;
+await listening('t:1');
+aloudPause('pause'); await settle();
+const out = {};
+document.hidden = true; const c0 = calls.length;
+h.play(); h.nexttrack(); await settle();
+out.hidden = { state: aloud.state, calls: calls.length - c0, keys: keydowns.length };
+document.hidden = false;
+answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 9, device: 'iPad' } } : routes(path, body);
+const c1 = calls.length;
+h.play(); await settle();
+out.byKey = { state: aloud.state, lost: aloud.lost, started: calls.slice(c1).filter(c => c.path === '/api/aloud/start').length };
+// A Resume TAP still takes over, as designed.
+await listening('t:1'); aloudPause('pause'); await settle();
+const c2 = calls.length;
+await aloudResume(); await settle();
+out.byTap = { state: aloud.state, started: calls.slice(c2).filter(c => c.path === '/api/aloud/start').length };
+console.log(JSON.stringify(out));""")
+    assert r["hidden"] == {"state": "paused", "calls": 0, "keys": 0}
+    assert r["byKey"] == {"state": "off", "lost": "Review aloud moved to iPad", "started": 0}
+    assert r["byTap"]["started"] == 1 and r["byTap"]["state"] == "speaking"
+
+
+# M3: Previous does nothing while a reply that ends in stop, pause or read again is being said (aloud.hold).
+def test_previous_never_cancels_a_spoken_stop():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+const h = navigator.mediaSession.handlers;
+await listening('t:1');
+aloudReply([{ id: 'rs', part: 'reply', text: 'Stopping.' }], 'stop'); aloud.hold = true; await settle();
+const s0 = speaks().length;
+h.previoustrack(); await settle();
+const out = { speaks: speaks().length - s0, then: aloud.then, hold: aloud.hold, state: aloud.state };
+audio.onended(); await settle();
+out.end = aloud.state;
+console.log(JSON.stringify(out));""")
+    assert r == {"speaks": 0, "then": "stop", "hold": True, "state": "speaking", "end": "off"}
+
+
+# M4 and M6: earbud mode says Your turn until the detector's start (the microphone asked for again) has resolved, then
+# Listening…; a start after which no frame comes within noFramesMs is a microphone that did not open again.
+def test_earbud_says_your_turn_until_the_microphone_is_open_again():
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.earbud'] = '1';
+aloud.info = { ready: true, listen: true }; rp.view = item('t:1'); rp.drawn = 't:1';
+await aloudStart(); await settle();
+gumHold = true;
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+const out = { held: { state: aloud.state, turn: aloudBarHtml().includes('Your turn'), listening: aloudBarHtml().includes('Listening…'), cls: bar.className } };
+gumHold = null; gumGive(); await settle();
+out.open = { state: aloud.state, listening: aloudBarHtml().includes('Listening…'), cls: bar.className };
+await sleep(ALOUD_EAR.noFramesMs + 200);
+out.frames = { state: aloud.state, note: aloud.note };
+console.log(JSON.stringify(out));""")
+    assert r["held"] == {"state": "listening", "turn": True, "listening": False, "cls": "aloud st-waiting"}
+    assert r["open"] == {"state": "listening", "listening": True, "cls": "aloud st-listening"}
+    assert r["frames"] == {"state": "listening", "note": ""}      # a frame came: nothing
+
+
+@pytest.mark.parametrize("earbud", [True, False])
+def test_no_frames_after_an_earbud_reopen_pauses_with_the_sentence(earbud):
+    r = _run(LISTEN + DRAWS + REAL_START + ("lsStore['factotum.aloud.earbud'] = '1';" if earbud else "") + """
+ALOUD_EAR.noFramesMs = 100;
+await listening('t:1');
+vadFrames = false;
+rp.view = item('t:2'); rp.drawn = 't:2'; aloudSpeak('t:2'); await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40 + 250);
+console.log(JSON.stringify({ state: aloud.state, note: aloud.note, mic: aloud.mic, timer: aloud.frameT }));""")
+    if earbud:
+        assert r == {"state": "paused", "note": "The microphone did not open again: tap Resume to listen.", "mic": "", "timer": None}
+    else:
+        assert r == {"state": "listening", "note": "", "mic": "open", "timer": None}      # earbud mode off: never checked
+
+
+# M5: with the session-type switch on, the type goes back to auto where the microphone is closed for a pause, a lost
+# microphone or one that did not open again; the next listen writes play-and-record.
+@pytest.mark.parametrize("how", ["gone", "again", "minute"])
+def test_session_type_goes_back_to_auto_when_the_microphone_closes(how):
+    act = {"gone": "aloudMicGone(aloud.micTok);", "again": "aloudMicAgain();",
+           "minute": "ALOUD_EAR.hiddenCloseMs = 60; aloudPause('pause'); await sleep(120);"}[how]
+    r = _run(LISTEN + DRAWS + REAL_START + """
+lsStore['factotum.aloud.sessiontype'] = '1';
+await listening('t:1');
+const w = asWrites.length;
+""" + act + """
+await settle();
+const out = { closed: asWrites.slice(w), state: aloud.state };
+answer = (path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 7 } } : routes(path, body);
+await aloudResume(); await settle();
+for (let i = 0; i < 3; i++) { audio.onended(); await settle(); }
+await sleep(ALOUD_EAR.echoTailMs + 40);
+out.after = asWrites.slice(-1)[0]; out.listening = aloud.state;
+console.log(JSON.stringify(out));""")
+    assert r["closed"] == ["auto"] and r["state"] == "paused"
+    assert r["after"] == "play-and-record" and r["listening"] == "listening"
+
+
+def test_a_sessions_end_forgets_a_reopen():
+    r = _run(LISTEN + """
+live(); aloud.reopening = 5; aloud.letGoing = true; aloud.earWait = true; aloud.frameT = setTimeout(() => {}, 10000);
+aloudEnd();
+console.log(JSON.stringify({ reopening: aloud.reopening, letGoing: aloud.letGoing, earWait: aloud.earWait, frameT: aloud.frameT }));""")
+    assert r == {"reopening": None, "letGoing": False, "earWait": False, "frameT": None}
+
+
+# P5: the bar keeps the thinking row's height from the start of a reply to its end (a class from aloudBar), so the card
+# does not move when the first sentence starts.
+def test_the_bar_keeps_its_height_through_a_reply():
+    r = _run(DEFER + LISTEN + CLAUDE + """
+await listening('t:1');
+const out = { idle: bar.className };
+sayAnswer = handed;
+await utter();
+out.thinking = bar.className;
+await reply(0, R({ sentences: [S('r1', 'Let me look.')] }));
+out.speaking = bar.className;
+audio.onended(); await settle();
+out.between = bar.className;
+await reply(1, R({ sentences: [], done: true }));
+out.ended = bar.className;
+console.log(JSON.stringify(out));""")
+    assert r["idle"] == "aloud st-listening"
+    assert r["thinking"] == "aloud st-thinking claude" and r["speaking"] == "aloud st-speaking claude" and r["between"] == "aloud st-speaking claude"
+    assert r["ended"] == "aloud st-listening"
+    rules = _rules(_phone_aloud_block((WEB / "app.css").read_text(encoding="utf-8")))
+    row = [b for sel, b in rules if ".aloud.claude .atext" in [x.strip() for x in sel.split(",")]]
+    assert row and ".aloud.st-thinking .atext" in [x.strip() for sel, b in rules if b == row[0] for x in sel.split(",")]
+    assert "min-height" in row[0] and "-webkit-line-clamp: 2" in row[0]
+    assert not [sel for sel, b in rules if "min-height" in b and ".aloud .atext" in [x.strip() for x in sel.split(",")]]      # the idle bar never grows
+
+
+# R4 and P4: beside the start button, only while nothing is read, a device that refused the microphone is said, where
+# listening is on (one helper: Settings' checkbox as drawn, else GET /api/aloud's listen).
+def test_the_denied_line_beside_the_start_button():
+    r = _run(PERM + LISTEN + """
+const deniedEl = { textContent: '' };
+let boxShown = false;
+const gid1 = document.getElementById;
+document.getElementById = id => id === 'aloud-denied' ? deniedEl : id === 's-review.aloud.listen' ? (boxShown ? listenBox : null) : gid1(id);
+const out = {};
+aloud.info = { ready: true, listen: true };
+for (const st of ['granted', 'prompt', 'denied']) { permState = st; await aloudPermission(); out[st] = { html: aloudDeniedHtml(), el: deniedEl.textContent }; }
+out.listenOff = (aloud.info = { ready: true, listen: false }, aloudDeniedHtml());
+aloud.info = { ready: true, listen: true };
+boxShown = true; listenBox.checked = false; out.boxOff = [aloudListenOn(), aloudDeniedHtml(), aloudStartTitle()]; listenBox.checked = true; out.boxOn = aloudListenOn(); boxShown = false;
+aloud.state = 'speaking'; out.reading = aloudDeniedHtml(); aloudPermDrawn(); out.readingEl = deniedEl.textContent; aloud.state = 'off';
+aloudPermDrawn(); out.offEl = deniedEl.textContent;
+// The permission given while the page is open: the line goes, in place.
+const s = statuses[statuses.length - 1]; s.state = 'granted'; s.onchange();
+out.changed = deniedEl.textContent;
+out.notReady = (aloud.info = { ready: false, listen: true }, aloudDeniedHtml());
+console.log(JSON.stringify(out));""")
+    D = "This device refused the microphone. Allow it in the browser or the phone settings, then start again."
+    for st in ("granted", "prompt"):
+        assert D not in r[st]["html"] and r[st]["el"] == "" and 'id="aloud-denied"' in r[st]["html"], st
+    assert D in r["denied"]["html"] and r["denied"]["el"] == D
+    assert D not in r["listenOff"]
+    assert r["boxOff"][0] is False and D not in r["boxOff"][1] and D not in r["boxOff"][2] and r["boxOn"] is True
+    assert D not in r["reading"] and r["readingEl"] == "" and r["offEl"] == D
+    assert r["changed"] == "" and r["notReady"] == ""
+    nav = _fn("navHtml")
+    assert "${aloudDeniedHtml()}" in nav
+    assert "aloudListenOn()" in _fn("aloudStartTitle") and "aloudListenOn()" in _fn("aloudPermDrawn")

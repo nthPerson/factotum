@@ -118,6 +118,17 @@ console.log(JSON.stringify({ same: JSON.stringify(ALOUD_EAR) === before, zero: J
     assert r == {"same": True, "zero": True}
 
 
+def test_off_path_with_the_servers_real_tune():
+    """M8a: a server of this stage always sends `tune`; with no `review.aloud.tune` in the file it carries the eight defaults
+    (`tune.page({})`), and through aloudInfo that leaves ALOUD_EAR equal to ALOUD_EAR0."""
+    r = _run("""
+const before = JSON.stringify(ALOUD_EAR);
+answer = path => path === '/api/aloud' ? { enabled: true, ready: true, tune: """ + json.dumps(TU.page({})) + """ } : {};
+await aloudInfo();
+console.log(JSON.stringify({ same: JSON.stringify(ALOUD_EAR) === before, zero: JSON.stringify(ALOUD_EAR) === JSON.stringify(ALOUD_EAR0), sent: Object.keys(aloud.info.tune).length }));""")
+    assert r == {"same": True, "zero": True, "sent": 8}
+
+
 BIG = int("9" * 309)                     # a 309-digit integer: float() raises OverflowError on it
 YAML_SHAPES = [BIG, -BIG, float("inf"), float("-inf"), float("nan"), True, False, [1], {"a": 1}, "1500", None]
 
