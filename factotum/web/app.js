@@ -3403,6 +3403,11 @@
     return box('earbud', 'Earbud press interrupts (this device)', 'The microphone closes while Review aloud speaks, so an earbud press can stop the voice, and the phone plays at full loudness. Listening starts a moment later.')
       + (aloudAudioSession() ? box('session', 'Tell the phone when it speaks and when it listens (this device)', 'Try this if the voice is quiet while listening is on.') : '');
   }
+  // Settings → Review, under the two device switches: one link to the owner's field checklist, a static page behind the sign-in
+  // (a real path, never a fragment; it opens in the same app).
+  function aloudFieldHtml() {
+    return '<div class="field"><label>What to try on the phone<span class="sub">The checks for Review aloud on a phone, with what to change when one fails.</span></label><div><a id="aloud-field-link" href="/static/aloud-field.html">What to try on the phone</a></div></div>';
+  }
   // The detector's stream in earbud mode (its getStream and resumeStream): the live one, else, after aloudMicLetGo, asked for
   // again outside a tap (the phone allowed it in a launch where permission was given: an assumption the phone checks). It is
   // watched with the session's micTok, as the first one. Refused or failed: paused with "tap Resume" (aloudMicAgain); one that
@@ -5309,6 +5314,7 @@
       ${f('review.aloud.sentences', 'Answer sentences with Claude', 'While Review aloud listens, anything longer than a short answer (“what did her mail say”, “move it to Friday”) goes to one Claude process kept open for the session. A change it makes is staged and read back; only you apply. About a cent a sentence at API prices, five cents for a session\'s first; see Log → Usage.', bool('review.aloud.sentences') + ' &nbsp; ' + `<select id="s-claude.aloud.model" data-key="claude.aloud.model" aria-label="Sentence model">${rippleModels(e['claude.aloud.model']).map(m => `<option value="${esc(m)}" ${(e['claude.aloud.model'] || 'sonnet') === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` + `<div class="hint warn aloud-why" id="aloud-sentences-why">${esc(aloudSentencesWhy(sentencesOn))}</div>`)}
       ${f('speech.voice', 'Reading voice', 'The voice Review aloud reads in, from every voice the installed model offers. Play says one sentence in the voice chosen here, saved or not, also while Review aloud is off.', `<span class="voicepick"><select id="s-speech.voice" data-key="speech.voice">${voiceOptionsHtml(aloud.voices && aloud.voices.list, settingsDirty.has('speech.voice') ? settingsDirty.get('speech.voice') : e['speech.voice'])}</select><button class="btn small" id="aloud-sample" data-aloud="sample" title="Play one sentence in the chosen voice" ${aloudSampleReady() ? '' : 'disabled'}>Play</button><span class="hint" id="aloud-sample-msg" role="status">${esc(aloud.sampleMsg)}</span></span>`)}
       ${aloudDeviceHtml()}
+      ${aloudFieldHtml()}
       ${f('links.suggestions_per_review', 'Suggested links', 'At most this many suggested links a day, in Review and as dashed badges; the rest wait for another day. 0 shows none (what was suggested for a task you just added still shows as chips on it).', num('links.suggestions_per_review', 0, 20) + ' a day')}
       <h3>Notifications</h3>
       ${f('notify.provider', 'Send reminders to', 'Reminders and the evening review nudge go here. ntfy needs its app and a topic; The app needs notifications turned on below, on each device.', `<select id="s-notify.provider" data-key="notify.provider">${[['ntfy', 'ntfy'], ['app', 'The app'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${e['notify.provider'] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}

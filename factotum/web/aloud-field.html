@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What to try on the phone</title>
+<style>
+:root { --bg: #fbfaf8; --fg: #1d1b18; --muted: #6a645b; --card: #fff; --line: #ddd7cc; --accent: #7a3e12; }
+@media (prefers-color-scheme: dark) { :root { --bg: #17150f; --fg: #ece7dc; --muted: #a39b8c; --card: #201d16; --line: #38342a; --accent: #e0a36a; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 16px; }
+h1 { font-size: 1.4rem; margin: 8px 0 4px; }
+h2 { font-size: 1.05rem; margin: 0 0 8px; }
+.n { display: inline-block; min-width: 2rem; color: var(--accent); }
+p { margin: 8px 0; }
+.lede { color: var(--muted); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+dl { margin: 0; }
+dt { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 8px; }
+dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+code { font: .9em ui-monospace, Menlo, Consolas, monospace; background: rgba(127,127,127,.15); padding: 1px 4px; border-radius: 4px; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<h1>What to try on the phone</h1>
+<p class="lede">Review aloud, stage 5. A short list of checks, in this order. Each says what to do, what it should look and sound like, what to switch if it does not, and what to note. The same list is in docs/SETUP.md, section 23.</p>
+<p class="lede">Values named here go under <code>review.aloud.tune</code> in <code>config/factotum.yaml</code> on the server; restart the service after editing, then reload the page. The two switches are in Settings, Review and lifecycle, and belong to this phone only.</p>
+<section id="i1"><h2><span class="n">1</span> The microphone line</h2>
+<dl>
+<dt>Do</dt><dd>Open the installed app from the Home Screen. Go to Settings, then Review and lifecycle. Look under Listen for answers.</dd>
+<dt>Should look and sound like</dt><dd>A sentence says whether this device lets Review aloud use the microphone, will ask for it, or refused it.</dd>
+<dt>If not</dt><dd>If the line is empty, the phone's browser does not report a permission state at all; nothing else needs changing.</dd>
+<dt>Note</dt><dd>Whether a permission state is reported at all, and which one.</dd>
+</dl></section>
+<section id="i2"><h2><span class="n">2</span> Asked again after closing the app</h2>
+<dl>
+<dt>Do</dt><dd>Start Review aloud once: the phone should ask for the microphone one time. Close the app fully (swipe it away), open it again and start Review aloud again.</dd>
+<dt>Should look and sound like</dt><dd>Either the phone asks again or it does not. Both are possible; the research could not say.</dd>
+<dt>If not</dt><dd>Nothing to switch. If it asks every time, say so.</dd>
+<dt>Note</dt><dd>Asked again, or not.</dd>
+</dl></section>
+<section id="i3"><h2><span class="n">3</span> Loudness with listening on</h2>
+<dl>
+<dt>Do</dt><dd>With listening on and both switches under Settings, Review and lifecycle left off, put the phone on the counter at cooking distance and let it read an item.</dd>
+<dt>Should look and sound like</dt><dd>The voice is loud enough and comes from the speaker, not the earpiece.</dd>
+<dt>If not</dt><dd>If it is quiet or from the earpiece: tick “Tell the phone when it speaks and when it listens”, start again and compare. Then untick it and tick “Earbud press interrupts” instead, start again and compare.</dd>
+<dt>Note</dt><dd>Which of the three is loudest.</dd>
+</dl></section>
+<section id="i4"><h2><span class="n">4</span> The ringer switch on silent</h2>
+<dl>
+<dt>Do</dt><dd>Put the ringer switch on silent and let Review aloud read an item.</dd>
+<dt>Should look and sound like</dt><dd>The voice still plays (a test found that an audio element plays on silent).</dd>
+<dt>If not</dt><dd>If it does not play, say so; nothing in the app changes it.</dd>
+<dt>Note</dt><dd>Plays on silent, or not.</dd>
+</dl></section>
+<section id="i5"><h2><span class="n">5</span> One-word answers, fan off, then on</h2>
+<dl>
+<dt>Do</dt><dd>Say each of these once, at normal speed, after the voice has finished: done, keep, yes, no, drop, undo, next, apply, stop, later Friday. First with the kitchen fan off, then on.</dd>
+<dt>Should look and sound like</dt><dd>Each one is taken as that answer, and the bar shows what it did.</dd>
+<dt>If not</dt><dd>If a word is missed: in <code>config/factotum.yaml</code> under <code>review.aloud.tune</code> set <code>min_speech_ms</code> down by 32 (128 to 96), or <code>short_end_ms</code> down by 100 (500 to 400). If an answer is cut in two: <code>redemption_ms</code> up by 300 (1100 to 1400). If two answers run into one: <code>redemption_ms</code> or <code>short_end_ms</code> down. Restart the service after editing the file, then reload the page.</dd>
+<dt>Note</dt><dd>Which words were missed, and with the fan on or off.</dd>
+</dl></section>
+<section id="i6"><h2><span class="n">6</span> The app’s own voice taken as an answer</h2>
+<dl>
+<dt>Do</dt><dd>Let it read three or four items without saying anything.</dd>
+<dt>Should look and sound like</dt><dd>Nothing is answered by itself. A “keep” that nobody said means the app heard its own voice.</dd>
+<dt>If not</dt><dd><code>echo_tail_ms</code> up by 200 (400 to 600). If it still happens, <code>echo_guard_ms</code> up by 500 (1500 to 2000). Restart the service and reload the page.</dd>
+<dt>Note</dt><dd>How often it happened and what it heard.</dd>
+</dl></section>
+<section id="i7"><h2><span class="n">7</span> Asked again too often, and sentences too soon</h2>
+<dl>
+<dt>Do</dt><dd>Say a faint yes when asked a question, and a close (done or drop) a few times.</dd>
+<dt>Should look and sound like</dt><dd>A clear yes counts the first time. A close is asked back (“Did you say …?”) only when the phone heard you poorly.</dd>
+<dt>If not</dt><dd>If a faint yes is asked again too often, or a close is asked back too often: <code>low_logprob</code> down by 0.2 (to -1.2). If words are taken as sentences to Claude too often: <code>min_words</code> 3. Restart the service and reload the page.</dd>
+<dt>Note</dt><dd>How often each happened.</dd>
+</dl></section>
+<section id="i8"><h2><span class="n">8</span> AirPods, with “Earbud press interrupts”</h2>
+<dl>
+<dt>Do</dt><dd>First with “Earbud press interrupts” off: press an earbud while it reads. Then tick it, start again, and press an earbud while it reads: once, twice, three times.</dd>
+<dt>Should look and sound like</dt><dd>Off: a press does nothing (expected: the microphone is open). On: one press stops the voice and listens; two presses are Next; three read the item again.</dd>
+<dt>If not</dt><dd>If “The microphone did not open again” appears, the phone refuses to reopen the microphone without a tap: leave the option off.</dd>
+<dt>Note</dt><dd>Whether the presses arrive, and the gap before it listens.</dd>
+</dl></section>
+<section id="i8b"><h2><span class="n">8b</span> Tell the phone, without the earbud option</h2>
+<dl>
+<dt>Do</dt><dd>Tick “Tell the phone when it speaks and when it listens”, leave “Earbud press interrupts” off, start again, and listen to one long item.</dd>
+<dt>Should look and sound like</dt><dd>The session does not pause by itself in the middle of a clip with “The microphone stopped: tap Resume to listen again.” (the phone may mute the open microphone while it is told it is only playing).</dd>
+<dt>If not</dt><dd>If it pauses like that, leave this switch off unless the earbud option is on too.</dd>
+<dt>Note</dt><dd>Paused by itself, or not.</dd>
+</dl></section>
+<section id="i9"><h2><span class="n">9</span> A short lock and an app switch</h2>
+<dl>
+<dt>Do</dt><dd>Lock the phone for about 10 seconds, or switch to another app and back, while Review aloud runs.</dd>
+<dt>Should look and sound like</dt><dd>Review aloud is paused. One tap on Resume brings back the voice and the microphone.</dd>
+<dt>If not</dt><dd>If Resume needs more than one tap, say what the bar showed.</dd>
+<dt>Note</dt><dd>Taps needed.</dd>
+</dl></section>
+<section id="i10"><h2><span class="n">10</span> Twenty minutes on the counter</h2>
+<dl>
+<dt>Do</dt><dd>Start Review aloud, put the phone on the counter and leave it for twenty minutes, answering now and then.</dd>
+<dt>Should look and sound like</dt><dd>The screen stays on. Nothing stops by itself except the pause after two quiet minutes.</dd>
+<dt>If not</dt><dd>If the screen went dark or the session stopped, note when.</dd>
+<dt>Note</dt><dd>Screen on, and anything that stopped.</dd>
+</dl></section>
+<section id="i10b"><h2><span class="n">10b</span> Earbuds off, a call, Siri</h2>
+<dl>
+<dt>Do</dt><dd>In the middle of an item, disconnect the earbuds, or take a call, or trigger Siri. Afterwards look at the bar.</dd>
+<dt>Should look and sound like</dt><dd>Check whether the bar is left on “Reading” with nothing audible.</dd>
+<dt>If not</dt><dd>Tap Pause, then Resume, and see whether the voice comes back.</dd>
+<dt>Note</dt><dd>What the bar showed, and whether Pause then Resume brought the voice back.</dd>
+</dl></section>
+<section id="i11"><h2><span class="n">11</span> A sentence right after starting</h2>
+<dl>
+<dt>Do</dt><dd>Right after starting, say a sentence such as “what did her last mail say”. Later, pause for ten minutes, resume and say another.</dd>
+<dt>Should look and sound like</dt><dd>The first words of the answer come in about two seconds. The one after ten paused minutes is no slower than the first.</dd>
+<dt>If not</dt><dd>If much slower, note by how much.</dd>
+<dt>Note</dt><dd>Rough seconds for each.</dd>
+</dl></section>
+<section id="i11b"><h2><span class="n">11b</span> A mail lookup</h2>
+<dl>
+<dt>Do</dt><dd>On a task that follows a mail thread, say “what does the latest mail on this say?”</dd>
+<dt>Should look and sound like</dt><dd>Claude answers from the mail and names its sender. (The build could never try this: its test instance has no mail connection.)</dd>
+<dt>If not</dt><dd>If it says the mail could not be read, send the sentence and the line under Settings, Claude.</dd>
+<dt>Note</dt><dd>What it said.</dd>
+</dl></section>
+<section id="i12"><h2><span class="n">12</span> Clips as MP3</h2>
+<dl>
+<dt>Do</dt><dd>In <code>config/factotum.yaml</code> set <code>speech.clip_format: mp3</code>, restart the service, reload the page and let it read a few items.</dd>
+<dt>Should look and sound like</dt><dd>Every clip plays and starts no later than before.</dd>
+<dt>If not</dt><dd>If any clip does not play or starts later, set it back to <code>wav</code> and restart the service.</dd>
+<dt>Note</dt><dd>Plays, and whether it feels slower.</dd>
+</dl></section>
+<section id="i13"><h2><span class="n">13</span> The look</h2>
+<dl>
+<dt>Do</dt><dd>With Review aloud on, open the keyboard (the Type box) and look at the bar.</dd>
+<dt>Should look and sound like</dt><dd>Yes and No are easy to hit, the card’s first line is in view, nothing is under the notch.</dd>
+<dt>If not</dt><dd>Note what is cramped, with a screenshot if you can.</dd>
+<dt>Note</dt><dd>Anything cramped.</dd>
+</dl></section>
+<section id="i14"><h2><span class="n">14</span> Send back</h2>
+<dl>
+<dt>Do</dt><dd>On the computer run <code>python -m factotum aloud-report --days 1</code> (and with <code>--json</code> if asked).</dd>
+<dt>Should look and sound like</dt><dd>It prints counts, rates, timings and the values in use.</dd>
+<dt>If not</dt><dd>Nothing to switch.</dd>
+<dt>Note</dt><dd>Send it with your notes from 2, 3, 8, 8b, 10b and 12.</dd>
+</dl></section>
+<p class="lede"><a href="/">Back to the app</a></p>
+</main>
+</body>
+</html>

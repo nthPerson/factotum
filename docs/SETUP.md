@@ -248,8 +248,9 @@ The unit runs the venv interpreter, as user robert, with `HOME=/home/robert` so 
 runs (phase 3+) inherit the interactive login and the user-scope MCP servers. A stop or restart takes every
 child of the service with it (`KillMode=control-group`, systemd's default, written out since 2026-11-21):
 Review aloud's `claude` process and its MCP server, and the two speech workers; the app ends them itself first
-and `TimeoutStopSec=20` gives it the time. An install made before that has the default 90 s stop timeout,
-which also works; copy the unit again and `sudo systemctl daemon-reload` to pick the new one up. Run
+and `TimeoutStopSec=20` gives it the time; that handler is best effort (an open reply poll can hold the server past it), and the control group's stop reaches every child anyway.
+The installed unit is yours to refresh (it needs sudo): copy `deploy/factotum.service` over it and `sudo systemctl daemon-reload`. The running service works without that;
+an install made before has the default 90 s stop timeout, which also works. Run
 `.venv/bin/python tools/aloud_restart.py --copy-of data/factotum.db --port 8751` (with `PLAYWRIGHT_CORE` and
 `CHROMIUM`, or `--playwright` and `--chromium`, naming a Playwright and a Chromium) to see a restart in the middle of a
 Review aloud session lose nothing and leave nothing running (free; database copies, a second server, a fake Claude).
@@ -1123,5 +1124,115 @@ answered "I heard …, which isn't an answer here" as in stage 3, and no Claude 
 **Restarting the service** ends a session's Claude process; check for one first like any Claude run (`pgrep -af 'claude -p'`; Review aloud's has
 `--input-format stream-json` in its line). A restart loses only the turn in flight.
 
-**Not in stage 4.** Interrupting a running turn by voice (a tap does it), keeping Claude warm from the session's start, tuning for a phone (stage 5),
-the Factotum card inside the Claude app, and anything that applies, sends mail or links tasks.
+**Not in stage 4.** Interrupting a running turn by voice (a tap does it), the Factotum card inside the Claude app, and anything that applies, sends mail or links tasks.
+Keeping Claude warm from the session's start and tuning for a phone are stage 5's (next section).
+
+### On the phone (Review aloud, stage 5; still part of §23)
+
+Stage 5 was built on a machine with no phone. It made what could be made and measured there, added two switches that are off, and wrote
+the checklist below for the one thing a build cannot do: try it on the phone. The checklist is also a page the app serves, so it can be read
+on the phone being tried: Settings → Review and lifecycle → **What to try on the phone** (`/static/aloud-field.html`, behind the sign-in).
+
+**What stage 5 built, and what it cost.**
+
+- **Tuning without a deploy.** Eight page values and three server values are file-only keys under `review.aloud.tune` in `config/factotum.yaml`,
+  read when the service starts (an edit, a restart and a page reload; there is no Settings control). A value that is not a number, is out
+  of its bounds or is not finite is the default, so a typo never reaches the detector; a negative threshold at or above the positive one puts
+  both back. `python -m factotum aloud-report` prints the values in use and names any that came from the file.
+
+  | Key | Default | Bounds | What it decides |
+  |---|---|---|---|
+  | `min_speech_ms` | 128 | 32 to 1000 | the least speech that counts as an utterance |
+  | `pre_speech_pad_ms` | 320 | 0 to 1600 | audio kept from before the speech began |
+  | `redemption_ms` | 1100 | 256 to 3000 | the pause that ends an utterance |
+  | `positive_speech_threshold` | 0.3 | 0.05 to 0.95 | how sure the detector must be that it hears speech |
+  | `negative_speech_threshold` | 0.25 | 0.01 to 0.9 | how sure that it no longer does (always below the positive one) |
+  | `short_speech_ms` | 1500 | 0 to 5000 | an utterance this short is a short answer |
+  | `short_end_ms` | 500 | 128 to 3000 | the pause that ends a short answer |
+  | `echo_tail_ms` | 400 | 0 to 2000 | how long after a clip ends the detector stays deaf |
+  | `low_logprob` | -1.0 | -5.0 to 0.0 | the ear's score below which a spoken yes is asked again and a close is asked back |
+  | `min_words` | 2 | 1 to 6 | the words a spoken phrase needs to go to Claude as a sentence |
+  | `echo_guard_ms` | 1500 | 0 to 5000 | a phrase that is the end of the app's last words, heard this soon after them, is its echo |
+
+  The same defaults are in `config/factotum.example.yaml`, the starter and the test fixture, and in `app.js` (`ALOUD_EAR`) and `factotum/aloud/tune.py`.
+- **`aloud-report`.** `.venv/bin/python -m factotum aloud-report [--days N] [--session ID] [--json]` reads the turn, session and run records
+  (counts, rates of noise, echo, late and dropped turns, the ear's score and timings, cost per session at API prices, and heard text only for turns
+  that were not answers). It reads only and never migrates: on a database older than the code it says so and asks for a copy.
+  The turn records of ended sessions older than `review.aloud.turns_keep_days` (file-only, 90, never under 31, 0 = never) are deleted in the nightly expire job.
+- **MP3 clips.** `speech.clip_format: mp3` (file-only; `wav` by default and for anything else) makes the reading voice's clips MP3 through the speech environment's
+  own `soundfile`, nothing new to install. Measured by `speech-check` on this machine: about 31 KB against 175 KB as WAV for the same clip (16.7 to 18.4 % on a dev server).
+  WAV stays the default until the phone has played MP3 (checklist 12). `speech-check` prints both sizes and fails only when `mp3` is chosen and cannot be made.
+- **A warm start.** With sentences on, starting a session also starts the Claude process, so the first sentence does not wait for it. It spawns the process and
+  writes no `runs` row; it was not measured to be free: at most a fraction of a cent a session (a first turn cost $0.0140 warm against $0.0170 cold). It follows
+  `review.aloud.sentences`; there is no second switch. Measured on this machine, both with a warm prompt cache and one sample per order: first words of a session's
+  first sentence 1.69 s with the warm start against 2.84 s without. A start that fails is not remembered as a missing program, and a first turn waits at most 5 s for a warm start in flight.
+- **A warm voice.** While a session is live and did something in the last `speech.keep_warm_s` seconds (file-only, 900, 0 = off, at most 1800), a keeper touches the
+  speech workers' idle clocks every 30 s, so a pause does not unload the reading voice. It only touches: it never starts a worker. A paused session therefore holds
+  the GPU at most `keep_warm_s + speech.idle_s` (15 + 5 minutes by default). Measured with `idle_s` 60 and `keep_warm_s` 120: still loaded after 90 s quiet, gone after 200 s.
+- **Two switches for this device.** Settings → Review and lifecycle, under Reading voice, in this browser's storage (never saved to the server, never a Settings key), both off.
+  **Earbud press interrupts (this device)** stops the microphone's tracks just before each clip plays, so on the phone an earbud press can reach the page, and asks for the
+  microphone again when it is your turn; if the phone refuses, the session pauses with "The microphone did not open again: tap Resume to listen." In this mode the page also
+  answers the media keys: play, pause and stop cut the voice and listen (or resume when paused), next is Next, previous reads the item again. **Tell the phone when it speaks
+  and when it listens (this device)** is drawn only where the browser has an Audio Session: it sets `playback` before a clip, `play-and-record` before listening and `auto` at the end.
+  With both off a session makes the calls it made in stage 4 (a test pins it); a switch is read when a session starts. Each is a workaround reported for iPhones and unproven on yours.
+- **The microphone line.** Under Listen for answers the page says whether this device lets Review aloud use the microphone ("This device lets Review aloud use the
+  microphone.", "This device will ask for the microphone when Review aloud starts.", "This device refused the microphone. Allow it in the browser or the phone settings, then start again."),
+  asked through the browser's permission query when Settings loads, never inside the start tap. It is empty where the browser cannot say or listening is off. The same sentence
+  is the start button's title (an iPhone never shows a title, so Settings is where it is seen).
+- **A phone-sized bar.** Yes and No at least 44 by 64 px, the question at most two lines, and while Claude works the heard words and the tool take a row of their own.
+- **A restart in the middle.** The speech worker watches its parent from its first line and ends within a second of the parent going (also in the middle of a load); the app's
+  shutdown stops both workers and the Claude process. See the unit file's note in §8: that handler is best effort, and the unit's `KillMode=control-group` sends the stop to every
+  child anyway. `tools/aloud_restart.py` kills a second server on a copy in the middle of a reply and checks what survived (see below).
+- **One-word answers, measured.** `tools/aloud_words.py` runs ten answers in three reading voices, three speeds and three gains through the real detector in Chromium and the real ear.
+  With today's values every word came through as exactly one utterance, and every case that must not become an answer (the floor, 18 coughs, the app's own tail) held, so no
+  default moved. Of 180 required cases the matcher took 168: 162 as the word's own answer, 4 loose at once ("and keep", "is stop"), 2 loose and asked first ("the drop"); 12 were
+  not taken and none was taken as a different answer. The misses are the ear's misreading of a synthetic voice ("Keeper", "Reply", "supply"). **A synthetic voice cannot show how
+  your voice sounds on your phone: checklist 5 is the real measurement.** A word with one small word in front ("and keep") is taken for Keep, Done, Drop, the moves and the fixed commands,
+  a loose close is always asked back first, and a yes, a no, a day or a Later is never loosened (SPEC §5 "Listening").
+- **Three tools by hand**, all free, none imported by a test, all on a copy of the database and never the live one:
+  `tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]`; `tools/aloud_restart.py --copy-of DB [--port N] [--early] [--real-claude] [--out DIR]`
+  (`--real-claude` is the one paid round, at most $0.05; the rest uses a stand-in Claude); `tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences 0..5]` (twenty minutes by
+  default; `--sentences` above 0 is a paid run under the tool's $0.30 ceiling, 0 is free). The browser tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`).
+  The soak found two things for a later pass: a clip whose playback clock stops leaves the bar on Reading (seen only through this machine's audio device), and the heap grows by V8's own warm-up
+  in the first minutes, not by a leak.
+
+**The checklist.** Try these on the phone, in this order, in the installed app. For each: what to do, what it should look and sound like, what to switch if not, what to note. The tuning keys go under
+`review.aloud.tune` in `config/factotum.yaml`; restart the service after editing and reload the page. Item 5's starting point is the table in
+`docs/superpowers/research/2026-11-20-review-aloud/one-word.md`. Items 8b, 10b and 11b were added after the first review.
+
+**1. The microphone line.** *Do:* Open the installed app from the Home Screen. Go to Settings, then Review and lifecycle. Look under Listen for answers. *Should be:* A sentence says whether this device lets Review aloud use the microphone, will ask for it, or refused it. *If not:* If the line is empty, the phone's browser does not report a permission state at all; nothing else needs changing. *Note:* Whether a permission state is reported at all, and which one.
+
+**2. Asked again after closing the app.** *Do:* Start Review aloud once: the phone should ask for the microphone one time. Close the app fully (swipe it away), open it again and start Review aloud again. *Should be:* Either the phone asks again or it does not. Both are possible; the research could not say. *If not:* Nothing to switch. If it asks every time, say so. *Note:* Asked again, or not.
+
+**3. Loudness with listening on.** *Do:* With listening on and both switches under Settings, Review and lifecycle left off, put the phone on the counter at cooking distance and let it read an item. *Should be:* The voice is loud enough and comes from the speaker, not the earpiece. *If not:* If it is quiet or from the earpiece: tick “Tell the phone when it speaks and when it listens”, start again and compare. Then untick it and tick “Earbud press interrupts” instead, start again and compare. *Note:* Which of the three is loudest.
+
+**4. The ringer switch on silent.** *Do:* Put the ringer switch on silent and let Review aloud read an item. *Should be:* The voice still plays (a test found that an audio element plays on silent). *If not:* If it does not play, say so; nothing in the app changes it. *Note:* Plays on silent, or not.
+
+**5. One-word answers, fan off, then on.** *Do:* Say each of these once, at normal speed, after the voice has finished: done, keep, yes, no, drop, undo, next, apply, stop, later Friday. First with the kitchen fan off, then on. *Should be:* Each one is taken as that answer, and the bar shows what it did. *If not:* If a word is missed: in `config/factotum.yaml` under `review.aloud.tune` set `min_speech_ms` down by 32 (128 to 96), or `short_end_ms` down by 100 (500 to 400). If an answer is cut in two: `redemption_ms` up by 300 (1100 to 1400). If two answers run into one: `redemption_ms` or `short_end_ms` down. Restart the service after editing the file, then reload the page. *Note:* Which words were missed, and with the fan on or off.
+
+**6. The app’s own voice taken as an answer.** *Do:* Let it read three or four items without saying anything. *Should be:* Nothing is answered by itself. A “keep” that nobody said means the app heard its own voice. *If not:* `echo_tail_ms` up by 200 (400 to 600). If it still happens, `echo_guard_ms` up by 500 (1500 to 2000). Restart the service and reload the page. *Note:* How often it happened and what it heard.
+
+**7. Asked again too often, and sentences too soon.** *Do:* Say a faint yes when asked a question, and a close (done or drop) a few times. *Should be:* A clear yes counts the first time. A close is asked back (“Did you say …?”) only when the phone heard you poorly. *If not:* If a faint yes is asked again too often, or a close is asked back too often: `low_logprob` down by 0.2 (to -1.2). If words are taken as sentences to Claude too often: `min_words` 3. Restart the service and reload the page. *Note:* How often each happened.
+
+**8. AirPods, with “Earbud press interrupts”.** *Do:* First with “Earbud press interrupts” off: press an earbud while it reads. Then tick it, start again, and press an earbud while it reads: once, twice, three times. *Should be:* Off: a press does nothing (expected: the microphone is open). On: one press stops the voice and listens; two presses are Next; three read the item again. *If not:* If “The microphone did not open again” appears, the phone refuses to reopen the microphone without a tap: leave the option off. *Note:* Whether the presses arrive, and the gap before it listens.
+
+**8b. Tell the phone, without the earbud option.** *Do:* Tick “Tell the phone when it speaks and when it listens”, leave “Earbud press interrupts” off, start again, and listen to one long item. *Should be:* The session does not pause by itself in the middle of a clip with “The microphone stopped: tap Resume to listen again.” (the phone may mute the open microphone while it is told it is only playing). *If not:* If it pauses like that, leave this switch off unless the earbud option is on too. *Note:* Paused by itself, or not.
+
+**9. A short lock and an app switch.** *Do:* Lock the phone for about 10 seconds, or switch to another app and back, while Review aloud runs. *Should be:* Review aloud is paused. One tap on Resume brings back the voice and the microphone. *If not:* If Resume needs more than one tap, say what the bar showed. *Note:* Taps needed.
+
+**10. Twenty minutes on the counter.** *Do:* Start Review aloud, put the phone on the counter and leave it for twenty minutes, answering now and then. *Should be:* The screen stays on. Nothing stops by itself except the pause after two quiet minutes. *If not:* If the screen went dark or the session stopped, note when. *Note:* Screen on, and anything that stopped.
+
+**10b. Earbuds off, a call, Siri.** *Do:* In the middle of an item, disconnect the earbuds, or take a call, or trigger Siri. Afterwards look at the bar. *Should be:* Check whether the bar is left on “Reading” with nothing audible. *If not:* Tap Pause, then Resume, and see whether the voice comes back. *Note:* What the bar showed, and whether Pause then Resume brought the voice back.
+
+**11. A sentence right after starting.** *Do:* Right after starting, say a sentence such as “what did her last mail say”. Later, pause for ten minutes, resume and say another. *Should be:* The first words of the answer come in about two seconds. The one after ten paused minutes is no slower than the first. *If not:* If much slower, note by how much. *Note:* Rough seconds for each.
+
+**11b. A mail lookup.** *Do:* On a task that follows a mail thread, say “what does the latest mail on this say?” *Should be:* Claude answers from the mail and names its sender. (The build could never try this: its test instance has no mail connection.) *If not:* If it says the mail could not be read, send the sentence and the line under Settings, Claude. *Note:* What it said.
+
+**12. Clips as MP3.** *Do:* In `config/factotum.yaml` set `speech.clip_format: mp3`, restart the service, reload the page and let it read a few items. *Should be:* Every clip plays and starts no later than before. *If not:* If any clip does not play or starts later, set it back to `wav` and restart the service. *Note:* Plays, and whether it feels slower.
+
+**13. The look.** *Do:* With Review aloud on, open the keyboard (the Type box) and look at the bar. *Should be:* Yes and No are easy to hit, the card’s first line is in view, nothing is under the notch. *If not:* Note what is cramped, with a screenshot if you can. *Note:* Anything cramped.
+
+**14. Send back.** *Do:* On the computer run `python -m factotum aloud-report --days 1` (and with `--json` if asked). *Should be:* It prints counts, rates, timings and the values in use. *If not:* Nothing to switch. *Note:* Send it with your notes from 2, 3, 8, 8b, 10b and 12.
+
+What the owner's checklist decides: the two device switches' defaults, `speech.clip_format`, the tuning values and whether the iPhone keeps the microphone permission across launches.
+Not in stage 5: interrupting a running turn by voice, the Factotum card inside the Claude app, and any change to what a decision or a sentence does.

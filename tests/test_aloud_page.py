@@ -3151,3 +3151,13 @@ def test_phone_rules():
             assert "position: fixed" not in b and not re.search(r"(^|[;\s])bottom:", b), s
     top = re.search(r"\n\.aloud \{ position: sticky; top: ([^;]+);", css).group(1)
     assert top.count("safe-area-inset-top") == 1 and "var(--bar-h" in top
+
+
+def test_settings_links_the_field_checklist():
+    r = _run("console.log(JSON.stringify({ h: aloudFieldHtml() }));")
+    assert '<a id="aloud-field-link" href="/static/aloud-field.html">What to try on the phone</a>' in r["h"]
+    assert "data-key" not in r["h"] and 'id="s-' not in r["h"]
+    # drawn in Settings → Review beside the device switches, and the file is not a stamped page asset
+    assert "${aloudDeviceHtml()}\n      ${aloudFieldHtml()}" in JS
+    from factotum import api
+    assert "aloud-field.html" not in api.STAMPED

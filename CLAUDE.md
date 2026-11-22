@@ -119,14 +119,21 @@ when absent, `claude.aloud.model`), through the aloud mode of the stdio MCP serv
 the open turn on the session row) and a new tool, `review_edit`, so Claude stages changes with origin `assistant` on the item in front and the server reads
 them back (`assistant.clean_sentence`, `claim_tier`); the reply as it is made (`GET /api/aloud/reply`, the page's thinking state, `aloudPollReply`), the
 ending, "Said aloud" on a card's conversation (`chat_messages.via`), and sessions on Log → Usage (`usage.sessions`). Not built: interrupting a running turn
-by voice, warming the process at session start, the phone's tuning (stage 5), the Factotum card inside the Claude app. Then the whole-stage review's fix pass
+by voice, the Factotum card inside the Claude app (the warm process and the phone's tuning are stage 5, below). Then the whole-stage review's fix pass
 (2026-11-21): "staged this turn" read from the tray and tool results matched to their calls by id; the server says what a turn took back or replaced; a dead
 turn's thread starts nothing and each process is bound to the session row by a nonce (`claude_nonce`); more claim verbs, and the model may not speak in the
 server's words; a killed turn counted by a floor or its streamed tokens; `released` on the next say; "undo" takes back Claude's rows first; "that's all"
 stops; the item's question after a failed turn; Answering and the bar's other words; Usage's one predicate and "did not run". Then a last round
 (2026-11-21): the correction is "Nothing new was staged." and a model sentence with "staged" in it is said then corrected when the tray holds a row on
 the item in front; three prompt rules (plain present words, no announcing a lookup, "your"); a reply let go is "Let go before it was answered." on the
-card; an empty nonce refused; a passed turn says nothing taken back; Claude's rows undone only while the tray's newest write is theirs.
+card; an empty nonce refused; a passed turn says nothing taken back; Claude's rows undone only while the tray's newest write is theirs. Stage 5, on the phone (2026-11-21, plan
+`docs/superpowers/plans/2026-11-21-review-aloud-part-5.md`, same branch, built without the phone): `python -m factotum aloud-report` and the nightly pruning of `aloud_turns` (`factotum/aloud/report.py`); the pauses and
+thresholds as file-only `review.aloud.tune.*` (`factotum/aloud/tune.py`, `GET /api/aloud`'s `tune`); MP3 clips behind `speech.clip_format` (WAV by default); a warm Claude process at the session's start
+(`Assistant.warm`) and a keeper that holds the speech workers loaded (`factotum/aloud/keep.py`, `speech.keep_warm_s`); one-word answers measured through the real detector and ear (`tools/aloud_words.py`; no default
+moved) and the matcher's loose path for one small word before a short answer (`match.EAR_LEAD`, `Match.loose`); two per-device switches in browser storage, earbud mode with the media keys and the audio session type;
+a restart in the middle that leaves nothing behind (the worker's `watch_parent`, the shutdown, `deploy/factotum.service`; `tools/aloud_restart.py`); the microphone's permission line and a phone-sized bar; a twenty-minute
+soak (`tools/aloud_soak.py`); and the owner's field checklist (SETUP §23 "On the phone", served at `/static/aloud-field.html`, linked from Settings → Review). Left for the phone: the owner's checklist decides the two
+device switches' defaults, `speech.clip_format`, the tuning values, and whether the iPhone keeps the microphone permission across launches. Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -225,6 +232,13 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | Review aloud listening: the detector's files and how they are refreshed | design §7.1; SETUP §23 "Listening" | `factotum/aloud/detector.py` (`VERSION`, `FILES`, `TARBALLS`, `path`), `tools/vendor_vad.py`, `factotum/web/vendor/vad/<version>/`, `api.py` (`vendor_vad`) |
 | Review aloud listening on the page: the microphone, the detector, an utterance, a reply, the pauses | design §7.1, §7.4; SPEC §9 "Listening" | `web/app.js` (`ALOUD_EAR`, `ALOUD_VAD`, `ALOUD_MIC`, `aloudMicAsk`, `aloudMicOpen`, `aloudVadScript`, `aloudListen`, `aloudDeaf`, `aloudFrame`, `aloudEndNow`, `aloudPcm16`, `aloudUtterance`, `aloudSend`, `aloudAnswer`, `aloudPassOf`, `aloudReply`, `aloudTurnFailed`, `aloudMicClose`, `aloudMicWatch`, `aloudMicGone`, `aloudCtxWake`, `aloudLetGo`, `aloud.sayReq`, `aloud.hold`, `aloud.endAt` / `tail` / `uttAt`, `followCheck(typing)`), `tests/test_aloud_page.py` |
 | Review aloud: Yes / No, the typed box, the Settings switch | SPEC §9 "Listening" | `web/app.js` (`aloudAnswerTap`, `aloudTypedOpen`, `aloudTyping`, `draft.aloudType`, `ALOUD_TYPED`, `ALOUD_REACH`, `aloudListenWhy`, Settings' `review.aloud.listen`), `index.html` (`#aloud-row`, the typed row), `config.py` (`SETTINGS_KEYS`, `DEFAULTS`), `tests/test_aloud_page.py` |
+| Review aloud stage 5: `aloud-report`, the nightly pruning, the values in use | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, plan `docs/superpowers/plans/2026-11-21-review-aloud-part-5.md`; SPEC §13, SETUP §23 "On the phone" | `factotum/aloud/report.py` (`report`, `text`, `prune`, `keep_days`, `KEEP_MIN`), `__main__.py` (`aloud-report`), `scheduler.py` (`_expire`), `tests/test_aloud_report.py` |
+| Review aloud tuning: the file-only keys, defaults and bounds, what reaches the page | SPEC §5 "Listening, the tuning keys" | `factotum/aloud/tune.py` (`SERVER`, `PAGE`, `server`, `page`, `in_use`), `turns.take`, `api.py` (`aloud_state` `tune`), `web/app.js` (`ALOUD_EAR`, `ALOUD_EAR0`, `ALOUD_TUNED`, `aloudTune`), the three YAML files, `tests/test_aloud_tune.py` |
+| Review aloud's warm start and the keeper | SPEC §8.8, §9 "On the phone" | `factotum/aloud/assistant.py` (`Assistant.warm`, `WARM_WAIT_S`, `_warming`), `session.set_nonce_for` (`expect=`), `factotum/aloud/keep.py` (`Keeper`, `keep_warm_s`, `TICK_S`, `KEEP_WARM_S`), `api.py` (`POST /api/aloud/start`, the shutdown handler) |
+| the speech worker's `format`, `speed` and `watch_parent`; clip formats | SPEC §9 "On the phone" | `factotum/speech/worker.py` (`encode_mp3`, op `speak` `format` / `speed`, `watch_parent`, `PARENT_POLL_S`), `speech.clip_format`, `aloud/clips.py` (`clip_id`, `CLIP_TYPES`, `Clips.fmt_of`), `api.py` (`aloud_audio`), `__main__.py` (`_speech_check`'s `clip:` line), `tests/test_speech_worker.py` |
+| the one-word loose path in the matcher | SPEC §5 "Listening, one small word in front" | `factotum/aloud/match.py` (`EAR_LEAD`, `Match.loose`, `_loose_ok`, `_match`), `aloud/turns.py` (`_turn`'s ask-first), `docs/superpowers/research/2026-11-20-review-aloud/one-word.md`, `tests/test_aloud_match.py` |
+| Review aloud on the phone: the device switches, the media keys, the permission line, the field link | SPEC §9 "On the phone", SETUP §23 "On the phone" | `web/app.js` (`ALOUD_DEVICE`, `aloudDevice`, `aloudDeviceSet`, `aloudDeviceHtml`, `aloudStreamNow`, `aloudMicLetGo`, `aloudMediaKeys`, `aloudMediaAction`, `aloudSessionType`, `ALOUD_PERM`, `aloudPermission`, `aloudFieldHtml`), `app.css` (the phone's aloud block), `factotum/web/aloud-field.html`, `tests/test_aloud_page.py`, `tests/test_aloud_field.py` |
+| the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
 
@@ -259,6 +273,11 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python -m factotum file-task ID [--dry-run]    # one filing run for a task (a real run, ~$0.04 on sonnet, the default; measured 2026-11-11); --dry-run writes nothing
 .venv/bin/python -m factotum speech-check                # Review aloud's speech environment: starts a worker of its own for each model, reads one sentence and listens to it and to a second of silence (six lines; exits 1 when the ear hears nothing in the voice's clip or words in the silence); free, not a Claude run (SETUP §23)
 .venv/bin/python tools/vendor_vad.py <vad-web.tgz> <onnxruntime-web.tgz>   # refresh the detector's five files from the two npm tarballs, each checked against `aloud.detector` (SETUP §23); the only network step is the `npm pack` before it
+# Review aloud stage 5: the report is read-only; the three tools are hand-run on a COPY of the database, never imported by a test, never the live one
+.venv/bin/python -m factotum aloud-report [--days N] [--session ID] [--json]   # what Review aloud's records say (turns, rates, timings, cost at API prices, values in use); read-only, never migrates
+.venv/bin/python tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]   # one-word answers through the real detector in Chromium and the real ear; free; --ear-only skips the browser
+.venv/bin/python tools/aloud_restart.py --copy-of DB [--port N] [--early] [--real-claude] [--out DIR]   # kills a second server mid-session on a copy and lists what survived; stand-in Claude (free); --real-claude is one paid round, at most $0.05
+.venv/bin/python tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences 0..5]   # a twenty-minute session in a phone-sized Chromium on a copy; --sentences above 0 is a paid run under the tool's $0.30 ceiling, 0 is free
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -633,7 +652,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   switch that did not exist before 2026-11-10 stays out of it and gets its own default test.
 - **A filing run is dequeued before it runs** (2026-11-11): a failed one is logged and not retried; `file-task` runs
   it again by hand.
-- **Every subcommand but `effective` and `links-check` runs `init_db`, so migrates** (review 2026-11-11): never run one from a new checkout against the live database while the old service is up (SETUP §18).
+- **Every subcommand but `effective`, `links-check` and `aloud-report` runs `init_db`, so migrates** (review 2026-11-11): never run one from a new checkout against the live database while the old service is up (SETUP §18).
 - **A run kind's budget, timeout and model default to `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`** (2026-11-11), the example's values (a test pins them): a new run kind needs a line in all three and in the example.
 - **Where Claude cannot run, ripples and filing wait quietly** (2026-11-11; on by default, so a new person's machine
   may have no `claude` program or no login): `runner.unavailable` tells those two causes from a run's own failure;
@@ -888,9 +907,11 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   type, and a stamp would reload the page for 13 MB. A new version is a new folder and a new `detector.py` table (`TARBALLS`, `FILES`) made by the tool;
   the page loads the files only when a session first listens (`aloudVadScript`).
 - **No audio is kept; `aloud_turns.heard` is at most 300 characters** (2026-11-21, `turns.HEARD_CAP`, `api.SAY_BODY_CAP`): the clip is heard and dropped;
-  the table keeps text, the match and the timings, for tuning. It is not pruned in stage 3.
-- **The pauses live in `ALOUD_EAR` in `app.js`, and nowhere else** (2026-11-21): stage 5 tunes them from `aloud_turns`; the design's file-only keys were
-  not built. Timers and intervals on the page use `setTimeout` and `performance.now()`, never differences of `Date.now()`.
+  the table keeps text, the match and the timings, for tuning. Since 2026-11-21 it is pruned at night (below).
+- **`ALOUD_EAR` holds the code defaults; the eight names in `ALOUD_TUNED` are overridden by the file-only `review.aloud.tune.*`** (2026-11-21, stage 5, `factotum/aloud/tune.py`):
+  delivered through `GET /api/aloud`'s `tune` and read at the service's start (an edit, a restart and a page reload), the three server ones (`low_logprob`, `min_words`, `echo_guard_ms`) through
+  `tune.server`. A default lives in five places (`ALOUD_EAR`, `tune.PAGE` or `tune.SERVER` and `turns`, the three YAML files) and moves in all of them; a test pins them together. A value out of
+  its bounds, not a number or not finite is the default, and a negative threshold at or above the positive one puts both back (the detector throws on it). Timers and intervals on the page use `setTimeout` and `performance.now()`, never differences of `Date.now()`.
 - **On the page a say's answer counts only while it is still `aloud.sayReq`; the turn counter never restarts within a page load** (2026-11-21,
   `aloudSend`, `aloudEnd`, `tests/test_aloud_page.py`): an older session's late 409 or answer must not end or redraw the new one, and a reused number
   would collide with `UNIQUE (session_id, seq)`. `aloudEnd` clears everything of a session (the question, the note, the lead, what comes next, the
@@ -901,6 +922,25 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   has been hidden `hiddenCloseMs` (a minute); a refused or missing microphone leaves stage 2's reading and waiting, with the typed box.
 - **The suite never finds the real speech install** (2026-11-21, `tests/conftest.py::_no_real_speech` points `speech.HOME` at a temp folder): a test that
   needs the ear uses the `silent` engine's scripted ear (`b"SCRIPT:"` + JSON in the PCM), so no GPU, model or network is needed.
+- **`aloud_turns` is pruned at night, only for ended sessions, never under 31 days** (2026-11-21, `report.prune` in the nightly expire job, `review.aloud.turns_keep_days`, file-only, 90, 0 = never): Log → Usage's sessions table reads
+  at most 30 days of it, and a live session's turns are never touched. `aloud-report` reads only and never migrates, as `links-check` does; it prints heard text for unmatched turns only.
+- **A warm start spawns the process and writes no `runs` row; it was not measured to be free** (2026-11-21, `Assistant.warm`): at most a fraction of a cent a session (a first turn cost $0.0140 warm against $0.0170 cold), and
+  the figure "a start makes no model call" does not follow from the rows (a process's first `total_cost_usd` equals its `model_usage_since_last_result` by construction), so never write "free". It follows `review.aloud.sentences`; there is
+  no second switch. It puts its nonce on the row only while the row still holds the one read before (`set_nonce_for(expect=)`), stores the process only when nothing ended or replaced it, and kills what it does not store; a first turn waits `WARM_WAIT_S` (5 s) for one in flight.
+- **The keeper only touches** (2026-11-21, `factotum/aloud/keep.py`): it restarts the speech workers' idle clocks every 30 s while the live session did something within `speech.keep_warm_s` and never starts a worker, so a paused session holds the GPU at most
+  `keep_warm_s + idle_s` (900 + 300 s by default). It ends when nothing is live or a look fails, on a connection of its own, and is stopped at shutdown.
+- **A clip's id covers its format** (2026-11-21, `clips.clip_id(voice, fmt, text)`): a WAV is never served as MP3 after `speech.clip_format` changes; the stored type decides the audio route's media type. `wav` is the default and the answer for anything else; MP3
+  stays off until the phone has played it (SETUP §23 checklist 12). The suite never makes an MP3 on a real encoder (the `silent` engine's `SILENT_MP3`).
+- **The device switches are browser storage, never Settings keys; with both off the session is stage 4's** (2026-11-21, `ALOUD_DEVICE`, `aloudDevice`): `factotum.aloud.earbud` and `factotum.aloud.sessiontype`, read once at `aloudStart` and inside `try`,
+  not in `SETTINGS_KEYS`, no `data-key`, never `settingsDirty`. With both off a whole session makes exactly the calls stage 4 made (`test_both_switches_off_change_nothing`); every refusal in earbud mode lands in a paused state with a sentence that names Resume.
+  The media keys exist only in earbud mode (with the microphone open iOS does not deliver them); next dispatches Review's `]` on `document.body`, never on `document`.
+- **The worker ends when its parent goes; the shutdown handler stops both workers** (2026-11-21, `speech/worker.py` `watch_parent`, `api.py` shutdown): the worker compares `os.getppid()` with the pid it read at its start (never with 1) once a second, also in the middle of a
+  load or a request. The shutdown handler is best effort (an open reply poll can hold uvicorn past `TimeoutStopSec=20`); `KillMode=control-group` in `deploy/factotum.service` sends the stop to every child anyway. The installed unit is the owner's to refresh (sudo); the running service works without it.
+- **The matcher's loose path is one small word, start-only, and never a yes, a no, a day or a Later** (2026-11-21, `match.EAR_LEAD`, `Match.loose`, `_loose_ok`, "keeper" as keep): a spoken loose close is asked first ("Did you say …? Yes or no?") whatever the
+  ear's score, a loose keep or stop acts as a plain match, a typed line is never asked. Measured on 180 synthetic one-word cases: 168 taken (162 the word's own, 4 loose at once, 2 loose and asked first), 12 not, 0 taken as a different answer; no detector default moved.
+  A synthetic voice cannot show the owner's voice on his phone: the field checklist (item 5) does.
+- **The field page is a static file, not in `api.STAMPED`** (2026-11-21, `factotum/web/aloud-field.html`, `/static/aloud-field.html`): plain HTML with no script and no person's facts, the same items in the same order as SETUP §23 "On the phone" (`tests/test_aloud_field.py`
+  pins order, the tuning keys' spelling and the forbidden words); Settings → Review links it with a real path (`aloudFieldHtml`), never a fragment. A change to the checklist is made in both.
 - **A stamp slightly in the future is not expired** (2026-11-21, `review_mcp.CLOCK_SLACK_S` = 60, used by `_confirm_take` and `session.question`): on
   this WSL2 machine the wall clock was seen stepping 12.8 s forward for about 150 ms every 5 s, and a question asked in that window read as not yet
   asked, then lapsed. A test that fails once and passes alone may be the clock, not the code. Python measures an interval with
@@ -1072,6 +1112,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   holds the log open, so the main file can lag hours behind `factotum.db-wal`. Copy it with
   `sqlite3.Connection.backup` (or `VACUUM INTO`), never `cp`; a copy made the wrong way shows
   "No open tasks" and sends you chasing a UI bug.
+- **`nvidia-smi` lists no compute processes under WSL2** (2026-11-21, measured in stage 5): a "GPU empty" check proves nothing here; check a speech worker, a `claude` child or a leftover by PID (`ps`, `/proc/<pid>`).
 - **ntfy.sh caps delay at 3 days and 250 messages/day.** The service owns the reminder
   schedule and publishes at fire time; never hand ntfy a far-future delay.
 
