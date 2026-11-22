@@ -487,7 +487,8 @@ def _turn(ctx, reader, cfg, today, out: _Out, *, words, key, front, by, heard, a
             out.how = "answered"
         return
     out.question = None                                      # any other match clears a question and goes on
-    if by == "voice" and heard is not None and heard.logprob is not None and heard.logprob < low and _risky(m, e):
+    quiet = heard is not None and heard.logprob is not None and heard.logprob < low
+    if by == "voice" and (m.loose or quiet) and _risky(m, e):      # a close the ear may have misheard, or that needed its extra word taken off
         out.set("asked", _what(m))
         out.question = {"kind": "heard", "match": dataclasses.asdict(m), "front": front, "ask": _say(SAID["did_you_say"].format(heard=_echo(m.words)))}
         out.reply = [out.question["ask"]]

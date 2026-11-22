@@ -274,3 +274,92 @@ def test_thats_all_stops_with_a_courtesy_word_in_front(text):
 @pytest.mark.parametrize("text", ["ok keep it", "thanks done", "okay drop it", "thank you later friday"])
 def test_a_courtesy_word_is_never_taken_off_before_an_option(text):
     assert m(text, task_opts()) is None
+
+
+# --- the ear's one extra word before a short answer (stage 5, task 5b) --------------------------------------------
+
+def _loose(text, **kw):
+    r = m(text, task_opts(), **kw)
+    return r
+
+
+@pytest.mark.parametrize("text,kind,what", [("and keep", "decide", "keep"), ("is stop", "stop", None),
+                                            ("and apply", "apply", None), ("the drop", "decide", "drop"),
+                                            ("and keeper", "decide", "keep"), ("a done", "decide", "done")])
+def test_one_ear_word_before_a_whole_answer_is_loose(text, kind, what):
+    r = _loose(text)
+    assert r is not None and r.loose is True and r.kind == kind and (what is None or r.option == what)
+    assert r.words == text.split(" ", 1)[1]                      # what the owner is asked about: the rest
+
+
+def test_keeper_is_keep_and_not_loose():
+    r = _loose("keeper")
+    assert (r.kind, r.option, r.loose) == ("decide", "keep", False)
+
+
+@pytest.mark.parametrize("question", [False, True])
+@pytest.mark.parametrize("text", ["and yes", "so ok", "and yeah", "the yes", "and no", "is no", "and ok", "and okay", "and sure",
+                                  "and leave it", "and do it", "and yes please"])
+def test_a_yes_or_a_no_is_never_loose(text, question):
+    r = _loose(text, question=question)
+    assert r is None or (r.kind in ("yes", "no") and r.loose is False and r.words == M.normalise(text))
+
+
+@pytest.mark.parametrize("text", ["and later friday", "the friday", "and and keep", "keep and", "and", "and what about the budget",
+                                  "and remind me tomorrow at 9", "and remind me", "and 9", "and tomorrow", "and later tomorrow",
+                                  "is yes", "the yes please", "and unknown"])
+def test_nothing_else_is_loose(text):
+    r = _loose(text)
+    assert r is None or r.loose is False
+
+
+def test_a_loose_match_needs_the_item_to_offer_it():
+    assert _loose("and keep") is not None
+    assert m("and keep", [{"id": "done", "words": "done"}]) is None
+    assert m("and keeper", [{"id": "done", "words": "done"}]) is None
+
+
+def test_the_end_and_the_checkpoint_never_take_a_loose_yes_or_no():
+    for state in ("end", "empty"):
+        for text in ("and yes", "and no", "and not now", "and leave it"):
+            r = m(text, [], state=state)
+            assert r is None or r.loose is False
+        assert m("and apply", [], state=state).loose is True
+        assert m("is stop", [], state=state).loose is True
+    for text in ("and yes", "and ok", "and no"):
+        r = m(text, [], state="checkpoint")
+        assert r is None or r.loose is False
+    r = m("and continue", [], state="checkpoint")
+    assert r.kind == "continue" and r.loose is True
+
+
+def test_a_suggested_answer_is_never_loose():
+    o = task_opts() + [{"id": "rec", "words": "keep"}]
+    for text in ("and yes", "and do it", "and go ahead"):
+        r = m(text, o)
+        assert r is None or r.loose is False
+
+
+def test_loose_commands():
+    for text, kind in (("and next", "move"), ("the repeat", "repeat"), ("and undo", "undo"), ("is pause", "pause")):
+        r = m(text, task_opts())
+        assert r is not None and r.loose and r.kind == kind
+
+
+def test_only_one_word_is_taken_off():
+    assert _loose("and the keep") is None
+    assert _loose("and so keep") is None or _loose("and so keep").loose is False
+
+
+def test_every_existing_row_still_matches_as_before():
+    for text in ("Done.", "keep it", "Drop this one", "later friday", "pin it to top", "remind me tomorrow at 9", "its done",
+                 "next", "stop", "apply", "undo", "keep going", "yes", "no", "what else can you tell me"):
+        r = m(text, task_opts())
+        assert r is None or r.loose is False
+
+
+def test_a_bare_later_is_loose_outside_a_question_and_a_no_inside_one_is_refused():
+    r = m("and not now", task_opts())
+    assert (r.kind, r.option, r.day, r.loose) == ("decide", "later", None, True)    # an option of the item that closes nothing
+    r = m("and not now", task_opts(), question=True)
+    assert r is None                                                                  # inside a question "not now" is a no: refused

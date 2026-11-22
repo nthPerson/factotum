@@ -5,6 +5,7 @@ mail's text) never becomes a command."""
 from __future__ import annotations
 
 import re
+import dataclasses
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -52,7 +53,7 @@ BACKCHANNEL = frozenset({"mm hmm", "uh huh", "you know", "i see", "thank you so 
                          "okay then", "all right", "alright"})
 
 SYNONYMS = {
-    "keep": {"keep", "keep it", "keep this", "keep this one", "still on"},
+    "keep": {"keep", "keeper", "keep it", "keep this", "keep this one", "still on"},
     "done": {"done", "its done", "thats done", "mark it done", "mark done", "finished", "completed", "i did it",
              "already done"},
     "drop": {"drop", "drop it", "drop this", "drop this one", "forget it", "not doing it"},
@@ -66,6 +67,11 @@ PHRASES = {
     "pin": {True: {"pin", "pin it", "pin to top"}, False: {"unpin", "unpin it", "take it off"}},
     "longterm": {True: {"long term", "make it long term"}, False: {"not long term"}},
 }
+
+# One small word the ear puts in front of a short answer ("and keep.", "is stop.", "the drop."): measured 2026-11-21
+# (docs/superpowers/research/2026-11-20-review-aloud/one-word.md). Taken off once, only at the start, only when the rest is
+# an option of the item or a fixed command; never before a yes, a no, a day, a Later with a day, a reminder or a time.
+EAR_LEAD = frozenset({"and", "is", "the", "a", "so", "oh"})
 
 _LATER = re.compile(r"(?:later|snooze it|snooze|put it off(?: until| till)?|not now(?: until| till)?)"
                     r"(?: (?P<day>.{1,60}))?")
@@ -81,6 +87,7 @@ class Match:
     at: str | None = None
     move: str | None = None
     words: str = ""
+    loose: bool = False                  # True when EAR_LEAD had to be taken off for the match
 
 
 def _clean(text: str) -> str:
@@ -268,10 +275,41 @@ def day(text: str, today: date) -> str | None:
     return t
 
 
+def _loose_ok(r: Match, rest: str) -> bool:
+    """The kinds an ear's extra word may be taken off for: an option of the item (not the suggested answer, which a yes
+    makes, and not a Later with a day) or a fixed command spelled in COMMANDS / CONTINUE. Never a yes, a no, a day, a
+    reminder or a time."""
+    if r.kind == "decide":
+        return r.option not in (None, "rec") and r.day is None
+    if r.kind == "beside":
+        return True
+    if r.kind == "move":
+        return r.move in COMMANDS and rest in COMMANDS[r.move]
+    if r.kind in COMMANDS:
+        return rest in COMMANDS[r.kind]
+    if r.kind == "continue":
+        return rest in CONTINUE
+    return False                         # yes, no, remind, remind_unclear and anything else
+
+
 def match(text: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
     t = normalise(text)
     if not t:
         return None
+    r = _match(t, options=options, state=state, question=question, today=today, now=now)
+    if r is not None:
+        return r
+    words = t.split(" ")
+    if len(words) < 2 or words[0] not in EAR_LEAD:
+        return None
+    rest = " ".join(words[1:])
+    r = _match(rest, options=options, state=state, question=question, today=today, now=now)
+    if r is None or not _loose_ok(r, rest):
+        return None
+    return dataclasses.replace(r, loose=True)
+
+
+def _match(t: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
     opts = [o for o in (options or []) if isinstance(o, dict) and isinstance(o.get("id"), str)]
     ids = {o["id"] for o in opts}
 

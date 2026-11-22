@@ -1488,3 +1488,40 @@ def test_asking_for_a_question_about_another_item_has_lapsed(a, tmp_path, cfg, k
     out = a.turn(text="what was the question", showing=q["seq"], front=other)
     assert out["how"] == "dropped" and out["what"] == "lapsed" and out["reply"] == [T.SAID["lapsed"]], out
     assert a.question() is None and a.setting(S.CONFIRM_KEY) is None
+
+
+# --- the ear's extra word (stage 5, task 5b) ----------------------------------------------------------------------
+
+def test_a_loose_close_by_voice_is_asked_first_whatever_the_score(a):
+    a.read_out("t:1")
+    out = a.turn(by="voice", heard=Heard("And done.", -0.2, 300, 200))
+    assert out["how"] == "asked" and out["what"] == "done"
+    assert out["reply"] == ["Did you say “done”? Yes or no?"] and out["question"]["kind"] == "heard"
+    assert a.entries() == []
+    q = a.question()
+    ans = a.turn(by="voice", heard=Heard("Yes.", -0.2, 300, 100), showing=q["seq"])
+    assert ans["how"] == "answered" and decisions(a) == {1: "done"}
+
+
+def test_a_loose_keep_by_voice_is_staged_at_once(a):
+    a.read_out("t:1")
+    out = a.turn(by="voice", heard=Heard("And keep.", -0.3, 300, 100), sentences=True)
+    assert out["how"] == "matched" and out["what"] == "keep" and out["reply"] == ["Kept."]
+    assert decisions(a) == {1: "keep"} and out["sentence"] is False and out["question"] is None
+
+
+def test_a_typed_and_done_is_staged_as_done_is_today(a):
+    a.read_out("t:1")
+    out = a.turn(text="and done")
+    assert out["how"] == "matched" and out["what"] == "done" and decisions(a) == {1: "done"}
+
+
+def test_an_and_drop_inside_the_echo_window_is_asked_and_an_or_drop_is_the_echo(a):
+    a.read_out("t:1")
+    tail = "Keep, done, or drop?"
+    out = a.turn(by="voice", heard=Heard("Or drop.", -0.3, 300, 100), after_ms=100, tail=tail)
+    assert out["how"] == "noise" and out["what"] == "echo" and a.entries() == []
+    out = a.turn(by="voice", heard=Heard("And drop.", -0.3, 300, 100), after_ms=100, tail=tail)
+    assert out["how"] == "asked" and out["what"] == "drop" and a.entries() == []        # a guess never closes: asked first
+    out = a.turn(by="voice", heard=Heard("Or drop.", -0.3, 300, 100), after_ms=5000, tail=tail)
+    assert out["how"] == "not_understood" and a.entries() == []

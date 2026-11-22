@@ -141,3 +141,39 @@ reported case with today's values, and every must-not case held.
 - **The -24 dB case is lifted by Chromium's gain control** before the detector sees it; with the page's constraints that is
   also what the app does, but Safari's gain control may lift less or more.
 - **Coughs here are shaped noise**, not coughs; a real cough, a laugh, a door, music or another voice were not played.
+
+## After the matcher took the ear's extra word (Task 5b)
+
+`match.match` now takes ONE word off the front of an utterance when the whole utterance is not an answer: one of `EAR_LEAD`
+(`and`, `is`, `the`, `a`, `so`, `oh`), then a rest the function already takes as an option of the item or a fixed command
+(`COMMANDS`, `CONTINUE`). It returns that match with `loose = True` and `words` = the rest. It never does it for a yes, a no (inside
+a question or not), the suggested answer, a Later with a day, a bare day, a reminder or a time, and never takes off two words.
+"keeper" is a word for Keep. In `turns._turn` a VOICE turn that is loose and closes (done, drop, a dismissal, a suggested answer that
+closes) is asked first ("Did you say “done”? Yes or no?"), whatever the ear's score; a loose Keep, Stop, Apply and the like act as a
+plain match does; a typed line is never asked. (`so` and `oh` are also stripped by `normalise` as fillers, so they never reach this
+path.)
+
+The same full run again (3 voices, 10 words, 3 speeds, 3 gains, today's detector values; free; the three browsers and two speech
+workers were stopped by the tool, and `nvidia-smi` showed no process afterwards). The ear's readings move a little from run to run
+(158 heard as the word again), so the figures below are this run's:
+
+| Of the 180 required cases (0 and -12 dB) | |
+|---|---|
+| Taken as the word's own answer ("Keep", "Keeper", "Keep it", "Drop it"...) | 162 |
+| Taken as a loose match and acted on at once (not a close): "and keep." x2, "is stop." x2 | 4 |
+| Taken as a loose close and asked first: "The drop." x2 (bf_emma, 0.85x) | 2 |
+| Still not taken | 12 ("Reply" x2, "supply" x2, "Let's stop." x2, "Stop it." x2, "Heep.", "Tape.", "Keep up.", "Keep them.") |
+| Taken as a DIFFERENT answer | **0** |
+
+Before this task the first 6 were "not taken" ("I heard ..., which isn't an answer here"); the 12 that remain are the ear's own
+mishearings of the synthetic voice, which a lead word does not cover. At -24 dB (90, reported): 80 own, 1 loose ("and keep."),
+9 not taken, none as another answer. The tool's own line reads "Taken by the matcher as the word's own answer: 168 of 180 required,
+81 of 90" (it counts a loose match as the same answer; it was 162 and 79 before).
+
+Must not become an answer: **24 of 24 still hold**. The floor and all 18 coughs gave no utterance. The voice's tail ("Keep, done, or
+drop?", last 600 ms at -30 dBFS) was one utterance in each voice, heard as "Drop." with `after_ms` 0; `turns._echoed` still takes it
+(a whole-word suffix of the tail), so the server drops it as the app's echo. What an extra word does to that tail, by the server's
+rules: "Or drop." is also a whole-word suffix ("or" is not in `EAR_LEAD`), so inside the 1500 ms window it is the echo, and outside
+it it is not an answer ("I heard ..."); "And drop." is not a suffix, so inside the window it is not the echo and it is a loose Drop,
+which is asked first and stages nothing until a clear spoken yes (`tests/test_aloud_turns.py::test_an_and_drop_inside_the_echo_window_...`).
+So an echo of the app's own question can at worst become a question, never a close.
