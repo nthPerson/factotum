@@ -154,3 +154,18 @@ He approved the design: "I approve of the spec. Please proceed." His answers to 
   year; it can refuse callers outside listed networks. The choice that follows (a read-only token for one named program
   added to that server, or Factotum signing in as a client of its own) is put to him when stage 4 is planned; the design
   is written for the first.
+
+## 8. Later the same day (2026-11-22): Claude Context, and how the build proceeds
+
+- **Claude Context sign-in is settled**: "Let's add the read-only token for one named program and have Factotum sign in
+  to Claude Context as you've recommended." So a read-only token for one named program is added to his Claude Context
+  server, and Factotum uses it. Stage 4 is built for that; the change to that server is part of the work before stage 4's
+  sources half.
+- **The build proceeds without stopping for his approval**: "When the stage 0 plan is finished, please go right ahead and
+  execute the plan in the same way that we built out the Review aloud features. That means that you have my approval to
+  carry on with the entire implementation of the spec without stopping for my approval. I'm good with you deploying
+  stage 0 when it's ready if everything has gone to plan. If you do happen to need me for something, just notify me and
+  I'll get you a response as quickly as possible."
+  What this changes in the design: stage 0's visible changes (S1 to S5) are no longer held for his look before the
+  deploy. The look is still prepared and sent to him at the deploy, and S2 (the Top-then-score order inside the urgent
+  groups) stays switchable in one place in case he sends it back.
