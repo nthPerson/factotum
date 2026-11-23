@@ -1275,11 +1275,31 @@ def packed(steps: list[dict]) -> list[dict]:
 
 
 def said_at_base(root: Path | None = None) -> bool:
-    """`factotum/` of the checkout at `root` (ROOT) is exactly SAID_BASE's, with nothing untracked there."""
+    """`factotum/` of the working tree at `root` (ROOT) is SAID_BASE's `factotum/` tree file for file: the same paths (none
+    missing, none extra, tracked or untracked; files git ignores, such as bytecode, are not files of the tree) and each one's
+    content the base's blob, whatever HEAD and the index hold. Read with `git ls-tree` (the base), `git ls-files --cached
+    --others --exclude-standard` (what the tree may hold, each kept only when it is on disk) and `git hash-object` (the
+    content). False when git cannot answer."""
     root = Path(root or ROOT)
-    d = subprocess.run(["git", "diff", "--quiet", SAID_BASE, "--", "factotum"], cwd=root, capture_output=True)
-    u = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", "factotum"], cwd=root, capture_output=True, text=True)
-    return d.returncode == 0 and u.returncode == 0 and u.stdout.strip() == ""
+
+    def git(*args, stdin=None) -> str | None:
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, input=stdin)
+        return r.stdout.decode("utf-8", "surrogateescape") if r.returncode == 0 else None
+    tree = git("ls-tree", "-r", "-z", "--full-tree", SAID_BASE, "--", "factotum")
+    listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "factotum")
+    if tree is None or listed is None:
+        return False
+    base = {}
+    for rec in filter(None, tree.split("\0")):
+        meta, path = rec.split("\t", 1)
+        base[path] = meta.split()[2]
+    have = sorted({p for p in filter(None, listed.split("\0")) if (root / p).is_file()})
+    if set(have) != set(base):
+        return False
+    if not have:
+        return True
+    blobs = git("hash-object", "--stdin-paths", stdin="\n".join(have).encode("utf-8"))
+    return blobs is not None and blobs.split() == [base[p] for p in have]
 
 
 def record_said(tmp_path, cfg, monkeypatch) -> int:

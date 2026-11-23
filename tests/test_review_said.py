@@ -37,31 +37,77 @@ def _git(*args, cwd) -> subprocess.CompletedProcess:
 
 
 def test_a_said_recording_is_made_only_on_its_base(tmp_path, cfg, monkeypatch):
-    """In a clone of this checkout (git stash is never used): factotum/ changed, or a file untracked there, and the recording
-    is refused naming bb3ab54 before anything runs or is written; factotum/ as bb3ab54 holds it passes the check, and even
-    then nothing is recorded without FACTOTUM_RECORD_SAID=1."""
+    """In a clone of this checkout (git stash is never used), at whatever HEAD this checkout has: `factotum/` made equal to
+    bb3ab54's passes the check, also with HEAD and the index left at the later commit; one file changed, one extra file
+    tracked at HEAD, one extra untracked file and one missing file each fail it, and the recording is then refused naming
+    bb3ab54, with FACTOTUM_RECORD_SAID set or not, before anything runs or is written; at the base it is refused without
+    FACTOTUM_RECORD_SAID=1."""
     if shutil.which("git") is None or _git("cat-file", "-e", f"{SAID_BASE}^{{commit}}", cwd=RS.ROOT).returncode != 0:
         pytest.skip(f"git or {SAID_BASE} is not available here")
     clone = tmp_path / "clone"
     assert _git("clone", "--shared", "--quiet", str(RS.ROOT), str(clone), cwd=tmp_path).returncode == 0
-    assert _git("checkout", "--quiet", SAID_BASE, "--", "factotum", cwd=clone).returncode == 0
+    later = _git("rev-parse", "HEAD", cwd=clone).stdout.strip()
     monkeypatch.setattr(RS, "ROOT", clone)
-    monkeypatch.delenv("FACTOTUM_RECORD_SAID", raising=False)
     golden = RS.GOLDEN_SAID.read_bytes()
+    pkg = clone / "factotum"
+
+    def at_base():                                                     # the whole tree checked out at the base: factotum/ is its tree
+        assert _git("checkout", "--quiet", "--force", "--detach", SAID_BASE, cwd=clone).returncode == 0
+        assert _git("clean", "--quiet", "-f", "-d", "--", "factotum", cwd=clone).returncode == 0
+
+    def refused():
+        for env in ("1", None):
+            if env:
+                monkeypatch.setenv("FACTOTUM_RECORD_SAID", env)
+            else:
+                monkeypatch.delenv("FACTOTUM_RECORD_SAID", raising=False)
+            with pytest.raises(RuntimeError, match=f"recorded only on {SAID_BASE}"):
+                record_said(tmp_path, cfg, monkeypatch)
+
+    at_base()
     assert said_at_base(clone)
+    monkeypatch.delenv("FACTOTUM_RECORD_SAID", raising=False)
     with pytest.raises(RuntimeError, match="FACTOTUM_RECORD_SAID=1"):
         record_said(tmp_path, cfg, monkeypatch)
-    init = clone / "factotum" / "__init__.py"
+
+    # the base's files on disk while HEAD and the index stay at the later commit (what `git checkout <base> -- factotum`
+    # leaves): equal once the files the base lacks are gone, whatever `git status` says of the index
+    assert _git("checkout", "--quiet", "--force", "--detach", later, cwd=clone).returncode == 0
+    assert _git("checkout", "--quiet", SAID_BASE, "--", "factotum", cwd=clone).returncode == 0
+    base_files = set(_git("ls-tree", "-r", "--name-only", SAID_BASE, "--", "factotum", cwd=clone).stdout.split())
+    for p in sorted(pkg.rglob("*")):
+        rel = p.relative_to(clone).as_posix()
+        if p.is_file() and "__pycache__" not in rel and rel not in base_files:
+            p.unlink()
+    assert said_at_base(clone)
+
+    at_base()                                                          # one file changed
+    init = pkg / "__init__.py"
     init.write_text(init.read_text() + "# a change\n")
     assert not said_at_base(clone)
-    monkeypatch.setenv("FACTOTUM_RECORD_SAID", "1")
-    with pytest.raises(RuntimeError, match=SAID_BASE):
-        record_said(tmp_path, cfg, monkeypatch)
-    assert _git("checkout", "--quiet", SAID_BASE, "--", "factotum", cwd=clone).returncode == 0
-    (clone / "factotum" / "stray.py").write_text("")
+    refused()
+
+    at_base()                                                          # one extra file, tracked at HEAD
+    (pkg / "extra_tracked.py").write_text("X = 1\n")
+    assert _git("add", "factotum/extra_tracked.py", cwd=clone).returncode == 0
+    assert _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "extra", cwd=clone).returncode == 0
     assert not said_at_base(clone)
-    with pytest.raises(RuntimeError, match=SAID_BASE):
-        record_said(tmp_path, cfg, monkeypatch)
+    refused()
+
+    at_base()                                                          # one extra file, untracked
+    (pkg / "stray.py").write_text("")
+    assert not said_at_base(clone)
+    refused()
+
+    at_base()                                                          # one file missing
+    (pkg / "dates.py").unlink()
+    assert not said_at_base(clone)
+    refused()
+
+    at_base()                                                          # and back to the base: equal again, bytecode (ignored) beside it
+    (pkg / "__pycache__").mkdir(exist_ok=True)
+    (pkg / "__pycache__" / "dates.cpython-312.pyc").write_bytes(b"\0")
+    assert said_at_base(clone)
     assert RS.GOLDEN_SAID.read_bytes() == golden and not list(tmp_path.glob("said-record-*"))
 
 
