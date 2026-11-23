@@ -10,9 +10,10 @@ with S1 and S2 of the design the only differences. It reads only, too."""
 from __future__ import annotations
 
 import copy
+import re
 import sqlite3
-from datetime import date
-from typing import Callable, Iterable
+from datetime import date, datetime, timezone
+from typing import Callable, Iterable, NamedTuple
 
 from . import tray
 from .dates import parse_date
@@ -374,4 +375,494 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
     out["open"] = len(rows)
     if keep_rows:
         out["rows"] = {t["id"]: t for t in rows}
+    return out
+
+
+# --- the named views (stage 0, Task 5): a fixed set of questions about the task list, answered one way --------------
+#
+# `resolve` turns the words a person said into a view's parameters; `run` answers the view over the open rows with the
+# tray laid over (as `screen_lists` reads them: annotated, laid over, re-scored); `still` reads a stored list again. All
+# three read only: no write, no stamp, no commit, safe on a `query_only` connection. No Claude run, and nothing here is
+# spoken (spoken.py says the words).
+
+VIEW_CAP = 500
+NAMES = ("most_important", "ready", "overdue", "due", "project", "fits", "waiting", "owed", "top", "slipped", "later",
+         "freed", "added", "all_open", "search", "review")
+PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words")
+FREED_DAYS = 7                       # `freed`: a task whose last waited-on task closed within this many days (0 to 6 back)
+LOOSE = 0.8                          # `search.closeness` a heard word needs with a word of a name, for a loose match
+_SET_ASIDE = ("later", "waits_person", "waits_task")
+
+# name → {"shape", "needs" (required params), "takes" (optional params), "order" (an ORDERS key, "urgent" for
+# ORDERS[URGENT_ORDER] read at call time, or the view's own), "leave_out" (what it counts and leaves out)}
+VIEWS: dict[str, dict] = {
+    "most_important": {"shape": "pick", "needs": (), "takes": ("project",), "order": "important", "leave_out": _SET_ASIDE},
+    "ready": {"shape": "list", "needs": (), "takes": ("project",), "order": "important", "leave_out": _SET_ASIDE},
+    "overdue": {"shape": "pick", "needs": (), "takes": (), "order": "urgent", "leave_out": _SET_ASIDE + ("slipped",)},
+    "due": {"shape": "list", "needs": ("window",), "takes": (), "order": "due", "leave_out": _SET_ASIDE + ("slipped",)},
+    "project": {"shape": "pick", "needs": ("project",), "takes": (), "order": "important", "leave_out": _SET_ASIDE},
+    "fits": {"shape": "pick", "needs": ("minutes",), "takes": ("project",), "order": "important", "leave_out": _SET_ASIDE + ("unsized",)},
+    "waiting": {"shape": "list", "needs": (), "takes": ("person",), "order": "waiting", "leave_out": ("later",)},
+    "owed": {"shape": "list", "needs": (), "takes": ("person",), "order": "important", "leave_out": _SET_ASIDE},
+    "top": {"shape": "list", "needs": (), "takes": (), "order": "top", "leave_out": ("later",)},
+    "slipped": {"shape": "list", "needs": (), "takes": (), "order": "slipped", "leave_out": ("later",)},
+    "later": {"shape": "list", "needs": (), "takes": (), "order": "later", "leave_out": ()},
+    "freed": {"shape": "list", "needs": (), "takes": (), "order": "freed", "leave_out": ("later",)},
+    "added": {"shape": "list", "needs": (), "takes": ("window",), "order": "added", "leave_out": ()},
+    "all_open": {"shape": "list", "needs": (), "takes": ("project",), "order": "important", "leave_out": ()},
+    "search": {"shape": "list", "needs": ("q",), "takes": (), "order": "relevance", "leave_out": ()},
+    "review": {"shape": "review", "needs": (), "takes": (), "order": "order_key", "leave_out": ()},
+}
+
+
+class Resolved(NamedTuple):
+    name: str
+    params: dict            # JSON-safe: project / person names, minutes, a window as {key, start, end, starts_today}, q
+    said: dict              # what was matched: {"project": name, "loose": bool}, {"person": …}, {"minutes": n}, {"window": key}, {"q": …}
+    candidates: list | None  # the first two, for "which one?"
+    problem: str | None     # one of PROBLEMS, or None
+
+
+_MINUTE_WORDS = {w: i for i, w in enumerate(
+    ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+     "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"])}
+_MINUTE_WORDS.update({"thirty": 30, "forty": 40, "forty five": 45, "fifty": 50, "sixty": 60, "ninety": 90,
+                      "an hour": 60, "one hour": 60, "half an hour": 30, "two hours": 120})
+MAX_MINUTES = 480
+
+
+def _norm(s) -> str:
+    """Lower case, `-` `/` `.` as spaces, one space between words."""
+    return " ".join(re.sub(r"[-/.]", " ", str(s or "").lower()).split())
+
+
+def _minutes(v) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        n = v
+    else:
+        raw = " ".join(str(v or "").lower().split())
+        m = re.fullmatch(r"([0-9]{1,4})(?: (?:minutes?|mins?))?", raw)
+        if m:
+            n = int(m.group(1))
+        else:
+            t = _norm(raw)
+            n = _MINUTE_WORDS.get(t, _MINUTE_WORDS.get(re.sub(r" (?:minutes?|mins?)$", "", t)))
+    return n if n is not None and 1 <= n <= MAX_MINUTES else None
+
+
+def _words_close(heard: list[str], texts: list[str]) -> bool:
+    """Every heard word is close (`search.closeness` ≥ LOOSE) to a word of one of `texts` (a name and its aliases)."""
+    from . import search
+    ws = [w for x in texts for w in _norm(x).split()]
+    return bool(heard) and all(any(search.closeness(h, w) >= LOOSE for w in ws) for h in heard)
+
+
+def _pick(heard: str, choices: list[tuple[str, list[str]]]) -> tuple[str | None, bool, list[str]]:
+    """(the one taken, loose?, candidates): an exact match of the normalised words on a name or an alias first, then the
+    names whose words (name and aliases together) every heard word is close to. `choices` = [(name, [texts…])] in order."""
+    h = _norm(heard)
+    if not h:
+        return None, False, []
+    for name, texts in choices:
+        if any(_norm(x) == h for x in texts):
+            return name, False, [name]
+    cands = [name for name, texts in choices if _words_close(h.split(), texts)]
+    return (cands[0], True, cands) if len(cands) == 1 else (None, True, cands)
+
+
+def _projects(cfg: dict) -> list[tuple[str, list[str]]]:
+    from . import config as C, definitions as Df
+    aliases = Df.heard_as(cfg)
+    out = []
+    for p in C.get(cfg, "taxonomy.projects", []) or []:
+        if isinstance(p, dict) and p.get("name"):
+            out.append((str(p["name"]), [str(p["name"])] + aliases.get(p["name"], [])))
+    return out
+
+
+def _person_of(v) -> str:
+    """A person's name as said (`spoken.person`), "" for an address alone or nothing."""
+    if not (isinstance(v, str) and v.strip()):
+        return ""
+    from . import spoken
+    return spoken.person(v)
+
+
+def _people(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
+    """The people named on open tasks as applied (`counterpart`, `waiting_on`), by name, never by address."""
+    seen: dict[str, str] = {}
+    for t in as_applied(conn, _open_rows(conn)):
+        if t.get("status") != "open":
+            continue
+        for f in ("counterpart", "waiting_on"):
+            p = _person_of(t.get(f))
+            if p and _norm(p) not in seen:
+                seen[_norm(p)] = p
+    return [(p, [p]) for p in sorted(seen.values(), key=lambda s: (s.casefold(), s))]
+
+
+def _window_params(w) -> dict:
+    return {"key": w.key, "start": w.start.isoformat(), "end": w.end.isoformat(), "starts_today": bool(w.starts_today)}
+
+
+def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, today: date | None = None) -> Resolved:
+    """The words a person said (`words`: window, project, person, minutes, q; strings or ints, never ids) → the view's
+    parameters, or the problem (one of PROBLEMS). Only the parameters the view needs or takes are read; a needed one
+    missing is its problem; an optional one given but not understood is its problem too (never dropped silently). A
+    project or a person is taken on an exact match (normalised: lower case, `-` `/` `.` as spaces) of a configured name,
+    a `heard_as` alias or a person's name, else as the one candidate whose words every heard word is close to (said
+    `loose`); two or more are `which_…` with the first two. `added` with no window is today's. Reads only."""
+    from . import dates, definitions as Df
+    if name not in VIEWS:
+        return Resolved(name, {}, {}, None, "unknown_view")
+    spec = VIEWS[name]
+    words = words if isinstance(words, dict) else {}
+    params: dict = {}
+    said: dict = {}
+
+    def given(k) -> bool:
+        v = words.get(k)
+        return v is not None and not (isinstance(v, str) and not v.strip())
+
+    for k in spec["needs"] + spec["takes"]:
+        need = k in spec["needs"]
+        if not given(k):
+            if k == "window" and name == "added":
+                w = dates.resolve_window("today", today or Df.today(cfg))
+                params["window"] = _window_params(w)
+                said["window"] = w.key
+                continue
+            if need:
+                return Resolved(name, {}, {}, None, {"window": "no_window", "project": "no_project", "person": "no_person",
+                                                     "minutes": "no_minutes", "q": "no_words"}[k])
+            continue
+        v = words[k]
+        if k == "window":
+            w = dates.resolve_window(v, today or Df.today(cfg)) if isinstance(v, str) else None
+            if w is None:
+                return Resolved(name, {}, {}, None, "no_window")
+            params["window"] = _window_params(w)
+            said["window"] = w.key
+        elif k == "minutes":
+            n = _minutes(v)
+            if n is None:
+                return Resolved(name, {}, {}, None, "no_minutes")
+            params["minutes"] = n
+            said["minutes"] = n
+        elif k == "q":
+            q = " ".join(str(v).split())
+            if not q:
+                return Resolved(name, {}, {}, None, "no_words")
+            params["q"] = q
+            said["q"] = q
+        else:                                           # project or person
+            got, loose, cands = _pick(str(v), _projects(cfg) if k == "project" else _people(conn))
+            if got is None:
+                if len(cands) >= 2:
+                    return Resolved(name, {}, {}, cands[:2], f"which_{k}")
+                return Resolved(name, {}, {}, None, f"no_{k}")
+            params[k] = got
+            said[k] = got
+            said["loose"] = loose
+    return Resolved(name, params, said, None, None)
+
+
+# --- run ----------------------------------------------------------------------------------------------------------
+
+def _waits_person(t: dict) -> bool:
+    w = t.get("waiting_on")
+    return (isinstance(w, str) and bool(w.strip())) or t.get("legacy_status") == "Waiting"
+
+
+def _stamp_key(s) -> float:
+    """A stored stamp as a number to sort by (newest largest); what cannot be read sorts oldest."""
+    try:
+        at = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return float("-inf")
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at.timestamp()
+
+
+def _window(params: dict) -> tuple[date, date, bool] | None:
+    w = params.get("window")
+    if not isinstance(w, dict):
+        return None
+    try:
+        return date.fromisoformat(str(w["start"])), date.fromisoformat(str(w["end"])), bool(w.get("starts_today"))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -> tuple[list[tuple[str, list[dict]]], dict]:
+    """A task view over `rows` (open, as applied): ([(part, rows in order)…], {reason: [rows]}) — what it lists, and
+    what it leaves out and counts. Pure."""
+    from . import definitions as Df
+    O = Df.orders(cfg)
+    urgent = Df.group_order("urgent", cfg)
+    left: dict[str, list[dict]] = {}
+    dc = {t["id"]: Df.due_class(t, today, cfg) for t in rows}
+
+    def split(cands: list[dict]) -> list[dict]:
+        keep = []
+        for t in cands:
+            why = Df.offered(t, today)
+            if why is None:
+                keep.append(t)
+            else:
+                left.setdefault(why, []).append(t)
+        return keep
+
+    def not_later(cands: list[dict]) -> list[dict]:
+        keep = []
+        for t in cands:
+            (left.setdefault("later", []) if Df.is_later(t, today) else keep).append(t)
+        return keep
+
+    def slipped() -> None:
+        s = sorted((t for t in rows if dc[t["id"]] == "slipped" and not Df.is_later(t, today)), key=O["slipped"])
+        if s:
+            left["slipped"] = s
+
+    project = params.get("project")
+    if project is not None and name in ("most_important", "ready", "project", "fits", "all_open"):
+        rows = [t for t in rows if t.get("project") == project]
+    person = _norm(params.get("person")) if params.get("person") else None
+
+    if name in ("most_important", "ready", "project"):
+        return [("main", split(sorted(rows, key=O["important"])))], left
+    if name == "all_open":
+        return [("main", sorted(rows, key=O["important"]))], left
+    if name == "overdue":
+        main = split(sorted((t for t in rows if dc[t["id"]] == "overdue"), key=urgent))
+        slipped()
+        return [("main", main)], left
+    if name == "due":
+        start, end, starts_today = _window(params) or (today, today, True)
+        parts = []
+        if starts_today:
+            parts.append(("overdue", split(sorted((t for t in rows if dc[t["id"]] == "overdue"), key=urgent))))
+        inside = []
+        for t in rows:
+            d = Df.due_day(t.get("due"), cfg)
+            if d is not None and start <= d <= end and dc[t["id"]] not in ("overdue", "slipped"):
+                inside.append(t)
+        parts.append(("main", split(sorted(inside, key=O["due"]))))
+        if starts_today:
+            slipped()
+        return parts, left
+    if name == "fits":
+        n = int(params["minutes"])
+        cands = sorted(rows, key=O["important"])
+        main, unsized = [], []
+        for t in cands:
+            f = Df.fits(t, n, cfg)
+            why = Df.offered(t, today)
+            if f and why is None:
+                main.append(t)
+            elif f and why is not None:
+                left.setdefault(why, []).append(t)
+            elif f is None and why is None:
+                unsized.append(t)
+        if unsized:
+            left["unsized"] = unsized
+        return [("main", main)], left
+    if name == "waiting":
+        cands = [t for t in rows if _waits_person(t) and (person is None or _norm(_person_of(t.get("waiting_on"))) == person)]
+        return [("main", not_later(sorted(cands, key=O["waiting"])))], left
+    if name == "owed":
+        cands = [t for t in rows if isinstance(t.get("counterpart"), str) and t["counterpart"].strip()]
+        if person is not None:
+            cands = [t for t in cands if _norm(_person_of(t.get("counterpart"))) == person]
+        return [("main", split(sorted(cands, key=O["important"])))], left
+    if name == "top":
+        return [("main", not_later(sorted((t for t in rows if t.get("top_rank")), key=O["top"])))], left
+    if name == "slipped":
+        return [("main", not_later(sorted((t for t in rows if dc[t["id"]] == "slipped"), key=O["slipped"])))], left
+    if name == "later":
+        return [("main", sorted((t for t in rows if Df.is_later(t, today)), key=O["later"]))], left
+    if name == "freed":
+        cands = []
+        for t in rows:
+            rel = t.get("rel") or {}
+            d = Df.due_day(rel.get("freed_at"), cfg) if rel.get("freed_at") else None
+            if d is not None and 0 <= (today - d).days < FREED_DAYS and not rel.get("waits_on_open"):
+                cands.append(t)
+        cands.sort(key=lambda t: (-_stamp_key((t.get("rel") or {}).get("freed_at")), t["id"]))
+        return [("main", not_later(cands))], left
+    if name == "added":
+        start, end, _ = _window(params) or (today, today, True)
+        cands = [t for t in rows if (d := Df.due_day(t.get("created_at"), cfg)) is not None and start <= d <= end]
+        return [("main", sorted(cands, key=O["added"]))], left
+    raise ValueError(f"not a task view: {name}")
+
+
+def _needs_check(name: str, params: dict) -> None:
+    if name not in VIEWS:
+        raise ValueError("unknown_view")
+    if name == "due" and _window(params) is None:
+        raise ValueError("no_window")
+    if name == "project" and not params.get("project"):
+        raise ValueError("no_project")
+    if name == "fits" and _minutes(params.get("minutes")) is None:
+        raise ValueError("no_minutes")
+    if name == "search" and not " ".join(str(params.get("q") or "").split()):
+        raise ValueError("no_words")
+
+
+def _next_size(rows: list[dict], params: dict, today: date, cfg: dict) -> dict | None:
+    """When nothing fits: the first configured size after the largest that fits, with how many offered open rows (of the
+    project, when one is named) have it; None when there is no such size or none has it."""
+    from . import definitions as Df
+    em = Df.effort_minutes(cfg)
+    order = list(em)
+    sizes = Df.sizes_for(int(params["minutes"]), cfg)
+    if not sizes:
+        return None
+    largest = max(sizes, key=lambda s: (em[s] or 0, order.index(s)))
+    i = order.index(largest) + 1
+    if i >= len(order):
+        return None
+    size = order[i]
+    project = params.get("project")
+    n = sum(1 for t in rows if t.get("effort") == size and Df.offered(t, today) is None
+            and (project is None or t.get("project") == project))
+    return {"size": size, "count": n} if n else None
+
+
+def _names(conn: sqlite3.Connection, ids: set[int], known: dict[int, dict]) -> dict[int, str]:
+    out = {i: known[i].get("name") for i in ids if i in known}
+    rest = sorted(i for i in ids if i not in known)
+    if rest:
+        for r in conn.execute(f"SELECT id, name FROM tasks WHERE id IN ({','.join('?' * len(rest))})", rest):
+            out[r[0]] = r[1]
+    return out
+
+
+def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: date | None = None,
+        within_ids: list[int] | None = None, entries: Iterable | None = None, keep_rows: bool = False) -> dict:
+    """One named view now: {"view", "params", "said", "today": iso, "tray_rev" (None when `entries` is given), "keys":
+    ["t:<id>"…] at most VIEW_CAP (the review view: its own keys), "parts": [{"part": "overdue" | "main", "keys"}],
+    "reasons": {key: definitions.reason(...)}, "left_out": {reason: [ids]} (only the non-empty), "total" (every key
+    before the cut), "cut", "next_size": {"size", "count"} | None, and with `keep_rows` "rows": {id: row} (the keys' and
+    the left-out rows, as applied) and "names": {id: name} (every id a key, a reason or a left-out list names)}.
+
+    The open rows are read once, annotated, laid over with the tray (or `entries`), and every open row re-scored, as
+    `screen_lists` does; a staged create is in no view. `left_out["staged"]` holds rows open in the database that the
+    tray closes and that the view would have listed or set aside. `within_ids` keeps only those task ids (for a list
+    Python already holds; never from a model). Raises ValueError(problem) for an unknown view or a missing parameter.
+    Reads only."""
+    from . import definitions as Df, lifecycle, relations
+    params = dict(params or {})
+    _needs_check(name, params)
+    if today is None:
+        today = Df.today(cfg)
+    if entries is None:
+        tr = tray.read(conn)
+        rev, entries = tr["rev"], [(k, e) for k, e, _ in tr["entries"]]
+    else:
+        rev, entries = None, list(entries)
+    keep = None if within_ids is None else {i for i in within_ids if type(i) is int}
+    said = {k: params[k] for k in ("project", "person", "minutes", "q") if params.get(k) is not None}
+    if isinstance(params.get("window"), dict):
+        said["window"] = params["window"].get("key")
+    out: dict = {"view": name, "params": params, "said": said, "today": today.isoformat(), "tray_rev": rev}
+
+    if name == "review":
+        from . import review_queue
+        its = review_queue.items(conn, cfg, today)
+        keys = [e["key"] for e in sorted(its["tasks"] + its["cards"], key=lambda e: review_queue.order_key(e, today, cfg))]
+        if keep is not None:
+            keys = [k for k in keys if k.startswith("t:") and int(k[2:]) in keep]
+        out.update(keys=keys[:VIEW_CAP], parts=[{"part": "main", "keys": keys[:VIEW_CAP]}], reasons={}, left_out={},
+                   total=len(keys), cut=max(0, len(keys) - VIEW_CAP), next_size=None)
+        if keep_rows:
+            out.update(rows={}, names={})
+        return out
+
+    db_rows = relations.annotate(conn, _open_rows(conn), cfg)
+    applied = as_applied(conn, db_rows, entries=entries)
+    every = {t["id"]: t for t in applied}
+    closed = {t["id"] for t in applied if t.get("status") != "open"}
+    rows = [t for t in applied if t.get("status") == "open"]
+    for t in rows:
+        t["score"], t["priority"], t["score_reasons"] = relations.score_one(t, today, cfg)
+        t["longterm_effective"] = lifecycle.is_long_term(t, cfg)
+    top_pos = {i: n for n, i in enumerate((t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.orders(cfg)["top"])), 1)}
+    if keep is not None:
+        rows = [t for t in rows if t["id"] in keep]
+
+    left: dict[str, list[int]] = {}
+    next_size = None
+    if name == "search":
+        from . import search
+        hits, offset = [], 0
+        while True:
+            res = search.run(conn, cfg, today, q=params["q"], mode="fuzzy", status=["open"], limit=VIEW_CAP, offset=offset)
+            hits += [r["id"] for r in res["results"]]
+            offset += len(res["results"])
+            if not res["more"] or not res["results"]:
+                break
+        open_ids = {t["id"] for t in rows}
+        staged = [i for i in hits if i in closed and (keep is None or i in keep)]
+        parts = [("main", [every[i] for i in hits if i in open_ids])]
+        if staged:
+            left["staged"] = staged
+    else:
+        parts, lo = _select(name, rows, params, today, cfg)
+        for k, ts in lo.items():
+            left[k] = [t["id"] for t in ts]
+        was = [t for t in db_rows if t["id"] in closed and (keep is None or t["id"] in keep)]
+        if was:
+            wparts, wlo = _select(name, was, params, today, cfg)
+            staged_ids = {t["id"] for _, ts in wparts for t in ts} | {t["id"] for k in _SET_ASIDE for t in wlo.get(k, [])}
+            staged = [t["id"] for t in was if t["id"] in staged_ids]
+            if staged:
+                left["staged"] = staged
+        if name == "fits" and not any(ts for _, ts in parts):
+            next_size = _next_size(rows, params, today, cfg)
+
+    every_key = [f"t:{t['id']}" for _, ts in parts for t in ts]
+    keys = every_key[:VIEW_CAP]
+    room, out_parts = VIEW_CAP, []
+    for part, ts in parts:
+        ks = [f"t:{t['id']}" for t in ts][:max(0, room)]
+        room -= len(ks)
+        out_parts.append({"part": part, "keys": ks})
+    reasons = {k: Df.reason(every[int(k[2:])], today, cfg, top_pos.get(int(k[2:]))) for k in keys}
+    out.update(keys=keys, parts=out_parts, reasons=reasons, left_out={k: v for k, v in left.items() if v},
+               total=len(every_key), cut=len(every_key) - len(keys), next_size=next_size)
+    if keep_rows:
+        ids = {int(k[2:]) for k in keys} | {i for v in out["left_out"].values() for i in v}
+        named = ids | {r["why_ref"] for r in reasons.values() if type(r.get("why_ref")) is int}
+        out["rows"] = {i: every[i] for i in sorted(ids) if i in every}
+        out["names"] = _names(conn, named, every)
+    return out
+
+
+# --- still: a stored list, read now --------------------------------------------------------------------------------
+
+def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | None = None) -> dict[int, dict]:
+    """Each task of a list made earlier, as it is now in the database: {id: {"status", "name", "merged_into": the task
+    it was merged into (an active `same_as`) or None, "changed": the fields batches applied after `since` (a stored
+    stamp) changed and that were not undone, in the order first changed ([] when `since` is None)}}. A task the database
+    does not hold is {"status": None, "name": None, "merged_into": None, "changed": []}. Reads only."""
+    want = [i for i in dict.fromkeys(ids or []) if type(i) is int]
+    out = {i: {"status": None, "name": None, "merged_into": None, "changed": []} for i in want}
+    if not want:
+        return out
+    qs = ",".join("?" * len(want))
+    for r in conn.execute(f"SELECT id, status, name FROM tasks WHERE id IN ({qs})", want):
+        out[r[0]].update(status=r[1], name=r[2])
+    for r in conn.execute(f"SELECT src, dst FROM relations WHERE kind = 'same_as' AND removed_at IS NULL AND src IN ({qs}) ORDER BY id", want):
+        out[r[0]]["merged_into"] = r[1]
+    if since is not None:
+        mark = _stamp_key(since)
+        for r in conn.execute(f"SELECT c.task_id, c.field, b.applied_at FROM changes c JOIN batches b ON b.id = c.batch_id "
+                              f"WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN ({qs}) ORDER BY c.id", want):
+            if _stamp_key(r[2]) > mark and r[1] not in out[r[0]]["changed"]:
+                out[r[0]]["changed"].append(r[1])
     return out
