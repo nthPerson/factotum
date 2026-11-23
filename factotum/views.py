@@ -423,53 +423,114 @@ class Resolved(NamedTuple):
     problem: str | None     # one of PROBLEMS, or None
 
 
-_MINUTE_WORDS = {w: i for i, w in enumerate(
+_NUMBER_WORDS = {w: i for i, w in enumerate(
     ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
      "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"])}
-_MINUTE_WORDS.update({"thirty": 30, "forty": 40, "forty five": 45, "fifty": 50, "sixty": 60, "ninety": 90,
-                      "an hour": 60, "one hour": 60, "half an hour": 30, "two hours": 120})
+_NUMBER_WORDS.update({"thirty": 30, "forty": 40, "forty five": 45, "fifty": 50, "sixty": 60, "ninety": 90})
 MAX_MINUTES = 480
+_HALF_HOUR = ("half an hour", "half a hour", "a half hour", "half hour")
+_LEADING = ("the", "a", "an", "my", "our", "your", "for", "about")          # taken off the front of a heard name
+_GENERIC = ("project", "projects", "task", "tasks", "stuff", "work", "one", "ones")   # taken off its end, when the rest names something
 
 
 def _norm(s) -> str:
-    """Lower case, `-` `/` `.` as spaces, one space between words."""
-    return " ".join(re.sub(r"[-/.]", " ", str(s or "").lower()).split())
+    """Lower case; a possessive 's dropped; every character that is not a letter or a digit a space; one space between words."""
+    t = str(s or "").lower().replace("\u2019", "'")
+    t = re.sub(r"(?<=\w)'s\b", "", t)
+    return " ".join(re.sub(r"[\W_]+", " ", t).split())
+
+
+def _count(w: str, a_is_one: bool) -> int | None:
+    if re.fullmatch(r"[0-9]{1,4}", w):
+        return int(w)
+    if a_is_one and w in ("a", "an"):
+        return 1
+    return _NUMBER_WORDS.get(w)
 
 
 def _minutes(v) -> int | None:
-    if isinstance(v, bool):
+    """Minutes as said: digits or a number word, with or without "minutes"; "an hour", "1 hour", "two hours", "half an
+    hour", "a half hour", "an hour and a half", "two and a half hours"; 1 to MAX_MINUTES, else None."""
+    if isinstance(v, bool) or v is None:
         return None
     if isinstance(v, int):
         n = v
     else:
-        raw = " ".join(str(v or "").lower().split())
-        m = re.fullmatch(r"([0-9]{1,4})(?: (?:minutes?|mins?))?", raw)
-        if m:
-            n = int(m.group(1))
+        raw = " ".join(str(v).lower().split())
+        if re.search(r"-\s*[0-9]", raw):          # a minus: not read (a fraction falls apart into two numbers below)
+            return None
+        t = _norm(raw)
+        n = None
+        if t in _HALF_HOUR:
+            n = 30
+        elif m := re.fullmatch(r"(.+?) (?:minutes?|mins?)", t):
+            n = _count(m.group(1), True)
+        elif m := re.fullmatch(r"(.+?) and a half hours?", t):
+            h = _count(m.group(1), False)
+            n = None if h is None else h * 60 + 30
+        elif m := re.fullmatch(r"(.+?) hours?( and a half)?", t):
+            h = _count(m.group(1), True)
+            n = None if h is None else h * 60 + (30 if m.group(2) else 0)
         else:
-            t = _norm(raw)
-            n = _MINUTE_WORDS.get(t, _MINUTE_WORDS.get(re.sub(r" (?:minutes?|mins?)$", "", t)))
+            n = _count(t, False)
     return n if n is not None and 1 <= n <= MAX_MINUTES else None
 
 
+def _same_word(h: str, w: str) -> bool:
+    """`h` as heard is the word `w`: the same, or a plural of it ("labs", "classes"); never a short word made longer."""
+    if h == w:
+        return True
+    if len(h) > 3 and h.endswith("s") and not h.endswith("ss"):
+        return h[:-1] == w or (h.endswith("es") and h[:-2] == w)
+    return False
+
+
+def _variants(heard: str) -> list[list[str]]:
+    """The heard words, then without the leading article or possessive, then without a trailing generic word, then
+    without both; each non-empty and once."""
+    ws = _norm(heard).split()
+    lead = list(ws)
+    while len(lead) > 1 and lead[0] in _LEADING:
+        lead = lead[1:]
+    out: list[list[str]] = []
+    for v in (ws, lead):
+        for x in (v, v[:-1] if v[-1] in _GENERIC else None):
+            if x and x not in out:
+                out.append(x)
+    return out
+
+
+def _exact(hs: list[str], text: str) -> bool:
+    ws = _norm(text).split()
+    return (len(hs) == len(ws) and all(_same_word(h, w) for h, w in zip(hs, ws))) or "".join(hs) == "".join(ws)
+
+
 def _words_close(heard: list[str], texts: list[str]) -> bool:
-    """Every heard word is close (`search.closeness` ≥ LOOSE) to a word of one of `texts` (a name and its aliases)."""
+    """Every heard word is the same as, a plural of, or close (`search.closeness` ≥ LOOSE) to a word of one of `texts`
+    (a name and its aliases)."""
     from . import search
     ws = [w for x in texts for w in _norm(x).split()]
-    return bool(heard) and all(any(search.closeness(h, w) >= LOOSE for w in ws) for h in heard)
+    return bool(heard) and all(any(_same_word(h, w) or search.closeness(h, w) >= LOOSE for w in ws) for h in heard)
 
 
 def _pick(heard: str, choices: list[tuple[str, list[str]]]) -> tuple[str | None, bool, list[str]]:
-    """(the one taken, loose?, candidates): an exact match of the normalised words on a name or an alias first, then the
-    names whose words (name and aliases together) every heard word is close to. `choices` = [(name, [texts…])] in order."""
-    h = _norm(heard)
-    if not h:
+    """(the one taken, loose?, candidates). Each reading of the heard words (`_variants`, fullest first) is tried for an
+    exact match on a name or an alias (case, punctuation, a possessive or a plural ending never matter); the first reading
+    that matches exactly decides. Else the first reading whose words are all close to the words of some names (name and
+    aliases together) gives those names as candidates. One name is taken; two or more are never chosen between: they
+    come back as candidates in `choices`' order (the config's order for projects, alphabetical for people)."""
+    vs = _variants(heard)
+    if not vs:
         return None, False, []
-    for name, texts in choices:
-        if any(_norm(x) == h for x in texts):
-            return name, False, [name]
-    cands = [name for name, texts in choices if _words_close(h.split(), texts)]
-    return (cands[0], True, cands) if len(cands) == 1 else (None, True, cands)
+    for hs in vs:
+        exact = [name for name, texts in choices if any(_exact(hs, x) for x in texts)]
+        if exact:
+            return (exact[0], False, exact) if len(exact) == 1 else (None, False, exact)
+    for hs in vs:
+        cands = [name for name, texts in choices if _words_close(hs, texts)]
+        if cands:
+            return (cands[0], True, cands) if len(cands) == 1 else (None, True, cands)
+    return None, True, []
 
 
 def _projects(cfg: dict) -> list[tuple[str, list[str]]]:
@@ -714,11 +775,14 @@ def _needs_check(name: str, params: dict) -> None:
 
 
 def _next_size(rows: list[dict], params: dict, today: date, cfg: dict) -> dict | None:
-    """When nothing fits: the first configured size after the largest that fits, with how many offered open rows (of the
-    project, when one is named) have it; None when there is no such size or none has it."""
+    """When nothing fits: the next size up from the largest that fits (the configured sizes ordered by their minutes, a
+    size with no minutes last, the config's order between equals, so a config listing its sizes out of order still
+    steps up), with how many offered open rows (of the project, when one is named) have it; None when there is no such
+    size or none has it."""
     from . import definitions as Df
     em = Df.effort_minutes(cfg)
-    order = list(em)
+    listed = list(em)
+    order = sorted(listed, key=lambda s: (em[s] is None, em[s] or 0, listed.index(s)))
     sizes = Df.sizes_for(int(params["minutes"]), cfg)
     if not sizes:
         return None
@@ -791,7 +855,8 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
     for t in rows:
         t["score"], t["priority"], t["score_reasons"] = relations.score_one(t, today, cfg)
         t["longterm_effective"] = lifecycle.is_long_term(t, cfg)
-    top_pos = {i: n for n, i in enumerate((t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.orders(cfg)["top"])), 1)}
+    top_pos = {i: n for n, i in enumerate((t["id"] for t in sorted((t for t in rows if t.get("top_rank") and not Df.is_later(t, today)),
+                                                                     key=Df.orders(cfg)["top"])), 1)}      # numbered as the `top` view lists it
     if keep is not None:
         rows = [t for t in rows if t["id"] in keep]
 
@@ -845,18 +910,38 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
 
 # --- still: a stored list, read now --------------------------------------------------------------------------------
 
-def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | None = None) -> dict[int, dict]:
-    """Each task of a list made earlier, as it is now in the database: {id: {"status", "name", "merged_into": the task
-    it was merged into (an active `same_as`) or None, "changed": the fields batches applied after `since` (a stored
-    stamp) changed and that were not undone, in the order first changed ([] when `since` is None)}}. A task the database
-    does not hold is {"status": None, "name": None, "merged_into": None, "changed": []}. Reads only."""
-    want = [i for i in dict.fromkeys(ids or []) if type(i) is int]
+STILL_FIELDS = ("status", "name", "due", "hard", "snoozed_until", "waiting_on", "counterpart", "project", "effort",
+                "top_rank", "longterm", "context", "why_now")          # what a staged row may change on a task, compared
+
+
+def _links(t: dict) -> set:
+    return {(l.get("kind"), l.get("dir"), l.get("other")) for l in (t.get("rel") or {}).get("links") or []}
+
+
+def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | None = None,
+          since_rev: int | None = None) -> dict[int, dict]:
+    """Each task of a list made earlier, as it is now with the tray laid over, as every view reads it:
+    {id: {"status", "name" (both as applied: a staged done is "done", a staged merge "dropped", a staged rename the new
+    name), "merged_into": the task it was merged into (an active `same_as`, or a staged merge) or None,
+    "changed": the fields changed since the list was made, in the order first changed}}.
+
+    "Since" is told two ways. What was APPLIED since is the fields of batches applied strictly after `since` (an ISO
+    stamp, read as an instant), not undone. What was STAGED since is a tray row written after the list: one whose
+    revision is above `since_rev` (the `tray_rev` the view answered with; the tray's honest clock), or, when no
+    `since_rev` is given, whose `updated_at` is after `since`. Those rows are laid over the task as the list saw it and
+    as it is now, and every field that differs is named (STILL_FIELDS, and "link" when its links differ), so a task
+    staged done, dropped, merged, set for Later, re-dated, renamed or made to wait reads as changed exactly as if the
+    change had been applied. With neither `since` nor `since_rev`, `changed` is []. A tray row taken back after the
+    list was made is not seen (the tray keeps no history), and an Apply after the list of rows staged before it counts
+    as changed. A task the database does not hold is {"status": None, "name": None, "merged_into": None, "changed": []}.
+    Reads only."""
+    want = list(dict.fromkeys(i for i in (ids or []) if type(i) is int))
     out = {i: {"status": None, "name": None, "merged_into": None, "changed": []} for i in want}
     if not want:
         return out
+    from . import relations
     qs = ",".join("?" * len(want))
-    for r in conn.execute(f"SELECT id, status, name FROM tasks WHERE id IN ({qs})", want):
-        out[r[0]].update(status=r[1], name=r[2])
+    rows = relations.annotate(conn, [dict(r) for r in conn.execute(f"SELECT * FROM tasks WHERE id IN ({qs}) ORDER BY id", want)], cfg)
     for r in conn.execute(f"SELECT src, dst FROM relations WHERE kind = 'same_as' AND removed_at IS NULL AND src IN ({qs}) ORDER BY id", want):
         out[r[0]]["merged_into"] = r[1]
     if since is not None:
@@ -865,4 +950,27 @@ def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | N
                               f"WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN ({qs}) ORDER BY c.id", want):
             if _stamp_key(r[2]) > mark and r[1] not in out[r[0]]["changed"]:
                 out[r[0]]["changed"].append(r[1])
+    tr = tray.read(conn)["entries"]
+    if since_rev is not None:
+        before = lambda m: int(m.get("rev") or 0) <= since_rev          # noqa: E731
+    elif since is not None:
+        before = lambda m: _stamp_key(m.get("updated_at")) <= _stamp_key(since)          # noqa: E731
+    else:
+        before = lambda m: True          # noqa: E731
+    then = {t["id"]: t for t in as_applied(conn, rows, entries=[(k, e) for k, e, m in tr if before(m)])}
+    now = {t["id"]: t for t in as_applied(conn, rows, entries=[(k, e) for k, e, _ in tr])}
+    for k, e, _ in tr:
+        if isinstance(e, dict) and e.get("op") == "merge" and type(e.get("task_id")) is int and e["task_id"] in out:
+            into = _fields(e).get("into")
+            if type(into) is int:
+                out[e["task_id"]]["merged_into"] = into
+    for i, t in now.items():
+        o = out[i]
+        o.update(status=t.get("status"), name=t.get("name"))
+        was = then[i]
+        for f in STILL_FIELDS:
+            if not _is(was.get(f), t.get(f)) and f not in o["changed"]:
+                o["changed"].append(f)
+        if _links(was) != _links(t) and "link" not in o["changed"]:
+            o["changed"].append("link")
     return out

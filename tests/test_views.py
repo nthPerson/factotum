@@ -714,8 +714,212 @@ def test_still_after_a_reopen_and_a_field_changed_twice(conn, cfg):
     assert views.still(conn, cfg, [b], since="2026-11-21T11:00:00+00:00")[b]["changed"] == ["due"]
 
 
-def test_no_size_comes_after_the_last_configured_one(conn, cfg):
+def test_the_next_size_steps_up_by_minutes_whatever_order_the_config_lists(conn, cfg):
     c = copy.deepcopy(cfg)
-    c["taxonomy"]["efforts"] = ["L", "XS", "S", "M"]          # a size with no minutes listed first
+    c["taxonomy"]["efforts"] = ["L", "XS", "S", "M"]          # a size with no minutes listed first: it is still the largest
     mk(conn, cfg, "Large", effort="L")
-    assert run(conn, c, "fits", {"minutes": 300})["next_size"] is None
+    assert run(conn, c, "fits", {"minutes": 300})["next_size"] == {"size": "L", "count": 1}
+    c["taxonomy"]["efforts"] = ["S", "XS", "M", "L"]          # listed out of order: the size after XS is S, not M
+    mk(conn, cfg, "Small", effort="S")
+    mk(conn, cfg, "Medium", effort="M")
+    assert run(conn, c, "fits", {"minutes": 10})["next_size"] == {"size": "S", "count": 1}
+
+
+# --- fix round 1 ----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("said, project", [
+    ("the DiCE Lab", "DiCE Lab"), ("for the DiCE Lab", "DiCE Lab"), ("my dice lab", "DiCE Lab"), ("our DiCE Lab", "DiCE Lab"),
+    ("the caltrans", "Caltrans"), ("dice labs", "DiCE Lab"), ("Caltrans project", "Caltrans"), ("Caltrans tasks", "Caltrans"),
+    ("DiCE Lab!", "DiCE Lab"), ("DiCE Lab?", "DiCE Lab"), ("DiCE Lab,", "DiCE Lab"), ("“DiCE Lab”", "DiCE Lab"),
+    ("the DiCE Lab's", "DiCE Lab"), ("DiCE Lab’s stuff", "DiCE Lab"), ("your caltrans work", "Caltrans"), ("BDA MS", "BDA M.S."),
+    ("the bda m.s. ones", "BDA M.S."), ("DICE LAB", "DiCE Lab")])
+def test_resolve_reads_a_project_as_it_is_said(conn, cfg, said, project):
+    assert project in project_names(cfg)
+    r = views.resolve(conn, cfg, "project", {"project": said})
+    assert (r.problem, r.params.get("project"), r.said.get("loose")) == (None, project, False), said
+
+
+@pytest.mark.parametrize("said", ["dice lap", "my cal", "quantum lab", "the", "cal", "the work", "labor"])
+def test_resolve_does_not_stretch_a_near_miss_into_a_project(conn, cfg, said):
+    r = views.resolve(conn, cfg, "project", {"project": said})
+    assert r.problem == "no_project" and r.params == {}, said
+
+
+def test_two_projects_are_asked_about_never_chosen(conn, cfg):
+    for said in ("the bda tasks", "my bda", "bda!"):
+        r = views.resolve(conn, cfg, "project", {"project": said})
+        assert (r.problem, r.candidates, r.params) == ("which_project", ["BDA M.S.", "BDA 696"], {}), said
+    c = copy.deepcopy(cfg)          # the same alias on two projects: two exact matches, still a question
+    for name in ("DiCE Lab", "Caltrans"):
+        next(p for p in c["taxonomy"]["projects"] if p["name"] == name)["heard_as"] = ["field study"]
+    r = views.resolve(conn, c, "project", {"project": "the field study"})
+    assert (r.problem, r.candidates) == ("which_project", ["DiCE Lab", "Caltrans"])
+
+
+def test_resolve_reads_a_person_as_it_is_said(conn, cfg):
+    mk(conn, cfg, "Owed to Dana", counterpart="Dana Lee <d@x.org>")
+    mk(conn, cfg, "Waits on the other Dana", waiting_on="Dana Moss")
+    for said in ("the dana lee", "Dana Lee's", "dana lee?", "DANA LEE"):
+        r = views.resolve(conn, cfg, "owed", {"person": said})
+        assert (r.params, r.said["loose"]) == ({"person": "Dana Lee"}, False), said
+    for said in ("dana", "danas", "my dana"):
+        r = views.resolve(conn, cfg, "owed", {"person": said})
+        assert (r.problem, r.candidates) == ("which_person", ["Dana Lee", "Dana Moss"]), said
+    for said in ("dan", "d@x.org", "the"):
+        assert views.resolve(conn, cfg, "owed", {"person": said}).problem == "no_person", said
+    mk(conn, cfg, "Owed to Al", counterpart="Al Brandt")
+    assert views.resolve(conn, cfg, "owed", {"person": "al brandt's"}).params == {"person": "Al Brandt"}
+    assert views.resolve(conn, cfg, "owed", {"person": "als brandt"}).problem == "no_person"          # a short word is not made a plural of
+
+
+def test_the_fullest_reading_decides_a_loose_match(conn, cfg):
+    """"fieldd work" is close to one project's alias "field work"; without the trailing "work" it would be close to two."""
+    c = copy.deepcopy(cfg)
+    next(p for p in c["taxonomy"]["projects"] if p["name"] == "DiCE Lab")["heard_as"] = ["field work"]
+    next(p for p in c["taxonomy"]["projects"] if p["name"] == "Caltrans")["heard_as"] = ["field"]
+    r = views.resolve(conn, c, "project", {"project": "fieldd work"})
+    assert (r.params, r.said["loose"]) == ({"project": "DiCE Lab"}, True)
+    r = views.resolve(conn, c, "project", {"project": "fieldd"})
+    assert (r.problem, r.candidates) == ("which_project", ["DiCE Lab", "Caltrans"])
+
+
+@pytest.mark.parametrize("said, n", [("an hour", 60), ("one hour", 60), ("1 hour", 60), ("2 hours", 120), ("two hours", 120),
+                                     ("half an hour", 30), ("a half hour", 30), ("half hour", 30), ("an hour and a half", 90),
+                                     ("one and a half hours", 90), ("1 hour and a half", 90), ("an hour.", 60), ("10 min", 10),
+                                     ("forty five minutes", 45), ("a minute", 1), ("eight hours", 480)])
+def test_minutes_read_hours_too(conn, cfg, said, n):
+    assert views.resolve(conn, cfg, "fits", {"minutes": said}).params == {"minutes": n}
+
+
+@pytest.mark.parametrize("said", ["1.5 hours", "-1 hour", "nine hours", "an hour or so", "a while", "hours", "half", "a"])
+def test_minutes_refuse_what_they_cannot_read(conn, cfg, said):
+    assert views.resolve(conn, cfg, "fits", {"minutes": said}).problem == "no_minutes"
+
+
+def test_fits_between_two_sizes_offers_only_the_smaller(conn, cfg):
+    xs, s = mk(conn, cfg, "Quick", effort="XS"), mk(conn, cfg, "An hour's work", effort="S")
+    assert ids_of(run(conn, cfg, "fits", {"minutes": 55})["keys"]) == [xs]
+    assert set(ids_of(run(conn, cfg, "fits", {"minutes": 60})["keys"])) == {xs, s}
+
+
+def test_owed_reads_a_counterpart_that_carries_an_address_and_leaves_out_a_waiting_one(conn, cfg):
+    o = mk(conn, cfg, "Owed to Omar", counterpart="Omar Haddad <o@x.org>")
+    both = mk(conn, cfg, "Owed to Omar, waiting on Ines", counterpart="Omar Haddad", waiting_on="Ines Varga")
+    r = run(conn, cfg, "owed", {"person": "Omar Haddad"})
+    assert ids_of(r["keys"]) == [o] and r["left_out"] == {"waits_person": [both]}
+
+
+def test_freed_reads_the_owners_day_of_the_close(conn, cfg):
+    """06:00 UTC on day -6 is the evening of day -7 where the owner is (the fixture's zone): seven days back, not freed."""
+    assert C.get(cfg, "owner.timezone") == "America/Los_Angeles"
+    edge = mk(conn, cfg, "Closed at the edge", status="done", completed_at=f"{_iso(-6)}T06:00:00+00:00")
+    inside = mk(conn, cfg, "Closed inside", status="done", completed_at=f"{_iso(-6)}T09:00:00+00:00")
+    a, b = mk(conn, cfg, "Waited on the edge one"), mk(conn, cfg, "Waited on the inside one")
+    relations.add(conn, a, edge, "waits_on", None, "ui", None, at="2026-11-10T08:00:00+00:00")
+    relations.add(conn, b, inside, "waits_on", None, "ui", None, at="2026-11-10T08:00:00+00:00")
+    conn.commit()
+    assert ids_of(run(conn, cfg, "freed")["keys"]) == [b]
+
+
+def test_staged_counts_a_closed_row_the_view_would_have_set_aside(conn, cfg):
+    aside = mk(conn, cfg, "Set aside, then staged done", snoozed_until=_iso(3))
+    waits = mk(conn, cfg, "Waiting, then staged dropped", waiting_on="Ines Varga")
+    listed = mk(conn, cfg, "Listed, then staged done")
+    tray.write(conn, [{"put": str(t), "entry": {"task_id": t, "op": op, "fields": {}, "label": op}}
+                      for t, op in ((aside, "done"), (waits, "drop"), (listed, "done"))], "page")
+    conn.commit()
+    r = run(conn, cfg, "most_important")
+    assert r["keys"] == [] and r["left_out"] == {"staged": [aside, waits, listed]}
+
+
+def test_the_overdue_views_slipped_count_is_newest_first(conn, cfg):
+    old, new, mid = (mk(conn, cfg, n, due=_iso(d)) for n, d in (("Oldest", -9), ("Newest", -1), ("Middle", -4)))
+    assert run(conn, cfg, "overdue")["left_out"]["slipped"] == [new, mid, old]
+
+
+def test_a_reasons_top_place_is_the_place_the_top_view_reads(conn, cfg):
+    aside = mk(conn, cfg, "First on Top, set aside", top_rank=1, snoozed_until=_iso(2))
+    second, third = mk(conn, cfg, "Second on Top", top_rank=2), mk(conn, cfg, "Third on Top", top_rank=3)
+    top = run(conn, cfg, "top")
+    assert ids_of(top["keys"]) == [second, third] and top["left_out"] == {"later": [aside]}
+    for name in ("most_important", "top", "all_open"):
+        r = run(conn, cfg, name)
+        assert (r["reasons"][f"t:{second}"]["why_n"], r["reasons"][f"t:{third}"]["why_n"]) == (1, 2), name
+    assert run(conn, cfg, "all_open")["reasons"][f"t:{aside}"]["why"] != "top"
+
+
+# still: each way a task stops being what it was, staged in the tray and applied in a batch
+
+SINCE = "2026-11-21T00:00:00+00:00"
+
+
+def _ways(conn, cfg) -> dict:
+    other = mk(conn, cfg, "Another open task")
+    into = mk(conn, cfg, "The survivor")
+    t = {w: mk(conn, cfg, f"Will be {w}", due=_iso(2)) for w in ("done", "drop", "merge", "later", "due", "name", "person", "task")}
+    return {"tasks": t, "other": other, "into": into}
+
+
+def _change(w: str, t: int, other: int, into: int) -> tuple[str, dict]:
+    """(tray key, entry) for one way, the page's shapes."""
+    return {"done": (str(t), {"task_id": t, "op": "done", "fields": {}}),
+            "drop": (str(t), {"task_id": t, "op": "drop", "fields": {}}),
+            "merge": (f"rel:{t}:same_as:{into}", {"task_id": t, "op": "merge", "fields": {"into": into}}),
+            "later": (str(t), {"task_id": t, "op": "set", "fields": {"snoozed_until": _iso(5)}}),
+            "due": (f"{t}:due", {"task_id": t, "op": "set", "fields": {"due": _iso(6)}}),
+            "name": (f"{t}:edit-name", {"task_id": t, "op": "set", "fields": {"name": "A new name"}}),
+            "person": (f"{t}:edit-who", {"task_id": t, "op": "set", "fields": {"waiting_on": "Ines Varga"}}),
+            "task": (f"rel:{t}:waits_on:{other}", {"task_id": t, "op": "link", "fields": {"kind": "waits_on", "other": other}})}[w]
+
+
+WANT = {"done": ("done", "status"), "drop": ("dropped", "status"), "merge": ("dropped", None), "later": ("open", "snoozed_until"),
+        "due": ("open", "due"), "name": ("open", "name"), "person": ("open", "waiting_on"), "task": ("open", "link")}
+
+
+def test_still_sees_what_was_staged_after_the_list(conn, cfg):
+    w = _ways(conn, cfg)
+    ids = list(w["tasks"].values())
+    made_at = tray.rev(conn)
+    assert all(v["changed"] == [] for v in views.still(conn, cfg, ids, since=SINCE, since_rev=made_at).values())
+    tray.write(conn, [{"put": k, "entry": dict(e, label=n)} for n, t in w["tasks"].items()
+                      for k, e in [_change(n, t, w["other"], w["into"])]], "page")
+    conn.commit()
+    s = views.still(conn, cfg, ids, since=SINCE, since_rev=made_at)
+    for n, t in w["tasks"].items():
+        status, field = WANT[n]
+        assert s[t]["status"] == status, n
+        assert s[t]["changed"], n
+        if field:
+            assert field in s[t]["changed"], (n, s[t]["changed"])
+    assert s[w["tasks"]["merge"]]["merged_into"] == w["into"] and "status" in s[w["tasks"]["merge"]]["changed"]
+    assert s[w["tasks"]["name"]]["name"] == "A new name"
+    assert s[w["tasks"]["later"]]["changed"] == ["snoozed_until"] and s[w["tasks"]["due"]]["changed"] == ["due"]
+    # rows staged before the list was made are what the list saw: nothing changed since
+    later = views.still(conn, cfg, ids, since=SINCE, since_rev=tray.rev(conn))
+    assert all(v["changed"] == [] for v in later.values())
+    assert later[w["tasks"]["done"]]["status"] == "done"          # but the status is the one the views read
+    # with no revision, the row's own time is the clock
+    assert views.still(conn, cfg, ids, since="2000-01-01T00:00:00+00:00")[w["tasks"]["name"]]["changed"] == ["name"]
+    assert views.still(conn, cfg, ids, since="2999-01-01T00:00:00+00:00")[w["tasks"]["name"]]["changed"] == []
+    assert all(v["changed"] == [] for v in views.still(conn, cfg, ids).values())
+
+
+def test_still_sees_what_was_applied_after_the_list(conn, cfg):
+    w = _ways(conn, cfg)
+    ids = list(w["tasks"].values())
+    for n, t in w["tasks"].items():
+        k, e = _change(n, t, w["other"], w["into"])
+        ch = {"op": e["op"], "task_id": t, "fields": e["fields"]}
+        res = batches.apply(conn, [ch], "ui", D)
+        assert res["batch_id"], n
+        conn.execute("UPDATE batches SET applied_at = ? WHERE id = ?", ("2026-11-21T12:00:00+00:00", res["batch_id"]))
+    conn.commit()
+    s = views.still(conn, cfg, ids, since=SINCE, since_rev=tray.rev(conn))
+    for n, t in w["tasks"].items():
+        status, field = WANT[n]
+        assert s[t]["status"] == status and s[t]["changed"], n
+        if field:
+            assert field in s[t]["changed"], (n, s[t]["changed"])
+    assert s[w["tasks"]["merge"]]["merged_into"] == w["into"]
+    assert s[w["tasks"]["name"]]["name"] == "A new name"
+    assert all(v["changed"] == [] for v in views.still(conn, cfg, ids, since="2026-11-21T13:00:00+00:00", since_rev=tray.rev(conn)).values())
