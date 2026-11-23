@@ -19,6 +19,7 @@ import time
 from datetime import date
 
 from .. import mcp_server, review_mcp, review_pass, tray, walk
+from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect
 from ..speech import Heard
 from . import match as matcher, session, tune

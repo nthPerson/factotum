@@ -40,6 +40,7 @@ from datetime import date
 from pathlib import Path
 
 from .. import config as C, chat, dates, prompts, review_mcp, review_pass, spoken, tray
+from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
 from ..mcp_server import ASSISTANT_TOOLS

@@ -28,6 +28,7 @@ import sys
 from datetime import date
 
 from . import batches, config as C, definitions, lifecycle, relations
+from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import connect, get_settings, init_db, rows
 
 

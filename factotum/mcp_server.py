@@ -1576,6 +1576,7 @@ def _err(id_, code: int, message: str) -> dict:
 # ---- a spoken Review (stage 3, design §7): thin wrappers over factotum/review_mcp.py -------------------------------
 
 from . import review_mcp as _rv  # noqa: E402  (review_mcp imports this module's ToolError lazily)
+from . import kinds  # noqa: E402,F401  (registers every walk kind: review, list, one)
 
 
 @tool("review_start", _rv.DESC["review_start"], *_rv.PROPS["review_start"], skill_only=True, annotations=WRITES)

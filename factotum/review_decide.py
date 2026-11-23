@@ -30,6 +30,8 @@ FROM_CHAT_ARGS = ("prop", "also")       # args only from_proposal supplies: `sta
 WITH_E = ("accept", "follow", "not_about", "link", "step", "waits", "same", "merge", "not_related")   # name evidence: "accept:190"
 LINK_ANSWERS = ("link", "step", "waits", "same", "merge", "not_related")
 ACCEPT_BESIDE = ("pin_top", "longterm", "add_reminder", "link", "unlink", "merge", "add_note", "set")
+REVIEWS_ONLY = ("keep", "accept", "dismiss", "follow", "not_about") + LINK_ANSWERS   # Review's answers: never with reviews=False
+ONLY_REVIEW = "a conversation's suggestion is decided on Review"                       # refused with reviews=False
 
 # The page's toasts for a press ("" = none). Speech builds its own words (stage 2).
 SAID = {
@@ -369,20 +371,30 @@ def _on(args: dict, now: bool) -> bool:
     return on
 
 
-def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dict | None, tray: dict, today: date) -> Plan:
+def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dict | None, tray: dict, today: date, *,
+         reviews: bool = True) -> Plan:
     """What `option` on `item` stages, against the tray as `tray.read` returns it ({"rev", "entries": [[key,
     entry, meta], ...]}). A decision (done, drop, keep, later, an accepted done or drop, a card's create or
     dismiss) puts rows that decide the item, judges the item's pending evidence that nothing staged answers yet,
     and deletes the rows of an earlier decision of the same item that it did not put again; what stands beside
     stays. `undecide` deletes the rows that decide the item. `link` on a same_as suggestion is its merge (as
     suggested). FROM_CHAT_ARGS are honoured as given: only `from_proposal` may supply them, so a caller strips
-    them from anything a client sent. Raises Refused and Stale. Reads only."""
+    them from anything a client sent. Raises Refused and Stale. Reads only.
+
+    `reviews=False` (a session's list or one, design §5.2: only Review reviews): a Later sets only `snoozed_until` (no
+    `last_reviewed_at`), no decision judges pending evidence, and Review's answers (Keep, accept, dismiss, follow,
+    not about, the link answers) and every option on a card are refused as not offered; `prop` and `also` (a
+    conversation's proposal) are refused. Every other option stages what it stages on Review."""
     mine = item_key(item)
     kind, n = parse_item_key(mine)
     name, E = parse_option(option)
     if name not in OPTIONS[kind] or (kind == "t" and name == "dismiss" and E is None) or (kind == "s" and E is not None):
         raise Refused(f"{option} is not offered on this item")
     args = dict(args or {})
+    if not reviews and (kind == "s" or name in REVIEWS_ONLY):
+        raise Refused(f"{option} is not offered on this item")
+    if not reviews and ("prop" in args or "also" in args):
+        raise Refused(ONLY_REVIEW)
     rows = _tray_rows(tray)
     whole = {k: e for k, e, _ in rows}
     T = {k: e for k, e, m in rows if m.get("decides") != mine}           # a second decision replaces the first
@@ -427,6 +439,8 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
         return dict(entry, prop=prop) if prop else entry
 
     def judges(skip=None):
+        if not reviews:                                                     # only Review reviews: nothing is judged
+            return
         for e in evidence:
             if e["id"] != skip and f"e:{e['id']}" not in T:
                 judge(e["id"], tid, "reviewed", LABELS["suggestion_seen"] if e["kind"] == "proposal" else LABELS["thread_seen"], mine)
@@ -444,8 +458,8 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
             put(str(tid), with_prop({"task_id": tid, "op": "keep", "fields": {}, "label": LABELS["keep"]}), mine)
         else:
             day, word = _until(args, today)
-            put(str(tid), with_prop({"task_id": tid, "op": "set", "fields": {"snoozed_until": day, "last_reviewed_at": today.isoformat()},
-                                     "label": LABELS["later"] + word}), mine)
+            fields = {"snoozed_until": day, "last_reviewed_at": today.isoformat()} if reviews else {"snoozed_until": day}
+            put(str(tid), with_prop({"task_id": tid, "op": "set", "fields": fields, "label": LABELS["later"] + word}), mine)
             also = args.get("also")
             if also:                                                        # a proposal's other fields, beside its Later
                 if not isinstance(also, dict) or not prop:
@@ -605,15 +619,17 @@ def _draft(conn: sqlite3.Connection, cfg: dict, card: dict, draft) -> tuple[dict
 
 
 def stage(conn: sqlite3.Connection, cfg: dict, key: str, option, args: dict | None, today: date, *, origin: str,
-          device: str | None = None, from_chat: dict | None = None) -> dict:
+          device: str | None = None, from_chat: dict | None = None, reviews: bool = True) -> dict:
     """One decision (or a change beside it) on one Review item into the tray: take the write lock, load the item,
     read the tray, plan, write. With `from_chat` ({message_id, index}) the option is the stored proposal's
     (`stored_proposal`, `from_proposal`): the option and arguments sent with it are ignored, and a proposal that is
     not a decision on this card's own task is Refused (the page stages it as any proposal). FROM_CHAT_ARGS sent by
     a caller are dropped. Answers {"keys": the keys put, "removed": the keys deleted, "said"}. Raises Gone, Refused,
-    Stale and tray's ValueError. No commit."""
+    Stale and tray's ValueError. No commit. `reviews=False`: `plan`'s (a session's walk), and `from_chat` is Refused."""
     from . import tray                                      # tray imports chat lazily; review_decide stays light
     begin_write(conn)
+    if not reviews and from_chat is not None:
+        raise Refused(ONLY_REVIEW)
     item = load_item(conn, cfg, today, key)
     if from_chat is not None:
         if "task" not in item or not isinstance(from_chat, dict):
@@ -625,7 +641,7 @@ def stage(conn: sqlite3.Connection, cfg: dict, key: str, option, args: dict | No
         (option, args), = opts
     else:
         args = {k: v for k, v in (args or {}).items() if k not in FROM_CHAT_ARGS}
-    p = plan(conn, cfg, item, option, args, tray.read(conn), today)
+    p = plan(conn, cfg, item, option, args, tray.read(conn), today, reviews=reviews)
     ops = [{"del": k} for k in p.dels] + [{"put": k, "entry": e, "decides": d} for k, e, d in p.puts]
     tray.write(conn, ops, origin, device)
     return {"keys": [k for k, _, _ in p.puts], "removed": list(p.dels), "said": p.said}

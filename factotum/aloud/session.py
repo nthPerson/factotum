@@ -25,6 +25,7 @@ import sys
 from datetime import date, datetime, timezone
 
 from .. import config as C, review_mcp, review_pass, speech
+from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect, now_iso, rows
 
 STALE_S = 1800

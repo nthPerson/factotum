@@ -60,6 +60,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .claude import runner as claude_runner
 from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray, views
 from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
+from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"

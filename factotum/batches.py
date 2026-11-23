@@ -57,7 +57,8 @@ def _entries(raw) -> list:
 
 
 def _next_top_rank(conn: sqlite3.Connection) -> int:
-    r = conn.execute("SELECT COALESCE(MAX(top_rank), 0) FROM tasks WHERE status = 'open'").fetchone()[0]
+    # integer ranks only: a text rank (hand-edited) made int() fail and the Pin was skipped (stage 2A, carried item 14)
+    r = conn.execute("SELECT COALESCE(MAX(CASE WHEN typeof(top_rank) = 'integer' THEN top_rank END), 0) FROM tasks WHERE status = 'open'").fetchone()[0]
     return int(r) + 1
 
 

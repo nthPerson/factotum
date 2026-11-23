@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Callable
 
-from . import definitions, review_decide, tray
+from . import definitions, review_decide, tray, views
 from .db import begin_write, now_iso, rows
 
 UNDECIDED = ("waiting", "passed")
@@ -96,6 +96,8 @@ class Kind:
                                               #   not among them is refused in the kind's `no_move` words before any write
     undecide: str | None = None               # the option that puts its item back in front (Review: "undecide"); None: no
                                               #   option does, and every option goes to `stage` alike
+    first_in_front: bool = False              # a new walk's first key comes in front whatever its state (a session's list
+                                              #   and one: the task heard first is the focus); False: the first undecided
 
 
 KINDS: dict[str, Kind] = {}
@@ -519,9 +521,12 @@ def _close(conn: sqlite3.Connection, walk_id, why: str) -> None:
 def _first(conn: sqlite3.Connection, cfg: dict, today: date, r: dict, source: dict, by: str, k: Kind) -> tuple[dict, dict]:
     """A new walk's first write: every item it holds or that arrives, persisted, and the first undecided in front."""
     _, P = read(conn, cfg, today, r, source=source)          # every item arrives, in the kind's order, alike items grouped
+    first = k.first_in_front and bool(P.order)
+    if first:                                                # a session's walk: its first key, decided or closed or not
+        P.state, P.cursor = "item", P.order[0]
     w = _Write(conn, cfg, today, r, P, by, k)
-    w.persist()                                              # and the first undecided comes in front
-    if not P.undecided():
+    w.persist()                                              # and the first undecided (or that first key) comes in front
+    if not first and not P.undecided():
         w.set(state="end" if P.shown() else "empty", cursor_key=None)
     w.save()
     return row(conn, r["id"], kind=k.name), source
@@ -896,3 +901,124 @@ def seen(conn: sqlite3.Connection, walk_id: int, driver: str, *, said: dict | No
     d[driver] = {"tray_rev": tray.rev(conn), "decided": sorted(tray.decided(conn)), "cursor": r["cursor_key"], "at": now_iso(),
                  "said": dict(list(old.items())[-SAID_KEPT:])}
     conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), walk_id))
+
+
+# --- a session's walks (stage 2): ending them, listing them, the cursor, what was read out, the snapshot ---------------
+
+def end_session(conn: sqlite3.Connection, session_id: int, why: str = "session_ended") -> int:
+    """Ends every live walk of that session `why` (each through `_close`, so `cursor_rev` rises once each) and answers how
+    many. The shared walk (session_id NULL) and every other session's walks are never touched; a session with no live walk
+    writes nothing and answers 0. ValueError, nothing written, for a session id that is not a positive int (a caller's bug:
+    0 or None would name the shared walk) or for a `why` a registered kind of one of those walks does not take (a walk of
+    a kind nothing here registered is ended all the same: ending needs no hook). No commit."""
+    if type(session_id) is not int or session_id < 1:
+        raise ValueError("a session's walks are named by a positive session id")
+    begin_write(conn)
+    live_ = rows(conn, "SELECT id, kind FROM walks WHERE session_id = ? AND ended_at IS NULL ORDER BY id", (session_id,))
+    for r in live_:
+        k = KINDS.get(r["kind"])
+        if k is not None and why not in k.ends:
+            raise ValueError(f"unknown end {str(why)[:40]!r}")
+    for r in live_:
+        _close(conn, r["id"], why)
+    return len(live_)
+
+
+def of_session(conn: sqlite3.Connection, session_id: int) -> list[dict]:
+    """Every walk of a session, live or ended, oldest first (whole rows). Reads only."""
+    return rows(conn, "SELECT * FROM walks WHERE session_id = ? ORDER BY id", (session_id,))
+
+
+def _front(state: str | None, cursor: str | None) -> str:
+    if cursor and state == "checkpoint":
+        return f"checkpoint:{cursor}"
+    if cursor and state == "item":
+        return cursor
+    return state or "none"
+
+
+def front(conn: sqlite3.Connection, walk_id: int) -> str:
+    """The walk's STORED cursor in `aloud.session.front_of`'s format: "checkpoint:<key>", the key in front, else its state
+    (end, empty); "none" for a walk that has ended or does not exist. Reads only."""
+    r = conn.execute("SELECT state, cursor_key, ended_at FROM walks WHERE id = ?", (walk_id,)).fetchone()
+    if r is None or r[2]:
+        return "none"
+    return _front(r[0], r[1])
+
+
+def front_seen(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> str:
+    """The cursor as the plan draws it now (`read`), in `front`'s format: a cursor the stored row has not caught up with
+    is where the screen has it. "none" for a walk that has ended, does not exist, or (a day-bound kind) is from another
+    day. UnknownKind for a row of a kind nothing registered. Reads only."""
+    r = rows(conn, "SELECT * FROM walks WHERE id = ?", (walk_id,))
+    if not r or r[0]["ended_at"]:
+        return "none"
+    r = r[0]
+    if kind_of(r).day_bound and r["day"] != today.isoformat():
+        return "none"
+    _, P = read(conn, cfg, today, r)
+    return _front(P.state, P.cursor if P.state in ("item", "checkpoint") else None)
+
+
+def mark_read(conn: sqlite3.Connection, walk_id: int, keys) -> None:
+    """`read_at` on those of `keys` the walk holds whose `read_at` is empty (an earlier read stays as it was); a key it
+    does not hold, or one that is not text, is passed over (one key may be given as a bare string). Not a move: `rev`
+    stays. No commit."""
+    ks = sorted({k for k in ((keys,) if isinstance(keys, str) else (keys or ())) if isinstance(k, str)})
+    if not ks:
+        return
+    begin_write(conn)
+    conn.execute("UPDATE walk_items SET read_at = ? WHERE walk_id = ? AND read_at IS NULL AND key IN (SELECT value FROM json_each(?))",
+                 (now_iso(), walk_id, json.dumps(ks)))
+
+
+def _task_id(key: str) -> int | None:
+    k = str(key)
+    return int(k[2:]) if k.startswith("t:") and k[2:].isdigit() and not k[2:].startswith("0") and len(k) <= 18 else None
+
+
+def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> dict:
+    """A session's walk (a `list` or a `one`) as the page and the voice read it, live or ended: {id, kind, rev,
+    cursor_rev, state, cursor_key (both as the plan draws them), ended, end_why, stepping, view (the stored view, or
+    None), counts {total, waiting, passed, decided, closed, left, read}, items: [{key, n, task_id, state, changed,
+    read}]} with the items in their stored order and `n` their 1-based place in it: an item is never removed from such a
+    walk, so `n` never changes (a closed task keeps its place and its number). `changed`: `views.still` found the task
+    changed since the walk began (applied since `started_at`, or staged since the view's `tray_rev` when the stored view
+    holds one, else since `started_at`), not counting this walk's own Apply (an item whose `done_batch_id` names a batch not
+    undone is read from that batch's `applied_at`). NoWalk for no such walk; ValueError for a shared walk (Review's has
+    its own View). Reads only, so it works on `PRAGMA query_only = ON`."""
+    r = row(conn, walk_id)
+    k = kind_of(r)
+    if k.shared:
+        raise ValueError(f"a {k.name} walk has no snapshot: it is read through its own view")
+    stored = items(conn, r["id"])
+    source = k.source(conn, cfg, today, r)
+    P = plan(k, r, stored, source, tray.read(conn)["entries"], today, cfg=cfg)
+    try:
+        view = json.loads(r["view_json"]) if r["view_json"] else None
+    except ValueError:
+        view = None
+    since_rev = view.get("tray_rev") if isinstance(view, dict) and type(view.get("tray_rev")) is int else None
+    entries = {e["key"]: e for e in source.get("tasks") or []}
+    by_since: dict[str, list[int]] = {}
+    for it in stored:
+        tid = _task_id(it["key"])
+        if tid is not None:
+            s = (entries.get(it["key"]) or {}).get("applied_at") or r["started_at"]
+            by_since.setdefault(s, []).append(tid)
+    changed: set[int] = set()
+    for s, ids in by_since.items():
+        got = views.still(conn, cfg, ids, since=s, since_rev=since_rev)
+        changed |= {i for i in ids if got.get(i, {}).get("changed")}
+    out_items = []
+    for n, it in enumerate(sorted(stored, key=lambda x: (float(x["pos"]), x["key"])), start=1):
+        tid = _task_id(it["key"])
+        out_items.append({"key": it["key"], "n": n, "task_id": tid, "state": P.states.get(it["key"], "closed"),
+                          "changed": tid in changed, "read": bool(it["read_at"])})
+    counts = {"total": len(out_items), "read": sum(1 for x in out_items if x["read"])}
+    for s in ("waiting", "passed", "decided", "closed"):
+        counts[s] = sum(1 for x in out_items if x["state"] == s)
+    counts["left"] = counts["waiting"] + counts["passed"]
+    return {"id": r["id"], "kind": r["kind"], "rev": r["rev"], "cursor_rev": r["cursor_rev"], "state": P.state,
+            "cursor_key": P.cursor if P.state in ("item", "checkpoint") else None, "ended": bool(r["ended_at"]),
+            "end_why": r["end_why"], "stepping": bool(r["stepping"]), "view": view, "counts": counts, "items": out_items}
