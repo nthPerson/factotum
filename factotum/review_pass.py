@@ -13,9 +13,11 @@ from, and a move from an item no longer in front moves nothing (`moved: False`).
 the next write. Arriving at a task writes its offered stamp (`tasks.last_offered_at`, what `lifecycle.expire` acts on),
 a stamp and not a change: no batch, no History.
 
-Since the assistant's stage 1 the pass is a walk of the kind `REVIEW` (`factotum/walk.py`): the plan of states and the
-reads are the engine's (`plan` is `walk.plan` with REVIEW), and what is Review's own reaches the engine through REVIEW's
-hooks, each looking its callee up when called. Every public name here stays, for the routes, the tools and aloud."""
+Since the assistant's stage 1 the pass is a walk of the kind `REVIEW` (`factotum/walk.py`): the plan of states, the
+reads and the writes are the engine's (`plan` is `walk.plan` with REVIEW; `begin_or_resume`, `move`, `decide`,
+`regroup`, `end`, `after_apply` and `seen` call `walk.begin`, `walk.move`, … on a walk of kind REVIEW), and what is
+Review's own reaches the engine through REVIEW's hooks, each looking its callee up when called. Every public name here
+stays, for the routes, the tools and aloud, and so does the View."""
 from __future__ import annotations
 
 import functools
@@ -27,13 +29,13 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import config as C, dates, definitions, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, tray, walk
-from .db import begin_write, get_task, now_iso, rows
+from .db import get_task, rows
 from .prompts import one_line
 
 URGENT_DAYS = review_queue.URGENT_DAYS        # an arrival this urgent (order_key's tier 0) goes right after the item in front
 GROUP_MIN, GROUP_MAX = 2, 8                   # alike new tasks together (2d)
 GROUP_NEAR_DAYS = 2                           # a firm date this near (or past) keeps a new task out of a group
-REGROUPS = ("take_out", "one_by_one")         # what the group route does: regroups of the pass, not options (design §4.2)
+REGROUPS = walk.REGROUPS                      # what the group route does: regroups of the pass, not options (design §4.2)
 SECONDS_PER_ITEM = 12                         # for "~n min" left
 SPEAKING_S = 600                              # a connector's or skill's last look this recent: it is speaking
 MOVES = walk.MOVES
@@ -275,6 +277,7 @@ REVIEW = walk.register(walk.Kind(
     stage=lambda *a, **k: _stage(*a, **k),
     moves_on=lambda entry, key, decision: _decision(entry, key, decision),
     ends_after_apply=lambda P: not P.undecided(),
+    steps=True,
 ))
 
 plan = functools.partial(walk.plan, REVIEW)   # plan(pass_row, stored_items, queue, tray_entries, today, alike=, form=, cfg=)
@@ -289,15 +292,6 @@ def live(conn: sqlite3.Connection) -> dict | None:
 
 def _row(conn: sqlite3.Connection, pass_id) -> dict:
     return walk.row(conn, pass_id, kind=REVIEW.name)
-
-
-def _live_row(conn: sqlite3.Connection, pass_id, today: date) -> dict:
-    """The pass to write on: NoPass when there is none by that id, Ended when it has ended or is from another day
-    (a move never ends it: the next begin does, as `another_day`)."""
-    row = _row(conn, pass_id)
-    if row["ended_at"] or row["day"] != today.isoformat():
-        raise Ended(WORDS["ended"])
-    return row
 
 
 def _stored(conn: sqlite3.Connection, pass_id: int) -> list[dict]:
@@ -358,78 +352,7 @@ def last_apply(conn: sqlite3.Connection) -> dict | None:
     return {"batch_id": r[0], "by": by if by in ("page", "connector", "skill", "said") else "page"}
 
 
-# --- one write to a pass -----------------------------------------------------------------------------------
-
-class _Write:
-    """What one call changes on a pass: the arrivals persisted, the items arrived at (with the offered stamp), the
-    row's columns; saved once with `rev + 1` where `rev` is still what was read (compare-and-set)."""
-
-    def __init__(self, conn: sqlite3.Connection, cfg: dict, today: date, row: dict, P: Plan, by: str | None):
-        self.conn, self.cfg, self.today, self.row, self.P, self.by = conn, cfg, today, row, P, by
-        self.upd: dict = {}
-        self.dirty = False
-
-    def get(self, col):
-        return self.upd.get(col, self.row[col])
-
-    def set(self, **cols):
-        self.upd.update(cols)
-        self.dirty = True
-
-    def persist(self):
-        """The plan as it reads: groups left with one member removed, members that left a group written, the arrivals
-        inserted (a new group with its members), and an end with something undecided back on an item."""
-        now = now_iso()
-        pid = self.row["id"]
-        for g in self.P.dissolved:
-            self.conn.execute("DELETE FROM walk_items WHERE walk_id = ? AND key = ?", (pid, g))
-            self.dirty = True
-        for g, ids in self.P.regrouped.items():
-            self.conn.execute("UPDATE walk_items SET members_json = ? WHERE walk_id = ? AND key = ?", (json.dumps(ids), pid, g))
-            self.dirty = True
-        for k, p, kind in self.P.arrivals:
-            mem = json.dumps([int(m[2:]) for m in self.P.members[k]]) if kind == "group" else None
-            self.conn.execute("INSERT OR IGNORE INTO walk_items (walk_id, key, pos, kind, members_json, done_batch_id, added_at)"
-                              " VALUES (?, ?, ?, ?, ?, ?, ?)", (pid, k, p, kind, mem, self.P.batch.get(k), now))
-            self.dirty = True
-        replaced = self.get("cursor_key") in self.P.dissolved           # the group in front became its one task: not a step forward
-        self.P.dissolved, self.P.regrouped, self.P.arrivals = {}, {}, []      # written: a second persist writes only what is new
-        if self.P.state != self.get("state") or self.P.cursor != self.get("cursor_key"):
-            if self.P.cursor and self.P.state == "item":
-                self.arrive(self.P.cursor, forward=not replaced)
-            else:
-                self.set(state=self.P.state, cursor_key=self.P.cursor)
-
-    def arrive(self, key: str, forward: bool):
-        """The item comes in front (§6.4): arrived_at if null, the offered stamp on its task (a card: none), and on a
-        forward move one more looked at."""
-        self.set(cursor_key=key, state="item")
-        if forward:
-            self.set(looked=self.get("looked") + 1)
-        self.conn.execute("UPDATE walk_items SET arrived_at = COALESCE(arrived_at, ?) WHERE walk_id = ? AND key = ?",
-                          (now_iso(), self.row["id"], key))
-        mem = self.P.members.get(key, [key] if key.startswith("t:") else [])     # a group: every member
-        REVIEW.on_arrive(self.conn, self.today, mem, self.P.entries)
-
-    def forward(self, target: str):
-        """A forward move to `target`: the checkpoint (the cursor already on it, not yet in front) once `looked`
-        reached the cap, else arrival."""
-        if self.get("looked") >= _cap(self.cfg):
-            self.set(state="checkpoint", cursor_key=target)
-        else:
-            self.arrive(target, forward=True)
-
-    def save(self, moved: bool = True) -> bool:
-        cols = dict(self.upd)
-        if moved:
-            cols.update(moved_at=now_iso(), moved_by=self.by)
-        sets = "".join(f"{c} = ?, " for c in cols)
-        n = self.conn.execute(f"UPDATE walks SET {sets}rev = rev + 1 WHERE id = ? AND rev = ?",
-                              (*cols.values(), self.row["id"], self.row["rev"])).rowcount
-        return n == 1
-
-
-# --- begin, move, decide, end ------------------------------------------------------------------------------
+# --- begin, move, decide, end: the engine's writes (walk.begin, walk.move, …) on a walk of kind REVIEW --------------
 
 def begin_or_resume(conn: sqlite3.Connection, cfg: dict, today: date, *, by: str, fresh: bool = False) -> dict:
     """The live pass of Review's day, resumed (nothing rebuilt; arrivals persisted), or a new one: a live pass from
@@ -439,41 +362,8 @@ def begin_or_resume(conn: sqlite3.Connection, cfg: dict, today: date, *, by: str
     tops up the day's set while fewer than the day's number were offered (what GET /api/review did on every load). Two begins at once make one pass: the second waits
     for the write lock and resumes (and on a connection already inside a transaction the unique index refuses the
     second row, and it resumes). Answers the View. No commit."""
-    begin_write(conn)
-    row = live(conn)
-    if row is not None and row["day"] != today.isoformat():
-        end(conn, row["id"], "another_day")
-        row = None
-    elif row is not None and fresh:
-        end(conn, row["id"], "replaced")
-        row = None
-    if row is None:
-        REVIEW.on_open(conn, cfg, today)
-        queue = review_queue.items(conn, cfg, today)
-        now = now_iso()
-        try:
-            pid = conn.execute("INSERT INTO walks (kind, day, started_at, started_by, state, moved_at, moved_by) VALUES ('review', ?, ?, ?, 'empty', ?, ?)",
-                               (today.isoformat(), now, by, now, by)).lastrowid
-        except sqlite3.IntegrityError:                # another process began one inside our transaction: resume it
-            row = live(conn)
-            if row is None:
-                raise
-        else:
-            row = _row(conn, pid)
-            _, P = _read(conn, cfg, today, row, queue)       # every item arrives, in Review's order, alike new tasks grouped
-            w = _Write(conn, cfg, today, row, P, by)
-            w.persist()                                      # and the first undecided comes in front
-            if not P.undecided():
-                w.set(state="end" if P.shown() else "empty", cursor_key=None)
-            w.save()
-            return _view(conn, cfg, today, _row(conn, pid), queue)
-    REVIEW.on_open(conn, cfg, today)                                  # tops up the day's set (review 2026-11-20): what the
-    queue, P = _read(conn, cfg, today, row)                           # detectors found since the begin arrives
-    w = _Write(conn, cfg, today, row, P, by)
-    w.persist()
-    if w.dirty:
-        w.save(moved=False)
-    return _view(conn, cfg, today, _row(conn, row["id"]), queue)
+    row, queue = walk.begin(conn, cfg, today, REVIEW.name, by=by, fresh=fresh)
+    return _view(conn, cfg, today, row, queue)
 
 
 def move(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, to: str, *, key: str | None = None,
@@ -485,59 +375,7 @@ def move(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, to: str
     item that is not gone (Refused otherwise); `first` the first undecided; `continue` leaves a checkpoint; `end` ends
     the pass `finished` and leaves the tray. Raises NoPass, Ended, Refused. No commit (a caller rolls back a
     `moved: False`)."""
-    if to not in MOVES:
-        raise Refused(f"unknown move {str(to)[:20]!r}")
-    begin_write(conn)
-    row = _live_row(conn, pass_id, today)
-    if to == "end":
-        end(conn, pass_id, "finished")
-        return {"moved": True, "ended": True}
-    _, P = _read(conn, cfg, today, row)
-    cur = P.cursor
-    if to in ("next", "back") and (from_key or None) != cur:
-        return {"moved": False, "why": "moved", "by": row["moved_by"] or row["started_by"]}
-    w = _Write(conn, cfg, today, row, P, by)
-    w.persist()
-    out: dict = {"moved": True}
-    if to in ("next", "continue") and P.state == "checkpoint":
-        w.set(looked=0)
-        w.arrive(cur, forward=True)
-    elif to == "next":
-        if cur and P.states.get(cur) in UNDECIDED:
-            conn.execute("UPDATE walk_items SET passes = passes + 1, passed_at = ? WHERE walk_id = ? AND key = ?", (now_iso(), row["id"], cur))
-            P.states[cur] = "passed"
-        target, came = _after(P, cur)
-        if target is None:
-            w.set(state="end", cursor_key=None)
-        else:
-            if came:
-                w.set(lap=row["lap"] + 1)
-                out.update(came_round=True, left=len(P.undecided()))
-            w.forward(target)
-    elif to == "back":
-        shown = P.shown()
-        if P.state == "end" or cur is None:
-            target = shown[-1] if shown else None
-        else:
-            before = [k for k in shown if P.pos[k] < P.pos[cur]]
-            target = before[-1] if before else None
-        if target is None:
-            return {"moved": False, "why": "first"}
-        w.arrive(target, forward=False)
-    elif to == "goto":
-        key = P.member_of.get(key, key) if isinstance(key, str) else key       # a group's member: the group
-        if not isinstance(key, str) or key not in P.pos or P.states[key] == "gone":
-            raise Refused(WORDS["no_item"])
-        w.arrive(key, forward=False)
-    elif to == "first":
-        und = P.undecided()
-        if und:
-            w.arrive(und[0], forward=True)
-        else:
-            w.set(state="end", cursor_key=None)
-    if not w.save():
-        return {"moved": False, "why": "moved", "by": row["moved_by"] or row["started_by"]}
-    return out
+    return walk.move(conn, cfg, today, pass_id, to, key=key, from_key=from_key, by=by, kind=REVIEW.name)
 
 
 def decide(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, key: str, option, *, args: dict | None = None,
@@ -555,35 +393,8 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, key: 
     the rule, in one write; no note on the group itself. A member is decided by its own key (`t:<id>`): the group stays
     in front until the last undecided member is decided, and `undecide` on a member puts the group in front.
     Answers the stage's {keys, removed, said} and `advanced`. Raises NoPass, Ended, Refused, Gone, Stale. No commit."""
-    begin_write(conn)
-    row = _live_row(conn, pass_id, today)
-    args = dict(args or {})
-    if note is not None:
-        args["note"] = note
-    queue, P = _read(conn, cfg, today, row)
-    w = _Write(conn, cfg, today, row, P, by)
-    w.persist()
-    group = P.member_of.get(key)                         # a member decided by itself: its group is the item
-    item = group or key
-    front = P.state == "item" and P.cursor == item
-    out, judged = REVIEW.stage(conn, cfg, today, P, key, option, args, from_chat=from_chat, origin=origin, device=device)
-    P2 = _plan(conn, cfg, today, dict(row, **w.upd), queue)
-    w.P = P2
-    advanced = False
-    back_to = P2.member_of.get(key, key)
-    if from_chat is None and option == "undecide" and back_to in P2.pos and P2.states[back_to] != "gone":
-        w.arrive(back_to, forward=False)
-    elif front and P2.states.get(item) in SETTLED and (P.states.get(item) in UNDECIDED or
-                                                        (group is None and _decision(P.entries.get(key), key, judged))):
-        target, _ = _after(P2, item)
-        if target is None:
-            w.set(state="end", cursor_key=None)
-        else:
-            w.forward(target)
-        advanced = True
-    if not w.save():
-        raise review_decide.Stale(WORDS["moved_meanwhile"])
-    return dict(out, advanced=advanced)
+    return walk.decide(conn, cfg, today, pass_id, key, option, args=args, note=note, from_chat=from_chat, origin=origin, device=device,
+                       by=by, kind=REVIEW.name)
 
 
 def _shown(args: dict) -> tuple[list[str], list[str] | None]:
@@ -716,53 +527,12 @@ def regroup(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, key:
     the first undecided of them comes in front. `key` is the group or one of its members. A group left with one member
     is that task (the plan's rule, written here too). Nothing is staged and the tray is untouched. Answers {regrouped,
     key}: the member taken out, or the item now in its place. Raises NoPass, Ended, Refused, Stale. No commit."""
-    if op not in REGROUPS:
-        raise Refused(f"unknown change {str(op)[:20]!r}")
-    begin_write(conn)
-    row = _live_row(conn, pass_id, today)
-    queue, P = _read(conn, cfg, today, row)
-    w = _Write(conn, cfg, today, row, P, by)
-    w.persist()
-    gk = key if isinstance(key, str) and key in P.members else P.member_of.get(key) if isinstance(key, str) else None
-    if gk is None or P.states.get(gk) == "gone":
-        raise Refused(WORDS["not_group"])
-    ms = P.members[gk]
-    p = P.pos[gk]
-    nxt = min((q for q in P.pos.values() if q > p), default=p + 1)
-    grow = next((r for r in _stored(conn, row["id"]) if r["key"] == gk), {})
-    carry = lambda m: grow.get("done_batch_id") if m not in P.entries else None       # an applied member keeps its Apply
-    if op == "take_out":
-        m = f"t:{task_id}" if type(task_id) is int else key if key in P.member_of else None
-        if m not in ms:
-            raise Refused(WORDS["not_member"])
-        conn.execute("UPDATE walk_items SET members_json = ? WHERE walk_id = ? AND key = ?",
-                     (json.dumps([int(x[2:]) for x in ms if x != m]), row["id"], gk))
-        conn.execute("INSERT OR IGNORE INTO walk_items (walk_id, key, pos, kind, done_batch_id, added_at) VALUES (?, ?, ?, 'task', ?, ?)",
-                     (row["id"], m, p + (nxt - p) / 2, carry(m), now_iso()))
-        out = {"regrouped": op, "key": m}
-    else:
-        live = [m for m in ms if P.mstates[m] != "gone"]
-        conn.execute("DELETE FROM walk_items WHERE walk_id = ? AND key = ?", (row["id"], gk))
-        conn.executemany("INSERT OR IGNORE INTO walk_items (walk_id, key, pos, kind, done_batch_id, added_at) VALUES (?, ?, ?, 'task', ?, ?)",
-                         [(row["id"], m, p + (nxt - p) * i / (len(live) + 1), carry(m), now_iso()) for i, m in enumerate(live)])
-        first = next((m for m in live if P.mstates[m] in UNDECIDED), live[0] if live else None)
-        out = {"regrouped": op, "key": first}
-        if P.cursor == gk and first is not None:
-            w.P = _plan(conn, cfg, today, dict(row, **w.upd), queue)
-            w.arrive(first, forward=False)
-    w.P = _plan(conn, cfg, today, dict(row, **w.upd), queue)
-    w.persist()
-    if not w.save():
-        raise review_decide.Stale(WORDS["moved_meanwhile"])
-    return out
+    return walk.regroup(conn, cfg, today, pass_id, key, op, task_id=task_id, by=by, kind=REVIEW.name)
 
 
 def end(conn: sqlite3.Connection, pass_id: int, why: str) -> None:
     """Ends the pass (`applied`, `finished`, `replaced`, `another_day`). Never touches the tray or a task. No commit."""
-    if why not in ENDS:
-        raise ValueError(f"unknown end {why!r}")
-    begin_write(conn)
-    conn.execute("UPDATE walks SET ended_at = ?, end_why = ?, rev = rev + 1 WHERE id = ? AND ended_at IS NULL", (now_iso(), why, pass_id))
+    walk.end(conn, pass_id, why, kind=REVIEW.name)
 
 
 def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg: dict | None = None, today: date | None = None) -> None:
@@ -770,24 +540,7 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
     stay decided once they leave the queue; if the batch is undone and they come back, they are undecided again). With
     `cfg` and `today` (Review's day), an Apply that leaves nothing undecided ends the pass `applied`. Starts its own
     write (tray.apply's chat follow-up committed before it). No commit."""
-    begin_write(conn)
-    row = live(conn)
-    if row is None:
-        return
-    keys = sorted(k for k in (decided or ()) if isinstance(k, str))
-    changed = False
-    if keys and batch_id is not None:
-        groups = [r["key"] for r in _stored(conn, row["id"]) if r["kind"] == "group" and any(f"t:{i}" in keys for i in _member_ids(r))]
-        keys = sorted(set(keys) | set(groups))                 # a group whose member's decision it applied: the member stays decided
-        changed = conn.execute(f"UPDATE walk_items SET done_batch_id = ? WHERE walk_id = ? AND key IN ({','.join('?' * len(keys))})",
-                               (batch_id, row["id"], *keys)).rowcount > 0
-    if cfg is not None and today is not None and row["day"] == today.isoformat():
-        _, P = _read(conn, cfg, today, row)
-        if not P.undecided():
-            end(conn, row["id"], "applied")
-            return
-    if changed:
-        conn.execute("UPDATE walks SET rev = rev + 1 WHERE id = ?", (row["id"],))
+    walk.after_apply(conn, decided, batch_id, cfg=cfg, today=today, kinds=(REVIEW.name,))
 
 
 SAID_KEPT = walk.SAID_KEPT                           # `seen`: the items a driver last read out (with the answer each suggested), newest kept
@@ -798,19 +551,7 @@ def seen(conn: sqlite3.Connection, pass_id: int, driver: str, *, said: dict | No
     revision, the decided items and the cursor, with the time; and `said`, {item key: {steps, members} or {}}: every item
     it read out and the suggested answer each carried (stage 3's `rec` is the answer that was said, never the one worked out
     at the press), merged over what it said before, the newest SAID_KEPT kept. Not a move: `rev` stays. No commit."""
-    if driver not in DRIVERS:
-        raise Refused(f"unknown driver {str(driver)[:20]!r}")
-    begin_write(conn)
-    row = _row(conn, pass_id)
-    d = _drivers(row)
-    old = (d.get(driver) or {}).get("said")
-    old = dict(old) if isinstance(old, dict) else {}
-    for k, v in (said or {}).items():
-        old.pop(k, None)
-        old[k] = v
-    d[driver] = {"tray_rev": tray.rev(conn), "decided": sorted(tray.decided(conn)), "cursor": row["cursor_key"], "at": now_iso(),
-                 "said": dict(list(old.items())[-SAID_KEPT:])}
-    conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), pass_id))
+    walk.seen(conn, pass_id, driver, said=said, kind=REVIEW.name)
 
 
 said_by = walk.said_by                               # what `seen` kept as said by this driver: {item key: {steps, members}}. Reads only.

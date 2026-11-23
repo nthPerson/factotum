@@ -2,7 +2,12 @@
 Review's pass is its first kind (`review_pass.REVIEW`) behind the same facade. A test-only kind, `test_list` (not shared,
 not day-bound, no arrivals, no groups, no checkpoint), proves that a later stage's kinds fit before they exist."""
 import ast
+import dataclasses
 import json
+import re
+import sqlite3
+import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -418,3 +423,772 @@ def test_the_reads_run_on_a_query_only_connection(conn, cfg, tmp_path, test_kind
         ro.execute("UPDATE walks SET rev = rev + 1")                         # it really is read-only
     ro.close()
 
+
+
+# === Task 4: the writes ============================================================================================
+# Four behaviours of Review's own that neither the parity harness nor Review's existing tests pinned (found by mutation in
+# Task 1's re-review): each asserts what the code did at 27a2bab, through the facade, on a real database.
+
+def _planner_card(conn) -> int:
+    from test_polish import _card
+    return _card(conn, "planner")
+
+
+def test_n03_dismiss_on_a_card_reached_with_back_moves_on(conn, cfg):
+    """A suggestion card settled before (Create staged), reached again with Back: Dismiss there changes its decision, and a
+    decision moves on (only an option that is not one stays), as Create or Dismiss on a waiting card does."""
+    from test_review_pass import begin, dec, mv, tasks
+    tasks(conn, 2)
+    card = f"s:{_planner_card(conn)}"
+    v = begin(conn, cfg)
+    assert [r["key"] for r in v["list"]] == ["t:1", "t:2", card]
+    dec(conn, cfg, "t:1", "keep")
+    dec(conn, cfg, "t:2", "keep")
+    out, v = dec(conn, cfg, card, "create")
+    assert out["advanced"] is True and v["state"] == "end"
+    _, v = mv(conn, cfg, "back")
+    assert v["cursor_key"] == card and v["current"]["state"] == "decided"
+    mk(conn, 3)                                                       # something undecided after the card when Dismiss is pressed
+    out, v = dec(conn, cfg, card, "dismiss")
+    assert out["advanced"] is True and v["cursor_key"] == "t:3" and v["state"] == "item"
+
+
+def test_n04_accepting_a_drop_proposal_on_a_task_reached_with_back_moves_on(conn, cfg):
+    """A task with the planner's drop proposal, settled before (Keep staged) and reached again with Back: accepting the
+    proposal is a decision (an accepted done or drop), so the cursor moves on."""
+    from test_review_pass import begin, dec, mv, tasks
+    tasks(conn, 3)
+    eid = conn.execute("INSERT INTO evidence (task_id, kind, ref, label, excerpt, at) VALUES (1, 'proposal', ?, 'drop it', 'Nobody needs it.', ?)",
+                       (json.dumps({"op": "drop", "task_id": 1, "fields": {}}), "2026-11-18T10:00:00+00:00")).lastrowid
+    conn.commit()
+    v = begin(conn, cfg)
+    assert v["cursor_key"] == "t:1" and f"accept:{eid}" in [o["id"] for o in v["current"]["options"]]
+    out, v = dec(conn, cfg, "t:1", "keep")
+    assert out["advanced"] is True and v["cursor_key"] == "t:2"
+    _, v = mv(conn, cfg, "back")
+    assert v["cursor_key"] == "t:1" and v["current"]["state"] == "decided"
+    out, v = dec(conn, cfg, "t:1", f"accept:{eid}")
+    assert out["advanced"] is True and v["cursor_key"] == "t:2"
+
+
+def test_n01_seen_without_said_refreshes_the_drivers_look_time(conn, cfg):
+    """`seen` with no `said` still writes the driver's `at` (what the page's "Through Claude" line measures from) and keeps
+    what it said before; the pass's rev does not move."""
+    from test_review_pass import begin, tasks
+    tasks(conn, 2)
+    v = begin(conn, cfg)
+    review_pass.seen(conn, v["id"], "connector", said={"t:1": {}})
+    conn.commit()
+    d = json.loads(conn.execute("SELECT drivers_json FROM walks WHERE id = ?", (v["id"],)).fetchone()[0])
+    d["connector"]["at"] = "2000-01-01T00:00:00+00:00"
+    conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), v["id"]))
+    conn.commit()
+    rev = conn.execute("SELECT rev FROM walks WHERE id = ?", (v["id"],)).fetchone()[0]
+    review_pass.seen(conn, v["id"], "connector")
+    conn.commit()
+    row = review_pass.live(conn)
+    got = walk.drivers(row)["connector"]
+    assert got["at"] != "2000-01-01T00:00:00+00:00" and got["at"] > "2026" and got["said"] == {"t:1": {}}
+    assert row["rev"] == rev
+
+
+def test_n09_after_apply_on_another_days_pass_does_not_end_it(conn, cfg):
+    """`after_apply` with cfg and today on a live pass of another day, everything in it decided: it is not ended (applied
+    or otherwise) and, with nothing to note, its rev stays; on the pass's own day the same call ends it `applied`."""
+    from datetime import timedelta
+    from test_review_pass import begin, dec, tasks
+    tasks(conn, 2)
+    v = begin(conn, cfg)
+    dec(conn, cfg, "t:1", "keep")
+    dec(conn, cfg, "t:2", "keep")
+    rev = conn.execute("SELECT rev FROM walks WHERE id = ?", (v["id"],)).fetchone()[0]
+    review_pass.after_apply(conn, ["t:1", "t:2"], None, cfg=cfg, today=D + timedelta(days=1))
+    conn.commit()
+    assert tuple(conn.execute("SELECT ended_at, end_why, rev FROM walks WHERE id = ?", (v["id"],)).fetchone()) == (None, None, rev)
+    review_pass.after_apply(conn, ["t:1", "t:2"], None, cfg=cfg, today=D)
+    conn.commit()
+    assert conn.execute("SELECT end_why FROM walks WHERE id = ?", (v["id"],)).fetchone()[0] == "applied"
+
+
+# --- the writes: the lock, no commit, compare-and-set ------------------------------------------------------------------
+
+TEST_WORDS.update(no_keys="a test walk needs keys", too_many="at most {max} in a test walk", dup_keys="a key twice in a test walk")
+
+
+class _Log:
+    """A connection that writes down every statement it runs (and raises on the one `boom` matches)."""
+
+    def __init__(self, conn, boom=None):
+        object.__setattr__(self, "_c", conn)
+        object.__setattr__(self, "log", [])
+        object.__setattr__(self, "_boom", boom)
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._c, name, value)
+
+    def _see(self, sql):
+        self.log.append(sql)
+        if self._boom is not None and self._boom(sql):
+            raise RuntimeError("boom")
+
+    def execute(self, sql, params=()):
+        self._see(sql)
+        return self._c.execute(sql, params)
+
+    def executemany(self, sql, seq):
+        self._see(sql)
+        return self._c.executemany(sql, seq)
+
+
+def _review_writes(pcfg, pid, front):
+    """Every walk write once, on Review's walk, as (name, call(conn))."""
+    return [("begin", lambda c: walk.begin(c, pcfg, D, "review", by=BY)),
+            ("begin fresh", lambda c: walk.begin(c, pcfg, D, "review", by=BY, fresh=True)),
+            ("move", lambda c: walk.move(c, pcfg, D, pid, "next", from_key=front, by=BY, kind="review")),
+            ("decide", lambda c: walk.decide(c, pcfg, D, pid, front, "keep", origin="page", by=BY, kind="review")),
+            ("regroup", lambda c: walk.regroup(c, pcfg, D, pid, "g:rec:of_aaa", "take_out", task_id=5, by=BY, kind="review")),
+            ("end", lambda c: walk.end(c, pid, "finished", kind="review")),
+            ("end any kind", lambda c: walk.end(c, pid, "finished")),
+            ("after_apply", lambda c: walk.after_apply(c, [front], 1, cfg=pcfg, today=D, kinds=("review",))),
+            ("after_apply every kind", lambda c: walk.after_apply(c, [front], 1, cfg=pcfg, today=D)),
+            ("seen", lambda c: walk.seen(c, pid, "connector", said={front: {}}, kind="review")),
+            ("persist", lambda c: walk.persist(c, pcfg, D, walk.row(getattr(c, "_c", c), pid), by=BY))]   # the row: the caller's read
+
+
+def test_every_walk_write_takes_the_write_lock_first_and_never_commits(conn, cfg, monkeypatch):
+    pcfg, v = review_world(conn, cfg)
+    real = walk.begin_write
+    for name, call in _review_writes(pcfg, v["id"], v["cursor_key"]):
+        assert not conn.in_transaction
+        c = _Log(conn)
+        monkeypatch.setattr(walk, "begin_write", lambda x, _c=c: _c.log.append("<begin_write>") or real(x))
+        call(c)
+        assert conn.in_transaction, name                                          # nothing committed: the caller does
+        log = c.log
+        assert "<begin_write>" in log and log[log.index("<begin_write>") + 1] == "BEGIN IMMEDIATE", (name, log[:3])
+        on_walks = [i for i, s in enumerate(log) if re.search(r"\bwalks\b", s)]
+        assert on_walks and log.index("<begin_write>") < on_walks[0], (name, log[:5])
+        conn.rollback()
+        monkeypatch.undo()
+    k = walk.register(dataclasses.replace(_kind("test_first"), on_open=None))
+    try:
+        mk(conn, 30)
+        conn.commit()
+        c = _Log(conn)
+        monkeypatch.setattr(walk, "begin_write", lambda x, _c=c: _c.log.append("<begin_write>") or real(x))
+        walk.begin(c, cfg, D, k.name, by=BY, session_id=4, keys=["t:30"])
+        assert conn.in_transaction and c.log.index("<begin_write>") < min(i for i, s in enumerate(c.log) if re.search(r"\bwalks\b", s))
+        conn.rollback()
+    finally:
+        walk.unregister("test_first")
+
+
+@pytest.mark.parametrize("name", [n for n, _ in _review_writes({}, 0, "t:1")])
+def test_a_write_that_fails_part_way_leaves_nothing_after_the_callers_rollback(conn, cfg, name):
+    """Each write raising at its last statement (after its arrivals, stamps, item rows and tray rows were written): the
+    caller's rollback leaves every table as it was, so nothing was committed half-way, and no second BEGIN was taken."""
+    pcfg, v = review_world(conn, cfg)
+    call = dict(_review_writes(pcfg, v["id"], v["cursor_key"]))[name]
+    before = R.raw_snapshot(conn)
+    probe = _Log(conn)
+    call(probe)                                                       # which statement comes last
+    writes = [s for s in probe.log if s.lstrip().upper().startswith(("UPDATE", "INSERT", "DELETE"))]
+    conn.rollback()
+    if not writes:                                                    # a resume that finds nothing new writes nothing at all
+        assert name == "persist" and R.raw_snapshot(conn) == before
+        return
+    last = writes[-1]
+    boom = _Log(conn, boom=lambda s: s == last)
+    with pytest.raises(RuntimeError, match="boom"):
+        call(boom)
+    assert boom.log.count("BEGIN IMMEDIATE") == 1 and conn.in_transaction
+    conn.rollback()
+    assert R.raw_snapshot(conn) == before
+
+
+def test_a_stale_rev_writes_nothing(conn, cfg, tmp_path, monkeypatch):
+    """Two writers read the walk at rev r; the first's move commits; the second, whose write read the row at r, finds its
+    compare-and-set lost: Stale in Review's words, and after its rollback the walk, its items and the tray are as the first
+    left them."""
+    p = tmp_path / "two.db"
+    c1 = connect(p)
+    init_db(c1)
+    pcfg, v = review_world(c1, cfg)
+    c2 = connect(p)
+    stale = walk.row(c2, v["id"], kind="review")                     # what the second read at rev r
+    out = review_pass.move(c1, pcfg, D, v["id"], "next", from_key=v["cursor_key"], by="page · Phone")
+    c1.commit()
+    assert out["moved"] is True
+    after_first = R.raw_snapshot(c1)
+    real = walk.row
+    seen = []
+    monkeypatch.setattr(walk, "row", lambda c, i, kind=None: seen.append(i) or (stale if len(seen) == 1 else real(c, i, kind=kind)))
+    with pytest.raises(walk.Stale) as e:
+        review_pass.decide(c2, pcfg, D, v["id"], v["cursor_key"], "keep", origin="page", by=BY)
+    assert str(e.value) == "the review moved meanwhile; read it again" == review_pass.WORDS["moved_meanwhile"]
+    c2.rollback()
+    monkeypatch.undo()
+    assert R.raw_snapshot(c2) == after_first
+    c1.close()
+    c2.close()
+
+
+def _cursor_rev(conn, wid) -> tuple[int, int]:
+    return tuple(conn.execute("SELECT cursor_rev, rev FROM walks WHERE id = ?", (wid,)).fetchone())
+
+
+def test_cursor_rev_rises_only_when_the_cursor_or_the_state_changes(conn, cfg):
+    pcfg, v = review_world(conn, cfg)                                 # three items per sitting
+    pid = v["id"]
+    c0, r0 = _cursor_rev(conn, pid)
+    assert c0 == 1                                                    # the begin: empty → the first item in front
+
+    def step(fn, bumped: bool):
+        nonlocal c0, r0
+        fn()
+        conn.commit()
+        c, r = _cursor_rev(conn, pid)
+        assert c == c0 + (1 if bumped else 0), (fn, c0, c)
+        c0, r0 = c, r
+        return review_pass.view(conn, pcfg, D)
+
+    front = lambda: review_pass.view(conn, pcfg, D)["cursor_key"]                               # noqa: E731
+    step(lambda: review_pass.seen(conn, pid, "connector", said={front(): {}}), False)
+    step(lambda: review_pass.begin_or_resume(conn, pcfg, D, by=BY), False)                     # a resume with nothing new
+    step(lambda: review_pass.decide(conn, pcfg, D, pid, front(), "pin", origin="page", by=BY), False)   # stays
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "next", from_key=front(), by=BY), True)
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "goto", key=front(), by=BY), False)  # the item in front again
+    assert v["checkpoint"]["looked"] == 2
+    v = step(lambda: review_pass.decide(conn, pcfg, D, pid, front(), "keep", origin="page", by=BY), True)   # moves on
+    assert v["checkpoint"]["looked"] == 3 and v["state"] == "item"
+    k = front()
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "next", from_key=k, by=BY), True)    # the checkpoint
+    assert v["state"] == "checkpoint"
+    k = v["cursor_key"]
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "continue", by=BY), True)            # Keep going: same key, state item
+    assert v["state"] == "item" and v["cursor_key"] == k
+    out = review_pass.move(conn, pcfg, D, pid, "next", from_key="t:999", by=BY)                # moved False: nothing written
+    conn.rollback()
+    assert out["moved"] is False and _cursor_rev(conn, pid) == (c0, r0)
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "back", from_key=front(), by=BY), True)
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "first", by=BY), True)
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "goto", key="g:rec:of_aaa", by=BY), True)
+    v = step(lambda: review_pass.decide(conn, pcfg, D, pid, "t:2", "keep", origin="page", by=BY), False)   # not in front
+    v = step(lambda: review_pass.decide(conn, pcfg, D, pid, "t:2", "undecide", origin="page", by=BY), True)  # undecide: in front
+    assert v["cursor_key"] == "t:2"
+    v = step(lambda: review_pass.move(conn, pcfg, D, pid, "goto", key="g:rec:of_aaa", by=BY), True)
+    tray.write(conn, [{"put": "1", "entry": {"task_id": 1, "op": "keep", "fields": {}, "label": "kept"}, "decides": "t:1"}], "page", "Desk")
+    conn.commit()
+    res = tray.apply(conn, pcfg, D, source="review", finish=True, cause={"applied_by": "page"})    # an Apply that leaves the front as it is
+    assert res["batch_id"]
+    c, r = _cursor_rev(conn, pid)
+    assert c == c0 and r == r0 + 1 and review_pass.live(conn)["cursor_key"] == "g:rec:of_aaa"
+    c0, r0 = c, r
+    close = lambda *ids: [batches.apply(conn, [{"op": "done", "task_id": i, "fields": {}}], "ui", D) for i in ids]    # noqa: E731
+    close(5, 6)                                                       # the group in front left with one task: it is that task
+    conn.commit()
+    v = step(lambda: review_pass.begin_or_resume(conn, pcfg, D, by=BY), True)
+    assert v["cursor_key"] == "t:4"
+    for _ in range(20):                                               # everything decided: the end
+        v = review_pass.view(conn, pcfg, D)
+        if v["state"] == "checkpoint":
+            review_pass.move(conn, pcfg, D, pid, "continue", by=BY)
+        elif v["state"] == "item":
+            key = v["cursor_key"]
+            review_pass.decide(conn, pcfg, D, pid, key, "create" if key.startswith("s:") else "keep_all" if key.startswith("g:") else "keep",
+                               origin="page", by=BY)
+        else:
+            break
+        conn.commit()
+    assert review_pass.view(conn, pcfg, D)["state"] == "end"
+    c0, r0 = _cursor_rev(conn, pid)
+    R.arrive_plain(conn)                                              # an arrival with the walk at its end: it comes in front
+    conn.commit()
+    v = step(lambda: review_pass.begin_or_resume(conn, pcfg, D, by=BY), True)
+    assert v["cursor_key"] == "t:11"
+    step(lambda: review_pass.end(conn, pid, "finished"), False)       # an end changes neither the state nor the cursor
+
+
+def test_a_resume_that_finds_nothing_new_writes_nothing(conn, cfg):
+    pcfg, v = review_world(conn, cfg)
+    before = R.raw_snapshot(conn)
+    review_pass.begin_or_resume(conn, pcfg, D, by="connector")
+    conn.commit()
+    assert R.raw_snapshot(conn) == before
+
+
+# --- a walk over given keys, for a session (stage 2 starts on it) ------------------------------------------------------
+
+def test_a_session_walk_begins_over_its_keys_and_replaces_the_sessions_last(conn, cfg, test_kind):
+    pcfg, v = review_world(conn, cfg)
+    conn.execute("UPDATE tasks SET last_offered_at = NULL")
+    conn.commit()
+    row, src = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:3", "t:1"], view={"name": "due"}, parent_id=None)
+    conn.commit()
+    assert row["kind"] == "test_list" and row["session_id"] == 7 and json.loads(row["view_json"]) == {"name": "due"}
+    assert (row["state"], row["cursor_key"], row["looked"], row["cursor_rev"], row["rev"]) == ("item", "t:3", 1, 1, 2)
+    its = walk.items(conn, row["id"])
+    assert [(i["key"], i["pos"], i["kind"]) for i in its] == [("t:3", 1.0, "task"), ("t:1", 2.0, "task")]
+    assert [bool(i["arrived_at"]) for i in its] == [True, False]
+    assert conn.execute("SELECT COUNT(*) FROM tasks WHERE last_offered_at IS NOT NULL").fetchone()[0] == 0   # no Review stamp
+    assert [e["key"] for e in src["tasks"]] == ["t:3", "t:1"]
+    other, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=8, keys=["t:2"])
+    conn.commit()
+    again, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:1", "t:2"], parent_id=row["id"])
+    conn.commit()
+    assert tuple(conn.execute("SELECT ended_at IS NOT NULL, end_why FROM walks WHERE id = ?", (row["id"],)).fetchone()) == (1, "replaced")
+    assert walk.live(conn, "test_list", session_id=7)["id"] == again["id"] and again["parent_id"] == row["id"]
+    assert walk.live(conn, "test_list", session_id=8)["id"] == other["id"]
+    assert review_pass.live(conn)["id"] == v["id"] and review_pass.live(conn)["ended_at"] is None
+    assert [i["key"] for i in walk.items(conn, row["id"])] == ["t:3", "t:1"]          # an ended walk's rows stay
+
+
+def test_more_than_max_items_or_none_is_refused(conn, cfg, test_kind):
+    mk(conn, 1)
+    conn.commit()
+    before = R.raw_snapshot(conn)
+    with pytest.raises(walk.Refused, match=f"^at most {walk.MAX_ITEMS} in a test walk$"):
+        walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=[f"t:{i}" for i in range(walk.MAX_ITEMS + 1)])
+    for keys in ([], None):
+        with pytest.raises(walk.Refused, match="^a test walk needs keys$"):
+            walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=keys)
+    with pytest.raises(walk.Refused, match="^a key twice in a test walk$"):           # refused, not the first kept
+        walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:1", "t:2", "t:1"])
+    assert not conn.in_transaction and R.raw_snapshot(conn) == before
+    assert conn.execute("SELECT COUNT(*) FROM walks").fetchone()[0] == 0
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=[f"t:{i}" for i in range(1, walk.MAX_ITEMS + 1)])
+    assert len(walk.items(conn, row["id"])) == walk.MAX_ITEMS
+    conn.rollback()
+    with pytest.raises(ValueError):
+        walk.begin(conn, cfg, D, "test_list", by="aloud", keys=["t:1"])               # a session kind needs its session
+    with pytest.raises(ValueError):
+        walk.begin(conn, cfg, D, "review", by="aloud", session_id=7, keys=["t:1"])    # a shared kind takes none
+    with pytest.raises(walk.UnknownKind):
+        walk.begin(conn, cfg, D, "not_registered", by="aloud", session_id=7, keys=["t:1"])
+    assert not conn.in_transaction
+
+
+def test_a_key_whose_task_does_not_exist_is_held_and_never_comes_in_front(conn, cfg, test_kind):
+    mk(conn, 2)
+    conn.commit()
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:404", "t:2"])
+    conn.commit()
+    assert [i["key"] for i in walk.items(conn, row["id"])] == ["t:404", "t:2"] and row["cursor_key"] == "t:2"
+    _, P = walk.read(conn, cfg, D, row)
+    assert P.states == {"t:404": "gone", "t:2": "waiting"}
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:404"])
+    conn.commit()
+    assert (row["state"], row["cursor_key"], row["cursor_rev"]) == ("empty", None, 0)
+
+
+def test_one_live_walk_per_kind_and_session(conn, cfg, test_kind):
+    mk(conn, 1)
+    walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:1"])
+    conn.commit()
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO walks (kind, session_id, day, started_at, state) VALUES ('test_list', 7, ?, ?, 'empty')",
+                     (D.isoformat(), "2026-11-19T08:00:00+00:00"))
+    conn.rollback()
+    conn.execute("INSERT INTO walks (kind, session_id, day, started_at, state) VALUES ('test_list', 8, ?, ?, 'empty')",
+                 (D.isoformat(), "2026-11-19T08:00:00+00:00"))
+    conn.rollback()
+
+
+def _staging_kind(name="test_stage"):
+    from factotum import review_decide
+    return dataclasses.replace(_kind(name), stage=lambda conn, cfg, today, P, key, option, args, *, from_chat, origin, device: (
+        review_decide.stage(conn, cfg, key, option, args, today, origin=origin, device=device, from_chat=from_chat), option))
+
+
+def test_a_test_walk_never_moves_on_and_never_ends_on_an_apply(conn, cfg):
+    k = walk.register(_staging_kind())
+    try:
+        tasks_ = [mk(conn, i) for i in (1, 2)]
+        conn.commit()
+        row, _ = walk.begin(conn, cfg, D, k.name, by="aloud", session_id=3, keys=["t:1", "t:2"])
+        conn.commit()
+        out = walk.decide(conn, cfg, D, row["id"], "t:1", "done", origin="said", by="aloud", kind=k.name)
+        conn.commit()
+        assert out["advanced"] is False and out["keys"] == ["1"]
+        r = walk.row(conn, row["id"])
+        assert (r["cursor_key"], r["state"], r["cursor_rev"]) == ("t:1", "item", row["cursor_rev"]) and r["rev"] == row["rev"] + 1
+        _, P = walk.read(conn, cfg, D, r)
+        assert P.states["t:1"] == "decided"
+        res = tray.apply(conn, cfg, D, source="review", finish=True, cause={"applied_by": "page"})
+        assert res["batch_id"] and get_task(conn, 1)["status"] == "done"
+        assert walk.items(conn, row["id"])[0]["done_batch_id"] is None                # tray.apply tells Review only
+        walk.after_apply(conn, {"t:1"}, res["batch_id"], cfg=cfg, today=D)            # kinds None: every live walk
+        conn.commit()
+        its = {i["key"]: i["done_batch_id"] for i in walk.items(conn, row["id"])}
+        assert its == {"t:1": res["batch_id"], "t:2": None} and walk.row(conn, row["id"])["ended_at"] is None
+        walk.decide(conn, cfg, D, row["id"], "t:2", "done", origin="said", by="aloud", kind=k.name)
+        conn.commit()
+        res = tray.apply(conn, cfg, D, source="review", finish=True, cause={"applied_by": "page"})
+        walk.after_apply(conn, {"t:2"}, res["batch_id"], cfg=cfg, today=D, kinds=(k.name,))
+        conn.commit()
+        assert walk.row(conn, row["id"])["ended_at"] is None and tasks_ == [1, 2]     # nothing undecided, still live
+    finally:
+        walk.unregister("test_stage")
+
+
+def test_a_decision_in_a_walk_whose_kind_takes_none_is_refused(conn, cfg, test_kind):
+    mk(conn, 1)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1"])
+    conn.commit()
+    with pytest.raises(walk.Refused):
+        walk.decide(conn, cfg, D, row["id"], "t:1", "done", origin="said", by="aloud")
+    conn.rollback()
+    assert tray.read(conn)["entries"] == []
+
+
+def test_after_apply_tells_only_the_kinds_named(conn, cfg, test_kind):
+    pcfg, v = review_world(conn, cfg)
+    row, _ = walk.begin(conn, pcfg, D, "test_list", by="aloud", session_id=3, keys=["t:1", "t:2"])
+    conn.commit()
+    review_pass.decide(conn, pcfg, D, v["id"], "t:1", "keep", origin="page", by=BY)
+    review_pass.decide(conn, pcfg, D, v["id"], "t:2", "keep", origin="page", by=BY)
+    conn.commit()
+    trev = walk.row(conn, row["id"])["rev"]
+    res = tray.apply(conn, pcfg, D, source="review", finish=True, cause={"applied_by": "page"})
+    assert res["batch_id"]
+    rev_items = {i["key"]: i["done_batch_id"] for i in walk.items(conn, v["id"])}
+    assert rev_items["t:1"] == rev_items["t:2"] == res["batch_id"]
+    assert {i["key"]: i["done_batch_id"] for i in walk.items(conn, row["id"])} == {"t:1": None, "t:2": None}
+    assert walk.row(conn, row["id"])["rev"] == trev
+    review_pass.after_apply(conn, ["t:1", "t:2"], res["batch_id"], cfg=pcfg, today=D)
+    conn.commit()
+    assert {i["key"]: i["done_batch_id"] for i in walk.items(conn, row["id"])} == {"t:1": None, "t:2": None}
+    walk.after_apply(conn, ["t:1"], res["batch_id"], kinds=("test_list",))
+    conn.commit()
+    assert {i["key"]: i["done_batch_id"] for i in walk.items(conn, row["id"])} == {"t:1": res["batch_id"], "t:2": None}
+    assert walk.row(conn, row["id"])["rev"] == trev + 1
+
+
+def test_every_sentence_a_walk_raises_is_its_kinds(conn, cfg, test_kind):
+    for i in (1, 2):
+        mk(conn, i)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1", "t:2"])
+    conn.commit()
+    wid = row["id"]
+    with pytest.raises(walk.NoWalk, match="^no test walk 99$"):
+        walk.move(conn, cfg, D, 99, "next", from_key="t:1", by="aloud", kind="test_list")
+    conn.rollback()
+    with pytest.raises(walk.Refused, match="^not in this test walk$"):
+        walk.move(conn, cfg, D, wid, "goto", key="t:404", by="aloud", kind="test_list")
+    conn.rollback()
+    with pytest.raises(walk.Refused, match="^no groups here$"):
+        walk.regroup(conn, cfg, D, wid, "g:x", "take_out", by="aloud", kind="test_list")
+    conn.rollback()
+    with pytest.raises(walk.Refused, match="^unknown driver 'connector'$"):
+        walk.seen(conn, wid, "connector", kind="test_list")
+    assert not conn.in_transaction
+    with pytest.raises(ValueError, match="^unknown end 'applied'$"):
+        walk.end(conn, wid, "applied", kind="test_list")
+    assert not conn.in_transaction
+    assert walk.move(conn, cfg, D + timedelta(days=3), wid, "next", from_key="t:1", by="aloud", kind="test_list")["moved"] is True
+    conn.commit()                                                     # not day-bound: another day's write is a write
+    walk.end(conn, wid, "finished")
+    conn.commit()
+    with pytest.raises(walk.Ended, match="^test walk ended$"):
+        walk.move(conn, cfg, D, wid, "next", from_key="t:2", by="aloud", kind="test_list")
+    conn.rollback()
+    with pytest.raises(walk.NoWalk, match=f"^no review {wid}$"):                         # Review's facade on another kind's walk
+        review_pass.move(conn, cfg, D, wid, "next", from_key="t:2", by=BY)
+    conn.rollback()
+    review_pass.end(conn, wid, "finished")                                               # another kind's walk: nothing
+    assert walk.row(conn, wid)["end_why"] == "finished"
+    conn.rollback()
+
+
+def test_hooks_look_their_callees_up_at_call_time(conn, cfg, monkeypatch):
+    pcfg = R.parity_cfg(cfg)
+    R.parity_world(conn, pcfg)
+    calls = []
+    for mod, name in ((suggestions, "session"), (review_queue, "items")):
+        real = getattr(mod, name)
+        monkeypatch.setattr(mod, name, lambda *a, _r=real, _n=name, **k: calls.append(_n) or _r(*a, **k))
+    review_pass.begin_or_resume(conn, pcfg, D, by=BY)                 # a begin
+    assert calls[:2] == ["session", "items"], calls
+    conn.commit()
+    calls.clear()
+    review_pass.begin_or_resume(conn, pcfg, D, by=BY)                 # a resume
+    assert calls[:2] == ["session", "items"], calls
+    conn.rollback()
+
+
+# --- what the owner meets: two devices, a turn overtaken, an Apply that ends the walk while aloud asks ---------------
+
+def test_two_devices_one_cursor_the_stale_next_moves_nothing(cfg, tmp_path):
+    client = TestClient(api.create_app(cfg, db_path=str(tmp_path / "two.db")))
+    c = client.app.state.conn
+    for i in (1, 2, 3):
+        mk(c, i)
+    c.commit()
+    p = client.post("/api/review/pass", json={"device": "Desk"}).json()["pass"]
+    phone = client.post("/api/review/pass", json={"device": "Phone"}).json()["pass"]
+    assert p["id"] == phone["id"] and p["cursor_key"] == phone["cursor_key"] == "t:1"
+    desk = client.post(f"/api/review/pass/{p['id']}/move", json={"to": "next", "from": "t:1", "device": "Desk"})
+    assert desk.status_code == 200 and desk.json()["moved"] is True and desk.json()["pass"]["cursor_key"] == "t:2"
+    rev = c.execute("SELECT rev FROM walks WHERE id = ?", (p["id"],)).fetchone()[0]
+    ph = client.post(f"/api/review/pass/{p['id']}/move", json={"to": "next", "from": "t:1", "device": "Phone"})
+    assert ph.status_code == 200
+    got = ph.json()
+    assert got["moved"] is False and got["why"] == "moved" and got["by"] == "page · Desk"
+    assert c.execute("SELECT rev, moved_by FROM walks WHERE id = ?", (p["id"],)).fetchone()[:] == (rev, "page · Desk")
+    assert got["pass"] == desk.json()["pass"] and not c.in_transaction
+    assert c.execute("SELECT passes FROM walk_items WHERE walk_id = ? AND key = 't:1'", (p["id"],)).fetchone()[0] == 1
+
+
+def test_a_turn_whose_write_follows_a_move_mid_turn_is_dropped(tmp_path, cfg, monkeypatch):
+    from test_aloud_turns import Aloud, world
+    from factotum import review_mcp as RM
+    monkeypatch.setattr(review_queue, "today", lambda cfg: D)
+    monkeypatch.setattr(RM, "_local_now", lambda cfg: datetime(2026, 11, 19, 8, 30))
+    p = tmp_path / "aloud.db"
+    c = connect(p)
+    init_db(c)
+    world(c)
+    for i, n in ((7, "Send the pilot date ranges"), (8, "Revise the billboard colours"), (9, "Deliver the slides")):
+        new(c, i, rec="of_aaa", name=n)
+    c.close()
+    a = Aloud(p, cfg)
+    seq, presses, front = a.open()
+    assert front == "t:1"
+    mover = a.conn()
+    mover.execute("BEGIN IMMEDIATE")                                  # a press's move holds the write lock
+    walk.move(mover, cfg, D, review_pass.live(mover)["id"], "next", from_key="t:1", by=BY, kind="review")
+    got = {}
+    th = threading.Thread(target=lambda: got.update(a.take(seq, presses, front, text="keep")))
+    th.start()
+    th.join(0.5)
+    assert th.is_alive()                                              # the turn waits for the lock
+    mover.commit()
+    mover.close()
+    th.join(10)
+    assert not th.is_alive()
+    assert got["how"] == "dropped" and got["what"] in ("moved", "pressed") and got["question"] is None
+    assert a.entries() == [] and a.turn_row(seq)["how"] == "dropped"
+    c = a.conn()                                                      # the group in front collapses to one task outside the walk
+    g = next(r["key"] for r in review_pass.view(c, cfg, D)["list"] if r["key"].startswith("g:"))
+    review_pass.move(c, cfg, D, review_pass.live(c)["id"], "goto", key=g, by=BY)
+    c.commit()
+    c.executemany("UPDATE tasks SET status = 'done' WHERE id = ?", [(8,), (9,)])
+    c.commit()
+    assert walk.live(c, "review")["cursor_key"] == g and T.front_seen(c, cfg, D) == "t:7"
+    c.close()
+    out = a.turn(text="keep", front="t:7")
+    assert out["how"] == "matched" and out["what"] == "keep"
+    assert [(k, m.get("decides")) for k, e, m in a.entries()] == [("7", "t:7")]
+
+
+def test_an_apply_that_ends_the_walk_while_aloud_asks(tmp_path, cfg, monkeypatch):
+    from test_aloud_turns import world
+    from factotum import review_mcp as RM
+    from factotum.aloud import session as S
+    monkeypatch.setattr(review_queue, "today", lambda cfg: D)
+    monkeypatch.setattr(RM, "_local_now", lambda cfg: datetime(2026, 11, 19, 8, 30))
+    db = tmp_path / "ends.db"
+    client = TestClient(api.create_app(cfg, db_path=str(db)))
+    c = client.app.state.conn
+    world(c, hard=True)                                               # a task with a firm date tomorrow, first: a close is risky
+    c.commit()
+    p = client.post("/api/review/pass", json={"device": "Desk"}).json()["pass"]
+    assert p["cursor_key"] == "t:6"
+    for k in [r["key"] for r in p["list"]]:
+        if k != "t:6":
+            client.post("/api/review/decide", json={"key": k, "option": "keep", "device": "Desk"})
+    sid = S.start(c, "Desk")[0]["id"]
+    c.commit()
+    v = review_pass.view(c, cfg, D)
+    assert v["counts"]["undecided"] == 1 and v["cursor_key"] == "t:6"
+
+    def take(text, seq, showing=None):
+        cc = connect(db)
+        S.open_turn(cc, sid, seq, T.front_seen(cc, cfg, D), "typed")
+        cc.commit()
+        cc.close()
+        return T.take(str(db), cfg, D, session_id=sid, seq=seq, front="t:6", presses=presses(), by="typed", text=text, showing=showing)
+
+    presses = lambda: c.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0]     # noqa: E731
+    asked = take("done", 1)
+    q = S.question(c, sid)
+    assert asked["how"] == "matched" and q is not None and q["args"] == {"ref": "t:6", "decision": "done"}
+    assert tray.read(c)["entries"] and "6" not in [k for k, _, _ in tray.read(c)["entries"]]
+    tray.write(c, [{"put": "6", "entry": {"task_id": 6, "op": "keep", "fields": {}, "label": "kept"}, "decides": "t:6"}], "page", "Desk")
+    c.commit()                                                        # the last item decided on the screen (no press)
+    before = presses()
+    r = client.post("/api/tray/apply", json={"seen_rev": tray.rev(c)})
+    assert r.status_code == 200 and r.json()["batch_id"]
+    assert tuple(c.execute("SELECT ended_at IS NOT NULL, end_why FROM walks WHERE id = ?", (p["id"],)).fetchone()) == (1, "applied")
+    row = c.execute("SELECT question_json, presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    assert row[0] is None and row[1] == before + 1
+    lapsed = take("yes", 2, showing=q["seq"])                        # the bar still showing the old question: it lapsed
+    assert lapsed["reply"] == ["That question has lapsed."] and tray.read(c)["entries"] == []
+    yes = take("yes", 3)                                              # the page dropped its question with the counted press
+    assert yes["reply"] == [T.SAID["nothing_asked"]] and tray.read(c)["entries"] == []
+    more = take("more", 4)                                            # a command that reads the walk: the session's no_review
+    assert more["reply"] == [T.SAID["no_review"]] and take("undo", 5)["reply"] == [T.SAID["no_undo"]]
+    assert tray.read(c)["entries"] == []
+    assert walk.live(c, "review") is None
+
+
+def test_shared_means_one_walk_for_every_device_and_a_session_kind_needs_its_session(conn, cfg, test_kind):
+    """A shared kind (Review) is begun with no session: one with a session_id (0 included) or keys is refused. A kind that is
+    not shared is refused without a session_id, and session 0 is refused outright (`live` reads IFNULL(session_id, 0), so a
+    walk of session 0 would be the shared one). Nothing is written by a refusal."""
+    mk(conn, 1)
+    conn.commit()
+    for bad in (dict(session_id=0), dict(session_id=3), dict(keys=["t:1"])):
+        with pytest.raises(ValueError):
+            walk.begin(conn, cfg, D, "review", by="aloud", **bad)
+    for bad in (dict(keys=["t:1"]), dict(session_id=0, keys=["t:1"]), dict(session_id=-2, keys=["t:1"]), dict(session_id=True, keys=["t:1"]),
+                dict(session_id="7", keys=["t:1"])):
+        with pytest.raises(ValueError):
+            walk.begin(conn, cfg, D, "test_list", by="aloud", **bad)
+    assert not conn.in_transaction and conn.execute("SELECT COUNT(*) FROM walks").fetchone()[0] == 0
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=1, keys=["t:1"])
+    assert row["session_id"] == 1 and walk.live(conn, "test_list") is None
+    conn.rollback()
+
+
+# --- three gaps Task 3's review found in the plan's tests (each passes at 27a2bab) --------------------------------------
+
+def test_a_group_in_front_that_empties_goes_to_the_first_undecided_after_it_not_the_last():
+    k = walk.Kind(name="test_dissolve2", shared=False, day_bound=False, arrivals=False, ends=("finished",), drivers=("page",),
+                  words=dict(TEST_WORDS), source=lambda *a: {"tasks": [], "cards": []}, state=lambda *a: _test_state(*a),
+                  groups=walk.Groups(alike=lambda *a: {}, form=lambda cfg: False, min=2, max=8))
+    src = {"tasks": [{"key": f"t:{i}", "task": {"id": i, "status": "open"}} for i in (1, 3, 4)], "cards": []}
+    stored = [{"key": "t:1", "pos": 1.0, "kind": "task"}, {"key": "g:x", "pos": 2.0, "kind": "group", "members_json": "[]"},
+              {"key": "t:3", "pos": 3.0, "kind": "task"}, {"key": "t:4", "pos": 4.0, "kind": "task"}]
+    P = walk.plan(k, {"state": "item", "cursor_key": "g:x"}, stored, src, [], D)
+    assert P.dissolved == {"g:x": None} and (P.state, P.cursor) == ("item", "t:3")
+
+
+def test_a_group_in_front_whose_tasks_all_leave_it_brings_the_first_undecided_after_it(conn, cfg):
+    """Through Review on a real database: the recording's group in front, two plain tasks arrived after it; its three tasks
+    pinned to Top elsewhere (no longer groupable, so each leaves the group and arrives as itself right after it): the group
+    is emptied, and the cursor goes to the first undecided item after where it stood (the first task that left), never back
+    to the tasks before it and never to the last after it. (Its tasks closed instead leave the group in place, gone: the
+    cursor stays on it.)"""
+    from test_review_pass import begin, mv
+    for i in (4, 5, 6):
+        new(conn, i, rec=R.REC_A, name=f"Recorded task {i}")
+    for i in (1, 2):
+        mk(conn, i, name=f"Plain task {i}", created_at="2026-11-18T20:00:00+00:00", last_mention_at="2026-11-18")
+    conn.commit()
+    v = begin(conn, cfg)
+    assert [r["key"] for r in v["list"]] == ["t:1", "t:2", "g:rec:of_aaa"]
+    mk(conn, 7, name="Plain task 7", created_at="2026-11-18T21:00:00+00:00", last_mention_at="2026-11-18")
+    mk(conn, 8, name="Plain task 8", created_at="2026-11-18T21:10:00+00:00", last_mention_at="2026-11-18")
+    conn.commit()
+    _, v = mv(conn, cfg, "goto", key="g:rec:of_aaa", from_key=None)
+    assert v["cursor_key"] == "g:rec:of_aaa" and [r["key"] for r in v["list"]] == ["t:1", "t:2", "g:rec:of_aaa", "t:7", "t:8"]
+    conn.executemany("UPDATE tasks SET top_rank = ? WHERE id = ?", [(1, 4), (2, 5), (3, 6)])
+    conn.commit()
+    v = review_pass.view(conn, cfg, D)
+    assert v["cursor_key"] == "t:4" and [r["key"] for r in v["list"]] == ["t:1", "t:2", "t:4", "t:5", "t:6", "t:7", "t:8"]
+    v = begin(conn, cfg)                                              # written by the next write, as read
+    assert v["cursor_key"] == "t:4" == review_pass.live(conn)["cursor_key"]
+    conn.execute("UPDATE tasks SET top_rank = NULL")
+    conn.commit()
+    v = begin(conn, cfg, fresh=True)
+    _, v = mv(conn, cfg, "goto", key="g:rec:of_aaa", from_key=None)
+    for i in (4, 5, 6):
+        batches.apply(conn, [{"op": "done", "task_id": i, "fields": {}}], "ui", D)
+    conn.commit()
+    v = review_pass.view(conn, cfg, D)
+    assert v["cursor_key"] == "g:rec:of_aaa" and v["current"]["state"] == "gone"
+
+
+def test_a_kind_without_groups_never_forms_one_from_alike_arrivals():
+    """A kind that takes arrivals but has no groups: three stored tasks of one recording and two more of it arriving, with
+    `alike` saying all five are alike and `form` asked: nothing groups, nothing dissolves, the two arrive as themselves."""
+    k = walk.Kind(name="test_nogroups", shared=False, day_bound=False, arrivals=True, ends=("finished",), drivers=("page",),
+                  words=dict(TEST_WORDS), source=lambda *a: {"tasks": [], "cards": []}, state=lambda *a: _test_state(*a))
+    src = {"tasks": [{"key": f"t:{i}", "task": {"id": i, "status": "open"}} for i in (4, 5, 6, 7, 8)], "cards": []}
+    stored = [{"key": f"t:{i}", "pos": float(i - 3), "kind": "task"} for i in (4, 5, 6)]
+    alike = {f"t:{i}": {"base": "g:rec:of_aaa", "prov": {}} for i in (4, 5, 6, 7, 8)}
+    P = walk.plan(k, {"state": "item", "cursor_key": "t:4"}, stored, src, [], D, alike=alike, form=True)
+    assert P.members == {} and P.member_of == {} and P.dissolved == {} and P.regrouped == {}
+    assert P.order == ["t:4", "t:5", "t:6", "t:7", "t:8"] and [a[0] for a in P.arrivals] == ["t:7", "t:8"]
+    assert all(P.kinds[x] == "task" for x in P.order)
+
+
+def test_arrivals_with_equal_places_keep_the_sources_order():
+    """The engine's tie order: arrivals whose `place` keys are equal (Review's never are: its key ends in a unique id) keep
+    the order the kind's source lists them, after what the walk holds; a kind with no `place` does the same."""
+    for place in (lambda e, today, cfg: (1, "same"), None):
+        k = walk.Kind(name="test_ties", shared=False, day_bound=False, arrivals=True, ends=("finished",), drivers=("page",),
+                      words=dict(TEST_WORDS), source=lambda *a: {"tasks": [], "cards": []}, state=lambda *a: _test_state(*a),
+                      place=place)
+        src = {"tasks": [{"key": f"t:{i}", "task": {"id": i, "status": "open"}} for i in (3, 1, 9, 2)], "cards": []}
+        P = walk.plan(k, {"state": "empty", "cursor_key": None}, [], src, [], D)
+        assert P.order == ["t:3", "t:1", "t:9", "t:2"] and P.cursor == "t:3"
+        P = walk.plan(k, {"state": "item", "cursor_key": "t:9"}, [{"key": "t:9", "pos": 1.0, "kind": "task"}], src, [], D)
+        assert P.order == ["t:9", "t:3", "t:1", "t:2"]
+
+
+def test_every_error_a_caller_shows_says_what_the_old_pass_said(cfg, tmp_path):
+    """The facade's exceptions, category and words, against the frozen pass of 00c6c5a on the old tables, through the
+    parity worlds (one clock): a move on an ended pass, a decide on a key the pass does not hold, a regroup on what is not a
+    group, a regroup or a move the engine does not know, a `seen` for a driver nobody names, a write on another day's pass,
+    `goto` a key that is gone, a pass that does not exist; and `end` with an unknown why."""
+    ops = [{"op": "begin", "fresh": False, "by": BY},
+           {"op": "decide", "key": "t:999", "option": "keep", "args": {}, "note": None, "origin": "page", "by": BY},
+           {"op": "decide", "key": "s:999", "option": "create", "args": {}, "note": None, "origin": "page", "by": BY},
+           {"op": "regroup", "key": "t:1", "how": "take_out", "by": BY},
+           {"op": "regroup", "key": "g:rec:of_aaa", "how": "explode", "by": BY},
+           {"op": "regroup", "key": "g:rec:of_aaa", "how": "take_out", "task_id": 1, "by": BY},
+           {"op": "move", "to": "sideways", "by": BY, "pass": "live"},
+           {"op": "move", "to": "next", "by": BY, "pass": 999, "from": "t:1"},
+           {"op": "seen", "driver": "nobody", "said": None, "pass": "live"},
+           {"op": "seen", "driver": "connector", "said": None, "pass": 999},
+           {"op": "gone", "task": 3},
+           {"op": "move", "to": "goto", "by": BY, "pass": "live", "key": "t:3"},
+           {"op": "move", "to": "goto", "by": BY, "pass": "live", "key": "t:404"},
+           {"op": "day", "d": (D + timedelta(days=1)).isoformat()},
+           {"op": "move", "to": "next", "by": BY, "pass": "live", "from": "t:2"},
+           {"op": "decide", "key": "t:2", "option": "keep", "args": {}, "note": None, "origin": "page", "by": BY},
+           {"op": "regroup", "key": "g:rec:of_aaa", "how": "one_by_one", "by": BY},
+           {"op": "day", "d": D.isoformat()},
+           {"op": "move", "to": "end", "by": BY, "pass": "live"},
+           {"op": "move", "to": "next", "by": BY, "pass": 1, "from": "t:2"},
+           {"op": "decide", "key": "t:2", "option": "keep", "args": {}, "note": None, "origin": "page", "by": BY}]
+    errors = 0
+    with R.parity_worlds(cfg, tmp_path, 0) as (old, new_, run):
+        for i, op in enumerate(ops):
+            _, (a, b) = run(i, op)
+            assert a["result"] == b["result"], (op, a["result"], b["result"])
+            errors += a["result"][0] == "error"
+    assert errors >= 15
+    for why in ("nope", "", None):
+        with pytest.raises(ValueError) as e_old:
+            R.frozen().end(None, 1, why)
+        with pytest.raises(ValueError) as e_new:
+            review_pass.end(None, 1, why)
+        assert str(e_old.value) == str(e_new.value) == f"unknown end {why!r}"
+
+
+def test_an_ended_walk_stays_as_it_ended(conn, cfg, test_kind):
+    """An end is final: ending an ended walk again (through Review's facade, or by id alone) changes neither its end, its
+    time nor its revision."""
+    pcfg, v = review_world(conn, cfg)
+    review_pass.end(conn, v["id"], "applied")
+    conn.commit()
+    was = tuple(conn.execute("SELECT ended_at, end_why, rev FROM walks WHERE id = ?", (v["id"],)).fetchone())
+    review_pass.end(conn, v["id"], "finished")
+    walk.end(conn, v["id"], "replaced")
+    conn.commit()
+    assert tuple(conn.execute("SELECT ended_at, end_why, rev FROM walks WHERE id = ?", (v["id"],)).fetchone()) == was
+    mk(conn, 40)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=2, keys=["t:40"])
+    walk.end(conn, row["id"], "finished")
+    conn.commit()
+    was = tuple(conn.execute("SELECT ended_at, end_why, rev FROM walks WHERE id = ?", (row["id"],)).fetchone())
+    walk.end(conn, row["id"], "finished")
+    walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=2, keys=["t:40"])          # its session's next walk
+    conn.commit()
+    assert tuple(conn.execute("SELECT ended_at, end_why, rev FROM walks WHERE id = ?", (row["id"],)).fetchone()) == was
