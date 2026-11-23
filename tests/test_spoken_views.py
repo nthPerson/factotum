@@ -4,6 +4,8 @@ at most three names, "And N more."), the left-out clauses, a window's span and a
 `spoken.TEMPLATES`, at most 60 words. No task number, no score, no address; the names said are marked as others' text.
 No test reads the wall clock: the day is the fixed D, a Sunday."""
 
+import re
+
 import pytest
 
 from datetime import date
@@ -13,6 +15,7 @@ from screen_helpers import D, _projects, world  # noqa: F401  (pytest fixture)
 from test_spoken import DIRTY, FORBID
 
 T = spoken.TEMPLATES
+NO_PAUSE = re.compile(r"(?<![0-9]):|:(?![0-9])| - |[–—]")      # a colon (not a time's), a spaced dash, an en or em dash
 WEEK = {"key": "week", "start": "2026-11-22", "end": "2026-11-29", "starts_today": True}
 BACK_WEEK = {"key": "back_week", "start": "2026-11-16", "end": "2026-11-22", "starts_today": False}
 
@@ -499,7 +502,7 @@ def test_every_view_word_passes_the_spoken_checks(conn, cfg, world):  # noqa: F8
                     assert out["from_others"][:1] == ["names"], (name, out)
                 assert set(out["from_others"]) <= {"names", "people", "words"}
                 assert ("words" in out["from_others"]) == (name == "search" and "I searched for" in s)
-                assert ";" not in s and "“" not in s, (name, s)
+                assert ";" not in s and "“" not in s and not NO_PAUSE.search(s), (name, s)
     assert said > 20
 
 
@@ -630,7 +633,7 @@ def test_a_search_says_its_words_and_its_count_apart():
     assert s("staged", []) == "I searched for staged. Nothing open matches."
     assert s("six", [1, 2]) == "I searched for six. Two found. Alpha, and Bravo."        # never "Two match six."
     assert s("“lab” report?", [1]) == "I searched for lab report. One found. Alpha."       # its own quote marks and end out
-    assert s("a; b: c", [1]) == "I searched for a, b c. One found. Alpha."
+    assert s("a; b: c", [1]) == "I searched for a, b, c. One found. Alpha."
     out = spoken.view_words(res("search", [1], params={"q": "staged"}), rows, D, {}, shape="pick")
     assert out["say"] == "Alpha, no date." and out["from_others"] == ["names"]
 
@@ -655,3 +658,117 @@ def test_days_are_separated_by_full_stops():
     frees = {"fact": "no_date", "why": "frees", "why_n": 1, "why_ref": 2}
     assert spoken.task_line(row(5, "Order the parts", project="A; B"), frees, D, {2: "Buy milk; eggs"}) == "Order the parts, no date. One task waits on it, Buy milk, eggs."
     assert spoken.why_words(row(5, "x", project="Lab; one"), {"fact": "no_date", "why": "weight"}, D, {}) == "Lab, one counts for more."
+
+
+# --- fix round 3: a long pick sheds its clauses, then its why, never its span (Ruling 15); tails; colons and dashes ----
+
+LONG_ROWS = {1: row(1, "Write up the extremely long results section", hard=1), 2: row(2, "x"), 3: row(3, "y"),
+             90: row(90, "x", waiting_on="Dana Lee Okafor Smith Jones Brown")}
+LONG_WHY = {"fact": "due", "fact_day": "2026-12-30", "why": "needed", "why_ref": 9, "why_day": "2026-12-31"}
+LONG_NAMES = {9: "Build the very long robot arm assembly thing"}
+LOOSE = {"project": "A very long project name with many words", "loose": True}
+SPAN = {"key": "next_week", "start": "2026-12-28", "end": "2027-01-04", "starts_today": False}
+
+
+def long_pick(window, over=(), main=(1, 2, 3, 4, 5), left=None, reasons=None):
+    keys = [*over, *main]
+    parts = ([{"part": "overdue", "keys": [f"t:{i}" for i in over]}] if over else []) + [{"part": "main", "keys": [f"t:{i}" for i in main]}]
+    r = res("due", keys, parts=parts, reasons=reasons or {f"t:{keys[0]}": LONG_WHY}, params={"window": window},
+            said={"window": window["key"], **LOOSE}, left_out=left or {"unsized": [7], "slipped": [8]})
+    return spoken.view_words(r, LONG_ROWS, D, LONG_NAMES, shape="pick")
+
+
+def test_a_long_pick_sheds_its_why_but_never_its_span_count_or_lead():
+    """The re-review's 65 words: no set-aside clause to shed, so the why goes; the lead, the line, the span and its count stay."""
+    out = long_pick(SPAN)
+    assert out["say"] == ("I took that as A very long project name with many words. Five open. Write up the extremely long results section, "
+                          "due December thirtieth, firm. Four more due from Monday, December twenty-eighth to Monday, January fourth, 2027 "
+                          "after this one. One has no size yet. And one soft date has passed.")
+    assert len(out["say"].split()) <= spoken.MAX_LIST_SAY
+    # the overdue form of the same pick (62 words before): the overdue head, the line, the window's count; the why goes
+    month = {"key": "month", "start": "2026-11-22", "end": "2026-11-30", "starts_today": True}
+    od = dict(LONG_WHY, fact="overdue", fact_day="2026-11-19")
+    out = long_pick(month, over=(1, 2), main=(3, 4, 5), reasons={"t:1": od})
+    assert out["say"] == ("I took that as A very long project name with many words. Five open. Two overdue. Write up the extremely long results "
+                          "section, was due three days ago, firm. Then three due by the end of the month. One has no size yet. "
+                          "And one soft date has passed.")
+    assert len(out["say"].split()) <= spoken.MAX_LIST_SAY
+
+
+def test_a_long_pick_keeps_its_why_when_shedding_the_clauses_is_enough():
+    friday = {"key": "by_day", "start": "2026-11-22", "end": "2026-11-27", "starts_today": True}
+    out = long_pick(friday, left={"later": [91, 92], "waits_person": [90]})
+    assert out["say"] == ("I took that as A very long project name with many words. Five open. Write up the extremely long results section, "
+                          "due December thirtieth, firm. It's needed by December thirty-first, for Build the very long robot arm assembly thing. "
+                          "Four more due by Friday after this one.")
+    short_one = long_pick(friday, left={"later": [91]})                   # under sixty with everything: nothing goes
+    assert short_one["say"].endswith("Four more due by Friday after this one. One more set for later.") and "It's needed by" in short_one["say"]
+
+
+def test_the_worst_pick_that_can_be_built_stays_under_sixty():
+    """What bounds a pick once its clauses and its why are gone: the lead (a project of at most eight words), a name of at most
+    eight (`short`), the longest date fact (a time and another year), the longest span (next week across a new year, each end
+    with its weekday and year), and the clauses a view can leave out that are never shed (`due`: slipped; `fits`: unsized and
+    the next size, and `fits` has no span)."""
+    worst_name = "Finish the quarterly grant budget spreadsheet for review today"
+    rows = {1: row(1, worst_name, hard=1), 2: row(2, worst_name, hard=1)}
+    why = {"why": "needed", "why_ref": 9, "why_day": "2027-12-31"}
+    names = {9: "Build the very long robot arm assembly thing again"}
+    far = {"key": "next_week", "start": "2027-01-02", "end": "2027-01-08", "starts_today": False}
+    today = date(2026, 12, 25)
+    lead = {"project": "Construction Diagram/Doc AI is a long project name", "loose": True}
+    for over in ((), (1,)):
+        main = tuple(range(2, 44))
+        keys = [*over, *main]
+        fact = {"fact": "overdue", "fact_day": "2025-12-23T23:30"} if over else {"fact": "due", "fact_day": "2027-01-03T23:30"}
+        parts = ([{"part": "overdue", "keys": [f"t:{i}" for i in over]}] if over else []) + [{"part": "main", "keys": [f"t:{i}" for i in main]}]
+        r = res("due", keys, parts=parts, reasons={f"t:{keys[0]}": {**fact, **why}}, params={"window": far}, said={"window": "next_week", **lead},
+                left_out={"later": [91, 92], "waits_person": [93], "waits_task": [94], "slipped": list(range(100, 142))})
+        out = spoken.view_words(r, {**rows, 93: row(93, "x", waiting_on="Bartholomew Montgomery Smithers")}, today, names, shape="pick")
+        assert len(out["say"].split()) <= spoken.MAX_LIST_SAY, (len(out["say"].split()), out["say"])
+        assert "after this one" in out["say"] or "Then forty-two due" in out["say"]
+        assert out["say"].startswith("I took that as") and "January eighth, 2027" in out["say"]
+    f = res("fits", list(range(1, 44)), reasons={"t:1": {"fact": "overdue", "fact_day": "2025-12-23T23:30", **why}}, params={"minutes": 90},
+            said={"minutes": 90, **lead}, left_out={"later": [91, 92], "waits_person": [93], "unsized": list(range(100, 160))},
+            next_size={"size": "XS", "count": 42})
+    out = spoken.view_words(f, {1: row(1, worst_name, hard=1, effort="XS")}, today, names, shape="pick")
+    assert len(out["say"].split()) <= spoken.MAX_LIST_SAY, (len(out["say"].split()), out["say"])
+
+
+def test_a_pick_on_a_view_that_is_not_due_says_no_due_span():
+    rows = {1: row(1, "Alpha"), 2: row(2, "Bravo"), 3: row(3, "Charlie")}
+    for view in ("added", "freed"):
+        r = res(view, [1, 2, 3], params={"window": BACK_WEEK}, said={"window": "back_week"})
+        assert spoken.view_words(r, rows, D, {}, shape="pick")["say"] == "Alpha, no date. Two more after this one.", view
+    r = res("top", [1, 2, 3], params={"window": WEEK})
+    assert spoken.view_words(r, rows, D, {}, shape="pick")["say"] == "Alpha, no date. Two more after this one."
+
+
+def test_a_days_list_whose_names_carry_no_day_is_a_comma_list():
+    plain = {1: row(1, "Alpha"), 2: row(2, "Bravo"), 3: row(3, "Charlie")}
+    assert say(res("freed", [1, 2, 3]), plain) == "Three free now. Alpha, Bravo, and Charlie."
+    mixed = {**plain, 2: row(2, "Bravo", rel={"freed_at": "2026-11-22T18:00:00+00:00"})}
+    assert say(res("freed", [1, 2, 3]), mixed) == "Three free now. Alpha. Bravo, free since today. And Charlie."
+    assert say(res("freed", [1, 2]), plain, start=0) == "Two free now. Alpha, and Bravo."
+    assert say(res("slipped", [1, 2, 3]), plain, start=1) == "Bravo, and Charlie."
+
+
+def test_a_colon_or_a_dash_in_a_name_is_said_as_a_comma():
+    nd = {"fact": "no_date", "why": None}
+    for name, said in (("Plan Q4 — v2", "Plan Q4, v2"), ("Plan Q4 - v2", "Plan Q4, v2"), ("Plan Q4–v2", "Plan Q4, v2"),
+                       ("Review: draft", "Review, draft"), ("Book the 10:30 room", "Book the 10:30 room"), ("Plan follow-up", "Plan follow up"),
+                       ("Draft — ", "Draft"), (": Read", "Read")):
+        assert spoken.task_line(row(1, name), nd, D, {}) == f"{said}, no date.", name
+    assert spoken.why_words(row(1, "x", project="Lab: core"), {"fact": "no_date", "why": "weight"}, D, {}) == "Lab, core counts for more."
+    frees = {"fact": "no_date", "why": "frees", "why_n": 1, "why_ref": 2}
+    assert spoken.why_words(row(1, "x"), frees, D, {2: "Review: draft — final"}) == "One task waits on it, Review, draft, final."
+    rows = {1: row(1, "Alpha")}
+    q = lambda w: say(res("search", [1], params={"q": w}), rows, shape="list")
+    assert q("plan — v2: draft") == "I searched for plan, v2, draft. One found. Alpha."
+    assert q("— plan") == "I searched for plan. One found. Alpha."              # no comma said first
+    assert q("plan — : v2") == "I searched for plan, v2. One found. Alpha."        # two marks together are one pause
+    assert q("follow-up") == "I searched for follow up. One found. Alpha." or q("follow-up") == "I searched for follow-up. One found. Alpha."
+    p = res("project", [1], said={"project": "Lab: core"}, params={"project": "Lab: core"})
+    assert say(p, rows, shape="list") == "One open for Lab, core. Alpha."
+    # Review's spoken card is untouched: `short` still says a colon in a name as it did
+    assert spoken.short("Review: draft") == "Review: draft"

@@ -1100,10 +1100,21 @@ def _day_with_weekday(d: date, today: date) -> str:
 
 def _project_words(p) -> str:
     """A project's name as written in config, made speakable (one line, no markup)."""
-    return " ".join(_scrub(p, refs="drop").replace(";", ",").split()[:NAME_WORDS]) if p else ""
+    return " ".join(_pauses(_scrub(p, refs="drop")).split()[:NAME_WORDS]).rstrip(" ,") if p else ""
 
 
 _NUMBER_ONLY = re.compile(r"[0-9]{1,12}(?:[.,][0-9]{1,6})?")
+# Marks a voice does not pause at, said as a comma in what the view words say of a name, a project or searched words: a
+# semicolon, a colon that is not a time's (10:30 stays), a hyphen with a space on each side, an en or em dash. A hyphen
+# inside a word stays. Only the view words use it: Review's card (`short`, `flat`) says its names as it did.
+_NO_PAUSE = re.compile(r"\s{0,3}(?:;|(?<![0-9]):|:(?![0-9])|\s-\s|[–—])\s{0,3}")
+
+
+def _pauses(s: str) -> str:
+    """`s` with each mark a voice does not pause at said as a comma: "Plan Q4 — v2" → "Plan Q4, v2"."""
+    s = _NO_PAUSE.sub(", ", " " + s + " ")
+    s = re.sub(r"(?:,\s*){2,}", ", ", s)
+    return " ".join(s.split()).strip(" ,")
 
 
 def _task_name(t: dict, names: dict) -> str:
@@ -1111,14 +1122,16 @@ def _task_name(t: dict, names: dict) -> str:
     n = short((t or {}).get("name"), names=names, own=(t or {}).get("id"))
     if not n:
         return T["v_unnamed"]
-    n = n.replace(";", ",")                     # a semicolon is no pause a listener can count on
+    n = _pauses(n)                              # a semicolon, colon or dash is no pause a listener can count on
+    if not n:
+        return T["v_unnamed"]
     return T["v_task_named"].format(name=n) if _NUMBER_ONLY.fullmatch(n) else n
 
 
 def _ref_name(ref, names: dict, own) -> tuple[str, bool]:
     """(another task's short name or "another task", whether a name was said)."""
     if type(ref) is int and ref != own and (names or {}).get(ref):
-        n = short(names[ref]).replace(";", ",")
+        n = _pauses(short(names[ref]))
         if n:
             return (T["v_task_named"].format(name=n) if _NUMBER_ONLY.fullmatch(n) else n), True
     return _name_of(ref, names, own), False
@@ -1189,16 +1202,16 @@ def why_words(row: dict, reason: dict, today: date, names: dict) -> str:
     return _why(row or {}, reason, today, names or {})[0]
 
 
-def _line(t: dict, reason: dict, today: date, names: dict, extra: str | None) -> tuple[str, set]:
+def _line(t: dict, reason: dict, today: date, names: dict, extra: str | None, why: bool = True) -> tuple[str, set]:
     t = t or {}
     ex, said_person = _extra(t, today, extra)
     out = _cap(T["v_line"].format(name=_task_name(t, names), fact=_fact(t, reason, today) + ex))
     marks = {"names"} | ({"people"} if said_person else set())
     why_of = (reason or {}).get("why")
-    if not ((extra == "owed" and why_of == "owed") or (extra == "size" and why_of in ("quick", "start"))):     # never said twice
-        why, m = _why(t, reason, today, names)
-        if why:
-            out += " " + why
+    if why and not ((extra == "owed" and why_of == "owed") or (extra == "size" and why_of in ("quick", "start"))):     # never twice
+        said, m = _why(t, reason, today, names)
+        if said:
+            out += " " + said
             marks |= m
     return out, marks
 
@@ -1300,7 +1313,7 @@ def _search_words(result: dict) -> str:
     marks, no semicolon or colon, no closing punctuation (they are said before a full stop)."""
     q = ((result or {}).get("params") or {}).get("q") or ((result or {}).get("said") or {}).get("q")
     w = _quoted(flat(q, words=NAME_WORDS)) if q else ""
-    return " ".join(w.replace(";", ",").replace(":", " ").split()).rstrip(" .,!?")
+    return _pauses(w).rstrip(" .,!?")
 
 
 def _none(view: str, result: dict, today: date) -> tuple[str, set]:
@@ -1367,7 +1380,7 @@ def _single_day(result: dict) -> bool:
     return start is not None and start == _iso_day(w.get("end"))
 
 
-def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bool, tz) -> str:
+def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bool, tz) -> tuple[str, bool]:
     """One name of a list, with its day in a days view: "Send the consent form, Thursday"; in the two views that look
     back, the day with its verb, "Call Sam, added yesterday", "Call Sam, free since yesterday" (a bare day after a name
     is heard as its due day)."""
@@ -1376,7 +1389,7 @@ def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bo
     t = (rows or {}).get(i) or {"id": i, "name": (names or {}).get(i)}
     name = _task_name(t, names)
     if not days:
-        return name
+        return name, False
     view = result.get("view")
     if view in ("due", "slipped"):
         v = ((result.get("reasons") or {}).get(key) or {}).get("fact_day")
@@ -1385,8 +1398,15 @@ def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bo
         stamp = t.get("created_at") if view == "added" else (t.get("rel") or {}).get("freed_at")
         d = definitions.due_day(stamp, tz) if stamp else None            # the owner's day of a stamp (`tz`)
         day = dates.say_day(d, today) if d else ""
-        return T["v_d_added" if view == "added" else "v_d_freed"].format(name=name, day=day) if day else name
-    return f"{name}, {day}" if day else name
+        return (T["v_d_added" if view == "added" else "v_d_freed"].format(name=name, day=day), True) if day else (name, False)
+    return (f"{name}, {day}", True) if day else (name, False)
+
+
+def _names_said(keys: list[str], result: dict, rows: dict, today: date, names: dict, days: bool, tz) -> str:
+    """The names of `keys` as one run of words: full stops between them when any name carries a tail (a day, "added
+    yesterday"), else the comma list."""
+    items = [_item(k, result, rows, today, names, days, tz) for k in keys]
+    return _join([x for x, _ in items], any(tail for _, tail in items))
 
 
 def _words_in(ss: list[str]) -> int:
@@ -1453,7 +1473,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
 
         def more(counts, aside):
             ks = rest[:counts[0]]
-            body = _cap(_join([_item(k, r, rows, today, names, days, tz) for k in ks], days)) + "."
+            body = _cap(_names_said(ks, r, rows, today, names, days, tz)) + "."
             left_n = total - start - len(ks)
             pieces = [(body, {"names"})] + ([(T["v_more"].format(n=count_words(left_n)), set())] if left_n > 0 else [])
             return pieces, ks, start + len(ks)
@@ -1469,7 +1489,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         first = keys[0]
         i = int(first[2:])
         t = rows.get(i) or {"id": i, "name": names.get(i)}
-        line = _line(t, (r.get("reasons") or {}).get(first), today, names, EXTRA.get(view))
+        reason = (r.get("reasons") or {}).get(first)
         head = []
         if took:
             head = [(T["v_h_project_loose"].format(project=project, n=_ncap(total)), set()) if project else took]
@@ -1485,7 +1505,12 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
                       else T["v_more_after_due_n"].format(n=_ncap(total - 1), window=w), set())]
         else:
             after = [] if total <= 1 else [(T["v_more_after_1"] if total == 2 else T["v_more_after_n"].format(n=_ncap(total - 1)), set())]
-        return capped(lambda counts, aside: (head + [line] + after + left(aside), [first], 1), [])
+        # over sixty words a pick sheds its set-aside clauses, then its why; never the lead, the span or the count
+        for aside, why in ((True, True), (False, True), (False, False)):
+            pieces = head + [_line(t, reason, today, names, EXTRA.get(view), why=why)] + after + left(aside)
+            if _words_in([s for s, _ in pieces]) <= MAX_LIST_SAY:
+                break
+        return done(pieces, [first], 1)
 
     # a list: the head, at most LIST_NAMES names, "And N more.", what was left out
     parts = {p.get("part"): [k for k in p.get("keys") or [] if k in keys] for p in r.get("parts") or []}
@@ -1499,7 +1524,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         said = over[:co] + main[:cm]
         pieces = [took] if took else []
         if over:                                # "Two overdue. A, and B." then "Then N due …. C, Thursday."
-            items = [_item(k, r, rows, today, names, False, tz) for k in over[:co]]
+            items = [_item(k, r, rows, today, names, False, tz)[0] for k in over[:co]]
             pieces.append((T["v_h_overdue_1"] if n_over == 1 else T["v_h_overdue"].format(n=_ncap(n_over)), set()))
             pieces.append((_cap(_join(items, False)) + ".", {"names"}))
             if n_over > co:                     # the overdue part's own "And N more.", before the week is named
@@ -1507,14 +1532,14 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
             if view == "due" and n_main > 0:
                 pieces.append((T["v_h_then"].format(n=count_words(n_main), window=_window_of(r, today)), set()))
                 if cm:
-                    body = _join([_item(k, r, rows, today, names, days, tz) for k in main[:cm]], days)
+                    body = _names_said(main[:cm], r, rows, today, names, days, tz)
                     pieces.append((_cap(body) + ".", {"names"}))
                     if n_main > cm:
                         pieces.append((T["v_more"].format(n=count_words(n_main - cm)), set()))
                 # with no name for it, its count was just said: no "And N more." after it
         else:
             pieces.append(_head(view, total, r, today))
-            pieces.append((_cap(_join([_item(k, r, rows, today, names, days, tz) for k in main[:cm]], days)) + ".", {"names"}))
+            pieces.append((_cap(_names_said(main[:cm], r, rows, today, names, days, tz)) + ".", {"names"}))
             if total > cm:
                 pieces.append((T["v_more"].format(n=count_words(total - cm)), set()))
         return pieces + left(aside), said, len(said)
