@@ -296,20 +296,34 @@ WAITS_ON_OPEN = ("EXISTS (SELECT 1 FROM relations r JOIN tasks b ON b.id = r.dst
                  f"AND r.{ACTIVE} AND b.status = 'open')")
 
 
+WINDOW_ERROR = "Factotum could not read that window. Say today, tomorrow, this week, next week, by a day, or the next N days."
+OPEN_ONLY = "offered, window and fits_minutes are about open tasks: leave status as open or all."
+CLOSED_READ = 400            # the newest closed rows a query reads; open rows are all read
+
+
 @tool("tasks_query", "Factotum's task list (the source of truth). Compact rows: id, name, project, status, due, hard, effort, counterpart, "
       "waiting_on, why_now, score. Filter by status (open by default), project substring, or a word in the name/context; `ready` (open and "
       "waiting on no open task), `linked_to` (tasks linked to a task id) and `goal` (a goal's steps) narrow it, and a linked row carries `rel` "
-      "(\"waits on 412 · frees 430 · part of 380 · steps 2/5 open · same as 12\"). `cut` counts rows left out to keep the result small.",
+      "(\"waits on 412 · frees 430 · part of 380 · steps 2/5 open · same as 12\"). Every open row is read and ranked before `limit` and the "
+      "size budget cut: Top first, then score. An open row says `why` it ranks (a sentence, when there is one) and `left_out` (later, "
+      "waits_person or waits_task) when a view would not offer it; those rows are kept and marked unless `offered` is true. `offered` keeps only "
+      "rows a view would offer; `window` (today, tomorrow, this week, next week, by a day, the next N days) keeps open rows whose due day, firm "
+      "or soft, is inside it (overdue rows and undated rows are not; ask for overdue separately); `fits_minutes` (1 to 480) keeps rows whose "
+      "size fits, and a row with no size is not kept. Those three are about open tasks and drop closed rows. `total` counts every open match "
+      "plus every closed match; only the 400 newest closed rows are read. `cut` counts rows left out to keep the result small.",
       {"status": {"type": "string", "enum": ["open", "done", "dropped", "faded", "lapsed", "all"]}, "project": {"type": "string"},
        "q": {"type": "string", "description": "substring matched against name, context and counterpart"}, "limit": {"type": "integer"},
        "ready": {"type": "boolean", "description": "only open tasks that wait on no open task"},
        "linked_to": {"type": "integer", "description": "only tasks with a link of any kind to this task id"},
-       "goal": {"type": "integer", "description": "only the steps of this goal (a task id)"}})
+       "goal": {"type": "integer", "description": "only the steps of this goal (a task id)"},
+       "offered": {"type": "boolean", "description": "only open tasks a view would offer: not set for Later, not waiting on a person or on an open task"},
+       "window": {"type": "string", "description": "words: today, tomorrow, this week, next week, by Friday, the next 10 days; keeps open tasks due inside it"},
+       "fits_minutes": {"type": "integer", "description": "1 to 480: only open tasks whose size fits in that many minutes; a task with no size is left out"}})
 def tasks_query(ctx: Context, args: dict) -> dict:
+    from . import definitions as Df, spoken
+    from .dates import resolve_window
     status = _str(args, "status", "open")
     where, params = [], []
-    if status != "all":
-        where.append("status = ?"); params.append(status)
     if args.get("project"):
         where.append("LOWER(COALESCE(project, '')) LIKE ?"); params.append(f"%{str(args['project']).lower()}%")
     if args.get("q"):
@@ -323,20 +337,68 @@ def tasks_query(ctx: Context, args: dict) -> dict:
     if goal is not None:
         where.append(f"id IN (SELECT src FROM relations WHERE dst = ? AND kind = 'part_of' AND {ACTIVE})"); params.append(goal)
     limit = _int(args, "limit", 40, 1, ROW_CAP)
-    ts = rows(ctx.conn, f"SELECT * FROM tasks{' WHERE ' + ' AND '.join(where) if where else ''} ORDER BY id DESC LIMIT 400", tuple(params))
+    only_offered = str(args.get("offered")).lower() in ("true", "1")
+    window = None
+    if args.get("window") is not None:
+        window = resolve_window(args["window"], ctx.today)
+        if window is None:
+            raise ToolError(WINDOW_ERROR)
+    minutes = args.get("fits_minutes")
+    if minutes is not None and not (type(minutes) is int and 1 <= minutes <= 480):
+        raise ToolError("fits_minutes must be a whole number of minutes from 1 to 480")
+    open_only = only_offered or window is not None or minutes is not None
+    if open_only and status not in ("open", "all"):
+        raise ToolError(OPEN_ONLY)
+    base = (" AND " + " AND ".join(where)) if where else ""
+    ts, closed_total = [], 0
+    if status in ("open", "all"):
+        ts = rows(ctx.conn, f"SELECT * FROM tasks WHERE status = 'open'{base} ORDER BY id DESC", tuple(params))
+    if status != "open" and not open_only:
+        cond = "status != 'open'" if status == "all" else "status = ?"
+        cp = tuple(params) + (() if status == "all" else (status,))
+        closed_total = one(ctx.conn, f"SELECT COUNT(*) AS n FROM tasks WHERE {cond}{base}", cp)["n"]
+        ts += rows(ctx.conn, f"SELECT * FROM tasks WHERE {cond}{base} ORDER BY id DESC LIMIT {CLOSED_READ}", cp)
     relations.scored(ctx.conn, ts, ctx.today, ctx.cfg)          # reads only: this connection is query_only
-    out = []
+    kept = []
     for t in ts:
+        if t.get("status") == "open":
+            t["_left"] = Df.offered(t, ctx.today)
+            if only_offered and t["_left"]:
+                continue
+            if window is not None:
+                d = Df.due_day(t.get("due"), ctx.cfg)
+                if d is None or not (window.start <= d <= window.end):
+                    continue
+            if minutes is not None and Df.fits(t, minutes, ctx.cfg) is not True:
+                continue
+        kept.append(t)
+    out = []
+    for t in kept:
         row = {k: t.get(k) for k in TASK_COLS}
         row["created_at"] = (t.get("created_at") or "")[:10]
         if t.get("status") == "open":
             row["score"] = t["score"]
+            if t["_left"]:
+                row["left_out"] = t["_left"]
         rel = relations.short(t)
         if rel:
             row["rel"] = rel
+        row["_t"] = t
         out.append(row)
     out.sort(key=lambda r: (0 if r.get("top_rank") else 1, r.get("top_rank") or 0, -(r.get("score") or 0), -r["id"]))
-    res = {"tasks": out[:limit], "total": len(ts), "cut": 0}
+    shown = out[:limit]
+    top = rows(ctx.conn, "SELECT * FROM tasks WHERE status = 'open' AND top_rank IS NOT NULL AND top_rank != 0")
+    top = [t for t in top if not Df.is_later(t, ctx.today)]
+    top_pos = {t["id"]: n for n, t in enumerate(sorted(top, key=Df.orders(ctx.cfg)["top"]), 1)}      # numbered as the `top` view lists it
+    reasons = {r["id"]: Df.reason(r["_t"], ctx.today, ctx.cfg, top_pos.get(r["id"])) for r in shown if r.get("status") == "open"}
+    names = {i: b["name"] for i, b in relations.briefs(ctx.conn, {x["why_ref"] for x in reasons.values() if type(x.get("why_ref")) is int}).items()}
+    for r in shown:
+        if r["id"] in reasons:
+            why = spoken.why_words(r["_t"], reasons[r["id"]], ctx.today, names)
+            if why:
+                r["why"] = why
+        del r["_t"]
+    res = {"tasks": shown, "total": sum(1 for t in kept if t.get("status") == "open") + closed_total, "cut": 0}
     while res["tasks"] and len(json.dumps(res, ensure_ascii=False, default=str)) > TOOL_BUDGET:     # whole rows from the end, never mid-JSON
         res["tasks"].pop()
         res["cut"] += 1
