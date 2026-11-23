@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from .dates import parse_date
+from . import definitions
 from .prompts import one_line
 from .review_queue import risky_close
 
@@ -161,12 +161,12 @@ def _held_close(answer: str, why: str) -> str:
     return TEXTS["held"].format(what=TEXTS[f"held_{answer}"], why=why)
 
 
-def _rule(entry: dict, today: date, names: dict) -> tuple[dict | None, str | None]:
+def _rule(entry: dict, today: date, names: dict, cfg: dict | None = None) -> tuple[dict | None, str | None]:
     """(the recommendation or None, the sentence that says a close was held back as risky, or None)."""
     key = str(entry.get("key") or "")
     if key.startswith("s:"):                                       # a suggestion card: Dismiss once its day has passed
         f = entry.get("fields") or {}
-        d = parse_date(f.get("due")) if isinstance(f.get("due"), str) else None
+        d = definitions.due_day(f.get("due"), cfg)
         if d is not None and d < today:
             return _rec("dismiss", ["dismiss"], TEXTS["dismiss_label"], TEXTS["dismiss_said"], TEXTS["card_basis"], "rule:card_past",
                         TEXTS["card_short"]), None
@@ -191,7 +191,7 @@ def _rule(entry: dict, today: date, names: dict) -> tuple[dict | None, str | Non
     others = [e for e in props if e["change"].get("op") != "follow_thread"]
     if len(others) >= 2:                                           # rule 2: proposals that disagree, or at least compete
         return None, None
-    risky = risky_close(t, today)
+    risky = risky_close(t, today, cfg)
 
     if props:                                                      # rule 4: what was proposed, already paid for
         if sugg:                                                   # a link question too: Keep would leave it, so the owner says
@@ -231,7 +231,7 @@ def _rule(entry: dict, today: date, names: dict) -> tuple[dict | None, str | Non
         steps = [f"link:{s['evidence_id']}" for s in sugg]
         rest = [r for r in reasons if r != "link_suggested"]
         if rest:                                                   # Keep beside the links only where the rest is answered Keep
-            other = _rule(dict(entry, reasons=rest, primary=rest[0], link_suggestions=[]), today, names)[0]
+            other = _rule(dict(entry, reasons=rest, primary=rest[0], link_suggestions=[]), today, names, cfg)[0]
             if not other or other["steps"] != ["keep"]:            # fading, slipped, back, mail to read: the owner decides
                 return _rec("link", steps, head, ask, basis, "rule:link"), None
             return _rec("link_keep", steps + ["keep"], head + TEXTS["and_keep"], ask[:-1] + TEXTS["and_keep_said"], basis, "rule:link"), None
@@ -252,17 +252,17 @@ def _rule(entry: dict, today: date, names: dict) -> tuple[dict | None, str | Non
     return None, None                                              # rule 6: the owner's answer is not known
 
 
-def recommend(entry: dict, today: date, names: dict | None = None) -> dict | None:
+def recommend(entry: dict, today: date, names: dict | None = None, cfg: dict | None = None) -> dict | None:
     """The recommended answer on one Review item (a task item or a suggestion card as `review_queue.items` ships it):
     {answer, steps, label, basis, said, basis_said, source}, or None. `names`: {task id: name} for a `Task-N` a basis
     would name. Whether recommendations are on (`review.recommend`) is the caller's to ask. Pure."""
-    return _rule(entry, today, names or {})[0]
+    return _rule(entry, today, names or {}, cfg)[0]
 
 
-def held(entry: dict, today: date) -> str | None:
+def held(entry: dict, today: date, cfg: dict | None = None) -> str | None:
     """When the rules would have recommended a close (Done, Drop, an accepted done or drop) but `risky_close` gives a
     reason, the sentence that says so ("Not suggesting Done: it is on Top."); else None. Pure."""
-    return _rule(entry, today, {})[1]
+    return _rule(entry, today, {}, cfg)[1]
 
 
 def names_for(conn, entries: list[dict]) -> dict[int, str]:

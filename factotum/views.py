@@ -317,16 +317,16 @@ def _grouped(rows: list[dict], tab: str, today: date, cfg: dict) -> list[dict]:
         if spec["tab"] != tab:
             continue
         if spec["members"] == "recent":
-            members = sorted(rows, key=Df.ORDERS["added"])[:Df.RECENT_CAP]      # rows made together: due, then id
+            members = sorted(rows, key=Df.orders(cfg)["added"])[:Df.RECENT_CAP]      # rows made together: due, then id
         else:
-            members = sorted((t for t in rows if _member(spec["members"], t, classes[t["id"]], today)), key=Df.group_order(spec["order"]))
+            members = sorted((t for t in rows if _member(spec["members"], t, classes[t["id"]], today)), key=Df.group_order(spec["order"], cfg))
         out.append({"key": spec["key"], "title": spec["title"], "cls": spec["cls"], "rows": members})
     return out
 
 
 def _today_groups(rows: list[dict], today: date, cfg: dict) -> list[dict]:
     from . import definitions as Df
-    arranged = _arrange_today(_grouped(rows, "today", today, cfg), sorted(rows, key=Df.ORDERS["due"]))
+    arranged = _arrange_today(_grouped(rows, "today", today, cfg), sorted(rows, key=Df.orders(cfg)["due"]))
     return [_out(g, g["nested"]) for g in arranged]
 
 
@@ -357,7 +357,7 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
         rev, entries = tr["rev"], [(k, e) for k, e, _ in tr["entries"]]
     else:
         rev = None
-    rows = relations.annotate(conn, _open_rows(conn))
+    rows = relations.annotate(conn, _open_rows(conn), cfg)
     rows = [t for t in as_applied(conn, rows, entries=entries) if t.get("status") == "open"]
     for t in rows:
         t["score"], t["priority"], t["score_reasons"] = relations.score_one(t, today, cfg)
@@ -369,7 +369,7 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
         out["today"][lv] = shown
         out["today"]["later_only"][lv] = sorted(_ids_of(_today_groups(base, today, cfg)) - _ids_of(shown))
         out["timeline"][lv] = [_out(g) for g in _grouped(base, "timeline", today, cfg)]
-    out["top"] = [t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.ORDERS["top"])]
+    out["top"] = [t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.orders(cfg)["top"])]
     out["ready"] = [t["id"] for t in ready]
     out["open"] = len(rows)
     if keep_rows:

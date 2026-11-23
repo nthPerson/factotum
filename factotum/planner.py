@@ -27,7 +27,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import batches, config as C, lifecycle, prompts as P, relations, suggestions
+from . import batches, config as C, definitions, lifecycle, prompts as P, relations, suggestions
 from .db import add_link, add_mention, get_settings, log_run, now_iso, rows, upsert_task
 from .sync_file import _clean_task_fields
 
@@ -66,7 +66,7 @@ def bundle(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] 
     # `snap`: the open rows as this run reads them, so the summary it writes is remembered by what
     # the model saw (summary.store); `clock`: a run at 15:00 should not write a morning's verdict.
     return {"rows": ordered[:ROW_CAP], "candidates": cands, "announcements": anns, "reminders": rem, "events": events or [], "waiting": waiting, "review_n": review_n,
-            "pending": pending, "link_candidates": suggestions.pending(conn)[:20], "closed": closed, "clock": (now or reminders.local_now(cfg)).strftime("%H:%M"), "snap": summary.snapshot(open_tasks, today)}
+            "pending": pending, "link_candidates": suggestions.pending(conn)[:20], "closed": closed, "clock": (now or reminders.local_now(cfg)).strftime("%H:%M"), "snap": summary.snapshot(open_tasks, today, cfg)}
 
 
 def _esc(v) -> str:
@@ -75,11 +75,11 @@ def _esc(v) -> str:
     return P.esc_line(v)
 
 
-def sections(b: dict, today: date) -> dict[str, str]:
+def sections(b: dict, today: date, cfg: dict | None = None) -> dict[str, str]:
     """The bundle as prompt text, one entry per {{placeholder}}; the Today summary's prompt uses the same."""
     row_lines = []
     for t in b["rows"]:
-        due = (f"due {_esc(str(t['due'])[:16])}" + (" hard" if t.get("hard") else "")) if t.get("due") else "undated"
+        due = (f"due {_esc(str(definitions.due_local(t['due'], cfg))[:16])}" + (" hard" if t.get("hard") else "")) if t.get("due") else "undated"
         bits = [f"Task-{t['id']}", f"{t['score']} {t['priority']}", _esc(t.get("project")) or "—", due, _esc(t["name"])[:90], _esc(t.get("context"))[:140]]
         if t.get("top_rank"):
             bits.insert(2, f"top {t['top_rank']}")
@@ -105,7 +105,7 @@ def sections(b: dict, today: date) -> dict[str, str]:
 
 
 def build_prompt(cfg: dict, b: dict, today: date) -> str:
-    return P.fill(PROMPT.read_text(encoding="utf-8"), sections(b, today))      # one pass: a name holding "{{rows}}" stays text
+    return P.fill(PROMPT.read_text(encoding="utf-8"), sections(b, today, cfg))      # one pass: a name holding "{{rows}}" stays text
 
 
 def _norm(v) -> str:
@@ -321,7 +321,7 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, calend
         from . import reminders, summary
         mine = [r["task_id"] for r in rows(conn, "SELECT DISTINCT task_id FROM changes WHERE batch_id = ?", (s["batch_id"],))] if s.get("batch_id") else []
         summary.store(conn, s["verdict"], s["verdict_tasks"], today, "planner", at=reminders.local_now(cfg).isoformat(timespec="minutes"),
-                      snap=b["snap"], live=mine + s["created"])       # as the model read them, except what this run itself changed
+                      snap=b["snap"], live=mine + s["created"], cfg=cfg)       # as the model read them, except what this run itself changed
     line = (f"{s['verdict'][:160]} · why_now {s['why_now']}, applied {len(s['applied'])}, for Review {len(s['staged'])}, rejected {len(s['rejected'])}"
             + (f"; batch {s['batch_id']}" if s.get("batch_id") else ""))
     log_run(conn, "planner-morning", ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd, usage=res.usage)

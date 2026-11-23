@@ -7,13 +7,14 @@ from __future__ import annotations
 from datetime import date
 
 from . import config as C
+from . import definitions
 from .dates import days_until
 
 
 def score(task: dict, today: date, cfg: dict) -> tuple[int, str, list[str]]:
     sc = C.get(cfg, "scoring", {}) or {}
     reasons: list[str] = []
-    d = days_until(task.get("due"), today)
+    d = definitions.days_to(task, today, cfg)           # the owner's day of the due (S6)
     hard = bool(task.get("hard"))
     own_d, own_hard = d, hard
     lk = sc.get("links", {}) or {}

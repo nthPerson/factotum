@@ -3,11 +3,11 @@ minutes, a task's reason codes and the sort orders. Pure: no connection, no file
 in `today(cfg)`. Lifecycle and reminders are imported where used (they import a good deal)."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, tzinfo
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from . import config as C
-from .dates import parse_date
 
 EFFORT_MINUTES = {"XS": 15, "S": 60, "M": 240, "L": None}          # file-only taxonomy.effort_minutes
 DUE_CLASSES = ("overdue", "slipped", "today", "tomorrow", "week", "next_week", "later_dated", "undated_longterm", "undated")
@@ -17,19 +17,89 @@ URGENT_ORDER = "important"          # "due" puts the four urgent groups and the 
 DEFAULT_EFFORTS = ["XS", "S", "M", "L"]
 
 
+def owner_zone(cfg) -> ZoneInfo | None:
+    """The owner's zone (`owner.timezone`), or None when the config has none or names no zone: the one place the key is
+    read for a day (`today` through `reminders.local_now`, and `due_day`). Never raises."""
+    name = C.get(cfg, "owner.timezone", None) if isinstance(cfg, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    try:
+        return ZoneInfo(name.strip())
+    except Exception:          # noqa: BLE001 — a misspelt or malformed name is no zone
+        return None
+
+
 def today(cfg: dict) -> date:
     """The date where the owner is (`owner.timezone`), never the machine's."""
     from . import reminders
     return reminders.local_now(cfg).date()
 
 
-def days_to(t: dict, today: date) -> int | None:
-    d = parse_date(t.get("due"))
+def _zone_of(where) -> tzinfo | None:
+    """A config (its owner's zone), a zone itself, or None."""
+    return where if isinstance(where, tzinfo) else owner_zone(where)
+
+
+def _due_at(due, zone: tzinfo | None) -> tuple[date, datetime | None] | None:
+    """(the day, the owner's wall clock or None for a date alone) of a stored due, or None for what is not a due. A time
+    with an offset is converted to `zone` first (with no zone it stays as written); a time with none is local already."""
+    if not isinstance(due, str) or not due.strip():
+        return None
+    s = due.strip()
+    try:
+        if len(s) <= 10:
+            return date.fromisoformat(s), None
+        at = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if at.tzinfo is not None and zone is not None:
+            at = at.astimezone(zone)
+    except (ValueError, OverflowError):
+        return None
+    at = at.replace(tzinfo=None)
+    return at.date(), at
+
+
+def due_day(due, cfg) -> date | None:
+    """The day of a task's due: the owner's day of that instant (S6, Ruling 4). A date alone is that date; a date and a
+    time with no offset is the owner's local time, its date; one with an offset is converted to `owner.timezone` first.
+    `cfg` None, or no usable zone in it, keeps the written date. `cfg` may also be a zone. Pure; never raises."""
+    r = _due_at(due, _zone_of(cfg))
+    return None if r is None else r[0]
+
+
+def due_at(due, cfg) -> datetime | None:
+    """The owner's wall clock of a due, naive (a date alone is its midnight), or None. `cfg` may also be a zone."""
+    r = _due_at(due, _zone_of(cfg))
+    return None if r is None else (r[1] or datetime(r[0].year, r[0].month, r[0].day))
+
+
+def due_local(due, cfg):
+    """A due as the owner reads it: a time with an offset rewritten as the owner's wall clock (`YYYY-MM-DDTHH:MM`, so
+    `dates.say_day` says the owner's day and time); anything else as it was. `cfg` may also be a zone."""
+    r = _due_at(due, _zone_of(cfg))
+    if r is None or r[1] is None or not isinstance(due, str) or not ("Z" in due or "+" in due[10:] or "-" in due[10:]):
+        return due
+    return r[1].strftime("%Y-%m-%dT%H:%M")
+
+
+def due_sort(t: dict, cfg=None) -> tuple:
+    """The key "by due" sorts with: the owner's day, then a date alone before a time, then the owner's wall clock, then the
+    written text, so a due with an offset and a local one on the same day sort by when they fall, not by their spelling;
+    no due (or one that is not a date) last. With no zone a time with an offset sorts by its written clock, as before."""
+    due = t.get("due")
+    r = _due_at(due, _zone_of(cfg))
+    if r is None:
+        return (date.max, 2, "", str(due or ""))
+    d, at = r
+    return (d, 0, "", str(due)) if at is None else (d, 1, at.isoformat(), str(due))
+
+
+def days_to(t: dict, today: date, cfg: dict | None = None) -> int | None:
+    d = due_day(t.get("due"), cfg)
     return None if d is None else (d - today).days
 
 
 def due_class(t: dict, today: date, cfg: dict | None = None) -> str:
-    n = days_to(t, today)
+    n = days_to(t, today, cfg)
     if n is None:
         if cfg is not None:
             from . import lifecycle
@@ -109,7 +179,7 @@ def fits(t: dict, minutes: int, cfg: dict) -> bool | None:
 
 
 def reason(t: dict, today: date, cfg: dict, top_pos: int | None) -> dict:
-    n = days_to(t, today)
+    n = days_to(t, today, cfg)
     due = t.get("due") or None
     if n is None:
         fact = "no_date"
@@ -162,22 +232,31 @@ def _desc(s: str | None) -> tuple:
     return tuple(-ord(c) for c in (s or "")) + (1,)
 
 
-def _inv(s) -> tuple:
-    return (0, _desc(s)) if s else (1, ())
+def _newest_due(t: dict, cfg) -> tuple:
+    """`due_sort` turned round: the latest due first, no due last."""
+    d, kind, at, text = due_sort(t, cfg)
+    return (1,) if d == date.max else (0, -d.toordinal(), -kind, _desc(at), _desc(text))
 
 
-# Equal keys break by due, then id, where the screen's do (`added`, `top`): the page sorted rows read in due-then-id order
-# with a stable sort, so a view the voice reads and the list the screen draws are in one order (Ruling 6).
-ORDERS: dict[str, Callable[[dict], tuple]] = {
-    "important": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, -(t.get("score") or 0), t.get("due") or "9999", t["id"]),
-    "due": lambda t: (t.get("due") or "9999", t["id"]),
-    "score": lambda t: (-(t.get("score") or 0), t["id"]),
-    "added": lambda t: (_desc(t.get("created_at")), t.get("due") or "9999", t["id"]),
-    "slipped": lambda t: (_inv(t.get("due")), t["id"]),
-    "waiting": lambda t: (t.get("waiting_since") or t.get("created_at") or "", t["id"]),
-    "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
-    "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, t.get("due") or "9999", t["id"]),      # an unranked row last
-}
+def orders(cfg=None) -> dict[str, Callable[[dict], tuple]]:
+    """The sort keys, "by due" read where the owner is (`due_sort` with `cfg`). Equal keys break by due, then id, where
+    the screen's do (`added`, `top`): the page sorted rows read in due-then-id order with a stable sort, so a view the
+    voice reads and the list the screen draws are in one order (Ruling 6)."""
+    ds = lambda t: due_sort(t, cfg)          # noqa: E731
+    return {
+        "important": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, -(t.get("score") or 0), ds(t), t["id"]),
+        "due": lambda t: (ds(t), t["id"]),
+        "score": lambda t: (-(t.get("score") or 0), t["id"]),
+        "added": lambda t: (_desc(t.get("created_at")), ds(t), t["id"]),
+        "slipped": lambda t: (_newest_due(t, cfg), t["id"]),
+        "waiting": lambda t: (t.get("waiting_since") or t.get("created_at") or "", t["id"]),
+        "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
+        "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, ds(t), t["id"]),      # an unranked row last
+    }
+
+
+# With no zone: a due with an offset sorts by its written clock. A caller with a config uses `orders(cfg)`.
+ORDERS: dict[str, Callable[[dict], tuple]] = orders(None)
 
 
 # The screen's groups (Today's and Timeline's sections) as data, in drawing order. "members" names a rule
@@ -202,6 +281,6 @@ GROUPS = (
 RECENT_CAP = 30            # Timeline's "Recently added": the newest this many open tasks
 
 
-def group_order(name: str) -> Callable[[dict], tuple]:
-    """A group's sort key: ORDERS[name], with "urgent" read as ORDERS[URGENT_ORDER] now."""
-    return ORDERS[URGENT_ORDER if name == "urgent" else name]
+def group_order(name: str, cfg=None) -> Callable[[dict], tuple]:
+    """A group's sort key: orders(cfg)[name], with "urgent" read as URGENT_ORDER now."""
+    return orders(cfg)[URGENT_ORDER if name == "urgent" else name]

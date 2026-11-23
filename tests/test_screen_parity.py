@@ -61,7 +61,7 @@ def _under(g) -> set[int]:
     return {i for i, u in g["rows"] if u}
 
 
-def _check_s1(old, new, rows):
+def _check_s1(old, new, rows, cfg=None):
     """S1: the new Overdue holds the old Overdue's firm rows; "Soft dates passed" its soft rows, due newest first (the
     planner's call 11, `ORDERS["slipped"]` over the rows as the old view draws them), drawn plain. Returns the firm rows
     in the old order."""
@@ -69,17 +69,17 @@ def _check_s1(old, new, rows):
     o = _ids(old["timeline:overdue"])
     assert set(new["timeline:overdue"]["ids"]) == {i for i in o if hard(i)}
     soft = [i for i in o if not hard(i)]
-    assert new["timeline:slipped"]["ids"] == sorted(soft, key=lambda i: definitions.ORDERS["slipped"](dict(rows[str(i)], id=i)))
+    assert new["timeline:slipped"]["ids"] == sorted(soft, key=lambda i: definitions.orders(cfg)["slipped"](dict(rows[str(i)], id=i)))
     assert new["timeline:slipped"]["cls"] == "" and new["timeline:slipped"]["title"] == "Soft dates passed"
     assert new["timeline:overdue"]["under"] == [] and new["timeline:slipped"]["under"] == []
     return [i for i in o if hard(i)]
 
 
-def _parity(data, old, s2: bool) -> None:
+def _parity(data, old, s2: bool, cfg=None) -> None:
     """Every group, `later_only`, `ready` and `top` against the old page: with S2 off every group but S1's in the old
     order; with it on, membership exact and the four urgent groups, less the arrangement's rows, in the switch's order."""
     score = {t["id"]: t["score"] for t in data["tasks"]}
-    key = definitions.ORDERS[definitions.URGENT_ORDER]
+    key = definitions.orders(cfg)[definitions.URGENT_ORDER]                   # "by due" where the world's owner is
     drawn = lambda i: dict(old["rows"][str(i)], id=i, score=score[i])          # noqa: E731
     lists = data["lists"]
     for lv in LVS:
@@ -94,7 +94,7 @@ def _parity(data, old, s2: bool) -> None:
                 assert sorted(ng[k]["ids"]) == sorted(_ids(og[k])), (lv, k)
             else:
                 assert ng[k]["ids"] == _ids(og[k]), (lv, k)
-        firm = _check_s1(og, ng, old["rows"])
+        firm = _check_s1(og, ng, old["rows"], cfg)
         if not s2:
             assert ng["timeline:overdue"]["ids"] == firm, lv
         else:
@@ -220,6 +220,10 @@ def test_recently_added_keeps_the_old_order_for_rows_made_together(conn, cfg, tm
 
 # --- a small world of its own: the cases the main world (Task 3's) does not hold, kept apart so its counts stay as they are
 
+def g_all(data) -> dict:
+    return _new_groups(data["lists"], "all")
+
+
 def _edge_world(conn, cfg) -> dict[str, int]:
     from factotum import relations, tray
     from factotum.db import upsert_task
@@ -281,6 +285,11 @@ def _edge_world(conn, cfg) -> dict[str, int]:
     # two staged pins, both rank 99: the page keeps its own order (due, then id), not the id
     add("pinned_later_date", due=6)
     add("pinned_sooner_date", due=2)
+    # dues with a time and an offset (S6): the owner's day of the instant, as the page in his zone reads it
+    add("offset_due_today", due=f"{iso(1)}T07:59:00.000+00:00")             # 11:59 pm today where the owner is
+    add("offset_overdue_firm", due=f"{iso(0)}T07:00:00Z", hard=1)          # 11 pm yesterday there: Overdue, firm
+    add("offset_day_seven", due=f"{iso(8)}T06:30:00+00:00")                 # 10:30 pm on day 7 there, written on day 8
+    add("offset_west_today", due=f"{iso(0)}T23:59:00.000-07:00")           # 10:59 pm today there, written with another offset
     # a snoozed reminder (Starting soon reads pending and snoozed ones)
     add("snoozed_reminder")
     conn.execute("INSERT INTO reminders (task_id, fire_at, label, status, created_at) VALUES (?, ?, 'reminder', 'snoozed', ?)",
@@ -305,12 +314,18 @@ def edge_client(conn, cfg, tmp_path, monkeypatch):
 
 @needs_node
 @pytest.mark.parametrize("s2", [False, True])
-def test_the_edge_world_equals_the_old_page_but_s1(edge_client, monkeypatch, s2):
+def test_the_edge_world_equals_the_old_page_but_s1(edge_client, cfg, monkeypatch, s2):
     client, w = edge_client
     if not s2:
         monkeypatch.setattr(definitions, "URGENT_ORDER", "due")
     data, old = _both(client)
-    _parity(data, old, s2)
+    _parity(data, old, s2, cfg)
+    # S6: each due with an offset is in the group of the owner's day, as the frozen page in his zone draws it
+    assert w["offset_due_today"] in g_all(data)["today:today"]["ids"] and w["offset_due_today"] not in g_all(data)["today:tomorrow"]["ids"]
+    assert w["offset_west_today"] in g_all(data)["today:today"]["ids"]
+    assert w["offset_overdue_firm"] in g_all(data)["today:overdue"]["ids"] and w["offset_overdue_firm"] in g_all(data)["timeline:overdue"]["ids"]
+    assert w["offset_day_seven"] in g_all(data)["today:week"]["ids"] and w["offset_day_seven"] in g_all(data)["timeline:week"]["ids"]
+    assert w["offset_day_seven"] not in g_all(data)["timeline:nextweek"]["ids"]
     g = _new_groups(data["lists"], "all")
     # each case really is reached (a parity of two empty groups would prove nothing)
     first = w["overdue_newest_pinned"] if s2 else w["overdue_oldest_plain"]       # overdue rows' scores cap at 100: the pin decides

@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import config as C
-from .dates import days_until, parse_date
+from . import config as C, definitions
+from .dates import parse_date
 
 OPEN = "open"
 CLOSED = ("done", "dropped", "faded", "lapsed")
@@ -65,7 +65,7 @@ def last_call_at(task: dict, cfg: dict) -> date | None:
     """Date after which a hard-dated task lapses unless kept, or None."""
     if not task.get("hard") or not task.get("due") or task.get("status") != OPEN or task.get("top_rank"):
         return None
-    d = parse_date(task.get("due"))
+    d = definitions.due_day(task.get("due"), cfg)
     return None if d is None else d + timedelta(days=int(C.get(cfg, "lifecycle.last_call_days", 7)))
 
 
@@ -119,8 +119,8 @@ def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | No
     # review push (skip when reviewed today) and no longer gates the queue.
     if not reviewed:
         out.append("new")
-    d = days_until(task.get("due"), today)
-    if d is not None and d < 0 and not task.get("hard") and not task.get("top_rank") and not (reviewed and reviewed >= parse_date(task["due"])):
+    d = definitions.days_to(task, today, cfg)
+    if d is not None and d < 0 and not task.get("hard") and not task.get("top_rank") and not (reviewed and reviewed >= today + timedelta(days=d)):
         out.append("slipped")
     fa = fade_at(task, cfg)
     warn = int(C.get(cfg, "lifecycle.fade_warn_days", 3))
@@ -183,7 +183,7 @@ def build_review_queue(tasks: list[dict], today: date, cfg: dict, last_review_at
         rs = review_reasons(t, today, cfg, last_review_at, flags_by_id.get(t["id"]))
         if rs:
             items.append({"task": t, "reasons": rs, "primary": rs[0]})
-    items.sort(key=lambda i: (REVIEW_ORDER.index(i["primary"]), i["task"].get("due") or "9999", -(i["task"].get("score") or 0)))
+    items.sort(key=lambda i: (REVIEW_ORDER.index(i["primary"]), definitions.due_sort(i["task"], cfg), -(i["task"].get("score") or 0)))
     cap = int(C.get(cfg, "lifecycle.review_cap", 15)) if cap is None else int(cap)
     return items[:cap]
 
@@ -235,7 +235,7 @@ def classify_import(task: dict, today: date, cfg: dict) -> tuple[str, str]:
         return "closed", st
     if task.get("legacy_status") == "Waiting":
         return "waiting_keep", OPEN
-    d = days_until(task.get("due"), today)
+    d = definitions.days_to(task, today, cfg)
     mentions = int(task.get("mentions") or 1)
     last_call = int(C.get(cfg, "lifecycle.last_call_days", 7))
     fade_days = int(C.get(cfg, "lifecycle.fade_days", 21))

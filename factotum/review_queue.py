@@ -8,7 +8,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config as C, lifecycle, relations
+from . import config as C, definitions, lifecycle, relations
 from .dates import parse_date
 from .db import get_settings, rows
 
@@ -65,7 +65,7 @@ def queue(conn, cfg: dict, today: date, open_tasks: list[dict] | None = None, fl
     (relations.annotate, or the API's scored rows); None reads and annotates them. `flags`: flags(conn, cfg)
     when the caller has it; None reads it."""
     if open_tasks is None:
-        open_tasks = relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"))
+        open_tasks = relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), cfg)
     if flags is None:
         flags = _flags(conn, cfg)
     last = parse_date(get_settings(conn).get("state.last_review_at"))
@@ -90,8 +90,8 @@ def items(conn, cfg: dict, today: date) -> dict:
     open_tasks = relations.decorate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), today, cfg)
     fl = flags(conn, cfg)
     full = queue(conn, cfg, today, open_tasks, fl)
-    tasks = sorted(_finish(conn, full, open_tasks, fl, review_cards.evidence_by_task(conn)), key=lambda e: order_key(e, today))
-    cards = sorted(review_cards.cards(conn, cfg), key=lambda e: order_key(e, today))
+    tasks = sorted(_finish(conn, full, open_tasks, fl, review_cards.evidence_by_task(conn)), key=lambda e: order_key(e, today, cfg))
+    cards = sorted(review_cards.cards(conn, cfg), key=lambda e: order_key(e, today, cfg))
     recommend_all(conn, cfg, today, tasks + cards)
     return {"tasks": tasks, "cards": cards}
 
@@ -103,8 +103,8 @@ def recommend_all(conn, cfg: dict, today: date, entries: list[dict]) -> None:
     on = bool(C.value(cfg, "review.recommend"))
     names = recommend.names_for(conn, entries) if on else {}
     for e in entries:
-        e["recommendation"] = recommend.recommend(e, today, names) if on else None
-        e["rec_held"] = recommend.held(e, today) if on else None
+        e["recommendation"] = recommend.recommend(e, today, names, cfg) if on else None
+        e["rec_held"] = recommend.held(e, today, cfg) if on else None
 
 
 def task_item(conn, cfg: dict, today: date, task_id: int) -> dict | None:
@@ -173,7 +173,7 @@ def undecided_count(conn, cfg: dict, today: date, exclude=frozenset()) -> int:
 
 def count(conn, cfg: dict, today: date, exclude=frozenset()) -> int:
     """len(queue(...)) over the open rows not in `exclude` (the page's tray), plus card_count(conn)."""
-    open_tasks = relations.annotate(conn, [t for t in rows(conn, "SELECT * FROM tasks WHERE status = 'open'") if t["id"] not in exclude])
+    open_tasks = relations.annotate(conn, [t for t in rows(conn, "SELECT * FROM tasks WHERE status = 'open'") if t["id"] not in exclude], cfg)
     return len(queue(conn, cfg, today, open_tasks)) + card_count(conn)
 
 
@@ -189,35 +189,36 @@ def _rank(reason) -> int:
     return lifecycle.REVIEW_ORDER.index(reason) if reason in lifecycle.REVIEW_ORDER else len(lifecycle.REVIEW_ORDER)
 
 
-def order_key(entry: dict, today: date) -> tuple:
+def order_key(entry: dict, today: date, cfg: dict | None = None) -> tuple:
     """Review's order (design 6.7): (tier, inner, due or "9999", -score, (kind, id)). Tier 0: a task with a hard date
     today, tomorrow or past, or a card whose date is that near; inner = (due, the reason's rank). Tier 1: every other
     task (a group as `new`) and a card due within CARD_SOON_DAYS; inner = the reason's rank. Tier 2: any other card, by
-    its date then its id. Dates are ISO text, which compares as dates do; within a tier the types never mix."""
+    its date then its id. A date is `definitions.due_sort` (the owner's day of the due, then when it falls, `cfg`'s
+    zone), so two shapes of one instant sort together; within a tier the types never mix."""
     key = str(entry.get("key") or "")
     if key.startswith("s:"):
         f = entry.get("fields") or {}
-        due = f.get("due") if isinstance(f.get("due"), str) and parse_date(f.get("due")) else None
-        d = parse_date(due)
+        d = definitions.due_day(f.get("due"), cfg)
+        due = definitions.due_sort(f, cfg)
         rank = _rank(_card_reason(entry))
         last = (1, int(entry.get("id") or 0))
         if d is not None and d <= today + timedelta(days=URGENT_DAYS):
             return (0, (due, rank), due, 0, last)
         if d is not None and d <= today + timedelta(days=CARD_SOON_DAYS):
             return (1, rank, due, 0, last)
-        return (2, 0, due or "9999", 0, last)
+        return (2, 0, due, 0, last)
     if key.startswith("g:"):                                          # a group of alike new tasks (2d) ranks as new, by its members
         ts = [m.get("task") or {} for m in entry.get("members") or []]
-        dues = [t["due"] for t in ts if isinstance(t.get("due"), str) and parse_date(t.get("due"))]
-        return (1, _rank("new"), min(dues, default="9999"), -max((float(t.get("score") or 0) for t in ts), default=0.0),
+        dues = [definitions.due_sort(t, cfg) for t in ts]
+        return (1, _rank("new"), min(dues, default=definitions.due_sort({}, cfg)), -max((float(t.get("score") or 0) for t in ts), default=0.0),
                 (2, min((int(t.get("id") or 0) for t in ts), default=0)))
     t = entry.get("task") or {}
-    due = t.get("due") if isinstance(t.get("due"), str) and parse_date(t.get("due")) else None
-    d = parse_date(due)
+    d = definitions.due_day(t.get("due"), cfg)
+    due = definitions.due_sort(t, cfg)
     rank, score, last = _rank(entry.get("primary")), -float(t.get("score") or 0), (0, int(t.get("id") or 0))
     if t.get("hard") and d is not None and d <= today + timedelta(days=URGENT_DAYS):
         return (0, (due, rank), due, score, last)
-    return (1, rank, due or "9999", score, last)
+    return (1, rank, due, score, last)
 
 
 RISKY_DAYS = 2                                         # a firm date this many days away, either way, makes a close risky
@@ -225,11 +226,11 @@ RISKY = {"hard": "its firm date is within two days", "top": "it is on Top", "ste
          "frees": "an open task waits on it"}
 
 
-def risky_close(task: dict, today: date) -> str | None:
+def risky_close(task: dict, today: date, cfg: dict | None = None) -> str | None:
     """Why closing this task deserves a question (design §6.8 rule 3), or None: a firm date within RISKY_DAYS either
     way, on Top, open steps, or an open task waits on it. Being a step of an open goal is not a reason. Reads the task as
     the queue ships it (`rel` compacted keeps `steps_open` and `frees_open`). Pure."""
-    d = parse_date(task.get("due")) if isinstance(task.get("due"), str) else None
+    d = definitions.due_day(task.get("due"), cfg)
     if task.get("hard") and d is not None and abs((d - today).days) <= RISKY_DAYS:
         return RISKY["hard"]
     if task.get("top_rank"):

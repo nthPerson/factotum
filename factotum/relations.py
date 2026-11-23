@@ -9,7 +9,7 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from . import scoring
+from . import definitions, scoring
 from .db import now_iso
 
 KINDS = ("part_of", "waits_on", "same_as")
@@ -312,7 +312,7 @@ def _cause_from(cause_json: str | None) -> int | None:
     return first if type(first) is int else None
 
 
-def annotate(db: Db, tasks: list[dict]) -> list[dict]:
+def annotate(db: Db, tasks: list[dict], cfg: dict | None = None) -> list[dict]:
     """Put every neighbour fact under `t["rel"]` (the plan's "task["rel"]" section), in place; returns
     `tasks`. A dict needs only `id`. Reads the active links once, the rows they reach once, the ripple
     batches once and the pending suggestions once (only today's offered ones, `shown_ids`, once a
@@ -344,7 +344,8 @@ def annotate(db: Db, tasks: list[dict]) -> list[dict]:
         elif r["kind"] == "same_as":
             merged[d] = max(merged.get(d) or "", r["created_at"] or "")
     is_open = lambda x: (info.get(x) or {}).get("status") == "open"                                 # noqa: E731
-    hard_due = lambda x: str(info[x]["due"])[:10] if is_open(x) and info[x].get("hard") and info[x].get("due") else None  # noqa: E731
+    hard_day = lambda x: definitions.due_day(info[x].get("due"), cfg) if is_open(x) and info[x].get("hard") else None  # noqa: E731
+    hard_due = lambda x: hard_day(x).isoformat() if hard_day(x) else None   # noqa: E731  (the owner's day of the due, `cfg`'s zone)
     activity = lambda x: tuple(str((info.get(x) or {}).get(k) or "")[:10] for k in ("last_mention_at", "completed_at"))  # noqa: E731  (a step's mention, close)
 
     def needed_by(tid: int) -> tuple | None:
@@ -430,7 +431,7 @@ def freed_by(db: Db, task_id: int) -> list[dict]:
 def scored(db: Db, tasks: list[dict], today: date, cfg: dict, *, all_rows: bool = False) -> list[dict]:
     """`annotate`, then score every open row (every row with `all_rows`) in place; returns `tasks`.
     Every reader that ranks goes through here, so no surface scores without links (design §7.1)."""
-    annotate(db, tasks)
+    annotate(db, tasks, cfg)
     for t in tasks:
         if all_rows or t.get("status") == "open":
             t["score"], t["priority"], t["score_reasons"] = scoring.score(t, today, cfg)
@@ -441,7 +442,6 @@ def decorate(db: Db, ts: list[dict], today: date, cfg: dict) -> list[dict]:
     """Annotated and scored (`scored`, every status), then today's lifecycle keys: what the API ships of a
     task row (GET /api/tasks, GET /api/tasks/{id}, Review's items). In place; returns `ts`."""
     from . import lifecycle                    # lazy: lifecycle imports this module
-    from .dates import parse_date
     scored(db, ts, today, cfg, all_rows=True)
     for t in ts:
         t["tier"] = lifecycle.tier(t)
@@ -450,7 +450,7 @@ def decorate(db: Db, ts: list[dict], today: date, cfg: dict) -> list[dict]:
         lc = lifecycle.last_call_at(t, cfg)
         t["fade_at"] = fa.isoformat() if fa else None
         t["last_call_at"] = lc.isoformat() if lc else None
-        t["days_until_due"] = (parse_date(t["due"]) - today).days if t.get("due") and parse_date(t["due"]) else None
+        t["days_until_due"] = definitions.days_to(t, today, cfg)
     return ts
 
 
@@ -592,15 +592,13 @@ def _twin_name(name) -> str:
     return " ".join(s.split())
 
 
-def _due_at(due) -> datetime | None:
-    """A due value as a naive datetime; a date-only due is midnight."""
-    try:
-        return datetime.fromisoformat(str(due)[:16]) if due else None
-    except ValueError:
-        return None
+def _due_at(due, cfg=None) -> datetime | None:
+    """A due value as the owner's naive wall clock (`definitions.due_at`); a date-only due is midnight."""
+    at = definitions.due_at(due, cfg)
+    return None if at is None else at.replace(second=0, microsecond=0)
 
 
-def twin_pairs(tasks: list[dict]) -> list[tuple[int, int, str]]:
+def twin_pairs(tasks: list[dict], cfg: dict | None = None) -> list[tuple[int, int, str]]:
     """Pairs that look like one task made twice (design §10.1), pure: both open, the same non-empty
     project, both dated, the same number in the name, due within TWIN_HOURS, at least one from Canvas;
     two Canvas rows pair only when their names are the same item's (`_twin_name`: Canvas posted one
@@ -609,7 +607,7 @@ def twin_pairs(tasks: list[dict]) -> list[tuple[int, int, str]]:
     picks it (the Canvas row, else the older); ordered by the two ids."""
     groups: dict[tuple, list[dict]] = {}
     for t in tasks:
-        n, at = _twin_number(t.get("name")), _due_at(t.get("due"))
+        n, at = _twin_number(t.get("name")), _due_at(t.get("due"), cfg)
         if t.get("status") == "open" and t.get("project") and n is not None and at is not None:
             groups.setdefault((t["project"], n), []).append(dict(t, _at=at))
     out = []

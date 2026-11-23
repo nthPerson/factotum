@@ -22,8 +22,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import config as C, dates, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, tray
-from .dates import parse_date
+from . import config as C, dates, definitions, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, tray
 from .db import begin_write, get_task, now_iso, rows
 from .prompts import one_line
 
@@ -173,16 +172,15 @@ def _gstate(ms: list[str], mst: dict, grow: dict | None) -> str:
     return "passed" if grow and grow.get("passes") else "waiting"
 
 
-def _by_due(entries: dict):
+def _by_due(entries: dict, cfg: dict | None = None):
     def k(m):
         t = (entries.get(m) or {}).get("task") or {}
-        d = t.get("due") if isinstance(t.get("due"), str) and parse_date(t.get("due")) else None
-        return (d or "9999", int(m[2:]))
+        return (definitions.due_sort(t, cfg), int(m[2:]))
     return k
 
 
 def plan(pass_row: dict, stored_items: list[dict], queue: dict, tray_entries, today: date, alike: dict | None = None,
-         form: bool = False) -> Plan:
+         form: bool = False, cfg: dict | None = None) -> Plan:
     """Every stored item's state (§6.2) and the arrivals: queue items the pass does not hold, each placed at the end
     (in Review's order among themselves) or, when urgent (order_key's tier 0) while an item is in front, right after
     it. A pass in the state `end` or `empty` with something undecided reads as back on its first undecided item, and a
@@ -251,7 +249,7 @@ def plan(pass_row: dict, stored_items: list[dict], queue: dict, tray_entries, to
         for base, ks in by_base.items():
             if len(ks) < GROUP_MIN:
                 continue
-            ks = sorted(ks, key=_by_due(entries))
+            ks = sorted(ks, key=_by_due(entries, cfg))
             n = math.ceil(len(ks) / GROUP_MAX)
             size = math.ceil(len(ks) / n)
             for j in range(0, len(ks), size):
@@ -267,7 +265,7 @@ def plan(pass_row: dict, stored_items: list[dict], queue: dict, tray_entries, to
                 units.append((gk, {"key": gk, "members": [entries[m] for m in ch]}))
                 grouped |= set(ch)
     units += [(k, entries[k]) for k in new if k not in grouped]
-    units.sort(key=lambda u: review_queue.order_key(u[1], today))
+    units.sort(key=lambda u: review_queue.order_key(u[1], today, cfg))
     st, cursor = P.state, P.cursor
     if cursor in P.dissolved:                                # the group in front became its one task, or nothing
         cursor = P.dissolved[cursor]
@@ -276,7 +274,7 @@ def plan(pass_row: dict, stored_items: list[dict], queue: dict, tray_entries, to
             cursor = after[0] if after else None
             if cursor is None:
                 st = "end"
-    urgent = [k for k, e in units if review_queue.order_key(e, today)[0] == 0] if cursor in P.pos and st in ("item", "checkpoint") else []
+    urgent = [k for k, e in units if review_queue.order_key(e, today, cfg)[0] == 0] if cursor in P.pos and st in ("item", "checkpoint") else []
     if urgent:
         c = P.pos[cursor]
         nxt = min((p for p in P.pos.values() if p > c), default=c + 1)
@@ -303,14 +301,14 @@ REC_KEY = re.compile(r"^plaud:([A-Za-z0-9_.\-]{1,120}):[0-9]{1,6}$")            
 LEAD_DATE = re.compile(r"^\s{0,4}[0-9]{1,4}[-/.][0-9]{1,2}(?:[-/.][0-9]{1,4})?[\s,·:\u2013\u2014-]{0,6}")
 
 
-def groupable(entry: dict, today: date) -> bool:
+def groupable(entry: dict, today: date, cfg: dict | None = None) -> bool:
     """A task item that may stand in a group (design §6.9): its reasons are exactly New, it is not firm-dated within
     GROUP_NEAR_DAYS (or past), not on Top, has no unjudged evidence and no shown link suggestion, and its
     recommendation, if any, is Keep. So a group never holds a last call, a suggested close or a merge. Pure."""
     t = entry.get("task")
     if not isinstance(t, dict) or list(entry.get("reasons") or []) != ["new"] or t.get("status", "open") != "open":
         return False
-    d = parse_date(t.get("due")) if isinstance(t.get("due"), str) else None
+    d = definitions.due_day(t.get("due"), cfg)
     if t.get("hard") and d is not None and d <= today + timedelta(days=GROUP_NEAR_DAYS):
         return False
     if t.get("top_rank") or entry.get("evidence") or entry.get("link_suggestions"):
@@ -376,7 +374,7 @@ def alike(conn: sqlite3.Connection, cfg: dict, queue: dict, today: date) -> dict
     """{task key: {base, prov}} for every groupable task item of the queue that came from a recording, a course or a
     thread: what `plan` groups arrivals by, and how it tells a member that may stay in its group. Asked whatever
     `review.group_alike` says (a pass begun with groups keeps them). Reads only."""
-    es = [e for e in queue.get("tasks") or [] if groupable(e, today)]
+    es = [e for e in queue.get("tasks") or [] if groupable(e, today, cfg)]
     got = _alike_of(conn, cfg, [e["task"] for e in es])
     return {e["key"]: got[e["task"]["id"]] for e in es if e["task"]["id"] in got}
 
@@ -433,7 +431,7 @@ def _stored(conn: sqlite3.Connection, pass_id: int) -> list[dict]:
 
 def _plan(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: dict, tray_entries=None) -> Plan:
     return plan(row, _stored(conn, row["id"]), queue, tray.read(conn)["entries"] if tray_entries is None else tray_entries, today,
-                alike=alike(conn, cfg, queue, today), form=bool(C.value(cfg, "review.group_alike")))
+                alike=alike(conn, cfg, queue, today), form=bool(C.value(cfg, "review.group_alike")), cfg=cfg)
 
 
 def _read(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: dict | None = None) -> tuple[dict, Plan]:
@@ -770,7 +768,7 @@ def _group_rec(cfg: dict, today: date, P: Plan, gk: str) -> dict | None:
         return None
     ms = P.members.get(gk, [])
     return recommend.recommend({"key": gk, "members": [{"key": m, "state": P.mstates[m]} for m in ms],
-                                "undecided": [m for m in ms if P.mstates[m] in UNDECIDED]}, today)
+                                "undecided": [m for m in ms if P.mstates[m] in UNDECIDED]}, today, cfg=cfg)
 
 
 def _keep_all_steps(P: Plan, gk: str, args: dict) -> list[tuple[str, str, dict]]:
@@ -1259,10 +1257,8 @@ def _line(conn: sqlite3.Connection, cfg: dict, key: str, P: Plan, trows, today: 
 
 
 def _tz(cfg: dict):
-    try:
-        return ZoneInfo(str(C.get(cfg, "owner.timezone", "UTC")))
-    except (KeyError, ValueError):
-        return None
+    """The owner's zone for what the card says (a mail's time, a due's day): `definitions.owner_zone`, the one reading."""
+    return definitions.owner_zone(cfg)
 
 
 def _speak(conn: sqlite3.Connection, cfg: dict, today: date, entries: list[dict | None]) -> None:

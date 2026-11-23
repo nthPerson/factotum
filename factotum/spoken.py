@@ -20,7 +20,7 @@ import re
 import unicodedata
 from datetime import date, datetime
 
-from . import dates
+from . import dates, definitions
 from .prompts import one_line
 from .ripple import EMAIL_RE, _web_spans
 
@@ -370,7 +370,7 @@ def _name_of(n, names: dict, own=None) -> str:
     return short((names or {}).get(n)) if (names or {}).get(n) else T["another_task"]
 
 
-def change(change: dict, today: date, names: dict | None = None) -> str:
+def change(change: dict, today: date, names: dict | None = None, tz=None) -> str:
     """A proposed change in words, after "suggests": "making it due tomorrow at 2 PM", "marking it done"."""
     c = change if isinstance(change, dict) else {}
     op, f = c.get("op"), c.get("fields") if isinstance(c.get("fields"), dict) else {}
@@ -378,7 +378,7 @@ def change(change: dict, today: date, names: dict | None = None) -> str:
     if op == "set":
         parts = []
         if "due" in f:
-            v = f.get("due")
+            v = definitions.due_local(f.get("due"), tz)                  # a due with an offset: said where the owner is (S6)
             parts.append(T["c_due"].format(day=dates.say_day(v, today)) if v and dates.say_day(v, today) else T["c_no_due"])
         if f.get("snoozed_until"):
             parts.append(T["c_snooze"].format(day=dates.say_day(f["snoozed_until"], today, time=False)))
@@ -415,16 +415,16 @@ def change(change: dict, today: date, names: dict | None = None) -> str:
 
 # --- the entry --------------------------------------------------------------------------------------------------
 
-def _due(due, hard, today: date, *, lead: str = ", ") -> str:
-    """", due today, firm" (or "" with no date)."""
-    day = dates.say_day(due, today) if isinstance(due, str) and due else ""
+def _due(due, hard, today: date, *, lead: str = ", ", tz=None) -> str:
+    """", due today, firm" (or "" with no date). A due with an offset is said as the owner's day and time (`tz`, S6)."""
+    day = dates.say_day(definitions.due_local(due, tz), today) if isinstance(due, str) and due else ""
     if not day:
         return ""
     return lead + T["due"].format(day=day) + (", " + T["firm"] if hard else "")
 
 
-def _task_due(t: dict, today: date) -> str:
-    return _due(t.get("due"), t.get("hard"), today)
+def _task_due(t: dict, today: date, tz=None) -> str:
+    return _due(t.get("due"), t.get("hard"), today, tz=tz)
 
 
 def _title(title) -> str:
@@ -546,14 +546,14 @@ def _says_others(ve: dict) -> bool:
     return False
 
 
-def _task_sentences(ve: dict, today: date, names: dict) -> list[str]:
+def _task_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
     it = ve.get("item") or {}
     t = it.get("task") or {}
     own = t.get("id")
     reasons = list(it.get("reasons") or [])
     primary = it.get("primary") or (reasons[0] if reasons else None)
     name = short(t.get("name"), names=names, own=own) or T["this_task"]
-    due = _task_due(t, today)
+    due = _task_due(t, today, tz)
     nd = name + due
     sugg = list(it.get("link_suggestions") or [])
     props = _proposals(it)
@@ -591,7 +591,7 @@ def _task_sentences(ve: dict, today: date, names: dict) -> list[str]:
         else:
             e = others[0]
             out.append(T["suggests"].format(by=T[by_of(e)], name=nd))
-            out.append(T["would_mean"].format(change=change(e["change"], today, names)))
+            out.append(T["would_mean"].format(change=change(e["change"], today, names, tz)))
             if len(others) > 1:
                 out.append(T["more_suggestions"].format(n=count_words(len(others) - 1)))
         done_props = True
@@ -641,7 +641,7 @@ def _task_sentences(ve: dict, today: date, names: dict) -> list[str]:
     if props and not done_props:
         if others:
             e = others[0]
-            out.append(T["suggests_also"].format(by=T[by_of(e) + "_low"], change=change(e["change"], today, names)))
+            out.append(T["suggests_also"].format(by=T[by_of(e) + "_low"], change=change(e["change"], today, names, tz)))
         elif follows:
             out.append(T["mail_also"])
     if "fading" in reasons and not done_fade:
@@ -659,10 +659,10 @@ def _fades(t: dict, today: date) -> list[str]:
     return [T["fades"].format(on=fa if fa in ("today", "tomorrow") else "on " + fa)] if fa else []
 
 
-def _card_sentences(ve: dict, today: date, names: dict) -> list[str]:
+def _card_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
     it = ve.get("item") or {}
     f = it.get("fields") or {}
-    due = _due(f.get("due"), f.get("hard"), today)
+    due = _due(f.get("due"), f.get("hard"), today, tz=tz)
     out = []
     if it.get("kind") == "slack_mention":
         from .review_queue import SLACK_LABEL
@@ -688,7 +688,7 @@ def _card_sentences(ve: dict, today: date, names: dict) -> list[str]:
     return out
 
 
-def _group_sentences(ve: dict, today: date, names: dict) -> list[str]:
+def _group_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
     it = ve.get("item") or {}
     live = [m for m in it.get("members") or [] if m.get("state") != "gone"]
     und = [m for m in live if m.get("state") in ("waiting", "passed")]
@@ -698,14 +698,14 @@ def _group_sentences(ve: dict, today: date, names: dict) -> list[str]:
     ts = [m.get("task") or {} for m in und]
     common = ""
     if len(ts) > 1 and ts[0].get("due") and all((x.get("due"), bool(x.get("hard"))) == (ts[0].get("due"), bool(ts[0].get("hard"))) for x in ts):
-        common = _due(ts[0]["due"], ts[0].get("hard"), today, lead="")
+        common = _due(ts[0]["due"], ts[0].get("hard"), today, lead="", tz=tz)
         common = common.replace(T["due"].format(day=""), (T["group_both_due"] if len(ts) == 2 else T["group_all_due"]).format(day=""), 1)
     if n_dec:
         head += ", " + T["group_decided"].format(n=count_words(n_dec))
     if common:
         head += ", " + common
     out = [head + "."]
-    items = [(short(x.get("name"), names=names, own=x.get("id")) or T["another_task"]) + ("" if common else _task_due(x, today)) for x in ts]
+    items = [(short(x.get("name"), names=names, own=x.get("id")) or T["another_task"]) + ("" if common else _task_due(x, today, tz)) for x in ts]
     used = _words(out[0])
     i = 0
     while i < len(items):
@@ -885,11 +885,11 @@ def entry(view_entry: dict, today: date, names: dict | None = None, *, tz=None) 
         return {"say": _fit([T["settled"].format(name=nm), _cap(flat(ve["settled"]))]), "question": "", "basis": "", "more": more,
                 "options": _option_words(ve), "members": [], "from_others": others}
     if kind == "group":
-        ss = _group_sentences(ve, today, names)
+        ss = _group_sentences(ve, today, names, tz)
     elif kind == "card":
-        ss = _card_sentences(ve, today, names)
+        ss = _card_sentences(ve, today, names, tz)
     else:
-        ss = _task_sentences(ve, today, names)
+        ss = _task_sentences(ve, today, names, tz)
     question = _question(ve, today, names)
     st = ve.get("state")
     d = (ve.get("staged") or {}).get("decision")

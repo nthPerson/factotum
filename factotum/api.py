@@ -720,7 +720,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def today_summary():
         ecfg = eff_cfg()
         now = reminders.local_now(ecfg)
-        return {"summary": summary.get(conn, now.date()), "refresh": summary.refresh_state(conn, now),
+        return {"summary": summary.get(conn, now.date(), ecfg), "refresh": summary.refresh_state(conn, now),
                 "auto": bool(C.value(ecfg, "claude.summary.auto")),
                 "planner": bool(C.value(ecfg, "notify.morning_brief.enabled") and C.value(ecfg, "claude.planner.enabled")),
                 "can_refresh": getattr(app.state, "scheduler", None) is not None}

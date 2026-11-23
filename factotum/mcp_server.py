@@ -475,17 +475,19 @@ def waiting_tasks(ctx: Context, args: dict) -> dict:
     sql, params = f"SELECT id, name, project, due, hard FROM tasks WHERE status = 'open' AND {WAITS_ON_OPEN}", ()
     if args.get("project"):
         sql += " AND LOWER(COALESCE(project, '')) LIKE ?"; params = (f"%{str(args['project']).lower()}%",)
-    ts = relations.annotate(ctx.conn, rows(ctx.conn, sql + " ORDER BY id", params))
+    ts = relations.annotate(ctx.conn, rows(ctx.conn, sql + " ORDER BY id", params), ctx.cfg)
     targets: dict[int, list[dict]] = {}
     for r in rows(ctx.conn, f"SELECT r.src, b.id, b.name, b.status, b.due FROM relations r JOIN tasks b ON b.id = r.dst WHERE r.kind = 'waits_on' AND r.{ACTIVE} "
                             "AND r.src IN (SELECT value FROM json_each(?)) ORDER BY b.status <> 'open', b.id", (_ids_param(t["id"] for t in ts),)):
         targets.setdefault(r.pop("src"), []).append(r)
     out = []
     for t in ts:
-        bar = (str(t["due"])[:10] if t.get("hard") and t.get("due") else None) or t["rel"]["needed_by"]
-        waits = [dict(b, late=bool(bar and b["status"] == "open" and b["due"] and str(b["due"])[:10] > bar)) for b in targets.get(t["id"], [])]
+        own = definitions.due_day(t.get("due"), ctx.cfg) if t.get("hard") else None            # days where the owner is (S6)
+        bar = (own.isoformat() if own else None) or t["rel"]["needed_by"]
+        day = lambda b: definitions.due_day(b.get("due"), ctx.cfg)                              # noqa: E731
+        waits = [dict(b, late=bool(bar and b["status"] == "open" and day(b) and day(b).isoformat() > bar)) for b in targets.get(t["id"], [])]
         out.append({"id": t["id"], "name": t["name"], "project": t["project"], "due": t["due"], "hard": t["hard"], "needed_by": t["rel"]["needed_by"], "waits_on": waits})
-    out.sort(key=lambda w: (not any(b["late"] for b in w["waits_on"]), str(w["due"] or "9999"), w["id"]))
+    out.sort(key=lambda w: (not any(b["late"] for b in w["waits_on"]), definitions.due_sort(w, ctx.cfg), w["id"]))
     out = out[:WAITING_CAP]
     _seen_tasks(ctx, [w["id"] for w in out] + [b["id"] for w in out for b in w["waits_on"]])
     return {"waiting": out}
@@ -506,7 +508,7 @@ def twin_candidates(ctx: Context, args: dict) -> dict:
             if s["kind"] == "same_as" and s["keep"] == s["other"]:       # listed under the end that would go
                 pending.setdefault(frozenset((tid, s["other"])), (tid, s["other"], s.get("why"), s["evidence_id"]))
     merged = {frozenset((r["src"], r["dst"])) for r in rows(ctx.conn, f"SELECT src, dst FROM relations WHERE kind = 'same_as' AND {ACTIVE}")}
-    cands = [p + (None,) for p in relations.twin_pairs([t for t in open_rows.values() if match(t)])] + sorted(pending.values(), key=lambda p: p[3])
+    cands = [p + (None,) for p in relations.twin_pairs([t for t in open_rows.values() if match(t)], ctx.cfg)] + sorted(pending.values(), key=lambda p: p[3])
     card = lambda x: {k: open_rows[x][k] for k in ("id", "name", "due", "source")}                    # noqa: E731
     pairs, done = [], set()
     for goes, keep, why, _ in cands:

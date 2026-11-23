@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from html import escape
 
-from . import config as C, lifecycle, relations
+from . import config as C, definitions, lifecycle, relations
 from .dates import parse_date
 from .db import rows
 
@@ -46,8 +46,8 @@ def smtp_mailer(cfg: dict, to: str, subject: str, text: str, html: str) -> None:
 
 # --- building ---------------------------------------------------------------------------------
 
-def _fmt_due(t: dict, today: date) -> str:
-    d = parse_date(t.get("due"))
+def _fmt_due(t: dict, today: date, cfg: dict | None = None) -> str:
+    d = definitions.due_day(t.get("due"), cfg)
     if not d:
         return ""
     n = (d - today).days
@@ -57,13 +57,13 @@ def _fmt_due(t: dict, today: date) -> str:
 
 def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] | None = None, calendar_note: str | None = None, planner: dict | None = None) -> dict:
     open_tasks = relations.scored(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), today, cfg)
-    days = lambda t: (parse_date(t["due"]) - today).days if t.get("due") and parse_date(t["due"]) else None  # noqa: E731
+    days = lambda t: definitions.days_to(t, today, cfg)  # noqa: E731  (the owner's day of the due, S6)
     by_score = lambda ts: sorted(ts, key=lambda t: (-(t["score"] or 0), t["id"]))  # noqa: E731
     top = sorted((t for t in open_tasks if t.get("top_rank")), key=lambda t: t["top_rank"])
     overdue = by_score(t for t in open_tasks if t.get("hard") and days(t) is not None and days(t) < 0)
     due_today = by_score(t for t in open_tasks if days(t) == 0)
     due_tomorrow = by_score(t for t in open_tasks if days(t) == 1)
-    week = sorted((t for t in open_tasks if t.get("hard") and days(t) is not None and 1 < days(t) <= 7), key=lambda t: t["due"])
+    week = sorted((t for t in open_tasks if t.get("hard") and days(t) is not None and 1 < days(t) <= 7), key=lambda t: definitions.due_sort(t, cfg))
     waiting = [t for t in open_tasks if t.get("legacy_status") == "Waiting" or t.get("waiting_on")]
     rem = rows(conn, "SELECT r.fire_at, r.label, t.id, t.name FROM reminders r JOIN tasks t ON t.id = r.task_id "
                      "WHERE r.status = 'pending' AND substr(r.fire_at, 1, 10) = ? ORDER BY r.fire_at", (today.isoformat(),))
@@ -92,7 +92,7 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
 
     def row(t: dict, meta: str | None = None) -> tuple[str, str]:
         if meta is None:
-            meta = " · ".join(x for x in (t.get("project"), _fmt_due(t, today), t.get("why_now")) if x)
+            meta = " · ".join(x for x in (t.get("project"), _fmt_due(t, today, cfg), t.get("why_now")) if x)
         wo = (t.get("rel") or {}).get("waits_on_open") or []
         if wo:   # the score reason's wording
             meta = " · ".join(x for x in (meta, "waits on Task-" + ", Task-".join(str(i) for i in wo[:2]) + (f" and {len(wo) - 2} more" if len(wo) > 2 else "")) if x)

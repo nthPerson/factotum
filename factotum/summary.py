@@ -20,7 +20,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import config as C, prompts as P, relations
+from . import config as C, definitions, prompts as P, relations
 from .db import get_settings, log_run, rows, set_setting
 from .lifecycle import parse_date
 
@@ -45,14 +45,13 @@ def _fp(t: dict) -> list:
             sorted((t.get("rel") or {}).get("waits_on_open") or [])]
 
 
-def focus(tasks: list[dict], today: date) -> dict[int, str]:
+def focus(tasks: list[dict], today: date, cfg: dict | None = None) -> dict[int, str]:
     """The rows a summary of today cannot ignore, and why: {task id: "due today" | …}."""
     out: dict[int, str] = {}
     for t in tasks:
         if t.get("status") != "open" or (t.get("snoozed_until") and str(t["snoozed_until"])[:10] > today.isoformat()):
             continue
-        d = parse_date(t["due"]) if t.get("due") else None
-        days = (d - today).days if d else None
+        days = definitions.days_to(t, today, cfg)
         if days is not None and days < 0 and t.get("hard"):
             out[t["id"]] = "overdue"
         elif days == 0:
@@ -64,12 +63,13 @@ def focus(tasks: list[dict], today: date) -> dict[int, str]:
     return out
 
 
-def snapshot(open_tasks: list[dict], today: date) -> dict:
+def snapshot(open_tasks: list[dict], today: date, cfg: dict | None = None) -> dict:
     """The open rows as a run is about to read them: {"fp": {id: fingerprint}, "focus": [ids]}."""
-    return {"fp": {t["id"]: _fp(t) for t in open_tasks}, "focus": sorted(focus(open_tasks, today))}
+    return {"fp": {t["id"]: _fp(t) for t in open_tasks}, "focus": sorted(focus(open_tasks, today, cfg))}
 
 
-def store(conn: sqlite3.Connection, text, task_ids, today: date, source: str, at: str | None = None, snap: dict | None = None, live=()) -> dict | None:
+def store(conn: sqlite3.Connection, text, task_ids, today: date, source: str, at: str | None = None, snap: dict | None = None, live=(),
+          cfg: dict | None = None) -> dict | None:
     """Keep a summary with the rows it is about: the ones the model named, the task codes in its
     text, and the urgent rows (a summary of today is about those whether it lists them or not).
     `snap` is the snapshot the run READ (planner.bundle): a row the user changed while Claude was
@@ -82,7 +82,7 @@ def store(conn: sqlite3.Connection, text, task_ids, today: date, source: str, at
     for i in [i for i in (task_ids or []) if type(i) is int][:TASKS_CAP] + [int(m) for m in CODE_RE.findall(text)]:
         if i not in ids:
             ids.append(i)
-    now = snapshot(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'")), today)
+    now = snapshot(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), cfg), today, cfg)
     seen = snap or now
     fps = dict(seen["fp"])
     urgent = set(seen["focus"])
@@ -99,11 +99,11 @@ def store(conn: sqlite3.Connection, text, task_ids, today: date, source: str, at
     return s
 
 
-def _what(was: dict, now: dict) -> str:
+def _what(was: dict, now: dict, cfg: dict | None = None) -> str:
     if now["status"] != was["status"]:
         return "reopened" if now["status"] == "open" else str(now["status"])
     if now["due"] != was["due"]:
-        return f"due moved to {str(now['due'])[:16].replace('T', ' ')}" if now["due"] else "due date removed"
+        return f"due moved to {str(definitions.due_local(now['due'], cfg))[:16].replace('T', ' ')}" if now["due"] else "due date removed"
     if now["snoozed_until"] != was["snoozed_until"]:
         return f"put off until {str(now['snoozed_until'])[:10]}" if now["snoozed_until"] else "no longer put off"
     if now["waiting_on"] != was["waiting_on"]:
@@ -113,7 +113,7 @@ def _what(was: dict, now: dict) -> str:
     return "now a hard deadline" if now["hard"] else "no longer a hard deadline"
 
 
-def stale(conn: sqlite3.Connection, s: dict, today: date) -> list[str]:
+def stale(conn: sqlite3.Connection, s: dict, today: date, cfg: dict | None = None) -> list[str]:
     day = str(s.get("day") or "")
     if day != today.isoformat():
         d = parse_date(day)
@@ -121,32 +121,32 @@ def stale(conn: sqlite3.Connection, s: dict, today: date) -> list[str]:
     out: list[str] = []
     about = {int(k): v for k, v in (s.get("tasks") or {}).items() if str(k).isdigit()}
     if about:
-        cur = {t["id"]: t for t in relations.annotate(conn, rows(conn, f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(about))})", tuple(about)))}
+        cur = {t["id"]: t for t in relations.annotate(conn, rows(conn, f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(about))})", tuple(about)), cfg)}
         for tid, was in about.items():
             t = cur.get(tid)
             if t and _fp(t)[:len(was)] != list(was):     # a fingerprint stored before a field was added is compared on the fields it has
-                out.append(f"Task-{tid} {_name(t)}: " + _what(dict(zip(FP, was)), dict(zip(FP, _fp(t)))))
+                out.append(f"Task-{tid} {_name(t)}: " + _what(dict(zip(FP, was)), dict(zip(FP, _fp(t))), cfg))
     known = set(about) | {int(i) for i in (s.get("focus") or [])}
     open_tasks = rows(conn, "SELECT * FROM tasks WHERE status = 'open'")
     by = {t["id"]: t for t in open_tasks}
-    for tid, why in focus(open_tasks, today).items():
+    for tid, why in focus(open_tasks, today, cfg).items():
         if tid not in known:
             out.append(f"Task-{tid} {_name(by[tid])}: {why}, and not in the summary")
     return out[:STALE_CAP]
 
 
-def get(conn: sqlite3.Connection, today: date) -> dict | None:
+def get(conn: sqlite3.Connection, today: date, cfg: dict | None = None) -> dict | None:
     s = get_settings(conn).get(KEY)
     if not isinstance(s, dict) or not s.get("text"):
         return None
-    return {"text": s["text"], "at": s.get("at"), "day": s.get("day"), "source": s.get("source"), "stale": stale(conn, s, today)}
+    return {"text": s["text"], "at": s.get("at"), "day": s.get("day"), "source": s.get("source"), "stale": stale(conn, s, today, cfg)}
 
 
 # ---- the light run -----------------------------------------------------------------------------
 
 def build_prompt(cfg: dict, b: dict, today: date) -> str:
     from .planner import sections
-    fill = sections(b, today)
+    fill = sections(b, today, cfg)
     fill["now"] = fill.pop("today")
     return P.fill(PROMPT.read_text(encoding="utf-8"), fill)      # one pass: a name holding "{{rows}}" stays text
 
@@ -179,7 +179,7 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, *, runner=None, calend
         return {"ok": False, "error": err, "cost_usd": res.cost_usd}
     listed = {t["id"] for t in b["rows"]}
     ids = [i for i in (res.data.get("task_ids") or []) if type(i) is int and i in listed]
-    s = store(conn, text, ids, today, "summary", at=at, snap=b["snap"])
+    s = store(conn, text, ids, today, "summary", at=at, snap=b["snap"], cfg=cfg)
     log_run(conn, "today-summary", ms, ok=True, summary=s["text"][:300], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return {"ok": True, "text": s["text"], "cost_usd": res.cost_usd}

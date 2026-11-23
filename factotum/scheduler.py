@@ -177,9 +177,9 @@ class Scheduler:
 
     # ---- the jobs --------------------------------------------------------------------------
 
-    def _open(self) -> list[dict]:
+    def _open(self, ecfg: dict | None = None) -> list[dict]:
         """Annotated: the nightly expire and the review push read the link facts (design §7.1)."""
-        return relations.annotate(self.conn, rows(self.conn, "SELECT * FROM tasks WHERE status = 'open'"))
+        return relations.annotate(self.conn, rows(self.conn, "SELECT * FROM tasks WHERE status = 'open'"), ecfg)
 
     def _expire(self, ecfg: dict, today: date) -> str | None:
         from .aloud import report
@@ -188,7 +188,7 @@ class Scheduler:
         if keep:
             self.conn.commit()                       # M2: the DELETE's write lock is let go before expire reads every open task
         pruned_part = f"aloud turns pruned {pruned}" if pruned > 0 else None
-        due = lifecycle.expire(self._open(), today, ecfg)
+        due = lifecycle.expire(self._open(ecfg), today, ecfg)
         if not due:
             return pruned_part
         batches.apply(self.conn, [{"task_id": tid, "op": "fade" if st == "faded" else "lapse"} for tid, st, _ in due], "automation", today)
@@ -351,11 +351,11 @@ class Scheduler:
         if self.summary is None or not C.value(ecfg, "claude.summary.auto"):
             return
         today = now.date()
-        s = self.summary.get(self.conn, today)
+        s = self.summary.get(self.conn, today, ecfg)
         if s is None or s.get("day") != today.isoformat():
             if now.strftime("%H:%M") < str(C.get(ecfg, "notify.morning_brief.time", "06:30") or "06:30"):
                 return
-            if s is None and not self._open():
+            if s is None and not self._open(ecfg):
                 return
         elif not s.get("stale"):
             return

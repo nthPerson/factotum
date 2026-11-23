@@ -22,7 +22,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
-from . import batches, dates, reminders, review_decide, review_pass, review_queue, spoken, tray
+from . import batches, dates, definitions, reminders, review_decide, review_pass, review_queue, spoken, tray
 from .db import begin_write, get_task, set_setting
 from .ripple import EMAIL_RE, _web_spans
 
@@ -545,7 +545,7 @@ def _urgent(w, cfg, today: date, v: dict) -> int:
     """Undecided items of Review's first tier (a firm date today, tomorrow or past; a card that near): "for today"."""
     und = {r["key"] for r in v["list"] if r["state"] in review_pass.UNDECIDED}
     q = review_queue.items(w, cfg, today)
-    return sum(1 for e in list(q.get("tasks") or []) + list(q.get("cards") or []) if e.get("key") in und and review_queue.order_key(e, today)[0] == 0)
+    return sum(1 for e in list(q.get("tasks") or []) + list(q.get("cards") or []) if e.get("key") in und and review_queue.order_key(e, today, cfg)[0] == 0)
 
 
 def _waiting(w, v: dict) -> dict:
@@ -932,10 +932,10 @@ def _ask(w, cfg, e: dict, decision, steps: list[str] | None, dargs: dict, except
         if _merges(e, st):
             merge = merge or _merge_ask(w, cfg, e, st, today)
         elif _closes(e, st) and why is None:
-            why = review_queue.risky_close((e.get("item") or {}).get("task") or {}, today)
+            why = review_queue.risky_close((e.get("item") or {}).get("task") or {}, today, cfg)
     for x in excepts or []:
         if x["option"] in ("done", "drop") and ex_why is None:
-            r = review_queue.risky_close((member_tasks or {}).get(x["key"]) or {}, today)
+            r = review_queue.risky_close((member_tasks or {}).get(x["key"]) or {}, today, cfg)
             if r:
                 nm = next((m.get("task") or {}).get("name") for m in (e.get("item") or {}).get("members") or [] if m.get("key") == x["key"])
                 ex_why = SAID["ex_why"].format(Name=spoken._cap(speakable(spoken.short(nm), 120) or SAID["this_one"]), why=r)
@@ -1633,7 +1633,8 @@ def edit(ctx, args: dict) -> dict:
             if ops:
                 tray.write(w, ops, ctx.source)
             if "due" in vals:
-                server = str(t.get("due"))[:10] if t.get("due") else None
+                own = definitions.due_day(t.get("due"), ctx.cfg)                 # the owner's day of the task's due (S6)
+                server = own.isoformat() if own else None
                 if vals["due"] == server:                                  # the task's own date again: the editor takes the key out
                     if f"{tid}:due" in T:
                         tray.write(w, [{"del": f"{tid}:due"}], ctx.source)

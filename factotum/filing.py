@@ -16,7 +16,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import config as C
+from . import config as C, definitions
 from . import prompts as P, relations, suggestions
 from .db import get_settings, log_run, now_iso, one, rows, set_setting
 from .relations import LINK_KINDS, WORDS
@@ -41,7 +41,7 @@ def _unset(task: dict, field: str) -> bool:
 
 
 def build_prompt(cfg: dict, conn, task: dict, rows_: list[dict]) -> str:
-    lines = [f"Task-{r['id']} | {flat(r['project']) or '—'} | {flat(str(r['due']))[:16] if r['due'] else 'undated'} | {flat(r['name'])[:90]}"
+    lines = [f"Task-{r['id']} | {flat(r['project']) or '—'} | {flat(str(definitions.due_local(r['due'], cfg)))[:16] if r['due'] else 'undated'} | {flat(r['name'])[:90]}"
              for r in rows_ if r["id"] != task["id"]]
     vals = {"task_id": str(task["id"]), "made": flat(task.get("created_at"))[:10],
             "due": f"due {flat(task['due'])}" if task.get("due") else "undated",

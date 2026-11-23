@@ -17,7 +17,6 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import batches, config as C, definitions, notify, relations
-from .dates import parse_date
 from .db import get_settings, now_iso, rows, set_setting
 
 SNOOZE = timedelta(hours=1)
@@ -27,7 +26,7 @@ TOKEN_TTL = timedelta(hours=24)
 
 
 def local_now(cfg: dict) -> datetime:
-    tz = ZoneInfo(str(C.get(cfg, "owner.timezone", "UTC")))
+    tz = definitions.owner_zone(cfg) or ZoneInfo("UTC")            # the one reading of owner.timezone (definitions)
     return datetime.now(tz).replace(tzinfo=None, microsecond=0)
 
 
@@ -75,9 +74,9 @@ def _ids(ids: list[int], cap: int = 3) -> str:
     return "Task-" + ", Task-".join(str(i) for i in ids[:cap]) + (f" +{len(ids) - cap}" if len(ids) > cap else "")
 
 
-def _body(r: dict) -> str:
+def _body(r: dict, cfg: dict | None = None) -> str:
     parts = [r.get("label") or "Reminder"]
-    d = parse_date(r.get("task_due"))
+    d = definitions.due_day(r.get("task_due"), cfg)
     if d:
         parts.append(f"due {d.strftime('%b')} {d.day}")
     rel = r.get("rel") or {}
@@ -90,13 +89,13 @@ def _body(r: dict) -> str:
     return " · ".join(parts)
 
 
-def notice(r: dict, token: str) -> dict:
+def notice(r: dict, token: str, cfg: dict | None = None) -> dict:
     """The app's notice for one due reminder (app_push's shape): a tap opens the task; Done and Snooze
     are the same token links ntfy carries, and a task that is no longer open gets no buttons."""
     task_id = r["task_id"]
     actions = [{"action": "done", "title": "Done", "path": f"/r/{token}?a=done"},
                {"action": "snooze", "title": "Snooze 1 h", "path": f"/r/{token}?a=snooze"}] if r["task_status"] == "open" else []
-    return {"title": r["task_name"], "body": _body(r), "path": f"/t/{task_id}", "tag": f"task-{task_id}",
+    return {"title": r["task_name"], "body": _body(r, cfg), "path": f"/t/{task_id}", "tag": f"task-{task_id}",
             "actions": actions, "urgency": "high", "ttl": 86400, "data": {"task_id": task_id}}
 
 
@@ -120,9 +119,9 @@ def fire(conn: sqlite3.Connection, cfg: dict, now_local: datetime, push, device_
         click = f"{base}/t/{r['task_id']}" if C.get(cfg, "notify.ntfy.tap_opens_app", False) else None
         sends = []
         if "ntfy" in chosen:
-            sends.append(("ntfy", lambda: push(cfg, r["task_name"], _body(r), click=click, actions=actions, tags=["alarm_clock"])))
+            sends.append(("ntfy", lambda: push(cfg, r["task_name"], _body(r, cfg), click=click, actions=actions, tags=["alarm_clock"])))
         if "app" in chosen and device_push is not None:
-            sends.append(("app", lambda: device_push(conn, cfg, notice(r, token))))
+            sends.append(("app", lambda: device_push(conn, cfg, notice(r, token, cfg))))
         delivered, results, errors = notify.send_each(sends)
         if not delivered:
             continue                     # nothing reached anyone: leave it pending for when a provider can
@@ -146,7 +145,7 @@ def free_now(conn: sqlite3.Connection, cfg: dict, today, push, device_push=None)
     chosen = notify.providers(cfg)
     day = today.isoformat()
     cands = []
-    for t in relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open' AND hard = 1 AND due IS NOT NULL AND due != '' ORDER BY id")):
+    for t in relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open' AND hard = 1 AND due IS NOT NULL AND due != '' ORDER BY id"), cfg):
         rel = t["rel"]
         if rel["waits_on_open"] or not rel["freed_by"] or str(rel["freed_at"] or "")[:10] != day:
             continue
@@ -164,7 +163,7 @@ def free_now(conn: sqlite3.Connection, cfg: dict, today, push, device_push=None)
         if key in seen:
             continue
         title = f"Task-{t['id']} is free now"
-        d = parse_date(t.get("due"))
+        d = definitions.due_day(t.get("due"), cfg)
         body = f"{t['name']} · Task-{by} is done" + (f" · due {d.strftime('%b')} {d.day}" if d else "")
         sends = []
         if "ntfy" in chosen:

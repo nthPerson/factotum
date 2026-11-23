@@ -15,7 +15,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import batches, config as C, prompts as P, relations, suggestions
+from . import batches, config as C, definitions, prompts as P, relations, suggestions
 from .db import now_iso, rows
 
 PROMPT = C.ROOT / "prompts" / "sync-file.md"
@@ -56,14 +56,14 @@ def flat(v) -> str:
     return " ".join(str(v if v is not None else "").split())
 
 
-def open_rows_text(conn: sqlite3.Connection, cap: int = SLICE_CAP) -> str:
+def open_rows_text(conn: sqlite3.Connection, cap: int = SLICE_CAP, cfg: dict | None = None) -> str:
     lines = []
     for r in slice_rows(conn, cap):
         bits = [f"Task-{r['id']}", flat(r["project"]) or "—"]
         if r["status"] != "open":
             bits.append(flat(r["status"]))
         if r["due"]:
-            bits.append(f"due {flat(str(r['due'])[:16])}" + (" hard" if r["hard"] else ""))
+            bits.append(f"due {flat(str(definitions.due_local(r['due'], cfg)))[:16]}" + (" hard" if r["hard"] else ""))    # the owner's clock (S6)
         if r["waiting_on"]:
             bits.append(f"waiting on {flat(r['waiting_on'])}")
         if r["top_rank"]:
@@ -120,7 +120,7 @@ def build_prompt(cfg: dict, conn: sqlite3.Connection, rec: dict, received: str, 
     cap = int(C.get(cfg, "sources.plaud.extraction.max_undated_per_recording", 3))
     fill = {
         "taxonomy": taxonomy_text(cfg),
-        "open_tasks": open_rows_text(conn),
+        "open_tasks": open_rows_text(conn, cfg=cfg),
         "closed_tasks": closed_rows_text(conn, today),
         "max_undated": f"{cap} undated",
         "rec_id": rec["id"],

@@ -462,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
                        date_field=a.date_field, date_from=a.date_from, date_to=a.date_to, flags=a.only, sort=a.sort, limit=a.limit)
         print(f"{r['total']} match{'' if r['total'] == 1 else 'es'}: {r['said']}" + (" (nothing as written; these are close)" if r["fell_back"] else ""))
         for x in r["results"]:
-            when = f" {x['completed_at'][:10]}" if x["status"] != "open" and x["completed_at"] else f" due {x['due'][:10]}" if x["status"] == "open" and x["due"] else ""
+            when = f" {x['completed_at'][:10]}" if x["status"] != "open" and x["completed_at"] else f" due {definitions.due_day(x['due'], ecfg)}" if x["status"] == "open" and definitions.due_day(x["due"], ecfg) else ""
             print(f"Task-{x['id']}  {x['status']}{when}  {x['name']}" + (f"\n    {x['snippet']['text']}" if x["snippet"] else ""))
         if r["more"]:
             print(f"… and {r['total'] - len(r['results'])} more (--limit)")
@@ -698,13 +698,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{t['score']:3d} {t['priority']} Task-{t['id']:<4} {(t['project'] or '-')[:14]:<14} {t['name'][:60]:<60} {'; '.join(t['score_reasons'])}")
     elif a.cmd == "review":
         last = get_settings(conn).get("state.last_review_at")
-        q = lifecycle.build_review_queue(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'")), today, ecfg, None if not last else date.fromisoformat(last))
+        q = lifecycle.build_review_queue(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), ecfg), today, ecfg, None if not last else date.fromisoformat(last))
         for i in q:
             t = i["task"]
             print(f"{i['primary']:16s} Task-{t['id']:<4} {t['name'][:70]}")
         print(f"{len(q)} items")
     elif a.cmd == "expire":
-        due = lifecycle.expire(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'")), today, ecfg)
+        due = lifecycle.expire(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), ecfg), today, ecfg)
         for tid, st, why in due:
             print(f"{st:6s} Task-{tid}: {why}")
         if a.apply and due:

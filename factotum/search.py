@@ -23,7 +23,7 @@ import unicodedata
 from datetime import date, datetime, timezone
 from functools import lru_cache
 
-from . import config as C
+from . import config as C, definitions
 
 MODES = ("match", "fuzzy")
 STATUSES = ("open", "done", "dropped", "faded", "lapsed")
@@ -368,7 +368,7 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, **params) -> dict:
 
     def passes(t: dict) -> bool:
         if p["date_from"] or p["date_to"]:
-            d = _local_day(t.get(col), zone)
+            d = definitions.due_day(t.get(col), cfg) if col == "due" else _local_day(t.get(col), zone)    # a due: the owner's day (S6)
             if d is None or (p["date_from"] and d < p["date_from"]) or (p["date_to"] and d > p["date_to"]):
                 return False
         for f in p["flags"]:

@@ -197,7 +197,7 @@ def sweep(conn: sqlite3.Connection, cfg: dict, *, all_rows: bool = False, dry_ru
     pend = _pending(conn, all_rows, ids)
     if dry_run:
         return {"created": 0, "updated": 0, "failed": [], "pending": len(pend), "dry_run": True}
-    todo = relations.annotate(conn, pend[:cap])
+    todo = relations.annotate(conn, pend[:cap], cfg)
     if not todo:
         return {"created": 0, "updated": 0, "failed": [], "pending": 0}
     sch = schema(cfg, transport=transport)

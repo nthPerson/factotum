@@ -187,14 +187,21 @@ def _tray_key(k: str):
     return int(k) if re.fullmatch(r"\d+", str(k)) else str(k)
 
 
-def run_old(data: dict, entries: list, body: str) -> dict:
+def world_zone() -> str:
+    """The zone the world's config names (`owner.timezone` of the tests' fixture config): where the owner's browser runs."""
+    return str(C.get(C.load(Path(__file__).parent / "fixtures" / "factotum.fixture.yaml"), "owner.timezone"))
+
+
+def run_old(data: dict, entries: list, body: str, tz: str | None = None) -> dict:
     """Run the frozen page code in node over `data` (GET /api/tasks) and the tray's `entries`, then `body`, which prints
-    one JSON line (the last line of stdout is read). Supplies `let data, staged, linkView` ('all') and nothing else."""
+    one JSON line (the last line of stdout is read). Supplies `let data, staged, linkView` ('all') and nothing else.
+    Node runs in `tz`, by default the world's own zone (`world_zone`), as the owner's browser does: the page reads a due
+    with a time and an offset in its own zone (`new Date(...)`), so the zone is part of what the frozen page answers."""
     assert NODE, "node is not installed"
     pairs = [[_tray_key(e[0]), e[1]] for e in entries]
     script = (f"let data = {json.dumps(data)};\nlet staged = new Map({json.dumps(pairs)});\nlet linkView = 'all';\n"
               + frozen_code() + "\n" + body + "\n")
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30, env={"PATH": "", "TZ": "UTC"})
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30, env={"PATH": "", "TZ": tz or world_zone()})
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
 
