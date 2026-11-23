@@ -106,6 +106,8 @@ def _view(a) -> int:
         r = views.resolve(conn, ecfg, a.name, {k: v for k, v in words.items() if v is not None}, today=today)
         if r.problem:
             print(f"view: {r.problem}" + (f" ({', '.join(r.candidates)})" if r.candidates else ""))
+            if a.say and spoken.problem_words(a.name, r.problem):
+                print(spoken.problem_words(a.name, r.problem))
             return 1
         res = views.run(conn, ecfg, a.name, r.params, today=today, keep_rows=True)
         if "loose" in r.said:
@@ -120,10 +122,15 @@ def _view(a) -> int:
             print(json.dumps({k: v for k, v in res.items() if k not in ("rows", "names")}, indent=2, default=str))
         else:
             print(f"{a.name} · {len(res['keys'])} of {res['total']}")
-            for i, k in enumerate(res["keys"][:50], 1):
+            for i, k in enumerate(res["keys"][:50], 1):          # each task, and the line that would be said for it
                 tid = int(k[2:]) if k[2:].isdigit() else None
                 name = " ".join(str(res["names"].get(tid) or "").split())
-                print(f"{i}. Task-{tid} {name}".rstrip() if k.startswith("t:") else f"{i}. {k}")
+                if not k.startswith("t:"):
+                    print(f"{i}. {k}")
+                    continue
+                print(f"{i}. Task-{tid} {name}".rstrip())
+                if tid in res["rows"]:
+                    print("   " + spoken.task_line(res["rows"][tid], res["reasons"].get(k), today, res["names"], extra=spoken.EXTRA.get(a.name)))
             lo = res["left_out"]
             if lo:
                 print("left out: " + ", ".join(f"{k} {len(v)}" for k, v in lo.items()))

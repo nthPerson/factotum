@@ -113,7 +113,8 @@ def test_resolve_minutes_windows_and_names(conn, cfg, owners_day):
     # a view reads only what it needs or takes
     assert views.resolve(conn, cfg, "overdue", {"window": "whenever", "minutes": "lots"}) == views.Resolved("overdue", {}, {}, None, None)
     assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 16
-    assert set(views.PROBLEMS) == {"unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words"}
+    assert set(views.PROBLEMS) == {"unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
+                                   "past_only"}
 
 
 def test_resolve_people_never_by_address(conn, cfg):
@@ -923,3 +924,52 @@ def test_still_sees_what_was_applied_after_the_list(conn, cfg):
     assert s[w["tasks"]["merge"]]["merged_into"] == w["into"]
     assert s[w["tasks"]["name"]]["name"] == "A new name"
     assert all(v["changed"] == [] for v in views.still(conn, cfg, ids, since="2026-11-21T13:00:00+00:00", since_rev=tray.rev(conn)).values())
+
+
+# --- fix round 1 (Task 6, Ruling 10c): `added` and `freed` look back ------------------------------------------------
+
+def test_added_and_freed_read_a_window_backward(conn, cfg):
+    """"today" and "yesterday" are those days; "this week", "the last week", "the last seven days" are the seven days
+    ending today (0 to 6 back, as `freed` always read); "the last N days" the N ending today; a window that only looks
+    forward is refused with `past_only`; every other view's windows are as they were."""
+    back = lambda n, k="back_days": {"key": k, "start": _iso(-(n - 1)), "end": _iso(0), "starts_today": False}
+    for name in ("added", "freed"):
+        r = lambda w: views.resolve(conn, cfg, name, {"window": w}, today=D)
+        assert r("today").params["window"] == {"key": "today", "start": _iso(0), "end": _iso(0), "starts_today": True}
+        assert r("yesterday").params["window"] == {"key": "yesterday", "start": _iso(-1), "end": _iso(-1), "starts_today": False}
+        assert r("yesterday").said == {"window": "yesterday"}
+        for w in ("this week", "the last week", "the past week", "this past week", "the last seven days", "in the last seven days",
+                  "In the last 7 days?", "over the past seven days", "the last-seven days"):
+            assert r(w).params["window"] == back(7, "back_week"), w
+        assert r("the last three days").params["window"] == back(3)
+        assert r("in the last 10 days").params["window"] == back(10)
+        assert r("the past eight days").params["window"] == back(8)
+        assert r("the last 1 day").params["window"] == {"key": "today", "start": _iso(0), "end": _iso(0), "starts_today": True}
+        for w in ("tomorrow", "next week", "by friday", "on friday", "this month", "the next seven days", "the next ten days"):
+            assert r(w).problem == "past_only", (name, w)
+        for w in ("whenever", "the last forty days", "the last zero days"):
+            assert r(w).problem == "no_window", (name, w)
+    assert views.resolve(conn, cfg, "freed", {}, today=D).params == {}
+    assert views.resolve(conn, cfg, "due", {"window": "this week"}, today=D).params["window"]["key"] == "week"
+    assert views.resolve(conn, cfg, "due", {"window": "yesterday"}, today=D).problem == "no_window"
+    assert views.VIEWS["freed"]["takes"] == ("window",) and views.VIEWS["added"]["takes"] == ("window",)
+
+
+def test_the_backward_windows_edges(conn, cfg):
+    """Made (or freed) today, yesterday, six, seven and eight days back, at noon where the owner is (20:00 UTC)."""
+    made = {n: mk(conn, cfg, f"Made {n} back", created_at=f"{_iso(-n)}T20:00:00+00:00") for n in (0, 1, 6, 7, 8)}
+    goals = {n: mk(conn, cfg, f"Closed {n} back", status="done", completed_at=f"{_iso(-n)}T20:00:00+00:00") for n in (0, 1, 6, 7, 8)}
+    freed = {}
+    for n in (0, 1, 6, 7, 8):
+        freed[n] = mk(conn, cfg, f"Freed {n} back")
+        relations.add(conn, freed[n], goals[n], "waits_on", None, "ui", None, at="2026-11-01T08:00:00+00:00")
+    conn.commit()
+    for name, ids in (("added", made), ("freed", freed)):
+        got = lambda w: set(ids_of(run(conn, cfg, name, views.resolve(conn, cfg, name, {"window": w}, today=D).params)["keys"]))
+        assert got("today") == {ids[0]}
+        assert got("yesterday") == {ids[1]}
+        assert got("the last seven days") == {ids[0], ids[1], ids[6]}
+        assert got("the last eight days") == {ids[0], ids[1], ids[6], ids[7]}
+        assert got("the last two days") == {ids[0], ids[1]}
+    assert set(ids_of(run(conn, cfg, "freed")["keys"])) == {freed[0], freed[1], freed[6]}        # no window: as before
+    assert set(ids_of(run(conn, cfg, "added")["keys"])) == {made[0]}                               # no window: today's, as before

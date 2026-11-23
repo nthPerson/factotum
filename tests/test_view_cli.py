@@ -72,7 +72,8 @@ def test_view_lists_and_says(tmp_path, monkeypatch, capsys, cfg):
     from factotum.__main__ import main
     _db(tmp_path, monkeypatch, cfg)
     assert main(["view", "overdue"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["overdue · 1 of 1", "1. Task-3 Renew the parking permit"]
+    assert capsys.readouterr().out.splitlines() == ["overdue · 1 of 1", "1. Task-3 Renew the parking permit",
+                                                    "   Renew the parking permit, was due six days ago, firm."]
     assert main(["view", "overdue", "--say"]) == 0                          # the owner's day, not the machine's
     assert capsys.readouterr().out.splitlines() == ["Renew the parking permit, was due six days ago, firm."]
     assert main(["view", "overdue", "--json"]) == 0
@@ -83,7 +84,8 @@ def test_view_lists_and_says(tmp_path, monkeypatch, capsys, cfg):
     assert main(["view", "fits", "--minutes", "10", "--say"]) == 0
     assert capsys.readouterr().out.splitlines() == ["Order lab gloves, no date, sized extra small. Two have no size yet."]
     assert main(["view", "fits", "--minutes", "10"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["fits · 1 of 1", "1. Task-1 Order lab gloves", "left out: unsized 2"]
+    assert capsys.readouterr().out.splitlines() == ["fits · 1 of 1", "1. Task-1 Order lab gloves", "   Order lab gloves, no date, sized extra small.",
+                                                    "left out: unsized 2"]
     assert main(["view", "review", "--say"]) == 1
     assert capsys.readouterr().out.splitlines() == ["view: the review view has no list words; Review says its own"]
 
@@ -126,7 +128,7 @@ def test_view_counts_beyond_the_cut(tmp_path, monkeypatch, capsys, cfg):
     _db(tmp_path, monkeypatch, cfg, more=[dict(name=f"Filler {i}") for i in range(498)])
     assert main(["view", "all_open"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == "all_open · 500 of 501" and len(out) == 51            # at most 50 rows printed
+    assert out[0] == "all_open · 500 of 501" and len(out) == 101           # at most 50 rows printed, each with its line
 
 
 def test_view_says_the_owners_day_and_reads_the_settings(tmp_path, monkeypatch, capsys, cfg):
@@ -139,7 +141,11 @@ def test_view_says_the_owners_day_and_reads_the_settings(tmp_path, monkeypatch, 
     p = _db(tmp_path, monkeypatch, cfg, more=[dict(name="Late add", created_at="2026-11-26T05:00:00+00:00"),
                                               dict(name="Weighty one", project=high), dict(name="Light one", project=low)])
     assert main(["view", "added", "--window", "this week", "--say"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["One added in the next seven days. Late add, today."]
+    assert capsys.readouterr().out.splitlines() == ["One added in the last seven days. Late add, added today."]
+    assert main(["view", "added", "--window", "next week", "--say"]) == 1
+    assert capsys.readouterr().out.splitlines() == ["view: past_only", "I can say what was added today, yesterday, or in the last few days."]
+    assert main(["view", "freed", "--window", "by friday"]) == 1
+    assert capsys.readouterr().out.splitlines() == ["view: past_only"]
     order = lambda: [ln.split(" ", 1)[1] for ln in capsys.readouterr().out.splitlines()[1:] if ln.split(" ", 1)[1] in ("Task-6 Weighty one", "Task-7 Light one")]
     assert main(["view", "all_open"]) == 0
     assert order() == ["Task-6 Weighty one", "Task-7 Light one"]

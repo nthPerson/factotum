@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import re
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Iterable, NamedTuple
 
 from . import tray
@@ -388,7 +388,8 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
 VIEW_CAP = 500
 NAMES = ("most_important", "ready", "overdue", "due", "project", "fits", "waiting", "owed", "top", "slipped", "later",
          "freed", "added", "all_open", "search", "review")
-PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words")
+PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
+            "past_only")                     # past_only: a window that only looks forward, asked of a view that looks back
 FREED_DAYS = 7                       # `freed`: a task whose last waited-on task closed within this many days (0 to 6 back)
 LOOSE = 0.8                          # `search.closeness` a heard word needs with a word of a name, for a loose match
 _SET_ASIDE = ("later", "waits_person", "waits_task")
@@ -407,7 +408,7 @@ VIEWS: dict[str, dict] = {
     "top": {"shape": "list", "needs": (), "takes": (), "order": "top", "leave_out": ("later",)},
     "slipped": {"shape": "list", "needs": (), "takes": (), "order": "slipped", "leave_out": ("later",)},
     "later": {"shape": "list", "needs": (), "takes": (), "order": "later", "leave_out": ()},
-    "freed": {"shape": "list", "needs": (), "takes": (), "order": "freed", "leave_out": ("later",)},
+    "freed": {"shape": "list", "needs": (), "takes": ("window",), "order": "freed", "leave_out": ("later",)},
     "added": {"shape": "list", "needs": (), "takes": ("window",), "order": "added", "leave_out": ()},
     "all_open": {"shape": "list", "needs": (), "takes": ("project",), "order": "important", "leave_out": ()},
     "search": {"shape": "list", "needs": ("q",), "takes": (), "order": "relevance", "leave_out": ()},
@@ -564,6 +565,38 @@ def _people(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
     return [(p, [p]) for p in sorted(seen.values(), key=lambda s: (s.casefold(), s))]
 
 
+BACKWARD = ("added", "freed")        # the views whose window looks back from today
+_BACK_WEEK = ("this week", "the last week", "the past week", "this past week", "last seven days", "past seven days")
+
+
+def _back_window(text, today: date) -> dict | None:
+    """A span of days ending today, as it is said of what was added or freed: "today", "yesterday", "this week" / "the
+    last week" / "the last seven days" (the seven days ending today: 0 to 6 back, as `freed` reads FREED_DAYS), "the last
+    N days" (N from 1 to 31, the N ending today); None for anything else. Pure; never raises."""
+    from . import dates
+    if not isinstance(text, str):
+        return None
+    t = re.sub(r"\s+", " ", text.strip().lower()[:80].replace("-", " ")).strip().rstrip("?.!").strip()
+    one = lambda key, d: {"key": key, "start": d.isoformat(), "end": d.isoformat(), "starts_today": d == today}     # noqa: E731
+    if t in ("today", "tonight"):
+        return one("today", today)
+    if t == "yesterday":
+        return one("yesterday", today - timedelta(days=1))
+    t = re.sub(r"^(?:in|within|over|during) ", "", t)
+    n = 7 if t in _BACK_WEEK else None
+    m = re.fullmatch(r"(?:the )?(?:last|past) ([0-9]{1,2}|[a-z]+(?: [a-z]+)?) days?", t) if n is None else None
+    if m:
+        n = int(m.group(1)) if m.group(1).isdigit() else dates._WINDOW_NUM.get(m.group(1))
+        if n is None or not 1 <= n <= 31:
+            return None
+    if n is None:
+        return None
+    if n == 1:                               # "the last one day" is today
+        return one("today", today)
+    return {"key": "back_week" if n == 7 else "back_days", "start": (today - timedelta(days=n - 1)).isoformat(), "end": today.isoformat(),
+            "starts_today": False}
+
+
 def _window_params(w) -> dict:
     return {"key": w.key, "start": w.start.isoformat(), "end": w.end.isoformat(), "starts_today": bool(w.starts_today)}
 
@@ -600,7 +633,15 @@ def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, toda
                                                      "minutes": "no_minutes", "q": "no_words"}[k])
             continue
         v = words[k]
-        if k == "window":
+        if k == "window" and name in BACKWARD:
+            day = today or Df.today(cfg)
+            back = _back_window(v, day)
+            if back is None:
+                ahead = dates.resolve_window(v, day) if isinstance(v, str) else None
+                return Resolved(name, {}, {}, None, "past_only" if ahead is not None else "no_window")
+            params["window"] = back
+            said["window"] = back["key"]
+        elif k == "window":
             w = dates.resolve_window(v, today or Df.today(cfg)) if isinstance(v, str) else None
             if w is None:
                 return Resolved(name, {}, {}, None, "no_window")
@@ -746,11 +787,13 @@ def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -
     if name == "later":
         return [("main", sorted((t for t in rows if Df.is_later(t, today)), key=O["later"]))], left
     if name == "freed":
+        win = _window(params)                  # a window that looks back ("yesterday", "the last ten days"), else FREED_DAYS
         cands = []
         for t in rows:
             rel = t.get("rel") or {}
             d = Df.due_day(rel.get("freed_at"), cfg) if rel.get("freed_at") else None
-            if d is not None and 0 <= (today - d).days < FREED_DAYS and not rel.get("waits_on_open"):
+            inside = d is not None and (win[0] <= d <= win[1] if win else 0 <= (today - d).days < FREED_DAYS)
+            if inside and not rel.get("waits_on_open"):
                 cands.append(t)
         cands.sort(key=lambda t: (-_stamp_key((t.get("rel") or {}).get("freed_at")), t["id"]))
         return [("main", not_later(cands))], left
