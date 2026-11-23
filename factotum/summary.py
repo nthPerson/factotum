@@ -49,14 +49,14 @@ def focus(tasks: list[dict], today: date, cfg: dict | None = None) -> dict[int, 
     """The rows a summary of today cannot ignore, and why: {task id: "due today" | …}."""
     out: dict[int, str] = {}
     for t in tasks:
-        if t.get("status") != "open" or (t.get("snoozed_until") and str(t["snoozed_until"])[:10] > today.isoformat()):
+        if t.get("status") != "open" or definitions.is_later(t, today):
             continue
-        days = definitions.days_to(t, today, cfg)
-        if days is not None and days < 0 and t.get("hard"):
+        cls = definitions.due_class(t, today, cfg)
+        if cls == "overdue":
             out[t["id"]] = "overdue"
-        elif days == 0:
+        elif cls == "today":
             out[t["id"]] = "due today"
-        elif days == 1:
+        elif cls == "tomorrow":
             out[t["id"]] = "due tomorrow"
         elif t.get("top_rank"):
             out[t["id"]] = "pinned to Top"

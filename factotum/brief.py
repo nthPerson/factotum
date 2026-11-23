@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from html import escape
 
-from . import config as C, definitions, lifecycle, relations
+from . import config as C, definitions, lifecycle, relations, spoken
 from .dates import parse_date
 from .db import rows
 
@@ -44,6 +44,15 @@ def smtp_mailer(cfg: dict, to: str, subject: str, text: str, html: str) -> None:
         smtp.send_message(msg)
 
 
+LATER_LINE = "{n} more set for later."
+LATER_LINE_1 = "One more set for later."
+
+
+def later_line(n: int) -> str:
+    """The line that says how many rows a group left out because they are set for Later (S4)."""
+    return LATER_LINE_1 if n == 1 else LATER_LINE.format(n=spoken._cap(spoken.count_words(n)))
+
+
 # --- building ---------------------------------------------------------------------------------
 
 def _fmt_due(t: dict, today: date, cfg: dict | None = None) -> str:
@@ -60,9 +69,12 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
     days = lambda t: definitions.days_to(t, today, cfg)  # noqa: E731  (the owner's day of the due, S6)
     by_score = lambda ts: sorted(ts, key=lambda t: (-(t["score"] or 0), t["id"]))  # noqa: E731
     top = sorted((t for t in open_tasks if t.get("top_rank")), key=lambda t: t["top_rank"])
-    overdue = by_score(t for t in open_tasks if t.get("hard") and days(t) is not None and days(t) < 0)
-    due_today = by_score(t for t in open_tasks if days(t) == 0)
-    due_tomorrow = by_score(t for t in open_tasks if days(t) == 1)
+    cls = lambda t: definitions.due_class(t, today, cfg)  # noqa: E731
+    later = lambda t: definitions.is_later(t, today)  # noqa: E731  (S4: Later is the definitions', nothing else)
+    group = lambda name, gone: by_score(t for t in open_tasks if cls(t) == name and later(t) == gone)  # noqa: E731
+    overdue, overdue_later = group("overdue", False), group("overdue", True)
+    due_today, today_later = group("today", False), group("today", True)
+    due_tomorrow, tomorrow_later = group("tomorrow", False), group("tomorrow", True)
     week = sorted((t for t in open_tasks if t.get("hard") and days(t) is not None and 1 < days(t) <= 7), key=lambda t: definitions.due_sort(t, cfg))
     waiting = [t for t in open_tasks if t.get("legacy_status") == "Waiting" or t.get("waiting_on")]
     rem = rows(conn, "SELECT r.fire_at, r.label, t.id, t.name FROM reminders r JOIN tasks t ON t.id = r.task_id "
@@ -77,7 +89,9 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
     subject = f"Factotum · {today.strftime('%a %b')} {today.day} · {len(due_today)} due today" + (f" · {len(overdue)} overdue" if overdue else "")
     T, H = [], []   # text lines, html parts
 
-    def section(title: str, lines: list[tuple[str, str]], empty: str | None = None):
+    def section(title: str, lines: list[tuple[str, str]], empty: str | None = None, left_out: int = 0):
+        if left_out:      # rows set for Later are counted in one line with no meta; a group with only that line is printed
+            lines = lines + [(later_line(left_out), "")]
         if not lines and not empty:
             return
         T.append(f"\n{title}"); T.append("-" * len(title))
@@ -111,9 +125,9 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
             note = f"The planner did not run: {planner.get('error') or 'unknown error'}"
             T.append(note); H.append(f'<p style="margin:10px 0;color:#a33;font-size:12px">{escape(note)}</p>')
     section("Top", [row(t) for t in top], "Nothing pinned. Pin up to 7 from the Today tab.")
-    section("Overdue · hard deadlines", [row(t) for t in overdue])
-    section("Due today", [row(t) for t in due_today], "Nothing due today.")
-    section("Due tomorrow", [row(t) for t in due_tomorrow])
+    section("Overdue · hard deadlines", [row(t) for t in overdue], left_out=len(overdue_later))
+    section("Due today", [row(t) for t in due_today], "Nothing due today.", left_out=len(today_later))
+    section("Due tomorrow", [row(t) for t in due_tomorrow], left_out=len(tomorrow_later))
     section("Reminders today", [(f"{r['fire_at'][11:16]}  Task-{r['id']} {r['name']}", r["label"] or "") for r in rem])
     section("Hard deadlines this week", [row(t) for t in week])
     if events is not None or calendar_note:

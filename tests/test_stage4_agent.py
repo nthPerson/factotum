@@ -540,6 +540,9 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     # The screen's group titles (the assistant's stage 0, Task 4): Today's and Timeline's sections as Python names them.
     from factotum import definitions
     texts += [g["title"] for g in definitions.GROUPS]
+    # The morning brief's two Later lines (Task 8).
+    from factotum import brief
+    texts += [brief.LATER_LINE, brief.LATER_LINE_1] + [brief.later_line(n) for n in (1, 2, 12, 100)]
     # The page's own words where it draws those groups (Task 7): the plain group without lists, the note that says why.
     lists = js[js.index("// ---------- Today's and Timeline's groups: the server's lists"):js.index("\n  function noTasksHtml(")]
     said = [a or b for a, b in re.findall(r"'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`", lists) if (a or b) and re.search(r"[A-Z]", a or b)]
