@@ -402,7 +402,7 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
         out["today"][lv] = shown
         out["today"]["later_only"][lv] = sorted(_ids_of(_today_groups(base, today, cfg, stored)) - _ids_of(shown))
         out["timeline"][lv] = [_out(g) for g in _grouped(base, "timeline", today, cfg, stored)]
-    out["top"] = [t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.orders(cfg)["top"])]
+    out["top"] = [t["id"] for t in sorted((t for t in rows if Df.top_rank(t) is not None), key=Df.orders(cfg)["top"])]
     out["ready"] = [t["id"] for t in ready]
     out["open"] = len(rows)
     if keep_rows:
@@ -813,7 +813,7 @@ def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -
             cands = [t for t in cands if _norm(_person_of(t.get("counterpart"))) == person]
         return [("main", split(sorted(cands, key=O["important"])))], left
     if name == "top":
-        return [("main", not_later(sorted((t for t in rows if t.get("top_rank")), key=O["top"])))], left
+        return [("main", not_later(sorted((t for t in rows if Df.top_rank(t) is not None), key=O["top"])))], left
     if name == "slipped":
         return [("main", not_later(sorted((t for t in rows if dc[t["id"]] == "slipped"), key=O["slipped"])))], left
     if name == "later":
@@ -930,8 +930,7 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
     for t in rows:
         t["score"], t["priority"], t["score_reasons"] = relations.score_one(t, today, cfg)
         t["longterm_effective"] = lifecycle.is_long_term(t, cfg)
-    top_pos = {i: n for n, i in enumerate((t["id"] for t in sorted((t for t in rows if t.get("top_rank") and not Df.is_later(t, today)),
-                                                                     key=Df.orders(cfg)["top"])), 1)}      # numbered as the `top` view lists it
+    top_pos = Df.top_places(rows, cfg)      # the rail's numbers: Later rows keep their place
     if keep is not None:
         rows = [t for t in rows if t["id"] in keep]
 
@@ -972,7 +971,7 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
         ks = [f"t:{t['id']}" for t in ts][:max(0, room)]
         room -= len(ks)
         out_parts.append({"part": part, "keys": ks})
-    reasons = {k: Df.reason(every[int(k[2:])], today, cfg, top_pos.get(int(k[2:]))) for k in keys}
+    reasons = {k: Df.reason(every[int(k[2:])], today, cfg, None if Df.is_later(every[int(k[2:])], today) else top_pos.get(int(k[2:]))) for k in keys}
     out.update(keys=keys, parts=out_parts, reasons=reasons, left_out={k: v for k, v in left.items() if v},
                total=len(every_key), cut=len(every_key) - len(keys), next_size=next_size)
     if keep_rows:

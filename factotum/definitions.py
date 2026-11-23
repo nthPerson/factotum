@@ -247,6 +247,13 @@ def top_rank(t: dict) -> int | None:
     return r if type(r) is int and r != 0 else None
 
 
+def top_places(rows: list[dict], cfg: dict | None = None) -> dict[int, int]:
+    """The Top rail's numbers {task id: place}, 1-based: every row `top_rank` reads as a rank, Later rows kept in their
+    place (the rail draws them), in the order `orders(cfg)["top"]` gives (the rail's: by rank, equal ranks by due, then id)."""
+    ranked = sorted((t for t in rows if top_rank(t) is not None), key=orders(cfg)["top"])
+    return {t["id"]: n for n, t in enumerate(ranked, 1)}
+
+
 def orders(cfg=None) -> dict[str, Callable[[dict], tuple]]:
     """The sort keys, "by due" read where the owner is (`due_sort` with `cfg`). Equal keys break by due, then id, where
     the screen's do (`added`, `top`): the page sorted rows read in due-then-id order with a stable sort, so a view the

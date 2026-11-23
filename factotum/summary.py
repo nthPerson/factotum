@@ -58,7 +58,7 @@ def focus(tasks: list[dict], today: date, cfg: dict | None = None) -> dict[int, 
             out[t["id"]] = "due today"
         elif cls == "tomorrow":
             out[t["id"]] = "due tomorrow"
-        elif t.get("top_rank"):
+        elif definitions.top_rank(t) is not None:
             out[t["id"]] = "pinned to Top"
     return out
 

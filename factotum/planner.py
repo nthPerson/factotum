@@ -46,7 +46,7 @@ NON_PROVING = {"slack_mention"}       # anyone in a workspace can write "Task-42
 def bundle(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] | None = None, now: datetime | None = None) -> dict:
     from . import reminders, review_queue, summary          # review_queue lazily: it reads the flags, Back among them
     open_tasks = relations.scored(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), today, cfg)
-    ordered = sorted(open_tasks, key=lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, -(t["score"] or 0), t["id"]))
+    ordered = sorted(open_tasks, key=lambda t: (0 if definitions.top_rank(t) is not None else 1, definitions.top_rank(t) or 0, -(t["score"] or 0), t["id"]))
     cands = rows(conn, "SELECT e.*, t.name AS task_name FROM evidence e LEFT JOIN tasks t ON t.id = e.task_id WHERE e.judged_at IS NULL AND e.kind NOT IN ('proposal', 'mail_new', 'link_suggestion', 'filing') ORDER BY e.id DESC LIMIT ?", (CAND_CAP,))[::-1]
     anns = get_settings(conn).get("state.canvas.announcements") or []
     if isinstance(anns, str):
@@ -81,8 +81,8 @@ def sections(b: dict, today: date, cfg: dict | None = None) -> dict[str, str]:
     for t in b["rows"]:
         due = (f"due {_esc(str(definitions.due_local(t['due'], cfg))[:16])}" + (" hard" if t.get("hard") else "")) if t.get("due") else "undated"
         bits = [f"Task-{t['id']}", f"{t['score']} {t['priority']}", _esc(t.get("project")) or "—", due, _esc(t["name"])[:90], _esc(t.get("context"))[:140]]
-        if t.get("top_rank"):
-            bits.insert(2, f"top {t['top_rank']}")
+        if definitions.top_rank(t) is not None:
+            bits.insert(2, f"top {definitions.top_rank(t)}")
         if t.get("waiting_on"):
             bits.insert(-1, f"waiting on {_esc(t['waiting_on'])[:60]}")
         if w := relations.words(t):

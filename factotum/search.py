@@ -378,7 +378,7 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, **params) -> dict:
                 return False
             if f == "waiting" and not (t.get("waiting_on") or "").strip():
                 return False
-            if f == "top" and not t.get("top_rank"):
+            if f == "top" and definitions.top_rank(t) is None:
                 return False
             if f == "longterm" and not t.get("longterm"):
                 return False

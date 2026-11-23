@@ -845,7 +845,7 @@ def test_a_reasons_top_place_is_the_place_the_top_view_reads(conn, cfg):
     assert ids_of(top["keys"]) == [second, third] and top["left_out"] == {"later": [aside]}
     for name in ("most_important", "top", "all_open"):
         r = run(conn, cfg, name)
-        assert (r["reasons"][f"t:{second}"]["why_n"], r["reasons"][f"t:{third}"]["why_n"]) == (1, 2), name
+        assert (r["reasons"][f"t:{second}"]["why_n"], r["reasons"][f"t:{third}"]["why_n"]) == (2, 3), name
     assert run(conn, cfg, "all_open")["reasons"][f"t:{aside}"]["why"] != "top"
 
 

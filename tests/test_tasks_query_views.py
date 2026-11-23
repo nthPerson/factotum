@@ -226,12 +226,12 @@ def test_closed_rows_are_read_newest_first_up_to_the_bound_and_all_counts_every_
     assert {t["status"] for t in q(ctx, status="all")["tasks"]} == {"open", "done", "dropped", "lapsed"}
 
 
-def test_a_later_task_does_not_take_a_place_on_the_top_list(conn, cfg, tmp_path):
+def test_a_later_task_keeps_its_place_on_the_top_list(conn, cfg, tmp_path):
     upsert_task(conn, task(id=1, name="Set aside", top_rank=1, snoozed_until=D(3)))
     upsert_task(conn, task(id=2, name="Next", top_rank=2))
     ctx = ctx_of(conn, cfg, tmp_path)
     by = {t["id"]: t for t in q(ctx)["tasks"]}
-    assert by[2]["why"] == "It's first on your Top list." and by[1]["left_out"] == "later" and "Top" not in by[1].get("why", "")
+    assert by[2]["why"] == "It's second on your Top list." and by[1]["left_out"] == "later" and "Top" not in by[1].get("why", "")
 
 
 def _spread(conn):

@@ -387,12 +387,10 @@ def tasks_query(ctx: Context, args: dict) -> dict:
             row["rel"] = rel
         row["_t"] = t
         out.append(row)
-    out.sort(key=lambda r: (0 if r.get("top_rank") else 1, r.get("top_rank") or 0, -(r.get("score") or 0), -r["id"]))
+    out.sort(key=lambda r: (0 if Df.top_rank(r) is not None else 1, Df.top_rank(r) or 0, -(r.get("score") or 0), -r["id"]))
     shown = out[:limit]
-    top = rows(ctx.conn, "SELECT * FROM tasks WHERE status = 'open' AND top_rank IS NOT NULL AND top_rank != 0")
-    top = [t for t in top if not Df.is_later(t, ctx.today)]
-    top_pos = {t["id"]: n for n, t in enumerate(sorted(top, key=Df.orders(ctx.cfg)["top"]), 1)}      # numbered as the `top` view lists it
-    reasons = {r["id"]: Df.reason(r["_t"], ctx.today, ctx.cfg, top_pos.get(r["id"])) for r in shown if r.get("status") == "open"}
+    top_pos = Df.top_places(rows(ctx.conn, "SELECT * FROM tasks WHERE status = 'open' AND top_rank IS NOT NULL AND top_rank != 0"), ctx.cfg)      # the rail's numbers, from the database as it is
+    reasons = {r["id"]: Df.reason(r["_t"], ctx.today, ctx.cfg, None if Df.is_later(r["_t"], ctx.today) else top_pos.get(r["id"])) for r in shown if r.get("status") == "open"}
     names = {i: b["name"] for i, b in relations.briefs(ctx.conn, {x["why_ref"] for x in reasons.values() if type(x.get("why_ref")) is int}).items()}
     for r in shown:
         if r["id"] in reasons:

@@ -72,7 +72,7 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
     open_tasks = relations.scored(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), today, cfg)
     days = lambda t: definitions.days_to(t, today, cfg)  # noqa: E731  (the owner's day of the due, S6)
     by_score = lambda ts: sorted(ts, key=lambda t: (-(t["score"] or 0), t["id"]))  # noqa: E731
-    top = sorted((t for t in open_tasks if t.get("top_rank")), key=lambda t: t["top_rank"])
+    top = sorted((t for t in open_tasks if definitions.top_rank(t) is not None), key=definitions.top_rank)
     cls = lambda t: definitions.due_class(t, today, cfg)  # noqa: E731
     later = lambda t: definitions.is_later(t, today)  # noqa: E731  (S4: Later is the definitions', nothing else)
     group = lambda name, gone: by_score(t for t in open_tasks if cls(t) == name and later(t) == gone)  # noqa: E731
