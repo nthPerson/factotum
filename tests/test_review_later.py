@@ -122,3 +122,20 @@ def test_a_later_that_has_ended_and_was_answered_reads_quiet_not_set_for_later(u
     conn.execute("UPDATE tasks SET snoozed_until = ?, last_reviewed_at = ? WHERE id = 1", (until, DS)); conn.commit()
     assert review_pass._settled(conn, cfg, D, "t:1", "undecided")[1] == review_pass.WORDS["settled_quiet"]
     assert review_pass.entry(conn, cfg, D, "t:1")["settled"] == review_pass.WORDS["settled_quiet"]
+
+
+@pytest.mark.parametrize("until", [
+    "2026-11-24x15:00",     # another separator than T or a space: not the shape, though parse_date reads it
+    "2026-13-45",           # the shape, but no such date: parse_date must still be asked
+    "2026-11-24T99:99",     # the shape, but no such time: parse_date refuses it
+    "2026-11-24t15:00",     # a lower-case t: not the shape (the pattern is case-sensitive), though parse_date reads it
+])
+def test_a_later_in_another_separator_an_impossible_date_or_time_or_a_lower_case_t_is_unreadable_and_stays_offered(until, conn, cfg):
+    """Each is a Later the text compare calls later (`definitions.is_later` is True on it), so Today hides the task; for
+    Review it is unreadable (Ruling 8) and the task stays offered, by the rule and through the real queue."""
+    assert definitions.is_later(_task(until), D) is True
+    assert lifecycle.set_for_later(_task(until), D) is False
+    assert lifecycle.review_reasons(_task(until), D, cfg, None) != []
+    mk(conn, 1, status="open")
+    conn.execute("UPDATE tasks SET snoozed_until = ? WHERE id = 1", (until,)); conn.commit()
+    assert [i["task"]["id"] for i in review_queue.items(conn, cfg, D)["tasks"]] == [1]

@@ -107,11 +107,17 @@ def test_the_top_number_said_is_the_rails(conn, cfg, tmp_path):
     assert re.findall(r"Task-(\d+)", top_section(brief.build(conn, cfg, TODAY)["text"]))[:2] == ["1", "2"]
 
 
-def test_a_later_task_asked_for_with_offered_false_says_third(conn, cfg, tmp_path):
-    _four(conn, third_later=False)
+def test_a_later_task_asked_for_with_offered_false_is_left_out_later_with_no_top_sentence_and_the_fourth_says_fourth(conn, cfg, tmp_path):
+    """Ruling 6: ranks 1 to 4 with the third set for Later, asked for with `offered=False`: the Later row is listed with
+    `left_out: later` and no Top sentence of its own (its why is its next reason, or none), and keeps its place, so the
+    fourth is still said fourth."""
+    _four(conn, third_later=True)
     ctx = M.Context(conn, cfg, run_dir=tmp_path, today=TODAY)
     by = {t["id"]: t for t in q(ctx, offered=False)["tasks"]}
-    assert by[3]["why"] == "It's third on your Top list." and by[4]["why"] == "It's fourth on your Top list."
+    assert by[3]["left_out"] == "later" and "Top" not in (by[3].get("why") or "")
+    assert [by[i].get("left_out") for i in (1, 2, 4)] == [None, None, None]
+    assert by[1]["why"] == "It's first on your Top list." and by[2]["why"] == "It's second on your Top list."
+    assert by[4]["why"] == "It's fourth on your Top list."
 
 
 def test_a_staged_pin_is_numbered_in_a_view_as_applied_and_in_the_tool_as_stored(conn, cfg, tmp_path):
@@ -136,27 +142,33 @@ def test_top_places_is_the_rails_order():
     assert Df.top_places([]) == {}
 
 
-# Every raw read of a rank that is left: Review's own (it keeps its reads in this stage; the walk's kinds move them in stage 2),
-# the writers, and the readers of a staged entry or of the row that are not orders or membership.
+# Every raw read of a rank that is left, counted per file (each match of READ, two on one line count two): Review's own (it
+# keeps its reads in this stage; the walk's kinds move them in stage 2), the writers, and the readers of a staged entry or of
+# the row that are not orders or membership. A file not listed holds none. One more read anywhere fails; a read taken out
+# fails too, until its count here is lowered (so the room it left cannot be reused unseen).
 ALLOWED = {
-    "lifecycle.py": "Review's order and the fade rules (stage 2 moves them with the walk's kinds)",
-    "review_queue.py": "Review's queue (stage 2)",
-    "review_pass.py": "Review's pass (stage 2)",
-    "review_decide.py": "Review's decision rule (stage 2)",
-    "batches.py": "the writer: SQL MAX / the fields a batch writes",
-    "views.py": "overlay and LAID_OVER, the tray laid over a row (a staged entry, not a read of the stored rank)",
-    "tray.py": "reads a staged entry's fields",
-    "review_mcp.py": "reads a staged entry's fields",
-    "spoken.py": "change words of a staged field",
-    "commands.py": "writes a null rank",
-    "chat.py": "copies the field into a chat row for the model to read",
-    "sync_file.py": "the recording prompt's own row text and SQL order (a text rank is flattened, never numeric)",
-    "db.py": "the schema",
-    "search.py": "the searchable column lists",
-    "mcp_server.py": "TASK_COLS and the row sent back; the sort reads Df.top_rank",
-    "planner.py": "",
+    "lifecycle.py": (3, "Review's order and the fade rules (stage 2 moves them with the walk's kinds)"),
+    "review_queue.py": (1, "Review's queue (stage 2)"),
+    "review_pass.py": (3, "Review's pass (stage 2)"),
+    "review_decide.py": (2, "Review's decision rule (stage 2)"),
+    "batches.py": (1, "the writer: the fields a batch writes"),
+    "views.py": (7, "overlay and LAID_OVER, the tray laid over a row (a staged entry, not a read of the stored rank)"),
+    "spoken.py": (1, "change words of a staged field"),
+    "sync_file.py": (2, "the recording prompt's own row text and SQL order (a text rank is flattened, never numeric)"),
 }
 READ = re.compile(r"""\.get\(\s*["']top_rank["']|\[\s*["']top_rank["']\s*\]|(?<!definitions)(?<!Df)\.top_rank\b(?!\()""")
+
+
+def _reads():
+    """{file: how many raw reads of a rank it holds}."""
+    out = {}
+    for p in sorted(list(FACTOTUM.glob("*.py")) + list(FACTOTUM.glob("aloud/*.py"))):
+        if p.name == "definitions.py":
+            continue
+        n = sum(len(READ.findall(line)) for line in p.read_text().splitlines())
+        if n:
+            out[p.name] = n
+    return out
 
 
 def _hits():
@@ -171,9 +183,11 @@ def _hits():
 
 
 def test_no_reader_reads_a_top_rank_by_itself():
-    allowed = {k for k, why in ALLOWED.items() if why}
-    stray = {f: ls for f, ls in _hits().items() if f not in allowed}
-    assert not stray, f"a raw read of top_rank outside the allowed files (use definitions.top_rank): {stray}"
+    allowed = {f: n for f, (n, _) in ALLOWED.items()}
+    found = _reads()
+    off = {f: (found.get(f, 0), allowed.get(f, 0)) for f in set(found) | set(allowed) if found.get(f, 0) != allowed.get(f, 0)}
+    assert not off, ("raw reads of top_rank (found, allowed) differ from ALLOWED: use definitions.top_rank; when a read is "
+                     f"taken out, lower its count; lines: { {f: _hits().get(f) for f in off} }: {off}")
 
 
 def test_the_readers_that_were_moved_hold_no_raw_read():

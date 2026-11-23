@@ -3,16 +3,21 @@
     python tools/walk_parity.py --copy-of DB [--old REV (default 00c6c5a)] [--new REV (default HEAD)] [--out DIR]
                                 [--config PATH] [--port-old 8752] [--port-new 8753] [--python PATH] [--new-tree DIR]
 
-FREE: no Claude run can happen. Each server's whole environment is built here (PATH=/usr/bin:/bin, where no `claude` program
-is, HOME, FACTOTUM_DB, FACTOTUM_CONFIG and nothing of the caller's), every server runs with --no-scheduler, and the tool sends
-only the Review reads and writes on its allowlist (never an Apply, an add, a chat turn, a command or anything that makes a task).
+FREE: no Claude run can happen, and what makes it so is two things: every server runs with --no-scheduler (no sweep, no
+planner, no ripple, no filing, no Plaud trigger), and the tool sends only the Review reads and writes on its allowlist, none of
+which runs a model (never an Apply, an add, a chat turn, a command or anything that makes a task). Each server's whole
+environment is built here (PATH=/usr/bin:/bin, HOME, FACTOTUM_DB, FACTOTUM_CONFIG and nothing of the caller's); that PATH only
+keeps a bare `claude` from being found, and a configuration that names `claude.binary` by an absolute path is not stopped by
+it, which is why it is not what keeps the run free. Requests go through an opener with no proxy and no redirect following.
 
 What it does, in order:
   1. `git archive` trees of --old and --new under DIR/old-tree and DIR/new-tree (the servers run frozen code, never a working
      copy). HEAD means the commit: uncommitted changes are not served.
   2. Reads DB ONCE, read-only (file:DB?mode=ro, through SQLite's backup API) into DIR/source/copy.db, and makes DIR/old/copy.db
      and DIR/new/copy.db from that file the same way, each in a folder of its own. DB must be a Factotum database at
-     user_version 2 (before migration 3); it is never opened again, so it may be the live database.
+     user_version 2 (before migration 3); it is never opened again, so it may be the live database. The read is SQLite's own:
+     on a WAL database that a running service holds open only its -shm reader bookkeeping changes, and on one that nothing
+     holds open the read leaves an empty -wal and a -shm beside it (as any read-only open of a WAL database does).
   3. Reads the old copy before its server starts: user_version, the rows of review_passes and review_pass_items (every column,
      with its storage type and bytes), the live pass (id, rev, state, cursor_key, looked, lap, sha256 of drivers_json), the
      sequence, and the tasks whose snoozed_until carries a time (carried item 1: counted on the owner's day once a server says
@@ -28,20 +33,26 @@ What it does, in order:
      integrity_check and foreign_key_check.
   6. Asks both servers the same requests in the same order (old first, then new, each body built from the old server's last
      answer): the reads GET /api/review/pass, /api/review/pass/now, /api/review, /api/review/count, /api/tray; then
-     POST /api/review/pass; `next` from the front; `back`; a `keep` on the front through /api/review/decide; `undecide`;
+     POST /api/review/pass; `next` from the front, then GET /api/review/pass/now again (the follow's read after a move: its
+     rev and cursor); `back`; a `keep` on the front through /api/review/decide; `undecide`;
      `one_by_one` on the first group, if any; `first`; `end`; then the five reads again. A step with no item to act on is
      skipped on both and said. Each answer is normalised (every date-time stamp with seconds and a zone becomes "<t>", as the
      suite's tests/review_parity.norm does; the code is copied here) and compared; then, with both servers stopped, the copies'
      pass rows, tray, tasks' review columns and batches are compared the same way.
   7. Writes DIR/walk_parity.md and DIR/walk_parity.json. Their first line warns that the folder holds the owner's data and must
      never be committed or published. Ids and counts only: every difference is named by step (or table, row and column) and
-     JSON path with the first 12 hex of the sha256 of each value, never the value, a name or any task text.
+     JSON path with the first 12 hex of the sha256 of each value, never the value, a name or any task text. Where the path runs
+     through a list of objects that carry a `key` (or an `id`), the item's key at that index on each side is named beside it,
+     and each differing step gets one line of keys: those only in the old answer, only in the new, and in both with content
+     that differs (keys and ids only, a group or card key hashed as everywhere else).
 
-Exit 0 when everything compared is equal (the report's first lines say what was and was not exercised), 1 on any difference
-or a count that does not match, 2 when it could not run (a refusal, a server that did not start, a run that straddled
-midnight in the owner's zone: re-run). It refuses port 8750 (the live service), two equal ports, a port already in use, an
---out inside any git working tree or one that already holds files, a DB that does not exist or is not a version-2 Factotum
-database; each refusal before anything is copied or started. Both servers are stopped by PID (SIGTERM, then SIGKILL after 5 s)
+Exit 0 when everything compared is equal (the report's first lines say what was and was not exercised, and the last stdout
+line says how many steps ran and how many acted on an item), 1 on any difference or a count that does not match, 2 when it
+could not run (a refusal, a server that did not start, a run that straddled midnight in the owner's zone: re-run; any error
+before the comparison began or while writing the report). It refuses port 8750 (the live service), two equal ports, a port
+already in use, an --out inside any git working tree or one that already holds files (and, with no --out, a temporary folder
+that would be inside a working tree), a DB that does not exist or is not a version-2 Factotum database; each refusal before
+anything is copied or started. Both servers are stopped by PID (SIGTERM, then SIGKILL after 5 s)
 on every exit: normally, on an error, at exit, on Ctrl-C, SIGTERM and SIGHUP, and by the kernel if this process dies (each
 server's parent-death signal).
 
@@ -113,6 +124,16 @@ ITEM_DEFAULTS = {"read_at": ("null", None)}
 MISSING = "<missing>"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is answered as it came (its status is the answer), never followed past `allowed`."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Every request goes through this opener: no proxy (a caller's http_proxy is never used, even for 127.0.0.1), no redirect.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
 class CouldNotRun(Exception):
     """Exit 2."""
 
@@ -156,21 +177,95 @@ def seg(k) -> str:
     return k if SAFE_SEG.fullmatch(k) or SAFE_KEY.fullmatch(k) else "#" + h12(k)
 
 
-def jdiff(a, b, path: str = "$", out: list | None = None) -> list:
+def jdiff(a, b, path: str = "$", out: list | None = None, ann: dict | None = None) -> list:
     """[(path, old, new)] for every leaf that differs (a key on one side only is MISSING on the other; a list of another length
-    is one entry at `path#len`, then the common part)."""
+    is one entry at `path#len`, then the common part). `ann`, when given, gets {path of a list element: (its key or id on the old
+    side, on the new side)} for every element of a list of objects that carry one (`ident`), so a difference can be named by
+    the item it sits in, not only by its index."""
     out = [] if out is None else out
     if isinstance(a, dict) and isinstance(b, dict):
         for k in sorted(set(a) | set(b), key=str):
-            jdiff(a.get(k, MISSING), b.get(k, MISSING), f"{path}.{seg(k)}", out)
+            jdiff(a.get(k, MISSING), b.get(k, MISSING), f"{path}.{seg(k)}", out, ann)
     elif isinstance(a, list) and isinstance(b, list):
         if len(a) != len(b):
             out.append((f"{path}#len", len(a), len(b)))
         for i, (x, y) in enumerate(zip(a, b)):
-            jdiff(x, y, f"{path}[{i}]", out)
+            if ann is not None:
+                kx, ky = ident(x), ident(y)
+                if kx is not None or ky is not None:
+                    ann[f"{path}[{i}]"] = (kx, ky)
+            jdiff(x, y, f"{path}[{i}]", out, ann)
     elif type(a) is not type(b) or a != b:
         out.append((path, a, b))
     return out
+
+
+def ident(x) -> str | None:
+    """The item `key` (a string of the walk's shape, `<kind>:<rest>`: t:5, s:12, g:…) or else the integer `id` an object in a
+    list carries, as the report may show it (`safe_key`: an item key as it is, a group or card key hashed; an id as it is);
+    None for anything else. An option's `key` (its keyboard letter) and its string `id` ("keep", "rec") name no item and are
+    not used. Never a name or any text."""
+    if not isinstance(x, dict):
+        return None
+    k = x.get("key")
+    if isinstance(k, str) and re.fullmatch(r"[a-z]+:\S.*", k, re.S):
+        return safe_key(k)
+    i = x.get("id")
+    if isinstance(i, int) and not isinstance(i, bool):
+        return str(i)
+    return None
+
+
+def keys_at(path: str, ann: dict) -> list[list[str]]:
+    """[[the list element's path, its key on the old side, on the new side]] for every keyed list element `path` runs through,
+    outermost first ("-" where a side has none)."""
+    out = []
+    for i, ch in enumerate(path):
+        if ch == "]" and path[:i + 1] in ann:
+            ko, kn = ann[path[:i + 1]]
+            out.append([path[:i + 1], ko or "-", kn or "-"])
+    return out
+
+
+def keyed_diff(a, b, acc: dict | None = None) -> dict:
+    """Over two answers (normalised), every list of objects that carry a key or an id, matched by that key rather than by index:
+    {"only_old": keys only in the old answer's list, "only_new": only in the new's, "differ": in both with content that
+    differs}, each in first-seen order, keys and ids only. Lists whose elements carry none are walked index by index."""
+    acc = {"only_old": [], "only_new": [], "differ": []} if acc is None else acc
+
+    def add(where, k):
+        if k not in acc[where]:
+            acc[where].append(k)
+
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) & set(b), key=str):
+            keyed_diff(a[k], b[k], acc)
+    elif isinstance(a, list) and isinstance(b, list) and a != b:
+        ia, ib = [ident(x) for x in a], [ident(y) for y in b]
+        if any(k is not None for k in ia + ib):
+            by_a = {k: x for k, x in zip(ia, a) if k is not None}
+            by_b = {k: y for k, y in zip(ib, b) if k is not None}
+            for k in by_a:
+                if k not in by_b:
+                    add("only_old", k)
+            for k in by_b:
+                if k not in by_a:
+                    add("only_new", k)
+            for k in by_a:
+                if k in by_b and by_a[k] != by_b[k]:
+                    add("differ", k)
+                    keyed_diff(by_a[k], by_b[k], acc)
+        else:
+            for x, y in zip(a, b):
+                keyed_diff(x, y, acc)
+    return acc
+
+
+def keyed_line(kd: dict) -> str:
+    """One line of keys for a step: 'only old: t:5; only new: -; content differs: t:3, t:4'."""
+    def j(xs):
+        return ", ".join(xs[:30]) + (f" (+{len(xs) - 30} more)" if len(xs) > 30 else "") if xs else "-"
+    return f"only old: {j(kd['only_old'])}; only new: {j(kd['only_new'])}; content differs: {j(kd['differ'])}"
 
 
 # --- refusals -------------------------------------------------------------------------------------------------------------
@@ -400,7 +495,7 @@ class Server:
             if self.p.poll() is not None:
                 raise CouldNotRun(f"the {self.name} server ended with code {self.p.returncode} before it answered (see {self.log})")
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/review/count", timeout=2) as r:
+                with OPENER.open(f"http://127.0.0.1:{self.port}/api/review/count", timeout=2) as r:
                     if r.status == 200:
                         self.started_s = round(time.monotonic() - t0, 2)
                         say(f"{self.name} server ready in {self.started_s} s")
@@ -465,7 +560,7 @@ def request(port: int, method: str, path: str, body: dict | None = None) -> tupl
     data = json.dumps(body or {}).encode() if method == "POST" else None
     rq = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(rq, timeout=60) as r:
+        with OPENER.open(rq, timeout=60) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
@@ -502,14 +597,21 @@ class Script:
         sn, an = request(self.new.port, method, path_new or path_old, body)
         self._days(ao)
         self._days(an)
-        diffs = jdiff(norm(ao), norm(an))
+        na, nn = norm(ao), norm(an)
+        ann: dict = {}
+        diffs = jdiff(na, nn, ann=ann)
         shown_path = PASS_ID.sub("/pass/{id}/", path_old)
         step = {"n": len(self.steps) + 1, "step": name, "request": f"{method} {shown_path}",
                 "body": shown_body(body), "status_old": so, "status_new": sn, "equal": so == sn and not diffs, "item": safe_key(item) if item else None,
                 "differences": len(diffs) + (so != sn), "paths": ([{"path": "$status", "old": so, "new": sn}] if so != sn else [])
-                + [{"path": p, "old": h12(a), "new": h12(b)} for p, a, b in diffs[:200]]}
+                + [dict({"path": p, "old": h12(a), "new": h12(b)}, **({"keys": ks} if (ks := keys_at(p, ann)) else {})) for p, a, b in diffs[:200]]}
+        if diffs:
+            kd = keyed_diff(na, nn)
+            if any(kd.values()):
+                step["keyed"] = kd
         self.steps.append(step)
-        say(f"step {step['n']:2} {name:<22} {step['request']:<36} {so}/{sn} {'equal' if step['equal'] else 'DIFFERENT (' + str(step['differences']) + ')'}")
+        say(f"step {step['n']:2} {name:<22} {step['request']:<36} {so}/{sn} {'equal' if step['equal'] else 'DIFFERENT (' + str(step['differences']) + ')'}"
+            + (f"; keys: {keyed_line(step['keyed'])}" if step.get("keyed") else ""))
         self.last_old = ao if isinstance(ao, dict) else {}
         return ao if isinstance(ao, dict) else {}
 
@@ -545,7 +647,7 @@ def run_script(sc: Script) -> None:
     begun = sc.send("begin", "POST", "/api/review/pass", {}).get("pass")
     sc.reads("after begin")                             # the follow's view of the begun pass
     if not isinstance(begun, dict) or not isinstance(begun.get("id"), int):
-        for name in ("next", "back", "keep", "undecide", "one_by_one", "first", "end"):
+        for name in ("next", "after next now", "back", "keep", "undecide", "one_by_one", "first", "end"):
             sc.skip(name, "no pass was begun (the begin answered no pass)")
         return
     pid = begun["id"]
@@ -555,9 +657,11 @@ def run_script(sc: Script) -> None:
     if f:
         view = sc.send("next", "POST", path, {"to": "next", "from": f}, item=f).get("pass") or view
         f2 = (view or {}).get("cursor_key")                  # wherever next left the cursor (None at the end)
+        sc.send("after next now", "GET", "/api/review/pass/now")    # the follow's read after a move: a stale rev or cursor shows here
         view = sc.send("back", "POST", path, {"to": "back", "from": f2}, item=f2 or f).get("pass") or view
     else:
         sc.skip("next", f"no item in front (state {view.get('state')!r})")
+        sc.skip("after next now", "next was skipped")
         sc.skip("back", "next was skipped")
     f = front(view)
     if f and "keep" in options_of(view):
@@ -790,11 +894,17 @@ def write_report(out: Path, rep: dict) -> None:
             elif s["equal"]:
                 res = "equal"
             else:
-                shown = "; ".join(f"`{p['path']}` {p['old']}/{p['new']}" for p in s["paths"][:6])
-                res = f"DIFFERENT, {s['differences']} path(s): {shown}" + (" ..." if s["differences"] > 6 else "")
+                shown = "; ".join(f"`{p['path']}`" + (" (" + ", ".join(f"{k[1]}/{k[2]}" if k[1] != k[2] else k[1] for k in p["keys"]) + ")" if p.get("keys") else "")
+                                  + f" {p['old']}/{p['new']}" for p in s["paths"][:6])
+                res = (f"DIFFERENT, {s['differences']} path(s): {shown}" + (" ..." if s["differences"] > 6 else "")
+                       + (f"<br>keys: {keyed_line(s['keyed'])}" if s.get("keyed") else ""))
             body = json.dumps(s["body"]) if s.get("body") else ""
             L.append(f"| {s['n']} | {s['step']} | {s['request']} | {body} | {s['status_old']} / {s['status_new']} | {res} |")
         L += [""]
+    keyed = [s for s in rep.get("steps") or [] if s.get("keyed")]
+    if keyed:
+        L += ["## Keys that differ, per step (items matched by key, not by place in a list; keys and ids only)", ""]
+        L += [f"- step {s['n']} {s['step']}: {keyed_line(s['keyed'])}" for s in keyed] + [""]
     L += ["## Timings", ""] + [f"- {k}: {v}" for k, v in (rep.get("timings") or {}).items()] + [""]
     L += ["## What this does not show", "", "It does not drive the page, the review tools or Review aloud (the suite's golden test does), "
           "it sends one fixed script, and it compares two builds on one day's queue: an equal verdict means these requests answered alike "
@@ -807,8 +917,23 @@ def write_report(out: Path, rep: dict) -> None:
 # --- main -----------------------------------------------------------------------------------------------------------------
 
 def main(argv=None) -> int:
+    """Exit 0 equal, 1 different, 2 could not run. An error before the comparison begins (an --out that cannot be made, say)
+    or while the report is written is 2 as well, never the 1 that reads as DIFFERENT; the servers are stopped either way."""
+    try:
+        return _main(argv)
+    except SystemExit:                                         # argparse's own exits (--help 0, a bad option 2) and the signals'
+        raise
+    except BaseException as e:  # noqa: BLE001 - whatever it was, the run did not compare
+        stop_all()
+        print(f"walk_parity: could not run: {type(e).__name__}: {e}", file=sys.stderr)
+        print("walk_parity: COULD NOT RUN; exit 2", flush=True)
+        return 2
+
+
+def _main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="walk_parity.py", description=__doc__.split("\n\n")[0],
-                                epilog="It is free: no claude can be found on its servers' PATH, and it never sends a request that could reach a model. "
+                                epilog="It is free: its servers run with --no-scheduler and it sends only Review's reads and writes on its "
+                                       "allowlist, none of which runs a model (their PATH=/usr/bin:/bin only keeps a bare claude from being found). "
                                        "See the module's docstring for every step.")
     p.add_argument("--copy-of", required=True, help="the database to compare (read once, read-only, through the backup API; may be the live one)")
     p.add_argument("--old", default=OLD_DEFAULT, help=f"the old build's revision (default {OLD_DEFAULT}, deployed before stage 1)")
@@ -840,6 +965,12 @@ def main(argv=None) -> int:
             return refuse(f"--out {out} is inside a git working tree ({hit}): its files hold the owner's data")
         if out.exists() and (not out.is_dir() or any(out.iterdir())):
             return refuse(f"--out {out} is not empty (or not a folder): give an empty or new folder")
+    else:
+        tmp = Path(tempfile.gettempdir())                     # where the default folder would be made, checked as a given --out is
+        hit = in_tree(tmp)
+        if hit:
+            return refuse(f"the temporary folder {tmp} (TMPDIR) is inside a git working tree ({hit}): its files would hold the owner's "
+                          "data; give --out outside every working tree")
     new_tree = Path(a.new_tree).resolve() if a.new_tree else None
     if new_tree is not None:
         hit = in_tree(new_tree)
@@ -996,7 +1127,11 @@ def main(argv=None) -> int:
         if still:
             print(f"walk_parity: STILL RUNNING: {[s.p.pid for s in still]}", file=sys.stderr)
         write_report(out, rep)
-    print(f"walk_parity: {rep['verdict']} (exit {code}); report {out / 'walk_parity.md'}")
+    steps = rep.get("steps") or []
+    skipped = [s for s in steps if s.get("skipped")]
+    acted = [s for s in steps if s.get("item") and not s.get("skipped")]
+    counted = (f" ({len(steps)} steps, {len(acted)} acting on an item" + (f", {len(skipped)} skipped on both" if skipped else "") + ")") if steps else ""
+    print(f"walk_parity: {rep['verdict']}{counted}; exit {code}; report {out / 'walk_parity.md'}")
     return code
 
 

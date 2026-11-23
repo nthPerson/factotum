@@ -838,7 +838,7 @@ def test_the_overdue_views_slipped_count_is_newest_first(conn, cfg):
     assert run(conn, cfg, "overdue")["left_out"]["slipped"] == [new, mid, old]
 
 
-def test_a_reasons_top_place_is_the_place_the_top_view_reads(conn, cfg):
+def test_a_later_task_on_top_keeps_its_place_so_the_top_view_lists_the_other_two_said_second_and_third(conn, cfg):
     aside = mk(conn, cfg, "First on Top, set aside", top_rank=1, snoozed_until=_iso(2))
     second, third = mk(conn, cfg, "Second on Top", top_rank=2), mk(conn, cfg, "Third on Top", top_rank=3)
     top = run(conn, cfg, "top")

@@ -1503,3 +1503,25 @@ def test_reviews_resume_under_a_lost_compare_and_set_answers_as_the_old_pass(cfg
             assert R.norm(a) == R.norm(b) and a == b, (op, R._diff(a, b))
             if op["op"] == "race":
                 assert a["result"][0] == "race" and a["result"][1][0] is True and a["result"][1][1][0] == "ok"
+
+
+# === The whole-stage fix pass ======================================================================================
+
+def test_persist_refuses_a_walk_of_another_kind_than_the_one_it_is_told_by_id_or_by_row(conn, cfg, test_kind):
+    """`walk.persist(..., kind=...)` checks the kind of the walk it names, as `move`, `decide` and `regroup` do: a Review
+    walk named with `kind="test_list"` is NoWalk in the test kind's words, whether its id or a row of it is passed, and
+    nothing is written; with `kind="review"` or no kind it persists."""
+    from test_review_pass import begin, tasks
+    tasks(conn, 2)
+    v = begin(conn, cfg)
+    r = walk.row(conn, v["id"])
+    rev = r["rev"]
+    for named in (v["id"], r):
+        with pytest.raises(walk.NoWalk, match=f"^no test walk {v['id']}$"):
+            walk.persist(conn, cfg, D, named, by=BY, kind="test_list")
+        conn.rollback()
+        assert walk.row(conn, v["id"])["rev"] == rev
+    for named, kind in ((v["id"], "review"), (r, "review"), (v["id"], None), (r, None)):
+        out, _ = walk.persist(conn, cfg, D, named, by=BY, kind=kind)
+        conn.commit()
+        assert out["id"] == v["id"] and out["kind"] == "review"

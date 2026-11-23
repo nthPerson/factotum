@@ -2,6 +2,7 @@
 backup-API copies of a database and compares them. It is never imported here: every test runs it as a subprocess, and none
 of them starts a server. They pin what it refuses, and that a refusal leaves nothing behind: no process on its ports and no
 folder made beyond what the refusal needed."""
+import os
 import socket
 import sqlite3
 import subprocess
@@ -165,3 +166,30 @@ def test_what_keeps_the_servers_free_is_in_the_tool_as_written():
     allow = src.split("ALLOW = (", 1)[1].split("\nMOVES_SENT", 1)[0]
     for forbidden in ("apply", "/api/add", "chat", "commands", "batches", "aloud", "suggestions", "finish", "carry", "ops"):
         assert forbidden not in allow, forbidden
+
+
+def test_an_error_before_the_comparison_begins_is_exit_2_not_the_1_that_reads_as_different(tmp_path, ports):
+    """An --out that passes every check but cannot be made (here: below a plain file) fails after the refusals and before the
+    comparison's own try: it is 2 (could not run), never 1 (DIFFERENT), and no server was started."""
+    a, b = ports
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x")
+    r = run("--copy-of", old_db(tmp_path / "src.db"), "--port-old", a, "--port-new", b, "--out", blocker / "out")
+    assert r.returncode == 2, (r.returncode, r.stderr[-500:])
+    assert "could not run" in r.stderr and "COULD NOT RUN; exit 2" in r.stdout
+    assert "Traceback" not in r.stderr
+
+
+def test_with_no_out_a_temporary_folder_inside_a_working_tree_is_refused(tmp_path, ports):
+    """The default --out is a new temporary folder; it is checked against working trees as a given --out is (a TMPDIR inside
+    one would put the owner's data there), before anything is made."""
+    a, b = ports
+    fake = tmp_path / "repo"
+    (fake / ".git").mkdir(parents=True)
+    tmp = fake / "tmp"
+    tmp.mkdir()
+    env = {**os.environ, "TMPDIR": str(tmp)}
+    r = subprocess.run([sys.executable, str(TOOL), "--copy-of", str(old_db(tmp_path / "src.db")), "--port-old", str(a), "--port-new", str(b)],
+                       capture_output=True, text=True, timeout=60, cwd=str(ROOT), env=env)
+    assert r.returncode == 2 and "TMPDIR" in r.stderr and "inside a git working tree" in r.stderr, r.stderr
+    assert list(tmp.iterdir()) == []

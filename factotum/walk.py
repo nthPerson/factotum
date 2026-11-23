@@ -616,8 +616,8 @@ def persist(conn: sqlite3.Connection, cfg: dict, today: date, walk, *, by: str |
     read finds (arrivals, groups changed, an end with something undecided again) written, saved only when something was;
     (the row read again, the source). Raises NoWalk, Ended (an ended walk, or a day-bound one of another day), and Stale in
     the kind's words when its compare-and-set is lost, after its item writes: the caller rolls back, as after `move`'s
-    `moved: False` or `decide`'s Stale. No commit."""
-    wid, kind = (walk["id"], walk.get("kind")) if isinstance(walk, dict) else (walk, kind)
+    `moved: False` or `decide`'s Stale. `kind`: a walk of another kind is NoWalk, by id or by row. No commit."""
+    wid, kind = (walk["id"], kind if kind is not None else walk.get("kind")) if isinstance(walk, dict) else (walk, kind)
     begin_write(conn)
     r, k = _live_row(conn, wid, today, kind)
     ok, out, source = _persist(conn, cfg, today, r, k, by)
