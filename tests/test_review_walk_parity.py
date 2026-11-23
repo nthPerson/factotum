@@ -22,7 +22,7 @@ from factotum.aloud import assistant as A, session as S, turns as T
 from factotum.db import connect, init_db
 
 import review_parity as R
-from review_parity import (BASE, D, FROZEN_PY, FROZEN_SQL, REQUIRED, as_old, diff_run, frozen, golden_script, load_golden,
+from review_parity import (BASE, D, FROZEN_PY, FROZEN_RAW_PY, FROZEN_SQL, RAW_READS, RAW_SOURCES, REQUIRED, frozen_raw, live_functions, tripwired, as_old, diff_run, frozen, golden_script, load_golden,
                            make_old_db, pass_tables, parity_world, parity_worlds, record_golden, strays)
 
 ROOT = R.HERE.parent
@@ -46,6 +46,24 @@ def test_the_frozen_copies_are_00c6c5a():
     assert rest == py
     assert FROZEN_SQL.read_text(encoding="utf-8") == "".join(db.splitlines(keepends=True)[169:195])
     assert FROZEN_SQL.read_text().startswith("CREATE TABLE IF NOT EXISTS review_passes") and FROZEN_SQL.read_text().rstrip().endswith(");")
+    raw = FROZEN_RAW_PY.read_text(encoding="utf-8")
+    assert raw.startswith("# The three reads of Review's pass tables outside review_pass, as they were at 00c6c5a") and "Frozen: never edited" in raw
+    for mod, name in RAW_READS:
+        src = _git("show", f"{BASE}:{RAW_SOURCES[mod]}")
+        assert src is not None and _function(raw, name) == _function(src, name), name
+    assert set(frozen_raw().FROZEN) == {n for _, n in RAW_READS}
+
+
+def _function(src: str, name: str) -> str:
+    """The text of the top-level `def name(` block of `src`, up to the next top-level line, trailing blank lines left out."""
+    lines = src.splitlines(keepends=True)
+    i = next(k for k, line in enumerate(lines) if line.startswith(f"def {name}("))
+    j = i + 1
+    while j < len(lines) and (not lines[j].strip() or lines[j][0] in " \t"):
+        j += 1
+    while not lines[j - 1].strip():
+        j -= 1
+    return "".join(lines[i:j])
 
 
 def test_the_frozen_module_is_loaded_once_under_its_own_name_and_registers_nothing():
@@ -75,17 +93,47 @@ def test_the_frozen_module_is_loaded_once_under_its_own_name_and_registers_nothi
     assert out == {"changed": [], "new": ["factotum.review_pass_00c6c5a"]}
 
 
-def test_as_old_points_every_caller_at_the_frozen_pass_and_puts_them_back():
-    real, old = review_pass, frozen()
-    callers = (api, sys.modules["factotum.review_mcp"], S, T, A)
-    assert all(c.review_pass is real for c in callers) and strays(old) == []
+def test_as_old_points_every_caller_at_the_frozen_pass_and_puts_them_back(monkeypatch):
+    real, old, raw = review_pass, frozen(), frozen_raw()
+    RM = sys.modules["factotum.review_mcp"]
+    callers = (api, RM, S, T, A)
+    live = {n: sys.modules[m].__dict__[n] for m, n in RAW_READS}
+    monkeypatch.setattr(T, "the_pass_by_another_name", real, raising=False)      # an alias under another name, a function's too
+    monkeypatch.setattr(T, "live_by_another_name", real.live, raising=False)
+    monkeypatch.setattr(RM, "arrived_by_another_name", live["_arrived"], raising=False)
+    assert set(strays(real, raw=True)) >= {"factotum.aloud.turns.the_pass_by_another_name", "factotum.aloud.turns.live_by_another_name",
+                                           "factotum.review_mcp.arrived_by_another_name", "factotum.review_mcp._arrived"}
+    before = {m.__name__: dict(vars(m)) for m in R._factotum_modules()}
     with as_old(old):
-        assert strays(real) == []
+        assert strays(real, raw=True) == []
         assert all(c.review_pass is old for c in callers) and factotum.review_pass is old and sys.modules["factotum.review_pass"] is old
         from factotum import review_pass as seen_by_tray              # what tray._after_apply's `from . import review_pass` reads
         assert seen_by_tray is old
+        assert T.the_pass_by_another_name is old and T.live_by_another_name is old.live and RM.arrived_by_another_name is raw._arrived
+        assert RM._waiting is raw._waiting and RM._arrived is raw._arrived and T.group_ids is raw.group_ids
+    with pytest.raises(KeyError):                                       # restored exactly when the body raises too
+        with as_old(old):
+            raise KeyError("x")
+    after = {m.__name__: dict(vars(m)) for m in R._factotum_modules()}
+    assert {n: {k: id(v) for k, v in d.items()} for n, d in before.items()} == {n: {k: id(v) for k, v in after[n].items()} for n in before}
     assert all(c.review_pass is real for c in callers) and factotum.review_pass is real and sys.modules["factotum.review_pass"] is real
-    assert strays(old) == []
+    assert RM._waiting is live["_waiting"] and RM._arrived is live["_arrived"] and T.group_ids is live["group_ids"]
+
+
+def test_the_tripwire_trips_through_any_name_and_puts_every_function_back():
+    fns = live_functions()
+    assert review_pass.view in fns and all(f in fns for f in R.LIVE_RAW.values())
+    codes = [f.__code__ for f in fns]
+    R.TRIPPED.clear()
+    with tripwired(fns):
+        alias = review_pass.live
+        with pytest.raises(AssertionError, match="was reached under as_old"):
+            alias(None)
+        with pytest.raises(AssertionError):
+            T.group_ids(None, "g:x")
+        assert R.TRIPPED == ["factotum.review_pass.live", "factotum.aloud.turns.group_ids"]
+    assert [f.__code__ for f in fns] == codes
+    R.TRIPPED.clear()
 
 
 def test_old_tables_are_00c6c5a_s_and_pass_tables_reads_them(tmp_path):
@@ -120,8 +168,9 @@ def test_the_golden_script_on_the_frozen_pass_and_old_tables_answers_as_recorded
     database as 00c6c5a left it, answers exactly as the golden file, while every function of the module `factotum.review_pass`
     trips when called, and the frozen pass is reached from the page's routes, the review tools, Review aloud's session and
     turns, and the tray's Apply."""
-    old, real = frozen(), review_pass
-    tripped, reached = [], set()
+    old, raw = frozen(), frozen_raw()
+    reached, raw_reached = set(), set()
+    R.TRIPPED.clear()
     with monkeypatch.context() as mp:
         for name, fn in list(vars(old).items()):
             if callable(fn) and getattr(fn, "__module__", None) == old.__name__ and not isinstance(fn, type):
@@ -129,15 +178,16 @@ def test_the_golden_script_on_the_frozen_pass_and_old_tables_answers_as_recorded
                     reached.add(sys._getframe(1).f_globals.get("__name__"))
                     return __fn(*a, **k)
                 mp.setattr(old, name, counted)
-        for name, fn in list(vars(real).items()):
-            if callable(fn) and getattr(fn, "__module__", None) == real.__name__ and not isinstance(fn, type):
-                def trip(*a, __n=name, **k):
-                    tripped.append(__n)
-                    raise AssertionError(f"factotum.review_pass.{__n} was reached under as_old")
-                mp.setattr(real, name, trip)
-        steps, labels = golden_script(tmp_path, cfg, mp, old=True)
-    assert tripped == []
+        for name in raw.FROZEN:
+            def counted_raw(*a, __fn=getattr(raw, name), __n=name, **k):
+                raw_reached.add(__n)
+                return __fn(*a, **k)
+            mp.setattr(raw, name, counted_raw)
+        with tripwired(live_functions()):                               # the live pass, factotum.walk once it exists, the live raw reads
+            steps, labels = golden_script(tmp_path, cfg, mp, old=True)
+    assert R.TRIPPED == []
     assert {"factotum.api", "factotum.review_mcp", "factotum.aloud.session", "factotum.aloud.turns", "factotum.tray"} <= reached
+    assert raw_reached == set(raw.FROZEN)
     golden = load_golden()
     assert len(steps) == golden["steps"] and REQUIRED <= labels
     for got, want in zip(steps, golden["lines"]):
@@ -217,3 +267,47 @@ def test_a_read_never_writes(cfg, tmp_path):
             assert r.status_code == 200, (url, r.text[:300])
         assert client.get("/api/review/pass").json()["pass"]["cursor_key"] == "t:2"
     ro.close()
+
+
+def test_a_lost_compare_and_set_is_refused_alike_and_says_so(cfg, tmp_path):
+    """Another device's write lands between a write's read of the pass and its save (LoseRace): Next and Back move nothing
+    (`moved: false`), a decision and a regroup are refused as stale with the same words, in both worlds, and the tables
+    and every read stay alike."""
+    with parity_worlds(cfg, tmp_path, 5) as (old, new, run):
+        run(0, {"op": "begin", "fresh": False, "by": "page · Desk"})
+        i = 1
+        for inner in ({"op": "move", "to": "next", "by": "page · Desk", "pass": "live", "from": "t:2"},
+                      {"op": "decide", "key": "t:2", "option": "keep", "args": {}, "note": None, "origin": "page", "by": "page · Desk"},
+                      {"op": "move", "to": "next", "by": "page · Desk", "pass": "live", "from": "t:2"},
+                      {"op": "move", "to": "back", "by": "page · Desk", "pass": "live", "from": "t:7"},
+                      {"op": "decide", "key": "g:rec:of_aaa", "option": "keep_all", "args": {}, "note": None, "origin": "page", "by": "page · Desk"},
+                      {"op": "regroup", "key": "g:rec:of_aaa", "how": "take_out", "task_id": 6, "by": "page · Desk"}):
+            op, got = run(i, {"op": "race", "inner": inner})
+            i += 1
+            assert R._diff(R.norm(got[0]), R.norm(got[1])) == [] and R._diff(got[0], got[1]) == [], inner
+            status, (bumped, (st, val)) = got[0]["result"]
+            assert status == "race" and bumped is True, inner
+            if inner["op"] == "move":
+                assert st == "ok" and val["moved"] is False and val["why"] == "moved", val
+            else:
+                assert st == "error" and val == ["stale", "the review moved meanwhile; read it again"], val
+            run(i, inner)                                               # the same write without the race lands
+            i += 1
+
+
+def test_a_returned_pass_row_is_compared_on_the_old_columns_only():
+    """A pass row a function returns (`live`) is compared under OLD_PASS_COLS: a column the new table adds is not a
+    difference; an old column changed or missing is. The same for an item row, `walk_id` read as `pass_id`."""
+    old = {c: i for i, c in enumerate(R.OLD_PASS_COLS)}
+    wider = dict(old, kind="review", session_id=None, parent_id=None, view_json=None, stepping=0, cursor_rev=3)
+    assert R._diff(R.pass_row(old), R.pass_row(wider)) == []
+    changed = dict(wider, rev=99)
+    missing = {k: v for k, v in wider.items() if k != "drivers_json"}
+    assert R._diff(R.pass_row(old), R.pass_row(changed)) == [".rev: old 8 new 99"]
+    assert R._diff(R.pass_row(old), R.pass_row(missing)) == ['.drivers_json: old 11 new "<missing>"']
+    item = {c: i for i, c in enumerate(R.OLD_ITEM_COLS)}
+    walk_item = dict({("walk_id" if k == "pass_id" else k): v for k, v in item.items()}, read_at=None)
+    assert R._diff(R.item_row(item), R.item_row(walk_item)) == []
+    assert R._diff(R.item_row(item), R.item_row(dict(walk_item, pos=0.5))) != []
+    assert R._diff(R.item_row(item), R.item_row({k: v for k, v in walk_item.items() if k != "walk_id"})) != []
+    assert R.pass_row(None) is None and R.item_row(None) is None

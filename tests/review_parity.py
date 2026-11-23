@@ -3,20 +3,23 @@
 Three things, written on 00c6c5a before any of the move:
 
 - a frozen copy of `factotum/review_pass.py` and of its two tables as they were at 00c6c5a (`tests/frozen/`), loaded as
-  `factotum.review_pass_00c6c5a` so that its relative imports reach today's `factotum` package, and `as_old`, which points
-  every caller of the pass at it;
+  `factotum.review_pass_00c6c5a` so that its relative imports reach today's `factotum` package, and of the three reads of
+  the pass tables outside it (review_mcp's `_waiting` and `_arrived`, turns' `group_ids`), and `as_old`, which points every
+  caller of the pass, and every binding of those three, at them;
 - a golden recording (`tests/golden/review_walk.json`): every Review answer of a fixed script made end to end on 00c6c5a,
   through the page's routes, the seven review tools (driver `connector`, then `skill`) and typed Review aloud turns, each
   step with the tables it left;
 - a differential run (`diff_run`): seeded sequences of begins, moves, decisions, regroups, arrivals, closes, Applies,
   undos, `seen` records and day changes, applied alike to an old world (the frozen pass on the old tables) and a new world
-  (today's `factotum.review_pass` on whatever `init_db` makes), compared answer by answer and table by table.
+  (today's `factotum.review_pass` on whatever `init_db` makes), compared answer by answer and table by table, with writes
+  that lose their compare-and-set to another writer (`LoseRace`).
 
 Determinism: every clock the answers or the tables can show is the script's own. `datetime` and `date` in every
 `factotum` module are replaced by stand-ins whose `now`, `utcnow` and `today` read one clock (`CLOCK`), fixed within a
 step and moved two seconds between steps, on Review's day; Review's day (`review_queue.today`) and the owner's clock
-(`review_mcp._local_now`) are fixed; the tokens `secrets` hands out are a counter. `norm` replaces ISO date-times by
-"<t>" and nothing else; the differential compares the raw values too (both worlds run on the same clock)."""
+(`review_mcp._local_now`) are fixed; the tokens `secrets` hands out are a counter. `norm` replaces stamps (a date-time with
+seconds and a zone) by "<t>" and nothing else; the differential compares the raw values too (both worlds run on the same
+clock)."""
 from __future__ import annotations
 
 import contextlib
@@ -52,11 +55,15 @@ FROZEN_PY = HERE / "frozen" / "review_pass_00c6c5a.py"
 FROZEN_SQL = HERE / "frozen" / "review_pass_tables_00c6c5a.sql"
 GOLDEN = HERE / "golden" / "review_walk.json"
 FROZEN_NAME = "factotum.review_pass_00c6c5a"
+FROZEN_RAW_PY = HERE / "frozen" / "raw_reads_00c6c5a.py"
+FROZEN_RAW_NAME = "review_parity_raw_reads_00c6c5a"
+RAW_READS = (("factotum.review_mcp", "_waiting"), ("factotum.review_mcp", "_arrived"), ("factotum.aloud.turns", "group_ids"))
+RAW_SOURCES = {"factotum.review_mcp": "factotum/review_mcp.py", "factotum.aloud.turns": "factotum/aloud/turns.py"}
 OLD_PASS_COLS = ("id", "day", "started_at", "started_by", "cursor_key", "state", "lap", "looked", "rev", "moved_at", "moved_by",
                  "drivers_json", "ended_at", "end_why")
 OLD_ITEM_COLS = ("pass_id", "key", "pos", "kind", "members_json", "added_at", "arrived_at", "passed_at", "passes", "done_batch_id")
 TASK_COLS = ("id", "status", "last_offered_at", "last_reviewed_at", "snoozed_until", "top_rank")
-ISO_DT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?")
+ISO_DT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})")   # a stamp: seconds and a zone, as db.now_iso writes
 DEVICE_A, DEVICE_B = "Desk", "Phone"
 
 
@@ -140,8 +147,10 @@ class _Counter:
 
 def freeze(mp, day: dict) -> None:
     """Every clock and every token of the script fixed (see the module's docstring), through `mp` (a MonkeyPatch).
-    `day["d"]` is Review's day, read at each call."""
-    for m in _factotum_modules():
+    `day["d"]` is Review's day, read at each call. The frozen modules are loaded first, so their clock is the script's too."""
+    frozen()
+    frozen_raw()
+    for m in _factotum_modules() + [frozen_raw()]:
         if m.__dict__.get("datetime") is _RDT:
             mp.setattr(m, "datetime", FakeDatetime)
         if m.__dict__.get("date") is _RDATE:
@@ -173,6 +182,30 @@ def frozen() -> types.ModuleType:
     return mod
 
 
+def frozen_raw() -> types.ModuleType:
+    """tests/frozen/raw_reads_00c6c5a.py (review_mcp's `_waiting`, `_arrived` and turns' `group_ids` at 00c6c5a), loaded once."""
+    mod = sys.modules.get(FROZEN_RAW_NAME)
+    if mod is not None:
+        return mod
+    spec = importlib.util.spec_from_file_location(FROZEN_RAW_NAME, FROZEN_RAW_PY)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[FROZEN_RAW_NAME] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(FROZEN_RAW_NAME, None)
+        raise
+    return mod
+
+
+def live_raw() -> dict[tuple[str, str], object]:
+    """The live raw reads by (module, name), those that exist (a later stage may have removed one)."""
+    return {(m, n): sys.modules[m].__dict__[n] for m, n in RAW_READS if n in sys.modules[m].__dict__}
+
+
+LIVE_RAW = live_raw()                                # as imported, before any swap
+
+
 def make_old_db(path) -> sqlite3.Connection:
     """A database as 00c6c5a's init_db leaves it: connect + init_db, the walk tables dropped if a later init_db made them,
     the frozen DDL, user_version 2, committed."""
@@ -202,6 +235,23 @@ def pass_tables(conn) -> dict:
     return {"passes": [dict(zip(OLD_PASS_COLS, r)) for r in p], "items": [dict(zip(OLD_ITEM_COLS, r)) for r in i]}
 
 
+MISSING = "<missing>"
+
+
+def pass_row(row: dict | None) -> dict | None:
+    """A pass row a function returned (`live`), as the parity tests compare it: its OLD_PASS_COLS only, each present (a
+    column the row lacks is MISSING, a difference); a column a later table adds beyond them is not compared here."""
+    return None if row is None else {c: row.get(c, MISSING) for c in OLD_PASS_COLS}
+
+
+def item_row(row: dict | None) -> dict | None:
+    """An item row a function returned, under OLD_ITEM_COLS (`walk_id` read as `pass_id`); the same rule as `pass_row`."""
+    if row is None:
+        return None
+    row = dict(row, pass_id=row["walk_id"]) if "pass_id" not in row and "walk_id" in row else row
+    return {c: row.get(c, MISSING) for c in OLD_ITEM_COLS}
+
+
 def _json(s):
     try:
         return json.loads(s) if isinstance(s, str) else s
@@ -213,7 +263,7 @@ def raw_snapshot(conn) -> dict:
     """What the script and the differential compare after every step, before `norm`."""
     out = pass_tables(conn)
     for p in out["passes"]:
-        p["drivers_json"] = _json(p["drivers_json"])
+        p["drivers_json"] = _said_ordered(_json(p["drivers_json"]))
     for i in out["items"]:
         i["members_json"] = _json(i["members_json"])
     out["tray"] = [{"key": r[0], "entry": _json(r[1]), "decides": r[2], "origin": r[3], "device": r[4], "rev": r[5]}
@@ -226,7 +276,30 @@ def raw_snapshot(conn) -> dict:
                           for r in conn.execute("SELECT seq, how, what, front FROM aloud_turns ORDER BY session_id, seq")]
     out["batches"] = [{"id": r[0], "source": r[1], "cause_json": _json(r[2]), "undone_at": r[3]}
                       for r in conn.execute("SELECT id, source, cause_json, undone_at FROM batches ORDER BY id")]
+    out["aloud_read"] = [list(r) for r in conn.execute("SELECT session_id, key FROM aloud_read ORDER BY session_id, key")]
+    out["settings"] = review_settings(conn)
     return out
+
+
+def review_settings(conn) -> dict:
+    """The settings rows Review's own code writes: the connector's and Review aloud's question (its token replaced by a
+    constant: a counter both worlds draw from), the day reviewed, the day's link suggestions (session and offered)."""
+    keys = ("state.review.confirm", S.CONFIRM_KEY, "state.last_review_at", suggestions.SESSION_KEY, suggestions.OFFERED_KEY)
+    out = {}
+    for k, v in conn.execute(f"SELECT key, value_json FROM settings WHERE key IN ({','.join('?' * len(keys))}) ORDER BY key", keys):
+        v = _json(v)
+        if isinstance(v, dict) and "token" in v:
+            v = dict(v, token="<token>" if v["token"] else v["token"])
+        out[k] = v
+    return out
+
+
+def _said_ordered(d):
+    """A pass's drivers record with each driver's `said` as [key, record] pairs: its order is what the newest SAID_KEPT keeps."""
+    if not isinstance(d, dict):
+        return d
+    return {drv: (dict(x, said=[[k, v] for k, v in x["said"].items()]) if isinstance(x, dict) and isinstance(x.get("said"), dict) else x)
+            for drv, x in d.items()}
 
 
 def snapshot(conn) -> dict:
@@ -235,8 +308,9 @@ def snapshot(conn) -> dict:
 
 
 def norm(x) -> object:
-    """Every ISO-8601 date-time in a string (a whole value or a part of one) becomes "<t>"; dicts and lists recursively;
-    nothing else changes (a date with no time stays)."""
+    """Every stamp of when something happened in a string (a whole value or a part of one: an ISO-8601 date-time with seconds
+    and a zone, as `db.now_iso` writes) becomes "<t>"; dicts and lists recursively; nothing else changes (a date, a
+    `YYYY-MM-DDTHH:MM` reminder or a Later with a time stays as written)."""
     if isinstance(x, str):
         return ISO_DT.sub("<t>", x)
     if isinstance(x, dict):
@@ -246,13 +320,22 @@ def norm(x) -> object:
     return x
 
 
+def _defined_in(mod: types.ModuleType) -> dict[int, str]:
+    """{id(object): its name} for every function and class defined in `mod`."""
+    return {id(v): k for k, v in vars(mod).items() if getattr(v, "__module__", None) == mod.__name__}
+
+
 @contextlib.contextmanager
 def as_old(mod):
     """Every caller of Review's pass runs `mod`: `factotum.review_pass` (what `tray`'s `from . import review_pass` reads),
     sys.modules["factotum.review_pass"], and in every loaded `factotum` module each name bound to the real module (api,
-    review_mcp, aloud.session, aloud.turns, aloud.assistant at 00c6c5a) or to a function or class of it (a `from
-    .review_pass import x`), which is pointed at `mod`'s own of that name. Restored on the way out."""
+    review_mcp, aloud.session, aloud.turns, aloud.assistant at 00c6c5a), whatever the name, or to a function or class of it
+    under any name, which is pointed at `mod`'s own of that object's name. With the frozen pass, the three raw reads of the
+    pass tables outside it (`RAW_READS`) are pointed at their frozen copies (`frozen_raw`), wherever a factotum module binds
+    them. Restored exactly on the way out, also when the body raises."""
     real = sys.modules["factotum.review_pass"]
+    own = _defined_in(real)
+    raw = {id(fn): getattr(frozen_raw(), n) for (m, n), fn in live_raw().items()} if mod is frozen() else {}
     mp = pytest.MonkeyPatch()
     try:
         mp.setattr(factotum, "review_pass", mod)
@@ -263,24 +346,67 @@ def as_old(mod):
             for name, val in list(vars(m).items()):
                 if val is real:
                     mp.setattr(m, name, mod)
-                elif getattr(val, "__module__", None) == "factotum.review_pass" and getattr(real, name, None) is val:
-                    mp.setattr(m, name, getattr(mod, name))
+                elif id(val) in own and getattr(real, own[id(val)], None) is val:
+                    mp.setattr(m, name, getattr(mod, own[id(val)]))
+                elif id(val) in raw:
+                    mp.setattr(m, name, raw[id(val)])
         yield mod
     finally:
         mp.undo()
 
 
-def strays(real: types.ModuleType) -> list[str]:
+def strays(real: types.ModuleType, raw: bool = False) -> list[str]:
     """Names in the loaded `factotum` modules, sys.modules and the package still bound to `real` (the pass module as
-    imported) or to a function or class defined in it: what `as_old` must have pointed elsewhere. [] inside a good `as_old`."""
+    imported), whatever the name, or to a function or class defined in it under any name, and with `raw` to a live raw read:
+    what `as_old` must have pointed elsewhere. [] inside a good `as_old`."""
     out = [] if sys.modules.get("factotum.review_pass") is not real else ["sys.modules['factotum.review_pass']"]
+    own = {i for i, k in _defined_in(real).items() if getattr(real, k, None) is not None}
+    lr = {id(fn) for fn in LIVE_RAW.values()} if raw else set()
     for m in _factotum_modules():
         if m is real:
             continue
         for name, val in vars(m).items():
-            if val is real or (getattr(val, "__module__", None) == "factotum.review_pass" and getattr(real, name, None) is val):
+            if val is real or id(val) in own or id(val) in lr:
                 out.append(f"{m.__name__}.{name}")
     return out
+
+
+TRIPPED: list[str] = []
+
+
+@contextlib.contextmanager
+def tripwired(fns):
+    """Every function in `fns` replaced in place (its `__code__`) by one that notes its name in TRIPPED and raises, so a call
+    reaches the tripwire through any name, alias or module; restored on the way out. Functions with a closure are left."""
+    saved = []
+    try:
+        for fn in fns:
+            if not isinstance(fn, types.FunctionType) or fn.__code__.co_freevars:
+                continue
+            q = f"{fn.__module__}.{fn.__qualname__}"
+            src = f"def _t(*a, **k):\n    __import__('review_parity').TRIPPED.append({q!r})\n    raise AssertionError({q!r} + ' was reached under as_old')\n"
+            ns: dict = {}
+            exec(compile(src, f"<tripwire {q}>", "exec"), ns)
+            saved.append((fn, fn.__code__))
+            fn.__code__ = ns["_t"].__code__
+        yield TRIPPED
+    finally:
+        for fn, code in saved:
+            fn.__code__ = code
+
+
+def live_functions() -> list:
+    """What the old world must never reach: every function of the live `factotum.review_pass`, every public function of
+    `factotum.walk` when it exists, and the live raw reads."""
+    rp = review_pass                                 # the live module, as this file imported it
+    out = [v for v in vars(rp).values() if isinstance(v, types.FunctionType) and v.__module__ == rp.__name__]
+    try:
+        walk = importlib.import_module("factotum.walk")
+    except ImportError:
+        walk = None
+    if walk is not None:
+        out += [v for k, v in vars(walk).items() if isinstance(v, types.FunctionType) and v.__module__ == walk.__name__ and not k.startswith("_")]
+    return out + list(LIVE_RAW.values())
 
 
 # --- the world --------------------------------------------------------------------------------------------------------
@@ -437,6 +563,38 @@ class _Run:
         self.steps.append({"n": len(self.steps) + 1, "call": call, "args": norm(args), "status": status, "answer": norm(answer),
                            "tables": self._tables()})
         return status, answer
+
+    def clock_to(self, t) -> None:
+        """The next step happens at `t` (time passes; never backwards)."""
+        extra = (t - CLOCK_START).total_seconds() - STEP_S * (len(self.steps) + 1)
+        if extra < CLOCK.extra:
+            raise ScriptError(f"the clock cannot go back to {t}")
+        CLOCK.extra = extra
+
+    def raw_drivers(self) -> dict:
+        """The live pass's drivers record as stored (no norm)."""
+        c = self.conn()
+        try:
+            live = [p for p in pass_tables(c)["passes"] if p["ended_at"] is None]
+            return _json(live[-1]["drivers_json"]) or {} if live else {}
+        finally:
+            c.close()
+
+    def raw_said(self, driver: str) -> dict:
+        return (self.raw_drivers().get(driver) or {}).get("said") or {}
+
+    def raw_items(self) -> dict:
+        """The live pass's items by key, as stored."""
+        c = self.conn()
+        try:
+            t = pass_tables(c)
+            pid = [p["id"] for p in t["passes"] if p["ended_at"] is None][-1]
+            return {i["key"]: i for i in t["items"] if i["pass_id"] == pid}
+        finally:
+            c.close()
+
+    def view_state(self, key: str):
+        return next((x["state"] for x in (self.view() or {}).get("list") or [] if x["key"] == key), None)
 
     def want(self, ok: bool, *labels: str, why: str = "") -> None:
         if not ok:
@@ -817,24 +975,44 @@ def _run_script(r: _Run) -> None:
     s, a = r.decide(k, "keep")                                          # the screen decides meanwhile
     s, a = r.tool("connector", "review_status")
     r.want(s == "ok" and a.get("elsewhere"), "elsewhere")
+
+    # a decision on an item this driver did not read out is read back and asked first: one the screen brought in front
+    # (it arrived, only the page saw it), and one this driver has a record of reading but which never came in front
+    said, items = r.raw_said("connector"), r.raw_items()
+    fresh = [k for k, i in sorted(items.items(), key=lambda x: (x[1]["pos"], x[0])) if k.startswith("t:") and not i["arrived_at"]
+             and k not in said and r.view_state(k) in ("waiting", "passed")]
+    y, z = fresh[0], fresh[1]
+    s, a = r.move("goto", key=y)                                       # the screen brings it in front
+    came = bool(r.raw_items()[y]["arrived_at"]) and y not in r.raw_said("connector")
+    s, a = r.tool("connector", "review_decide", {"ref": y, "decision": "keep"})
+    r.want(s == "ok" and a["status"] == "confirm" and came, "arrived_not_read")
+    def read_out_z(c):
+        rp = factotum.review_pass
+        rp.seen(c, rp.live(c)["id"], "connector", said=review_mcp._said_recs(rp.entry(c, r.cfg, r.day["d"], z)))
+    r.py("connector reads out an item that never came in front", r.on(read_out_z), {"key": z})
+    read = z in r.raw_said("connector") and not r.raw_items()[z]["arrived_at"]
+    s, a = r.tool("connector", "review_decide", {"ref": z, "decision": "keep"})
+    r.want(s == "ok" and a["status"] == "confirm" and read, "read_not_arrived")
     s, a = r.tool("connector", "review_apply")
     r.want(s == "ok" and a["status"] == "confirm", "tool_review_apply_ask")
     s, a = r.tool("connector", "review_apply", {"confirm": a["confirm"]})
     r.want(s == "ok" and a["status"] == "applied", "tool_review_apply")
     s, a = r.http("GET", "/api/review/pass/now")
     r.want(s == 200 and a["speaking"] == "connector" and a["speaking_at"] and a["last_apply"]["by"] == "connector", "speaking")
-    CLOCK.wait(300)
-    s, a = r.http("GET", "/api/review/pass/now")
-    r.want(s == 200 and a["speaking"] == "connector", "speaking")
-    CLOCK.wait(400)
-    s, a = r.http("GET", "/api/review/pass/now")
-    r.want(s == 200 and a["speaking"] is None and a["speaking_at"] is None, "speaking_lapsed")
+    looked = _RDT.fromisoformat(r.raw_drivers()["connector"]["at"])        # the connector's last look; the window is the frozen pass's
+    window = frozen().SPEAKING_S
+    for after, speaking in ((300, True), (window - 1, True), (window + 1, False), (1000, False)):
+        r.clock_to(looked + timedelta(seconds=after))
+        s, a = r.http("GET", "/api/review/pass/now")
+        r.want(s == 200 and (a["speaking"] == "connector") is speaking and bool(a["speaking_at"]) is speaking,
+               "speaking" if speaking else "speaking_lapsed")
 
     # the review tools: the skill
     r.ctx["skill"] = M.Context(connect(r.path), r.cfg, writer=lambda: connect(r.path), apply_writes=True, source="skill", today=D)
     s, a = r.tool("skill", "review_start")
-    r.want(s == "ok" and a.get("checkpoint"), "driver_skill")
-    s, a = r.tool("skill", "review_next", {"move": "continue"})
+    r.want(s == "ok" and a["resumed"], "driver_skill")
+    if a.get("checkpoint"):
+        s, a = r.tool("skill", "review_next", {"move": "continue"})
     ref = a["item"]["ref"]
     s, a = r.tool("skill", "review_decide", {"ref": ref, "decision": "keep"})
     r.want(s == "ok" and a["status"] == "staged", "driver_skill")
@@ -877,7 +1055,46 @@ def _run_script(r: _Run) -> None:
     s, a = r.http("GET", "/api/review/pass/now")
     s, a = r.http("GET", "/api/review/pass")
 
+    # Review aloud's assistant decides a member of the group in front (the server's front check reads the group's members)
+    r.want(st(a) == "checkpoint" and cur(a).startswith("g:"), "checkpoint")
+    s, a = r.move("continue")
+    g = cur(a)
+    member = next(m["key"] for m in a["pass"]["current"]["item"]["members"] if m["state"] in ("waiting", "passed"))
+    r.said(g)
+    def claude_turn():
+        seq, presses, front = r.open_turn()
+        c = r.conn()
+        try:
+            DB.begin_write(c)
+            S.open_claude(c, r.sid, seq, presses, front)
+            c.execute("UPDATE aloud_sessions SET claude_nonce = 'parity-nonce' WHERE id = ?", (r.sid,))
+            c.commit()
+        finally:
+            c.close()
+        return {"seq": seq, "front": front}
+    s, t = r.py("a sentence handed to Claude", claude_turn)
+    r.ctx["assistant"] = M.aloud_context(connect(r.path), r.cfg, r.sid, db=str(r.path), run_dir=Path(r.path).parent / "aloud-run", nonce="parity-nonce")
+    s, a = r.tool("assistant", "review_decide", {"ref": member, "decision": "keep"})
+    r.want(s == "ok" and a["status"] == "staged" and t["front"] == g, "member_in_front")
+    s, a = r.tool("assistant", "review_decide", {"ref": "t:999", "decision": "keep"})
+    r.want(s == "error", "member_in_front")
+    def close_turn():
+        c = r.conn()
+        try:
+            DB.begin_write(c)
+            S.close_claude(c, r.sid, t["seq"])
+            c.commit()
+        finally:
+            c.close()
+    r.py("the Claude turn ends", close_turn)
+
     # at a checkpoint, everything decided elsewhere: the checkpoint reads as the end
+    for _ in range(8):
+        v = r.view()
+        if v is None or v["state"] != "item":
+            break
+        r.move("next")
+    s, a = r.http("GET", "/api/review/pass")
     r.want(st(a) == "checkpoint", "checkpoint")
     for x in a["pass"]["list"]:
         if x["state"] in ("waiting", "passed"):
@@ -893,7 +1110,11 @@ def _run_script(r: _Run) -> None:
         rp.seen(c, rp.live(c)["id"], "connector", said=many)
     s, a = r.py("seen with more than a driver keeps", r.on(seen_many), {"driver": "connector", "said": len(many)})
     kept = r.steps[-1]["tables"]["passes"][-1]["drivers_json"]["connector"]["said"]
-    r.want(s == "ok" and list(kept) == list(many)[1:], "said_kept")
+    r.want(s == "ok" and [k for k, _ in kept] == list(many)[1:], "said_kept")
+
+
+def _no_migration(*a, **k) -> None:
+    """In place of init_db and migrate on an old database (golden_script's `old`)."""
 
 
 def golden_script(tmp_path, cfg, monkeypatch, *, old: bool = False) -> tuple[list[dict], set[str]]:
@@ -907,7 +1128,10 @@ def golden_script(tmp_path, cfg, monkeypatch, *, old: bool = False) -> tuple[lis
         if old:
             make_old_db(path).close()
             stack.enter_context(as_old(frozen()))
-            monkeypatch.setattr(api, "init_db", lambda c: None)
+            for m in _factotum_modules():                # no init_db or migrate anywhere on the path may touch the old tables
+                for name, val in list(vars(m).items()):
+                    if val is DB.init_db or val is DB.migrate:
+                        monkeypatch.setattr(m, name, _no_migration)
         c = connect(path)
         if not old:
             init_db(c)
@@ -1060,8 +1284,8 @@ class _World:
                 keys += [x["key"] for x in r.get("members") or []]
             row = m.live(c)
             out = {"view": v, "now": m.now(c), "now_more": m.now_more(c), "entries": {k: m.entry(c, cfg, t, k) for k in keys},
-                   "said_by": {d: m.said_by(row, d) for d in DRIVERS} if row else None, "front_seen": T.front_seen(c, cfg, t),
-                   "live": row}
+                   "said_by": {d: list(m.said_by(row, d).items()) for d in DRIVERS} if row else None, "front_seen": T.front_seen(c, cfg, t),
+                   "live": pass_row(row)}
         c.rollback()
         return out
 
@@ -1114,6 +1338,21 @@ class _Draw:
             return {"op": "seq", "what": what, "ops": [{"op": "arrive", "what": "suggest"}, {"op": "begin", "fresh": False, "by": by}]}
         return {"op": "begin", "fresh": False, "by": by}
 
+    def race_inner(self, reads: dict, by: str) -> dict:
+        """The write a race is run on: Next or Back from the item in front, Keep or the suggested answer on it, or a regroup."""
+        rng, v = self.rng, reads["view"]
+        cur = (v or {}).get("cursor_key")
+        what = rng.choice(["next", "back", "keep", "rec", "regroup"])
+        if what in ("next", "back"):
+            return {"op": "move", "to": what, "by": by, "pass": "live", "from": cur}
+        if what == "regroup":
+            gs = [r["key"] for r in (v or {}).get("list") or [] if r["key"].startswith("g:")] or ["g:rec:of_aaa"]
+            return {"op": "regroup", "key": rng.choice(gs), "how": rng.choice(["take_out", "one_by_one"]), "by": by}
+        key = cur or "t:1"
+        args = _shown_rec(v, reads["entries"], key) if what == "rec" else {}
+        opt = what if not key.startswith("g:") else ("rec" if what == "rec" else "keep_all")
+        return {"op": "decide", "key": key, "option": opt, "args": args, "note": None, "origin": "page", "by": by}
+
     def keys(self, reads) -> list[str]:
         return list(reads["entries"]) + ["t:999", "s:999", "g:rec:nothing"]
 
@@ -1124,7 +1363,7 @@ class _Draw:
         cur = (v or {}).get("cursor_key")
         keys = self.keys(reads)
         kinds = ["begin"] * 2 + ["move"] * 8 + ["decide"] * 10 + ["regroup"] * 2 + ["arrive"] * 2 + ["gone"] + ["apply"] * 2 + ["undo"] \
-            + ["seen"] * 2 + ["day"] + ["after_apply"] + ["settle"] * 2 + ["wait"] + ["seq"] * 4
+            + ["seen"] * 2 + ["day"] + ["after_apply"] + ["settle"] * 2 + ["wait"] + ["seq"] * 4 + ["race"] * 2
         kind = rng.choice(kinds)
         if self.first or (v is None and rng.random() < 0.7):        # mostly a pass to work on: begin first, and again when none is live
             kind, self.first = "begin", False
@@ -1202,6 +1441,8 @@ class _Draw:
             return {"op": "wait", "s": rng.choice([30, 300, 700])}
         if kind == "seq":                                              # a few calls the owner makes in a row, which single draws rarely meet
             return self.seq(reads, by)
+        if kind == "race":                                             # a write that loses its compare-and-set to another device
+            return {"op": "race", "inner": self.race_inner(reads, by)}
         if kind == "settle":                                           # every undecided item decided in one go, then an Apply
             return {"op": "settle", "by": by, "apply": rng.random() < 0.7}
         if kind == "after_apply":
@@ -1209,14 +1450,81 @@ class _Draw:
         return {"op": "day", "d": rng.choice([(D + timedelta(days=1)).isoformat(), D.isoformat(), D.isoformat()])}
 
 
-def _apply_op(w: _World, op: dict):
-    """One drawn operation on one world: (status, value)."""
-    m, c, cfg = w.mod, w.conn, w.cfg
+class LoseRace:
+    """The connection a write is handed, losing its compare-and-set: right after the first statement inside the write that
+    reads the pass table of its world (`review_passes`, or `walks`; its rows are fetched first), another writer's bump
+    (`UPDATE <table> SET rev = rev + 1 WHERE id = <the live pass>`) runs on the same connection, so the write's own
+    `… AND rev = ?` matches nothing. Everything else is the connection's own. Names no function of any engine."""
+
+    def __init__(self, conn, table: str, pass_id: int):
+        object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_table", re.compile(rf"\b{table}\b"))
+        object.__setattr__(self, "_bump", (f"UPDATE {table} SET rev = rev + 1 WHERE id = ?", (pass_id,)))
+        object.__setattr__(self, "bumped", False)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._conn, name, value)
+
+    def __enter__(self):
+        return self._conn.__enter__()
+
+    def __exit__(self, *a):
+        return self._conn.__exit__(*a)
+
+    def execute(self, sql, params=()):
+        cur = self._conn.execute(sql, params)
+        if not self.bumped and self._conn.in_transaction and re.match(r"\s*(SELECT|WITH)\b", sql, re.I) and self._table.search(sql):
+            got = cur.fetchall()
+            self._conn.execute(*self._bump)
+            object.__setattr__(self, "bumped", True)
+            return _Fetched(got, cur)
+        return cur
+
+
+class _Fetched:
+    """A cursor whose rows were fetched already."""
+
+    def __init__(self, got, cur):
+        self._rows, self.description, self.rowcount, self.lastrowid = list(got), cur.description, cur.rowcount, cur.lastrowid
+
+    def fetchall(self):
+        out, self._rows = self._rows, []
+        return out
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchmany(self, size=1):
+        out, self._rows = self._rows[:size], self._rows[size:]
+        return out
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+    def close(self):
+        self._rows = []
+
+
+def _apply_op(w: _World, op: dict, conn=None):
+    """One drawn operation on one world: (status, value). `conn`: the connection the write is handed (a race's)."""
+    m, c, cfg = w.mod, conn if conn is not None else w.conn, w.cfg
     def pid():
         return (m.live(c) or {}).get("id", 1) if op.get("pass") == "live" else op.get("pass")
     k = op["op"]
     if k == "seq":
         return "seq", [_apply_op(w, x) for x in op["ops"]]
+    if k == "race":                                                    # another writer bumps the pass inside this write
+        with w.on():
+            live = (m.live(w.conn) or {}).get("id")
+        w.conn.rollback()
+        if live is None:
+            return "race", [False, _apply_op(w, op["inner"])]
+        proxy = LoseRace(w.conn, "review_passes" if _has(w.conn, "review_passes") else "walks", live)
+        out = _apply_op(w, op["inner"], conn=proxy)
+        return "race", [proxy.bumped, out]
     if op.get("key") == "@front":
         with w.on():
             op = dict(op, key=(m.view(c, cfg, w.today) or {}).get("cursor_key") or "t:1")
@@ -1328,8 +1636,8 @@ def diff_run(seed: int, cfg, tmp_path, steps: int = 30) -> list[str]:
 
 @contextlib.contextmanager
 def parity_worlds(cfg, tmp_path, seed: int):
-    """(old world, new world, run): the two worlds of `diff_run` on the frozen clock, and `run(i)`, which draws operation `i`
-    from the old world's reads, applies it to both and answers (op, [old state, new state])."""
+    """(old world, new world, run): the two worlds of `diff_run` on the frozen clock, and `run(i, op=None)`, which draws
+    operation `i` from the old world's reads (or takes `op`), applies it to both and answers (op, [old state, new state])."""
     pcfg = parity_cfg(cfg)
     day = {"d": D}
     base = Path(tmp_path) / f"diff-{seed}"
@@ -1341,8 +1649,8 @@ def parity_worlds(cfg, tmp_path, seed: int):
         draw = _Draw(random.Random(seed), old.ids)
         last = {"reads": old.reads()}
 
-        def run(i: int):
-            op = draw(last["reads"])
+        def run(i: int, op: dict | None = None):
+            op = draw(last["reads"]) if op is None else op
             if op["op"] == "wait":
                 CLOCK.wait(op["s"])
             CLOCK.step(i + 1)
