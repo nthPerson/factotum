@@ -41,6 +41,7 @@ const afterPress = (k, f) => {{ presses.push(k); const w = inPress; inPress = tr
 const placeReviewBar = () => {{}}, typingNow = () => false, trayBar = () => {{}}, deviceLabel = () => 'test', toast = m => {{ toasts.push(m); }};
 let rp = {{ back: null, inflight: 0, view: null }}; const passAnswer = (p, counted) => {{ if (counted) rp.inflight = Math.max(0, rp.inflight - 1); }};      // drawing the pass (spoken Review 2a) is not this test's
 const movedWhere = b => 'elsewhere';
+const listsAsk = () => {{}};      // the screen's lists, asked again after each acknowledgement (tests/test_screen_page.py)
 const persistStaged = () => syncTray(), sgCard = () => null, sgDraft = () => ({{ name: '' }}), cut60 = s => String(s).slice(0, 60);
 // The fake server: a tray it changes by the ops it is sent, answering once `held` lets the first held call through.
 // /api/tray/ops: the ops; /api/review/decide: `decideRows` (key, entry, decides), or `decideFail` thrown;

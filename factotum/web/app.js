@@ -503,7 +503,7 @@
   let pending = [];           // batches a skill staged (/api/proposals): Apply or Dismiss, above every tab
   async function load() {
     const was = sumBusy();
-    data = await api('/api/tasks?status=open');
+    takeData(await api('/api/tasks?status=open'));
     find.cache.clear(); if (find.done) find.done.clear(); find.found = null;      // a search answered before this load may be out of date
     srch.stale = true;      // the Search tab asks again when it is next drawn
     detailGen++; detailCache.forEach(d => { d.stale = true; });      // an opened task keeps what it shows until its new answer arrives
@@ -622,7 +622,7 @@
       try {
         // The lists are redrawn; a tab with something being typed or decided (Settings, Chat, Review) only gets fresh data and the rail.
         if (['today', 'timeline', 'projects', 'log'].includes(ui.tab)) await load();
-        else { data = await api('/api/tasks?status=open'); renderRail(); wireRail(); }
+        else { takeData(await api('/api/tasks?status=open')); renderRail(); wireRail(); }
       } catch (_) { swapSummary(); }
       watchSummary();
       return;
@@ -777,6 +777,7 @@
     const o = how || {};
     if (!t || typeof t !== 'object' || typeof t.rev !== 'number' || t.same || !Array.isArray(t.entries)) return;
     if (t.rev < tray.rev && !o.force) return;
+    const before = tray.rev;
     // What this page still has to send: its tray against the base the server holds once `sent` landed, so a change taken
     // back (or made again) while its send was in flight is a change too (review 2026-11-19).
     const assumed = new Map(tray.base);
@@ -790,6 +791,8 @@
     trayLay(pending);
     for (const [k, e] of locals) if (!staged.has(k)) staged.set(k, e);
     trayCache();
+    // A new revision may move rows between Today's and Timeline's groups (a staged date, Later, Long-term or link): the server says where.
+    if (nt.rev !== before) listsAsk();
     if (!o.quiet) trayRedraw(was, wasMeta);
   }
   function trayRedraw(was, wasMeta) {
@@ -1558,8 +1561,6 @@
   // One remembered choice for Today and Timeline. Without links the bar is not drawn and the choice reads as All.
   function setLinkView(v) { linkView = v; try { localStorage.setItem('factotum.linkview', v); } catch (_) {} }
   const effectiveLinkView = () => hasLinks() ? linkView : 'all';
-  // Ready now hides a waiting task, never a hard-dated one (design §7.4): that one stays, dimmed.
-  const readyRow = x => !isWaiting(x) || !!(x.hard && x.due);
   const dayMon = iso => iso ? new Date(String(iso).slice(0, 10) + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
   // What belongs together: a goal with its steps, a chain of waiting tasks from its first task, a suspected twin.
   // A task may sit in more than one group.
@@ -1622,52 +1623,10 @@
     if (!hasLinks()) return '';
     const open = openOnes(), lv = linkView;
     const linked = new Set(); linkedGroups().forEach(g => g.rows.forEach(x => linked.add(x.id)));
-    const views = [['all', 'All', open.length], ['linked', 'Linked', linked.size], ['ready', 'Ready now', open.filter(readyRow).length]];
+    // Ready now hides a waiting task, never a hard-dated one (design §7.4): the server's count, less what the tray closes.
+    const views = [['all', 'All', open.length], ['linked', 'Linked', linked.size], ['ready', 'Ready now', ((data.lists || LISTS_NONE).ready || []).filter(openNow).length]];
     return `<div class="linkbar"><div class="seg" role="tablist" aria-label="Show">${views.map(([k, l, n]) => `<button role="tab" data-linkview="${k}" aria-selected="${lv === k}">${l}<span class="n">${n}</span></button>`).join('')}</div>
       <span class="lhint">${lv === 'linked' ? 'Tasks that belong together, shown together.' : 'A badge names the linked task. Click it to jump there.'}</span></div>`;
-  }
-
-  // ---------- links (stage 4b): Today's order ----------
-  // Within one group, a waiting task is drawn under the first task it waits on that the group holds, chains
-  // included (depth first, roots in their current order). A loop in old data draws each row once.
-  function nestWaiting(rows) {
-    const ids = new Set(rows.map(x => x.id)), parent = new Map(), kids = new Map();
-    for (const w of rows) {
-      const p = ((w.rel && w.rel.waits_on_open) || []).find(id => id !== w.id && ids.has(id));
-      if (p == null) continue;
-      parent.set(w.id, p);
-      if (!kids.has(p)) kids.set(p, []);
-      kids.get(p).push(w);
-    }
-    if (!parent.size) return rows;
-    const out = [], seen = new Set();
-    const walk = (x, child) => {
-      if (seen.has(x.id)) return;
-      seen.add(x.id); out.push(child ? under(x) : x);
-      for (const k of kids.get(x.id) || []) walk(k, true);
-    };
-    rows.filter(x => !parent.has(x.id)).forEach(x => walk(x, false));
-    rows.forEach(x => walk(x, false));      // rows of a loop, which no root reaches
-    return out;
-  }
-  // Today's groups in link order. A task that frees a hard-dated task in an earlier group is drawn in that
-  // group, just before it (never pushed to a later one); then each group nests its waiting tasks. `open` is
-  // todayGroups' own list, so a snoozed or filtered-out task is never pulled in. A hard-dated waiting task
-  // never leaves its group. The rows given are never changed: an indented row is a copy.
-  function arrangeToday(groups, open) {
-    const gs = groups.map(g => Object.assign({}, g, { rows: g.rows.slice() }));
-    const holds = (g, id) => g.rows.some(y => y.id === id);
-    for (const x of open) {
-      const r = x.rel;
-      if (!r || !r.needed_by || r.needed_by_id == null || !['frees', 'chain'].includes(r.needed_by_via)) continue;
-      if (isWaiting(x) && x.hard && x.due) continue;
-      const H = r.needed_by_id, h = gs.findIndex(g => holds(g, H));
-      if (h < 0 || gs.slice(0, h + 1).some(g => holds(g, x.id))) continue;
-      gs.slice(h + 1).forEach(g => { g.rows = g.rows.filter(y => y.id !== x.id); });
-      gs[h].rows.splice(gs[h].rows.findIndex(y => y.id === H), 0, x);
-    }
-    gs.forEach(g => { g.rows = nestWaiting(g.rows); });
-    return gs;
   }
 
   // ---------- the opened task (stage 4b): linked tasks, provenance, History ----------
@@ -2200,7 +2159,61 @@
     const trayEl = document.getElementById('tray');
     pb.style.bottom = trayEl.classList.contains('on') ? trayEl.offsetHeight + 'px' : '';
   }
-  const dueDays = x => x.due ? fmtDue(x.due).days : null;
+  // ---------- Today's and Timeline's groups: the server's lists (stage 0 of the assistant) ----------
+  // The groups are Python's (views.screen_lists): GET /api/tasks carries them as `lists`, and GET /api/lists is asked again after
+  // every tray acknowledgement (trayAnswer), since a staged date, Later, Long-term or link moves rows between groups; an answer
+  // older than the lists held is dropped. Each id is drawn as this page's overlay shows it (view): its chip changes at the tap, a
+  // row closed in the tray leaves at once (openNow), and a moved row changes group when the answer for that revision arrives.
+  // An id this page does not hold yet is skipped (the next load brings it); a held row the lists do not name is not drawn (the
+  // server read it closed). A row drawn under one that is not drawn is drawn flat. Without lists (a server older than this page)
+  // every open row is drawn in one plain group, in GET /api/tasks' order, and the server is asked once more.
+  const LISTS_NONE = { rev: -1, today: { all: [], ready: [], later_only: { all: [], ready: [] } }, timeline: { all: [], ready: [] }, top: [], ready: [] };
+  const openNow = id => { const t = byId(id); return !!t && view(t).status === 'open'; };
+  let listsReq = null, listsAgain = false, listsNoted = false;
+  // GET /api/tasks answered (a load, the end of a Refresh): its tasks and lists. Lists of an older tray revision than the ones held
+  // give way to those (a staged row does not jump back) and the server is asked again; so are lists older than the tray, or none.
+  function takeData(d) {
+    const held = data && data.lists;
+    data = d;
+    if (held && d.lists && typeof d.lists.rev === 'number' && d.lists.rev < held.rev) { data.lists = held; listsAsk(); }
+    else if (!data.lists || data.lists.rev < tray.rev) listsAsk();
+  }
+  // The one GET /api/lists in flight; a call while it runs asks once more after it. Drawn after the press in progress, on Today or
+  // Timeline only, and not while something is typed (the next render draws them).
+  function listsAsk() {
+    if (listsReq) { listsAgain = true; return listsReq; }
+    listsReq = api('/api/lists').then(l => {
+      if (!l || typeof l !== 'object' || typeof l.rev !== 'number' || !l.today || !l.timeline) return;
+      if (l.rev < (data.lists || LISTS_NONE).rev) return;
+      data.lists = l;
+      if ((ui.tab === 'today' || ui.tab === 'timeline') && ui.page === null && !typingNow()) afterPress('lists', render);
+    }).catch(e => {
+      if (data.lists || listsNoted || (e && e.message === 'signed out')) return;
+      listsNoted = true;
+      console.warn('Today and Timeline are drawn ungrouped: the server sent no lists (' + (e && e.message) + ').');
+    }).finally(() => {
+      listsReq = null;
+      if (listsAgain) { listsAgain = false; listsAsk(); }
+    });
+    return listsReq;
+  }
+  // One part's groups ('today' | 'timeline') for one filter ('all' | 'ready'): {key, title, cls, rows, tag}.
+  function listsGroups(part, lv) {
+    if (!data.lists) return [{ key: part + ':open', title: 'Open tasks', cls: '', rows: openOnes() }];
+    return (((data.lists[part] || {})[lv]) || []).map(g => {
+      const nested = new Set(g.under || []), rows = [];
+      let above = false;
+      for (const id of g.ids || []) {
+        const t = byId(id), v = t && view(t);
+        const drawn = !!v && v.status === 'open';
+        if (drawn) rows.push(nested.has(id) && above ? under(v) : v);
+        above = drawn;
+      }
+      const tag = g.key !== 'timeline:recent' ? undefined
+        : x => `<span class="chip" title="Created ${esc(x.created_at || '')}">added ${x.created_at ? new Date(x.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '?'}</span>`;
+      return { key: g.key, title: g.title, cls: g.cls, rows, tag };
+    });
+  }
   // Shown wherever a list of open tasks would be, when there are none: how to add a first task (stage 6).
   function noTasksHtml() {
     // A phone's sheet reads no shorthand: it has taps for the date, project, effort and a link, and its Enter only
@@ -2209,17 +2222,9 @@
       : 'Press <kbd>n</kbd> or <b>New task</b> and type one line, for example <code>Email the lab the dataset fri ~S</code>, then Enter.';
     return `<div class="empty"><b>No open tasks yet.</b> ${how} Or write a sentence in the box above and Claude files it for you. Tasks also arrive from the inputs you switch on in Settings and from suggestions in Review. Coming from a Notion tasks database? See docs/SETUP.md §5.</div>`;
   }
-  function todayGroups(lv, withLater) {
-    const ready = (lv || effectiveLinkView()) === 'ready';
-    const o = openOnes().filter(x => (withLater || !(x.snoozed_until && x.snoozed_until > data.today)) && (!ready || readyRow(x)));   // Later = hidden until its date
-    const by = f => o.filter(f);
-    const today = by(x => dueDays(x) === 0), tomorrow = by(x => dueDays(x) === 1);
-    return { open: o, groups: arrangeToday([
-      { key: 'today:overdue', title: 'Overdue · hard deadlines', cls: 'crit', rows: by(x => x.hard && dueDays(x) !== null && dueDays(x) < 0) },
-      { key: 'today:today', title: 'Due today', cls: 'warn', rows: today },
-      { key: 'today:tomorrow', title: 'Due tomorrow', rows: tomorrow },
-      { key: 'today:starting', title: 'Starting soon · reminders set', rows: by(x => (x.reminders || []).some(r => daysTo(r.fire_at.slice(0, 10)) <= 1) && !today.includes(x) && !tomorrow.includes(x)) },
-      { key: 'today:week', title: 'Rest of the week', rows: by(x => dueDays(x) > 1 && dueDays(x) <= 7) }], o) };
+  // Today's groups for the filter shown, or for `lv`; Later rows are not in them (they wait on Timeline).
+  function todayGroups(lv) {
+    return { groups: listsGroups('today', (lv || effectiveLinkView()) === 'ready' ? 'ready' : 'all') };
   }
   function renderToday() {
     const { groups } = todayGroups();      // snoozed rows are not in these groups but are open: Timeline lists them
@@ -2230,29 +2235,18 @@
   }
   // Today with no rows. Under Ready now the waiting tasks it hides may be due this week: say so, not "nothing is due".
   function todayEmptyHtml() {
-    const hidden = effectiveLinkView() !== 'ready' ? 0 : new Set(todayGroups('all').groups.flatMap(g => g.rows.map(x => x.id))).size;
+    const ready = effectiveLinkView() === 'ready';
+    const hidden = !ready ? 0 : new Set(todayGroups('all').groups.flatMap(g => g.rows.map(x => x.id))).size;
     // Rows Today would show but for Later: "nothing is due" would not be true
-    const later = hidden ? 0 : new Set(todayGroups(null, true).groups.flatMap(g => g.rows.map(x => x.id))).size;
-    if (!hidden && later) return `<div class="empty">Nothing is due today or this week except ${later === 1 ? 'one task' : later + ' tasks'} you set for later. Every open task is on Timeline.</div>`;
+    const later = hidden ? 0 : (((data.lists || LISTS_NONE).today || {}).later_only || {})[ready ? 'ready' : 'all'] || [];
+    const n = hidden ? 0 : later.filter(openNow).length;
+    if (!hidden && n) return `<div class="empty">Nothing is due today or this week except ${n === 1 ? 'one task' : n + ' tasks'} you set for later. Every open task is on Timeline.</div>`;
     if (!hidden) return '<div class="empty">Nothing is due today or this week. Every open task is on Timeline.</div>';
     return `<div class="empty">Nothing here is ready now: ${hidden === 1 ? 'the one task' : `all ${hidden} tasks`} due today or this week ${hidden === 1 ? 'waits' : 'wait'} on another task. <b>All</b> shows ${hidden === 1 ? 'it' : 'them'}.</div>`;
   }
-  const RECENT_CAP = 30;
+  // Timeline's groups for the filter shown; "Recently added" carries each row's day as a chip (`tag`).
   function timelineGroups() {
-    const ready = effectiveLinkView() === 'ready';
-    const o = openOnes().filter(x => !ready || readyRow(x)), dd = dueDays;
-    const sortDue = (a, b) => (a.due || '').localeCompare(b.due || '');
-    return [
-      { key: 'timeline:overdue', title: 'Overdue', cls: 'crit', rows: o.filter(x => dd(x) !== null && dd(x) < 0).sort(sortDue) },
-      { key: 'timeline:today', title: 'Today', cls: 'warn', rows: o.filter(x => dd(x) === 0) },
-      { key: 'timeline:week', title: 'This week', rows: o.filter(x => dd(x) > 0 && dd(x) <= 7).sort(sortDue) },
-      { key: 'timeline:nextweek', title: 'Next week', rows: o.filter(x => dd(x) > 7 && dd(x) <= 14).sort(sortDue) },
-      { key: 'timeline:later', title: 'Later', rows: o.filter(x => dd(x) > 14).sort(sortDue) },
-      { key: 'timeline:longterm', title: 'Undated · long-term', rows: o.filter(x => dd(x) === null && x.longterm_effective) },
-      { key: 'timeline:backlog', title: 'Undated · backlog', rows: o.filter(x => dd(x) === null && !x.longterm_effective).sort((a, b) => (b.score || 0) - (a.score || 0)) },
-      // Newest first, by creation date: the place to look for what a recording or sweep just added.
-      { key: 'timeline:recent', title: 'Recently added · newest first', rows: o.slice().sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')).slice(0, RECENT_CAP),
-        tag: x => `<span class="chip" title="Created ${esc(x.created_at || '')}">added ${x.created_at ? new Date(x.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '?'}</span>` }];
+    return listsGroups('timeline', effectiveLinkView() === 'ready' ? 'ready' : 'all');
   }
   function renderTimeline() {
     if (!openOnes().length) return composer() + todayPlaceHtml() + noTasksHtml();
