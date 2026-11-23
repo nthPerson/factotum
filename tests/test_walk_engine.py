@@ -512,7 +512,6 @@ def test_n09_after_apply_on_another_days_pass_does_not_end_it(conn, cfg):
 
 # --- the writes: the lock, no commit, compare-and-set ------------------------------------------------------------------
 
-TEST_WORDS.update(no_keys="a test walk needs keys", too_many="at most {max} in a test walk", dup_keys="a key twice in a test walk")
 
 
 class _Log:
@@ -750,13 +749,15 @@ def test_more_than_max_items_or_none_is_refused(conn, cfg, test_kind):
     mk(conn, 1)
     conn.commit()
     before = R.raw_snapshot(conn)
-    with pytest.raises(walk.Refused, match=f"^at most {walk.MAX_ITEMS} in a test walk$"):
-        walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=[f"t:{i}" for i in range(walk.MAX_ITEMS + 1)])
-    for keys in ([], None):
-        with pytest.raises(walk.Refused, match="^a test walk needs keys$"):
-            walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=keys)
-    with pytest.raises(walk.Refused, match="^a key twice in a test walk$"):           # refused, not the first kept
-        walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=["t:1", "t:2", "t:1"])
+    def caller_bug(**kw):                                             # a developer's ValueError, never Refused (a person's sentence)
+        with pytest.raises(ValueError) as e:
+            walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, **kw)
+        assert type(e.value) is ValueError, e.value
+        return str(e.value)
+    assert str(walk.MAX_ITEMS) in caller_bug(keys=[f"t:{i}" for i in range(walk.MAX_ITEMS + 1)])
+    caller_bug(keys=[])
+    caller_bug(keys=None)
+    assert "twice" in caller_bug(keys=["t:1", "t:2", "t:1"])                  # refused, not the first kept
     assert not conn.in_transaction and R.raw_snapshot(conn) == before
     assert conn.execute("SELECT COUNT(*) FROM walks").fetchone()[0] == 0
     row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=7, keys=[f"t:{i}" for i in range(1, walk.MAX_ITEMS + 1)])
@@ -879,8 +880,9 @@ def test_every_sentence_a_walk_raises_is_its_kinds(conn, cfg, test_kind):
     with pytest.raises(walk.Refused, match="^not in this test walk$"):
         walk.move(conn, cfg, D, wid, "goto", key="t:404", by="aloud", kind="test_list")
     conn.rollback()
-    with pytest.raises(walk.Refused, match="^no groups here$"):
+    with pytest.raises(ValueError) as e:                              # a kind without groups: a caller's bug, no person's words
         walk.regroup(conn, cfg, D, wid, "g:x", "take_out", by="aloud", kind="test_list")
+    assert type(e.value) is ValueError and "no groups" in str(e.value)
     conn.rollback()
     with pytest.raises(walk.Refused, match="^unknown driver 'connector'$"):
         walk.seen(conn, wid, "connector", kind="test_list")
@@ -1192,3 +1194,312 @@ def test_an_ended_walk_stays_as_it_ended(conn, cfg, test_kind):
     walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=2, keys=["t:40"])          # its session's next walk
     conn.commit()
     assert tuple(conn.execute("SELECT ended_at, end_why, rev FROM walks WHERE id = ?", (row["id"],)).fetchone()) == was
+
+
+# === Task 4, fix round 1 ===========================================================================================
+
+def test_persist_reads_the_walk_inside_its_own_write_whatever_row_it_is_handed(conn, cfg):
+    """The public `persist` takes the write lock and reads the walk by id inside it: a stale row handed to it (the walk at
+    t:2 when the owner stands on t:9) only names the walk. An urgent task arriving is placed right after the owner's real
+    cursor, no task is stamped offered that never came in front, and the save lands. (Chosen over raising Stale: the row
+    read inside the lock is the walk; the caller's read is only how it says which walk.)"""
+    from test_review_pass import begin, mv
+    for i in range(1, 10):
+        mk(conn, i, name=f"Plain task {i}", created_at="2026-11-18T20:00:00+00:00", last_mention_at="2026-11-18")
+    conn.commit()
+    v = begin(conn, cfg)
+    _, v = mv(conn, cfg, "next")
+    stale = walk.row(conn, v["id"], kind="review")                    # read at t:2
+    assert stale["cursor_key"] == "t:2"
+    _, v = mv(conn, cfg, "goto", key="t:9", from_key=None)
+    rev = review_pass.live(conn)["rev"]
+    mk(conn, 20, name="Pay the parking fine", hard=1, due=D.isoformat(), created_at="2026-11-18T21:30:00+00:00", last_mention_at="2026-11-18")
+    conn.commit()
+    offered = {r[0]: r[1] for r in conn.execute("SELECT id, last_offered_at FROM tasks")}
+    row, src = walk.persist(conn, cfg, D, stale, by=BY)
+    conn.commit()
+    assert row["cursor_key"] == "t:9" and row["rev"] == rev + 1 and any(e["key"] == "t:20" for e in src["tasks"])
+    order = [r["key"] for r in review_pass.view(conn, cfg, D)["list"]]
+    assert order.index("t:20") == order.index("t:9") + 1               # right after the owner's cursor, not after t:2
+    assert {r[0]: r[1] for r in conn.execute("SELECT id, last_offered_at FROM tasks")} == offered
+
+
+def test_persist_on_an_ended_walk_or_another_days_is_refused_and_by_id_too(conn, cfg):
+    from test_review_pass import begin, tasks
+    tasks(conn, 2)
+    v = begin(conn, cfg)
+    with pytest.raises(walk.Ended, match="^this review has ended$"):
+        walk.persist(conn, cfg, D + timedelta(days=1), v["id"], by=BY)
+    conn.rollback()
+    with pytest.raises(walk.NoWalk, match="^no walk 999$"):
+        walk.persist(conn, cfg, D, 999, by=BY)
+    conn.rollback()
+    review_pass.end(conn, v["id"], "finished")
+    conn.commit()
+    with pytest.raises(walk.Ended, match="^this review has ended$"):
+        walk.persist(conn, cfg, D, v["id"], by=BY)
+    conn.rollback()
+
+
+def test_persist_on_a_fresh_walk_does_what_a_resume_does(cfg, tmp_path, monkeypatch):
+    """Two databases built alike, a pass begun on each, arrivals made (plain, urgent, a recording's group): `walk.persist` by
+    id on one, Review's resume on the other. The pass, its items and the offered stamps come out the same (a resume also
+    asks the day's link suggestions first, which add nothing here)."""
+    out = []
+    for name in ("a", "b"):
+        c = connect(tmp_path / f"{name}.db")
+        init_db(c)
+        pcfg, v = review_world(c, cfg)
+        R.arrive_plain(c)
+        R.arrive_urgent(c)
+        R.arrive_group(c)
+        c.commit()
+        if name == "a":
+            walk.persist(c, pcfg, D, v["id"], by="connector")
+        else:
+            review_pass.begin_or_resume(c, pcfg, D, by="connector")
+        c.commit()
+        snap = R.norm(R.pass_tables(c))
+        snap["offered"] = [tuple(r) for r in c.execute("SELECT id, last_offered_at FROM tasks ORDER BY id")]
+        out.append(snap)
+        c.close()
+    assert out[0] == out[1] and len(out[0]["items"]) > 10
+
+
+def test_a_lost_compare_and_set_in_persist_raises_stale_and_the_rollback_leaves_nothing(conn, cfg):
+    """`persist` is a write like `move` and `decide`: when its compare-and-set is lost (another writer's bump right after its
+    read of the walk), it raises Stale in the kind's words, and the caller's rollback takes back what it wrote before the
+    save (the arrivals), as for every other write."""
+    pcfg, v = review_world(conn, cfg)
+    R.arrive_plain(conn)
+    conn.commit()
+    before = R.raw_snapshot(conn)
+    proxy = R.LoseRace(conn, "walks", v["id"])
+    with pytest.raises(walk.Stale, match="^the review moved meanwhile; read it again$"):
+        walk.persist(proxy, pcfg, D, v["id"], by=BY)
+    assert proxy.bumped and conn.in_transaction
+    conn.rollback()
+    assert R.raw_snapshot(conn) == before
+
+
+# --- the words a kind must carry -------------------------------------------------------------------------------------
+
+def test_the_words_the_engine_asks_for_are_the_required_ones():
+    """Every key the engine reads from a kind's words (`_w(k, "…")`, `words.get("…")`, `words["…"]`) is in the required
+    lists, and the engine holds no sentence of its own for any of them."""
+    src = WALK_PY.read_text()
+    asked = set(re.findall(r'_w\(k, "(\w+)"', src)) | set(re.findall(r'words\.get\("(\w+)"', src)) | set(re.findall(r'words\["(\w+)"\]', src))
+    assert asked and asked <= set(walk.WORDS_NEEDED) | set(walk.GROUP_WORDS_NEEDED), asked
+    assert set(walk.GROUP_WORDS_NEEDED) == {"not_group", "not_member"} and not hasattr(walk, "WORDS")
+
+
+def test_review_carries_every_word_the_engine_can_ask_for():
+    need = set(walk.WORDS_NEEDED) | set(walk.GROUP_WORDS_NEEDED)
+    assert need <= set(review_pass.WORDS) and all(review_pass.WORDS[k] for k in need)
+    assert review_pass.REVIEW.words is review_pass.WORDS
+
+
+def test_register_refuses_a_kind_missing_a_word_it_can_be_asked_for():
+    for missing in walk.WORDS_NEEDED:
+        words = {k: v for k, v in TEST_WORDS.items() if k != missing}
+        with pytest.raises(ValueError, match=missing):
+            walk.register(_kind("test_words", words))
+        assert "test_words" not in walk.KINDS
+    with pytest.raises(ValueError, match="ended"):
+        walk.register(_kind("test_words", dict(TEST_WORDS, ended="")))      # an empty sentence is no sentence
+    plain = {k: TEST_WORDS[k] for k in walk.WORDS_NEEDED}                      # no groups: the group words are not needed
+    try:
+        walk.register(_kind("test_words", plain))
+    finally:
+        walk.unregister("test_words")
+    grouped = dataclasses.replace(_kind("test_words", plain), groups=walk.Groups(alike=lambda *a: {}, form=lambda cfg: False, min=2, max=8))
+    with pytest.raises(ValueError, match="not_group"):
+        walk.register(grouped)
+    assert "test_words" not in walk.KINDS
+
+
+def test_the_test_kinds_carry_their_own_words(test_kind):
+    assert set(walk.WORDS_NEEDED) <= set(test_kind.words) and test_kind.words["ended"] == "test walk ended"
+
+
+# --- the ends -------------------------------------------------------------------------------------------------------
+
+def test_ends_are_what_a_caller_may_end_with_and_the_engines_own_are_always_written(conn, cfg, test_kind):
+    """`Kind.ends` lists what a caller may pass to `walk.end` for the kind; the engine's own ends (a begin's `replaced`, a
+    move's `finished`, an Apply's `applied`, a day-bound walk's `another_day`) are written whatever it lists."""
+    mk(conn, 1)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=2, keys=["t:1"])
+    with pytest.raises(ValueError, match="^unknown end 'replaced'$"):
+        walk.end(conn, row["id"], "replaced", kind="test_list")
+    walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=2, keys=["t:1"])          # the engine ends it `replaced`
+    assert walk.row(conn, row["id"])["end_why"] == "replaced" and "replaced" not in test_kind.ends
+    conn.rollback()
+
+
+def test_a_day_bound_session_walk_from_another_day_ends_another_day(conn, cfg):
+    k = walk.register(dataclasses.replace(_kind("test_daily"), day_bound=True))
+    try:
+        mk(conn, 1)
+        old, _ = walk.begin(conn, cfg, D - timedelta(days=1), k.name, by="aloud", session_id=2, keys=["t:1"])
+        with pytest.raises(walk.Ended, match="^test walk ended$"):
+            walk.move(conn, cfg, D, old["id"], "next", from_key="t:1", by="aloud", kind=k.name)
+        same, _ = walk.begin(conn, cfg, D - timedelta(days=1), k.name, by="aloud", session_id=3, keys=["t:1"])
+        walk.begin(conn, cfg, D - timedelta(days=1), k.name, by="aloud", session_id=3, keys=["t:1"])
+        walk.begin(conn, cfg, D, k.name, by="aloud", session_id=2, keys=["t:1"])
+        assert walk.row(conn, old["id"])["end_why"] == "another_day" and walk.row(conn, same["id"])["end_why"] == "replaced"
+        conn.rollback()
+    finally:
+        walk.unregister("test_daily")
+
+
+def test_end_on_a_walk_of_a_kind_nothing_registered_is_unknown_kind(conn, cfg):
+    wid = add_walk(conn, "from_a_newer_build", ["t:1"])
+    with pytest.raises(walk.UnknownKind, match="from_a_newer_build"):
+        walk.end(conn, wid, "finished")
+    conn.rollback()
+    with pytest.raises(walk.UnknownKind, match="not_registered"):
+        walk.end(conn, wid, "finished", kind="not_registered")
+    assert not conn.in_transaction and walk.row(conn, wid)["ended_at"] is None
+
+
+def test_seen_asks_the_kind_once_for_its_drivers(conn, cfg, monkeypatch, test_kind):
+    mk(conn, 1)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=2, keys=["t:1"])
+    conn.commit()
+    looked = []
+    real = walk.kind_of
+    monkeypatch.setattr(walk, "kind_of", lambda r: looked.append(r["id"]) or real(r))
+    walk.seen(conn, row["id"], "page", kind="test_list")
+    walk.seen(conn, row["id"], "page")
+    assert looked == [row["id"]]                                      # with kind=: checked once, before the lock; without: once, after the read
+    with pytest.raises(walk.Refused, match="^unknown driver 'aloud'$"):
+        walk.seen(conn, row["id"], "aloud")
+    conn.rollback()
+
+
+def test_two_well_behaved_writers_never_lose_a_compare_and_set(conn, cfg, tmp_path):
+    """The honest version of the stale write: with `BEGIN IMMEDIATE` first, the second writer's write waits for the first to
+    commit, then reads the walk at its new rev and goes on; its compare-and-set lands. (`AND rev = ?` is the second line of
+    defence, for a writer that read before taking the lock: the test above.)"""
+    p = tmp_path / "honest.db"
+    c1 = connect(p)
+    init_db(c1)
+    pcfg, v = review_world(c1, cfg)
+    rev = review_pass.live(c1)["rev"]
+    c1.execute("BEGIN IMMEDIATE")
+    walk.move(c1, pcfg, D, v["id"], "next", from_key=v["cursor_key"], by="page · Phone", kind="review")
+    got = {}
+
+    def second():
+        c2 = connect(p)
+        try:
+            got["out"] = review_pass.decide(c2, pcfg, D, v["id"], v["cursor_key"], "keep", origin="page", by=BY)
+            c2.commit()
+        except Exception as e:                                        # noqa: BLE001
+            got["err"] = e
+        finally:
+            c2.close()
+    th = threading.Thread(target=second)
+    th.start()
+    th.join(0.5)
+    assert th.is_alive()                                              # waiting for the lock, nothing read yet
+    c1.commit()
+    th.join(10)
+    assert "err" not in got and got["out"]["advanced"] is False       # the item it named is no longer in front: it stays
+    row = review_pass.live(c1)
+    assert row["rev"] == rev + 2 and row["moved_by"] == BY and row["cursor_key"] != v["cursor_key"]
+    c1.close()
+
+
+# --- two more behaviours of Review's that nothing pinned (each passes at 27a2bab) -----------------------------------------
+
+def _checkpoint_world(conn, cfg):
+    """Three plain tasks, then a recording's three new tasks (one group), three items per sitting: begin and Next twice reach
+    the checkpoint with the cursor on the group."""
+    from test_review_pass import begin, mv
+    pcfg = R.parity_cfg(cfg)
+    for i in (1, 2, 3):
+        mk(conn, i, name=f"Plain task {i}", created_at="2026-11-18T20:00:00+00:00", last_mention_at="2026-11-18")
+    for i in (4, 5, 6):
+        new(conn, i, rec=R.REC_A, name=f"Recorded task {i}")
+    conn.commit()
+    v = begin(conn, pcfg)
+    assert [r["key"] for r in v["list"]] == ["t:1", "t:2", "t:3", "g:rec:of_aaa"]
+    mv(conn, pcfg, "next")
+    mv(conn, pcfg, "next")
+    _, v = mv(conn, pcfg, "next")
+    return pcfg, v
+
+
+def test_a_group_under_the_checkpoint_that_shrinks_to_one_task_keeps_the_checkpoint(conn, cfg):
+    """The checkpoint is showing with the cursor on a group; two of its tasks leave it (pinned to Top elsewhere): it is its
+    one task now, under the checkpoint still. No look is counted and no offered stamp written until "Keep going"."""
+    from test_review_pass import begin, mv
+    pcfg, v = _checkpoint_world(conn, cfg)
+    assert (v["state"], v["cursor_key"], v["checkpoint"]["looked"]) == ("checkpoint", "g:rec:of_aaa", 3)
+    conn.executemany("UPDATE tasks SET top_rank = ? WHERE id = ?", [(1, 5), (2, 6)])
+    conn.commit()
+    v = begin(conn, pcfg)                                             # a write: what the read found is persisted
+    assert (v["state"], v["cursor_key"], v["checkpoint"]["looked"]) == ("checkpoint", "t:4", 3)
+    assert review_pass.live(conn)["state"] == "checkpoint" and get_task(conn, 4)["last_offered_at"] is None
+    _, v = mv(conn, pcfg, "continue")
+    assert (v["state"], v["cursor_key"], v["checkpoint"]["looked"]) == ("item", "t:4", 1) and get_task(conn, 4)["last_offered_at"] == D.isoformat()
+
+
+def test_one_by_one_on_a_group_with_an_applied_task_keeps_it_decided(conn, cfg):
+    """A group one of whose tasks was decided and applied (it left Review with the group's batch): "One by one" makes its
+    tasks items of their own, and the applied one stays decided (listed, counted), never gone."""
+    from test_review_pass import begin, dec
+    from test_review_groups import new as new_
+    pcfg = R.parity_cfg(cfg)
+    mk(conn, 1, name="Plain task 1", created_at="2026-11-18T20:00:00+00:00", last_mention_at="2026-11-18")
+    for i in (4, 5, 6):
+        new_(conn, i, rec=R.REC_A, name=f"Recorded task {i}")
+    conn.commit()
+    v = begin(conn, pcfg)
+    dec(conn, pcfg, "t:4", "keep")
+    res = tray.apply(conn, pcfg, D, source="review", finish=True, cause={"applied_by": "page"})
+    assert res["batch_id"]
+    v = review_pass.view(conn, pcfg, D)
+    assert review_pass.live(conn)["ended_at"] is None
+    g = next(r for r in v["list"] if r["key"] == "g:rec:of_aaa")
+    assert {m["key"]: m["state"] for m in g["members"]} == {"t:4": "decided", "t:5": "waiting", "t:6": "waiting"}
+    decided = v["counts"]["decided"]
+    review_pass.regroup(conn, pcfg, D, v["id"], "g:rec:of_aaa", "one_by_one", by=BY)
+    conn.commit()
+    v = review_pass.view(conn, pcfg, D)
+    states = {r["key"]: r["state"] for r in v["list"]}
+    assert states["t:4"] == "decided" and states["t:5"] == "waiting" and states["t:6"] == "waiting"
+    assert v["counts"]["decided"] == decided + 1 and next(r for r in v["list"] if r["key"] == "t:4")["applied"] is True
+
+
+def test_an_undecide_sent_with_a_conversations_proposal_never_moves_the_cursor(conn, cfg):
+    """From a card's conversation the option is the stored proposal's (here: Done on Task-2), whatever option the request
+    names; a request that names `undecide` with it stages that Done and leaves the cursor where the owner is, as the page's
+    own decision on an item not in front does."""
+    from test_review_pass import begin, tasks
+    from test_review_decide import _reply
+    tasks(conn, 3)
+    v = begin(conn, cfg)
+    assert v["cursor_key"] == "t:1"
+    mid = _reply(conn, "review", 2, [{"op": "done", "task_id": 2, "fields": {}, "label": "done Task-2", "evidence": [], "applied": False}])
+    out = review_pass.decide(conn, cfg, D, v["id"], "t:2", "undecide", from_chat={"message_id": mid, "index": 0}, origin="page", by=BY)
+    conn.commit()
+    assert out["advanced"] is False and out["keys"] == ["2"]
+    v = review_pass.view(conn, cfg, D)
+    assert v["cursor_key"] == "t:1" and {r["key"]: r["state"] for r in v["list"]}["t:2"] == "decided"
+
+
+def test_reviews_resume_under_a_lost_compare_and_set_answers_as_the_old_pass(cfg, tmp_path):
+    """Review's resume keeps the old code's way with a lost compare-and-set (another writer's bump right after its first
+    read of the pass table): it reads the row once inside its write, writes what it finds, drops the lost save and answers
+    the View, exactly as the frozen pass of 00c6c5a does on the old tables (it does not read the row again, and does not
+    raise Stale as the public `walk.persist` would)."""
+    ops = [{"op": "begin", "fresh": False, "by": BY}, {"op": "arrive", "what": "plain"}, {"op": "arrive", "what": "urgent"},
+           {"op": "race", "inner": {"op": "begin", "fresh": False, "by": "connector"}}, {"op": "begin", "fresh": False, "by": BY}]
+    with R.parity_worlds(cfg, tmp_path, 0) as (old, new_, run):
+        for i, op in enumerate(ops):
+            _, (a, b) = run(i, op)
+            assert R.norm(a) == R.norm(b) and a == b, (op, R._diff(a, b))
+            if op["op"] == "race":
+                assert a["result"][0] == "race" and a["result"][1][0] is True and a["result"][1][1][0] == "ok"

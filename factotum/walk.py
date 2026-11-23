@@ -37,11 +37,8 @@ Gone = review_decide.Gone
 Stale = review_decide.Stale
 
 NOT_FOUND = "no walk {id}"                    # a walk asked for by id alone that does not exist
-WORDS = {                                     # what a kind's `words` does not say (Review's say all of these but the last three)
-    "ended": "this walk has ended", "no_item": "that item is not in this walk", "moved_meanwhile": "the walk moved meanwhile; read it again",
-    "not_group": "that is not a group in this walk", "not_member": "that task is not in this group",
-    "no_keys": "a walk needs at least one item", "too_many": "a walk holds at most {max} items", "dup_keys": "a walk holds each item once",
-}
+WORDS_NEEDED = ("not_found", "ended", "no_item", "moved_meanwhile")   # what the engine can say for any kind: `register` refuses a kind
+GROUP_WORDS_NEEDED = ("not_group", "not_member")                     # without one; and these too for a kind with groups
 
 
 class NoWalk(LookupError):
@@ -73,10 +70,13 @@ class Kind:
     name: str
     shared: bool                              # one live walk for every device, session_id NULL
     day_bound: bool                           # a write on another day's walk raises Ended; the next begin ends it another_day
+                                              #   (shared or a session's)
     arrivals: bool                            # source items the walk does not hold arrive (False: only the keys given at begin)
-    ends: tuple[str, ...]
+    ends: tuple[str, ...]                     # what a CALLER may pass to `walk.end` for this kind; the engine's own ends
+                                              #   (a begin's replaced / another_day, a move's finished, an Apply's applied) are
+                                              #   always written
     drivers: tuple[str, ...]
-    words: dict[str, str]                     # not_found, ended, no_item, moved_meanwhile, not_group, not_member, …
+    words: dict[str, str]                     # every key of WORDS_NEEDED (and GROUP_WORDS_NEEDED with groups): `register` checks
     source: Callable[[sqlite3.Connection, dict, date, dict], dict]   # {"tasks": [entry], "cards": [entry]}, each entry with "key"
     state: Callable[[str, dict | None, dict | None, dict, set, set], str]   # (key, stored, entry, deciding, keys, evs)
     place: Callable[[dict, date, dict | None], tuple] | None = None         # arrivals' order; urgent when place(...)[0] == 0
@@ -97,7 +97,13 @@ KINDS: dict[str, Kind] = {}
 
 def register(kind: Kind) -> Kind:
     """Makes `kind` readable by its name. The same object again is nothing new; another kind under a name already
-    registered is refused (ValueError): two modules must never share a name, or one would read the other's walks."""
+    registered is refused (ValueError): two modules must never share a name, or one would read the other's walks. A kind
+    whose `words` lack a sentence the engine can say for it (WORDS_NEEDED; GROUP_WORDS_NEEDED too for a kind with groups;
+    an empty one counts as missing) is refused (ValueError naming the keys): the engine has no words of its own."""
+    need = WORDS_NEEDED + (GROUP_WORDS_NEEDED if kind.groups is not None else ())
+    missing = [x for x in need if not (kind.words or {}).get(x)]
+    if missing:
+        raise ValueError(f"a walk kind named {kind.name!r} has no words for {', '.join(missing)}")
     have = KINDS.get(kind.name)
     if have is not None and have is not kind:
         raise ValueError(f"a walk kind named {kind.name!r} is registered already")
@@ -408,10 +414,9 @@ def started_at(conn: sqlite3.Connection, walk_id: int) -> str:
 
 # --- one write to a walk ----------------------------------------------------------------------------------------
 
-def _w(kind: Kind, name: str, **fmt) -> str:
-    """A sentence a person reads: the kind's words, else the engine's."""
-    text = kind.words.get(name) or WORDS[name]
-    return text.format(**fmt) if fmt else text
+def _w(kind: Kind, name: str) -> str:
+    """A sentence a person reads: the kind's own (`register` saw that it has it)."""
+    return kind.words[name]
 
 
 class _Write:
@@ -527,8 +532,9 @@ def begin(conn: sqlite3.Connection, cfg: dict, today: date, kind: str, *, by: st
     A shared kind takes no `session_id` and no `keys` (ValueError); a kind that is not shared takes a positive
     `session_id` (ValueError without one, or with 0, which `live` would read as the shared walk).
 
-    A session kind (not shared): the session's live walk of the kind ends `replaced`, and a new walk over `keys` (pos 1, 2,
-    … in the order given; Refused, nothing written, with none, more than MAX_ITEMS or a key twice; a key whose item does not
+    A session kind (not shared): the session's live walk of the kind ends `replaced` (`another_day` when the kind is
+    day-bound and that walk is from another day), and a new walk over `keys` (pos 1, 2, … in the order given; ValueError,
+    nothing written, with none, more than MAX_ITEMS or a key twice: each a caller's bug; a key whose item does not
     exist is held and reads as the kind's state says) stores `view` and `parent_id`; the first undecided key arrives. No
     arrivals, ever. No commit."""
     k = KINDS.get(kind)
@@ -540,19 +546,19 @@ def begin(conn: sqlite3.Connection, cfg: dict, today: date, kind: str, *, by: st
         return _begin_shared(conn, cfg, today, k, by=by, fresh=fresh)
     if type(session_id) is not int or session_id < 1:        # 0 would read as the shared walk (`live`'s IFNULL(session_id, 0))
         raise ValueError(f"a {k.name} walk belongs to a session (a positive id)")
-    keys = list(keys or [])
+    keys = list(keys or [])                                   # the caller's bugs, never a person's: ValueError
     if not keys:
-        raise Refused(_w(k, "no_keys"))
+        raise ValueError(f"a {k.name} walk needs at least one key")
     if len(keys) > MAX_ITEMS:
-        raise Refused(_w(k, "too_many", max=MAX_ITEMS))
+        raise ValueError(f"a {k.name} walk holds at most {MAX_ITEMS} keys, not {len(keys)}")
     if not all(isinstance(x, str) and x for x in keys):
         raise ValueError("a walk's keys are non-empty strings")
     if len(set(keys)) != len(keys):
-        raise Refused(_w(k, "dup_keys"))
+        raise ValueError(f"a {k.name} walk holds each key once; a key was given twice")
     begin_write(conn)
     old = live(conn, k.name, session_id=session_id)
     if old is not None:
-        _close(conn, old["id"], "replaced")
+        _close(conn, old["id"], "another_day" if k.day_bound and old["day"] != today.isoformat() else "replaced")
     if k.on_open is not None:
         k.on_open(conn, cfg, today)
     now = now_iso()
@@ -590,20 +596,34 @@ def _begin_shared(conn: sqlite3.Connection, cfg: dict, today: date, k: Kind, *, 
             return _first(conn, cfg, today, row(conn, wid, kind=k.name), source, by, k)
     if k.on_open is not None:                                     # a resume tops up what opening adds (Review: the day's
         k.on_open(conn, cfg, today)                               # link suggestions): what was found since the begin arrives
-    return persist(conn, cfg, today, r, by=by)
+    return _persist(conn, cfg, today, r, k, by)[1:]                # a lost compare-and-set here is dropped, as Review's resume always did
 
 
-def persist(conn: sqlite3.Connection, cfg: dict, today: date, row_: dict, *, by: str | None) -> tuple[dict, dict]:
-    """A resume: what a read of the walk finds (arrivals, groups changed, an end with something undecided again) written,
-    saved only when something was; (the row read again, the source). No commit."""
-    begin_write(conn)
-    k = kind_of(row_)
-    source, P = read(conn, cfg, today, row_)
-    w = _Write(conn, cfg, today, row_, P, by, k)
+def _persist(conn: sqlite3.Connection, cfg: dict, today: date, r: dict, k: Kind, by: str | None) -> tuple[bool, dict, dict]:
+    """A resume on the row the write read after its lock: what a read of the walk finds (arrivals, groups changed, an end
+    with something undecided again) written, saved only when something was. (saved, the row read again, the source); saved
+    False only when the compare-and-set was lost."""
+    source, P = read(conn, cfg, today, r)
+    w = _Write(conn, cfg, today, r, P, by, k)
     w.persist()
-    if w.dirty:
-        w.save(moved=False)
-    return row(conn, row_["id"], kind=k.name), source
+    ok = w.save(moved=False) if w.dirty else True
+    return ok, row(conn, r["id"], kind=k.name), source
+
+
+def persist(conn: sqlite3.Connection, cfg: dict, today: date, walk, *, by: str | None, kind: str | None = None) -> tuple[dict, dict]:
+    """A resume of a live walk, named by its id or by a row of it (only its id and kind are read from a row: the walk is
+    read again inside the write lock, so a stale row places nothing behind the real cursor and stamps nothing): what a
+    read finds (arrivals, groups changed, an end with something undecided again) written, saved only when something was;
+    (the row read again, the source). Raises NoWalk, Ended (an ended walk, or a day-bound one of another day), and Stale in
+    the kind's words when its compare-and-set is lost, after its item writes: the caller rolls back, as after `move`'s
+    `moved: False` or `decide`'s Stale. No commit."""
+    wid, kind = (walk["id"], walk.get("kind")) if isinstance(walk, dict) else (walk, kind)
+    begin_write(conn)
+    r, k = _live_row(conn, wid, today, kind)
+    ok, out, source = _persist(conn, cfg, today, r, k, by)
+    if not ok:
+        raise Stale(_w(k, "moved_meanwhile"))
+    return out, source
 
 
 def move(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, to: str, *, key: str | None = None,
@@ -696,7 +716,8 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: 
     w.P = P2
     advanced = False
     back_to = P2.member_of.get(key, key)
-    if from_chat is None and option == "undecide" and back_to in P2.pos and P2.states[back_to] != "gone":
+    if from_chat is None and option == "undecide" and back_to in P2.pos and P2.states[back_to] != "gone":   # from a conversation
+        # the option staged is the stored proposal's, never `undecide`, whatever the request names (pinned by a test)
         w.arrive(back_to, forward=False)
     elif front and P2.states.get(item) in SETTLED and ((k.steps and P.states.get(item) in UNDECIDED) or
                                                         (group is None and k.moves_on(P.entries.get(key), key, judged))):
@@ -722,8 +743,8 @@ def regroup(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key:
         raise Refused(f"unknown change {str(op)[:20]!r}")
     begin_write(conn)
     r, k = _live_row(conn, walk_id, today, kind)
-    if k.groups is None:
-        raise Refused(_w(k, "not_group"))
+    if k.groups is None:                                       # no route offers it: a caller's bug, no person's words
+        raise ValueError(f"a {k.name} walk has no groups")
     source, P = read(conn, cfg, today, r)
     w = _Write(conn, cfg, today, r, P, by, k)
     w.persist()
@@ -762,22 +783,24 @@ def regroup(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key:
 
 
 def end(conn: sqlite3.Connection, walk_id: int, why: str, *, kind: str | None = None) -> None:
-    """Ends the walk `why`, one of its kind's `ends` (ValueError otherwise, before anything is written when `kind` is
-    given). A missing walk, or (with `kind`) one of another kind: nothing. Never touches the tray or a task. No commit."""
+    """Ends the walk `why`, one of its kind's `ends` (what a caller may end it with; ValueError otherwise, before anything
+    is written when `kind` is given). A missing walk, or (with `kind`) one of another kind: nothing. A kind nothing
+    registered (named, or the row's): UnknownKind. Never touches the tray or a task. No commit."""
     if kind is not None:
         k = KINDS.get(kind)
-        if k is None or why not in k.ends:
+        if k is None:
+            raise UnknownKind(f"no walk kind {str(kind)[:40]!r} is registered")
+        if why not in k.ends:
             raise ValueError(f"unknown end {why!r}")
         begin_write(conn)
         conn.execute("UPDATE walks SET ended_at = ?, end_why = ?, rev = rev + 1 WHERE id = ? AND kind = ? AND ended_at IS NULL",
                      (now_iso(), why, walk_id, kind))
         return
     begin_write(conn)
-    r = conn.execute("SELECT kind FROM walks WHERE id = ?", (walk_id,)).fetchone()
+    r = conn.execute("SELECT id, kind FROM walks WHERE id = ?", (walk_id,)).fetchone()
     if r is None:
         return
-    k = KINDS.get(r[0])
-    if k is None or why not in k.ends:
+    if why not in kind_of({"id": r[0], "kind": r[1]}).ends:
         raise ValueError(f"unknown end {why!r}")
     _close(conn, walk_id, why)
 
@@ -825,7 +848,7 @@ def seen(conn: sqlite3.Connection, walk_id: int, driver: str, *, said: dict | No
         raise Refused(f"unknown driver {str(driver)[:20]!r}")
     begin_write(conn)
     r = row(conn, walk_id, kind=kind)
-    if driver not in kind_of(r).drivers:
+    if k is None and driver not in kind_of(r).drivers:          # with `kind` it was checked before the lock
         raise Refused(f"unknown driver {str(driver)[:20]!r}")
     d = drivers(r)
     old = (d.get(driver) or {}).get("said")
