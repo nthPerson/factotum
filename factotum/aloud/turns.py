@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 import re
 import sqlite3
 import time
 from datetime import date
 
-from .. import mcp_server, review_mcp, review_pass, tray
+from .. import mcp_server, review_mcp, review_pass, tray, walk
 from ..db import begin_write, connect
 from ..speech import Heard
 from . import match as matcher, session, tune
@@ -686,12 +685,7 @@ def group_ids(conn, front) -> list[int]:
     if not (isinstance(front, str) and front.startswith("g:")):
         return []
     p = review_pass.live(conn)
-    r = conn.execute("SELECT members_json FROM walk_items WHERE walk_id = ? AND key = ?", (p["id"], front)).fetchone() if p else None
-    try:
-        ids = json.loads(r[0] or "[]") if r else []
-    except ValueError:
-        return []
-    return [i for i in ids if type(i) is int] if isinstance(ids, list) else []
+    return walk.members(conn, p["id"], front) if p else []
 
 
 def front_keys(conn, front) -> list[str]:

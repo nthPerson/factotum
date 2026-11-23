@@ -11,18 +11,22 @@ never calls Claude or the network. A pass write is compare-and-set on `rev`; a r
 from, and a move from an item no longer in front moves nothing (`moved: False`). Reads (`view`, `now`, `plan`,
 `options`) write nothing: what a read finds changed (an arrival, an end with something undecided again) is written by
 the next write. Arriving at a task writes its offered stamp (`tasks.last_offered_at`, what `lifecycle.expire` acts on),
-a stamp and not a change: no batch, no History."""
+a stamp and not a change: no batch, no History.
+
+Since the assistant's stage 1 the pass is a walk of the kind `REVIEW` (`factotum/walk.py`): the plan of states and the
+reads are the engine's (`plan` is `walk.plan` with REVIEW), and what is Review's own reaches the engine through REVIEW's
+hooks, each looking its callee up when called. Every public name here stays, for the routes, the tools and aloud."""
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
 import sqlite3
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import config as C, dates, definitions, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, tray
+from . import config as C, dates, definitions, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, tray, walk
 from .db import begin_write, get_task, now_iso, rows
 from .prompts import one_line
 
@@ -32,12 +36,12 @@ GROUP_NEAR_DAYS = 2                           # a firm date this near (or past) 
 REGROUPS = ("take_out", "one_by_one")         # what the group route does: regroups of the pass, not options (design §4.2)
 SECONDS_PER_ITEM = 12                         # for "~n min" left
 SPEAKING_S = 600                              # a connector's or skill's last look this recent: it is speaking
-MOVES = ("next", "back", "goto", "first", "continue", "end")
+MOVES = walk.MOVES
 ENDS = ("applied", "finished", "replaced", "another_day")
 DRIVERS = ("page", "connector", "skill", "aloud")   # aloud: one session that writes rows of origin said and assistant
 PASS_ONLY = ("rec", "keep_all")               # options only a pass offers (rec: 2c, keep_all: 2d); the rule refuses every other option itself
-UNDECIDED = ("waiting", "passed")
-SETTLED = ("decided", "answered")             # counted as decided for moving and counting
+UNDECIDED = walk.UNDECIDED
+SETTLED = walk.SETTLED                        # counted as decided for moving and counting
 EVIDENCE_REASONS = ("thread_updated", "mentioned", "planner", "ripple")
 ANSWERABLE = EVIDENCE_REASONS + ("link_suggested",)   # reasons the tray can answer without a decision
 
@@ -65,54 +69,19 @@ WORDS = {
     "settled_group": "Every task in it was settled elsewhere.", "not_group": "that is not a group in this review",
     "not_member": "that task is not in this group", "group_done": "every task in this group is decided already",
     "group_note": "a note belongs to one task: decide it by itself", "bad_except": "each exception names a task of this group and one option",
+    "not_found": "no review {id}",
 }
 
 
-class NoPass(LookupError):
-    """No pass with that id. → 404"""
+NoPass = walk.NoWalk                          # no pass with that id. → 404
+Ended = walk.Ended                            # the pass has ended, or is from another day (the next begin ends it). → 409
 
 
-class Ended(Exception):
-    """The pass has ended, or is from another day (the next begin ends it). → 409"""
+# --- the plan: the engine's (walk.plan), with Review's parts through REVIEW's hooks ---------------------------------
 
-
-# --- the plan: a pure reading of the pass against the queue and the tray -------------------------------------
-
-@dataclass
-class Plan:
-    order: list[str]                         # every item, stored and arriving, in `pos` order
-    pos: dict[str, float]
-    kinds: dict[str, str]
-    states: dict[str, str]                   # waiting | passed | decided | answered | gone (§6.2)
-    arrivals: list[tuple[str, float, str]]   # (key, pos, kind): queue items the pass does not hold yet
-    entries: dict[str, dict]                 # the queue's entries by key
-    state: str                               # the pass's state as it reads now (an end with something undecided is back on an item)
-    cursor: str | None
-    members: dict[str, list[str]] = field(default_factory=dict)     # a group's members (t:<id>) in order (2d)
-    member_of: dict[str, str] = field(default_factory=dict)         # a member's group
-    mstates: dict[str, str] = field(default_factory=dict)           # a member's state: waiting | decided | gone
-    regrouped: dict[str, list[int]] = field(default_factory=dict)   # a stored group whose members changed: its ids now
-    dissolved: dict[str, str | None] = field(default_factory=dict)  # a stored group left with one member (that one), or none
-    batch: dict[str, int] = field(default_factory=dict)             # an arrival out of a group that carries its done_batch_id
-    alike: dict[str, dict] = field(default_factory=dict)            # alike(): the groupable queue tasks' group and provenance
-
-    def undecided(self) -> list[str]:
-        return [k for k in self.order if self.states[k] in UNDECIDED]
-
-    def shown(self) -> list[str]:
-        return [k for k in self.order if self.states[k] != "gone"]
-
-
-def _kind(key: str) -> str:
-    return {"t": "task", "s": "card", "g": "group"}.get(str(key)[:1], "task")
-
-
-def _trows(tray_entries) -> list[tuple[str, dict, dict]]:
-    out = []
-    for r in tray_entries or []:
-        r = list(r) + [None, None]
-        out.append((str(r[0]), r[1] if isinstance(r[1], dict) else {}, r[2] if isinstance(r[2], dict) else {}))
-    return out
+Plan = walk.Plan
+_kind = walk.item_kind
+_trows = walk.trows
 
 
 def _answered(entry: dict, keys: set[str], evs: set[int]) -> bool:
@@ -143,156 +112,7 @@ def _state(key: str, stored: dict | None, entry: dict | None, deciding: dict, ke
     return "passed" if stored and stored.get("passes") else "waiting"
 
 
-def _member_ids(row: dict) -> list[int]:
-    try:
-        ids = json.loads(row.get("members_json") or "[]")
-    except ValueError:
-        return []
-    return [i for i in ids if type(i) is int] if isinstance(ids, list) else []
-
-
-def _mstate(m: str, grow: dict | None, entries: dict, deciding: dict) -> str:
-    """A group member's state: decided (a tray row decides it, or it left the queue after this group's Apply), waiting
-    (in the queue), else gone."""
-    if m in deciding:
-        return "decided"
-    if m in entries:
-        return "waiting"
-    return "decided" if grow and grow.get("done_batch_id") else "gone"
-
-
-def _gstate(ms: list[str], mst: dict, grow: dict | None) -> str:
-    """A group's state from its members': gone when every one is, decided when every one left is, else waiting or
-    passed (Next left the group, `passes`)."""
-    live = [m for m in ms if mst[m] != "gone"]
-    if not live:
-        return "gone"
-    if all(mst[m] in SETTLED for m in live):
-        return "decided"
-    return "passed" if grow and grow.get("passes") else "waiting"
-
-
-def _by_due(entries: dict, cfg: dict | None = None):
-    def k(m):
-        t = (entries.get(m) or {}).get("task") or {}
-        return (definitions.due_sort(t, cfg), int(m[2:]))
-    return k
-
-
-def plan(pass_row: dict, stored_items: list[dict], queue: dict, tray_entries, today: date, alike: dict | None = None,
-         form: bool = False, cfg: dict | None = None) -> Plan:
-    """Every stored item's state (§6.2) and the arrivals: queue items the pass does not hold, each placed at the end
-    (in Review's order among themselves) or, when urgent (order_key's tier 0) while an item is in front, right after
-    it. A pass in the state `end` or `empty` with something undecided reads as back on its first undecided item, and a
-    checkpoint with nothing undecided as the end. Pure.
-
-    Groups (2d, design §6.9): a stored group holds its members; a member in the queue that is no longer groupable
-    (`alike` has no entry for it: it gained a reason, Top, a near firm date) leaves it and arrives as itself right after
-    the group; a group left with one member is that task, in its place (and the cursor with it); a group's state is its
-    members'. With `form` (review.group_alike), arrivals alike in `alike` (2 to GROUP_MAX of one recording, course or
-    thread, more split) arrive as a new group; without it nothing new is grouped and the groups the pass holds stay."""
-    alike = alike or {}
-    entries = {e["key"]: e for e in list(queue.get("tasks") or []) + list(queue.get("cards") or [])}
-    trows = _trows(tray_entries)
-    deciding: dict[str, list[str]] = {}
-    for k, _, m in trows:
-        if m.get("decides"):
-            deciding.setdefault(m["decides"], []).append(k)
-    keys = {k for k, _, _ in trows}
-    evs = {e.get("ev") for _, e, _ in trows if type(e.get("ev")) is int}
-    stored = {r["key"]: r for r in stored_items}
-    P = Plan([], {}, {}, {}, [], entries, pass_row.get("state") or "item", pass_row.get("cursor_key"), alike=alike)
-    spos = sorted(float(r["pos"]) for r in stored.values())
-    placed: list[tuple[str, float, str]] = []
-    old_pos: dict[str, float] = {}
-    for k in sorted(stored, key=lambda k: (float(stored[k]["pos"]), k)):
-        r, p = stored[k], float(stored[k]["pos"])
-        if r["kind"] != "group":
-            P.pos[k], P.kinds[k] = p, r["kind"]
-            P.states[k] = _state(k, r, entries.get(k), deciding, keys, evs)
-            continue
-        mkeys = [f"t:{i}" for i in _member_ids(r)]
-        outs = [m for m in mkeys if m in entries and m not in alike and m not in stored]
-        kept = [m for m in mkeys if m not in outs and m not in stored]
-        mst = {m: _mstate(m, r, entries, deciding) for m in kept}
-        live = [m for m in kept if mst[m] != "gone"]
-        nxt = min((q for q in spos if q > p), default=p + 1)
-        if len(live) == 1 or not kept:
-            P.dissolved[k] = live[0] if live else None
-            old_pos[k] = p
-            if live:
-                placed.append((live[0], p, "task"))
-                if r.get("done_batch_id"):
-                    P.batch[live[0]] = r["done_batch_id"]
-        else:
-            P.pos[k], P.kinds[k], P.members[k] = p, "group", kept
-            for m in kept:
-                P.member_of[m], P.mstates[m] = k, mst[m]
-            if kept != mkeys:
-                P.regrouped[k] = [int(m[2:]) for m in kept]
-            P.states[k] = _gstate(kept, mst, r)
-        placed += [(m, p + (nxt - p) * (i + 1) / (len(outs) + 1), "task") for i, m in enumerate(outs)]
-    for k, p, kind in placed:
-        P.pos[k], P.kinds[k] = p, kind
-        P.states[k] = _state(k, {"done_batch_id": P.batch.get(k)}, entries.get(k), deciding, keys, evs)
-    P.arrivals += placed
-    covered = set(P.pos) | set(P.member_of) | set(stored)
-    new = [k for k in entries if k not in covered]
-    units: list[tuple[str, dict]] = []                      # (key, the entry order_key reads)
-    grouped: set[str] = set()
-    if form:
-        by_base: dict[str, list[str]] = {}
-        for k in new:
-            if k in alike:
-                by_base.setdefault(alike[k]["base"], []).append(k)
-        used = set(stored) | set(P.pos)
-        for base, ks in by_base.items():
-            if len(ks) < GROUP_MIN:
-                continue
-            ks = sorted(ks, key=_by_due(entries, cfg))
-            n = math.ceil(len(ks) / GROUP_MAX)
-            size = math.ceil(len(ks) / n)
-            for j in range(0, len(ks), size):
-                ch = ks[j:j + size]
-                gk, i = base, 2
-                while gk in used:
-                    gk, i = f"{base}:{i}", i + 1
-                used.add(gk)
-                P.members[gk] = ch
-                for m in ch:
-                    P.member_of[m], P.mstates[m] = gk, _mstate(m, None, entries, deciding)
-                P.states[gk] = _gstate(ch, P.mstates, None)
-                units.append((gk, {"key": gk, "members": [entries[m] for m in ch]}))
-                grouped |= set(ch)
-    units += [(k, entries[k]) for k in new if k not in grouped]
-    units.sort(key=lambda u: review_queue.order_key(u[1], today, cfg))
-    st, cursor = P.state, P.cursor
-    if cursor in P.dissolved:                                # the group in front became its one task, or nothing
-        cursor = P.dissolved[cursor]
-        if cursor is None:
-            after = [k for k in sorted(P.pos, key=lambda k: (P.pos[k], k)) if P.pos[k] > old_pos[pass_row.get("cursor_key")] and P.states[k] in UNDECIDED]
-            cursor = after[0] if after else None
-            if cursor is None:
-                st = "end"
-    urgent = [k for k, e in units if review_queue.order_key(e, today, cfg)[0] == 0] if cursor in P.pos and st in ("item", "checkpoint") else []
-    if urgent:
-        c = P.pos[cursor]
-        nxt = min((p for p in P.pos.values() if p > c), default=c + 1)
-        P.arrivals += [(k, c + (nxt - c) * (i + 1) / (len(urgent) + 1), _kind(k)) for i, k in enumerate(urgent)]
-    last = math.floor(max(P.pos.values(), default=0.0))
-    P.arrivals += [(k, last + i + 1.0, _kind(k)) for i, k in enumerate(k for k, _ in units if k not in urgent)]
-    for k, p, kind in P.arrivals:
-        P.pos[k], P.kinds[k] = p, kind
-        if k not in P.states:
-            P.states[k] = _state(k, None, entries[k], deciding, keys, evs)
-    P.order = sorted(P.pos, key=lambda k: (P.pos[k], k))
-    undecided = [k for k in P.order if P.states[k] in UNDECIDED]
-    if st in ("end", "empty") and undecided:
-        st, cursor = "item", undecided[0]
-    elif st == "checkpoint" and not undecided:              # decided meanwhile elsewhere: nothing to keep going over
-        st, cursor = "end", None
-    P.state, P.cursor = st, cursor
-    return P
+_member_ids = walk._member_ids
 
 
 # --- alike new tasks (2d, design §6.9) ---------------------------------------------------------------------
@@ -379,18 +199,7 @@ def alike(conn: sqlite3.Connection, cfg: dict, queue: dict, today: date) -> dict
     return {e["key"]: got[e["task"]["id"]] for e in es if e["task"]["id"] in got}
 
 
-def _after(P: Plan, cur: str | None, skip_cur: bool = False) -> tuple[str | None, bool]:
-    """The next undecided item after `cur`; with none after it, the first undecided from the start (came round,
-    possibly `cur` itself unless `skip_cur`). (None, False) when nothing is undecided."""
-    und = set(P.undecided())
-    i = P.order.index(cur) if cur in P.order else -1
-    for k in P.order[i + 1:]:
-        if k in und:
-            return k, False
-    for k in P.order:
-        if k in und and not (skip_cur and k == cur):
-            return k, True
-    return None, False
+_after = walk.after
 
 
 def _cap(cfg: dict) -> int:
@@ -401,19 +210,85 @@ def _cap(cfg: dict) -> int:
         return int(C.DEFAULTS["lifecycle.review_cap"])
 
 
-# --- reading the tables ----------------------------------------------------------------------------------------
+# --- Review's kind: its hooks, looked up when called ----------------------------------------------------------
+
+def _open(conn: sqlite3.Connection, cfg: dict, today: date) -> None:
+    """Opening the pass (a begin, a resume): the day's link suggestions (`suggestions.session`, before the queue is read),
+    which tops up the day's set while fewer than the day's number were offered."""
+    suggestions.session(conn, today, suggestions.per_review(cfg))
+
+
+def _offered(conn: sqlite3.Connection, today: date, keys: list[str], entries: dict[str, dict]) -> None:
+    """Items coming in front (`keys`: a task, or a group's members): the offered stamp on their tasks (what
+    `lifecycle.expire` acts on; a card: none), and the entries in memory told so."""
+    day = today.isoformat()
+    ids = [int(m[2:]) for m in keys if m[2:].isdigit()]
+    if ids:
+        conn.execute(f"UPDATE tasks SET last_offered_at = ? WHERE id IN ({','.join('?' * len(ids))})"
+                     " AND (last_offered_at IS NULL OR last_offered_at < ?)", (day, *ids, day))
+        for m in keys:
+            e = entries.get(m)
+            if e and (e["task"].get("last_offered_at") or "") < day:
+                e["task"]["last_offered_at"] = day
+
+
+def _stage(conn: sqlite3.Connection, cfg: dict, today: date, P: Plan, key: str, option, args: dict, *, from_chat: dict | None,
+           origin: str, device: str | None) -> tuple[dict, object]:
+    """One option on one item staged (`decide`'s staging): Keep all or `rec` on a group, `rec` on an item, else the rule
+    (`review_decide.stage`). Answers the stage's {keys, removed, said} and what `_decision` judges: the option, or for a
+    `rec` the recommendation (its dict)."""
+    rec = None
+    shown = _shown(args) if from_chat is None and option == "rec" else None
+    if from_chat is None and key in P.members:
+        if option == "rec":
+            rec = _group_rec(cfg, today, P, key)
+            und = sorted(m for m in P.members[key] if P.mstates[m] in UNDECIDED)
+            if shown[1] is None:
+                raise Refused(WORDS["rec_members"])
+            if not rec or shown[0] != rec["steps"] or sorted(shown[1]) != und:
+                raise review_decide.Stale(WORDS["rec_changed"])
+        elif option != "keep_all":
+            raise Refused(f"{str(option)[:20]} is not offered on a group: Keep all, or decide its tasks one by one")
+        out = _stage_many(conn, cfg, today, _keep_all_steps(P, key, args), origin=origin, device=device)
+    elif from_chat is None and option == "keep_all":
+        raise Refused(f"{option} is not offered on this item")
+    elif from_chat is None and option == "rec":
+        rec = (P.entries.get(key) or {}).get("recommendation")
+        if not rec or shown[0] != rec["steps"]:
+            raise review_decide.Stale(WORDS["rec_changed"])
+        out = _stage_steps(conn, cfg, today, key, rec["steps"], args, origin=origin, device=device)
+    else:
+        out = review_decide.stage(conn, cfg, key, option, args, today, origin=origin, device=device, from_chat=from_chat)
+    return out, (option if option != "rec" or from_chat is not None else rec)
+
+
+REVIEW = walk.register(walk.Kind(
+    name="review", shared=True, day_bound=True, arrivals=True, ends=ENDS, drivers=DRIVERS, words=WORDS,
+    source=lambda conn, cfg, today, row: review_queue.items(conn, cfg, today),
+    state=lambda key, stored, entry, deciding, keys, evs: _state(key, stored, entry, deciding, keys, evs),
+    place=lambda entry, today, cfg: review_queue.order_key(entry, today, cfg),
+    groups=walk.Groups(alike=lambda conn, cfg, source, today: alike(conn, cfg, source, today),
+                       form=lambda cfg: bool(C.value(cfg, "review.group_alike")), min=GROUP_MIN, max=GROUP_MAX),
+    cap=lambda cfg: _cap(cfg),
+    on_open=lambda conn, cfg, today: _open(conn, cfg, today),
+    on_arrive=lambda conn, today, keys, entries: _offered(conn, today, keys, entries),
+    stage=lambda *a, **k: _stage(*a, **k),
+    moves_on=lambda entry, key, decision: _decision(entry, key, decision),
+    ends_after_apply=lambda P: not P.undecided(),
+))
+
+plan = functools.partial(walk.plan, REVIEW)   # plan(pass_row, stored_items, queue, tray_entries, today, alike=, form=, cfg=)
+
+
+# --- reading the tables (the engine's reads) ---------------------------------------------------------------------
 
 def live(conn: sqlite3.Connection) -> dict | None:
     """The live pass (ended_at NULL), whatever its day, or None. Reads only."""
-    r = rows(conn, "SELECT * FROM walks WHERE kind = 'review' AND IFNULL(session_id, 0) = 0 AND ended_at IS NULL ORDER BY id DESC LIMIT 1")
-    return r[0] if r else None
+    return walk.live(conn, REVIEW.name)
 
 
 def _row(conn: sqlite3.Connection, pass_id) -> dict:
-    r = rows(conn, "SELECT * FROM walks WHERE id = ? AND kind = 'review'", (pass_id,))
-    if not r:
-        raise NoPass(f"no review {str(pass_id)[:20]}")
-    return r[0]
+    return walk.row(conn, pass_id, kind=REVIEW.name)
 
 
 def _live_row(conn: sqlite3.Connection, pass_id, today: date) -> dict:
@@ -426,25 +301,18 @@ def _live_row(conn: sqlite3.Connection, pass_id, today: date) -> dict:
 
 
 def _stored(conn: sqlite3.Connection, pass_id: int) -> list[dict]:
-    return rows(conn, "SELECT * FROM walk_items WHERE walk_id = ? ORDER BY pos", (pass_id,))
+    return walk.items(conn, pass_id)
 
 
 def _plan(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: dict, tray_entries=None) -> Plan:
-    return plan(row, _stored(conn, row["id"]), queue, tray.read(conn)["entries"] if tray_entries is None else tray_entries, today,
-                alike=alike(conn, cfg, queue, today), form=bool(C.value(cfg, "review.group_alike")), cfg=cfg)
+    return walk.read(conn, cfg, today, row, source=queue, tray_entries=tray_entries)[1]
 
 
 def _read(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: dict | None = None) -> tuple[dict, Plan]:
-    queue = review_queue.items(conn, cfg, today) if queue is None else queue
-    return queue, _plan(conn, cfg, today, row, queue)
+    return walk.read(conn, cfg, today, row, source=queue)
 
 
-def _drivers(row: dict) -> dict:
-    try:
-        d = json.loads(row.get("drivers_json") or "{}")
-    except ValueError:
-        return {}
-    return d if isinstance(d, dict) else {}
+_drivers = walk.drivers
 
 
 def driver_of(label: str | None) -> str:
@@ -538,18 +406,10 @@ class _Write:
         self.set(cursor_key=key, state="item")
         if forward:
             self.set(looked=self.get("looked") + 1)
-        day = self.today.isoformat()
         self.conn.execute("UPDATE walk_items SET arrived_at = COALESCE(arrived_at, ?) WHERE walk_id = ? AND key = ?",
                           (now_iso(), self.row["id"], key))
         mem = self.P.members.get(key, [key] if key.startswith("t:") else [])     # a group: every member
-        ids = [int(m[2:]) for m in mem if m[2:].isdigit()]
-        if ids:
-            self.conn.execute(f"UPDATE tasks SET last_offered_at = ? WHERE id IN ({','.join('?' * len(ids))})"
-                              " AND (last_offered_at IS NULL OR last_offered_at < ?)", (day, *ids, day))
-            for m in mem:
-                e = self.P.entries.get(m)
-                if e and (e["task"].get("last_offered_at") or "") < day:
-                    e["task"]["last_offered_at"] = day
+        REVIEW.on_arrive(self.conn, self.today, mem, self.P.entries)
 
     def forward(self, target: str):
         """A forward move to `target`: the checkpoint (the cursor already on it, not yet in front) once `looked`
@@ -588,7 +448,7 @@ def begin_or_resume(conn: sqlite3.Connection, cfg: dict, today: date, *, by: str
         end(conn, row["id"], "replaced")
         row = None
     if row is None:
-        suggestions.session(conn, today, suggestions.per_review(cfg))
+        REVIEW.on_open(conn, cfg, today)
         queue = review_queue.items(conn, cfg, today)
         now = now_iso()
         try:
@@ -607,7 +467,7 @@ def begin_or_resume(conn: sqlite3.Connection, cfg: dict, today: date, *, by: str
                 w.set(state="end" if P.shown() else "empty", cursor_key=None)
             w.save()
             return _view(conn, cfg, today, _row(conn, pid), queue)
-    suggestions.session(conn, today, suggestions.per_review(cfg))      # tops up the day's set (review 2026-11-20): what the
+    REVIEW.on_open(conn, cfg, today)                                  # tops up the day's set (review 2026-11-20): what the
     queue, P = _read(conn, cfg, today, row)                           # detectors found since the begin arrives
     w = _Write(conn, cfg, today, row, P, by)
     w.persist()
@@ -706,28 +566,7 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, key: 
     group = P.member_of.get(key)                         # a member decided by itself: its group is the item
     item = group or key
     front = P.state == "item" and P.cursor == item
-    rec = None
-    shown = _shown(args) if from_chat is None and option == "rec" else None
-    if from_chat is None and key in P.members:
-        if option == "rec":
-            rec = _group_rec(cfg, today, P, key)
-            und = sorted(m for m in P.members[key] if P.mstates[m] in UNDECIDED)
-            if shown[1] is None:
-                raise Refused(WORDS["rec_members"])
-            if not rec or shown[0] != rec["steps"] or sorted(shown[1]) != und:
-                raise review_decide.Stale(WORDS["rec_changed"])
-        elif option != "keep_all":
-            raise Refused(f"{str(option)[:20]} is not offered on a group: Keep all, or decide its tasks one by one")
-        out = _stage_many(conn, cfg, today, _keep_all_steps(P, key, args), origin=origin, device=device)
-    elif from_chat is None and option == "keep_all":
-        raise Refused(f"{option} is not offered on this item")
-    elif from_chat is None and option == "rec":
-        rec = (P.entries.get(key) or {}).get("recommendation")
-        if not rec or shown[0] != rec["steps"]:
-            raise review_decide.Stale(WORDS["rec_changed"])
-        out = _stage_steps(conn, cfg, today, key, rec["steps"], args, origin=origin, device=device)
-    else:
-        out = review_decide.stage(conn, cfg, key, option, args, today, origin=origin, device=device, from_chat=from_chat)
+    out, judged = REVIEW.stage(conn, cfg, today, P, key, option, args, from_chat=from_chat, origin=origin, device=device)
     P2 = _plan(conn, cfg, today, dict(row, **w.upd), queue)
     w.P = P2
     advanced = False
@@ -735,7 +574,7 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, key: 
     if from_chat is None and option == "undecide" and back_to in P2.pos and P2.states[back_to] != "gone":
         w.arrive(back_to, forward=False)
     elif front and P2.states.get(item) in SETTLED and (P.states.get(item) in UNDECIDED or
-                                                        (group is None and _decision(P.entries.get(key), key, option if option != "rec" or from_chat is not None else rec))):
+                                                        (group is None and _decision(P.entries.get(key), key, judged))):
         target, _ = _after(P2, item)
         if target is None:
             w.set(state="end", cursor_key=None)
@@ -951,7 +790,7 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
         conn.execute("UPDATE walks SET rev = rev + 1 WHERE id = ?", (row["id"],))
 
 
-SAID_KEPT = 40                                       # `seen`: the items a driver last read out (with the answer each suggested), newest kept
+SAID_KEPT = walk.SAID_KEPT                           # `seen`: the items a driver last read out (with the answer each suggested), newest kept
 
 
 def seen(conn: sqlite3.Connection, pass_id: int, driver: str, *, said: dict | None = None) -> None:
@@ -974,10 +813,7 @@ def seen(conn: sqlite3.Connection, pass_id: int, driver: str, *, said: dict | No
     conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), pass_id))
 
 
-def said_by(row: dict, driver: str) -> dict:
-    """What `seen` kept as said by this driver: {item key: {steps, members}}. Reads only."""
-    s = (_drivers(row).get(driver) or {}).get("said")
-    return s if isinstance(s, dict) else {}
+said_by = walk.said_by                               # what `seen` kept as said by this driver: {item key: {steps, members}}. Reads only.
 
 
 # --- reads -------------------------------------------------------------------------------------------------
