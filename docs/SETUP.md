@@ -663,6 +663,58 @@ diff ~/effective-before.txt ~/effective-after.txt
 /home/robert/factotum/.venv/bin/python -m factotum links-check
 ```
 
+**This release: the walk (the assistant, stage 1, 2026-11-23).** Review's pass moves onto a general engine
+(`factotum/walk.py`, SPEC §4 "The walk, and Review's pass as its kind `review`") and into new tables; Review works as
+before. The one change you can see: a task set aside until a time today now stays off Review, its count and the review
+nudge all that day and comes back the next day, as Today already hid it (SPEC §5). Nothing to install, no new key, no Claude
+run.
+
+- **The first start runs migration 3.** It copies every Review pass into `walks` / `walk_items` and drops the old tables;
+  when any pass exists it first writes `data/backups/factotum-<UTC stamp>-before-v3.db` (rehearsed on a copy of a real
+  database: 143 ms with the backup). Watch that first start (`journalctl -u factotum -n 20`): if it fails, systemd starts
+  the service again every 10 s and each failed start writes another backup, so put the previous commit back at once (a
+  failed migration rolls back, and the database is still at version 2).
+- **`python -m factotum mcp` migrates too.** Like every subcommand but the four that only read, it runs `init_db`, and it is
+  started from the code on disk by every Chat turn, every Review aloud sentence session and every new Claude Code session
+  (the `factotum` MCP server of §14). So the merge and the restart are one step: follow the order above (stop, then merge,
+  then start), or, when the service is restarted by ending its main process instead of `systemctl stop`, merge and end it on
+  one command line, with no Chat turn, no Review aloud session and no new Claude Code session in between. Otherwise one of
+  them migrates the database under the old service, whose Review routes then answer 500 until the restart (nothing is lost).
+- **A Review pass open at the deploy is carried**, with its id, revision, cursor and what each driver read out: you resume
+  where you were, and a phone following it sees no change. A live Review aloud session ends at the restart, as at every
+  restart (§23).
+- **Restart every Claude Code session that uses the `factotum-review` skill** after the restart: its
+  stdio server was started before the deploy, runs the old code, and its review tools fail with "no such table:
+  review_passes" until the session is restarted (§22). The connector over `/mcp` runs in the service and needs nothing.
+- **A rollback** is the previous commit and a restart. The old code then makes empty pass tables beside `walks` and begins a
+  new pass, so Review's cursor, its laps and the review tools' record of what was read out are lost; never a decision, never
+  the tray. A second deploy forward after a rollback resumes the walk as it was before the rollback, and passes made during
+  the rollback stay unread in the old tables. The exact restore is the `before-v3` backup, at the cost of everything written
+  after it.
+
+**`tools/walk_parity.py`** (hand-run, free, never imported by a test) compares the old build with the new on two copies of
+one database before such a deploy:
+
+```bash
+.venv/bin/python tools/walk_parity.py --copy-of data/factotum.db [--old 00c6c5a] [--new HEAD] [--out DIR] \
+    [--config PATH] [--port-old 8752] [--port-new 8753] [--python PATH]
+```
+
+It reads the database once, read-only, through the backup API (so it may be the live one, while the service runs), makes one
+copy for each build, serves `git archive` trees of `--old` (default `00c6c5a`, the build before stage 1) and `--new` (default
+`HEAD`, the commit, not uncommitted changes) on them with `--no-scheduler` and a `PATH` where no `claude` can be found, and
+sends both the same allowlisted Review reads and moves (begin, Next, Back, a Keep, Take back, One by one on a group, First,
+End; never an Apply, an add, a chat turn or a command). It checks that migration 3 carried every pass and item column by
+column, the live pass, the sequence and one backup that opens at version 2, compares every answer with stamps normalised, then
+the copies' pass rows, tray, tasks' Review columns and batches. The report (`walk_parity.md` and `.json` in `--out`, an empty
+folder outside every git working tree; by default a new temporary one) names differences by step, path, table, row and column
+with a hash of each value, never a value or task text; its first line says the folder holds your data and must never be
+committed or published. Exit 0 when everything compared is equal, 1 on any difference, 2 when it could not run. It refuses
+port 8750, two equal ports, a port in use, an `--out` inside a working tree or not empty, and a source that is missing, not
+a Factotum database or not at `user_version` 2, each before anything is copied or started. Equal does not cover the page,
+the review tools, Review aloud or the checkpoint (the script never reaches it): the suite's golden test covers those.
+`--new-tree DIR` serves a prepared tree instead of `--new`, only to prove the tool can fail.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device
@@ -858,6 +910,10 @@ changing it (§16 step 4). A spoken Apply is one batch with source review, undon
 while Claude is driving (it goes ten minutes after the last turn), a "through Claude" chip on tray rows staged by
 speech, "Applied through Claude · Undo in History" after a spoken Apply. Nothing is locked: tap whatever you like.
 The Log shows the batch as "through Claude" with "· said to Claude", History as "you, through Claude".
+
+**After the deploy of the walk** (2026-11-23, §18): restart every Claude Code session that uses the skill. Its stdio
+server runs the code it was started with, and until the restart its review tools fail with "no such table:
+review_passes". The connector needs nothing.
 
 
 ## 23. Review aloud: the speech extra

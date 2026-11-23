@@ -181,18 +181,29 @@ tray(key PRIMARY KEY,                             -- spoken Review stage 1 (2026
      rev, staged_at, updated_at)                  -- rev: the tray revision of the row's last write
 tray_rev(id = 1, rev)                             -- the tray's revision, moved once by every write that changed something
 tray_carried(fp PRIMARY KEY, carry_id, at)        -- fingerprints of what a browser's old local tray handed over, so nothing is carried twice
-review_passes(id, day, started_at, started_by,    -- spoken Review stage 2 (2026-11-20): one walk through the Review queue; one live at a time
+walks(id, kind, session_id, parent_id,           -- the assistant, stage 1 (2026-11-23, `factotum/walk.py`): an ordered list of item keys with one cursor; Review's pass
+                                                  --   is the walk of kind `review` (until 2026-11-23 the table `review_passes`, spoken Review stage 2, 2026-11-20).
+                                                  --   kind: `review` (stage 1; the kinds `list` and `one` are stage 2's); session_id: NULL for a walk every device
+                                                  --   shares (Review), else the aloud session that owns it (stage 2); parent_id: the walk it was copied from (stage 2)
+     view_json, stepping, cursor_rev,             -- the view that made a list (stage 2); 1 once a list steps on as Review does (stage 3; 0 and unread in stage 1);
+                                                  --   +1 in the same UPDATE as `rev` whenever a write changes the stored state or the item in front (written from
+                                                  --   stage 1, read by stage 2's focus token; a carried pass starts at 0, a new walk's first write makes it 1)
+     day, started_at, started_by,                 -- the day it began (a day-bound kind, Review: the walk of another day is over and the next begin ends it `another_day`)
      cursor_key, state, lap, looked, rev,         -- the item in front (NULL at the end); item|checkpoint|end|empty; laps; items arrived at since the
      moved_at, moved_by, drivers_json,            --   start or the checkpoint; +1 on every move; who moved last ("page · iPhone", "connector", "skill")
-     ended_at, end_why)                           -- applied|finished|replaced|another_day
+     ended_at, end_why)                           -- Review: applied|finished|replaced|another_day. These thirteen, `day` to `end_why`, are review_passes'
+                                                  --   columns with the same names and meanings. One live walk (ended_at NULL) per kind and session: the partial
+                                                  --   unique index `idx_walk_live` on (kind, IFNULL(session_id, 0)).
                                                   -- drivers_json (stage 3, 2026-11-20): per driver ("page", "connector", "skill") what it last
                                                   --   saw: {tray_rev, decided, cursor, at, said: {item key: {steps, members} or {}}}, the
                                                   --   items it read out (newest 40) and the suggested answer each carried; the driver `aloud`
                                                   --   (Review aloud, 2026-11-21) keeps its own entry the same way
-review_pass_items(pass_id, key, pos, kind,        -- the pass's order: an item key (t:412, s:186, g:rec:<id>), its position (an arrival between two takes a fraction)
-     members_json, added_at, arrived_at,          -- a group's task ids in order (else NULL); arrived_at: first time in front (the offered stamp was written then)
-     passed_at, passes, done_batch_id)            -- left undecided with Next; the Apply that wrote its decision
-aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `factotum/aloud/session.py`): one session of reading Review aloud
+walk_items(walk_id, key, pos, kind,               -- the walk's order: an item key (t:412, s:186, g:rec:<id>), its position (an arrival between two takes a fraction);
+                                                  --   until 2026-11-23 `review_pass_items`, whose `pass_id` is `walk_id` here; PRIMARY KEY (walk_id, key)
+     members_json, added_at, arrived_at,          -- a group's task ids in order (else NULL); arrived_at: first time in front (Review wrote the offered stamp then)
+     passed_at, passes, done_batch_id,            -- left undecided with Next; the Apply that wrote its decision
+     read_at)                                     -- a list row read out (stage 2; NULL and unread in stage 1)
+aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `factotum/aloud/session.py`): one session of reading Review aloud; pass_id names a `walks` row (migration 3 kept every id)
      last_at,                                     -- its last start, speak or said; one quiet for `STALE_S` (1800 s) is over for `live` and `touch`
      items_read,                                  -- items whose own sentence was heard to the end (or cut short by a press), once each per session
      turn_seq, presses, question_json,            -- listening (2026-11-21): the newest turn's number; presses counted by the decision, move, group and Apply routes (a turn
@@ -229,14 +240,55 @@ the connector's writer and the stdio skill server take turns. `tray.apply` appli
 deletes them in the batch's own transaction (both or neither); a row written after the revision the caller saw
 refuses the Apply (`Stale`). The three tables are new and start empty, so they need no `VERSIONED` migration.
 
-**The pass** (2026-11-20, `factotum/review_pass.py`; design §6.1-6.6). `review_passes` and `review_pass_items`
-hold Review's order and where the owner stands, never what an item says (every read builds it from the live
-queue, `review_queue.items`) and never what was decided (the tray's `decides`). A partial unique index allows one
-live pass (`ended_at IS NULL`); a pass from another Review's day is over and the next begin ends it
-`another_day`. Every pass write starts with `db.begin_write` and is compare-and-set on `rev`. New empty tables,
-no `VERSIONED` migration. A group of alike new tasks (§5, 2026-11-20) is one item, kind `group`, whose
-`members_json` holds its task ids; the tray never sees its key (each member is decided under its own `t:<id>`),
-and a member whose decision an Apply wrote counts as decided through the group's `done_batch_id`.
+**The walk, and Review's pass as its kind `review`** (the pass: 2026-11-20, `factotum/review_pass.py`, design
+§6.1-6.6; the walk: the assistant's stage 1, 2026-11-23, `factotum/walk.py`, design
+`docs/superpowers/specs/2026-11-22-assistant-design.md` §5, plan `docs/superpowers/plans/2026-11-23-assistant-stage-1.md`).
+`walks` and `walk_items` hold a walk's order and where the owner stands, never what an item says (every read builds it
+from the kind's `source`; Review's is the live queue, `review_queue.items`) and never what was decided (the tray's
+`decides`, through the kind's `state`). A partial unique index allows one live walk (`ended_at IS NULL`) per kind and
+session; a walk of a day-bound kind (Review) from another day is over and the next begin ends it `another_day`. Every
+walk write starts with `db.begin_write`, reads after it, never commits (the caller does) and is compare-and-set on
+`rev`; `cursor_rev` rises in the same statement exactly when the write changes the stored (state, cursor). A group of
+alike new tasks (§5, 2026-11-20) is one item, kind `group`, whose `members_json` holds its task ids; the tray never sees
+its key (each member is decided under its own `t:<id>`), and a member whose decision an Apply wrote counts as decided
+through the group's `done_batch_id`.
+
+What is particular to a kind reaches the engine only through its hooks (`walk.Kind`): `source`, `state`, `place` (the
+arrivals' order; an arrival is urgent when its first key is 0 and goes right after the item in front), `groups`
+(`walk.Groups`: `alike`, `form`, `min`, `max`), `cap` (the checkpoint after that many), `on_open`, `on_arrive`, `stage` (what
+a decision stages), `moves_on`, `ends_after_apply`, and the flags `shared` (one walk for every device, begun with no session,
+and a session id refused for it; a kind that is not shared needs a positive session id, and a begin without one is refused), `day_bound`,
+`arrivals` (False: only the keys given at begin) and `steps` (True for Review: a decision that settles the undecided item in
+front moves on as Next does; False: only what `moves_on` says). A kind's `ends` are what a CALLER may end its walk with; the
+engine's own ends (a begin's `replaced` and `another_day`, a move's `finished`, an Apply's `applied`) are written whatever
+the kind lists. The engine has no words of its own: `walk.register` refuses a kind whose `words` lack one of
+`walk.WORDS_NEEDED` (and `GROUP_WORDS_NEEDED` for a kind with groups), and another kind under a name already taken. No keys,
+a key twice or more than `walk.MAX_ITEMS` (500) keys at a session begin, and a regroup on a kind without groups, are a
+caller's bug (`ValueError`), so a route checks its input before it calls the engine. A walk row whose kind nothing
+registered is `walk.UnknownKind` (`walk.kind_of`). Review is the walk of kind `review` (`review_pass.REVIEW`: shared,
+day-bound, with arrivals, groups and steps; its words are `review_pass.WORDS`), and `review_pass` is its kind and its
+facade: every public name, signature, error text and the View are what they were, so the routes, the review tools and
+Review aloud are unchanged. Stage 1 changed nothing the owner sees on Review but one thing, the reading of Later (§5).
+
+**Migration 3** (2026-11-23, `db._migration_3`, "Review's passes become walks"): every `review_passes` row and every
+`review_pass_items` row is copied by column name into `walks` (kind `review`, no session) and `walk_items` (`pass_id` as
+`walk_id`), with its id, revision, cursor and drivers' record kept, so a live pass carries on where it was and every id that
+names a pass (`aloud_sessions.pass_id`, a batch's `cause.pass`, the review tools' confirm token's `pass`) names its walk; the
+`walks` sequence continues the old numbering (the larger of the old sequence and the largest id); then
+`idx_review_pass_live`, `review_pass_items` and `review_passes` are dropped, the items first (foreign keys are on). It
+refuses to copy into a `walks` or `walk_items` table that already holds rows, and a fresh database, which has no
+`review_passes`, has nothing to carry. A backup `before-v3` is written first only when there is a pass to carry. The whole
+migration runs in `db.migrate`'s one transaction, so a failure leaves the old tables and `user_version` 2.
+
+**Stage 1, known and left as it is.** `POST /api/review/decide` with `from_chat` stages the stored proposal's option and
+ignores the request's `option` (pinned by a test, a crafted request only; refusing one would change an API answer). An
+Apply that reaches Review's walk of another day (`review_pass.after_apply`) ends nothing: the next begin ends it
+`another_day`. A group whose tasks are all closed outside an Apply of their decisions stays in the walk as gone (skipped by
+every move); a group empties only when its tasks leave it while open. **For stage 2**: every kind reads every tray row's
+`decides` (one tray: a Keep staged on Review marks the same task decided in another walk), and the engine still assumes
+Review's shapes (a source that answers `{"tasks", "cards"}`, group members that are tasks, an item's kind from its key's
+prefix, urgent as `place(...)[0] == 0`); Review's own readers of a stored Top rank (`lifecycle`, `review_queue`,
+`review_pass`, `review_decide`) move to `definitions.top_rank` with the walk's kinds.
 
 Stage 7 adds three `settings` rows and one batch op. `state.links.session` is `{day, ids}`: the link
 suggestions (evidence ids) offered that day, judged ones included, which `relations.annotate` reads (the daily
@@ -258,7 +310,8 @@ and gets a copy made with the SQLite backup API in `data/backups/` (next to the 
 `<stem>-<UTC stamp>-before-v<N>.db`) before it runs. Migration 1 turns the importer's old `links` rows of
 kind `task` into `same_as` rows or merge suggestions and deletes them; each `same_as` row it writes is dated by
 the duplicate's own `completed_at` (else its `created_at`), never the day it runs, since that date is the
-survivor's `merged_at` fade anchor.
+survivor's `merged_at` fade anchor. Migration 3 (2026-11-23, above) moves Review's passes into `walks` / `walk_items`;
+a database this release has started is at `user_version` 3.
 
 ## 5. Task lifecycle
 
@@ -317,11 +370,18 @@ day (`owner.timezone`, through `reminders.local_now`; `review_queue.today` calls
 instant (`due_day`): a date alone is that date, a date and time with no offset is the owner's local time, and one with an
 offset is converted to `owner.timezone` first, so a Canvas item due at 11:59 pm where the owner is stays on its day;
 `due_at`, `due_local` (a due with an offset rewritten as the owner's wall clock, for the words) and `due_sort` (the owner's
-day, a date alone before a time, then the wall clock; no due last) read it the same way. *Classes* (`due_class(t, today,
+day, a date alone before a time, then the wall clock; no due last) read it the same way. *A Top rank* (`top_rank(t)`): an
+int other than 0 (never a bool), else none, so a rank written by hand as text is unranked; since stage 1 (2026-11-23,
+Ruling 2) every reader outside Review that orders by a rank or decides who is on Top reads it so (the brief, the planner,
+`tasks_query`, the views, the screen's Top list, `summary.focus`, Search's filter), and Review's own readers keep the
+stored value until stage 2. *Classes* (`due_class(t, today,
 cfg)`): `overdue` is a firm (hard) date that has passed and `slipped` a soft one that has passed; then `today`, `tomorrow`,
 `week` (2 to 7 days), `next_week` (8 to 14), `later_dated`, and the undated `undated_longterm` and `undated`. *Later*
 (`is_later`): the stored `snoozed_until` compared with today's date as text, as the page always compared it, so a date
 alone ends at the start of its day and a date with a time keeps the task aside through that whole day (stage 0, Ruling 5).
+Review reads it the same way since stage 1 (2026-11-23, `lifecycle.set_for_later(task, today)`, Ruling 7), for a value that
+reads as a date or a date-time; a value nobody can read (a hand edit) is not Later on Review, which still offers it while
+Today hides it.
 *Offered* (`offered`): a view lists a task unless it is set for Later (`later`), waits on a person (`waiting_on` set, or the
 old Waiting status: `waits_person`) or waits on an open task (`waits_task`), checked in that order; a row left out is counted
 and said, never dropped silently. `ready_now` is the Ready now filter's rule: waiting on no open task, or a firm date of its
@@ -330,7 +390,10 @@ own. *Sizes* (`effort_minutes`, `sizes_for`, `fits`): the file-only `taxonomy.ef
 minutes are at most N fits an ask of N minutes, and when none does the smallest one with minutes; a size whose minutes are
 null never fits, and a task with no size is counted as unsized, never offered. *Reasons* (`reason(t, today, cfg, top_pos)`):
 codes, never words: one date fact (`overdue`, `slipped`, `due`, `no_date`, with the day on the owner's clock) and at most one
-why, the first that holds of `top` (its place on the Top list as the `top` view numbers it, Later rows left out), `manual`
+why, the first that holds of `top` (its place on the Top list as the rail numbers it, `top_places`: every open row with a
+rank, Later rows kept in their place and number, by rank, then due, then id; since stage 1, 2026-11-23, Rulings 2 and 6:
+before, Later rows were left out and the places after one were one lower than the rail's; a Later row itself is given no
+`top` why, so its why is its next reason), `manual`
 (P0 or P1), `needed` (it frees a firm-dated task), `frees` (open tasks wait on it), `owed` (someone expects it), `quick`
 (`scoring.quick_win`), `start` (`scoring.start_now`), `mentions` (two or more) and `weight` (a high-weight project).
 *Orders* (`orders(cfg)`, by due on the owner's day; `ORDERS` is `orders(None)`, for tests of dates without an offset):
@@ -397,13 +460,18 @@ Later · new · soft slipped · fading soon · back. *New* means never decided o
 (`last_reviewed_at` is null), not "created since the last session": an item the user did not get to
 stays in the queue. *Back* (2026-11-20): a faded or lapsed task reopened by something that is not the
 owner (`review_queue.back_flags`: a recording, mail, a ripple; never `OWNER_SOURCES`), until a decision on or
-after that day; "reminder missed", which nothing set, is gone. That order is the lifecycle's (the count, the
+after that day; "reminder missed", which nothing set, is gone. *Set for Later* (2026-11-23, the assistant's stage 1, its
+one visible change; `lifecycle.set_for_later`): a task set aside until a time today stays off Review, off its count and out
+of the review nudge all that day, even after the time has passed, as Today hides it, and comes back the next day as back
+from Later; a Later of a date alone comes back from the start of that day, as before. Before, Review read only the date of
+a Later with a time, so such a task was offered again on its own day. That order is the lifecycle's (the count, the
 nudge, the brief and the planner keep it); **Review shows the queue in its own order** (`review_queue.order_key`,
 2026-11-20): first a task hard-dated today, tomorrow or past and a card due as soon (by date), then every other
 task and a card due within a week by the lifecycle's reason, date and score, last the cards dated later or not at
 all; tasks and cards are one list. Under a task's reason line Review shows who wrote behind "Thread updated" and
 "Mentioned in Slack" (`review_queue.evidence_lines`, one bounded pattern over the stored labels).
-**Review is a pass** (spoken Review stage 2, 2026-11-20; §4 "The pass"): one order and one cursor on the server
+**Review is a pass** (spoken Review stage 2, 2026-11-20; §4 "The walk, and Review's pass as its kind `review`"; since
+2026-11-23 the pass is the walk of kind `review`, with the same behaviour): one order and one cursor on the server
 that the page, on any device, and later the connector move alike. Next leaves the item in front undecided and
 writes nothing to the task (it is in Review next time); after the last item Next comes round to the first
 undecided one ("Back to the start · n left undecided"); Back reaches any item that is not gone, so a decision can
@@ -1250,10 +1318,12 @@ they have their shape (a revision, Today and Timeline), and it takes `lists: nul
 changed by stage 0**: the Today tab's number still counts every open task due tomorrow or earlier, soft dates passed and
 Later tasks included; the Top rail is drawn from the page's own list; the due editor shows a due's date as written, which
 for a due with an offset can differ from the group it sits in (Ruling 7); the Linked view and Projects are grouped by the
-page as before. **Left for stage 1**: Review still offers a task set aside until a time today, which Today hides all that
-day (`lifecycle` reads a timed Later by its date, Ruling 5); `tasks_query`'s `why` numbers the Top list without its Later
-rows ("second on your Top list"), while the rail keeps them in place; a soft date's chip under "Soft dates passed" still
-says "Nd overdue".
+page as before. **Left for stage 1**, and done there (2026-11-23): Review offered a task set aside until a time today,
+which Today hides all that day (`lifecycle` read a timed Later by its date, Ruling 5; now `lifecycle.set_for_later`, §5);
+`tasks_query`'s `why` numbered the Top list without its Later rows ("second on your Top list"), while the rail keeps them in
+place (now the rail's numbers, `definitions.top_places`, §5 and §15). Still left (the page is untouched by stage 1): a soft
+date's chip under "Soft dates passed" still says "Nd overdue", and the rail still draws a row whose rank was written by hand
+as text, which `definitions.top_rank` reads as unranked, so a place said can differ from the one drawn (a hand edit only).
 
 **Configuration** (stage 3 of the linked-tasks design, 2026-11-10, design §15). A value comes from
 the first of: a Settings override (the `settings` table, `SETTINGS_KEYS` only), the user's file,
@@ -2191,7 +2261,10 @@ the same rules as `batches.apply` before the open-task rule.
 annotated and scored (`relations.scored`) before anything is cut, so the first rows are the most important of all of them,
 Top first, then score (before, only the 400 newest were read, and an older task could never rank); closed rows are the newest
 `mcp_server.CLOSED_READ` (400). An open row carries `why`, one sentence of why it ranks when there is one (`spoken.why_words`
-over `definitions.reason`, its Top place numbered as the `top` view numbers it), and `left_out` (`later`, `waits_person` or
+over `definitions.reason`, its Top place numbered as the rail numbers it: `definitions.top_places` over the open ranked rows
+as stored, Later rows kept in their place, no tray read, so while a Pin is staged the tool and the rail differ by that one
+task, where `views.run` numbers over the rows as applied; a Later row says no Top place; since stage 1, 2026-11-23, Ruling 2,
+before which the Later rows were left out), and `left_out` (`later`, `waits_person` or
 `waits_task`) when a view would not offer it; such rows are kept and marked unless `offered` is true. New arguments:
 `offered` (only rows a view would offer); `window` (words `dates.resolve_window` reads: today, tomorrow, this week, next week,
 by a day, the next N days), which keeps open rows whose due day on the owner's clock, firm or soft, is inside it, never an

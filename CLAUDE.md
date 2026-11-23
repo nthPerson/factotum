@@ -80,7 +80,7 @@ tray for every device on the server (`factotum/tray.py`, the tables `tray`, `tra
 Long-term beside under `<id>:top` / `<id>:lt`, and `decideOn` for a card conversation's decisions and Create / Dismiss on a suggestion card.
 Stage 2, first half (2026-11-20, plan `docs/superpowers/plans/2026-11-20-spoken-review-stage-2.md`): Review's own order (`review_queue.order_key`,
 urgent first, cards among tasks), who wrote behind "Thread updated" and "Mentioned in Slack" (`evidence_lines`), the *Back* reason wired and
-"reminder missed" gone; Review as a pass held on the server (`factotum/review_pass.py`, the tables `review_passes`, `review_pass_items`;
+"reminder missed" gone; Review as a pass held on the server (`factotum/review_pass.py`, the tables `review_passes`, `review_pass_items`, which are `walks` / `walk_items` since 2026-11-23;
 `GET`/`POST /api/review/pass`, `/pass/now`, `/pass/{id}/move`): Next leaves an item undecided and it comes round, Back, Go to, the
 checkpoint after "Items per sitting", the offered stamp on arrival, two devices following one cursor; every Review press through
 `reviewRun` and `decideOn`; `GET /api/review` reads only. Stage 2, second half (2026-11-20): a suggested answer where the database
@@ -148,8 +148,13 @@ Timeline's Overdue firm dates only beside a new "Soft dates passed", S2 Top-then
 round trip later, S4 the brief leaves Later out of its urgent groups and counts it, S5 the owner's day wherever a person reads "today", S6 a due
 with an offset on the owner's day of that instant. Then the whole-stage fix pass (2026-11-22): the screen's score groups ordered by
 the stored score and Top rank until Apply (Ruling 16), the brief's "N set for later." in a section that lists nothing (Ruling 17),
-lists that cannot be built leaving the page its plain group instead of an error (Ruling 18). Nothing is spoken yet; stages 1 to 5
-not built.
+lists that cannot be built leaving the page its plain group instead of an error (Ruling 18). Stage 1 of the assistant (2026-11-23,
+plan `docs/superpowers/plans/2026-11-23-assistant-stage-1.md`, same branch): Review's pass moved onto a general walk engine
+(`factotum/walk.py`, Review its first kind `review_pass.REVIEW`, `review_pass` kept as its facade) and into the tables `walks` /
+`walk_items` through migration 3, with a live pass carried; one reading of a Top rank outside Review (`definitions.top_rank`) and the
+rail's number said (`definitions.top_places`); Review reads a Later as Today does (`lifecycle.set_for_later`), the stage's one visible
+change; the parity harness (`tests/review_parity.py`, the frozen pass, the golden file) and `tools/walk_parity.py`. Nothing is spoken
+yet; stages 2 to 5 not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -220,7 +225,8 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the queue's suggestion cards, Create on a card as data | spoken Review design §5.1, §5.5 | `factotum/review_cards.py` (`cards`, `card`, `card_changes`, `CardPlan`, `NoCard`), `relations.decorate` / `ship` / `briefs` |
 | the tray on the server: rows, `decides`, write, carry, apply; the page's mirror | spoken Review design §5.3, §5.4, §5.6; SPEC §4 "The tray", §9 | `factotum/tray.py` (`clean_entry`, `decides_of`, `read`, `write`, `decided`, `carry`, `changes_for`, `finishes`, `apply`, `Stale`), `db.begin_write`, `api.py` (`/api/tray*`, `_tray_error`), `review_queue.undecided_count`, `web/app.js` (`tray`, `trayDiff`, `syncTray`, `sendTray`, `trayAnswer`, `trayFail`, `trayPoll`, `trayApply`, `trayBoot`, `carryOldTray`, `decideOn`, `cardProv`, `propStaged`, `sgStagedHtml`), `tests/test_tray_page.py` (the mirror run in node) |
 | Review's order, the evidence lines, the Back reason | spoken Review design §6.7; SPEC §5 | `factotum/review_queue.py` (`order_key`, `evidence_lines`, `back_flags`, `flags`, `OWNER_SOURCES`, `items`), `lifecycle.review_reasons`, `web/app.js` (`evidenceLinesHtml`) |
-| Review as a pass: begin and resume, the plan of states, moves, the checkpoint, the offered stamp, decide on the pass, after an Apply, the View | spoken Review design §6.1-6.6; SPEC §4 "The pass", §5, §9 | `factotum/review_pass.py` (`begin_or_resume`, `plan`, `move`, `decide`, `_decision`, `after_apply`, `view`, `now`, `options`, `WORDS`), `db.SCHEMA` (`review_passes`, `review_pass_items`), `api.py` (`/api/review/pass*`, `/api/review/decide`), `tray._after_apply` |
+| the walk: one ordered list of keys with a cursor, its kinds and hooks, the plan of states, begin and resume, moves, decide, regroup, end, after an Apply, what a driver saw | design `docs/superpowers/specs/2026-11-22-assistant-design.md` §5; SPEC §4 "The walk, and Review's pass as its kind `review`" | `factotum/walk.py` (`Kind`, `Groups`, `KINDS`, `register`, `unregister`, `kind_of`, `UnknownKind`, `NoWalk`, `Ended`, `Plan`, `plan`, `after`, `read`, `live`, `row`, `items`, `drivers`, `begin`, `persist`, `move`, `decide`, `regroup`, `end`, `after_apply`, `seen`, `said_by`, `members`, `arrived`, `started_at`, `MAX_ITEMS`, `WORDS_NEEDED`, `GROUP_WORDS_NEEDED`, `_Write`, `_persist`), `db.SCHEMA` (`walks`, `walk_items`, `idx_walk_live`), `db._migration_3`, `tests/test_walk_engine.py`, `tests/test_walk_migration.py` |
+| Review as a pass: begin and resume, the plan of states, moves, the checkpoint, the offered stamp, decide on the pass, after an Apply, the View | spoken Review design §6.1-6.6; SPEC §4 "The walk, and Review's pass as its kind `review`", §5, §9 | `factotum/review_pass.py` (the kind `REVIEW` and its hooks `_state`, `_open`, `_offered`, `_stage`, `_cap`; the facade `begin_or_resume`, `plan`, `move`, `decide`, `_decision`, `regroup`, `end`, `after_apply`, `seen`, `view`, `now`, `options`, `WORDS`), `walk.py` (the mechanics), `db.SCHEMA` (`walks`, `walk_items`), `api.py` (`/api/review/pass*`, `/api/review/decide`), `tray._after_apply` |
 | Review in the page: the controller, moves, following, the screens, the phone's bar | spoken Review design §6.11; SPEC §9 "Review on the pass" | `web/app.js` (`rp`, `reviewCurrent`, `reviewOptions`, `reviewRun`, `cardRun`, `takeBack`, `loadPass`, `passMove`, `passAhead`, `passAnswer`, `passReread`, `followPass`, `followCheck`, `movedWhere`, `rvNoteNow`, `navHtml`, `listHtml`, `taskItemHtml`, `cardItemHtml`, `checkpointHtml`, `endHtml`, `finishedHtml`), `app.css` `.rvbar`, `tests/test_review_page.py`, `tests/test_tray_page.py` |
 | Review's suggested answer: the rules, risky closes, `rec`, the button and `a` | spoken Review design §6.8; SPEC §5 "A suggested answer" | `factotum/recommend.py` (`recommend`, `held`, `_rule`, `keep_all_words`, `names_for`, `TEXTS`), `review_queue.py` (`risky_close`, `RISKY`, `recommend_all`), `review_pass.py` (`decide` `rec`, `_shown`, `_stage_steps`, `_stage_many`), `web/app.js` (`recHtml`, `recRun`, `recRing`) |
 | alike new tasks as one group: what groups, the plan's members, Keep all, take out, one by one | spoken Review design §6.9; SPEC §4 "The pass", §5 | `factotum/review_pass.py` (`groupable`, `alike`, `_alike_of`, `_title`, `regroup`, `_keep_all_steps`, `_group_rec`, `_group_entry`, `_members`, `_provenance`, `_from_words`), `review_queue.order_key` (a group as New), `api.py` (`review_pass_group`, `GroupBody`), `web/app.js` (`groupItemHtml`, `groupRowHtml`, `groupRun`, `passRegroup`), `tests/test_review_groups.py` |
@@ -255,7 +261,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the one-word loose path in the matcher | SPEC §5 "Listening, one small word in front" | `factotum/aloud/match.py` (`EAR_LEAD`, `Match.loose`, `_loose_ok`, `_match`), `aloud/turns.py` (`_turn`'s ask-first), `docs/superpowers/research/2026-11-20-review-aloud/one-word.md`, `tests/test_aloud_match.py` |
 | Review aloud on the phone: the device switches, the media keys, the permission line and the refused line, the field link | SPEC §9 "On the phone", SETUP §23 "On the phone" | `web/app.js` (`ALOUD_DEVICE`, `aloudDevice`, `aloudDeviceSet`, `aloudDeviceHtml`, `aloudStreamNow`, `aloudMicLetGo`, `aloudMediaKeys`, `aloudMediaAction`, `aloudSessionType`, `ALOUD_PERM`, `aloudPermission`, `aloudListenOn`, `aloudDeniedText`, `aloudDeniedHtml`, `aloudFieldHtml`, `aloud.earWait`, `aloud.frameT`), `app.css` (the phone's aloud block), `factotum/web/aloud-field.html`, `tests/test_aloud_page.py`, `tests/test_aloud_field.py` |
 | the watchdog for a clip that stops without ending | SPEC §9 "On the phone" | `web/app.js` (`aloudWatch`, `aloudStallArm`, `aloudUnwatch`, `aloudStalled`, `ALOUD_EAR.stallMs`, `ALOUD_MIC.stalled`, `aloud.letGoing`), `tests/test_aloud_page.py` (`audioEvents`, `clipEnd`, `advance`) |
-| the definitions: the owner's day, a due's day, due classes, Later, offered, sizes, reasons, orders, S2 | SPEC §5 "The definitions"; design `docs/superpowers/specs/2026-11-22-assistant-design.md` §5.8 | `factotum/definitions.py` (`today`, `owner_zone`, `due_day`, `due_at`, `due_local`, `due_sort`, `days_to`, `due_class`, `is_later`, `offered`, `ready_now`, `effort_minutes`, `sizes_for`, `fits`, `reason`, `heard_as`, `orders`, `top_rank`, `ORDERS`, `URGENT_ORDER`, `GROUPS`, `RECENT_CAP`, `group_order`), `review_queue.today`, `tests/test_definitions.py`, `tests/test_due_day.py`, `tests/test_owners_day.py` |
+| the definitions: the owner's day, a due's day, due classes, Later, offered, sizes, reasons, orders, S2 | SPEC §5 "The definitions"; design `docs/superpowers/specs/2026-11-22-assistant-design.md` §5.8 | `factotum/definitions.py` (`today`, `owner_zone`, `due_day`, `due_at`, `due_local`, `due_sort`, `days_to`, `due_class`, `is_later`, `offered`, `ready_now`, `effort_minutes`, `sizes_for`, `fits`, `reason`, `heard_as`, `orders`, `top_rank`, `top_places`, `ORDERS`, `URGENT_ORDER`, `GROUPS`, `RECENT_CAP`, `group_order`), `lifecycle.set_for_later` (Review's Later), `review_queue.today`, `tests/test_definitions.py`, `tests/test_top_rank.py`, `tests/test_review_later.py`, `tests/test_due_day.py`, `tests/test_owners_day.py` |
 | a span of days as said ("this week", "next week", "by friday") | SPEC §5 "The definitions" | `dates.py` (`resolve_window`, `Window`, `WINDOW_KEYS`), `views._back_window` (`added`, `freed`) |
 | the named views: words to parameters, one view now, a stored list read again, the tray laid over | SPEC §5 "Named views" | `factotum/views.py` (`overlay`, `as_applied`, `resolve`, `run`, `still`, `VIEWS`, `NAMES`, `PROBLEMS`, `VIEW_CAP`, `_select`, `_pick`, `_minutes`), `tests/test_views.py` |
 | what a view says: a task line, a pick, a list, the left-out clauses, the cap | SPEC §5 "What a view says"; design §5.9 | `factotum/spoken.py` (`task_line`, `why_words`, `view_words`, `left_out_words`, `problem_words`, `window_words`, `_join`, `_pauses`, `MAX_LIST_SAY`, `LIST_NAMES`, the `v_…` keys of `TEMPLATES`), `tests/test_spoken_views.py` |
@@ -265,6 +271,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the brief's Later line, the summary's urgent rows on the definitions | SPEC §7, §8.4 | `brief.py` (`build`, `later_line`, `LATER_LINE`, `LATER_LINE_ALONE`), `summary.py` (`focus`), `tests/test_brief_summary.py` |
 | `tasks_query`: every open match scored before the cut, `why`, `left_out`, `offered`, `window`, `fits_minutes`, `total` | SPEC §15 "`tasks_query` on the definitions" | `factotum/mcp_server.py` (`tasks_query`, `CLOSED_READ`, `WINDOW_ERROR`, `OPEN_ONLY`, `ROW_CAP`, `TOOL_BUDGET`), `skills/factotum-planner/SKILL.md`, `tests/test_tasks_query_views.py` |
 | `python -m factotum view NAME …`, `view sizes` | SPEC §6 "`view`", SETUP §24 | `__main__.py` (`_view`, `_view_sizes`, `_open_reading`, `_not_migrated`), `tests/test_view_cli.py` |
+| the parity harness for the walk: the frozen pass, the golden recording, the differential, the hand-run comparison of two builds | plan `docs/superpowers/plans/2026-11-23-assistant-stage-1.md`; SETUP §18 "This release: the walk" | `tests/frozen/` (`review_pass_00c6c5a.py`, `review_pass_tables_00c6c5a.sql`, `raw_reads_00c6c5a.py`), `tests/review_parity.py` (`as_old`, `tripwired`, `golden_script`, `record_golden`, `diff_run`, `LoseRace`, `norm`), `tests/golden/review_walk.json`, `tests/test_review_walk_parity.py`, `tools/walk_parity.py`, `tests/test_walk_parity_tool.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -307,6 +314,8 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]   # one-word answers through the real detector in Chromium and the real ear; free; --ear-only skips the browser
 .venv/bin/python tools/aloud_restart.py --copy-of DB [--port N] [--early] [--real-claude] [--out DIR]   # kills a second server mid-session on a copy and lists what survived; stand-in Claude (free); --real-claude is one paid round, at most $0.05
 .venv/bin/python tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences N] [--dry-sentences] [--check-gate]   # a twenty-minute session in a phone-sized Chromium on a copy; the bare command is free (--sentences 0 is the default); a paid run is asked for with --sentences N (1 to 5, ceiling $0.30, a dollar gate before every answer that could reach Claude); any finding fails the run
+# the assistant, stage 1: hand-run, free, never imported by a test (a subprocess test pins only its refusals)
+.venv/bin/python tools/walk_parity.py --copy-of DB [--old REV] [--new REV] [--out DIR] [--config PATH] [--port-old 8752] [--port-new 8753] [--python PATH] [--new-tree DIR]   # the old build (default 00c6c5a) against the new (default HEAD, the commit) on two backup-API copies of a version-2 database read once read-only, each served --no-scheduler with PATH=/usr/bin:/bin; migration 3 checked column by column, the same allowlisted Review reads and moves compared; never an Apply, never a model; refuses 8750, busy or equal ports, an --out inside a working tree or not empty; exit 0 equal, 1 different, 2 could not run (SETUP §18)
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -738,22 +747,69 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   items listed; `exclude`, `cap` and `total` stay for a page loaded before the change. The day's link suggestions are written by a
   pass's begin and asked again by every resume (`suggestions.session` tops the set up), and the offered stamp when an item comes in
   front. Never make a read write again: the page's follow polls every 3 s.
-- **A pass holds keys and order, never what an item says or what was decided** (2026-11-20, `review_pass`): every read builds the
-  items from `review_queue.items` and the states from the tray's `decides`; a read never writes (what it finds changed, an arrival,
-  is persisted by the next write). Every pass write starts with `db.begin_write` and is compare-and-set on `rev`; a pass route rolls
-  back on every exception it does not answer, as the tray's do.
-- **Every relative move names the item it moves from** (2026-11-20): `next` and `back` carry `from`; a cursor elsewhere answers
+- **A walk holds keys and order, never what an item says or what was decided** (2026-11-20, `review_pass`; since 2026-11-23 the
+  engine's, `walk.py`, in `walks` / `walk_items`): every read builds the items from the kind's `source` (Review's `review_queue.items`)
+  and the states from the tray's `decides` (the kind's `state`); a read never writes (what it finds changed, an arrival, is persisted
+  by the next write). Every walk write starts with `db.begin_write`, reads after it, never commits and is compare-and-set on `rev`; a
+  pass route rolls back on every exception it does not answer, as the tray's do.
+- **Every relative move names the item it moves from** (2026-11-20; `walk.move`'s `from_key` since 2026-11-23): `next` and `back` carry `from`; a cursor elsewhere answers
   `moved: false` and moves nothing. The page sends moves through the tray's queue (`tray.busy`) behind the decisions pressed
   before them (review 2026-11-20: a Next on the item a Keep drew at the click reached the server first and was lost).
-- **Only a decision moves on from an item that was settled already** (2026-11-20, `review_pass._decision`): on an undecided item
+- **Only a decision moves on from an item that was settled already** (2026-11-20, `review_pass._decision`; since 2026-11-23 REVIEW's
+  `moves_on` and `steps`, applied by `walk.decide`): on an undecided item
   in front, anything that settles it moves on; on one reached with Back, Pin, Long-term or an answer stay on it (they moved on, and
   the next key landed on the next task). The page draws the next item at the click only for a decision (`passAhead`).
 - **After an Apply or an Undo on Review the page reads the pass with GET, never POST** (2026-11-20, `passReread`): a POST would
   begin a new pass over one the Apply just ended `applied`. An Undo of that Apply clears the "nothing left" screen.
-- **`tray.apply` tells the pass what it applied inside a savepoint** (2026-11-20, `tray._after_apply`): the batch has committed by
+- **`tray.apply` tells the pass what it applied inside a savepoint** (2026-11-20, `tray._after_apply`, through `review_pass.after_apply`,
+  which is `walk.after_apply` with `kinds=("review",)` since 2026-11-23): the batch has committed by
   then, so a failure there, or a write lock it cannot take, skips the follow-up and never fails the Apply.
 - **A Review note belongs to its item** (2026-11-20, `ui.rvNotes`): it counts as typed only while its item is in front with the box
   drawn (`rvNoteNow`), and a decision takes only its own item's note.
+- **Review's pass is the walk of kind `review`; `review_pass` is its kind and its facade** (2026-11-23, `review_pass.REVIEW`,
+  `walk.KINDS["review"]`): every caller outside `walk.py` and `review_pass.py` (the routes, `review_mcp`, `tray`, `aloud.session`,
+  `aloud.turns`) calls the facade, whose names, signatures, error texts and View are the old pass's, because tests monkeypatch it and
+  the parity harness swaps it; the only exceptions are three reads that call the engine (`review_mcp._waiting` → `walk.started_at`,
+  `review_mcp._arrived` → `walk.arrived`, `turns.group_ids` → `walk.members`), each with its frozen twin in
+  `tests/frozen/raw_reads_00c6c5a.py`. `live` and `_row` return the whole `walks` row, its new columns too (Ruling 5): no route or tool
+  sends the row out whole, and the golden test would show a new key. A change to Review goes in its kind's hooks or the facade, not
+  in the engine.
+- **`walk.py` imports no Review module, and a hook looks its callee up when called** (2026-11-23,
+  `tests/test_walk_engine.py::test_the_engine_imports_none_of_reviews_modules`, `test_reviews_hooks_look_their_callees_up_when_called`):
+  never `review_queue`, `review_pass`, `suggestions`, `recommend` or `lifecycle`, no `importlib` or `__import__` (it takes
+  `review_decide`'s three exceptions, the tray and the definitions). Each of REVIEW's hooks is a lambda that names its callee at call
+  time, so a monkeypatch of `review_queue.items` or `_stage` is reached; a function object bound at registration would be skipped
+  silently. The engine has no words of its own: `walk.register` refuses a kind whose `words` lack one of `WORDS_NEEDED`
+  (`GROUP_WORDS_NEEDED` too with groups) and a second kind under a taken name. No keys, a key twice or more than `MAX_ITEMS` at a
+  session begin, and a regroup on a kind without groups, are `ValueError`, a caller's bug, whose text a route that catches
+  `ValueError` would show as a 400: a route checks its input before it calls the engine. `Kind.ends` is what a caller may end a walk
+  with; the engine's own ends are always written. The public `walk.persist` takes the write lock and reads the walk by id (a row passed
+  in only names it), raising `Stale` on a lost compare-and-set; Review's resume uses the private `_persist` (one read, a lost save
+  dropped, as the old pass did).
+- **`cursor_rev` rises only when the item in front or the state changes** (2026-11-23, `walk._Write.save`,
+  `tests/test_walk_engine.py::test_cursor_rev_rises_only_when_the_cursor_or_the_state_changes`): in the same UPDATE as `rev + 1`,
+  exactly when the saved (state, cursor_key) differs from the row read inside the write, while `rev` rises on every save. Stage 2's
+  focus token reads it and nothing in stage 1 does, so a write that sets the state or the cursor outside `_Write.save` breaks it
+  without a sound.
+- **Migration 3 kept every pass id** (2026-11-23, `db._migration_3`): `walks.id` is the old `review_passes.id` and its sequence
+  continues the old one, so `aloud_sessions.pass_id`, a `review` batch's `cause.pass` and the review tools' confirm token's `pass`
+  (`state.review.confirm`) name walks. Never renumber a walk; a new reference to Review's pass stores the walk id. The migration copies
+  by column name into empty tables and refuses tables that hold rows (a start then fails loudly).
+- **The frozen pass and the golden file are never edited** (2026-11-23, Ruling 4; `tests/frozen/review_pass_00c6c5a.py`,
+  `review_pass_tables_00c6c5a.sql`, `raw_reads_00c6c5a.py`, `tests/golden/review_walk.json`; `tests/review_parity.py`,
+  `tests/test_review_walk_parity.py`): the golden test holds every answer of a fixed script (the page's routes, the seven review tools
+  as the connector and the skill, typed Review aloud turns, with the tables each step left) to what 00c6c5a gave, and the
+  differential drives the frozen pass on the old tables beside today's on today's (`FACTOTUM_PARITY_SEEDS` raises its 12 seeds). A
+  change to Review's answers is a new recording made deliberately in the stage that changes them, as a step of that stage's plan
+  (`FACTOTUM_RECORD_GOLDEN=1`; `record_golden` refuses unless `factotum/` is unchanged from the base it names), never to make a test
+  pass. What a later change can break silently: `as_old` swaps by identity every name a loaded factotum module binds to the live
+  module or to one of its functions, and the three raw reads; the tripwire replaces the code of every function of the live
+  `review_pass` and every public function of `factotum.walk`, but not closures, partials or private walk functions, so a call that
+  escapes `as_old` through one of those is not caught; a returned pass or item row is compared under the old column names only
+  (Ruling 5); the clock is replaced only where a loaded factotum module binds the names `datetime` and `date`, so a new clock read
+  on Review's path uses those names; and `LoseRace` forces a lost compare-and-set by bumping `rev` right after the first statement
+  inside a write that reads `walks`, so a write's first read of `walks` must be the row it later compares, or the differential gives a
+  loud false alarm.
 - **Keep does not answer a suggested link** (2026-11-20): a task on Review for a link suggestion that is kept comes back after the
   Apply, undecided, and a pass with one never ends `applied`. Judging the suggestion on Keep would drop it for good (a judged pair is
   never suggested again), so that is the owner's call, not a builder's.
@@ -775,7 +831,8 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **A group key never reaches the tray or the rule** (2026-11-20): `review_decide.parse_item_key` refuses `g:`; Keep all is one Keep row
   per undecided member, each deciding `t:<id>` and taken back alone; `review_pass._stage_many` is the one place several options are
   planned against a tray that accumulates (Keep all, `rec`), in one `tray.write`. A note on a group is refused (it belongs to one task).
-- **A pass groups only when it begins and when items arrive** (2026-11-20): `review.group_alike` off stops new groups and leaves a live
+- **A pass groups only when it begins and when items arrive** (2026-11-20; since 2026-11-23 `walk.plan`'s `form`, REVIEW's `groups`, and
+  a kind without `groups` never groups): `review.group_alike` off stops new groups and leaves a live
   pass's groups as they are; a member that is no longer groupable leaves by itself, right after the group; a group left with one
   member is that task in its place (the cursor follows); `members_json` holds task ids, so a member's "decided after an Apply" is the
   group's `done_batch_id`. An arrival from a recording already grouped makes a `…:2` group or comes alone; it never joins the first.
@@ -1143,9 +1200,12 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **Later is the stored value compared with today's date as text** (2026-11-22, `definitions.is_later`, Ruling 5): a date alone ends
   at the start of its day, a date with a time keeps the task aside all that day, exactly as the page always hid it. The screen's lists,
   the views, the brief, `summary.focus` and `tasks_query` ask `is_later` (through `offered` or directly); `summary.focus` read the
-  first ten characters before and kept a timed Later of today urgent all day (Ruling 14). Review's lifecycle still reads a timed Later
-  by its date (`lifecycle.py`, `parse_date`), so Review offers it again from the start of that day, as before. Making a Later end at
-  its time is a change of behaviour for a later stage, not a fix.
+  first ten characters before and kept a timed Later of today urgent all day (Ruling 14). Since 2026-11-23 (stage 1, Ruling 7) Review
+  asks it too, through `lifecycle.set_for_later` (`review_reasons`, `review_pass._settled`), and only for a value that reads as a date
+  or a date-time: a value nobody can read (a hand edit) stays offered on Review, the net that still shows a task Today hides for good.
+  A new Review reader that asks whether a task is set aside calls `set_for_later`. The parity worlds hold no timed Later of their
+  day (`test_the_parity_world_holds_no_timed_later_of_its_day`), which keeps the golden file exact. Making a Later end at its time is a
+  change of behaviour for a later stage, not a fix.
 - **Today's and Timeline's groups are Python's** (2026-11-22, `definitions.GROUPS`, `views.screen_lists`): the page draws them
   (`listsGroups`) and groups nothing; a new group, a member rule or an order changes there, with `tests/test_screen_lists.py`. The old
   grouping lives only in `tests/js/screen_db5dfbc.js`, frozen and never edited: `tests/screen_helpers.cut` cut it from `git show db5dfbc`
@@ -1185,6 +1245,18 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   or null, and every order reads a Top rank through `definitions.top_rank` (an int other than 0, else none): one tray row naming
   `mentions`, `id` or `rel`, or a rank written as text, made both routes answer 500 and the page boot to an error on every tab. A new
   field an order or a score reads as a number joins that guard.
+- **Every reader outside Review reads a Top rank through `definitions.top_rank`** (2026-11-23, Ruling 2,
+  `tests/test_top_rank.py::test_no_reader_reads_a_top_rank_by_itself`): an int other than 0, never a bool, else none, so a rank written
+  by hand as text is unranked instead of failing the brief or a sort. The test's `ALLOWED` table names, per file, each file that still
+  reads the column itself and why: Review's own (`lifecycle`, `review_queue`, `review_pass`, `review_decide`, which move to
+  `top_rank` with the walk's kinds in stage 2), the writers and the readers of a staged entry. It allows a whole file, so a raw read
+  added to an allowed file passes unseen. `ORDERS` is read only by tests (`test_nothing_but_tests_reads_definitions_ORDERS`).
+- **The Top number said is the rail's: `definitions.top_places`** (2026-11-23, Rulings 2 and 6,
+  `tests/test_top_rank.py::test_the_top_number_said_is_the_rails`): every open row `top_rank` reads as a rank, Later rows kept in their
+  place and number, by `orders(cfg)["top"]` (rank, then due, then id). A Later row gets no `top` why (its caller passes `top_pos`
+  None when `is_later`), since "third on your Top list" would recommend a task set aside. `views.run` numbers over the rows as applied;
+  `tasks_query` over the open ranked rows as stored, reading no tray, so while a Pin is staged the two differ by that task. A new place
+  that says a Top place calls `top_places`, never its own count.
 - **`taxonomy.effort_minutes` and `heard_as` are file-only, in the three YAML files** (2026-11-22, `definitions.effort_minutes`,
   `heard_as`, `tests/test_definitions.py::test_effort_minutes_and_heard_as_in_the_three_files`): no Settings key, no `DEFAULTS` entry;
   the code's `EFFORT_MINUTES` and the example, the starter and the fixture carry the same values. A size whose minutes are null never
@@ -1230,6 +1302,15 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   check for a Claude run in flight and wait for it: `systemctl status factotum --no-pager` (a `claude` child under the service) or `pgrep -af 'claude -p'` (nothing when idle); the journal shows only the Plaud trigger's runs (2026-11-11).
   A `claude -p --input-format stream-json` child with `FACTOTUM_ALOUD=1` is Review aloud's, not a recording's (2026-11-21): a restart loses only that session's
   turn in flight, so it does not need waiting for.
+- **A release with a migration is merged and restarted as one step** (2026-11-23, migration 3): `python -m factotum mcp` runs
+  `init_db`, so it migrates, and it is started from the code on disk by every new Claude Code session on the machine, every Chat turn
+  and every Review aloud sentence session. Between a merge into the main checkout and the restart, any one of them migrates the live
+  database under the old service, whose Review routes then answer 500 until the restart (nothing lost). Stop first (SETUP §18), or
+  merge and end the main PID on one command line. If the first start fails, systemd restarts every 10 s and `db.migrate` writes
+  another backup at each failed start: watch it, and put the previous commit back at once (a failed migration rolls back). A stdio
+  server started before the deploy keeps the old code, and its review tools fail ("no such table: review_passes") until its Claude Code
+  session restarts. A rollback leaves empty old tables beside `walks` (Review's cursor lost, never a decision or the tray); the clean
+  way back is the `before-v3` backup, at the cost of everything after it.
 - **In the Notion Tasks DB, `Calendar Event` and `last_edited_time` are automation artefacts**
   (2026-11-01): plaud-sync created an event for every dated task and its planner rewrote `Why now`
   and `Score` on every open row, so neither says anything about the user. The import classifier
