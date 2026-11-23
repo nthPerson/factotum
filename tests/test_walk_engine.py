@@ -1932,3 +1932,108 @@ def test_a_walk_whose_failure_ended_the_transaction_stops_the_follow_up(conn, cf
         walk.after_apply(conn, decided, b, cfg=cfg, today=D)
     assert not conn.in_transaction and capsys.readouterr().err == ""
     assert walk.row(conn, rv["id"])["ended_at"] is None and walk.row(conn, a)["ended_at"] is None
+
+
+# --- Task 2, fix round 1: a call naming several kinds always isolates; a walk of a kind nothing registered; three pins ---
+
+@pytest.mark.parametrize("inside_reviews", [False, True])
+def test_a_call_naming_several_kinds_passes_its_one_failing_walk_over(conn, cfg, test_kind, monkeypatch, capsys, inside_reviews):
+    """A call that names several kinds (Task 5's `session_walks.KINDS`) isolates every walk, also when only one is live:
+    the failing walk's writes are rolled back to its own savepoint, one stderr line naming its exception's type, nothing
+    raised; the caller's transaction and savepoint stand. Inside Review's own savepoint (as tray._after_apply's), Review
+    keeps its `done_batch_id` and its `applied` end."""
+    other = walk.register(_kind("test_one"))
+    try:
+        rv = _two_kept(conn, cfg)
+        tid = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1", "t:2"])[0]["id"]
+        conn.commit()
+        decided, b = _applied_untold(conn, cfg, monkeypatch)
+        before = _walk_rows(conn, tid)
+        monkeypatch.setitem(globals(), "_test_source", _boom())
+        capsys.readouterr()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("SAVEPOINT after_apply")
+        if inside_reviews:
+            review_pass.after_apply(conn, decided, b, cfg=cfg, today=D)
+        walk.after_apply(conn, decided, b, cfg=cfg, today=D, kinds=("test_list", other.name))
+        assert conn.in_transaction and _no_savepoint(conn, f"walk_after_apply_{tid}")
+        conn.execute("RELEASE after_apply")
+        assert conn.in_transaction
+        conn.commit()
+        assert _walk_rows(conn, tid) == before                                     # its done_batch_id was written, then undone
+        err = capsys.readouterr().err
+        assert err == f"factotum: walk {tid} not told of batch {b}: RuntimeError\n" and "dentist" not in err
+        r = walk.row(conn, rv["id"])
+        if inside_reviews:
+            assert r["end_why"] == "applied" and {i["done_batch_id"] for i in walk.items(conn, rv["id"])} == {b}
+        else:
+            assert r["ended_at"] is None and {i["done_batch_id"] for i in walk.items(conn, rv["id"])} == {None}
+    finally:
+        walk.unregister("test_one")
+
+
+def test_after_apply_passes_over_a_walk_of_a_kind_nothing_registered_and_tells_the_rest(conn, cfg, test_kind, monkeypatch, capsys):
+    """A live walk whose kind nothing here registered (a process that never imported `factotum.kinds`, a newer build's
+    row) is passed over with the same stderr line, `UnknownKind`, and the other walks are told: also when the one walk
+    left to tell is Review's (counted among the registered ones only)."""
+    newer = add_walk(conn, "from_a_newer_build", ["t:1"], session_id=9)
+    rv = _two_kept(conn, cfg)
+    tid = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1"])[0]["id"]
+    conn.commit()
+    decided, b = _applied_untold(conn, cfg, monkeypatch)
+    before = _walk_rows(conn, newer)
+    capsys.readouterr()
+    walk.after_apply(conn, decided, b, cfg=cfg, today=D)
+    conn.commit()
+    assert _walk_rows(conn, newer) == before
+    assert walk.row(conn, rv["id"])["end_why"] == "applied"
+    assert {i["key"]: i["done_batch_id"] for i in walk.items(conn, tid)} == {"t:1": b}
+    assert capsys.readouterr().err == f"factotum: walk {newer} not told of batch {b}: UnknownKind\n"
+
+
+def test_end_with_a_kind_leaves_a_live_walk_of_another_kind_alone(conn, cfg, test_kind):
+    """`walk.end(…, kind=…)` on the id of a LIVE walk of another kind writes nothing and that walk stays live."""
+    rv = _two_kept(conn, cfg)
+    tid = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1"])[0]["id"]
+    conn.commit()
+    snap = R.raw_snapshot(conn)
+    before = {w: _walk_rows(conn, w) for w in (rv["id"], tid)}
+    walk.end(conn, rv["id"], "finished", kind="test_list")
+    walk.end(conn, tid, "finished", kind="review")
+    conn.commit()
+    assert {w: _walk_rows(conn, w) for w in (rv["id"], tid)} == before and R.raw_snapshot(conn) == snap
+    assert walk.row(conn, rv["id"])["ended_at"] is None and walk.row(conn, tid)["ended_at"] is None
+
+
+def test_a_kind_whose_moves_leave_out_end_refuses_it_in_its_own_words(conn, cfg, test_kind):
+    k = walk.register(dataclasses.replace(_kind("test_no_end"), moves=lambda r: ("goto",)))
+    try:
+        mk(conn, 1)
+        row, _ = walk.begin(conn, cfg, D, k.name, by="aloud", session_id=3, keys=["t:1"])
+        conn.commit()
+        snap = R.raw_snapshot(conn)
+        n = conn.total_changes
+        with pytest.raises(walk.Refused) as e:
+            walk.move(conn, cfg, D, row["id"], "end", by="aloud", kind=k.name)
+        assert str(e.value) == TEST_WORDS["no_move"] and conn.total_changes == n
+        conn.rollback()
+        assert R.raw_snapshot(conn) == snap and walk.row(conn, row["id"])["ended_at"] is None
+    finally:
+        walk.unregister("test_no_end")
+
+
+def test_a_walk_of_a_kind_nothing_registered_is_not_counted_as_a_walk_to_tell(conn, cfg, monkeypatch, capsys):
+    """Review the only registered walk live beside one of a kind nothing registered: Review's failure still goes to the
+    caller (one walk to tell), the other walk's line is written."""
+    newer = add_walk(conn, "from_a_newer_build", ["t:1"], session_id=9)
+    rv = _two_kept(conn, cfg)
+    decided, b = _applied_untold(conn, cfg, monkeypatch)
+    before = _walk_rows(conn, rv["id"])
+    monkeypatch.setattr(review_queue, "items", _boom())
+    capsys.readouterr()
+    conn.execute("BEGIN IMMEDIATE")
+    with pytest.raises(RuntimeError, match="dentist"):
+        walk.after_apply(conn, decided, b, cfg=cfg, today=D)
+    assert conn.in_transaction and _walk_rows(conn, rv["id"]) == before
+    conn.rollback()
+    assert capsys.readouterr().err == f"factotum: walk {newer} not told of batch {b}: UnknownKind\n"

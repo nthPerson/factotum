@@ -68,7 +68,9 @@ class Groups:
 
 @dataclass(frozen=True)
 class Kind:
-    """What is particular to one kind of walk. Every callable looks its own callee up when called."""
+    """What is particular to one kind of walk. Every callable looks its own callee up when called, and none ever commits
+    or rolls back the caller's transaction (the engine never does; a hook that did would break `after_apply`'s savepoints
+    and commit or lose the caller's half-done writes)."""
     name: str
     shared: bool                              # one live walk for every device, session_id NULL
     day_bound: bool                           # a write on another day's walk raises Ended; the next begin ends it another_day
@@ -834,17 +836,27 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
 
     Each walk is told inside a savepoint of its own (`walk_after_apply_<id>`): one whose source, plan or kind raises is
     rolled back to it, so it keeps none of its writes, and passed over with one stderr line naming the exception's type
-    only (its text could hold a task's), and the others are told. A call with ONE walk to tell (Review's own, kinds
-    ("review",): one live walk at most) lets that walk's exception go to the caller after the rollback to its savepoint, as
-    before the savepoints (tray._after_apply's savepoint takes it and the Apply stands). Never ROLLBACK or COMMIT: the
-    caller's transaction and its savepoints stay as they were."""
+    only (its text could hold a task's), and the others are told. A call that names at most one kind (Review's own, kinds
+    ("review",), or None) and has ONE walk of a registered kind to tell lets that walk's exception go to the caller after
+    the rollback to its savepoint, with no line, as before the savepoints (tray._after_apply's savepoint takes it and the
+    Apply stands); a call that names several kinds (a session's, `session_walks.KINDS`) always passes a failing walk over
+    with its line, also when it is the only one live. A live walk of a kind nothing here registered (a process that never
+    imported `factotum.kinds`, a newer build's row) is passed over with the same line (`UnknownKind`) and never counted.
+    Never ROLLBACK or COMMIT: the caller's transaction and its savepoints stay as they were. A hook must never commit or
+    roll back either: the next statement would open a new transaction, this walk's `RELEASE` would raise "no such
+    savepoint" and the walks after it would not be told (so would the caller's own `RELEASE`, after its batch committed)."""
     begin_write(conn)
     if kinds is None:
         walks = rows(conn, "SELECT * FROM walks WHERE ended_at IS NULL ORDER BY id")
     else:
         walks = rows(conn, f"SELECT * FROM walks WHERE ended_at IS NULL AND kind IN ({','.join('?' * len(kinds))}) ORDER BY id", tuple(kinds)) if kinds else []
-    told = [(r, KINDS[r["kind"]]) for r in walks if r["kind"] in KINDS]     # a kind nothing here can read: left as it is
-    for r, k in told:
+    told = [r for r in walks if r["kind"] in KINDS]
+    one = len(told) == 1 and (kinds is None or len(kinds) <= 1)     # Review's own call: its failure goes to the caller
+    for r in walks:
+        k = KINDS.get(r["kind"])
+        if k is None:                                    # a kind nothing here can read: left as it is, and said
+            print(f"factotum: walk {r['id']} not told of batch {batch_id}: {UnknownKind.__name__}", file=sys.stderr)
+            continue
         sp = f"walk_after_apply_{int(r['id'])}"
         conn.execute(f"SAVEPOINT {sp}")
         try:
@@ -854,7 +866,7 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
                 raise
             conn.execute(f"ROLLBACK TO {sp}")
             conn.execute(f"RELEASE {sp}")
-            if len(told) == 1:
+            if one:
                 raise
             print(f"factotum: walk {r['id']} not told of batch {batch_id}: {type(e).__name__}", file=sys.stderr)
             continue
