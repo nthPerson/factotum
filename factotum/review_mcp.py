@@ -551,7 +551,7 @@ def _urgent(w, cfg, today: date, v: dict) -> int:
 def _waiting(w, v: dict) -> dict:
     """What waits besides this review: tray rows staged before the pass began, and batches from Claude (`proposals`)
     not applied or dismissed, which a spoken Apply never applies."""
-    started = (w.execute("SELECT started_at FROM review_passes WHERE id = ?", (v["id"],)).fetchone() or [""])[0] or ""
+    started = (w.execute("SELECT started_at FROM walks WHERE id = ?", (v["id"],)).fetchone() or [""])[0] or ""
     entries = sum(1 for _, _, m in tray.read(w)["entries"] if str((m or {}).get("updated_at") or "") <= started)
     props = w.execute("SELECT COUNT(*) FROM proposals WHERE applied_at IS NULL AND dismissed_at IS NULL").fetchone()[0]
     says = []
@@ -778,7 +778,7 @@ def _state_of(loc) -> str:
 
 def _arrived(w, pass_id: int, key: str, driver: str) -> bool:
     """Whether the item came in front in this pass and this driver read it out (`review_pass.seen`'s `said`)."""
-    r = w.execute("SELECT arrived_at FROM review_pass_items WHERE pass_id = ? AND key = ?", (pass_id, key)).fetchone()
+    r = w.execute("SELECT arrived_at FROM walk_items WHERE walk_id = ? AND key = ?", (pass_id, key)).fetchone()
     return bool(r and r[0]) and key in review_pass.said_by(review_pass.live(w) or {}, driver)
 
 

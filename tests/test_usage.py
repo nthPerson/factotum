@@ -134,7 +134,7 @@ def test_command_and_run_ask_for_one_model(cfg, monkeypatch):
 
 
 # ---- Task 1.2: `runs` stores it ----
-from factotum.db import log_run, get_settings, init_db, connect, schema_version, set_setting
+from factotum.db import log_run, get_settings, init_db, connect, schema_version, set_setting, VERSIONED
 
 
 def _row(conn, rid):
@@ -179,7 +179,7 @@ def test_migration_2_flags_old_paid_rows_backs_up_first_and_records_the_day(tmp_
     c.execute("DELETE FROM settings WHERE key = 'state.usage.complete_since'"); c.commit()
     init_db(c)
     assert [r[0] for r in c.execute("SELECT claude FROM runs ORDER BY id")] == [1, 0]
-    assert schema_version(c) == 2 and get_settings(c)["state.usage.complete_since"]
+    assert schema_version(c) == max(m.version for m in VERSIONED) and get_settings(c)["state.usage.complete_since"]
     assert list((tmp_path / "backups").glob("*before-v2.db"))
 
 
@@ -187,7 +187,7 @@ def test_migration_2_keeps_a_day_already_recorded(tmp_path):
     c = connect(tmp_path / "old.db"); init_db(c)
     c.execute("PRAGMA user_version = 1"); set_setting(c, "state.usage.complete_since", "2026-11-01"); c.commit()
     init_db(c)
-    assert schema_version(c) == 2 and get_settings(c)["state.usage.complete_since"] == "2026-11-01"
+    assert schema_version(c) == max(m.version for m in VERSIONED) and get_settings(c)["state.usage.complete_since"] == "2026-11-01"
 
 
 def test_migration_2_with_only_free_unflagged_rows_takes_no_backup_and_flags_them_0(tmp_path):
@@ -196,7 +196,7 @@ def test_migration_2_with_only_free_unflagged_rows_takes_no_backup_and_flags_the
     c.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok) VALUES ('mail', '2026-11-10T10:00:00+00:00', 30, 0, 1), ('canvas', '2026-11-10T10:00:00+00:00', 30, 0, 0)")
     c.commit()
     init_db(c)
-    assert [r[0] for r in c.execute("SELECT claude FROM runs ORDER BY id")] == [0, 0] and schema_version(c) == 2
+    assert [r[0] for r in c.execute("SELECT claude FROM runs ORDER BY id")] == [0, 0] and schema_version(c) == max(m.version for m in VERSIONED)
     assert not (tmp_path / "backups").exists() or not list((tmp_path / "backups").glob("*before-v2.db"))
 
 
@@ -204,7 +204,7 @@ def test_a_fresh_database_has_the_columns_and_the_setting(tmp_path):
     c = connect(tmp_path / "new.db"); init_db(c)
     cols = {r[1] for r in c.execute("PRAGMA table_info(runs)")}
     assert {"model", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "turns", "api_ms", "session", "claude"} <= cols
-    assert get_settings(c)["state.usage.complete_since"] and schema_version(c) == 2
+    assert get_settings(c)["state.usage.complete_since"] and schema_version(c) == max(m.version for m in VERSIONED)
 
 
 # ---- Task 1.3: every paid call site reports it ----

@@ -65,7 +65,7 @@ REPLY = ["That item comes from your course reading. ", "It has no date on it yet
 STOP_WAIT_S = 20                                 # a SIGTERM'd server must end within this (the unit's TimeoutStopSec)
 AFTER_S = 10                                     # after the server ended, how long its children may take to go
 LOST_MS = 6000                                   # after the new server is up, the bar must say the session stopped within this
-ROWS = ("tray", "tray_rev", "review_passes", "review_pass_items")
+ROWS = ("tray", "tray_rev", "walks", "walk_items")
 
 
 def now() -> str:

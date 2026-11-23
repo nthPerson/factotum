@@ -471,7 +471,7 @@ def test_the_guard_drops_a_turn_about_another_item(conn, cfg, world):
 
 
 def test_front_of_with_no_pass_and_at_the_end(conn, cfg, world):
-    conn.execute("UPDATE review_passes SET state = 'end', cursor_key = NULL WHERE id = ?", (world["id"],))   # the row as stored
+    conn.execute("UPDATE walks SET state = 'end', cursor_key = NULL WHERE id = ?", (world["id"],))   # the row as stored
     conn.commit()
     assert S.front_of(conn) == P.now(conn)["state"] == "end"
     P.end(conn, world["id"], "finished")
@@ -788,7 +788,7 @@ def test_a_question_not_stored_for_another_reason_takes_its_token_too(conn, why)
 
 def _stored_front(conn, world, cfg, key):
     """The pass row's cursor set directly: the stored front lags the View (an item gone, a group collapsed)."""
-    conn.execute("UPDATE review_passes SET cursor_key = ?, state = 'item' WHERE id = ?", (key, world["id"]))
+    conn.execute("UPDATE walks SET cursor_key = ?, state = 'item' WHERE id = ?", (key, world["id"]))
     conn.commit()
 
 

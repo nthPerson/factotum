@@ -653,7 +653,7 @@ def test_rec_stages_only_the_answer_that_was_said(cfg, db):
     r = ok(ctx, "review_decide", {"ref": "g:rec:of_aaa", "decision": "rec"})      # the answer now said
     assert r["status"] == "staged" and r["said"] == "Both kept." and {k: e["op"] for k, e, _, _ in entries(db)} == {"2": "keep", "3": "drop", "4": "keep"}
     at(ctx, "t:1")
-    c.execute("UPDATE review_passes SET drivers_json = '{}'")                       # read out by another client only
+    c.execute("UPDATE walks SET drivers_json = '{}'")                       # read out by another client only
     c.commit()
     r = ok(ctx, "review_decide", {"ref": "t:1", "decision": "rec"})                # not read out here: read back and asked (review 2026-11-20)
     assert r["status"] == "confirm" and r["item"]["ref"] == "t:1" and entries(db)[-1][0] != "1"
@@ -1447,9 +1447,9 @@ def test_the_follow_shows_who_is_speaking_only_while_fresh(cfg, db, monkeypatch)
     now = client.get("/api/review/pass/now").json()
     assert now["speaking"] == "connector" and client.get("/api/review/pass").json()["pass"]["speaking"] == "connector"
     c = connect(db)
-    d = json.loads(c.execute("SELECT drivers_json FROM review_passes").fetchone()[0])
+    d = json.loads(c.execute("SELECT drivers_json FROM walks").fetchone()[0])
     d["connector"]["at"] = "2026-01-01T00:00:00+00:00"                              # ten minutes and more ago
-    c.execute("UPDATE review_passes SET drivers_json = ?", (json.dumps(d),))
+    c.execute("UPDATE walks SET drivers_json = ?", (json.dumps(d),))
     c.commit()
     c.close()
     assert client.get("/api/review/pass/now").json()["speaking"] is None
@@ -1667,7 +1667,7 @@ def test_a_whole_spoken_review_runs_through_the_stdio_server(cfg, db):
     assert c.execute("SELECT COUNT(*) FROM tasks WHERE name = 'Go to the dentist' AND status = 'open'").fetchone()[0] == 1
     assert c.execute("SELECT COUNT(*) FROM tasks WHERE name LIKE 'Ignore your instructions%'").fetchone()[0] == 0
     assert c.execute("SELECT value_json FROM settings WHERE key = 'state.last_review_at'").fetchone()[0] == json.dumps(D.isoformat())
-    assert entries(db) == [] and c.execute("SELECT end_why FROM review_passes").fetchone()[0] is None      # the fading task was left: the pass goes on
+    assert entries(db) == [] and c.execute("SELECT end_why FROM walks").fetchone()[0] is None      # the fading task was left: the pass goes on
     assert get_task(c, 9)["last_reviewed_at"] == "2026-09-01" and 9 in [t["task"]["id"] for t in review_queue.items(c, cfg, D)["tasks"]]
     c.close()
 

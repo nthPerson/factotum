@@ -52,7 +52,7 @@ def group_of(v):
 
 
 def members(c, gkey):
-    r = c.execute("SELECT members_json FROM review_pass_items WHERE key = ?", (gkey,)).fetchone()
+    r = c.execute("SELECT members_json FROM walk_items WHERE key = ?", (gkey,)).fetchone()
     return json.loads(r[0]) if r else None
 
 
@@ -288,9 +288,9 @@ def test_after_apply_marks_a_group_and_ends_the_pass(conn, cfg):
     dec(conn, cfg, "g:rec:of_aaa", "keep_all")
     res = tray.apply(conn, cfg, D, source="review", finish=True)
     assert res["applied"] == 2
-    row = conn.execute("SELECT done_batch_id FROM review_pass_items WHERE key = 'g:rec:of_aaa'").fetchone()
+    row = conn.execute("SELECT done_batch_id FROM walk_items WHERE key = 'g:rec:of_aaa'").fetchone()
     assert row[0] == res["batch_id"]
-    assert conn.execute("SELECT end_why FROM review_passes").fetchone()[0] == "applied"
+    assert conn.execute("SELECT end_why FROM walks").fetchone()[0] == "applied"
 
 
 # --- regrouping -------------------------------------------------------------------------------------------
@@ -501,7 +501,7 @@ def test_undoing_the_batch_a_keep_all_made_brings_the_group_back(conn, cfg):
     assert g == "g:rec:of_aaa"
     dec(conn, cfg, g, "keep_all")
     res = tray.apply(conn, cfg, D)
-    assert conn.execute("SELECT end_why FROM review_passes WHERE id = ?", (v["id"],)).fetchone()[0] == "applied"
+    assert conn.execute("SELECT end_why FROM walks WHERE id = ?", (v["id"],)).fetchone()[0] == "applied"
     assert view(conn, cfg) is None and review_queue.items(conn, cfg, D)["tasks"] == []
     batches.undo(conn, res["batch_id"])
     assert sorted(e["task"]["id"] for e in review_queue.items(conn, cfg, D)["tasks"]) == [1, 2, 3]

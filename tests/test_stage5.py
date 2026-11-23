@@ -532,4 +532,4 @@ def test_overlapping_review_loads_take_turns_and_all_answer(cfg, tmp_path, monke
     with ThreadPoolExecutor(6) as ex:
         codes = list(ex.map(load, range(6)))
     assert codes == [200] * 6 and most[0] == 1 and calls[0] == 3
-    assert c.execute("SELECT COUNT(*) FROM review_passes WHERE ended_at IS NULL").fetchone()[0] == 1 and not c.in_transaction
+    assert c.execute("SELECT COUNT(*) FROM walks WHERE ended_at IS NULL").fetchone()[0] == 1 and not c.in_transaction

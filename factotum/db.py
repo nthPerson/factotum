@@ -167,31 +167,24 @@ CREATE TABLE IF NOT EXISTS tray_carried (          -- what a browser's old tray 
   fp TEXT PRIMARY KEY,                             -- sha256 of key + canonical entry JSON
   carry_id TEXT NOT NULL, at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS review_passes (         -- one walk through the Review queue: its order and where the owner stands (factotum/review_pass.py)
+CREATE TABLE IF NOT EXISTS walks (                 -- an ordered list of item keys with a cursor (factotum/walk.py); Review's pass is kind 'review'
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  day TEXT NOT NULL,                               -- Review's day when it began; a pass from another day is over
-  started_at TEXT NOT NULL, started_by TEXT,       -- "page · iPhone", "connector", "skill"
-  cursor_key TEXT,                                 -- the item in front; NULL in the states 'end' and 'empty'
-  state TEXT NOT NULL DEFAULT 'item',              -- item | checkpoint | end | empty
-  lap INTEGER NOT NULL DEFAULT 1,                  -- +1 each time Next came round to the start
-  looked INTEGER NOT NULL DEFAULT 0,               -- items arrived at since the start or the last checkpoint
-  rev INTEGER NOT NULL DEFAULT 1,                  -- +1 on every write to this pass or its items
-  moved_at TEXT, moved_by TEXT,                    -- the last move and its driver (the labels of started_by)
-  drivers_json TEXT,                               -- {driver: {tray_rev, decided: [item keys], cursor, at}}: what each driver last saw
-  ended_at TEXT, end_why TEXT                      -- applied | finished | replaced | another_day
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_review_pass_live ON review_passes((ended_at IS NULL)) WHERE ended_at IS NULL;
-CREATE TABLE IF NOT EXISTS review_pass_items (
-  pass_id INTEGER NOT NULL REFERENCES review_passes(id),
-  key TEXT NOT NULL,                               -- an item key: t:<task id>, s:<evidence id>, g:… (a group)
-  pos REAL NOT NULL,                               -- the order; an arrival placed after the cursor takes a position between two
-  kind TEXT NOT NULL,                              -- task | card | group
-  members_json TEXT,                               -- a group's task ids in order; NULL otherwise
-  added_at TEXT NOT NULL,
-  arrived_at TEXT,                                 -- the first time it was in front (shown or spoken): the offered stamp was written then
-  passed_at TEXT, passes INTEGER NOT NULL DEFAULT 0,   -- left undecided with Next
-  done_batch_id INTEGER,                           -- the Apply that wrote its decision
-  PRIMARY KEY (pass_id, key)
+  kind TEXT NOT NULL,                              -- review (stage 1); list, one (stage 2)
+  session_id INTEGER,                              -- NULL: shared by every device (Review); else the aloud session owning it (stage 2)
+  parent_id INTEGER,                               -- the walk it was copied from (stage 2)
+  view_json TEXT,                                  -- the view that made a list (stage 2)
+  stepping INTEGER NOT NULL DEFAULT 0,             -- a list steps as Review does once asked (stage 3)
+  cursor_rev INTEGER NOT NULL DEFAULT 0,           -- +1 whenever the item in front or the state changes (stage 2's focus token)
+  day TEXT NOT NULL, started_at TEXT NOT NULL, started_by TEXT, cursor_key TEXT,
+  state TEXT NOT NULL DEFAULT 'item', lap INTEGER NOT NULL DEFAULT 1, looked INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1, moved_at TEXT, moved_by TEXT, drivers_json TEXT, ended_at TEXT, end_why TEXT
+);                                                 -- the last thirteen: review_passes' columns, same names, same meanings
+CREATE UNIQUE INDEX IF NOT EXISTS idx_walk_live ON walks(kind, IFNULL(session_id, 0)) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS walk_items (
+  walk_id INTEGER NOT NULL REFERENCES walks(id), key TEXT NOT NULL, pos REAL NOT NULL, kind TEXT NOT NULL,
+  members_json TEXT, added_at TEXT NOT NULL, arrived_at TEXT, passed_at TEXT, passes INTEGER NOT NULL DEFAULT 0,
+  done_batch_id INTEGER, read_at TEXT,             -- read_at: a list row read out (stage 2)
+  PRIMARY KEY (walk_id, key)
 );
 CREATE TABLE IF NOT EXISTS aloud_sessions (        -- one Review aloud session (factotum/aloud/session.py)
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -317,9 +310,66 @@ def _migration_2_needs_backup(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM runs WHERE cost_usd > 0 AND claude IS NULL LIMIT 1").fetchone() is not None
 
 
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')]
+
+
+WALK_ONLY = ("kind", "session_id", "parent_id", "view_json", "stepping", "cursor_rev")   # walks' columns review_passes never had
+WALK_ITEM_ONLY = ("walk_id", "read_at")                                                   # walk_items' (pass_id becomes walk_id)
+
+
+def _migration_3(conn: sqlite3.Connection) -> None:
+    """Review's passes become walks of kind 'review' (the assistant, stage 1): every review_passes row and every review_pass_items
+    row copied, by column name, with its id, revision, cursor and drivers' record kept, into walks / walk_items (which SCHEMA has
+    just made, empty); the id sequence continues the old numbering; then the old index and tables go. Runs inside migrate's
+    transaction, so any failure leaves the old tables and user_version 2 as they were."""
+    if not _has_table(conn, "review_passes"):
+        return                                                    # a fresh database: nothing to carry
+    if conn.execute("SELECT 1 FROM walks LIMIT 1").fetchone() is not None:
+        raise RuntimeError("walks already holds rows; migration 3 copies into empty tables only")
+    if conn.execute("SELECT 1 FROM walk_items LIMIT 1").fetchone() is not None:
+        raise RuntimeError("walk_items already holds rows; migration 3 copies into empty tables only")
+    old_p = _columns(conn, "review_passes")
+    if "id" not in old_p:
+        raise RuntimeError("review_passes has no id column; migration 3 cannot keep the passes' ids")
+    have_w = set(_columns(conn, "walks"))
+    cols = [c for c in old_p if c in have_w and c not in WALK_ONLY]          # by name, only those in both; the rest take their defaults
+    names = ", ".join(f'"{c}"' for c in cols)
+    conn.execute(f"INSERT INTO walks (kind, session_id, parent_id, view_json, stepping, cursor_rev, {names}) "
+                 f"SELECT 'review', NULL, NULL, NULL, 0, 0, {names} FROM review_passes ORDER BY id")
+    if _has_table(conn, "review_pass_items"):
+        old_i = _columns(conn, "review_pass_items")
+        if "pass_id" not in old_i:
+            raise RuntimeError("review_pass_items has no pass_id column; migration 3 cannot place its items")
+        have_i = set(_columns(conn, "walk_items"))
+        icols = [c for c in old_i if c in have_i and c not in WALK_ITEM_ONLY]
+        inames = ", ".join(f'"{c}"' for c in icols)
+        conn.execute(f"INSERT INTO walk_items (walk_id, {inames}) SELECT pass_id, {inames} FROM review_pass_items ORDER BY pass_id, rowid")
+    seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'review_passes'").fetchone()
+    top = max(int(seq[0] or 0) if seq else 0, int(conn.execute("SELECT IFNULL(MAX(id), 0) FROM walks").fetchone()[0]))
+    if top > 0:                                                   # set it, not trusting the raise the explicit ids made
+        if conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'walks'", (top,)).rowcount == 0:
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('walks', ?)", (top,))
+    else:                                                         # nothing was numbered: walks starts as on a fresh database
+        conn.execute("DELETE FROM sqlite_sequence WHERE name = 'walks'")   # (an INSERT … SELECT of no rows leaves a 0 there)
+    conn.execute("DROP INDEX IF EXISTS idx_review_pass_live")
+    conn.execute("DROP TABLE IF EXISTS review_pass_items")       # the items first: foreign_keys is on and they reference the passes
+    conn.execute("DROP TABLE review_passes")
+
+
+def _migration_3_needs_backup(conn: sqlite3.Connection) -> bool:
+    """A backup only when there is a pass to carry."""
+    return _has_table(conn, "review_passes") and conn.execute("SELECT 1 FROM review_passes LIMIT 1").fetchone() is not None
+
+
 VERSIONED: list[Migration] = [   # data migrations, run once each in version order, tracked by PRAGMA user_version
     Migration(1, "import task links become same_as links or merge suggestions", _migration_1, _migration_1_needs_backup),
     Migration(2, "runs know which rows were Claude runs", _migration_2, _migration_2_needs_backup),
+    Migration(3, "Review's passes become walks", _migration_3, _migration_3_needs_backup),
 ]
 
 

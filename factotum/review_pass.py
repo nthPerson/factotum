@@ -405,12 +405,12 @@ def _cap(cfg: dict) -> int:
 
 def live(conn: sqlite3.Connection) -> dict | None:
     """The live pass (ended_at NULL), whatever its day, or None. Reads only."""
-    r = rows(conn, "SELECT * FROM review_passes WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1")
+    r = rows(conn, "SELECT * FROM walks WHERE kind = 'review' AND IFNULL(session_id, 0) = 0 AND ended_at IS NULL ORDER BY id DESC LIMIT 1")
     return r[0] if r else None
 
 
 def _row(conn: sqlite3.Connection, pass_id) -> dict:
-    r = rows(conn, "SELECT * FROM review_passes WHERE id = ?", (pass_id,))
+    r = rows(conn, "SELECT * FROM walks WHERE id = ? AND kind = 'review'", (pass_id,))
     if not r:
         raise NoPass(f"no review {str(pass_id)[:20]}")
     return r[0]
@@ -426,7 +426,7 @@ def _live_row(conn: sqlite3.Connection, pass_id, today: date) -> dict:
 
 
 def _stored(conn: sqlite3.Connection, pass_id: int) -> list[dict]:
-    return rows(conn, "SELECT * FROM review_pass_items WHERE pass_id = ? ORDER BY pos", (pass_id,))
+    return rows(conn, "SELECT * FROM walk_items WHERE walk_id = ? ORDER BY pos", (pass_id,))
 
 
 def _plan(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: dict, tray_entries=None) -> Plan:
@@ -514,14 +514,14 @@ class _Write:
         now = now_iso()
         pid = self.row["id"]
         for g in self.P.dissolved:
-            self.conn.execute("DELETE FROM review_pass_items WHERE pass_id = ? AND key = ?", (pid, g))
+            self.conn.execute("DELETE FROM walk_items WHERE walk_id = ? AND key = ?", (pid, g))
             self.dirty = True
         for g, ids in self.P.regrouped.items():
-            self.conn.execute("UPDATE review_pass_items SET members_json = ? WHERE pass_id = ? AND key = ?", (json.dumps(ids), pid, g))
+            self.conn.execute("UPDATE walk_items SET members_json = ? WHERE walk_id = ? AND key = ?", (json.dumps(ids), pid, g))
             self.dirty = True
         for k, p, kind in self.P.arrivals:
             mem = json.dumps([int(m[2:]) for m in self.P.members[k]]) if kind == "group" else None
-            self.conn.execute("INSERT OR IGNORE INTO review_pass_items (pass_id, key, pos, kind, members_json, done_batch_id, added_at)"
+            self.conn.execute("INSERT OR IGNORE INTO walk_items (walk_id, key, pos, kind, members_json, done_batch_id, added_at)"
                               " VALUES (?, ?, ?, ?, ?, ?, ?)", (pid, k, p, kind, mem, self.P.batch.get(k), now))
             self.dirty = True
         replaced = self.get("cursor_key") in self.P.dissolved           # the group in front became its one task: not a step forward
@@ -539,7 +539,7 @@ class _Write:
         if forward:
             self.set(looked=self.get("looked") + 1)
         day = self.today.isoformat()
-        self.conn.execute("UPDATE review_pass_items SET arrived_at = COALESCE(arrived_at, ?) WHERE pass_id = ? AND key = ?",
+        self.conn.execute("UPDATE walk_items SET arrived_at = COALESCE(arrived_at, ?) WHERE walk_id = ? AND key = ?",
                           (now_iso(), self.row["id"], key))
         mem = self.P.members.get(key, [key] if key.startswith("t:") else [])     # a group: every member
         ids = [int(m[2:]) for m in mem if m[2:].isdigit()]
@@ -564,7 +564,7 @@ class _Write:
         if moved:
             cols.update(moved_at=now_iso(), moved_by=self.by)
         sets = "".join(f"{c} = ?, " for c in cols)
-        n = self.conn.execute(f"UPDATE review_passes SET {sets}rev = rev + 1 WHERE id = ? AND rev = ?",
+        n = self.conn.execute(f"UPDATE walks SET {sets}rev = rev + 1 WHERE id = ? AND rev = ?",
                               (*cols.values(), self.row["id"], self.row["rev"])).rowcount
         return n == 1
 
@@ -592,7 +592,7 @@ def begin_or_resume(conn: sqlite3.Connection, cfg: dict, today: date, *, by: str
         queue = review_queue.items(conn, cfg, today)
         now = now_iso()
         try:
-            pid = conn.execute("INSERT INTO review_passes (day, started_at, started_by, state, moved_at, moved_by) VALUES (?, ?, ?, 'empty', ?, ?)",
+            pid = conn.execute("INSERT INTO walks (kind, day, started_at, started_by, state, moved_at, moved_by) VALUES ('review', ?, ?, ?, 'empty', ?, ?)",
                                (today.isoformat(), now, by, now, by)).lastrowid
         except sqlite3.IntegrityError:                # another process began one inside our transaction: resume it
             row = live(conn)
@@ -644,7 +644,7 @@ def move(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, to: str
         w.arrive(cur, forward=True)
     elif to == "next":
         if cur and P.states.get(cur) in UNDECIDED:
-            conn.execute("UPDATE review_pass_items SET passes = passes + 1, passed_at = ? WHERE pass_id = ? AND key = ?", (now_iso(), row["id"], cur))
+            conn.execute("UPDATE walk_items SET passes = passes + 1, passed_at = ? WHERE walk_id = ? AND key = ?", (now_iso(), row["id"], cur))
             P.states[cur] = "passed"
         target, came = _after(P, cur)
         if target is None:
@@ -896,15 +896,15 @@ def regroup(conn: sqlite3.Connection, cfg: dict, today: date, pass_id: int, key:
         m = f"t:{task_id}" if type(task_id) is int else key if key in P.member_of else None
         if m not in ms:
             raise Refused(WORDS["not_member"])
-        conn.execute("UPDATE review_pass_items SET members_json = ? WHERE pass_id = ? AND key = ?",
+        conn.execute("UPDATE walk_items SET members_json = ? WHERE walk_id = ? AND key = ?",
                      (json.dumps([int(x[2:]) for x in ms if x != m]), row["id"], gk))
-        conn.execute("INSERT OR IGNORE INTO review_pass_items (pass_id, key, pos, kind, done_batch_id, added_at) VALUES (?, ?, ?, 'task', ?, ?)",
+        conn.execute("INSERT OR IGNORE INTO walk_items (walk_id, key, pos, kind, done_batch_id, added_at) VALUES (?, ?, ?, 'task', ?, ?)",
                      (row["id"], m, p + (nxt - p) / 2, carry(m), now_iso()))
         out = {"regrouped": op, "key": m}
     else:
         live = [m for m in ms if P.mstates[m] != "gone"]
-        conn.execute("DELETE FROM review_pass_items WHERE pass_id = ? AND key = ?", (row["id"], gk))
-        conn.executemany("INSERT OR IGNORE INTO review_pass_items (pass_id, key, pos, kind, done_batch_id, added_at) VALUES (?, ?, ?, 'task', ?, ?)",
+        conn.execute("DELETE FROM walk_items WHERE walk_id = ? AND key = ?", (row["id"], gk))
+        conn.executemany("INSERT OR IGNORE INTO walk_items (walk_id, key, pos, kind, done_batch_id, added_at) VALUES (?, ?, ?, 'task', ?, ?)",
                          [(row["id"], m, p + (nxt - p) * i / (len(live) + 1), carry(m), now_iso()) for i, m in enumerate(live)])
         first = next((m for m in live if P.mstates[m] in UNDECIDED), live[0] if live else None)
         out = {"regrouped": op, "key": first}
@@ -923,7 +923,7 @@ def end(conn: sqlite3.Connection, pass_id: int, why: str) -> None:
     if why not in ENDS:
         raise ValueError(f"unknown end {why!r}")
     begin_write(conn)
-    conn.execute("UPDATE review_passes SET ended_at = ?, end_why = ?, rev = rev + 1 WHERE id = ? AND ended_at IS NULL", (now_iso(), why, pass_id))
+    conn.execute("UPDATE walks SET ended_at = ?, end_why = ?, rev = rev + 1 WHERE id = ? AND ended_at IS NULL", (now_iso(), why, pass_id))
 
 
 def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg: dict | None = None, today: date | None = None) -> None:
@@ -940,7 +940,7 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
     if keys and batch_id is not None:
         groups = [r["key"] for r in _stored(conn, row["id"]) if r["kind"] == "group" and any(f"t:{i}" in keys for i in _member_ids(r))]
         keys = sorted(set(keys) | set(groups))                 # a group whose member's decision it applied: the member stays decided
-        changed = conn.execute(f"UPDATE review_pass_items SET done_batch_id = ? WHERE pass_id = ? AND key IN ({','.join('?' * len(keys))})",
+        changed = conn.execute(f"UPDATE walk_items SET done_batch_id = ? WHERE walk_id = ? AND key IN ({','.join('?' * len(keys))})",
                                (batch_id, row["id"], *keys)).rowcount > 0
     if cfg is not None and today is not None and row["day"] == today.isoformat():
         _, P = _read(conn, cfg, today, row)
@@ -948,7 +948,7 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
             end(conn, row["id"], "applied")
             return
     if changed:
-        conn.execute("UPDATE review_passes SET rev = rev + 1 WHERE id = ?", (row["id"],))
+        conn.execute("UPDATE walks SET rev = rev + 1 WHERE id = ?", (row["id"],))
 
 
 SAID_KEPT = 40                                       # `seen`: the items a driver last read out (with the answer each suggested), newest kept
@@ -971,7 +971,7 @@ def seen(conn: sqlite3.Connection, pass_id: int, driver: str, *, said: dict | No
         old[k] = v
     d[driver] = {"tray_rev": tray.rev(conn), "decided": sorted(tray.decided(conn)), "cursor": row["cursor_key"], "at": now_iso(),
                  "said": dict(list(old.items())[-SAID_KEPT:])}
-    conn.execute("UPDATE review_passes SET drivers_json = ? WHERE id = ?", (json.dumps(d), pass_id))
+    conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), pass_id))
 
 
 def said_by(row: dict, driver: str) -> dict:

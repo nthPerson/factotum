@@ -98,11 +98,11 @@ def test_begin_makes_one_live_pass_and_a_second_begin_resumes_it(conn, cfg):
     assert [r["key"] for r in v["list"]] == ["t:1", "t:2", "t:3"]
     again = begin(conn, cfg)
     assert again["id"] == v["id"] and again["cursor_key"] == "t:1"
-    assert conn.execute("SELECT COUNT(*) FROM review_passes").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM walks").fetchone()[0] == 1
     fresh = begin(conn, cfg, fresh=True)
     assert fresh["id"] != v["id"]
-    assert conn.execute("SELECT end_why FROM review_passes WHERE id = ?", (v["id"],)).fetchone()[0] == "replaced"
-    assert conn.execute("SELECT COUNT(*) FROM review_passes WHERE ended_at IS NULL").fetchone()[0] == 1
+    assert conn.execute("SELECT end_why FROM walks WHERE id = ?", (v["id"],)).fetchone()[0] == "replaced"
+    assert conn.execute("SELECT COUNT(*) FROM walks WHERE ended_at IS NULL").fetchone()[0] == 1
 
 
 def test_two_begins_on_two_connections_make_one_pass(cfg, tmp_path):
@@ -125,8 +125,8 @@ def test_two_begins_on_two_connections_make_one_pass(cfg, tmp_path):
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert errors == [] and len(set(ids)) == 1
-    assert c0.execute("SELECT COUNT(*) FROM review_passes").fetchone()[0] == 1
-    assert c0.execute("SELECT COUNT(*) FROM review_pass_items").fetchone()[0] == 3
+    assert c0.execute("SELECT COUNT(*) FROM walks").fetchone()[0] == 1
+    assert c0.execute("SELECT COUNT(*) FROM walk_items").fetchone()[0] == 3
 
 
 def test_begin_records_the_days_link_suggestions_once(conn, cfg, monkeypatch):
@@ -220,7 +220,7 @@ def test_arriving_stamps_last_offered_at_on_that_item_only(conn, cfg):
     assert [offered(conn, i) for i in (1, 2, 3)] == [D.isoformat(), D.isoformat(), None]
     _, v = mv(conn, cfg, "goto", key=f"s:{card}", from_key=None)  # a card has no task: nothing stamped
     assert v["cursor_key"] == f"s:{card}" and offered(conn, 3) is None
-    arrived = {r[0]: r[1] for r in conn.execute("SELECT key, arrived_at IS NOT NULL FROM review_pass_items")}
+    arrived = {r[0]: r[1] for r in conn.execute("SELECT key, arrived_at IS NOT NULL FROM walk_items")}
     assert arrived == {"t:1": 1, "t:2": 1, "t:3": 0, f"s:{card}": 1}
     # a stamp never moves a later one back
     conn.execute("UPDATE tasks SET last_offered_at = '2026-11-25' WHERE id = 3")
@@ -338,7 +338,7 @@ def test_a_decision_on_the_item_in_front_moves_on_and_one_elsewhere_does_not(con
     out, v = dec(conn, cfg, "t:1", "done", note="Sent it")
     assert v["cursor_key"] == "t:2" and out["advanced"] is True
     assert states(v) == {"t:1": "decided", "t:2": "waiting", "t:3": "decided"}
-    assert conn.execute("SELECT passes FROM review_pass_items WHERE key = 't:1'").fetchone()[0] == 0   # decided, not passed
+    assert conn.execute("SELECT passes FROM walk_items WHERE key = 't:1'").fetchone()[0] == 0   # decided, not passed
     assert offered(conn, 2) == D.isoformat()
 
 
@@ -421,7 +421,7 @@ def test_two_moves_on_two_connections_move_once(cfg, tmp_path):
     assert errors == [] and sorted(outs) == [False, True]
     v = view(c0, cfg)
     assert v["cursor_key"] == "t:2"
-    assert c0.execute("SELECT passes FROM review_pass_items WHERE key = 't:1'").fetchone()[0] == 1
+    assert c0.execute("SELECT passes FROM walk_items WHERE key = 't:1'").fetchone()[0] == 1
 
 
 # --- what is decided --------------------------------------------------------------------------------------
@@ -488,10 +488,10 @@ def test_a_new_item_arrives_at_the_end_and_an_urgent_one_right_after_the_item_in
     mk(conn, 5, due=D.isoformat(), hard=1)
     v = view(conn, cfg)
     assert [r["key"] for r in v["list"]] == ["t:1", "t:5", "t:2", "t:3", "t:4"]
-    assert conn.execute("SELECT COUNT(*) FROM review_pass_items").fetchone()[0] == 3     # a read persists nothing
+    assert conn.execute("SELECT COUNT(*) FROM walk_items").fetchone()[0] == 3     # a read persists nothing
     _, v = mv(conn, cfg, "next")
     assert v["cursor_key"] == "t:5"
-    assert [k for k, in conn.execute("SELECT key FROM review_pass_items ORDER BY pos")] == ["t:1", "t:5", "t:2", "t:3", "t:4"]
+    assert [k for k, in conn.execute("SELECT key FROM walk_items ORDER BY pos")] == ["t:1", "t:5", "t:2", "t:3", "t:4"]
 
 
 def test_an_arrival_after_the_end_puts_the_pass_back_on_an_item(conn, cfg):
@@ -502,9 +502,9 @@ def test_an_arrival_after_the_end_puts_the_pass_back_on_an_item(conn, cfg):
     mk(conn, 2)
     v = view(conn, cfg)
     assert v["state"] == "item" and v["cursor_key"] == "t:2"
-    assert conn.execute("SELECT state FROM review_passes").fetchone()[0] == "end"         # the next write persists it
+    assert conn.execute("SELECT state FROM walks").fetchone()[0] == "end"         # the next write persists it
     begin(conn, cfg)
-    assert tuple(conn.execute("SELECT state, cursor_key FROM review_passes").fetchone()) == ("item", "t:2")
+    assert tuple(conn.execute("SELECT state, cursor_key FROM walks").fetchone()) == ("item", "t:2")
     assert offered(conn, 2) == D.isoformat()
 
 
@@ -518,10 +518,10 @@ def test_a_pass_from_yesterday_ends_and_a_new_one_begins(cfg, tmp_path, monkeypa
     assert old["day"] == (D - timedelta(days=1)).isoformat()
     day["d"] = D
     assert client.get("/api/review/pass").json() == {"pass": None}         # a read ends nothing
-    assert c.execute("SELECT ended_at FROM review_passes WHERE id = ?", (old["id"],)).fetchone()[0] is None
+    assert c.execute("SELECT ended_at FROM walks WHERE id = ?", (old["id"],)).fetchone()[0] is None
     new = client.post("/api/review/pass", json={}).json()["pass"]
     assert new["id"] != old["id"] and new["day"] == D.isoformat()
-    assert c.execute("SELECT end_why FROM review_passes WHERE id = ?", (old["id"],)).fetchone()[0] == "another_day"
+    assert c.execute("SELECT end_why FROM walks WHERE id = ?", (old["id"],)).fetchone()[0] == "another_day"
 
 
 def test_the_checkpoint_comes_after_review_cap_items_and_continue_or_next_goes_on(conn, cfg):
@@ -601,7 +601,7 @@ def test_after_apply_marks_items_and_ends_the_pass_when_nothing_is_undecided(con
     dec(conn, cfg, "t:1", "keep")
     dec(conn, cfg, "t:2", "keep")
     res = tray.apply(conn, cfg, D, keys=["1"])
-    assert [tuple(r) for r in conn.execute("SELECT key FROM review_pass_items WHERE done_batch_id = ?", (res["batch_id"],))] == [("t:1",)]
+    assert [tuple(r) for r in conn.execute("SELECT key FROM walk_items WHERE done_batch_id = ?", (res["batch_id"],))] == [("t:1",)]
     v = view(conn, cfg)
     assert v is not None and states(v) == {"t:1": "decided", "t:2": "decided", "t:3": "waiting"}
     rows = {r["key"]: r for r in v["list"]}                 # an applied decision is said so, and cannot be taken back (review 2026-11-20)
@@ -609,7 +609,7 @@ def test_after_apply_marks_items_and_ends_the_pass_when_nothing_is_undecided(con
     assert (rows["t:2"]["staged"], rows["t:2"]["applied"]) == ("kept", False)
     dec(conn, cfg, "t:3", "drop")
     res = tray.apply(conn, cfg, D)
-    assert conn.execute("SELECT end_why FROM review_passes WHERE id = ?", (v["id"],)).fetchone()[0] == "applied"
+    assert conn.execute("SELECT end_why FROM walks WHERE id = ?", (v["id"],)).fetchone()[0] == "applied"
     assert view(conn, cfg) is None
 
 
@@ -628,7 +628,7 @@ def test_a_passed_item_is_in_the_queue_next_time(conn, cfg):
     v = begin(conn, cfg)
     mv(conn, cfg, "next")
     mv(conn, cfg, "end")
-    assert conn.execute("SELECT end_why FROM review_passes WHERE id = ?", (v["id"],)).fetchone()[0] == "finished"
+    assert conn.execute("SELECT end_why FROM walks WHERE id = ?", (v["id"],)).fetchone()[0] == "finished"
     assert view(conn, cfg) is None
     assert "t:1" in [i["key"] for i in review_queue.items(conn, cfg, D)["tasks"]]
     v = begin(conn, cfg)
@@ -688,10 +688,10 @@ def test_a_move_on_yesterdays_pass_is_refused_and_the_next_begin_ends_it(cfg, tm
     day["d"] = D
     r = client.post(f"/api/review/pass/{old['id']}/move", json={"to": "next", "from": "t:1"})
     assert r.status_code == 409 and r.json() == {"detail": "this review has ended", "pass": None}
-    assert c.execute("SELECT ended_at FROM review_passes").fetchone()[0] is None and not c.in_transaction
+    assert c.execute("SELECT ended_at FROM walks").fetchone()[0] is None and not c.in_transaction
     new = client.post("/api/review/pass", json={}).json()["pass"]
     assert new["id"] != old["id"] and states(new)["t:2"] == "decided"           # the tray stayed and decides in the new pass
-    assert c.execute("SELECT end_why FROM review_passes WHERE id = ?", (old["id"],)).fetchone()[0] == "another_day"
+    assert c.execute("SELECT end_why FROM walks WHERE id = ?", (old["id"],)).fetchone()[0] == "another_day"
     r = client.post(f"/api/review/pass/{old['id']}/move", json={"to": "next", "from": "t:1"})
     assert r.status_code == 409 and r.json()["pass"]["id"] == new["id"]
     assert client.post("/api/review/pass/999/move", json={"to": "next"}).status_code == 404
@@ -705,8 +705,8 @@ def test_after_apply_is_called_by_tray_apply_and_ends_the_pass(cfg, tmp_path):
     assert j["pass"]["state"] == "end"
     res = client.post("/api/tray/apply", json={"finish": True}).json()
     assert res["applied"] == 1
-    assert tuple(c.execute("SELECT end_why, ended_at IS NOT NULL FROM review_passes WHERE id = ?", (pid,)).fetchone()) == ("applied", 1)
-    assert c.execute("SELECT done_batch_id FROM review_pass_items WHERE key = 't:1'").fetchone()[0] == res["batch_id"]
+    assert tuple(c.execute("SELECT end_why, ended_at IS NOT NULL FROM walks WHERE id = ?", (pid,)).fetchone()) == ("applied", 1)
+    assert c.execute("SELECT done_batch_id FROM walk_items WHERE key = 't:1'").fetchone()[0] == res["batch_id"]
     assert client.get("/api/review/pass").json() == {"pass": None} and not c.in_transaction
 
 
@@ -717,12 +717,12 @@ def test_a_failing_after_apply_never_fails_the_apply(cfg, tmp_path, monkeypatch)
     client.post("/api/review/decide", json={"key": "t:1", "option": "keep"})
 
     def boom(*a, **k):
-        c.execute("UPDATE review_passes SET looked = 99")
+        c.execute("UPDATE walks SET looked = 99")
         raise RuntimeError("boom")
     monkeypatch.setattr(P, "after_apply", boom)
     res = client.post("/api/tray/apply", json={"finish": True})
     assert res.status_code == 200 and res.json()["applied"] == 1 and not c.in_transaction
-    assert c.execute("SELECT looked FROM review_passes").fetchone()[0] != 99        # its half-write is let go
+    assert c.execute("SELECT looked FROM walks").fetchone()[0] != 99        # its half-write is let go
     assert get_task(c, 1)["last_reviewed_at"] is not None
 
 

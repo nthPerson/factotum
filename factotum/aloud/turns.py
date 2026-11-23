@@ -680,13 +680,13 @@ def of_item(k: str, e: dict, m: dict, key) -> bool:
 
 
 def group_ids(conn, front) -> list[int]:
-    """The task ids of the group `front` names, as the live pass holds them (`review_pass_items.members_json`); [] for any other
+    """The task ids of the group `front` names, as the live pass holds them (`walk_items.members_json`); [] for any other
     front, no live pass or unreadable members. The one reading of "a member of the group in front" (the aloud server's front
     check, the claim check's tray read). Reads only."""
     if not (isinstance(front, str) and front.startswith("g:")):
         return []
     p = review_pass.live(conn)
-    r = conn.execute("SELECT members_json FROM review_pass_items WHERE pass_id = ? AND key = ?", (p["id"], front)).fetchone() if p else None
+    r = conn.execute("SELECT members_json FROM walk_items WHERE walk_id = ? AND key = ?", (p["id"], front)).fetchone() if p else None
     try:
         ids = json.loads(r[0] or "[]") if r else []
     except ValueError:
