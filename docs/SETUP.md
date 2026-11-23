@@ -1266,7 +1266,11 @@ it adds two file-only keys and one command that only reads. Nothing to install, 
 - S2. Inside Today's Overdue, Due today and Due tomorrow, and Timeline's Overdue, the Top list comes first, then the score.
   One switch puts the date order back: `definitions.URGENT_ORDER` (a code constant, not a config key).
 - S3. A row moved by a staged date, Later, Long-term or link changes group one round trip after the tap (its chip changes at once).
-- S4. The morning brief leaves tasks set for Later out of Overdue, Due today and Due tomorrow, and says how many in one line under each.
+  Inside a group a staged change never moves a row: a group ordered by score, or by Top then score, keeps the order of the
+  scores and Top ranks as they are until Apply (so a staged Pin lifts its row in the group only once applied; the Top rail
+  shows it at once).
+- S4. The morning brief leaves tasks set for Later out of Overdue, Due today and Due tomorrow, and says how many in one line under each
+  ("One more set for later." under listed rows, "One set for later." in a section that lists nothing).
 - S5. The tasks list, the commands, the add line and Search use the owner's day; nothing changes where `owner.timezone` is
   this machine's zone (`.venv/bin/python -m factotum effective owner.timezone` prints it, with its origin).
 - S6. A due that carries a time and an offset (a Canvas item at 11:59 pm) is on the owner's day of that instant.

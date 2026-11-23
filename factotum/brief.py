@@ -46,11 +46,15 @@ def smtp_mailer(cfg: dict, to: str, subject: str, text: str, html: str) -> None:
 
 LATER_LINE = "{n} more set for later."
 LATER_LINE_1 = "One more set for later."
+LATER_LINE_ALONE = "{n} set for later."          # a section that lists nothing: no "more" (Ruling 17)
+LATER_LINE_ALONE_1 = "One set for later."
 
 
-def later_line(n: int) -> str:
-    """The line that says how many rows a group left out because they are set for Later (S4)."""
-    return LATER_LINE_1 if n == 1 else LATER_LINE.format(n=spoken._cap(spoken.count_words(n)))
+def later_line(n: int, listed: bool = True) -> str:
+    """The line that says how many rows a group left out because they are set for Later (S4): "N more set for later."
+    under listed rows, "N set for later." in a section that lists nothing, where "more" would count nothing (Ruling 17)."""
+    one, many = (LATER_LINE_1, LATER_LINE) if listed else (LATER_LINE_ALONE_1, LATER_LINE_ALONE)
+    return one if n == 1 else many.format(n=spoken._cap(spoken.count_words(n)))
 
 
 # --- building ---------------------------------------------------------------------------------
@@ -91,7 +95,7 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
 
     def section(title: str, lines: list[tuple[str, str]], empty: str | None = None, left_out: int = 0):
         if left_out:      # rows set for Later are counted in one line with no meta; a group with only that line is printed
-            lines = lines + [(later_line(left_out), "")]
+            lines = lines + [(later_line(left_out, listed=bool(lines)), "")]
         if not lines and not empty:
             return
         T.append(f"\n{title}"); T.append("-" * len(title))

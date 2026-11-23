@@ -283,3 +283,25 @@ def test_the_why_reads_the_configuration(conn, cfg, tmp_path):
     ctx = ctx_of(conn, cfg, tmp_path)
     by = {t["id"]: t for t in q(ctx)["tasks"]}
     assert by[1].get("why") and "why" not in by[2]                                  # the project's weight comes from cfg
+
+
+def test_the_description_says_a_closed_status_is_refused():
+    """The three open-task filters are REFUSED with a closed status and drop closed rows only with status all; the
+    tool's description, SPEC §15 and the planner skill say the same (the whole-stage review found "drop closed rows")."""
+    from factotum import config as C, mcp_server as M
+    d = next(t["description"] for t in M.TOOLS if t["name"] == "tasks_query")
+    assert "with a closed status (done, dropped, faded, lapsed) they are refused, and with status all they drop the closed rows" in d
+    assert "refused with a closed status, and with `all` they drop closed rows" in (C.ROOT / "skills" / "factotum-planner" / "SKILL.md").read_text()
+    assert "with a closed status they are refused (`mcp_server.OPEN_ONLY`), with\n`all` they drop the closed rows" in (C.ROOT / "SPEC.md").read_text()
+
+
+def test_fits_minutes_reads_the_configured_size_minutes(conn, cfg, tmp_path):
+    """Task 9's deferred minor: `fits_minutes` asks `definitions.fits` with the configuration, so a size's minutes are the
+    owner's `taxonomy.effort_minutes`, not the code's (S is 60 minutes by default; here 10)."""
+    import copy
+    upsert_task(conn, task(id=1, name="Small", effort="S"))
+    upsert_task(conn, task(id=2, name="Medium", effort="M"))
+    mine = copy.deepcopy(cfg)
+    mine.setdefault("taxonomy", {})["effort_minutes"] = {"XS": 5, "S": 10, "M": 240, "L": None}
+    assert ids(q(ctx_of(conn, mine, tmp_path), fits_minutes=10)) == [1]
+    assert ids(q(ctx_of(conn, cfg, tmp_path), fits_minutes=10)) == []        # by default S is an hour and XS the smallest

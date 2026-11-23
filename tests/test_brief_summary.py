@@ -56,12 +56,12 @@ def test_the_brief_leaves_later_out_of_the_urgent_groups_and_counts_them(conn, c
     assert section(t, "Overdue · hard deadlines")[0].startswith("  Task-2 Overdue open")
     assert section(t, "Overdue · hard deadlines")[1:] == ["  One more set for later."]
     assert section(t, "Due today")[1:] == ["  One more set for later."] and "Task-4 Today open" in section(t, "Due today")[0]
-    assert section(t, "Due tomorrow") == ["  One more set for later."]            # only the line: printed, and no meta
+    assert section(t, "Due tomorrow") == ["  One set for later."]            # only the line: printed, no meta, no "more" (Ruling 17)
     assert "Task-1 " not in t.split("Hard deadlines this week")[0] and "Task-3 " not in t and "Task-5 " not in t
     assert "Task-6 Week later" in section(t, "Hard deadlines this week")[0]      # the firm Later row of D+3 stays as it was
     assert b["subject"].endswith("· 1 due today · 1 overdue")
     h = b["html"]
-    assert h.count("One more set for later.") == 3
+    assert h.count("One more set for later.") == 2 and h.count("One set for later.") == 1
     assert re.search(r"<li style=\"margin:2px 0\">One more set for later\.</li>", h)      # no meta span, no link
     assert "Task-1" not in h.split("Hard deadlines this week")[0]
 
@@ -71,7 +71,7 @@ def test_a_group_of_only_later_rows_counts_zero_and_not_its_empty_sentence(conn,
     upsert_task(conn, task(id=2, name="b", due="2026-11-01", snoozed_until=LATER))
     conn.commit()
     b = brief.build(conn, cfg, TODAY)
-    assert section(b["text"], "Due today") == ["  Two more set for later."]
+    assert section(b["text"], "Due today") == ["  Two set for later."]
     assert "Nothing due today." not in b["text"] and "0 due today" in b["subject"]
 
 
@@ -85,6 +85,27 @@ def test_a_group_with_no_rows_says_its_empty_sentence_as_before(conn, cfg):
 def test_the_later_line_in_words(conn, cfg):
     assert [brief.later_line(n) for n in (1, 2, 12, 100)] == ["One more set for later.", "Two more set for later.",
                                                               "Twelve more set for later.", "100 more set for later."]
+    assert [brief.later_line(n, listed=False) for n in (1, 2, 12, 100)] == ["One set for later.", "Two set for later.",
+                                                                          "Twelve set for later.", "100 set for later."]
+
+
+def test_a_section_with_only_the_later_line_in_html(conn, cfg):
+    """Task 8 minor 2 and Ruling 17: a section that lists nothing has its heading and one plain item, no "more"."""
+    upsert_task(conn, task(id=1, name="a", due="2026-11-02", snoozed_until=LATER))
+    upsert_task(conn, task(id=2, name="b", due="2026-11-02", snoozed_until=LATER))
+    conn.commit()
+    h = brief.build(conn, cfg, TODAY)["html"]
+    part = h.split(">Due tomorrow</h3>")[1]
+    assert part.startswith('<ul style="margin:0;padding-left:18px"><li style="margin:2px 0">Two set for later.</li></ul>')
+    assert "more set for later" not in h
+
+
+def test_a_task_name_is_escaped_in_the_briefs_html(conn, cfg):
+    """Task 8 minor 1: a name with < and & reaches the html escaped (and the text as written)."""
+    upsert_task(conn, task(id=1, name="Q&A <prep> for lab", due="2026-11-01", hard=1))
+    conn.commit()
+    b = brief.build(conn, cfg, TODAY)
+    assert "Q&amp;A &lt;prep&gt; for lab" in b["html"] and "<prep>" not in b["html"] and "Q&A <prep> for lab" in b["text"]
 
 
 def test_a_soft_date_passed_is_not_in_overdue(conn, cfg):

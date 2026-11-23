@@ -341,7 +341,8 @@ ties by due, then id, as the page's sort over rows read in that order did, so a 
 Due tomorrow, Timeline's Overdue and the `overdue` view, read at call time; `"due"` puts all of them back in date order.
 *Windows* (`dates.resolve_window(text, today)`): a closed list of whole phrases, anything else None. `today`; `tomorrow`;
 `week` ("this week", "the next week", "the next seven days", "by next week", "before next week"; a leading "in", "within" or
-"over" before "the next …" is taken off): days 0 to 7, whatever the weekday (Ruling 1, as Timeline's This week counts);
+"over" before "the next …" is taken off): days 0 to 7, whatever the weekday (Ruling 1: today and Timeline's This week
+together, This week being days 1 to 7, from tomorrow);
 `days_n` ("the next N days", N from 1 to 31 in digits or words); `next_week` ("next week", "the week after"): days 8 to 14;
 `by_day` ("by Friday", "until Friday", "the end of the week", which ends on Sunday); `on_day` ("Friday", "on Friday");
 `month` ("this month", "by the end of the month"); "next month" is refused. A window that starts today says its overdue part
@@ -360,7 +361,7 @@ are read as said ("ten", "an hour", "an hour and a half"; 1 to `views.MAX_MINUTE
 today (Ruling 10): for them "this week" is the last seven days, "the last N days" ends today, and a window that only looks
 forward is the problem `past_only`, said "I can say what was added today, yesterday, or in the last few days."; `added` with no
 window is today's. `views.run` reads every open row once, annotates it, lays the tray over it (`views.as_applied`), re-scores
-every row and answers the keys in order (at most `views.VIEW_CAP`, 500), the reason codes per key, what it left out and
+every row and orders by that (the screen orders its score groups by the score as stored until Apply: §9, Ruling 16) and answers the keys in order (at most `views.VIEW_CAP`, 500), the reason codes per key, what it left out and
 counts (Later, waiting on a person, waiting on a task; beside `overdue` and a window that starts today the slipped soft
 dates; beside `fits` the unsized and the next size up; `staged`, rows the tray closes, is never said), `total` and `cut`. A
 staged create is in no view. `views.still(conn, cfg, ids, *, since=None, since_rev=None)` reads a list made earlier again,
@@ -374,7 +375,11 @@ or a score. A pick says the first task's line, then how many more ("Two more aft
 there, "Two more due in the next seven days after this one.", "That is the only one due tomorrow."). A list says a head with
 the count, at most three names (`spoken.LIST_NAMES`) and "And N more."; "more" reads on, and past the end says "There are no
 more." Then what was left out ("One more set for later.", "And two soft dates have passed."; after a "Nothing …" sentence
-without "more": "One is set for later."). No sentence relies on a colon, a semicolon, a dash or a quotation mark: a head
+without "more": "One is set for later."): the soft dates passed, the tasks with no size and the next size up are said
+whenever there are any; of the three set-aside reasons (Later, waiting on a person, waiting on a task) each is said when at
+most two of them have rows, and when all three have rows they are one sentence, their sum ("Five more are set aside or
+waiting.", planner's call 8). `added` with no window says today ("Nothing was added today."), and `freed` with none says
+the seven days it looks back over ("Nothing was freed in the last seven days."), in the words their heads use. No sentence relies on a colon, a semicolon, a dash or a quotation mark: a head
 ends in a full stop and the names are a sentence of their own ("Three overdue. Alpha, Bravo, and Charlie."), a project's name
 comes last ("Four open for …"), a why that names another task names it last ("One task waits on it, Build the robot."),
 a search answers in two sentences ("I searched for staged. Six found."), names that carry a day are separated by full stops
@@ -765,11 +770,14 @@ only, like `effective`, `links-check` and `aloud-report`: the database is opened
   closed it), waiting on, and how many items Review holds. Sent over SMTP from `SMTP_USER`
   (falling back to the IMAP account) to `notify.morning_brief.to`. No evening email. Its three urgent
   groups are the definitions' (§5; stage 0 of the assistant, 2026-11-22, S4): Overdue is `due_class` `overdue` (firm and
-  past), Due today and Due tomorrow the `today` and `tomorrow` classes on the owner's day, each by score; a task set for
-  Later (`definitions.is_later`) is left out of all three and counted at the end of its group in one line with no meta,
-  "One more set for later." or "Two more set for later." (`brief.later_line`: the number in words, from 100 on in digits),
-  and a group that holds only that line is still printed. The subject counts only the rows listed. With no Later row in
-  those groups the brief is what it was.
+  past), Due today and Due tomorrow the `today` and `tomorrow` classes on the owner's day, each by score (the brief keeps
+  its order by score, not the screen's urgent order; planner's call 9); a task set for Later (`definitions.is_later`) is
+  left out of all three and counted at the end of its group in one line with no meta: under listed rows "One more set for
+  later." or "Two more set for later.", and in a group that lists nothing, which is still printed with that line alone,
+  "One set for later." or "Two set for later.", since "more" would count nothing (Ruling 17, 2026-11-22;
+  `brief.later_line(n, listed)`: the number in words, from 100 on in digits). Top and "Hard deadlines this week" keep
+  their Later rows (the design names only the three urgent groups; planner's call 9). The subject counts only the rows
+  listed. With no Later row in those groups the brief is what it was.
 - **ntfy** (§10).
 
 ## 8. Claude runs
@@ -1204,7 +1212,16 @@ Keyboard: `j k d x s t l e`, Esc deselects; Review `d k s x`.
 **Today and Timeline are the server's lists** (stage 0 of the assistant, 2026-11-22; design §5.8). The page groups
 nothing: the groups are `definitions.GROUPS` (their keys, titles and order of drawing) filled by `views.screen_lists(conn,
 cfg)` over every open row with the tray laid over and every row scored again, for both link filters (All, and Ready now:
-the rows that are `ready_now`), each group always present. Today: *Overdue · hard deadlines*, *Due today* and *Due tomorrow*
+the rows that are `ready_now`), each group always present. Which group a row is in, what is drawn under or pulled before
+what, and the order of a group ordered by date follow the tray as applied; a group ordered by score, or by Top then score
+(the urgent order, the backlog), orders by each row's score and Top rank as STORED until Apply (Ruling 16, 2026-11-22): a
+staged change moves a row only by changing its group or its date, never to another place inside its group, so the next
+tap lands on the row the eye is on. A staged Pin or effort therefore does not lift a row inside its group before Apply (the
+Top rail shows a staged Pin at once), and while changes are staged the screen and the voice (`views.run`, which re-scores
+as applied, §5) may order a group differently. A row a staged date moves into such a group takes its place there by its
+stored score and stored rank; a staged project that never fades moves a backlog row to *Undated · long-term* (its group).
+Today's urgent groups break ties by due then id; "Soft dates passed" is ordered due newest first and drawn plain, not red:
+a soft date is not a deadline (planner's call 11), though each of its rows still carries its "Nd overdue" chip. Today: *Overdue · hard deadlines*, *Due today* and *Due tomorrow*
 in the urgent order (S2), *Starting soon · reminders set* (a reminder on or before tomorrow, on a task not due today or
 tomorrow) and *Rest of the week* by due; Later rows are not in them (`later_only` names the rows Today would hold but for
 Later, for its empty sentence); a task that frees a firm-dated task is drawn just before it in that task's group (`pulled`),
@@ -1220,11 +1237,23 @@ row nested under one that left is drawn flat in its place). An answer older than
 asked before a load of the tasks that began since (it is asked again); a failed ask is asked once more after four seconds
 while the lists held stay drawn; lists built for another day load the page again, once; on a tab that draws no lists
 nothing is asked and the lists are asked on entering Today or Timeline; an Apply asks nothing, since its load brings the
-tasks and their lists together. The Ready now count on the link bar is the server's, less what the tray closes. **Not
+tasks and their lists together. The Ready now count on the link bar is the server's, less what the tray closes. **When
+the lists cannot be built** (Ruling 18, 2026-11-22): a tray row or a stored value of the wrong type must never take the page
+down, since the page is how such a row is taken back. `views.overlay` lays over only the fields a batch may set
+(`batches.SETTABLE`, `views.LAID_OVER`) and a staged `top_rank` only as an integer or null, and the orders read a stored
+rank that is not an integer as no rank (`definitions.top_rank`); should `views.screen_lists` raise all the same, `GET
+/api/tasks` answers everything else with no `lists`, and `GET /api/lists` answers `{"rev": …, "lists": null}`, each writing
+one line to stderr that names the route and the exception's type (never its message, which may hold a task's text). The
+page then draws every open row in one plain *Open tasks* group, as for an answer with no lists; it reads lists only when
+they have their shape (a revision, Today and Timeline), and it takes `lists: null` as a failed ask that is not asked again
+(the fault does not heal in four seconds) while the lists it holds stay drawn. **Not
 changed by stage 0**: the Today tab's number still counts every open task due tomorrow or earlier, soft dates passed and
 Later tasks included; the Top rail is drawn from the page's own list; the due editor shows a due's date as written, which
 for a due with an offset can differ from the group it sits in (Ruling 7); the Linked view and Projects are grouped by the
-page as before.
+page as before. **Left for stage 1**: Review still offers a task set aside until a time today, which Today hides all that
+day (`lifecycle` reads a timed Later by its date, Ruling 5); `tasks_query`'s `why` numbers the Top list without its Later
+rows ("second on your Top list"), while the rail keeps them in place; a soft date's chip under "Soft dates passed" still
+says "Nd overdue".
 
 **Configuration** (stage 3 of the linked-tasks design, 2026-11-10, design §15). A value comes from
 the first of: a Settings override (the `settings` table, `SETTINGS_KEYS` only), the user's file,

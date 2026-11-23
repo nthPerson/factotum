@@ -206,7 +206,7 @@ NONE = [
     ("top", {}, "Nothing is pinned."),
     ("slipped", {}, "No soft dates have passed."),
     ("later", {}, "Nothing is set for later."),
-    ("freed", {}, "Nothing was freed this week."),
+    ("freed", {}, "Nothing was freed in the last seven days."),          # its own window, said as its head says it (Ruling 10c)
     ("freed", {"window": {"key": "yesterday", "start": "2026-11-21", "end": "2026-11-21", "starts_today": False}}, "Nothing was freed yesterday."),
     ("freed", {"window": BACK_WEEK}, "Nothing was freed in the last seven days."),
     ("added", {"window": BACK_WEEK}, "Nothing was added in the last seven days."),
@@ -459,6 +459,14 @@ def test_the_review_view_has_no_list_words():
             spoken.view_words({"view": "review", "keys": ["t:1"], "total": 1}, {}, D, {}, shape=shape)
     with pytest.raises(ValueError):
         spoken.view_words({"view": "nonsense", "keys": [], "total": 0}, {}, D, {})
+
+
+def test_the_backward_views_say_their_own_window_when_nothing_is_found():
+    """Ruling 10c: `freed` with no window looks back seven days and its sentence says so in the window's own words, as
+    `added` with no window says "today", the words its head uses."""
+    assert T["v_none_freed"] == T["v_none_freed_in"].format(window=T["v_win_back_week"])
+    assert spoken.view_words({"view": "added", "params": {}, "keys": [], "total": 0, "left_out": {}}, {}, D, {})["say"] == \
+        T["v_none_added"].format(window=T["v_win_today"])
 
 
 def test_every_new_sentence_is_a_template():
@@ -772,3 +780,30 @@ def test_a_colon_or_a_dash_in_a_name_is_said_as_a_comma():
     assert say(p, rows, shape="list") == "One open for Lab, core. Alpha."
     # Review's spoken card is untouched: `short` still says a colon in a name as it did
     assert spoken.short("Review: draft") == "Review: draft"
+
+
+def test_a_pick_of_sixty_words_is_kept_whole_and_one_of_sixty_one_sheds():
+    """Task 6 minor 1: the cap is at most sixty words (`<= MAX_LIST_SAY`). A pick of exactly sixty keeps its why and both
+    set-aside clauses; one more word in a person's name makes it sixty-one, and the clauses go (then it is short enough)."""
+    friday = {"key": "by_day", "start": "2026-11-22", "end": "2026-11-27", "starts_today": True}
+
+    def pick(who):
+        rows = {**LONG_ROWS, 1: row(1, "Write up the extremely long results section now", hard=1), 90: row(90, "x", waiting_on=who)}
+        r = res("due", [1, 2, 3, 4, 5], reasons={"t:1": LONG_WHY}, params={"window": friday}, said={"window": "by_day", **LOOSE},
+                left_out={"later": [91], "waits_person": [90]})
+        return spoken.view_words(r, rows, D, LONG_NAMES, shape="pick")["say"]
+    sixty = pick("Dana Lee Okafor")
+    assert spoken.MAX_LIST_SAY == 60 and len(sixty.split()) == 60
+    assert sixty.endswith("Four more due by Friday after this one. One more set for later. One more waits on Dana Lee Okafor.")
+    assert "It's needed by December thirty-first" in sixty
+    shed = pick("Dana Lee Okafor Smith")
+    assert shed.endswith("Four more due by Friday after this one.") and "It's needed by" in shed and len(shed.split()) == 48
+
+
+def test_a_project_name_cut_at_its_eighth_word_leaves_no_comma_before_the_full_stop():
+    """Task 6 minor 2: `_project_words` cuts a name at NAME_WORDS and takes off a comma left at the cut."""
+    long = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta, Iota Kappa"
+    assert spoken._project_words(long) == "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta"
+    r = res("all_open", [1], said={"project": long})
+    assert spoken.view_words(r, {1: row(1, "Alpha")}, D, {}, shape="list")["say"].startswith(
+        "One open for Alpha Beta Gamma Delta Epsilon Zeta Eta Theta. ")

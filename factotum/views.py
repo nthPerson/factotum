@@ -426,25 +426,25 @@ FREED_DAYS = 7                       # `freed`: a task whose last waited-on task
 LOOSE = 0.8                          # `search.closeness` a heard word needs with a word of a name, for a loose match
 _SET_ASIDE = ("later", "waits_person", "waits_task")
 
-# name → {"shape", "needs" (required params), "takes" (optional params), "order" (an ORDERS key, "urgent" for
-# ORDERS[URGENT_ORDER] read at call time, or the view's own), "leave_out" (what it counts and leaves out)}
+# name → {"shape", "needs" (required params), "takes" (optional params)}. Each view's order and what it counts and
+# leaves out are `_select`'s, view by view (the overdue part reads definitions.group_order("urgent") at call time).
 VIEWS: dict[str, dict] = {
-    "most_important": {"shape": "pick", "needs": (), "takes": ("project",), "order": "important", "leave_out": _SET_ASIDE},
-    "ready": {"shape": "list", "needs": (), "takes": ("project",), "order": "important", "leave_out": _SET_ASIDE},
-    "overdue": {"shape": "pick", "needs": (), "takes": (), "order": "urgent", "leave_out": _SET_ASIDE + ("slipped",)},
-    "due": {"shape": "list", "needs": ("window",), "takes": (), "order": "due", "leave_out": _SET_ASIDE + ("slipped",)},
-    "project": {"shape": "pick", "needs": ("project",), "takes": (), "order": "important", "leave_out": _SET_ASIDE},
-    "fits": {"shape": "pick", "needs": ("minutes",), "takes": ("project",), "order": "important", "leave_out": _SET_ASIDE + ("unsized",)},
-    "waiting": {"shape": "list", "needs": (), "takes": ("person",), "order": "waiting", "leave_out": ("later",)},
-    "owed": {"shape": "list", "needs": (), "takes": ("person",), "order": "important", "leave_out": _SET_ASIDE},
-    "top": {"shape": "list", "needs": (), "takes": (), "order": "top", "leave_out": ("later",)},
-    "slipped": {"shape": "list", "needs": (), "takes": (), "order": "slipped", "leave_out": ("later",)},
-    "later": {"shape": "list", "needs": (), "takes": (), "order": "later", "leave_out": ()},
-    "freed": {"shape": "list", "needs": (), "takes": ("window",), "order": "freed", "leave_out": ("later",)},
-    "added": {"shape": "list", "needs": (), "takes": ("window",), "order": "added", "leave_out": ()},
-    "all_open": {"shape": "list", "needs": (), "takes": ("project",), "order": "important", "leave_out": ()},
-    "search": {"shape": "list", "needs": ("q",), "takes": (), "order": "relevance", "leave_out": ()},
-    "review": {"shape": "review", "needs": (), "takes": (), "order": "order_key", "leave_out": ()},
+    "most_important": {"shape": "pick", "needs": (), "takes": ("project",)},
+    "ready": {"shape": "list", "needs": (), "takes": ("project",)},
+    "overdue": {"shape": "pick", "needs": (), "takes": ()},
+    "due": {"shape": "list", "needs": ("window",), "takes": ()},
+    "project": {"shape": "pick", "needs": ("project",), "takes": ()},
+    "fits": {"shape": "pick", "needs": ("minutes",), "takes": ("project",)},
+    "waiting": {"shape": "list", "needs": (), "takes": ("person",)},
+    "owed": {"shape": "list", "needs": (), "takes": ("person",)},
+    "top": {"shape": "list", "needs": (), "takes": ()},
+    "slipped": {"shape": "list", "needs": (), "takes": ()},
+    "later": {"shape": "list", "needs": (), "takes": ()},
+    "freed": {"shape": "list", "needs": (), "takes": ("window",)},
+    "added": {"shape": "list", "needs": (), "takes": ("window",)},
+    "all_open": {"shape": "list", "needs": (), "takes": ("project",)},
+    "search": {"shape": "list", "needs": ("q",), "takes": ()},
+    "review": {"shape": "review", "needs": (), "takes": ()},
 }
 
 

@@ -298,6 +298,7 @@ WAITS_ON_OPEN = ("EXISTS (SELECT 1 FROM relations r JOIN tasks b ON b.id = r.dst
 
 WINDOW_ERROR = "Factotum could not read that window. Say today, tomorrow, this week, next week, by a day, or the next N days."
 OPEN_ONLY = "offered, window and fits_minutes are about open tasks: leave status as open or all."
+FITS_ERROR = "fits_minutes must be a whole number of minutes from 1 to 480"
 CLOSED_READ = 400            # the newest closed rows a query reads; open rows are all read
 
 
@@ -309,7 +310,8 @@ CLOSED_READ = 400            # the newest closed rows a query reads; open rows a
       "waits_person or waits_task) when a view would not offer it; those rows are kept and marked unless `offered` is true. `offered` keeps only "
       "rows a view would offer; `window` (today, tomorrow, this week, next week, by a day, the next N days) keeps open rows whose due day, firm "
       "or soft, is inside it (overdue rows and undated rows are not; ask for overdue separately); `fits_minutes` (1 to 480) keeps rows whose "
-      "size fits, and a row with no size is not kept. Those three are about open tasks and drop closed rows. `total` counts every open match "
+      "size fits, and a row with no size is not kept. Those three are about open tasks: with a closed status (done, dropped, faded, "
+      "lapsed) they are refused, and with status all they drop the closed rows. `total` counts every open match "
       "plus every closed match; only the 400 newest closed rows are read. `cut` counts rows left out to keep the result small.",
       {"status": {"type": "string", "enum": ["open", "done", "dropped", "faded", "lapsed", "all"]}, "project": {"type": "string"},
        "q": {"type": "string", "description": "substring matched against name, context and counterpart"}, "limit": {"type": "integer"},
@@ -345,7 +347,7 @@ def tasks_query(ctx: Context, args: dict) -> dict:
             raise ToolError(WINDOW_ERROR)
     minutes = args.get("fits_minutes")
     if minutes is not None and not (type(minutes) is int and 1 <= minutes <= 480):
-        raise ToolError("fits_minutes must be a whole number of minutes from 1 to 480")
+        raise ToolError(FITS_ERROR)
     open_only = only_offered or window is not None or minutes is not None
     if open_only and status not in ("open", "all"):
         raise ToolError(OPEN_ONLY)
