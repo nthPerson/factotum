@@ -109,6 +109,56 @@ TEMPLATES = {
     "c_reminder_at": "adding a reminder for {day}", "c_add_note": "adding a note", "c_step_of": "making it a step of {other}",
     "c_waits_on": "making it wait on {other}", "c_unlink": "unlinking it from {other}", "c_merge": "merging it into {other}",
     "c_reopen": "reopening it", "c_follow": "following its mail thread", "c_create": "making a new task", "c_other": "changing it",
+    # --- a task and a list (the assistant, stage 0, design §5.9; N3 §2.7a as it stands, then the plan's and the builder's words)
+    # a task line: "{name}{fact}{extra}." then at most one why
+    "v_line": "{name}{fact}.",
+    "v_f_overdue": ", was due {day}, firm", "v_f_due": ", due {day}", "v_f_due_firm": ", due {day}, firm",
+    "v_f_slipped": ", its soft date was {day}", "v_f_none": ", no date",
+    "v_f_size": ", sized {size}", "v_f_waits": ", waiting on {person}", "v_f_owed": ", {person} expects it", "v_f_later": ", set aside until {day}",
+    "v_w_top": "It's {nth} on your Top list.", "v_w_manual": "You marked it high priority.", "v_w_needed": "{name} needs it by {day}.",
+    "v_w_frees_1": "{name} waits on it.", "v_w_frees_n": "{n} tasks wait on it.", "v_w_owed": "{person} expects it.",
+    "v_w_quick": "It's small and due soon.", "v_w_start": "It's large and due within a week.", "v_w_mentions": "It came up {n} times.",
+    "v_w_weight": "{project} counts for more.",
+    # after a pick; after a list; "more" read past the end
+    "v_more_after_1": "One more after it.", "v_more_after_n": "{n} more after it.", "v_more": "And {n} more.", "v_no_more": "There are no more.",
+    # heads
+    "v_h_due": "{n} due {window}.", "v_h_due_1": "One due {window}.",
+    "v_h_overdue": "{n} overdue: {names}.", "v_h_overdue_1": "One overdue: {name}.", "v_h_then": "Then {n} due {window}:",
+    "v_h_then_bare": "Then {n} due {window}.",
+    "v_h_project": "For {project}: {n}.", "v_h_project_loose": "I took that as {project}. {n} open.", "v_took": "I took that as {name}.",
+    "v_h_waiting": "{n} wait on someone.", "v_h_waiting_1": "One waits on someone.",
+    "v_h_waiting_who": "{n} wait on {person}.", "v_h_waiting_who_1": "One waits on {person}.",
+    "v_h_owed": "{n} that someone expects from you.", "v_h_owed_who": "{n} that {person} expects.",
+    "v_h_top": "{n} on your Top list.", "v_h_later": "{n} set for later.",
+    "v_h_slipped": "{n} soft dates have passed.", "v_h_slipped_1": "One soft date has passed.",
+    "v_h_freed": "{n} free now.", "v_h_added": "{n} added {window}.",
+    "v_h_open": "{n} open tasks.", "v_h_open_1": "One open task.",
+    "v_h_search": "{n} match “{words}”.", "v_h_search_1": "One matches “{words}”.",
+    "v_h_search_bare": "{n} match your search.", "v_h_search_bare_1": "One matches your search.",
+    "v_h_ready": "{n} ready now.", "v_h_fits": "{n} fit in {minutes}.", "v_h_fits_1": "One fits in {minutes}.",
+    # nothing found
+    "v_none_most_important": "Nothing open is ready to work on.", "v_none_ready": "Nothing is ready now.",
+    "v_none_overdue": "Nothing firm is overdue.", "v_none_due": "Nothing is due {window}.", "v_none_project": "Nothing open for {project}.",
+    "v_none_fits": "Nothing sized for {minutes} is open.",
+    "v_none_waiting": "No one is listed as waiting.", "v_none_waiting_who": "Nothing waits on {person}.",
+    "v_none_owed": "Nobody is waiting on you.", "v_none_owed_who": "Nothing open that {person} expects.",
+    "v_none_top": "Nothing is pinned.", "v_none_slipped": "No soft dates have passed.", "v_none_later": "Nothing is set for later.",
+    "v_none_freed": "Nothing was freed this week.", "v_none_added": "Nothing was added {window}.", "v_none_all_open": "No open tasks.",
+    "v_none_search": "Nothing open matches “{words}”.", "v_none_search_bare": "Nothing open matches your search.",
+    # left out
+    "v_l_later": "{n} more set for later.", "v_l_person": "{n} more wait on someone.", "v_l_person_1": "One more waits on {person}.",
+    "v_l_task": "{n} more wait on another task.", "v_l_task_1": "One more waits on another task.",
+    "v_l_slipped": "And {n} soft dates have passed.", "v_l_slipped_1": "And one soft date has passed.",
+    "v_l_unsized": "{n} have no size yet.", "v_l_unsized_1": "One has no size yet.",
+    "v_l_next_size": "{n} sized {size} would take longer.", "v_l_next_size_1": "One sized {size} would take longer.",
+    "v_l_many": "{n} more are set aside or waiting.",
+    # minutes, windows, sizes
+    "v_minutes": "{n} minutes", "v_minute_1": "one minute", "v_hour": "an hour", "v_hours": "{n} hours",
+    "v_hour_half": "an hour and a half", "v_hours_half": "{n} and a half hours", "v_hm": "{hours} and {minutes}",
+    "v_win_today": "today", "v_win_tomorrow": "tomorrow", "v_win_week": "in the next seven days", "v_win_days": "in the next {n} days",
+    "v_win_by": "by {day}", "v_win_on": "on {day}", "v_win_span": "from {start} to {end}", "v_win_month": "by the end of the month",
+    "v_sz_XS": "extra small", "v_sz_S": "small", "v_sz_M": "medium", "v_sz_L": "large",
+    "v_unnamed": "a task with no name",
 }
 T = TEMPLATES
 
@@ -941,3 +991,464 @@ def wants(view_entry: dict) -> set[int]:
     for b in blobs:
         out.update(int(n) for n in TASK_REF.findall(str(b or "")[:INPUT_CAP]))
     return out
+
+
+# --- a task and a list (the assistant, stage 0, design §5.9) -------------------------------------------------------
+# What is said for one task and for a named view (`views.run`'s result), from the result, its rows and `names` only:
+# pure, as `entry` is. A task line is the short name, the date fact, at most one "why" sentence; a pick is the first
+# task's line and "N more after it."; a list is a head with the count, at most LIST_NAMES names and "And N more.";
+# then what the view left out. Never a task number or a score; at most MAX_LIST_SAY words. Task names are the owner's
+# list, said as written, but some came from others' text (a mail, Canvas), so `from_others` names "names" whenever a
+# task's name was said, "people" when a person's name was, "words" when a search's words were.
+
+MAX_LIST_SAY = 60
+LIST_NAMES = 3
+DAYS_VIEWS = ("due", "slipped", "added", "freed")          # a list of these says each name with its day
+EXTRA = {"fits": "size", "waiting": "waits", "owed": "owed", "later": "later"}      # the fact a view's task line adds
+_ASIDE = ("later", "waits_person", "waits_task")
+_MARKS = ("names", "people", "words")
+
+
+def _ncap(n: int) -> str:
+    return _cap(count_words(n))
+
+
+def size_words(size) -> str:
+    """A size as it is said: XS "extra small", S "small", M "medium", L "large"; any other as written."""
+    s = str(size or "").strip()
+    return T.get(f"v_sz_{s}", s)
+
+
+def minutes_words(n: int) -> str:
+    """"ten minutes", "an hour", "an hour and a half", "two hours and twenty minutes"."""
+    n = int(n)
+    h, m = divmod(max(n, 0), 60)
+    mins = T["v_minute_1"] if m == 1 else T["v_minutes"].format(n=count_words(m))
+    if h == 0:
+        return mins
+    hours = T["v_hour"] if h == 1 else T["v_hours"].format(n=count_words(h))
+    if m == 0:
+        return hours
+    if m == 30:
+        return T["v_hour_half"] if h == 1 else T["v_hours_half"].format(n=count_words(h))
+    return T["v_hm"].format(hours=hours, minutes=mins)
+
+
+def _iso_day(v) -> date | None:
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def window_words(window, today: date) -> str:
+    """A window's span as it is said after "due" (a `dates.Window` or its dict, `views.resolve`'s params): "today",
+    "tomorrow", "in the next seven days", "in the next ten days", "by Friday", "on Friday", "from the thirtieth to
+    December sixth" (next week, so its start is heard), "by the end of the month"."""
+    w = window._asdict() if hasattr(window, "_asdict") else dict(window or {})
+    key, start, end = w.get("key"), _iso_day(w.get("start")), _iso_day(w.get("end"))
+    if key == "today":
+        return T["v_win_today"]
+    if key == "tomorrow":
+        return T["v_win_tomorrow"]
+    if key == "week":
+        return T["v_win_week"]
+    if key == "month":
+        return T["v_win_month"]
+    if start is None or end is None:
+        return ""
+    if key == "days_n":
+        return T["v_win_days"].format(n=count_words((end - start).days))
+    if start == end:                                     # one day: "today", "tomorrow", "on Friday"
+        day = dates.say_day(end, today, time=False)
+        return day if day in (T["v_win_today"], T["v_win_tomorrow"]) else T["v_win_on"].format(day=day)
+    if key == "by_day":
+        return T["v_win_by"].format(day=dates.say_day(end, today, time=False))
+    return T["v_win_span"].format(start=dates.say_day(start, today, time=False), end=dates.say_day(end, today, time=False))
+
+
+def _project_words(p) -> str:
+    """A project's name as written in config, made speakable (one line, no markup)."""
+    return " ".join(_scrub(p, refs="drop").split()[:NAME_WORDS]) if p else ""
+
+
+def _task_name(t: dict, names: dict) -> str:
+    return short((t or {}).get("name"), names=names, own=(t or {}).get("id")) or T["v_unnamed"]
+
+
+def _ref_name(ref, names: dict, own) -> tuple[str, bool]:
+    """(another task's short name or "another task", whether a name was said)."""
+    if type(ref) is int and ref != own and (names or {}).get(ref):
+        n = short(names[ref])
+        if n:
+            return n, True
+    return _name_of(ref, names, own), False
+
+
+def _fact(t: dict, reason: dict, today: date) -> str:
+    """", due Friday, firm": the date fact, its day the owner's already (`reason`'s `fact_day`, `definitions.reason`)."""
+    r = reason or {}
+    day = dates.say_day(r.get("fact_day"), today) if r.get("fact_day") else ""
+    f = r.get("fact")
+    if day and f == "overdue":
+        return T["v_f_overdue"].format(day=day)
+    if day and f == "slipped":
+        return T["v_f_slipped"].format(day=day)
+    if day and f == "due":
+        return T["v_f_due_firm" if t.get("hard") else "v_f_due"].format(day=day)
+    return T["v_f_none"]
+
+
+def _extra(t: dict, today: date, extra: str | None) -> tuple[str, bool]:
+    """(the view's extra fact, whether a person's name was said)."""
+    if extra == "size":
+        return (T["v_f_size"].format(size=size_words(t.get("effort"))), False) if t.get("effort") else ("", False)
+    if extra in ("waits", "owed"):
+        p = person(t.get("waiting_on" if extra == "waits" else "counterpart"))
+        return T["v_f_waits" if extra == "waits" else "v_f_owed"].format(person=p or T["someone"]), bool(p)
+    if extra == "later":
+        day = dates.say_day(t.get("snoozed_until"), today, time=False) if t.get("snoozed_until") else ""
+        return (T["v_f_later"].format(day=day), False) if day else ("", False)
+    return "", False
+
+
+def _why(t: dict, reason: dict, today: date, names: dict) -> tuple[str, set]:
+    r = reason or {}
+    w, n, own = r.get("why"), r.get("why_n"), (t or {}).get("id")
+    if w == "top" and type(n) is int and n >= 1:
+        return T["v_w_top"].format(nth=dates.ordinal_words(n)), set()
+    if w == "manual":
+        return T["v_w_manual"], set()
+    if w == "needed":
+        day = dates.say_day(r.get("why_day"), today, time=False) if r.get("why_day") else ""
+        if day:
+            nm, named = _ref_name(r.get("why_ref"), names, own)
+            return T["v_w_needed"].format(name=_cap(nm), day=day), {"names"} if named else set()
+        return "", set()
+    if w == "frees" and type(n) is int and n >= 1:
+        if n == 1:
+            nm, named = _ref_name(r.get("why_ref"), names, own)
+            return T["v_w_frees_1"].format(name=_cap(nm)), {"names"} if named else set()
+        return T["v_w_frees_n"].format(n=_ncap(n)), set()
+    if w == "owed":
+        p = person(t.get("counterpart"))
+        return T["v_w_owed"].format(person=_cap(p or T["someone"])), {"people"} if p else set()
+    if w == "quick":
+        return T["v_w_quick"], set()
+    if w == "start":
+        return T["v_w_start"], set()
+    if w == "mentions" and type(n) is int and n >= 2:
+        return T["v_w_mentions"].format(n=count_words(n)), set()
+    if w == "weight":
+        p = _project_words(t.get("project"))
+        return (T["v_w_weight"].format(project=p), set()) if p else ("", set())
+    return "", set()
+
+
+def why_words(row: dict, reason: dict, today: date, names: dict) -> str:
+    """The one "why" sentence of a task line ("It's first on your Top list.", "Book the room needs it by Tuesday."), or ""."""
+    return _why(row or {}, reason, today, names or {})[0]
+
+
+def _line(t: dict, reason: dict, today: date, names: dict, extra: str | None) -> tuple[str, set]:
+    t = t or {}
+    ex, said_person = _extra(t, today, extra)
+    out = _cap(T["v_line"].format(name=_task_name(t, names), fact=_fact(t, reason, today) + ex))
+    marks = {"names"} | ({"people"} if said_person else set())
+    if not (extra == "owed" and (reason or {}).get("why") == "owed"):          # "Dana expects it" is not said twice
+        why, m = _why(t, reason, today, names)
+        if why:
+            out += " " + why
+            marks |= m
+    return out, marks
+
+
+def task_line(row: dict, reason: dict, today: date, names: dict, *, extra: str | None = None) -> str:
+    """One task as it is said: "Send the lab report, due Friday, firm. It's first on your Top list." `extra` adds the
+    view's own fact: "size" (", sized extra small"), "waits" (", waiting on Dana Lee"), "owed" (", Dana Lee expects
+    it"), "later" (", set aside until Friday"). Never a task number or a score."""
+    return _line(row, reason, today, names or {}, extra)[0]
+
+
+def _left(result: dict, rows: dict, today: date) -> tuple[list[str], list[str], set]:
+    """(the set-aside clauses, the other clauses, marks): later / waiting on a person / waiting on a task each said when
+    at most two of the three are non-zero, else one clause with their sum; unsized, the next size and slipped always
+    when non-zero. `staged` is never said."""
+    lo = (result or {}).get("left_out") or {}
+    cnt = {k: len(lo.get(k) or []) for k in ("later", "waits_person", "waits_task", "slipped", "unsized")}
+    aside, other, marks = [], [], set()
+    nz = [k for k in _ASIDE if cnt[k]]
+    if len(nz) == 3:
+        aside.append(T["v_l_many"].format(n=_ncap(sum(cnt[k] for k in _ASIDE))))
+    else:
+        if cnt["later"]:
+            aside.append(T["v_l_later"].format(n=_ncap(cnt["later"])))
+        if cnt["waits_person"] == 1:
+            t = (rows or {}).get(lo["waits_person"][0]) or {}
+            p = person(t.get("waiting_on"))
+            aside.append(T["v_l_person_1"].format(person=p or T["someone"]))
+            marks |= {"people"} if p else set()
+        elif cnt["waits_person"]:
+            aside.append(T["v_l_person"].format(n=_ncap(cnt["waits_person"])))
+        if cnt["waits_task"]:
+            aside.append(T["v_l_task_1"] if cnt["waits_task"] == 1 else T["v_l_task"].format(n=_ncap(cnt["waits_task"])))
+    if cnt["unsized"]:
+        other.append(T["v_l_unsized_1"] if cnt["unsized"] == 1 else T["v_l_unsized"].format(n=_ncap(cnt["unsized"])))
+    ns = (result or {}).get("next_size") or None
+    if isinstance(ns, dict) and type(ns.get("count")) is int and ns["count"] > 0 and ns.get("size"):
+        k = "v_l_next_size_1" if ns["count"] == 1 else "v_l_next_size"
+        other.append(T[k].format(n=_ncap(ns["count"]), size=size_words(ns["size"])))
+    if cnt["slipped"]:
+        other.append(T["v_l_slipped_1"] if cnt["slipped"] == 1 else T["v_l_slipped"].format(n=count_words(cnt["slipped"])))
+    return aside, other, marks
+
+
+def left_out_words(result: dict, rows: dict, today: date) -> str:
+    """What a view left out and counts, as sentences: "One more set for later. One more waits on Dana Lee.", "Four more
+    are set aside or waiting.", "And two soft dates have passed.", "Three have no size yet.", "Two sized small would
+    take longer."; "" when nothing."""
+    aside, other, _ = _left(result, rows, today)
+    return " ".join(aside + other)
+
+
+def _join(items: list[str], days: bool) -> str:
+    """"A, and B"; "A, B, and C"; with days "A, Monday; B, Tuesday; and C, Friday", so a day is never heard as a name."""
+    if len(items) <= 1:
+        return "".join(items)
+    sep = "; " if days else ", "
+    return sep.join(items[:-1]) + sep + "and " + items[-1]
+
+
+def _said(result: dict) -> tuple[str, str, bool]:
+    """(the project said, the person said, whether it was a loose match)."""
+    s = (result or {}).get("said") or {}
+    p = (result or {}).get("params") or {}
+    project = _project_words(s.get("project") or p.get("project"))
+    who = person(s.get("person") or p.get("person"))
+    return project, who, bool(s.get("loose")) and bool(project or who)
+
+
+def _minutes_of(result: dict) -> str:
+    m = ((result or {}).get("params") or {}).get("minutes")
+    if m is None:
+        m = ((result or {}).get("said") or {}).get("minutes")
+    return minutes_words(m) if type(m) is int and m > 0 else ""
+
+
+def _window_of(result: dict, today: date) -> str:
+    w = ((result or {}).get("params") or {}).get("window")
+    return window_words(w, today) if w else ""
+
+
+def _search_words(result: dict) -> str:
+    q = ((result or {}).get("params") or {}).get("q") or ((result or {}).get("said") or {}).get("q")
+    return _quoted(flat(q, words=NAME_WORDS)) if q else ""
+
+
+def _none(view: str, result: dict, today: date) -> tuple[str, set]:
+    project, who, _ = _said(result)
+    if view in ("most_important", "ready", "all_open", "project") and project:
+        return T["v_none_project"].format(project=project), set()
+    if view == "due":
+        return T["v_none_due"].format(window=_window_of(result, today)), set()
+    if view == "fits":
+        return T["v_none_fits"].format(minutes=_minutes_of(result)), set()
+    if view in ("waiting", "owed") and who:
+        return T[f"v_none_{view}_who"].format(person=who), {"people"}
+    if view == "added":
+        return T["v_none_added"].format(window=_window_of(result, today) or T["v_win_today"]), set()
+    if view == "search":
+        q = _search_words(result)
+        return (T["v_none_search"].format(words=q), {"words"}) if q else (T["v_none_search_bare"], set())
+    return T[f"v_none_{view}"], set()
+
+
+def _head(view: str, n: int, result: dict, today: date) -> tuple[str, set]:
+    """The head of a list (not the overdue form, whose names are inside it)."""
+    project, who, _ = _said(result)
+    one = n == 1
+    if view in ("most_important", "ready", "all_open", "project") and project:
+        return T["v_h_project"].format(project=project, n=count_words(n)), set()
+    if view in ("most_important", "ready"):
+        return T["v_h_ready"].format(n=_ncap(n)), set()
+    if view == "all_open":
+        return (T["v_h_open_1"] if one else T["v_h_open"].format(n=_ncap(n))), set()
+    if view == "fits":
+        m = _minutes_of(result)
+        return (T["v_h_fits_1"].format(minutes=m) if one else T["v_h_fits"].format(n=_ncap(n), minutes=m)), set()
+    if view == "due":
+        w = _window_of(result, today)
+        return (T["v_h_due_1"].format(window=w) if one else T["v_h_due"].format(n=_ncap(n), window=w)), set()
+    if view == "waiting":
+        if who:
+            return (T["v_h_waiting_who_1"].format(person=who) if one else T["v_h_waiting_who"].format(n=_ncap(n), person=who)), {"people"}
+        return (T["v_h_waiting_1"] if one else T["v_h_waiting"].format(n=_ncap(n))), set()
+    if view == "owed":
+        if who:
+            return T["v_h_owed_who"].format(n=_ncap(n), person=who), {"people"}
+        return T["v_h_owed"].format(n=_ncap(n)), set()
+    if view == "slipped":
+        return (T["v_h_slipped_1"] if one else T["v_h_slipped"].format(n=_ncap(n))), set()
+    if view == "added":
+        return T["v_h_added"].format(n=_ncap(n), window=_window_of(result, today) or T["v_win_today"]), set()
+    if view == "search":
+        q = _search_words(result)
+        if q:
+            return (T["v_h_search_1"].format(words=q) if one else T["v_h_search"].format(n=_ncap(n), words=q)), {"words"}
+        return (T["v_h_search_bare_1"] if one else T["v_h_search_bare"].format(n=_ncap(n))), set()
+    return T[f"v_h_{view}"].format(n=_ncap(n)), set()                          # top, later, freed
+
+
+def _single_day(result: dict) -> bool:
+    """Whether the view's window is one day (today, tomorrow, on Friday): its names then carry no day."""
+    w = ((result or {}).get("params") or {}).get("window") or {}
+    w = w._asdict() if hasattr(w, "_asdict") else w if isinstance(w, dict) else {}
+    start = _iso_day(w.get("start"))
+    return start is not None and start == _iso_day(w.get("end"))
+
+
+def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bool, tz) -> str:
+    """One name of a list, with its day in a days view: "Send the consent form, Thursday"."""
+    from . import definitions
+    i = int(key[2:])
+    t = (rows or {}).get(i) or {"id": i, "name": (names or {}).get(i)}
+    name = _task_name(t, names)
+    if not days:
+        return name
+    view = result.get("view")
+    if view in ("due", "slipped"):
+        v = ((result.get("reasons") or {}).get(key) or {}).get("fact_day")
+        day = dates.say_day(v, today) if v else ""
+    else:
+        stamp = t.get("created_at") if view == "added" else (t.get("rel") or {}).get("freed_at")
+        d = definitions.due_day(stamp, tz) if stamp else None            # the owner's day of a stamp (`tz`)
+        day = dates.say_day(d, today) if d else ""
+    return f"{name}, {day}" if day else name
+
+
+def _words_in(ss: list[str]) -> int:
+    return sum(_words(s) for s in ss)
+
+
+def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int = 0, shape: str | None = None, tz=None) -> dict:
+    """What is said for a named view (`views.run`'s result, with its `rows` and `names`): {"say", "keys_said" (the keys
+    whose names were said, in order), "next_start" (where "more" reads on), "from_others" (of "names", "people",
+    "words": what in `say` others may have written)}. `shape` "pick" or "list" (default: the view's own); `start` > 0
+    reads on after "more": the next LIST_NAMES names and "And N more." `tz` (the owner's zone) says the day of a stamp
+    in `added` and `freed`. At most MAX_LIST_SAY words: names drop from the end (the count grows), then the set-aside
+    clauses; the head and the first name stay. Raises ValueError for the review view (Review says its own) or a view
+    that is not one. Pure."""
+    from .views import VIEWS
+    r = result or {}
+    view = r.get("view")
+    spec = VIEWS.get(view)
+    if spec is None or spec["shape"] == "review":
+        raise ValueError(f"no list words for the view {view!r}")
+    shape = shape or spec["shape"]
+    if shape not in ("pick", "list"):
+        raise ValueError(f"not a shape: {shape!r}")
+    rows, names = rows or {}, names or {}
+    keys = [k for k in r.get("keys") or [] if isinstance(k, str) and k.startswith("t:")]
+    total = r.get("total") if type(r.get("total")) is int else len(keys)
+    days = view in DAYS_VIEWS and not (view in ("due", "added") and _single_day(r))
+    project, who, loose = _said(r)
+    took = (T["v_took"].format(name=project or who), {"people"} if who and not project else set()) if loose else None
+
+    def done(pieces: list[tuple[str, set]], said: list[str], nxt: int) -> dict:
+        marks = set().union(*(m for _, m in pieces)) if pieces else set()
+        return {"say": " ".join(s for s, _ in pieces if s), "keys_said": said, "next_start": nxt,
+                "from_others": [m for m in _MARKS if m in marks]}
+
+    def capped(build, n_names: list[int]) -> dict:
+        """`build(counts, aside)` → (pieces, said keys); names drop from the end of the last part that has more than
+        the first name, then the set-aside clauses go."""
+        counts, aside = list(n_names), True
+        while True:
+            pieces, said, nxt = build(counts, aside)
+            if _words_in([s for s, _ in pieces]) <= MAX_LIST_SAY:
+                return done(pieces, said, nxt)
+            j = next((j for j in range(len(counts) - 1, -1, -1) if counts[j] > 0 and sum(counts) > 1), None)
+            if j is not None:
+                counts[j] -= 1
+            elif aside:
+                aside = False
+            else:
+                return done(pieces, said, nxt)
+
+    aside_l, other_l, left_marks = _left(r, rows, today)
+
+    def left(aside: bool) -> list[tuple[str, set]]:
+        out = [(s, set()) for s in (aside_l if aside else [])] + [(s, set()) for s in other_l]
+        if aside and left_marks and out:
+            out[0] = (out[0][0], set(left_marks))
+        return out
+
+    # "more": the next names, then what is left
+    if start > 0:
+        rest = keys[start:]
+        if not rest:
+            left_n = max(0, total - start)
+            return done([(T["v_more"].format(n=count_words(left_n)), set())] if left_n else [(T["v_no_more"], set())], [], start)
+
+        def more(counts, aside):
+            ks = rest[:counts[0]]
+            body = _cap(_join([_item(k, r, rows, today, names, days, tz) for k in ks], days)) + "."
+            left_n = total - start - len(ks)
+            pieces = [(body, {"names"})] + ([(T["v_more"].format(n=count_words(left_n)), set())] if left_n > 0 else [])
+            return pieces, ks, start + len(ks)
+        return capped(more, [min(LIST_NAMES, len(rest))])
+
+    # nothing found
+    if total <= 0 or not keys:
+        pieces = ([took] if took else []) + [_none(view, r, today)]
+        return capped(lambda counts, aside: (pieces + left(aside), [], 0), [])
+
+    # a pick: the first task's line, how many after it, what was left out
+    if shape == "pick":
+        first = keys[0]
+        i = int(first[2:])
+        t = rows.get(i) or {"id": i, "name": names.get(i)}
+        line = _line(t, (r.get("reasons") or {}).get(first), today, names, EXTRA.get(view))
+        head = []
+        if took:
+            head = [(T["v_h_project_loose"].format(project=project, n=_ncap(total)), set()) if project else took]
+        after = [] if total <= 1 else [(T["v_more_after_1"] if total == 2 else T["v_more_after_n"].format(n=_ncap(total - 1)), set())]
+        return capped(lambda counts, aside: (head + [line] + after + left(aside), [first], 1), [])
+
+    # a list: the head, at most LIST_NAMES names, "And N more.", what was left out
+    parts = {p.get("part"): [k for k in p.get("keys") or [] if k in keys] for p in r.get("parts") or []}
+    over = keys if view == "overdue" else (parts.get("overdue") or []) if view == "due" else []
+    main = [k for k in keys if k not in set(over)]
+    n_over = total if view == "overdue" else len(over)
+    n_main = total - n_over
+
+    def build(counts, aside):
+        co, cm = counts
+        said = over[:co] + main[:cm]
+        pieces = [took] if took else []
+        if over:
+            items = [_item(k, r, rows, today, names, False, tz) for k in over[:co]]
+            pieces.append((T["v_h_overdue_1"].format(name=items[0]) if n_over == 1 else
+                           T["v_h_overdue"].format(n=_ncap(n_over), names=_join(items, False)), {"names"}))
+            if n_over > co:                     # the overdue part's own "And N more.", before the week is named
+                pieces.append((T["v_more"].format(n=count_words(n_over - co)), set()))
+            if view == "due" and n_main > 0:
+                w = _window_of(r, today)
+                if cm:
+                    body = _join([_item(k, r, rows, today, names, days, tz) for k in main[:cm]], days)
+                    pieces.append((T["v_h_then"].format(n=count_words(n_main), window=w) + " " + body + ".", {"names"}))
+                    if n_main > cm:
+                        pieces.append((T["v_more"].format(n=count_words(n_main - cm)), set()))
+                else:                           # its count was just said: no "And N more." after it
+                    pieces.append((T["v_h_then_bare"].format(n=count_words(n_main), window=w), set()))
+        else:
+            pieces.append(_head(view, total, r, today))
+            pieces.append((_cap(_join([_item(k, r, rows, today, names, days, tz) for k in main[:cm]], days)) + ".", {"names"}))
+            if total > cm:
+                pieces.append((T["v_more"].format(n=count_words(total - cm)), set()))
+        return pieces + left(aside), said, len(said)
+
+    co = min(LIST_NAMES, len(over))
+    return capped(build, [co, min(LIST_NAMES - co, len(main))])

@@ -14,6 +14,8 @@
     python -m factotum effective [KEY ...] [--as-before]   # each switch's value and origin; read-only, no secrets
     python -m factotum sweep mail|canvas|calendar|slack|links   # one sweep now
     python -m factotum links-check      # what the link detectors would suggest now; read-only
+    python -m factotum view NAME [--window W] [--project P] [--person P] [--minutes N] [--q WORDS] [--say | --json]   # a named view and its words; read-only
+    python -m factotum view sizes       # open tasks by size and source; read-only
     python -m factotum chat-check       # the MCP server over a pipe, then one tiny Claude run that calls a tool through it
     python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real Claude run); --dry-run writes nothing
     python -m factotum speech-check     # Review aloud's speech worker: starts it, reads one sentence, prints the timings
@@ -78,6 +80,71 @@ def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
               else report.text(rep, tune.in_use(cfg), unread))
     finally:
         conn.close()
+    return 0
+
+
+def _view(a) -> int:
+    """A named view (`views.resolve`, `views.run`) and what would be said for it (`spoken.view_words`), or `view sizes`:
+    how many open tasks carry each size, by source. Reads only, like `aloud-report`: never `init_db`, never a new file."""
+    from . import spoken, views
+    cfg = C.load()
+    path = C.db_path()
+    if not path.exists():
+        print(f"view: no database at {path}; it reads only and never makes one", file=sys.stderr)
+        return 2
+    conn = _open_reading(path)
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"view reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
+            return 1
+        ecfg = C.effective(cfg, get_settings(conn))
+        if a.name == "sizes":
+            return _view_sizes(conn, ecfg)
+        today = definitions.today(ecfg)
+        words = {"window": a.window, "project": a.project, "person": a.person, "minutes": a.minutes, "q": a.q}
+        r = views.resolve(conn, ecfg, a.name, {k: v for k, v in words.items() if v is not None}, today=today)
+        if r.problem:
+            print(f"view: {r.problem}" + (f" ({', '.join(r.candidates)})" if r.candidates else ""))
+            return 1
+        res = views.run(conn, ecfg, a.name, r.params, today=today, keep_rows=True)
+        if "loose" in r.said:
+            res["said"]["loose"] = r.said["loose"]
+        if a.say:
+            try:
+                print(spoken.view_words(res, res["rows"], today, res["names"], tz=definitions.owner_zone(ecfg))["say"])
+            except ValueError:
+                print("view: the review view has no list words; Review says its own")
+                return 1
+        elif a.json:
+            print(json.dumps({k: v for k, v in res.items() if k not in ("rows", "names")}, indent=2, default=str))
+        else:
+            print(f"{a.name} · {len(res['keys'])} of {res['total']}")
+            for i, k in enumerate(res["keys"][:50], 1):
+                tid = int(k[2:]) if k[2:].isdigit() else None
+                name = " ".join(str(res["names"].get(tid) or "").split())
+                print(f"{i}. Task-{tid} {name}".rstrip() if k.startswith("t:") else f"{i}. {k}")
+            lo = res["left_out"]
+            if lo:
+                print("left out: " + ", ".join(f"{k} {len(v)}" for k, v in lo.items()))
+            if res.get("next_size"):
+                print(f"next size: {res['next_size']['size']} {res['next_size']['count']}")
+    finally:
+        conn.close()
+    return 0
+
+
+def _view_sizes(conn, cfg) -> int:
+    """Open tasks by effort size (each configured size, any other size found, then none) and, on each line, by source."""
+    by: dict = {}
+    for r in conn.execute("SELECT effort, source, COUNT(*) FROM tasks WHERE status = 'open' GROUP BY effort, source"):
+        by.setdefault(r[0] or None, {})[r[1] or "(none)"] = r[2]
+    sizes = list(definitions.effort_minutes(cfg))
+    sizes += sorted(s for s in by if s is not None and s not in sizes)
+    for size in sizes + [None]:
+        src = by.get(size, {})
+        line = f"{size or 'none':<5} {sum(src.values()):>4}  " + ", ".join(f"{s} {n}" for s, n in sorted(src.items(), key=lambda x: (-x[1], x[0])))
+        print(line.rstrip())
     return 0
 
 
@@ -358,6 +425,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=30)
     p.add_argument("--session", type=int)
     p.add_argument("--json", action="store_true")
+    from .views import NAMES as VIEW_NAMES
+    p = sub.add_parser("view", help="a named view and what would be said for it, or `view sizes`; read-only, never migrates")
+    p.add_argument("name", choices=list(VIEW_NAMES) + ["sizes"])
+    p.add_argument("--window", help='a span as said: "this week", "next week", "the next ten days", "by friday"')
+    p.add_argument("--project")
+    p.add_argument("--person")
+    p.add_argument("--minutes", help='"10", "ten minutes", "an hour"')
+    p.add_argument("--q", help="the words of a search")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--say", action="store_true", help="print what would be said")
+    g.add_argument("--json", action="store_true", help="print the view's result (without its rows and names)")
     sub.add_parser("slack-check", help="each configured Slack workspace: token present, auth.test, how many channels it sees")
     sub.add_parser("discord-check", help="the Discord bot: who it is, the servers it is in vs the config, text channels per configured server")
     p = sub.add_parser("mirror", help="push task rows to the Notion Tasks database (one-way); default: rows edited since the last pass")
@@ -381,6 +459,8 @@ def main(argv: list[str] | None = None) -> int:
         return _links_check()
     if a.cmd == "aloud-report":
         return _aloud_report(a.days, a.session, a.json)
+    if a.cmd == "view":
+        return _view(a)
 
     cfg = C.load()
     conn = connect(C.db_path())
