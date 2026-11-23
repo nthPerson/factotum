@@ -114,7 +114,7 @@ def test_offered_window_and_fits(conn, cfg, tmp_path):
     assert sorted(ids(q(ctx, window="this week"))) == [1, 2, 5, 6]       # due day 0..7; overdue and undated are not in a window
     assert sorted(ids(q(ctx, window="this week", offered=True))) == [1, 2, 6]
     assert sorted(ids(q(ctx, offered=True))) == [1, 2, 3, 4, 6, 7]
-    assert sorted(ids(q(ctx, fits_minutes=10))) == [1, 3, 4, 5, 7]       # XS = 15 min, so none fits ten minutes: the smallest size does
+    assert sorted(ids(q(ctx, fits_minutes=10))) == [1, 3, 4, 5, 7]       # XS is 15 min, over ten, but when no size fits the smallest always does (definitions.sizes_for)
     assert sorted(ids(q(ctx, fits_minutes=60, window="next week"))) == [3]
     assert sorted(ids(q(ctx, fits_minutes=480, window="this week", offered=True, project="COMPE", q="due"))) == [1, 2]
     with pytest.raises(M.ToolError) as e:
@@ -232,3 +232,54 @@ def test_a_later_task_does_not_take_a_place_on_the_top_list(conn, cfg, tmp_path)
     ctx = ctx_of(conn, cfg, tmp_path)
     by = {t["id"]: t for t in q(ctx)["tasks"]}
     assert by[2]["why"] == "It's first on your Top list." and by[1]["left_out"] == "later" and "Top" not in by[1].get("why", "")
+
+
+def _spread(conn):
+    upsert_task(conn, task(id=1, name="Due today small", due=D(0), effort="XS"))
+    upsert_task(conn, task(id=2, name="Due day 7", due=D(7), effort="M", hard=1))
+    upsert_task(conn, task(id=3, name="Due day 8", due=D(8), effort="XS"))
+    upsert_task(conn, task(id=4, name="Overdue", due=D(-2), effort="XS", hard=1))
+    upsert_task(conn, task(id=5, name="Later in window", due=D(2), effort="XS", snoozed_until=D(4)))
+    upsert_task(conn, task(id=6, name="No size", due=D(1)))
+    upsert_task(conn, task(id=7, name="Undated", effort="XS"))
+    for i, st in ((8, "done"), (9, "dropped")):
+        upsert_task(conn, task(id=i, name=f"Closed {i}", status=st, due=D(1), effort="XS"))
+
+
+def test_total_counts_the_matches_of_offered_window_and_fits_not_the_open_rows(conn, cfg, tmp_path):
+    _spread(conn)
+    ctx = ctx_of(conn, cfg, tmp_path)
+    assert q(ctx)["total"] == 7
+    assert q(ctx, offered=True)["total"] == 6                                       # only the Later row is left out
+    assert q(ctx, window="today")["total"] == 1
+    assert q(ctx, window="this week")["total"] == 4
+    assert q(ctx, fits_minutes=60)["total"] == 5                                    # XS rows (1, 3, 4, 5, 7); M does not fit an hour
+    assert q(ctx, offered=True, window="this week", fits_minutes=60)["total"] == 1  # only Task 1
+    res = q(ctx, window="this week", limit=1)
+    assert res["total"] == 4 and len(res["tasks"]) == 1                             # total is not the page
+    # status all: open matches are filtered, and the open-task filters drop every closed row
+    assert q(ctx, status="all")["total"] == 9
+    assert q(ctx, status="all", window="this week")["total"] == 4
+    assert q(ctx, status="all", offered=True)["total"] == 6
+    assert q(ctx, status="all", fits_minutes=60)["total"] == 5
+    assert q(ctx, status="all", project="COMPE", q="due")["total"] == 4
+
+
+def test_a_due_with_an_offset_is_in_a_window_on_the_owners_day(conn, cfg, tmp_path):
+    # the fixture's zone is Los Angeles; today is 2026-11-01, so "this week" is Nov 1 to Nov 8
+    upsert_task(conn, task(id=1, name="Written the 9th, the 8th in Los Angeles", due="2026-11-09T07:59:00+00:00", hard=1))
+    upsert_task(conn, task(id=2, name="Written the 1st, the 31st in Los Angeles", due="2026-11-01T05:00:00+00:00", hard=1))
+    upsert_task(conn, task(id=3, name="Written the 8th, still the 8th", due="2026-11-08T23:00:00-08:00", hard=1))
+    upsert_task(conn, task(id=4, name="Written the 8th east, the 7th at home", due="2026-11-08T06:00:00+09:00", hard=1))
+    ctx = ctx_of(conn, cfg, tmp_path)
+    assert sorted(ids(q(ctx, window="this week"))) == [1, 3, 4]                     # Task 2 fell on Oct 31 for the owner
+    assert ids(q(ctx, window="today")) == []                                        # written today, not the owner's today
+    assert q(ctx, window="this week")["total"] == 3
+
+
+def test_the_why_reads_the_configuration(conn, cfg, tmp_path):
+    upsert_task(conn, task(id=1, name="Weighted project", project="COMPE 510", mentions=0))
+    upsert_task(conn, task(id=2, name="Unweighted", project="Elsewhere", mentions=0))
+    ctx = ctx_of(conn, cfg, tmp_path)
+    by = {t["id"]: t for t in q(ctx)["tasks"]}
+    assert by[1].get("why") and "why" not in by[2]                                  # the project's weight comes from cfg
