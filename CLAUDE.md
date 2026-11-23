@@ -229,7 +229,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | Review as a pass: begin and resume, the plan of states, moves, the checkpoint, the offered stamp, decide on the pass, after an Apply, the View | spoken Review design §6.1-6.6; SPEC §4 "The walk, and Review's pass as its kind `review`", §5, §9 | `factotum/review_pass.py` (the kind `REVIEW` and its hooks `_state`, `_open`, `_offered`, `_stage`, `_cap`; the facade `begin_or_resume`, `plan`, `move`, `decide`, `_decision`, `regroup`, `end`, `after_apply`, `seen`, `view`, `now`, `options`, `WORDS`), `walk.py` (the mechanics), `db.SCHEMA` (`walks`, `walk_items`), `api.py` (`/api/review/pass*`, `/api/review/decide`), `tray._after_apply` |
 | Review in the page: the controller, moves, following, the screens, the phone's bar | spoken Review design §6.11; SPEC §9 "Review on the pass" | `web/app.js` (`rp`, `reviewCurrent`, `reviewOptions`, `reviewRun`, `cardRun`, `takeBack`, `loadPass`, `passMove`, `passAhead`, `passAnswer`, `passReread`, `followPass`, `followCheck`, `movedWhere`, `rvNoteNow`, `navHtml`, `listHtml`, `taskItemHtml`, `cardItemHtml`, `checkpointHtml`, `endHtml`, `finishedHtml`), `app.css` `.rvbar`, `tests/test_review_page.py`, `tests/test_tray_page.py` |
 | Review's suggested answer: the rules, risky closes, `rec`, the button and `a` | spoken Review design §6.8; SPEC §5 "A suggested answer" | `factotum/recommend.py` (`recommend`, `held`, `_rule`, `keep_all_words`, `names_for`, `TEXTS`), `review_queue.py` (`risky_close`, `RISKY`, `recommend_all`), `review_pass.py` (`decide` `rec`, `_shown`, `_stage_steps`, `_stage_many`), `web/app.js` (`recHtml`, `recRun`, `recRing`) |
-| alike new tasks as one group: what groups, the plan's members, Keep all, take out, one by one | spoken Review design §6.9; SPEC §4 "The pass", §5 | `factotum/review_pass.py` (`groupable`, `alike`, `_alike_of`, `_title`, `regroup`, `_keep_all_steps`, `_group_rec`, `_group_entry`, `_members`, `_provenance`, `_from_words`), `review_queue.order_key` (a group as New), `api.py` (`review_pass_group`, `GroupBody`), `web/app.js` (`groupItemHtml`, `groupRowHtml`, `groupRun`, `passRegroup`), `tests/test_review_groups.py` |
+| alike new tasks as one group: what groups, the plan's members, Keep all, take out, one by one | spoken Review design §6.9; SPEC §4 "The walk, and Review's pass as its kind `review`", §5 | `factotum/review_pass.py` (Review's side: `groupable`, `alike`, `_alike_of`, `_title`, `regroup`, `_keep_all_steps`, `_group_rec`, `_group_entry`, `_members`, `_provenance`, `_from_words`, `GROUP_MIN` / `GROUP_MAX`, REVIEW's `groups`), `factotum/walk.py` (the mechanics: `plan` forms and splits the groups, dissolves one left with a task, `Groups`, `regroup`, `members`, `_by_due`, `_mstate`, `_gstate`), `review_queue.order_key` (a group as New), `api.py` (`review_pass_group`, `GroupBody`), `web/app.js` (`groupItemHtml`, `groupRowHtml`, `groupRun`, `passRegroup`), `tests/test_review_groups.py`, `tests/test_review_group_split.py` (how alike tasks split) |
 | the spoken card: what is said, the cleaning, days in words, the reading line | spoken Review design §6.10; SPEC §5 "The spoken card" | `factotum/spoken.py` (`entry`, `short`, `flat`, `person`, `sender`, `subject`, `change`, `wants`, `TEMPLATES`, `_fit`, `_quoted`, `_says_others`), `dates.py` (`say_day`, `say_whose`, `say_time`, `ordinal_words`), `review_pass.py` (`_speak`), `web/app.js` (`sayHtml`), `tests/test_spoken.py` |
 | Review by voice: the seven review tools, the wire item, a spoken day, the question first, undo, the spoken Apply, `elsewhere` | spoken Review design §7; SPEC §15 "Review through a connector or a skill", SETUP §22 | `factotum/review_mcp.py` (`TOOL_FNS`, `DESC`, `PROPS`, `SAID`, `GUIDE`, `DATA`, `speakable`, `item_out`, `_tx`, `_said_recs`, `_arrived`, `_ask`, `_confirm_ask`, `_confirm_take`, `_beside_with`, `_remind_at`, `elsewhere`, `_read_back`, `apply`), `dates.resolve_spoken`, `review_pass.py` (`entry`, `seen`, `said_by`, `SAID_KEPT`), `mcp_server.py` (`Context.refresh`, `Context.wake`, `woke`, `serve_stdio`), `tests/test_stage3_review_tools.py` |
 | the skill voice mode follows | design §7.7, SETUP §22 | `skills/factotum-review/SKILL.md` (its `skill-version`), `skills/factotum-planner/SKILL.md` (the "Review" line), `tests/test_stage3_review_tools.py` (the skill's checks), `tests/test_stage4_agent.py` (the planner's version pin) |
@@ -1201,9 +1201,14 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   at the start of its day, a date with a time keeps the task aside all that day, exactly as the page always hid it. The screen's lists,
   the views, the brief, `summary.focus` and `tasks_query` ask `is_later` (through `offered` or directly); `summary.focus` read the
   first ten characters before and kept a timed Later of today urgent all day (Ruling 14). Since 2026-11-23 (stage 1, Ruling 7) Review
-  asks it too, through `lifecycle.set_for_later` (`review_reasons`, `review_pass._settled`), and only for a value that reads as a date
-  or a date-time: a value nobody can read (a hand edit) stays offered on Review, the net that still shows a task Today hides for good.
-  A new Review reader that asks whether a task is set aside calls `set_for_later`. The parity worlds hold no timed Later of their
+  asks it too, through `lifecycle.set_for_later` (`review_reasons`, `review_pass._settled`), and only for a value in the shape the
+  product writes and the text compare orders (Ruling 8, `lifecycle._LATER_SHAPE`): `YYYY-MM-DD` alone, or followed by `T` or a space and
+  a time, that `dates.parse_date` also reads. Any other form (a compact date `20261124`, a week date `2026-W48-1`, another separator, a
+  lower-case `t`, words, a hand edit) stays offered on Review, the net that still shows a task Today hides, often for good; the cost is
+  that Review offers such a task while every other surface hides it, and words it "Back from Later" once a date `parse_date` reads in it
+  has come (`mcp_server._validate_changes` still accepts some of those forms: stage 2). Do not widen `set_for_later` to whatever
+  `parse_date` reads, and do not make it follow `is_later` alone (2026-11-23): either hides such a task from every surface, Review
+  included, for ever (`tests/test_review_later.py` pins the forms). A new Review reader that asks whether a task is set aside calls `set_for_later`. The parity worlds hold no timed Later of their
   day (`test_the_parity_world_holds_no_timed_later_of_its_day`), which keeps the golden file exact. Making a Later end at its time is a
   change of behaviour for a later stage, not a fix.
 - **Today's and Timeline's groups are Python's** (2026-11-22, `definitions.GROUPS`, `views.screen_lists`): the page draws them
@@ -1306,11 +1311,20 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `init_db`, so it migrates, and it is started from the code on disk by every new Claude Code session on the machine, every Chat turn
   and every Review aloud sentence session. Between a merge into the main checkout and the restart, any one of them migrates the live
   database under the old service, whose Review routes then answer 500 until the restart (nothing lost). Stop first (SETUP §18), or
-  merge and end the main PID on one command line. If the first start fails, systemd restarts every 10 s and `db.migrate` writes
-  another backup at each failed start: watch it, and put the previous commit back at once (a failed migration rolls back). A stdio
+  merge and end the main PID on ONE guarded line, the merge pinned to the reviewed commit, never a branch name (SETUP §18 "The deploy,
+  step by step", rehearsed 2026-11-23):
+  `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C <checkout> merge --ff-only <the reviewed commit> && kill "$pid"`
+  (an empty or zero PID would make `kill` signal the caller's own process group). If the old PID outlives the kill (an open long poll),
+  `kill -INT` it. The migration prints NOTHING, so success is never "a journal line": it is exactly one
+  `data/backups/factotum-<UTC stamp>-before-v3.db` (when a pass existed), `PRAGMA user_version` 3, and the GET routes
+  (`/api/review/count`, `/pass/now`, `/api/tray`, `/api/review/pass`) answering 200. A first start that fails exits before the port is
+  bound with the database at version 2 (`SCHEMA`'s empty `walks` / `walk_items` beside the old tables: harmless), and systemd retries
+  every 10 s, each retry writing another backup: put the checkout back on the previous commit at once. A stdio
   server started before the deploy keeps the old code, and its review tools fail ("no such table: review_passes") until its Claude Code
-  session restarts. A rollback leaves empty old tables beside `walks` (Review's cursor lost, never a decision or the tray); the clean
-  way back is the `before-v3` backup, at the cost of everything after it.
+  session restarts. A rollback needs no restore: the old code starts and runs on the version-3 database (rehearsed: it makes empty pass
+  tables and begins again at pass 1; Review's cursor and the tools' record of what was read out are lost, never a decision, the tray or
+  a task), so it is the previous commit and a restart. Restore the `before-v3` backup only if the database itself is damaged, with the
+  service stopped (`sudo systemctl stop factotum`), at the cost of every write after it.
 - **In the Notion Tasks DB, `Calendar Event` and `last_edited_time` are automation artefacts**
   (2026-11-01): plaud-sync created an event for every dated task and its planner rewrote `Why now`
   and `Score` on every open row, so neither says anything about the user. The import classifier

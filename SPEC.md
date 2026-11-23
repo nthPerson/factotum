@@ -278,17 +278,38 @@ names a pass (`aloud_sessions.pass_id`, a batch's `cause.pass`, the review tools
 `idx_review_pass_live`, `review_pass_items` and `review_passes` are dropped, the items first (foreign keys are on). It
 refuses to copy into a `walks` or `walk_items` table that already holds rows, and a fresh database, which has no
 `review_passes`, has nothing to carry. A backup `before-v3` is written first only when there is a pass to carry. The whole
-migration runs in `db.migrate`'s one transaction, so a failure leaves the old tables and `user_version` 2.
+migration runs in `db.migrate`'s one transaction, so a failure leaves the old tables and `user_version` 2, with `SCHEMA`'s
+empty `walks` and `walk_items` beside them (made by `init_db` before `migrate`; harmless: the old code ignores them and the
+next start migrates into them). The other way is safe too: the old code starts and runs on a migrated database (it makes
+empty pass tables and begins again at pass 1, losing only Review's cursor and the tools' record of what was read out), so a
+rollback is the previous commit and a restart, with no restore (SETUP §18).
 
 **Stage 1, known and left as it is.** `POST /api/review/decide` with `from_chat` stages the stored proposal's option and
 ignores the request's `option` (pinned by a test, a crafted request only; refusing one would change an API answer). An
 Apply that reaches Review's walk of another day (`review_pass.after_apply`) ends nothing: the next begin ends it
 `another_day`. A group whose tasks are all closed outside an Apply of their decisions stays in the walk as gone (skipped by
 every move); a group empties only when its tasks leave it while open. **For stage 2**: every kind reads every tray row's
-`decides` (one tray: a Keep staged on Review marks the same task decided in another walk), and the engine still assumes
-Review's shapes (a source that answers `{"tasks", "cards"}`, group members that are tasks, an item's kind from its key's
-prefix, urgent as `place(...)[0] == 0`); Review's own readers of a stored Top rank (`lifecycle`, `review_queue`,
-`review_pass`, `review_decide`) move to `definitions.top_rank` with the walk's kinds.
+`decides` (one tray: a Keep staged on Review marks the same task decided in another walk), which is the design (one tray
+for every walk); Review's own readers of a stored Top rank (`lifecycle`, `review_queue`, `review_pass`, `review_decide`)
+move to `definitions.top_rank` with the walk's kinds. And six things the whole-stage review of 2026-11-23 found that stage 2
+must change in the engine, not only add as a kind, in order of weight: (1) `walk.after_apply(kinds=None)` runs every live
+walk in one unit, inside `tray._after_apply`'s one savepoint, so one session walk whose source or plan raises rolls back
+Review's `done_batch_id` and its `applied` end too: a savepoint (or a try) per walk. (2) There is no `end_session` /
+`of_session`: a service start ends the live aloud session (`session.end_live(conn, "restart")`) but not its walks, so
+orphaned session walks stay live for ever and `after_apply(kinds=None)` reads each one (its source and plan) at every Apply:
+end a session's walks at stop, take-over, quiet and restart. (3) Moves are not the kind's: `walk.move` has no hook, so Next
+on a walk of one comes round to the item itself (`came_round`, a lap counted, `rev` bumped), and a list that is not stepping
+steps anyway (the `stepping` column is never read): refuse moves in the callers or add the hook (`walk.step`, design stage
+3). (4) `cursor_rev` means "the stored front changed", not "the walk a turn named is still the walk": `_close` (replaced,
+finished, applied, another_day) does not raise it, and a front that changes only at read time (a group in front dissolving,
+an end read as an item again after an Undo) raises it only at the next write, so a focus token built on it carries the walk
+id and keeps the second check against the cursor as drawn. (5) The engine still assumes Review's shapes, harmless for a
+`list` or a `one` without groups or `place`: the option `undecide` and `from_chat` in `decide`; a source that answers
+`{"tasks", "cards"}`; group members that are tasks (`t:<int>`, ints in `members_json`, `entry["task"]` for the due sort,
+`int(key[2:])` in groups and `regroup`); an item's kind from its key's prefix; urgent as `place(...)[0] == 0`;
+`done_batch_id` with Apply's meaning. (6) `import factotum.walk` alone registers no kind (every caller today imports
+`review_pass` first), so a reader of walks that never imports `review_pass` gets `UnknownKind` for Review's row; and `walk`
+loads `review_queue`, `suggestions` and `lifecycle` through `review_decide` (the test pins its direct imports only).
 
 Stage 7 adds three `settings` rows and one batch op. `state.links.session` is `{day, ids}`: the link
 suggestions (evidence ids) offered that day, judged ones included, which `relations.annotate` reads (the daily
@@ -379,9 +400,15 @@ cfg)`): `overdue` is a firm (hard) date that has passed and `slipped` a soft one
 `week` (2 to 7 days), `next_week` (8 to 14), `later_dated`, and the undated `undated_longterm` and `undated`. *Later*
 (`is_later`): the stored `snoozed_until` compared with today's date as text, as the page always compared it, so a date
 alone ends at the start of its day and a date with a time keeps the task aside through that whole day (stage 0, Ruling 5).
-Review reads it the same way since stage 1 (2026-11-23, `lifecycle.set_for_later(task, today)`, Ruling 7), for a value that
-reads as a date or a date-time; a value nobody can read (a hand edit) is not Later on Review, which still offers it while
-Today hides it.
+Review reads it the same way since stage 1 (2026-11-23, `lifecycle.set_for_later(task, today)`, Rulings 7 and 8), but only
+for a value in the shape the product writes and the text compare orders: `YYYY-MM-DD` alone, or followed by `T` or a space and
+a time (`lifecycle._LATER_SHAPE`), that `dates.parse_date` also reads. Any other form (a compact date such as `20261124`, a
+week date such as `2026-W48-1`, another separator, a lower-case `t`, words, a hand edit nobody can read) is not Later on
+Review: Review does not hold the task aside for it and offers it for whatever reason it has, while Today, the views, the
+brief and the summary hide it, because the text compare calls most of those forms later for ever. Review is the net for a
+value nobody can order. The cost, said plainly: such a task is on Review though every other surface hides it, and once a
+date `parse_date` reads in it has come, Review words it "Back from Later". `mcp_server._validate_changes` still accepts some
+of those forms (stage 2).
 *Offered* (`offered`): a view lists a task unless it is set for Later (`later`), waits on a person (`waiting_on` set, or the
 old Waiting status: `waits_person`) or waits on an open task (`waits_task`), checked in that order; a row left out is counted
 and said, never dropped silently. `ready_now` is the Ready now filter's rule: waiting on no open task, or a firm date of its

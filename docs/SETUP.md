@@ -671,36 +671,83 @@ run.
 
 - **The first start runs migration 3.** It copies every Review pass into `walks` / `walk_items` and drops the old tables;
   when any pass exists it first writes `data/backups/factotum-<UTC stamp>-before-v3.db` (rehearsed on a copy of a real
-  database: 143 ms with the backup). Watch that first start (`journalctl -u factotum -n 20`): if it fails, systemd starts
-  the service again every 10 s and each failed start writes another backup, so put the previous commit back at once (a
-  failed migration rolls back, and the database is still at version 2).
+  database: 143 ms with the backup). It prints nothing when it works: the journal shows only the usual start, so check
+  the database itself (step 7 below). If the first start fails, it exits before the port is bound with the database still
+  at version 2 (a failed migration rolls back; `SCHEMA`'s empty `walks` / `walk_items` stay beside the old tables, which is
+  harmless), and systemd starts the service again every 10 s, each failed start writing another backup: put the checkout
+  back on the previous commit at once (the back-out below).
 - **`python -m factotum mcp` migrates too.** Like every subcommand but the four that only read, it runs `init_db`, and it is
   started from the code on disk by every Chat turn, every Review aloud sentence session and every new Claude Code session
   (the `factotum` MCP server of §14). So the merge and the restart are one step: follow the order above (stop, then merge,
   then start), or, when the service is restarted by ending its main process instead of `systemctl stop`, merge and end it on
   one command line, with no Chat turn, no Review aloud session and no new Claude Code session in between. Otherwise one of
   them migrates the database under the old service, whose Review routes then answer 500 until the restart (nothing is lost).
+- **The deploy, step by step** (rehearsed on a backup-API copy of the live database, 2026-11-23). `REV` is the reviewed
+  commit to deploy (its SHA, not the branch name: a branch may move after the review); `DB=/home/robert/factotum/data/factotum.db`.
+  1. The main checkout is clean and at the deployed commit, and `REV` follows it: `git -C /home/robert/factotum status --porcelain`
+     prints nothing; `git -C /home/robert/factotum rev-parse --short HEAD` prints `00c6c5a`;
+     `git -C /home/robert/factotum merge-base --is-ancestor HEAD REV && echo ff` prints `ff`.
+  2. Idle: `pgrep -af 'claude -p'` prints nothing; `systemctl status factotum --no-pager` shows no `claude` and no
+     `-m factotum mcp` child; and no Review aloud session is live and the database is still at version 2:
+     `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('select count(*) from aloud_sessions where ended_at is null').fetchone()[0], c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from review_passes').fetchone()[0], c.execute('select count(*) from review_pass_items').fetchone()[0])"`
+     prints `0 2 P I`; write P and I down.
+  3. Your own backup through the backup API (the source opened read-only):
+     `cd /home/robert/factotum && umask 077 && /home/robert/factotum/.venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-assistant-stage1-$(date -u +%Y%m%dT%H%M%SZ).db`,
+     and check that it opens at version 2 with P passes.
+  4. From here to step 7: no Chat turn, no Review aloud session, no new Claude Code session.
+  5. The merge and the restart on ONE guarded line (the PID read in the line; an empty or zero PID would make `kill` signal
+     your own shell's process group, so the guard stops there and nothing happens):
+     `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum merge --ff-only REV && kill "$pid"`.
+     Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why.
+  6. For about 10 s (`RestartSec=10`) the service is down and open pages' polls fail quietly. If
+     `systemctl show -p MainPID --value factotum` still shows the OLD PID after 10 s, uvicorn is waiting on an open long request
+     (a `kill` gets no graceful timeout, unlike `systemctl stop`): `kill -INT <the old PID>` (a second SIGINT forces it).
+  7. How success is seen (the migration writes no journal line):
+     - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same
+       PID again 20 s later.
+     - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+     - `ls -l /home/robert/factotum/data/backups/*-before-v3.db`: exactly one, `factotum-<UTC stamp>-before-v3.db` (when P > 0).
+     - The query of step 2 with `walks` and `walk_items` in place of the two old tables prints `0 3 P I`, the same P and I.
+     - `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750/api/review/count` prints `200`, and so do
+       `/api/review/pass/now`, `/api/tray` and `/api/review/pass` (all GETs; none of them writes).
+  8. Restart every Claude Code session that uses Review by voice (below); the one visible change is the timed Later above.
+
+  **Back out.** If the first start fails (a `Traceback`, `NRestarts` climbing, `user_version` still 2):
+  `git -C /home/robert/factotum reset --hard 00c6c5a`; nothing to kill: the next automatic start (within 10 s) runs the old
+  code, which starts cleanly on the version-2 database. Each failed start wrote a backup of its own (the same version-2
+  content; the earliest is first by name). If it migrated but something else is wrong (Review answering 500, say), the same
+  guarded line with the reset in place of the merge:
+  `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum reset --hard 00c6c5a && kill "$pid"`.
+  No restore: see "A rollback" below.
 - **A Review pass open at the deploy is carried**, with its id, revision, cursor and what each driver read out: you resume
   where you were, and a phone following it sees no change. A live Review aloud session ends at the restart, as at every
   restart (§23).
 - **Restart every Claude Code session that uses the `factotum-review` skill** after the restart: its
   stdio server was started before the deploy, runs the old code, and its review tools fail with "no such table:
   review_passes" until the session is restarted (§22). The connector over `/mcp` runs in the service and needs nothing.
-- **A rollback** is the previous commit and a restart. The old code then makes empty pass tables beside `walks` and begins a
-  new pass, so Review's cursor, its laps and the review tools' record of what was read out are lost; never a decision, never
-  the tray. A second deploy forward after a rollback resumes the walk as it was before the rollback, and passes made during
-  the rollback stay unread in the old tables. The exact restore is the `before-v3` backup, at the cost of everything written
-  after it.
+- **A rollback** is the previous commit and a restart, and needs no restore: the old code starts and runs on the migrated
+  version-3 database (rehearsed). It makes empty pass tables beside `walks` and begins again at pass 1, so Review's cursor, its
+  laps and the review tools' record of what was read out are lost; never a decision, never the tray, never a task. A second
+  deploy forward after a rollback resumes the walk as it was before the rollback, and passes made during the rollback stay
+  unread in the old tables. Restore a backup only when the database itself is in doubt (damaged, say), never for a rollback:
+  it throws away every write since the backup (task edits, Applies, batches), and it needs the service STOPPED
+  (`sudo systemctl stop factotum`; with `Restart=always` a killed service is back within 10 s). The `before-v3` backup is the
+  newer of the two (it holds the old service's last seconds).
 
 **`tools/walk_parity.py`** (hand-run, free, never imported by a test) compares the old build with the new on two copies of
-one database before such a deploy:
+one database before such a deploy. Run it BEFORE the merge, from the NEW checkout (the worktree, or a clone at the commit to
+deploy: the main checkout does not hold the tool before the merge, and after it the database is at version 3, which the tool
+refuses), with absolute paths and an `--out` outside every working tree:
 
 ```bash
-.venv/bin/python tools/walk_parity.py --copy-of data/factotum.db [--old 00c6c5a] [--new HEAD] [--out DIR] \
+cd <the new checkout> && umask 077
+/home/robert/factotum/.venv/bin/python tools/walk_parity.py --copy-of /home/robert/factotum/data/factotum.db \
+    --old 00c6c5a --new REV --out /tmp/walk-parity-$(date -u +%Y%m%dT%H%M%SZ) \
     [--config PATH] [--port-old 8752] [--port-new 8753] [--python PATH]
 ```
 
-It reads the database once, read-only, through the backup API (so it may be the live one, while the service runs), makes one
+`--old` is the deployed commit and `--new` the commit to deploy (`REV` above; `HEAD` is that checkout's commit). It reads
+the database once, read-only, through the backup API (so it may be the live one, while the service runs), makes one
 copy for each build, serves `git archive` trees of `--old` (default `00c6c5a`, the build before stage 1) and `--new` (default
 `HEAD`, the commit, not uncommitted changes) on them with `--no-scheduler` and a `PATH` where no `claude` can be found, and
 sends both the same allowlisted Review reads and moves (begin, Next, Back, a Keep, Take back, One by one on a group, First,
