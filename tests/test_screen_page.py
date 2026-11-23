@@ -27,7 +27,7 @@ TIMELINE_KEYS = [g["key"] for g in definitions.GROUPS if g["tab"] == "timeline"]
 TITLES = {g["key"]: g["title"] for g in definitions.GROUPS}
 
 # What the stub harness cuts out of the page, in the page's order (each must exist once).
-UNIT = ("under", "LISTS_NONE", "LISTS_RETRY_MS", "openNow", "listsShown", "listsSig", "listsReq", "loadTasks", "takeData",
+UNIT = ("under", "LISTS_NONE", "LISTS_RETRY_MS", "openNow", "listsShown", "listsSig", "listsOk", "listsReq", "loadTasks", "takeData",
         "listsFresh", "listsAsk", "listsTake", "listsNewDay", "listsFailed", "listsGroups", "todayGroups", "todayEmptyHtml",
         "timelineGroups", "linkBarHtml")
 
@@ -325,6 +325,48 @@ console.log(JSON.stringify({{ plain, asks, empty, failed, warns, after: groupsNo
     assert r["plain"]["today"] == [["today:open", [9, 3]]] and r["plain"]["timeline"] == [["timeline:open", [9, 3]]]
     assert r["failed"]["g"] == r["plain"] and len(r["failed"]["warns"]) == 1 and len(r["warns"]) == 1    # one note, not one per ask
     assert _rows(r["after"]["today"], "today:week") == [3, 9]
+
+
+@pytest.mark.parametrize("bad", ["absent", None, {}, {"rev": 3}, {"rev": 3, "today": {}}, {"today": {}, "timeline": {}}])
+def test_lists_without_their_shape_are_none_and_today_is_not_blank(bad):
+    """Ruling 18: GET /api/tasks answered with no lists (the server could not build them), or with lists that lack their
+    shape: the page draws every open row in its plain group, as for an answer with none, and asks GET /api/lists once."""
+    d = {"tasks": tasks(9, 3)}
+    if bad != "absent":
+        d["lists"] = bad
+    r = _unit({"tasks": []}, f"""takeData({json.dumps(d)}); await tick();
+console.log(JSON.stringify({{ g: groupsNow(), asks: asked.map(a => a.path), held: data.lists === undefined || data.lists === null }}));""")
+    assert r["g"]["today"] == [["today:open", [9, 3]]] and r["g"]["timeline"] == [["timeline:open", [9, 3]]]
+    assert r["asks"] == ["/api/lists"] and r["held"]
+
+
+def test_a_null_lists_answer_is_a_failed_ask_and_not_retried():
+    """Ruling 18: GET /api/lists answers `lists: null` when the server could not build them: the lists held stay drawn, no
+    retry is set (the fault will not heal in four seconds), and with none held the plain group stays and one note says why."""
+    data = {"tasks": tasks(5, 6), "lists": lists(rev=1, today={"today:today": [5], "today:week": [6]})}
+    r = _unit(data, """const before = groupsNow();
+listsAsk(); await answerAt(0, { rev: 4, lists: null });
+console.log(JSON.stringify({ before, g: groupsNow(), timers: timers.size, asks: asked.length, warns, renders: renders.length, rev: data.lists.rev }));""")
+    assert r["g"] == r["before"] and r["timers"] == 0 and r["asks"] == 1 and r["warns"] == [] and r["renders"] == 0
+    assert r["rev"] == 1
+    r = _unit({"tasks": tasks(9, 3)}, """listsAsk(); await answerAt(0, { rev: 4, lists: null });
+listsAsk(); await answerAt(1, { rev: 4, lists: null });
+console.log(JSON.stringify({ g: groupsNow(), timers: timers.size, asks: asked.length, warns }));""")
+    assert r["g"]["today"] == [["today:open", [9, 3]]] and r["timers"] == 0 and r["asks"] == 2 and len(r["warns"]) == 1
+
+
+def test_an_answer_after_a_finished_load_is_drawn():
+    """Task 7 minor 1: once GET /api/tasks has answered, a lists answer is drawn again (the load's count of loads out goes
+    back down, failed or not)."""
+    data = {"tasks": tasks(5), "lists": lists(rev=1, today={"today:today": [5]})}
+    r = _unit(data, f"""const p = loadTasks(); await tick();
+await answerAt(0, {{ tasks: data.tasks, lists: {json.dumps(lists(rev=1, today={"today:today": [5]}))} }}); await p;
+listsAsk(); await answerAt(1, {json.dumps(lists(rev=2, today={"today:week": [5]}))});
+const ok = renders.length;
+const p2 = loadTasks().catch(() => {{}}); await tick(); await failAt(2, 502); await p2;
+listsAsk(); await answerAt(3, {json.dumps(lists(rev=3, today={"today:tomorrow": [5]}))});
+console.log(JSON.stringify({{ ok, renders: renders.length, now: groupsNow() }}));""")
+    assert r["ok"] == 1 and r["renders"] == 2 and _rows(r["now"]["today"], "today:tomorrow") == [5]
 
 
 def test_a_load_keeps_newer_lists_and_asks_again():

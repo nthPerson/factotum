@@ -2173,6 +2173,8 @@
   const openNow = id => { const t = byId(id); return !!t && view(t).status === 'open'; };
   const listsShown = () => ui.tab === 'today' || ui.tab === 'timeline';
   const listsSig = l => JSON.stringify([l.today, l.timeline, l.ready]);
+  // Lists the page can draw: a revision, Today's and Timeline's parts. Anything else is read as no lists (Ruling 18).
+  const listsOk = l => !!l && typeof l === 'object' && typeof l.rev === 'number' && !!l.today && !!l.timeline;
   // listsGen: bumped when a GET /api/tasks starts (a load: a return, a Refresh's end, an Apply, an Undo, a task added); an answer
   // asked before it is dropped. listsLoading: such a load is out; an answer meanwhile is kept, not drawn (the load draws once).
   // listsStale: a tray change came while no tab drew the lists; they are asked on entering Today or Timeline (listsFresh).
@@ -2183,9 +2185,11 @@
     try { takeData(await api('/api/tasks?status=open')); } finally { listsLoading -= 1; }
   }
   // GET /api/tasks answered: its tasks and lists. Lists of an older tray revision than the ones held give way to those (a staged row
-  // does not jump back) and the server is asked again; so are lists older than the tray, or none.
+  // does not jump back) and the server is asked again; so are lists older than the tray, or none. Lists without their shape are
+  // none (the server leaves them out when it cannot build them: every open row is drawn in the plain group).
   function takeData(d) {
     const held = data && data.lists;
+    if (d && 'lists' in d && !listsOk(d.lists)) delete d.lists;
     data = d;
     if (held && d.lists && typeof d.lists.rev === 'number' && d.lists.rev < held.rev) { data.lists = held; listsAsk(); }
     else if (!data.lists || data.lists.rev < tray.rev) listsAsk();
@@ -2212,8 +2216,12 @@
   // older than the lists held; built for another day than the page's, the page's data is loaded again instead (once a day). Drawn
   // after the press in progress, on Today or Timeline only, not under a task page, not while something is typed (the next render
   // draws it), not while a load is out, and not when nothing in it differs from what is drawn.
+  // `lists: null` is the server saying it could not build them: a failed ask, not retried (the fault does not heal in seconds).
   function listsTake(l, gen) {
-    if (!l || typeof l !== 'object' || typeof l.rev !== 'number' || !l.today || !l.timeline) return;
+    if (!listsOk(l)) {
+      if (l && typeof l === 'object' && l.lists === null) listsFailed(new Error('the server could not build them'), true);
+      return;
+    }
     const held = data.lists || LISTS_NONE;
     if (gen !== listsGen) { if (held.rev < tray.rev) listsAgain = true; return; }
     if (l.rev < held.rev) return;

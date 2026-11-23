@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Iterable, NamedTuple
 
 from . import tray
+from .batches import SETTABLE
 from .dates import parse_date
 
 # --- the tray laid over (app.js view() and overlayRel, step for step) ------------------------------------------------
@@ -36,6 +37,18 @@ def _is(a, b) -> bool:
 def _fields(e) -> dict:
     f = e.get("fields") if isinstance(e, dict) else None
     return f if isinstance(f, dict) else {}
+
+
+# What `overlay` lays over a row: the fields a batch may set (batches.SETTABLE; the cleaner refuses the rest at Apply), so a
+# tray row naming `mentions`, `id` or `rel` cannot change what the lists and the scores read (Ruling 18). A `top_rank` is laid
+# over only as an int (not a bool) or null: the orders compare it as a number.
+LAID_OVER = frozenset(SETTABLE)
+
+
+def _laid(e) -> dict:
+    """The fields of a tray entry `overlay` lays over a row (LAID_OVER, a `top_rank` only as an int or null)."""
+    return {k: v for k, v in _fields(e).items()
+            if k in LAID_OVER and (k != "top_rank" or v is None or type(v) is int)}
 
 
 def _empty_rel() -> dict:
@@ -59,7 +72,9 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
     decision. The row's `rel` takes the staged `link` / `unlink` / `merge` entries and the suggestions judged in the tray
     (an `e:<eid>` key, or `ev` on any entry); a link whose `other` is a string (a staged create's ref) is left out, and
     `needed_by` goes when `frees_open` empties and it came from `frees` or `chain`. `status_of(id)` answers for a task
-    outside `rows` (the page's `isOpenTask` reads its own list first, then `neighbours`). A staged create is in no row."""
+    outside `rows` (the page's `isOpenTask` reads its own list first, then `neighbours`). A staged create is in no row.
+    Unlike the page, only LAID_OVER fields are copied (`_laid`: what a batch may set, a `top_rank` only as an int or
+    null), so no tray row can change a row's id, its mentions or its links (Ruling 18)."""
     staged: dict[str, dict] = {}
     for item in entries:
         k, e = str(item[0]), item[1]
@@ -139,7 +154,7 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
         return r
 
     def set_of(e) -> dict:
-        return _fields(e) if e is not None and e.get("op") == "set" else {}
+        return _laid(e) if e is not None and e.get("op") == "set" else {}
 
     out_rows = []
     for t in rows:
@@ -154,13 +169,13 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
             out_rows.append(v)
             continue
         if due is not None:
-            v.update(_fields(due))
+            v.update(_laid(due))
         for e in edits:
-            v.update(_fields(e))
+            v.update(_laid(e))
         v.update(set_of(top))
         v.update(set_of(lt))
         if st is not None:
-            v.update(_fields(st))
+            v.update(_laid(st))
         if rel is not None:
             v["rel"] = rel
         if merged:

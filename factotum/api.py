@@ -582,9 +582,24 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         res = {"today": today.isoformat(), "tasks": out, "neighbours": {str(k): v for k, v in neighbours.items()},
                "projects": C.project_names(ecfg), "top_cap": C.get(ecfg, "lifecycle.top_cap", 7)}
         if status == "open" and not project:          # the screen's groups, with the tray laid over (views.screen_lists)
-            with commit_lock:                          # read alone: never another request's half-written tray (below)
-                res["lists"] = views.screen_lists(conn, ecfg, today=today)
+            lists = _lists_or_none("GET /api/tasks", ecfg, today)
+            if lists is not None:                      # none: the page draws its plain "Open tasks" group (Ruling 18)
+                res["lists"] = lists
         return res
+
+    def _lists_or_none(route: str, ecfg: dict, today):
+        """views.screen_lists under commit_lock, or None when it raises (Ruling 18: a tray row or a stored value of the wrong
+        type must never take the page's main read down, since that page is how the row is taken back). One stderr line names
+        the route and the exception's type only: its message may hold a task's text or a staged value. No rollback is needed:
+        the read writes nothing and opens no transaction (sqlite3 begins one only before a write), and every writer on this
+        connection commits or rolls back before it lets commit_lock go, so none is open while it is held; the `with` lets the
+        lock go on the error path too."""
+        try:
+            with commit_lock:                          # read alone: never another request's half-written tray (get_lists)
+                return views.screen_lists(conn, ecfg, today=today)
+        except Exception as e:                         # noqa: BLE001 — any fault in the lists; the rest of the answer stands
+            print(f"factotum: {route}: Today's and Timeline's lists could not be built ({type(e).__name__})", file=sys.stderr)
+            return None
 
     @app.get("/api/lists")
     def get_lists():
@@ -595,8 +610,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         across a run or a network call)."""
         ecfg = eff_cfg()
         today = definitions.today(ecfg)
-        with commit_lock:
-            return views.screen_lists(conn, ecfg, today=today)
+        lists = _lists_or_none("GET /api/lists", ecfg, today)
+        if lists is None:                              # the page keeps the lists it holds and does not ask again (Ruling 18)
+            with commit_lock:
+                return {"rev": tray.rev(conn), "lists": None}
+        return lists
 
     def history(task_id: int, before: int | None, limit: int) -> dict:
         """One page of the task's History, newest first (plan "GET /api/tasks/{id}"): each change with

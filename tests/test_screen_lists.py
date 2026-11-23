@@ -214,7 +214,7 @@ def test_tasks_answers_what_it_answered_plus_lists(world_client, monkeypatch):
     with_lists = client.get("/api/tasks", params={"status": "open"}).json()
     monkeypatch.setattr(views, "screen_lists", lambda *a, **k: None)          # what the route answered before Task 4
     without = client.get("/api/tasks", params={"status": "open"}).json()
-    assert with_lists.pop("lists") and without.pop("lists") is None
+    assert with_lists.pop("lists") and "lists" not in without          # no lists: the key is left out (Ruling 18)
     assert json.dumps(with_lists) == json.dumps(without)
     assert list(with_lists) == ["today", "tasks", "neighbours", "projects", "top_cap"]
 

@@ -240,20 +240,28 @@ def _newest_due(t: dict, cfg) -> tuple:
     return (1,) if d == date.max else (0, -d.toordinal(), -kind, _desc(at), _desc(text))
 
 
+def top_rank(t: dict) -> int | None:
+    """A task's Top rank as the orders read it: an int other than 0 (never a bool), else None, so a rank written by hand
+    as text sorts as unranked instead of failing the sort (Ruling 18)."""
+    r = t.get("top_rank")
+    return r if type(r) is int and r != 0 else None
+
+
 def orders(cfg=None) -> dict[str, Callable[[dict], tuple]]:
     """The sort keys, "by due" read where the owner is (`due_sort` with `cfg`). Equal keys break by due, then id, where
     the screen's do (`added`, `top`): the page sorted rows read in due-then-id order with a stable sort, so a view the
-    voice reads and the list the screen draws are in one order (Ruling 6)."""
+    voice reads and the list the screen draws are in one order (Ruling 6). A Top rank is read through `top_rank`."""
     ds = lambda t: due_sort(t, cfg)          # noqa: E731
+    rk = lambda t: (1, 0) if top_rank(t) is None else (0, top_rank(t))          # noqa: E731
     return {
-        "important": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, -(t.get("score") or 0), ds(t), t["id"]),
+        "important": lambda t: (*rk(t), -(t.get("score") or 0), ds(t), t["id"]),
         "due": lambda t: (ds(t), t["id"]),
         "score": lambda t: (-(t.get("score") or 0), t["id"]),
         "added": lambda t: (_desc(t.get("created_at")), ds(t), t["id"]),
         "slipped": lambda t: (_newest_due(t, cfg), t["id"]),
         "waiting": lambda t: (t.get("waiting_since") or t.get("created_at") or "", t["id"]),
         "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
-        "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, ds(t), t["id"]),      # an unranked row last
+        "top": lambda t: (*rk(t), ds(t), t["id"]),      # an unranked row last
     }
 
 
