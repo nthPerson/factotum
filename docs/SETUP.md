@@ -465,6 +465,8 @@ every device signed into the account), and their tools come from a connector —
 claude.ai / Claude Desktop (an old planner skill writes a note by overwriting the task's text, which loses a
 ripple's rewrite; the current one sends `add_note`), and pull on every other machine that has the repository
 (its `~/.claude/skills` links point into it). Ask "which skill-version is loaded" to check.
+The deploy of stage 0 of the assistant (2026-11-22) changes the planner skill (`skill-version: 2026-11-22`: `tasks_query`'s
+`offered`, `window` and `fits_minutes`, and the `why` and `left_out` on its rows): upload `skills/factotum-planner` again after it.
 
 ## 15. Retiring plaud-sync (the user's clicks)
 
@@ -579,7 +581,7 @@ few to find it from (a topic of `factotum-` and eight random hex characters cann
 morning brief, the planner, the automatic summary, the Notion notes) were on whenever the key was missing,
 and ripples and filing did not exist (so they read off there).
 
-**Every subcommand but `effective` and `links-check` migrates the database.** Any other
+**Every subcommand but `effective`, `links-check`, `aloud-report` and `view` migrates the database.** Any other
 `python -m factotum …` (`score`, `review`, `expire`, every `--dry-run`, every `*-check`, `find`) runs
 `init_db` first, and on a database an older release made that runs this release's migrations (and, when one
 changes data, writes a backup into `data/backups/`). So none of them is run from a new checkout while the
@@ -1250,3 +1252,59 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
 
 What the owner's checklist decides: the two device switches' defaults, `speech.clip_format`, the tuning values and whether the iPhone keeps the microphone permission across launches.
 Not in stage 5: interrupting a running turn by voice, the Factotum card inside the Claude app, and any change to what a decision or a sentence does.
+
+## 24. The assistant's definitions (stage 0)
+
+Stage 0 of the assistant (2026-11-22; design `docs/superpowers/specs/2026-11-22-assistant-design.md` §9.1) says nothing aloud
+yet. It moved what "overdue", "set for later", "offered" and "most important" mean into Python (`factotum/definitions.py`,
+SPEC §5 "The definitions"), so Today, Timeline, the morning brief, the Today summary and the tools read one set of rules, and
+it adds two file-only keys and one command that only reads. Nothing to install, no new switch, no Claude run.
+
+**What changes on the screen and in the mail** (each seen on a copy before the deploy):
+
+- S1. Timeline's Overdue holds firm (hard) dates only; a new group, *Soft dates passed*, follows it.
+- S2. Inside Today's Overdue, Due today and Due tomorrow, and Timeline's Overdue, the Top list comes first, then the score.
+  One switch puts the date order back: `definitions.URGENT_ORDER` (a code constant, not a config key).
+- S3. A row moved by a staged date, Later, Long-term or link changes group one round trip after the tap (its chip changes at once).
+- S4. The morning brief leaves tasks set for Later out of Overdue, Due today and Due tomorrow, and says how many in one line under each.
+- S5. The tasks list, the commands, the add line and Search use the owner's day; nothing changes where `owner.timezone` is
+  this machine's zone (`.venv/bin/python -m factotum effective owner.timezone` prints it, with its origin).
+- S6. A due that carries a time and an offset (a Canvas item at 11:59 pm) is on the owner's day of that instant.
+
+**`taxonomy.effort_minutes`** (file-only, in `config/factotum.yaml`; the example, the starter and the test fixture carry the
+same values): how many minutes each effort size may take, for an ask such as "I've got ten minutes". An ask of N minutes
+offers every size whose minutes are at most N, and when no size is that small, the smallest one. `null` means the size never
+fits any ask: a large task is never offered for a spare hour. A value is a whole number from 1 to 10080 (a week) or `null`;
+anything else, or a size left out, takes the code's default. A task with no size is never offered for such an ask; it is
+counted ("Three have no size yet.").
+
+```yaml
+taxonomy:
+  efforts: [XS, S, M, L]
+  effort_minutes: { XS: 15, S: 60, M: 240, L: null }
+```
+
+**`heard_as`** (file-only, on each project under `taxonomy.projects`): the ways the ear writes the project's name when you
+say it, in lower case, for example `heard_as: [lab work, the lab]`. A project you name is taken on an exact match of its
+name or one of these (case, punctuation, a leading "the" or "my", a trailing "project" or "tasks", a plural or a possessive
+do not matter), else on a loose match of close words, which is said back ("I took that as …"); two close projects are
+never chosen between. Leave it `[]` until you hear a project misread, then add what was heard.
+
+**Before trying "I've got ten minutes"**, see how many open tasks carry a size at all:
+`.venv/bin/python -m factotum view sizes` prints one line per size (the configured sizes, any other size found, then
+`none`), with the count of open tasks and, after it, how many came from each source. If most are `none`, a minutes ask
+offers few tasks and counts the rest ("Forty have no size yet.") until sizes are set (the effort chip on a row, or `~S`
+on the add line).
+
+**To hear an ask in text**: `.venv/bin/python -m factotum view NAME … --say` prints what would be said, for example
+`view fits --minutes "ten minutes" --say`, `view due --window "next week" --say`, `view project --project "lab work" --say`
+or `view most_important --say`; without `--say` it lists each task with the line that would be said for it and what was
+left out; `--json` prints the view's result. The names are `most_important`, `ready`, `overdue`, `due`, `project`, `fits`,
+`waiting`, `owed`, `top`, `slipped`, `later`, `freed`, `added`, `all_open`, `search` and `review` (which has no list words:
+Review says its own); the words go in `--window`, `--project`, `--person`, `--minutes` and `--q`. `view` reads only and never
+migrates (§18), so it is safe from a new checkout against the live database while the service runs (`FACTOTUM_DB` and
+`FACTOTUM_CONFIG` naming the live files, as for `effective`); on a database this release has not migrated yet it says so and
+reads nothing.
+
+**After the deploy**, upload `skills/factotum-planner` again in claude.ai / Claude Desktop (§14): its `tasks_query` has new
+arguments (`offered`, `window`, `fits_minutes`) and its rows say `why` and `left_out`.

@@ -463,16 +463,21 @@ named, which is how a copy is used.
 | Name | Rule |
 |---|---|
 | `today(cfg)` | The owner's day, and the one function for it. `review_queue.today(cfg)` (`review_queue.py:75-79`) stays as a name and calls it, so every Review route answers what it answers today. Today `/api/tasks` (`api.py:548`), commands, the add line, search and `tasks_query` (`mcp_server.py:102`) use the machine's. |
-| `due_class(t, today)` | `overdue` = a firm date that has passed. `slipped` = a soft date that has passed. Then `today`, `tomorrow`, `week` (2 to 7 days), `next_week` (8 to 14), and the undated classes. |
-| `offered(t, today)` | None, or why it is left out: `later` (set aside past today), `waits_person` (`waiting_on` set, or the old Waiting status, `brief.py:67`), `waits_task`. **Owner**, D8. |
+| `due_class(t, today, cfg)` | `overdue` = a firm date that has passed. `slipped` = a soft date that has passed. Then `today`, `tomorrow`, `week` (2 to 7 days), `next_week` (8 to 14), and the undated classes. A due's day is the owner's day of that instant, `due_day(due, cfg)`: a time with an offset is converted to `owner.timezone` first (S6; corrected in stage 0, Ruling 4). |
+| `offered(t, today)` | None, or why it is left out: `later` (set aside past today: `is_later` compares the stored value with today's date as text, as the page does, so a Later with a time keeps the task aside all of that day; stage 0, Ruling 5), `waits_person` (`waiting_on` set, or the old Waiting status, `brief.py:67`), `waits_task`. **Owner**, D8. |
 | `effort_minutes`, `sizes_for`, `fits` | A file-only map from size to minutes. Every size of at most N minutes fits; when none does, the smallest (ten minutes is XS, D19). A task with no size is counted, never offered. |
 | `reason(t, today, cfg, top_pos)` | Codes, not words: one date fact and at most one why (`top`, `manual`, `needed`, `frees`, `owed`, `quick`, `start`, `mentions`, `weight`). |
-| `ORDERS` | `important`: the Top list's rank, then score, then due, then id (**Owner**, D8). Also `due`, `waiting`, `later`, `added`. |
+| `ORDERS` | `important`: the Top list's rank, then score, then due, then id (**Owner**, D8). Also `due`, `score`, `waiting`, `later`, `added`, `slipped` and `top` (an unranked row last); `added` and `top` break ties by due, then id, as the screen's stable sort did, so a view and a screen list are in one order (stage 0, Ruling 6). Built by `orders(cfg)`, which sorts by the owner's day of a due (Ruling 4). |
 
 **Windows.** `dates.resolve_window(text, today)` reads a closed list of whole phrases (today `resolve_spoken` reads single
 days only, `dates.py:187-246`); anything else is None and the asker says so. `today`; `tomorrow`; `week` ("this week", "the
 next week", "the next seven days": days 0 to 7); `days_n` ("the next N days"); `next_week` ("next week": days 8 to 14);
 `by_day` ("by Friday", "the end of the week"); `on_day`; `month`. A window that starts today says its overdue part first.
+"By next week" is `week` (what must be done before next week begins), and a leading "in", "within" or "over" before "the
+next …" is taken off, so "in the next week" is `week` and "in the next ten days" `days_n` (stage 0, Ruling 2). "Next week" stays
+days 8 to 14 and "this week" days 0 to 7 whatever the weekday, as Timeline's two groups count (stage 0, Ruling 1). `added` and
+`freed` look backward: for them "this week" is the last seven days, and a window that only looks forward is refused
+(`past_only`; Ruling 10).
 "This week" is the next seven days and "next week" the seven after, as Timeline counts them now (`app.js:2248-2249`),
 and the spoken head always says the span ("in the next seven days"), so he hears which days were meant (settled by the
 lead; 12.1 row 9).
@@ -483,7 +488,7 @@ lead; 12.1 row 9).
 resolve(conn, cfg, name, words) -> Resolved(name, params, said, candidates, problem)
 run(conn, cfg, name, params, *, today=None, within_ids=None) -> ViewResult
 as_applied(conn, rows) -> rows                         # the tray laid over: a twin of the page's view() and overlayRel
-still(conn, cfg, ids) -> {id: {status, name, changed}}  # a stored list, read now
+still(conn, cfg, ids, *, since=None, since_rev=None) -> {id: {status, name, merged_into, changed}}  # a stored list, read now with the tray laid over (stage 0, Ruling 8)
 screen_lists(conn, cfg, *, today=None) -> {today, timeline, top, rev}
 say_task(conn, cfg, task_id) -> {say, from_others}
 say_page(conn, cfg, snapshot, *, start=0, n=3) -> {say, keys_said, next_start, from_others}
@@ -525,7 +530,7 @@ three, from place two (5.9).
 **The screen reads the same definitions.** Today's and Timeline's member rules, order and link arrangement
 (`app.js:2212-2256`, `:1633-1671`) move into `definitions.GROUPS` and `views.screen_lists`. `GET /api/tasks` adds `lists`; a
 read-only `GET /api/lists` returns them with the tray revision, and the page asks it after each tray acknowledgement. The
-page keeps the drawing. What changes on his screen, and nothing else. All five are built in stage 0 and shown to him at
+page keeps the drawing. What changes on his screen, and nothing else. All six are built in stage 0 and shown to him at
 stage 0's review, on a copy of his database, before stage 0 is deployed (9.1):
 
 | # | Change | Status |
@@ -535,6 +540,7 @@ stage 0's review, on a copy of his database, before stage 0 is deployed (9.1):
 | S3 | A row moved by a staged date changes group one round trip after the tap. | Ship. |
 | S4 | The brief leaves Later tasks out of its urgent groups (today it includes them, `brief.py:63-65`) and counts them. | Ship: D8. |
 | S5 | `/api/tasks`, commands, the add line and Search use the owner's day. | Ship. |
+| S6 | A due that carries a time and an offset is on the owner's day of that instant (a Canvas item at 11:59 pm stays on its day); nothing changes on today's open tasks. | Ship: added in stage 0, Ruling 4. |
 
 **`tasks_query`** reads every matching open row before it scores and cuts (today it cuts to the 400 newest first,
 `mcp_server.py:326`), returns `why` and `left_out` per row, keeps Later tasks by default but marked, and gains `offered`,
@@ -547,25 +553,54 @@ database and passed through `review_mcp.speakable`. The page sends keys, never w
 
 **A task and a list.** A task line is the short name (at most eight words), the date fact, and at most one "why" sentence;
 never a task number or a score. A list says the count, at most three names (D24), then "And N more."; "more" reads on. A
-pick says the first task's line, then "{n} more after it.", where n is the view's `total` less one ("One more after it."
-for one, nothing for none); "more" after a pick reads the next three, places two to four, and so on by threes. A view
-that finds nothing says its "Nothing …" sentence and its left-out clauses, and makes no walk (5.2). A
-list's words are at most 60. People go through `spoken.person`. Task names are said as written; some were made from others'
+pick says the first task's line, then "{n} more after this one.", where n is the view's `total` less one ("One more after
+this one." for one, nothing for none; corrected by ear, stage 0, Ruling 10); a pick on `due` says its span there ("Two more due
+in the next seven days after this one.", "That is the only one due tomorrow."; Ruling 12); "more" after a pick reads the next
+three, places two to four, and so on by threes, and past the end says "There are no more." A view that finds nothing says its
+"Nothing …" sentence and its left-out clauses, without "more" (Ruling 9), and makes no walk (5.2). An answer's words are at
+most 60: a list drops names from its end, then its set-aside clauses; a pick sheds its set-aside clauses, then its why, and
+never its "I took that as" lead, its span or its count (stage 0, Ruling 15). People go through `spoken.person`. Task names are said as written; some were made from others'
 text, so a reply that says names carries `from_others` and a model receives them as data. `spoken.entry`
 (`spoken.py:870-913`), Review's own card, is untouched.
 
-**Views and task lines** (new in `spoken.TEMPLATES`; the table below shows the words, and every key and singular form
-is in N3 §2.7a, which the stage 0 plan copies as it stands: appendix 14.4):
+**Views and task lines** (new in `spoken.TEMPLATES`; the table below shows every `v_…` key and its words as built in stage
+0, read from `factotum/spoken.py`; N3 §2.7a holds the words as first drafted, appendix 14.4).
 
-| What | Words |
-|---|---|
-| The date fact | `, was due {day}, firm` / `, due {day}` / `, due {day}, firm` / `, its soft date was {day}` / `, no date` |
-| Other facts | `, sized {size}` / `, waiting on {person}` / `, {person} expects it` / `, set aside until {day}` |
-| The why | `It's {nth} on your Top list.` / `You marked it high priority.` / `{name} needs it by {day}.` / `{n} tasks wait on it.` / `It's small and due soon.` / `It came up {n} times.` |
-| After a pick; after a list | `{n} more after it.` / `And {n} more.` |
-| Heads | `{n} due {window}.` / `{n} overdue: {names}.` / `Then {n} due {window}:` / `For {project}: {n}.` / `I took that as {project}. {n} open.` / `{n} wait on someone.` / `{n} on your Top list.` / `{n} open tasks.` |
-| Nothing found | `Nothing firm is overdue.` / `Nothing is due {window}.` / `Nothing open for {project}.` / `Nothing sized for {minutes} is open.` |
-| Left out (at most two clauses, else the last) | `{n} more set for later.` / `{n} more wait on someone.` / `{n} more wait on another task.` / `And {n} soft dates have passed.` / `{n} have no size yet.` / `{n} sized {size} would take longer.` / `{n} more are set aside or waiting.` |
+The words were corrected by ear in stage 0 (Rulings 9, 10, 12, 13 and 15), because a listener hears no punctuation but
+commas and full stops: no sentence relies on a colon, a semicolon, a dash or a quotation mark, so a head ends in a full stop and
+its names are a sentence of their own; a project's name, and the other task a why names, come last, after words that cannot be
+heard as an order; a pick on `due` says its span in its count sentence; a search answers in two sentences, the words, then the
+count; names that carry a day are separated by full stops ("Alpha, Monday. Bravo, Tuesday. And Charlie, Friday."), where the
+planner's call 7 joined them with semicolons; a pick over sixty words sheds its set-aside clauses, then its why, and never its
+span, its count or its "I took that as" lead; `added` and `freed` look backward and say a task's day with their verb; after a
+"Nothing …" sentence a left-out clause does not say "more"; a span says the weekday at each end ("from Monday the thirtieth to
+Sunday, December sixth"). Inside a task's name, a project's name or searched words, a semicolon, a colon that is not a time's
+and a spaced or long dash are said as a comma.
+
+| What | Keys | Words |
+|---|---|---|
+| A task line | `v_line` | `{name}{fact}.` |
+| The date fact | `v_f_overdue` / `v_f_due` / `v_f_due_firm` / `v_f_slipped` / `v_f_none` | `, was due {day}, firm` / `, due {day}` / `, due {day}, firm` / `, its soft date was {day}` / `, no date` |
+| Other facts | `v_f_size` / `v_f_waits` / `v_f_owed` / `v_f_later` | `, sized {size}` / `, waiting on {person}` / `, {person} expects it` / `, set aside until {day}` |
+| The why | `v_w_top` / `v_w_manual` / `v_w_frees_n` / `v_w_owed` / `v_w_quick` / `v_w_start` / `v_w_mentions` / `v_w_weight` | `It's {nth} on your Top list.` / `You marked it high priority.` / `{n} tasks wait on it.` / `{person} expects it.` / `It's small and due soon.` / `It's large and due within a week.` / `It came up {n} times.` / `{project} counts for more.` |
+| The why that names another task (corrected by ear, stage 0, Ruling 10) | `v_w_needed` / `v_w_frees_1` | `It's needed by {day}, for {name}.` / `One task waits on it, {name}.` (were `{name} needs it by {day}.` / `{name} waits on it.`) |
+| After a pick (corrected by ear, stage 0, Ruling 10) | `v_more_after_1` / `v_more_after_n` | `One more after this one.` / `{n} more after this one.` (were `… after it.`) |
+| After a pick on `due` (added by ear, stage 0, Ruling 12) | `v_more_after_due_1` / `v_more_after_due_n` / `v_only_due` | `One more due {window} after this one.` / `{n} more due {window} after this one.` / `That is the only one due {window}.` |
+| After a list; past the end (the second added by ear, stage 0, Ruling 10) | `v_more` / `v_no_more` | `And {n} more.` / `There are no more.` |
+| Heads: overdue, and the rest of a window (corrected by ear, stage 0, Ruling 10) | `v_h_overdue` / `v_h_overdue_1` / `v_h_then` | `{n} overdue.` / `One overdue.` / `Then {n} due {window}.`, each followed by its names as a sentence of their own (were `{n} overdue: {names}.` / `Then {n} due {window}:`) |
+| Head: a project (corrected by ear, stage 0, Ruling 10) | `v_h_project` | `{n} open for {project}.` (was `For {project}: {n}.`) |
+| Heads: a loose match | `v_h_project_loose` / `v_took` | `I took that as {project}. {n} open.` / `I took that as {name}.` |
+| Heads | `v_h_due` / `v_h_due_1` / `v_h_waiting` / `v_h_waiting_1` / `v_h_waiting_who` / `v_h_waiting_who_1` / `v_h_owed` / `v_h_owed_who` / `v_h_top` / `v_h_later` / `v_h_slipped` / `v_h_slipped_1` / `v_h_freed` / `v_h_added` / `v_h_open` / `v_h_open_1` / `v_h_ready` / `v_h_fits` / `v_h_fits_1` | `{n} due {window}.` / `One due {window}.` / `{n} wait on someone.` / `One waits on someone.` / `{n} wait on {person}.` / `One waits on {person}.` / `{n} that someone expects from you.` / `{n} that {person} expects.` / `{n} on your Top list.` / `{n} set for later.` / `{n} soft dates have passed.` / `One soft date has passed.` / `{n} free now.` / `{n} added {window}.` / `{n} open tasks.` / `One open task.` / `{n} ready now.` / `{n} fit in {minutes}.` / `One fits in {minutes}.` |
+| Heads: a search (corrected by ear, stage 0, Ruling 13) | `v_h_search` / `v_h_search_1` / `v_none_search` | `I searched for {words}. {n} found.` / `I searched for {words}. One found.` / `I searched for {words}. Nothing open matches.` (were `{n} match “{words}”.` / `One matches “{words}”.` / `Nothing open matches “{words}”.`) |
+| Heads: a search with no words to say | `v_h_search_bare` / `v_h_search_bare_1` / `v_none_search_bare` | `{n} match your search.` / `One matches your search.` / `Nothing open matches your search.` |
+| Nothing found | `v_none_most_important` / `v_none_ready` / `v_none_overdue` / `v_none_due` / `v_none_project` / `v_none_fits` / `v_none_waiting` / `v_none_waiting_who` / `v_none_owed` / `v_none_owed_who` / `v_none_top` / `v_none_slipped` / `v_none_later` / `v_none_freed` / `v_none_freed_in` / `v_none_added` / `v_none_all_open` | `Nothing open is ready to work on.` / `Nothing is ready now.` / `Nothing firm is overdue.` / `Nothing is due {window}.` / `Nothing open for {project}.` / `Nothing sized for {minutes} is open.` / `No one is listed as waiting.` / `Nothing waits on {person}.` / `Nobody is waiting on you.` / `Nothing open that {person} expects.` / `Nothing is pinned.` / `No soft dates have passed.` / `Nothing is set for later.` / `Nothing was freed this week.` / `Nothing was freed {window}.` / `Nothing was added {window}.` / `No open tasks.` |
+| Left out, after a list (at most two set-aside clauses, else the sum) | `v_l_later` / `v_l_person` / `v_l_person_1` / `v_l_task` / `v_l_task_1` / `v_l_many` / `v_l_slipped` / `v_l_slipped_1` / `v_l_unsized` / `v_l_unsized_1` / `v_l_next_size` / `v_l_next_size_1` | `{n} more set for later.` / `{n} more wait on someone.` / `One more waits on {person}.` / `{n} more wait on another task.` / `One more waits on another task.` / `{n} more are set aside or waiting.` / `And {n} soft dates have passed.` / `And one soft date has passed.` / `{n} have no size yet.` / `One has no size yet.` / `{n} sized {size} would take longer.` / `One sized {size} would take longer.` |
+| Left out, after "Nothing …" (added by ear, stage 0, Ruling 9) | `v_l0_later` / `v_l0_later_1` / `v_l0_person` / `v_l0_person_1` / `v_l0_task` / `v_l0_task_1` / `v_l0_many` | `{n} are set for later.` / `One is set for later.` / `{n} wait on someone.` / `One waits on {person}.` / `{n} wait on another task.` / `One waits on another task.` / `{n} are set aside or waiting.` |
+| `added` and `freed`: a day with its verb; a window that looks forward (added by ear, stage 0, Ruling 10) | `v_d_added` / `v_d_freed` / `v_past_only_added` / `v_past_only_freed` | `{name}, added {day}` / `{name}, free since {day}` / `I can say what was added today, yesterday, or in the last few days.` / `I can say what was freed today, yesterday, or in the last few days.` |
+| Spans (a span's ends each said with the weekday, stage 0, Ruling 9; the three backward ones Ruling 10) | `v_win_today` / `v_win_tomorrow` / `v_win_week` / `v_win_days` / `v_win_by` / `v_win_on` / `v_win_span` / `v_win_month` / `v_win_yesterday` / `v_win_back_week` / `v_win_back` | `today` / `tomorrow` / `in the next seven days` / `in the next {n} days` / `by {day}` / `on {day}` / `from {start} to {end}` / `by the end of the month` / `yesterday` / `in the last seven days` / `in the last {n} days` |
+| Minutes | `v_minutes` / `v_minute_1` / `v_hour` / `v_hours` / `v_hour_half` / `v_hours_half` / `v_hm` | `{n} minutes` / `one minute` / `an hour` / `{n} hours` / `an hour and a half` / `{n} and a half hours` / `{hours} and {minutes}` |
+| Sizes | `v_sz_XS` / `v_sz_S` / `v_sz_M` / `v_sz_L` | `extra small` / `small` / `medium` / `large` |
+| A name that is none, or only a number (the second added by ear, stage 0, Ruling 10) | `v_unnamed` / `v_task_named` | `a task with no name` / `the task {name}` |
 
 **The session's own sentences** (new in `turns.SAID`; † = the builder words it):
 
@@ -1129,18 +1164,18 @@ and the server says the same words.
 
 **Ask 1. "What's the most important thing I could be working on right now?"** Model path: thirteen words will not arrive as
 a table entry. Claude calls `assistant_view("most_important")`. Say 42 open tasks are offered and three are left out. He
-hears "Send the lab report, due Friday, firm. It's first on your Top list. Forty-one more after it. Three more are set
+hears "Send the lab report, due Friday, firm. It's first on your Top list. Forty-one more after this one. Three more are set
 aside or waiting." "More" would read the second, third and fourth. He sees the focus line, the list numbered, the
 row marked in place. Short form: "what's most important", on the fast path.
 
 **Ask 2. "Read me the top overdue item."** Fast path: a table entry. Say three firm dates have passed. He hears "Renew
-the parking permit, was due Tuesday, firm. Two more after it. And one soft date has passed." He sees the first row of
+the parking permit, was due Tuesday, firm. Two more after this one. And one soft date has passed." He sees the first row of
 Overdue marked (S2).
 
 **Ask 3. "What should I be working on for the DiCE Lab?"** Model path: `assistant_view("project")` with the project as
 heard. The view is a pick: with four open tasks in the project he hears the first in full, "Draft the consent form, due
-Thursday. Three more after it." On a loose match the server first says "I took that as {project}."; with two candidates,
-"Which one: A, or B?". Short form: "`<project>` tasks", which asks for the list: "For {project}: four." and three names.
+Thursday. Three more after this one." On a loose match the server first says "I took that as {project}."; with two candidates,
+"Which one: A, or B?". Short form: "`<project>` tasks", which asks for the list: "Four open for {project}." and three names.
 
 **Ask 4. "I've got 10 minutes, find me the most important task that I could finish right now."** Model path:
 `assistant_view("fits")` with ten minutes, the smallest size. Say three tasks fit. He hears "Reply to the room booking,
@@ -1153,8 +1188,8 @@ answers are fast: "next" moves on and stamps nothing; "move it to Friday" stages
 model on that task. A checkpoint comes after "Items per sitting"; at the end the tray is read back and he says "apply".
 
 **Ask 6. "What tasks do I need to have done in the next week?"** Model path: `assistant_view("due")` with the window as he
-said it. He hears "Two overdue: the parking permit, and the lab report. Then seven due in the next seven days: the consent
-form, Thursday. And six more." He sees all nine numbered, the overdue part first. Short form: "what's due this week".
+said it. He hears "Two overdue. The parking permit, and the lab report. Then seven due in the next seven days. The consent
+form, Thursday. And six more." (the words corrected by ear in stage 0, Ruling 10) He sees all nine numbered, the overdue part first. Short form: "what's due this week".
 
 **Ask 7. "Any question…"** Questions about his tasks, mail, calendar and recordings go to the model, which reads through
 today's tools. Questions about the world are lookups; about his past Claude work, Claude Context; delegated work, a
@@ -1218,6 +1253,7 @@ copy of his database at desktop and 390 px, before the stage is deployed:
 - S3. A row moved by a staged date changes group one round trip after the tap; its chip still changes at once.
 - S4. The morning brief leaves Later tasks out of its urgent groups and counts them.
 - S5. `/api/tasks`, commands, the add line and Search use the owner's day; invisible where his zone is the machine's.
+- S6. A due with an offset is on the owner's day of that instant (added in stage 0, Ruling 4).
 
 **Proven by:** a node parity test comparing `screen_lists` with the old JavaScript on a fixture of every group, whose only
 allowed differences are S1 and S2 (no test pins the page's grouping today, so this is the only proof); a node test comparing
@@ -1404,7 +1440,7 @@ Decided here: what. Left to them: how.
 | 28 | Every tool the session's process can call records the ids and the others' text it returned, and answers an error when the record cannot be written (5.6). | One short write per tool call; a failed record costs that answer. |
 | 29 | An empty view makes no walk (5.2). | After "nothing is overdue", "the second one" still means the list before. |
 | 30 | When the model cannot run: the fixed sentence for why, once, then the recovery ladder; Assist mode stays on, fast path only (5.6). | Long asks go unanswered until the model is back; he is told the short forms. |
-| 31 | After a pick the count is the view's total less one; "more" reads the next three from place two (5.8, 5.9). | A large number can follow the first task ("Forty-one more after it."). |
+| 31 | After a pick the count is the view's total less one; "more" reads the next three from place two (5.8, 5.9). | A large number can follow the first task ("Forty-one more after this one.", the words of stage 0, Ruling 10). |
 | 32 | A "heard" report carries the session id and a page token; 409 from any other page (5.3). | A reloaded page must take the session over again before it can report. |
 | 33 | The bar's Yes and No to a lookup go through the say route; `/confirm` is only for a question edited on its card, with the row's own token (5.11). | One more kind of token; the question's token still never leaves the server. |
 | 34 | "Names a task": a case-folded whole-word match of the short name or the first five words, after `spoken.flat` (5.6). | A paraphrased name gets through; a very short name may drop a harmless sentence. |

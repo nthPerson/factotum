@@ -309,6 +309,82 @@ task that frees a hard-dated task, or is a step of a hard-dated goal, is scored 
 written to `due`); freeing others earns `frees_bonus` each up to `frees_bonus_cap`. *Fading*: a waiting
 task does not fade, and its clock starts when it is freed; a step's activity (a mention, a close) keeps its
 goal alive. All of it reads `task["rel"]`, derived once by `relations.annotate`.
+**The definitions** (stage 0 of the assistant, 2026-11-22; `factotum/definitions.py`, design
+`docs/superpowers/specs/2026-11-22-assistant-design.md` §5.8). One set of rules that Today's and Timeline's lists, the
+named views below, the morning brief, the Today summary and `tasks_query` all read, so the screen, the mail and the voice
+agree on "overdue" and "most important". Pure: no connection, no file, and no clock but `definitions.today(cfg)`, the owner's
+day (`owner.timezone`, through `reminders.local_now`; `review_queue.today` calls it). *A due's day* is the owner's day of that
+instant (`due_day`): a date alone is that date, a date and time with no offset is the owner's local time, and one with an
+offset is converted to `owner.timezone` first, so a Canvas item due at 11:59 pm where the owner is stays on its day;
+`due_at`, `due_local` (a due with an offset rewritten as the owner's wall clock, for the words) and `due_sort` (the owner's
+day, a date alone before a time, then the wall clock; no due last) read it the same way. *Classes* (`due_class(t, today,
+cfg)`): `overdue` is a firm (hard) date that has passed and `slipped` a soft one that has passed; then `today`, `tomorrow`,
+`week` (2 to 7 days), `next_week` (8 to 14), `later_dated`, and the undated `undated_longterm` and `undated`. *Later*
+(`is_later`): the stored `snoozed_until` compared with today's date as text, as the page always compared it, so a date
+alone ends at the start of its day and a date with a time keeps the task aside through that whole day (stage 0, Ruling 5).
+*Offered* (`offered`): a view lists a task unless it is set for Later (`later`), waits on a person (`waiting_on` set, or the
+old Waiting status: `waits_person`) or waits on an open task (`waits_task`), checked in that order; a row left out is counted
+and said, never dropped silently. `ready_now` is the Ready now filter's rule: waiting on no open task, or a firm date of its
+own. *Sizes* (`effort_minutes`, `sizes_for`, `fits`): the file-only `taxonomy.effort_minutes` gives each size its minutes
+(XS 15, S 60, M 240, L null by default; a whole number from 1 to 10080 or null, anything else the default); every size whose
+minutes are at most N fits an ask of N minutes, and when none does the smallest one with minutes; a size whose minutes are
+null never fits, and a task with no size is counted as unsized, never offered. *Reasons* (`reason(t, today, cfg, top_pos)`):
+codes, never words: one date fact (`overdue`, `slipped`, `due`, `no_date`, with the day on the owner's clock) and at most one
+why, the first that holds of `top` (its place on the Top list as the `top` view numbers it, Later rows left out), `manual`
+(P0 or P1), `needed` (it frees a firm-dated task), `frees` (open tasks wait on it), `owed` (someone expects it), `quick`
+(`scoring.quick_win`), `start` (`scoring.start_now`), `mentions` (two or more) and `weight` (a high-weight project).
+*Orders* (`orders(cfg)`, by due on the owner's day; `ORDERS` is `orders(None)`, for tests of dates without an offset):
+`important` (the Top list's rank, then score, then due, then id), `due`, `score`, `added` (newest first), `slipped` (the latest
+soft date first), `waiting` (oldest first), `later` (soonest back) and `top` (an unranked row last); `added` and `top` break
+ties by due, then id, as the page's sort over rows read in that order did, so a view and a screen list are in one order
+(Ruling 6). *S2 is one switch*, `definitions.URGENT_ORDER` (`"important"`): the order inside Today's Overdue, Due today and
+Due tomorrow, Timeline's Overdue and the `overdue` view, read at call time; `"due"` puts all of them back in date order.
+*Windows* (`dates.resolve_window(text, today)`): a closed list of whole phrases, anything else None. `today`; `tomorrow`;
+`week` ("this week", "the next week", "the next seven days", "by next week", "before next week"; a leading "in", "within" or
+"over" before "the next …" is taken off): days 0 to 7, whatever the weekday (Ruling 1, as Timeline's This week counts);
+`days_n` ("the next N days", N from 1 to 31 in digits or words); `next_week` ("next week", "the week after"): days 8 to 14;
+`by_day` ("by Friday", "until Friday", "the end of the week", which ends on Sunday); `on_day` ("Friday", "on Friday");
+`month` ("this month", "by the end of the month"); "next month" is refused. A window that starts today says its overdue part
+first.
+**Named views** (stage 0, 2026-11-22; `factotum/views.py`, `views.NAMES`). A view is a fixed question about the open tasks,
+answered one way: `most_important` and `ready` (offered, in `important` order), `overdue` (firm and past, the urgent order),
+`due` (a window: its overdue part first when it starts today, then the rest by due day), `project`, `fits` (minutes),
+`waiting` and `owed` (each optionally for one person), `top`, `slipped`, `later`, `freed`, `added`, `all_open`, `search`
+(words, the Search tab's fuzzy search) and `review` (Review's queue in Review's order, unchanged). `views.resolve(conn, cfg,
+name, words)` turns what was said into the view's parameters or one problem (`views.PROBLEMS`): a project is matched on its
+configured name or a `heard_as` alias (case and punctuation ignored, a leading "the", "my", "our", "for" and the like taken
+off, a trailing "project" or "tasks" too, a plural or a possessive read as its word), else taken as the one candidate every
+heard word is close to (`search.closeness` at least `views.LOOSE`) and said as "I took that as …"; two candidates are never
+chosen between (`which_project`); a person is matched the same way on the names on open tasks, never on an address; minutes
+are read as said ("ten", "an hour", "an hour and a half"; 1 to `views.MAX_MINUTES`, 480). `added` and `freed` look back from
+today (Ruling 10): for them "this week" is the last seven days, "the last N days" ends today, and a window that only looks
+forward is the problem `past_only`, said "I can say what was added today, yesterday, or in the last few days."; `added` with no
+window is today's. `views.run` reads every open row once, annotates it, lays the tray over it (`views.as_applied`), re-scores
+every row and answers the keys in order (at most `views.VIEW_CAP`, 500), the reason codes per key, what it left out and
+counts (Later, waiting on a person, waiting on a task; beside `overdue` and a window that starts today the slipped soft
+dates; beside `fits` the unsized and the next size up; `staged`, rows the tray closes, is never said), `total` and `cut`. A
+staged create is in no view. `views.still(conn, cfg, ids, *, since=None, since_rev=None)` reads a list made earlier again,
+with the tray laid over as every view reads it: each task's status and name, what it was merged into, and the fields
+changed since (applied in a batch after `since`, or staged in a tray row above the revision `since_rev`), so "the second one"
+never acts on a task just closed on the screen and not yet applied (Ruling 8). All three read only and are safe on a
+`query_only` connection; no Claude run is involved.
+**What a view says** (`spoken.task_line`, `spoken.view_words`, the `v_…` sentences in `spoken.TEMPLATES`; design §5.9, as
+corrected by ear in stage 0). A task line is the short name, its date fact and at most one why sentence; never a task number
+or a score. A pick says the first task's line, then how many more ("Two more after this one."; a pick on `due` says its span
+there, "Two more due in the next seven days after this one.", "That is the only one due tomorrow."). A list says a head with
+the count, at most three names (`spoken.LIST_NAMES`) and "And N more."; "more" reads on, and past the end says "There are no
+more." Then what was left out ("One more set for later.", "And two soft dates have passed."; after a "Nothing …" sentence
+without "more": "One is set for later."). No sentence relies on a colon, a semicolon, a dash or a quotation mark: a head
+ends in a full stop and the names are a sentence of their own ("Three overdue. Alpha, Bravo, and Charlie."), a project's name
+comes last ("Four open for …"), a why that names another task names it last ("One task waits on it, Build the robot."),
+a search answers in two sentences ("I searched for staged. Six found."), names that carry a day are separated by full stops
+("Alpha, Monday. Bravo, Tuesday. And Charlie, Friday."), and inside a task's name, a project's name or searched words a
+semicolon, a colon that is not a time's, a hyphen with a space on each side and an en or em dash are said as a comma
+(Review's own card says its names as before); a name that is only a number is said "the task 2"; a span of days says the weekday at each end; `added` and `freed` say a
+task's day with its verb ("added yesterday", "free since yesterday"). An answer is at most sixty words
+(`spoken.MAX_LIST_SAY`): a list drops names from its end (the count grows), then its set-aside clauses; a pick sheds its
+set-aside clauses, then its why, and never its "I took that as …" lead, its span or its count (Rulings 9, 10, 12, 13, 15).
+Nothing here is spoken by anything yet: `python -m factotum view NAME --say` prints it (§6).
 **Review queue** (`lifecycle.build_review_queue`), ordered: last call · thread updated · mentioned in
 Slack · planner · freed (a task it waited on is closed or done and it waits on nothing open) · waited-on
 task gone (closed without being done) · all steps done · a linked task changed · link suggested · back from
@@ -655,6 +731,18 @@ so a second Enter or a retry answers `already: true` with the first task. `pytho
 or `Task-12` / `#12` matches that id first, then ids starting with it; words must all appear in the name or
 project; open first, then closed newest first; 12, at most 30); `python -m factotum find Q`.
 
+**`view`** (stage 0 of the assistant, 2026-11-22; `__main__._view`). `python -m factotum view NAME [--window W]
+[--project P] [--person P] [--minutes N] [--q WORDS] [--say | --json]` runs one named view (§5) on the database as it is,
+with the tray laid over, the words given as they would be said (`--window "next week"`, `--minutes "an hour"`): plain, it
+prints the view's name with how many keys of its total, each task (at most 50) as `Task-N name` with the line that would be
+said for it, then what was left out and the next size up; `--say` prints what would be said for the whole answer
+(`spoken.view_words`); `--json` the view's result without its rows and names. A problem (an unknown project, a window it
+cannot read) prints `view: <problem>` and the two candidates when there are two, and exits 1; with `--say` a problem that has
+words (`past_only`) prints them too. `python -m factotum view sizes` prints how many open tasks carry each size (the
+configured sizes, any other size found, then none) and, on the same line, how many of them came from each source. Both read
+only, like `effective`, `links-check` and `aloud-report`: the database is opened `query_only` and never made, never migrated
+(no database: one stderr line, exit 2; a database this code has not migrated yet: it says so and exits 1). No Claude run.
+
 ## 7. Outputs (each with an `enabled` flag)
 
 - **Notion notes** (`sinks.notion_notes`): one page per recording in the Plaud notes database
@@ -675,7 +763,13 @@ project; open first, then closed newest first; 12, at most 30); `python -m facto
   deadlines, due today, due tomorrow, reminders firing today, hard deadlines this week, calendar
   for today and tomorrow when the calendar is on, closed on evidence since yesterday (with who
   closed it), waiting on, and how many items Review holds. Sent over SMTP from `SMTP_USER`
-  (falling back to the IMAP account) to `notify.morning_brief.to`. No evening email.
+  (falling back to the IMAP account) to `notify.morning_brief.to`. No evening email. Its three urgent
+  groups are the definitions' (§5; stage 0 of the assistant, 2026-11-22, S4): Overdue is `due_class` `overdue` (firm and
+  past), Due today and Due tomorrow the `today` and `tomorrow` classes on the owner's day, each by score; a task set for
+  Later (`definitions.is_later`) is left out of all three and counted at the end of its group in one line with no meta,
+  "One more set for later." or "Two more set for later." (`brief.later_line`: the number in words, from 100 on in digits),
+  and a group that holds only that line is still printed. The subject counts only the rows listed. With no Later row in
+  those groups the brief is what it was.
 - **ntfy** (§10).
 
 ## 8. Claude runs
@@ -754,7 +848,10 @@ re-dated, put off, handed to someone or changed hardness; a row it could not kno
 (overdue and hard, due today or tomorrow, pinned to Top); or the day changed (one reason, "written
 yesterday", not a line per row). An edit to any other row leaves it fresh; an undone change is no
 change. `GET /api/summary` returns the summary with its reasons, the refresh state, and whether
-this instance can refresh.
+this instance can refresh. The urgent rows are the definitions' (§5; `summary.focus`, stage 0 of the assistant, 2026-11-22):
+`due_class` `overdue`, `today` and `tomorrow` on the owner's day, or pinned to Top, and never a task set for Later
+(`definitions.is_later`), which for a Later that carries a time means all of that day, as the page hides it (Ruling 14:
+before, the summary compared the date alone, and a task set aside until 3 pm today was urgent all of today).
 
 Three things rewrite it. (1) The morning planner, as before. (2) **Automatically**, when it is stale
 and `claude.summary.auto` is on: one light run (`prompts/today-summary.md`, kind `today_summary`, no
@@ -1104,6 +1201,31 @@ recipient), Claude (the morning planner, the Today summary, filing a task you ad
 budget) and Connections (the claude.ai / Claude Desktop connector, what Claude may do with tasks).
 Keyboard: `j k d x s t l e`, Esc deselects; Review `d k s x`.
 
+**Today and Timeline are the server's lists** (stage 0 of the assistant, 2026-11-22; design §5.8). The page groups
+nothing: the groups are `definitions.GROUPS` (their keys, titles and order of drawing) filled by `views.screen_lists(conn,
+cfg)` over every open row with the tray laid over and every row scored again, for both link filters (All, and Ready now:
+the rows that are `ready_now`), each group always present. Today: *Overdue · hard deadlines*, *Due today* and *Due tomorrow*
+in the urgent order (S2), *Starting soon · reminders set* (a reminder on or before tomorrow, on a task not due today or
+tomorrow) and *Rest of the week* by due; Later rows are not in them (`later_only` names the rows Today would hold but for
+Later, for its empty sentence); a task that frees a firm-dated task is drawn just before it in that task's group (`pulled`),
+and a task that waits on another of its group is drawn under it (`under`). Timeline: *Overdue*, now firm dates only (S1);
+*Soft dates passed*, new, the latest first (S1); *Today*; *This week* (days 1 to 7); *Next week* (8 to 14); *Later*;
+*Undated · long-term*; *Undated · backlog* by score; *Recently added · newest first* (the newest `definitions.RECENT_CAP`,
+30). A due with an offset is on the owner's day of that instant (S6). `GET /api/tasks` (open, no project) carries the
+lists as `lists` with the tray revision they were built over; `GET /api/lists` answers them alone; both read only, under
+`commit_lock` (below, and CLAUDE.md). **The round trip** (S3): after every tray answer with a new revision the page asks
+`GET /api/lists`; a row whose staged change closes it (Done, Drop, a merge) leaves at once, and a staged date, Later,
+Long-term or link changes the row's chip at once and its group when the answer for that revision arrives (until then a
+row nested under one that left is drawn flat in its place). An answer older than the lists held is dropped, and so is one
+asked before a load of the tasks that began since (it is asked again); a failed ask is asked once more after four seconds
+while the lists held stay drawn; lists built for another day load the page again, once; on a tab that draws no lists
+nothing is asked and the lists are asked on entering Today or Timeline; an Apply asks nothing, since its load brings the
+tasks and their lists together. The Ready now count on the link bar is the server's, less what the tray closes. **Not
+changed by stage 0**: the Today tab's number still counts every open task due tomorrow or earlier, soft dates passed and
+Later tasks included; the Top rail is drawn from the page's own list; the due editor shows a due's date as written, which
+for a due with an offset can differ from the group it sits in (Ruling 7); the Linked view and Projects are grouped by the
+page as before.
+
 **Configuration** (stage 3 of the linked-tasks design, 2026-11-10, design §15). A value comes from
 the first of: a Settings override (the `settings` table, `SETTINGS_KEYS` only), the user's file,
 the code's default (`config.DEFAULTS`, one entry per Settings key, read through `C.value`). The
@@ -1124,6 +1246,13 @@ the hourly cap; about 4 cents a filed task; measured 2026-11-11) and writes noth
 `python -m factotum effective [KEY…] [--as-before]` prints each key's value and origin (`settings`,
 `file`, `machine`, `default`, `unset`) without writing or printing a secret; `--as-before` uses the
 pre-stage-3 defaults (ripples and filing did not exist: off), so a diff of the two is the deploy check (SETUP §18).
+**The owner's day** (stage 0 of the assistant, 2026-11-22, S5): every "today" a person reads is `definitions.today(cfg)`,
+the date in `owner.timezone` (the machine's zone when the key is empty or not a zone; `factotum effective owner.timezone`
+prints it): `/api/tasks` and its lists, the commands, the add line and its preview, Search, the chat routes, Review (through
+`review_queue.today`), the tools' context, a recording's due dates, a reminder's Done and the Notion mirror's day. Where
+the owner's zone is the machine's nothing changes. Two new file-only taxonomy keys serve the assistant (SETUP §24):
+`taxonomy.effort_minutes` (§5 "The definitions") and, on each project, `heard_as`, the lower-case ways the ear writes its
+name.
 
 **Stage 1 of the linked-tasks design (2026-11-10): the app shell** (design
 `docs/superpowers/specs/2026-11-10-linked-tasks-design.md` §13). The page is an installable app: a
@@ -2028,6 +2157,24 @@ carries `expect`; a `set` of `outcome` alone is taken on a done or dropped task 
 outcome there would ripple at once with the task still open). `apply_changes` accepts `link` and `unlink` but never `merge`: a merge drops a task and
 always waits for a tap. A link counts as two rows against the hourly cap. The validator checks a link with
 the same rules as `batches.apply` before the open-task rule.
+
+**`tasks_query` on the definitions (stage 0 of the assistant, 2026-11-22).** Every open row that matches the filters is read,
+annotated and scored (`relations.scored`) before anything is cut, so the first rows are the most important of all of them,
+Top first, then score (before, only the 400 newest were read, and an older task could never rank); closed rows are the newest
+`mcp_server.CLOSED_READ` (400). An open row carries `why`, one sentence of why it ranks when there is one (`spoken.why_words`
+over `definitions.reason`, its Top place numbered as the `top` view numbers it), and `left_out` (`later`, `waits_person` or
+`waits_task`) when a view would not offer it; such rows are kept and marked unless `offered` is true. New arguments:
+`offered` (only rows a view would offer); `window` (words `dates.resolve_window` reads: today, tomorrow, this week, next week,
+by a day, the next N days), which keeps open rows whose due day on the owner's clock, firm or soft, is inside it, never an
+overdue or an undated row (the agent asks for overdue separately), and an unreadable window is refused without repeating
+it (`mcp_server.WINDOW_ERROR`); `fits_minutes` (a whole number from 1 to 480), which keeps rows whose size fits and never a
+row with no size. Those three are about open tasks: with a closed status they are refused (`mcp_server.OPEN_ONLY`), with
+`all` they drop the closed rows. A row that waits on a person and on an open task says `waits_person` (`definitions.offered`'s
+order). `total` counts everything that matched the whole query, the new filters included: every open match, plus, for a
+closed status or `all`, every closed match, counted in SQL, so it includes closed matches beyond the 400 newest that are
+read. `cut` counts only the rows dropped to keep the result under `TOOL_BUDGET`: neither the rows past `limit` (at most
+`mcp_server.ROW_CAP`, 60, default 40; there is no offset) nor the closed rows never read, so `total` less the rows shown less
+`cut` can be large. The staged tray is not laid over: the tool reads the database as it is.
 
 **Review through a connector or a skill (spoken Review stage 3, 2026-11-20; design §7).** The Claude app's voice
 mode walks the owner through Review with seven tools on the same MCP server (the claude.ai connector over `/mcp`

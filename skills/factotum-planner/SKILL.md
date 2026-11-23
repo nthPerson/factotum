@@ -3,7 +3,7 @@ name: factotum-planner
 description: Query and groom the user's task list, mail, calendar and Plaud recordings through Factotum. Use for tasks, to-dos, deadlines, what is due or overdue, what to work on now, task codes like Task-17, completing / deferring / dropping / reminding, backlog grooming, finding the email behind a task, drafting a reply, and recalling what a recorded meeting said.
 ---
 
-<!-- skill-version: 2026-11-20 -->
+<!-- skill-version: 2026-11-22 -->
 
 # Factotum — planner
 
@@ -24,7 +24,7 @@ from memory.
 
 | Need | Tool |
 |---|---|
-| open tasks, by project or keyword, scored | `tasks_query` (status open by default; `q`, `project`, `limit`; `rel` shows a row's links; `ready`, `linked_to`, `goal` filter by links; `cut` says how many rows were dropped to fit) |
+| open tasks, by project or keyword, scored | `tasks_query` (status open by default; `q`, `project`, `limit`; every open match is ranked before the cut, Top first, then score; `rel` shows a row's links; `ready`, `linked_to`, `goal` filter by links; an open row says `why` it ranks and `left_out` (later, waits_person, waits_task) when it is set aside; `offered: true` keeps only rows not set aside; `window` ("this week", "next week", "by Friday", "the next 10 days") keeps rows due inside it and never an overdue row, so ask for overdue separately; `fits_minutes` keeps sized rows that fit (a row with no size is not kept); those three are for open tasks (refused with a closed status, and with `all` they drop closed rows); `total` counts every match of the whole query, closed ones too (only the 400 newest closed rows are read); `cut` counts only the rows dropped to fit, not those past `limit` (at most 60, no offset)) |
 | any task, open or closed: by words (close spellings with `mode: fuzzy`), a date range (`date_field` due / created / closed / changed), status, project, flags | `tasks_search` (the Search tab's search; rows carry `snippet`, the matched text; `total` counts every match) |
 | how tasks are linked | `task_neighbours` (one task's links and nearby tasks), `waiting_tasks` (tasks waiting on another), `twin_candidates` (likely duplicates), `goal_tree` (a goal and its steps) |
 | one task in full: links, reminders, last changes | `task_get` |
@@ -110,13 +110,13 @@ writes are capped per hour; past the cap, stage.
 
 ## Recipes
 
-- **What's on my plate** — `tasks_query` (open, default sort is score), then the top rail
+- **What's on my plate** — `tasks_query` (open; Top first, then score; each row's `why`), then the top rail
   (`top_rank`), overdue hard deadlines, due today/tomorrow. The morning brief already said this at
   06:30; if the user has it, start from there.
-- **What's overdue** — `tasks_query`, rows with `due` before today; name how many days, and ask
-  close / defer / drop per row rather than listing them again.
-- **This week** — `tasks_query` for hard deadlines within 7 days plus `calendar_events(days=7)`;
-  flag deadlines with no event.
+- **What's overdue** — `tasks_query`, rows with `due` before today and `hard` (a soft date that has passed has slipped, which
+  is not overdue); name how many days, and ask close / defer / drop per row rather than listing them again.
+- **This week** — `tasks_query` with `window: "this week"` (the next seven days) and, separately, what is overdue,
+  plus `calendar_events(days=7)`; flag hard deadlines with no event.
 - **Trace a task** — `task_get`: `source`, `source_link`, links (Plaud note, Canvas, mail thread).
   A Plaud link opens `https://web.plaud.ai/file/<id>`.
 - **Recall "what did we decide about X"** — `plaud_search("X", days_back=60)`, then

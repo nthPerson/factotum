@@ -138,6 +138,15 @@ Then the whole-stage review's fix pass (2026-11-21): a watchdog for a clip that 
 the start button, the bar's question three lines on a phone and the reply's row kept its height, Next and Previous by media key only where a real key would, no key on a hidden page or taking a session over,
 earbud mode's Your turn until the microphone is open again and its no-frames check, the session type back to `auto` when the microphone closes; a failed MP3 sent as WAV, misspelt tuning keys
 named by `aloud-report`, "stop it" and "let's stop", the shutdown, the warm start and the keeper tightened; the soak tool free by default and failing on any finding.
+Stage 0 of the assistant (2026-11-22, design `docs/superpowers/specs/2026-11-22-assistant-design.md`, plan
+`docs/superpowers/plans/2026-11-22-assistant-stage-0.md`, built on the branch `assistant`): one set of definitions every surface reads
+(`factotum/definitions.py`: the owner's day, a due's day, overdue and slipped, offered, sizes, reasons, orders, the screen's groups),
+`dates.resolve_window`, the named views (`factotum/views.py`: `resolve`, `run`, `still`, the tray laid over by `as_applied`, `screen_lists`),
+their words (`spoken.task_line`, `view_words`, the `v_…` sentences, corrected by ear), `GET /api/lists` and the page drawing Today and Timeline
+from the server's lists, the brief, the summary and `tasks_query` on the definitions, and `python -m factotum view`; what the owner sees: S1
+Timeline's Overdue firm dates only beside a new "Soft dates passed", S2 Top-then-score inside the urgent groups, S3 a staged move regroups one
+round trip later, S4 the brief leaves Later out of its urgent groups and counts it, S5 the owner's day wherever a person reads "today", S6 a due
+with an offset on the owner's day of that instant. Nothing is spoken yet; stages 1 to 5 not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -176,14 +185,14 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | verdicts on evidence (dismiss, accept, reviewed), planner suggestions on Review | SPEC §9 | `factotum/batches.py` (`judge_evidence`), `api.py` (`/api/review`, `/api/review/suggestions`, `SUGGESTION_KINDS`) |
 | what a connector or skill may write: validation, staging vs direct apply, create, the sent-mail watch | SPEC §15 "Writing from a connector" | `factotum/mcp_server.py` (`_validate_changes`, `stage_changes`, `apply_changes`), `batches.py` (`_create`, `watch_fields`), `mail_sweep.py` (`watched`), `mcp_server.known_recipients` |
 | the Slack mention sweep, "Mentioned in Slack", a mention as a suggestion card | SPEC §6 "Slack" | `factotum/slack_sweep.py` (`sweep`), `lifecycle.REVIEW_ORDER`, `mail_sweep.review_flags`, `planner.NON_PROVING` |
-| tasks suggested from mail: what the sweep keeps, the triage run, the card, Create | SPEC §6 "Tasks suggested from mail", §8.5 | `factotum/mail_sweep.py` (`candidate`, `clean_body`, `_person`), `factotum/mail_triage.py` (`pending`, `apply`, `run`), `prompts/mail-triage.md`, `scheduler.py` (`_mail_triage`), `api.py` (`_suggestion_mail`, `create_suggestion`, `open_suggestion`), `web/app.js` (`suggestionCard`) |
+| tasks suggested from mail: what the sweep keeps, the triage run, the card, Create | SPEC §6 "Tasks suggested from mail", §8.5 | `factotum/mail_sweep.py` (`candidate`, `clean_body`, `_person`), `factotum/mail_triage.py` (`pending`, `apply`, `run`), `prompts/mail-triage.md`, `scheduler.py` (`_mail_triage`), `api.py` (`_suggestion_mail`, `create_suggestion`, `open_suggestion`), `web/app.js` (`cardItemHtml`) |
 | prompt boxes, Chat attachments and the task picker, the Log's views | SPEC §9 "Wave 10" | `web/app.js` (`draft`, `typing`, `grow`, `chatAttach`, `pickMatches`, `renderLog`, `timelineHtml`, `batchLine`, `batchDigest`) |
 | the Today summary: what it is about, when it is stale, the light rewrite, Refresh | SPEC §8.4 | `factotum/summary.py` (`store`, `stale`, `run`, `refresh_state`), `scheduler.py` (`_refresh`, `_auto_summary`), `api.py` (`/api/summary`), `prompts/today-summary.md`, `web/app.js` (`summaryHtml`, `pollSummary`) |
 | folded sections, the Top rail's tiles, jump to a task's row | SPEC §9 "Wave 9" | `web/app.js` (`folds`, `group`, `todayGroups`, `timelineGroups`, `renderRail`, `jumpTo`) |
 | links between tasks, merge, suggestions, migrations | SPEC §2, §4, §5, §15; design `docs/superpowers/specs/2026-11-10-linked-tasks-design.md` | `factotum/relations.py`, `batches.py` (`_link_op`, `_merge`), `db.py` (`VERSIONED`, `migrate`) |
 | derived neighbour facts, the scoring wrapper | SPEC §5 | `relations.annotate`, `relations.scored`, `relations.score_one` |
 | a task's History, relations, nearby | SPEC §9 | `api.get_one` |
-| link badges, the link filter and the Linked view, Today's order | design §12.1, §12.2, §7.4 | `web/app.js` (`badgesFor`, `linkChipsHtml`, `overlayRel`, `linkView`, `readyRow`, `linkedGroups`, `arrangeToday`) |
+| link badges, the link filter and the Linked view, Today's order | design §12.1, §12.2, §7.4 | `web/app.js` (`badgesFor`, `linkChipsHtml`, `overlayRel`, `linkView`, `linkedGroups`, `linkBarHtml`), Today's order and nesting in Python since 2026-11-22: `views.py` (`_arrange_today`, `_nest`), `definitions.ready_now` |
 | staging links, notes and outcomes; Undo that skips | design §11.2, §6 | `web/app.js` (`stageKey`, `stageChange`, `changeWords`, `textExpect`, `suggestionStaged`, `undoBatch`, `undoSaid`) |
 | the opened task: linked tasks, provenance, History, the task page and its trail | design §9, §12.3 | `web/app.js` (`detailCache`, `loadDetail`, `ensureDetails`, `swapDetail`, `historyHtml`, `historyWords`, `taskPageHtml`, `openPage`), `api.get_one` |
 | "Free now" after a reminder's Done | design §14 | `api._page`, `relations.freed_by` |
@@ -243,6 +252,16 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the one-word loose path in the matcher | SPEC §5 "Listening, one small word in front" | `factotum/aloud/match.py` (`EAR_LEAD`, `Match.loose`, `_loose_ok`, `_match`), `aloud/turns.py` (`_turn`'s ask-first), `docs/superpowers/research/2026-11-20-review-aloud/one-word.md`, `tests/test_aloud_match.py` |
 | Review aloud on the phone: the device switches, the media keys, the permission line and the refused line, the field link | SPEC §9 "On the phone", SETUP §23 "On the phone" | `web/app.js` (`ALOUD_DEVICE`, `aloudDevice`, `aloudDeviceSet`, `aloudDeviceHtml`, `aloudStreamNow`, `aloudMicLetGo`, `aloudMediaKeys`, `aloudMediaAction`, `aloudSessionType`, `ALOUD_PERM`, `aloudPermission`, `aloudListenOn`, `aloudDeniedText`, `aloudDeniedHtml`, `aloudFieldHtml`, `aloud.earWait`, `aloud.frameT`), `app.css` (the phone's aloud block), `factotum/web/aloud-field.html`, `tests/test_aloud_page.py`, `tests/test_aloud_field.py` |
 | the watchdog for a clip that stops without ending | SPEC §9 "On the phone" | `web/app.js` (`aloudWatch`, `aloudStallArm`, `aloudUnwatch`, `aloudStalled`, `ALOUD_EAR.stallMs`, `ALOUD_MIC.stalled`, `aloud.letGoing`), `tests/test_aloud_page.py` (`audioEvents`, `clipEnd`, `advance`) |
+| the definitions: the owner's day, a due's day, due classes, Later, offered, sizes, reasons, orders, S2 | SPEC §5 "The definitions"; design `docs/superpowers/specs/2026-11-22-assistant-design.md` §5.8 | `factotum/definitions.py` (`today`, `owner_zone`, `due_day`, `due_at`, `due_local`, `due_sort`, `days_to`, `due_class`, `is_later`, `offered`, `ready_now`, `effort_minutes`, `sizes_for`, `fits`, `reason`, `heard_as`, `orders`, `ORDERS`, `URGENT_ORDER`, `GROUPS`, `RECENT_CAP`, `group_order`), `review_queue.today`, `tests/test_definitions.py`, `tests/test_due_day.py`, `tests/test_owners_day.py` |
+| a span of days as said ("this week", "next week", "by friday") | SPEC §5 "The definitions" | `dates.py` (`resolve_window`, `Window`, `WINDOW_KEYS`), `views._back_window` (`added`, `freed`) |
+| the named views: words to parameters, one view now, a stored list read again, the tray laid over | SPEC §5 "Named views" | `factotum/views.py` (`overlay`, `as_applied`, `resolve`, `run`, `still`, `VIEWS`, `NAMES`, `PROBLEMS`, `VIEW_CAP`, `_select`, `_pick`, `_minutes`), `tests/test_views.py` |
+| what a view says: a task line, a pick, a list, the left-out clauses, the cap | SPEC §5 "What a view says"; design §5.9 | `factotum/spoken.py` (`task_line`, `why_words`, `view_words`, `left_out_words`, `problem_words`, `window_words`, `_join`, `_pauses`, `MAX_LIST_SAY`, `LIST_NAMES`, the `v_…` keys of `TEMPLATES`), `tests/test_spoken_views.py` |
+| Today's and Timeline's groups on the server, the two routes | SPEC §9 "Today and Timeline are the server's lists" | `views.screen_lists` (`_grouped`, `_today_groups`, `_arrange_today`, `_nest`, `_member`), `api.py` (`GET /api/lists`, the `lists` of `GET /api/tasks`), `tests/test_screen_lists.py` |
+| the page's lists: drawing, asking, dropping, the round trip | SPEC §9 "Today and Timeline are the server's lists" | `web/app.js` (`listsGroups`, `listsAsk`, `listsTake`, `listsFresh`, `listsFailed`, `listsNewDay`, `loadTasks`, `takeData`, `openNow`, `LISTS_NONE`, `LISTS_RETRY_MS`, `trayAnswer`'s `lists: false`, `todayGroups`, `timelineGroups`), `tests/test_screen_page.py` |
+| the parity tests and the frozen copy of the old page | design §9.1 "Proven by" | `tests/js/screen_db5dfbc.js` (never edited), `tests/screen_helpers.py` (`cut`, `frozen_body`, `FROZEN_NAMES`, `build_world`, `run_old`), `tests/test_screen_parity.py`, `tests/test_as_applied_parity.py` (`test_the_frozen_copy_is_db5dfbc`) |
+| the brief's Later line, the summary's urgent rows on the definitions | SPEC §7, §8.4 | `brief.py` (`build`, `later_line`, `LATER_LINE`), `summary.py` (`focus`), `tests/test_brief_summary.py` |
+| `tasks_query`: every open match scored before the cut, `why`, `left_out`, `offered`, `window`, `fits_minutes`, `total` | SPEC §15 "`tasks_query` on the definitions" | `factotum/mcp_server.py` (`tasks_query`, `CLOSED_READ`, `WINDOW_ERROR`, `OPEN_ONLY`, `ROW_CAP`, `TOOL_BUDGET`), `skills/factotum-planner/SKILL.md`, `tests/test_tasks_query_views.py` |
+| `python -m factotum view NAME …`, `view sizes` | SPEC §6 "`view`", SETUP §24 | `__main__.py` (`_view`, `_view_sizes`, `_open_reading`, `_not_migrated`), `tests/test_view_cli.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -275,6 +294,8 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python -m factotum add "text" [--dry-run]       # a task by hand from one line, as New task (#project ~effort ! a date, after N, under N); --dry-run prints how it would be filed
 .venv/bin/python -m factotum find "words or 412"          # any task, open or closed, by number or words
 .venv/bin/python -m factotum search "words" [--fuzzy] [--status open done] [--project NAME] [--date-field due|created|closed|changed --from D --to D] [--only hard linked …]   # the Search tab's search; reads only
+.venv/bin/python -m factotum view NAME [--window W] [--project P] [--person P] [--minutes N] [--q WORDS] [--say | --json]   # a named view (most_important, due, fits, …) on the database with the tray laid over, each task's spoken line, or what would be said (--say); read-only, never migrates; no Claude run
+.venv/bin/python -m factotum view sizes                 # open tasks by effort size and source: how many carry a size before trying "I've got ten minutes"; read-only, never migrates
 .venv/bin/python -m factotum file-task ID [--dry-run]    # one filing run for a task (a real run, ~$0.04 on sonnet, the default; measured 2026-11-11); --dry-run writes nothing
 .venv/bin/python -m factotum speech-check                # Review aloud's speech environment: starts a worker of its own for each model, reads one sentence and listens to it and to a second of silence (six lines; exits 1 when the ear hears nothing in the voice's clip or words in the silence); free, not a Claude run (SETUP §23)
 .venv/bin/python tools/vendor_vad.py <vad-web.tgz> <onnxruntime-web.tgz>   # refresh the detector's five files from the two npm tarballs, each checked against `aloud.detector` (SETUP §23); the only network step is the `npm pack` before it
@@ -479,7 +500,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   mousedown and its click. `editRefresh` redraws a row's chips through `afterPress` (held until the click; a touch until
   its click) and `patchHtml` (unchanged chips stay the same nodes); a replaced or moved chip lost the first tap.
 - **`.details` is built only for open rows** (2026-11-11): code that reads a row's details from the DOM sees only opened rows.
-- **Today may draw a task in a group it has no date for** (2026-11-11; `arrangeToday` pulls a task that frees a hard-dated one into that group) and a filter may hide a row: `jumpTo` resets the link filter to All before giving up, and opens the task page when no list holds the id.
+- **Today may draw a task in a group it has no date for** (2026-11-11; since 2026-11-22 the server's `views._arrange_today` pulls a task that frees a hard-dated one into that group, `pulled` in the lists) and a filter may hide a row: `jumpTo` resets the link filter to All before giving up, and opens the task page when no list holds the id.
 - **The phone trail is `history.state.from`** (2026-11-11): a page-to-page jump pushes `{page: true, from}`; nothing keeps a trail in memory.
 - **Badges are `<a class="lb" href="/t/N">`** (2026-11-11): the row's click handler ignores `a`; a new control inside `.main` must be an `a`, `button` or `input`, or it opens / selects the row.
 - **With no links nothing is drawn** (2026-11-11): the link bar, the legend and the Linked view appear only when `hasLinks()`.
@@ -553,7 +574,10 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   Applies answered 500 for writes that had landed (review 2026-11-11). Never held across a Claude run or a network
   call: commit, let go, call, take it again. Order: `turn_lock`, `chat._CREATE_LOCK`, `by_hand._ADD_LOCK`, then
   `commit_lock` last. No `async def` route writes (it would run on the event loop). The scheduler has its own
-  connection and never takes it; `GET /api/review/count` reads only and stays out.
+  connection and never takes it; `GET /api/review/count` reads only and stays out. `GET /api/lists` and the `lists` part of
+  `GET /api/tasks` read only but take it (2026-11-22, Ruling 11): they read the tray, and on the one shared connection a read
+  would see another request's half-written tray write, whose bumped revision, if it rolled back, the next good write reuses, so
+  the page would keep lists built from rows that never were as "not older". Taken alone and last, around `views.screen_lists` only.
   `tests/test_review_fixes.py::test_every_write_on_the_shared_connection_in_the_api_takes_commit_lock` fails a route that forgets.
 - **`expire` only touches rows Review has offered** (`last_offered_at`, stamped when the task comes in front in a Review pass,
   `review_pass` arrival; since 2026-11-20, before by `GET /api/review`'s page of 15). A row the owner never reached stays open
@@ -657,7 +681,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   switch that did not exist before 2026-11-10 stays out of it and gets its own default test.
 - **A filing run is dequeued before it runs** (2026-11-11): a failed one is logged and not retried; `file-task` runs
   it again by hand.
-- **Every subcommand but `effective`, `links-check` and `aloud-report` runs `init_db`, so migrates** (review 2026-11-11): never run one from a new checkout against the live database while the old service is up (SETUP §18).
+- **Every subcommand but `effective`, `links-check`, `aloud-report` and `view` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22): never run one from a new checkout against the live database while the old service is up (SETUP §18).
 - **A run kind's budget, timeout and model default to `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`** (2026-11-11), the example's values (a test pins them): a new run kind needs a line in all three and in the example.
 - **Where Claude cannot run, ripples and filing wait quietly** (2026-11-11; on by default, so a new person's machine
   may have no `claude` program or no login): `runner.unavailable` tells those two causes from a run's own failure;
@@ -1098,6 +1122,68 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   are turns whose run is a Claude run (`not_run` the rest, "(N did not run)").
 - **The suite cannot start a real `claude`, and a paid check runs only where a plan names it** (2026-11-21, `conftest._no_real_claude`, `tests/fake_claude.py`,
   `tests/aloud_fakes.py`): a paid check runs on a database copy under a stated ceiling, through the code under test.
+
+- **Overdue is a firm date that has passed; a soft one is slipped** (2026-11-22, `definitions.due_class`): Today, Timeline (S1: its
+  Overdue, then "Soft dates passed"), the brief, the summary, the views, `reason`'s fact and `tasks_query` all ask `due_class`. A new
+  place that says "overdue" calls it, never `due < today`, or the screen and the voice disagree on the word the owner asks most.
+- **One owner's day: `definitions.today(cfg)`** (2026-11-22): `review_queue.today` forwards to it; never `date.today()` where the
+  owner's day is meant (`tests/test_owners_day.py::test_no_machine_day_in_the_routes` reads the routes, the tools' `Context`, the CLI,
+  the mirror and reminders). Left on the machine's day on purpose: the runner's per-day key (`runner.unavailable_today`, written and
+  read on one clock), run-directory names, a created row's undo stamp in `batches.py` (no config in reach) and the `today or
+  date.today()` fallbacks of callers that pass none. Where `owner.timezone` is the machine's zone a slip here is invisible.
+- **A due's day is the owner's day of that instant: `definitions.due_day(due, cfg)`** (2026-11-22, S6, Ruling 4), and `due_at`,
+  `due_local`, `due_sort` beside it; `days_to` and `due_class` take `cfg`, and a list's order comes from `definitions.orders(cfg)`
+  (`ORDERS` is `orders(None)`, for tests of dates without an offset). Never `due[:10]`, `parse_date(due)` or `say_day(due)` on a task's
+  due: `tests/test_due_day.py::test_no_reader_turns_a_due_into_a_day_by_itself` scans `factotum/` (but `dates.py`) and fails on such a
+  line; its `ALLOWED` lines only check a due's shape, cut a recording's proposed due before it is stored, or word a value the owner or
+  the planner wrote, which carries no offset. The page's due editor still shows the written date (Ruling 7).
+- **Later is the stored value compared with today's date as text** (2026-11-22, `definitions.is_later`, Ruling 5): a date alone ends
+  at the start of its day, a date with a time keeps the task aside all that day, exactly as the page always hid it. The screen's lists,
+  the views, the brief, `summary.focus` and `tasks_query` ask `is_later` (through `offered` or directly); `summary.focus` read the
+  first ten characters before and kept a timed Later of today urgent all day (Ruling 14). Review's lifecycle still reads a timed Later
+  by its date (`lifecycle.py`, `parse_date`), so Review offers it again from the start of that day, as before. Making a Later end at
+  its time is a change of behaviour for a later stage, not a fix.
+- **Today's and Timeline's groups are Python's** (2026-11-22, `definitions.GROUPS`, `views.screen_lists`): the page draws them
+  (`listsGroups`) and groups nothing; a new group, a member rule or an order changes there, with `tests/test_screen_lists.py`. The old
+  grouping lives only in `tests/js/screen_db5dfbc.js`, frozen and never edited: `tests/screen_helpers.cut` cut it from `git show db5dfbc`
+  by counting brackets, and `tests/test_as_applied_parity.py::test_the_frozen_copy_is_db5dfbc` checks it against that commit. The cutter
+  is fragile (a bracket in a string or a regular expression fools it), so a re-freeze from a new reference build is checked against git
+  with a parser or by eye, not by the cutter alone. `tests/test_screen_parity.py` allows S1 and S2 and nothing else.
+- **`views.overlay` is the twin of the page's `view()` and `overlayRel`: change both together** (2026-11-22,
+  `tests/test_as_applied_parity.py`, which runs the frozen page in node beside it). Every view, `screen_lists` and `views.still` read the
+  tray as applied through it (Ruling 8: "the second one" must never act on a task closed on the screen and not yet applied), so a new
+  op the page lays over (a new tray key in `stageKey`) needs its branch in `overlay` too, or the lists and the voice disagree with
+  the rows.
+- **S2 is one switch, `definitions.URGENT_ORDER`** (2026-11-22): Today's Overdue, Due today and Due tomorrow, Timeline's Overdue, the
+  `overdue` view and a `due` window's overdue part name the order `urgent`, read at call time (`definitions.group_order`, called by `views._grouped` for `GROUPS` and by `views._select`; the `order` column of `views.VIEWS` only describes), so `"due"` puts them all back
+  in date order at once and a monkeypatch in a test switches every one. Never sort one of them with `ORDERS["important"]` directly.
+- **The page asks `GET /api/lists` after each tray answer with a new revision and keeps only the newest lists** (2026-11-22,
+  `trayAnswer`, `listsAsk`, `listsTake`, `takeData`, `loadTasks`, `tests/test_screen_page.py`): a staged close leaves at once
+  (`openNow`) and a staged date, Later, Long-term or link regroups one answer later (S3); a row nested under one that left is drawn flat
+  until the answer (`listsGroups`). An answer older than the lists held (`rev`) is dropped; one asked before a load that began since
+  (`listsGen`) is dropped and asked again; one that arrives while a load is out (`listsLoading`) is kept and not drawn; one for another
+  day (`l.day`) loads the page once (`listsNewDay`); a tab that draws no lists asks nothing and marks them stale (`listsStale`, asked on
+  entering Today or Timeline by `listsFresh`); a failed ask is retried once after `LISTS_RETRY_MS` (4 s) while the lists held stay
+  drawn; an Apply asks nothing (`trayAnswer(…, {lists: false})`: its load brings tasks and lists together). One ask is in flight
+  (`listsReq`, `listsAgain`). Each of these was a sequence that drew yesterday's or an older tray's groups before it was pinned.
+- **`taxonomy.effort_minutes` and `heard_as` are file-only, in the three YAML files** (2026-11-22, `definitions.effort_minutes`,
+  `heard_as`, `tests/test_definitions.py::test_effort_minutes_and_heard_as_in_the_three_files`): no Settings key, no `DEFAULTS` entry;
+  the code's `EFFORT_MINUTES` and the example, the starter and the fixture carry the same values. A size whose minutes are null never
+  fits; a task with no size is counted (`unsized`), never offered for a minutes ask.
+- **`tasks_query` reads every matching open task before it scores and cuts** (2026-11-22, `mcp_server.tasks_query`,
+  `tests/test_tasks_query_views.py`): the open rows are never limited in SQL, only the closed ones (`CLOSED_READ`, 400 newest), so the
+  first rows are the most important of all; `total` counts every match of the whole query (closed matches beyond those read included)
+  and `cut` only rows dropped to fit `TOOL_BUDGET`. Putting a `LIMIT` back on the open read would rank only the newest again, silently.
+- **A view's words rely on no colon, semicolon, dash or quotation mark, and stay at most sixty words** (2026-11-22, `spoken.view_words`,
+  Rulings 10, 13, 15): a listener hears only commas and full stops, so a head ends in a full stop and names are a sentence of their own,
+  names with a day are joined by full stops (`_join`), and those marks inside a name or searched words are said as a comma (`_pauses`;
+  Review's card, `short` and `flat`, is unchanged). A new `v_…` sentence goes in `spoken.TEMPLATES`, where
+  `tests/test_spoken_views.py::test_every_view_word_passes_the_spoken_checks` and the forbidden-words test read it; a pick over
+  `MAX_LIST_SAY` sheds its set-aside clauses, then its why, never its "I took that as" lead, its span or its count.
+- **A line the command grammar does not read goes to Chat, so a browser script on a dev server can start a paid run** (2026-11-22): one
+  did, on a database copy ($0.086 at API prices, a `chat-turn` on sonnet) when it typed `push 488 2026-12-02`. A dev server started for a
+  check runs with `PATH=/usr/bin:/bin` in front so no `claude` program can be found, and a script types only lines it has checked with
+  `factotum.commands.parse` first, never into the Chat box or a conversation box.
 
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
