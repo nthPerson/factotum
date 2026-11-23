@@ -1179,7 +1179,7 @@ def _members(conn: sqlite3.Connection, cfg: dict, today: date, gk: str, P: Plan,
             out.append(dict(it or {}, **mine))
         else:
             t = (it or {}).get("task") or get_task(conn, int(m[2:])) or {}
-            out.append(dict(mine, name=t.get("name"), due=review_decide.day_words(t["due"]) if isinstance(t.get("due"), str) and t["due"] else None))
+            out.append(dict(mine, name=t.get("name"), due=review_decide.day_words(definitions.due_local(t["due"], cfg)) if isinstance(t.get("due"), str) and t["due"] else None))
     return out
 
 
@@ -1253,7 +1253,7 @@ def _line(conn: sqlite3.Connection, cfg: dict, key: str, P: Plan, trows, today: 
     applied = staged is None and P.states[key] == "decided"      # decided by an Apply of this pass (done_batch_id): nothing to take back
     return {"key": key, "kind": P.kinds.get(key) or _kind(key), "name": name, "why": why or "", "state": P.states[key],
             "staged": WORDS["applied"] if applied else staged["label"] if staged else None, "applied": applied,
-            "due": review_decide.day_words(due) if isinstance(due, str) and due else None}
+            "due": review_decide.day_words(definitions.due_local(due, cfg)) if isinstance(due, str) and due else None}
 
 
 def _tz(cfg: dict):

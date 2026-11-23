@@ -430,14 +430,14 @@ def run(conn: sqlite3.Connection, cfg: dict, today: date, **params) -> dict:
 
     # The order with nothing else to go on: open tasks by date (undated last), then closed ones, newest closed first.
     kept.sort(key=lambda x: -x[0].t["id"])
-    opened = sorted((x for x in kept if x[0].t["status"] == "open"), key=lambda x: (not x[0].t.get("due"), stamp(x[0].t, "due")))
+    opened = sorted((x for x in kept if x[0].t["status"] == "open"), key=lambda x: (not x[0].t.get("due"), definitions.due_sort(x[0].t, cfg)))
     closed = sorted((x for x in kept if x[0].t["status"] != "open"), key=lambda x: stamp(x[0].t, "completed_at") or stamp(x[0].t, "edited_at"), reverse=True)
     kept = opened + closed
     sort = p["sort"]
     if sort == "relevance":
         kept.sort(key=lambda x: -x[1]["score"])
     elif sort == "due":
-        kept.sort(key=lambda x: (not x[0].t.get("due"), stamp(x[0].t, "due")))
+        kept.sort(key=lambda x: (not x[0].t.get("due"), definitions.due_sort(x[0].t, cfg)))      # when it falls where the owner is (S6)
     else:
         key = {"created": "created_at", "closed": "completed_at", "changed": "edited_at"}[sort]
         kept.sort(key=lambda x: stamp(x[0].t, key), reverse=True)

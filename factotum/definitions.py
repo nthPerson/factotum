@@ -74,9 +74,11 @@ def due_at(due, cfg) -> datetime | None:
 
 def due_local(due, cfg):
     """A due as the owner reads it: a time with an offset rewritten as the owner's wall clock (`YYYY-MM-DDTHH:MM`, so
-    `dates.say_day` says the owner's day and time); anything else as it was. `cfg` may also be a zone."""
-    r = _due_at(due, _zone_of(cfg))
-    if r is None or r[1] is None or not isinstance(due, str) or not ("Z" in due or "+" in due[10:] or "-" in due[10:]):
+    `dates.say_day` says the owner's day and time); anything else, or anything with no zone to convert to, as it was.
+    `cfg` may also be a zone."""
+    zone = _zone_of(cfg)
+    r = _due_at(due, zone)
+    if zone is None or r is None or r[1] is None or not isinstance(due, str) or not ("Z" in due or "+" in due[10:] or "-" in due[10:]):
         return due
     return r[1].strftime("%Y-%m-%dT%H:%M")
 
@@ -187,7 +189,7 @@ def reason(t: dict, today: date, cfg: dict, top_pos: int | None) -> dict:
         fact = "overdue" if t.get("hard") else "slipped"
     else:
         fact = "due"
-    out = {"fact": fact, "fact_day": due, "why": None, "why_n": None, "why_ref": None, "why_day": None}
+    out = {"fact": fact, "fact_day": due_local(due, cfg), "why": None, "why_n": None, "why_ref": None, "why_day": None}
     rel = t.get("rel") or {}
     sc = C.get(cfg, "scoring", {}) or {}
     qw, sn = sc.get("quick_win", {}) or {}, sc.get("start_now", {}) or {}
@@ -255,7 +257,8 @@ def orders(cfg=None) -> dict[str, Callable[[dict], tuple]]:
     }
 
 
-# With no zone: a due with an offset sorts by its written clock. A caller with a config uses `orders(cfg)`.
+# With no zone: a due with an offset sorts by its written clock. Kept for the tests of dates and times with no offset; a
+# list the owner sees or hears is ordered with `orders(cfg)`, never with this table.
 ORDERS: dict[str, Callable[[dict], tuple]] = orders(None)
 
 

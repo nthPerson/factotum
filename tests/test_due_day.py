@@ -152,46 +152,131 @@ def test_a_task_that_frees_an_offset_due_is_needed_by_the_owners_day(conn, cfg):
     assert relations.annotate(conn, [{"id": step}])[0]["rel"]["needed_by"] == "2026-11-25"          # no config: as before
 
 
-# --- the source: no reader outside dates.py and definitions.py turns a task's due into a day by itself -------------
+# --- the source: no reader outside dates.py turns a task's due into a day by itself --------------------------------
 
-# The patterns: parse_date / days_until / date.fromisoformat / a [:10] slice applied to something named due (a row's
-# "due", `due`, `task_due`). Each allowed line is named with its reason; a new one must be added here on purpose.
-DUE_TO_DAY = re.compile(r"""(?:parse_date|days_until|fromisoformat)\([^)\n]{0,60}?(?:\b|_)due\b"""          # parse_date(t.get("due"))
-                        r"""|["']due["'][^\[\n]{0,24}\[\s*:\s*1[06]\s*\]"""                                  # str(t["due"])[:10]
-                        r"""|\bdue\)?\s*\[\s*:\s*1[06]\s*\]""")                                             # str(due)[:16]
+# What a due may not be given to, outside the definitions' own helpers: parse_date / days_until / fromisoformat (a day by
+# its written date), say_day / say_whose / day_words / when_words (said or labelled by its written date), a prompt's cut
+# `_q(…, n)`, a first-ten or first-sixteen slice (`[:10]`, `[0:16]`), `.split("T")[0]`, or a field named for a day
+# (`fact_day`, `why_day`, …) set to the raw due. "Something named due" is a row's "due", `due`, `task_due`.
+DUE = r"""(?:\b|_)due\b"""
+DUE_TO_DAY = re.compile(
+    r"""(?:parse_date|days_until|fromisoformat|say_day|say_whose|day_words|when_words|\b_q)\([^)\n]{0,60}?""" + DUE    # parse_date(t.get("due"))
+    + r"""|["']due["'][^\[\n]{0,24}\[\s*0?\s*:\s*1[06]\s*\]"""                                                    # str(t["due"])[:10]
+    + r"""|\bdue\)?\s*\[\s*0?\s*:\s*1[06]\s*\]"""                                                              # str(due)[0:16]
+    + r"""|""" + DUE + r"""["'\])]{0,3}[^\n]{0,20}\.split\(\s*["']T["']"""                                          # due.split("T")[0]
+    + r"""|_day["']?\s*[:=]\s*(?:\w+\.get\(\s*["']due["']\s*\)|\w+\[\s*["']due["']\s*\]|due\b)""")             # "fact_day": due
+# A call to the definitions' due helpers is taken out of the line before the patterns look, so a line that reads a due
+# through them AND by itself is still caught; a slice of `due_local`'s text is of the owner's clock already.
+THROUGH = re.compile(r"""(?:definitions|Df|D)\.due_(?:day|local|at|sort)\((?:[^()]|\([^()]*\))*\)""")
 ALLOWED = {
-    # (file, a fragment of the line): why it may read a due by itself. Nothing else outside dates.py and definitions.py.
+    # (file, a fragment of the line): why it may read a due by itself. Nothing else outside dates.py.
     ("review_decide.py", "datetime.fromisoformat(str(due))"): "checks that a staged due is a date or a datetime (a shape, not a day)",
     ("sync_file.py", 'f["due"] = str(f["due"])[:16]'): "cuts a due a recording proposes to minutes before it is stored (a write)",
     ("sync_file.py", 'datetime.fromisoformat(f["due"])'): "checks that a due a recording proposes is a datetime (a shape)",
+    ("review_decide.py", '"label": f"due {day_words(due)}"'): "labels the due a Review decision stages (the owner's own value)",
+    ("recommend.py", "when_words(due) if \"T\" in due else day_words(due)"): "words for a proposal's due (the planner's value, no offset)",
+    ("review_mcp.py", 'SAID["s_due_change"].format(day=dates.say_day(due, today))'): "says a proposal's due as written (the planner's value)",
 }
-THROUGH = "definitions.due_"            # a line that reads the due through the definitions (a slice of `due_local`'s text is
-                                        # of the owner's clock already) is not reading it by itself
+
+
+def reads_due_itself(line: str) -> bool:
+    """Whether a line of code turns a task's due into a day without the definitions."""
+    s = line.strip()
+    return not s.startswith("#") and bool(DUE_TO_DAY.search(THROUGH.sub("", s)))
 
 
 def test_no_reader_turns_a_due_into_a_day_by_itself():
     root = C.ROOT / "factotum"
     bad, used = [], set()
     for p in sorted(root.rglob("*.py")):
-        if p.name in ("dates.py", "definitions.py"):
+        if p.name == "dates.py":
             continue
         for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-            s = line.strip()
-            if s.startswith("#") or not DUE_TO_DAY.search(s) or THROUGH in s:
+            if not reads_due_itself(line):
                 continue
-            hit = [k for k in ALLOWED if p.name == k[0] and k[1] in s]
+            hit = [k for k in ALLOWED if p.name == k[0] and k[1] in line]
             if hit:
                 used.update(hit)
                 continue
-            bad.append(f"{p.relative_to(root)}:{n}: {s[:120]}")
+            bad.append(f"{p.relative_to(root)}:{n}: {line.strip()[:120]}")
     assert not bad, "\n".join(bad)
     assert used == set(ALLOWED), f"allowed but not found (remove them): {set(ALLOWED) - used}"
 
 
-def test_the_source_test_finds_what_it_is_meant_to():
-    for s in ('d = parse_date(t.get("due"))', 'x = str(t["due"])[:10]', 'days_until(task.get("due"), today)',
-              'date.fromisoformat(str(t["due"])[:10])', 'parse_date(r.get("task_due"))', 'b["due"][:10]'):
-        assert DUE_TO_DAY.search(s), s
-    for s in ('parse_date(task.get("snoozed_until"))', 'parse_date(t.get("created_at"))', 'definitions.due_day(t.get("due"), cfg)',
-              'str(r.get("fire_at") or "")[:10]'):
-        assert not DUE_TO_DAY.search(s), s
+@pytest.mark.parametrize("line", [
+    'd = parse_date(t.get("due"))', 'x = str(t["due"])[:10]', 'days_until(task.get("due"), today)', 'b["due"][:10]',
+    'date.fromisoformat(str(t["due"])[:10])', 'parse_date(r.get("task_due"))', 'x = str(due)[0:10]', 't["due"].split("T")[0]',
+    'due=review_decide.day_words(t["due"]) if t["due"] else None', '"due": review_decide.day_words(due) if due else None',
+    "due = f\"due {_q(n['due'], 20)}\"", 'day = dates.say_day(t.get("due"), today)', 'out = {"fact": fact, "fact_day": due, "why": None}',
+    'x = definitions.due_day(t["due"], cfg) or parse_date(t["due"])'])         # a right read beside a wrong one is still found
+def test_the_source_test_finds_a_due_read_by_itself(line):
+    assert reads_due_itself(line), line
+
+
+@pytest.mark.parametrize("line", [
+    'parse_date(task.get("snoozed_until"))', 'parse_date(t.get("created_at"))', 'definitions.due_day(t.get("due"), cfg)',
+    'str(r.get("fire_at") or "")[:10]', 'due=review_decide.day_words(definitions.due_local(t["due"], cfg))',
+    "due = f\"due {_q(definitions.due_local(n['due'], cfg), 20)}\"", 'say_day(f["snoozed_until"], today, time=False)',
+    "{flat(str(definitions.due_local(r['due'], cfg)))[:16]}", '"fact_day": definitions.due_local(due, cfg)',
+    '# parse_date(t.get("due")) in a comment'])
+def test_the_source_test_lets_a_read_through_the_definitions_pass(line):
+    assert not reads_due_itself(line), line
+
+
+# --- fix round 1: the Review list, the ripple prompt, a reason's date fact, Search's sort ------------------------
+
+def test_reviews_list_its_group_rows_and_the_spoken_card_name_one_day(conn, cfg):
+    """A due written in UTC for 11:59 pm on Tuesday the 24th (Los Angeles), Review's day Thursday the 19th: the list's
+    row ("Tue Nov 24"), a group member's row and the spoken card ("Tuesday at 11:59 PM") all name the owner's day."""
+    from test_review_groups import begin, first_on_group, group_of, mv, new, view
+    new(conn, 1, rec="of_aaa", due=CANVAS)
+    new(conn, 2, rec="of_aaa", due="2026-11-26")
+    new(conn, 3, due=CANVAS)
+    v = begin(conn, cfg)
+    rows_ = {r["key"]: r for r in v["list"]}
+    assert rows_["t:3"]["due"] == "Tue Nov 24"
+    member = next(m for m in group_of(v)["members"] if m["key"] == "t:1")
+    assert member["due"] == "Tue Nov 24"
+    if v["cursor_key"] != "t:3":
+        _, v = mv(conn, cfg, "goto", key="t:3", from_key=None)
+    say = v["current"]["spoken"]["say"]
+    assert "Tuesday at 11:59 PM" in say and "Wednesday" not in say, say
+    _, g = first_on_group(conn, cfg)
+    said = [m.get("spoken", {}).get("say", "") for m in g["current"]["item"]["members"] if m["key"] == "t:1"]
+    assert not said or ("Wednesday" not in said[0]), said
+
+
+def test_the_ripple_prompt_shows_a_neighbours_due_on_the_owners_clock(conn, cfg):
+    from stage4_helpers import link, mk
+    from factotum import batches, ripple
+    mk(conn, 1); mk(conn, 2, due=CANVAS, hard=1); link(conn, 2, 1, "waits_on")
+    batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", DAY24)
+    p = ripple.build_prompt(cfg, ripple.bundle(conn, cfg, [1], DAY24), DAY24, "09:30")
+    line = next(l for l in p.splitlines() if l.startswith("Task-2 |"))
+    assert 'due "2026-11-24T23:59" hard' in line and "2026-11-25" not in line, line
+
+
+def test_a_reasons_date_fact_is_the_owners_day_and_clock():
+    r = D.reason(row(due=CANVAS, hard=1), DAY24, LA, None)
+    assert r["fact"] == "due" and r["fact_day"] == "2026-11-24T23:59"
+    assert D.reason(row(due="2026-11-25"), DAY24, LA, None)["fact_day"] == "2026-11-25"        # a date alone as it is
+    assert D.reason(row(due=CANVAS), DAY24, None, None)["fact_day"] == CANVAS                  # no config: as written
+    assert D.due_local(CANVAS, None) == CANVAS and D.due_local(CANVAS, LA) == "2026-11-24T23:59"
+
+
+def test_searchs_due_sort_puts_one_days_two_shapes_in_instant_order(conn, cfg):
+    from factotum import search
+    base = dict(project="COMPE 510", status="open", hard=0, mentions=1, created_at="2026-10-01T08:00:00+00:00")
+    nine = upsert_task(conn, dict(base, name="Local nine", due="2026-11-24T21:00"))                       # 9 pm
+    eight = upsert_task(conn, dict(base, name="Offset eight thirty", due="2026-11-25T04:30:00+00:00"))    # 8:30 pm there
+    conn.commit()
+    for sort in ("due", "relevance"):
+        got = [r["id"] for r in search.run(conn, cfg, DAY24, sort=sort)["results"]]
+        assert got == [eight, nine], (sort, got)
+
+
+def test_the_filing_prompt_shows_the_filed_task_and_its_rows_on_the_owners_clock(conn, cfg):
+    from factotum import filing
+    p = filing.build_prompt(cfg, conn, {"id": 9, "name": "Filed", "created_at": "2026-11-01", "due": CANVAS},
+                            [{"id": 1, "project": None, "due": CANVAS, "name": "Other row"}])
+    assert "due 2026-11-24T23:59" in p and "| 2026-11-24T23:59 |" in p and "07:59" not in p

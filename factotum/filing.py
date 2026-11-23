@@ -44,7 +44,7 @@ def build_prompt(cfg: dict, conn, task: dict, rows_: list[dict]) -> str:
     lines = [f"Task-{r['id']} | {flat(r['project']) or '—'} | {flat(str(definitions.due_local(r['due'], cfg)))[:16] if r['due'] else 'undated'} | {flat(r['name'])[:90]}"
              for r in rows_ if r["id"] != task["id"]]
     vals = {"task_id": str(task["id"]), "made": flat(task.get("created_at"))[:10],
-            "due": f"due {flat(task['due'])}" if task.get("due") else "undated",
+            "due": f"due {flat(definitions.due_local(task['due'], cfg))}" if task.get("due") else "undated",     # the owner's clock (S6)
             "name": html.escape(flat(task.get("name"))), "taxonomy": taxonomy_text(cfg),
             "efforts": ", ".join(_efforts(cfg)), "rows": "\n".join(lines) or "(no other open tasks)"}
     return P.fill(PROMPT.read_text(encoding="utf-8"), vals)      # one pass: the name is filled first and may hold "{{rows}}"

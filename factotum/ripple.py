@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from . import batches
-from . import config as C
+from . import config as C, definitions
 from . import relations as R
 from .db import get_task, log_run, now_iso, rows
 from .planner import _same_suggestion
@@ -328,8 +328,8 @@ def _changed_text(c: dict) -> str:
     return "\n".join(lines)
 
 
-def _neighbour_text(n: dict) -> str:
-    due = f"due {_q(n['due'], 20)}{' hard' if n['hard'] else ''}" if n["due"] else "undated"
+def _neighbour_text(n: dict, cfg: dict | None = None) -> str:
+    due = f"due {_q(definitions.due_local(n['due'], cfg), 20)}{' hard' if n['hard'] else ''}" if n["due"] else "undated"   # the owner's clock (S6)
     waits = "waits on " + (", ".join(f"Task-{w}" for w in n["waits_on"]) or "no task")
     if n["waiting_on"]:
         waits += f"; on {_q(n['waiting_on'])}"
@@ -343,7 +343,7 @@ def build_prompt(cfg: dict, b: dict, today: date, clock: str = "") -> str:
     """`prompts/ripple.md` filled from a bundle; everything a task says goes in escaped."""
     fill = {"now": today.strftime("%A %Y-%m-%d") + (f" · it is {clock}" if clock else ""),
             "changed": "\n\n".join(_changed_text(c) for c in b["changed"]) or "(nothing)",
-            "neighbours": "\n\n".join(_neighbour_text(n) for n in b["neighbours"]) or "(none)",
+            "neighbours": "\n\n".join(_neighbour_text(n, cfg) for n in b["neighbours"]) or "(none)",
             "rewrite_cap": str(REWRITE_CAP)}
     # one pass, so a task's text that says "{{neighbours}}" is never filled in itself
     return re.sub(r"\{\{(\w+)\}\}", lambda m: fill.get(m.group(1), m.group(0)), PROMPT.read_text(encoding="utf-8"))
