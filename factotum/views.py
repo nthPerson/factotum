@@ -324,8 +324,20 @@ def _out(g: dict, nested: list[tuple[dict, bool]] | None = None) -> dict:
             "under": [x["id"] for x, u in nested if u], "pulled": dict(g.get("pulled") or {})}
 
 
-def _grouped(rows: list[dict], tab: str, today: date, cfg: dict) -> list[dict]:
-    """The tab's groups over `rows` (already filtered), each its members in its order, as {key, title, cls, rows}."""
+def _as_stored(key: Callable[[dict], tuple], stored: dict[int, tuple]) -> Callable[[dict], tuple]:
+    """`key` read with each row's score and Top rank as STORED (before the tray was laid over), every other field as
+    applied (Ruling 16): on the screen a staged effort, person, project or Pin never slides a row inside a group ordered by
+    score or by Top then score, so the next tap lands where the eye is; a staged date still moves it by group and is
+    placed by its new date. The named views (`run`) re-score as applied and order by that: do not make the two agree."""
+    def k(t: dict) -> tuple:
+        s = stored.get(t["id"])
+        return key(t if s is None else dict(t, score=s[0], top_rank=s[1]))
+    return k
+
+
+def _grouped(rows: list[dict], tab: str, today: date, cfg: dict, stored: dict[int, tuple]) -> list[dict]:
+    """The tab's groups over `rows` (already filtered), each its members in its order, as {key, title, cls, rows}.
+    Membership reads the rows as applied; the order reads `stored` scores and Top ranks (`_as_stored`)."""
     from . import definitions as Df
     classes = {t["id"]: Df.due_class(t, today, cfg) for t in rows}
     out = []
@@ -333,16 +345,17 @@ def _grouped(rows: list[dict], tab: str, today: date, cfg: dict) -> list[dict]:
         if spec["tab"] != tab:
             continue
         if spec["members"] == "recent":
-            members = sorted(rows, key=Df.orders(cfg)["added"])[:Df.RECENT_CAP]      # rows made together: due, then id
+            members = sorted(rows, key=_as_stored(Df.orders(cfg)["added"], stored))[:Df.RECENT_CAP]      # rows made together: due, then id
         else:
-            members = sorted((t for t in rows if _member(spec["members"], t, classes[t["id"]], today)), key=Df.group_order(spec["order"], cfg))
+            members = sorted((t for t in rows if _member(spec["members"], t, classes[t["id"]], today)),
+                             key=_as_stored(Df.group_order(spec["order"], cfg), stored))
         out.append({"key": spec["key"], "title": spec["title"], "cls": spec["cls"], "rows": members})
     return out
 
 
-def _today_groups(rows: list[dict], today: date, cfg: dict) -> list[dict]:
+def _today_groups(rows: list[dict], today: date, cfg: dict, stored: dict[int, tuple]) -> list[dict]:
     from . import definitions as Df
-    arranged = _arrange_today(_grouped(rows, "today", today, cfg), sorted(rows, key=Df.orders(cfg)["due"]))
+    arranged = _arrange_today(_grouped(rows, "today", today, cfg, stored), sorted(rows, key=Df.orders(cfg)["due"]))
     return [_out(g, g["nested"]) for g in arranged]
 
 
@@ -361,10 +374,13 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
      "top": [ids by top_rank], "ready": [ids of open rows that are ready_now], "open": int,
      "rows": {id: row} only with `keep_rows`},
     G = {"key", "title", "cls", "ids": drawn order, "under": ids drawn under the row above, "pulled": {"<id>": the id
-    of the firm-dated task it frees}}. Every open row is read once, annotated, laid over (`as_applied`), then scored
-    and given its `longterm_effective` (both after the overlay, so a staged date, Long-term or link moves its row);
-    rows the overlay closes leave. Today's groups leave out Later rows and are arranged (pulls, then nesting);
-    `later_only` is what Today would hold with Later rows kept, sorted. Reads only."""
+    of the firm-dated task it frees}}. Every open row is read once, annotated, scored as stored, laid over (`as_applied`),
+    then scored again and given its `longterm_effective` (both after the overlay, so a staged date, Long-term or link
+    moves its row: membership, nesting, the pulls and the date orders follow the tray); a group ordered by score or by
+    Top then score orders by the score and Top rank as STORED until Apply (Ruling 16, `_as_stored`); rows the overlay
+    closes leave. Today's groups leave out Later rows and are arranged (pulls, then nesting); `later_only` is what Today
+    would hold with Later rows kept, sorted. `top` is the Top list as applied (the rail shows a staged Pin at once).
+    Reads only."""
     from . import definitions as Df, lifecycle, relations
     if today is None:
         today = Df.today(cfg)
@@ -374,6 +390,7 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
     else:
         rev = None
     rows = relations.annotate(conn, _open_rows(conn), cfg)
+    stored = {t["id"]: (relations.score_one(t, today, cfg)[0], t.get("top_rank")) for t in rows}      # what the order reads
     rows = [t for t in as_applied(conn, rows, entries=entries) if t.get("status") == "open"]
     for t in rows:
         t["score"], t["priority"], t["score_reasons"] = relations.score_one(t, today, cfg)
@@ -381,10 +398,10 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
     ready = [t for t in rows if Df.ready_now(t)]
     out: dict = {"day": today.isoformat(), "rev": rev, "today": {"later_only": {}}, "timeline": {}}
     for lv, base in (("all", rows), ("ready", ready)):
-        shown = _today_groups([t for t in base if not Df.is_later(t, today)], today, cfg)
+        shown = _today_groups([t for t in base if not Df.is_later(t, today)], today, cfg, stored)
         out["today"][lv] = shown
-        out["today"]["later_only"][lv] = sorted(_ids_of(_today_groups(base, today, cfg)) - _ids_of(shown))
-        out["timeline"][lv] = [_out(g) for g in _grouped(base, "timeline", today, cfg)]
+        out["today"]["later_only"][lv] = sorted(_ids_of(_today_groups(base, today, cfg, stored)) - _ids_of(shown))
+        out["timeline"][lv] = [_out(g) for g in _grouped(base, "timeline", today, cfg, stored)]
     out["top"] = [t["id"] for t in sorted((t for t in rows if t.get("top_rank")), key=Df.orders(cfg)["top"])]
     out["ready"] = [t["id"] for t in ready]
     out["open"] = len(rows)

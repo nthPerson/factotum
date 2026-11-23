@@ -258,9 +258,10 @@ def test_two_tasks_that_wait_on_each_other_are_both_drawn(conn, cfg):
     assert week["ids"] == [a, b] and week["under"] == [b]
 
 
-def test_a_staged_change_rescores_its_row(conn, cfg):
-    """Planner's call 2: every open row is scored after the tray is laid over, so a staged change that moves a score
-    reorders a group ordered by score (here the backlog) before Apply."""
+def test_a_staged_change_rescores_its_row_but_keeps_its_place(conn, cfg):
+    """Ruling 16 (amends planner's call 2 for the screen): every open row is still scored after the tray is laid over (the
+    row's `score` is as applied), but a group ordered by score (here the backlog) orders by the score as stored until
+    Apply, so a staged "who" does not move the row under the next tap."""
     from factotum import relations
     a, b = mk(conn, "undated a"), mk(conn, "undated b")
     conn.commit()
@@ -271,8 +272,94 @@ def test_a_staged_change_rescores_its_row(conn, cfg):
     lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
     row = lists["rows"][b]
     assert row["counterpart"] == "Dana Lee" and row["score"] == relations.score_one(row, D, cfg)[0] != lists["rows"][a]["score"]
-    assert row["score"] > lists["rows"][a]["score"] and groups(lists)["timeline:backlog"]["ids"] == [b, a]       # owed: it rises
+    assert row["score"] > lists["rows"][a]["score"] and groups(lists)["timeline:backlog"]["ids"] == [a, b]       # owed, yet in place
     assert conn.execute("SELECT counterpart FROM tasks WHERE id = ?", (b,)).fetchone()[0] is None
+    # the named views re-score as applied: the voice's most important puts the owed one first (do not make them agree)
+    assert views.run(conn, cfg, "most_important", {}, today=D)["keys"][:2] == [f"t:{b}", f"t:{a}"]
+
+
+def _apply(conn, tid: int, key: str, fields: dict) -> None:
+    """What an Apply leaves: the field written, the tray row gone."""
+    conn.execute(f"UPDATE tasks SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), tid))
+    tray.write(conn, [{"del": key}], "page")
+    conn.commit()
+
+
+def test_a_staged_effort_does_not_reorder_due_today(conn, cfg):
+    """The page review's first measurement: three firm rows due today of a low-weight project, effort XS staged on the
+    third (a quick win, +5): the screen keeps [1, 2, 3]; the voice's view puts the third first; after Apply the screen does."""
+    ids = [mk(conn, f"due today {n}", project="FAMAIL", due=_iso(0), hard=1) for n in (1, 2, 3)]
+    conn.commit()
+    assert groups(views.screen_lists(conn, cfg, today=D))["today:today"]["ids"] == ids
+    c = ids[2]
+    tray.write(conn, [{"put": f"{c}:edit-effort", "entry": {"task_id": c, "op": "set", "fields": {"effort": "XS"}, "label": "effort"}}], "page")
+    conn.commit()
+    lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
+    assert lists["rows"][c]["effort"] == "XS" and lists["rows"][c]["score"] > lists["rows"][ids[0]]["score"]
+    assert groups(lists)["today:today"]["ids"] == ids and groups(lists)["timeline:today"]["ids"] == ids
+    assert views.run(conn, cfg, "most_important", {}, today=D)["keys"] == [f"t:{c}", f"t:{ids[0]}", f"t:{ids[1]}"]
+    assert views.run(conn, cfg, "due", {"window": {"key": "today", "start": D.isoformat(), "end": D.isoformat(), "starts_today": True}},
+                     today=D)["keys"] == [f"t:{i}" for i in ids]          # the due view orders by date: unchanged
+    _apply(conn, c, f"{c}:edit-effort", {"effort": "XS"})
+    assert groups(views.screen_lists(conn, cfg, today=D))["today:today"]["ids"] == [c, ids[0], ids[1]]
+
+
+def test_a_staged_pin_does_not_move_its_row_inside_overdue(conn, cfg):
+    """S2 reads the Top rank as stored: a staged Pin leaves the row where it is in Overdue (both tabs) until Apply, then it
+    is first; the voice's views and lists.top (the rail's order) take the staged Pin at once."""
+    ids = [mk(conn, f"firm overdue {n}", project="FAMAIL", due=_iso(-n), hard=1) for n in (3, 2, 1)]
+    conn.commit()
+    before = groups(views.screen_lists(conn, cfg, today=D))
+    assert before["today:overdue"]["ids"] == ids == before["timeline:overdue"]["ids"]          # all score 100: by date
+    c = ids[2]
+    tray.write(conn, [{"put": f"{c}:top", "entry": {"task_id": c, "op": "pin_top", "fields": {}, "label": "pin to top"}}], "page")
+    conn.commit()
+    lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
+    assert lists["rows"][c]["top_rank"] == 99 and lists["top"] == [c]
+    assert groups(lists)["today:overdue"]["ids"] == ids and groups(lists)["timeline:overdue"]["ids"] == ids
+    assert views.run(conn, cfg, "overdue", {}, today=D)["keys"][0] == f"t:{c}"
+    assert views.run(conn, cfg, "most_important", {}, today=D)["keys"][0] == f"t:{c}"
+    _apply(conn, c, f"{c}:top", {"top_rank": 1})
+    after = groups(views.screen_lists(conn, cfg, today=D))
+    assert after["today:overdue"]["ids"] == [c, ids[0], ids[1]] == after["timeline:overdue"]["ids"]
+    # a staged Unpin of a ranked row: still first until Apply
+    tray.write(conn, [{"put": f"{c}:top", "entry": {"task_id": c, "op": "unpin", "fields": {}, "label": "unpin"}}], "page")
+    conn.commit()
+    assert groups(views.screen_lists(conn, cfg, today=D))["today:overdue"]["ids"] == [c, ids[0], ids[1]]
+
+
+def test_a_row_moved_into_a_group_takes_its_place_by_its_stored_score_and_rank(conn, cfg):
+    """A staged date moves a row INTO Due today (membership follows the tray); inside the group it is placed by its stored
+    score and stored Top rank: an undated row (stored score low) goes after the firm rows due today, an undated row whose
+    stored rank is Top goes first."""
+    firm = [mk(conn, f"due today {n}", project="FAMAIL", due=_iso(0), hard=1) for n in (1, 2)]
+    plain, ranked = mk(conn, "undated, staged to today"), mk(conn, "undated Top, staged to today", top_rank=1)
+    conn.commit()
+    for tid in (plain, ranked):
+        tray.write(conn, [{"put": f"{tid}:due", "entry": {"task_id": tid, "op": "set", "fields": {"due": _iso(0), "hard": 1}, "label": "due"}}], "page")
+    conn.commit()
+    lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
+    assert groups(lists)["today:today"]["ids"] == [ranked, *firm, plain]
+    assert lists["rows"][plain]["score"] >= lists["rows"][firm[0]]["score"]          # as applied it scores with them
+    assert plain not in groups(lists)["timeline:backlog"]["ids"]
+
+
+def test_a_staged_project_moves_a_row_only_by_group(conn, cfg):
+    """A staged project: one of high weight raises the score as applied but the row keeps its place in the backlog; one
+    that never fades makes the row long-term after the overlay (planner's call 3), so it changes GROUP to Undated ·
+    long-term, placed there by date order (undated: by id)."""
+    a, b, c = mk(conn, "undated a", project="FAMAIL"), mk(conn, "undated b", project="FAMAIL"), mk(conn, "undated c", project="FAMAIL")
+    lt = mk(conn, "long-term already", longterm=1)
+    conn.commit()
+    assert groups(views.screen_lists(conn, cfg, today=D))["timeline:backlog"]["ids"] == [a, b, c]
+    tray.write(conn, [{"put": f"{c}:edit-project", "entry": {"task_id": c, "op": "set", "fields": {"project": "COMPE 510"}, "label": "project"}}], "page")
+    conn.commit()
+    lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
+    assert lists["rows"][c]["score"] > lists["rows"][a]["score"] and groups(lists)["timeline:backlog"]["ids"] == [a, b, c]
+    tray.write(conn, [{"put": f"{a}:edit-project", "entry": {"task_id": a, "op": "set", "fields": {"project": "BDA M.S."}, "label": "project"}}], "page")
+    conn.commit()
+    g = groups(views.screen_lists(conn, cfg, today=D))
+    assert g["timeline:backlog"]["ids"] == [b, c] and g["timeline:longterm"]["ids"] == [a, lt]
 
 
 def test_given_entries_are_laid_over_instead_of_the_tray(conn, cfg, owners_day):

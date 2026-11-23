@@ -79,8 +79,9 @@ def _parity(data, old, s2: bool, cfg=None) -> None:
     """Every group, `later_only`, `ready` and `top` against the old page: with S2 off every group but S1's in the old
     order; with it on, membership exact and the four urgent groups, less the arrangement's rows, in the switch's order."""
     score = {t["id"]: t["score"] for t in data["tasks"]}
+    rank = {t["id"]: t.get("top_rank") for t in data["tasks"]}                # Ruling 16: score and Top rank as stored
     key = definitions.orders(cfg)[definitions.URGENT_ORDER]                   # "by due" where the world's owner is
-    drawn = lambda i: dict(old["rows"][str(i)], id=i, score=score[i])          # noqa: E731
+    drawn = lambda i: dict(old["rows"][str(i)], id=i, score=score[i], top_rank=rank[i])          # noqa: E731
     lists = data["lists"]
     for lv in LVS:
         og, ng = _old_groups(old, lv), _new_groups(lists, lv)
@@ -135,8 +136,9 @@ def test_s2_orders_the_four_urgent_groups_top_then_score(world_client):
     data, old = _both(client)
     lists = data["lists"]
     score = {t["id"]: t["score"] for t in data["tasks"]}
+    rank = {t["id"]: t.get("top_rank") for t in data["tasks"]}                # Ruling 16: score and Top rank as stored
     key = definitions.ORDERS[definitions.URGENT_ORDER]
-    drawn = lambda i: dict(old["rows"][str(i)], id=i, score=score[i])          # noqa: E731
+    drawn = lambda i: dict(old["rows"][str(i)], id=i, score=score[i], top_rank=rank[i])          # noqa: E731
     for lv in LVS:
         og, ng = _old_groups(old, lv), _new_groups(lists, lv)
         for k in og:
@@ -152,7 +154,9 @@ def test_s2_orders_the_four_urgent_groups_top_then_score(world_client):
             rest = [i for i in ng[k]["ids"] if i not in arranged]
             assert rest == sorted(rest, key=lambda i: key(drawn(i))), (lv, k)
         assert ng["today:overdue"]["ids"][0] == w["firm_old_top"] and ng["timeline:overdue"]["ids"][0] == w["firm_old_top"]
-        assert ng["today:tomorrow"]["ids"][0] == w["staged_pin"]
+        # a staged Pin does not lift its row inside the group before Apply (Ruling 16); the rail's order takes it at once
+        tomorrow = ng["today:tomorrow"]["ids"]
+        assert w["staged_pin"] in tomorrow and tomorrow[0] != w["staged_pin"] and w["staged_pin"] in lists["top"]
     assert definitions.URGENT_ORDER == "important"
 
 
