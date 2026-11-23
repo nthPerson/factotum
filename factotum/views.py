@@ -992,6 +992,59 @@ def _links(t: dict) -> set:
     return {(l.get("kind"), l.get("dir"), l.get("other")) for l in (t.get("rel") or {}).get("links") or []}
 
 
+COMPARED = STILL_FIELDS + ("link",)          # what `changed_since(..., compared_only=True)` names, applied or staged
+
+
+def changed_since(conn: sqlite3.Connection, rows: list[dict], *, since: str | None = None, since_rev: int | None = None,
+                  skip: dict | None = None, compared_only: bool = False, tray_entries=None) -> tuple[dict[int, list[str]], dict[int, dict]]:
+    """`still`'s reading of "changed since", for `rows` (task rows read now and annotated, `relations.annotate`):
+    ({id: the fields changed since, in the order first changed}, {id: the row as it is now with the whole tray laid
+    over}). `still` and a session walk's snapshot (`walk.snapshot`) both read it here.
+
+    APPLIED (only with `since`): the fields of batches applied strictly after `since`, not undone, in the order written.
+    STAGED: the tray rows written after the list (revision above `since_rev`, else `updated_at` after `since`; neither:
+    none) laid over the row as the list saw it and as it is now; every field of STILL_FIELDS that differs, then "link".
+
+    `skip` leaves out a walk's own doing (the session's record, `walk.snapshot`): {"rows": {(tray key, revision)} a row
+    staged by it that is still in the tray at that revision counts as the list's own, laid over "then" as if it were there
+    before; "applied": {(task id, batch id, field)} a field that very batch wrote on that task as its own}. An own change
+    is matched by task, field AND batch, so a later batch that changes the same field again (someone else undoing the
+    list's Pin) is a change. `compared_only` keeps the APPLIED half to COMPARED (STILL_FIELDS and "link"), as the STAGED
+    half always is, so a Review Keep's `last_reviewed_at` or a completion's date alone is no change. `tray_entries`: the
+    tray's (key, entry, meta) rows when the caller read them already. Reads only: one statement for the changes (with
+    `since`), plus the tray's read unless given."""
+    want = [r["id"] for r in rows]
+    changed: dict[int, list[str]] = {i: [] for i in want}
+    skip = skip or {}
+    own_rows = skip.get("rows") or set()
+    own_applied = skip.get("applied") or set()
+    if since is not None and want:
+        mark = _stamp_key(since)
+        qs = ",".join("?" * len(want))
+        for t, f, b, at in conn.execute(f"SELECT c.task_id, c.field, c.batch_id, b.applied_at FROM changes c JOIN batches b ON b.id = c.batch_id "
+                                        f"WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN ({qs}) ORDER BY c.id", want):
+            if _stamp_key(at) > mark and f not in changed[t] and (t, b, f) not in own_applied and (not compared_only or f in COMPARED):
+                changed[t].append(f)
+    tr = tray.read(conn)["entries"] if tray_entries is None else list(tray_entries)
+    if since_rev is not None:
+        before = lambda m: int(m.get("rev") or 0) <= since_rev          # noqa: E731
+    elif since is not None:
+        before = lambda m: _stamp_key(m.get("updated_at")) <= _stamp_key(since)          # noqa: E731
+    else:
+        before = lambda m: True          # noqa: E731
+    mine = lambda k, m: (str(k), m.get("rev")) in own_rows          # noqa: E731
+    then = {t["id"]: t for t in as_applied(conn, rows, entries=[(k, e) for k, e, m in tr if before(m) or mine(k, m)])}
+    now = {t["id"]: t for t in as_applied(conn, rows, entries=[(k, e) for k, e, _ in tr])}
+    for i, t in now.items():
+        was = then[i]
+        for f in STILL_FIELDS:
+            if not _is(was.get(f), t.get(f)) and f not in changed[i]:
+                changed[i].append(f)
+        if _links(was) != _links(t) and "link" not in changed[i]:
+            changed[i].append("link")
+    return changed, now
+
+
 def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | None = None,
           since_rev: int | None = None) -> dict[int, dict]:
     """Each task of a list made earlier, as it is now with the tray laid over, as every view reads it:
@@ -1018,33 +1071,13 @@ def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | N
     rows = relations.annotate(conn, [dict(r) for r in conn.execute(f"SELECT * FROM tasks WHERE id IN ({qs}) ORDER BY id", want)], cfg)
     for r in conn.execute(f"SELECT src, dst FROM relations WHERE kind = 'same_as' AND removed_at IS NULL AND src IN ({qs}) ORDER BY id", want):
         out[r[0]]["merged_into"] = r[1]
-    if since is not None:
-        mark = _stamp_key(since)
-        for r in conn.execute(f"SELECT c.task_id, c.field, b.applied_at FROM changes c JOIN batches b ON b.id = c.batch_id "
-                              f"WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN ({qs}) ORDER BY c.id", want):
-            if _stamp_key(r[2]) > mark and r[1] not in out[r[0]]["changed"]:
-                out[r[0]]["changed"].append(r[1])
     tr = tray.read(conn)["entries"]
-    if since_rev is not None:
-        before = lambda m: int(m.get("rev") or 0) <= since_rev          # noqa: E731
-    elif since is not None:
-        before = lambda m: _stamp_key(m.get("updated_at")) <= _stamp_key(since)          # noqa: E731
-    else:
-        before = lambda m: True          # noqa: E731
-    then = {t["id"]: t for t in as_applied(conn, rows, entries=[(k, e) for k, e, m in tr if before(m)])}
-    now = {t["id"]: t for t in as_applied(conn, rows, entries=[(k, e) for k, e, _ in tr])}
+    changed, now = changed_since(conn, rows, since=since, since_rev=since_rev, tray_entries=tr)
     for k, e, _ in tr:
         if isinstance(e, dict) and e.get("op") == "merge" and type(e.get("task_id")) is int and e["task_id"] in out:
             into = _fields(e).get("into")
             if type(into) is int:
                 out[e["task_id"]]["merged_into"] = into
     for i, t in now.items():
-        o = out[i]
-        o.update(status=t.get("status"), name=t.get("name"))
-        was = then[i]
-        for f in STILL_FIELDS:
-            if not _is(was.get(f), t.get(f)) and f not in o["changed"]:
-                o["changed"].append(f)
-        if _links(was) != _links(t) and "link" not in o["changed"]:
-            o["changed"].append("link")
+        out[i].update(status=t.get("status"), name=t.get("name"), changed=changed[i])
     return out

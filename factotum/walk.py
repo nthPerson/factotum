@@ -100,15 +100,15 @@ class Kind:
                                               #   option does, and every option goes to `stage` alike
     first_in_front: bool = False              # a new walk's first key comes in front whatever its state (a session's list
                                               #   and one: the task heard first is the focus); False: the first undecided
-    own: Callable[[sqlite3.Connection, dict], dict] | None = None   # a kind that keeps a record of its own doing (`OWN`,
-                                              #   for `snapshot`'s `changed`): {task field: the JSON value a tray entry it staged
-                                              #   writes, or None for the Apply's own}; None (Review): no record
+    own: Callable[[sqlite3.Connection, dict], dict] | None = None   # a kind that keeps a record of its own doing (the
+                                              #   column `own_json`, for `snapshot`'s `changed`): {task field: the JSON value a
+                                              #   tray entry it staged writes, or None for the Apply's own}; None (Review): no
+                                              #   record, and its `own_json` stays NULL
 
 
 KINDS: dict[str, Kind] = {}
-OWN = "_own"                                  # the key of `drivers_json` under which a kind with `own` keeps its own doing:
-                                              #   {item key: {"rows": {tray key: [tray rev, {field: JSON value or None}]},
-                                              #   "applied": [[batch id, [fields]]]}}; never a driver's name
+# A walk's record of its own doing lives in its own column, `walks.own_json` (never in `drivers_json`, which holds drivers
+# only): {item key: {"rows": {tray key: [tray rev, {field: JSON value or None}]}, "applied": [[batch id, [fields]]]}}.
 
 
 def register(kind: Kind) -> Kind:
@@ -738,8 +738,8 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: 
     item = group or key
     front = P.state == "item" and P.cursor == item
     out, judged = k.stage(conn, cfg, today, P, key, option, args, from_chat=from_chat, origin=origin, device=device)
-    if k.own is not None:                                # the rows this walk just staged on the item: its own doing
-        w.set(drivers_json=_own_staged(conn, k, r, key, out))
+    if k.own is not None:                                # the rows this walk just staged on the item: its own doing, saved in
+        w.set(own_json=_own_staged(conn, k, r, key, out))   # the same UPDATE as the move (not a change of front: no cursor_rev)
     P2 = read(conn, cfg, today, dict(r, **w.upd), source=source)[1]
     w.P = P2
     advanced = False
@@ -852,7 +852,11 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
     imported `factotum.kinds`, a newer build's row) is passed over with the same line (`UnknownKind`) and never counted.
     Never ROLLBACK or COMMIT: the caller's transaction and its savepoints stay as they were. A hook must never commit or
     roll back either: the next statement would open a new transaction, this walk's `RELEASE` would raise "no such
-    savepoint" and the walks after it would not be told (so would the caller's own `RELEASE`, after its batch committed)."""
+    savepoint" and the walks after it would not be told (so would the caller's own `RELEASE`, after its batch committed).
+
+    A walk of a kind that keeps a record of its own doing (`Kind.own`: a session's) has its `own_json` brought up to date
+    (`_own_applied`), also when it has ENDED while its session still has a live walk (`_tell_ended`), since a session's
+    walks leave out one another's own doing; Review's own call (no such kind) reads no ended walk."""
     begin_write(conn)
     if kinds is None:
         walks = rows(conn, "SELECT * FROM walks WHERE ended_at IS NULL ORDER BY id")
@@ -879,20 +883,23 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
             print(f"factotum: walk {r['id']} not told of batch {batch_id}: {type(e).__name__}", file=sys.stderr)
             continue
         conn.execute(f"RELEASE {sp}")
+    _tell_ended(conn, kinds, batch_id)
 
 
 def _own_of(row: dict) -> dict:
-    """A walk's record of its own doing (`OWN` in `drivers_json`), {} for none or unreadable."""
-    own = drivers(row).get(OWN)
+    """A walk's record of its own doing (`own_json`), {} for none or unreadable."""
+    try:
+        own = json.loads(row.get("own_json") or "{}")
+    except (TypeError, ValueError):
+        return {}
     return own if isinstance(own, dict) else {}
 
 
 def _own_staged(conn: sqlite3.Connection, k: Kind, row: dict, key: str, out: dict) -> str:
-    """`drivers_json` with the item's own record brought up to date after `decide` staged on it: the rows it removed
-    leave the record, the rows it put (read back from the tray: their revision, and the task fields each writes, the
-    kind's `own`) join it."""
-    d = drivers(row)
-    own = d.get(OWN) if isinstance(d.get(OWN), dict) else {}
+    """`own_json` with the item's own record brought up to date after `decide` staged on it: the rows it removed leave
+    the record, the rows it put (read back from the tray: their revision, and the task fields each writes, the kind's
+    `own`) join it."""
+    own = _own_of(row)
     rec = own.get(key) if isinstance(own.get(key), dict) else {}
     rows_ = dict(rec.get("rows") or {})
     for tk in out.get("removed") or []:
@@ -903,21 +910,21 @@ def _own_staged(conn: sqlite3.Connection, k: Kind, row: dict, key: str, out: dic
             e, m = now[str(tk)]
             rows_[str(tk)] = [m.get("rev"), dict(k.own(conn, e))]
     own[key] = {"rows": rows_, "applied": list(rec.get("applied") or [])}
-    d[OWN] = own
-    return json.dumps(d)
+    return json.dumps(own)
 
 
-def _own_applied(conn: sqlite3.Connection, r: dict, batch_id: int) -> None:
+def _own_applied(conn: sqlite3.Connection, r: dict, batch_id: int) -> str | None:
     """After an Apply: each own row no longer in the tray at its revision leaves the record; a field of one that is gone
     which this batch changed on the item's task, to the value the row writes (or to any value where the value is the
     Apply's own), is recorded as this walk's own ([batch, fields]), so neither the Apply nor anything later reads it as
     changed by someone else. A row someone replaced while it was staged is not this walk's: seen as another revision
     while it is still in the tray, or after the Apply by the value written (a Done replaced by a Drop wrote "dropped").
     The tray keeps no history, so a field the Apply sets to the very value the walk's row would have set, from a row
-    someone else put in its place, counts as the walk's own."""
+    someone else put in its place, counts as the walk's own. The new `own_json`, or None when nothing changed (the
+    caller writes it: reads only)."""
     own = _own_of(r)
     if not own:
-        return
+        return None
     left = {str(tk): m.get("rev") for tk, _, m in tray.read(conn)["entries"]}
     chg = {(t, f): new for t, f, new in conn.execute("SELECT task_id, field, new FROM changes WHERE batch_id = ? ORDER BY id", (batch_id,))}
     dirty = False
@@ -935,16 +942,14 @@ def _own_applied(conn: sqlite3.Connection, r: dict, batch_id: int) -> None:
                 took |= {f for f, want in (v[1] or {}).items() if (tid, f) in chg and (want is None or chg[(tid, f)] == want)}
         if took:
             rec.setdefault("applied", []).append([batch_id, sorted(took)])
-    if dirty:
-        d = drivers(r)
-        d[OWN] = own
-        conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), r["id"]))
+    return json.dumps(own) if dirty else None
 
 
 def _tell(conn: sqlite3.Connection, r: dict, k: Kind, decided, batch_id: int | None, cfg: dict | None, today: date | None) -> None:
-    """One live walk told of an Apply (after_apply's body for one walk)."""
-    if k.own is not None and batch_id is not None:
-        _own_applied(conn, r, batch_id)
+    """One live walk told of an Apply (after_apply's body for one walk). Its own record (`own_json`) is written in the
+    walk's one UPDATE of this follow-up: beside `rev + 1` when an item got the batch, alone otherwise (a record, not a
+    move: neither `rev` nor `cursor_rev` rises for it), and before a close."""
+    own = _own_applied(conn, r, batch_id) if k.own is not None and batch_id is not None else None
     keys = sorted(x for x in (decided or ()) if isinstance(x, str))
     changed = False
     if keys and batch_id is not None:
@@ -955,10 +960,46 @@ def _tell(conn: sqlite3.Connection, r: dict, k: Kind, decided, batch_id: int | N
     if cfg is not None and today is not None and (not k.day_bound or r["day"] == today.isoformat()):
         _, P = read(conn, cfg, today, r)
         if k.ends_after_apply(P):
+            if own is not None:
+                conn.execute("UPDATE walks SET own_json = ? WHERE id = ?", (own, r["id"]))
             _close(conn, r["id"], "applied")
             return
-    if changed:
+    if changed and own is not None:
+        conn.execute("UPDATE walks SET own_json = ?, rev = rev + 1 WHERE id = ?", (own, r["id"]))
+    elif changed:
         conn.execute("UPDATE walks SET rev = rev + 1 WHERE id = ?", (r["id"],))
+    elif own is not None:
+        conn.execute("UPDATE walks SET own_json = ? WHERE id = ?", (own, r["id"]))
+
+
+def _tell_ended(conn: sqlite3.Connection, kinds: tuple[str, ...] | None, batch_id: int | None) -> None:
+    """The own record of an ENDED walk of a kind that keeps one (`Kind.own`), of a session that still has a live walk,
+    brought up to date after an Apply (`_own_applied`): the session's walks leave out one another's own doing
+    (`snapshot`), so a Pin made through a `one` the owner has since left must read as his own in his list after the Apply
+    too. Only the record is written (no item, no rev, no end). Each in a savepoint of its own; a failure is passed over
+    with one stderr line naming the exception's type. A call whose kinds keep no record (Review's own) reads nothing."""
+    names = [n for n in (KINDS if kinds is None else kinds) if KINDS.get(n) is not None and KINDS[n].own is not None]
+    if not names or batch_id is None:
+        return
+    qs = ",".join("?" * len(names))
+    ended = rows(conn, f"SELECT * FROM walks WHERE ended_at IS NOT NULL AND own_json IS NOT NULL AND kind IN ({qs}) AND session_id IN"
+                       f" (SELECT session_id FROM walks WHERE ended_at IS NULL AND session_id IS NOT NULL AND kind IN ({qs})) ORDER BY id",
+                 (*names, *names))
+    for r in ended:
+        sp = f"walk_after_apply_{int(r['id'])}"
+        conn.execute(f"SAVEPOINT {sp}")
+        try:
+            own = _own_applied(conn, r, batch_id)
+            if own is not None:
+                conn.execute("UPDATE walks SET own_json = ? WHERE id = ?", (own, r["id"]))
+        except Exception as e:
+            if not conn.in_transaction:
+                raise
+            conn.execute(f"ROLLBACK TO {sp}")
+            conn.execute(f"RELEASE {sp}")
+            print(f"factotum: walk {r['id']} not told of batch {batch_id}: {type(e).__name__}", file=sys.stderr)
+            continue
+        conn.execute(f"RELEASE {sp}")
 
 
 def seen(conn: sqlite3.Connection, walk_id: int, driver: str, *, said: dict | None = None, kind: str | None = None) -> None:
@@ -1059,42 +1100,50 @@ def _task_id(key: str) -> int | None:
     return int(k[2:]) if k.startswith("t:") and k[2:].isdigit() and not k[2:].startswith("0") and len(k) <= 18 else None
 
 
-def _changed(conn: sqlite3.Connection, cfg: dict, r: dict, ids: list[int], view) -> set[int]:
-    """The tasks among `ids` changed since the walk began by anything that is not this walk's own doing (`OWN`), read as
-    `views.still` reads a list made earlier, with the walk's own rows and batches left out. APPLIED: a field a batch applied
-    after `started_at` and not undone, unless this walk recorded that batch and field on the item as its own. STAGED: a
-    tray row written after the stored view's `tray_rev` (else after `started_at`) that changes a compared field once laid
-    over (`views.STILL_FIELDS`, links), unless it is the walk's own row at the revision it staged it (one someone replaced
-    is theirs). So a row staged elsewhere reads as changed at once, as on every list since stage 0 (Ruling 8). Reads only;
-    a fixed number of statements whatever the number of ids or Applies."""
+def _session_own(conn: sqlite3.Connection, r: dict) -> dict:
+    """What `views.changed_since` leaves out as the session's own doing (Ruling 6 of stage 2): the union of the own
+    records (`own_json`) of EVERY walk of the walk's session, live or ended, in one statement (a walk with no session:
+    its own record alone, no statement): {"rows": {(tray key, revision)}, "applied": {(task id, batch id, field)}}. So a Pin
+    the owner made through a tap-focused `one` is his own in his working list too."""
+    if r.get("session_id") is None:
+        recs = [_own_of(r)]
+    else:
+        recs = [_own_of({"own_json": x}) for (x,) in conn.execute("SELECT own_json FROM walks WHERE session_id = ? AND own_json IS NOT NULL",
+                                                                 (r["session_id"],))]
+    out_rows: set = set()
+    out_applied: set = set()
+    for own in recs:
+        for item, rec in own.items():
+            if not isinstance(rec, dict):
+                continue
+            for tk, v in (rec.get("rows") or {}).items():
+                if isinstance(v, list) and v:
+                    out_rows.add((str(tk), v[0]))
+            tid = _task_id(item)
+            for entry in rec.get("applied") or []:
+                if isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], list):
+                    out_applied |= {(tid, entry[0], f) for f in entry[1]}
+    return {"rows": out_rows, "applied": out_applied}
+
+
+def _changed(conn: sqlite3.Connection, cfg: dict, r: dict, ids: list[int], view, tray_entries) -> set[int]:
+    """The tasks among `ids` changed since the walk began by anything that is not the session's own doing
+    (`_session_own`), read by `views.changed_since`, as `views.still` reads a list made earlier: APPLIED, a field of
+    STILL_FIELDS or a link a batch applied after `started_at` and not undone, unless one of the session's walks recorded
+    that batch and that field on that task as its own; STAGED, a tray row written after the stored view's `tray_rev` (else
+    after `started_at`) that changes a compared field once laid over, unless it is a row one of the session's walks staged,
+    at the revision it staged it (one someone replaced is theirs). So a row staged elsewhere reads as changed at once, as
+    on every list since stage 0 (Ruling 8). Reads only; a fixed number of statements whatever the number of ids or
+    Applies."""
     if not ids:
         return set()
     from . import relations
-    own = _own_of(r)
-    mine_rows = {str(tk): v[0] for rec in own.values() if isinstance(rec, dict) for tk, v in (rec.get("rows") or {}).items()}
-    mine_applied = {(_task_id(item), int(b), f) for item, rec in own.items() if isinstance(rec, dict)
-                    for b, fs in (rec.get("applied") or []) for f in fs}
-    mark = views._stamp_key(r["started_at"])
     want = json.dumps(sorted(set(ids)))
-    out: set[int] = set()
-    for t, f, b, at in conn.execute("SELECT c.task_id, c.field, c.batch_id, b.applied_at FROM changes c JOIN batches b ON b.id = c.batch_id"
-                                    " WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN (SELECT value FROM json_each(?))",
-                                    (want,)):
-        if views._stamp_key(at) > mark and (t, b, f) not in mine_applied:
-            out.add(t)
     since_rev = view.get("tray_rev") if isinstance(view, dict) and type(view.get("tray_rev")) is int else None
-    tr = tray.read(conn)["entries"]
-    before = (lambda m: int(m.get("rev") or 0) <= since_rev) if since_rev is not None else \
-        (lambda m: views._stamp_key(m.get("updated_at")) <= mark)
-    mine = lambda k, m: k in mine_rows and mine_rows[k] == m.get("rev")          # noqa: E731
     rows_ = relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", (want,)), cfg)
-    then = {t["id"]: t for t in views.as_applied(conn, rows_, entries=[(k, e) for k, e, m in tr if before(m) or mine(str(k), m)])}
-    now = {t["id"]: t for t in views.as_applied(conn, rows_, entries=[(k, e) for k, e, _ in tr])}
-    for i, t in now.items():
-        was = then.get(i, {})
-        if any(not views._is(was.get(f), t.get(f)) for f in views.STILL_FIELDS) or views._links(was) != views._links(t):
-            out.add(i)
-    return out
+    ch, _ = views.changed_since(conn, rows_, since=r["started_at"], since_rev=since_rev, skip=_session_own(conn, r),
+                                compared_only=True, tray_entries=tray_entries)
+    return {i for i, fs in ch.items() if fs}
 
 
 def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> dict:
@@ -1104,7 +1153,7 @@ def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> 
     order and `n` their 1-based place in it: an item is never removed from such a walk, so `n` never changes (a closed
     task keeps its place and its number). `state` and `cursor_key` as the plan draws them while the walk lives; once it
     has ended, `state` as stored and no cursor (as `front` answers "none"). `changed` (`_changed`): the task changed since
-    the walk began by anything that is not this walk's own doing. NoWalk for no such walk; ValueError for a shared walk
+    the walk began by anything that is not the session's own doing (any of its walks', Ruling 6). NoWalk for no such walk; ValueError for a shared walk
     (Review's has its own View). Reads only, so it works on `PRAGMA query_only = ON`."""
     r = row(conn, walk_id)
     k = kind_of(r)
@@ -1112,12 +1161,13 @@ def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> 
         raise ValueError(f"a {k.name} walk has no snapshot: it is read through its own view")
     stored = items(conn, r["id"])
     source = k.source(conn, cfg, today, r)
-    P = plan(k, r, stored, source, tray.read(conn)["entries"], today, cfg=cfg)
+    tr = tray.read(conn)["entries"]
+    P = plan(k, r, stored, source, tr, today, cfg=cfg)
     try:
         view = json.loads(r["view_json"]) if r["view_json"] else None
     except ValueError:
         view = None
-    changed = _changed(conn, cfg, r, [t for t in (_task_id(it["key"]) for it in stored) if t is not None], view)
+    changed = _changed(conn, cfg, r, [t for t in (_task_id(it["key"]) for it in stored) if t is not None], view, tr)
     out_items = []
     for n, it in enumerate(sorted(stored, key=lambda x: (float(x["pos"]), x["key"])), start=1):
         tid = _task_id(it["key"])

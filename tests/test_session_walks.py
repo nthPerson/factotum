@@ -705,7 +705,8 @@ def test_reading_a_list_costs_the_same_for_3_60_and_500_items(conn, cfg, what):
     assert counts[3] == (1 if what == "source" else SNAPSHOT_STATEMENTS), counts
 
 
-SNAPSHOT_STATEMENTS = 14            # measured: the row, its items, the source, the tray, the changes, the tasks with their links
+SNAPSHOT_STATEMENTS = 13            # measured: the row, its items, the source, the tray (read once since Task 5's commit A, was
+                                    # twice), the session's own records (one statement, Ruling 6), the changes, the tasks with their links
 
 
 def test_a_snapshot_costs_the_same_after_many_applies_of_its_own(conn, cfg):
@@ -814,16 +815,16 @@ def test_the_own_record_lives_on_the_walk_row_and_follows_take_backs(conn, cfg):
     tasks(conn, 2)
     wid = begin(conn, cfg, "list", ["t:1", "t:2"])
     decide(conn, cfg, wid, "t:1", "done")
-    own = walk.drivers(walk.row(conn, wid))[walk.OWN]
+    own = json.loads(walk.row(conn, wid)["own_json"])
     assert list(own) == ["t:1"] and list(own["t:1"]["rows"]) == ["1"] and own["t:1"]["applied"] == []
     assert own["t:1"]["rows"]["1"][0] == tray.rev(conn) and "status" in own["t:1"]["rows"]["1"][1]
     decide(conn, cfg, wid, "t:1", "undecide")
-    assert walk.drivers(walk.row(conn, wid))[walk.OWN]["t:1"]["rows"] == {}
+    assert json.loads(walk.row(conn, wid)["own_json"])["t:1"]["rows"] == {}
     review_pass.begin_or_resume(conn, cfg, TODAY, by="page · Desk")                    # Review's walk keeps no record
     conn.commit()
     RD.stage(conn, cfg, "t:2", "keep", {}, TODAY, origin="page")
     conn.commit()
-    assert walk.OWN not in walk.drivers(review_pass.live(conn))
+    assert review_pass.live(conn)["own_json"] is None
 
 
 def test_a_task_this_walk_closed_and_someone_reopened_waits_again(conn, cfg):
@@ -924,7 +925,7 @@ def test_an_own_row_someone_replaced_is_theirs_from_the_next_apply_on(conn, cfg)
     res = tray.apply(conn, cfg, TODAY, keys=["3"], cause={"applied_by": "page"})        # an Apply that does not take it ...
     walk.after_apply(conn, {"t:3"}, res["batch_id"], kinds=S.KINDS)
     conn.commit()
-    assert "2:top" not in walk.drivers(walk.row(conn, wid))[walk.OWN]["t:2"]["rows"]   # ... still drops it from the record
+    assert "2:top" not in json.loads(walk.row(conn, wid)["own_json"])["t:2"]["rows"]   # ... still drops it from the record
     apply_all(conn, cfg)
     _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
     assert _changed(conn, cfg, wid)["t:2"] is True
@@ -939,3 +940,164 @@ def test_a_long_note_with_a_decision_is_the_lists_own_too(conn, cfg):
     _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
     assert "x" * 301 in get_task(conn, 1)["context"]
     assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False}
+
+
+# --- Task 5, commit A: the own record in its own column, the session's union, `changed_since` shared with `still` ----------
+
+def test_the_own_record_is_its_own_column_and_drivers_hold_drivers_only(conn, cfg):
+    """Item 1: `own_json` holds the record, `drivers_json` no reserved key; `seen` on a session walk keeps the record (N08)."""
+    tasks(conn, 3)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2", "t:3"], view={"tray_rev": tray.rev(conn)})
+    decide(conn, cfg, wid, "t:2", "pin")
+    walk.seen(conn, wid, "aloud", said={"t:1": {}})
+    conn.commit()
+    r = walk.row(conn, wid)
+    assert set(walk.drivers(r)) == {"aloud"} and "_own" not in (r["drivers_json"] or "")
+    assert list(json.loads(r["own_json"])) == ["t:2"]
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    walk.seen(conn, wid, "page")
+    conn.commit()
+    assert json.loads(walk.row(conn, wid)["own_json"])["t:2"]["applied"]              # the Apply recorded, and seen kept it
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False, "t:3": False}
+
+
+def test_writing_the_own_record_alone_never_moves_the_focus_token(conn, cfg):
+    """Item 1: a decide that moves nothing writes the record with its save (rev + 1, no cursor_rev), and an Apply that
+    only brings the record up to date writes neither rev nor cursor_rev."""
+    tasks(conn, 3)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2", "t:3"])
+    r0 = walk.row(conn, wid)
+    decide(conn, cfg, wid, "t:2", "pin")                                              # the cursor stays on t:1
+    r1 = walk.row(conn, wid)
+    assert r1["own_json"] and r1["cursor_rev"] == r0["cursor_rev"] and r1["cursor_key"] == "t:1"
+    apply_all(conn, cfg)                                                              # a Pin decides nothing: no item gets the batch
+    r2 = walk.row(conn, wid)
+    assert r2["own_json"] != r1["own_json"] and json.loads(r2["own_json"])["t:2"]["rows"] == {}
+    assert (r2["rev"], r2["cursor_rev"]) == (r1["rev"], r1["cursor_rev"])
+
+
+def test_a_review_keep_applied_on_a_list_task_is_no_change(conn, cfg):
+    """Item 2: the APPLIED half compares STILL_FIELDS and links only, as the STAGED half does; `views.still` still names
+    every field (its answer is unchanged)."""
+    from factotum import views
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"], view={"tray_rev": tray.rev(conn)})
+    RD.stage(conn, cfg, "t:2", "keep", {}, TODAY, origin="page")
+    conn.commit()
+    assert _changed(conn, cfg, wid)["t:2"] is False
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert get_task(conn, 2)["last_reviewed_at"]
+    assert "last_reviewed_at" in views.still(conn, cfg, [2], since=START)[2]["changed"]
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False}
+    batches.apply(conn, [{"op": "set", "task_id": 2, "fields": {"project": "Research"}}], "ui", TODAY)   # a compared field: a change
+    _stamp_last_batch(conn, "2026-11-19T10:00:00+00:00")
+    assert _changed(conn, cfg, wid)["t:2"] is True
+
+
+def _one(conn, cfg, tid, sid=7):
+    return begin(conn, cfg, "one", [f"t:{tid}"], sid=sid)
+
+
+def test_the_sessions_walks_leave_out_one_anothers_own_doing(conn, cfg):
+    """Item 3 (Ruling 6): a Pin made through the session's `one` is his own in his working list, staged and applied,
+    also once that `one` has ended; the same Pin staged from the page, or by another session's walk, is a change."""
+    tasks(conn, 4)
+    lst = begin(conn, cfg, "list", ["t:1", "t:2", "t:3", "t:4"], view={"tray_rev": tray.rev(conn)})
+    one = _one(conn, cfg, 2)
+    decide(conn, cfg, one, "t:2", "pin")
+    assert _changed(conn, cfg, lst)["t:2"] is False                                   # staged through the session's one
+    _one(conn, cfg, 3)                                                                 # the owner taps elsewhere: that one ends
+    assert walk.row(conn, one)["end_why"] == "replaced"
+    other = begin(conn, cfg, "one", ["t:4"], sid=8)                                     # another session's walk
+    decide(conn, cfg, other, "t:4", "longterm")
+    put(conn, "1:top", {"task_id": 1, "op": "pin_top", "fields": {}, "label": "pinned"}, None)   # the page, someone else
+    assert _changed(conn, cfg, lst) == {"t:1": True, "t:2": False, "t:3": False, "t:4": True}
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert get_task(conn, 2)["top_rank"] and get_task(conn, 4)["longterm"] == 1
+    assert json.loads(walk.row(conn, one)["own_json"])["t:2"]["applied"]              # the ended one's record told of the Apply
+    assert _changed(conn, cfg, lst) == {"t:1": True, "t:2": False, "t:3": False, "t:4": True}
+
+
+def test_an_own_change_is_matched_by_its_batch_too(conn, cfg):
+    """Item 5 (N05): someone else changing again a field the list changed and applied is a change."""
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    decide(conn, cfg, wid, "t:2", "pin")
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert _changed(conn, cfg, wid)["t:2"] is False
+    batches.apply(conn, [{"op": "unpin", "task_id": 2}], "ui", TODAY)
+    _stamp_last_batch(conn, "2026-11-19T10:00:00+00:00")
+    assert _changed(conn, cfg, wid)["t:2"] is True
+
+
+def test_with_no_own_doing_the_snapshot_and_still_agree(conn, cfg):
+    """Item 4: one reading of "changed since". On generated tasks with applied changes (some undone, one before the list)
+    and staged rows of every field, the snapshot's `changed` is exactly the tasks `views.still` names a compared field of."""
+    import random
+    from factotum import views
+    rnd = random.Random(5)
+    n = 60
+    tasks(conn, n)
+    wid = begin(conn, cfg, "list", [f"t:{i}" for i in range(1, n + 1)], view={"tray_rev": tray.rev(conn)})
+    sets = [{"name": "Renamed"}, {"due": "2026-11-30"}, {"due": None}, {"hard": 1, "due": "2026-11-28"}, {"snoozed_until": "2026-11-25"},
+            {"waiting_on": "Someone"}, {"counterpart": "Somebody"}, {"project": "Research"}, {"effort": "S"}, {"context": "Words"},
+            {"why_now": "Because"}]
+    ops = [{"op": "done"}, {"op": "drop"}, {"op": "pin_top"}, {"op": "longterm"}, {"op": "reopen"}]
+    for i in rnd.sample(range(1, n + 1), 24):
+        ch = dict(rnd.choice(sets + ops), task_id=i)
+        if "op" not in ch:
+            ch = {"op": "set", "task_id": i, "fields": {k: v for k, v in ch.items() if k != "task_id"}}
+        res = batches.apply(conn, [ch], "ui", TODAY)
+        _stamp_last_batch(conn, rnd.choice(["2026-11-19T07:00:00+00:00", "2026-11-19T09:00:00+00:00"]))
+        if rnd.random() < 0.2 and res.get("batch_id"):
+            batches.undo(conn, res["batch_id"])
+            conn.commit()
+    RD.stage(conn, cfg, "t:3", "keep", {}, TODAY, origin="page")                    # a Keep: last_reviewed_at only
+    conn.commit()
+    staged = rnd.sample(range(1, n + 1), 26)
+    for j, i in enumerate(staged):
+        kind = j % 9
+        if kind == 0:
+            put(conn, f"{i}:due", {"task_id": i, "op": "set", "fields": {"due": "2026-12-02"}, "label": "due"}, None)
+        elif kind == 1:
+            put(conn, f"{i}:edit-name", {"task_id": i, "op": "set", "fields": {"name": "Staged name"}, "label": "renamed"}, None)
+        elif kind == 2:
+            put(conn, str(i), {"task_id": i, "op": "done", "fields": {}, "label": "done"}, f"t:{i}")
+        elif kind == 3:
+            put(conn, str(i), {"task_id": i, "op": "drop", "fields": {}, "label": "dropped"}, f"t:{i}")
+        elif kind == 4:
+            put(conn, f"{i}:top", {"task_id": i, "op": "pin_top", "fields": {}, "label": "pinned"}, None)
+        elif kind == 5:
+            put(conn, f"{i}:lt", {"task_id": i, "op": "longterm", "fields": {}, "label": "long-term"}, None)
+        elif kind == 6:
+            other = i % n + 1
+            put(conn, f"rel:{i}:waits_on:{other}", {"task_id": i, "op": "link", "fields": {"kind": "waits_on", "other": other}, "label": "waits"}, None)
+        elif kind == 7:
+            put(conn, str(i), {"task_id": i, "op": "set", "fields": {"snoozed_until": "2026-11-27"}, "label": "later"}, f"t:{i}")
+        else:
+            put(conn, f"{i}:edit-context", {"task_id": i, "op": "set", "fields": {"context": "Staged words"}, "label": "text"}, None)
+    view = json.loads(walk.row(conn, wid)["view_json"])
+    still = views.still(conn, cfg, list(range(1, n + 1)), since=START, since_rev=view["tray_rev"])
+    want = {i for i, v in still.items() if set(v["changed"]) & set(views.COMPARED)}
+    got = {int(k[2:]) for k, v in _changed(conn, cfg, wid).items() if v}
+    assert got == want and 15 < len(got) < n
+    assert any(set(v["changed"]) - set(views.COMPARED) for v in still.values())    # fields outside COMPARED were written too
+
+
+def test_a_snapshot_costs_the_same_whatever_the_sessions_walks_hold(conn, cfg):
+    """Item 3's cost: the session's records are one statement, whatever the number of its walks and their Applies."""
+    tasks(conn, 6)
+    wid = begin(conn, cfg, "list", [f"t:{i}" for i in range(1, 7)], view={"tray_rev": 0})
+    base = _count(conn, lambda: walk.snapshot(conn, cfg, TODAY, wid))
+    for i in range(1, 6):
+        o = _one(conn, cfg, i)
+        decide(conn, cfg, o, f"t:{i}", "longterm")
+        apply_all(conn, cfg)
+        _stamp_last_batch(conn, f"2026-11-19T1{i}:00:00+00:00")
+    assert len(walk.of_session(conn, 7)) == 6
+    assert not any(_changed(conn, cfg, wid).values())
+    assert _count(conn, lambda: walk.snapshot(conn, cfg, TODAY, wid)) == base == SNAPSHOT_STATEMENTS

@@ -14,9 +14,10 @@ batch) needs a decision again and is not. `closed` when its task does not exist 
 closed it: a close outside the tray (a recording, a sweep, a direct batch, anything before the list existed); it keeps
 its place and its number. Else `passed` or `waiting` from its own row.
 
-Each walk keeps a record of its own doing (`walk.OWN`, through the kinds' `own` hook: the task fields a staged row
-writes), so `walk.snapshot`'s `changed` never reports the owner's own pin, Long-term or decision made here as "changed
-since".
+Each walk keeps a record of its own doing (the column `walks.own_json`, through the kinds' `own` hook: the task fields a
+staged row writes), and `walk.snapshot`'s `changed` leaves out the own doing of every walk of the session, live or ended
+(Ruling 6), so it never reports the owner's own pin, Long-term or decision made in this list or through a `one` of the
+same session as "changed since".
 
 Only Review reviews (Owner, D15): a decision here goes through `review_decide` with `reviews=False` (a Later sets only
 `snoozed_until`, no evidence is judged, Keep and Review's answers are refused) and never moves the cursor (the focus
