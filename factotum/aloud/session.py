@@ -24,9 +24,10 @@ import sqlite3
 import sys
 from datetime import date, datetime, timezone
 
-from .. import config as C, review_mcp, review_pass, speech
+from .. import config as C, review_mcp, review_pass, speech, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect, now_iso, rows
+from . import focus
 
 STALE_S = 1800
 PAGE_WHY = ("stopped", "left", "closed")                 # what a page may say when it stops (idle and the rest are the server's)
@@ -62,7 +63,7 @@ class NotLive(Exception):
 
 class Dropped(Exception):
     """A turn the owner has gone past (`guard`): `why` is old, newer, pressed, moved or ended; `late` when the turn came back
-    after turns.SAY_LATE_S (its guard)."""
+    after turns.SAY_LATE_S (its guard); `unheard` (Assist mode, `need_heard`) when the focus's line was not heard yet."""
 
     def __init__(self, why: str):
         super().__init__(f"Review aloud turn dropped: {why}")
@@ -107,10 +108,21 @@ def live(conn: sqlite3.Connection) -> dict | None:
     return {"id": row["id"], "device": row["device"], "started_at": row["started_at"]}
 
 
-def _end(conn: sqlite3.Connection, session_id: int, why: str) -> bool:
+def _end(conn: sqlite3.Connection, session_id: int, why: str, *, walks_open=None) -> bool:
+    """End the open row `session_id` with `why` inside the caller's write; True when it was open. When the row's
+    `walks_open` is 1 (Assist mode made walks), its walks end `session_ended` in the same transaction (`focus.end_walks`);
+    a row with `walks_open` 0 calls no function of `walk`. `walks_open`: the value from a row the caller read inside this
+    write (start's), so a Review-only end runs exactly today's statements; None reads it."""
     cur = conn.execute(f"UPDATE aloud_sessions SET ended_at = ?, end_why = ?, {CLAUDE_COLS} WHERE id = ? AND ended_at IS NULL",
                        (now_iso(), why, session_id))
-    return cur.rowcount == 1
+    ended = cur.rowcount == 1
+    if ended:
+        if walks_open is None:
+            r = conn.execute("SELECT walks_open FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+            walks_open = r[0] if r else 0
+        if walks_open:
+            focus.end_walks(conn, session_id)
+    return ended
 
 
 def start(conn: sqlite3.Connection, device: str | None, *, mode: str | None = None,
@@ -130,9 +142,9 @@ def start(conn: sqlite3.Connection, device: str | None, *, mode: str | None = No
     old = _open_row(conn)
     if old is not None:
         if _stale(old):
-            _end(conn, old["id"], "idle")
+            _end(conn, old["id"], "idle", walks_open=old.get("walks_open"))
         else:
-            _end(conn, old["id"], "taken_over")
+            _end(conn, old["id"], "taken_over", walks_open=old.get("walks_open"))
             took = {"id": old["id"], "device": old["device"]}
     conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))      # no question of the new session names an old token
     p = review_pass.live(conn)
@@ -222,12 +234,17 @@ def read_out(conn: sqlite3.Connection, today: date, session_id: int, key: str, e
 
 
 def end_live(conn: sqlite3.Connection, why: str) -> int:
-    """End the open session, stale or not (the service starting again: `restart`). The number of rows ended, 0 or 1."""
+    """End the open session, stale or not (the service starting again: `restart`). The number of rows ended, 0 or 1. Then
+    the start-up orphans: every session that has ended (this one or one before, a process that died between) and still
+    has `walks_open` 1 gets its walks ended `session_ended` (`focus.end_walks`), in this transaction; one statement finds
+    them, and with none (always, for Review-only sessions) no function of `walk` is called."""
     if why not in ENDS:
         raise ValueError(f"unknown end {str(why)[:20]!r}")
     begin_write(conn)
     n = conn.execute(f"UPDATE aloud_sessions SET ended_at = ?, end_why = ?, {CLAUDE_COLS} WHERE ended_at IS NULL", (now_iso(), why)).rowcount
     conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
+    for (sid,) in conn.execute("SELECT id FROM aloud_sessions WHERE walks_open = 1 AND ended_at IS NOT NULL ORDER BY id").fetchall():
+        focus.end_walks(conn, sid)
     return n
 
 
@@ -273,7 +290,8 @@ def front_of(conn: sqlite3.Connection) -> str:
     return n["state"] or "none"
 
 
-def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str | None, *, seen_front=None) -> None:
+def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str | None, *, seen_front=None,
+          token: str | None = None, need_heard: bool = False) -> None:
     """Inside a review tool's write (right after its BEGIN IMMEDIATE, on its writer): raise Dropped unless this turn may
     still act. `ended` when the session is not live; `newer` when a later turn was opened; `pressed` when a decision or
     move route counted a press since the turn opened (`presses` is what `open_turn` answered); `moved` when `front` is
@@ -281,17 +299,44 @@ def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front:
     `seen_front` is given (a callable of no arguments answering the front as the View would draw it now, in `front_of`'s
     format), it is called once and the turn is dropped only when that differs too. `seen_front` is never called when the
     stored front agrees, when `front` is None or after an earlier check dropped the turn, and what it raises propagates
-    (the caller's write rolls back). Reads only: never begins, commits or rolls back."""
+    (the caller's write rolls back). Reads only: never begins, commits or rolls back.
+
+    `token` None is Review mode: the guard above, word for word, and `need_heard` adds nothing (Review's read-out rule is
+    `review_pass.said_by`, the review tools' own check). `token` given is Assist mode (`focus.token`, the focus the turn
+    named): `ended`, `newer` and `pressed` as above, in that order (a tap that moves the focus is a press too: `pressed`
+    wins); then `moved` when the session is not in Assist mode, its current walk (`walk_id`, read now, inside this write)
+    is missing or has ended (whatever its revision says), or that walk's token is not `token`, or `front` is given and
+    the walk's cursor is not `front`: first the stored cursor (`walk.front`), then, when that differs and `seen_front` is
+    given, the cursor as the plan draws it (`seen_front()`, e.g. `walk.front_seen`); then `unheard` when `need_heard` and
+    the session's `focus_heard` is not `token` (W2: a spoken change waits until the focus's line was heard)."""
+    if token is None:
+        r = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
+        if not r or r[0]["ended_at"] or _stale(r[0]):
+            raise Dropped("ended")
+        if r[0]["turn_seq"] != seq:
+            raise Dropped("newer")
+        if r[0]["presses"] != presses:
+            raise Dropped("pressed")
+        if front is not None and front_of(w) != front:
+            if seen_front is None or seen_front() != front:
+                raise Dropped("moved")
+        return
     r = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
     if not r or r[0]["ended_at"] or _stale(r[0]):
         raise Dropped("ended")
-    if r[0]["turn_seq"] != seq:
+    s = r[0]
+    if s["turn_seq"] != seq:
         raise Dropped("newer")
-    if r[0]["presses"] != presses:
+    if s["presses"] != presses:
         raise Dropped("pressed")
-    if front is not None and front_of(w) != front:
+    wr = rows(w, "SELECT id, cursor_rev, ended_at FROM walks WHERE id = ?", (s["walk_id"],)) if s["walk_id"] is not None else []
+    if s["mode"] != "assist" or not wr or wr[0]["ended_at"] or focus.token(wr[0]) != token:
+        raise Dropped("moved")
+    if front is not None and walk.front(w, wr[0]["id"]) != front:
         if seen_front is None or seen_front() != front:
             raise Dropped("moved")
+    if need_heard and s["focus_heard"] != token:
+        raise Dropped("unheard")
 
 
 def pressed(conn: sqlite3.Connection) -> None:
@@ -415,11 +460,16 @@ def close_turn(w: sqlite3.Connection, session_id: int, seq: int, *, how: str, wh
 # MCP child it starts is a process of its own with its own connections. So the open turn is on this row: the child learns
 # the session once and reads the rest from here at every write (`assistant_guard`); no value of a turn is passed to it.
 
-def open_claude(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str) -> None:
-    """A Claude turn opens: inside a write the caller began and guarded. `claude_seq`, `claude_presses` and `claude_front` are
-    set and `claude_asked` is cleared (whatever the last reply asked is over). No commit."""
-    w.execute("UPDATE aloud_sessions SET claude_seq = ?, claude_presses = ?, claude_front = ?, claude_asked = NULL WHERE id = ? AND ended_at IS NULL",
-              (seq, presses, front, session_id))
+def open_claude(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front: str, *, focus: str | None = None) -> None:
+    """A Claude turn opens: inside a write the caller began and guarded. `claude_seq`, `claude_presses`, `claude_front` and
+    `claude_focus` are set and `claude_asked` is cleared (whatever the last reply asked is over). `focus`: the focus token
+    the turn is about in Assist mode (`assistant_guard` then holds every write of the turn to it); None (Review mode)
+    writes NULL, so a turn never carries an earlier turn's focus. ValueError for a focus that is not a non-empty string.
+    No commit."""
+    if focus is not None and not (isinstance(focus, str) and focus):
+        raise ValueError("a focus token is a non-empty string")
+    w.execute("UPDATE aloud_sessions SET claude_seq = ?, claude_presses = ?, claude_front = ?, claude_focus = ?, claude_asked = NULL "
+              "WHERE id = ? AND ended_at IS NULL", (seq, presses, front, focus, session_id))
 
 
 def claude_turn(conn: sqlite3.Connection, session_id: int) -> dict | None:
@@ -431,11 +481,13 @@ def claude_turn(conn: sqlite3.Connection, session_id: int) -> dict | None:
 
 
 def close_claude(w: sqlite3.Connection, session_id: int, seq: int) -> None:
-    """The Claude turn `seq` ends: the three columns are cleared only while it is still the open one. Begins its own write;
-    the caller commits."""
+    """The Claude turn `seq` ends: its columns (`claude_seq`, `claude_presses`, `claude_front`, and the per-turn
+    `claude_focus` and `claude_viewed`) are cleared only while it is still the open one; a closed turn holds no focus, so
+    no later turn's write can pass on it. `claude_asked` and `claude_nonce` stay (they outlive a turn). Begins its own
+    write; the caller commits."""
     begin_write(w)
-    w.execute("UPDATE aloud_sessions SET claude_seq = NULL, claude_presses = NULL, claude_front = NULL "
-              "WHERE id = ? AND claude_seq = ?", (session_id, seq))
+    w.execute("UPDATE aloud_sessions SET claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_focus = NULL, "
+              "claude_viewed = NULL WHERE id = ? AND claude_seq = ?", (session_id, seq))
 
 
 _ANY = object()
@@ -464,19 +516,28 @@ def set_nonce_for(db: str, session_id: int, nonce: str, *, expect=_ANY) -> bool:
             w.close()
 
 
-def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None, nonce: str | None = None) -> None:
+def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool, seen_front=None, nonce: str | None = None,
+                    need_heard: bool = False) -> None:
     """`guard` for the open Claude turn, inside a write another module began: Dropped("stale") when `nonce` (the MCP child's,
     read once at its start) is not the row's `claude_nonce` (the newest process the assistant started: Ruling 28, so a child of
     an older process writes nothing even if a kill missed it) or either is missing or empty, Dropped("closed") when no Claude turn is open, else `guard` with
     that turn's seq, presses and (when `front_bound`) front, then Dropped("asking") when a question was stored for this very
-    turn (a tool asked the owner: nothing more is staged or moved in it; Ruling 17). Reads only."""
-    r = w.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    turn (a tool asked the owner: nothing more is staged or moved in it; Ruling 17). Reads only.
+
+    The turn's focus (`claude_focus`, set by `open_claude(focus=…)` in Assist mode) is passed to `guard` as its `token`,
+    with `need_heard`: a turn whose focus moved (a tap, or the model itself bringing another task into focus in this turn:
+    W11) writes nothing. With no `claude_focus` (Review mode) the guard is today's and `need_heard` adds nothing."""
+    r = w.execute("SELECT claude_nonce, claude_focus FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
     if r is None or not r[0] or not nonce or r[0] != nonce:      # M2: a missing or empty nonce on either side is refused
         raise Dropped("stale")
     t = claude_turn(w, session_id)
     if t is None:
         raise Dropped("closed")
-    guard(w, session_id, t["seq"], t["presses"], t["front"] if front_bound else None, seen_front=seen_front)
+    if r[1]:
+        guard(w, session_id, t["seq"], t["presses"], t["front"] if front_bound else None, seen_front=seen_front, token=r[1],
+              need_heard=need_heard)
+    else:
+        guard(w, session_id, t["seq"], t["presses"], t["front"] if front_bound else None, seen_front=seen_front)
     if _asked_this_turn(w, session_id, t["seq"]):
         raise Dropped("asking")                       # Ruling 17: once this turn asked the owner, it writes nothing more
 

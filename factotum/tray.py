@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import sys
 from datetime import date
 
 from . import batches
@@ -375,6 +376,31 @@ def _after_apply(conn: sqlite3.Connection, cfg: dict, today: date, decided: set[
     except Exception:
         conn.execute("ROLLBACK TO after_apply")
     conn.execute("RELEASE after_apply")
+    _after_apply_sessions(conn, cfg, today, decided, batch_id)
+
+
+def _after_apply_sessions(conn: sqlite3.Connection, cfg: dict, today: date, decided: set[str], batch_id) -> None:
+    """The session walks learn what the batch applied (the assistant, stage 2): after Review's block, and only when some
+    aloud session has `walks_open` 1 (one read of the sessions table; for a Review-only database nothing of `walk` is
+    called), every live `list` and `one` walk is told (`focus.after_apply`: `walk.after_apply` with `session_walks.KINDS`,
+    which passes a failing walk over with one stderr line; through `focus`, which imports `factotum.kinds`, so the kinds are
+    registered in whatever process applies) in a savepoint of its own, never inside Review's, so a failure here never
+    undoes what Review's follow-up wrote and never fails the Apply."""
+    try:
+        if conn.execute("SELECT 1 FROM aloud_sessions WHERE walks_open = 1 LIMIT 1").fetchone() is None:
+            return
+    except sqlite3.Error:                              # a table without the column (a database before stage 2): nothing to tell
+        return
+    from .aloud import focus                         # lazy, as review_pass: it imports this module (through the walk)
+    conn.execute("SAVEPOINT after_apply_sessions")
+    try:
+        focus.after_apply(conn, decided, batch_id, cfg=cfg, today=today)
+    except Exception as e:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO after_apply_sessions")
+        print(f"factotum: the session walks not told of batch {batch_id}: {type(e).__name__}", file=sys.stderr)
+    if conn.in_transaction:
+        conn.execute("RELEASE after_apply_sessions")
 
 
 def apply(conn: sqlite3.Connection, cfg: dict, today: date, *, keys: list[str] | None = None, seen_rev: int | None = None,
