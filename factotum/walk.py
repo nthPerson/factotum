@@ -100,9 +100,15 @@ class Kind:
                                               #   option does, and every option goes to `stage` alike
     first_in_front: bool = False              # a new walk's first key comes in front whatever its state (a session's list
                                               #   and one: the task heard first is the focus); False: the first undecided
+    own: Callable[[sqlite3.Connection, dict], dict] | None = None   # a kind that keeps a record of its own doing (`OWN`,
+                                              #   for `snapshot`'s `changed`): {task field: the JSON value a tray entry it staged
+                                              #   writes, or None for the Apply's own}; None (Review): no record
 
 
 KINDS: dict[str, Kind] = {}
+OWN = "_own"                                  # the key of `drivers_json` under which a kind with `own` keeps its own doing:
+                                              #   {item key: {"rows": {tray key: [tray rev, {field: JSON value or None}]},
+                                              #   "applied": [[batch id, [fields]]]}}; never a driver's name
 
 
 def register(kind: Kind) -> Kind:
@@ -732,6 +738,8 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: 
     item = group or key
     front = P.state == "item" and P.cursor == item
     out, judged = k.stage(conn, cfg, today, P, key, option, args, from_chat=from_chat, origin=origin, device=device)
+    if k.own is not None:                                # the rows this walk just staged on the item: its own doing
+        w.set(drivers_json=_own_staged(conn, k, r, key, out))
     P2 = read(conn, cfg, today, dict(r, **w.upd), source=source)[1]
     w.P = P2
     advanced = False
@@ -873,8 +881,70 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
         conn.execute(f"RELEASE {sp}")
 
 
+def _own_of(row: dict) -> dict:
+    """A walk's record of its own doing (`OWN` in `drivers_json`), {} for none or unreadable."""
+    own = drivers(row).get(OWN)
+    return own if isinstance(own, dict) else {}
+
+
+def _own_staged(conn: sqlite3.Connection, k: Kind, row: dict, key: str, out: dict) -> str:
+    """`drivers_json` with the item's own record brought up to date after `decide` staged on it: the rows it removed
+    leave the record, the rows it put (read back from the tray: their revision, and the task fields each writes, the
+    kind's `own`) join it."""
+    d = drivers(row)
+    own = d.get(OWN) if isinstance(d.get(OWN), dict) else {}
+    rec = own.get(key) if isinstance(own.get(key), dict) else {}
+    rows_ = dict(rec.get("rows") or {})
+    for tk in out.get("removed") or []:
+        rows_.pop(str(tk), None)
+    now = {str(tk): (e, m) for tk, e, m in tray.read(conn)["entries"]}
+    for tk in out.get("keys") or []:
+        if str(tk) in now:
+            e, m = now[str(tk)]
+            rows_[str(tk)] = [m.get("rev"), dict(k.own(conn, e))]
+    own[key] = {"rows": rows_, "applied": list(rec.get("applied") or [])}
+    d[OWN] = own
+    return json.dumps(d)
+
+
+def _own_applied(conn: sqlite3.Connection, r: dict, batch_id: int) -> None:
+    """After an Apply: each own row no longer in the tray at its revision leaves the record; a field of one that is gone
+    which this batch changed on the item's task, to the value the row writes (or to any value where the value is the
+    Apply's own), is recorded as this walk's own ([batch, fields]), so neither the Apply nor anything later reads it as
+    changed by someone else. A row someone replaced while it was staged is not this walk's: seen as another revision
+    while it is still in the tray, or after the Apply by the value written (a Done replaced by a Drop wrote "dropped").
+    The tray keeps no history, so a field the Apply sets to the very value the walk's row would have set, from a row
+    someone else put in its place, counts as the walk's own."""
+    own = _own_of(r)
+    if not own:
+        return
+    left = {str(tk): m.get("rev") for tk, _, m in tray.read(conn)["entries"]}
+    chg = {(t, f): new for t, f, new in conn.execute("SELECT task_id, field, new FROM changes WHERE batch_id = ? ORDER BY id", (batch_id,))}
+    dirty = False
+    for item, rec in own.items():
+        if not isinstance(rec, dict):
+            continue
+        tid = _task_id(item)
+        took: set[str] = set()
+        for tk, v in list((rec.get("rows") or {}).items()):
+            if left.get(tk) == v[0]:
+                continue                                 # still staged as this walk left it
+            del rec["rows"][tk]
+            dirty = True
+            if tk not in left:
+                took |= {f for f, want in (v[1] or {}).items() if (tid, f) in chg and (want is None or chg[(tid, f)] == want)}
+        if took:
+            rec.setdefault("applied", []).append([batch_id, sorted(took)])
+    if dirty:
+        d = drivers(r)
+        d[OWN] = own
+        conn.execute("UPDATE walks SET drivers_json = ? WHERE id = ?", (json.dumps(d), r["id"]))
+
+
 def _tell(conn: sqlite3.Connection, r: dict, k: Kind, decided, batch_id: int | None, cfg: dict | None, today: date | None) -> None:
     """One live walk told of an Apply (after_apply's body for one walk)."""
+    if k.own is not None and batch_id is not None:
+        _own_applied(conn, r, batch_id)
     keys = sorted(x for x in (decided or ()) if isinstance(x, str))
     changed = False
     if keys and batch_id is not None:
@@ -989,16 +1059,53 @@ def _task_id(key: str) -> int | None:
     return int(k[2:]) if k.startswith("t:") and k[2:].isdigit() and not k[2:].startswith("0") and len(k) <= 18 else None
 
 
+def _changed(conn: sqlite3.Connection, cfg: dict, r: dict, ids: list[int], view) -> set[int]:
+    """The tasks among `ids` changed since the walk began by anything that is not this walk's own doing (`OWN`), read as
+    `views.still` reads a list made earlier, with the walk's own rows and batches left out. APPLIED: a field a batch applied
+    after `started_at` and not undone, unless this walk recorded that batch and field on the item as its own. STAGED: a
+    tray row written after the stored view's `tray_rev` (else after `started_at`) that changes a compared field once laid
+    over (`views.STILL_FIELDS`, links), unless it is the walk's own row at the revision it staged it (one someone replaced
+    is theirs). So a row staged elsewhere reads as changed at once, as on every list since stage 0 (Ruling 8). Reads only;
+    a fixed number of statements whatever the number of ids or Applies."""
+    if not ids:
+        return set()
+    from . import relations
+    own = _own_of(r)
+    mine_rows = {str(tk): v[0] for rec in own.values() if isinstance(rec, dict) for tk, v in (rec.get("rows") or {}).items()}
+    mine_applied = {(_task_id(item), int(b), f) for item, rec in own.items() if isinstance(rec, dict)
+                    for b, fs in (rec.get("applied") or []) for f in fs}
+    mark = views._stamp_key(r["started_at"])
+    want = json.dumps(sorted(set(ids)))
+    out: set[int] = set()
+    for t, f, b, at in conn.execute("SELECT c.task_id, c.field, c.batch_id, b.applied_at FROM changes c JOIN batches b ON b.id = c.batch_id"
+                                    " WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN (SELECT value FROM json_each(?))",
+                                    (want,)):
+        if views._stamp_key(at) > mark and (t, b, f) not in mine_applied:
+            out.add(t)
+    since_rev = view.get("tray_rev") if isinstance(view, dict) and type(view.get("tray_rev")) is int else None
+    tr = tray.read(conn)["entries"]
+    before = (lambda m: int(m.get("rev") or 0) <= since_rev) if since_rev is not None else \
+        (lambda m: views._stamp_key(m.get("updated_at")) <= mark)
+    mine = lambda k, m: k in mine_rows and mine_rows[k] == m.get("rev")          # noqa: E731
+    rows_ = relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", (want,)), cfg)
+    then = {t["id"]: t for t in views.as_applied(conn, rows_, entries=[(k, e) for k, e, m in tr if before(m) or mine(str(k), m)])}
+    now = {t["id"]: t for t in views.as_applied(conn, rows_, entries=[(k, e) for k, e, _ in tr])}
+    for i, t in now.items():
+        was = then.get(i, {})
+        if any(not views._is(was.get(f), t.get(f)) for f in views.STILL_FIELDS) or views._links(was) != views._links(t):
+            out.add(i)
+    return out
+
+
 def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> dict:
     """A session's walk (a `list` or a `one`) as the page and the voice read it, live or ended: {id, kind, rev,
-    cursor_rev, state, cursor_key (both as the plan draws them), ended, end_why, stepping, view (the stored view, or
-    None), counts {total, waiting, passed, decided, closed, left, read}, items: [{key, n, task_id, state, changed,
-    read}]} with the items in their stored order and `n` their 1-based place in it: an item is never removed from such a
-    walk, so `n` never changes (a closed task keeps its place and its number). `changed`: `views.still` found the task
-    changed since the walk began (applied since `started_at`, or staged since the view's `tray_rev` when the stored view
-    holds one, else since `started_at`), not counting this walk's own Apply (an item whose `done_batch_id` names a batch not
-    undone is read from that batch's `applied_at`). NoWalk for no such walk; ValueError for a shared walk (Review's has
-    its own View). Reads only, so it works on `PRAGMA query_only = ON`."""
+    cursor_rev, state, cursor_key, ended, end_why, stepping, view (the stored view, or None), counts {total, waiting,
+    passed, decided, closed, left, read}, items: [{key, n, task_id, state, changed, read}]} with the items in their stored
+    order and `n` their 1-based place in it: an item is never removed from such a walk, so `n` never changes (a closed
+    task keeps its place and its number). `state` and `cursor_key` as the plan draws them while the walk lives; once it
+    has ended, `state` as stored and no cursor (as `front` answers "none"). `changed` (`_changed`): the task changed since
+    the walk began by anything that is not this walk's own doing. NoWalk for no such walk; ValueError for a shared walk
+    (Review's has its own View). Reads only, so it works on `PRAGMA query_only = ON`."""
     r = row(conn, walk_id)
     k = kind_of(r)
     if k.shared:
@@ -1010,18 +1117,7 @@ def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> 
         view = json.loads(r["view_json"]) if r["view_json"] else None
     except ValueError:
         view = None
-    since_rev = view.get("tray_rev") if isinstance(view, dict) and type(view.get("tray_rev")) is int else None
-    entries = {e["key"]: e for e in source.get("tasks") or []}
-    by_since: dict[str, list[int]] = {}
-    for it in stored:
-        tid = _task_id(it["key"])
-        if tid is not None:
-            s = (entries.get(it["key"]) or {}).get("applied_at") or r["started_at"]
-            by_since.setdefault(s, []).append(tid)
-    changed: set[int] = set()
-    for s, ids in by_since.items():
-        got = views.still(conn, cfg, ids, since=s, since_rev=since_rev)
-        changed |= {i for i in ids if got.get(i, {}).get("changed")}
+    changed = _changed(conn, cfg, r, [t for t in (_task_id(it["key"]) for it in stored) if t is not None], view)
     out_items = []
     for n, it in enumerate(sorted(stored, key=lambda x: (float(x["pos"]), x["key"])), start=1):
         tid = _task_id(it["key"])
@@ -1031,6 +1127,9 @@ def snapshot(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> 
     for s in ("waiting", "passed", "decided", "closed"):
         counts[s] = sum(1 for x in out_items if x["state"] == s)
     counts["left"] = counts["waiting"] + counts["passed"]
-    return {"id": r["id"], "kind": r["kind"], "rev": r["rev"], "cursor_rev": r["cursor_rev"], "state": P.state,
-            "cursor_key": P.cursor if P.state in ("item", "checkpoint") else None, "ended": bool(r["ended_at"]),
-            "end_why": r["end_why"], "stepping": bool(r["stepping"]), "view": view, "counts": counts, "items": out_items}
+    ended = bool(r["ended_at"])
+    state = r["state"] if ended else P.state
+    cursor = None if ended or state not in ("item", "checkpoint") else P.cursor
+    return {"id": r["id"], "kind": r["kind"], "rev": r["rev"], "cursor_rev": r["cursor_rev"], "state": state,
+            "cursor_key": cursor, "ended": ended, "end_why": r["end_why"], "stepping": bool(r["stepping"]), "view": view,
+            "counts": counts, "items": out_items}

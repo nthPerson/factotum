@@ -465,12 +465,14 @@ def test_a_reopen_replaces_an_earlier_decision_of_the_task(conn, cfg):
 
 
 def test_what_a_list_refuses(conn, cfg):
-    tasks(conn, 3)
+    tasks(conn, 4)
     mk(conn, 8, name="Not in the list")
     batches.apply(conn, [{"op": "done", "task_id": 3}], "ui", TODAY)
-    wid = begin(conn, cfg, "list", ["t:1", "t:2", "t:3"])
+    assert batches.apply(conn, [{"op": "merge", "task_id": 4, "fields": {"into": 8}}], "ui", TODAY)["applied"]
+    wid = begin(conn, cfg, "list", ["t:1", "t:2", "t:3", "t:4"])
     other = begin(conn, cfg, "list", ["t:1"], sid=8)
     seen = walk.row(conn, other)
+    mine = (walk.row(conn, wid)["rev"], walk.row(conn, wid)["cursor_rev"], walk.front(conn, wid))
     for key, option, kw, exc, words in (
             ("t:8", "done", {}, walk.Refused, S.WORDS["no_item"]),
             ("t:1", "keep", {}, walk.Refused, S.WORDS["not_offered"]),
@@ -480,15 +482,20 @@ def test_what_a_list_refuses(conn, cfg):
             ("t:1", "due", {"args": {"due": "2026-11-25"}}, walk.Refused, S.WORDS["not_offered"]),
             ("t:1", "done", {"from_chat": {"message_id": 1, "index": 0}}, walk.Refused, S.WORDS["no_chat"]),
             ("t:1", "reopen", {}, walk.Refused, S.WORDS["not_closed"]),
-            ("t:3", "done", {}, walk.Gone, None),                                    # a closed task: the rule's Gone (hard case 4)
-            ("t:3", "pin", {}, walk.Gone, None)):
+            ("t:3", "done", {}, walk.Gone, S.WORDS["closed"]),                       # a closed task: Gone (hard case 4), in words
+            ("t:3", "pin", {}, walk.Gone, S.WORDS["closed"]),                        # without a task's number
+            ("t:3", "not_longterm", {}, walk.Gone, S.WORDS["closed"]),
+            ("t:4", "drop", {}, walk.Gone, S.WORDS["merged"]),
+            ("t:4", "later", {"args": {"until": "2026-11-23"}}, walk.Gone, S.WORDS["merged"]),
+            ("t:2", "undecide", {}, walk.Refused, S.WORDS["nothing_staged"]),        # "undo that" with no decision staged:
+            ("t:3", "undecide", {}, walk.Refused, S.WORDS["nothing_staged"])):       # nothing written, the focus where it was
         before = conn.total_changes
         with pytest.raises(exc) as e:
             walk.decide(conn, cfg, TODAY, wid, key, option, origin="said", by=BY, **kw)
         conn.rollback()
         assert conn.total_changes == before and tray.read(conn)["entries"] == []
-        if words:
-            assert str(e.value) == words
+        assert str(e.value) == words and not re.search(r"[0-9]", words)
+        assert (walk.row(conn, wid)["rev"], walk.row(conn, wid)["cursor_rev"], walk.front(conn, wid)) == mine
     assert walk.row(conn, other) == seen                                            # another session's walk untouched throughout
     ow = begin(conn, cfg, "one", ["t:2"])
     out = decide(conn, cfg, ow, "t:2", "drop")
@@ -609,6 +616,10 @@ def test_snapshot_marks_read_and_changed(conn, cfg):
     conn.commit()
     ended = walk.snapshot(conn, cfg, TODAY, wid)                                    # the list as it was, once ended
     assert ended["ended"] is True and ended["end_why"] == "session_ended" and len(ended["items"]) == 4
+    assert (ended["state"], ended["cursor_key"]) == (walk.row(conn, wid)["state"], None)        # no cursor once ended, as front says
+    conn.execute("UPDATE walks SET state = 'end', cursor_key = NULL WHERE id = ?", (wid,))     # an ended walk: its state as stored,
+    assert walk.snapshot(conn, cfg, TODAY, wid)["state"] == "end"                              # never as a live plan would draw it
+    conn.rollback()
     assert [i["n"] for i in ended["items"]] == [1, 2, 3, 4]
     assert set(ended) == {"id", "kind", "rev", "cursor_rev", "state", "cursor_key", "ended", "end_why", "stepping", "view", "counts", "items"}
     assert all(set(i) == {"key", "n", "task_id", "state", "changed", "read"} for i in ended["items"])
@@ -694,7 +705,18 @@ def test_reading_a_list_costs_the_same_for_3_60_and_500_items(conn, cfg, what):
     assert counts[3] == (1 if what == "source" else SNAPSHOT_STATEMENTS), counts
 
 
-SNAPSHOT_STATEMENTS = 15            # measured: the row, its items, the source, the tray, and views.still once (no Apply of its own)
+SNAPSHOT_STATEMENTS = 14            # measured: the row, its items, the source, the tray, the changes, the tasks with their links
+
+
+def test_a_snapshot_costs_the_same_after_many_applies_of_its_own(conn, cfg):
+    tasks(conn, 6)
+    wid = begin(conn, cfg, "list", [f"t:{i}" for i in range(1, 7)], view={"tray_rev": 0})
+    for i in range(1, 6):
+        decide(conn, cfg, wid, f"t:{i}", "pin")
+        apply_all(conn, cfg)
+        _stamp_last_batch(conn, f"2026-11-19T1{i}:00:00+00:00")
+    assert not any(i["changed"] for i in walk.snapshot(conn, cfg, TODAY, wid)["items"])
+    assert _count(conn, lambda: walk.snapshot(conn, cfg, TODAY, wid)) == SNAPSHOT_STATEMENTS
 
 
 def test_the_source_finds_each_task_by_its_id():
@@ -708,6 +730,22 @@ def test_the_source_finds_each_task_by_its_id():
 
 
 # --- a Pin beside a text Top rank (carried item 14, its one part taken) ----------------------------------------------
+
+def test_a_fractional_top_rank_is_not_a_rank_as_the_top_list_reads_it(conn, cfg):
+    """A hand-edited 2.5 is not a rank where the Top list is read (`definitions.top_rank`: an int only), so the next Pin
+    does not count it, as a text rank is not counted: it goes after the largest integer rank, or first when there is none."""
+    from factotum import definitions
+    tasks(conn, 4)
+    conn.execute("UPDATE tasks SET top_rank = 2.5 WHERE id = 1")
+    conn.commit()
+    assert definitions.top_rank(get_task(conn, 1)) is None
+    batches.apply(conn, [{"op": "pin_top", "task_id": 2}], "ui", TODAY)
+    assert get_task(conn, 2)["top_rank"] == 1
+    conn.execute("UPDATE tasks SET top_rank = 4 WHERE id = 3")
+    conn.commit()
+    batches.apply(conn, [{"op": "pin_top", "task_id": 4}], "ui", TODAY)
+    assert get_task(conn, 4)["top_rank"] == 5
+
 
 def test_a_text_top_rank_never_fails_a_pin(conn, cfg):
     tasks(conn, 4)
@@ -723,3 +761,181 @@ def test_a_text_top_rank_never_fails_a_pin(conn, cfg):
     conn.commit()
     batches.apply(conn, [{"op": "pin_top", "task_id": 2}], "ui", TODAY)
     assert get_task(conn, 2)["top_rank"] == 1                                       # only text ranks: the first number
+
+
+# --- fix round 1: the walk's own doing, the ends, the gaps -------------------------------------------------------
+
+def _changed(conn, cfg, wid):
+    return {i["key"]: i["changed"] for i in walk.snapshot(conn, cfg, TODAY, wid)["items"]}
+
+
+def _stamp_last_batch(conn, at):
+    """The newest batch's applied_at set to `at` (a later second than the list's start, whatever the clock)."""
+    conn.execute("UPDATE batches SET applied_at = ? WHERE id = (SELECT MAX(id) FROM batches)", (at,))
+    conn.commit()
+
+
+def test_changed_leaves_out_the_lists_own_doing(conn, cfg):
+    """`changed` is true only for a change that is not this walk's own: its own Pin, Long-term, Done (staged, applied,
+    undone) never; someone else's rename (applied in its own batch, or staged elsewhere and applied in the same batch as the
+    list's own change), a row staged from another place, or an own row someone else replaced, always."""
+    tasks(conn, 6)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2", "t:3", "t:4", "t:5", "t:6"], view={"name": "due", "tray_rev": tray.rev(conn)})
+    decide(conn, cfg, wid, "t:2", "pin")
+    decide(conn, cfg, wid, "t:3", "longterm")
+    decide(conn, cfg, wid, "t:4", "done")
+    decide(conn, cfg, wid, "t:6", "done")
+    assert set(k for k, v in _changed(conn, cfg, wid).items() if v) == set()           # the list's own rows, while staged
+    put(conn, "5:due", {"task_id": 5, "op": "set", "fields": {"due": "2026-11-30"}, "label": "due Mon Nov 30"}, None)   # another place
+    put(conn, "6", {"task_id": 6, "op": "drop", "fields": {}, "label": "dropped"}, "t:6")                              # replaces the list's
+    batches.apply(conn, [{"op": "set", "task_id": 3, "fields": {"name": "Renamed three"}}], "ui", TODAY)              # before the own Apply
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    put(conn, "3:name", {"task_id": 3, "op": "set", "fields": {"context": "Someone else's words"}, "label": "text rewritten"}, None)
+    put(conn, "rel:1:waits_on:5", {"task_id": 1, "op": "link", "fields": {"kind": "waits_on", "other": 5}, "label": "now waits on Task-5"}, None)
+    assert _changed(conn, cfg, wid)["t:1"] is True                                     # a link staged elsewhere is a change too
+    conn.execute("DELETE FROM tray WHERE key = 'rel:1:waits_on:5'")
+    conn.commit()
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False, "t:3": True, "t:4": False, "t:5": True, "t:6": True}
+    res = apply_all(conn, cfg)                                                         # the own rows and the others' in one batch
+    _stamp_last_batch(conn, "2026-11-19T10:00:00+00:00")
+    assert get_task(conn, 2)["top_rank"] and get_task(conn, 3)["longterm"] == 1 and get_task(conn, 4)["status"] == "done"
+    assert get_task(conn, 6)["status"] == "dropped"
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False, "t:3": True, "t:4": False, "t:5": True, "t:6": True}
+    batches.undo(conn, res["batch_id"])                                               # the Apply undone: as it was
+    conn.commit()
+    got = _changed(conn, cfg, wid)
+    assert (got["t:2"], got["t:4"], got["t:3"]) == (False, False, True)                # t:3 keeps the earlier rename's batch
+    batches.apply(conn, [{"op": "set", "task_id": 2, "fields": {"name": "Renamed two"}}], "ui", TODAY)               # someone else, after
+    _stamp_last_batch(conn, "2026-11-19T11:00:00+00:00")
+    assert _changed(conn, cfg, wid)["t:2"] is True
+
+
+def test_the_own_record_lives_on_the_walk_row_and_follows_take_backs(conn, cfg):
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    decide(conn, cfg, wid, "t:1", "done")
+    own = walk.drivers(walk.row(conn, wid))[walk.OWN]
+    assert list(own) == ["t:1"] and list(own["t:1"]["rows"]) == ["1"] and own["t:1"]["applied"] == []
+    assert own["t:1"]["rows"]["1"][0] == tray.rev(conn) and "status" in own["t:1"]["rows"]["1"][1]
+    decide(conn, cfg, wid, "t:1", "undecide")
+    assert walk.drivers(walk.row(conn, wid))[walk.OWN]["t:1"]["rows"] == {}
+    review_pass.begin_or_resume(conn, cfg, TODAY, by="page · Desk")                    # Review's walk keeps no record
+    conn.commit()
+    RD.stage(conn, cfg, "t:2", "keep", {}, TODAY, origin="page")
+    conn.commit()
+    assert walk.OWN not in walk.drivers(review_pass.live(conn))
+
+
+def test_a_task_this_walk_closed_and_someone_reopened_waits_again(conn, cfg):
+    tasks(conn, 3)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2", "t:3"])
+    decide(conn, cfg, wid, "t:1", "done")
+    decide(conn, cfg, wid, "t:2", "later", args={"until": "2026-11-23"})
+    apply_all(conn, cfg)
+    assert states(conn, cfg, wid) == ["decided", "decided", "waiting"]
+    batches.apply(conn, [{"op": "reopen", "task_id": 1}], "ui", TODAY)              # reopened elsewhere, directly
+    assert states(conn, cfg, wid) == ["waiting", "decided", "waiting"]               # it needs a decision again; the Later stands
+    put(conn, "3", {"task_id": 3, "op": "done", "fields": {}, "label": "done"}, "t:3")   # a Done on Today, through the tray ...
+    apply_all(conn, cfg)
+    assert states(conn, cfg, wid)[2] == "decided"                                    # ... reads decided: applied while the list lived
+    batches.apply(conn, [{"op": "drop", "task_id": 2}], "ui", TODAY)               # closed outside the tray, after a Later here
+    assert states(conn, cfg, wid)[1] == "decided"
+
+
+def test_mark_read_takes_one_key_given_as_a_string(conn, cfg):
+    for i in (1, 5, 51):
+        mk(conn, i, name=f"Task number {i}")
+    wid = begin(conn, cfg, "list", ["t:5", "t:51", "t:1"])
+    conn.execute("INSERT INTO walk_items (walk_id, key, pos, kind, added_at) VALUES (?, 't', 9, 'task', ?)", (wid, START))
+    conn.commit()
+    walk.mark_read(conn, wid, "t:5")
+    conn.commit()
+    assert {i["key"]: bool(i["read_at"]) for i in walk.items(conn, wid)} == {"t:5": True, "t:51": False, "t:1": False, "t": False}
+
+
+def test_end_session_writes_inside_the_callers_write_or_takes_the_lock_itself(conn, cfg, tmp_path):
+    tasks(conn, 2)
+    a = begin(conn, cfg, "list", ["t:1", "t:2"])
+    conn.execute("BEGIN IMMEDIATE")                                                   # a caller's write, half done
+    conn.execute("UPDATE tasks SET name = 'Half done' WHERE id = 1")
+    assert walk.end_session(conn, 7) == 1 and conn.in_transaction                    # inside it: no commit of its own
+    conn.rollback()
+    assert walk.row(conn, a)["ended_at"] is None and get_task(conn, 1)["name"] == "Task number 1"
+    other = connect(tmp_path / "t.db")
+    other.execute("BEGIN IMMEDIATE")                                                  # another writer holds the lock
+    conn.execute("PRAGMA busy_timeout = 50")
+    t = conn.total_changes
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        walk.end_session(conn, 7)                                                     # outside any write: it takes the lock first
+    assert conn.total_changes == t and not conn.in_transaction
+    other.rollback()
+    assert walk.end_session(conn, 7) == 1 and conn.in_transaction
+    conn.commit()
+    assert walk.row(conn, a)["end_why"] == "session_ended"
+
+
+def test_a_change_undone_since_is_no_change(conn, cfg):
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    b = batches.apply(conn, [{"op": "set", "task_id": 1, "fields": {"name": "Renamed one"}}], "ui", TODAY)["batch_id"]
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert _changed(conn, cfg, wid) == {"t:1": True, "t:2": False}
+    batches.undo(conn, b)                                                             # someone else's change, taken back
+    conn.commit()
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False}
+
+
+def test_a_change_from_before_the_list_is_no_change(conn, cfg):
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    batches.apply(conn, [{"op": "set", "task_id": 2, "fields": {"name": "Renamed two"}}], "ui", TODAY)
+    _stamp_last_batch(conn, "2026-11-19T07:00:00+00:00")                               # applied before the list began (08:00)
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False}
+
+
+def test_an_own_pin_stays_own_whatever_rank_the_apply_gives(conn, cfg):
+    tasks(conn, 3)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    decide(conn, cfg, wid, "t:2", "pin")                                              # staged when the next rank was 1
+    batches.apply(conn, [{"op": "pin_top", "task_id": 3}], "ui", TODAY)              # someone takes rank 1 meanwhile
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert get_task(conn, 2)["top_rank"] == 2
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False}
+
+
+def test_undo_takes_back_a_decision_only(conn, cfg):
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    decide(conn, cfg, wid, "t:2", "pin")                                              # staged beside: not a decision
+    before = (walk.row(conn, wid)["cursor_rev"], walk.front(conn, wid), rows_of(conn))
+    with pytest.raises(walk.Refused, match=re.escape(S.WORDS["nothing_staged"])):
+        walk.decide(conn, cfg, TODAY, wid, "t:2", "undecide", origin="said", by=BY)
+    conn.rollback()
+    assert (walk.row(conn, wid)["cursor_rev"], walk.front(conn, wid), rows_of(conn)) == before
+
+
+def test_an_own_row_someone_replaced_is_theirs_from_the_next_apply_on(conn, cfg):
+    tasks(conn, 3)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    decide(conn, cfg, wid, "t:2", "pin")
+    put(conn, "2:top", {"task_id": 2, "op": "pin_top", "fields": {}, "label": "pinned on the desk"}, None)   # replaced elsewhere
+    put(conn, "3", {"task_id": 3, "op": "done", "fields": {}, "label": "done"}, "t:3")
+    res = tray.apply(conn, cfg, TODAY, keys=["3"], cause={"applied_by": "page"})        # an Apply that does not take it ...
+    walk.after_apply(conn, {"t:3"}, res["batch_id"], kinds=S.KINDS)
+    conn.commit()
+    assert "2:top" not in walk.drivers(walk.row(conn, wid))[walk.OWN]["t:2"]["rows"]   # ... still drops it from the record
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert _changed(conn, cfg, wid)["t:2"] is True
+
+
+def test_a_long_note_with_a_decision_is_the_lists_own_too(conn, cfg):
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    decide(conn, cfg, wid, "t:1", "done", note="x" * 301)                            # the note goes to the task's text
+    assert set(rows_of(conn)) == {"1", "1:note"}
+    apply_all(conn, cfg)
+    _stamp_last_batch(conn, "2026-11-19T09:00:00+00:00")
+    assert "x" * 301 in get_task(conn, 1)["context"]
+    assert _changed(conn, cfg, wid) == {"t:1": False, "t:2": False}
