@@ -1614,8 +1614,9 @@ def review_apply(ctx: Context, args: dict) -> dict:
     return _rv.guarded(_rv.apply)(ctx, args)
 
 
-@tool("review_edit", _rv.DESC["review_edit"], *_rv.PROPS["review_edit"], skill_only=True, assistant_only=True, annotations=WRITES)
-def review_edit(ctx: Context, args: dict) -> dict:
+@tool("focus_edit", _rv.DESC["review_edit"], *_rv.PROPS["review_edit"], skill_only=True, assistant_only=True, annotations=WRITES)
+def focus_edit(ctx: Context, args: dict) -> dict:
+    """The aloud mode's edit (review_mcp's `edit`, its texts under the key review_edit): it was only ever the assistant's."""
     return _rv.guarded(_rv.edit)(ctx, args)
 
 
@@ -1623,48 +1624,73 @@ def review_edit(ctx: Context, args: dict) -> dict:
 # The kept-open `claude` process of an aloud session starts `python -m factotum mcp` with FACTOTUM_ALOUD_SESSION in its
 # environment; nothing a network caller sends can reach this mode (the /mcp route builds a `connector` context).
 
+# The aloud mode's own names for five of the shared review tools (the assistant, stage 2): each runs the shared tool's function
+# with its schema (a tool name in a description said in the aloud name, `aloud_words`); the connector and the skill keep review_*
+# and never see these. focus_edit (above) is the sixth: it was only ever the assistant's.
+ALOUD_NAMES = {"focus_more": "review_more", "assistant_status": "review_status", "walk_move": "review_next",
+               "focus_decide": "review_decide", "focus_undo": "review_undo"}   # aloud name -> the shared tool whose fn and schema it takes
+OLD_NAMES = {**{v: k for k, v in ALOUD_NAMES.items()}, "review_edit": "focus_edit"}     # a shared name -> what the aloud model knows it as
+_OLD_NAME_RE = re.compile(r"\b(" + "|".join(OLD_NAMES) + r")\b")
+
+
+def aloud_words(text: str) -> str:
+    """`text` with each shared tool name the aloud mode knows by another name said in that name (for the aloud model only)."""
+    return _OLD_NAME_RE.sub(lambda m: OLD_NAMES[m.group(1)], text)
+
+
+def _aloud_schema(x):
+    return {k: _aloud_schema(v) for k, v in x.items()} if isinstance(x, dict) else [_aloud_schema(v) for v in x] if isinstance(x, list) \
+        else aloud_words(x) if isinstance(x, str) else x
+
+
+for _new, _old in ALOUD_NAMES.items():                # registered once, after the shared ones: assistant-only, never listed to the others
+    _t = next(t for t in TOOLS if t["name"] == _old)
+    TOOLS.append({"name": _new, "description": aloud_words(_t["description"]), "skill_only": True, "apply_only": False, "assistant_only": True,
+                  "annotations": dict(_t["annotations"]), "inputSchema": _aloud_schema(_t["inputSchema"]), "fn": _t["fn"]})
+del _new, _old, _t
+
 ASSISTANT_TOOLS = ("tasks_query", "tasks_search", "task_get", "task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "reminders_list",
                    "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
                    "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
-                   "review_more", "review_status", "review_next", "review_decide", "review_undo", "review_edit")
-FRONT_BOUND = ("review_decide", "review_edit", "review_undo")     # the tools that act on an item: only on the open turn's front (Ruling 8)
+                   "focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
+FRONT_BOUND = ("focus_decide", "focus_edit", "focus_undo")     # the tools that act on an item: only on the open turn's front (Ruling 8)
 ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and aloud. Do not call again and do not ask it yourself; say nothing more about it.",
                   "moved_on": "That item is no longer in front, so nothing was staged. Say nothing more about it.",
                   "front_decide": "Only the item in front can be decided. Nothing was staged.",
                   "front_undo": "Only the item in front can be taken back here. Nothing was changed.",
-                  "no_extras": "A decision here carries nothing else. Use review_edit for a due date or a reminder, before deciding; "
+                  "no_extras": "A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "
                                "Pin and Long-term are the owner's own.",
                   "after_asking": "The owner is being asked something, so nothing more can be staged or moved this turn. Say nothing more."}
-DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud review_decide takes (Ruling 14): no extras, no note, no confirm
+DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
-EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is review_edit's)
+EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
 DECIDE_CONFIRM_SENTENCE = ("When it is confirm, nothing is staged yet: ask its `ask` as written and wait; only on a clear yes call again with the "
                            "same arguments and `confirm` set to its token (never on silence, never on your own). ")
-ORDER_LINE = "Change first with review_edit, decide last: a decision moves on to the next item."
+ORDER_LINE = "Change first with focus_edit, decide last: a decision moves on to the next item."
 FACTOTUM_READS = "Factotum itself reads the item, its question and what this turn staged aloud: do not repeat them."
 ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling 8), and what each tool does and answers, never what to say
                          # (task 7, fix round 1); the connector's and the skill's are review_mcp.DESC
-    "review_decide": "Stage the owner's decision on the Review item in front, and only that one: `ref` is the ref of the item in the message "
+    "focus_decide": "Stage the owner's decision on the Review item in front, and only that one: `ref` is the ref of the item in the message "
                      "(when a group is in front, one of its members' refs is allowed too); `decision` is one option id from that item's "
                      "options (rec is a yes to the item's question; keep_all on a group, with `except` for the tasks decided otherwise). For "
                      "later pass `day` in the owner's own words. A decision carries nothing else: a note, a due date or a reminder is "
-                     "review_edit's, made before deciding; Pin and Long-term are the owner's own. " + ORDER_LINE + " Nothing is applied. "
+                     "focus_edit's, made before deciding; Pin and Long-term are the owner's own. " + ORDER_LINE + " Nothing is applied. "
                      "The answer's `status` is staged (`said` is Factotum's own sentence for it); changed (the item changed since it was "
                      "read: nothing was staged, and Factotum reads the item again); settled (it was decided meanwhile: nothing was "
                      "staged); or asking. When the answer's status is asking, the owner is being asked on the screen and aloud: say "
                      "nothing more about it and do not call again. " + FACTOTUM_READS + " " + _rv.DATA,
-    "review_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
+    "focus_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
                    "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. " + ORDER_LINE + " " + _rv.DATA,
-    "review_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + ORDER_LINE + " " + _rv.DATA,
-    "review_more": "More about one Review item: why it is here, its text, its links, the mail or messages behind it, or all of these "
+    "focus_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + ORDER_LINE + " " + _rv.DATA,
+    "focus_more": "More about one Review item: why it is here, its text, its links, the mail or messages behind it, or all of these "
                    "(`what`). The answer's `say` is that text, for you to answer the owner's question from; `from_others` names the "
                    "parts other people wrote. " + FACTOTUM_READS + " " + _rv.DATA,
-    "review_next": "Move the Review cursor that the screen follows too. next leaves the item in front undecided (it comes round again at "
+    "walk_move": "Move the Review cursor that the screen follows too. next leaves the item in front undecided (it comes round again at "
                    "the end), back goes to the one before, repeat stays on it, to goes to the item a `ref` names, first_undecided, continue "
                    "goes on after a pause, one_by_one takes a group's tasks one at a time. `from` is the ref of the item in the message "
                    "(needed for next, back and one_by_one); when that item is no longer in front nothing moves. The answer's `item` is the "
                    "item now in front. Move only when the owner asks to. " + FACTOTUM_READS + " " + _rv.DATA,
-    "review_status": "How the review stands. Its `say` answers what is staged in all (this turn's and earlier, by anyone) and how many "
+    "assistant_status": "How the review stands. Its `say` answers what is staged in all (this turn's and earlier, by anyone) and how many "
                      "items are left, about how long, and how many were passed over; `counts` holds the numbers. When the owner asks what "
                      "is staged or how much is left, say its `say`: Factotum does not read a status out by itself. With list=true, up to "
                      "30 items with their ref, a short name and their state, to find one the owner names. " + _rv.DATA,
@@ -1672,22 +1698,22 @@ ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling
 
 
 def _aloud_listings() -> dict:
-    """review_decide, review_undo, review_edit, review_more, review_next and review_status as the aloud mode lists them: their own
-    descriptions (ALOUD_DESC); review_decide's schema holds only DECIDE_KEYS (no extras, no note, no `confirm`: only Python
-    answers a question) and an exception no note; review_undo's `ref` is required; the others keep the shared schema. The
-    connector's and the skill's listing is the shared one."""
+    """focus_decide, focus_undo, focus_edit, focus_more, walk_move and assistant_status as the aloud mode lists them: their own
+    descriptions (ALOUD_DESC); focus_decide's schema holds only DECIDE_KEYS (no extras, no note, no `confirm`: only Python
+    answers a question) and an exception no note; focus_undo's `ref` is required; the others keep the shared schema (a tool
+    named in it said in the aloud name). The connector's and the skill's listing is the shared one, under review_*."""
     assert _rv.DESC["review_edit"].endswith(_rv.DATA) and DECIDE_CONFIRM_SENTENCE in _rv.DESC["review_decide"]
     out = {}
     for t in TOOLS:
         if t["name"] not in ALOUD_DESC:
             continue
         schema = json.loads(json.dumps(t["inputSchema"]))
-        if t["name"] == "review_decide":
+        if t["name"] == "focus_decide":
             schema["properties"] = {k: v for k, v in schema["properties"].items() if k in DECIDE_KEYS}
             ex = schema["properties"]["except"]["items"]
             ex["properties"] = {k: v for k, v in ex["properties"].items() if k in EXCEPT_KEYS}
             schema["properties"]["ref"] = dict(schema["properties"]["ref"], description="the ref of the item in front, from the message")
-        elif t["name"] == "review_undo":
+        elif t["name"] == "focus_undo":
             schema["properties"]["ref"] = dict(schema["properties"]["ref"], description="the ref of the item in front, from the message")
             schema["required"] = ["ref"]
         out[t["name"]] = {"name": t["name"], "description": ALOUD_DESC[t["name"]], "inputSchema": schema, "annotations": t["annotations"]}
@@ -1695,7 +1721,7 @@ def _aloud_listings() -> dict:
 
 
 ALOUD_LISTED = _aloud_listings()
-ALOUD_DECIDE = ALOUD_LISTED["review_decide"]
+ALOUD_DECIDE = ALOUD_LISTED["focus_decide"]
 
 
 class NotFront(Exception):
@@ -1741,12 +1767,12 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
 
     def on_front(w):
         """The call's ref is the open turn's front, read here inside the write (a member of the group in front too, for
-        review_decide: the group's members as the pass holds them), else NotFront."""
+        focus_decide: the group's members as the pass holds them), else NotFront."""
         t = aloud_session.claude_turn(w, session_id)
         front, ref = (t or {}).get("front"), ctx.calling_ref
         if isinstance(ref, str) and ref and ref == front:
             return
-        if ctx.calling == "review_decide" and isinstance(front, str) and front.startswith("g:") and isinstance(ref, str) \
+        if ctx.calling == "focus_decide" and isinstance(front, str) and front.startswith("g:") and isinstance(ref, str) \
                 and ref.startswith("t:") and ref[2:].isdigit():
             if int(ref[2:]) in turns.group_ids(w, front):        # the members as the pass holds them (one reading, F1)
                 return
@@ -1800,7 +1826,7 @@ def _drop_question_token(ctx: Context, token) -> None:
 
 
 def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
-    """A `review_decide` that must ask first: the question goes on the session row (`aloud.session.ask`) in one write behind
+    """A `focus_decide` that must ask first: the question goes on the session row (`aloud.session.ask`) in one write behind
     the guard, read back there, for Python to put to the owner (`turns.take` answers it); the model is told only that he is
     being asked. Not stored (the owner moved on, the session ended): `moved_on`, its token dropped."""
     from .aloud import session as aloud_session
@@ -1809,7 +1835,7 @@ def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
         _drop_question_token(ctx, token)
         raise ToolError(_rv.SAID["cant_plain"])
     try:
-        with _rv._tx(ctx) as w:                                  # the guard runs first (front-bound: this is review_decide)
+        with _rv._tx(ctx) as w:                                  # the guard runs first (front-bound: this is focus_decide)
             t = aloud_session.claude_turn(w, ctx.session_id)
             if t is None:
                 raise aloud_session.Dropped("closed")
@@ -1827,21 +1853,22 @@ def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
     return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
 
 
-FRONT_SAID = {"review_decide": ASSISTANT_SAID["front_decide"], "review_undo": ASSISTANT_SAID["front_undo"]}     # review_edit: its own edit_front
+FRONT_SAID = {"focus_decide": ASSISTANT_SAID["front_decide"], "focus_undo": ASSISTANT_SAID["front_undo"]}     # focus_edit: its own edit_front
+ALOUD_ERRORS = {v: aloud_words(v) for v in _rv.SAID.values() if aloud_words(v) != v}    # a review tool's refusal naming a tool, as the aloud model reads it
 
 
 def _assistant_answer(ctx: Context, t: dict, args: dict):
-    """One call in the aloud mode: only the tool's declared arguments reach it (the aloud review_decide declares no
+    """One call in the aloud mode: only the tool's declared arguments reach it (the aloud focus_decide declares no
     `confirm`: only Python answers a question; an exception carries no note); a tool that acts on an item acts only on the
     open turn's front (`ref` required; NotFront from the guard, inside the write); a write the guard refuses is `moved_on`;
-    and a `review_decide` answer that asks (status confirm) becomes a question on the session row: the model gets
+    and a `focus_decide` answer that asks (status confirm) becomes a question on the session row: the model gets
     `asking`, never the token, the question or its arguments."""
     from .aloud import session as aloud_session
-    if t["name"] == "review_decide" and any(k in args for k in NOT_BESIDE):
+    if t["name"] == "focus_decide" and any(k in args for k in NOT_BESIDE):
         raise ToolError(ASSISTANT_SAID["no_extras"])             # refused, not dropped: the model must make the edit itself
-    schema = ALOUD_DECIDE["inputSchema"] if t["name"] == "review_decide" else t["inputSchema"]
+    schema = ALOUD_DECIDE["inputSchema"] if t["name"] == "focus_decide" else t["inputSchema"]
     args = {k: v for k, v in args.items() if k in schema["properties"] and k != "confirm"}
-    if t["name"] == "review_decide" and isinstance(args.get("except"), list):
+    if t["name"] == "focus_decide" and isinstance(args.get("except"), list):
         args["except"] = [{k: v for k, v in x.items() if k in EXCEPT_KEYS} if isinstance(x, dict) else x for x in args["except"]]
     front_said = FRONT_SAID.get(t["name"], _rv.SAID["edit_front"])
     ctx.calling_ref = args.get("ref") if t["name"] in FRONT_BOUND else None
@@ -1853,7 +1880,11 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
         raise ToolError(ASSISTANT_SAID["after_asking" if d.why == "asking" else "moved_on"]) from None
     except NotFront:
         raise ToolError(front_said) from None
-    if t["name"] == "review_decide" and isinstance(res, dict) and res.get("status") == "confirm":
+    except ToolError as e:
+        if str(e) not in ALOUD_ERRORS:
+            raise
+        raise ToolError(ALOUD_ERRORS[str(e)]) from None
+    if t["name"] == "focus_decide" and isinstance(res, dict) and res.get("status") == "confirm":
         return _assistant_ask(ctx, args, res)
     return res
 

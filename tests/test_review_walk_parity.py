@@ -152,7 +152,7 @@ def test_review_walk_answers_as_recorded_at_00c6c5a(tmp_path, cfg, monkeypatch):
             record_golden(tmp_path, cfg, mp)
     steps, _ = golden_script(tmp_path, cfg, monkeypatch)
     golden = load_golden()                                             # header first: recorded_at == "00c6c5a"
-    assert golden["recorded_at"] == BASE
+    assert golden["recorded_at"] == R.GOLDEN_TREE
     assert len(steps) == golden["steps"] == len(golden["lines"])
     for got, want in zip(steps, golden["lines"]):
         got = json.loads(R.dump_step(got))                             # as the file holds it (tuples are lists)

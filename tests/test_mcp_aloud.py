@@ -103,10 +103,24 @@ def cursor(a):
 
 # --- the allowlist --------------------------------------------------------------------------------------------------
 
+ALOUD_28 = ("tasks_query", "tasks_search", "task_get", "task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "reminders_list",
+            "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
+            "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
+            "focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
+OLD_SIX = ("review_more", "review_status", "review_next", "review_decide", "review_undo", "review_edit")
+
+
 def test_the_allowlist(a, tmp_path, cfg):
     names = {t["name"] for t in M.TOOLS}
-    assert len(M.ASSISTANT_TOOLS) == 28 == len(set(M.ASSISTANT_TOOLS)) and set(M.ASSISTANT_TOOLS) <= names
-    assert M.FRONT_BOUND == ("review_decide", "review_edit", "review_undo") and set(M.FRONT_BOUND) <= set(M.ASSISTANT_TOOLS)
+    assert M.ASSISTANT_TOOLS == ALOUD_28 and len(set(M.ASSISTANT_TOOLS)) == 28 and set(M.ASSISTANT_TOOLS) <= names
+    assert not set(OLD_SIX) & set(M.ASSISTANT_TOOLS) and "review_edit" not in names        # the aloud mode's six under their stage-2 names
+    assert M.ALOUD_NAMES == {"focus_more": "review_more", "assistant_status": "review_status", "walk_move": "review_next",
+                             "focus_decide": "review_decide", "focus_undo": "review_undo"}
+    by = {t["name"]: t for t in M.TOOLS}
+    for new, old in M.ALOUD_NAMES.items():               # the same function, the same annotations, never offered but to the assistant
+        assert by[new]["fn"] is by[old]["fn"] and by[new]["annotations"] == by[old]["annotations"] and by[new]["assistant_only"], new
+        assert by[new]["inputSchema"] == M._aloud_schema(by[old]["inputSchema"]) and not by[old]["assistant_only"], new
+    assert M.FRONT_BOUND == ("focus_decide", "focus_edit", "focus_undo") and set(M.FRONT_BOUND) <= set(M.ASSISTANT_TOOLS)
     assert not set(REFUSED) & set(M.ASSISTANT_TOOLS)
     apply_cfg = dict(cfg, server=dict(cfg.get("server") or {}, mcp_writes="apply"))
     c = a.conn()
@@ -117,9 +131,9 @@ def test_the_allowlist(a, tmp_path, cfg):
         ctx = ctx_of(a, tmp_path, conf)
         assert sorted(listed(ctx)) == sorted(M.ASSISTANT_TOOLS)
         assert not ctx.may_apply()
-        for name in REFUSED:
+        for name in REFUSED + OLD_SIX:
             err, res, _ = call(ctx, name, {"confirm": "x"} if name == "review_apply" else {})
-            assert err and res == f"{name} is not available in this run", name
+            assert err and res == (f"unknown tool {name!r}" if name == "review_edit" else f"{name} is not available in this run"), name
         err, res, _ = call(ctx, "no_such_tool")
         assert err and res == "unknown tool 'no_such_tool'"
         ctx.allowed = None                                   # the allowlist holds even when `allowed` would let everything through
@@ -132,7 +146,7 @@ def test_the_assistant_said_sentences():
     assert set(M.ASSISTANT_SAID) == {"asking", "moved_on", "front_decide", "front_undo", "no_extras", "after_asking"}
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
-    assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use review_edit for a due date or a reminder, before deciding; "
+    assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "
                                              "Pin and Long-term are the owner's own.")
     assert M.ASSISTANT_SAID["moved_on"] == "That item is no longer in front, so nothing was staged. Say nothing more about it."
     assert M.ASSISTANT_SAID["front_decide"] == "Only the item in front can be decided. Nothing was staged."
@@ -147,8 +161,8 @@ def test_the_context_is_the_assistants(a, tmp_path):
     assert ctx.allowed == set(M.ASSISTANT_TOOLS) and ctx.apply_writes is False and ctx.writer is not None and callable(ctx.guard)
     assert ctx.calling is None
     assert ctx.conn.execute("PRAGMA query_only").fetchone()[0] == 1
-    call(ctx, "review_status")
-    assert ctx.calling == "review_status"                    # dispatch names the tool before the call
+    call(ctx, "assistant_status")
+    assert ctx.calling == "assistant_status"                    # dispatch names the tool before the call
 
 
 # --- the guard at every write -----------------------------------------------------------------------------------
@@ -159,25 +173,25 @@ def test_the_server_reads_the_open_turn_at_every_call(a, tmp_path):
     seq, presses, front = claude(a)
     assert seq == 3 and front == "t:1"
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"note": "The venue changed."}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:1", "changes": {"note": "The venue changed."}})
     assert not err and res["status"] == "staged"
     before = rows(a)
     assert [v for v in before.values()] == [("add_note", "assistant")]
     press(a)                                                 # the owner taps: the same context, the same process
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"name": "Plain task one, renamed"}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:1", "changes": {"name": "Plain task one, renamed"}})
     assert err and res == M.ASSISTANT_SAID["moved_on"]
     assert rows(a) == before
     seq4, presses4, front4 = claude(a)                       # the next sentence: a new turn with the new press count
     assert (seq4, presses4, front4) == (4, presses + 1, "t:1")
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"name": "Plain task one, renamed"}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:1", "changes": {"name": "Plain task one, renamed"}})
     assert not err and res["status"] == "staged"
     assert rows(a)["1:edit-name"] == ("set", "assistant")
 
 
 def test_a_closed_turn_writes_nothing(a, tmp_path):
     ctx = ctx_of(a, tmp_path)
-    for name, args in (("review_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("review_decide", {"ref": "t:1", "decision": "keep"}),
-                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {"ref": "t:1"})):
+    for name, args in (("focus_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("focus_decide", {"ref": "t:1", "decision": "keep"}),
+                       ("walk_move", {"move": "next", "from": "t:1"}), ("focus_undo", {"ref": "t:1"})):
         err, res, _ = call(ctx, name, args)                  # no Claude turn was ever opened
         assert err and res == M.ASSISTANT_SAID["moved_on"], name
     seq, _, _ = claude(a)
@@ -185,12 +199,12 @@ def test_a_closed_turn_writes_nothing(a, tmp_path):
     S.close_claude(w, a.sid, seq)
     w.commit()
     w.close()
-    for name, args in (("review_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("review_decide", {"ref": "t:1", "decision": "keep"}),
-                       ("review_next", {"move": "next", "from": "t:1"}), ("review_undo", {"ref": "t:1"})):
+    for name, args in (("focus_edit", {"ref": "t:1", "changes": {"note": "n"}}), ("focus_decide", {"ref": "t:1", "decision": "keep"}),
+                       ("walk_move", {"move": "next", "from": "t:1"}), ("focus_undo", {"ref": "t:1"})):
         err, res, _ = call(ctx, name, args)
         assert err and res == M.ASSISTANT_SAID["moved_on"], name
     assert a.entries() == [] and cursor(a) == "t:1"
-    for name, args in (("review_status", {}), ("review_more", {"ref": "t:1"}), ("tasks_query", {})):
+    for name, args in (("assistant_status", {}), ("focus_more", {"ref": "t:1"}), ("tasks_query", {})):
         assert not call(ctx, name, args)[0], name           # reads work
 
 
@@ -204,12 +218,12 @@ def test_front_bound_tools_check_the_front(a, tmp_path, cfg):
     c.commit()
     c.close()
     assert cursor(a) == "t:2"
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:2", "decision": "keep"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:2", "decision": "keep"})
     assert err and res == M.ASSISTANT_SAID["moved_on"]
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:2", "changes": {"note": "n"}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:2", "changes": {"note": "n"}})
     assert err and res == M.ASSISTANT_SAID["moved_on"]
     assert a.entries() == []
-    err, res, _ = call(ctx, "review_next", {"move": "next", "from": "t:2"})       # not bound to the front: answers as today
+    err, res, _ = call(ctx, "walk_move", {"move": "next", "from": "t:2"})       # not bound to the front: answers as today
     assert not err and res["moved"] is True and cursor(a) == "t:3"
 
 
@@ -217,7 +231,7 @@ def test_a_press_refuses_every_review_write(a, tmp_path):
     claude(a)
     press(a)
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_next", {"move": "next", "from": "t:1"})
+    err, res, _ = call(ctx, "walk_move", {"move": "next", "from": "t:1"})
     assert err and res == M.ASSISTANT_SAID["moved_on"] and cursor(a) == "t:1"
 
 
@@ -228,7 +242,7 @@ def test_a_risky_close_asks_through_the_session(tmp_path, cfg):
     seq, _, front = claude(a)
     assert front == "t:6"
     ctx = ctx_of(a, tmp_path)
-    err, res, text = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    err, res, text = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     assert not err and res == {"status": "asking", "say": M.ASSISTANT_SAID["asking"]}
     q = a.question()
     tok = a.setting(S.CONFIRM_KEY)["token"]
@@ -248,7 +262,7 @@ def test_a_read_out_risky_close_is_asked_too(tmp_path, cfg):
     a = _risky_world(tmp_path, cfg)
     a.read_out("t:6")
     claude(a)
-    err, res, _ = call(ctx_of(a, tmp_path), "review_decide", {"ref": "t:6", "decision": "done"})
+    err, res, _ = call(ctx_of(a, tmp_path), "focus_decide", {"ref": "t:6", "decision": "done"})
     assert not err and res["status"] == "asking"
     assert a.question()["ask"].startswith("Mark Book the lab done?") and a.entries() == []
 
@@ -257,9 +271,9 @@ def test_a_second_decide_in_the_turn_that_asked_is_refused(tmp_path, cfg):
     a = _risky_world(tmp_path, cfg)
     claude(a)
     ctx = ctx_of(a, tmp_path)
-    call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     tok = a.setting(S.CONFIRM_KEY)["token"]                  # somehow seen by the model
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
     assert err and res == M.ASSISTANT_SAID["after_asking"]   # fix round 1 of task 7: nothing more this turn; nothing staged on its token
     assert a.entries() == [] and a.question()["token"] == tok
     assert "confirm" not in a.question()["args"]
@@ -271,7 +285,7 @@ def test_a_token_from_the_model_is_dropped(tmp_path, cfg, monkeypatch):
     a = _risky_world(tmp_path, cfg)
     claude(a)
     ctx = ctx_of(a, tmp_path)
-    call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     tok = a.setting(S.CONFIRM_KEY)["token"]                  # somehow seen by the model
     w = a.conn()
     begin_write(w)
@@ -286,7 +300,7 @@ def test_a_token_from_the_model_is_dropped(tmp_path, cfg, monkeypatch):
         seen.append(dict(args))
         return real(c, args)
     monkeypatch.setattr(RM, "decide", spy)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done", "confirm": tok})
     assert not err and res["status"] == "asking"             # asked again, never staged on the passed token
     assert seen and all("confirm" not in x for x in seen)
     assert a.entries() == [] and a.setting(S.CONFIRM_KEY)["token"] != tok and a.question()["token"] != tok
@@ -298,7 +312,7 @@ def test_a_question_that_is_not_stored_is_moved_on(tmp_path, cfg, monkeypatch):
     claude(a)
     ctx = ctx_of(a, tmp_path)
     monkeypatch.setattr(S, "ask", lambda w, sid, seq, q: None)        # as `ask` on a session that has ended: nothing written
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     assert err and res == M.ASSISTANT_SAID["moved_on"]
     assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
 
@@ -312,10 +326,10 @@ def test_a_malformed_question_is_a_tool_error(tmp_path, cfg, monkeypatch):
         raise ValueError("a question no answer could take: no token")
 
     monkeypatch.setattr(S, "ask", bad)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     assert err and res == RM.SAID["cant_plain"]
     assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
-    assert not call(ctx, "review_status")[0]                 # the server goes on
+    assert not call(ctx, "assistant_status")[0]                 # the server goes on
 
 
 def test_a_press_between_the_question_and_its_storing_moves_on(tmp_path, cfg, monkeypatch):
@@ -330,7 +344,7 @@ def test_a_press_between_the_question_and_its_storing_moves_on(tmp_path, cfg, mo
         return out
 
     monkeypatch.setattr(M._rv, "decide", decide_then_press)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     assert err and res == M.ASSISTANT_SAID["moved_on"]
     assert a.question() is None and a.setting(S.CONFIRM_KEY) is None and a.entries() == []
 
@@ -356,13 +370,13 @@ def test_decide_refuses_an_item_that_is_not_in_front(a, tmp_path, cfg):
     _, _, front = claude(a)
     assert front == "t:2"
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "drop"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:1", "decision": "drop"})
     assert err and res == M.ASSISTANT_SAID["front_decide"]
     assert rows(a) == {"1": ("keep", "page")}
     for args in ({"decision": "keep"}, {"ref": "", "decision": "keep"}, {"ref": 2, "decision": "keep"}, {"ref": "t:3", "decision": "keep"}):
-        err, res, _ = call(ctx, "review_decide", args)
+        err, res, _ = call(ctx, "focus_decide", args)
         assert err and res == M.ASSISTANT_SAID["front_decide"], args
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"note": "n"}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:1", "changes": {"note": "n"}})
     assert err and res == RM.SAID["edit_front"]
     assert rows(a) == {"1": ("keep", "page")} and cursor(a) == "t:2"
 
@@ -378,10 +392,10 @@ def test_undo_acts_only_on_the_item_in_front(a, tmp_path, cfg):
     before = rows(a)
     assert before == {"1": ("keep", "page"), "2": ("keep", "page")}
     for args in ({}, {"ref": "t:1"}, {"ref": "t:3"}, {"ref": None}):
-        err, res, _ = call(ctx, "review_undo", args)
+        err, res, _ = call(ctx, "focus_undo", args)
         assert err and res == M.ASSISTANT_SAID["front_undo"], args
     assert rows(a) == before
-    err, res, _ = call(ctx, "review_undo", {"ref": "t:2"})
+    err, res, _ = call(ctx, "focus_undo", {"ref": "t:2"})
     assert not err and res["status"] == "undone"
     assert rows(a) == {"1": ("keep", "page")}
 
@@ -390,19 +404,19 @@ def test_the_three_work_on_the_item_in_front(a, tmp_path, cfg):
     a.read_out("t:1")
     claude(a)
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:1", "changes": {"note": "The venue changed."}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:1", "changes": {"note": "The venue changed."}})
     assert not err and res["status"] == "staged"
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "keep"})       # the owner's word, edit first, decide last
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:1", "decision": "keep"})       # the owner's word, edit first, decide last
     assert not err and res["status"] == "staged" and rows(a)["1"] == ("keep", "assistant")
     _page(a, lambda c, pid: P.move(c, cfg, D, pid, "back", from_key="t:2", by=BY))
     claude(a)
-    err, res, _ = call(ctx, "review_undo", {"ref": "t:1"})
+    err, res, _ = call(ctx, "focus_undo", {"ref": "t:1"})
     assert not err and res["status"] == "undone" and "1" not in rows(a)
     a.read_out("t:1")
     _page(a, lambda c, pid: P.decide(c, cfg, D, pid, "t:1", "keep", origin="page", by=BY))
     _page(a, lambda c, pid: P.move(c, cfg, D, pid, "back", from_key="t:2", by=BY))
     claude(a)                                                # he asks Claude to change his own tapped Keep on the item in front
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "later", "day": "friday"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:1", "decision": "later", "day": "friday"})
     assert not err and res["status"] == "staged" and rows(a)["1"] == ("set", "assistant")
 
 
@@ -424,12 +438,12 @@ def test_a_member_of_the_group_in_front_may_be_decided(grouped, tmp_path):
     _, _, front = claude(a)
     assert front.startswith("g:")
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:3", "decision": "keep"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:3", "decision": "keep"})
     assert not err and res["status"] == "staged", res
     assert rows(a)["3"] == ("keep", "assistant")
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:1", "decision": "keep"})       # not a member
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:1", "decision": "keep"})       # not a member
     assert err and res == M.ASSISTANT_SAID["front_decide"] and "1" not in rows(a)
-    err, res, _ = call(ctx, "review_undo", {"ref": "t:3"})                          # undo: only the exact front
+    err, res, _ = call(ctx, "focus_undo", {"ref": "t:3"})                          # undo: only the exact front
     assert err and res == M.ASSISTANT_SAID["front_undo"] and rows(a)["3"] == ("keep", "assistant")
 
 
@@ -440,7 +454,7 @@ def test_a_stored_question_carries_nothing_the_owner_did_not_hear(tmp_path, cfg)
     a.read_out("t:6")
     seq, _, _ = claude(a)
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done", "bogus": {"x": 1}, "confirm": "x"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done", "bogus": {"x": 1}, "confirm": "x"})
     assert not err and res == {"status": "asking", "say": M.ASSISTANT_SAID["asking"]}
     q = a.question()
     assert q["args"] == {"ref": "t:6", "decision": "done"}
@@ -463,14 +477,14 @@ def test_a_decision_with_anything_beside_it_is_refused(tmp_path, cfg, args):
     a.read_out("t:6")
     claude(a)
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_decide", args)
+    err, res, _ = call(ctx, "focus_decide", args)
     assert err and res == M.ASSISTANT_SAID["no_extras"]
     assert a.entries() == [] and a.question() is None and a.setting(S.CONFIRM_KEY) is None and cursor(a) == "t:6"
 
 
 def test_an_unheard_later_is_asked_with_its_day_as_said(a, tmp_path):
     seq, _, _ = claude(a)                                    # t:1 not read out: the decision is read back and asked first
-    err, res, _ = call(ctx_of(a, tmp_path), "review_decide", {"ref": "t:1", "decision": "later", "day": "friday"})
+    err, res, _ = call(ctx_of(a, tmp_path), "focus_decide", {"ref": "t:1", "decision": "later", "day": "friday"})
     assert not err and res["status"] == "asking"
     q = a.question()
     assert q["args"] == {"ref": "t:1", "decision": "later", "day": "friday"} and "Friday" in q["ask"]
@@ -483,7 +497,7 @@ def test_keep_all_with_one_exception_is_asked_and_staged_as_heard(grouped, tmp_p
     a = grouped
     seq, _, front = claude(a)                                # the group not read out: asked first
     assert front.startswith("g:")
-    err, res, _ = call(ctx_of(a, tmp_path), "review_decide", {"ref": front, "decision": "keep_all",
+    err, res, _ = call(ctx_of(a, tmp_path), "focus_decide", {"ref": front, "decision": "keep_all",
                                                             "except": [{"ref": "t:3", "decision": "drop", "note": "x"}]})
     assert not err and res["status"] == "asking"
     q = a.question()
@@ -504,24 +518,24 @@ def test_question_args_hold_only_what_the_question_says():
 # --- task 7, fix round 1 (Ruling 17): once this turn asks, nothing more is written in it --------------------------
 
 @pytest.mark.parametrize("name, args", [
-    ("review_next", {"move": "next", "from": "t:6"}),
-    ("review_next", {"move": "to", "ref": "t:1"}),
-    ("review_edit", {"ref": "t:6", "changes": {"note": "the venue changed"}}),
-    ("review_decide", {"ref": "t:6", "decision": "keep"}),
-    ("review_undo", {"ref": "t:6"}),
+    ("walk_move", {"move": "next", "from": "t:6"}),
+    ("walk_move", {"move": "to", "ref": "t:1"}),
+    ("focus_edit", {"ref": "t:6", "changes": {"note": "the venue changed"}}),
+    ("focus_decide", {"ref": "t:6", "decision": "keep"}),
+    ("focus_undo", {"ref": "t:6"}),
 ])
 def test_after_asking_nothing_more_is_staged_or_moved_this_turn(tmp_path, cfg, name, args):
     a = _risky_world(tmp_path, cfg)
     a.read_out("t:6")
     seq, _, front = claude(a)
     ctx = ctx_of(a, tmp_path)
-    err, res, _ = call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     assert not err and res["status"] == "asking"
     q, before = a.question(), a.entries()
     err, res, _ = call(ctx, name, args)
     assert err and res == M.ASSISTANT_SAID["after_asking"], (name, res)
     assert cursor(a) == front and a.entries() == before and a.question() == q
-    assert not call(ctx, "review_status")[0] and not call(ctx, "review_more", {"ref": "t:6", "what": "why"})[0]      # reads are untouched
+    assert not call(ctx, "assistant_status")[0] and not call(ctx, "focus_more", {"ref": "t:6", "what": "why"})[0]      # reads are untouched
 
 
 def test_an_older_turns_question_does_not_hold_the_next_turn(tmp_path, cfg):
@@ -529,7 +543,7 @@ def test_an_older_turns_question_does_not_hold_the_next_turn(tmp_path, cfg):
     a.read_out("t:6")
     claude(a)
     ctx = ctx_of(a, tmp_path)
-    assert call(ctx, "review_decide", {"ref": "t:6", "decision": "done"})[1]["status"] == "asking"
+    assert call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})[1]["status"] == "asking"
     w = a.conn()
     begin_write(w)
     S.close_claude(w, a.sid, S.claude_turn(w, a.sid)["seq"])
@@ -537,42 +551,42 @@ def test_an_older_turns_question_does_not_hold_the_next_turn(tmp_path, cfg):
     w.close()
     assert a.question() is not None                          # still standing on the row, for the older turn
     claude(a)                                                # the next Claude turn
-    err, res, _ = call(ctx, "review_edit", {"ref": "t:6", "changes": {"note": "the venue changed"}})
+    err, res, _ = call(ctx, "focus_edit", {"ref": "t:6", "changes": {"note": "the venue changed"}})
     assert not err and res["status"] == "staged"
 
 
-# --- the aloud mode's own listing of review_decide, review_undo and review_edit (Rulings 9b, 14) ---------------------
+# --- the aloud mode's own listing of focus_decide, focus_undo and focus_edit (Rulings 9b, 14) ---------------------
 
 ALOUD_SENTENCE = "When the answer's status is asking, the owner is being asked on the screen and aloud: say nothing more about it and do not call again."
-ORDER_LINE = "Change first with review_edit, decide last: a decision moves on to the next item."
+ORDER_LINE = "Change first with focus_edit, decide last: a decision moves on to the next item."
 
 
 def test_the_aloud_listing_says_front_only(a, db, tmp_path, cfg):
     by = lambda ctx: {t["name"]: t for t in M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]}   # noqa: E731
     mine = by(ctx_of(a, tmp_path))
-    dec = mine["review_decide"]
+    dec = mine["focus_decide"]
     assert not {"pin", "longterm", "due", "remind_at", "confirm", "note"} & set(dec["inputSchema"]["properties"])
     assert set(dec["inputSchema"]["properties"]) == {"ref", "decision", "day", "except"}
     assert set(dec["inputSchema"]["properties"]["except"]["items"]["properties"]) == {"ref", "decision", "day"}
     assert "confirm" not in json.dumps(dec) and "token" not in dec["description"]
-    for k in ("review_decide", "review_undo", "review_edit"):
+    for k in ("focus_decide", "focus_undo", "focus_edit"):
         d = mine[k]["description"]
         assert ORDER_LINE in d and "in front" in d and d.endswith(RM.DATA) and RM.speakable(d) is not None, k
         assert "last read out" not in d and "list=true" not in d and "without ref" not in d and "newest" not in d, k
     assert ALOUD_SENTENCE in dec["description"] and "member" in dec["description"]
     assert M.FACTOTUM_READS == "Factotum itself reads the item, its question and what this turn staged aloud: do not repeat them."
-    for k in ("review_decide", "review_more", "review_next"):          # task 7, fix rounds 1 and 2: nothing about what to say
+    for k in ("focus_decide", "focus_more", "walk_move"):          # task 7, fix rounds 1 and 2: nothing about what to say
         d = mine[k]["description"]
         assert M.FACTOTUM_READS in d and d.endswith(RM.DATA), k
         for said in ("say the answer", "say its", "read its item", "come back to", "read `say`", "say it", "then read"):
             assert said not in d, (k, said)
-        assert mine[k]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == k)["inputSchema"] or k == "review_decide", k
-    st = mine["review_status"]["description"]                          # fix round 2 (Ruling 20a): the status is the model's to say
+        assert mine[k]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == k)["inputSchema"] or k == "focus_decide", k
+    st = mine["assistant_status"]["description"]                          # fix round 2 (Ruling 20a): the status is the model's to say
     assert M.FACTOTUM_READS not in st and "say its `say`" in st and "staged in all" in st and st.endswith(RM.DATA)
-    assert mine["review_status"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "review_status")["inputSchema"]
+    assert mine["assistant_status"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "assistant_status")["inputSchema"]
     assert "changed since it was read" in dec["description"] and "Factotum reads the item again" in dec["description"]
-    assert mine["review_undo"]["inputSchema"]["required"] == ["ref"]
-    assert mine["review_edit"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "review_edit")["inputSchema"]
+    assert mine["focus_undo"]["inputSchema"]["required"] == ["ref"]
+    assert mine["focus_edit"]["inputSchema"] == next(t for t in M.TOOLS if t["name"] == "focus_edit")["inputSchema"]
     for src in ("connector", "skill"):
         ctx = M.Context(connect(db), cfg, writer=lambda: connect(db), source=src)
         theirs = by(ctx)
@@ -581,7 +595,7 @@ def test_the_aloud_listing_says_front_only(a, db, tmp_path, cfg):
                                                                  "additionalProperties": False}}
             assert json.dumps({x: theirs[k][x] for x in ("description", "inputSchema")}, sort_keys=True) == json.dumps(shared, sort_keys=True), (src, k)
         assert {"pin", "longterm", "due", "remind_at", "confirm", "note"} <= set(theirs["review_decide"]["inputSchema"]["properties"])
-        assert "review_edit" not in theirs
+        assert "focus_edit" not in theirs
 
 
 # --- the stdio server -------------------------------------------------------------------------------------------
@@ -613,8 +627,8 @@ def _rpc_lines(out: str) -> list[dict]:
 MSGS = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": M.PROTOCOL}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "review_edit", "arguments": {"ref": "t:1", "changes": {"note": "n"}}}},
-        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "review_status", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "focus_edit", "arguments": {"ref": "t:1", "changes": {"note": "n"}}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "assistant_status", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "stage_changes", "arguments": {"changes": []}}}]
 
 
@@ -653,7 +667,7 @@ def test_the_skill_and_the_connector_are_unchanged(a, db, cfg, tmp_path, monkeyp
     out, err, code = _serve(db, MSGS[:3])
     assert code == 0, err
     names = {t["name"] for t in _rpc_lines(out)[1]["result"]["tools"]}
-    assert "review_edit" not in names and {"stage_changes", "review_start", "mail_draft_new"} <= names
+    assert "focus_edit" not in names and {"stage_changes", "review_start", "mail_draft_new"} <= names
     assert f"factotum mcp: {len(M.TOOLS)} tools, db {db}, skill (may stage)" in err
     seen = []
     monkeypatch.setattr(M, "serve", lambda ctx, inp, out: seen.append(ctx))
@@ -671,7 +685,7 @@ def test_the_skill_and_the_connector_are_unchanged(a, db, cfg, tmp_path, monkeyp
     skill, chat_turn, aloud = seen
     for x in (skill, chat_turn):
         assert x.source == "skill" and x.driver == "skill" and x.guard is None and x.session_id is None and x.reads_out is True
-        assert x.confirm_key == RM.CONFIRM_KEY and x.allowed is None and "review_edit" not in listed(x)
+        assert x.confirm_key == RM.CONFIRM_KEY and x.allowed is None and "focus_edit" not in listed(x)
     assert skill.writer is not None and callable(skill.refresh) and chat_turn.writer is None and chat_turn.refresh is None
     assert aloud.source == "assistant" and aloud.session_id == a.sid and aloud.confirm_key == S.CONFIRM_KEY and callable(aloud.refresh)
     assert sorted(listed(aloud)) == sorted(M.ASSISTANT_TOOLS)
@@ -687,8 +701,8 @@ def test_the_skill_and_the_connector_are_unchanged(a, db, cfg, tmp_path, monkeyp
     client = TestClient(create_app(cfg, db_path=str(db)))
     h = {"Authorization": "Bearer s3cret"}
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"source": "assistant", "session_id": a.sid}}, headers=h).json()
-    assert "review_edit" not in {t["name"] for t in r["result"]["tools"]} and "stage_changes" in {t["name"] for t in r["result"]["tools"]}
-    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "review_edit", "arguments": {"ref": "t:1", "changes": {"note": "n"}}}},
+    assert "focus_edit" not in {t["name"] for t in r["result"]["tools"]} and "stage_changes" in {t["name"] for t in r["result"]["tools"]}
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "focus_edit", "arguments": {"ref": "t:1", "changes": {"note": "n"}}}},
                     headers=h).json()
     assert r["result"]["isError"] and "not available" in r["result"]["content"][0]["text"]
     for x in ctxs:

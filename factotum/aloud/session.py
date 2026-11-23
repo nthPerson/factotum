@@ -37,10 +37,12 @@ LISTEN_OFF = "Listening is off: switch it on in Settings → Review."
 CONFIRM_KEY = "state.review.confirm.aloud"        # the aloud context's confirm_key: its one question's token row in settings
 QUESTION_S = review_mcp.CONFIRM_S                 # a question stands as long as its token counts (600 s)
 BY = ("voice", "typed", "tap")
+MODES = ("review", "assist")                      # a session's mode (the assistant, stage 2): aloud_sessions.mode
 HEARD_CAP = 300
 SAID_CAP = 600                                    # aloud_turns.said: what Claude's reply said, kept at most this long
 ASKED_S = 120                                     # Claude's own question (`mark_asked`) is answered by a yes for this long, no longer
-CLAUDE_COLS = "claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_asked = NULL, claude_nonce = NULL"
+CLAUDE_COLS = ("claude_seq = NULL, claude_presses = NULL, claude_front = NULL, claude_asked = NULL, claude_nonce = NULL, "
+               "claude_focus = NULL, claude_viewed = NULL")    # every Claude column, cleared when a session ends
 KEEP = object()                                   # close_turn's default: the session's question left as it is
 PRESS_READ = "SELECT * FROM aloud_sessions WHERE ended_at IS NULL LIMIT 1"   # idx_aloud_live holds at most the one open row
 SAID = {"paused": "Review aloud paused. Tap Resume to go on.",
@@ -111,10 +113,17 @@ def _end(conn: sqlite3.Connection, session_id: int, why: str) -> bool:
     return cur.rowcount == 1
 
 
-def start(conn: sqlite3.Connection, device: str | None) -> tuple[dict, dict | None]:
+def start(conn: sqlite3.Connection, device: str | None, *, mode: str | None = None,
+          page_token_hash: str | None = None) -> tuple[dict, dict | None]:
     """A new live session on `device` (a short label from the page) reading the live pass: (the new session's row,
     {"id", "device"} of the one taken over or None). The open row is ended first, `taken_over` when it was fresh and
-    `idle` when it had gone quiet (then nothing was taken over), in the one transaction that inserts the new row."""
+    `idle` when it had gone quiet (then nothing was taken over), in the one transaction that inserts the new row.
+    `mode` None (a page before the assistant's stage 2): today's start exactly, the new columns at their defaults (mode
+    'review', assist_ok 0: Review only for the session's life). `mode` one of MODES (a stage-2 page, the command line):
+    the session starts in that mode with assist_ok 1, and `page_token_hash` is kept. ValueError for any other mode,
+    before anything is written."""
+    if mode is not None and mode not in MODES:
+        raise ValueError(f"unknown mode {str(mode)[:20]!r}")
     device = (str(device).strip()[:DEVICE_CAP].strip() or None) if device is not None else None
     begin_write(conn)
     took = None
@@ -128,8 +137,12 @@ def start(conn: sqlite3.Connection, device: str | None) -> tuple[dict, dict | No
     conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))      # no question of the new session names an old token
     p = review_pass.live(conn)
     at = now_iso()
-    cur = conn.execute("INSERT INTO aloud_sessions (started_at, device, pass_id, last_at) VALUES (?, ?, ?, ?)",
-                       (at, device, p["id"] if p else None, at))
+    if mode is None:
+        cur = conn.execute("INSERT INTO aloud_sessions (started_at, device, pass_id, last_at) VALUES (?, ?, ?, ?)",
+                           (at, device, p["id"] if p else None, at))
+    else:
+        cur = conn.execute("INSERT INTO aloud_sessions (started_at, device, pass_id, last_at, mode, assist_ok, page_token_hash) "
+                           "VALUES (?, ?, ?, ?, ?, 1, ?)", (at, device, p["id"] if p else None, at, mode, page_token_hash))
     return rows(conn, "SELECT * FROM aloud_sessions WHERE id = ?", (cur.lastrowid,))[0], took
 
 

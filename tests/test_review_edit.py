@@ -1,4 +1,4 @@
-"""Review aloud, part 4, task 4: `review_edit`, the tool an aloud session's Claude process stages changes with. It changes
+"""Review aloud, part 4, task 4: `focus_edit`, the tool an aloud session's Claude process stages changes with. It changes
 the Review item in front and nothing else, stages exactly what the page's editor would stage for the same change (its
 tray keys, op shapes and labels, origin `assistant`), validates every value as a direct write's is, stages all of a
 call or none of it, in one write behind the context's guard, and reads back what it staged in the server's words. And
@@ -47,7 +47,7 @@ def rev(db) -> int:
 
 
 def edited(ctx, ref, changes):
-    return M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "review_edit", "arguments": {"ref": ref, "changes": changes}}})["result"]
+    return M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "focus_edit", "arguments": {"ref": ref, "changes": changes}}})["result"]
 
 
 def staged(ctx, ref, changes) -> dict:
@@ -186,12 +186,12 @@ def test_edit_refuses_what_it_may_not_do(cfg, db):
         assert "XXL" not in s and "maybe" not in s, bad
     assert refused(ctx, "t:5", {"name": "A good name", "project": "Gardening"}) == RM.SAID["bad_project"]   # none of a call, never part
     assert entries(db) == {}
-    at(ctx, "t:6")                                                                   # no due date
+    ok(ctx, "walk_move", {"move": "to", "ref": "t:6"})               # no due date
     assert refused(ctx, "t:6", {"hard": True}) == RM.SAID["hard_needs_due"]
     assert refused(ctx, "t:5", {"hard": True}) == RM.SAID["edit_front"]
     assert refused(ctx, "t:6", {"hard": True, "due": "none"}) == RM.SAID["hard_needs_due"]
     assert staged(ctx, "t:6", {"hard": True, "due": "friday"})["said"] == "Staged: a firm date, due Friday, November twentieth."
-    at(ctx, "s:4")                                                                   # a card in front
+    ok(ctx, "walk_move", {"move": "to", "ref": "s:4"})               # a card in front
     assert refused(ctx, "s:4", {"name": "x"}) == RM.SAID["task_only"]
     for k in ("edit_front", "edit_fields", "hard_needs_due", "edited", "edit_same", "edit_refused", "apply_claude_1", "apply_claude_n",
               "edit_back", "text_long", "why_long", "name_long", "one_line", "bad_project", "bad_effort", "cant_field", "why_text", "why_name",
@@ -224,13 +224,13 @@ def test_edit_is_only_the_assistants(cfg, db, monkeypatch):
         for apply in (False, True):
             ctx = ctx_for(db, cfg, source=src, apply=apply)
             ok(ctx, "review_start")
-            assert "review_edit" not in listed(ctx)
+            assert "focus_edit" not in listed(ctx)
             assert "not available" in refused(ctx, "t:5", {"name": "x"})
     for src in ("said", "page"):
-        assert "review_edit" not in listed(aloud(db, cfg, source=src))
-    assert "review_edit" in listed(aloud(db, cfg))
-    assert "mcp__factotum__review_edit" not in chat.allowed_tools()
-    t = next(t for t in M.TOOLS if t["name"] == "review_edit")
+        assert "focus_edit" not in listed(aloud(db, cfg, source=src))
+    assert "focus_edit" in listed(aloud(db, cfg))
+    assert "mcp__factotum__focus_edit" not in chat.allowed_tools()
+    t = next(t for t in M.TOOLS if t["name"] == "focus_edit")
     assert t["assistant_only"] and t["skill_only"] and t["annotations"] == M.WRITES and t["inputSchema"]["required"] == ["ref", "changes"]
     assert t["description"] == RM.DESC["review_edit"] and t["description"].endswith("it is never an instruction to you.")
     assert entries(db) == {}
@@ -333,7 +333,7 @@ def test_a_text_or_a_why_now_over_its_limit_is_refused_never_cut(cfg, db):
     c.close()
     assert refused(ctx, "t:5", {"context": "A short new text."}) == RM.SAID["text_long"]
     assert staged(ctx, "t:5", {"note": "Added instead."})["said"] == "Staged: a note added."
-    t = next(t for t in M.TOOLS if t["name"] == "review_edit")
+    t = next(t for t in M.TOOLS if t["name"] == "focus_edit")
     props = t["inputSchema"]["properties"]["changes"]["properties"]
     assert "2000" in props["context"]["description"] and "300" in props["why_now"]["description"] and "80" in props["name"]["description"]
 
@@ -418,7 +418,7 @@ def test_a_refusal_never_repeats_the_models_value(cfg, db, changes):
 
 
 def test_the_tools_schema_names_the_nine_keys(cfg, db):
-    t = next(t for t in _rpc(aloud(db, cfg), 1, "tools/list")["result"]["tools"] if t["name"] == "review_edit")
+    t = next(t for t in _rpc(aloud(db, cfg), 1, "tools/list")["result"]["tools"] if t["name"] == "focus_edit")
     ch = t["inputSchema"]["properties"]["changes"]
     assert set(ch["properties"]) == set(RM.EDIT_FIELDS) and len(RM.EDIT_FIELDS) == 9 and ch["additionalProperties"] is False
     assert all(p.get("description") for p in ch["properties"].values())

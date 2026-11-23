@@ -45,8 +45,8 @@ from test_review_groups import new
 from review_parity import CLOCK, D, _RDATE, _RDT, _factotum_modules, freeze, norm, parity_cfg, parity_world
 
 SAID_BASE = "bb3ab54"
-TOOL = {"decide": "review_decide", "edit": "review_edit", "undo": "review_undo", "next": "review_next",
-        "more": "review_more", "status": "review_status"}        # the one table Task 4 edits; every fake tool step names TOOL[...]
+TOOL = {"decide": "focus_decide", "edit": "focus_edit", "undo": "focus_undo", "next": "walk_move",
+        "more": "focus_more", "status": "assistant_status"}        # the one table Task 4 edits; every fake tool step names TOOL[...]
 MESSAGE_NEW = frozenset({"mode", "focus", "list", "walk", "card"})   # keys a Review-mode message may gain (design §14.2)
 HERE = Path(__file__).parent
 GOLDEN_SAID = HERE / "golden" / "review_said.json"

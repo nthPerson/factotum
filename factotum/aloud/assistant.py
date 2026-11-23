@@ -125,7 +125,7 @@ def clean_sentence(s: str, today, *, staged: bool, exempt=frozenset(), held: boo
     (`spoken.FORBIDDEN`), "applied" (only the owner applies; the server says so once), a tier-1 claim (`claim_tier`; when
     nothing was staged the server says "Nothing new was staged." once). Kept: through `numbers` and `speakable` (a markdown mark, a
     list bullet, a task number, an id, an address, a link, a phone number, a date with its year said as a day), at most one
-    clip long. A tier-2 sentence is kept: the caller asks `claim_tier` and corrects it. `exempt`: review_status's own sentences
+    clip long. A tier-2 sentence is kept: the caller asks `claim_tier` and corrects it. `exempt`: assistant_status's own sentences
     this turn, as `_same` gives them (said by the model, they are no claim and not the server's words).
     `staged` and `held` are never a tool's say-so: the caller reads both from the tray (`Assistant._tray_now`, A1, F1)."""
     raw = spoken._MD_LINE.sub("", str(s if s is not None else "").strip())
@@ -149,7 +149,7 @@ def claim_tier(s: str, staged: bool, exempt=frozenset(), held: bool = False) -> 
     "Nothing was staged…" or "Nothing new was staged…", staged or not, A5; one with "staged" in it when this turn staged or
     the tray holds no row on the item in front, F1; a first-person claim of a change when nothing was staged); 2: the broad
     patterns, and a sentence with "staged" in it while `held` (the tray holds a row on the item in front) and nothing was
-    staged this turn, F1 (said, then corrected); None: no claim, a question, or one of review_status's sentences (`exempt`)."""
+    staged this turn, F1 (said, then corrected); None: no claim, a question, or one of assistant_status's sentences (`exempt`)."""
     plain = str(s or "").translate(_APOSTROPHES).strip()
     if plain.rstrip("”\"' ").endswith("?"):
         return None
@@ -392,10 +392,10 @@ class _Turn:
         self.stale_q: dict | None = None    # a question this turn asked about an item no longer in front: cleared, never said
         self.killed: str | None = None      # why this turn's process was killed under it: dropped | ended | replaced | no start
         self.item_others = False            # the item in the message carries others' words: a reply about it may quote them
-        self.status_says: set[str] = set()  # review_status's sentences this turn, as `_same` gives them: said by the model, no claim
+        self.status_says: set[str] = set()  # assistant_status's sentences this turn, as `_same` gives them: said by the model, no claim
         self.reread: dict | None = None     # {key, entry, texts}: the item read again after `changed`
-        self.changed = False                # review_decide answered `changed`: the item is read again, not only its question
-        self.undone: list[str] = []         # what this turn's review_undo said it took back: said by the server (an undo deletes rows, so no read-back)
+        self.changed = False                # focus_decide answered `changed`: the item is read again, not only its question
+        self.undone: list[str] = []         # what this turn's focus_undo said it took back: said by the server (an undo deletes rows, so no read-back)
         self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
         self.dropped: set[str] = set()      # what the server answers at the end: claim, undo_claim, applied
         self.tools: list[dict] = []
@@ -462,7 +462,7 @@ _REMIND_KEY = re.compile(r"[0-9]{1,12}:r")
 
 
 def _back_words(k: str, e: dict, m: dict, today) -> list[str]:
-    """A row taken back, in the words review_edit uses for a withdrawal ("its date left as it was"), else what it staged."""
+    """A row taken back, in the words focus_edit uses for a withdrawal ("its date left as it was"), else what it staged."""
     x = _EDIT_KEY.fullmatch(k)
     if x and x.group(1) in review_mcp.FIELD_SAID:
         return [review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID[x.group(1)])]
@@ -972,9 +972,9 @@ class Assistant:
     def _tool_result(self, t: _Turn, ev: dict) -> None:
         """A tool's result, read only as the result of ITS call (A6: matched by the call's id; a result with no id or an id
         this turn never called is no tool's: it marks nothing and exempts nothing). What a result sets here: `asking`
-        (review_decide asked the owner: the model's words after it go to the card only, so only stricter), `changed`
-        (review_decide: the item is read again), `undone` (review_undo's own sentence, said by the server), `status_says`
-        (review_status's sentences: the model saying one of them is not corrected), `others` (the reply is marked as data).
+        (focus_decide asked the owner: the model's words after it go to the card only, so only stricter), `changed`
+        (focus_decide: the item is read again), `undone` (focus_undo's own sentence, said by the server), `status_says`
+        (assistant_status's sentences: the model saying one of them is not corrected), `others` (the reply is marked as data).
         Nothing here decides whether something was staged: the tray does (A1)."""
         call = t.calls.get(ev.get("id")) if isinstance(ev.get("id"), str) else None
         if call is None:
@@ -987,17 +987,17 @@ class Assistant:
         if call["status"] is None:
             call["status"] = str(status) if status is not None else "ok"
         name = call["name"]
-        if status == "asking" and name == "review_decide":
+        if status == "asking" and name == "focus_decide":
             t.asking = True
-        if name == "review_status" and not ev.get("is_error") and isinstance(d, dict) and isinstance(d.get("say"), str):
+        if name == "assistant_status" and not ev.get("is_error") and isinstance(d, dict) and isinstance(d.get("say"), str):
             for x in clipmod.sentences(d["say"]):                # the status's own sentences: the model saying one of them is no claim
                 t.status_says.add(_same(x))
                 c = _spoken_form(spoken._MD_LINE.sub("", x.strip()), t.today)
                 if c:
                     t.status_says.add(_same(c))
-        if status == "changed" and name == "review_decide":
+        if status == "changed" and name == "focus_decide":
             t.changed = True                                     # the item changed since it was read: it is read again at the end
-        if status == "undone" and name == "review_undo" and isinstance(d, dict) and isinstance(d.get("say"), str):
+        if status == "undone" and name == "focus_undo" and isinstance(d, dict) and isinstance(d.get("say"), str):
             t.undone.append(d["say"])                            # said by the server; not a staged change for the claim tiers
         if name in OTHERS_TOOLS or _has_data(d):
             t.others = True
@@ -1094,14 +1094,14 @@ class Assistant:
         """(what this turn took back, what of the owner's it replaced), in the server's words (A2, Ruling 25): the item in
         front's rows in the tray when the turn began (`t.snap`) that are gone now ("its date left as it was", "a note added"),
         and those a row of origin `assistant` written this turn replaced when the owner had staged them (origin page, carry
-        or said: "its name"). A deciding row review_undo took back, and the rows staged beside it, are its own sentence's
+        or said: "its name"). A deciding row focus_undo took back, and the rows staged beside it, are its own sentence's
         (`t.undone`), not said twice. Reads only."""
         if t.rev0 is None or not t.snap:
             return [], []
         now = {k: (e, m) for k, e, m in tray.read(conn)["entries"]}
         mine = [(k, e, m) for k, (e, m) in t.snap.items() if turns.of_item(k, e, m, t.front)]
         gone = [(k, e, m) for k, e, m in mine if k not in now]
-        if t.undone:                                             # review_undo's sentence names the decision and what went with it
+        if t.undone:                                             # focus_undo's sentence names the decision and what went with it
             revs = {int(m.get("rev") or 0) for _, _, m in gone if m.get("decides")}
             gone = [(k, e, m) for k, e, m in gone if not m.get("decides") and int(m.get("rev") or 0) not in revs]
         took = [w for k, e, m in gone for w in _back_words(k, e, m, t.today)]

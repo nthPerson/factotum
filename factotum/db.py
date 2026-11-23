@@ -177,8 +177,9 @@ CREATE TABLE IF NOT EXISTS walks (                 -- an ordered list of item ke
   cursor_rev INTEGER NOT NULL DEFAULT 0,           -- +1 whenever the item in front or the state changes (stage 2's focus token)
   day TEXT NOT NULL, started_at TEXT NOT NULL, started_by TEXT, cursor_key TEXT,
   state TEXT NOT NULL DEFAULT 'item', lap INTEGER NOT NULL DEFAULT 1, looked INTEGER NOT NULL DEFAULT 0,
-  rev INTEGER NOT NULL DEFAULT 1, moved_at TEXT, moved_by TEXT, drivers_json TEXT, ended_at TEXT, end_why TEXT
-);                                                 -- the last thirteen: review_passes' columns, same names, same meanings
+  rev INTEGER NOT NULL DEFAULT 1, moved_at TEXT, moved_by TEXT, drivers_json TEXT, ended_at TEXT, end_why TEXT,
+  own_json TEXT                                    -- a session walk's record of its own doing (stage 2; also in MIGRATIONS)
+);                                                 -- the thirteen before own_json: review_passes' columns, same names, same meanings
 CREATE UNIQUE INDEX IF NOT EXISTS idx_walk_live ON walks(kind, IFNULL(session_id, 0)) WHERE ended_at IS NULL;
 CREATE TABLE IF NOT EXISTS walk_items (
   walk_id INTEGER NOT NULL REFERENCES walks(id), key TEXT NOT NULL, pos REAL NOT NULL, kind TEXT NOT NULL,
@@ -209,6 +210,16 @@ CREATE TABLE IF NOT EXISTS aloud_turns (           -- one thing the owner said, 
   logprob REAL, speech_ms INTEGER, audio_ms INTEGER, hear_ms INTEGER, act_ms INTEGER,
   UNIQUE (session_id, seq)
 );
+CREATE TABLE IF NOT EXISTS assistant_seen (        -- every task id the server handed an aloud session's model, and how (the assistant, stage 2)
+  session_id INTEGER NOT NULL, task_id INTEGER NOT NULL, how TEXT NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY (session_id, task_id)
+);
+CREATE TABLE IF NOT EXISTS assistant_read (        -- others' text an aloud session's tools returned to its model (the assistant, stage 2)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER NOT NULL, seq INTEGER,
+  kind TEXT NOT NULL, label TEXT NOT NULL, ref TEXT, at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assistant_read_session ON assistant_read(session_id);
 """
 
 TASK_FIELDS = [
@@ -258,14 +269,26 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
               "batches": {"cause_json": "TEXT"}, "changes": {"note": "TEXT"},
               "chat_threads": {"origin": "TEXT", "task_id": "INTEGER", "card_id": "INTEGER"},      # card_id: the suggestion card (evidence id) a `suggestion` thread is about
               "chat_messages": {"drafts_json": "TEXT", "rejected_json": "TEXT", "error": "TEXT", "duration_ms": "INTEGER", "read_json": "TEXT",
-                               "via": "TEXT"},       # via: "aloud" for an exchange of Review aloud
+                               "via": "TEXT",        # via: "aloud" for an exchange of Review aloud
+                               "about": "TEXT"},     # the assistant, stage 2: what a turn of the session thread was about
               # Review aloud, stage 3 (listening): the newest turn's number, the presses counted by the decision and move routes,
               # and the one pending yes / no question (aloud/session.py); stage 2 shipped aloud_sessions without them
               "aloud_sessions": {"turn_seq": "INTEGER NOT NULL DEFAULT 0", "presses": "INTEGER NOT NULL DEFAULT 0", "question_json": "TEXT",
                     # stage 4 (sentences): the open Claude turn, so a tool the kept-open process calls can check at every write that the
                     # owner has not tapped past it; claude_asked is {"front", "at"} as JSON, the item Claude's last reply asked about and when
                     "claude_seq": "INTEGER", "claude_presses": "INTEGER", "claude_front": "TEXT", "claude_asked": "TEXT",
-                    "claude_nonce": "TEXT"},     # the newest kept-open process's nonce: only its MCP child passes assistant_guard (Ruling 28)
+                    "claude_nonce": "TEXT",      # the newest kept-open process's nonce: only its MCP child passes assistant_guard (Ruling 28)
+                    # the assistant, stage 2 (additions only: every one has a default or may be NULL, so a release before it writes its
+                    # own columns beside them and runs on this schema). mode: review | assist, the current walk's kind; assist_ok: 1 when
+                    # the start named a mode (0: a page before stage 2, Review only for the session's life)
+                    "mode": "TEXT NOT NULL DEFAULT 'review'", "assist_ok": "INTEGER NOT NULL DEFAULT 0",
+                    "walk_id": "INTEGER", "list_walk_id": "INTEGER", "list_prev_walk_id": "INTEGER", "pending_walk_id": "INTEGER",
+                    "focus_heard": "TEXT", "focus_how": "TEXT", "misses": "INTEGER NOT NULL DEFAULT 0", "thread_id": "INTEGER",
+                    "last_act_json": "TEXT", "card_said_json": "TEXT",     # card_said_json stays NULL until stage 3
+                    "page_token_hash": "TEXT", "walks_open": "INTEGER NOT NULL DEFAULT 0",
+                    "claude_focus": "TEXT",      # the open Claude turn's focus token (Assist mode); claude_front keeps the key
+                    "claude_viewed": "INTEGER"},  # the Claude turn seq that called assistant_view
+              "walks": {"own_json": "TEXT"},      # the assistant, stage 2: a session walk's record of its own doing (nullable)
               "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
                               "said_others": "INTEGER",
                               "presses": "INTEGER"}}     # presses: the session's presses when a Claude turn opened

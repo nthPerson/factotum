@@ -49,6 +49,7 @@ from stage4_helpers import mk
 from test_review_groups import new
 
 BASE = "00c6c5a"
+GOLDEN_TREE = "9fdc0e38e52871ed393204ebe3010a7b8ad84f48"   # the tree of factotum/ (git rev-parse HEAD:factotum) the golden file was recorded on
 D = date(2026, 11, 19)                       # Review's day of the worlds (a Thursday, as tests/test_review_pass.py)
 HERE = Path(__file__).parent
 FROZEN_PY = HERE / "frozen" / "review_pass_00c6c5a.py"
@@ -1074,9 +1075,9 @@ def _run_script(r: _Run) -> None:
         return {"seq": seq, "front": front}
     s, t = r.py("a sentence handed to Claude", claude_turn)
     r.ctx["assistant"] = M.aloud_context(connect(r.path), r.cfg, r.sid, db=str(r.path), run_dir=Path(r.path).parent / "aloud-run", nonce="parity-nonce")
-    s, a = r.tool("assistant", "review_decide", {"ref": member, "decision": "keep"})
+    s, a = r.tool("assistant", "focus_decide", {"ref": member, "decision": "keep"})
     r.want(s == "ok" and a["status"] == "staged" and t["front"] == g, "member_in_front")
-    s, a = r.tool("assistant", "review_decide", {"ref": "t:999", "decision": "keep"})
+    s, a = r.tool("assistant", "focus_decide", {"ref": "t:999", "decision": "keep"})
     r.want(s == "error", "member_in_front")
     def close_turn():
         c = r.conn()
@@ -1186,19 +1187,40 @@ def load_golden() -> dict:
     return dict(head, lines=lines)
 
 
-def at_base() -> bool:
-    """`factotum/` is exactly BASE's: the only state the golden file may be recorded in."""
-    root = HERE.parent
-    r = subprocess.run(["git", "diff", "--quiet", BASE, "--", "factotum"], cwd=root, capture_output=True)
-    u = subprocess.run(["git", "status", "--porcelain", "--", "factotum"], cwd=root, capture_output=True, text=True)
-    return r.returncode == 0 and u.returncode == 0 and u.stdout.strip() == ""
+def at_head(root: Path | None = None) -> str | None:
+    """The tree id of HEAD's `factotum/` (`git rev-parse HEAD:factotum`) when `factotum/` of the working tree at `root` (the
+    repository) is that tree file for file: the same paths (none missing, none extra, tracked or untracked; files git ignores,
+    such as bytecode, are not files of the tree) and each one's content the tree's blob, whatever the index holds. Else None,
+    also when git cannot answer. The only state the golden file may be recorded in: what it was recorded on is then a
+    commit's tree, named in its header."""
+    root = Path(root or HERE.parent)
+
+    def git(*args, stdin=None) -> str | None:
+        r = subprocess.run(["git", *args], cwd=root, capture_output=True, input=stdin)
+        return r.stdout.decode("utf-8", "surrogateescape") if r.returncode == 0 else None
+    head = git("rev-parse", "HEAD:factotum")
+    tree = git("ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", "factotum")
+    listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "factotum")
+    if head is None or tree is None or listed is None:
+        return None
+    want = {}
+    for rec in filter(None, tree.split("\0")):
+        meta, path = rec.split("\t", 1)
+        want[path] = meta.split()[2]
+    have = sorted({p for p in filter(None, listed.split("\0")) if (root / p).is_file()})
+    if not have or set(have) != set(want):
+        return None
+    blobs = git("hash-object", "--stdin-paths", stdin="\n".join(have).encode("utf-8"))
+    return head.strip() if blobs is not None and blobs.split() == [want[p] for p in have] else None
 
 
-def record_golden(tmp_path, cfg, monkeypatch) -> int:
-    """Run the script twice (each on a database of its own); refuse unless `factotum/` is BASE's and the two runs agree;
-    write GOLDEN. Answers the number of steps."""
-    if not at_base():
-        raise RuntimeError(f"the golden file is recorded only on {BASE}: `git diff --quiet {BASE} -- factotum` must hold, with nothing untracked")
+def record_golden(tmp_path, cfg, monkeypatch, *, root: Path | None = None) -> int:
+    """Run the script twice (each on a database of its own); refuse unless `factotum/` is HEAD's tree (`at_head`) and the
+    two runs agree; write GOLDEN, its header naming that tree. Answers the number of steps."""
+    tree = at_head(root)
+    if tree is None:
+        raise RuntimeError("the golden file is recorded only on a committed factotum/: it must be HEAD's tree file for file, "
+                           "with nothing changed, missing or untracked")
     runs = []
     for i in range(2):
         d = Path(tmp_path) / f"record-{i}"
@@ -1209,7 +1231,7 @@ def record_golden(tmp_path, cfg, monkeypatch) -> int:
         raise RuntimeError("two runs of the golden script differ: something in it is not fixed")
     GOLDEN.parent.mkdir(exist_ok=True)
     with open(GOLDEN, "w", encoding="utf-8") as f:
-        f.write(dump_step({"recorded_at": BASE, "steps": len(runs[0])}) + "\n")
+        f.write(dump_step({"recorded_at": tree, "steps": len(runs[0])}) + "\n")
         for s in packed(runs[0]):
             f.write(dump_step(s) + "\n")
     return len(runs[0])

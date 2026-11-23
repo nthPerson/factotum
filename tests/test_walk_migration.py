@@ -118,7 +118,7 @@ def test_a_fresh_database_has_walks_and_no_pass_tables(conn):
     have = _names(conn)
     assert {"walks", "walk_items", "idx_walk_live"} <= have
     assert not {"review_passes", "review_pass_items", "idx_review_pass_live"} & have
-    assert _cols(conn, "walks") == WALK_COLS and _cols(conn, "walk_items") == WALK_ITEM_COLS
+    assert _cols(conn, "walks") == WALK_COLS + ["own_json"] and _cols(conn, "walk_items") == WALK_ITEM_COLS
     assert schema_version(conn) == 3 == LATEST
     fks = [tuple(r)[2:5] for r in conn.execute("PRAGMA foreign_key_list(walk_items)")]
     assert fks == [("walks", "walk_id", "id")]
