@@ -385,3 +385,391 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
     if i == "undecide":
         return M("undo")
     return M("decide", option=i)
+
+
+# --- the assistant's fast path (stage 2, design §5.5; Planner's calls 2, 11, 12, 13) ------------------------------------
+# Everything below is new and is read only by `match_in`: `match` above and every table it reads are unchanged, so a Review
+# session answers exactly as before. A stage-2 row is a whole normalised utterance: fixed words, or fixed words and ONE closed
+# slot, or a fixed lead and the whole rest as the owner's own dictation (a note). A slot takes only a value from a closed set:
+# `<nth>` first to tenth and last; `<num>` one to ten; `<day>` what `dates.resolve_spoken` reads; `<window>` what
+# `dates.resolve_window` reads; `<minutes>` 1 to 480 minutes, or half an hour; `<remind>` a `<day>`, "at" and a `<time>`
+# (`clock`) ahead of now; `<project>` only a key of the state's `projects` (an exact configured name or a `heard_as` alias,
+# normalised by `project_key`), a leading "the" taken off when the whole does not name one. A task's name, a card's title or a
+# mail's subject is never a slot: "pin <whatever a task is called>" is no row. Rows of later stages (stepping through a list,
+# "skip" / "keep" / "next" outside Review, adding a task, "what's waiting", "send it") are not here at all.
+
+@dataclass(frozen=True)
+class Ask:
+    """A stage-2 row's match (Review's rows keep answering `Match`): what was understood, never whether to ask first
+    (`confirm.needs_ask` decides that). `kind`: answer | session | mode | ref | change | view. `nth` is 1 to 10, or -1 for
+    "the last"; `day` and `window` are the words as said (normalised), read again by the caller with the date readers;
+    `at` a reminder's "YYYY-MM-DDTHH:MM"; `project` the configured name; `view` a name of `views.NAMES` and `shape` "list" or
+    "pick"; `rest` a note's words; `words` the utterance as matched (normalised, its leads off); `loose` when one EAR_LEAD word
+    had to be taken off the front for the match."""
+    kind: str
+    what: str
+    nth: int | None = None
+    day: str | None = None
+    at: str | None = None
+    window: str | None = None
+    minutes: int | None = None
+    project: str | None = None
+    view: str | None = None
+    shape: str | None = None
+    rest: str | None = None
+    words: str = ""
+    loose: bool = False
+
+
+ASSIST_LEAD = ("actually",)          # taken off the front by match_in only ("actually, keep it"); LEAD above is unchanged
+ASSIST_KINDS = ("answer", "session", "mode", "ref", "change", "view")
+YES_NO_QUESTIONS = ("decide", "apply", "heard")     # the stored questions a yes or a no answers (today's kinds but "day")
+
+# The answers to a choice question ("Which one, A or B?"): the first, the second, or the other one. A no answers any question.
+CHOICE_ANSWERS = {"the first": 1, "the first one": 1, "the second": 2, "the second one": 2,
+                  "the other": "other", "the other one": "other", "no the other one": "other", "no the other": "other"}
+
+# Session asks: what (as `Ask.what`) → whole utterances. Today's command words for the same acts are included as they are.
+SESSION_ASKS = {
+    "staged": frozenset({"whats staged", "what have i staged", "what is staged"}),
+    "undo": frozenset(COMMANDS["undo"]),
+    "apply": frozenset(COMMANDS["apply"]),
+    "pause": frozenset(COMMANDS["pause"] | {"hang on"}),
+    "stop": frozenset(COMMANDS["stop"]),
+    "repeat": frozenset(COMMANDS["repeat"]),
+    "where": frozenset({"where were we", "where was i"}),
+    "help": frozenset({"what can you do", "what can i say", "help"}),
+}
+MODE_ASKS = {"review": frozenset({"back to review", "lets review", "review", "go back to review"})}
+
+# References to the working list or the focus: pattern → what. One slot at most.
+REFERENCES = {
+    "the <nth>": "nth", "the <nth> one": "nth", "number <num>": "nth", "tell me the <nth> one": "nth",
+    "read me the <nth> one": "nth", "tell me the <nth>": "nth", "read me the <nth>": "nth",
+    "that one": "that", "which one was that": "which", "whats its number": "number",
+    "and after that": "next", "the next one": "next", "whats next": "next", "the one before": "before",
+    "more": "more", "read them again": "again", "what about <window>": "what_about",
+}
+_REF_NEEDS_LIST = ("nth", "next", "before", "again", "what_about")
+_REF_NEEDS_FOCUS = ("that", "which", "number")
+
+# Changes on the focus: pattern → what. A pattern holding <nth> is a compound ("drop the second one"): it needs the working
+# list, not the focus, and is reported with its `nth`.
+CHANGES = {
+    "done": "done", "mark it done": "done", "drop it": "drop", "keep it": "keep",
+    "later <day>": "later", "move it to <day>": "move", "i meant <day>": "meant",
+    "make it firm": "firm", "not firm": "not_firm",
+    "pin it": "pin", "pin that": "pin", "pin that to the top": "pin", "pin it to the top": "pin", "unpin it": "unpin",
+    "remind me <remind>": "remind",
+    "put it under <project>": "project", "put that under <project>": "project",
+    "note that <rest>": "note", "note <rest>": "note",
+    "drop the <nth> one": "drop", "drop the <nth>": "drop", "pin the <nth> one": "pin", "pin the <nth>": "pin",
+    "unpin the <nth> one": "unpin", "unpin the <nth>": "unpin", "keep the <nth> one": "keep", "keep the <nth>": "keep",
+    "mark the <nth> one done": "done", "mark the <nth> done": "done",
+}
+_LOOSE_CHANGES = ("done", "drop", "keep", "firm", "not_firm", "pin", "unpin")    # with no slot: as today's options, loose
+_REST_CAP = 300
+
+# Views: pattern → (view name, shape). The fixed rows are tried before the rows with a slot, and the project rows last, so a
+# project named like fixed words is shadowed by them (never the other way round). The view's own shape unless design §5.8
+# makes it a list ("anything overdue", "what's overdue", "<project> tasks", "go through the <project> ones").
+VIEW_ASKS = {
+    "whats most important": ("most_important", "pick"), "what should i work on": ("most_important", "pick"),
+    "top overdue": ("overdue", "pick"), "read me the top overdue item": ("overdue", "pick"),
+    "anything overdue": ("overdue", "list"), "whats overdue": ("overdue", "list"),
+    "whats pinned": ("top", "list"), "who am i waiting on": ("waiting", "list"), "whos waiting on me": ("owed", "list"),
+    "how many open tasks": ("all_open", "list"), "how many open tasks do i have": ("all_open", "list"),
+    "whats due <window>": ("due", "list"), "whats on <window>": ("due", "list"), "whats on for <window>": ("due", "list"),
+    "due in <window>": ("due", "list"),
+    "ive got <minutes>": ("fits", "pick"), "i have <minutes>": ("fits", "pick"),
+    "<project> tasks": ("project", "list"), "for <project>": ("project", "pick"),
+    "go through the <project> ones": ("project", "list"),
+}
+
+_NTH = {**{dates.ordinal_words(n): n for n in range(1, 11)}, "last": -1}
+_NUM = {**{w: i + 1 for i, w in enumerate("one two three four five six seven eight nine ten".split())},
+        **{str(n): n for n in range(1, 11)}}
+_HALF_HOUR = ("half an hour", "half a hour", "a half hour", "half hour")
+_MIN_NUM = {**{w: i for i, w in enumerate("zero one two three four five six seven eight nine".split())}, **_TEENS, **_MIN_WORDS}
+MAX_ASK_MINUTES = 480
+
+
+def project_key(text) -> str:
+    """A project's name or alias as an utterance holding it reads after `normalise`, without taking any filler off: lower
+    case, the a.m. / ordinal / quote handling and the cleaning `normalise` does. "" for none."""
+    if not isinstance(text, str):
+        return ""
+    t = text[:MAX_CHARS].lower().replace("a.m.", "am").replace("p.m.", "pm")
+    t = re.sub("[‘’‛ʼ]", "'", t)
+    t = re.sub(r"\b([1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)\b", lambda m: dates.ordinal_words(int(m.group(1))), t)
+    return _clean(t)
+
+
+def _ask_minutes(s: str) -> int | None:
+    if s in _HALF_HOUR:
+        return 30
+    m = re.fullmatch(r"(.{1,20}?) minutes?", s)
+    if not m:
+        return None
+    n = m.group(1)
+    v = int(n) if re.fullmatch(r"[0-9]{1,3}", n) and not (len(n) > 1 and n.startswith("0")) else _MIN_NUM.get(n)
+    return v if v is not None and 1 <= v <= MAX_ASK_MINUTES else None
+
+
+def _ask_remind(s: str, today: date, now: datetime) -> str | None:
+    day_s, sep, time_s = s.rpartition(" at ")
+    if not sep or not day_s:
+        return None
+    hm = clock(time_s)
+    d = dates.resolve_spoken(day_s, today)
+    if hm is None or d is None:
+        return None
+    at = datetime(d.year, d.month, d.day, hm[0], hm[1])
+    if at <= now.replace(tzinfo=None):
+        return None
+    return at.strftime("%Y-%m-%dT%H:%M")
+
+
+def _slot(name: str, s: str, st, today: date, now: datetime) -> dict | None:
+    """The slot's value as Ask fields, or None when `s` is not one of its closed values."""
+    if not s:
+        return None
+    if name == "nth":
+        return {"nth": _NTH[s]} if s in _NTH else None
+    if name == "num":
+        return {"nth": _NUM[s]} if s in _NUM else None
+    if name == "day":
+        return {"day": s} if dates.resolve_spoken(s, today) is not None else None
+    if name == "window":
+        return {"window": s} if dates.resolve_window(s, today) is not None else None
+    if name == "minutes":
+        v = _ask_minutes(s)
+        return {"minutes": v} if v is not None else None
+    if name == "remind":
+        at = _ask_remind(s, today, now)
+        return {"at": at} if at else None
+    if name == "project":
+        projects = getattr(st, "projects", None) or {}
+        p = projects.get(s)
+        if p is None and s.startswith("the "):
+            p = projects.get(s[4:])
+        return {"project": p} if isinstance(p, str) else None
+    if name == "rest":
+        return {"rest": s[:_REST_CAP]}
+    raise ValueError(f"unknown slot {name!r}")
+
+
+_PATTERN = re.compile(r"^(?P<pre>[a-z0-9 ]*?)<(?P<slot>[a-z]+)>(?P<post>[a-z0-9 ]*)$")
+
+
+def _fit(pattern: str, t: str, st, today: date, now: datetime) -> dict | None:
+    """The slot fields when the WHOLE of `t` is `pattern` ({} for fixed words), else None."""
+    if "<" not in pattern:
+        return {} if t == pattern else None
+    m = _PATTERN.match(pattern)
+    if m is None:
+        raise ValueError(f"a pattern holds one slot: {pattern!r}")
+    pre, post = m.group("pre"), m.group("post")
+    if len(t) <= len(pre) + len(post) or not t.startswith(pre) or not t.endswith(post):
+        return None
+    mid = t[len(pre): len(t) - len(post)]
+    if mid != mid.strip() or not mid:
+        return None
+    return _slot(m.group("slot"), mid, st, today, now)
+
+
+def _ordered(table: dict) -> list[tuple[str, object]]:
+    """The order a table is tried in: fixed rows first, then rows with a slot, the project rows last; among rows with a
+    slot, the one with more fixed words first ("what's on for <window>" before "what's on <window>")."""
+    def key(kv):
+        p = kv[0]
+        return (0 if "<" not in p else 2 if "<project>" in p else 1, -len(re.sub(r"<[a-z]+>", "", p)))
+    return sorted(table.items(), key=key)
+
+
+def _courtesy_off(t: str) -> str | None:
+    return next((t[len(c) + 1:].strip() for c in COURTESY if t.startswith(c + " ")), None)
+
+
+def _session_ask(t: str) -> Ask | None:
+    bare = _courtesy_off(t)
+    for what, ws in SESSION_ASKS.items():
+        if t in ws or (bare and bare in ws):
+            return Ask("session", what, words=t)
+    for what, ws in MODE_ASKS.items():
+        if t in ws or (bare and bare in ws):
+            return Ask("mode", what, words=t)
+    return None
+
+
+def _view_ask(t: str, st, today: date, now: datetime) -> Ask | None:
+    for pattern, (view, shape) in _ordered(VIEW_ASKS):
+        got = _fit(pattern, t, st, today, now)
+        if got is not None:
+            return Ask("view", "view", view=view, shape=shape, words=t, **got)
+    return None
+
+
+def _ref_ask(t: str, st, today: date, now: datetime) -> Ask | None:
+    lst, foc = getattr(st, "list", None), getattr(st, "focus", None)
+    for pattern, what in _ordered(REFERENCES):
+        got = _fit(pattern, t, st, today, now)
+        if got is None:
+            continue
+        if what in _REF_NEEDS_LIST and not lst:
+            return None
+        if what in _REF_NEEDS_FOCUS and not foc:
+            return None
+        if what == "more" and not (lst or foc):
+            return None
+        if what == "what_about" and not (lst and lst.get("takes_window")):
+            return None
+        return Ask("ref", what, words=t, **got)
+    return None
+
+
+def _change_ask(t: str, st, today: date, now: datetime) -> Ask | None:
+    for pattern, what in _ordered(CHANGES):
+        got = _fit(pattern, t, st, today, now)
+        if got is None:
+            continue
+        if "<nth>" in pattern:
+            if not getattr(st, "list", None):
+                return None
+        elif not getattr(st, "focus", None):
+            return None
+        return Ask("change", what, words=t, **got)
+    return None
+
+
+def _question_ask(t: str, st, today: date) -> Ask | None:
+    q = getattr(st, "question", None)
+    if q is None:
+        return None
+    if q in YES_NO_QUESTIONS:
+        if t in YES:
+            return Ask("answer", "yes", words=t)
+        if t in NO or t in NO_ASKED:
+            return Ask("answer", "no", words=t)
+        return None
+    if q == "choice":
+        c = CHOICE_ANSWERS.get(t)
+        if c == "other":
+            return Ask("answer", "other", words=t)
+        if c is not None:
+            return Ask("answer", "choice", nth=c, words=t)
+        if t in NO:
+            return Ask("answer", "no", words=t)
+        return None
+    if q == "day":
+        d = day(t, today)
+        if d is not None:
+            return Ask("answer", "day", day=d, words=t)
+        if t in NO or t in NO_ASKED:
+            return Ask("answer", "no", words=t)
+    return None
+
+
+def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask | None:
+    """The stage-2 rows in their order, first that takes the whole of `t` wins. In Assist mode: the open question, session
+    and mode asks, references, changes, views. In Review mode (after today's table answered nothing): session and mode asks
+    and views only (Review's item is answered by Review's table; a working list is Assist mode's)."""
+    if not review:
+        r = _question_ask(t, st, today)
+        if r is not None:
+            return r
+    r = _session_ask(t)
+    if r is not None:
+        return r
+    if not review:
+        r = _ref_ask(t, st, today, now) or _change_ask(t, st, today, now)
+        if r is not None:
+            return r
+    return _view_ask(t, st, today, now)
+
+
+def _loose_assist_ok(r: Ask) -> bool:
+    """What an ear's extra word may be taken off for on a stage-2 row: a session or mode ask, a reference, a view (each
+    reads or moves the focus, at once and harmless), and a change with no slot (a close is then asked first: `loose`).
+    Never an answer (yes, no, a day, a choice), nor a change with a day, a time, a project, a note or a place."""
+    if r.kind in ("session", "mode", "ref", "view"):
+        return True
+    if r.kind == "change":
+        return r.what in _LOOSE_CHANGES and r.nth is None and r.day is None and r.at is None and r.project is None and r.rest is None
+    return False
+
+
+def _assist(t: str, st, today: date, now: datetime, *, review: bool) -> Ask | None:
+    r = _assist_rows(t, st, today, now, review=review)
+    if r is not None:
+        return r
+    words = t.split(" ")
+    if len(words) < 2 or words[0] not in EAR_LEAD:
+        return None
+    r = _assist_rows(" ".join(words[1:]), st, today, now, review=review)
+    if r is None or not _loose_assist_ok(r):
+        return None
+    return dataclasses.replace(r, loose=True)
+
+
+def _assist_lead_off(t: str) -> str | None:
+    """`t` (normalised) with ASSIST_LEAD taken off its front, normalised again; None when it does not lead with one."""
+    out = None
+    while t:
+        f = next((x for x in ASSIST_LEAD if t.startswith(x + " ") or t == x), None)
+        if f is None:
+            break
+        t = normalise(t[len(f):].strip())
+        out = t
+    return out
+
+
+def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None:
+    """One whole utterance in a session's state (`state.MatchState`): a `Match` (Review's table), an `Ask` (a stage-2 row) or
+    None. Pure.
+
+    Review mode, or any session with `assist_ok` False: `match(text, options=st.review's options, state=st.review's state,
+    question=…)` first, called exactly as `turns.take` calls it (`question` is True for a stored question of a yes / no kind,
+    decide, apply or heard, or when the caller marks Claude's own question with `review["asked"]`; a "day" question is
+    answered by turns before the match, as today). With `assist_ok` False that is all: match_in IS match, on every input
+    (Planner's call 2). With `assist_ok` True and nothing taken: the same table again with "actually" taken off the front,
+    then the stage-2 session asks, mode asks and views (Planner's call 13: today's table first).
+
+    Assist mode (`mode` "assist" and `assist_ok`): "actually" off the front (Planner's call 11), then the open question (a
+    yes / no question takes a yes or a no word, soft ones too: the plain-yes rule for a spoken yes is the caller's, as today;
+    a choice question takes "the first", "the second", "the other one"; a day question a day `day` reads), session asks,
+    mode asks, references (each needs the state it refers to: a working list, or the focus), changes (each needs the focus;
+    a compound "drop the second one" needs the working list), views. The first row that takes the whole utterance wins; a row
+    whose state is missing answers None, never a guess. Today's Review table is not read in Assist mode, so "skip", "keep",
+    "next" and "back" are not understood there in stage 2.
+
+    The loose path: one EAR_LEAD word off the front is tried when the whole matched nothing, as today, and the result says
+    `loose`. A stage-2 row may match loosely when it is a session or mode ask, a reference or a view (taken at once: each
+    only reads or moves the focus, design §6.3) or a change with no slot (a close so heard is reported `loose`, so
+    `confirm.needs_ask` asks it first); never an answer, nor a change with a day, a time, a project, a note or a place.
+    `loose` is a report: the caller reads it for a voice turn only, as today, so a typed line is never treated as loose."""
+    rv = st.review if isinstance(st.review, dict) else {}
+    question = st.question in YES_NO_QUESTIONS or rv.get("asked") is True
+    if st.mode != "assist" or not st.assist_ok:
+        r = match(text, options=rv.get("options"), state=rv.get("state") or "none", question=question, today=today, now=now)
+        if r is not None or not st.assist_ok:
+            return r
+        t = normalise(text)
+        if not t:
+            return None
+        bare = _assist_lead_off(t)
+        if bare:
+            r = match(bare, options=rv.get("options"), state=rv.get("state") or "none", question=question, today=today, now=now)
+            if r is not None:
+                return r
+            t = bare
+        return _assist(t, st, today, now, review=True)
+    t = normalise(text)
+    if not t:
+        return None
+    bare = _assist_lead_off(t)
+    if bare is not None:
+        t = bare
+    if not t:
+        return None
+    return _assist(t, st, today, now, review=False)

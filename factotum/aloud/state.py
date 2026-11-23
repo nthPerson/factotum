@@ -1,0 +1,136 @@
+"""The state an utterance is matched in (the assistant, stage 2, design §5.5): `MatchState`, read from the voice session
+by `state_of`, which only reads. `match.match_in` takes it; it decides what a word means (Review's item and its options,
+the open question, the focus, the working list, the configured projects). Pure data: nothing here writes, speaks or runs
+a model.
+
+Review mode is today's: for a session in Review mode, or one started for Review only (`assist_ok` 0, Planner's call 2),
+`review` is what `turns.take` hands `match` (the state drawn from the turn's `front` and the options of that item in the
+live pass, `review_pass.entry`), and no function of `walk` or `focus` is called and `walks` is not read (the Global
+Constraints' "no public walk function on Review's path"). The focus and the working list are read only in Assist mode."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import date
+
+from .. import config as C, definitions, review_pass, views
+from . import focus as F, match as M, session as S
+
+QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice")
+
+
+@dataclass(frozen=True)
+class MatchState:
+    mode: str                  # review | assist
+    assist_ok: bool
+    question: str | None       # decide | apply | heard | day | choice
+    review: dict | None        # {state, options} as turns.take builds them, in Review mode
+    focus: dict | None         # {kind: "task", open: bool, heard: bool}
+    list: dict | None          # {n, read, page_left: bool, view, takes_window: bool}
+    stepping: bool             # always False in stage 2
+    card: dict | None          # always None in stage 2
+    projects: dict[str, str]   # normalised exact names and heard_as aliases → the configured name
+
+
+def projects_of(cfg: dict) -> dict[str, str]:
+    """{key: configured name} for every configured project and each of its `heard_as` aliases, each key through
+    `match.project_key`, and the name's "/" and "." also read as spaces ("Diagram/Doc" said "diagram doc"). A key that two
+    projects would share is dropped (neither is guessed); an empty key is never one."""
+    seen: dict[str, set[str]] = {}
+    names = [p.get("name") for p in (C.get(cfg, "taxonomy.projects", []) or []) if isinstance(p, dict)]
+    aliases = definitions.heard_as(cfg)
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        forms = {name, name.replace("/", " ").replace(".", " ")} | set(aliases.get(name) or [])
+        for f in forms:
+            k = M.project_key(f)
+            if k:
+                seen.setdefault(k, set()).add(name)
+    return {k: next(iter(v)) for k, v in seen.items() if len(v) == 1}
+
+
+def _empty(cfg: dict) -> MatchState:
+    """A state that matches nothing new: Review's table with no item (a session that ended, or none)."""
+    return MatchState(mode="review", assist_ok=False, question=None, review={"state": "none", "options": None}, focus=None,
+                      list=None, stepping=False, card=None, projects=projects_of(cfg))
+
+
+def _question(raw) -> str | None:
+    """The stored question's kind when it is one a turn can answer (today's checks, `turns._valid_question`, for decide,
+    apply, heard and day; a choice needs its seq), else None."""
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("kind") == "choice":
+        return "choice" if type(raw.get("seq")) is int else None
+    from . import turns                                  # at call time: turns may import this module
+    q = turns._valid_question(raw)
+    return q["kind"] if q is not None and q["kind"] in QUESTION_KINDS else None
+
+
+def _review(conn: sqlite3.Connection, cfg: dict, today: date, front) -> dict:
+    """{state, options} exactly as `turns._turn` builds what it hands `match` for this front."""
+    key = front if isinstance(front, str) and front and front not in ("end", "empty", "none") and not front.startswith("checkpoint:") else None
+    e = review_pass.entry(conn, cfg, today, key) if key else None
+    state = "checkpoint" if isinstance(front, str) and front.startswith("checkpoint:") else ("item" if key else (front or "none"))
+    return {"state": state, "options": (e.get("spoken") or {}).get("options") if e else None}
+
+
+def _working_list(conn: sqlite3.Connection, walk_id) -> dict | None:
+    """{n, read, page_left, view, takes_window} of the working list (`list_walk_id`), live or ended (its places still
+    resolve, `focus.goto`), in ONE statement whatever its length; None when there is none."""
+    if walk_id is None:
+        return None
+    r = conn.execute("SELECT w.view_json, (SELECT COUNT(*) FROM walk_items i WHERE i.walk_id = w.id),"
+                     " (SELECT COUNT(*) FROM walk_items i WHERE i.walk_id = w.id AND i.read_at IS NOT NULL)"
+                     " FROM walks w WHERE w.id = ? AND w.kind = 'list'", (walk_id,)).fetchone()
+    if r is None or not r[1]:
+        return None
+    try:
+        v = json.loads(r[0]) if r[0] else None
+    except ValueError:
+        v = None
+    name = v.get("view") if isinstance(v, dict) and v.get("view") in views.VIEWS else None
+    spec = views.VIEWS.get(name) or {}
+    return {"n": r[1], "read": r[2], "page_left": r[2] < r[1], "view": name,
+            "takes_window": "window" in tuple(spec.get("needs", ())) + tuple(spec.get("takes", ()))}
+
+
+def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, *, front=None) -> MatchState:
+    """The session's state for one utterance. Reads only (works on `PRAGMA query_only = ON`) and never raises for a
+    session that ended or does not exist (a state that matches nothing new: `assist_ok` False, no item), nor for a walk that
+    ended (no focus).
+
+    Review mode (`mode` 'review', or `assist_ok` 0): `review` from `front` as `turns.take` builds it, `question` the stored
+    question's kind. `question` is the kind STORED: a turn answers it only when it names it (`showing`), so the caller
+    replaces it with None when the turn does not (`dataclasses.replace`), and marks Claude's own question with
+    `review["asked"] = True`, as turns does today (`claude_q`).
+
+    Assist mode: `focus` from `focus.current` (the only reader of the focus) and the task's status; `list` the WORKING list
+    (the one he heard: a pending one is not it, W8); `review` None. `stepping` is False and `card` None in stage 2."""
+    try:
+        r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id FROM aloud_sessions WHERE id = ?",
+                         (session_id,)).fetchone()
+    except sqlite3.Error:
+        return _empty(cfg)
+    if r is None or r[2]:
+        return _empty(cfg)
+    mode, assist_ok, _, _, list_walk_id = r
+    try:
+        raw = S.question(conn, session_id)
+    except sqlite3.Error:
+        raw = None
+    question = _question(raw)
+    projects = projects_of(cfg)
+    if mode != "assist" or not assist_ok:
+        return MatchState(mode="review", assist_ok=bool(assist_ok) and mode == "review", question=question,
+                          review=_review(conn, cfg, today, front), focus=None, list=None, stepping=False, card=None,
+                          projects=projects)
+    foc = None
+    cur = F.current(conn, cfg, today, session_id)
+    if cur is not None:
+        t = conn.execute("SELECT status FROM tasks WHERE id = ?", (cur["task_id"],)).fetchone() if cur["task_id"] is not None else None
+        foc = {"kind": "task", "open": bool(t and t[0] == "open"), "heard": bool(cur["heard"])}
+    return MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=foc,
+                      list=_working_list(conn, list_walk_id), stepping=False, card=None, projects=projects)

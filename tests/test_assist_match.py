@@ -1,0 +1,583 @@
+"""The assistant, stage 2A, Task 6: the fast path. `match.match_in` over a state read from the session (`aloud/state.py`):
+Review's table first and unchanged, and in a session that may leave Review the stage-2 rows, whole utterances with closed
+slots only; and the confirmation table of what is asked first (`aloud/confirm.py`, design §6.3)."""
+import ast
+import dataclasses
+import itertools
+import random
+import re
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from stage4_helpers import mk
+
+from factotum import config as C, review_pass as P, spoken, tray, views
+from factotum.aloud import confirm as CF, focus as F, match as M, session as S, state as ST
+from factotum.db import begin_write, connect, init_db
+
+TODAY = date(2026, 11, 18)                 # a Wednesday, as tests/test_aloud_match.py
+NOW = datetime(2026, 11, 18, 10, 0)
+D = TODAY
+
+
+def task_opts():
+    return [{"id": "done", "words": "done"}, {"id": "keep", "words": "keep"}, {"id": "later", "words": "later, with a day"},
+            {"id": "drop", "words": "drop"}, {"id": "pin", "words": "pin it to Top"},
+            {"id": "longterm", "words": "long-term"}]
+
+
+OPTION_SETS = {"task": task_opts(), "rec": task_opts() + [{"id": "rec", "words": "yes"}],
+               "card": [{"id": "create", "words": "create it"}, {"id": "dismiss", "words": "dismiss it"}],
+               "group": [{"id": "keep_all", "words": "keep them all"}, {"id": "drop", "words": "drop"}], "none": None}
+STATES = ("item", "checkpoint", "end", "empty", "none")
+
+
+@pytest.fixture(scope="module")
+def projects():
+    return ST.projects_of(C.load(Path(__file__).parent / "fixtures" / "factotum.fixture.yaml"))
+
+
+def review(options=None, state="item", question=None, assist_ok=False, projects=None, asked=False):
+    rv = {"state": state, "options": options}
+    if asked:
+        rv["asked"] = True
+    return ST.MatchState(mode="review", assist_ok=assist_ok, question=question, review=rv, focus=None, list=None,
+                         stepping=False, card=None, projects=projects or {})
+
+
+HEARD = {"kind": "task", "open": True, "heard": True}
+LIST3 = {"n": 3, "read": 3, "page_left": False, "view": "most_important", "takes_window": False}
+
+
+def assist(projects=None, *, focus=HEARD, lst=LIST3, question=None):
+    return ST.MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=focus, list=lst,
+                         stepping=False, card=None, projects=projects or {})
+
+
+def mi(text, st):
+    return M.match_in(text, st, today=TODAY, now=NOW)
+
+
+def m(text, options=None, state="item", question=False):
+    return M.match(text, options=options, state=state, question=question, today=TODAY, now=NOW)
+
+
+# --- Review mode is today's -----------------------------------------------------------------------------------------
+
+def _todays_words() -> list[str]:
+    out = []
+    for ws in M.COMMANDS.values():
+        out += sorted(ws)
+    for ws in M.SYNONYMS.values():
+        out += sorted(ws)
+    for d in M.PHRASES.values():
+        for ws in d.values():
+            out += sorted(ws)
+    out += sorted(M.CONTINUE) + sorted(M.YES) + sorted(M.NO) + sorted(M.NO_ASKED) + sorted(M.TEMPLATE_WORDS)
+    out += ["later", "later friday", "snooze it", "put it off until friday", "not now until next week", "snooze friday",
+            "later with a day", "remind me tomorrow at 9", "remind me friday", "and keep", "oh and keep", "is stop",
+            "thanks that's all", "ok keep it"]
+    return list(dict.fromkeys(out))
+
+
+@pytest.mark.parametrize("assist_ok", [False, True])
+@pytest.mark.parametrize("state,question", [("item", None), ("checkpoint", None), ("item", "decide"), ("end", None),
+                                            ("item", "apply"), ("item", "heard")])
+def test_review_mode_takes_todays_table_first(state, question, assist_ok, projects):
+    """Every word set of today's table, in Review mode, is answered exactly as `match` answers it, whatever the session may do
+    besides (Planner's call 13): the stage-2 rows are tried only after `match` answered nothing."""
+    for name, opts in OPTION_SETS.items():
+        st = review(opts, state, question, assist_ok, projects)
+        for w in _todays_words():
+            want = m(w, opts, state, question in ("decide", "apply", "heard"))
+            if want is not None or not assist_ok:
+                assert mi(w, st) == want, (name, w)
+
+
+def test_claudes_own_question_and_a_day_question_are_passed_as_turns_passes_them():
+    """`question` for `match` is True for decide, apply and heard, and for Claude's own question (`review["asked"]`); a "day"
+    question is turns' to answer before the match, so `match` gets False, as turns gives it."""
+    o = OPTION_SETS["task"]
+    assert mi("okay", review(o, question="decide")).kind == "yes"
+    assert mi("okay", review(o, asked=True)).kind == "yes"
+    assert mi("okay", review(o, question="day")) is None and m("okay", o) is None
+    assert mi("okay", review(o)) is None
+
+
+def test_a_review_only_session_takes_nothing_new(projects):
+    """A session started with no mode (`assist_ok` 0) stays Review's for its life: no stage-2 row ever matches in it, even
+    in a state that holds a list, a focus and a choice question (Planner's call 2)."""
+    for st in (review(task_opts(), projects=projects), review(None, "none", projects=projects),
+               ST.MatchState(mode="assist", assist_ok=False, question="choice", review=None, focus=HEARD, list=LIST3,
+                             stepping=False, card=None, projects=projects)):
+        for w in ("what's overdue", "where were we", "the second one", "what have I staged", "back to review", "for DiCE Lab",
+                  "I've got ten minutes", "hang on", "pin that", "the other one", "actually, keep it", "what can I say"):
+            assert not isinstance(mi(w, st), M.Ask), w
+            assert mi(w, st) == m(w, st.review["options"] if st.review else None, st.review["state"] if st.review else "none"), w
+
+
+def _corpus() -> list[str]:
+    """Every string literal of tests/test_aloud_match.py (its cases), as text the matcher is given."""
+    tree = ast.parse((Path(__file__).parent / "test_aloud_match.py").read_text(encoding="utf-8"))
+    out = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200]
+    return list(dict.fromkeys(out))
+
+
+def _vocabulary() -> list[str]:
+    words = set()
+    for w in _todays_words():
+        words |= set(w.split())
+    for table in (M.SESSION_ASKS, M.MODE_ASKS):
+        for ws in table.values():
+            for w in ws:
+                words |= set(w.split())
+    for table in (M.REFERENCES, M.CHANGES, M.VIEW_ASKS, M.CHOICE_ANSWERS):
+        for p in table:
+            words |= {x for x in p.split() if not x.startswith("<")}
+    words |= set(M.EAR_LEAD) | set(M.ASSIST_LEAD) | {"friday", "tomorrow", "next", "week", "second", "tenth", "eleventh",
+                                                       "dice", "lab", "ten", "481", "nine", "at", "the", "one", "yes", "no"}
+    return sorted(words)
+
+
+def test_with_assist_ok_false_match_in_is_match_on_every_input(projects):
+    """A property: with `assist_ok` False, `match_in` equals `match` (called as turns.take calls it) on every case of the
+    matcher's own tests and on four thousand word sequences drawn from every table's words, in every state, option set and
+    question kind. Any disagreement is a bug."""
+    rnd = random.Random(20261123)
+    vocab = _vocabulary()
+    texts = _corpus() + [" ".join(rnd.choice(vocab) for _ in range(rnd.randint(1, 5))) for _ in range(4000)]
+    for (oname, opts), state, q in itertools.product(OPTION_SETS.items(), STATES, (None, "decide", "day", "choice")):
+        st = review(opts, state, q, False, projects)
+        for t in texts:
+            assert mi(t, st) == m(t, opts, state, q == "decide"), (oname, state, q, t)
+        sa = ST.MatchState(mode="assist", assist_ok=False, question=q, review=None, focus=HEARD, list=LIST3,
+                           stepping=False, card=None, projects=projects)
+        for t in texts[:800]:
+            assert mi(t, sa) == m(t, None, "none", q == "decide"), (q, t)
+
+
+def test_with_assist_ok_true_review_mode_still_answers_todays_table_first(projects):
+    """With `assist_ok` True, every text `match` takes is answered as `match` answers it, over the same corpus."""
+    rnd = random.Random(7)
+    vocab = _vocabulary()
+    texts = _corpus() + [" ".join(rnd.choice(vocab) for _ in range(rnd.randint(1, 4))) for _ in range(3000)]
+    for (oname, opts), state in itertools.product(OPTION_SETS.items(), STATES):
+        st = review(opts, state, None, True, projects)
+        for t in texts:
+            want = m(t, opts, state, False)
+            if want is not None:
+                assert mi(t, st) == want, (oname, state, t)
+
+
+def test_review_mode_with_assist_ok_takes_session_mode_and_view_asks_only(projects):
+    st = review(task_opts(), assist_ok=True, projects=projects)
+    assert mi("what's overdue", st) == M.Ask("view", "view", view="overdue", shape="list", words="whats overdue")
+    assert mi("where were we", st).what == "where" and mi("what have I staged", st).what == "staged"
+    assert mi("go through the DiCE Lab ones", st).project == "DiCE Lab"
+    for w in ("the second one", "what's next", "that one", "pin that", "move it to friday", "note that the venue changed"):
+        assert mi(w, st) is None, w                       # Review's item is answered by Review's table; no list in Review mode
+    card = review(OPTION_SETS["card"], assist_ok=True, projects=projects)
+    assert mi("done", card) is None                       # not offered on a card: never a stage-2 change behind Review's back
+    held = dataclasses.replace(card, focus=HEARD, list=LIST3)          # even a state that holds a focus and a list
+    for w in ("done", "pin that", "move it to friday", "drop the second one", "the second one", "that one"):
+        assert mi(w, held) is None, w
+
+
+# --- whole utterances, closed slots --------------------------------------------------------------------------------------
+
+def test_every_entry_is_a_whole_utterance(projects):
+    st = assist(projects)
+    assert mi("tell me what's overdue for the lab", st) is None
+    assert mi("what's overdue please", st).view == "overdue"
+    for w in ("what's overdue and what's pinned", "I think it's done", "done with the slides", "pin that one there",
+              "please drop it now", "for DiCE Lab and FAMAIL", "note", "the second one is done", "what's due",
+              "move it to friday and pin it", "number eleven", "drop the second one please now"):
+        assert mi(w, st) is None, w
+
+
+def test_slots_are_closed(projects):
+    st = assist(projects)
+    for w in ("I've got 481 minutes", "the eleventh one", "for the moon lab", "I've got 0 minutes", "number eleven",
+              "later blursday", "move it to the conference", "remind me tomorrow at banana", "remind me yesterday at nine",
+              "remind me today at 8 am", "what about the conference", "what's due whenever", "put it under the moon lab",
+              "I've got lots of minutes", "I've got 0480 minutes"):
+        assert mi(w, st) is None, w
+    assert mi("I've got 480 minutes", st).minutes == 480
+    assert mi("I have 1 minute", st).minutes == 1
+    assert mi("I've got half an hour", st).minutes == 30
+    assert mi("the tenth one", st).nth == 10 and mi("the last one", st).nth == -1 and mi("number ten", st).nth == 10
+    assert mi("later next tuesday", st).day == "next tuesday"
+    assert mi("remind me tomorrow at 9", st).at == "2026-11-19T09:00"
+    assert mi("remind me today at 3 pm", st).at == "2026-11-18T15:00"
+    assert mi("what's due this week", st).window == "this week"
+    assert mi("for SCIBER-CT", st).project == "SCIBER-CT" and mi("for sciber ct", st).project == "SCIBER-CT"
+
+
+def test_a_project_is_only_a_configured_name_or_alias():
+    cfg = C.load(Path(__file__).parent / "fixtures" / "factotum.fixture.yaml")
+    cfg["taxonomy"]["projects"] = [{"name": "DiCE Lab", "heard_as": ["dice"]}, {"name": "Today"}, {"name": "Review"},
+                                   {"name": "Later"}, {"name": "Alpha Lab"}, {"name": "Alpha-Lab"}, {"name": "Beta", "heard_as": ["shared"]},
+                                   {"name": "Gamma", "heard_as": ["shared"]}, {"name": "Construction Diagram/Doc AI"}]
+    pj = ST.projects_of(cfg)
+    st = assist(pj)
+    assert mi("for dice", st).project == "DiCE Lab" and mi("dice tasks", st).project == "DiCE Lab"
+    assert "alpha lab" not in pj and mi("for alpha lab", st) is None       # two projects read as the same words: neither
+    assert "shared" not in pj and mi("for shared", st) is None             # an alias two projects share: neither
+    assert pj["beta"] == "Beta" and pj["gamma"] == "Gamma"
+    assert mi("for construction diagram doc ai", st).project == "Construction Diagram/Doc AI"
+    # a project named like a command word or a window: fixed rows win, the project is reached only by its own rows
+    assert mi("review", st) == M.Ask("mode", "review", words="review")
+    assert mi("for review", st).project == "Review" and mi("for today", st).project == "Today"
+    assert mi("what's due today", st).window == "today" and mi("later tasks", st).project == "Later"
+    assert mi("put it under today", st).project == "Today"
+    # a task's name is never a slot: nothing a task is called matches
+    assert mi("pin buy the milk", st) is None and mi("buy the milk tasks", st) is None
+
+
+def test_actually_is_taken_off_for_the_assistant_only(projects):
+    assert M.LEAD == ("okay so", "ok so", "can you", "could you", "would you", "um", "uh", "er", "erm", "hmm", "oh", "so", "hey",
+                      "please", "just")
+    assert M.normalise("Actually, keep it.") == "actually keep it"
+    assert m("Actually, keep it.", task_opts()) is None
+    assert mi("Actually, keep it.", review(task_opts())) is None                               # a Review-only session: today's
+    assert mi("Actually, keep it.", review(task_opts(), assist_ok=True)) == m("keep it", task_opts())
+    assert mi("Actually, keep it.", assist(projects)) == M.Ask("change", "keep", words="keep it")
+    assert mi("actually um what's pinned", assist(projects)).view == "top"
+    assert mi("actually", assist(projects)) is None
+
+
+def test_rows_of_later_stages_are_not_understood(projects):
+    st = assist(projects)
+    for w in ("step through them", "go through them", "add a task to call", "add a task to call the dentist", "new task call mum",
+              "remind me to take the bins out", "send it", "what's waiting", "accept", "discard", "skip", "keep", "next",
+              "back", "keep going", "skip it", "next one", "go back", "one by one", "how many left", "continue"):
+        assert mi(w, st) is None, w
+
+
+def test_a_reference_needs_the_state_it_refers_to(projects):
+    nolist, nofocus, bare = assist(projects, lst=None), assist(projects, focus=None), assist(projects, focus=None, lst=None)
+    for w in ("the second one", "what's next", "and after that", "the one before", "read them again", "number two"):
+        assert mi(w, assist(projects)).kind == "ref" and mi(w, nolist) is None, w
+    for w in ("that one", "which one was that", "what's its number"):
+        assert mi(w, assist(projects)).kind == "ref" and mi(w, nofocus) is None, w
+    assert mi("more", nolist).what == "more" and mi("more", nofocus).what == "more" and mi("more", bare) is None
+    win = dict(LIST3, view="due", takes_window=True)
+    assert mi("what about next week", assist(projects, lst=win)) == M.Ask("ref", "what_about", window="next week",
+                                                                          words="what about next week")
+    assert mi("what about next week", assist(projects)) is None and mi("what about next week", nolist) is None
+
+
+def test_a_change_needs_the_focus(projects):
+    nofocus = assist(projects, focus=None)
+    for w in ("done", "mark it done", "drop it", "keep it", "later friday", "move it to friday", "make it firm", "not firm",
+              "pin it", "pin that", "pin that to the top", "unpin it", "remind me tomorrow at 9", "put that under DiCE Lab",
+              "note the venue changed", "I meant friday"):
+        assert mi(w, assist(projects)).kind == "change" and mi(w, nofocus) is None, w
+    assert mi("drop the second one", nofocus) == M.Ask("change", "drop", nth=2, words="drop the second one")
+    assert mi("drop the second one", assist(projects, lst=None)) is None
+    assert mi("note that the venue changed", assist(projects)).rest == "the venue changed"
+    assert mi("note the venue changed", assist(projects)).rest == "the venue changed"
+
+
+def test_the_order_first_that_takes_the_whole_utterance_wins(projects):
+    choice = assist(projects, question="choice")
+    assert mi("the second", choice) == M.Ask("answer", "choice", nth=2, words="the second")
+    assert mi("the second one", choice).kind == "answer"
+    assert mi("the second", assist(projects)) == M.Ask("ref", "nth", nth=2, words="the second")
+    assert mi("no, the other one", choice) == M.Ask("answer", "other", words="no the other one")
+    assert mi("no, the other one", assist(projects)) is None
+    assert mi("the third", choice) == M.Ask("ref", "nth", nth=3, words="the third")      # not a choice's answer: the list's
+    for q in ("decide", "apply", "heard"):
+        assert mi("yes", assist(projects, question=q)).what == "yes" and mi("okay", assist(projects, question=q)).what == "yes"
+        assert mi("leave it", assist(projects, question=q)).what == "no"
+    assert mi("yes", assist(projects)) is None and mi("okay", assist(projects)) is None
+    day = assist(projects, question="day")
+    assert mi("friday", day) == M.Ask("answer", "day", day="friday", words="friday")
+    assert mi("friday", assist(projects)) is None and mi("no", day).what == "no"
+    assert mi("undo", choice).kind == "session"           # the question takes only its answers; the rest go on in order
+    assert mi("that's all", assist(projects)).what == "stop" and mi("thanks, that's all", assist(projects)).what == "stop"
+
+
+def test_a_loose_match(projects):
+    """One EAR_LEAD word off the front: a close so heard is reported loose (so needs_ask asks it); a view, a reference, a
+    session or mode ask is taken (each only reads or moves the focus, design §6.3); an answer, or a change with a slot,
+    never."""
+    st = assist(projects)
+    r = mi("and done", st)
+    assert (r.kind, r.what, r.loose) == ("change", "done", True)
+    assert CF.needs_ask(r.what, "view", True, r.loose) == "close"
+    assert CF.needs_ask("done", "view", True, False) is None
+    for w, kind in (("and what's overdue", "view"), ("is the second one", "ref"), ("the the second one", "ref"),
+                    ("and undo", "session"), ("and back to review", "mode"), ("and pin it", "change")):
+        got = mi(w, st)
+        assert (got.kind, got.loose) == (kind, True), w
+    assert mi("the second one", st).loose is False
+    for w in ("and later friday", "and move it to friday", "and remind me tomorrow at 9", "and note the venue changed",
+              "and put that under DiCE Lab", "and drop the second one", "and and done", "done and"):
+        assert mi(w, st) is None, w
+    for q in ("decide", "choice", "day"):
+        for w in ("and yes", "and no", "and the second", "and the other one", "and friday", "is okay"):
+            r = mi(w, assist(projects, question=q))
+            assert r is None or r.kind != "answer", (q, w)
+
+
+# --- the confirmation table -----------------------------------------------------------------------------------------
+
+CLOSES_63 = ("done", "drop", "dismiss", "merge")                     # §6.3: "A close (done, drop, dismiss, merge)"
+BY_NAME_MODEL_CHOICE = ("named", "model", "choice")                  # "always when the focus came by name, by the model or by a choice"
+CHANGES_63 = CLOSES_63 + ("keep", "later", "move", "meant", "firm", "not_firm", "pin", "unpin", "remind", "project", "note",
+                          "reopen", "longterm", "not_longterm", "undecide", "edit", "waiting_on")
+
+
+def _expected(change, how, heard, loose, compound):
+    """Design §6.3, row by row: "Any change on a focus not yet heard: not staged: the line is read and the change asked";
+    "A close ... asked first when heard loosely or quietly, always when the focus came by name, by the model or by a
+    choice, and always for a compound"; "A staged change on a heard focus: at once"."""
+    if not heard:
+        return "unheard"
+    if change in CLOSES_63 and (loose or how in BY_NAME_MODEL_CHOICE or compound):
+        return "close"
+    return None
+
+
+@pytest.mark.parametrize("change", CHANGES_63)
+def test_needs_ask_is_the_table_of_6_3(change):
+    for how, heard, loose, compound in itertools.product(F.HOWS + (None,), (True, False), (True, False), (True, False)):
+        assert CF.needs_ask(change, how, heard, loose, compound=compound) == _expected(change, how, heard, loose, compound), \
+            (change, how, heard, loose, compound)
+    assert set(CF.CHANGES) == set(CHANGES_63)
+
+
+def test_needs_ask_refuses_what_it_does_not_know():
+    for bad in ("delete", "", None, 3, "Done", "send"):
+        with pytest.raises(ValueError):
+            CF.needs_ask(bad, "view", True, False)
+    with pytest.raises(ValueError):
+        CF.needs_ask("done", "guessed", True, False)
+    for flags in ((1, False, False), (True, None, False), (True, False, "yes")):
+        with pytest.raises(ValueError):
+            CF.needs_ask("pin", "view", flags[0], flags[1], compound=flags[2])
+    # every change the fast path reports is one the table knows
+    assert set(M.CHANGES.values()) <= set(CF.CHANGES)
+
+
+# --- the state, read from the session ------------------------------------------------------------------------------
+
+def _ro(path) -> sqlite3.Connection:
+    c = connect(path)
+    c.execute("PRAGMA query_only = ON")
+    return c
+
+
+def _count(c, fn):
+    seen = []
+    c.set_trace_callback(seen.append)
+    try:
+        out = fn()
+    finally:
+        c.set_trace_callback(None)
+    return out, [s for s in seen if not s.startswith(("PRAGMA", "BEGIN", "COMMIT", "ROLLBACK"))]
+
+
+def _inw(c, fn, *a, **kw):
+    begin_write(c)
+    try:
+        out = fn(c, *a, **kw)
+    except BaseException:
+        c.rollback()
+        raise
+    c.commit()
+    return out
+
+
+def _assist_session(path, cfg, n):
+    c = connect(path)
+    for i in range(1, n + 1):
+        mk(c, i, name=f"Task number {i}")
+    sid = S.start(c, "Desk", mode="assist")[0]["id"]
+    c.commit()
+    got = _inw(c, F.begin_list, cfg, D, sid, {"view": "due", "keys": [f"t:{i}" for i in range(1, n + 1)], "tray_rev": tray.rev(c)}, by="aloud")
+    _inw(c, F.heard, sid, got["token"], keys=[f"t:{i}" for i in range(1, min(n, 3) + 1)])
+    c.close()
+    return sid
+
+
+@pytest.mark.parametrize("n", [3, 30])
+def test_state_of_reads_only(tmp_path, cfg, n):
+    path = tmp_path / "s.db"
+    init_db(connect(path))
+    sid = _assist_session(path, cfg, n)
+    c = _ro(path)
+    st, stmts = _count(c, lambda: ST.state_of(c, cfg, D, sid))
+    assert st.mode == "assist" and st.assist_ok and st.question is None and st.review is None
+    assert st.focus == {"kind": "task", "open": True, "heard": True}             # the list's first page heard, its first line with it
+    assert st.list == {"n": n, "read": 3, "page_left": n > 3, "view": "due", "takes_window": True}
+    assert st.stepping is False and st.card is None and st.projects["dice lab"] == "DiCE Lab"
+    assert not c.in_transaction
+    assert len(stmts) <= 14, stmts                                               # a handful, whatever the list's length
+    assert not [s for s in stmts if re.match(r"\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP)", s, re.I)]
+
+
+def test_state_of_statements_do_not_grow_with_the_list(tmp_path, cfg):
+    counts = []
+    for n in (3, 40):
+        path = tmp_path / f"g{n}.db"
+        init_db(connect(path))
+        sid = _assist_session(path, cfg, n)
+        c = _ro(path)
+        _, stmts = _count(c, lambda: ST.state_of(c, cfg, D, sid))
+        counts.append(len(stmts))
+    assert counts[0] == counts[1], counts
+
+
+def test_a_review_session_reads_no_walk_and_its_state_is_what_turns_hands_match(tmp_path, cfg, monkeypatch):
+    from factotum import review_queue
+    monkeypatch.setattr(review_queue, "today", lambda cfg: D)
+    path = tmp_path / "r.db"
+    c = connect(path)
+    init_db(c)
+    for i in range(1, 4):
+        mk(c, i, name=f"Plain task {i}", created_at="2026-11-17T20:00:00+00:00", last_mention_at="2026-11-17")
+    P.begin_or_resume(c, cfg, D, by="page")
+    sid = S.start(c, "Desk")[0]["id"]
+    c.commit()
+    from factotum.aloud import turns as T
+    front = T.front_seen(c, cfg, D)
+    assert front.startswith("t:")
+    ro = _ro(path)
+    calls = []
+    monkeypatch.setattr(F, "current", lambda *a, **k: calls.append("focus.current"))
+    st, stmts = _count(ro, lambda: ST.state_of(ro, cfg, D, sid, front=front))
+    assert calls == [] and st.mode == "review" and st.assist_ok is False and st.focus is None and st.list is None
+    e = P.entry(ro, cfg, D, front)
+    assert st.review == {"state": "item", "options": e["spoken"]["options"]}
+    assert not [s for s in stmts if re.match(r"\s*(INSERT|UPDATE|DELETE|REPLACE)", s, re.I)]
+    assert ST.state_of(ro, cfg, D, sid, front=f"checkpoint:{front}").review == {"state": "checkpoint", "options": None}
+    assert ST.state_of(ro, cfg, D, sid, front="end").review == {"state": "end", "options": None}
+    assert ST.state_of(ro, cfg, D, sid).review == {"state": "none", "options": None}
+    for w in ("what's overdue", "the second one", "where were we"):
+        assert mi(w, st) is None, w
+    assert mi("keep", st) == m("keep", e["spoken"]["options"])
+
+
+def test_the_list_is_the_working_one_never_a_pending_one(tmp_path, cfg):
+    """W8: a new list is pending until its first page is heard; "the second one" still means the list he heard, so the
+    state's list is the working list's, and with only a pending list there is none."""
+    path = tmp_path / "w.db"
+    init_db(connect(path))
+    sid = _assist_session(path, cfg, 5)
+    c = connect(path)
+    for i in range(6, 9):
+        mk(c, i, name=f"Task number {i}")
+    _inw(c, F.begin_list, cfg, D, sid, {"view": "overdue", "keys": ["t:6", "t:7"], "tray_rev": tray.rev(c)}, by="aloud")
+    st = ST.state_of(_ro(path), cfg, D, sid)
+    assert st.list == {"n": 5, "read": 3, "page_left": True, "view": "due", "takes_window": True}
+    sid2 = S.start(c, "Desk", mode="assist")[0]["id"]
+    c.commit()
+    _inw(c, F.begin_list, cfg, D, sid2, {"view": "due", "keys": ["t:1", "t:2"], "tray_rev": tray.rev(c)}, by="aloud")
+    st = ST.state_of(_ro(path), cfg, D, sid2)
+    assert st.list is None and mi("the second one", st) is None
+
+
+def test_state_of_never_raises(tmp_path, cfg):
+    path = tmp_path / "e.db"
+    init_db(connect(path))
+    sid = _assist_session(path, cfg, 3)
+    c = connect(path)
+    ro = _ro(path)
+    assert ST.state_of(ro, cfg, D, 999).assist_ok is False                       # no such row
+    assert ST.state_of(ro, cfg, D, sid).focus is not None
+    _inw(c, F.end_walks, sid)                                                    # the walks end; the session lives on
+    st = ST.state_of(ro, cfg, D, sid)
+    assert st.mode == "assist" and st.focus is None and mi("done", st) is None
+    _inw(c, S._end, sid, "stopped")                                              # the session ends
+    st = ST.state_of(ro, cfg, D, sid)
+    assert st.assist_ok is False and st.focus is None and st.list is None
+    for w in ("what's overdue", "done", "the second one", "where were we"):
+        assert not isinstance(mi(w, st), M.Ask), w
+
+
+def test_state_of_reads_the_stored_question(tmp_path, cfg):
+    import json
+    path = tmp_path / "q.db"
+    init_db(connect(path))
+    sid = _assist_session(path, cfg, 3)
+    c = connect(path)
+    ro = _ro(path)
+    at = datetime.now().astimezone().isoformat(timespec="seconds")
+    for q, want in (({"kind": "choice", "seq": 4, "at": at}, "choice"), ({"kind": "day", "seq": 4, "ask": "Which day?", "front": "t:1", "at": at}, "day"),
+                    ({"kind": "decide", "seq": 4, "at": at}, None), ({"kind": "lookup", "seq": 4, "at": at}, None),
+                    ({"kind": "choice", "seq": "4", "at": at}, None), ({"kind": "choice", "seq": 4, "at": "2020-01-01T00:00:00+00:00"}, None)):
+        c.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(q), sid))
+        c.commit()
+        assert ST.state_of(ro, cfg, D, sid).question == want, q
+
+
+# --- the words ---------------------------------------------------------------------------------------------------------
+
+_SAMPLE = {"<nth>": "second", "<num>": "two", "<day>": "friday", "<window>": "next week", "<minutes>": "ten minutes",
+           "<remind>": "tomorrow at 9", "<project>": "dice lab", "<rest>": "the venue changed"}
+
+
+def _fill(p: str) -> str:
+    for k, v in _SAMPLE.items():
+        p = p.replace(k, v)
+    return p
+
+
+def test_every_row_is_normalised_and_matches_itself(projects):
+    """Each fixed word is written as `normalise` leaves it, and each row, its slot filled, matches itself in a state that
+    holds what it needs, as the row's own kind and what."""
+    lst = dict(LIST3, view="due", takes_window=True)
+    for what, ws in M.SESSION_ASKS.items():
+        for w in ws:
+            assert M.normalise(w) == w and mi(w, assist(projects)) == M.Ask("session", what, words=w), w
+    for what, ws in M.MODE_ASKS.items():
+        for w in ws:
+            assert M.normalise(w) == w and mi(w, assist(projects)) == M.Ask("mode", what, words=w), w
+    for table, kind in ((M.REFERENCES, "ref"), (M.CHANGES, "change")):
+        for p, what in table.items():
+            t = _fill(p)
+            assert M.normalise(t) == t, p
+            got = mi(t, assist(projects, lst=lst))
+            assert got is not None and (got.kind, got.what) == (kind, what), (p, got)
+    for p, (view, shape) in M.VIEW_ASKS.items():
+        t = _fill(p)
+        assert M.normalise(t) == t, p
+        got = mi(t, assist(projects))
+        assert got is not None and (got.kind, got.view, got.shape) == ("view", view, shape), (p, got)
+    for w, c in M.CHOICE_ANSWERS.items():
+        assert M.normalise(w) == w and mi(w, assist(projects, question="choice")).kind == "answer", w
+
+
+def test_the_views_are_the_views_and_their_shapes():
+    """Each view a row names is a view of `views.NAMES`; its shape is the view's own unless design §5.8 makes it a list."""
+    lists = {"anything overdue", "whats overdue", "<project> tasks", "go through the <project> ones"}
+    for p, (view, shape) in M.VIEW_ASKS.items():
+        assert view in views.NAMES, p
+        assert shape == ("list" if p in lists else views.VIEWS[view]["shape"]), p
+
+
+def test_the_words_pass_the_forbidden_words_check():
+    words = list(M.ASSIST_LEAD) + list(M.CHOICE_ANSWERS) + list(M.REFERENCES) + list(M.CHANGES) + list(M.VIEW_ASKS)
+    for table in (M.SESSION_ASKS, M.MODE_ASKS):
+        for k, ws in table.items():
+            words += [k] + list(ws)
+    words += list(M.REFERENCES.values()) + list(M.CHANGES.values()) + [v for v, _ in M.VIEW_ASKS.values()]
+    words += list(CF.CHANGES) + list(CF.ASKS) + [M.__doc__ or "", ST.__doc__ or "", CF.__doc__ or "", M.match_in.__doc__ or ""]
+    for w in words:
+        assert not spoken.FORBIDDEN.search(w), w
+
+
+def test_long_input_is_cut_and_fast(projects):
+    import time
+    st = assist(projects)
+    t = time.time()
+    assert mi("a " * 2500, st) is None
+    assert mi("note " + "x " * 2500, st).rest is not None and len(mi("note " + "x " * 2500, st).rest) <= 300
+    assert mi("later " + "y " * 2500, st) is None
+    assert mi("for " + "z " * 2500, st) is None
+    assert time.time() - t < 0.5
