@@ -452,7 +452,7 @@ def test_a_place_keeps_its_task_and_a_closed_or_merged_one_comes_to_nothing(conn
 
 
 def test_begin_list_keeps_each_key_once_at_most_five_hundred_and_the_tray_it_was_built_on(conn, cfg):
-    tasks(conn, 3)
+    tasks(conn, 600)
     sid = assist(conn)
     before = conn.total_changes
     assert inw(conn, F.begin_list, cfg, D, sid, {"view": "due", "keys": ["s:4", "x"]}, by=BY) is None     # no task key: nothing
@@ -720,3 +720,242 @@ def test_end_walks_on_a_session_with_no_walks_open_calls_no_walk_function(conn, 
     conn.execute("UPDATE aloud_sessions SET walks_open = 1 WHERE id = ?", (sid,))
     conn.commit()
     assert inw(conn, F.end_walks, sid) == 1 and calls == ["end_session"] and row(conn, sid)["walks_open"] == 0
+
+
+# --- fix round 1 ----------------------------------------------------------------------------------------------------------
+
+def _ag(conn, sid, **kw):
+    begin_write(conn)
+    try:
+        S.assistant_guard(conn, sid, nonce="n1", **kw)
+        return None
+    except S.Dropped as e:
+        return e.why
+    finally:
+        conn.rollback()
+
+
+def test_assist_mode_fails_closed_when_a_caller_forgets_the_token(conn, cfg, world_review):
+    """Important 1: the measured sequence (a Claude turn opened WITHOUT focus=, the model then bringing t:9 into focus) and a
+    guard with no token are `moved` in Assist mode; Review mode on an assist-capable row keeps today's answers."""
+    sid = assist(conn)
+    t = one(conn, cfg, sid, 5)["token"]
+    inw(conn, F.heard, sid, t)
+    conn.execute("UPDATE aloud_sessions SET claude_nonce = 'n1' WHERE id = ?", (sid,))
+    seq, presses = turn(conn, sid, "t:5")
+    inw(conn, S.open_claude, sid, seq, presses, "t:5")                                      # focus= forgotten
+    inw(conn, F.open_one, cfg, D, sid, 9, how="model", by=BY)
+    assert _ag(conn, sid, front_bound=False, need_heard=True) == "moved"
+    assert _ag(conn, sid, front_bound=True, need_heard=False) == "moved"
+    assert dropped(conn, sid, seq, presses, None) == "moved" and dropped(conn, sid, seq, presses, "t:9") == "moved"
+    assert dropped(conn, sid, seq - 1, presses, None) == "newer"                             # the earlier checks still come first
+    inw(conn, F.to_review, sid)                                                              # Review mode, assist_ok 1: today's guard
+    assert (row(conn, sid)["mode"], row(conn, sid)["assist_ok"]) == ("review", 1)
+    front = S.front_of(conn)
+    seq, presses = turn(conn, sid, front)
+    assert dropped(conn, sid, seq, presses, front) is None and dropped(conn, sid, seq, presses, None) is None
+    assert dropped(conn, sid, seq, presses, "t:404") == "moved"
+    inw(conn, S.open_claude, sid, seq, presses, front)
+    assert _ag(conn, sid, front_bound=True, need_heard=True) is None
+
+
+def _statements(conn, fn) -> list[str]:
+    n = []
+    begin_write(conn)
+    conn.set_trace_callback(n.append)
+    try:
+        fn()
+    finally:
+        conn.set_trace_callback(None)
+        conn.rollback()
+    return n
+
+
+def test_review_modes_guard_runs_the_statements_it_ran_before(conn, cfg, world_review):
+    """The token-None path for a Review-mode row is 66b5005's (bb3ab54's) statement for statement: measured there, 3 with a
+    front and 1 without; `assistant_guard` 6 and 4. The fail-closed check reads `mode` from the row in hand."""
+    for mode in (None, "review"):
+        sid = S.start(conn, "Desk", mode=mode)[0]["id"]
+        conn.execute("UPDATE aloud_sessions SET claude_nonce = 'n1' WHERE id = ?", (sid,))
+        conn.commit()
+        seq, presses = turn(conn, sid, "t:1")
+        inw(conn, S.open_claude, sid, seq, presses, "t:1")
+        assert len(_statements(conn, lambda: S.guard(conn, sid, seq, presses, "t:1"))) == 3
+        assert len(_statements(conn, lambda: S.guard(conn, sid, seq, presses, None))) == 1
+        assert len(_statements(conn, lambda: S.assistant_guard(conn, sid, front_bound=True, nonce="n1"))) == 6
+        assert len(_statements(conn, lambda: S.assistant_guard(conn, sid, front_bound=False, nonce="n1"))) == 4
+
+
+def test_the_models_change_waits_until_its_focus_was_heard(conn, cfg):
+    """Important 3 (M12): `assistant_guard` passes `need_heard` on: a turn opened on T with T not yet heard is `unheard`."""
+    tasks(conn)
+    sid = assist(conn)
+    t = one(conn, cfg, sid, 5)["token"]
+    conn.execute("UPDATE aloud_sessions SET claude_nonce = 'n1' WHERE id = ?", (sid,))
+    seq, presses = turn(conn, sid, "t:5")
+    inw(conn, S.open_claude, sid, seq, presses, "t:5", focus=t)
+    assert row(conn, sid)["focus_heard"] is None
+    assert _ag(conn, sid, front_bound=True, need_heard=True) == "unheard"
+    assert _ag(conn, sid, front_bound=True, need_heard=False) is None
+    inw(conn, F.heard, sid, t)
+    assert _ag(conn, sid, front_bound=True, need_heard=True) is None
+
+
+def _fault(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("Task number 5 is a secret")
+    monkeypatch.setattr(walk, "end_session", boom)
+
+
+def test_a_session_ends_even_when_its_walks_cannot(conn, cfg, tmp_path, monkeypatch, capsys):
+    """Important 2: with `walk.end_session` failing, stop, a takeover and end_live still end the session (one type-only
+    line each, `walks_open` left 1); a later start works; the next end_live with the fault gone ends the walks."""
+    tasks(conn)
+    real = walk.end_session
+    sid, wids = _walking(conn, cfg)
+    _fault(monkeypatch)
+    assert S.stop(conn, sid, "stopped") is True
+    conn.commit()
+    r = row(conn, sid)
+    assert r["ended_at"] and r["walks_open"] == 1 and all(walk.row(conn, w)["ended_at"] is None for w in wids[:1])
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "RuntimeError" in err and "secret" not in err
+    assert cur(conn, cfg, sid) is None                                                     # an ended session has no focus
+    two, wids2 = _walking(conn, cfg)
+    s3, took = S.start(conn, "Phone")                                                      # a takeover
+    conn.commit()
+    assert took["id"] == two and row(conn, two)["ended_at"] and S.live(conn)["id"] == s3["id"]
+    assert S.end_live(conn, "restart") == 1                                                # the orphans fail again: it still returns
+    conn.commit()
+    assert S.live(conn) is None and S.start(conn, "Desk")[0]["id"]                         # a later start works
+    conn.commit()
+    capsys.readouterr()
+    monkeypatch.setattr(walk, "end_session", real)
+    S.end_live(conn, "restart")
+    conn.commit()
+    _ended(conn, sid, wids)
+    _ended(conn, two, wids2)
+    from factotum.api import create_app
+    sid4, wids4 = _walking(conn, cfg)
+    _fault(monkeypatch)
+    create_app(cfg, db_path=str(tmp_path / "t.db"))                                       # a service start with the fault: it starts
+    assert row(conn, sid4)["end_why"] == "restart" and row(conn, sid4)["walks_open"] == 1
+    assert "secret" not in capsys.readouterr().err
+
+
+def test_a_one_live_before_a_list_ends_replaced(conn, cfg):
+    """M15: begin_list ends the session's live one."""
+    tasks(conn)
+    sid = assist(conn)
+    o = one(conn, cfg, sid, 5)
+    listed(conn, cfg, sid, [1, 2])
+    assert walk.row(conn, o["walk_id"])["end_why"] == "replaced"
+
+
+def test_a_token_can_come_back_and_only_a_press_drops_the_turn_on_it(conn, cfg, tmp_path):
+    """Minor 1 (ABA), the documented behaviour: a tap elsewhere, then the place the working list's cursor already holds,
+    gives the list's old token, still heard; a turn in flight on it passes unless a press was counted."""
+    tasks(conn)
+    sid = assist(conn)
+    a = listed(conn, cfg, sid, [1, 2, 3])
+    inw(conn, F.heard, sid, a["token"])
+    seq, presses = turn(conn, sid, "t:1")
+    one(conn, cfg, sid, 7)
+    assert cur(conn, cfg, sid)["token"] != a["token"]
+    inw(conn, F.goto, cfg, D, sid, 1, by=BY)
+    back = cur(conn, cfg, sid)
+    assert back["token"] == a["token"] and back["heard"] is True
+    assert dropped(conn, sid, seq, presses, "t:1", token=a["token"], need_heard=True) is None
+    press(connect(tmp_path / "t.db"))                                                      # the routes that moved it count a press
+    assert dropped(conn, sid, seq, presses, "t:1", token=a["token"], need_heard=True) == "pressed"
+
+
+def test_begin_list_leaves_out_tasks_that_do_not_exist(conn, cfg):
+    tasks(conn, 3)
+    sid = assist(conn)
+    before = conn.total_changes
+    assert inw(conn, F.begin_list, cfg, D, sid, {"view": "due", "keys": ["t:404", "t:405"]}, by=BY) is None
+    assert conn.total_changes == before and row(conn, sid)["walks_open"] == 0
+    n = []
+    begin_write(conn)
+    conn.set_trace_callback(n.append)
+    got = F.begin_list(conn, cfg, D, sid, {"view": "due", "keys": ["t:404", "t:2", "t:405", "t:1"], "tray_rev": 0}, by=BY)
+    conn.set_trace_callback(None)
+    conn.commit()
+    assert sum("FROM tasks WHERE id IN" in x for x in n) == 1                                # one statement for every key
+    assert got["count"] == 2 and got["missing"] == 2 and got["key"] == "t:2"
+    assert [i["key"] for i in walk.items(conn, got["walk_id"])] == ["t:2", "t:1"]
+    assert json.loads(walk.row(conn, got["walk_id"])["view_json"])["missing"] == 2
+
+
+def test_back_to_review_on_an_ended_session_writes_nothing(conn, cfg):
+    tasks(conn)
+    sid = assist(conn)
+    one(conn, cfg, sid, 5)
+    S.stop(conn, sid, "stopped")
+    conn.commit()
+    before = (conn.total_changes, row(conn, sid))
+    with pytest.raises(ValueError):
+        inw(conn, F.to_review, sid)
+    with pytest.raises(ValueError):
+        inw(conn, F.to_review, 4242)
+    assert (conn.total_changes, row(conn, sid)) == before
+
+
+def test_heard_drops_keys_the_list_does_not_hold(conn, cfg):
+    """Minor 2, pinned for Task 7: the pending list is promoted on its token; a key it does not hold is dropped silently."""
+    tasks(conn)
+    sid = assist(conn)
+    a = listed(conn, cfg, sid, [1, 2, 3])
+    assert inw(conn, F.heard, sid, a["token"], keys=["t:2", "t:9", "x", 5]) is True
+    assert row(conn, sid)["list_walk_id"] == a["walk_id"] and row(conn, sid)["pending_walk_id"] is None
+    assert [bool(i["read_at"]) for i in walk.items(conn, a["walk_id"])] == [False, True, False]
+
+
+def test_an_applys_cost_does_not_grow_with_the_walks_of_ended_sessions(conn, cfg):
+    """Item 6: an Apply reads one statement for the ended walks, and a walk only when its own record still holds a row
+    in the tray; walks of ended sessions are never read, however many."""
+    tasks(conn)
+
+    def apply_count():
+        sid = assist(conn)
+        a = listed(conn, cfg, sid, [1, 2])
+        walk.decide(conn, cfg, D, a["walk_id"], "t:2", "pin", origin="said", by=BY)
+        conn.commit()
+        n = []
+        conn.set_trace_callback(n.append)
+        try:
+            tray.apply(conn, cfg, D, keys=["2:top"], cause={"applied_by": "page"})      # the list's own row only
+        finally:
+            conn.set_trace_callback(None)
+        batches.undo(conn, conn.execute("SELECT MAX(id) FROM batches").fetchone()[0])
+        conn.commit()
+        S.stop(conn, sid, "stopped")
+        conn.commit()
+        return len(n)
+    base = apply_count()
+    for _ in range(50):                                                                    # ended sessions, each with ended ones holding records
+        sid = assist(conn)
+        for t in (3, 4, 5):
+            o = one(conn, cfg, sid, t)
+            walk.decide(conn, cfg, D, o["walk_id"], f"t:{t}", "longterm", origin="said", by=BY)
+            conn.commit()
+        S.stop(conn, sid, "stopped")
+        conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM walks WHERE ended_at IS NOT NULL AND own_json IS NOT NULL").fetchone()[0] >= 150
+    assert {k for k, _, _ in tray.read(conn)["entries"]} == {"3:lt", "4:lt", "5:lt"}     # rows of ended sessions, still staged
+    assert apply_count() == base
+    sid = assist(conn)                                                                      # in a live session: ended ones applied already cost nothing
+    for t in (3, 4, 5, 6):
+        o = one(conn, cfg, sid, t)
+        walk.decide(conn, cfg, D, o["walk_id"], f"t:{t}", "longterm", origin="said", by=BY)
+        conn.commit()
+    tray.apply(conn, cfg, D, cause={"applied_by": "page"})
+    a = listed(conn, cfg, sid, [1, 2])
+    walk.decide(conn, cfg, D, a["walk_id"], "t:2", "pin", origin="said", by=BY)
+    conn.commit()
+    n = []
+    conn.set_trace_callback(n.append)
+    tray.apply(conn, cfg, D, keys=["2:top"], cause={"applied_by": "page"})
+    conn.set_trace_callback(None)
+    assert len(n) == base                                                                   # four ended ones with nothing staged: free

@@ -2,8 +2,13 @@
 it to Friday" acts on, which is the cursor of the session's CURRENT walk (`aloud_sessions.walk_id`: a `list` or a `one`,
 `factotum/session_walks.py`), named by a token, `"<walk id>.<cursor_rev>"` (`token`). The engine raises `cursor_rev` exactly
 when the item in front or the walk's state changes, and when the walk ends (`walk._close`), so a token names "this task in
-front of this walk, as it was"; a new walk is a new id. A tap, a name, the model, a place ("the second one") or a new view
-each changes the token; a decision that leaves the item in front does not. An UNDECIDE (a take-back through `walk.decide`,
+front of this walk, as it was"; a new walk is a new id. A tap, a name, the model or a new view makes a new walk, so a new
+token, and a place ("the second one") moves the working list's cursor; a decision that leaves the item in front changes
+nothing. But a token can COME BACK: a token names (walk, cursor revision) and nothing else, so returning to a walk whose
+cursor did not move gives the same token as before (ABA: `open_one` elsewhere or `to_review`, then `goto` to the place
+the working list's cursor already holds, gives the list's old token, and `focus_heard` still matches: the same task, heard
+before). A turn in flight on that token then passes the guard unless a press was counted meanwhile, so every route that
+moves the focus must ALSO count a press (`session.pressed`: Task 10's rule), and then that turn is dropped `pressed`. An UNDECIDE (a take-back through `walk.decide`,
 the option `undecide`) puts its item in front: taken back on an item that is not the focus, the focus MOVES to that item
 and `cursor_rev` rises, so the token changes, a turn in flight that named the old token is dropped `moved` by the guard,
 and that item's line must be heard before a spoken change acts on it; taken back on the item already in focus, the cursor
@@ -23,6 +28,7 @@ refuses (ValueError) when no transaction is open. `open_one`, `begin_list` and `
 route checks first) a session that does not exist, has ended, or started Review only (`assist_ok` 0)."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date
 
@@ -86,8 +92,8 @@ def current(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int) -
     whether `focus_heard` is this token, `pending` whether the walk is the list not yet heard. None in Review mode, with no
     walks open, with nothing in front, or when the current walk has ended (a session's end ends them all). Reads only."""
     s = _session(conn, session_id)
-    if s is None or s["mode"] != "assist" or not s["walks_open"] or s["walk_id"] is None:
-        return None
+    if s is None or s["ended_at"] or s["mode"] != "assist" or not s["walks_open"] or s["walk_id"] is None:
+        return None                                      # an ended session has no focus (walks a failed end left open neither)
     r = _walk_row(conn, s["walk_id"])
     if r is None or r["ended_at"]:
         return None
@@ -183,8 +189,16 @@ def begin_list(w: sqlite3.Connection, cfg: dict, today: date, session_id: int, r
     still resolve, `goto`), its view stored (`_stored_view`: `tray_rev` the view's, else the tray's now); the session's live
     `one` ends `replaced`; the new list is current (its first task the focus, `focus_how` 'view') and PENDING
     (`pending_walk_id`) until its first page is heard (`heard`); the working list stays. `mode` 'assist', `walks_open` 1.
-    {walk_id, key, token, count, cut}. ValueError for a session `_assist_session` refuses."""
+    A key whose task does not exist is left out (one statement for all the keys) and counted in the stored view's and the
+    answer's `missing`; a view left with none is the empty view. {walk_id, key, token, count, cut, missing}. ValueError for
+    a session `_assist_session` refuses."""
     keys = list(dict.fromkeys(k for k in ((result or {}).get("keys") or []) if isinstance(k, str) and walk._task_id(k) is not None))
+    if not keys:
+        return None
+    have = {r[0] for r in w.execute("SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+                                    (json.dumps([walk._task_id(k) for k in keys]),))}
+    missing = sum(1 for k in keys if walk._task_id(k) not in have)
+    keys = [k for k in keys if walk._task_id(k) in have]
     if not keys:
         return None
     _assist_session(w, session_id)
@@ -192,10 +206,11 @@ def begin_list(w: sqlite3.Connection, cfg: dict, today: date, session_id: int, r
     keys = keys[:walk.MAX_ITEMS]
     rev = result.get("tray_rev") if type(result.get("tray_rev")) is int else tray.rev(w)
     _set(w, session_id, walks_open=1)
-    r, _ = walk.begin(w, cfg, today, "list", by=by, session_id=session_id, keys=keys, view=_stored_view(result, keys, cut, rev))
+    r, _ = walk.begin(w, cfg, today, "list", by=by, session_id=session_id, keys=keys,
+                      view=dict(_stored_view(result, keys, cut, rev), missing=missing))
     _end_one(w, session_id)
     _set(w, session_id, walk_id=r["id"], pending_walk_id=r["id"], focus_how="view", mode="assist")
-    return {"walk_id": r["id"], "key": keys[0], "token": token(r), "count": len(keys), "cut": cut}
+    return {"walk_id": r["id"], "key": keys[0], "token": token(r), "count": len(keys), "cut": cut, "missing": missing}
 
 
 def goto(w: sqlite3.Connection, cfg: dict, today: date, session_id: int, n: int, *, by: str) -> dict:
@@ -240,7 +255,9 @@ def heard(w: sqlite3.Connection, session_id: int, token_: str, *, keys=()) -> bo
     `focus_heard` becomes it; when it names the PENDING list at its revision, that list becomes the working list
     (`list_prev_walk_id` the old working one, `pending_walk_id` NULL), whether or not it is still current (a place said
     meanwhile made a `one`). Either way `keys` (the rows the page read out) are marked read on that walk
-    (`walk.mark_read`). True when either happened; False, nothing written, for a stale token (the cursor moved since, the
+    (`walk.mark_read`); a key the walk does not hold is dropped silently (no error, nothing marked for it), and the pending
+    list is promoted on its token alone, whatever `keys` holds (Task 7 and the heard route check the keys against the
+    page that was said, if they need to). True when either happened; False, nothing written, for a stale token (the cursor moved since, the
     walk ended), another session's walk, a session that is not live or has no walks open (a Review-only session: nothing
     read). Inside the caller's write."""
     _in_write(w)
@@ -265,11 +282,9 @@ def heard(w: sqlite3.Connection, session_id: int, token_: str, *, keys=()) -> bo
 
 def to_review(w: sqlite3.Connection, session_id: int) -> None:
     """"Back to review": `mode` 'review', the live `one` ended `replaced`, `walk_id` NULL; the working list (and a pending
-    one) kept, live, for when the owner comes back. Nothing for a session that does not exist. Inside the caller's write."""
-    _in_write(w)
-    s = _session(w, session_id)
-    if s is None:
-        return
+    one) kept, live, for when the owner comes back. ValueError, nothing written, for a session `_assist_session` refuses
+    (none, ended, Review-only). Inside the caller's write."""
+    s = _assist_session(w, session_id)
     if s["walks_open"]:
         _end_one(w, session_id)
     _set(w, session_id, mode="review", walk_id=None)

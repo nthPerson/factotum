@@ -913,6 +913,11 @@ def _own_staged(conn: sqlite3.Connection, k: Kind, row: dict, key: str, out: dic
     return json.dumps(own)
 
 
+def _own_rows(own: dict) -> bool:
+    """Whether a record still holds a staged row of its own (a row an Apply may take)."""
+    return any(isinstance(rec, dict) and rec.get("rows") for rec in own.values())
+
+
 def _own_applied(conn: sqlite3.Connection, r: dict, batch_id: int) -> str | None:
     """After an Apply: each own row no longer in the tray at its revision leaves the record; a field of one that is gone
     which this batch changed on the item's task, to the value the row writes (or to any value where the value is the
@@ -923,7 +928,7 @@ def _own_applied(conn: sqlite3.Connection, r: dict, batch_id: int) -> str | None
     someone else put in its place, counts as the walk's own. The new `own_json`, or None when nothing changed (the
     caller writes it: reads only)."""
     own = _own_of(r)
-    if not own:
+    if not _own_rows(own):                               # nothing of it still staged: nothing an Apply can change, nothing read
         return None
     left = {str(tk): m.get("rev") for tk, _, m in tray.read(conn)["entries"]}
     chg = {(t, f): new for t, f, new in conn.execute("SELECT task_id, field, new FROM changes WHERE batch_id = ? ORDER BY id", (batch_id,))}
@@ -977,7 +982,13 @@ def _tell_ended(conn: sqlite3.Connection, kinds: tuple[str, ...] | None, batch_i
     brought up to date after an Apply (`_own_applied`): the session's walks leave out one another's own doing
     (`snapshot`), so a Pin made through a `one` the owner has since left must read as his own in his list after the Apply
     too. Only the record is written (no item, no rev, no end). Each in a savepoint of its own; a failure is passed over
-    with one stderr line naming the exception's type. A call whose kinds keep no record (Review's own) reads nothing."""
+    with one stderr line naming the exception's type. A call whose kinds keep no record (Review's own) reads nothing.
+
+    The cost does not grow with history: one statement finds the walks (only sessions with a live walk: a session's end
+    ends all its walks, so an ended session's are never read), and only a walk whose record still holds a row staged in the
+    tray costs more (a savepoint, the tray and the batch's changes read, its record written: five statements), so an
+    Apply costs at most 1 + 5 x the ended walks of live sessions that still hold an own row in the tray, a number bounded
+    by the tray's rows, not by the taps a session has made."""
     names = [n for n in (KINDS if kinds is None else kinds) if KINDS.get(n) is not None and KINDS[n].own is not None]
     if not names or batch_id is None:
         return
@@ -986,6 +997,8 @@ def _tell_ended(conn: sqlite3.Connection, kinds: tuple[str, ...] | None, batch_i
                        f" (SELECT session_id FROM walks WHERE ended_at IS NULL AND session_id IS NOT NULL AND kind IN ({qs})) ORDER BY id",
                  (*names, *names))
     for r in ended:
+        if not _own_rows(_own_of(r)):                    # no row of its own left in the tray: no statement for it
+            continue
         sp = f"walk_after_apply_{int(r['id'])}"
         conn.execute(f"SAVEPOINT {sp}")
         try:

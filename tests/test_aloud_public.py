@@ -91,3 +91,9 @@ def test_a_route_projects_whatever_live_hands_it(client, monkeypatch):   # noqa:
     gone = client.post("/api/aloud/speak", json={"session_id": sid, "key": "t:1"})
     assert gone.status_code == 409 and set(gone.json()["live"]) == set(S.PUBLIC)
     _clean(gone.json())
+
+
+def test_a_row_missing_allowlisted_keys_is_never_sent_whole():
+    """M11: the projection takes the PUBLIC keys a row holds and nothing else, whatever it lacks."""
+    assert S.public({"id": 1, "claude_nonce": "x"}) == {"id": 1}
+    assert S.public({"claude_nonce": "x", "question_json": "{}"}) == {}
