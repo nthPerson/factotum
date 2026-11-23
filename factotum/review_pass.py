@@ -700,7 +700,7 @@ def _settled(conn: sqlite3.Connection, cfg: dict, today: date, key: str, state: 
     if kind == "t":
         try:
             item = review_decide.load_item(conn, cfg, today, key)          # open, with no reason today (or set for later)
-            later = str(item["task"].get("snoozed_until") or "")[:10] > today.isoformat()
+            later = lifecycle.set_for_later(item["task"], today)
             return item, why or WORDS["settled_later" if later else "settled_quiet"]
         except Gone:
             t = get_task(conn, n)

@@ -69,14 +69,23 @@ def last_call_at(task: dict, cfg: dict) -> date | None:
     return None if d is None else d + timedelta(days=int(C.get(cfg, "lifecycle.last_call_days", 7)))
 
 
+def set_for_later(task: dict, today: date) -> bool:
+    """Review's reading of a Later: `definitions.is_later` (a time today keeps the task aside all of today, as Today
+    does), but only for a value that reads as a date or a date-time. A value nobody can read (a hand edit) is not Later
+    here, so Review still offers it when every other surface hides it."""
+    s = task.get("snoozed_until")
+    return isinstance(s, str) and parse_date(s) is not None and definitions.is_later(task, today)
+
+
 def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | None, flags: dict | None = None) -> list[str]:
     """Which review buckets this task belongs to, in REVIEW_ORDER. `flags` carries signals the
     sweeps and the queue compute (thread_updated, mentioned, planner, ripple; `back`: the day a recording or
     another automation reopened the task from faded or lapsed, review_queue.back_flags)."""
     if task.get("status") != OPEN:
         return []
-    snoozed = parse_date(task.get("snoozed_until"))
-    if snoozed and snoozed > today:
+    su = task.get("snoozed_until")
+    snoozed = parse_date(su) if isinstance(su, str) else None
+    if set_for_later(task, today):
         return []
     reviewed = parse_date(task.get("last_reviewed_at"))
     flags = flags or {}
