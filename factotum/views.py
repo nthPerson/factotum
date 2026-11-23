@@ -317,9 +317,7 @@ def _grouped(rows: list[dict], tab: str, today: date, cfg: dict) -> list[dict]:
         if spec["tab"] != tab:
             continue
         if spec["members"] == "recent":
-            # newest first by created_at alone, a stable sort over the read order: rows made together (one recording's
-            # tasks share a stamp) keep GET /api/tasks' order, due then id, as the page's own sort kept them
-            members = sorted(rows, key=lambda t: Df.ORDERS["added"](t)[0])[:Df.RECENT_CAP]
+            members = sorted(rows, key=Df.ORDERS["added"])[:Df.RECENT_CAP]      # rows made together: due, then id
         else:
             members = sorted((t for t in rows if _member(spec["members"], t, classes[t["id"]], today)), key=Df.group_order(spec["order"]))
         out.append({"key": spec["key"], "title": spec["title"], "cls": spec["cls"], "rows": members})

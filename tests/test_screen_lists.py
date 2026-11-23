@@ -214,3 +214,30 @@ def test_two_tasks_that_wait_on_each_other_are_both_drawn(conn, cfg):
     conn.commit()
     week = groups(views.screen_lists(conn, cfg, today=D))["today:week"]
     assert week["ids"] == [a, b] and week["under"] == [b]
+
+
+def test_a_staged_change_rescores_its_row(conn, cfg):
+    """Planner's call 2: every open row is scored after the tray is laid over, so a staged change that moves a score
+    reorders a group ordered by score (here the backlog) before Apply."""
+    from factotum import relations
+    a, b = mk(conn, "undated a"), mk(conn, "undated b")
+    conn.commit()
+    lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
+    assert groups(lists)["timeline:backlog"]["ids"] == [a, b] and lists["rows"][a]["score"] == lists["rows"][b]["score"]
+    tray.write(conn, [{"put": f"{b}:edit-who", "entry": {"task_id": b, "op": "set", "fields": {"counterpart": "Dana Lee"}, "label": "who"}}], "page")
+    conn.commit()
+    lists = views.screen_lists(conn, cfg, today=D, keep_rows=True)
+    row = lists["rows"][b]
+    assert row["counterpart"] == "Dana Lee" and row["score"] == relations.score_one(row, D, cfg)[0] != lists["rows"][a]["score"]
+    assert row["score"] > lists["rows"][a]["score"] and groups(lists)["timeline:backlog"]["ids"] == [b, a]       # owed: it rises
+    assert conn.execute("SELECT counterpart FROM tasks WHERE id = ?", (b,)).fetchone()[0] is None
+
+
+def test_given_entries_are_laid_over_instead_of_the_tray(conn, cfg, owners_day):
+    tid = mk(conn, "undated")
+    conn.commit()
+    staged = [(f"{tid}:due", {"task_id": tid, "op": "set", "fields": {"due": _iso(1)}})]
+    lists = views.screen_lists(conn, cfg, today=D, entries=staged)
+    assert lists["rev"] is None and groups(lists)["today:tomorrow"]["ids"] == [tid]
+    assert tray.rev(conn) == 0 and groups(views.screen_lists(conn, cfg))["timeline:backlog"]["ids"] == [tid]   # no today: the owner's day
+    assert views.screen_lists(conn, cfg)["day"] == D.isoformat()

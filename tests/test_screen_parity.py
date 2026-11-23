@@ -62,12 +62,49 @@ def _under(g) -> set[int]:
 
 
 def _check_s1(old, new, rows):
+    """S1: the new Overdue holds the old Overdue's firm rows; "Soft dates passed" its soft rows, due newest first (the
+    planner's call 11, `ORDERS["slipped"]` over the rows as the old view draws them), drawn plain. Returns the firm rows
+    in the old order."""
     hard = lambda i: bool(rows[str(i)]["hard"])                                   # noqa: E731
     o = _ids(old["timeline:overdue"])
     assert set(new["timeline:overdue"]["ids"]) == {i for i in o if hard(i)}
-    assert set(new["timeline:slipped"]["ids"]) == {i for i in o if not hard(i)}
+    soft = [i for i in o if not hard(i)]
+    assert new["timeline:slipped"]["ids"] == sorted(soft, key=lambda i: definitions.ORDERS["slipped"](dict(rows[str(i)], id=i)))
+    assert new["timeline:slipped"]["cls"] == "" and new["timeline:slipped"]["title"] == "Soft dates passed"
     assert new["timeline:overdue"]["under"] == [] and new["timeline:slipped"]["under"] == []
     return [i for i in o if hard(i)]
+
+
+def _parity(data, old, s2: bool) -> None:
+    """Every group, `later_only`, `ready` and `top` against the old page: with S2 off every group but S1's in the old
+    order; with it on, membership exact and the four urgent groups, less the arrangement's rows, in the switch's order."""
+    score = {t["id"]: t["score"] for t in data["tasks"]}
+    key = definitions.ORDERS[definitions.URGENT_ORDER]
+    drawn = lambda i: dict(old["rows"][str(i)], id=i, score=score[i])          # noqa: E731
+    lists = data["lists"]
+    for lv in LVS:
+        og, ng = _old_groups(old, lv), _new_groups(lists, lv)
+        assert set(ng) - set(S1) == set(og) - set(S1), lv
+        for k in og:
+            if k in S1:
+                continue
+            assert set(ng[k]["under"]) == _under(og[k]), (lv, k)
+            assert ng[k]["title"] == og[k]["title"] and ng[k]["cls"] == og[k]["cls"], (lv, k)
+            if s2 and k in URGENT:
+                assert sorted(ng[k]["ids"]) == sorted(_ids(og[k])), (lv, k)
+            else:
+                assert ng[k]["ids"] == _ids(og[k]), (lv, k)
+        firm = _check_s1(og, ng, old["rows"])
+        if not s2:
+            assert ng["timeline:overdue"]["ids"] == firm, lv
+        else:
+            for k in URGENT:
+                arranged = set(ng[k]["under"]) | {int(i) for i in ng[k]["pulled"]}
+                rest = [i for i in ng[k]["ids"] if i not in arranged]
+                assert rest == sorted(rest, key=lambda i: key(drawn(i))), (lv, k)
+        with_later = {i for g in old["lv"][lv]["todayLater"] for i in _ids(g)}
+        assert lists["today"]["later_only"][lv] == sorted(with_later - {i for g in old["lv"][lv]["today"] for i in _ids(g)}), lv
+    assert lists["ready"] == old["ready"] and lists["top"] == old["top"]
 
 
 @needs_node
@@ -179,3 +216,141 @@ def test_recently_added_keeps_the_old_order_for_rows_made_together(conn, cfg, tm
     old = run_old(data, entries, OLD_BODY)
     for lv in LVS:
         assert _new_groups(data["lists"], lv)["timeline:recent"]["ids"] == _ids(_old_groups(old, lv)["timeline:recent"]) == [4, 3, 2, 1]
+
+
+# --- a small world of its own: the cases the main world (Task 3's) does not hold, kept apart so its counts stay as they are
+
+def _edge_world(conn, cfg) -> dict[str, int]:
+    from factotum import relations, tray
+    from factotum.db import upsert_task
+    from screen_helpers import D, _projects
+    from datetime import timedelta
+    P = _projects(cfg)
+    ids: dict[str, int] = {}
+    iso = lambda n: (D + timedelta(days=n)).isoformat()          # noqa: E731
+
+    def add(case, *, due=None, hard=0, project=None, created="2026-10-01T08:00:00+00:00", **kw):
+        n = len(ids) + 1
+        stamp = created if created != "2026-10-01T08:00:00+00:00" else f"2026-10-01T{8 + n // 60:02d}:{n % 60:02d}:00+00:00"
+        ids[case] = upsert_task(conn, dict(name=case.replace("_", " ").capitalize(), project=project or P["plain"], status="open",
+                                           hard=hard, mentions=kw.pop("mentions", 1), created_at=stamp, edited_at=stamp,
+                                           last_mention_at="2026-11-20", due=iso(due) if isinstance(due, int) else due, **kw))
+
+    def waits(a, b):
+        relations.add(conn, ids[a], ids[b], "waits_on", None, "ui", None, at="2026-11-15T08:00:00+00:00")
+
+    # S2 in both Overdue groups: the oldest date is not the pinned one (overdue scores cap at 100, so the pin decides)
+    add("overdue_oldest_plain", due=-10, hard=1)
+    add("overdue_newer_heavy", due=-2, hard=1, project=P["heavy"], mentions=5)
+    add("overdue_newest_pinned", due=-1, hard=1, top_rank=1)
+    # "Soft dates passed": due newest first, ids in another order
+    add("slipped_six", due=-6)
+    add("slipped_one", due=-1)
+    add("slipped_three", due=-3)
+    # a Later that carries a time (Ruling 5): today's keeps the task aside all today; yesterday's does not; a date alone of today does not
+    add("later_until_three_today", due=0, snoozed_until=f"{iso(0)}T15:00")
+    add("later_until_three_yesterday", due=0, snoozed_until=f"{iso(-1)}T15:00")
+    add("later_until_today", due=0, snoozed_until=iso(0))
+    # the pull: a task already in the firm task's group, one in an earlier group, and two pullers in front of one firm task
+    # (drawn in due order; the firm task under the first it waits on in id order, as the page draws it)
+    add("firm_tomorrow_a", due=1, hard=1)
+    add("frees_a_same_group", due=1)
+    waits("firm_tomorrow_a", "frees_a_same_group")
+    add("firm_tomorrow_b", due=1, hard=1)
+    add("frees_b_from_today", due=0)
+    waits("firm_tomorrow_b", "frees_b_from_today")
+    add("firm_tomorrow_c", due=1, hard=1)
+    add("frees_c_second", due=5)
+    add("frees_c_first", due=3)
+    waits("firm_tomorrow_c", "frees_c_first")
+    waits("firm_tomorrow_c", "frees_c_second")
+    # never pulled: a step of a firm-dated goal (needed_by via "goal"), and the one task that frees a firm task set for Later
+    # (that task is in no group of Today's, so the task that frees it stays where it is; with Later kept, it is pulled)
+    add("firm_goal", due=1, hard=1)
+    add("step_of_the_goal", due=4)
+    relations.add(conn, ids["step_of_the_goal"], ids["firm_goal"], "part_of", None, "ui", None, at="2026-11-15T08:00:00+00:00")
+    add("firm_set_for_later", due=1, hard=1, snoozed_until=iso(3))
+    add("frees_the_later_one", due=3)
+    waits("firm_set_for_later", "frees_the_later_one")
+    # two children under one parent, drawn in their order
+    add("parent", due=4)
+    add("child_two", due=4, created="2026-10-02T08:00:00+00:00")
+    add("child_one", due=4, created="2026-10-02T09:00:00+00:00")
+    waits("child_two", "parent")
+    waits("child_one", "parent")
+    # two staged pins, both rank 99: the page keeps its own order (due, then id), not the id
+    add("pinned_later_date", due=6)
+    add("pinned_sooner_date", due=2)
+    # a snoozed reminder (Starting soon reads pending and snoozed ones)
+    add("snoozed_reminder")
+    conn.execute("INSERT INTO reminders (task_id, fire_at, label, status, created_at) VALUES (?, ?, 'reminder', 'snoozed', ?)",
+                 (ids["snoozed_reminder"], f"{iso(0)}T10:00", "2026-11-20T08:00:00+00:00"))
+    tray.write(conn, [{"put": f"{ids[c]}:top", "entry": {"task_id": ids[c], "op": "pin_top", "fields": {}, "label": "pin to top"}}
+                      for c in ("pinned_later_date", "pinned_sooner_date")], "page")
+    conn.commit()
+    return ids
+
+
+@pytest.fixture
+def edge_client(conn, cfg, tmp_path, monkeypatch):
+    from datetime import datetime
+    from fastapi.testclient import TestClient
+    from factotum import reminders
+    from factotum.api import create_app
+    from screen_helpers import D
+    monkeypatch.setattr(reminders, "local_now", lambda c: datetime(D.year, D.month, D.day, 9, 0))
+    w = _edge_world(conn, cfg)
+    return TestClient(create_app(cfg, db_path=str(tmp_path / "t.db"))), w
+
+
+@needs_node
+@pytest.mark.parametrize("s2", [False, True])
+def test_the_edge_world_equals_the_old_page_but_s1(edge_client, monkeypatch, s2):
+    client, w = edge_client
+    if not s2:
+        monkeypatch.setattr(definitions, "URGENT_ORDER", "due")
+    data, old = _both(client)
+    _parity(data, old, s2)
+    g = _new_groups(data["lists"], "all")
+    # each case really is reached (a parity of two empty groups would prove nothing)
+    first = w["overdue_newest_pinned"] if s2 else w["overdue_oldest_plain"]       # overdue rows' scores cap at 100: the pin decides
+    assert g["today:overdue"]["ids"][0] == g["timeline:overdue"]["ids"][0] == first
+    assert _ids(_old_groups(old, "all")["today:overdue"])[0] == w["overdue_oldest_plain"]
+    assert g["timeline:slipped"]["ids"] == [w["slipped_one"], w["slipped_three"], w["slipped_six"]]
+    assert w["later_until_three_today"] not in g["today:today"]["ids"] and w["later_until_three_today"] in data["lists"]["today"]["later_only"]["all"]
+    assert {w["later_until_three_yesterday"], w["later_until_today"]} <= set(g["today:today"]["ids"])
+    assert g["today:today"]["ids"].count(w["frees_b_from_today"]) == 1 and w["frees_b_from_today"] not in g["today:tomorrow"]["ids"]
+    t = g["today:tomorrow"]
+    assert t["ids"].count(w["frees_a_same_group"]) == 1 and str(w["frees_a_same_group"]) not in t["pulled"]
+    assert w["firm_tomorrow_a"] in t["under"]
+    c = [i for i in t["ids"] if i in (w["frees_c_first"], w["frees_c_second"], w["firm_tomorrow_c"])]
+    assert c == [w["frees_c_first"], w["frees_c_second"], w["firm_tomorrow_c"]] and w["firm_tomorrow_c"] in t["under"]
+    assert t["pulled"] == {str(w["frees_c_first"]): w["firm_tomorrow_c"], str(w["frees_c_second"]): w["firm_tomorrow_c"]}
+    week = g["today:week"]["ids"]
+    assert week[week.index(w["parent"]):week.index(w["parent"]) + 3] == [w["parent"], w["child_two"], w["child_one"]]
+    assert data["lists"]["top"][1:] == [w["pinned_sooner_date"], w["pinned_later_date"]]
+    assert w["snoozed_reminder"] in g["today:starting"]["ids"]
+    assert w["step_of_the_goal"] in g["today:week"]["ids"] and str(w["step_of_the_goal"]) not in t["pulled"]
+    assert next(x for x in data["tasks"] if x["id"] == w["step_of_the_goal"])["rel"]["needed_by_via"] == "goal"
+    assert w["frees_the_later_one"] in g["today:week"]["ids"] and w["firm_set_for_later"] not in t["ids"]
+    assert w["firm_set_for_later"] in data["lists"]["today"]["later_only"]["all"]
+
+
+@needs_node
+def test_a_staged_link_of_a_task_to_itself_is_drawn_as_the_page_draws_it(conn, cfg, edge_client):
+    """Relations refuse a self-link, but a staged one reaches the overlay; the page's nesting skips a task's wait on itself
+    and draws it under the task it really waits on. `entries` given to both sides, as the page would hold them."""
+    from factotum import views
+    from screen_helpers import D
+    client, w = edge_client
+    data, entries = page_input(client)
+    me = w["child_one"]
+    more = entries + [[f"rel:{me}:waits_on:{me}", {"task_id": me, "op": "link", "fields": {"kind": "waits_on", "other": me}}, {}]]
+    old = run_old(data, more, OLD_BODY)
+    new = views.screen_lists(conn, cfg, today=D, entries=[(k, e) for k, e, _ in more])
+    for lv in LVS:
+        og, ng = _old_groups(old, lv), _new_groups(new, lv)
+        for k in og:
+            if k not in S1 and k not in URGENT:
+                assert ng[k]["ids"] == _ids(og[k]) and set(ng[k]["under"]) == _under(og[k]), (lv, k)
+    assert me in _new_groups(new, "all")["today:week"]["under"]

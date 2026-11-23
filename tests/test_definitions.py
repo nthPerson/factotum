@@ -103,7 +103,7 @@ def test_orders():
     assert ids("important") == [2, 1, 4, 3, 5]
     assert ids("due") == [4, 3, 2, 1, 5]
     assert ids("score") == [3, 4, 5, 1, 2]
-    assert ids("added") == [2, 4, 3, 1, 5]
+    assert ids("added") == [4, 2, 3, 1, 5]            # 2 and 4 made together: the sooner due first (Ruling 6)
     assert ids("slipped") == [2, 3, 4, 1, 5]
 
 
@@ -161,3 +161,25 @@ def test_top_order_puts_an_unranked_row_last():
     assert [t["id"] for t in sorted(rows, key=definitions.ORDERS["top"])] == [3, 1, 0, 2]
     imp = [{"id": 1, "top_rank": 2, "score": 1}, {"id": 2, "top_rank": None, "score": 99}, {"id": 3, "top_rank": 1, "score": 1}]
     assert [t["id"] for t in sorted(imp, key=definitions.ORDERS["important"])] == [3, 1, 2]
+
+
+@pytest.mark.parametrize("snoozed,later", [
+    ("2026-11-22", False),                  # set aside until today: back at the start of today
+    ("2026-11-22T15:00", True),             # until a time today: set aside through the whole of today (the page's reading)
+    ("2026-11-23", True), ("2026-11-23T08:00", True),
+    ("2026-11-21T15:00", False), ("2026-11-21", False), (None, False), ("", False)])
+def test_is_later_reads_the_stored_value_as_the_page_does(snoozed, later):
+    """Ruling 5: the stored value is compared with today's date as text, exactly the page's `snoozed_until > data.today`."""
+    assert definitions.is_later(row(snoozed_until=snoozed), D) is later
+    assert (definitions.offered(row(snoozed_until=snoozed), D) == "later") is later
+
+
+def test_equal_keys_break_by_due_then_id_as_the_screen_does():
+    """Ruling 6: the page sorts rows read in due-then-id order with a stable sort, so `added` and `top` break ties so."""
+    top = [{"id": 1, "top_rank": 99, "due": "2026-11-28"}, {"id": 2, "top_rank": 99, "due": "2026-11-24"},
+           {"id": 3, "top_rank": 99}, {"id": 4, "top_rank": 1, "due": "2026-12-30"}]
+    assert [t["id"] for t in sorted(top, key=definitions.ORDERS["top"])] == [4, 2, 1, 3]
+    made = [{"id": 1, "created_at": "2026-11-20T15:28:37+00:00", "due": "2026-12-20"},
+            {"id": 2, "created_at": "2026-11-20T15:28:37+00:00", "due": "2026-11-30"},
+            {"id": 3, "created_at": "2026-11-20T15:28:37+00:00"}, {"id": 4, "created_at": "2026-11-21T08:00:00+00:00"}]
+    assert [t["id"] for t in sorted(made, key=definitions.ORDERS["added"])] == [4, 2, 1, 3]

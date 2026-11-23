@@ -51,8 +51,10 @@ def due_class(t: dict, today: date, cfg: dict | None = None) -> str:
 
 
 def is_later(t: dict, today: date) -> bool:
-    d = parse_date(t.get("snoozed_until"))
-    return d is not None and d > today
+    """Set aside for Later: the stored value compared with today's date as text, the page's `snoozed_until > data.today`
+    (Ruling 5). A date alone ends at the start of its day; a date with a time keeps the task aside through that day."""
+    s = t.get("snoozed_until")
+    return bool(s) and str(s) > today.isoformat()
 
 
 def offered(t: dict, today: date) -> str | None:
@@ -164,15 +166,17 @@ def _inv(s) -> tuple:
     return (0, _desc(s)) if s else (1, ())
 
 
+# Equal keys break by due, then id, where the screen's do (`added`, `top`): the page sorted rows read in due-then-id order
+# with a stable sort, so a view the voice reads and the list the screen draws are in one order (Ruling 6).
 ORDERS: dict[str, Callable[[dict], tuple]] = {
     "important": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, -(t.get("score") or 0), t.get("due") or "9999", t["id"]),
     "due": lambda t: (t.get("due") or "9999", t["id"]),
     "score": lambda t: (-(t.get("score") or 0), t["id"]),
-    "added": lambda t: (_desc(t.get("created_at")), t["id"]),
+    "added": lambda t: (_desc(t.get("created_at")), t.get("due") or "9999", t["id"]),
     "slipped": lambda t: (_inv(t.get("due")), t["id"]),
     "waiting": lambda t: (t.get("waiting_since") or t.get("created_at") or "", t["id"]),
     "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
-    "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, t["id"]),      # an unranked row last
+    "top": lambda t: (0 if t.get("top_rank") else 1, t.get("top_rank") or 0, t.get("due") or "9999", t["id"]),      # an unranked row last
 }
 
 
