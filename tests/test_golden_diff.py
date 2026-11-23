@@ -17,18 +17,18 @@ def _s(n, call="say typed 'keep'", **kw) -> dict:
 
 
 def test_diff_names_every_path_and_outside_keeps_what_no_rule_allows():
-    old = [_s(1), _s(2, call="consumer review_decide"), _s(3)]
+    old = [_s(1), _s(2, call="consumer fetch_item"), _s(3)]
     new = copy.deepcopy(old)
-    new[1]["call"] = "consumer decide"                                  # a renamed call
+    new[1]["call"] = "consumer item"                                    # a renamed call (made-up names)
     new[0]["answer"]["row"]["walk_id"] = 7                              # a key added under answer.row
     new[2]["answer"]["reply"][0] = "Kept it."                           # a changed reply text
     d = diff(old, new)
     assert sorted(d) == sorted([(1, "say typed 'keep'", "answer.row.walk_id", MISSING, 7),
-                                (2, "consumer review_decide", "call", "consumer review_decide", "consumer decide"),
+                                (2, "consumer fetch_item", "call", "consumer fetch_item", "consumer item"),
                                 (3, "say typed 'keep'", "answer.reply[0]", "Kept.", "Kept it.")])
 
     def allow_rename_and_row(n, call, path, a, b):
-        return (path == "call" and a.replace("review_", "") == b) or (path.startswith("answer.row.") and a == MISSING)
+        return (path == "call" and a.replace("fetch_", "") == b) or (path.startswith("answer.row.") and a == MISSING)
     assert outside(d, allow_rename_and_row) == [(3, "say typed 'keep'", "answer.reply[0]", "Kept.", "Kept it.")]
     assert outside(d, lambda *x: True) == [] and outside(d, lambda *x: False) == d
 
@@ -49,6 +49,13 @@ def test_each_kind_of_difference_has_its_path(change, want):
     new = copy.deepcopy(old)
     change(new[1])
     assert diff(old, new) == [(2, "say typed 'keep'", p, a, b) for p, a, b in want]
+
+
+def test_paths_are_written_as_the_docstring_says():
+    old = [{"n": 1, "call": "x", "claude": {"sentences": ["a", "b", "c"]}, "tables": {"tray": [{"entry": {"op": "keep"}}]}}]
+    new = [{"n": 1, "call": "y", "claude": {"sentences": ["a", "b", "C"]}, "tables": {"tray": [{"entry": {"op": "drop"}}]}}]
+    assert [d[2] for d in diff(old, new)] == ["call", "claude.sentences[2]", "tables.tray[0].entry.op"]
+    assert all(not d[2].startswith(".") for d in diff(old, new)) and all(d[:2] == (1, "x") for d in diff(old, new))
 
 
 def test_a_reordered_list_differs_at_each_place_it_moved():

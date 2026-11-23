@@ -8,7 +8,17 @@ the step before may be written as SAME, at the top of a step (tests/golden/revie
 
 `diff` pairs the steps by place and walks both, dicts by key and lists by index: (n, call, path, old, new) for every leaf
 that differs, MISSING for a key or an index on one side only, path "<step>" for a step only in one recording. `outside`
-keeps the differences a rule does not accept."""
+keeps the differences a rule does not accept. A step only in one recording shifts every later pair: a removed or added step
+is seen as differences at every later place (pairing by place is right for a re-recording of the same script).
+
+How a path is written: from the top of the step, with NO leading dot; a dict key is joined with a dot, a list index is
+written in square brackets right after what holds it; the path of a top-level value is just its key. `n` and `call` are
+the step's own (the old recording's), whatever the path. Three examples:
+    "call"                        the step's call itself (a renamed call: old "say typed 'keep'", new "...")
+    "answer.row.walk_id"          a key under answer.row (MISSING on the side that lacks it)
+    "claude.sentences[2]"         the third sentence of a Claude turn's reply
+and "tables.tray[0].entry.op" (a list of dicts in a dict). A rule given to `outside` compares paths in exactly this form:
+`path == "call"`, `path.startswith("answer.row.")`, never ".call" or ".answer.row.<c>"."""
 from __future__ import annotations
 
 import json

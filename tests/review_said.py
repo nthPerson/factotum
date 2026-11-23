@@ -31,6 +31,7 @@ import os
 import pkgutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -40,6 +41,7 @@ import factotum
 
 from aloud_fakes import FakeClaude, FakeClips
 from stage4_helpers import mk
+from test_review_groups import new
 from review_parity import CLOCK, D, _RDATE, _RDT, _factotum_modules, freeze, norm, parity_cfg, parity_world
 
 SAID_BASE = "bb3ab54"
@@ -49,7 +51,8 @@ MESSAGE_NEW = frozenset({"mode", "focus", "list", "walk", "card"})   # keys a Re
 HERE = Path(__file__).parent
 GOLDEN_SAID = HERE / "golden" / "review_said.json"
 SAME = "<same as the step before>"           # in the file only: a `tray` unchanged since the step before (load_said puts it back)
-REPLY_POLL_S = 30                           # the most a Claude turn's reply is waited for (a condition, never a sleep)
+DEADLINE = {"claude.timeouts_s.aloud_turn": 120}                  # a stand-in turn's deadline: no load makes a scripted turn miss it
+WAIT_S = 120                                # the most any condition is waited for (a reply's end, a job, a judged sentence): never a sleep
 
 
 # --- what the script must exercise ---------------------------------------------------------------------------------
@@ -138,6 +141,63 @@ def arrive_urgent(conn) -> None:
     mk(conn, 41, name="Renew the bus pass", hard=1, due="2026-11-19", created_at="2026-11-18T21:40:00+00:00", last_mention_at="2026-11-18")
 
 
+QUIET = dict(last_reviewed_at="2026-11-10", last_mention_at="2026-11-18")      # decided before, still mentioned: no reason of its own
+LONG_WORDS = ("Electroencephalographically", "counterrevolutionaries", "antidisestablishmentarian", "phosphatidylethanolamine",
+              "electrocardiographically", "uncharacteristically", "incomprehensibilities", "internationalisation")
+
+
+def arrive_kinds(conn) -> None:
+    """Session C's world, every kind of item Review reads that the first two sessions do not: a Last call (a firm date
+    passed over last_call_days), Thread updated, Mentioned in Slack, Ripple suggests, Free now, A task it waited on closed,
+    All steps done, Back from Later, Soft date slipped, Back (reopened from faded by a recording), a recording's six new tasks
+    with long names (an item whose `say` is longer than a clip), and three cards: from mail, from Slack, from a ripple. Ids
+    50 to 75; the evidence's stamps fixed; the batches applied on the script's clock. Commits."""
+    from factotum import batches
+    mk(conn, 50, name="Return the borrowed tripod", due="2026-11-15", **QUIET)
+    mk(conn, 51, name="File the conference visa letter", hard=1, due="2026-11-11", **QUIET)
+    mk(conn, 52, name="Call the bike shop", snoozed_until="2026-11-18", **QUIET)
+    mk(conn, 53, name="Send the poster draft", **QUIET)
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, account, label, excerpt, at) VALUES (53, 'slack_mention', 'slack:C1:p2', 'Lab', "
+                 "'#lab · Max M: can you send the poster draft?', 'Max M in #lab', ?)", (AT,))
+    mk(conn, 54, name="Answer the venue about catering", **QUIET)
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, label, excerpt, at) VALUES (54, 'thread_updated', 'conv-12', 'Re: catering numbers', "
+                 "'Dana Doe', ?)", (AT,))
+    mk(conn, 55, name="Restring the cello", status="faded", **QUIET)
+    batches.apply(conn, [{"op": "reopen", "task_id": 55, "fields": {}}], "plaud", D)
+    mk(conn, 56, name="Book the rehearsal room", **QUIET)
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, account, label, excerpt, at) VALUES (56, 'proposal', ?, 'ripple', 'due Monday', "
+                 "'The room moved to Monday.', ?)", (json.dumps({"op": "set", "task_id": 56, "fields": {"due": "2026-11-23"}}), AT))
+    mk(conn, 57, name="Print the handouts", **QUIET)
+    mk(conn, 58, name="Get the printer fixed", **QUIET)
+    batches.apply(conn, [{"op": "link", "task_id": 57, "fields": {"kind": "waits_on", "other": 58}}], "ui", D)
+    batches.apply(conn, [{"op": "done", "task_id": 58, "fields": {}}], "ui", D)
+    mk(conn, 59, name="Mail the signed lease", **QUIET)
+    mk(conn, 60, name="Find a notary", **QUIET)
+    batches.apply(conn, [{"op": "link", "task_id": 59, "fields": {"kind": "waits_on", "other": 60}}], "ui", D)
+    batches.apply(conn, [{"op": "drop", "task_id": 60, "fields": {}}], "ui", D)
+    mk(conn, 61, name="Finish the grant report", **QUIET)
+    mk(conn, 62, name="Write the budget section", **QUIET)
+    batches.apply(conn, [{"op": "link", "task_id": 62, "fields": {"kind": "part_of", "other": 61}}], "ui", D)
+    batches.apply(conn, [{"op": "done", "task_id": 62, "fields": {}}], "ui", D)
+    for i in range(6):
+        new(conn, 70 + i, rec="of_ccc", name=" ".join(LONG_WORDS[(i + k) % 8] for k in range(8)), due="2026-11-27")
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, account, label, excerpt, at) VALUES (NULL, 'proposal', ?, 'me@example.edu', "
+                 "'create: Fill in the lab safety form', 'the safety officer asks for it', ?)",
+                 (json.dumps({"op": "create", "fields": {"name": "Fill in the lab safety form", "due": "2026-11-25"},
+                              "mail": {"ref": "conv-20", "account": "me@example.edu", "subject": "Lab safety form",
+                                       "sender": "Dana Doe <dana@example.org>", "at": "2026-11-18T09:00:00Z"}}), AT))
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, account, label, excerpt, at) VALUES (NULL, 'slack_mention', 'slack:C1:p3', 'Lab', "
+                 "'#lab · Max M: could someone book the projector?', 'Max M in #lab', ?)", (AT,))
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, account, label, excerpt, at) VALUES (NULL, 'proposal', ?, 'ripple', "
+                 "'create: Return the projector', 'the rehearsal moved', ?)", (json.dumps({"op": "create", "fields": {"name": "Return the projector"}}), AT))
+
+
+def suggest_change(conn) -> None:
+    """The planner suggests a date for Task-57 after it was read out: its suggested answer is another now."""
+    conn.execute("INSERT INTO evidence (task_id, kind, ref, label, excerpt, at) VALUES (57, 'proposal', ?, 'due Tuesday', "
+                 "'The print shop opens Tuesday.', ?)", (json.dumps({"op": "set", "task_id": 57, "fields": {"due": "2026-11-24"}}), AT))
+
+
 # --- one run -----------------------------------------------------------------------------------------------------------
 
 def scripted_pcm(text: str, logprob) -> str:
@@ -155,27 +215,43 @@ def _q(q) -> dict | None:
 _TOOL_KEY = {v: k for k, v in TOOL.items()}
 
 
+class _StandIn(FakeClaude):
+    """FakeClaude that knows which of its processes is answering the turn now (the one whose thread took the line), so a
+    tool step calls the tool as that process's own child would."""
+
+    def __init__(self, turns=None):
+        super().__init__(turns)
+        self.turn_proc = None
+
+    def next_turn(self) -> list:
+        me = threading.current_thread()
+        self.turn_proc = next((p for p in self.procs if p.thread is me), None)
+        return super().next_turn()
+
+
 class _Run:
     """One run of the script on one database: the routes through a TestClient, the reading voice and the ear the speech
     worker's silent engine, the assistant an Assistant over a FakeClaude. Every call is one step: the clock moves, the call
     is made, and what it said, asked and left is recorded (`want` checks the answer first, so a label is never claimed for
     a step that did something else)."""
 
-    def __init__(self, path: Path, cfg: dict, day: dict, mono: Mono):
+    def __init__(self, path: Path, cfg: dict, day: dict, mono: Mono, mp):
         from fastapi.testclient import TestClient
         from factotum import api, speech
         from factotum.aloud import assistant as A
-        self.path, self.cfg, self.day, self.mono = path, cfg, day, mono
+        self.path, self.cfg, self.day, self.mono, self.mp = path, cfg, day, mono, mp
         self.client = TestClient(api.create_app(cfg, db_path=str(path)))
+        self.client.__enter__()                    # one event loop for the run's requests (the app has no startup hook)
         st = self.client.app.state
         silent = [sys.executable, "-I", str(speech.WORKER), "--engine", "silent"]
-        st.voice = speech.Voice(silent)
-        st.ear = speech.Ear(silent)
-        self.fake = FakeClaude([])
+        st.voice = speech.Voice(silent, start_timeout_s=WAIT_S, call_timeout_s=WAIT_S)
+        st.ear = speech.Ear(silent, start_timeout_s=WAIT_S, call_timeout_s=WAIT_S)
+        self.fake = _StandIn([])
         self.aclips = FakeClips()
-        self.over: dict = {}                       # config laid over Settings for the assistant (a short deadline, one step)
+        self.over: dict = dict(DEADLINE)           # config laid over Settings for the assistant: a turn's deadline (generous; 1 s in one step)
         self.popen_missing = False                 # the next start finds no `claude` program (as conftest's refusing Popen does)
-        self.asst = A.Assistant(str(path), self.cfg_now, lambda: self.aclips, lambda: "af_heart", popen_=self._popen, killpg_=self.fake.killpg)
+        self.asst = A.Assistant(str(path), self.cfg_now, lambda: self.aclips, lambda: "af_heart", popen_=self._popen, killpg_=self.fake.killpg,
+                                start_timeout_s=WAIT_S)
         st.assistant = self.asst
         self.steps: list[dict] = []
         self.labels: set[str] = set()
@@ -183,6 +259,7 @@ class _Run:
         self.seq = 0
         self.last_card = 0
         self.ids: dict = {}
+        self.during: list = []
 
     # -- plumbing -------------------------------------------------------------------------------------------------
     def _popen(self, cmd, **kw):
@@ -231,22 +308,33 @@ class _Run:
     def _tray(self) -> list:
         c = self.conn()
         try:
-            return [[k, (json.loads(e) or {}).get("op"), o, d] for k, e, o, d in
-                    c.execute("SELECT key, entry_json, origin, decides FROM tray ORDER BY pos, key")]
+            return [[k, json.loads(e), o, d] for k, e, o, d in c.execute("SELECT key, entry_json, origin, decides FROM tray ORDER BY pos, key")]
         finally:
             c.close()
 
     def _cards(self) -> list:
-        """The card conversation's rows Review aloud wrote since the step before: [role, text, error or not]."""
+        """What Review aloud wrote on the CARDS' own conversations since the step before (a Review item's thread, origin
+        `review` and its task id, or a suggestion card's, origin `suggestion` and its card id: `chat.place_thread`'s), never
+        any other thread: one entry a Claude turn, [card key, his words, the card's reply, whether it carries an error],
+        sorted (two turns let go and replaced may be written in either order; each turn's two rows are one write)."""
         c = self.conn()
         try:
-            rows = c.execute("SELECT id, role, text, error FROM chat_messages WHERE via = 'aloud' AND id > ? ORDER BY id",
-                             (self.last_card,)).fetchall()
+            rows = c.execute("SELECT m.id, t.origin, t.task_id, t.card_id, m.role, m.text, m.error FROM chat_messages m "
+                             "JOIN chat_threads t ON t.id = m.thread_id WHERE m.via = 'aloud' AND m.id > ? "
+                             "AND t.origin IN ('review', 'suggestion') ORDER BY t.id, m.id", (self.last_card,)).fetchall()
+            top = c.execute("SELECT MAX(id) FROM chat_messages").fetchone()[0]
         finally:
             c.close()
-        if rows:
-            self.last_card = rows[-1][0]
-        return [[r[1], r[2], r[3] is not None] for r in rows]
+        self.last_card = top or self.last_card
+        out, open_ = [], {}
+        for _, origin, tid, cid, role, text, err in rows:
+            card = f"t:{tid}" if origin == "review" else f"s:{cid}"
+            if role == "user":
+                open_[card] = text
+            else:
+                out.append([card, open_.pop(card, None), text, err is not None])
+        out += [[card, words, None, False] for card, words in open_.items()]
+        return sorted(out, key=lambda x: json.dumps(x, ensure_ascii=False))
 
     def record(self, call: str, status, *, turn=None, said=None, parts=None, question=None, flags=None, message=None, claude=None) -> dict:
         s = {"n": len(self.steps) + 1, "call": call, "status": status, "turn": turn, "said": list(said or []), "parts": list(parts or []),
@@ -284,6 +372,50 @@ class _Run:
         s, a = self.post("/api/review/decide", body)
         return self.record(f"press {option} on {key}", s)
 
+    def move(self, to: str, device="Desk"):
+        """A move on the screen (counted as a press): next or back from the item in front."""
+        v = self.view()
+        s, a = self.post(f"/api/review/pass/{v['id']}/move", {"to": to, "device": device, "from": v["cursor_key"]})
+        return self.record(f"move {to} on the screen", s)
+
+    def press_now(self, to: str = "next"):
+        """A step of the stand-in's turn: the owner moves on on the screen while the turn runs (a counted press)."""
+        def go():
+            v = self.view()
+            r = self.client.post(f"/api/review/pass/{v['id']}/move", json={"to": to, "device": "Desk", "from": v["cursor_key"]})
+            if r.status_code != 200:
+                raise ScriptError(f"the press inside a turn answered {r.status_code}")
+        return {"call": go}
+
+    def press_on(self, key: str, option: str):
+        """A step of the stand-in's turn: the owner taps a Review control that does not move (Pin) while the turn runs."""
+        def go():
+            r = self.client.post("/api/review/decide", json={"key": key, "option": option, "device": "Desk"})
+            if r.status_code != 200:
+                raise ScriptError(f"the press inside a turn answered {r.status_code}")
+        return {"call": go}
+
+    def say_now(self, text: str):
+        """A step of the stand-in's turn: the owner types a short answer while the turn runs (a newer turn opens). Its answer
+        is recorded as a step of its own right after the turn's (`said_during`)."""
+        def go():
+            self.seq += 1
+            body = {"session_id": self.sid, "seq": self.seq, "front": self.drawn(), "text": text}
+            r = self.client.post("/api/aloud/say", json=body)
+            self.during.append((f"say typed {text!r} while the stand-in answers", r.status_code, r.json()))
+        return {"call": go}
+
+    def said_during(self) -> list:
+        out = []
+        for call, status, a in self.during:
+            t = a.get("turn") or {}
+            reply = a.get("reply") or []
+            out.append(self.record(call, status, turn={"how": t.get("how"), "what": t.get("what")} if t else None,
+                                   said=[c.get("text") for c in reply], parts=[c.get("part") + ("" if c.get("id") else "~") for c in reply],
+                                   question=_q(a.get("question")), flags={k: bool(a.get(k)) for k in ("reread", "pause", "stop", "applied")}))
+        self.during = []
+        return out
+
     def world(self, what: str, fn):
         """A change to the world from outside Review (a recording's tasks arriving), on a connection of its own, committed."""
         self.tick()
@@ -308,8 +440,11 @@ class _Run:
         return self.record(f"start {json.dumps(body, sort_keys=True)}", s, flags={"took_over": bool((a or {}).get("took_over"))})
 
     def jobs(self) -> None:
-        for t in list(self.client.app.state.aloud_jobs):
-            t.join(30)
+        """The start's and the stop's jobs (the warm starts, the ends) joined: `app.state.aloud_jobs` is the API's own list of
+        them and there is no public way to wait for them. Nothing recorded depends on their order (a late end names the
+        session it ends, a turn waits for a warm start in flight); joining keeps each step's threads its own."""
+        for t in list(getattr(self.client.app.state, "aloud_jobs", None) or []):
+            t.join(WAIT_S)
             if t.is_alive():
                 raise ScriptError("a Review aloud job did not end")
 
@@ -415,18 +550,19 @@ class _Run:
     def poll(self, seq: int, until: int | None = None) -> dict:
         """The reply of the Claude turn `seq`, read as the page reads it (GET /api/aloud/reply, `after` = the sentences had),
         until done, or until `until` sentences have come (a turn that hangs)."""
-        got, last = [], None
-        end = time.monotonic() + REPLY_POLL_S
+        got, parts, last = [], [], None
+        end = time.monotonic() + WAIT_S
         while time.monotonic() < end:
             r = self.client.get("/api/aloud/reply", params={"session_id": self.sid, "seq": seq, "after": len(got)})
             if r.status_code != 200:
                 raise ScriptError(f"GET /api/aloud/reply answered {r.status_code}")
             last = r.json()
             got += [x["text"] for x in last["sentences"]]
+            parts += [(x.get("part") or "") + ("" if x.get("id") else "~") for x in last["sentences"]]
             if last["done"] or (until is not None and len(got) >= until):
                 if last["done"]:
                     self.recorded(seq)
-                return {"sentences": got, "question": _q(last.get("question")), "done": bool(last["done"]), "passed": bool(last["passed"])}
+                return {"sentences": got, "parts": parts, "question": _q(last.get("question")), "done": bool(last["done"]), "passed": bool(last["passed"])}
         raise ScriptError(f"the reply of turn {seq} did not end")
 
     def reply_of(self, seq: int):
@@ -438,7 +574,7 @@ class _Run:
     def recorded(self, seq: int) -> None:
         """Wait (a condition, bounded) until the assistant has recorded the Claude turn `seq` (its turn row's `what` set by
         `_record`, after the card's rows): a turn let go is marked done before its thread records it."""
-        end = time.monotonic() + REPLY_POLL_S
+        end = time.monotonic() + WAIT_S
         while time.monotonic() < end:
             c = self.conn()
             try:
@@ -451,24 +587,55 @@ class _Run:
         raise ScriptError(f"turn {seq} was never recorded")
 
     # -- the stand-in's tools -------------------------------------------------------------------------------------------
-    def tool(self, key: str, args: dict, say_into: dict | None = None) -> dict:
+    def tool(self, key: str, args: dict, say_into: dict | None = None, after_text: bool = False, stale: bool = False) -> dict:
         """A tool step of the stand-in's turn: the tool TOOL[key] called through the aloud MCP server's dispatch, in the
         context the running process's child would build: the session and the nonce its process was handed
-        (FACTOTUM_ALOUD_SESSION, FACTOTUM_ALOUD_NONCE in its --mcp-config), Settings read again before the call."""
+        (FACTOTUM_ALOUD_SESSION, FACTOTUM_ALOUD_NONCE in its --mcp-config), Settings read again before the call.
+        `after_text`: the model said something before this call (the turn's first tool): the call waits until Review aloud
+        has judged those words (`judged`), as a real tool's run is slower than the judging. `stale`: the call comes from the
+        child of the session's process before this one (one a kill missed: its nonce is no longer the session's)."""
+        seq = []
+
         def run():
-            text, err = self.call_tool(key, args)
+            if after_text:
+                self.judged(seq[0])
+            text, err = self.call_tool(key, args, stale=stale)
             if say_into is not None:                   # the model goes on to say the tool's own `say`, word for word
-                say_into["delta"] = json.loads(text).get("say") or ""
+                try:
+                    d = json.loads(text)
+                except ValueError:
+                    d = None
+                say_into["delta"] = (d.get("say") if isinstance(d, dict) else None) or ("" if not err else "That did not work.")
             return text, err
+        seq.append(self.seq + 1)                   # the say this turn is built for takes the next seq
         return {"tool": TOOL[key], "input": args, "run": run}
 
-    def call_tool(self, key: str, args: dict):
+    def judged(self, seq: int) -> None:
+        """Until the reply of turn `seq` shows a tool's status: Review aloud takes a turn's events in order and sets that status
+        only after it has judged every sentence before the call, so the words the model said before its first tool are judged
+        against the tray as it was before the tool ran. Read through `app.state.assistant.reply(...)`, the Reply GET
+        /api/aloud/reply reads (its status and its wait, which returns at the Reply's next change; the route itself would
+        hold every read whose answer is already there for its whole ten seconds); bounded by WAIT_S."""
+        end = time.monotonic() + WAIT_S
+        while time.monotonic() < end:
+            rep = self.client.app.state.assistant.reply(self.sid, seq)
+            if rep is None:
+                raise ScriptError(f"turn {seq} has no reply")
+            got = rep.wait(10 ** 6, 0.5)              # at the next change, or half a second: a bound, never a pause it relies on
+            if got.get("status") is not None or got.get("done") or got.get("passed"):
+                return
+        raise ScriptError(f"turn {seq}: the words before its tool were never judged")
+
+    def call_tool(self, key: str, args: dict, stale: bool = False):
         from factotum import mcp_server as M
         from factotum.db import connect
-        live = [p for p in self.fake.procs if p.returncode is None]
-        if len(live) != 1:
-            raise ScriptError(f"{len(live)} stand-in processes alive at a tool call")
-        cmd = live[0].cmd
+        proc = self.fake.turn_proc
+        if stale and proc is not None:
+            mine = lambda p: json.loads(p.cmd[p.cmd.index("--mcp-config") + 1])["mcpServers"]["factotum"]["env"]["FACTOTUM_ALOUD_SESSION"]   # noqa: E731
+            proc = [p for p in self.fake.procs if p is not proc and mine(p) == mine(proc)][-1]
+        if proc is None:
+            raise ScriptError("a tool call with no stand-in turn running")
+        cmd = proc.cmd
         env = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["factotum"]["env"]
         ctx = M.aloud_context(connect(self.path), self.cfg_now(), int(env["FACTOTUM_ALOUD_SESSION"]), db=str(self.path),
                               run_dir=Path(self.path).parent / "mcp-run", nonce=env["FACTOTUM_ALOUD_NONCE"])
@@ -493,7 +660,7 @@ class _Run:
                 with contextlib.suppress(Exception):
                     w.stop()
         with contextlib.suppress(Exception):
-            self.client.close()
+            self.client.__exit__(None, None, None)
 
 
 def said_script(tmp_path, cfg, monkeypatch, *, start: dict | None = None) -> tuple[list[dict], set[str]]:
@@ -517,7 +684,7 @@ def said_script(tmp_path, cfg, monkeypatch, *, start: dict | None = None) -> tup
     ids = parity_world(c, pcfg)
     said_world(c)
     c.close()
-    r = _Run(path, pcfg, day, mono)
+    r = _Run(path, pcfg, day, mono, monkeypatch)
     r.ids = ids
     try:
         _run_script(r, dict(start) if start is not None else {"device": "Desk"})
@@ -540,6 +707,11 @@ def _text(*sentences: str, result: dict | None = None) -> list[dict]:
 def _how(st) -> tuple:
     t = st.get("turn") or {}
     return t.get("how"), t.get("what")
+
+
+def _rows(st) -> list:
+    """A step's tray rows as [key, op, origin, decides] (the digest holds each row's whole entry)."""
+    return [[k, (e or {}).get("op"), o, d] for k, e, o, d in st.get("tray") or []]
 
 
 def _sentences(st) -> list[str]:
@@ -583,10 +755,10 @@ def _run_script(r: _Run, start: dict) -> None:
     st = r.say(text="back")
     w(st["said"] == ["That's the first one."] and st["front"] == "t:2", "back_at_first")
     st = r.say(text="drop")
-    w(st["question"] and st["question"]["kind"] == "decide" and "firm date" in st["question"]["ask"] and ["2", "keep", "said", "t:2"] in st["tray"],
+    w(st["question"] and st["question"]["kind"] == "decide" and "firm date" in st["question"]["ask"] and ["2", "keep", "said", "t:2"] in _rows(st),
       "typed_risky_asked")
     st = r.say(answer="no", question=r.seq)
-    w(_how(st) == ("answered", "no") and st["parts"] == ["reply~"] and ["2", "keep", "said", "t:2"] in st["tray"], "tapped_no", "decide_no")
+    w(_how(st) == ("answered", "no") and st["parts"] == ["reply~"] and ["2", "keep", "said", "t:2"] in _rows(st), "tapped_no", "decide_no")
     st = r.say(text="done")
     w(st["question"] and st["question"]["kind"] == "decide", "typed_risky_asked")
     asked = r.seq
@@ -702,7 +874,7 @@ def _run_script(r: _Run, start: dict) -> None:
     # Claude itself; a false claim; repeat; its status; a decision on another item refused; a close it must ask about
     st = r.stage_on_page([{"put": "1:edit-name", "entry": {"task_id": 1, "op": "set", "fields": {"name": "Sort the field notes now"},
                                                            "label": "Rename"}}], "a new name for Task-1")
-    w(st["status"] == 200 and ["1:edit-name", "set", "page", None] in st["tray"], "page_stage")
+    w(st["status"] == 200 and ["1:edit-name", "set", "page", None] in _rows(st), "page_stage")
     rename = [r.tool("edit", {"ref": "t:1", "changes": {"name": "Sort the field notes by Friday"}})]
     st = r.say(text="call it sort the field notes by friday", claude=rename + _text("Renamed as you asked."))
     w(_sentences(st) == ["Renamed as you asked.", "Staged: renamed.", "That replaces what you had staged: its name.", "Keep it?"]
@@ -798,12 +970,12 @@ def _run_script(r: _Run, start: dict) -> None:
     w(st["message"]["said"] == "yes" and _sentences(st)[0] == "Then say create it, or tap Create.", "claude_question_yes")
     s1 = r.seq + 1
     st = r.say(text="what else does the mail say", claude=[{"delta": "Still looking at it. "}, {"hang": True}], until=1)
-    w(st["claude"] == {"sentences": ["Still looking at it."], "question": None, "done": False, "passed": False, "tools": [], "card": []}, "claude_hangs")
+    w(st["claude"] == {"sentences": ["Still looking at it."], "parts": ["reply"], "question": None, "done": False, "passed": False, "tools": [], "card": []}, "claude_hangs")
     st = r.say(text="and who wrote it")
     w(_how(st) == ("dropped", "busy") and st["said"] == ["One moment: I'm still answering the last one."], "claude_busy")
     st = r.say(text="never mind that, when is it", released=s1, claude=_text("It is on the twelfth."))
-    w(_sentences(st) == ["It is on the twelfth.", "Create it, or dismiss?"] and ["assistant", "Still looking at it. Let go before it was answered.", False]
-      in st["claude"]["card"], "claude_released", "let_go")
+    w(_sentences(st) == ["It is on the twelfth.", "Create it, or dismiss?"]
+      and any(c[2] == "Still looking at it. Let go before it was answered." and not c[3] for c in st["claude"]["card"]), "claude_released", "let_go")
     s2 = r.seq + 1
     r.say(text="is there anything else in it", claude=[{"delta": "One more thing. "}, {"hang": True}], until=1)
     st = r.press("s:4", "create")
@@ -872,20 +1044,20 @@ def _run_script(r: _Run, start: dict) -> None:
     r.speak(key=f)
     r.said_out(f)
     st = r.say(text="what is this one for", claude=[{"crash": True}])
-    w(_sentences(st) == ["Claude could not answer that.", "Keep it?"] and st["claude"]["card"][-1][2] is True, "claude_failed")
+    w(_sentences(st) == ["Claude could not answer that.", "Keep it?"] and st["claude"]["card"][-1][3] is True, "claude_failed")
     st = r.say(text="and what is it for", claude=[{"init": {"mcp_servers": [{"name": "factotum", "status": "failed"}], "tools": []}}])
     w(_sentences(st) == ["Claude started without Factotum's tools, so nothing was answered.", "Keep it?"], "claude_no_tools")
-    r.over["claude.timeouts_s.aloud_turn"] = 1
-    st = r.say(text="and why is it here", claude=[{"delta": "Working on it. "}, {"hang": True}])
-    r.over.clear()
-    w(_sentences(st) == ["Working on it.", "That took too long, so I stopped.", "Keep it?"], "claude_too_long")
+    r.over["claude.timeouts_s.aloud_turn"] = 1                      # a turn that says nothing and never ends: its deadline, whenever it comes
+    st = r.say(text="and why is it here", claude=[{"hang": True}])
+    r.over.update(DEADLINE)
+    w(_sentences(st) == ["That took too long, so I stopped.", "Keep it?"], "claude_too_long")
     r.popen_missing = True
     st = r.say(text="and what does it mean", claude=[], written=False)
     r.popen_missing = False
     w(_sentences(st) == ["I can't reach Claude right now. Say keep, done, later, or tap.", "Keep it?"], "claude_missing")
     st = r.state()
     w(st["said"] == ["The claude program is not installed on this machine, so Review aloud takes only short answers."], "why_missing")
-    r.asst._missing_at -= A.MISSING_S + 1                              # MISSING_S later (the monotonic clock, as the late step's)
+    r.mp.setattr(A, "MISSING_S", 0)                                    # the missing program is not remembered any longer
     st = r.say(text="and who asked for it", claude=[{"auth": True}])
     w(_sentences(st) == ["I can't reach Claude right now. Say keep, done, later, or tap.", "Keep it?"], "claude_no_claude")
     st = r.state()
@@ -926,6 +1098,158 @@ def _run_script(r: _Run, start: dict) -> None:
     st = r.say(text="next", session=old)
     w(st["status"] == 409 and st["turn"] is None, "taken_over_409")
     w(r.stop("left")["flags"] == {"ended": True}, "stop_route")
+
+    _session_c(r, start)
+
+
+def _session_c(r: _Run, start: dict) -> None:
+    """Session C: every other kind of item read out and answered; the stand-in's other three tools; words before a tool;
+    the guard with a group in front; a sentence after a question."""
+    from factotum.aloud import assistant as A
+    w = r.want
+    r.mp.setattr(A, "SIGNED_OUT_S", 0)                                 # the dead login of session B is not remembered any longer
+    r.world("every other kind of item arrives", arrive_kinds)
+    r.begin()
+    r.start(start)
+    def read(key, head):
+        st = r.speak(key=key)
+        w(st["status"] == 200 and st["said"][0].startswith(head), "read_" + key.split(":")[0])
+        r.said_out(key)
+        return st
+
+    # t:51, Last call
+    read("t:51", "Last call: File the conference visa letter")
+    w(r.steps[-2]["said"][-1] == "Done, keep, or drop?", "kind_last_call")
+    st = r.say(text="keep")
+    w(st["said"] == ["Kept."] and st["front"] == "t:54", "typed_keep")
+    # t:54, Thread updated: the stand-in reads more about it (its own tool) and says it
+    read("t:54", "New mail on Answer the venue about catering.")
+    w(r.steps[-2]["said"][1] == "Dana Doe wrote about “catering numbers”.", "kind_thread_updated")
+    more = {"delta": ""}
+    st = r.say(text="what did the venue write", claude=[r.tool("more", {"ref": "t:54", "what": "all"}, say_into=more), more, {"result": {}}])
+    w(st["claude"]["tools"] == [["more", False, None]] and _sentences(st)[0] == "It is here because new mail came on its thread."
+      and _sentences(st)[-1] == "Done, keep, or later?" and st["claude"]["parts"] == ["reply"] * len(_sentences(st)), "claude_more")
+    r.say(text="keep")
+    # t:53, Mentioned in Slack: a claim said BEFORE the tool that makes it true: dropped (nothing was staged when it was
+    # judged), the sentence after it said, the read-back after that, and no "Nothing new was staged."
+    read("t:53", "Mentioned in Slack: Send the poster draft.")
+    w(r.steps[-2]["said"][1] == "Max M wrote in lab: “can you send the poster draft?”.", "kind_mentioned")
+    st = r.say(text="keep this one for me", claude=[{"delta": "I've kept it. "}, r.tool("decide", {"ref": "t:53", "decision": "keep"}, after_text=True),
+                                                    {"delta": "It stays on your list."}, {"result": {}}])
+    w(_sentences(st) == ["It stays on your list.", "Staged: kept."] and st["claude"]["tools"] == [["decide", False, "staged"]]
+      and st["front"].startswith("checkpoint:"), "claude_claim_before_tool", "claude_sentence_after_staging")
+    r.say(text="keep going")
+    # the mail card: created
+    f = r.drawn()
+    read(f, "From your mail: Dana Doe, about “Lab safety form”.")
+    st = r.say(text="create it")
+    w(st["said"] == ["It will be created when you apply."] and st["front"] == "t:56", "kind_mail_card", "card_create")
+    # t:56, Ripple suggests: its suggested answer
+    read("t:56", "Ripple suggests a change to Book the rehearsal room.")
+    st = r.say(text="yes")
+    w(st["said"] == ["Due Monday, and kept."] and st["front"] == "t:57", "kind_ripple")
+    # t:57, Free now: its suggested answer changes after it was read out; the stand-in's yes, said by voice (so the item is
+    # not read out again), is answered "changed" and Factotum reads the item again; then a typed yes takes the new answer
+    read("t:57", "Free now: Print the handouts.")
+    r.world("the planner suggests a date for Task-57", suggest_change)
+    st = r.say(voice="yes do what it suggests", claude=[r.tool("decide", {"ref": "t:57", "decision": "rec"})] + _text("It changed, so here it is again."))
+    w(st["claude"]["tools"] == [["decide", False, "changed"]] and _sentences(st)[1] == "Planner suggests a change to Print the handouts."
+      and _sentences(st)[-1] == "Make that change and keep it?" and st["front"] == "t:57", "claude_changed", "kind_freed")
+    st = r.say(text="yes")
+    w(st["said"][0] == "Due Tuesday, and kept." and st["front"].startswith("checkpoint:"), "typed_yes_rec")
+    r.say(text="keep going")
+    # t:59, A task it waited on closed: dropped, back to it; the stand-in renames it, then (words before its tools) takes the
+    # name and the drop back: Factotum says the undo tool's sentence, then what else went, and corrects no claim
+    read("t:59", "A task it waited on closed: Mail the signed lease.")
+    st = r.say(text="drop")
+    w(st["said"] == ["Dropped."] and st["front"] == "t:61", "kind_blocker_gone")
+    st = r.say(text="back")
+    w(st["front"] == "t:59", "typed_back")
+    st = r.say(text="call it mail the signed lease today",
+               claude=[r.tool("edit", {"ref": "t:59", "changes": {"name": "Mail the signed lease today"}})] + _text("The new name is in."))
+    w(_sentences(st) == ["The new name is in.", "Staged: renamed."], "claude_edit")
+    st = r.say(text="no undo all of that", claude=[{"delta": "Taking both back. "},
+                                                    r.tool("edit", {"ref": "t:59", "changes": {"name": "Mail the signed lease"}}, after_text=True),
+                                                    r.tool("undo", {"ref": "t:59"}), {"delta": "I took it back."}, {"result": {}}])
+    w(_sentences(st) == ["Taking both back.", "Taken back the drop you made, for Mail the signed lease.", "Taken back: its name left as it was.",
+                         "Still needed? Keep, or drop?"] and st["claude"]["tools"] == [["edit", False, "staged"], ["undo", False, "undone"]]
+      and st["front"] == "t:59", "claude_undo", "claude_undo_then_claim")
+    st = r.say(text="drop")
+    w(st["said"] == ["Dropped."] and st["front"] == "t:61", "typed_drop")
+    # t:61, All steps done: the stand-in moves on (its own move, the cursor the screen follows)
+    read("t:61", "All steps done: Finish the grant report.")
+    st = r.say(text="skip this one for now", claude=[r.tool("next", {"move": "next", "from": "t:61"})] + _text("Here is the next one."))
+    w(st["claude"]["tools"] == [["next", False, None]] and _sentences(st) == ["Here is the next one."] and st["front"] == "checkpoint:t:52",
+      "claude_next", "kind_steps_done")
+    r.say(text="keep going")
+    # t:52, Back from Later: a sentence while "Which day?" stands and is shown: the message the stand-in gets
+    read("t:52", "Back from Later: Call the bike shop.")
+    st = r.say(text="later")
+    w(st["question"] == {"ask": "Which day: tomorrow, Friday, or next week?", "kind": "day"}, "kind_snooze_over")
+    st = r.say(text="what day would be good for it", showing=r.seq, claude=_text("Friday is free."))
+    w(st["message"]["said"] == "what day would be good for it" and "question" in st["message"] and _sentences(st)[-1] == "Keep, later again, or drop?",
+      "claude_after_a_question")
+    st = r.say(text="later friday")
+    w(st["said"] == ["Later, until Friday, November twentieth."] and st["front"].startswith("g:"), "typed_later_day")
+    # the group (a say longer than one clip): a member decided by the stand-in; a turn on the group overtaken by a press
+    # that moves on (nothing staged, nothing said); a spoken answer naming the group once it is no longer in front; Keep all
+    g = r.drawn()
+    st = read(g, "Six new from yesterday's project meeting")
+    w(len(" ".join(st["said"][:3])) > 600 and st["said"][-2:] == ["New ones are usually kept.", "Keep them all?"] and "And three more." in st["said"],
+      "speak_long_say")
+    st = r.say(text="keep the first one of these", claude=[r.tool("decide", {"ref": "t:70", "decision": "keep"})] + _text("The first one stays."))
+    w(_sentences(st) == ["The first one stays.", "Staged: kept.", "Keep the other five?"] and ["70", "keep", "assistant", "t:70"] in _rows(st)
+      and st["front"] == g, "claude_member_in_front")
+    st = r.say(text="and keep the tripod one too", claude=[r.tool("decide", {"ref": "t:50", "decision": "keep"})] + _text("That one is not in front."))
+    w(st["claude"]["tools"] == [["decide", True, None]] and not any(k == "50" for k, *_ in _rows(st)) and st["front"] == g, "claude_not_a_member")
+    st = r.say(text="and keep the rest of them", claude=[r.press_now("next"), r.tool("decide", {"ref": g, "decision": "keep_all"})] + _text("All kept."))
+    w(st["claude"]["passed"] and _sentences(st) == [] and st["claude"]["tools"] == [["decide", True, None]] and st["front"] == "t:50"
+      and not any(k.startswith("71") for k, *_ in _rows(st)), "claude_group_overtaken")
+    st = r.say(voice="keep them all", front=g)
+    w(_how(st) == ("dropped", "moved") and st["said"] == ["That item moved before I took your answer; nothing was staged."]
+      and not any(k.startswith("71") for k, *_ in _rows(st)), "voice_group_moved")
+    st = r.say(text="back")
+    w(st["front"] == g, "typed_back")
+    st = r.say(text="keep them all")
+    w(st["said"][0] == "All five kept." and st["front"].startswith("checkpoint:"), "typed_keep_all")
+    r.say(text="keep going")
+    # t:50, Soft date slipped; t:55, Back
+    read("t:50", "Soft date slipped: Return the borrowed tripod")
+    st = r.say(text="should I keep this", claude=[r.say_now("how many left"), r.tool("decide", {"ref": "t:50", "decision": "keep"})]
+               + _text("That did not go through."))
+    w(st["claude"]["tools"] == [["decide", True, None]] and not any(k == "50" for k, *_ in _rows(st)), "claude_overtaken_by_a_newer_turn")
+    st = r.said_during()[0]
+    w(_how(st) == ("matched", "status"), "say_while_claude_answers")
+    st = r.say(text="later monday")
+    w(st["said"] == ["Later, until Monday, November twenty-third."], "kind_slipped")
+    read("t:55", "Back, mentioned again: Restring the cello.")
+    st = r.say(text="should this stay", claude=[r.press_on("t:55", "pin"), r.tool("decide", {"ref": "t:55", "decision": "keep"})] + _text("Kept it for you."))
+    w(st["claude"]["passed"] and _sentences(st) == [] and st["claude"]["tools"] == [["decide", True, None]]
+      and ["55:top", "pin_top", "page", None] in _rows(st) and not any(k == "55" for k, *_ in _rows(st)), "claude_overtaken_by_a_press")
+    st = r.say(text="keep")
+    w(st["said"] == ["Kept."], "kind_back")
+    # the Slack card, the ripple's card; Task-61 comes round
+    f = r.drawn()
+    read(f, "Mentioned in Slack: Max M wrote in lab.")
+    st = r.say(text="create it")
+    w(st["said"][0] == "It will be created when you apply.", "kind_slack_card")
+    r.say(text="keep going")
+    f = r.drawn()
+    read(f, "Ripple suggests a task: Return the projector.")
+    st = r.say(text="dismiss it")
+    w(st["said"] == ["Dismissed."] and st["front"] == "t:61", "kind_ripple_card")
+    read("t:61", "All steps done: Finish the grant report.")
+    s3 = r.seq + 1
+    r.say(text="is it finished", claude=[{"delta": "Let me look. "}, {"hang": True}], until=1)
+    st = r.say(text="never mind is it done", released=s3, claude=[r.tool("decide", {"ref": "t:61", "decision": "rec"}, stale=True)]
+               + _text("That did not go through."))
+    w(st["claude"]["tools"] == [["decide", True, None]] and not any(k == "61" for k, *_ in _rows(st))
+      and _sentences(st)[0] == "That did not go through.", "claude_stale_child")
+    st = r.say(text="yes")
+    w(st["said"][0] == "Done." and st["front"] == "end", "typed_yes_rec")
+    r.speak(say="end")
+    r.say(text="that's all")
+    r.stop()
 
 
 # --- the golden file ---------------------------------------------------------------------------------------------------

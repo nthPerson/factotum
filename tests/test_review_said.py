@@ -90,15 +90,19 @@ def test_a_message_may_gain_only_the_stage_2_keys():
 
 def test_no_tool_is_named_outside_TOOL():
     """Every scripted tool step names its tool through TOOL, the one table a later task edits when the tools are renamed:
-    no tool's literal name stands anywhere else in the script or in this file."""
+    no tool's literal name stands anywhere else in the harness's four files; and the stand-in calls every one of TOOL's six."""
     from factotum import mcp_server as M, review_mcp
     names = set(TOOL.values()) | set(M.ASSISTANT_TOOLS) | set(review_mcp.TOOL_FNS)
     src = Path(RS.__file__).read_text(encoding="utf-8")
     head = re.search(r"^TOOL = \{.*?\}", src, re.S | re.M)
     assert head and head.group(0).count(":") == len(TOOL)
-    for f, text in ((RS.__file__, src[:head.start()] + src[head.end():]), (__file__, Path(__file__).read_text(encoding="utf-8"))):
+    here = Path(__file__).parent
+    others = [here / n for n in ("test_review_said.py", "golden_diff.py", "test_golden_diff.py")]
+    for f, text in [(RS.__file__, src[:head.start()] + src[head.end():])] + [(str(o), o.read_text(encoding="utf-8")) for o in others]:
         found = sorted(n for n in names if re.search(rf"\b{re.escape(n)}\b", text))
         assert found == [], (f, found)
+    called = {t[0] for s in load_said()["lines"] for t in ((s.get("claude") or {}).get("tools") or [])}
+    assert called == set(TOOL), called
 
 
 BASE_KEYS = {                                                           # the three tables' keys at bb3ab54: all Review mode says of its own
@@ -127,3 +131,25 @@ def test_the_recording_holds_what_the_owner_hears():
                     assert x.strip(" ,") in text, (name, k, v, x)
     assert any(s["parts"] and all(p.endswith("~") for p in s["parts"]) for s in lines)        # shown after a tap, never said
     assert sum(1 for s in lines if s["message"]) >= 20
+
+
+HEADS = {                                                               # what Review aloud reads first for each kind of item, at bb3ab54
+    "last_call": "Last call: ", "thread_updated": "New mail on ", "mentioned": "Mentioned in Slack: Send", "planner": "Planner suggests a change",
+    "ripple": "Ripple suggests a change", "freed": "Free now: ", "blocker_gone": "A task it waited on closed: ", "steps_done": "All steps done: ",
+    "link_suggested": "Suggested link: ", "snooze_over": "Back from Later: ", "new": "New: ", "slipped": "Soft date slipped: ",
+    "fading": "Fading: ", "back": "Back, mentioned again: ", "group": "Six new from yesterday's project meeting",
+    "card_planner": "Planner suggests a task: ", "card_mail": "From your mail: ", "card_slack": "Mentioned in Slack: Max M wrote in",
+    "card_ripple": "Ripple suggests a task: ",
+}
+
+
+def test_the_recording_reads_every_kind_of_item():
+    """Every reason Review gives (lifecycle.REVIEW_ORDER but `linked_changed`, which only a ripple's batch sets) and every kind
+    of card is read out in the recording, and one item's reading is longer than a clip."""
+    from factotum import lifecycle
+    spoken_ = [s for s in load_said()["lines"] if s["call"].startswith("speak ") and s["status"] == 200]
+    firsts = [s["said"][0] for s in spoken_ if s["said"]]
+    for kind, head in HEADS.items():
+        assert any(x.startswith(head) for x in firsts), kind
+    assert set(lifecycle.REVIEW_ORDER) - set(HEADS) == {"linked_changed"}
+    assert any(len(" ".join(s["said"])) > 600 for s in spoken_)
