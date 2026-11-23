@@ -582,15 +582,21 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         res = {"today": today.isoformat(), "tasks": out, "neighbours": {str(k): v for k, v in neighbours.items()},
                "projects": C.project_names(ecfg), "top_cap": C.get(ecfg, "lifecycle.top_cap", 7)}
         if status == "open" and not project:          # the screen's groups, with the tray laid over (views.screen_lists)
-            res["lists"] = views.screen_lists(conn, ecfg, today=today)
+            with commit_lock:                          # read alone: never another request's half-written tray (below)
+                res["lists"] = views.screen_lists(conn, ecfg, today=today)
         return res
 
     @app.get("/api/lists")
     def get_lists():
-        """Today's and Timeline's groups over the open rows as the tray will leave them (views.screen_lists). Reads only:
-        no write and no lock."""
+        """Today's and Timeline's groups over the open rows as the tray will leave them (views.screen_lists). Reads only,
+        under commit_lock: on the one shared connection a read during another request's tray write would see its rows and its
+        bumped revision before the commit, and if that write rolled back the page would hold lists of a revision the next good
+        write reuses, and keep them as "not older". The lock is held for the read alone (it is taken last; nothing holds it
+        across a run or a network call)."""
         ecfg = eff_cfg()
-        return views.screen_lists(conn, ecfg, today=definitions.today(ecfg))
+        today = definitions.today(ecfg)
+        with commit_lock:
+            return views.screen_lists(conn, ecfg, today=today)
 
     def history(task_id: int, before: int | None, limit: int) -> dict:
         """One page of the task's History, newest first (plan "GET /api/tasks/{id}"): each change with

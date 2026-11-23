@@ -27,7 +27,8 @@ TIMELINE_KEYS = [g["key"] for g in definitions.GROUPS if g["tab"] == "timeline"]
 TITLES = {g["key"]: g["title"] for g in definitions.GROUPS}
 
 # What the stub harness cuts out of the page, in the page's order (each must exist once).
-UNIT = ("under", "LISTS_NONE", "openNow", "listsReq", "takeData", "listsAsk", "listsGroups", "todayGroups", "todayEmptyHtml",
+UNIT = ("under", "LISTS_NONE", "LISTS_RETRY_MS", "openNow", "listsShown", "listsSig", "listsReq", "loadTasks", "takeData",
+        "listsFresh", "listsAsk", "listsTake", "listsNewDay", "listsFailed", "listsGroups", "todayGroups", "todayEmptyHtml",
         "timelineGroups", "linkBarHtml")
 
 
@@ -59,8 +60,16 @@ def tasks(*ids):
 
 def _unit(data, scenario, extra=""):
     """The stub harness: `data` as GET /api/tasks answered; `overlay[id]` is what the page's tray lays over a task (its
-    view()); `lv` the link filter shown; GET /api/lists answers through `asked` (resolve with `answerAt(i, v)`)."""
+    view()); `lv` the link filter shown; every GET answers through `asked` (resolve with `answerAt(i, v)`, fail with
+    `failAt`); a timer of a second or more waits in `timers` until `fire()`; `loads` counts the page's load(), `errs` what
+    reached console.error, `boom` makes render() throw."""
     script = f"""
+const realST = setTimeout, realCT = clearTimeout, timers = new Map(); let tid = 0;
+setTimeout = (f, ms) => {{ if (!(ms >= 1000)) return realST(f, ms); tid += 1; timers.set(tid, {{ f, ms }}); return tid; }};
+clearTimeout = id => {{ if (timers.has(id)) timers.delete(id); else realCT(id); }};
+const fire = async () => {{ const fs = [...timers.values()]; timers.clear(); fs.forEach(t => t.f()); await tick(); }};
+const errs = []; console.error = (...a) => {{ errs.push(a.map(x => String(x && x.message || x)).join(' ')); }};
+let loads = 0, boom = false; const load = () => {{ loads += 1; return Promise.resolve(); }};
 let data = {json.dumps(data)};
 let lv = 'all', typing = false, linkView = 'all';
 const ui = {{ tab: 'today', page: null }};
@@ -72,21 +81,21 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({{ '&': '&a
 const effectiveLinkView = () => lv, hasLinks = () => true, linkedGroups = () => [];
 const openOnes = () => data.tasks.map(view).filter(t => t.status === 'open');
 const renders = [], presses = [], warns = [], asked = [];
-const render = () => {{ renders.push(groupsNow()); }};
+const render = () => {{ if (boom) throw new Error('a drawing bug'); renders.push(groupsNow()); }};
 const afterPress = (k, f) => {{ presses.push(k); f(); }};
 const typingNow = () => typing;
 console.warn = (...a) => {{ warns.push(a.join(' ')); }};
 const api = path => new Promise((ok, no) => {{ asked.push({{ path, ok, no }}); }});
 const answerAt = async (i, v) => {{ asked[i].ok(v); await tick(); }};
 const failAt = async (i, status) => {{ asked[i].no(Object.assign(new Error(String(status)), {{ status }})); await tick(); }};
-const tick = () => new Promise(r => setTimeout(r, 0));
+const tick = () => new Promise(r => realST(r, 0));
 const ids = gs => gs.map(g => [g.key, g.rows.map(x => x.under ? x.id + '^' : x.id)]);
 const groupsNow = () => ({{ today: ids(todayGroups().groups), timeline: ids(timelineGroups()) }});
 {extra}
 {_in_order(UNIT)}
 (async () => {{
 {scenario}
-}})().catch(e => {{ console.error(e && e.stack || e); process.exit(1); }});
+}})().catch(e => {{ process.stderr.write(String(e && e.stack || e)); process.exit(1); }});
 """
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
@@ -107,6 +116,58 @@ def test_groups_come_from_the_servers_lists_in_its_order():
     assert _rows(r["today"], "today:today") == [5, 3, "9^", 4]
     assert _rows(r["timeline"], "timeline:backlog") == [9, 5, 3, 4]
     assert _rows(r["today"], "today:overdue") == []
+
+
+def test_a_nest_whose_row_leaves_is_drawn_flat_until_the_answer():
+    """M2: a parent with two nested children closed in the tray: both children are drawn flat in their place, never the second
+    under the first. In a deeper nest, once a row of it has left the rest of that nest is drawn flat; a nest left whole keeps its
+    indentation; the next root starts over."""
+    data = {"tasks": tasks(1, 2, 3, 4, 5, 6, 7, 8),
+            "lists": lists(today={"today:week": [1, 2, 3, 4, 5, 6, 7, 8], "today:week^": [2, 3, 5, 6, 8]})}
+    # 1 > 2, 3 (two children); 4 > 5 > 6 (a chain); 7 > 8
+    r = _unit(data, """const whole = groupsNow(); overlay[1] = { status: 'done' }; overlay[5] = { status: 'done' };
+console.log(JSON.stringify({ whole, closed: groupsNow() }));""")
+    assert _rows(r["whole"]["today"], "today:week") == [1, "2^", "3^", 4, "5^", "6^", 7, "8^"]
+    assert _rows(r["closed"]["today"], "today:week") == [2, 3, 4, 6, 7, "8^"]
+
+
+@pytest.fixture
+def nest_client(conn, cfg, tmp_path, monkeypatch):
+    """A parent due in three days and two tasks that wait on it, due in four and five: Today's Rest of the week draws them
+    nested under it."""
+    from datetime import datetime, timedelta
+    from fastapi.testclient import TestClient
+    from factotum import relations, reminders
+    from factotum.api import create_app
+    from factotum.db import upsert_task
+    from screen_helpers import D, _projects
+    monkeypatch.setattr(reminders, "local_now", lambda c: datetime(D.year, D.month, D.day, 9, 0))
+    P = _projects(cfg)["plain"]
+    ids = {}
+    for n, (case, days) in enumerate((("parent", 3), ("first_child", 4), ("second_child", 5)), 1):
+        stamp = f"2026-10-01T08:0{n}:00+00:00"
+        ids[case] = upsert_task(conn, dict(name=case, project=P, status="open", hard=0, mentions=1, created_at=stamp, edited_at=stamp,
+                                           last_mention_at="2026-11-20", due=(D + timedelta(days=days)).isoformat()))
+    for child in ("first_child", "second_child"):
+        relations.add(conn, ids[child], ids["parent"], "waits_on", None, "ui", None, at="2026-11-15T08:00:00+00:00")
+    conn.commit()
+    return TestClient(create_app(cfg, db_path=str(tmp_path / "t.db"))), ids
+
+
+def test_a_parent_closed_with_two_children_draws_what_the_lists_then_say(nest_client):
+    """M2 on a real server: Done staged on the parent; until the lists of that revision arrive the page draws both children
+    flat where they stood, which is what the server's lists then say."""
+    client, ids = nest_client
+    before, none = page_input(client)
+    week = lambda new: {g["key"]: g for g in new["lv"]["all"]["today"]}["today:week"]["rows"]        # noqa: E731
+    assert week(run_new(before, none)) == [[ids["parent"], False], [ids["first_child"], True], [ids["second_child"], True]]
+    p = ids["parent"]
+    r = client.post("/api/tray/ops", json={"ops": [{"put": str(p), "entry": {"task_id": p, "op": "done", "fields": {}, "label": "done"}}], "device": "t"})
+    assert r.status_code == 200
+    after, entries = page_input(client)
+    waiting, answered = week(run_new(before, entries)), week(run_new(after, entries))
+    assert waiting == [[ids["first_child"], False], [ids["second_child"], False]]
+    assert answered == waiting
 
 
 def test_a_group_carries_the_servers_title_and_class_and_recent_its_chip():
@@ -175,12 +236,39 @@ console.log(JSON.stringify({{ renders: renders.length, presses, now: groupsNow()
     assert r["renders"] == 0 and r["presses"] == [] and _rows(r["now"]["today"], "today:week") == [5]
 
 
-def test_an_answer_off_today_and_timeline_draws_nothing():
+def test_an_answer_redraws_timeline_too():
+    """M1: on Timeline a staged date moves its row when the answer arrives, as on Today."""
+    data = {"tasks": tasks(5, 6), "lists": lists(rev=1, timeline={"timeline:week": [5, 6]})}
+    r = _unit(data, f"""ui.tab = 'timeline'; listsAsk(); await answerAt(0, {json.dumps(lists(rev=2, timeline={"timeline:week": [6], "timeline:nextweek": [5]}))});
+console.log(JSON.stringify({{ renders, presses }}));""")
+    assert len(r["renders"]) == 1 and r["presses"] == ["lists"]
+    assert _rows(r["renders"][0]["timeline"], "timeline:nextweek") == [5] and _rows(r["renders"][0]["timeline"], "timeline:week") == [6]
+
+
+def test_no_tab_but_today_and_timeline_asks_and_entering_one_asks_once():
+    """Minor f: on Review, Search, Projects, Chat, Log and Settings a tray acknowledgement costs no request; the lists are
+    marked stale and asked when Today or Timeline is drawn (once); under a task page on Today the answer is kept, not drawn."""
     data = {"tasks": tasks(5), "lists": lists(rev=1, today={"today:today": [5]})}
-    for tab, page in (("review", "null"), ("projects", "null"), ("today", "5")):
-        r = _unit(data, f"""ui.tab = '{tab}'; ui.page = {page}; listsAsk(); await answerAt(0, {json.dumps(lists(rev=2, today={"today:week": [5]}))});
-console.log(JSON.stringify({{ renders: renders.length, rev: data.lists.rev }}));""")
-        assert r == {"renders": 0, "rev": 2}, tab
+    for tab in ("review", "search", "projects", "chat", "log", "settings"):
+        r = _unit(data, f"""ui.tab = '{tab}'; listsAsk(); listsAsk(); await tick();
+const off = asked.length; listsFresh(); const still = asked.length;
+ui.tab = 'today'; listsFresh(); listsFresh(); await tick(); const on = asked.length;
+await answerAt(0, {json.dumps(lists(rev=2, today={"today:week": [5]}))}); listsFresh(); await tick();
+console.log(JSON.stringify({{ off, still, on, after: asked.length, renders: renders.length, rev: data.lists.rev }}));""")
+        assert r == {"off": 0, "still": 0, "on": 1, "after": 1, "renders": 1, "rev": 2}, tab
+    r = _unit(data, f"""ui.page = 5; listsAsk(); await answerAt(0, {json.dumps(lists(rev=2, today={"today:week": [5]}))});
+console.log(JSON.stringify({{ asks: asked.length, renders: renders.length, rev: data.lists.rev }}));""")
+    assert r == {"asks": 1, "renders": 0, "rev": 2}
+
+
+def test_an_answer_that_changes_nothing_draws_nothing():
+    """Minor a: an answer whose groups are the ones held (most taps: a name, an effort) does not redraw; its revision is kept."""
+    data = {"tasks": tasks(5, 6), "lists": lists(rev=1, today={"today:today": [5, 6]}, ready=[5, 6])}
+    r = _unit(data, f"""listsAsk(); await answerAt(0, {json.dumps(lists(rev=2, today={"today:today": [5, 6]}, ready=[5, 6]))});
+const same = {{ renders: renders.length, rev: data.lists.rev }};
+listsAsk(); await answerAt(1, {json.dumps(lists(rev=3, today={"today:today": [5, 6]}, ready=[5]))});
+console.log(JSON.stringify({{ same, renders: renders.length }}));""")
+    assert r == {"same": {"renders": 0, "rev": 2}, "renders": 1}       # the Ready list changed: the bar's count is drawn
 
 
 def test_the_ready_now_filter_draws_the_ready_lists():
@@ -214,10 +302,11 @@ def test_the_empty_sentence_under_ready_now_names_the_tasks_it_hides():
 
 
 def test_the_link_bars_ready_count_is_the_servers_less_what_the_tray_closes():
-    data = {"tasks": tasks(4, 6, 8), "lists": lists(ready=[4, 6, 8, 77])}
+    # five open, four of them ready by the server, one of those closed in the tray, one id the page does not hold: All 4, Ready 2
+    data = {"tasks": tasks(4, 6, 8, 10, 12), "lists": lists(ready=[4, 6, 8, 77])}
     r = _unit(data, "overlay[6] = { status: 'done' }; linkView = 'ready'; console.log(JSON.stringify(linkBarHtml()));")
     assert re.search(r'data-linkview="ready" aria-selected="true">Ready now<span class="n">2</span>', r)
-    assert re.search(r'data-linkview="all" aria-selected="false">All<span class="n">2</span>', r)
+    assert re.search(r'data-linkview="all" aria-selected="false">All<span class="n">4</span>', r)
 
 
 def test_without_lists_the_page_asks_and_draws_every_open_row_plain():
@@ -255,14 +344,110 @@ console.log(JSON.stringify({{ kept, same, asks: asked.length }}));""")
     assert r["asks"] == 2
 
 
+def test_a_load_with_the_same_revision_takes_its_lists_and_its_day():
+    """M5b / M15: a task added by hand, a Refresh's changes, an Undo: the tray did not move, so the load's lists carry the same
+    revision as those held; they are taken (the new row is drawn), with the load's day and everything else it sent."""
+    held = lists(rev=5, today={"today:today": [5]})
+    r = _unit({"tasks": tasks(5), "lists": held, "today": "2026-11-22"}, f"""tray.rev = 5;
+takeData({{ tasks: data.tasks.concat([{{ id: 12, name: 'Task 12', status: 'open' }}]), today: '2026-11-23', top_cap: 9,
+           lists: {json.dumps(lists(rev=5, today={"today:today": [5], "today:week": [12]}))} }});
+await tick();
+console.log(JSON.stringify({{ g: groupsNow(), today: data.today, cap: data.top_cap, asks: asked.length }}));""")
+    assert _rows(r["g"]["today"], "today:week") == [12] and r["today"] == "2026-11-23" and r["cap"] == 9 and r["asks"] == 0
+
+
+def test_a_failed_ask_keeps_the_lists_held_and_is_retried_once():
+    """M11 and minor c: a network blip leaves Today and Timeline as they were (never the plain group), and the ask is retried
+    once after a short wait; a retry's failure is not retried; a new ask clears a retry still waiting."""
+    data = {"tasks": tasks(5, 6), "lists": lists(rev=1, today={"today:today": [5], "today:week": [6]})}
+    r = _unit(data, f"""const before = groupsNow();
+listsAsk(); await failAt(0, 502);
+const failed = {{ g: groupsNow(), timers: [...timers.values()].map(t => t.ms), warns: warns.length, asks: asked.length }};
+await fire(); const retried = asked.length;
+await failAt(1, 502); const again = timers.size;
+listsAsk(); await failAt(2, 502); const t1 = timers.size; listsAsk(); const cleared = timers.size;
+await answerAt(3, {json.dumps(lists(rev=2, today={"today:today": [5, 6]}))});
+console.log(JSON.stringify({{ before, failed, retried, again, t1, cleared, after: groupsNow(), asks: asked.length }}));""")
+    assert r["failed"]["g"] == r["before"] and r["failed"]["warns"] == 0 and r["failed"]["asks"] == 1
+    assert len(r["failed"]["timers"]) == 1 and 1000 <= r["failed"]["timers"][0] <= 10000
+    assert r["retried"] == 2 and r["again"] == 0 and r["t1"] == 1 and r["cleared"] == 0
+    assert _rows(r["after"]["today"], "today:today") == [5, 6] and r["asks"] == 4
+
+
+def test_an_answer_asked_before_a_load_is_dropped():
+    """Minor b: lists asked before a task added by hand (an Undo, a Refresh) answer after the reload: they are older than what
+    the reload drew and are dropped, and the lists are asked again when what is held is older than the tray."""
+    data = {"tasks": tasks(5), "lists": lists(rev=5, today={"today:today": [5]})}
+    r = _unit(data, f"""tray.rev = 5;
+listsAsk(); const p = loadTasks(); await tick();
+await answerAt(1, {{ tasks: data.tasks.concat([{{ id: 12, status: 'open' }}]), lists: {json.dumps(lists(rev=5, today={"today:today": [5], "today:week": [12]}))} }});
+await p;
+await answerAt(0, {json.dumps(lists(rev=5, today={"today:today": [5]}))});
+const kept = {{ g: groupsNow(), asks: asked.length }};
+tray.rev = 6; listsAsk(); const p2 = loadTasks(); await tick();
+await answerAt(3, {{ tasks: data.tasks, lists: {json.dumps(lists(rev=5, today={"today:today": [5]}))} }}); await p2;
+await answerAt(2, {json.dumps(lists(rev=6, today={"today:week": [5]}))});
+const dropped = {{ g: groupsNow(), rev: data.lists.rev }};
+console.log(JSON.stringify({{ kept, dropped, paths: asked.map(a => a.path) }}));""")
+    assert _rows(r["kept"]["g"]["today"], "today:week") == [12] and r["kept"]["asks"] == 2
+    # the second ask was sent before a load too: dropped, and as the load's lists (5) are older than the tray (6), asked again
+    assert r["dropped"]["rev"] == 5 and _rows(r["dropped"]["g"]["today"], "today:today") == [5]
+    assert r["paths"] == ["/api/lists", "/api/tasks?status=open", "/api/lists", "/api/tasks?status=open", "/api/lists"]
+    # the rule itself: the tray moved on with no ask of its own (an Apply's answer), then an answer of the old generation
+    # arrives: dropped, and asked again because what is held is older than the tray
+    r = _unit(data, f"""tray.rev = 5; listsAsk(); const p = loadTasks(); await tick();
+await answerAt(1, {{ tasks: data.tasks, lists: {json.dumps(lists(rev=5, today={"today:today": [5]}))} }}); await p;
+tray.rev = 6; await answerAt(0, {json.dumps(lists(rev=6, today={"today:week": [5]}))});
+console.log(JSON.stringify({{ rev: data.lists.rev, paths: asked.map(a => a.path) }}));""")
+    assert r == {"rev": 5, "paths": ["/api/lists", "/api/tasks?status=open", "/api/lists"]}
+
+
+def test_an_answer_while_a_load_is_out_is_kept_not_drawn():
+    """Minor d: an answer that lands while GET /api/tasks is out (an Apply's reload) is not drawn with the old tasks; the load
+    draws once with its own."""
+    data = {"tasks": tasks(5), "lists": lists(rev=5, today={"today:today": [5]})}
+    r = _unit(data, f"""const p = loadTasks(); listsAsk(); await tick();
+await answerAt(1, {json.dumps(lists(rev=6, today={"today:week": [5]}))});
+const during = {{ renders: renders.length, rev: data.lists.rev }};
+await answerAt(0, {{ tasks: data.tasks, lists: {json.dumps(lists(rev=7, today={"today:tomorrow": [5]}))} }}); await p;
+console.log(JSON.stringify({{ during, after: groupsNow(), paths: asked.map(a => a.path) }}));""")
+    assert r["paths"] == ["/api/tasks?status=open", "/api/lists"]
+    assert r["during"] == {"renders": 0, "rev": 6} and _rows(r["after"]["today"], "today:tomorrow") == [5]
+
+
+def test_lists_of_another_day_reload_the_page_once():
+    """Minor e: left open past midnight, the lists are the new day's; the page loads its data again (once for that day) instead
+    of drawing them under yesterday's date, and nothing is redrawn from them; not while something is typed."""
+    data = {"tasks": tasks(5), "today": "2026-11-22", "lists": lists(rev=1, today={"today:today": [5]})}
+    nxt = dict(lists(rev=2, today={"today:overdue": [5]}), day="2026-11-23")
+    r = _unit(data, f"""listsAsk(); await answerAt(0, {json.dumps(nxt)});
+const first = {{ loads, renders: renders.length, rev: data.lists.rev }};
+listsAsk(); await answerAt(1, {json.dumps(nxt)});
+console.log(JSON.stringify({{ first, loads, renders: renders.length }}));""")
+    assert r == {"first": {"loads": 1, "renders": 0, "rev": 1}, "loads": 1, "renders": 0}
+    r = _unit(data, f"""typing = true; listsAsk(); await answerAt(0, {json.dumps(nxt)});
+console.log(JSON.stringify({{ loads, rev: data.lists.rev }}));""")
+    assert r == {"loads": 0, "rev": 1}
+
+
+def test_a_drawing_error_reaches_the_console():
+    """Minor g: the ask's failure handler takes only the request's failure; an error thrown while drawing is logged."""
+    data = {"tasks": tasks(5), "lists": lists(rev=1, today={"today:today": [5]})}
+    r = _unit(data, f"""boom = true; listsAsk(); await answerAt(0, {json.dumps(lists(rev=2, today={"today:week": [5]}))});
+console.log(JSON.stringify({{ errs, warns, timers: timers.size }}));""")
+    assert any("a drawing bug" in e for e in r["errs"]) and r["warns"] == [] and r["timers"] == 0
+
+
 def test_the_page_groups_nothing_itself():
     assert all(s not in JS for s in ("function arrangeToday(", "function nestWaiting(", "const readyRow", "const dueDays", "dueDays(x) < 0"))
     assert "const RECENT_CAP" not in JS
 
 
-def test_load_and_the_refresh_take_their_data_through_take_data():
+def test_load_and_the_refresh_take_their_data_through_load_tasks():
     assert JS.count("data = await api('/api/tasks?status=open')") == 0
-    assert JS.count("takeData(await api('/api/tasks?status=open'))") == 2
+    assert JS.count("takeData(await api('/api/tasks?status=open'))") == 1 and JS.count("await loadTasks();") == 2
+    assert "trayAnswer(res.tray, null, { quiet: true, lists: false });" in _fn("trayApply")
+    assert "listsFresh();" in _fn("renderToday") and "listsFresh();" in _fn("renderTimeline")
 
 
 # --- the tray's acknowledgement asks for the lists ----------------------------------------------------------------
@@ -296,12 +481,15 @@ trayAnswer({{ rev: 1, entries: [['9:due', e, {{}}]] }}, null); out.push(asks);
 trayAnswer({{ rev: 2, entries: [] }}, null, {{ quiet: true }}); out.push(asks);
 trayAnswer({{ rev: 1, entries: [] }}, null); out.push(asks);
 trayAnswer({{ rev: 3, same: true }}, null); out.push(asks);
+trayAnswer({{ rev: 1, entries: [] }}, null, {{ force: true, quiet: true }}); out.push(asks);
+trayAnswer({{ rev: 4, entries: [] }}, null, {{ quiet: true, lists: false }}); out.push(asks);
 console.log(JSON.stringify(out));
 """
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    # a new revision asks once, quiet or not; the same revision, an older one and an unchanged answer do not
-    assert json.loads(out.stdout.strip().splitlines()[-1]) == [1, 1, 2, 2, 2]
+    # a new revision asks once, quiet or not; the same revision, an older one and an unchanged answer do not; a forced read
+    # of a lower revision (boot over a cache that held more: M4, M9) asks; an Apply's own answer (`lists: false`) does not
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == [1, 1, 2, 2, 2, 3, 3]
     body = _fn("trayAnswer")
     assert body.index("trayCache();") < body.index("listsAsk()") < body.index("trayRedraw(was, wasMeta)")
 

@@ -140,6 +140,48 @@ def test_the_lists_route_reads_only(conn, cfg, tmp_path, world, owners_day):
     assert lists == client.get("/api/lists").json() and q.total_changes == n and not q.in_transaction
 
 
+def _commit_lock(app):
+    """The API's commit_lock, as the /api/lists route closes over it."""
+    import threading
+    ep = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/lists")
+    locks = [c.cell_contents for c in ep.__closure__ or () if isinstance(c.cell_contents, type(threading.RLock()))]
+    assert len(locks) == 1
+    return locks[0]
+
+
+def test_the_lists_are_read_under_commit_lock(conn, cfg, tmp_path, world, owners_day, monkeypatch):
+    """Ruling 11: GET /api/lists and the lists of GET /api/tasks read under commit_lock, alone. On the one shared connection a
+    read during another request's tray write would see its rows and bumped revision before the commit; if that write rolled
+    back, the page would hold lists of a revision the next good write reuses."""
+    import threading
+    import time
+    from fastapi.testclient import TestClient
+    from factotum.api import create_app
+    client = TestClient(create_app(cfg, db_path=str(tmp_path / "t.db")))
+    lock, api_conn = _commit_lock(client.app), client.app.state.conn
+    real, held = views.screen_lists, []
+    monkeypatch.setattr(views, "screen_lists", lambda *a, **k: (held.append(lock._is_owned()), real(*a, **k))[1])
+    assert client.get("/api/lists").status_code == 200 and client.get("/api/tasks").status_code == 200
+    assert held == [True, True] and not lock._is_owned()
+    # another request's tray write, half done on the shared connection, then rolled back: the lists never show its revision
+    rev = client.get("/api/lists").json()["rev"]
+    started, done = threading.Event(), threading.Event()
+
+    def writer():
+        with lock:
+            tray.write(api_conn, [{"put": "1:due", "entry": {"task_id": 1, "op": "set", "fields": {"due": _iso(9)}, "label": "due"}}], "page")
+            started.set()
+            time.sleep(0.3)
+            api_conn.rollback()
+        done.set()
+    t = threading.Thread(target=writer)
+    t.start()
+    assert started.wait(5)
+    got = client.get("/api/lists").json()["rev"], client.get("/api/tasks").json()["lists"]["rev"]
+    t.join(5)
+    assert done.is_set() and got == (rev, rev)
+
+
 def test_a_firm_overdue_task_waiting_on_someone_stays_on_the_screen(conn, cfg, world):
     """Review Focus 2: a firm-dated task that waits on a person, or on another open task, stays in its group under Ready
     now as well as All (the page's readyRow; the views leave it out and count it, Task 5)."""

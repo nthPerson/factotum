@@ -503,7 +503,7 @@
   let pending = [];           // batches a skill staged (/api/proposals): Apply or Dismiss, above every tab
   async function load() {
     const was = sumBusy();
-    takeData(await api('/api/tasks?status=open'));
+    await loadTasks();
     find.cache.clear(); if (find.done) find.done.clear(); find.found = null;      // a search answered before this load may be out of date
     srch.stale = true;      // the Search tab asks again when it is next drawn
     detailGen++; detailCache.forEach(d => { d.stale = true; });      // an opened task keeps what it shows until its new answer arrives
@@ -622,7 +622,7 @@
       try {
         // The lists are redrawn; a tab with something being typed or decided (Settings, Chat, Review) only gets fresh data and the rail.
         if (['today', 'timeline', 'projects', 'log'].includes(ui.tab)) await load();
-        else { takeData(await api('/api/tasks?status=open')); renderRail(); wireRail(); }
+        else { await loadTasks(); renderRail(); wireRail(); }
       } catch (_) { swapSummary(); }
       watchSummary();
       return;
@@ -791,8 +791,9 @@
     trayLay(pending);
     for (const [k, e] of locals) if (!staged.has(k)) staged.set(k, e);
     trayCache();
-    // A new revision may move rows between Today's and Timeline's groups (a staged date, Later, Long-term or link): the server says where.
-    if (nt.rev !== before) listsAsk();
+    // A new revision may move rows between Today's and Timeline's groups (a staged date, Later, Long-term or link): the server says
+    // where (`lists: false`: an Apply, whose caller loads the tasks and their lists together).
+    if (nt.rev !== before && o.lists !== false) listsAsk();
     if (!o.quiet) trayRedraw(was, wasMeta);
   }
   function trayRedraw(was, wasMeta) {
@@ -849,7 +850,7 @@
       try {
         res = await api('/api/tray/apply', { method: 'POST', body: JSON.stringify({ keys: keys ? [...keys].map(String) : null, seen_rev: tray.rev, source: o.source || 'ui', finish: !!o.finish, whole_tray: !keys }) });
       } catch (e) { if (e.body && e.body.tray) trayAnswer(e.body.tray, null); throw e; }
-      trayAnswer(res.tray, null, { quiet: true });
+      trayAnswer(res.tray, null, { quiet: true, lists: false });      // the caller loads: its lists are drawn with its tasks, once
       return res;
     };
     const p = tray.busy.then(run, run);
@@ -2165,49 +2166,91 @@
   // older than the lists held is dropped. Each id is drawn as this page's overlay shows it (view): its chip changes at the tap, a
   // row closed in the tray leaves at once (openNow), and a moved row changes group when the answer for that revision arrives.
   // An id this page does not hold yet is skipped (the next load brings it); a held row the lists do not name is not drawn (the
-  // server read it closed). A row drawn under one that is not drawn is drawn flat. Without lists (a server older than this page)
-  // every open row is drawn in one plain group, in GET /api/tasks' order, and the server is asked once more.
+  // server read it closed). Without lists (a server older than this page) every open row is drawn in one plain group, in
+  // GET /api/tasks' order, and the server is asked once more.
   const LISTS_NONE = { rev: -1, today: { all: [], ready: [], later_only: { all: [], ready: [] } }, timeline: { all: [], ready: [] }, top: [], ready: [] };
+  const LISTS_RETRY_MS = 4000;      // a failed ask is asked once more after this long; the lists held stay drawn meanwhile
   const openNow = id => { const t = byId(id); return !!t && view(t).status === 'open'; };
-  let listsReq = null, listsAgain = false, listsNoted = false;
-  // GET /api/tasks answered (a load, the end of a Refresh): its tasks and lists. Lists of an older tray revision than the ones held
-  // give way to those (a staged row does not jump back) and the server is asked again; so are lists older than the tray, or none.
+  const listsShown = () => ui.tab === 'today' || ui.tab === 'timeline';
+  const listsSig = l => JSON.stringify([l.today, l.timeline, l.ready]);
+  // listsGen: bumped when a GET /api/tasks starts (a load: a return, a Refresh's end, an Apply, an Undo, a task added); an answer
+  // asked before it is dropped. listsLoading: such a load is out; an answer meanwhile is kept, not drawn (the load draws once).
+  // listsStale: a tray change came while no tab drew the lists; they are asked on entering Today or Timeline (listsFresh).
+  let listsReq = null, listsAgain = false, listsNoted = false, listsGen = 0, listsLoading = 0, listsStale = false, listsRetry = null, listsDayLoad = null;
+  // The page's GET /api/tasks (load, the end of a Refresh).
+  async function loadTasks() {
+    listsGen += 1; listsLoading += 1;
+    try { takeData(await api('/api/tasks?status=open')); } finally { listsLoading -= 1; }
+  }
+  // GET /api/tasks answered: its tasks and lists. Lists of an older tray revision than the ones held give way to those (a staged row
+  // does not jump back) and the server is asked again; so are lists older than the tray, or none.
   function takeData(d) {
     const held = data && data.lists;
     data = d;
     if (held && d.lists && typeof d.lists.rev === 'number' && d.lists.rev < held.rev) { data.lists = held; listsAsk(); }
     else if (!data.lists || data.lists.rev < tray.rev) listsAsk();
+    else listsStale = false;
   }
-  // The one GET /api/lists in flight; a call while it runs asks once more after it. Drawn after the press in progress, on Today or
-  // Timeline only, and not while something is typed (the next render draws them).
-  function listsAsk() {
+  function listsFresh() { if (listsStale) listsAsk(); }
+  // The one GET /api/lists in flight, asked only while Today or Timeline is the tab (elsewhere the lists are marked stale); a call
+  // while it runs asks once more after it. `retry`: the one retry of a failed ask.
+  function listsAsk(retry) {
+    if (!listsShown()) { listsStale = true; return null; }
+    listsStale = false;
     if (listsReq) { listsAgain = true; return listsReq; }
-    listsReq = api('/api/lists').then(l => {
-      if (!l || typeof l !== 'object' || typeof l.rev !== 'number' || !l.today || !l.timeline) return;
-      if (l.rev < (data.lists || LISTS_NONE).rev) return;
-      data.lists = l;
-      if ((ui.tab === 'today' || ui.tab === 'timeline') && ui.page === null && !typingNow()) afterPress('lists', render);
-    }).catch(e => {
-      if (data.lists || listsNoted || (e && e.message === 'signed out')) return;
-      listsNoted = true;
-      console.warn('Today and Timeline are drawn ungrouped: the server sent no lists (' + (e && e.message) + ').');
-    }).finally(() => {
-      listsReq = null;
-      if (listsAgain) { listsAgain = false; listsAsk(); }
-    });
+    if (!retry) { clearTimeout(listsRetry); listsRetry = null; }
+    const gen = listsGen;
+    listsReq = api('/api/lists').then(l => listsTake(l, gen), e => listsFailed(e, retry))
+      .catch(e => { console.error('Drawing Today and Timeline failed:', e); })
+      .finally(() => {
+        listsReq = null;
+        if (listsAgain) { listsAgain = false; listsAsk(); }
+      });
     return listsReq;
   }
-  // One part's groups ('today' | 'timeline') for one filter ('all' | 'ready'): {key, title, cls, rows, tag}.
+  // An answer: dropped when asked before a load that has begun since (asked again if what is held is older than the tray), or
+  // older than the lists held; built for another day than the page's, the page's data is loaded again instead (once a day). Drawn
+  // after the press in progress, on Today or Timeline only, not under a task page, not while something is typed (the next render
+  // draws it), not while a load is out, and not when nothing in it differs from what is drawn.
+  function listsTake(l, gen) {
+    if (!l || typeof l !== 'object' || typeof l.rev !== 'number' || !l.today || !l.timeline) return;
+    const held = data.lists || LISTS_NONE;
+    if (gen !== listsGen) { if (held.rev < tray.rev) listsAgain = true; return; }
+    if (l.rev < held.rev) return;
+    if (l.day && data.today && l.day !== data.today) { listsNewDay(l.day); return; }
+    const same = !!data.lists && listsSig(data.lists) === listsSig(l);
+    data.lists = l;
+    if (same || listsLoading || !listsShown() || ui.page !== null || typingNow()) return;
+    afterPress('lists', render);
+  }
+  // The page was left open past midnight: its tasks and lists are loaded again, so yesterday's groups are never drawn under today.
+  function listsNewDay(day) {
+    if (listsDayLoad === day || typingNow()) return;
+    listsDayLoad = day;
+    load().catch(e => { console.error('Reloading for a new day failed:', e); });
+  }
+  // A failed ask: the lists held stay drawn, and it is asked once more after a short wait (a retry's failure is not retried).
+  function listsFailed(e, retry) {
+    if (e && e.message === 'signed out') return;
+    if (!retry && !listsRetry) listsRetry = setTimeout(() => { listsRetry = null; listsAsk(true); }, LISTS_RETRY_MS);
+    if (data.lists || listsNoted) return;
+    listsNoted = true;
+    console.warn('Today and Timeline are drawn ungrouped: the server sent no lists (' + (e && e.message) + ').');
+  }
+  // One part's groups ('today' | 'timeline') for one filter ('all' | 'ready'): {key, title, cls, rows, tag}. A row nested under
+  // another is drawn nested only while every row of its nest above it is drawn: once one has left (a staged close), the rest of that
+  // nest is drawn flat in its place until the answer, never under a row it does not wait on.
   function listsGroups(part, lv) {
     if (!data.lists) return [{ key: part + ':open', title: 'Open tasks', cls: '', rows: openOnes() }];
     return (((data.lists[part] || {})[lv]) || []).map(g => {
       const nested = new Set(g.under || []), rows = [];
-      let above = false;
+      let whole = false;
       for (const id of g.ids || []) {
         const t = byId(id), v = t && view(t);
-        const drawn = !!v && v.status === 'open';
-        if (drawn) rows.push(nested.has(id) && above ? under(v) : v);
-        above = drawn;
+        const drawn = !!v && v.status === 'open', inner = nested.has(id);
+        if (!inner) whole = drawn;
+        else if (!drawn) whole = false;
+        if (drawn) rows.push(inner && whole ? under(v) : v);
       }
       const tag = g.key !== 'timeline:recent' ? undefined
         : x => `<span class="chip" title="Created ${esc(x.created_at || '')}">added ${x.created_at ? new Date(x.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '?'}</span>`;
@@ -2227,6 +2270,7 @@
     return { groups: listsGroups('today', (lv || effectiveLinkView()) === 'ready' ? 'ready' : 'all') };
   }
   function renderToday() {
+    listsFresh();
     const { groups } = todayGroups();      // snoozed rows are not in these groups but are open: Timeline lists them
     const lists = effectiveLinkView() === 'linked' ? linkedHtml() : groups.map(group).join('') +
       (!openOnes().length ? noTasksHtml() : groups.some(g => g.rows.length) ? '' : todayEmptyHtml());
@@ -2249,6 +2293,7 @@
     return listsGroups('timeline', effectiveLinkView() === 'ready' ? 'ready' : 'all');
   }
   function renderTimeline() {
+    listsFresh();
     if (!openOnes().length) return composer() + todayPlaceHtml() + noTasksHtml();
     const linked = effectiveLinkView() === 'linked', groups = linked ? null : timelineGroups();
     return composer() + todayPlaceHtml() + linkBarHtml() + (linked ? linkedHtml() : groups.map(group).join('')) + legendHtml(groups);
