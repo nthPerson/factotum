@@ -99,6 +99,21 @@ def _open_row(conn: sqlite3.Connection) -> dict | None:
     return r[0] if r else None
 
 
+# What of a session row may leave the server (a route's answer): a fixed ALLOWLIST, never a denylist, so a column added
+# later stays on the server unless it is named here. The page reads `id` (the start's `session`, `live`, `/pass/now`'s
+# `aloud`, a 409's `live`) and `device` ("Review aloud moved to …"); the rest are plainly harmless identity fields. Never a
+# nonce, a question with its single-use token, the open Claude turn, the page token's hash, the focus or a record.
+PUBLIC = ("id", "device", "started_at", "ended_at", "pass_id", "mode")
+
+
+def public(row: dict | None) -> dict | None:
+    """The part of a session row (or of `live`'s answer) a route may send: its PUBLIC keys that it holds; None for None.
+    `start` and `live` keep answering their Python callers in full; only the routes project."""
+    if row is None:
+        return None
+    return {k: row[k] for k in PUBLIC if k in row}
+
+
 def live(conn: sqlite3.Connection) -> dict | None:
     """{"id", "device", "started_at"} of the live session, or None (none, or the open one has been quiet for STALE_S).
     Reads only."""

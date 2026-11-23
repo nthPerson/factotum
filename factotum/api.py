@@ -1024,7 +1024,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         Two small reads; no lock (like /api/review/count)."""
         live = aloud_session.live(conn)
         ct = aloud_session.claude_turn(conn, live["id"]) if live else None
-        return dict(review_pass.now(conn), **review_pass.now_more(conn), today=review_queue.today(cfg).isoformat(), aloud=live,
+        return dict(review_pass.now(conn), **review_pass.now_more(conn), today=review_queue.today(cfg).isoformat(), aloud=aloud_session.public(live),
                     aloud_claude={"seq": ct["seq"]} if ct else None)
 
     @app.post("/api/review/pass")
@@ -1180,7 +1180,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def _not_live(e: aloud_session.NotLive) -> JSONResponse:
         """409 for a session that is not the live one. `_aloud_write` has rolled back already (touch took the write lock
         before it refused); a rollback here, outside commit_lock, could throw away another request's transaction."""
-        return JSONResponse({"detail": str(e), "why": e.why, "live": e.live}, status_code=409)
+        return JSONResponse({"detail": str(e), "why": e.why, "live": aloud_session.public(e.live)}, status_code=409)
 
     @contextlib.contextmanager
     def _aloud_write():
@@ -1214,7 +1214,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         cl = getattr(app.state, "clips", None)
         why, lwhy = aloud_session.ready(ecfg), aloud_session.listen_ready(ecfg)
         return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
-                "error": (v.last_error if v is not None else None) or getattr(cl, "mp3_error", None), "voice": _voice_name(ecfg), "live": aloud_session.live(conn),
+                "error": (v.last_error if v is not None else None) or getattr(cl, "mp3_error", None), "voice": _voice_name(ecfg), "live": aloud_session.public(aloud_session.live(conn)),
                 "listen": lwhy is None, "listen_why": lwhy, "ear_error": e.last_error if e is not None else None,
                 "sentences": C.value(ecfg, "review.aloud.sentences") is True, "sentences_why": _sentences_why(),
                 "tune": aloud_tune.page(ecfg)}
@@ -1253,7 +1253,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             sid = s["id"]
             _aloud_job(lambda: _assistant().warm(sid))
         app.state.keeper.begin()
-        return {"session": s, "took_over": took, "voice": _voice_name(ecfg)}
+        return {"session": aloud_session.public(s), "took_over": aloud_session.public(took), "voice": _voice_name(ecfg)}
 
     @app.post("/api/aloud/stop")
     def aloud_stop(body: AloudStopBody):
