@@ -3,6 +3,7 @@ import classifier used by the one-time migration (SPEC.md §12). All functions a
 """
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 
 from . import config as C, definitions
@@ -69,12 +70,17 @@ def last_call_at(task: dict, cfg: dict) -> date | None:
     return None if d is None else d + timedelta(days=int(C.get(cfg, "lifecycle.last_call_days", 7)))
 
 
+_LATER_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}(?:$|[T ])")      # the shapes the product writes and the text compare orders
+
+
 def set_for_later(task: dict, today: date) -> bool:
     """Review's reading of a Later: `definitions.is_later` (a time today keeps the task aside all of today, as Today
     does), but only for a value that reads as a date or a date-time. A value nobody can read (a hand edit) is not Later
-    here, so Review still offers it when every other surface hides it."""
+    here, so Review still offers it when every other surface hides it. Readable means `YYYY-MM-DD`, alone or followed by
+    `T` or a space and a time, that `parse_date` reads: a compact or week date is not ordered by the text compare."""
     s = task.get("snoozed_until")
-    return isinstance(s, str) and parse_date(s) is not None and definitions.is_later(task, today)
+    return (isinstance(s, str) and _LATER_SHAPE.match(s) is not None and parse_date(s) is not None
+            and definitions.is_later(task, today))
 
 
 def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | None, flags: dict | None = None) -> list[str]:

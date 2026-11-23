@@ -6,7 +6,7 @@ from unittest import mock
 import pytest
 
 from stage4_helpers import mk
-from test_review_pass import D, begin, quiet, offered
+from test_review_pass import D, begin, offered
 
 from factotum import batches, definitions, lifecycle, review_pass, review_queue
 from factotum.db import get_task
@@ -98,3 +98,27 @@ def test_a_task_set_aside_until_a_time_today_is_not_stamped_offered_that_day(con
     conn.execute("UPDATE tasks SET snoozed_until = ? WHERE id = 1", (f"{DS}T15:00",)); conn.commit()
     begin(conn, cfg)
     assert offered(conn, 1) is None and offered(conn, 2) == DS
+
+
+@pytest.mark.parametrize("until", ["20261124", "20261120", "2026-W48-1"])
+def test_a_compact_or_week_date_is_unreadable_for_review_and_stays_offered(until, cfg):
+    assert lifecycle.set_for_later(_task(until), D) is False
+    assert lifecycle.review_reasons(_task(until), D, cfg, None) != []
+
+
+@pytest.mark.parametrize("until", [f"{DS}T15:00", f"{DS} 15:00", f"{DS}T15:00:30", f"{DS}T15:00:00-08:00", f"{DS}T15:00:00Z"])
+def test_every_shape_a_writer_produces_with_a_time_today_is_set_for_later(until):
+    assert lifecycle.set_for_later(_task(until), D) is True
+
+
+def test_a_plain_date_of_today_is_not_set_for_later():
+    assert lifecycle.set_for_later(_task(DS), D) is False
+
+
+@pytest.mark.parametrize("until", [PREV, f"{PREV}T10:00"])
+def test_a_later_that_has_ended_and_was_answered_reads_quiet_not_set_for_later(until, conn, cfg):
+    mk(conn, 1, status="open")
+    begin(conn, cfg)                                                   # the task is in a walk
+    conn.execute("UPDATE tasks SET snoozed_until = ?, last_reviewed_at = ? WHERE id = 1", (until, DS)); conn.commit()
+    assert review_pass._settled(conn, cfg, D, "t:1", "undecided")[1] == review_pass.WORDS["settled_quiet"]
+    assert review_pass.entry(conn, cfg, D, "t:1")["settled"] == review_pass.WORDS["settled_quiet"]
