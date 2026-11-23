@@ -708,7 +708,7 @@ def test_cursor_rev_rises_only_when_the_cursor_or_the_state_changes(conn, cfg):
     conn.commit()
     v = step(lambda: review_pass.begin_or_resume(conn, pcfg, D, by=BY), True)
     assert v["cursor_key"] == "t:11"
-    step(lambda: review_pass.end(conn, pid, "finished"), False)       # an end changes neither the state nor the cursor
+    step(lambda: review_pass.end(conn, pid, "finished"), True)        # an end is a state change (stage 2A, Task 2: _close)
 
 
 def test_a_resume_that_finds_nothing_new_writes_nothing(conn, cfg):
@@ -1525,3 +1525,410 @@ def test_persist_refuses_a_walk_of_another_kind_than_the_one_it_is_told_by_id_or
         out, _ = walk.persist(conn, cfg, D, named, by=BY, kind=kind)
         conn.commit()
         assert out["id"] == v["id"] and out["kind"] == "review"
+
+
+# === The assistant, stage 2A, Task 2: the engine changes stage 2 needs (carried items 1, 3, 4, 5, 8, 9) ===============
+
+TEST_WORDS.update(no_move="that move is not offered in this test walk", no_decisions="this test walk takes no decisions")
+
+
+def _two_kept(conn, cfg):
+    """Review over Task-1 and Task-2, both kept (staged): the live Review walk's row."""
+    from test_review_pass import begin, tasks
+    tasks(conn, 2)
+    v = begin(conn, cfg)
+    for key in ("t:1", "t:2"):
+        review_pass.decide(conn, cfg, D, v["id"], key, "keep", origin="page", by=BY)
+        conn.commit()
+    return walk.row(conn, v["id"])
+
+
+def _applied_untold(conn, cfg, monkeypatch) -> tuple[set, int]:
+    """The tray applied as one batch with no walk told (tray._after_apply stubbed): (the item keys it decided, the batch)."""
+    decided = set(tray.decided(conn))
+    with monkeypatch.context() as m:
+        m.setattr(tray, "_after_apply", lambda *a, **k: None)
+        res = tray.apply(conn, cfg, D, source="review", finish=True, cause={"applied_by": "page"})
+    assert res["batch_id"] and decided
+    return decided, res["batch_id"]
+
+
+def _walk_rows(conn, wid) -> tuple:
+    return (tuple(conn.execute("SELECT * FROM walks WHERE id = ?", (wid,)).fetchone()),
+            tuple(tuple(r) for r in conn.execute("SELECT * FROM walk_items WHERE walk_id = ? ORDER BY key", (wid,))))
+
+
+def _no_savepoint(conn, name) -> bool:
+    try:
+        conn.execute(f"RELEASE {name}")
+    except sqlite3.OperationalError as e:
+        return str(e) == f"no such savepoint: {name}"
+    return False
+
+
+def _boom(text="Call the dentist about the crown"):
+    def raise_(*a, **k):
+        raise RuntimeError(text)
+    return raise_
+
+
+@pytest.mark.parametrize("failing_first", [False, True])
+def test_after_apply_tells_every_walk_even_when_one_fails(conn, cfg, test_kind, monkeypatch, capsys, failing_first):
+    """With every live walk told (kinds None), a walk whose source raises after its `done_batch_id` was written is rolled
+    back to a savepoint of its own and passed over with one stderr line naming its exception's type only; Review's walk,
+    before or after it, keeps its `done_batch_id` and ends `applied`. The caller's transaction and its own savepoint stand."""
+    tid = add_walk(conn, "test_list", ["t:1", "t:2"], session_id=3) if failing_first else None
+    rv = _two_kept(conn, cfg)
+    if not failing_first:
+        tid = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1", "t:2"])[0]["id"]
+        conn.commit()
+    assert (tid < rv["id"]) is failing_first
+    decided, b = _applied_untold(conn, cfg, monkeypatch)
+    assert decided == {"t:1", "t:2"}
+    before = _walk_rows(conn, tid)
+    monkeypatch.setitem(globals(), "_test_source", _boom())
+    capsys.readouterr()
+    from factotum.db import begin_write
+    begin_write(conn)                                                      # the caller's write, as tray._after_apply's
+    conn.execute("SAVEPOINT caller")
+    walk.after_apply(conn, decided, b, cfg=cfg, today=D)
+    assert conn.in_transaction
+    assert _no_savepoint(conn, f"walk_after_apply_{tid}") and _no_savepoint(conn, f"walk_after_apply_{rv['id']}")
+    conn.execute("RELEASE caller")                                         # the caller's savepoint is still there
+    assert conn.in_transaction
+    conn.commit()
+    r = walk.row(conn, rv["id"])
+    assert (r["end_why"], bool(r["ended_at"])) == ("applied", True)
+    assert {i["key"]: i["done_batch_id"] for i in walk.items(conn, rv["id"])} == {"t:1": b, "t:2": b}
+    assert _walk_rows(conn, tid) == before and walk.row(conn, tid)["ended_at"] is None
+    err = capsys.readouterr().err
+    assert err == f"factotum: walk {tid} not told of batch {b}: RuntimeError\n"
+    assert "dentist" not in err
+
+
+def test_after_apply_passes_over_each_failing_walk_and_tells_the_rest(conn, cfg, test_kind, monkeypatch, capsys):
+    """Two walks that fail (one in its source, one in its kind's `ends_after_apply`) around Review's: each rolled back to
+    its own savepoint, one line each, Review told; a walk that fails AFTER writing its `done_batch_id` keeps none."""
+    failing = walk.register(dataclasses.replace(_kind("test_fail_end"), source=lambda *a, _s=_test_source: _s(*a),
+                                                ends_after_apply=lambda P: {}["no such key"]))
+    try:
+        a = add_walk(conn, "test_list", ["t:1"], session_id=3)
+        rv = _two_kept(conn, cfg)
+        c = walk.begin(conn, cfg, D, failing.name, by="aloud", session_id=4, keys=["t:2", "t:1"])[0]["id"]
+        conn.commit()
+        decided, b = _applied_untold(conn, cfg, monkeypatch)
+        before = {w: _walk_rows(conn, w) for w in (a, c)}
+        monkeypatch.setitem(globals(), "_test_source", _boom())
+        capsys.readouterr()
+        conn.execute("BEGIN IMMEDIATE")
+        walk.after_apply(conn, decided, b, cfg=cfg, today=D)
+        assert conn.in_transaction and all(_no_savepoint(conn, f"walk_after_apply_{w}") for w in (a, c, rv["id"]))
+        conn.commit()
+        assert {w: _walk_rows(conn, w) for w in (a, c)} == before                      # c wrote done_batch_id, then failed
+        assert walk.row(conn, rv["id"])["end_why"] == "applied"
+        assert capsys.readouterr().err == (f"factotum: walk {a} not told of batch {b}: RuntimeError\n"
+                                           f"factotum: walk {c} not told of batch {b}: KeyError\n")
+    finally:
+        walk.unregister("test_fail_end")
+
+
+def test_reviews_own_after_apply_lets_its_failure_go_to_the_caller_as_before(conn, cfg, test_kind, monkeypatch, capsys):
+    """Review's own call (`review_pass.after_apply`, kinds=("review",)) tells one walk; when that walk raises, the
+    exception goes to the caller exactly as before the per-walk savepoints (tray._after_apply's savepoint takes it and
+    the Apply stands), with no stderr line; the walk's own writes are rolled back to its savepoint before it leaves, and
+    the caller's transaction and savepoint stand. So does any call that has only one walk to tell."""
+    rv = _two_kept(conn, cfg)
+    decided, b = _applied_untold(conn, cfg, monkeypatch)
+    before = _walk_rows(conn, rv["id"])
+    monkeypatch.setattr(review_queue, "items", _boom())
+    capsys.readouterr()
+    for call in (lambda: review_pass.after_apply(conn, decided, b, cfg=cfg, today=D),
+                 lambda: walk.after_apply(conn, decided, b, cfg=cfg, today=D, kinds=("review",)),
+                 lambda: walk.after_apply(conn, decided, b, cfg=cfg, today=D)):            # Review the only live walk
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("SAVEPOINT caller")
+        with pytest.raises(RuntimeError, match="dentist"):
+            call()
+        assert conn.in_transaction and _no_savepoint(conn, f"walk_after_apply_{rv['id']}")
+        assert _walk_rows(conn, rv["id"]) == before                                   # its done_batch_id was written, then undone
+        conn.execute("RELEASE caller")
+        assert conn.in_transaction
+        conn.rollback()
+    tray._after_apply(conn, cfg, D, decided, b)                                        # the Apply's follow-up: taken, skipped
+    assert conn.in_transaction
+    conn.commit()
+    assert _walk_rows(conn, rv["id"]) == before and capsys.readouterr().err == ""
+    monkeypatch.undo()
+    tray._after_apply(conn, cfg, D, decided, b)
+    conn.commit()
+    assert walk.row(conn, rv["id"])["end_why"] == "applied"
+
+
+def test_a_move_the_kind_does_not_take_is_refused_before_any_write(conn, cfg, test_kind):
+    asked = []
+    k = walk.register(dataclasses.replace(_kind("test_moves"), moves=lambda r: asked.append(r["id"]) or ("goto", "end")))
+    try:
+        for i in (1, 2, 3):
+            mk(conn, i)
+        row, _ = walk.begin(conn, cfg, D, k.name, by="aloud", session_id=3, keys=["t:1", "t:2", "t:3"])
+        conn.commit()
+        snap = R.raw_snapshot(conn)
+        for to, kw in (("next", {"from_key": "t:1"}), ("back", {"from_key": "t:1"}), ("first", {}), ("continue", {})):
+            n = conn.total_changes
+            with pytest.raises(walk.Refused) as e:
+                walk.move(conn, cfg, D, row["id"], to, by="aloud", kind=k.name, **kw)
+            assert str(e.value) == TEST_WORDS["no_move"] != TEST_WORDS["no_item"]
+            assert conn.total_changes == n                                        # refused before any write, not undone after
+            conn.rollback()
+            assert R.raw_snapshot(conn) == snap
+        assert asked == [row["id"]] * 4
+        r = walk.row(conn, row["id"])
+        assert (r["rev"], r["cursor_rev"], r["cursor_key"]) == (row["rev"], row["cursor_rev"], "t:1")
+        assert [i["passes"] for i in walk.items(conn, row["id"])] == [0, 0, 0]
+        assert walk.move(conn, cfg, D, row["id"], "goto", key="t:3", by="aloud", kind=k.name) == {"moved": True}
+        conn.commit()
+        assert walk.move(conn, cfg, D, row["id"], "end", by="aloud", kind=k.name)["ended"] is True
+        conn.commit()
+        with pytest.raises(walk.Refused, match="^unknown move 'sideways'$"):        # not a move at all: refused as before
+            walk.move(conn, cfg, D, row["id"], "sideways", by="aloud", kind=k.name)
+        assert not conn.in_transaction
+    finally:
+        walk.unregister("test_moves")
+
+
+def test_the_default_moves_are_every_move_and_review_takes_them_all(conn, cfg, test_kind):
+    assert test_kind.moves({}) == walk.MOVES and review_pass.REVIEW.moves({"id": 1}) == walk.MOVES
+    assert review_pass.REVIEW.stage is not None and review_pass.REVIEW.undecide == "undecide"
+    assert review_pass.WORDS["no_move"] == "That move is not offered here."
+    assert review_pass.WORDS["no_decisions"] == "Nothing can be decided here."
+    assert {"no_move", "no_decisions"} <= set(walk.WORDS_NEEDED)
+
+
+def test_a_review_walk_never_says_the_two_new_refusals(conn, cfg):
+    """Review takes every move and has a `stage`: no move or decision on a Review walk is refused in either sentence."""
+    pcfg, v = review_world(conn, cfg)
+    pid = v["id"]
+    said = []
+    front = lambda: review_pass.view(conn, pcfg, D)["cursor_key"]                               # noqa: E731
+    for to in ("next", "back", "first", "goto", "continue", "next", "next", "next", "continue", "end"):
+        try:
+            review_pass.move(conn, pcfg, D, pid, to, key=front() if to == "goto" else None,
+                             from_key=front() if to in ("next", "back") else None, by=BY)
+            conn.commit()
+        except walk.Refused as e:
+            said.append(str(e))
+            conn.rollback()
+    review_pass.begin_or_resume(conn, pcfg, D, by=BY)
+    conn.commit()
+    for opt in ("keep", "undecide", "pin", "longterm", "done"):
+        try:
+            review_pass.decide(conn, pcfg, D, review_pass.live(conn)["id"], front(), opt, origin="page", by=BY)
+            conn.commit()
+        except (walk.Refused, walk.Gone, walk.Stale) as e:
+            said.append(str(e))
+            conn.rollback()
+    assert not {review_pass.WORDS["no_move"], review_pass.WORDS["no_decisions"]} & set(said), said
+
+
+def test_a_closed_walk_raises_its_cursor_revision(conn, cfg, test_kind, monkeypatch):
+    """Every end the engine writes (`_close`: a caller's end with or without the kind, a move's `finished`, a begin's
+    `replaced` and `another_day`, an Apply's `applied`) raises `cursor_rev` by one with `rev`, in the same UPDATE; ending
+    an ended walk raises nothing."""
+    rv = _two_kept(conn, cfg)                                       # Task-1 and Task-2, and Review's walk keeping both
+    cr = lambda wid: _cursor_rev(conn, wid)                                                    # noqa: E731
+
+    def ends(fn, wid, why):
+        c, r = cr(wid)
+        fn()
+        conn.commit()
+        assert cr(wid) == (c + 1, r + 1) and walk.row(conn, wid)["end_why"] == why, (why, cr(wid), (c, r))
+        fn()                                                       # again on the ended walk: nothing (or Ended for a move)
+        conn.commit()
+        assert cr(wid) == (c + 1, r + 1)
+
+    new_ = lambda s: walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=s, keys=["t:1", "t:2"])[0]["id"]   # noqa: E731
+    a = new_(3)
+    conn.commit()
+    ends(lambda: walk.end(conn, a, "finished", kind="test_list"), a, "finished")
+    b = new_(4)
+    conn.commit()
+    ends(lambda: walk.end(conn, b, "finished"), b, "finished")
+    c = new_(5)
+    conn.commit()
+    c0 = cr(c)
+    walk.move(conn, cfg, D, c, "end", by="aloud", kind="test_list")
+    conn.commit()
+    assert cr(c) == (c0[0] + 1, c0[1] + 1)
+    with pytest.raises(walk.Ended):
+        walk.move(conn, cfg, D, c, "end", by="aloud", kind="test_list")
+    conn.rollback()
+    assert cr(c) == (c0[0] + 1, c0[1] + 1)
+    d = new_(6)
+    conn.commit()
+    ends(lambda: new_(6), d, "replaced")
+    k = walk.register(dataclasses.replace(_kind("test_daily2"), day_bound=True))
+    try:
+        e = walk.begin(conn, cfg, D - timedelta(days=1), k.name, by="aloud", session_id=7, keys=["t:1"])[0]["id"]
+        conn.commit()
+        c0 = cr(e)
+        walk.begin(conn, cfg, D, k.name, by="aloud", session_id=7, keys=["t:1"])
+        conn.commit()
+        assert cr(e) == (c0[0] + 1, c0[1] + 1) and walk.row(conn, e)["end_why"] == "another_day"
+    finally:
+        walk.unregister("test_daily2")
+    c0 = cr(rv["id"])
+    res = tray.apply(conn, cfg, D, source="review", finish=True, cause={"applied_by": "page"})   # tells Review: it ends
+    assert res["batch_id"] and walk.row(conn, rv["id"])["end_why"] == "applied"
+    assert cr(rv["id"]) == (c0[0] + 1, c0[1] + 1)
+    mk(conn, 3)
+    v = review_pass.begin_or_resume(conn, cfg, D, by=BY)
+    conn.commit()
+    ends(lambda: review_pass.end(conn, v["id"], "finished"), v["id"], "finished")
+    v = review_pass.begin_or_resume(conn, cfg, D, by=BY)
+    conn.commit()
+    ends(lambda: review_pass.begin_or_resume(conn, cfg, D, by=BY, fresh=True), v["id"], "replaced")
+    v = review_pass.live(conn)
+    ends(lambda: review_pass.begin_or_resume(conn, cfg, D + timedelta(days=1), by=BY), v["id"], "another_day")
+
+
+def test_undecide_is_the_kinds_option(conn, cfg, test_kind):
+    """The option that puts its item back in front is the kind's `undecide`: a kind with none hands `undecide` to its
+    `stage` like any option and moves nothing; a kind that names another option moves on that one; Review's is
+    `undecide`, unchanged."""
+    staged = []
+
+    def stage(conn, cfg, today, P, key, option, args, *, from_chat, origin, device):
+        staged.append((key, option))
+        return {"keys": [], "removed": [], "said": None}, option
+
+    for i in (1, 2):
+        mk(conn, i)
+    for name, undecide, back in (("test_none", None, None), ("test_back", "back", "back")):
+        k = walk.register(dataclasses.replace(_kind(name), stage=stage, undecide=undecide))
+        try:
+            row, _ = walk.begin(conn, cfg, D, k.name, by="aloud", session_id=3, keys=["t:1", "t:2"])
+            conn.commit()
+            assert row["cursor_key"] == "t:1"
+            out = walk.decide(conn, cfg, D, row["id"], "t:2", "undecide", origin="said", by="aloud", kind=k.name)
+            conn.commit()
+            assert out["advanced"] is False and walk.row(conn, row["id"])["cursor_key"] == "t:1"
+            assert staged[-1] == ("t:2", "undecide")
+            if back:
+                walk.decide(conn, cfg, D, row["id"], "t:2", back, origin="said", by="aloud", kind=k.name)
+                conn.commit()
+                assert walk.row(conn, row["id"])["cursor_key"] == "t:2" and staged[-1] == ("t:2", "back")
+        finally:
+            walk.unregister(name)
+    assert test_kind.undecide is None
+
+
+def test_a_kind_without_stage_says_its_own_words(conn, cfg, test_kind):
+    mk(conn, 1)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1"])
+    conn.commit()
+    snap = R.raw_snapshot(conn)
+    with pytest.raises(walk.Refused) as e:
+        walk.decide(conn, cfg, D, row["id"], "t:1", "done", origin="said", by="aloud", kind="test_list")
+    assert str(e.value) == TEST_WORDS["no_decisions"]
+    conn.rollback()
+    assert R.raw_snapshot(conn) == snap and tray.read(conn)["entries"] == []
+    k = walk.register(_kind("test_other_words", dict(TEST_WORDS, no_decisions="no answers in this one")))
+    try:
+        r2, _ = walk.begin(conn, cfg, D, k.name, by="aloud", session_id=4, keys=["t:1"])
+        with pytest.raises(walk.Refused, match="^no answers in this one$"):
+            walk.decide(conn, cfg, D, r2["id"], "t:1", "done", origin="said", by="aloud")
+        conn.rollback()
+    finally:
+        walk.unregister("test_other_words")
+
+
+def test_a_kind_without_groups_or_place_never_reaches_reviews_shapes(conn, cfg, test_kind, monkeypatch):
+    """A kind with neither `groups` nor `place` never reads a group's members, sorts by due, asks Review's order or
+    stages anything through Review: begin, decide (refused), move and after_apply on `test_list` call none of them."""
+    calls = []
+    for name in ("_member_ids", "_ids", "_by_due", "_mstate", "_gstate"):
+        real = getattr(walk, name)
+        monkeypatch.setattr(walk, name, lambda *a, _r=real, _n=name, **k: calls.append(_n) or _r(*a, **k))
+    for mod, name in ((review_queue, "order_key"), (review_queue, "items"), (review_pass, "_stage"), (review_pass, "_state")):
+        real = getattr(mod, name)
+        monkeypatch.setattr(mod, name, lambda *a, _r=real, _n=name, **k: calls.append(_n) or _r(*a, **k))
+    for i in (1, 2, 3):
+        mk(conn, i)
+    row, _ = walk.begin(conn, cfg, D, "test_list", by="aloud", session_id=3, keys=["t:1", "t:2", "t:3"])
+    conn.commit()
+    with pytest.raises(walk.Refused):
+        walk.decide(conn, cfg, D, row["id"], "t:1", "done", origin="said", by="aloud", kind="test_list")
+    conn.rollback()
+    for to, kw in (("next", {"from_key": "t:1"}), ("goto", {"key": "t:3"}), ("back", {"from_key": "t:3"}), ("first", {})):
+        walk.move(conn, cfg, D, row["id"], to, by="aloud", kind="test_list", **kw)
+        conn.commit()
+    walk.after_apply(conn, {"t:1", "t:2"}, 7, cfg=cfg, today=D)
+    walk.persist(conn, cfg, D, row["id"], by="aloud")
+    walk.read(conn, cfg, D, walk.row(conn, row["id"]))
+    conn.commit()
+    assert calls == [], calls
+    assert {i["key"]: i["done_batch_id"] for i in walk.items(conn, row["id"])} == {"t:1": 7, "t:2": 7, "t:3": None}
+
+
+def test_every_write_reads_its_row_first_after_the_lock(conn, cfg, test_kind):
+    """For move, decide, regroup, persist and end (with and without the kind; a move a kind does not take too) the first
+    statement after BEGIN IMMEDIATE that names `walks` reads the walk's row by id, the row a lost compare-and-set
+    (`LoseRace`) is forced on."""
+    pcfg, v = review_world(conn, cfg)
+    pid = v["id"]
+    front = lambda: review_pass.view(conn, pcfg, D)["cursor_key"]                               # noqa: E731
+    mk(conn, 12)
+    k = walk.register(dataclasses.replace(_kind("test_moves2"), moves=lambda r: ("goto",)))
+    try:
+        sid = walk.begin(conn, pcfg, D, k.name, by="aloud", session_id=3, keys=["t:12"])[0]["id"]
+        lid = walk.begin(conn, pcfg, D, "test_list", by="aloud", session_id=4, keys=["t:12"])[0]["id"]
+        conn.commit()
+        writes = [
+            ("move next", pid, lambda: review_pass.move(conn, pcfg, D, pid, "next", from_key=front(), by=BY)),
+            ("move goto", pid, lambda: review_pass.move(conn, pcfg, D, pid, "goto", key="g:rec:of_aaa", by=BY)),
+            ("decide", pid, lambda: review_pass.decide(conn, pcfg, D, pid, front(), "keep", origin="page", by=BY)),
+            ("regroup", pid, lambda: review_pass.regroup(conn, pcfg, D, pid, "g:rec:of_aaa", "take_out", task_id=5, by=BY)),
+            ("persist", pid, lambda: walk.persist(conn, pcfg, D, pid, by=BY)),
+            ("persist a row", pid, lambda: walk.persist(conn, pcfg, D, walk.row(conn, pid), by=BY, kind="review")),
+            ("refused move", sid, lambda: walk.move(conn, pcfg, D, sid, "next", from_key="t:12", by="aloud", kind=k.name)),
+            ("refused decision", lid, lambda: walk.decide(conn, pcfg, D, lid, "t:12", "done", origin="said", by="aloud")),
+            ("end with the kind", lid, lambda: walk.end(conn, lid, "finished", kind="test_list")),
+            ("end without", sid, lambda: walk.end(conn, sid, "finished")),
+            ("move end", pid, lambda: review_pass.move(conn, pcfg, D, pid, "end", by=BY)),
+        ]
+        for what, wid, fn in writes:
+            seen = []
+            conn.commit()
+            assert not conn.in_transaction
+            conn.set_trace_callback(seen.append)
+            try:
+                fn()
+            except walk.Refused:
+                pass
+            finally:
+                conn.set_trace_callback(None)
+            conn.commit()
+            i = seen.index("BEGIN IMMEDIATE")
+            first = next(s for s in seen[i + 1:] if re.search(r"\bwalks\b", s))
+            assert re.fullmatch(rf"SELECT [*a-z, ]+ FROM walks WHERE id = {wid}( AND kind = '[a-z_0-9]+')?", first), (what, first)
+    finally:
+        walk.unregister("test_moves2")
+
+
+def test_a_walk_whose_failure_ended_the_transaction_stops_the_follow_up(conn, cfg, test_kind, monkeypatch, capsys):
+    """When SQLite itself ended the transaction inside a walk (nothing is left to roll back to, and the walks told before
+    lost their writes with it), after_apply does not go on to the next walk: the walk's own exception goes to the caller."""
+    a = add_walk(conn, "test_list", ["t:1"], session_id=3)
+    rv = _two_kept(conn, cfg)
+    decided, b = _applied_untold(conn, cfg, monkeypatch)
+
+    def gone(conn_, *a_):
+        conn_.rollback()
+        raise RuntimeError("Call the dentist about the crown")
+    monkeypatch.setitem(globals(), "_test_source", gone)
+    capsys.readouterr()
+    conn.execute("BEGIN IMMEDIATE")
+    with pytest.raises(RuntimeError, match="dentist"):
+        walk.after_apply(conn, decided, b, cfg=cfg, today=D)
+    assert not conn.in_transaction and capsys.readouterr().err == ""
+    assert walk.row(conn, rv["id"])["ended_at"] is None and walk.row(conn, a)["ended_at"] is None

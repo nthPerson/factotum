@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Callable
@@ -37,8 +38,9 @@ Gone = review_decide.Gone
 Stale = review_decide.Stale
 
 NOT_FOUND = "no walk {id}"                    # a walk asked for by id alone that does not exist
-WORDS_NEEDED = ("not_found", "ended", "no_item", "moved_meanwhile")   # what the engine can say for any kind: `register` refuses a kind
-GROUP_WORDS_NEEDED = ("not_group", "not_member")                     # without one; and these too for a kind with groups
+WORDS_NEEDED = ("not_found", "ended", "no_item", "moved_meanwhile", "no_move", "no_decisions")   # what the engine can say
+GROUP_WORDS_NEEDED = ("not_group", "not_member")              # for any kind: `register` refuses a kind without one; and these
+                                                              # too for a kind with groups
 
 
 class NoWalk(LookupError):
@@ -90,6 +92,10 @@ class Kind:
     ends_after_apply: Callable[["Plan"], bool] = lambda P: False
     steps: bool = False                       # a decision that settles an undecided item in front moves on, as Next does
                                               #   (Review); False: only what moves_on says (a list before stepping, a one)
+    moves: Callable[[dict], tuple[str, ...]] = lambda row: MOVES   # the moves the walk takes now (row: its `walks` row); a move
+                                              #   not among them is refused in the kind's `no_move` words before any write
+    undecide: str | None = None               # the option that puts its item back in front (Review: "undecide"); None: no
+                                              #   option does, and every option goes to `stage` alike
 
 
 KINDS: dict[str, Kind] = {}
@@ -503,8 +509,11 @@ def _live_row(conn: sqlite3.Connection, walk_id, today: date, kind: str | None) 
 
 
 def _close(conn: sqlite3.Connection, walk_id, why: str) -> None:
-    """The end the engine itself writes (a begin's `replaced` / `another_day`, a move's `finished`, an Apply's `applied`)."""
-    conn.execute("UPDATE walks SET ended_at = ?, end_why = ?, rev = rev + 1 WHERE id = ? AND ended_at IS NULL", (now_iso(), why, walk_id))
+    """Every end written (a begin's `replaced` / `another_day`, a move's `finished`, an Apply's `applied`, a caller's
+    `end`): `rev + 1` and `cursor_rev + 1` in the same UPDATE (an ended walk is a state change a focus token must see);
+    a walk ended already: nothing."""
+    conn.execute("UPDATE walks SET ended_at = ?, end_why = ?, rev = rev + 1, cursor_rev = cursor_rev + 1 WHERE id = ? AND ended_at IS NULL",
+                 (now_iso(), why, walk_id))
 
 
 def _first(conn: sqlite3.Connection, cfg: dict, today: date, r: dict, source: dict, by: str, k: Kind) -> tuple[dict, dict]:
@@ -633,12 +642,15 @@ def move(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, to: str
     undecided item, coming round to the first from the start ({came_round, left}); from a checkpoint it goes on. Back goes
     to the previous item that is not gone ({moved: False, why: "first"} at the first). `goto` names an item that is not
     gone (Refused otherwise); `first` the first undecided; `continue` leaves a checkpoint; `end` ends the walk `finished`
-    and leaves the tray. `kind`: a walk of another kind is NoWalk. Raises NoWalk, Ended, Refused. No commit (a caller
-    rolls back a `moved: False`)."""
+    and leaves the tray. A move the kind does not take now (`kind.moves(row)`, asked right after the row is read inside
+    the write) is Refused in the kind's `no_move` words before anything is written. `kind`: a walk of another kind is
+    NoWalk. Raises NoWalk, Ended, Refused. No commit (a caller rolls back a `moved: False` or a refusal)."""
     if to not in MOVES:
         raise Refused(f"unknown move {str(to)[:20]!r}")
     begin_write(conn)
     r, k = _live_row(conn, walk_id, today, kind)
+    if to not in k.moves(r):                                   # the row read first: the one a lost compare-and-set is forced on
+        raise Refused(_w(k, "no_move"))
     if to == "end":
         _close(conn, walk_id, "finished")
         return {"moved": True, "ended": True}
@@ -696,12 +708,13 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: 
     """One option on one item, staged by the kind (`stage`), then the cursor: on an undecided item in front, a stage that
     settles it moves on by the rule of Next (nothing marked passed; the checkpoint as Next) when the kind `steps`; on one
     settled before the call only what `moves_on` calls a decision moves on (a group's member never: its group is the
-    item); `undecide` puts the item in front; anything else moves nothing. Answers the stage's {keys, removed, said} and
-    `advanced`. `kind`: a walk of another kind is NoWalk. Raises NoWalk, Ended, Refused, Gone, Stale. No commit."""
+    item); the kind's `undecide` option (Review: `undecide`; none for a kind without one) puts the item in front; anything
+    else moves nothing. A kind with no `stage` is Refused in its `no_decisions` words. Answers the stage's {keys, removed,
+    said} and `advanced`. `kind`: a walk of another kind is NoWalk. Raises NoWalk, Ended, Refused, Gone, Stale. No commit."""
     begin_write(conn)
     r, k = _live_row(conn, walk_id, today, kind)
     if k.stage is None:
-        raise Refused(f"a {k.name} walk takes no decisions")
+        raise Refused(_w(k, "no_decisions"))
     args = dict(args or {})
     if note is not None:
         args["note"] = note
@@ -716,7 +729,7 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: 
     w.P = P2
     advanced = False
     back_to = P2.member_of.get(key, key)
-    if from_chat is None and option == "undecide" and back_to in P2.pos and P2.states[back_to] != "gone":   # from a conversation
+    if from_chat is None and k.undecide is not None and option == k.undecide and back_to in P2.pos and P2.states[back_to] != "gone":   # from a conversation
         # the option staged is the stored proposal's, never `undecide`, whatever the request names (pinned by a test)
         w.arrive(back_to, forward=False)
     elif front and P2.states.get(item) in SETTLED and ((k.steps and P.states.get(item) in UNDECIDED) or
@@ -784,8 +797,9 @@ def regroup(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key:
 
 def end(conn: sqlite3.Connection, walk_id: int, why: str, *, kind: str | None = None) -> None:
     """Ends the walk `why`, one of its kind's `ends` (what a caller may end it with; ValueError otherwise, before anything
-    is written when `kind` is given). A missing walk, or (with `kind`) one of another kind: nothing. A kind nothing
-    registered (named, or the row's): UnknownKind. Never touches the tray or a task. No commit."""
+    is written when `kind` is given). A missing walk, or (with `kind`) one of another kind: nothing; an ended one:
+    nothing (`_close`). A kind nothing registered (named, or the row's): UnknownKind. Never touches the tray or a task.
+    No commit."""
     if kind is not None:
         k = KINDS.get(kind)
         if k is None:
@@ -793,8 +807,8 @@ def end(conn: sqlite3.Connection, walk_id: int, why: str, *, kind: str | None = 
         if why not in k.ends:
             raise ValueError(f"unknown end {why!r}")
         begin_write(conn)
-        conn.execute("UPDATE walks SET ended_at = ?, end_why = ?, rev = rev + 1 WHERE id = ? AND kind = ? AND ended_at IS NULL",
-                     (now_iso(), why, walk_id, kind))
+        if rows(conn, "SELECT * FROM walks WHERE id = ? AND kind = ?", (walk_id, kind)):     # the row read first, by id
+            _close(conn, walk_id, why)
         return
     begin_write(conn)
     r = conn.execute("SELECT id, kind FROM walks WHERE id = ?", (walk_id,)).fetchone()
@@ -811,30 +825,53 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id: int | None, *, cfg:
     applied gets its `done_batch_id` on them (they stay decided once they leave the source; if the batch is undone and they
     come back, they are undecided again), and so does a group holding such a member. With `cfg` and `today`, a walk whose
     kind's `ends_after_apply` holds after the Apply (a day-bound walk only on its own day) ends `applied`; else `rev + 1`
-    when something changed. Starts its own write. No commit."""
+    when something changed. Starts its own write. No commit.
+
+    Each walk is told inside a savepoint of its own (`walk_after_apply_<id>`): one whose source, plan or kind raises is
+    rolled back to it, so it keeps none of its writes, and passed over with one stderr line naming the exception's type
+    only (its text could hold a task's), and the others are told. A call with ONE walk to tell (Review's own, kinds
+    ("review",): one live walk at most) lets that walk's exception go to the caller after the rollback to its savepoint, as
+    before the savepoints (tray._after_apply's savepoint takes it and the Apply stands). Never ROLLBACK or COMMIT: the
+    caller's transaction and its savepoints stay as they were."""
     begin_write(conn)
     if kinds is None:
         walks = rows(conn, "SELECT * FROM walks WHERE ended_at IS NULL ORDER BY id")
     else:
         walks = rows(conn, f"SELECT * FROM walks WHERE ended_at IS NULL AND kind IN ({','.join('?' * len(kinds))}) ORDER BY id", tuple(kinds)) if kinds else []
-    for r in walks:
-        k = KINDS.get(r["kind"])
-        if k is None:                                    # a kind nothing here can read: left as it is
+    told = [(r, KINDS[r["kind"]]) for r in walks if r["kind"] in KINDS]     # a kind nothing here can read: left as it is
+    for r, k in told:
+        sp = f"walk_after_apply_{int(r['id'])}"
+        conn.execute(f"SAVEPOINT {sp}")
+        try:
+            _tell(conn, r, k, decided, batch_id, cfg, today)
+        except Exception as e:
+            if not conn.in_transaction:                  # SQLite ended the transaction itself: no savepoint is left to undo to
+                raise
+            conn.execute(f"ROLLBACK TO {sp}")
+            conn.execute(f"RELEASE {sp}")
+            if len(told) == 1:
+                raise
+            print(f"factotum: walk {r['id']} not told of batch {batch_id}: {type(e).__name__}", file=sys.stderr)
             continue
-        keys = sorted(x for x in (decided or ()) if isinstance(x, str))
-        changed = False
-        if keys and batch_id is not None:
-            groups = [i["key"] for i in items(conn, r["id"]) if i["kind"] == "group" and any(f"t:{n}" in keys for n in _member_ids(i))]
-            keys = sorted(set(keys) | set(groups))               # a group whose member's decision it applied: the member stays decided
-            changed = conn.execute(f"UPDATE walk_items SET done_batch_id = ? WHERE walk_id = ? AND key IN ({','.join('?' * len(keys))})",
-                                   (batch_id, r["id"], *keys)).rowcount > 0
-        if cfg is not None and today is not None and (not k.day_bound or r["day"] == today.isoformat()):
-            _, P = read(conn, cfg, today, r)
-            if k.ends_after_apply(P):
-                _close(conn, r["id"], "applied")
-                continue
-        if changed:
-            conn.execute("UPDATE walks SET rev = rev + 1 WHERE id = ?", (r["id"],))
+        conn.execute(f"RELEASE {sp}")
+
+
+def _tell(conn: sqlite3.Connection, r: dict, k: Kind, decided, batch_id: int | None, cfg: dict | None, today: date | None) -> None:
+    """One live walk told of an Apply (after_apply's body for one walk)."""
+    keys = sorted(x for x in (decided or ()) if isinstance(x, str))
+    changed = False
+    if keys and batch_id is not None:
+        groups = [i["key"] for i in items(conn, r["id"]) if i["kind"] == "group" and any(f"t:{n}" in keys for n in _member_ids(i))]
+        keys = sorted(set(keys) | set(groups))               # a group whose member's decision it applied: the member stays decided
+        changed = conn.execute(f"UPDATE walk_items SET done_batch_id = ? WHERE walk_id = ? AND key IN ({','.join('?' * len(keys))})",
+                               (batch_id, r["id"], *keys)).rowcount > 0
+    if cfg is not None and today is not None and (not k.day_bound or r["day"] == today.isoformat()):
+        _, P = read(conn, cfg, today, r)
+        if k.ends_after_apply(P):
+            _close(conn, r["id"], "applied")
+            return
+    if changed:
+        conn.execute("UPDATE walks SET rev = rev + 1 WHERE id = ?", (r["id"],))
 
 
 def seen(conn: sqlite3.Connection, walk_id: int, driver: str, *, said: dict | None = None, kind: str | None = None) -> None:

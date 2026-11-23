@@ -72,6 +72,8 @@ WORDS = {
     "not_member": "that task is not in this group", "group_done": "every task in this group is decided already",
     "group_note": "a note belongs to one task: decide it by itself", "bad_except": "each exception names a task of this group and one option",
     "not_found": "no review {id}",
+    # never said (Review takes every move and has a stage), but `walk.register` needs every kind to carry them
+    "no_move": "That move is not offered here.", "no_decisions": "Nothing can be decided here.",
 }
 
 
@@ -278,6 +280,7 @@ REVIEW = walk.register(walk.Kind(
     moves_on=lambda entry, key, decision: _decision(entry, key, decision),
     ends_after_apply=lambda P: not P.undecided(),
     steps=True,
+    undecide="undecide",
 ))
 
 plan = functools.partial(walk.plan, REVIEW)   # plan(pass_row, stored_items, queue, tray_entries, today, alike=, form=, cfg=)
