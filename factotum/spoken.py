@@ -120,7 +120,9 @@ TEMPLATES = {
     "v_w_quick": "It's small and due soon.", "v_w_start": "It's large and due within a week.", "v_w_mentions": "It came up {n} times.",
     "v_w_weight": "{project} counts for more.",
     # after a pick; after a list; "more" read past the end
-    "v_more_after_1": "One more after this one.", "v_more_after_n": "{n} more after this one.", "v_more": "And {n} more.", "v_no_more": "There are no more.",
+    "v_more_after_1": "One more after this one.", "v_more_after_n": "{n} more after this one.",
+    "v_more_after_due_1": "One more due {window} after this one.", "v_more_after_due_n": "{n} more due {window} after this one.",
+    "v_only_due": "That is the only one due {window}.", "v_more": "And {n} more.", "v_no_more": "There are no more.",
     # heads
     "v_h_due": "{n} due {window}.", "v_h_due_1": "One due {window}.",
     # no head relies on a colon (a voice does not pause at one): a head ends in a full stop and its names are a sentence of their own
@@ -133,7 +135,7 @@ TEMPLATES = {
     "v_h_slipped": "{n} soft dates have passed.", "v_h_slipped_1": "One soft date has passed.",
     "v_h_freed": "{n} free now.", "v_h_added": "{n} added {window}.",
     "v_h_open": "{n} open tasks.", "v_h_open_1": "One open task.",
-    "v_h_search": "{n} match “{words}”.", "v_h_search_1": "One matches “{words}”.",
+    "v_h_search": "I searched for {words}. {n} found.", "v_h_search_1": "I searched for {words}. One found.",
     "v_h_search_bare": "{n} match your search.", "v_h_search_bare_1": "One matches your search.",
     "v_h_ready": "{n} ready now.", "v_h_fits": "{n} fit in {minutes}.", "v_h_fits_1": "One fits in {minutes}.",
     # nothing found
@@ -144,7 +146,7 @@ TEMPLATES = {
     "v_none_owed": "Nobody is waiting on you.", "v_none_owed_who": "Nothing open that {person} expects.",
     "v_none_top": "Nothing is pinned.", "v_none_slipped": "No soft dates have passed.", "v_none_later": "Nothing is set for later.",
     "v_none_freed": "Nothing was freed this week.", "v_none_freed_in": "Nothing was freed {window}.", "v_none_added": "Nothing was added {window}.", "v_none_all_open": "No open tasks.",
-    "v_none_search": "Nothing open matches “{words}”.", "v_none_search_bare": "Nothing open matches your search.",
+    "v_none_search": "I searched for {words}. Nothing open matches.", "v_none_search_bare": "Nothing open matches your search.",
     # left out
     "v_l_later": "{n} more set for later.", "v_l_person": "{n} more wait on someone.", "v_l_person_1": "One more waits on {person}.",
     "v_l_task": "{n} more wait on another task.", "v_l_task_1": "One more waits on another task.",
@@ -1098,7 +1100,7 @@ def _day_with_weekday(d: date, today: date) -> str:
 
 def _project_words(p) -> str:
     """A project's name as written in config, made speakable (one line, no markup)."""
-    return " ".join(_scrub(p, refs="drop").split()[:NAME_WORDS]) if p else ""
+    return " ".join(_scrub(p, refs="drop").replace(";", ",").split()[:NAME_WORDS]) if p else ""
 
 
 _NUMBER_ONLY = re.compile(r"[0-9]{1,12}(?:[.,][0-9]{1,6})?")
@@ -1109,13 +1111,14 @@ def _task_name(t: dict, names: dict) -> str:
     n = short((t or {}).get("name"), names=names, own=(t or {}).get("id"))
     if not n:
         return T["v_unnamed"]
+    n = n.replace(";", ",")                     # a semicolon is no pause a listener can count on
     return T["v_task_named"].format(name=n) if _NUMBER_ONLY.fullmatch(n) else n
 
 
 def _ref_name(ref, names: dict, own) -> tuple[str, bool]:
     """(another task's short name or "another task", whether a name was said)."""
     if type(ref) is int and ref != own and (names or {}).get(ref):
-        n = short(names[ref])
+        n = short(names[ref]).replace(";", ",")
         if n:
             return (T["v_task_named"].format(name=n) if _NUMBER_ONLY.fullmatch(n) else n), True
     return _name_of(ref, names, own), False
@@ -1261,11 +1264,14 @@ def problem_words(view: str, problem: str) -> str:
 
 
 def _join(items: list[str], days: bool) -> str:
-    """"A, and B"; "A, B, and C"; with days "A, Monday; B, Tuesday; and C, Friday", so a day is never heard as a name."""
+    """"A, and B"; "A, B, and C"; names with a tail (a day, "added yesterday") each a sentence of their own: "A, Monday.
+    B, Tuesday. And C, Friday", so a day is never heard as a name (only commas and full stops are pauses a listener can
+    count on)."""
     if len(items) <= 1:
         return "".join(items)
-    sep = "; " if days else ", "
-    return sep.join(items[:-1]) + sep + "and " + items[-1]
+    if days:
+        return ". ".join(_cap(x) for x in items[:-1]) + ". And " + items[-1]
+    return ", ".join(items[:-1]) + ", and " + items[-1]
 
 
 def _said(result: dict) -> tuple[str, str, bool]:
@@ -1290,8 +1296,11 @@ def _window_of(result: dict, today: date) -> str:
 
 
 def _search_words(result: dict) -> str:
+    """The searched words, cleaned as a stranger's text is (they may be), with no mark a listener cannot hear: no quote
+    marks, no semicolon or colon, no closing punctuation (they are said before a full stop)."""
     q = ((result or {}).get("params") or {}).get("q") or ((result or {}).get("said") or {}).get("q")
-    return _quoted(flat(q, words=NAME_WORDS)) if q else ""
+    w = _quoted(flat(q, words=NAME_WORDS)) if q else ""
+    return " ".join(w.replace(";", ",").replace(":", " ").split()).rstrip(" .,!?")
 
 
 def _none(view: str, result: dict, today: date) -> tuple[str, set]:
@@ -1464,7 +1473,18 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         head = []
         if took:
             head = [(T["v_h_project_loose"].format(project=project, n=_ncap(total)), set()) if project else took]
-        after = [] if total <= 1 else [(T["v_more_after_1"] if total == 2 else T["v_more_after_n"].format(n=_ncap(total - 1)), set())]
+        w = _window_of(r, today) if view == "due" else ""
+        over_keys = next((p.get("keys") or [] for p in r.get("parts") or [] if p.get("part") == "overdue"), []) if w else []
+        if w and first in over_keys:            # an overdue task first: the overdue count, its line, then the window's count
+            n_over = len(over_keys)
+            n_main = total - n_over
+            head.append((T["v_h_overdue_1"] if n_over == 1 else T["v_h_overdue"].format(n=_ncap(n_over)), set()))
+            after = [(T["v_h_then"].format(n=count_words(n_main), window=w) if n_main > 0 else T["v_none_due"].format(window=w), set())]
+        elif w:                                 # the window's span qualifies the count of the rest
+            after = [(T["v_only_due"].format(window=w) if total <= 1 else T["v_more_after_due_1"].format(window=w) if total == 2
+                      else T["v_more_after_due_n"].format(n=_ncap(total - 1), window=w), set())]
+        else:
+            after = [] if total <= 1 else [(T["v_more_after_1"] if total == 2 else T["v_more_after_n"].format(n=_ncap(total - 1)), set())]
         return capped(lambda counts, aside: (head + [line] + after + left(aside), [first], 1), [])
 
     # a list: the head, at most LIST_NAMES names, "And N more.", what was left out

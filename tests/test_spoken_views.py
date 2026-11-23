@@ -143,8 +143,8 @@ def test_due_this_week_names_three_and_counts_the_rest():
     assert out["keys_said"] == ["t:1", "t:2", "t:3"] and out["next_start"] == 3 and out["from_others"] == ["names"]
     # one overdue: two of the week's names follow; three overdue: the week has no names left
     r1 = dict(r, parts=[{"part": "overdue", "keys": ["t:1"]}, {"part": "main", "keys": [f"t:{i}" for i in range(3, 10)]}], keys=["t:1"] + [f"t:{i}" for i in range(3, 10)], total=8, left_out={})
-    assert say(r1, rows) == ("One overdue. Renew the parking permit. Then seven due in the next seven days. Send the consent form, Thursday; "
-                             "and Task number 4, Friday. And five more.")
+    assert say(r1, rows) == ("One overdue. Renew the parking permit. Then seven due in the next seven days. Send the consent form, Thursday. "
+                             "And Task number 4, Friday. And five more.")
     r3 = dict(r, parts=[{"part": "overdue", "keys": ["t:1", "t:2", "t:4"]}, {"part": "main", "keys": ["t:3"]}], keys=["t:1", "t:2", "t:4", "t:3"],
               total=4, left_out={}, reasons=reasons | {"t:4": due_r("2026-11-18", "overdue")})
     assert say(r3, rows) == "Three overdue. Renew the parking permit, Pay the deposit, and Task number 4. Then one due in the next seven days."
@@ -160,7 +160,7 @@ def test_due_this_week_names_three_and_counts_the_rest():
     assert say(over, rows, shape="list") == "Five overdue. Renew the parking permit, Pay the deposit, and Task number 4. And two more."
     # nothing overdue: the head, then the names with their days
     r0 = dict(r, parts=[{"part": "overdue", "keys": []}, {"part": "main", "keys": ["t:3", "t:4"]}], keys=["t:3", "t:4"], total=2, left_out={})
-    assert say(r0, rows) == "Two due in the next seven days. Send the consent form, Thursday; and Task number 4, Friday."
+    assert say(r0, rows) == "Two due in the next seven days. Send the consent form, Thursday. And Task number 4, Friday."
     r01 = dict(r0, parts=[{"part": "main", "keys": ["t:3"]}], keys=["t:3"], total=1)
     assert say(r01, rows) == "One due in the next seven days. Send the consent form, Thursday."
 
@@ -210,7 +210,7 @@ NONE = [
     ("added", {"window": {"key": "back_days", "start": "2026-11-20", "end": "2026-11-22", "starts_today": False}}, "Nothing was added in the last three days."),
     ("added", {"window": {"key": "today", "start": "2026-11-22", "end": "2026-11-22", "starts_today": True}}, "Nothing was added today."),
     ("all_open", {}, "No open tasks."),
-    ("search", {"q": "recorder"}, "Nothing open matches “recorder”."),
+    ("search", {"q": "recorder"}, "I searched for recorder. Nothing open matches."),
     ("search", {"q": "https://x.example.com"}, "Nothing open matches your search."),
 ]
 
@@ -294,8 +294,8 @@ def test_more_on_a_days_view_keeps_the_days():
     rows = {i: row(i, f"Item {spoken.count_words(i)}") for i in range(1, 6)}
     reasons = {f"t:{i}": due_r(f"2026-11-{22 + i}") for i in range(1, 6)}
     r = res("due", [1, 2, 3, 4, 5], reasons=reasons, params={"window": WEEK})
-    assert say(r, rows) == "Five due in the next seven days. Item one, tomorrow; Item two, Tuesday; and Item three, Wednesday. And two more."
-    assert say(r, rows, start=3) == "Item four, Thursday; and Item five, Friday."
+    assert say(r, rows) == "Five due in the next seven days. Item one, tomorrow. Item two, Tuesday. And Item three, Wednesday. And two more."
+    assert say(r, rows, start=3) == "Item four, Thursday. And Item five, Friday."
 
 
 # --- the heads, the joins, the cap -------------------------------------------------------------------------------
@@ -315,12 +315,12 @@ HEADS = [
     ("owed", {"person": "Dana Lee"}, "Two that Dana Lee expects. Alpha, and Bravo.", "One that Dana Lee expects. Alpha."),
     ("top", {}, "Two on your Top list. Alpha, and Bravo.", "One on your Top list. Alpha."),
     ("later", {}, "Two set for later. Alpha, and Bravo.", "One set for later. Alpha."),
-    ("freed", {}, "Two free now. Alpha, free since today; and Bravo, free since yesterday.", "One free now. Alpha, free since today."),
-    ("freed", {"window": BACK_WEEK}, "Two free now. Alpha, free since today; and Bravo, free since yesterday.", "One free now. Alpha, free since today."),
-    ("slipped", {}, "Two soft dates have passed. Alpha, yesterday; and Bravo, three days ago.", "One soft date has passed. Alpha, yesterday."),
+    ("freed", {}, "Two free now. Alpha, free since today. And Bravo, free since yesterday.", "One free now. Alpha, free since today."),
+    ("freed", {"window": BACK_WEEK}, "Two free now. Alpha, free since today. And Bravo, free since yesterday.", "One free now. Alpha, free since today."),
+    ("slipped", {}, "Two soft dates have passed. Alpha, yesterday. And Bravo, three days ago.", "One soft date has passed. Alpha, yesterday."),
     ("added", {"window": {"key": "today", "start": "2026-11-22", "end": "2026-11-22", "starts_today": True}}, "Two added today. Alpha, and Bravo.", "One added today. Alpha."),
-    ("added", {"window": BACK_WEEK}, "Two added in the last seven days. Alpha, added today; and Bravo, added yesterday.", "One added in the last seven days. Alpha, added today."),
-    ("search", {"q": "lab report"}, "Two match “lab report”. Alpha, and Bravo.", "One matches “lab report”. Alpha."),
+    ("added", {"window": BACK_WEEK}, "Two added in the last seven days. Alpha, added today. And Bravo, added yesterday.", "One added in the last seven days. Alpha, added today."),
+    ("search", {"q": "lab report"}, "I searched for lab report. Two found. Alpha, and Bravo.", "I searched for lab report. One found. Alpha."),
 ]
 
 
@@ -350,7 +350,7 @@ def test_the_joins():
     assert say(res("top", [1, 2, 3, 4]), rows) == "Four on your Top list. Alpha, Bravo, and Charlie. And one more."
     reasons = {f"t:{i}": due_r(f"2026-11-{22 + i}") for i in range(1, 5)}
     assert say(res("due", [1, 2, 3], reasons=reasons, params={"window": WEEK}), rows) \
-        == "Three due in the next seven days. Alpha, tomorrow; Bravo, Tuesday; and Charlie, Wednesday."
+        == "Three due in the next seven days. Alpha, tomorrow. Bravo, Tuesday. And Charlie, Wednesday."
 
 
 def test_a_list_stays_under_sixty_words():
@@ -361,8 +361,8 @@ def test_a_list_stays_under_sixty_words():
     window = {"key": "by_day", "start": "2026-11-22", "end": "2027-12-31", "starts_today": True}
     r = res("due", [1, 2, 3], total=40, reasons=reasons, params={"window": window}, left_out={"later": [91], "waits_person": [90], "slipped": [92, 93]})
     out = spoken.view_words(r, rows, D, {})
-    assert out["say"] == ("Forty due by December thirty-first, 2027. Finish the whole methods chapter draft and figures, December twenty-third, 2027 at 11:30 PM; "
-                          "and Rebuild the old simulator scenery pack from scratch, December twenty-fourth, 2027 at 11:30 PM. And thirty-eight more. "
+    assert out["say"] == ("Forty due by December thirty-first, 2027. Finish the whole methods chapter draft and figures, December twenty-third, 2027 at 11:30 PM. "
+                          "And Rebuild the old simulator scenery pack from scratch, December twenty-fourth, 2027 at 11:30 PM. And thirty-eight more. "
                           "One more set for later. One more waits on Dana Lee. And two soft dates have passed.")
     assert len(out["say"].split()) <= spoken.MAX_LIST_SAY and out["keys_said"] == ["t:1", "t:2"] and out["next_start"] == 2
     # a pick whose line is long: the set-aside clauses go; the slipped, unsized and next size clauses stay
@@ -498,7 +498,8 @@ def test_every_view_word_passes_the_spoken_checks(conn, cfg, world):  # noqa: F8
                     said += 1
                     assert out["from_others"][:1] == ["names"], (name, out)
                 assert set(out["from_others"]) <= {"names", "people", "words"}
-                assert ("words" in out["from_others"]) == (name == "search" and "“" in s)
+                assert ("words" in out["from_others"]) == (name == "search" and "I searched for" in s)
+                assert ";" not in s and "“" not in s, (name, s)
     assert said > 20
 
 
@@ -518,12 +519,12 @@ def test_a_person_said_is_marked_and_cleaned():
 
 def test_no_head_relies_on_a_colon_and_a_day_in_a_name_stays_apart():
     """A voice does not pause at a colon: "Then two due by Friday: Friday review, Friday" ran the window's day into a name."""
-    assert not [k for k, v in T.items() if k.startswith("v_") and (":" in v or "—" in v or "(" in v)]
+    assert not [k for k, v in T.items() if k.startswith("v_") and any(c in v for c in ":;/()[]—–“”")]
     rows = {1: row(1, "Pay rent", hard=1), 2: row(2, "Friday review"), 3: row(3, "Monday standup notes")}
     r = res("due", [1, 2, 3], parts=[{"part": "overdue", "keys": ["t:1"]}, {"part": "main", "keys": ["t:2", "t:3"]}],
             reasons={"t:1": due_r("2026-11-20", "overdue"), "t:2": due_r("2026-11-27"), "t:3": due_r("2026-11-24")},
             params={"window": {"key": "by_day", "start": "2026-11-22", "end": "2026-11-27", "starts_today": True}})
-    assert say(r, rows) == "One overdue. Pay rent. Then two due by Friday. Friday review, Friday; and Monday standup notes, Tuesday."
+    assert say(r, rows) == "One overdue. Pay rent. Then two due by Friday. Friday review, Friday. And Monday standup notes, Tuesday."
     p = res("project", [1, 2], said={"project": "COMPE 510"}, params={"project": "COMPE 510"})
     assert say(p, rows, shape="list") == "Two open for COMPE 510. Pay rent, and Friday review."
 
@@ -549,3 +550,108 @@ def test_the_problem_words_say_what_a_backward_view_can_do():
     assert spoken.problem_words("added", "past_only") == "I can say what was added today, yesterday, or in the last few days."
     assert spoken.problem_words("freed", "past_only") == "I can say what was freed today, yesterday, or in the last few days."
     assert spoken.problem_words("due", "no_window") == ""
+
+
+# --- fix round 2: a pick on `due` says its span (Ruling 12); a search's words and count apart, days by full stops (13) ---
+
+DUE_ROWS = {1: row(1, "Renew the parking permit", hard=1), 2: row(2, "Pay the deposit", hard=1), 3: row(3, "Send the consent form"),
+            4: row(4, "Book the hall"), 5: row(5, "Call Sam"), 40: row(40, "a", waiting_on="Dana Lee"), 41: row(41, "b", waiting_on="Omar Haddad")}
+DUE_REASONS = {"t:1": due_r("2026-11-19", "overdue"), "t:2": due_r("2026-11-20", "overdue"), "t:3": due_r("2026-11-26"),
+               "t:4": due_r("2026-11-27"), "t:5": due_r("2026-11-28")}
+
+
+def due_pick(window, main, over=(), **kw):
+    keys = [f"t:{i}" for i in (*over, *main)]
+    parts = ([{"part": "overdue", "keys": [f"t:{i}" for i in over]}] if window.get("starts_today") else []) + [{"part": "main", "keys": [f"t:{i}" for i in main]}]
+    kw.setdefault("said", {"window": window["key"]})
+    r = res("due", [*over, *main], parts=parts, reasons=DUE_REASONS, params={"window": window}, **kw)
+    return spoken.view_words(r, DUE_ROWS, D, {}, shape="pick")
+
+
+WINDOWS = {
+    "today": {"key": "today", "start": "2026-11-22", "end": "2026-11-22", "starts_today": True},
+    "tomorrow": {"key": "tomorrow", "start": "2026-11-23", "end": "2026-11-23", "starts_today": False},
+    "week": WEEK,
+    "days_n": {"key": "days_n", "start": "2026-11-22", "end": "2026-12-02", "starts_today": True},
+    "next_week": {"key": "next_week", "start": "2026-11-30", "end": "2026-12-06", "starts_today": False},
+    "by_day": {"key": "by_day", "start": "2026-11-22", "end": "2026-11-27", "starts_today": True},
+    "on_day": {"key": "on_day", "start": "2026-11-27", "end": "2026-11-27", "starts_today": False},
+    "month": {"key": "month", "start": "2026-11-22", "end": "2026-11-30", "starts_today": True},
+}
+WINDOW_WORDS = {"today": "today", "tomorrow": "tomorrow", "week": "in the next seven days", "days_n": "in the next ten days",
+                "next_week": "from Monday the thirtieth to Sunday, December sixth", "by_day": "by Friday", "on_day": "on Friday",
+                "month": "by the end of the month"}
+
+
+def test_every_window_key_has_its_pick_words():
+    from factotum import dates as Dt
+    assert set(WINDOWS) == set(Dt.WINDOW_KEYS)
+    for key, w in WINDOWS.items():
+        ww = WINDOW_WORDS[key]
+        assert spoken.window_words(w, D) == ww, key                         # the list's head and the pick say a window one way
+        assert due_pick(w, [3, 4, 5])["say"] == f"Send the consent form, due Thursday. Two more due {ww} after this one.", key
+        assert due_pick(w, [3, 4])["say"] == f"Send the consent form, due Thursday. One more due {ww} after this one.", key
+        assert due_pick(w, [3])["say"] == f"Send the consent form, due Thursday. That is the only one due {ww}.", key
+
+
+def test_a_pick_on_due_says_its_span():
+    out = due_pick(WEEK, [3, 4, 5], total=17)
+    assert out["say"] == "Send the consent form, due Thursday. Sixteen more due in the next seven days after this one."
+    assert out["keys_said"] == ["t:3"] and out["next_start"] == 1
+    nw = due_pick(WINDOWS["next_week"], [3, 4])
+    assert nw["say"] == "Send the consent form, due Thursday. One more due from Monday the thirtieth to Sunday, December sixth after this one."
+    left = due_pick(WEEK, [3], left_out={"waits_person": [40, 41], "slipped": [6]})
+    assert left["say"] == ("Send the consent form, due Thursday. That is the only one due in the next seven days. Two more wait on someone. "
+                           "And one soft date has passed.")
+    # a pick on a view with no window is as it was
+    assert say(res("top", [3, 4, 5], reasons={"t:3": due_r("2026-11-26")}), DUE_ROWS, shape="pick") == "Send the consent form, due Thursday. Two more after this one."
+
+
+def test_a_pick_on_due_that_is_overdue_says_the_overdue_first():
+    out = due_pick(WEEK, [3, 4, 5], over=[1, 2], left_out={"waits_person": [40, 41]})
+    assert out["say"] == ("Two overdue. Renew the parking permit, was due three days ago, firm. Then three due in the next seven days. "
+                          "Two more wait on someone.")
+    assert out["keys_said"] == ["t:1"] and out["next_start"] == 1 and out["from_others"] == ["names"]
+    assert due_pick(WEEK, [3], over=[1])["say"] == ("One overdue. Renew the parking permit, was due three days ago, firm. "
+                                                    "Then one due in the next seven days.")
+    assert due_pick(WEEK, [], over=[1])["say"] == ("One overdue. Renew the parking permit, was due three days ago, firm. "
+                                                   "Nothing is due in the next seven days.")
+    assert due_pick(WINDOWS["by_day"], [], over=[1, 2])["say"] == ("Two overdue. Renew the parking permit, was due three days ago, firm. "
+                                                                    "Nothing is due by Friday.")
+    loose = due_pick(WEEK, [3], over=[1], said={"window": "week", "project": "Caltrans", "loose": True})
+    assert loose["say"].startswith("I took that as Caltrans. Two open. One overdue. Renew the parking permit")
+
+
+def test_a_search_says_its_words_and_its_count_apart():
+    rows = {1: row(1, "Alpha"), 2: row(2, "Bravo"), 3: row(3, "Charlie")}
+    s = lambda q, ids, **kw: say(res("search", ids, params={"q": q}, said={"q": q}, **kw), rows, shape="list")
+    assert s("staged", [1, 2], total=6) == "I searched for staged. Six found. Alpha, and Bravo. And four more."
+    assert s("staged", [1]) == "I searched for staged. One found. Alpha."
+    assert s("staged", []) == "I searched for staged. Nothing open matches."
+    assert s("six", [1, 2]) == "I searched for six. Two found. Alpha, and Bravo."        # never "Two match six."
+    assert s("“lab” report?", [1]) == "I searched for lab report. One found. Alpha."       # its own quote marks and end out
+    assert s("a; b: c", [1]) == "I searched for a, b c. One found. Alpha."
+    out = spoken.view_words(res("search", [1], params={"q": "staged"}), rows, D, {}, shape="pick")
+    assert out["say"] == "Alpha, no date." and out["from_others"] == ["names"]
+
+
+def test_days_are_separated_by_full_stops():
+    rows = {i: row(i, n) for i, n in enumerate(["Alpha", "Bravo", "Charlie", "Delta"], 1)}
+    reasons = {f"t:{i}": due_r(f"2026-11-{22 + i}") for i in range(1, 5)}
+    d = lambda ids, **kw: say(res("due", ids, reasons=reasons, params={"window": WEEK}, **kw), rows)
+    assert d([1]) == "One due in the next seven days. Alpha, tomorrow."
+    assert d([1, 2]) == "Two due in the next seven days. Alpha, tomorrow. And Bravo, Tuesday."
+    assert d([1, 2, 3]) == "Three due in the next seven days. Alpha, tomorrow. Bravo, Tuesday. And Charlie, Wednesday."
+    assert d([1, 2, 3, 4]) == "Four due in the next seven days. Alpha, tomorrow. Bravo, Tuesday. And Charlie, Wednesday. And one more."
+    assert d([1, 2, 3, 4], total=40) == "Forty due in the next seven days. Alpha, tomorrow. Bravo, Tuesday. And Charlie, Wednesday. And thirty-seven more."
+    three = {1: row(1, "Alpha"), 2: row(2, "the plan"), 3: row(3, "2")}
+    assert say(res("due", [1, 2, 3], reasons=reasons, params={"window": WEEK}), three) == \
+        "Three due in the next seven days. Alpha, tomorrow. The plan, Tuesday. And the task 2, Wednesday."
+    assert say(res("top", [1, 2, 3]), three) == "Three on your Top list. Alpha, the plan, and the task 2."
+    named = {1: row(1, "the plan"), 2: row(2, "Buy milk; eggs")}
+    assert d([1, 2]) and say(res("due", [1, 2], reasons=reasons, params={"window": WEEK}), named) == \
+        "Two due in the next seven days. The plan, tomorrow. And Buy milk, eggs, Tuesday."
+    assert spoken.task_line(named[2], due_r("2026-11-24"), D, {}) == "Buy milk, eggs, due Tuesday."
+    frees = {"fact": "no_date", "why": "frees", "why_n": 1, "why_ref": 2}
+    assert spoken.task_line(row(5, "Order the parts", project="A; B"), frees, D, {2: "Buy milk; eggs"}) == "Order the parts, no date. One task waits on it, Buy milk, eggs."
+    assert spoken.why_words(row(5, "x", project="Lab; one"), {"fact": "no_date", "why": "weight"}, D, {}) == "Lab, one counts for more."
