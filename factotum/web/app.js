@@ -72,7 +72,10 @@
   // Part 5's fix pass: `stallT` / `stallPos` / `stallLoose` / `stallReplayed` the watchdog of a clip that stops (aloudWatch),
   // `letGoing` the page's own stop of the capture (earbud mode) is under way or just done (`letGoT` ends it), `earWait` Your turn until an earbud reopen is open,
   // `frameT` the check that frames come after it (aloudEars).
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null };
+  // The assistant, stage 2B: `pageToken` the token the start answered when the assistant is on (a string, else null; kept here
+  // and nowhere else, never shown), `mode` the session's ('review' or 'assist'), `startOpts` what the start was asked for
+  // ({mode, tab?, task_id?}: Resume opens a session the server ended with the same). All let go by aloudEnd.
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -2891,14 +2894,25 @@
   function aloudRelease() { const w = aloud.wake; aloud.wake = null; if (w) { try { Promise.resolve(w.release()).catch(() => {}); } catch (_) {} } }
   // The page redraws once the press in progress is over: the panel on Review (the start button comes or goes), else the bar.
   function aloudRedraw() {
-    afterPress('aloud', () => { if (ui.tab === 'review' && ui.page === null && !typingNow()) render(); else aloudBar(); });
+    afterPress('aloud', () => { if (aloudSurface() && !typingNow()) render(); else aloudBar(); });
   }
+  // The session was started with the assistant on (the start answered a page token): it may leave Review.
+  function aloudAssistOk() { return aloud.pageToken !== null; }
+  // The session's mode, as the server last said it: 'review' or 'assist'.
+  function aloudMode() { return aloud.mode; }
+  // Whether the bar is drawn here: on Review, not under a task page, for every session (stage 2B, Task 5).
+  function aloudSurface() { return ui.tab === 'review' && ui.page === null; }
+  // What a say names as its front: the item drawn on Review, for every session (stage 2B, Task 5).
+  function aloudFrontKey() { return rp.drawn; }
   // POST start: true when this page now holds the live session. Each start (or Resume) has its own token: the answer of a
   // start that was given up (Stop, or Stop and Start again inside one round trip) is never taken as the session, and the
   // session it opened on the server is stopped again.
   async function aloudOpen(tok) {
+    const o = aloud.startOpts || { mode: 'review' }, body = { device: deviceLabel(), mode: o.mode };
+    if (o.tab != null) body.tab = o.tab;
+    if (o.task_id != null) body.task_id = o.task_id;
     let r;
-    try { r = await api('/api/aloud/start', { method: 'POST', body: JSON.stringify({ device: deviceLabel() }) }); }
+    try { r = await api('/api/aloud/start', { method: 'POST', body: JSON.stringify(body) }); }
     catch (e) {
       if (aloud.state === 'starting' && tok === aloud.startTok) { aloudEnd(); aloud.lost = 'Could not start Review aloud: ' + aloudWhy(e); aloudInfo().then(aloudBar); aloudRedraw(); }
       return false;
@@ -2908,6 +2922,7 @@
       return false;
     }
     aloud.session = r.session;
+    aloud.pageToken = typeof r.page_token === 'string' && r.page_token ? r.page_token : null; aloud.mode = 'review';
     return true;
   }
   // The open came back: read the front, unless the page went to the background meanwhile (then paused, as a hidden page is).
@@ -2922,11 +2937,13 @@
   // The tap on "Review aloud": the audio unlocked and the microphone asked for first (both are allowed only inside a tap,
   // before anything is awaited), then the session, the wake lock, and the item in front read. The detector loads beside.
   // This device's switches are read here, once a session (aloudEnd lets them go): the detector is built for one or the other.
-  async function aloudStart() {
+  // `opts` ({mode, tab?, task_id?}) is what the start asks for; none is Review aloud, mode review.
+  async function aloudStart(opts) {
     if (aloud.state === 'starting') return;
     aloud.earbud = aloudDevice('earbud'); aloud.stype = aloudDevice('session') && aloudAudioSession() !== null;
     aloudUnlock();
     aloudMicAsk();
+    aloud.startOpts = Object.assign({ mode: 'review' }, opts || {});
     const tok = ++aloud.startTok;
     aloud.state = 'starting'; aloud.lost = ''; aloud.last = ''; aloud.key = null; aloud.saidKey = null; aloud.queue = []; aloud.ahead = null;
     aloudBar();
@@ -2954,6 +2971,7 @@
     aloud.endAt = null; aloud.tail = ''; aloud.uttAt = null;      // no clip of this session has played; muteT went with aloudMicClose
     aloud.endSaid = null;      // the poll, its bounds and the Claude turn went with aloudLetGo
     aloud.discard = false; aloud.chain = Promise.resolve(); aloud.released = null; aloud.waitHint = false; aloud.placeAfter = null;
+    aloud.pageToken = null; aloud.mode = 'review'; aloud.startOpts = null;
     for (const p of aloud.blobs.values()) p.then(u => URL.revokeObjectURL(u), () => {});
     aloud.blobs.clear();
   }
@@ -3608,7 +3626,7 @@
   // focus (Review's key handler's own conditions; the page never counts a press it does not send). Play, pause and stop act
   // wherever the page is shown: stopping the voice from the earbuds never depends on where the caret is.
   function aloudMediaAction(action) {
-    if (!aloud.keys || !aloud.session || ui.tab !== 'review' || ui.page !== null || document.hidden) return;
+    if (!aloud.keys || !aloud.session || !aloudSurface() || document.hidden) return;
     const so = document.getElementById('signedout'); if (so && !so.hidden) return;
     if (action === 'nexttrack' || action === 'previoustrack') {
       const f = document.activeElement;
@@ -3692,7 +3710,7 @@
   }
   function aloudSpeechStart() {
     if (!aloud.ears || aloud.ending) return;
-    aloud.uttFront = String(rp.drawn || 'none').slice(0, 200); aloud.discard = false; aloud.uttAt = performance.now();
+    aloud.uttFront = String(aloudFrontKey() || 'none').slice(0, 200); aloud.discard = false; aloud.uttAt = performance.now();
     aloudIdle();
   }
   function aloudMisfire() { aloud.uttFront = null; aloud.uttAt = null; aloud.discard = false; aloud.speech = aloud.quiet = aloud.frames = 0; }
@@ -3761,7 +3779,7 @@
     clearTimeout(aloud.idle); aloud.idle = null;
     aloud.state = 'hearing'; aloud.heard = ''; aloud.note = ''; aloud.noteSeen = false;
     aloudBar();
-    const front = String(body.front || rp.drawn || 'none').slice(0, 200);
+    const front = String(body.front || aloudFrontKey() || 'none').slice(0, 200);
     // No answer in sayTimeoutMs: given up as failed (aloud.turn = 0, so a late answer is ignored) and the request aborted.
     // The request is known by itself (`req`): once a stop aborted it, the bound gave it up or a newer one replaced it, nothing
     // it brings back (an answer, a 409 for the session that was stopped) touches the page, whatever its seq.
@@ -3838,7 +3856,7 @@
   function aloudPassOf(r) {
     if (r.pass === undefined) return;
     if (r.pass === null && r.applied && r.applied.batch_id != null) {
-      passReread(true).then(() => afterPress('review', () => { if (ui.tab === 'review' && ui.page === null && !typingNow()) render(); }));
+      passReread(true).then(() => afterPress('review', () => { if (aloudSurface() && !typingNow()) render(); }));
       return;
     }
     passAnswer(r.pass);
@@ -3854,7 +3872,7 @@
     if (e && e.message === 'signed out') { aloudEnd(); aloudBar(); return; }
     // Something may have been staged: the tray and the pass are read again whatever the state is (paused, hidden).
     if (e && (e.status === 500 || e.late)) {
-      trayPoll({ force: true }).then(() => passReread()).then(() => afterPress('review', () => { if (ui.tab === 'review' && ui.page === null && !typingNow()) render(); }));
+      trayPoll({ force: true }).then(() => passReread()).then(() => afterPress('review', () => { if (aloudSurface() && !typingNow()) render(); }));
     }
     const by = (req && req.by) || 'voice', refused = !!(e && e.status >= 400 && e.status < 500);
     const back = by === 'tap' && !!req.asked && !refused;
@@ -3880,7 +3898,7 @@
     if (r.tray) trayAnswer(r.tray, null);
     aloudReplyGo();
     aloud.turn = seq;      // the turn's answer is awaited until its reply has been said: Yes / No and a typed line wait
-    const c = aloud.claude = { seq, by: (req && req.by) || 'voice', front: String((req && req.front) || rp.drawn || ''), after: 0, play: ++aloud.seq, status: null, done: false };
+    const c = aloud.claude = { seq, by: (req && req.by) || 'voice', front: String((req && req.front) || aloudFrontKey() || ''), after: 0, play: ++aloud.seq, status: null, done: false };
     aloud.question = null; aloud.heard = String(t.heard || ''); aloud.note = ''; aloud.noteSeen = false; aloud.noteFull = null;
     aloud.queue = []; aloud.lead = null; aloud.last = ''; aloud.fetching = c.play; aloud.then = 'claude'; aloud.hold = true; aloud.state = 'thinking';
     aloudDeaf();
@@ -3993,7 +4011,7 @@
   }
   // The tray and the pass read again (after a final that did not carry them, or a reply the owner was pressed past elsewhere).
   function aloudReread() {
-    trayPoll({ force: true }).then(() => passReread()).then(() => afterPress('review', () => { if (ui.tab === 'review' && ui.page === null && !typingNow()) render(); }));
+    trayPoll({ force: true }).then(() => passReread()).then(() => afterPress('review', () => { if (aloudSurface() && !typingNow()) render(); }));
   }
   // After an Apply that ended the pass (rp.finished 'applied'), in a live session: the server's sentence that everything is
   // applied, then the session stops (`done`), the microphone with it; the stopped bar keeps that sentence.
@@ -4147,7 +4165,7 @@
   function aloudBar() {
     if (aloud.keys) aloudMediaState();
     const el = document.getElementById('aloud'), row = document.getElementById('aloud-row'); if (!el || !row) return;
-    const html = ui.tab === 'review' && ui.page === null ? aloudBarHtml() : '';
+    const html = aloudSurface() ? aloudBarHtml() : '';
     if (row.aloudHtml !== html) { row.innerHTML = html; row.aloudHtml = html; }
     el.hidden = !html;
     el.className = 'aloud ' + (aloud.state === 'off' ? 'st-lost' : 'st-' + aloudShown()) + (aloud.claude && aloud.state !== 'off' ? ' claude' : '');      // claude: the reply's row keeps its height (P5)
