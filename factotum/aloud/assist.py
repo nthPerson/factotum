@@ -344,7 +344,7 @@ def _option_ok(o) -> bool:
     if set(o) == TASK_OPTION:
         return type(o["task"]) is int
     return (set(o) <= VIEW_OPTION and {"view", "words"} <= set(o) and o["view"] in views.VIEWS and isinstance(o["words"], dict)
-            and isinstance(o["words"].get("project"), str))
+            and isinstance(o["words"].get("project"), str) and o.get("shape") in (None, "list", "pick"))
 
 
 def _choice_of(raw) -> dict | None:
@@ -370,6 +370,8 @@ def choice(conn, cfg, options: list, *, front=None) -> dict:
     stored with a seq. Reads only."""
     if not isinstance(options, list) or len(options) != 2 or not all(_option_ok(o) for o in options):
         raise ValueError("a choice is between two refs: {task: id} or {view, words, shape}")
+    if options[0] == options[1]:                                  # "Which one, X or X?" is no question
+        raise ValueError("a choice is between two different refs")
     names, others = [], False
     for o in options:
         if "task" in o:

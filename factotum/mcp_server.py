@@ -1621,7 +1621,17 @@ def review_apply(ctx: Context, args: dict) -> dict:
     return _rv.guarded(_rv.apply)(ctx, args)
 
 
-@tool("focus_edit", _rv.DESC["review_edit"], *_rv.PROPS["review_edit"], skill_only=True, assistant_only=True, annotations=WRITES)
+def _focus_edit_props():
+    """review_edit's schema, plus `waiting_on` among the changes: taken in Assist mode only (Ruling 19), refused in Review mode
+    as any other unknown change is (focus_edit is the aloud mode's alone: no other caller lists it)."""
+    props, req = json.loads(json.dumps(_rv.PROPS["review_edit"][0])), list(_rv.PROPS["review_edit"][1])
+    props["changes"]["properties"]["waiting_on"] = {"type": ["string", "null"], "description": "outside Review only: the person's NAME "
+                                                    f"the task waits on, one line, at most {_rv.WHO_MAX} characters, never an address; "
+                                                    "empty or null clears it"}
+    return props, req
+
+
+@tool("focus_edit", _rv.DESC["review_edit"], *_focus_edit_props(), skill_only=True, assistant_only=True, annotations=WRITES)
 def focus_edit(ctx: Context, args: dict) -> dict:
     """The aloud mode's edit (review_mcp's `edit`, its texts under the key review_edit): it was only ever the assistant's."""
     return _rv.guarded(_rv.edit)(ctx, args)
@@ -1693,6 +1703,10 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "list_left": "{N} of {M} left on the list.",
                   "not_recorded": "Factotum could not keep a record of that answer, so it is not given. Try again.",
                   "no_record": "That tool has no record here, so its answer is not given.",
+                  "done_unrecorded": "That was done, but Factotum could not keep a record of the answer, so it is not given. "
+                                     "Do not do it again.",
+                  "already_focus": "That task is the one in focus already. Nothing moved.",
+                  "cant_here": "Factotum could not do that here. Nothing was changed.",
                   "no_review": "No review is running, so there is nothing in front to act on.",
                   "review_ended": "This review has ended, so there is nothing in front to act on."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
@@ -1719,7 +1733,8 @@ ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling
     "focus_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
                    "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. Outside Review it takes back "
                    "the decision staged on the task in focus. " + ORDER_LINE + " " + _rv.DATA,
-    "focus_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + "Outside Review it changes the task in focus, once the owner has heard it. "
+    "focus_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + "Outside Review it changes the task in focus, once the owner has heard it, "
+                  "and takes `waiting_on` too: the name of the person it waits on, never an address. "
                   + ORDER_LINE + " " + _rv.DATA,
     "focus_more": "More about one Review item: why it is here, its text, its links, the mail or messages behind it, or all of these "
                    "(`what`). The answer's `say` is that text, for you to answer the owner's question from; `from_others` names the "
@@ -1948,7 +1963,7 @@ _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say no
               "found: no list is made and Factotum says so), or refused with its `problem` and, for a project or a person heard two ways, "
               "`candidates` to ask the owner about. Not in a session started for Review only. " + _rv.DATA)
 _FOCUS_DESC = ("Bring one task into focus, or ask the owner which of two: `refs` holds one or two refs, each exactly as Factotum gave it in "
-               "this session (a list's or another tool's answer); a ref Factotum did not give is refused. With one, Factotum says its line "
+               "this session (a list's or another tool's answer, a task looked up by its number included); a ref Factotum did not give is refused. With one, Factotum says its line "
                "to the owner and nothing can be changed on it in this turn; with two, Factotum asks the owner which one and the answer's "
                "status is asking: say nothing more about it. Not in a session started for Review only. " + _rv.DATA)
 
@@ -2011,7 +2026,10 @@ def assistant_view(ctx: Context, args: dict) -> dict:
         if res["keys"]:
             stored = {k: v for k, v in res.items() if k not in ("rows", "names")}
             stored["shape"] = views.VIEWS[name]["shape"]
-            b = F.begin_list(w, ctx.cfg, today, ctx.session_id, stored, by=ctx.driver)
+            try:
+                b = F.begin_list(w, ctx.cfg, today, ctx.session_id, stored, by=ctx.driver)
+            except ValueError:                                   # the session ended or is Review-only since the check above
+                raise aloud_session.Dropped("ended") from None
         w.execute("UPDATE aloud_sessions SET claude_viewed = ? WHERE id = ? AND claude_seq = ?", (t["seq"], ctx.session_id, t["seq"]))
     if b is None:                                                # nothing found (or every task of it gone): no list, no focus moved
         return {"status": "none", "count": 0, "left_out": left, "understood": understood}
@@ -2028,7 +2046,7 @@ def assistant_view(ctx: Context, args: dict) -> dict:
 def assistant_focus(ctx: Context, args: dict) -> dict:
     """W4, W5: only a task the server handed this session (`assistant_seen`); one ref is a walk of one with focus how
     `model` (Planner's call 20: a close on it always asks); two are the owner's choice, asked by the server."""
-    from .aloud import focus as F, session as aloud_session
+    from .aloud import assist, focus as F, session as aloud_session
     refs = args.get("refs")
     if set(args) - {"refs"} or not isinstance(refs, list) or not 1 <= len(refs) <= 2:
         raise ToolError(ASSISTANT_SAID["focus_count"])
@@ -2048,12 +2066,21 @@ def assistant_focus(ctx: Context, args: dict) -> dict:
         if t is None:
             raise aloud_session.Dropped("closed")
         if len(ids) == 2:
-            tasks = [get_task(w, i) for i in ids]
-            if any(x is None for x in tasks):
-                raise ToolError(ASSISTANT_SAID["gone"])
-            _store_choice(w, ctx.session_id, t["seq"], refs, tasks, front=t["front"])
+            for i in ids:                                        # checked here: ask_choice's ValueError is never told as a moved focus
+                x = get_task(w, i)
+                if x is None:
+                    raise ToolError(ASSISTANT_SAID["gone"])
+                if x.get("status") != "open" and F._merged_into(w, i) is not None:
+                    raise ToolError(ASSISTANT_SAID["merged"])
+            old = aloud_session.question(w, ctx.session_id)
+            if isinstance(old, dict):                            # an older question's token must not outlive it (ask_choice keeps none)
+                aloud_session._drop_token(w, old.get("token"))
+            assist.ask_choice(w, ctx.cfg, ctx.session_id, t["seq"], [{"task": ids[0]}, {"task": ids[1]}], front=t["front"])
             return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
-        o = F.open_one(w, ctx.cfg, today, ctx.session_id, ids[0], how="model", by=ctx.driver)
+        try:
+            o = F.open_one(w, ctx.cfg, today, ctx.session_id, ids[0], how="model", by=ctx.driver)
+        except ValueError:                                       # the session ended or is Review-only since the check above
+            raise aloud_session.Dropped("ended") from None
         if o["status"] == "none":
             raise ToolError(ASSISTANT_SAID["gone"])
         if o["status"] == "merged":
@@ -2062,28 +2089,6 @@ def assistant_focus(ctx: Context, args: dict) -> dict:
 
 
 ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC)     # registered with these: their listing is their own
-
-
-def _store_choice(w, session_id: int, seq: int, refs: list[str], tasks: list[dict], *, front) -> dict:
-    """"Which one, A or B?" (design §5.9, `aloud.assist.SAID["which_one"]`) stored as the session's question, inside the
-    caller's guarded write, in the shape `aloud.state` reads as MatchState.question "choice" (kind `choice`, an int `seq`)
-    and with what the other Assist questions carry (`aloud.assist._ask_change`): the two refs in the order the model gave
-    them, the asked sentence, a single-use token under the aloud session's confirm row (`review_mcp._confirm_ask`) bound
-    to the session, the refs and the tray's revision, the turn's front, `at` (it lapses as every question does,
-    `session.QUESTION_S`). The turn writes nothing more once it is stored (`session._asked_this_turn`). TO BE REPLACED by
-    `aloud.assist`'s own function for storing a choice when Task 7's fix round lands (the fast path then answers it)."""
-    from .aloud import assist, session as aloud_session
-    from . import tray
-    from .db import now_iso
-    names = [assist._name(t) for t in tasks]
-    ask = _rv.speakable(assist.SAID["which_one"].format(a=names[0], b=names[1]))
-    old = aloud_session.question(w, session_id)
-    if isinstance(old, dict):
-        aloud_session._drop_token(w, old.get("token"))
-    token = _rv._confirm_ask(w, "choice", store=aloud_session.CONFIRM_KEY, rev=tray.rev(w), session=session_id, refs=list(refs))
-    q = {"kind": "choice", "refs": list(refs), "ask": ask, "token": token, "front": front, "seq": seq, "at": now_iso()}
-    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ? AND ended_at IS NULL", (json.dumps(q), session_id))
-    return q
 
 
 def _assist_row(ctx: Context) -> dict | None:
@@ -2180,21 +2185,30 @@ def _assist_undo(ctx: Context, args: dict) -> dict:
 
 
 def _assist_move(ctx: Context, args: dict) -> dict:
-    """walk_move in Assist mode (Planner's call 21): only `to`, a ref of the WORKING list (the one the owner heard), which
-    `focus.goto` resolves by its stored place; next, back and the rest are stage 3's."""
-    from .aloud import focus as F
+    """walk_move in Assist mode (Planner's call 21): only `to`, a ref of the WORKING list (the one the owner heard) that the
+    server HANDED this session's model (`assistant_seen`: a view of forty hands twenty), which `focus.goto` resolves by its
+    stored place; the task already in focus moves nothing and says so (the turn's token is unchanged, so what the turn may
+    change is unchanged too); next, back and the rest are stage 3's."""
+    from .aloud import focus as F, session as aloud_session
     if args.get("move") != "to":
         raise ToolError(ASSISTANT_SAID["not_yet"])
     ref, lw = args.get("ref"), (ctx.focus or {}).get("list_walk_id")
     keys = [r[0] for r in ctx.conn.execute("SELECT key FROM walk_items WHERE walk_id = ? ORDER BY pos, key", (lw,))] if lw is not None else []
     if not isinstance(ref, str) or ref not in keys:
         raise ToolError(ASSISTANT_SAID["not_on_list"])
+    if ref == (ctx.focus or {}).get("key"):
+        return {"moved": False, "status": "already", "ref": ref, "say": ASSISTANT_SAID["already_focus"]}
     today = _rv._today(ctx)
     with _rv._tx(ctx) as w:
+        if not F.seen_of(w, ctx.session_id, [walk._task_id(ref)]):
+            raise ToolError(ASSISTANT_SAID["not_seen"])
         keys = F._ordered(w, lw)                                 # the stored order, read again inside the write
         if ref not in keys:
             raise ToolError(ASSISTANT_SAID["not_on_list"])
-        g = F.goto(w, ctx.cfg, today, ctx.session_id, keys.index(ref) + 1, by=ctx.driver)
+        try:
+            g = F.goto(w, ctx.cfg, today, ctx.session_id, keys.index(ref) + 1, by=ctx.driver)
+        except ValueError:                                       # the session ended or is Review-only since the check above
+            raise aloud_session.Dropped("ended") from None
     if g["status"] == "ok":
         return {"moved": True, "ref": g["key"], "say": ASSISTANT_SAID["focused"]}
     return {"moved": False, "status": g["status"], "say": ASSISTANT_SAID["place_closed"]}
@@ -2204,18 +2218,23 @@ def _assist_focus_tool(ctx: Context, name: str, args: dict):
     """One of the six focus tools in Assist mode (`ctx.focus` set by `dispatch`): focus_decide, focus_undo and walk_move
     here; focus_edit, focus_more and assistant_status through review_mcp's own functions, which read `ctx.focus`."""
     if name == "focus_decide":
-        return _assist_decide(ctx, args)
+        return _rv.guarded(_assist_decide)(ctx, args)
     if name == "focus_undo":
-        return _assist_undo(ctx, args)
+        return _rv.guarded(_assist_undo)(ctx, args)
     if name == "walk_move":
-        return _assist_move(ctx, args)
+        return _rv.guarded(_assist_move)(ctx, args)
     if name == "focus_more":
         lw = (ctx.focus or {}).get("list_walk_id")
         ok = {(ctx.focus or {}).get("key")} - {None}
         if lw is not None:
             ok |= {r[0] for r in ctx.conn.execute("SELECT key FROM walk_items WHERE walk_id = ?", (lw,))}
-        if args.get("ref") not in ok:
+        ref = args.get("ref")
+        if ref not in ok:
             raise ToolError(ASSISTANT_SAID["not_on_list"])
+        from .aloud import focus as F
+        if ref != (ctx.focus or {}).get("key") and not F.seen_of(ctx.conn, ctx.session_id, [walk._task_id(ref)]):
+            # a place of the list never handed to the model (W4); the open turn's own focus is what the server's message is about
+            raise ToolError(ASSISTANT_SAID["not_seen"])
         return _rv.guarded(_rv.more)(ctx, args)
     if name == "focus_edit":
         if (ctx.focus or {}).get("key") is None:
@@ -2256,6 +2275,8 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
                 res = _assist_focus_tool(ctx, name, args)
             finally:
                 ctx.focus = None
+        elif name in ASSIST_ONLY:
+            res = _rv.guarded(t["fn"])(ctx, args)               # a locked database said as the review tools say it
         else:
             res = t["fn"](ctx, args)
     except aloud_session.Dropped as d:
@@ -2269,7 +2290,7 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
     except ValueError:
         if not (assist or name in ASSIST_ONLY):
             raise
-        raise ToolError(ASSISTANT_SAID["moved_on"]) from None    # a focus write on a session that ended or is Review-only meanwhile
+        raise ToolError(ASSISTANT_SAID["cant_here"]) from None   # not a moved focus (that is Dropped, above): never told as one
     if name == "focus_decide" and not assist and isinstance(res, dict) and res.get("status") == "confirm":
         return _assistant_ask(ctx, args, res)
     return res
@@ -2280,6 +2301,10 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
 # row into `assistant_read`, in one short write of the wrapper's own on the context's writer, AFTER the tool ran (a mail,
 # Slack or Plaud call is a network call: no write is open across it). If that write fails the model gets one fixed
 # sentence and nothing of the result. What a tool returns is never changed.
+# "Seen" is exactly what design W4 says (Ruling 18): every task id a tool RETURNED to the model this session, also an id the
+# model asked for by its number (`task_get` on 9 hands back task 9, so 9 is seen and `assistant_focus` may take it, with how
+# `model`: nothing changes on it in that turn, and a close on it is asked). It is NOT every id the model wrote in an argument
+# (a call that returned nothing records nothing), and never a number in text others wrote (a mail's "Task-9" records nothing).
 
 @dataclass(frozen=True)
 class Record:
@@ -2398,6 +2423,27 @@ ALOUD_RECORDS: dict[str, Record] = {
 assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS), "every tool the aloud mode serves has its record"
 
 
+_ID_FIELDS = ("id", "task_id", "same_as", "keep")        # the result fields that hold a task's id as a number
+
+
+def _held(i: int, shown: str) -> bool:
+    """Whether the text the model is handed (a result cut at RESULT_CAP) still holds task `i` AS A TASK REFERENCE: a field
+    that names a task (`"id": 12`, `"task_id": 12`, …, never inside another string: no backslash before its quote), a ref
+    `"t:12"`, or `relations.short`'s words in a row's `rel` ("waits on 12, 13"). Never bare digits: a date, a time, an
+    amount or a phone number holding "12" does not hand task 12 (review F3)."""
+    n = str(i)
+    if re.search(rf'(?<!\\)"(?:{"|".join(_ID_FIELDS)})": {n}(?![0-9.])', shown) or f'"t:{n}"' in shown:
+        return True
+    return any(i in _rel_ids(m.group(0)) for m in re.finditer(r"(?:waits on|frees|part of|same as) [0-9]+(?:, [0-9]+)*", shown))
+
+
+def _landed(name: str, res) -> bool:
+    """A write tool's answer that says something was written (a row staged, a question stored, a list made, the focus moved)."""
+    if not isinstance(res, dict) or name not in FOCUS_TOOLS + ASSIST_ONLY:
+        return False
+    return res.get("status") in ("staged", "asking", "undone", "listed", "focused") or res.get("moved") is True
+
+
 def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
     """The record of one result (the module's comment above): the ids `rec.ids` finds in it, only those the model can read
     (a result over RESULT_CAP is cut by `_tool_result`: an id past the cut was not handed), at most `focus.SEEN_CAP`; others'
@@ -2411,7 +2457,7 @@ def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
         text = json.dumps(res, ensure_ascii=False, default=str)
         if len(text) > RESULT_CAP:
             shown = _tool_result(text)["content"][0]["text"]
-            ids = [i for i in ids if re.search(rf"(?<![0-9]){i}(?![0-9])", shown)]
+            ids = [i for i in ids if _held(i, shown)]
         ids = ids[:F.SEEN_CAP]
         if ctx.writer is None:
             raise RuntimeError("no writer")
@@ -2433,7 +2479,7 @@ def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
                 w.rollback()
             except Exception:   # noqa: BLE001
                 pass
-        raise ToolError(ASSISTANT_SAID["not_recorded"]) from None
+        raise ToolError(ASSISTANT_SAID["done_unrecorded" if _landed(name, res) else "not_recorded"]) from None
     finally:
         if w is not None:
             try:

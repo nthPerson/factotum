@@ -150,7 +150,7 @@ def test_the_assistant_said_sentences():
                                      "one_view", "no_step", "not_a_view", "not_seen", "focus_count", "review_only", "not_yet",
                                      "no_focus", "front_assist", "not_decision", "not_on_list", "not_open", "gone", "merged",
                                      "place_closed", "undone", "nothing_undone", "focused", "listed", "list_left", "not_recorded",
-                                     "no_record", "no_review", "review_ended"}
+                                     "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here"}
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "

@@ -146,6 +146,9 @@ SAID = {
     # review_edit (Review aloud, stage 4)
     "edit_front": "Only the item in front can be changed.",
     "edit_fields": "A change names name, context, why now, project, effort, hard, due, note or remind at.",
+    "edit_fields_assist": "A change names name, context, why now, project, effort, hard, due, note, remind at or waiting on.",
+    "who_address": "Waiting on takes a person's name, never an address or a link.",
+    "who_long": "That name is too long. Say the person's name only.",
     "hard_needs_due": "A firm date needs a due date.",
     "edit_refused": "That can't be staged: {why}.",
     "edited": "Staged: {parts}.", "edit_same": "That's how it is already; nothing was changed.",
@@ -1554,12 +1557,14 @@ def apply(ctx, args: dict) -> dict:
 # --- review_edit (Review aloud, stage 4) ------------------------------------------------------------------------
 
 EDIT_FIELDS = ("name", "context", "why_now", "project", "effort", "hard", "due", "note", "remind_at")
+ASSIST_EDIT_FIELDS = ("waiting_on",)     # what focus_edit takes beside them in Assist mode only (design §5.6, Ruling 19)
 SET_FIELDS = ("name", "context", "why_now", "project", "effort", "hard")      # each a `set` under the editor's `<id>:edit-<field>`
 EDIT_WORDS = {"name": "renamed", "context": "its text rewritten", "why_now": "why now changed", "project": "filed under {project}",
               "no_project": "no project", "effort": "effort {effort}", "hard": "a firm date", "soft": "no firm date", "due": "due {day}",
-              "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}", "back": "its {field} left as it was"}
+              "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}", "back": "its {field} left as it was",
+              "waiting_on": "who it waits on set", "no_waiting": "no longer waiting"}
 FIELD_SAID = {"name": "name", "context": "text", "why_now": "why now", "project": "project", "effort": "effort", "hard": "firm date",
-              "due": "date", "note": "note"}                                # a field in plain words, for a refusal or a withdrawal
+              "due": "date", "note": "note", "waiting_on": "waiting on"}                                # a field in plain words, for a refusal or a withdrawal
 NAME_MAX = 80                            # a name as the validator takes it (mcp_server.NAME_MAX)
 LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")   # every character str.splitlines() splits on
 CLAUDE_PARTS = 6                         # phrases of what Claude staged said in a read-back before "and more"
@@ -1572,14 +1577,36 @@ def _ed_norm(v):
     return None if v is None or v == "" or v is False or (type(v) is int and v == 0) else 1 if v is True else v
 
 
-def _edit_values(ctx, changes, today: date) -> dict:
+WHO_MAX = 120                            # a person's name for `waiting_on` (a recording's cap for it, sync_file): longer is refused
+
+
+def _who(v) -> str | None:
+    """Assist mode's `waiting_on`: a person's NAME as the page's Who box takes it (one line, trimmed; empty clears it), never an
+    address or a link (an "@" anywhere, an email address, a web address), never cut: over WHO_MAX it is refused. A ToolError
+    names the field and never repeats the value."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    if not isinstance(v, str):
+        raise _fail(SAID["edit_refused"].format(why=SAID["why_text"].format(field=FIELD_SAID["waiting_on"])))
+    if any(c in LINE_BREAKS for c in v):
+        raise _fail(SAID["one_line"].format(field=FIELD_SAID["waiting_on"]))
+    v = v.strip()
+    if "@" in v or EMAIL_RE.search(v) or list(_web_spans(v)):
+        raise _fail(SAID["who_address"])
+    if len(v) > WHO_MAX:
+        raise _fail(SAID["who_long"])
+    return v
+
+
+def _edit_values(ctx, changes, today: date, assist: bool = False) -> dict:
     """The values of a review_edit, read and checked before anything is written: the editor's value of each set field,
     a due day (`_due_day`, None to remove it), a note, a reminder's time (`_remind_at`). A ToolError with one fixed
     sentence for anything else, which names the field and never repeats the value (it may be a stranger's words, fix
     round 1); a value over its limit is refused, never cut (ruling 6)."""
     from . import config as C
-    if not isinstance(changes, dict) or not changes or any(not isinstance(k, str) or k not in EDIT_FIELDS for k in changes):
-        raise _fail(SAID["edit_fields"])
+    fields = EDIT_FIELDS + ASSIST_EDIT_FIELDS if assist else EDIT_FIELDS   # waiting_on: Assist mode only (Ruling 19)
+    if not isinstance(changes, dict) or not changes or any(not isinstance(k, str) or k not in fields for k in changes):
+        raise _fail(SAID["edit_fields_assist" if assist else "edit_fields"])
     why = lambda s: _fail(SAID["edit_refused"].format(why=s))          # noqa: E731
     out = {}
     for f in SET_FIELDS:
@@ -1631,17 +1658,21 @@ def _edit_values(ctx, changes, today: date) -> dict:
         out["note"] = n.strip()
     if "remind_at" in changes:
         out["remind_at"] = _remind_at(changes["remind_at"], ctx.cfg)
+    if assist and "waiting_on" in changes:
+        out["waiting_on"] = _who(changes["waiting_on"])
     return out
 
 
-def _beside(w, ctx, today: date, v: dict | None, ref: str, option: str, args: dict) -> None:
+def _beside(w, ctx, today: date, v: dict | None, ref: str, option: str, args: dict) -> tuple[list[str], list[str]]:
     """A due date or a reminder staged beside the edit: on Review's pass (`review_pass.decide`) in Review mode; in Assist
     mode (no pass: `v` None) through the rule with `reviews=False`, as the fast path stages them (`aloud.assist._stage`'s
-    call, the same keys `<id>:due` and `<id>:r`)."""
+    call, the same keys `<id>:due` and `<id>:r`). Answers (the keys put, the keys deleted) in Assist mode, for the walk's own
+    record; ([], []) in Review mode (Review's walk keeps none)."""
     if v is None:
-        review_decide.stage(w, ctx.cfg, ref, option, args, today, origin=ctx.source, reviews=False)
-    else:
-        review_pass.decide(w, ctx.cfg, today, v["id"], ref, option, args=args, origin=ctx.source, by=ctx.driver)
+        res = review_decide.stage(w, ctx.cfg, ref, option, args, today, origin=ctx.source, reviews=False)
+        return list(res.get("keys") or []), list(res.get("removed") or [])
+    review_pass.decide(w, ctx.cfg, today, v["id"], ref, option, args=args, origin=ctx.source, by=ctx.driver)
+    return [], []
 
 
 def edit(ctx, args: dict) -> dict:
@@ -1654,13 +1685,15 @@ def edit(ctx, args: dict) -> dict:
     (`mcp_server._validate_changes(direct=True)`) and a call is staged whole or not at all, in one write behind the
     context's guard. Answers what was staged in the server's words, never the new text. In Assist mode (`ctx.focus`, set
     only by the aloud server's dispatch: the assistant, stage 2) the task is the open turn's focus instead of the Review item,
-    Review's pass is not read, and a due date or a reminder is staged through the rule with `reviews=False` (`_beside`)."""
+    Review's pass is not read, a due date or a reminder is staged through the rule with `reviews=False` (`_beside`), `waiting_on`
+    is taken (a person's name, as the page's Who box writes it under `<id>:edit-who`), and every key the call puts or takes
+    out is noted as the walk's own doing (`walk.note_own`, the token's walk): Review's walk keeps no such record."""
     from .mcp_server import _validate_changes                          # lazy: mcp_server imports this module at its end
     _need_writer(ctx)
     ref, changes = args.get("ref"), args.get("changes")
     today = _today(ctx)
-    vals = _edit_values(ctx, changes, today)
     foc = getattr(ctx, "focus", None)                                   # Assist mode (the assistant, stage 2): the task in focus
+    vals = _edit_values(ctx, changes, today, assist=foc is not None)
     with _tx(ctx) as w:
         if foc is not None:
             v = None
@@ -1703,6 +1736,12 @@ def edit(ctx, args: dict) -> dict:
             check.append((f, ch))
         if "note" in vals:
             check.append(("note", {"op": "add_note", "task_id": tid, "fields": {"text": vals["note"]}}))
+        who = None
+        if "waiting_on" in vals:                                            # Assist mode only: the page's Who box, "waiting on"
+            who = {"waiting_on": vals["waiting_on"]}
+            if not t.get("waiting_on"):                                     # the page's edWho: a name moved from "is for" empties it
+                who["counterpart"] = None
+            check.append(("waiting_on", {"op": "set", "task_id": tid, "fields": dict(who)}))
         for f, ch in check:                                                 # never the validator's words: they repeat the value
             _, rejected, ignored = _validate_changes(ctx, [ch], direct=True)
             if rejected or ignored:
@@ -1728,6 +1767,19 @@ def edit(ctx, args: dict) -> dict:
             c = {"task_id": tid, "op": "add_note", "fields": {"text": vals["note"]}}
             ops.append({"put": review_decide.stage_key(c, f"note-a{tray.rev(w) + 1}"), "entry": dict(c, label=review_decide.change_words(c))})
             said["note"] = EDIT_WORDS["note"]
+        if who is not None:                                                 # the page's key and shape (`editKey(id, 'who')`, `edWho`)
+            key = f"{tid}:edit-who"
+            if all(_ed_norm(t.get(k)) == _ed_norm(x) for k, x in who.items()):
+                if key in T:
+                    ops.append({"del": key})
+                    back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
+            else:
+                v_ = who["waiting_on"]
+                ops.append({"put": key, "entry": {"task_id": tid, "op": "set", "fields": dict(who),
+                                                  "label": f"waiting on {v_}" if v_ else "no longer waiting"}})
+                said["waiting_on"] = EDIT_WORDS["waiting_on" if v_ else "no_waiting"]
+        put = [o["put"] for o in ops if "put" in o]                         # what this call stages and takes out: the walk's own record
+        dels = [o["del"] for o in ops if "del" in o]
         try:
             if ops:
                 tray.write(w, ops, ctx.source)
@@ -1737,19 +1789,26 @@ def edit(ctx, args: dict) -> dict:
                 if vals["due"] == server:                                  # the task's own date again: the editor takes the key out
                     if f"{tid}:due" in T:
                         tray.write(w, [{"del": f"{tid}:due"}], ctx.source)
+                        dels.append(f"{tid}:due")
                         back["due"] = EDIT_WORDS["back"].format(field=FIELD_SAID["due"])
                 else:
-                    _beside(w, ctx, today, v, ref, "due", {"due": vals["due"]})
+                    k_, d_ = _beside(w, ctx, today, v, ref, "due", {"due": vals["due"]})
+                    put, dels = put + k_, dels + d_
                     said["due"] = _field_words("due", vals["due"], today)
             if "remind_at" in vals:
-                _beside(w, ctx, today, v, ref, "remind", {"fire_at": vals["remind_at"]})
+                k_, d_ = _beside(w, ctx, today, v, ref, "remind", {"fire_at": vals["remind_at"]})
+                put, dels = put + k_, dels + d_
                 said["remind_at"] = EDIT_WORDS["remind"].format(when=_remind_words(vals["remind_at"], today))
+            if foc is not None:                                            # Assist mode: the model's rows are its walk's own doing
+                walk.note_own(w, foc["walk_id"], ref, keys=put, removed=dels)
         except (review_decide.Refused, ValueError):                         # never the rule's words: they may repeat a value
             raise _fail(SAID["cant_plain"]) from None
-        except (review_decide.Gone, review_decide.Stale):                   # Assist mode: the task went or changed under the write
+        except (review_decide.Gone, review_decide.Stale):                   # Assist mode only: in Review mode today's answer (F8)
+            if foc is None:
+                raise
             raise _fail(SAID["cant_plain"]) from None
-    parts = [said[f] for f in EDIT_FIELDS if said.get(f)]
-    backs = [back[f] for f in EDIT_FIELDS if back.get(f)]
+    parts = [said[f] for f in EDIT_FIELDS + ASSIST_EDIT_FIELDS if said.get(f)]
+    backs = [back[f] for f in EDIT_FIELDS + ASSIST_EDIT_FIELDS if back.get(f)]
     out = " ".join(x for x in (SAID["edited"].format(parts=", ".join(parts)) if parts else None,
                                SAID["edit_back"].format(parts=", ".join(backs)) if backs else None) if x) or SAID["edit_same"]
     return {"status": "staged", "said": speakable(out, SPEAK_CAP, today), "ref": ref, "mode": _mode(ctx)}

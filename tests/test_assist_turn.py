@@ -1092,3 +1092,28 @@ def test_as_it_was_already_takes_its_row_out_of_the_walks_record(s, db, cfg):
     tray.apply(c, cfg, D, cause={"applied_by": "page"})
     c.close()
     assert _changed_of(db, cfg, lst, key) is True
+
+
+# --- Task 8's fix round 1, item 3: three more refusals of a choice --------------------------------------------------------
+
+@pytest.mark.parametrize("opts", [
+    [{"task": 4}, {"task": 4}],                                                       # "Which one, X or X?"
+    [{"view": "project", "words": {"project": "GEOG 582"}, "shape": "list"}] * 2,
+    [{"view": "project", "words": {"project": "GEOG 582"}, "shape": "table"}, {"task": 6}],      # a shape nothing answers
+    [{"view": "project", "words": {"project": "GEOG 582"}, "shape": 3}, {"task": 6}],
+    [{"task": True}, {"task": 6}],                                                    # a bool is not an id (True is Task-1)
+    [{"task": False}, {"task": 6}],
+])
+def test_a_choice_refuses_equal_options_a_bad_shape_and_a_bool(s, db, cfg, opts):
+    c = connect(db)
+    begin_write(c)
+    with pytest.raises(ValueError):
+        A.ask_choice(c, cfg, s.sid, s.seq, opts)
+    c.rollback()
+    assert c.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (s.sid,)).fetchone()[0] is None
+    c.close()
+    for shape in (None, "list", "pick"):                                              # the three shapes still taken
+        o = {"view": "project", "words": {"project": "GEOG 582"}}
+        if shape is not None:
+            o["shape"] = shape
+        assert A.choice(connect(db), cfg, [o, {"task": 6}])["kind"] == "choice"

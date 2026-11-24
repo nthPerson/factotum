@@ -16,7 +16,7 @@ from test_assist_turn import D, NAMES, Sess, _days, db, world  # noqa: F401 — 
 from factotum import batches, mcp_server as M, review_mcp as RM, spoken, tray, walk
 from factotum.aloud import assist as A, focus as F, session as S, state as ST
 from factotum.claude import runner
-from factotum.db import begin_write, connect
+from factotum.db import begin_write, connect, now_iso
 
 ROOT = Path(M.__file__).resolve().parent
 NONCE = "test-nonce"
@@ -147,22 +147,52 @@ def test_two_refs_ask_which_one(db, cfg, tmp_path):
     seq = S.claude_turn(connect(s.db), s.sid)["seq"]
     seen_by_model(s, 5, 6)
     walks_before = state(s)[1]
+    c = s.c()                                                    # an older Assist question's token must not outlive it
+    c.execute("INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)", (S.CONFIRM_KEY, json.dumps({"token": "old"})))
+    c.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps({"kind": "decide", "token": "old", "seq": 0,
+                                                                                     "at": now_iso()}), s.sid))
+    c.commit()
+    c.close()
     err, res, text = call(ctx, "assistant_focus", {"refs": ["t:6", "t:5"]})
     assert not err and res == {"status": "asking", "say": M.ASSISTANT_SAID["asking"]}
-    q = json.loads(s.row()["question_json"])
-    assert q["kind"] == "choice" and q["refs"] == ["t:6", "t:5"] and q["seq"] == seq and isinstance(q["token"], str)
-    assert q["ask"] == A.SAID["which_one"].format(a=NAMES[6], b=NAMES[5])
-    assert q["token"] not in text and NAMES[6] not in text                 # the model is told only that he is being asked
-    tok = s.setting(S.CONFIRM_KEY)
-    assert tok["token"] == q["token"] and tok["what"] == "choice" and tok["refs"] == ["t:6", "t:5"] and tok["session"] == s.sid
+    q = json.loads(s.row()["question_json"])                     # assist.ask_choice's own shape (Task 7's fix round)
+    assert q["kind"] == "choice" and q["options"] == [{"task": 6}, {"task": 5}] and q["seq"] == seq and "token" not in q
+    assert q["ask"] == A.SAID["which_one"].format(a=NAMES[6], b=NAMES[5]) and q["from_others"] == ["names"]
+    assert NAMES[6] not in text and s.setting(S.CONFIRM_KEY) is None    # the model is told only that he is being asked
     assert state(s)[1] == walks_before                                     # nothing brought into focus yet
     st = s.read(ST.state_of, cfg, D, s.sid)
-    assert st.question == "choice"                                         # the fast path's state reads it as a choice
-    from factotum.aloud import match
-    m = match.match_in("the second", st, today=D, now=None)
-    assert isinstance(m, match.Ask) and m.kind == "answer" and m.what == "choice" and m.nth == 2
+    assert st.question == "choice"
     err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:6"]})        # once asked, the turn writes nothing more
     assert err and res == M.ASSISTANT_SAID["after_asking"]
+
+
+def test_the_owner_answers_the_models_choice(db, cfg, tmp_path):
+    """End to end: the model asks "Which one, A or B?"; the owner's typed "the second" (the fast path, Task 7) brings THAT task
+    into focus with how `choice`, says its line and clears the question; a close said next is asked; "no" leaves it."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    seen_by_model(s, 5, 6)
+    assert call(ctx, "assistant_focus", {"refs": ["t:6", "t:5"]})[1]["status"] == "asking"
+    q = json.loads(s.row()["question_json"])
+    end_claude(s)
+    out = s.say("the second", showing=q["seq"])
+    cur = s.cur()
+    assert cur["task_id"] == 5 and cur["how"] == "choice" and cur["kind"] == "one"
+    assert out.reply and NAMES[5] in out.reply[0] and s.row()["question_json"] is None
+    out = s.say("done")
+    assert out.question is not None and out.turn["how"] == "asked" and s.entries() == []      # a close on a choice always asks
+    out = s.say("no", showing=out.question["seq"])
+    assert out.reply == [A.SAID["left_as_is"]] and s.entries() == []
+
+
+def test_the_same_ref_twice_is_refused_before_any_question(db, cfg, tmp_path):
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    seen_by_model(s, 6)
+    before = state(s)
+    err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:6", "t:6"]})
+    assert err and res == M.ASSISTANT_SAID["focus_count"] and state(s) == before
+
 
 
 # --- W10: a view carries a name and words, never ids --------------------------------------------------------------------
@@ -366,6 +396,13 @@ def test_assist_decisions_and_moves(db, cfg, tmp_path):
     keys = [x["key"] for x in s.read(lambda c: walk.snapshot(c, cfg, D, cur["walk_id"]))["items"]]
     err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": "t:9999"})
     assert err and res == M.ASSISTANT_SAID["not_on_list"]
+    before = state(s)
+    err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": keys[1]})       # a place of the list never handed to the model (F2)
+    assert err and res == M.ASSISTANT_SAID["not_seen"] and state(s) == before
+    err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": cur["key"]})    # the focus itself: nothing moves, and it says so (F4)
+    assert not err and res == {"moved": False, "status": "already", "ref": cur["key"], "say": M.ASSISTANT_SAID["already_focus"]}
+    assert state(s) == before and s.cur()["token"] == cur["token"]
+    seen_by_model(s, *[int(k[2:]) for k in keys])
     err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": keys[1]})
     assert not err and res["moved"] and res["ref"] == keys[1] and s.cur()["key"] == keys[1]
     err, res, _ = call(ctx, "focus_decide", {"ref": keys[1], "decision": "pin"})   # moved this turn: the token is not the turn's
@@ -406,7 +443,7 @@ def test_assist_mode_extras_edits_and_reads(db, cfg, tmp_path):
         assert err and res == M.ASSISTANT_SAID["no_extras"]
     long_name = "N" * 81
     for changes, said in (({"name": long_name}, RM.SAID["name_long"]), ({"context": "c" * 2001}, RM.SAID["text_long"]),
-                          ({"counterpart": "mallory@example.com"}, RM.SAID["edit_fields"]), ({"why_now": "w" * 301}, RM.SAID["why_long"])):
+                          ({"counterpart": "mallory@example.com"}, RM.SAID["edit_fields_assist"]), ({"why_now": "w" * 301}, RM.SAID["why_long"])):
         err, res, text = call(ctx, "focus_edit", {"ref": cur["key"], "changes": changes})
         assert err and res == said and "NNNN" not in text and "mallory" not in text
     for name, args in (("assistant_status", {"list": True}), ("focus_more", {"ref": cur["key"]}), ("focus_more", {"ref": cur["key"], "what": "number"})):
@@ -768,3 +805,412 @@ def test_review_mode_guard_reads_the_front_as_drawn(tmp_path, cfg):
     ctx = M.aloud_context(connect(a.db), cfg, a.sid, db=a.db, run_dir=tmp_path / "run", nonce=NONCE)
     err, res, _ = call(ctx, "focus_edit", {"ref": "t:7", "changes": {"note": "The venue changed."}})
     assert not err and res["status"] == "staged", res
+
+
+# --- Task 8, fix round 1 ------------------------------------------------------------------------------------------------
+
+from test_assist_turn import _list_on, _changed_of  # noqa: E402
+
+OWN_EDITS = [  # (task, the model's changes, the tray key, another device's row under it or None)
+    (5, {"due": "friday"}, "5:due", {"task_id": 5, "op": "set", "fields": {"due": "2026-11-25"}}),
+    (4, {"hard": True}, "4:edit-hard", {"task_id": 4, "op": "set", "fields": {"hard": 1, "due": "2026-11-27"}}),
+    (2, {"hard": False}, "2:edit-hard", {"task_id": 2, "op": "set", "fields": {"hard": 1, "due": "2026-11-21"}}),
+    (4, {"project": "GEOG 582"}, "4:edit-project", {"task_id": 4, "op": "set", "fields": {"project": "BDA M.S."}}),
+    (4, {"note": "Call the office first."}, None, None),
+    (5, {"remind_at": "2026-11-20T09:00"}, "5:r", None),
+    (4, {"name": "Draft the consent form again"}, "4:edit-name", {"task_id": 4, "op": "set", "fields": {"name": "Another name"}}),
+    (4, {"waiting_on": "Dana"}, "4:edit-who", {"task_id": 4, "op": "set", "fields": {"waiting_on": "Sam"}}),
+]
+
+
+@pytest.mark.parametrize("case", OWN_EDITS, ids=[next(iter(c[1])) + ("_on" if c[1].get("hard") else "") for c in OWN_EDITS])
+def test_the_models_edit_is_the_walks_own_doing(db, cfg, tmp_path, case):
+    """Fix round 1, 1(b): an edit the MODEL stages in Assist mode is noted in the walk's own record (`walk.note_own`):
+    `changed` stays False while staged, after an Apply and after its Undo; a row another device later writes under the
+    same key reads changed."""
+    tid, changes, tkey, other = case
+    s = Sess(db, cfg)
+    lst, key = _list_on(s, db, tid)
+    claude(s)
+    ctx = ctx_of(s, tmp_path)
+    err, res, _ = call(ctx, "focus_edit", {"ref": key, "changes": changes})
+    assert not err and res["status"] == "staged", res
+    assert all(m["origin"] == "assistant" for k, e, m in s.entries())
+    assert _changed_of(db, cfg, lst, key) is False
+    end_claude(s)
+    out = s.say("apply")
+    out = s.say("yes", showing=out.question["seq"])
+    assert out.applied is not None
+    assert _changed_of(db, cfg, lst, key) is False
+    c = connect(db)
+    batches.undo(c, out.applied["batch_id"])
+    c.commit()
+    c.close()
+    assert _changed_of(db, cfg, lst, key) is False
+    if other is not None:
+        claude(s)
+        assert not call(ctx, "focus_edit", {"ref": key, "changes": changes})[0]
+        assert _changed_of(db, cfg, lst, key) is False
+        c = connect(db)
+        begin_write(c)
+        tray.write(c, [{"put": tkey, "entry": other}], "page")
+        c.commit()
+        c.close()
+        assert _changed_of(db, cfg, lst, key) is True
+
+
+def test_review_mode_edits_note_nothing_in_any_walk(tmp_path, cfg, monkeypatch):
+    from test_aloud_turns import _risky_world
+    a = _risky_world(tmp_path, cfg)
+    called = []
+    monkeypatch.setattr(walk, "note_own", lambda *x, **k: called.append(x))
+    a.read_out("t:6")
+    seq, presses, front = a.open()
+    w = a.conn()
+    begin_write(w)
+    S.open_claude(w, a.sid, seq, presses, front)
+    w.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ?", (NONCE, a.sid))
+    w.commit()
+    w.close()
+    ctx = M.aloud_context(connect(a.db), cfg, a.sid, db=a.db, run_dir=tmp_path / "run", nonce=NONCE)
+    err, res, _ = call(ctx, "focus_edit", {"ref": front, "changes": {"due": "friday", "note": "n", "name": "Book the lab now"}})
+    assert not err and res["status"] == "staged" and called == []
+    c = a.conn()
+    assert [r[0] for r in c.execute("SELECT own_json FROM walks WHERE kind = 'review'")] == [None]
+    c.close()
+
+
+REVIEW_EDIT_1C72B59 = {   # what Review mode's focus_edit answered at 1c72b59, run there (fix round 1, F8 and Ruling 19)
+    "gone": "focus_edit failed: Gone: Task-1 is not open",
+    "stale": "focus_edit failed: Stale: the tray changed",
+    "waiting_on": "A change names name, context, why now, project, effort, hard, due, note or remind at.",
+}
+
+
+@pytest.mark.parametrize("case", sorted(REVIEW_EDIT_1C72B59))
+def test_review_mode_edit_answers_as_at_1c72b59(tmp_path, cfg, monkeypatch, case):
+    from test_aloud_turns import Aloud, world as review_world
+    from factotum import review_decide, review_pass as P
+    from factotum.db import init_db
+    p = tmp_path / "a.db"
+    c = connect(p)
+    init_db(c)
+    review_world(c)
+    c.close()
+    a = Aloud(p, cfg)
+    seq, presses, front = a.open()
+    w = a.conn()
+    begin_write(w)
+    S.open_claude(w, a.sid, seq, presses, front)
+    w.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ?", (NONCE, a.sid))
+    w.commit()
+    w.close()
+    ctx = M.aloud_context(connect(p), cfg, a.sid, db=str(p), run_dir=tmp_path / "run", nonce=NONCE)
+    if case == "gone":
+        c = connect(p)
+        c.execute("UPDATE tasks SET status = 'done' WHERE id = 1")
+        c.commit()
+        c.close()
+        changes = {"due": "friday"}
+    elif case == "stale":
+        monkeypatch.setattr(P, "decide", lambda *x, **k: (_ for _ in ()).throw(review_decide.Stale("the tray changed")))
+        changes = {"due": "friday", "note": "x"}
+    else:
+        changes = {"waiting_on": "Dana"}
+    err, res, text = call(ctx, "focus_edit", {"ref": front, "changes": changes})
+    assert err and text == REVIEW_EDIT_1C72B59[case]
+    assert a.entries() == []
+
+
+@pytest.mark.parametrize("value, said", [
+    ("dana@example.com", RM.SAID["who_address"]), ("Dana at https://example.com", RM.SAID["who_address"]),
+    ("dana @ home", RM.SAID["who_address"]), ("x" * (RM.WHO_MAX + 1), RM.SAID["who_long"]),
+    ("Dana\nand Sam", RM.SAID["one_line"].format(field="waiting on")), (5, RM.SAID["edit_refused"].format(why=RM.SAID["why_text"].format(field="waiting on"))),
+])
+def test_waiting_on_is_a_name_never_an_address(db, cfg, tmp_path, value, said):
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    cur = s.cur()
+    err, res, text = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": value, "note": "n"}})
+    assert err and res == said and s.entries() == []
+    assert str(value)[:12] not in text or str(value)[:12] in said
+
+
+def test_waiting_on_writes_the_pages_who_row(db, cfg, tmp_path):
+    from factotum.db import get_task
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    cur = s.cur()
+    tid = cur["task_id"]
+    c = s.c()
+    c.execute("UPDATE tasks SET counterpart = 'Lee' WHERE id = ?", (tid,))       # "is for" Lee: the page empties it on "waiting on"
+    c.commit()
+    c.close()
+    err, res, text = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": "  Dana Smith "}})
+    assert not err and res["said"] == "Staged: who it waits on set." and "Dana" not in text
+    rows = {k: (e, m["origin"]) for k, e, m in s.entries()}
+    assert rows == {f"{tid}:edit-who": ({"task_id": tid, "op": "set", "fields": {"waiting_on": "Dana Smith", "counterpart": None},
+                                          "label": "waiting on Dana Smith"}, "assistant")}
+    err, res, _ = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": ""}})     # empty: no longer waiting
+    assert not err and res["said"] == "Staged: no longer waiting."
+    rows = {k: e for k, e, m in s.entries()}
+    assert rows[f"{tid}:edit-who"]["fields"] == {"waiting_on": None, "counterpart": None}
+    c = s.c()
+    c.execute("UPDATE tasks SET counterpart = NULL WHERE id = ?", (tid,))
+    c.commit()
+    c.close()
+    err, res, _ = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": None}})   # as the task is: the key goes
+    assert not err and f"{tid}:edit-who" not in {k for k, e, m in s.entries()}
+    assert get_task(connect(db), tid)["waiting_on"] is None
+
+
+def test_a_list_of_forty_hands_twenty_and_no_more(db, cfg, tmp_path):
+    """F2: a view of forty hands twenty refs; walk_move to and focus_more on a place never handed are refused, nothing moved."""
+    from stage4_helpers import mk
+    c = connect(db)
+    for i in range(20, 60):
+        mk(c, i, name=f"Overdue thing number {i}", hard=1, due="2026-11-10")
+    c.close()
+    s = Sess(db, cfg)
+    claude(s)
+    ctx = ctx_of(s, tmp_path)
+    err, res, _ = call(ctx, "assistant_view", {"view": "overdue"})
+    assert not err and len(res["refs"]) == 20
+    handed = {r["ref"] for r in res["refs"]}
+    s.heard_now()
+    end_claude(s)
+    claude(s)
+    lw = s.row()["list_walk_id"]
+    keys = s.read(lambda c: [r[0] for r in c.execute("SELECT key FROM walk_items WHERE walk_id = ? ORDER BY pos, key", (lw,))])
+    unhanded = [k for k in keys if k not in handed]
+    assert len(keys) >= 40 and unhanded
+    before, n_seen = state(s), seen(s)
+    for name, args in (("walk_move", {"move": "to", "ref": unhanded[-1]}), ("focus_more", {"ref": unhanded[0]})):
+        err, res, text = call(ctx, name, args)
+        assert err and res == M.ASSISTANT_SAID["not_seen"], name
+    assert state(s) == before and seen(s) == n_seen
+    other = next(k for k in keys if k in handed and k != s.cur()["key"])
+    assert not call(ctx, "focus_more", {"ref": other})[0]
+    err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": other})
+    assert not err and res["moved"] and s.cur()["key"] == other
+
+
+def test_a_task_looked_up_by_number_is_seen_by_design(db, cfg, tmp_path):
+    """Ruling 18 (F1), pinned as intended: "seen" is every id a tool RETURNED, also one the model asked for by its number."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    assert 6 not in seen(s)
+    assert not call(ctx, "task_get", {"task_id": 6})[0]
+    assert seen(s)[6] == "tool:task_get"
+    err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:6"]})
+    assert not err and res["status"] == "focused" and s.cur()["how"] == "model"
+    s.heard_now()
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "pin"})        # not in the turn it focused
+    assert err and s.entries() == []
+    end_claude(s)
+    claude(s)
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})       # next turn: a close on it is asked
+    assert not err and res["status"] == "asking" and s.entries() == []
+    assert "looked up by its number" in M.ALOUD_DESC["assistant_focus"]
+
+
+def test_the_models_view_in_review_mode_switches_to_assist(db, cfg, tmp_path):
+    """Ruling 20 (F6): with assist_ok the model's view leaves Review for Assist, as the fast path's view asks do; a Review-only
+    session refuses it (test_a_review_only_session_refuses_lists_and_focus)."""
+    s = Sess(db, cfg, mode="review")
+    claude(s)
+    ctx = ctx_of(s, tmp_path)
+    assert s.row()["mode"] == "review" and s.row()["assist_ok"] == 1
+    err, res, _ = call(ctx, "assistant_view", {"view": "overdue"})
+    assert not err and res["status"] == "listed" and s.row()["mode"] == "assist" and s.cur()["kind"] == "list"
+
+
+def test_the_long_result_filter_reads_task_references_only(db, cfg, tmp_path, monkeypatch):
+    """F3: past the cut, an id is kept only where the text holds it as a task: a date, a time, an amount or a phone number
+    holding its digits hands nothing."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    end_claude(s)
+    claude(s)
+    filler = "2026-11-19 at 11:30, $19.11, call 619 555 0111, ext 11 " * 6
+    big = {"tasks": [{"id": i, "name": filler} for i in range(300, 420)] + [{"id": 11, "name": "late"}, {"id": 19, "name": "later"}]}
+    monkeypatch.setitem(next(t for t in M.TOOLS if t["name"] == "tasks_query"), "fn", lambda ctx, args: big)
+    r = M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tasks_query", "arguments": {}}})["result"]
+    text = r["content"][0]["text"]
+    assert text.endswith("ask for less]") and '"id": 11' not in text and "11" in text and "19" in text
+    got = set(seen(s))
+    assert 11 not in got and 19 not in got and 619 not in got and 300 in got
+    assert all(i in range(300, 420) or i in {1, 2, 3} for i in got) and max(got) < 419
+    assert M._held(12, 'x "rel": "waits on 12, 13"') and M._held(13, '"rel": "waits on 12, 13"') and M._held(7, '{"ref": "t:7"}')
+    assert not M._held(12, '"name": "Plan for \\"id\\": 12"') and not M._held(12, '"due": "2026-12-12"')
+
+
+def test_a_failed_record_after_a_write_says_it_was_done(db, cfg, tmp_path, monkeypatch):
+    """F5: when a write landed (a row staged, a list made), a failed record says so and asks the model not to repeat it."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    cur = s.cur()
+    monkeypatch.setattr(F, "seen", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    err, res, text = call(ctx, "focus_decide", {"ref": cur["key"], "decision": "pin"})
+    assert err and res == M.ASSISTANT_SAID["done_unrecorded"] and [k for k, e, m in s.entries()] == [f"{cur['task_id']}:top"]
+    err, res, _ = call(ctx, "focus_decide", {"ref": cur["key"], "decision": "keep"})     # wrote nothing: the plain words
+    assert err and res == M.ASSISTANT_SAID["not_recorded"]
+    err, res, _ = call(ctx, "assistant_view", {"view": "due", "words": {"window": "this week"}})
+    assert err and res == M.ASSISTANT_SAID["done_unrecorded"]
+    err, res, _ = call(ctx, "tasks_query", {})
+    assert err and res == M.ASSISTANT_SAID["not_recorded"]
+
+
+def test_assist_paths_say_a_locked_database_and_a_value_error_in_their_own_words(db, cfg, tmp_path, monkeypatch):
+    """F11: the Assist paths answer as the review tools do (`guarded`): a locked database is `busy`; a ValueError that is not
+    a moved focus is `cant_here`, never `moved_on`."""
+    from factotum import views
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    cur = s.cur()
+    real = ctx.writer
+
+    def short():
+        w = real()
+        w.execute("PRAGMA busy_timeout = 50")
+        return w
+    ctx.writer = short
+    lock = s.c()
+    begin_write(lock)
+    for name, args in (("focus_decide", {"ref": cur["key"], "decision": "pin"}), ("assistant_view", {"view": "overdue"})):
+        err, res, _ = call(ctx, name, args)
+        assert err and res == RM.SAID["busy"], (name, res)
+    lock.rollback()
+    lock.close()
+    ctx.writer = real
+    monkeypatch.setattr(views, "resolve", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    err, res, text = call(ctx, "assistant_view", {"view": "overdue"})
+    assert err and res == M.ASSISTANT_SAID["cant_here"] and "boom" not in text
+    assert s.entries() == []
+
+
+# the reviewer's five surviving mutants (r4, r7, r9, r10, r18): one test each
+
+def test_r4_a_task_from_others_is_others_text(db, cfg, tmp_path):
+    c = connect(db)
+    c.execute("UPDATE tasks SET source = 'Plaud' WHERE id = 6")
+    c.execute("UPDATE tasks SET source = 'Manual' WHERE id != 6")
+    c.commit()
+    c.close()
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    n0 = len(reads(s))
+    call(ctx, "task_get", {"task_id": 5})                        # Manual, no evidence: not others'
+    assert len(reads(s)) == n0
+    call(ctx, "task_get", {"task_id": 6})                        # from a recording: others'
+    rec = reads(s)
+    assert len(rec) == n0 + 1 and rec[-1]["kind"] == "task"
+
+
+def test_r7_one_view_is_held_inside_the_write(db, cfg, tmp_path, monkeypatch):
+    from factotum import views
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    real = views.run
+
+    def racing(*a, **k):                                         # another call of this turn made its view meanwhile
+        c = s.c()
+        c.execute("UPDATE aloud_sessions SET claude_viewed = claude_seq WHERE id = ?", (s.sid,))
+        c.commit()
+        c.close()
+        return real(*a, **k)
+    monkeypatch.setattr(views, "run", racing)
+    before = state(s)[1]
+    err, res, _ = call(ctx, "assistant_view", {"view": "overdue"})
+    assert err and res == M.ASSISTANT_SAID["one_view"] and state(s)[1] == before
+
+
+def test_r9_a_turn_opened_without_its_focus_writes_nothing(db, cfg, tmp_path):
+    """Ruling 8: an Assist turn opened with no `focus=` while a walk exists: every write refused, nothing changed."""
+    s = Sess(db, cfg)
+    s.say("what's overdue")
+    cur = s.cur()
+    seq, presses, front = s.open("typed")
+    c = s.c()
+    begin_write(c)
+    S.open_claude(c, s.sid, seq, presses, cur["key"])
+    c.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ?", (NONCE, s.sid))
+    c.commit()
+    c.close()
+    ctx = ctx_of(s, tmp_path)
+    seen_by_model(s, 6)
+    before = state(s)
+    for name, args in (("focus_decide", {"ref": cur["key"], "decision": "done"}), ("focus_edit", {"ref": cur["key"], "changes": {"note": "n"}}),
+                       ("focus_undo", {"ref": cur["key"]}), ("walk_move", {"move": "to", "ref": cur["key"]}),
+                       ("assistant_view", {"view": "overdue"}), ("assistant_focus", {"refs": ["t:6"]})):
+        err, res, _ = call(ctx, name, args)
+        assert err or res.get("moved") is False, (name, res)
+    assert state(s) == before
+
+
+def test_r10_a_no_focus_turn_stops_after_its_choice(db, cfg, tmp_path):
+    s = Sess(db, cfg)
+    claude(s)                                                    # Assist, nothing in focus, no walk
+    ctx = ctx_of(s, tmp_path)
+    seen_by_model(s, 5, 6)
+    err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:5", "t:6"]})
+    assert not err and res["status"] == "asking"
+    for name, args in (("assistant_view", {"view": "overdue"}), ("assistant_focus", {"refs": ["t:6"]})):
+        err, res, _ = call(ctx, name, args)
+        assert err and res == M.ASSISTANT_SAID["after_asking"], (name, res)
+    assert s.cur() is None
+
+
+def test_r18_a_review_answer_with_others_words_is_recorded(tmp_path, cfg):
+    from test_aloud_turns import _risky_world
+    a = _risky_world(tmp_path, cfg)
+    c = a.conn()
+    c.execute("UPDATE tasks SET source = 'Manual'")
+    c.execute("UPDATE aloud_sessions SET claude_nonce = ? WHERE id = ?", (NONCE, a.sid))
+    c.commit()
+    c.close()
+    seq, presses, front = a.open()
+    w = a.conn()
+    begin_write(w)
+    S.open_claude(w, a.sid, seq, presses, front)
+    w.commit()
+    w.close()
+    ctx = M.aloud_context(connect(a.db), cfg, a.sid, db=a.db, run_dir=tmp_path / "run", nonce=NONCE)
+    err, res, _ = call(ctx, "assistant_status", {"list": True})
+    assert not err and "data" in res
+    assert S.read_record(connect(a.db), a.sid), "a review answer marked data left no assistant_read row"
+
+
+def test_a_take_back_by_the_model_leaves_the_walks_record(db, cfg, tmp_path):
+    """1(b): a field the model sets back to the task's own value takes its key out of the tray AND out of the walk's record."""
+    s = Sess(db, cfg)
+    lst, key = _list_on(s, db, 4)
+    claude(s)
+    ctx = ctx_of(s, tmp_path)
+    assert not call(ctx, "focus_edit", {"ref": key, "changes": {"project": "GEOG 582", "waiting_on": "Dana"}})[0]
+    own = json.loads(s.read(lambda c: c.execute("SELECT own_json FROM walks WHERE id = ?", (lst,)).fetchone()[0]))
+    assert {"4:edit-project", "4:edit-who"} <= set(own[key]["rows"])
+    task = s.read(lambda c: dict(c.execute("SELECT project, waiting_on FROM tasks WHERE id = 4").fetchone()))
+    err, res, _ = call(ctx, "focus_edit", {"ref": key, "changes": {"project": task["project"], "waiting_on": task["waiting_on"]}})
+    assert not err and "left as it was" in res["said"]
+    own = json.loads(s.read(lambda c: c.execute("SELECT own_json FROM walks WHERE id = ?", (lst,)).fetchone()[0]))
+    assert own[key]["rows"] == {} and s.entries() == []
+
+
+def test_a_merged_or_gone_option_is_refused_in_the_models_words(db, cfg, tmp_path):
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    seen_by_model(s, 4, 5, 6)
+    c = s.c()
+    batches.apply(c, [{"op": "merge", "task_id": 5, "fields": {"into": 6}}], "ui", D)
+    c.close()
+    before = state(s)
+    err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:4", "t:5"]})
+    assert err and res == M.ASSISTANT_SAID["merged"] and state(s) == before
+    c = s.c()
+    c.execute("PRAGMA foreign_keys = OFF")
+    c.execute("DELETE FROM tasks WHERE id = 4")
+    c.commit()
+    c.close()
+    err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:4", "t:6"]})
+    assert err and res == M.ASSISTANT_SAID["gone"] and state(s) == before
