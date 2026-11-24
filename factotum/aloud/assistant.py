@@ -6,7 +6,7 @@ goes, as a sentence, to ONE `claude` process kept open for the session (`runner.
 the process started when the session starts (`warm`, stage 5: a start writes nothing to it and no `runs` row; not measured
 to be free: at most a fraction of a cent a session) or else at
 the session's first sentence, one JSON message per turn (the filled
-`prompts/aloud.md` at the head of a process's first), the model's text made into spoken sentences as it arrives, each through
+`prompts/assistant.md` at the head of a process's first), the model's text made into spoken sentences as it arrives, each through
 `clean_sentence` (the ONLY door from the model's words to the owner's ears and the bar) and each checked against the session
 row before its clip is asked for (a press, a newer or closed turn: the turn is `passed`, nothing more is said). At the end the
 SERVER says what this turn really staged (the tray's rows of origin `assistant` written after it began), then a question a tool
@@ -22,7 +22,21 @@ contradicted. The stage-3 guard drops any write once the owner has moved on.
 
 Nothing here touches the API's shared connection or `commit_lock`: every read and write is on a connection of its own
 (`db.connect`), every write starts with `db.begin_write`, rolls back on any exception and is closed in `finally`. Intervals
-are measured on the monotonic clock (this machine's wall clock steps 12.8 s)."""
+are measured on the monotonic clock (this machine's wall clock steps 12.8 s).
+
+The assistant, stage 2 (Task 9): the same process is the assistant on every tab, with ONE prompt for both modes
+(`prompts/assistant.md`, which keeps every line of Review aloud's). A turn reads its session's mode when it begins. REVIEW
+MODE is everything above, unchanged, the message gaining four keys (`mode`, `list`, `walk`, `card`) and the exchange written
+in the session's thread too. ASSIST MODE: the turn's front is the focus KEY of the token the line was said under (the tray
+checks read it; there is no item question); the message carries `focus`, `list` and `walk` instead of `item` and `state`,
+and the ids it hands the model are recorded as seen (`focus.seen`, how `message`) in a short write of their own before the
+line is written; the moment `assistant_view` answers `listed` (or `none`) the SERVER says the view's first page (or its
+"Nothing …" sentence), tagged with the walk's token, and nothing the model writes after it is spoken (the strip and the
+thread only); of the model's sentences before it at most one is spoken (the rest are held until a tool that is not a
+view, or the turn's end); a model sentence that names a task of the turn's refs (`names_task`) is dropped; after
+`assistant_focus` the server says the task's line at the turn's end, or the choice question the tool stored; the
+exchange goes in the session's thread only. Where the model cannot run, Assist mode says the twins `no_claude_assist` /
+`spent_assist`, which name no Review option."""
 from __future__ import annotations
 
 import collections
@@ -39,12 +53,12 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .. import config as C, chat, dates, prompts, review_mcp, review_pass, spoken, tray
+from .. import config as C, chat, dates, definitions, prompts, review_mcp, review_pass, spoken, tray, views, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
-from ..mcp_server import ASSISTANT_TOOLS
-from . import clips as clipmod, session, turns
+from ..mcp_server import ASSISTANT_TOOLS, REF_RE, VIEW_NAME_MAX, VIEW_REFS
+from . import clips as clipmod, convo, focus as focusmod, session, turns
 
 KIND, LOG_KIND = "aloud_turn", "aloud-turn"
 MAX_SPOKEN, SPOKEN_CHARS, SHOWN_CAP = 3, 450, 4000   # sentences and characters of the model's words said aloud; the rest only on the card
@@ -56,10 +70,13 @@ MISSING_S = 300               # nor after a start that found no `claude` program
 SPEAKER_JOIN_S = 10           # for the sentence thread to finish what the turn left it
 REPLIES_KEPT = 4              # the newest Replies kept per session; an older seq answers as unknown
 CARD_TITLE = 60
-PROMPT = C.ROOT / "prompts" / "aloud.md"
+PROMPT = C.ROOT / "prompts" / "assistant.md"      # one prompt for both modes (the assistant, stage 2; Planner's call 23)
 LOOKING = "Looking…"
 SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or tap.",
         "spent": "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap.",
+        # Assist mode's twins (design §5.6): the same why without Review's options; the ladder then says what can be said here
+        "no_claude_assist": "I can't reach Claude right now.",
+        "spent_assist": "Review aloud has used what it may spend on sentences this session.",
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing new was staged.",
@@ -267,6 +284,48 @@ class _Splitter:
         return out
 
 
+# --- a model sentence that names a task the server says (Assist mode, design §5.6) -----------------------------------
+
+_WORD = re.compile(r"\w+")
+NAME_MIN_WORDS = 2              # a form of a name shorter than this never drops a sentence ("Email", "Call": ordinary words)
+NAME_FIRST_WORDS = 5            # the second form of a name: its first five words
+
+
+def _words(text) -> tuple[str, ...]:
+    """`text` as `names_task` compares it: through `spoken.flat` (a `Task-N`, an address, a date, markdown taken out as the
+    ear gets them), case folded, its runs of word characters (any script, digits included) in order."""
+    s = spoken.flat(text, sentences=40, words=400) if text else ""
+    return tuple(_WORD.findall(s.casefold()))
+
+
+def _name_forms(name) -> list[tuple[str, ...]]:
+    """The forms of a task's name a sentence must hold to name it: its short name (`spoken.short`) and its first five
+    words, each as `_words` gives it; a form of fewer than NAME_MIN_WORDS words, or of small words only (`spoken.SMALL`),
+    is no form (it would silence ordinary speech: "Email", "To the")."""
+    raw = str(name or "")
+    out: list[tuple[str, ...]] = []
+    for form in (spoken.short(raw), " ".join(raw.split()[:NAME_FIRST_WORDS])):
+        ws = _words(form)
+        if len(ws) >= NAME_MIN_WORDS and any(w not in spoken.SMALL for w in ws) and ws not in out:
+            out.append(ws)
+    return out
+
+
+def names_task(sentence: str, refs: list[dict]) -> bool:
+    """The sentence names one of `refs` ({ref, name}): after `spoken.flat` and case folding, it holds, as whole words in
+    order and one after another, the task's short name (`spoken.short`) or the first five words of its name (design §5.6).
+    A name of one word, or of small words only, names nothing (`_name_forms`). Pure; no pattern is built from task text."""
+    words = _words(sentence)
+    if not words:
+        return False
+    for r in refs or ():
+        for form in _name_forms(r.get("name") if isinstance(r, dict) else None):
+            n = len(form)
+            if any(words[i:i + n] == form for i in range(len(words) - n + 1)):
+                return True
+    return False
+
+
 # --- the message ---------------------------------------------------------------------------------------------------
 
 def _state(front) -> str:
@@ -281,13 +340,40 @@ def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, w
     """One turn's message, one JSON value on one line: what he said, where the review stands, the item in front as the review
     tools give it, the pending Python question, what was last said to him on this front, what he answered since Claude's last
     turn (fixed words only), how many times he tapped since then, the day and time, and `data` when anything in it is others'
-    words. Never a sentence the page wrote. Reads only."""
+    words. Never a sentence the page wrote. Reads only.
+
+    The assistant, stage 2 (design §14.2): `mode` from the session row. REVIEW MODE: the keys above, unchanged, then `mode`
+    "review", `list` (the working list, `_list_out`, or null: always null in a session started for Review only, whose
+    walks are never read), `walk` null and `card` null. ASSIST MODE: `said`, `by`, `mode` "assist", `focus` (`_focus_out`:
+    {ref, kind, line, heard, how} of the turn's own focus token, or null), `list`, `walk` (`_walk_out`: {kind, position, of,
+    stepping}), `question`, `card` null, `just_said` (on the focus key), `since`, `taps`, `today`; no `item`, no `state`.
+    `data` also when a list or a focus line is in it: task names may have been written from others' text (design §5.9).
+    Never a token, a nonce or a question's arguments."""
+    s = _session_row(conn, session_id)
+    if s is not None and s["mode"] == "assist":
+        return prompts.json_breaks(json.dumps(_assist_message(conn, cfg, today, s, session_id=session_id, seq=seq, front=front,
+                                                              words=words, by=by), ensure_ascii=False))
     key = turns._item_key(front)
     item = None
     if key:
         e = review_pass.entry(conn, cfg, today, key)
         v = review_pass.view(conn, cfg, today)
         item = review_mcp.item_out(e, v, today) if e and v else None
+    ask, just, since, taps = _asked_and_since(conn, today, session_id, seq, front)
+    msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "state": _state(front), "item": item, "question": ask, "just_said": just,
+           "since": since, "taps": taps, "today": _today_out(cfg, today)}
+    if _item_others(item) or (just and just["others"]) or ask:      # a question may name a card, from a stranger's mail
+        msg["data"] = review_mcp.DATA
+    lst = _list_out(conn, cfg, today, s)
+    msg.update(mode="review", list=lst, walk=None, card=None)
+    if lst is not None:
+        msg["data"] = review_mcp.DATA
+    return prompts.json_breaks(json.dumps(msg, ensure_ascii=False))
+
+
+def _asked_and_since(conn, today: date, session_id: int, seq: int, front) -> tuple:
+    """(the pending Python question's words, what was last said to him on `front`, his fixed answers since Claude's last
+    turn, his taps since then), as the message carries them. Reads only."""
     q = session.question(conn, session_id)
     ask = review_mcp.speakable(q.get("ask"), today=today) if q and q.get("ask") else None
     just = None
@@ -303,12 +389,128 @@ def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, w
         (session_id, last[0] if last else 0, seq)).fetchall() if isinstance(r[1], str) and re.fullmatch(r"[a-z_:]{1,30}", r[1])][-10:]
     now_p = conn.execute("SELECT presses FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
     taps = max(0, int(now_p[0] or 0) - int(last[1] or 0)) if last is not None and now_p is not None and now_p[0] is not None else 0
-    msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "state": _state(front), "item": item, "question": ask, "just_said": just,
-           "since": since, "taps": taps,
-           "today": {"date": today.isoformat(), "said": review_mcp.day_said(today, today), "time": review_mcp._local_now(cfg).strftime("%H:%M")}}
-    if _item_others(item) or (just and just["others"]) or ask:      # a question may name a card, from a stranger's mail
+    return ask, just, since, taps
+
+
+def _today_out(cfg: dict, today: date) -> dict:
+    return {"date": today.isoformat(), "said": review_mcp.day_said(today, today), "time": review_mcp._local_now(cfg).strftime("%H:%M")}
+
+
+_SESSION_COLS = ("mode", "assist_ok", "walks_open", "walk_id", "list_walk_id", "focus_heard", "focus_how", "claude_seq", "claude_focus")
+
+
+def _session_row(conn, session_id) -> dict | None:
+    """The session row's columns a turn of the assistant reads (its mode, its walks, the open Claude turn's focus), or None."""
+    r = conn.execute(f"SELECT {', '.join(_SESSION_COLS)} FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    return dict(zip(_SESSION_COLS, r)) if r is not None else None
+
+
+def mode_of(conn, session_id) -> str:
+    """The session's mode now: "assist" or "review" (a missing session is Review's). Reads only."""
+    s = _session_row(conn, session_id)
+    return "assist" if s is not None and s["mode"] == "assist" else "review"
+
+
+def _turn_token(s: dict | None, seq: int) -> str | None:
+    """The focus token the open Claude turn `seq` was handed off with (`claude_focus`, written by `assist.hand_off` from the
+    token the line was said under), or None: never `focus.current`."""
+    if s is None or s.get("claude_seq") != seq or not isinstance(s.get("claude_focus"), str) or not s["claude_focus"]:
+        return None
+    return s["claude_focus"]
+
+
+def _snapshot(conn, cfg, today, walk_id) -> dict | None:
+    if type(walk_id) is not int:
+        return None
+    try:
+        return walk.snapshot(conn, cfg, today, walk_id)
+    except (walk.NoWalk, ValueError):
+        return None
+
+
+def _list_out(conn, cfg: dict, today: date, s: dict | None) -> dict | None:
+    """The working list (the one whose places he heard) as the message carries it: {view, understood, refs: [{ref, name}]
+    (at most VIEW_REFS, names cut as `assistant_view` cuts them), read (how many of its rows were said to him), position
+    (the place of its cursor, or null)}; None with no working list, and without reading any walk when the session owns none
+    (a session started for Review only never calls a walk function: the plan's "No public walk function on Review's path")."""
+    if s is None or not s.get("walks_open") or s.get("list_walk_id") is None:
+        return None
+    snap = _snapshot(conn, cfg, today, s["list_walk_id"])
+    if snap is None or snap["kind"] != "list":
+        return None
+    view = snap.get("view") if isinstance(snap.get("view"), dict) else {}
+    items = snap["items"][:VIEW_REFS]
+    names = _names_of(conn, [it["task_id"] for it in items])
+    cur = snap.get("cursor_key")
+    return {"view": view.get("view"), "understood": view.get("said") if isinstance(view.get("said"), dict) else {},
+            "refs": [{"ref": it["key"], "name": spoken.flat(names.get(it["task_id"]) or "", words=40)[:VIEW_NAME_MAX]} for it in items],
+            "read": snap["counts"].get("read", 0), "position": next((it["n"] for it in snap["items"] if it["key"] == cur), None)}
+
+
+def _names_of(conn, ids) -> dict[int, str]:
+    ks = [i for i in ids if type(i) is int]
+    if not ks:
+        return {}
+    return {r[0]: r[1] for r in conn.execute("SELECT id, name FROM tasks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ks),))}
+
+
+def _focus_key(front) -> str | None:
+    """The task key an Assist-mode turn's front names (`claude_front`: "t:<id>", or "none"), or None."""
+    return front if isinstance(front, str) and REF_RE.fullmatch(front) else None
+
+
+def _focus_out(conn, cfg: dict, today: date, s: dict, seq: int, front) -> tuple[dict | None, bool]:
+    """({ref, kind, line, heard, how} of the turn's focus, whether its line holds others' words), or (None, False) with
+    nothing in focus. `kind` the token's walk's (`list` or `one`), `line` the server's (`views.say_task`), `heard` whether
+    the token's line was heard (`focus_heard`), `how` how the focus came (`focus_how`)."""
+    key = _focus_key(front)
+    if key is None:
+        return None, False
+    tok = _turn_token(s, seq)
+    kind = None
+    if tok is not None:
+        r = conn.execute("SELECT kind FROM walks WHERE id = ?", (int(tok.split(".", 1)[0]),)).fetchone()
+        kind = r[0] if r is not None else None
+    line = views.say_task(conn, cfg, int(key[2:]), today=today)
+    return ({"ref": key, "kind": kind, "line": line["say"] or None, "heard": tok is not None and s.get("focus_heard") == tok,
+             "how": s.get("focus_how")}, bool(line["from_others"]))
+
+
+def _walk_out(conn, cfg: dict, today: date, s: dict, seq: int) -> dict | None:
+    """{kind, position, of, stepping} of the walk the turn's focus token names (else the session's current walk), or None."""
+    tok = _turn_token(s, seq)
+    wid = int(tok.split(".", 1)[0]) if tok is not None else s.get("walk_id")
+    if not s.get("walks_open"):
+        return None
+    snap = _snapshot(conn, cfg, today, wid)
+    if snap is None:
+        return None
+    cur = snap.get("cursor_key")
+    return {"kind": snap["kind"], "position": next((it["n"] for it in snap["items"] if it["key"] == cur), None),
+            "of": len(snap["items"]), "stepping": bool(snap.get("stepping"))}
+
+
+def _assist_message(conn, cfg: dict, today: date, s: dict, *, session_id: int, seq: int, front, words: str, by: str) -> dict:
+    key = _focus_key(front)
+    foc, foc_others = _focus_out(conn, cfg, today, s, seq, front)
+    lst = _list_out(conn, cfg, today, s)
+    ask, just, since, taps = _asked_and_since(conn, today, session_id, seq, key)
+    msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "mode": "assist", "focus": foc, "list": lst,
+           "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": None, "just_said": just, "since": since,
+           "taps": taps, "today": _today_out(cfg, today)}
+    if foc is not None or lst is not None or foc_others or (just and just["others"]) or ask:
         msg["data"] = review_mcp.DATA
-    return prompts.json_breaks(json.dumps(msg, ensure_ascii=False))
+    return msg
+
+
+def message_ids(text: str) -> list[int]:
+    """The task ids a message hands the model (its focus's ref and its list's refs), to be recorded as seen."""
+    try:
+        m = json.loads(text)
+    except ValueError:
+        return []
+    refs = [((m.get("focus") or {}).get("ref"))] + [r.get("ref") for r in ((m.get("list") or {}).get("refs") or []) if isinstance(r, dict)]
+    return list(dict.fromkeys(int(x[2:]) for x in refs if isinstance(x, str) and REF_RE.fullmatch(x)))
 
 
 def _item_others(item) -> bool:
@@ -317,7 +519,7 @@ def _item_others(item) -> bool:
 
 
 def head(cfg: dict | None = None) -> str:
-    """`prompts/aloud.md` filled in one pass with the server's words only."""
+    """`prompts/assistant.md` (`PROMPT`) filled in one pass with the server's words only."""
     return prompts.fill(PROMPT.read_text(encoding="utf-8"), {"data": review_mcp.DATA, "max": "three"}).strip()
 
 
@@ -373,9 +575,21 @@ class _Turn:
     """One sentence's turn: its Reply, the events the process's listener puts on `q` (the listener never blocks), the
     sentences said and kept, and what the tools did."""
 
-    def __init__(self, reply: Reply, *, session_id, seq, front, presses, words, by, today):
+    def __init__(self, reply: Reply, *, session_id, seq, front, presses, words, by, today, token=None):
         self.reply = reply
         self.sid, self.seq, self.front, self.presses, self.words, self.by, self.today = session_id, seq, front, presses, words, by, today
+        # the assistant, stage 2 (Task 9): what a turn of either mode keeps besides
+        self.token = token                  # the focus token the line was said under (Assist mode; else the row's claude_focus)
+        self.mode = "review"                # the session's mode when the turn began
+        self.cfg: dict | None = None
+        self.strip: list[str] = []          # every text of the turn for the strip, said or not, in order (Assist mode's `said`)
+        self.held: list[str] = []           # Assist mode: model sentences held until we know no view follows them
+        self.after_view = False             # assistant_view answered listed or none: the model's words after it are not said
+        self.view_said = False              # the view's page (or its "Nothing …") was said: never twice
+        self.focused: str | None = None     # assistant_focus brought this ref into focus: its line is said at the turn's end
+        self.focus_said = False
+        self.tags: dict[str, dict] = {}     # a server sentence's tag for the page (the focus token it says): text → tag
+        self.ref_names: dict[int, str] = {} # the tasks this turn handed the model (message, view, focus) by id: names_task's refs
         self.q: queue.Queue = queue.Queue()
         self.split = _Splitter()
         self.card: list[str] = []           # every cleaned sentence of the model's
@@ -531,14 +745,15 @@ class Assistant:
         """None when a sentence may go to Claude, else what to say instead: no_claude after a dead login (for SIGNED_OUT_S) or a
         start that found no program (for MISSING_S),
         spent when this session's turns have cost its budget. Whether sentences are on at all is the route's call. Reads only."""
+        twin = "_assist" if mode_of(conn, session_id) == "assist" else ""     # Assist mode: the why without Review's options
         at = self._signed_out_at
         if at is not None and time.monotonic() - at < SIGNED_OUT_S:
-            return SAID["no_claude"]
+            return SAID["no_claude" + twin]
         at = self._missing_at                                     # B4: no program found, remembered as a dead login is
         if at is not None and time.monotonic() - at < MISSING_S:
-            return SAID["no_claude"]
+            return SAID["no_claude" + twin]
         if self._spent(conn, session_id) >= self._budget(cfg) - 1e-9:
-            return SAID["spent"]
+            return SAID["spent" + twin]
         return None
 
     def running(self, session_id: int, seq: int) -> bool:
@@ -552,11 +767,15 @@ class Assistant:
         with self._lock:
             return (self._replies.get(session_id) or {}).get(seq)
 
-    def begin(self, *, session_id, seq, front, presses, words, by, today) -> Reply:
+    def begin(self, *, session_id, seq, front, presses, words, by, today, token: str | None = None) -> Reply:
         """The Claude turn `seq` (opened on the session row by `turns.hand_off`) on a thread of its own; answers its Reply at once.
-        A turn still running is marked passed; the new turn's thread waits for it up to BUSY_WAIT_S, then kills its process."""
+        A turn still running is marked passed; the new turn's thread waits for it up to BUSY_WAIT_S, then kills its process.
+        `token` (Assist mode): the focus token the line was said under; a turn whose token is not the one `assist.hand_off`
+        put on the row for this seq (`claude_focus`) starts nothing and says nothing (passed). None: the row's is taken.
+        Never `focus.current`."""
         r = Reply(seq)
-        t = _Turn(r, session_id=session_id, seq=seq, front=front, presses=presses, words=words, by=by, today=today)
+        t = _Turn(r, session_id=session_id, seq=seq, front=front, presses=presses, words=words, by=by, today=today,
+                  token=token if isinstance(token, str) and token else None)
         with self._lock:
             for other in [x for x in self._replies if x != session_id]:     # B5: another session's replies are never asked for again
                 del self._replies[other]
@@ -629,7 +848,7 @@ class Assistant:
                     old.close(wait_s=2)                          # another session's, or one that ended
                 today = date.today()
                 why = self.why_not(conn, cfg, session_id, today)
-                if why == SAID["spent"]:
+                if why in (SAID["spent"], SAID["spent_assist"]):
                     return "spent"
                 if why is not None or runner.unavailable_today(conn, today) is not None:
                     return "unavailable"
@@ -883,19 +1102,33 @@ class Assistant:
                 if not self._live(t):                            # dropped or passed while it waited: it starts and writes nothing
                     raise _Gone()
             cfg = self.cfg_fn()
+            t.cfg = cfg
             conn = connect(self.db)
             try:
+                srow = _session_row(conn, t.sid)
+                t.mode = "assist" if srow is not None and srow["mode"] == "assist" else "review"
+                if t.mode == "assist":
+                    row_tok = _turn_token(srow, t.seq)           # the token assist.hand_off put on the row for this turn
+                    if t.token is not None and row_tok != t.token:
+                        raise _Gone()                            # the line was said under another focus: it starts and says nothing
+                    t.token = row_tok
                 snap = tray.read(conn)
                 t.rev0, t.snap = int(snap["rev"]), {k_: (e_, m_) for k_, e_, m_ in snap["entries"]}
                 k, first, fail = self._process(t, cfg, t.sid, conn)
-                text = None
+                text, ids = None, []
                 if fail is None:
                     text = message(conn, cfg, t.today, session_id=t.sid, seq=t.seq, front=t.front, words=t.words, by=t.by)
                     t.item_others = _item_others(json.loads(text).get("item"))
+                    ids = message_ids(text)
+                    if ids:
+                        t.ref_names.update(_names_of(conn, ids))
+                        t.item_others = t.item_others or bool(json.loads(text).get("data"))
                     if first:
                         text = head(cfg) + "\n\n" + text
             finally:
                 conn.close()
+            if fail is None and ids:
+                self._seen(t.sid, ids)                           # in a short write of its own, before the line is written
             if fail is None:
                 speaker = threading.Thread(target=self._speak_loop, args=(t,), daemon=True, name="aloud-assistant-say")
                 speaker.start()
@@ -937,7 +1170,8 @@ class Assistant:
                 ev = t.q.get()
                 if ev is _END:
                     for s in t.split.flush():
-                        self._sentence(t, s, conn)
+                        self._model_sentence(t, s, conn)
+                    self._release(t, conn)                       # Assist mode: no view followed what was held
                     return
                 typ = ev.get("type") if isinstance(ev, dict) else None
                 try:
@@ -945,20 +1179,24 @@ class Assistant:
                         if t.reply.status is not None:
                             t.reply._set(status=None)
                         for s in t.split.feed(str(ev.get("text") or "")):
-                            self._sentence(t, s, conn)
+                            self._model_sentence(t, s, conn)
                     elif typ == "tool":
                         for s in t.split.flush():
-                            self._sentence(t, s, conn)
+                            self._model_sentence(t, s, conn)
                         name = str(ev.get("name") or "")
                         inp = ev.get("input") if isinstance(ev.get("input"), dict) else {}
                         call = {"name": name, "keys": sorted(str(x) for x in inp), "status": None}
+                        call["input"] = inp                      # a view's own words: its "Nothing …" is built from them
                         t.tools.append(call)
                         cid = ev.get("id")
                         if isinstance(cid, str) and cid and cid not in t.calls:
                             t.calls[cid] = call
                         t.reply._set(status=chat.FRIENDLY.get(name, LOOKING))
+                        if name != "assistant_view":
+                            self._release(t, conn)               # a lookup, not a view: what was held is said now
                     elif typ == "tool_result":
                         self._tool_result(t, ev)
+                        self._after_tool(t, ev, conn)
                     elif typ == "usage":
                         mid = ev.get("message")
                         if isinstance(mid, (str, int)) and len(t.usage) < 200:
@@ -1048,6 +1286,218 @@ class Assistant:
             if claim:                                            # said as it is; "Nothing new was staged." follows once at the end
                 t.dropped.add("undo_claim" if UNDO_CLAIM_RE.search(str(s)) else "claim")
 
+    # --- the assistant, stage 2: the model's sentences in Assist mode, the view said at once, the focus said at the end ---
+
+    def _model_sentence(self, t: _Turn, s: str, conn) -> None:
+        """One complete sentence of the model's. After a view (listed or none) it goes to the strip and the thread only
+        (`_quiet`), in either mode. Review mode: `_sentence`, as ever. Assist mode: dropped when it names a task this turn
+        handed the model (`names_task`, the turn's refs: the message's focus and list, a view's, a focus's: the server says
+        names, the model does not); else the first is said at once and the rest are held (`_release` says them at a tool
+        that is not a view, or at the turn's end; a view puts them on the strip only): at most one sentence before a view."""
+        if t.mode == "assist" and names_task(s, self._refs(t)):
+            return
+        if t.after_view:
+            self._quiet(t, s, conn)
+            return
+        if t.mode != "assist":
+            self._sentence(t, s, conn)
+            return
+        if t.held or t.n_spoken >= 1:
+            t.held.append(s)
+            return
+        self._sentence(t, s, conn)
+
+    def _release(self, t: _Turn, conn) -> None:
+        """Assist mode: what was held is said now (under `_sentence`'s checks), or, after a view, put on the strip only."""
+        held, t.held = t.held, []
+        for s in held:
+            if t.after_view:
+                self._quiet(t, s, conn)
+            else:
+                self._sentence(t, s, conn)
+
+    def _quiet(self, t: _Turn, s: str, conn) -> None:
+        """A model sentence kept for the strip and the thread, never said: through `clean_sentence` as a said one is (a
+        claim the tray does not back, a forbidden word, "applied": not kept); no correction follows (he did not hear it)."""
+        staged, held = self._tray_now(t, conn)
+        c = clean_sentence(s, t.today, staged=staged, exempt=t.status_says, held=held)
+        if c is None:
+            return
+        if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
+            t.card.append(c)
+        t.strip.append(c)
+        if t.item_others and not t.others:
+            t.others = True
+            t.reply._set(others=True)
+
+    def _refs(self, t: _Turn) -> list[dict]:
+        return [{"ref": f"t:{i}", "name": n} for i, n in t.ref_names.items()]
+
+    def _seen(self, session_id: int, ids: list[int]) -> None:
+        """The ids the message hands the model, recorded as seen (`focus.seen`, how `message`) in a short write of the turn's
+        own, before the line is written, so `assistant_focus` takes a ref the server itself showed (W4). A failure fails the
+        turn before the model is asked: it never holds an id the record does not."""
+        w = connect(self.db)
+        try:
+            begin_write(w)
+            focusmod.seen(w, int(session_id), ids, how="message")
+            w.commit()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                w.rollback()
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+
+    def _after_tool(self, t: _Turn, ev: dict, conn) -> None:
+        """After `_tool_result`, for the two tools of stage 2, read as the result of ITS call only (matched by id, A6):
+        `assistant_view` answering listed or none: the server says its page (or its "Nothing …") NOW and nothing the model
+        writes after it is said; refused, an error or asking: what was held goes on under the usual checks. `assistant_focus`
+        answering focused: its line is said at the turn's end; asking: the choice the tool stored is said at the end, and the
+        model's words after it go to the card only. The ids either handed the model join the turn's refs (`names_task`)."""
+        call = t.calls.get(ev.get("id")) if isinstance(ev.get("id"), str) else None
+        if call is None or call["name"] not in ("assistant_view", "assistant_focus"):
+            return
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            d = None
+        d = d if isinstance(d, dict) and not ev.get("is_error") else {}
+        status = d.get("status")
+        if call["name"] == "assistant_view":
+            if status in ("listed", "none"):
+                ids = [int(r["ref"][2:]) for r in d.get("refs") or [] if isinstance(r, dict) and isinstance(r.get("ref"), str)
+                       and REF_RE.fullmatch(r["ref"])]
+                t.ref_names.update(_names_of(conn, ids))
+                t.after_view = True
+                self._release(t, conn)
+                self._say_view(t, conn, call, status)
+            else:
+                if status == "asking":
+                    t.asking = True
+                self._release(t, conn)
+            return
+        if status == "focused" and isinstance(d.get("ref"), str) and REF_RE.fullmatch(d["ref"]):
+            t.focused = d["ref"]
+            t.ref_names.update(_names_of(conn, [int(d["ref"][2:])]))
+        elif status == "asking":
+            t.asking = True
+
+    def _say_view(self, t: _Turn, conn, call: dict, status: str) -> None:
+        """The view's first page (`views.say_page` over the list walk the tool just made, read on the turn's own connection:
+        the session's pending list, only when this turn made the turn's one view), tagged {list: {walk_id, keys_said,
+        next_start, token}} with that walk's token as it is now; or, for `none`, the view's "Nothing …" sentence built from
+        the call's own arguments as recorded (`views.resolve`, `views.run`, `spoken.view_words`, as `assist._view` builds
+        it). Said once, never on a turn that was dropped, passed or let go (`_live`, then `_say`'s own check)."""
+        if t.view_said:
+            return
+        t.view_said = True
+        with self._lock:
+            if not self._live(t):
+                return
+        cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+        try:
+            text, tag, others = None, None, False
+            if status == "listed":
+                r = conn.execute("SELECT walk_id, pending_walk_id, claude_seq, claude_viewed FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+                if r is None or r[2] != t.seq or r[3] != t.seq:
+                    return
+                wid = r[1] if r[1] is not None else r[0]
+                row = conn.execute("SELECT * FROM walks WHERE id = ?", (wid,)).fetchone() if wid is not None else None
+                if row is None or row["kind"] != "list" or row["ended_at"]:
+                    return
+                snap = walk.snapshot(conn, cfg, t.today, wid)
+                page = views.say_page(conn, cfg, snap, start=0, today=t.today)
+                text, others = page["say"], bool(page["from_others"])
+                tag = {"list": {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": focusmod.token(row)}}
+            else:
+                inp = call.get("input") if isinstance(call.get("input"), dict) else {}
+                name = inp.get("view")
+                words = inp.get("words") if isinstance(inp.get("words"), dict) else {}
+                words = {k: (v.strip() if isinstance(v, str) else v) for k, v in words.items()}
+                if name not in views.VIEWS:
+                    return
+                rv = views.resolve(conn, cfg, name, words, today=t.today)
+                if rv.problem:
+                    return
+                res = views.run(conn, cfg, name, rv.params, today=t.today, keep_rows=True)
+                if "loose" in rv.said:
+                    res["said"]["loose"] = rv.said["loose"]
+                if res["keys"]:
+                    return                                       # something came since the tool found nothing: no list was made
+                vw = spoken.view_words(res, res["rows"], t.today, res["names"], shape=views.VIEWS[name]["shape"],
+                                       tz=definitions.owner_zone(cfg))
+                text, others = vw["say"], bool(vw["from_others"])
+            if not text:
+                return
+            if others:
+                t.others = True
+                t.reply._set(others=True)
+            if self._say(t, text, conn, "server", tag=tag):
+                if sum(len(x) + 1 for x in t.card) + len(text) <= SHOWN_CAP:
+                    t.card.append(text)                          # the thread keeps it where it was said
+        except Exception as e:                                   # noqa: BLE001: the turn goes on; the list is on the screen
+            print(f"factotum: the assistant's view page: {type(e).__name__}: {e}", file=sys.stderr)
+
+    def _focus_line(self, t: _Turn, cfg, conn) -> str | None:
+        """The line of the task `assistant_focus` brought into focus, said once at the turn's end, tagged {focus: token} with
+        the focus token as it is then (read on the turn's own connection); None when the focus is not that task any more."""
+        if not t.focused or t.focus_said:
+            return None
+        t.focus_said = True
+        cur = focusmod.current(conn, cfg, t.today, t.sid)
+        if cur is None or cur["key"] != t.focused:
+            return None
+        line = views.say_task(conn, cfg, cur["task_id"], today=t.today)
+        if not line["say"]:
+            return None
+        if line["from_others"]:
+            t.others = True
+            t.reply._set(others=True)
+        t.tags[line["say"]] = {"focus": cur["token"]}
+        return line["say"]
+
+    def _assist_end(self, t: _Turn, cfg, conn, out: list, outcome: str) -> tuple[list[str], dict | None, bool]:
+        """`_server_sentences`' Assist-mode part, after the read-back and the corrections: the focus line (`_focus_line`),
+        the why of a turn that could not run in its twin's words, else a question a tool stored this turn (a choice, a
+        decision asked) while the focus is still what it was about; never an item's question (there is none)."""
+        line = self._focus_line(t, cfg, conn) if not t.reply.passed else None
+        if line:
+            out.append(line)
+        if outcome != "ok":
+            out.append(SAID[outcome + "_assist"] if outcome + "_assist" in SAID else SAID[outcome])
+            return out, None, False
+        q = session.question(conn, t.sid)
+        if q and q.get("seq") == t.seq and q.get("front"):
+            cur = focusmod.current(conn, cfg, t.today, t.sid)
+            if (cur["key"] if cur else "none") != q["front"]:
+                t.stale_q = q                                    # its focus moved: never said, cleared
+                return out, None, False
+        if q and q.get("seq") == t.seq and q.get("ask"):
+            ask = review_mcp.speakable(q["ask"], clipmod.MAX_CHARS, t.today)
+            out.append(ask)
+            return out, {"seq": t.seq, "ask": ask, "kind": q.get("kind")}, False
+        if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more:
+            return out, None, True
+        return out, None, False
+
+    def _convo(self, w, t: _Turn, stored: str) -> None:
+        """The exchange in the session's own thread (`convo.record`, via `aloud`, `about` the focus key in Assist mode or
+        Review's item key), inside the record's write under a savepoint: a failure here loses only this record."""
+        about = _focus_key(t.front) if t.mode == "assist" else turns._item_key(t.front)
+        try:
+            w.execute("SAVEPOINT assistant_convo")
+            try:
+                convo.record(w, t.sid, t.seq, heard=t.words, said=stored, by=t.by, about=about, via="aloud")
+                w.execute("RELEASE assistant_convo")
+            except Exception:
+                w.execute("ROLLBACK TO assistant_convo")
+                w.execute("RELEASE assistant_convo")
+                raise
+        except Exception as e:                                   # noqa: BLE001: the card, the run and the turn stand
+            print(f"factotum: the session's thread was not written for turn {t.seq}: {type(e).__name__}: {e}", file=sys.stderr)
+
     @staticmethod
     def _would_say(t: _Turn) -> bool:
         """A model sentence at this point would be said: not after `asking`, within the limit, the turn not passed."""
@@ -1058,8 +1508,10 @@ class Assistant:
         r = conn.execute("SELECT presses, claude_seq, ended_at FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
         return r is not None and r[2] is None and r[1] == t.seq and r[0] == t.presses
 
-    def _say(self, t: _Turn, text: str, conn, part: str) -> bool:
-        """One clip asked for and handed to the Reply, unless the owner went past the turn (then it is passed: nothing more)."""
+    def _say(self, t: _Turn, text: str, conn, part: str, tag: dict | None = None) -> bool:
+        """One clip asked for and handed to the Reply, unless the owner went past the turn (then it is passed: nothing more).
+        `tag` (Assist mode, a server sentence that says a list's page or a focus line): its {list} or {focus} for the page's
+        heard report, added to the sentence's entry."""
         if t.reply.passed:
             return False
         try:
@@ -1077,9 +1529,10 @@ class Assistant:
         except Exception as e:                                   # noqa: BLE001: the sentence is still shown
             print(f"factotum: Review aloud's clip: {type(e).__name__}: {e}", file=sys.stderr)
         t.spoken.append(text)
+        t.strip.append(text)
         if t.first_ms is None and t.t_send is not None:
             t.first_ms = int((time.monotonic() - t.t_send) * 1000)
-        t.reply.add({"text": text, "id": cid, "part": part})
+        t.reply.add(dict({"text": text, "id": cid, "part": part}, **(tag or {})))
         return True
 
     # --- the end of a turn ------------------------------------------------------------------------------------------
@@ -1228,6 +1681,8 @@ class Assistant:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
+        if t.mode == "assist":
+            return self._assist_end(t, cfg, conn, out, outcome)      # the focus line, the twins, no item question
         if outcome != "ok":
             out.append(SAID[outcome])
             ask, _ = self._item_question(t, cfg, conn)           # B2: what the microphone waits for, as after an ok turn
@@ -1257,7 +1712,7 @@ class Assistant:
         try:
             rows = self._staged_rows(t, reader)
             server, shown_q, mark = self._server_sentences(t, cfg, reader, rows, outcome)
-            said_now = [x for x in server if self._say(t, x, reader, "server")]
+            said_now = [x for x in server if self._say(t, x, reader, "server", tag=t.tags.get(x))]
             reread = t.reread if t.reread and not t.reply.passed and all(x in said_now for x in t.reread["texts"]) else None
             final = {"question": shown_q if not t.reply.passed else None, "tray": tray.read(reader),
                      "pass": review_pass.view(reader, cfg, t.today)}
@@ -1272,7 +1727,8 @@ class Assistant:
         w = connect(self.db)
         try:
             ran = outcome != "passed" or bool(t.card)            # a turn dropped before its line was written leaves no exchange
-            thread = self._thread(w, t) if ran else None         # chat.new_thread commits on this connection, before the write below
+            # the card's own conversation in Review mode only; Assist mode's exchange is the session thread's alone (below)
+            thread = self._thread(w, t) if ran and t.mode != "assist" else None   # chat.new_thread commits on this connection, before the write below
             begin_write(w)
             if thread is not None:
                 w.execute("INSERT INTO chat_messages (thread_id, role, text, created_at, via) VALUES (?, 'user', ?, ?, 'aloud')",
@@ -1281,8 +1737,10 @@ class Assistant:
                           "VALUES (?, 'assistant', ?, ?, ?, ?, ?, 'aloud')",
                           (thread, stored, res.cost_usd if res is not None else 0.0, ms,
                            None if outcome == "ok" or let_go else ((res.error if res is not None else None) or outcome)[:500], now_iso()))
+            if ran:
+                self._convo(w, t, stored)                        # the session's thread, both modes (Planner's call 15)
             run_id = self._log(w, t, k, res, fail, outcome, len(rows))
-            said = turns._said_text(t.spoken)
+            said = turns._said_text(t.strip if t.mode == "assist" else t.spoken)   # Assist: the strip holds what was not said too
             w.execute("UPDATE aloud_turns SET what = ?, claude_ms = ?, first_ms = ?, run_id = ?, cost_usd = ?, said = ?, said_others = ? "
                       "WHERE session_id = ? AND seq = ?",
                       (outcome if not t.reply.passed else "passed", ms if res is not None else None, t.first_ms, run_id,

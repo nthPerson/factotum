@@ -571,7 +571,7 @@ def test_a_tool_result_marked_as_data_marks_the_reply(a, world_of):
 # --- the prompt ----------------------------------------------------------------------------------------------------
 
 REQUIRED = [
-    "You are Factotum's assistant in a spoken Review of the owner's tasks.",
+    "You are Factotum's spoken assistant for the owner's tasks, on every tab; Review is one of its modes.",
     "The owner hears your words read aloud",
     "Answer in at most three short spoken sentences, in plain words: no markdown, no lists",
     "Never say a task number, an id, a date in digits, an address or a link",
