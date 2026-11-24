@@ -1116,6 +1116,11 @@ def test_note_own_records_rows_staged_outside_decide_without_a_move(conn, cfg):
     put(conn, "1:edit-hard", {"task_id": 1, "op": "set", "fields": {"hard": 1}, "label": "a firm date"}, None, origin="said")
     put(conn, "1:due", {"task_id": 1, "op": "set", "fields": {"due": "2026-11-20"}, "label": "due Fri Nov 20"}, None, origin="said")
     assert _changed(conn, cfg, wid)["t:1"] is True                                  # not noted: read as someone else's
+    with pytest.raises(ValueError):                                                  # outside a write: refused, nothing written
+        walk.note_own(conn, wid, "t:1", ["1:edit-hard", "1:due"])
+    assert not conn.in_transaction and walk.row(conn, wid)["own_json"] is None
+    from factotum.db import begin_write
+    begin_write(conn)
     assert walk.note_own(conn, wid, "t:1", ["1:edit-hard", "1:due"]) is True
     conn.commit()
     after = walk.row(conn, wid)
@@ -1126,6 +1131,7 @@ def test_note_own_records_rows_staged_outside_decide_without_a_move(conn, cfg):
     assert _count(conn, lambda: walk.snapshot(conn, cfg, TODAY, wid)) == SNAPSHOT_STATEMENTS
     put(conn, "1:due", {"task_id": 1, "op": "set", "fields": {"due": "2026-11-25"}, "label": "due Wed Nov 25"}, None)   # another device
     assert _changed(conn, cfg, wid)["t:1"] is True
+    begin_write(conn)
     walk.note_own(conn, wid, "t:1", [], removed=["1:edit-hard", "1:due"])
     conn.commit()
     assert json.loads(walk.row(conn, wid)["own_json"])["t:1"]["rows"] == {}
@@ -1137,12 +1143,15 @@ def test_note_own_leaves_reviews_walk_and_an_ended_walk_alone(conn, cfg):
     conn.commit()
     rid = review_pass.live(conn)["id"]
     put(conn, "1:edit-hard", {"task_id": 1, "op": "set", "fields": {"hard": 1}, "label": "a firm date"}, None, origin="said")
+    from factotum.db import begin_write
+    begin_write(conn)
     assert walk.note_own(conn, rid, "t:1", ["1:edit-hard"]) is False
     conn.commit()
     assert review_pass.live(conn)["own_json"] is None
     wid = begin(conn, cfg, "list", ["t:1", "t:2"])
     walk.end(conn, wid, "replaced", kind="list")
     conn.commit()
+    begin_write(conn)
     assert walk.note_own(conn, wid, "t:1", ["1:edit-hard"]) is False and walk.note_own(conn, 9999, "t:1", []) is False
     conn.commit()
     assert walk.row(conn, wid)["own_json"] is None

@@ -67,6 +67,8 @@ SAID = {
     "cannot_step": "I can't step through a list yet. Say the second one, or more.",
     "cannot_add": "I can't add a task by voice yet. Add it on the screen.",
     "cannot_waiting": "Nothing waits to be read yet.",
+    "cannot_walk": "I can't move through a list that way yet. Say the next one, or the second one.",
+    "cannot_card": "There are no cards to accept or discard yet.",
     "view_overtaken": "Something changed before I could make that list, so nothing was listed. Ask again.",
     "apply_overtaken": "Something changed before I could apply, so nothing was applied. Say apply again.",
     "which": "Which one?",
@@ -160,6 +162,7 @@ class _T:
         self.out.list = None                       # {walk_id, keys_said, next_start, token}: a page of a list said this turn
         self.out.miss = None                       # None: no miss; else the ladder step taken (LADDER)
         self.out.last_act = None                   # what a staging write recorded (`last_act_json`), for the turn's answer
+        self.out.keep_misses = False                # the ladder's count left as it is (a later stage's ask)
         self.out.wrote = False                     # a change of this turn wrote tray rows (staged or took back): strip's `staged`
         self.ctx = context(db, cfg, session_id=sid, guard=lambda w: self.guard(w), today=today, wake=wake)
         self.reader = self.ctx.conn
@@ -329,53 +332,78 @@ def _ask_change(T: _T, w, key: str, tok: str, payload: dict, ask: str) -> None:
 
 # --- "Which one, A or B?" ---------------------------------------------------------------------------------------------
 
+TASK_OPTION = frozenset({"task"})
+VIEW_OPTION = frozenset({"view", "words", "shape"})
+
+
+def _option_ok(o) -> bool:
+    """A choice's option as it is stored: {"task": id} or {"view": a view name, "words": {"project": …, …}, "shape": …},
+    and nothing else (never a name: what is said is read by `choice`)."""
+    if not isinstance(o, dict):
+        return False
+    if set(o) == TASK_OPTION:
+        return type(o["task"]) is int
+    return (set(o) <= VIEW_OPTION and {"view", "words"} <= set(o) and o["view"] in views.VIEWS and isinstance(o["words"], dict)
+            and isinstance(o["words"].get("project"), str))
+
+
 def _choice_of(raw) -> dict | None:
-    """A stored choice question as `ask_choice` stores it: kind `choice`, a whole-number seq, two options each a task id or
-    a view with its words; else None."""
+    """A stored choice question as `ask_choice` stores it: kind `choice`, a whole-number seq, two options each a task ref
+    or a project view (`_option_ok`); else None."""
     if not isinstance(raw, dict) or raw.get("kind") != "choice" or type(raw.get("seq")) is not int:
         return None
     opts = raw.get("options")
-    if not isinstance(opts, list) or len(opts) != 2:
+    if not isinstance(opts, list) or len(opts) != 2 or not all(_option_ok(o) for o in opts):
         return None
-    for o in opts:
-        if not isinstance(o, dict) or not ((type(o.get("task")) is int) or (o.get("view") in views.VIEWS and isinstance(o.get("words"), dict))):
-            return None
     return raw
 
 
 def choice(conn, cfg, options: list, *, front=None) -> dict:
-    """The question "Which one, A or B?" (design §5.9) over two options, each {"task": id} (two tasks the model found:
-    Task 8's `assistant_focus` with two refs) or {"view": name, "words": {...}, "shape": s, "name": what to call it} (two
-    projects a view's words could mean): {kind: "choice", options, ask, front}, the names read from the database (a task's
-    short name as the view words say it). `state.state_of` reads it as `MatchState.question == "choice"` once stored with a
-    seq. ValueError for anything but two such options. Reads only."""
-    if not isinstance(options, list) or len(options) != 2:
-        raise ValueError("a choice is between two")
-    names = []
+    """The question "Which one, A or B?" (design §5.9) over two REFS, never names: each option is {"task": id} (an existing
+    task, not merged away; a closed one may be chosen, as `focus.open_one` focuses it: Task 8's `assistant_focus` with two
+    refs) or {"view": a view name, "words": {..., "project": a configured project}, "shape": "list" | "pick"} (the two
+    projects a view's words could mean: `views.resolve`'s `which_project`). What is said is read here and nowhere else: a
+    task's name from the database through `spoken`'s cleaning (its short name, as the view words say it), a project's
+    configured name. Any other key (a `name` among them), a missing or merged-away task, a project that is not configured:
+    ValueError, nothing built. {kind: "choice", options, ask, front, from_others} (`from_others` ["names"] when a task's
+    name is said: it may have come from others' text). `state.state_of` reads it as `MatchState.question == "choice"` once
+    stored with a seq. Reads only."""
+    if not isinstance(options, list) or len(options) != 2 or not all(_option_ok(o) for o in options):
+        raise ValueError("a choice is between two refs: {task: id} or {view, words, shape}")
+    names, others = [], False
     for o in options:
-        if isinstance(o, dict) and type(o.get("task")) is int:
-            names.append(_name(get_task(conn, o["task"])))
-        elif isinstance(o, dict) and o.get("view") in views.VIEWS and isinstance(o.get("words"), dict):
-            names.append(spoken._project_words(o.get("name")) or SAID["which"])
+        if "task" in o:
+            t = get_task(conn, o["task"])
+            if t is None:
+                raise ValueError("no such task")
+            if t.get("status") != "open" and conn.execute("SELECT 1 FROM relations WHERE kind = 'same_as' AND removed_at IS NULL AND src = ? LIMIT 1",
+                                                          (o["task"],)).fetchone():
+                raise ValueError("that task was merged away")
+            names.append(_name(t))
+            others = True
         else:
-            raise ValueError("an option is a task id or a view")
+            p = o["words"]["project"]
+            if p not in C.project_names(cfg):
+                raise ValueError("not a configured project")
+            names.append(spoken._project_words(p))
     q = {"kind": "choice", "options": [dict(o) for o in options], "front": front,
-         "ask": _say(SAID["which_one"].format(a=names[0], b=names[1]))}
-    if _choice_of(dict(q, seq=0)) is None:
-        raise ValueError("an option is a task id or a view")
+         "ask": _say(SAID["which_one"].format(a=names[0], b=names[1])), "from_others": ["names"] if others else []}
     return q
 
 
 def ask_choice(w, cfg, session_id: int, seq: int, options: list, *, front=None) -> dict:
-    """Store a choice question on the session row, inside the caller's guarded write (Task 8's `assistant_focus` with two
-    refs calls this): `choice(...)` with `seq` (the asking turn's) and `at` filled in, as `session.close_turn` stores a
-    question. Answered by the next turn that names it (`showing`): "the first", "the second" (that option brought into focus,
-    how `choice`, its line said; or that view run), "no" (Left as it is.); anything else clears it; a press clears it; it
-    lapses after `session.QUESTION_S`. Answers {seq, ask, kind} as the say route shows a question. No commit."""
+    """Store a choice question on the session row, INSIDE the caller's guarded write (ValueError, nothing written, outside
+    one; Task 8's `assistant_focus` with two refs calls this with the two task refs the model named, {"task": id} each, and
+    nothing else): `choice(...)` (which validates the refs and reads the names) with `seq` (the asking turn's) and `at`
+    filled in, as `session.close_turn` stores a question. Answered by the next turn that names it (`showing`): "the first",
+    "the second" (that option brought into focus, how `choice`, its line said; or that view run), "no" (Left as it is.);
+    anything else clears it; a press clears it; it lapses after `session.QUESTION_S`. Answers {seq, ask, kind,
+    from_others} as the say route shows a question. No commit."""
+    if not w.in_transaction:
+        raise ValueError("a choice is stored inside a write the caller began")
     q = dict(choice(w, cfg, options, front=front), seq=int(seq), at=now_iso())
-    begin_write(w)
     w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ? AND ended_at IS NULL", (json.dumps(q), session_id))
-    return {"seq": q["seq"], "ask": q["ask"], "kind": "choice"}
+    return {"seq": q["seq"], "ask": q["ask"], "kind": "choice", "from_others": q["from_others"]}
 
 
 def _choose(T: _T, q: dict, m) -> None:
@@ -512,7 +540,9 @@ def _probe(st, words: str, today: date, now) -> str | None:
 
 LATER_ASKS = {"cannot_step": ("step through them", "go through them", "lets step through them", "lets go through them"),
               "cannot_waiting": ("whats waiting", "what is waiting"),
-              "send_tap": ("send it",)}
+              "send_tap": ("send it",),
+              "cannot_walk": ("next", "skip", "back", "keep going", "keep"),      # §5.5's Walk row (stage 3; Review mode's own words there)
+              "cannot_card": ("accept", "discard")}                             # §5.5's Card row (stage 3)
 ADD_LEADS = ("add a task", "add a task to", "new task", "remind me to")
 
 
@@ -547,6 +577,7 @@ def _missed(T: _T, words: str, norm: str, st, low: float, answer) -> None:
     if later is not None and answer is None:
         out.set("matched", later)                            # an ask of a later stage: its own sentence (design §5.9), not a miss
         out.reply = [SAID[later]]
+        out.keep_misses = True                               # asked by its right name: neither a miss nor a match for the ladder
         return
     need = _probe(st, words, T.today, review_mcp._local_now(T.cfg))
     if need is not None and answer is None:
@@ -885,7 +916,7 @@ def _view(T: _T, name, words: dict, shape) -> None:
     if r.problem:
         said = spoken.problem_words(name, r.problem)
         if r.candidates and len(r.candidates) >= 2 and r.problem == "which_project":
-            q = choice(T.reader, cfg, [{"view": name, "words": dict(words, project=c), "shape": shape, "name": c} for c in r.candidates[:2]],
+            q = choice(T.reader, cfg, [{"view": name, "words": dict(words, project=c), "shape": shape} for c in r.candidates[:2]],
                        front=T.front_key)
             out.set("asked", "choice")
             out.question = q
@@ -1213,7 +1244,7 @@ def _record(T: _T, act_ms: int) -> None:
                   (about, said or None, 1 if out.others else 0, T.sid, T.seq))
         r = w.execute("SELECT turn_seq FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
         newest = r is not None and r[0] == T.seq
-        if newest and out.how not in ("noise", "dropped") and not out.sentence and out.what != "unsure":
+        if newest and out.how not in ("noise", "dropped") and not out.sentence and out.what != "unsure" and not out.keep_misses:
             w.execute("UPDATE aloud_sessions SET misses = ? WHERE id = ?", (out.miss or 0, T.sid))
         if out.how not in ("noise",) and out.heard and not out.sentence:
             convo.record(w, T.sid, T.seq, heard=out.heard, said=said, by=T.by, about=about, via=T.by)

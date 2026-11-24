@@ -921,8 +921,9 @@ def note_own(conn: sqlite3.Connection, walk_id: int, key: str, keys=(), *, remov
     the fields they now have in the tray). Only the record is written, as `_tell` writes it: neither `rev` nor `cursor_rev`
     rises (a record, not a move, so a focus token is never changed by it). Inside the caller's write (`db.begin_write`;
     no commit). True when noted; False, nothing written, for no such walk, an ended one, or one of a kind that keeps no
-    record (Review's: `Kind.own` None)."""
-    begin_write(conn)
+    record (Review's: `Kind.own` None). ValueError, nothing written, when called outside a write (no transaction open)."""
+    if not conn.in_transaction:
+        raise ValueError("a walk's own record is noted inside a write the caller began")
     r = rows(conn, "SELECT * FROM walks WHERE id = ?", (walk_id,))
     if not r or r[0]["ended_at"] or not isinstance(key, str):
         return False
