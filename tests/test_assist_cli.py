@@ -5,6 +5,7 @@ the words said printed one a line. It never migrates, never makes a database, re
 turn, and stops its session `closed` on every exit. Subprocess runs have `PATH=/usr/bin:/bin` as their whole PATH."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import date, datetime
@@ -82,7 +83,12 @@ def test_the_command_refuses_beside_a_live_session_without_db(tmp_path):
     r = _run(tmp_path, "what's overdue")
     assert r.returncode == 2 and len(r.stderr.strip().splitlines()) == 1 and "live" in r.stderr and r.stdout == ""
     assert _rows(p, "SELECT COUNT(*), MIN(device) FROM aloud_sessions") == [(1, "iPhone")]
-    ok = _run(tmp_path, "--db", str(p), "what's overdue")                 # a named file (a copy) is driven whatever is live
+    copy = tmp_path / "copy.db"
+    src, dst = sqlite3.connect(p), sqlite3.connect(copy)
+    src.backup(dst)
+    src.close()
+    dst.close()
+    ok = _run(tmp_path, "--db", str(copy), "what's overdue")              # another file (a copy) is driven whatever is live
     assert ok.returncode == 0, ok.stderr
 
 
@@ -221,3 +227,95 @@ def test_the_bare_command_makes_no_assistant(inproc, monkeypatch, capsys):
     monkeypatch.setattr(M, "_capped_assistant", lambda *a, **k: made.append(a))
     assert M.main(["assistant", "--db", str(inproc), "tell me something about the weather tomorrow please"]) == 0
     assert made == []
+
+
+# --- fix round 1: every exit, the configured file by another name, the ceiling's backstop ----------------------------------
+
+def _wait_for(fn, limit=30.0):
+    import time
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(0.05)
+    return None
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
+def test_a_signal_mid_run_stops_the_session_and_leaves_nothing(tmp_path, sig):
+    """Brief rule 7: SIGTERM and SIGHUP end the command through its `finally`: the session `closed`, its walks ended, no
+    process of it left (checked by PID from `ps`, never a pattern kill)."""
+    import signal
+    p = _db(tmp_path)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "FACTOTUM_CONFIG": str(FIXTURE), "FACTOTUM_DB": str(tmp_path / "configured.db")}
+    words = ["what's overdue", "the second one", "more", "the first one"] * 300
+    proc = subprocess.Popen([sys.executable, "-m", "factotum", "assistant", "--db", str(p), *words], cwd=str(ROOT), env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        assert _wait_for(lambda: _rows(p, "SELECT COUNT(*) FROM aloud_turns")[0][0] >= 3), "the run never got going"
+        proc.send_signal(getattr(signal, sig))
+        err = proc.communicate(timeout=60)[1]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 128 + getattr(signal, sig), (proc.returncode, err[-400:])
+    assert _rows(p, "SELECT end_why, walks_open, ended_at IS NOT NULL FROM aloud_sessions") == [("closed", 0, 1)]
+    assert _rows(p, "SELECT COUNT(*) FROM walks WHERE ended_at IS NULL") == [(0,)]
+    ps = subprocess.run(["ps", "-eo", "pid,ppid,args"], capture_output=True, text=True).stdout.splitlines()
+    assert not [l for l in ps if str(p) in l], "a process of the command is still running"
+
+
+def test_a_signal_while_the_model_answers_kills_its_process_group(inproc, monkeypatch, capsys):
+    """In-process with the stand-in: SIGTERM while a model turn hangs: the stand-in's process is killed, the session closed."""
+    import os
+    import signal
+    import threading
+    p = inproc
+    fake = FakeClaude([[{"delta": "Thinking"}, {"hang": True}]])
+    monkeypatch.setattr(M, "_ASSISTANT_KW", {"popen_": fake, "killpg_": fake.killpg})
+    old = signal.getsignal(signal.SIGTERM)
+
+    def later():
+        if _wait_for(lambda: fake.lines, 30):
+            os.kill(os.getpid(), signal.SIGTERM)
+    threading.Thread(target=later, daemon=True).start()
+    rc = M.main(["assistant", "--db", str(p), "--sentences", "tell me something about the weather tomorrow"])
+    assert rc == 128 + signal.SIGTERM and signal.getsignal(signal.SIGTERM) is old
+    assert fake.procs and all(x.returncode is not None for x in fake.procs)
+    assert _rows(p, "SELECT end_why, walks_open FROM aloud_sessions") == [("closed", 0)]
+
+
+def test_db_naming_the_configured_file_is_refused_beside_a_live_session(tmp_path):
+    import os
+    p = _db(tmp_path, "configured.db")
+    c = connect(p)
+    begin_write(c)
+    S.start(c, "iPhone")
+    c.commit()
+    c.close()
+    link = tmp_path / "also.db"
+    link.symlink_to(p)
+    for name in (str(link), os.path.relpath(p, ROOT)):
+        r = _run(tmp_path, "--db", name, "what's overdue")
+        assert r.returncode == 2 and "live" in r.stderr, (name, r.stderr)
+    assert _rows(p, "SELECT COUNT(*), MIN(device), MAX(ended_at IS NULL) FROM aloud_sessions") == [(1, "iPhone", 1)]
+
+
+def test_the_ceilings_backstop_in_begin_refuses_before_anything_starts(inproc, monkeypatch):
+    """Both checks are kept: `why_not` refuses first in every hand-off the fast path makes; `begin` is the backstop for a
+    hand-off that does not ask `why_not` (Claude's own yes / no), tested here directly."""
+    p = inproc
+    c = connect(p)
+    begin_write(c)
+    sid = S.start(c, "terminal", mode="assist")[0]["id"]
+    c.commit()
+    c.close()
+    _spent(p, sid, 0.25)
+    fake = FakeClaude([])
+    monkeypatch.setattr(M, "_ASSISTANT_KW", {"popen_": fake, "killpg_": fake.killpg})
+    a = M._capped_assistant(str(p), M.C.load(FIXTURE), 0.30)
+    with pytest.raises(M._CeilingReached):
+        a.begin(session_id=sid, seq=1, front="none", presses=0, words="x", by="typed", today=D, token=None)
+    assert fake.procs == [] and a.capped == pytest.approx(0.25) and a.reply(sid, 1) is None      # no turn was begun at all
+    a.end("closed", final=True)

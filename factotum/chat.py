@@ -149,10 +149,25 @@ def _loads(v, default):
 def messages(conn: sqlite3.Connection, thread_id: int) -> list[dict]:
     out = []
     for m in rows(conn, "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY id", (thread_id,)):
-        out.append({"id": m["id"], "role": m["role"], "text": m["text"] or "", "attached": _loads(m.get("attached_json"), []), "proposals": _loads(m.get("proposals_json"), []),
-                    "drafts": _loads(m.get("drafts_json"), []), "rejected": _loads(m.get("rejected_json"), []), "cost_usd": m.get("cost_usd"), "duration_ms": m.get("duration_ms"), "error": m.get("error"), "created_at": m["created_at"],
-                    "read": _loads(m.get("read_json"), []), "via": m.get("via")})      # via: "aloud" for an exchange of Review aloud
+        rejected, not_said = rejected_of(m.get("rejected_json"))
+        one = {"id": m["id"], "role": m["role"], "text": m["text"] or "", "attached": _loads(m.get("attached_json"), []), "proposals": _loads(m.get("proposals_json"), []),
+               "drafts": _loads(m.get("drafts_json"), []), "rejected": rejected, "cost_usd": m.get("cost_usd"), "duration_ms": m.get("duration_ms"), "error": m.get("error"), "created_at": m["created_at"],
+               "read": _loads(m.get("read_json"), []), "via": m.get("via")}      # via: "aloud" for an exchange of Review aloud
+        if not_said is not None:
+            one["not_said"] = not_said
+        out.append(one)
     return out
+
+
+def rejected_of(raw) -> tuple[list, list | None]:
+    """A message's `rejected` as every reader expects it, a list, and the sentences a voice session's model turn wrote but
+    did not say (a session-thread row stores `{"seq", "not_said": [...]}` there: the assistant, stage 2) under their own
+    key, or None when the row holds none. Anything else that is not a list reads as []."""
+    v = raw if isinstance(raw, (list, dict)) else _loads(raw, [])
+    if isinstance(v, dict):
+        ns = v.get("not_said")
+        return [], [x for x in ns if isinstance(x, str)] if isinstance(ns, list) else []
+    return (v if isinstance(v, list) else []), None
 
 
 # ---- the prompt ---------------------------------------------------------------------------------

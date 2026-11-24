@@ -708,3 +708,210 @@ def test_core_gives_a_more_page_its_walks_token(cfg, tmp_path):
     w = c.execute("SELECT id, cursor_rev FROM walks WHERE id = ?", (out.list["walk_id"],)).fetchone()
     assert out.list["token"] == f"{w[0]}.{w[1]}"
     c.close()
+
+
+# --- fix round 1 ------------------------------------------------------------------------------------------------------------
+
+def test_a_dropped_say_in_assist_mode_carries_no_review_view(client):
+    """Item 5d on every answer: an old seq (a retry) of a session in Assist mode answers no Review View; in Review mode it
+    does, and a Review-only session's answer is today's."""
+    a = _start(client, mode="assist").json()
+    sid = a["session"]["id"]
+    _say(client, sid, 1, "none", text="what's overdue")
+    again = _say(client, sid, 1, "none", text="what's overdue").json()
+    assert again["turn"]["what"] == "old" and again["pass"] is None and again["focus"]["n"] == 1 and set(again) >= {"walk", "revs"}
+    client.post("/api/assistant/review", json={"session_id": sid})
+    old = _say(client, sid, 1, "t:1", text="keep").json()
+    assert old["turn"]["what"] == "old" and old["pass"] is not None
+    sid2 = _start(client).json()["session"]["id"]
+    _say(client, sid2, 1, "t:1", text="keep")
+    plain = _say(client, sid2, 1, "t:1", text="keep").json()
+    assert set(plain) == REVIEW_SAY_KEYS and plain["pass"] is not None
+
+
+def _counting(monkeypatch):
+    stats = {"conns": 0, "stmts": 0}
+    real = sqlite3.connect
+
+    def counting(*a, **k):
+        c = real(*a, **k)
+        stats["conns"] += 1
+        c.set_trace_callback(lambda s: stats.__setitem__("stmts", stats["stmts"] + 1))
+        return c
+    monkeypatch.setattr(sqlite3, "connect", counting)
+    return stats
+
+
+def test_a_review_only_say_pays_only_for_the_session_thread(client, monkeypatch):
+    """Item 4: a say of a session started with no mode reads no strip, opens no connection for Assist mode's extras and does
+    not read the session's mode again; what it costs beyond 1926a2c is the session thread's record write (one connection:
+    its three pragmas, BEGIN, two reads, two inserts, COMMIT). Pinned on this world against counts measured at 1926a2c."""
+    from factotum.aloud import convo
+    sid = _start(client).json()["session"]["id"]
+    strips, reads = [], []
+    monkeypatch.setattr(convo, "strip", lambda *a, **k: strips.append(1) or [])
+    monkeypatch.setattr(core, "_mode", lambda *a, **k: reads.append(1) or ("review", False))
+    _say(client, sid, 1, T.front_seen(connect(client.db), client.app.state.cfg, D), text="keep")      # the thread is made here
+    front = T.front_seen(connect(client.db), client.app.state.cfg, D)
+    stats = _counting(monkeypatch)
+    out = _say(client, sid, 2, front, text="keep").json()
+    assert out["turn"]["how"] == "matched" and strips == [] and reads == []
+    typed = dict(stats)
+    assert typed == {"conns": 6, "stmts": TYPED_STMTS}, typed          # 1926a2c: 5 connections, 9 statements fewer
+    ear = client.app.state.ear = type("E", (), {"hear": lambda self, pcm, rate=16000: __import__("factotum.speech", fromlist=["Heard"]).Heard("keep", -0.2, 600, 120),
+                                              "touch": lambda self: None, "warm": lambda self: {}, "stop": lambda self: None, "last_error": None})()
+    assert ear is not None
+    front = T.front_seen(connect(client.db), client.app.state.cfg, D)
+    stats.update(conns=0, stmts=0)
+    import base64
+    out = _say(client, sid, 3, front, pcm=base64.b64encode(bytes(3200)).decode()).json()
+    assert out["turn"]["how"] == "matched" and stats == {"conns": 6, "stmts": VOICE_STMTS}, dict(stats)
+
+
+TYPED_STMTS = 255                        # this test's own path; the same say at 1926a2c costs 9 fewer and one connection fewer (the record write)
+VOICE_STMTS = 149                        # likewise: 9 more than 1926a2c, one connection more
+
+
+def test_a_tap_or_a_switch_drops_the_open_claude_turn(client, monkeypatch):
+    """M9: a focus tap and the switch back to Review drop the session's open Claude turn (the process first), after the
+    route's commit, outside every lock; the tap answers at once."""
+    from aloud_fakes import FakeClaude
+    from factotum.aloud import assistant as AS
+    assert client.put("/api/settings", json={"values": {"review.aloud.sentences": True}}).status_code == 200
+    for route in ("focus", "review"):
+        fake = FakeClaude([[{"delta": "Let me look"}, {"hang": True}]])
+        client.app.state.assistant = AS.Assistant(client.db, lambda: client.app.state.cfg, lambda: None, lambda: "af_test",
+                                                  popen_=fake, killpg_=fake.killpg)
+        a = _start(client, mode="assist", task_id=6).json()
+        sid = a["session"]["id"]
+        out = _say(client, sid, 1, a["focus"]["token"], text="tell me something about the weather tomorrow").json()
+        assert out["claude"] == {"seq": 1}
+        assert _wait(lambda: fake.lines and fake.procs)
+        body = {"session_id": sid, "task_id": 5, "by": "open"} if route == "focus" else {"session_id": sid}
+        assert client.post(f"/api/assistant/{route}", json=body).status_code == 200
+        _jobs(client)
+        assert fake.procs[0].returncode is not None, route                 # the process went
+        assert S.claude_turn(client.app.state.conn, sid) is None, route    # and the turn on the row
+        client.app.state.assistant.end("closed", final=True)
+        client.app.state.assistant = None
+
+
+def _wait(fn, limit=20.0):
+    import time
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if fn():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_the_twin_is_said_once_per_session_in_assist_mode(client):
+    """M3: a model turn that failed for a dead login says the twin at its end; the next sentence the model cannot take goes
+    to the ladder's ordinary words, not the twin again."""
+    from aloud_fakes import FakeClaude
+    from factotum.aloud import assistant as AS
+    assert client.put("/api/settings", json={"values": {"review.aloud.sentences": True}}).status_code == 200
+    fake = FakeClaude([[{"auth": True}]])
+    client.app.state.assistant = AS.Assistant(client.db, lambda: client.app.state.cfg, lambda: None, lambda: "af_test",
+                                              popen_=fake, killpg_=fake.killpg)
+    try:
+        a = _start(client, mode="assist", task_id=6).json()
+        sid = a["session"]["id"]
+        out = _say(client, sid, 1, a["focus"]["token"], text="tell me something about the weather tomorrow").json()
+        r = client.app.state.assistant.reply(sid, 1)
+        assert _wait(lambda: r.wait(0, 0.1)["done"])
+        got = client.get("/api/aloud/reply", params={"session_id": sid, "seq": 1}).json()
+        assert AS.SAID["no_claude_assist"] in [x["text"] for x in got["sentences"]]
+        assert _wait(lambda: _row(client, sid)["claude_seq"] is None and connect(client.db).execute(
+            "SELECT what FROM aloud_turns WHERE session_id = ? AND seq = 1", (sid,)).fetchone()[0] == "no_claude")
+        tok = _cur(client, sid)["token"]
+        nxt = _say(client, sid, 2, tok, text="and what about the day after tomorrow").json()
+        said = " ".join(x["text"] for x in nxt["reply"])
+        assert AS.SAID["no_claude_assist"] not in said and nxt["turn"]["what"] in ("missed_a", "missed_b"), nxt["turn"]
+    finally:
+        client.app.state.assistant.end("closed", final=True)
+        client.app.state.assistant = None
+
+
+def test_rejected_is_always_a_list_and_not_said_has_its_own_key(client, monkeypatch):
+    """Item 7a: a session-thread row whose `rejected` holds {seq, not_said} reaches no reader as an object."""
+    from factotum.aloud import convo
+    c = client.app.state.conn
+    tid = chat.new_thread(c, "Spoken session", origin="assistant")
+    c.execute("INSERT INTO chat_messages (thread_id, role, text, rejected_json, created_at, via) VALUES (?, 'assistant', 'x', ?, '2026-11-19', 'aloud')",
+              (tid, json.dumps({"seq": 3, "not_said": ["Held back."]})))
+    c.execute("INSERT INTO chat_messages (thread_id, role, text, rejected_json, created_at) VALUES (?, 'assistant', 'y', ?, '2026-11-19')",
+              (tid, json.dumps([{"op": "done", "why": "no"}])))
+    c.commit()
+    msgs = client.get(f"/api/chat/threads/{tid}").json()["messages"]
+    assert msgs[0]["rejected"] == [] and msgs[0]["not_said"] == ["Held back."]
+    assert msgs[1]["rejected"] == [{"op": "done", "why": "no"}] and "not_said" not in msgs[1]
+    sid = _start(client, mode="assist").json()["session"]["id"]
+    monkeypatch.setattr(convo, "strip", lambda conn, s, n=4: [{"seq": 1, "said": "z", "others": True,
+                                                              "rejected": {"seq": 1, "not_said": ["Held."]}},
+                                                             {"seq": 2, "said": "w", "others": False}])
+    st = client.get("/api/assistant/strip").json()
+    assert st["session_id"] == sid and st["strip"][0]["rejected"] == [] and st["strip"][0]["not_said"] == ["Held."]
+    assert "rejected" not in st["strip"][1] and st["from_others"] == ["said"]
+
+
+def test_the_focus_route_builds_its_clips_after_the_commit(client, monkeypatch):
+    """M7: the line's clips are asked for with no transaction open on the shared connection (after the commit)."""
+    seen = []
+    real = api.aloud_clips.reply_parts
+
+    def watch(texts):
+        seen.append(client.app.state.conn.in_transaction)
+        return real(texts)
+    monkeypatch.setattr(api.aloud_clips, "reply_parts", watch)
+    a = _start(client, mode="assist").json()
+    r = client.post("/api/assistant/focus", json={"session_id": a["session"]["id"], "task_id": 6, "by": "open", "page_token": a["page_token"]})
+    assert r.json()["clips"] and seen and not any(seen)        # never while the route's write is open
+
+
+def test_the_said_record_is_bounded_and_goes_with_its_session(client):
+    """M11: at most api.SAID_TOKENS_KEPT (64) tokens of the live session, the newest; a new start (a takeover) and the
+    session's stop clear it; one session's record never marks another's keys."""
+    a = _start(client, mode="assist").json()
+    sid = a["session"]["id"]
+    first = _say(client, sid, 1, "none", text="what's overdue").json()["reply"][0]["list"]
+    note = client.app.state.aloud_note_said
+    for i in range(2000):
+        note(sid, f"{900000 + i}.0", keys=[f"t:{i}"])
+    rec = client.app.state.aloud_said
+    assert api.SAID_TOKENS_KEPT == 64 and rec["sid"] == sid and len(rec["tokens"]) == 64
+    assert list(rec["tokens"])[-1] == "901999.0" and first["token"] not in rec["tokens"]
+    b = _start(client, mode="assist").json()                  # a takeover: the old record is gone
+    sid2 = b["session"]["id"]
+    assert client.app.state.aloud_said == {}
+    note(sid, first["token"], keys=first["keys_said"])         # a late note for the old session ...
+    note(sid2, "1.0")
+    r = client.post("/api/assistant/heard", json={"session_id": sid2, "page_token": b["page_token"],
+                                                   "token": first["token"], "keys": first["keys_said"]})
+    assert r.json()["heard"] is False and r.json()["why"] == "not_said"     # ... never marks the new one's keys
+    client.post("/api/aloud/stop", json={"session_id": sid2, "why": "stopped"})
+    assert client.app.state.aloud_said == {}
+
+
+def test_a_page_token_over_200_characters_is_refused_unhashed(client, monkeypatch):
+    a = _start(client, mode="assist", task_id=6).json()
+    hashed = []
+    real = api._token_hash
+    monkeypatch.setattr(api, "_token_hash", lambda t: hashed.append(len(t)) or real(t))
+    r = client.post("/api/assistant/heard", json={"session_id": a["session"]["id"], "page_token": "x" * 201, "token": a["focus"]["token"]})
+    assert r.status_code == 409 and r.json()["why"] == "not_holder" and hashed == []
+
+
+def test_a_session_with_no_hash_is_held_by_no_page(client):
+    """M16: a session started with a mode but no page token's hash (the terminal's) is held by no page: heard is refused and a
+    focus tap answers as remote whatever token it sends."""
+    c = client.app.state.conn
+    begin_write(c)
+    sid = S.start(c, "terminal", mode="assist")[0]["id"]
+    c.commit()
+    for t in ("", "anything", "x" * 43):
+        r = client.post("/api/assistant/heard", json={"session_id": sid, "page_token": t, "token": "1.0"})
+        assert r.status_code == 409 and r.json()["why"] == "not_holder", t
+    f = client.post("/api/assistant/focus", json={"session_id": sid, "task_id": 6, "by": "open", "page_token": "anything"}).json()
+    assert f["remote"] is True

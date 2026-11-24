@@ -82,13 +82,16 @@ def _left_over(out: dict) -> bool:
 def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, by: str, heard: Heard | None = None,
          text: str | None = None, answer: str | None = None, question_seq: int | None = None, showing: int | None = None,
          after_ms: int | None = None, tail: str | None = None, t0: float | None = None, wake=None, sentences: bool = False,
-         assistant=None, told=None) -> TurnOut:
+         assistant=None, told=None, review_only: bool = False, with_strip: bool = True) -> TurnOut:
     """One turn (the module's docstring). `front` is what the page drew when the line was said: Review's item key in Review
     mode, the focus token in Assist mode. `sentences` is the switch (review.aloud.sentences); the model is asked only with
     an `assistant` (an `aloud.assistant.Assistant`). `told(session_id) -> bool` answers whether the session was told why the
     model cannot run, marking it told (the route passes its own record; the default is this module's). The turn must have
-    been opened (`session.open_turn`). Raises what `turns.take` / `assist.take` raise (they record the turn failed first)."""
-    mode, assist_ok = _mode(db, session_id)
+    been opened (`session.open_turn`). Raises what `turns.take` / `assist.take` raise (they record the turn failed first).
+    `review_only` (Task 10, fix round 1): the caller read the session row when it opened the turn and found `assist_ok` 0,
+    so the mode is Review's for the session's life and is not read again (a Review-only turn pays nothing for Assist
+    mode); `with_strip` False: the caller sends no strip, so none is read (`TurnOut.strip` is None)."""
+    mode, assist_ok = ("review", False) if review_only else _mode(db, session_id)
     if _other_modes_front(mode, front):
         return _moved(db, cfg, today, session_id, seq, presses, mode, by=by, heard=heard, text=text, answer=answer)
     claude = None
@@ -122,11 +125,13 @@ def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
         if out.get("sentence"):
             out, claude = _assist_sentence(db, cfg, today, out, assistant, session_id=session_id, seq=seq, presses=presses,
                                            token=front, by=by, t0=t0)
-    c = connect(db)
-    try:
-        strip = convo.strip(c, session_id)
-    finally:
-        c.close()
+    strip = None
+    if with_strip:
+        c = connect(db)
+        try:
+            strip = convo.strip(c, session_id)
+        finally:
+            c.close()
     q = out.get("question")
     return TurnOut(turn={"seq": seq, "how": out.get("how"), "what": out.get("what"), "heard": out.get("heard")},
                    reply=list(out.get("reply") or []), question=q if isinstance(q, dict) else None, focus=out.get("focus"),

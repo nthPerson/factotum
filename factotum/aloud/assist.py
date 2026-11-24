@@ -608,8 +608,10 @@ def _missed(T: _T, words: str, norm: str, st, low: float, answer) -> None:
         why = turns.SAID["not_understood_plain"].format(heard=turns._echo(words))
     r = T.reader.execute("SELECT misses FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
     misses = (r[0] if r else 0) + 1
-    told = T.reader.execute("SELECT 1 FROM aloud_turns WHERE session_id = ? AND how = 'not_understood' AND what = 'why' LIMIT 1",
-                            (T.sid,)).fetchone() is not None
+    # The why is said once per session (M3, Task 10's fix round): by the ladder (`what` why) or by a model turn that failed
+    # for that very reason (`how` claude, `what` no_claude or spent: the assistant said its twin at the turn's end).
+    told = T.reader.execute("SELECT 1 FROM aloud_turns WHERE session_id = ? AND ((how = 'not_understood' AND what = 'why') "
+                            "OR (how = 'claude' AND what IN ('no_claude', 'spent'))) LIMIT 1", (T.sid,)).fetchone() is not None
     if why is not None and not told:
         out.set("not_understood", "why")
         out.reply = [_say(why)]

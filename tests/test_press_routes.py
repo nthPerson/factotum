@@ -312,3 +312,37 @@ def test_a_press_that_cannot_take_the_write_lock_never_fails_its_route(cfg, tmp_
     monkeypatch.setattr(api, "begin_write", locked)
     r = client.post("/api/add", json={"text": "Water the fern", "key": "k-locked"})
     assert r.status_code == 200 and r.json()["task_id"] and not c.in_transaction and _row(c, sid)["presses"] == 0
+
+
+@pytest.mark.parametrize("which", ["undo", "chat_create", "card_create"])
+def test_a_helper_that_commits_sees_the_press_already_counted(cfg, tmp_path, monkeypatch, which):
+    """Planner's call 17 for undo, a chat Create and a card's Create (M4, M5): the press is committed before the helper runs."""
+    from factotum import chat
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+    seen = []
+
+    def spy(mod, name):
+        real = getattr(mod, name)
+
+        def wrapped(conn, *a, **k):
+            o = connect(tmp_path / "press.db")
+            seen.append(o.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0])
+            o.close()
+            return real(conn, *a, **k)
+        monkeypatch.setattr(mod, name, wrapped)
+    if which == "undo":
+        bid = batches.apply(c, [{"op": "set", "task_id": 1, "fields": {"name": "Renew the permit"}}], "ui", D)["batch_id"]
+        spy(batches, "undo")
+        r = client.post(f"/api/batches/{bid}/undo", json={})
+    elif which == "chat_create":
+        mid = _chat_msg(c, [{"op": "create", "task_id": None, "fields": {"name": "From a chat"}}])
+        spy(chat, "create_from_proposal")
+        r = client.post("/api/chat/create", json={"message_id": mid, "index": 0})
+    else:
+        spy(batches, "apply")
+        r = client.post("/api/review/suggestions/77/create", json={})
+    assert r.status_code == 200, r.text[:200]
+    assert seen and seen[0] == 1, (which, seen)

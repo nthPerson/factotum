@@ -196,6 +196,19 @@ ASSISTANT_REPLY_WAIT_S = 95           # `assistant --sentences`: one model reply
 _ASSISTANT_KW: dict = {}              # extra keyword arguments for the Assistant (a test's stand-in process); never set in use
 
 
+class _Terminated(BaseException):
+    """`assistant`: SIGTERM or SIGHUP arrived; raised in the main thread so the command's `finally` runs (every exit stops
+    the session `closed` and ends the model's process group). The exit code is 128 + the signal."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _on_terminate(signum, frame):
+    raise _Terminated(signum)
+
+
 class _CeilingReached(Exception):
     """`assistant --sentences`: the next model turn could pass the ceiling; nothing was sent to the model."""
 
@@ -247,6 +260,7 @@ def _assistant_cmd(a) -> int:
     plus TURN_WORST_USD would pass `--ceiling` (0.30 by default, at most 1.00; exit 1). Every exit stops its session `closed`,
     so its walks end. Never the command grammar, never Chat: a line here can reach the model only with `--sentences`."""
     import copy
+    import signal
     import time
     from pathlib import Path
     from . import views
@@ -262,6 +276,7 @@ def _assistant_cmd(a) -> int:
         return 2
     conn = connect(path)                       # read and write, but never init_db: no migration
     sid, asst = None, None
+    old_handlers = {g: signal.signal(g, _on_terminate) for g in (signal.SIGTERM, signal.SIGHUP)}   # every exit runs `finally`
     try:
         why = _not_migrated(conn)
         if why:
@@ -271,7 +286,8 @@ def _assistant_cmd(a) -> int:
         if C.value(ecfg, "assistant.enabled") is not True:
             print("assistant: the assistant is off (assistant.enabled); switch it on in Settings first", file=sys.stderr)
             return 2
-        if not a.db and session.live(conn) is not None:
+        same = bool(a.db) and Path(a.db).resolve() == Path(C.db_path()).resolve()      # --db naming the configured file is no --db
+        if (not a.db or same) and session.live(conn) is not None:
             print("assistant: a voice session is live on this database and this would take it over; run it with --db on a copy", file=sys.stderr)
             return 2
         run_cfg = copy.deepcopy(ecfg)          # this run's switches only: nothing is written to Settings
@@ -349,13 +365,20 @@ def _assistant_cmd(a) -> int:
         return 0
     except KeyboardInterrupt:
         return 130
+    except _Terminated as t:
+        print(f"assistant: stopped by signal {t.signum}; the session was closed", file=sys.stderr)
+        return 128 + t.signum
     finally:
-        if asst is not None:
+        for g, h in old_handlers.items():
+            signal.signal(g, h)
+        if asst is not None:                   # a turn running: its process group killed (KeptOpen.kill); idle: stdin closed, then the group
             asst.end("closed", final=True)
         if sid is not None:
             try:
                 from .aloud import session as S
                 from .db import begin_write as bw
+                if conn.in_transaction:        # a write a signal cut short: never committed with the stop
+                    conn.rollback()
                 bw(conn)
                 S.stop(conn, sid, "closed")
                 conn.commit()

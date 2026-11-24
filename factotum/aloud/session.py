@@ -284,18 +284,22 @@ def end_live(conn: sqlite3.Connection, why: str) -> int:
 # --- stage 3: turns, presses and the question (Review aloud, listening) -------------------------------------------
 
 def open_turn(conn: sqlite3.Connection, session_id: int, seq: int, front: str | None, by: str,
-              audio_ms: int | None = None) -> dict | None:
+              audio_ms: int | None = None, *, seen: dict | None = None) -> dict | None:
     """A turn begins: the owner said (`voice`), typed or tapped something while `front` was drawn. NotLive as `touch`;
     None, with nothing written, when `seq` is not newer than the session's `turn_seq` (a retry, or a turn overtaken
     before it reached the server); else the session's last_at moves, `turn_seq` becomes `seq`, the turn's row is
-    inserted (`hearing`) and the answer is {"presses": the session's press count now}, which the turn hands to `guard`."""
+    inserted (`hearing`) and the answer is {"presses": the session's press count now}, which the turn hands to `guard`.
+    `seen` (a dict the say route passes): filled with the session's `mode` and `assist_ok` from the same read, on both
+    answers, so the route learns them with no statement more."""
     if by not in BY:
         raise ValueError(f"unknown by {str(by)[:20]!r}")
     if type(seq) is not int:
         raise ValueError("seq is a whole number")
     begin_write(conn)
     _live_one(conn, session_id)
-    r = conn.execute("SELECT turn_seq, presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    r = conn.execute("SELECT turn_seq, presses, mode, assist_ok FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if seen is not None:
+        seen.update(mode=r[2], assist_ok=bool(r[3]))
     if seq <= r[0]:
         return None
     at = now_iso()

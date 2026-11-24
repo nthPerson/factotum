@@ -156,7 +156,8 @@ NO_LIVE = "No voice session is live."
 SPEAK_REVIEW = "Say focus and say page belong to Assist mode."
 FOCUS_BY = "by is row, open or list; list names its n."
 HEARD_BODY = "A heard report names its token and at most 50 keys."
-SAID_TOKENS_KEPT = 64                    # what the server said under each token, kept per live session (the heard report's check)
+SAID_TOKENS_KEPT = 64                    # what the server said under each token, kept for the live session only: its newest 64
+                                         # tokens (each with at most walk.MAX_ITEMS keys); cleared at a start and at that session's stop
 
 
 _ID_RE = re.compile(r"-?[0-9]+")
@@ -1325,10 +1326,17 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 st = app.state.aloud_said = {"sid": session_id, "tokens": collections.OrderedDict()}
             rec = st["tokens"].setdefault(token, {"keys": set(), "focus": False})
             st["tokens"].move_to_end(token)
-            rec["keys"].update(k for k in keys or () if isinstance(k, str))
+            rec["keys"].update(k for k in list(keys or ())[:walk.MAX_ITEMS] if isinstance(k, str))
             rec["focus"] = rec["focus"] or bool(focus)
             while len(st["tokens"]) > SAID_TOKENS_KEPT:
                 st["tokens"].popitem(last=False)
+
+    def _forget_said(session_id: int | None = None) -> None:
+        """The record goes with its session: at a start (a new session, a takeover) and at a stop (`session_id`: only that
+        session's record; None: whatever is kept)."""
+        with aloud_lock:
+            if session_id is None or app.state.aloud_said.get("sid") == session_id:
+                app.state.aloud_said = {}
 
     def _said_under(session_id: int, token) -> dict | None:
         with aloud_lock:
@@ -1492,6 +1500,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 raise
             conn.commit()
         _assistant_end("taken_over" if took else "new session", keep=s["id"])     # a session's process is its own: never carried into the next
+        _forget_said()                               # what was said to an older session's page names nothing of this one
         v = _voice()
         _aloud_job(v.warm)
         if aloud_session.listen_ready(ecfg) is None:
@@ -1526,6 +1535,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 raise
             conn.commit()
             nothing_live = aloud_session.live(conn) is None
+        _forget_said(body.session_id)
         v, c = getattr(app.state, "voice", None), getattr(app.state, "clips", None)
         if nothing_live and c is not None:
             c.clear_queue()                          # clips made ahead would start the worker again after the stop
@@ -1842,14 +1852,23 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return JSONResponse({"detail": why}, status_code=400)
         today = review_queue.today(ecfg)
         sid, seq = s["session_id"], s["seq"]
+        seen: dict = {}                              # the session's mode and assist_ok, from open_turn's own read
         try:
             with _aloud_write():
-                t = aloud_session.open_turn(conn, sid, seq, s["front"], s["by"], s.get("audio_ms"))
+                t = aloud_session.open_turn(conn, sid, seq, s["front"], s["by"], s.get("audio_ms"), seen=seen)
         except aloud_session.NotLive as nl:
             return _not_live(nl)
+        staged = bool(seen.get("assist_ok"))         # a session started with a mode: its answers carry the extras
+
+        def dropped(what: str) -> dict:
+            """A turn dropped before core: today's answer for a Review-only session; with a mode, the extras and no Review
+            View while the session is in Assist mode (item 5d)."""
+            extra = _assist_extras(sid, ecfg, today, None) if staged else None
+            assist_now = extra is not None and extra["row"]["mode"] == "assist"
+            return _with(_say_out(seq, {"how": "dropped", "what": what, "heard": None, "tray": tray.read(conn),
+                                        "pass": None if assist_now else review_pass.view(conn, ecfg, today)}, []), extra)
         if t is None:                                # a retry, or a turn overtaken before it got here: nothing is done
-            return _with(_say_out(seq, {"how": "dropped", "what": "old", "heard": None, "tray": tray.read(conn),
-                                        "pass": review_pass.view(conn, ecfg, today)}, []), _assist_extras(sid, ecfg, today, None))
+            return dropped("old")
         if s.get("released") is not None:            # A8: the page let that reply go; it is dropped as a passed one is
             open_seq, _ = _open_claude(sid)
             if open_seq == s["released"]:
@@ -1862,8 +1881,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             if gone is not None:                     # a newer turn or a press came while it travelled: never transcribed
                 pcm = None
                 _turn_dropped(sid, seq, gone)
-                return _with(_say_out(seq, {"how": "dropped", "what": gone, "heard": None, "tray": tray.read(conn),
-                                            "pass": review_pass.view(conn, ecfg, today)}, []), _assist_extras(sid, ecfg, today, None))
+                return dropped(gone)
             try:
                 heard = _ear().hear(pcm)             # no lock held, no transaction open: a tap meanwhile lands and wins
             except speech.Refused as e:
@@ -1882,7 +1900,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                                  by=s["by"], heard=heard, text=s.get("text"), answer=s.get("answer"),
                                  question_seq=s.get("question"), showing=s.get("showing"), after_ms=s.get("after_ms"),
                                  tail=s.get("tail"), t0=t0, wake=sch.wake if sch is not None else None, sentences=sentences,
-                                 assistant=_LazyAssistant() if sentences else None, told=_told)
+                                 assistant=_LazyAssistant() if sentences else None, told=_told, review_only=not staged,
+                                 with_strip=False)
         except Exception as x:                       # noqa: BLE001 - the turn is recorded failed where it could be; a Claude
             print(f"factotum: Review aloud turn failed: {type(x).__name__}", file=sys.stderr)   # turn that opened is closed first
             _turn_failed(sid, seq, type(x).__name__[:60])
@@ -1890,7 +1909,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return JSONResponse({"detail": SAY_FAILED_CHANGED if changed else SAY_FAILED}, status_code=500)
         out = {"how": to.turn["how"], "what": to.turn["what"], "heard": to.turn["heard"], "question": to.question,
                "reread": to.reread, "pause": to.pause, "stop": to.stop, "applied": to.applied, "tray": to.tray, "pass": to.pass_}
-        extra = _assist_extras(sid, ecfg, today, to)            # None for a Review-only session: today's answer, key for key
+        extra = _assist_extras(sid, ecfg, today, to) if staged else None   # None for a Review-only session: today's answer
         if to.claude is not None:                    # the reply comes through GET /api/aloud/reply; nothing is said here
             return _with(_say_out(seq, out, [], to.claude), extra)
         pairs = aloud_clips.reply_parts(to.reply or [])
@@ -1964,6 +1983,21 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def _refused(e: "_Refuse") -> JSONResponse:
         return JSONResponse({"detail": e.detail, "why": e.why}, status_code=409)
 
+    def _drop_claude(session_id: int) -> None:
+        """A route that moved the focus or switched the mode (M9): the session's open Claude turn is about what is no longer
+        in front, so it is dropped (`Assistant.drop`: the process first, then the turn closed on the row), on a thread after
+        the route's commit, outside every lock; nothing is made (no assistant, no process) and nothing here fails the route.
+        Other press routes leave a passed turn to the next say's drop (its writes are refused by the guard meanwhile)."""
+        try:
+            a = getattr(app.state, "assistant", None)
+            if a is None:
+                return
+            open_seq, _ = _open_claude(session_id)
+            if open_seq is not None:
+                _aloud_job(lambda: a.drop(session_id, open_seq))
+        except Exception as e:                       # noqa: BLE001: a tap never fails for this
+            print(f"factotum: the open Claude turn was not dropped: {type(e).__name__}", file=sys.stderr)
+
     def _no_live() -> JSONResponse:
         return JSONResponse({"detail": NO_LIVE, "why": "none", "live": None}, status_code=409)
 
@@ -2010,6 +2044,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.rollback()
                 raise
             conn.commit()
+        _drop_claude(sid)
         c = _read_conn()
         try:
             cur = aloud_focus.current(c, ecfg, today, sid)
@@ -2092,6 +2127,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.rollback()
                 raise
             conn.commit()
+        _drop_claude(sid)
         c = _read_conn()
         try:
             front = aloud_session.front_of(c)
@@ -2123,14 +2159,26 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/api/assistant/strip")
     def assistant_strip():
-        """The live session's last four exchanges (`convo.strip`): {session_id, strip}. Reads only, on a connection of its
-        own; 409 with no live session (an ended session's record is the Chat tab's, read-only: plan 2B)."""
+        """The live session's last four exchanges (`convo.strip`): {session_id, strip, from_others} (["said"] when a row's said
+        text may quote others' words: draw it as data). A row's `rejected` is always a list; a model turn's sentences that
+        were not said come under `not_said`. A row's `staged` is the fast path's change only: a Claude turn shows False even
+        when it staged, so the page's Take back keys off the TRAY (rows of origin `assistant` above the turn's revision),
+        never off `staged`. Reads only, on a connection of its own; 409 with no live session (an ended session's record is
+        the Chat tab's, read-only: plan 2B)."""
         c = _read_conn()
         try:
             lv = aloud_session.live(c)
             if lv is None:
                 return _no_live()
-            return {"session_id": lv["id"], "strip": aloud_convo.strip(c, lv["id"], 4)}
+            rows_ = []
+            for r in aloud_convo.strip(c, lv["id"], 4):
+                if "rejected" in r:                  # a session row's object {seq, not_said} never reaches a list reader
+                    r = dict(r)
+                    r["rejected"], ns = chat.rejected_of(r["rejected"])
+                    if ns is not None:
+                        r["not_said"] = ns
+                rows_.append(r)
+            return {"session_id": lv["id"], "strip": rows_, "from_others": ["said"] if any(r.get("others") for r in rows_) else []}
         finally:
             c.close()
 
@@ -2171,7 +2219,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 return _no_live()
             row = _row_of(c, lv["id"])
             out = {"session_id": lv["id"], "id": None, "rev": None, "kind": None, "title": None, "cursor_n": None,
-                   "working": None, "pending": None, "front_options": []}
+                   "working": None, "pending": None, "front_options": [], "from_others": []}
             if not row["walks_open"]:
                 return out
             entries = tray.read(c)["entries"]
@@ -2190,6 +2238,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             for k, wid in (("working", row["list_walk_id"]), ("pending", row["pending_walk_id"])):
                 v = view(wid)
                 out[k] = {x: v[x] for x in ("id", "kind", "rev", "title", "rows")} if v is not None else None
+            if any((out[k] or {}).get("rows") for k in ("working", "pending")):
+                out["from_others"] = ["names"]          # task names may come from others' text (a mail, Canvas): draw as data
             return out
         finally:
             c.close()
@@ -2914,6 +2964,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.assistant = None                   # Review aloud's assistant (aloud.assistant.Assistant), made at a sentence's first need; tests put their own
     app.state.aloud_told = set()                 # the sessions told once why their sentences cannot go to Claude
     app.state.aloud_said = {}                    # the assistant, stage 2: what was said to the live session's page by token (`_note_said`)
+    app.state.aloud_note_said = _note_said       # the record's one door (a test drives it directly)
 
     app.state.keeper = aloud_keep.Keeper(db_file, lambda: [app.state.voice, app.state.ear], _own_cfg)   # the speech workers kept loaded in a live session
 
