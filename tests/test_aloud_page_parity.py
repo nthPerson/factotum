@@ -117,6 +117,8 @@ const shapeOf = (path, x) => {
     // The server's say answer has every key on every path: the pass (Review's View as it stands), the tray, `claude`.
     x = Object.assign({ claude: null }, x, { pass: x.pass === undefined ? viewNow() : x.pass, tray: x.tray == null ? { rev: 0, entries: [] } : x.tray });
     if (SHAPE === 'token') x = Object.assign({ mode: 'review', walk: null, focus: null, revs: SHAPED_REVS }, x);
+    if (x.noMode) { x = Object.assign({}, x); delete x.mode; }      // a server before 2B answers no `mode` (M-A2): the mode must stay
+    delete x.noMode;
     return x;
   }
   if (SHAPE === 'token' && path.startsWith('/api/aloud/reply') && x.done) return Object.assign({ mode: 'review', focus: null, walk: null, revs: SHAPED_REVS }, x);
@@ -156,22 +158,9 @@ function setEverything() {
     else if (Object.getPrototypeOf(v) === Object.prototype && !Object.values(v).some(x => typeof x === 'function')) aloud[k] = Object.assign({}, v, { '§': 1 });
   }
 }
-// Leaving Review through the page's own render (the glue's end and pause lines): a task page over Review pauses the session;
-// Today ends it. Re-recorded for the token shape in Task 6 (Ruling 9's named re-recording): a session that holds a page token is
-// neither paused nor ended there any more (its bar follows to every tab, Planner's call 2), so it would live on through every
-// later step on Review and no later step could be compared; in the token shape it is stopped on Review first and the same steps
-// leave and come back with nothing live (what a token page does off Review with nothing live is declared in
-// TOKEN_OFF_REVIEW_CHANGES; a live token session off Review is tests/test_assist_page.py's and the round trip's).
+// Leaving Review through the page's own render (the glue's end and pause lines), in both shapes: a task page over Review
+// pauses the session; Today ends it. (Ruling 11: a session in Review mode, a page token or not, does exactly that.)
 const offTab = async () => {
-  if (SHAPE === 'token') {
-    await tapBar('stop'); snap('token: stopped before leaving Review');
-    ui.page = 5; render(); await calm(); snap('a task page over Review');
-    ui.page = null; render(); await calm(); snap('back from the task page');
-    ui.tab = 'today'; render(); await calm(); snap('left for Today');
-    ui.tab = 'review'; render(); await calm(); snap('back on Review');
-    startBtn.onclick(); await calm(); await ends(3); await tail(); snap('started again after Today');
-    return;
-  }
   ui.page = 5; render(); await calm(); snap('a task page over Review');
   ui.page = null; render(); await calm(); snap('back from the task page');
   await tapBar('resume'); await ends(3); await tail(); snap('resumed after the task page');
@@ -306,7 +295,7 @@ enter(); await calm(); snap('no network');
 enter(true); snap('composing: nothing');
 typedBox.blur(); fire('aloud-type', 'blur', {}); await calm(); snap('the box let go, its text kept');
 typedBox.value = ''; aloudBar(); snap('the box rebuilt: its text put back');
-sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'later', heard: 'later fri' }, reply: [{ id: 'k' + body.seq, part: 'reply', text: 'Later, on Friday.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 4, entries: [{ key: '1' }] }, pass: undefined });
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'later', heard: 'later fri' }, reply: [{ id: 'k' + body.seq, part: 'reply', text: 'Later, on Friday.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 4, entries: [{ key: '1' }] }, pass: undefined, noMode: true });
 enter(); await calm(); snap('matched'); await ends(1); snap('its reply said');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'not_understood', what: null, heard: 'zebra' }, reply: [{ id: 'n' + body.seq, part: 'reply', text: 'I heard zebra.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
 rp.view = item('t:5');      // the View's cursor ran ahead of the item drawn (a box had the focus): a say names the drawn one
@@ -485,13 +474,8 @@ h.previoustrack(); await calm(); snap('previous reads again');
 aloud.claude = { seq: 5, front: 't:2', done: false }; aloud.turn = 5; aloud.state = 'speaking';
 h.pause(); await calm(); snap('a reply let go by a key'); await tail();
 aloudSpeak('t:2'); await settle();
-// Re-recorded for the token shape in Task 6: a session that holds a page token is answered by the earbuds on every tab where
-// its bar is (plan item 7), so the keys there would change every later step on Review; in that shape the steps leave and
-// come back with no key pressed (the keys off Review are tests/test_assist_page.py's test_media_keys_in_assist_mode).
-if (SHAPE === 'token') { ui.tab = 'search'; await calm(); } else { ui.tab = 'search'; h.pause(); h.nexttrack(); h.previoustrack(); await calm(); }
-snap('off Review, before render: nothing');
-if (SHAPE === 'token') { ui.tab = 'review'; ui.page = 5; await calm(); } else { ui.tab = 'review'; ui.page = 5; h.pause(); h.nexttrack(); await calm(); }
-snap('under a task page, before render: nothing'); ui.page = null;
+ui.tab = 'search'; h.pause(); h.nexttrack(); h.previoustrack(); await calm(); snap('off Review, before render: nothing');
+ui.tab = 'review'; ui.page = 5; h.pause(); h.nexttrack(); await calm(); snap('under a task page, before render: nothing'); ui.page = null;
 signedEl.hidden = false; h.pause(); h.nexttrack(); await calm(); snap('the sign-in screen: nothing'); signedEl.hidden = true;
 document.hidden = true; h.pause(); await calm(); snap('hidden: nothing'); document.hidden = false;
 aloudPause('pause'); await calm(); snap('paused');
@@ -541,14 +525,9 @@ SCRIPT_END = {"whole_session": "the page closed", "question_and_tap": "end", "ty
 # Off Review, the token shape's differences declared on purpose: (script, step label) → {"fields": [the snapshot fields that
 # differ there, an aloud field as "aloud.<name>"], "why": one sentence}. Only those fields are excused at that step (never the
 # start body nor the new fields); an entry whose fields no longer differ, whose step is gone or is on the Review tab fails.
-# Tasks 6 and 8 fill it when a session holding a page token lives off Review. Task 6's two:
+# Tasks 6 and 8 fill it. Since Task 6's fix round (Ruling 11: a session in Review mode, token or not, is the deployed page's off
+# Review) one entry: a page with the assistant on and nothing held looks for a session held elsewhere.
 TOKEN_OFF_REVIEW_CHANGES: dict[tuple[str, str], dict] = {
-    ("whole_session", "on Today before render: no bar, a key does nothing"): {
-        "fields": ["bars", "body", "drawn", "hidden", "renders", "timers"],
-        "why": "a session holding a page token keeps its bar on every tab (aloudSurface, Planner's call 2): on Today the bar is "
-               "drawn and shown with the aloud-on body class, aloudRedraw renders the page there as it does on Review, and the "
-               "follow's look is set for liveMs (3000) while the session lives off Review; the key k does nothing there (off "
-               "Review only Today's keys d x s t l e act), and every field of aloud is as at 8fb301c"},
     ("whole_session", "left for Today"): {
         "fields": ["timers"],
         "why": "with the assistant on and nothing live here, a page off Review looks every idleMs (15000) for a session held "
@@ -562,8 +541,8 @@ TOKEN_OFF_REVIEW_CHANGES: dict[tuple[str, str], dict] = {
 # changed statement is stale and fails too. Task 6 declares its six.
 GLUE_CHANGES: dict[tuple[str, str, str], str] = {
     ("listeners", "+",
-     "document.addEventListener('keydown', e => { if (ui.tab !== 'review' && aloudAssistOk()) aloudKeyElsewhere(e); }, true); // off Review, a session holding a page token: the keys that act there do too"):
-        "Task 6 (the brief's second capture keydown, beside 8fb301c's line kept byte for byte): off Review, a session holding a page token stops the voice on the keys that act there; it does nothing on Review (the drift 'the second keydown acts on Review' shows the differential would see it there)",
+     "document.addEventListener('keydown', e => { if (ui.tab !== 'review' && aloudMode() === 'assist') aloudKeyElsewhere(e); }, true); // off Review, a session in Assist mode: the keys that act there do too"):
+        "Task 6 (the brief's second capture keydown, beside 8fb301c's line kept byte for byte): off Review, a session in Assist mode stops the voice on the keys that act there (Ruling 11); it does nothing in Review mode, which the differential holds (the drift 'the second keydown acts for a Review-mode token session' shows it would see it)",
     ("listeners", "-",
      "document.getElementById('aloud').addEventListener('click', e => { const b = e.target.closest('[data-aloud]'); if (!b) return; const k = b.dataset.aloud; if (k === 'start') aloudStart(); else if (k === 'pause') aloudPause('pause'); else if (k === 'resume') aloudResume(); else if (k === 'again') aloudReadFront(); else if (k === 'stop') { aloudStop('stopped'); aloudRedraw(); } else if (k === 'dismiss') { aloud.lost = ''; aloudBar(); } else if (k === 'mic') aloudMicPress(); else if (k === 'type') aloudType(); else if (k === 'yes' || k === 'no') aloudAnswerTap(k === 'yes'); });"):
         "Task 6: the bar's click listener of 8fb301c, replaced by the one below (Start again and Take over through aloudTakeOver, Close through aloudClose, and three new keys)",
@@ -572,10 +551,10 @@ GLUE_CHANGES: dict[tuple[str, str, str], str] = {
         "Task 6: Start again and the remote bar's Take over go through aloudTakeOver, which is aloudStart() itself unless a remote session or a session Talk started is known (never in a Review aloud script); Close through aloudClose, which also closes the remote bar; the focus line, Talk and Review aloud in Assist mode are new keys no Review aloud bar draws",
     ("render", "-",
      "if (ui.tab !== 'review') { if (aloudOn()) aloudStop('left'); aloud.lost = ''; } else if (ui.page !== null) aloudPause('page');"):
-        "Task 6 (Planner's call 2): 8fb301c's end and pause lines, kept below for a session with no page token",
+        "Task 6 (Ruling 11): 8fb301c's end and pause lines, kept below for every session in Review mode",
     ("render", "+",
-     "if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left'); aloud.lost = ''; } else if (ui.page !== null && !aloudAssistOk()) aloudPause('page');"):
-        "Task 6 (Planner's call 2): a session holding a page token is neither ended by leaving Review nor paused under a task page (its bar follows); a Review-only session keeps 8fb301c's lines exactly, which the switch_off shape holds",
+     "if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist') aloudStop('left'); if (aloud.again !== 'assist') aloud.lost = ''; } else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');"):
+        "Task 6's fix round (Ruling 11): a session in Assist mode is neither ended by leaving Review nor paused under a task page, and the sentence of one lost or stopped in Assist mode stays off Review (M4); a session in Review mode, token or not, is ended and paused exactly as at 8fb301c, which both shapes hold",
     ("wire", "+",
      "panel.querySelectorAll('[data-aloud=\"review\"]').forEach(b => b.onclick = () => aloudToReview()); // in Assist mode the slot takes the session back to Review"):
         "Task 6 (the brief): the start button's slot on Review is a visible Review aloud in Assist mode; the panel holds none in a Review aloud script, so nothing is wired there",
@@ -591,8 +570,8 @@ DRIFTS = [
     ("extra api call in aloudFront", "controller", "    if (aloud.state === 'hearing') aloud.turn = 0;\n    if ((key === 'end'",
      "    api('/api/review/pass/now').catch(() => {});\n    if (aloud.state === 'hearing') aloud.turn = 0;\n    if ((key === 'end'", ["whole_session/token"]),
     ("a clip played twice", "controller", "    a.src = url;\n    try { const p = a.play();", "    a.src = url; a.play();\n    try { const p = a.play();", ["idle_pause/switch_off"]),
-    ("aloudSurface true on Today", "controller", "function aloudSurface() { return aloudAssistOk() || (ui.tab === 'review' && ui.page === null); }",
-     "function aloudSurface() { return aloudAssistOk() || ((ui.tab === 'review' || ui.tab === 'today') && ui.page === null); }", ["whole_session/switch_off"]),
+    ("aloudSurface true on Today", "controller", "|| (ui.tab === 'review' && ui.page === null); }",
+     "|| ((ui.tab === 'review' || ui.tab === 'today') && ui.page === null); }", ["whole_session/token"]),
     ("aloudFrontKey answers t:1", "controller", "|| 'none' : rp.drawn; }", "|| 'none' : 't:1'; }", ["question_and_tap/token"]),
     ("aloudFrontKey answers a constant", "controller", "|| 'none' : rp.drawn; }", "|| 'none' : 'front'; }", ["typed_line/switch_off"]),
     ("the page token in localStorage", "controller", "aloud.mode = 'review';\n    if (aloud.pageToken !== null && o.mode === 'assist')",
@@ -604,7 +583,7 @@ DRIFTS = [
     ("the queue listens before the last clip's said", "controller", "      aloud.queue.shift();\n      if (c.part === 'say'",
      "      aloud.queue.shift(); if (!aloud.queue.length) aloudListen();\n      if (c.part === 'say'", ["idle_pause/switch_off"]),
     ("media keys act off Review", "controller", "if (!aloud.keys || !aloud.session || !aloudSurface() || document.hidden) return;",
-     "if (!aloud.keys || !aloud.session || document.hidden) return;", ["earbud_media_keys/switch_off"]),
+     "if (!aloud.keys || !aloud.session || document.hidden) return;", ["earbud_media_keys/token"]),
     ("the page token sent on a say", "controller", "JSON.stringify(Object.assign({}, body, { session_id: s.id, seq, front }))",
      "JSON.stringify(Object.assign({}, body, { session_id: s.id, seq, front }, aloud.pageToken ? { page_token: aloud.pageToken } : {}))", ["typed_line/token"]),
     ("the page token on the bar", "controller", "<b class=\"aword\" role=\"status\">${word}</b>",
@@ -612,7 +591,7 @@ DRIFTS = [
     ("a say's front from the View's cursor", "controller", "const front = String(body.front || aloudFrontKey() || 'none')",
      "const front = String(body.front || (rp.view && rp.view.cursor_key) || 'none')", ["typed_line/switch_off"]),
     ("aloudRedraw renders off Review", "controller", "afterPress('aloud', () => { if (aloudSurface() && !typingNow()) render(); else aloudBar(); });",
-     "afterPress('aloud', () => { render(); });", ["whole_session/switch_off"]),
+     "afterPress('aloud', () => { render(); });", ["whole_session/token"]),
     ("the idle timer never set", "controller", "    aloud.idle = setTimeout(() => {", "    if (false) aloud.idle = setTimeout(() => {", ["idle_pause/switch_off"]),
     ("between two sentences of a reply it listens", "controller", "      if (aloud.fetching === seq) {      // the item's own clips",
      "      if (aloud.fetching === seq && !aloud.claude) {      // the item's own clips", ["claude_reply/token"]),
@@ -663,16 +642,16 @@ DRIFTS = [
      "catch (e) { return; }", ["idle_pause/switch_off"]),
     ("the detector's bound never fails it", "controller", "if (tok === aloud.micTok && aloud.mic === 'open') { if (aloud.reopening === tok) aloudMicAgain(); else aloudMicFail('failed'); }", "", ["earbud_media_keys/switch_off"]),
     ("R09 the watchdog armed on the unlock's silent clip", "controller", "    a.src = SILENT_WAV;\n", "    a.src = SILENT_WAV; if (aloud.session) aloudWatch(a, aloud.seq);\n", ["whole_session/switch_off"]),
-    ("aloudSurface ignores the task page", "controller", "function aloudSurface() { return aloudAssistOk() || (ui.tab === 'review' && ui.page === null); }", "function aloudSurface() { return aloudAssistOk() || (ui.tab === 'review'); }", ["whole_session/switch_off"]),
+    ("aloudSurface ignores the task page", "controller", "|| (ui.tab === 'review' && ui.page === null); }", "|| (ui.tab === 'review'); }", ["whole_session/switch_off", "whole_session/token"]),
     ("the detector's load failure not said", "controller", "if (tok === aloud.micTok) { console.error('Review aloud: the detector did not load', e); aloudMicFail('failed'); }", "", ["takeover_409/switch_off"]),
     ("a poll past its bound not given up", "controller", "      aloudClaudeFailed({ detail: 'no answer from Factotum.', late: true });\n    }, ALOUD_EAR.pollMs);",
      "    }, ALOUD_EAR.pollMs);", ["claude_reply/switch_off"]),
     ("the watchdog's replay-once dropped", "controller", "if (!aloud.stallReplayed) { aloud.stallReplayed = true; try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {} }",
      "aloud.stallReplayed = true;", ["earbud_media_keys/switch_off"]),
     # the glue
-    ("render does not end a session leaving Review", "glue", "if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left'); aloud.lost = ''; }",
-     "if (ui.tab !== 'review') { aloud.lost = ''; }", ["whole_session/switch_off"]),
-    ("render does not pause under a task page", "glue", "    else if (ui.page !== null && !aloudAssistOk()) aloudPause('page');", "    else if (false) aloudPause('page');", ["whole_session/switch_off"]),
+    ("render does not end a session leaving Review", "glue", "if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist') aloudStop('left'); if (aloud.again !== 'assist') aloud.lost = ''; }",
+     "if (ui.tab !== 'review') { aloud.lost = ''; }", ["whole_session/switch_off", "whole_session/token"]),
+    ("render does not pause under a task page", "glue", "    else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');", "    else if (false) aloudPause('page');", ["whole_session/switch_off", "whole_session/token"]),
     ("wire's gate does not read the new item", "glue", "rp.drawnAt = Date.now(); aloudFront(rp.drawn);", "rp.drawnAt = Date.now();", ["whole_session/token"]),
     ("the capture keydown acts off Review", "glue", "document.addEventListener('keydown', e => { if (ui.tab === 'review') aloudPress(e); }, true);",
      "document.addEventListener('keydown', e => { aloudPress(e); }, true);", ["whole_session/switch_off"]),
@@ -687,9 +666,9 @@ DRIFTS = [
     ("the typed form's submit does nothing", "glue", "e.preventDefault(); aloudTypedSend(); });", "e.preventDefault(); });", ["typed_line/switch_off"]),
     ("the start button not wired", "glue", "panel.querySelectorAll('[data-aloud=\"start\"]').forEach(b => b.onclick = () => aloudStart());", "", ["whole_session/switch_off"]),
     ("renderReview does not ask GET /api/aloud", "glue", "    if (aloud.info === null) aloudInfo().then(i => { if (i && i.ready) aloudRedraw(); });", "", ["whole_session/switch_off"]),
-    ("G5 render's stop wrapped in a guard", "glue", "    if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left'); aloud.lost = ''; }",
-     "    const keepVoice = ui.tab === 'today';\n    if (keepVoice) {} else if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left'); aloud.lost = ''; }",
-     ["whole_session/switch_off"]),
+    ("G5 render's stop wrapped in a guard", "glue", "    if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist') aloudStop('left'); if (aloud.again !== 'assist') aloud.lost = ''; }",
+     "    const keepVoice = ui.tab === 'today';\n    if (keepVoice) {} else if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist') aloudStop('left'); if (aloud.again !== 'assist') aloud.lost = ''; }",
+     ["whole_session/switch_off", "whole_session/token"]),
     ("G6 a statement before wire's gate changes what it reads", "glue", "    if (ui.tab === 'review' && ui.page === null && rp.drawing !== rp.drawn) {",
      "    if (ui.tab === 'review' && rp.view && rp.view.state === 'checkpoint') rp.drawing = rp.drawn;\n    if (ui.tab === 'review' && ui.page === null && rp.drawing !== rp.drawn) {",
      ["question_and_tap/switch_off"]),
@@ -715,12 +694,12 @@ DRIFTS = [
     ("aloudModeFrom takes a Review-mode answer's revs", "controller", "    if (r.mode === 'review') {\n      if (aloudMode() !== 'assist') return false;",
      "    if (r.mode === 'review') {\n      aloud.revs = r.revs || null;\n      if (aloudMode() !== 'assist') return false;", ["typed_line/token"]),
     ("aloudModeFrom bumps nowGen in Review mode", "controller", "      if (aloudMode() !== 'assist') return false;", "      if (aloudMode() !== 'assist') { aloud.nowGen++; return false; }", ["typed_line/token"]),
-    ("the follow looks for a Review-mode session on Review", "controller", "    if (aloudOn()) return aloudAssistOk() && !(aloudMode() === 'review' && aloudOnReview()) ? ALOUD_FOLLOW.liveMs : 0;",
+    ("the follow looks for a Review-mode token session", "controller", "    if (aloudOn()) return aloudAssistOk() && aloudMode() === 'assist' ? ALOUD_FOLLOW.liveMs : 0;",
      "    if (aloudOn()) return aloudAssistOk() ? ALOUD_FOLLOW.liveMs : 0;", ["whole_session/token"]),
     ("the follow looks on Review with nothing held here", "controller", "    if (aloudWhere().tab === 'review') return 0;\n", "", ["whole_session/token"]),
     ("the focus line drawn in Review mode", "controller", "    if (!aloudAssistOk() || aloudMode() !== 'assist' || !aloud.focus) return '';",
      "    if (!aloudAssistOk()) return '';\n    if (!aloud.focus) return '<span class=\"afocus\"></span>';", ["question_and_tap/token"]),
-    ("elsewhere's counting in Review mode on Review", "controller", "  function aloudElsewhere() { return aloudAssistOk() && !(aloudMode() === 'review' && aloudOnReview()); }",
+    ("elsewhere's counting for a Review-mode token session", "controller", "  function aloudElsewhere() { return aloudAssistOk() && aloudMode() === 'assist'; }",
      "  function aloudElsewhere() { return aloudAssistOk(); }", ["question_and_tap/token"]),
     ("aloudFront skips Review's items for any token session", "controller", "    if (aloudMode() === 'assist') return;      // Assist mode: Review's item",
      "    if (aloudAssistOk()) return;      // Assist mode: Review's item", ["whole_session/token"]),
@@ -730,11 +709,13 @@ DRIFTS = [
     ("previoustrack says the focus in Review mode", "controller", "    if (aloudMode() === 'assist' && (action === 'nexttrack' || action === 'previoustrack')) {",
      "    if (aloudAssistOk() && (action === 'nexttrack' || action === 'previoustrack')) {", ["earbud_media_keys/token"]),
     ("aloudLost says Assist's words for any token session", "controller", "    const assist = aloudMode() === 'assist';\n    aloudEnd();", "    const assist = aloudAssistOk();\n    aloudEnd();", ["takeover_409/token"]),
-    ("aloudSurface forgets the token", "controller", "function aloudSurface() { return aloudAssistOk() || (ui.tab === 'review' && ui.page === null); }",
-     "function aloudSurface() { return (ui.tab === 'review' && ui.page === null); }", ["whole_session/token"]),
+    ("aloudSurface follows a Review-mode token session", "controller", "function aloudSurface() { return (aloudAssistOk() && aloudMode() === 'assist') ||",
+     "function aloudSurface() { return aloudAssistOk() ||", ["whole_session/token"]),
     ("Start again takes Assist mode for Review aloud", "controller", "    if (!r && aloud.again !== 'assist') return aloudStart();", "    if (!r && aloud.again === 'never') return aloudStart();", ["takeover_409/switch_off"]),
-    ("the second keydown acts on Review", "glue", "if (ui.tab !== 'review' && aloudAssistOk()) aloudKeyElsewhere(e);", "if (aloudAssistOk()) aloudKeyElsewhere(e);", ["whole_session/token"]),
-    ("render ends a token session leaving Review", "glue", "if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left');", "if (ui.tab !== 'review') { if (aloudOn()) aloudStop('left');", ["whole_session/token"]),
+    ("the second keydown acts for a Review-mode token session", "glue", "if (ui.tab !== 'review' && aloudMode() === 'assist') aloudKeyElsewhere(e);", "if (ui.tab !== 'review' && aloudAssistOk()) aloudKeyElsewhere(e);", ["whole_session/token"]),
+    ("render keeps a Review-mode token session off Review", "glue", "if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist') aloudStop('left');", "if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left');", ["whole_session/token"]),
+    ("render pauses no Review-mode token session under a task page", "glue", "    else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');", "    else if (ui.page !== null && !aloudAssistOk()) aloudPause('page');", ["whole_session/token"]),
+    ("A01 an answer with no mode taken as Assist", "controller", "    if (r.mode !== 'assist') return false;\n", "    if (r.mode !== 'assist' && r.mode !== undefined) return false;\n", ["typed_line/token"]),
     ("the bar's Close keeps the stopped bar's sentence", "glue", "else if (k === 'dismiss') aloudClose();", "else if (k === 'dismiss') aloudBar();", ["takeover_409/switch_off"]),
 ]
 
@@ -893,7 +874,7 @@ def test_a_glue_drift_made_in_the_source_is_in_the_cut(name):
 @needs_node
 def test_a_glue_change_must_be_declared_and_a_stale_declaration_fails():
     render = _fn("render")
-    planted = JS.replace(render, render.replace("    if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk())", "    const keepVoice = ui.tab === 'today';\n    if (keepVoice) {} else if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk())", 1))
+    planted = JS.replace(render, render.replace("    if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist')", "    const keepVoice = ui.tab === 'today';\n    if (keepVoice) {} else if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist')", 1))
     assert planted != JS
     found = glue_problems(JS, planted, {})
     assert len(found) == 3 and all("render" in f and "not declared" in f for f in found), found      # the guard, the old statement gone, the new one
