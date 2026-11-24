@@ -104,6 +104,9 @@ def _view(a) -> int:
         ecfg = C.effective(cfg, get_settings(conn))
         if a.name == "sizes":
             return _view_sizes(conn, ecfg)
+        if a.name == "quick":                                     # stage 3: a pick within the list a voice session heard; a
+            print("view: no_list (quick picks within the list a voice session heard; a terminal has none)")   # terminal has none
+            return 2
         today = definitions.today(ecfg)
         words = {"window": a.window, "project": a.project, "person": a.person, "minutes": a.minutes, "q": a.q}
         r = views.resolve(conn, ecfg, a.name, {k: v for k, v in words.items() if v is not None}, today=today)

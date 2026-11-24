@@ -64,11 +64,19 @@ SAID = {
     "missed_b": "Sorry, I didn't get that one.",
     "can_say": "You can say {examples}.",
     "cannot_yet": "I can't do that yet.",
-    "cannot_step": "I can't step through a list yet. Say the second one, or more.",
     "cannot_add": "I can't add a task by voice yet. Add it on the screen.",
     "cannot_waiting": "Nothing waits to be read yet.",
-    "cannot_walk": "I can't move through a list that way yet. Say the next one, or the second one.",
     "cannot_card": "There are no cards to accept or discard yet.",
+    # stepping through a list (stage 3, design §5.5's Walk rows; Planner's calls 4 to 7)
+    "step_start": "{N} to go through.",
+    "step_start_1": "One to go through.",
+    "checkpoint": "That makes {N}. Say keep going to go on.",
+    "step_end": "That's the end of the list.",
+    "apply_hint": "Say apply to apply them.",
+    "came_round": "Back to the ones you skipped.",
+    "not_stepping": "We're not going through a list. Say step through them.",
+    "no_list_step": "There is no list to go through yet. Ask for one first.",
+    "at_first": "That's the first one.",
     "view_overtaken": "Something changed before I could make that list, so nothing was listed. Ask again.",
     "apply_overtaken": "Something changed before I could apply, so nothing was applied. Say apply again.",
     "which": "Which one?",
@@ -175,11 +183,12 @@ class _T:
         if self.t0 is not None and turns.clock() - self.t0 > turns.SAY_LATE_S:
             raise session.Dropped("late")
 
-    def guard(self, w, *, change: bool = False, token=..., front=...):
+    def guard(self, w, *, change: bool = False, token=..., front=..., idle_ok: bool = False):
         """`session.guard` inside a write, with the turn's token (or `token`), `need_heard` for a change. With no token (the
         line was said with nothing in focus) only a write that needs no focus passes, and only while nothing is in focus:
         Review's checks (ended, newer, pressed) run, and the fail-closed `moved` of an Assist session is accepted only when
-        its current walk is still none."""
+        its current walk is still none, or (`idle_ok`: a Walk row or "step through them", stage 3) when its current walk
+        still has nothing in front (a stepping list at its checkpoint or its end: `focus.current` None)."""
         self.late()
         tok = self.token if token is ... else token
         fk = self.front_key if front is ... else front
@@ -190,7 +199,9 @@ class _T:
                 session.guard(w, self.sid, self.seq, self.presses, None)
             except session.Dropped as d:
                 r = w.execute("SELECT walk_id FROM aloud_sessions WHERE id = ?", (self.sid,)).fetchone()
-                if d.why != "moved" or r is None or r[0] is not None:
+                if d.why != "moved" or r is None:
+                    raise
+                if r[0] is not None and not (idle_ok and focus.current(w, self.cfg, self.today, self.sid) is None):
                     raise
             return
         wid = int(tok.split(".", 1)[0])
@@ -198,7 +209,7 @@ class _T:
                       token=tok, need_heard=change)
 
     @contextlib.contextmanager
-    def write(self, *, change: bool = False, mark_heard: bool = False, token=..., front=...):
+    def write(self, *, change: bool = False, mark_heard: bool = False, token=..., front=..., idle_ok: bool = False):
         """One guarded transaction on a writer of the turn's own: BEGIN IMMEDIATE, a typed change's focus counted heard
         (`focus.heard` with the turn's token: before the guard, so `need_heard` sees it), the guard, the body, the commit;
         a rollback on any error, the connection closed whatever happens."""
@@ -207,7 +218,7 @@ class _T:
             begin_write(w)
             if mark_heard and self.token is not None:
                 focus.heard(w, self.sid, self.token)
-            self.guard(w, change=change, token=token, front=front)
+            self.guard(w, change=change, token=token, front=front, idle_ok=idle_ok)
             yield w
             w.commit()
         except BaseException:
@@ -511,7 +522,7 @@ def _turn(T: _T, *, words, answer, question_seq, showing, after_ms, tail) -> Non
     out.question = None                                       # any other match clears a standing question and goes on
     quiet = T.heard is not None and T.heard.logprob is not None and T.heard.logprob < low
     loose = T.by == "voice" and (m.loose or quiet)
-    {"session": _session, "mode": _mode, "ref": _ref, "change": _change, "view": _view_ask}[m.kind](T, m, loose)
+    {"session": _session, "mode": _mode, "ref": _ref, "change": _change, "walk": _walk, "view": _view_ask}[m.kind](T, m, loose)
 
 
 # --- not understood: the model, the why, the ladder ---------------------------------------------------------------------
@@ -543,11 +554,9 @@ def _probe(st, words: str, today: date, now) -> str | None:
     return None
 
 
-LATER_ASKS = {"cannot_step": ("step through them", "go through them", "lets step through them", "lets go through them"),
-              "cannot_waiting": ("whats waiting", "what is waiting"),
+LATER_ASKS = {"cannot_waiting": ("whats waiting", "what is waiting"),
               "send_tap": ("send it",),
-              "cannot_walk": ("next", "skip", "back", "keep going", "keep"),      # §5.5's Walk row (stage 3; Review mode's own words there)
-              "cannot_card": ("accept", "discard")}                             # §5.5's Card row (stage 3)
+              "cannot_card": ("accept", "discard")}                             # §5.5's Card row (stage 3: Task 4)
 ADD_LEADS = ("add a task", "add a task to", "new task", "remind me to")
 
 
@@ -890,6 +899,8 @@ def _ref(T: _T, m, loose: bool) -> None:
             out.others = out.others or bool(text)
         else:
             out.reply = [spoken.T["v_no_more"]]
+    elif m.what == "step":
+        _step(T)
     elif m.what == "again":
         _page(T, 0)
     elif m.what == "what_about":
@@ -902,6 +913,98 @@ def _ref(T: _T, m, loose: bool) -> None:
         _view(T, v.get("view"), words, v.get("shape"))
     else:
         out.reply = [SAID["cannot_yet"]]
+
+
+# --- stepping through a list (stage 3: design §5.5's Walk rows and "step through them"; Planner's calls 4 to 7) ---------
+
+def _line(T: _T, conn, task_id) -> list[str]:
+    """A task's line as the server says it (`views.say_task`), as a reply's sentences; `others` set when it may hold others'
+    words."""
+    line = views.say_task(conn, T.cfg, task_id, today=T.today)
+    T.out.others = T.out.others or bool(line["from_others"])
+    return [line["say"]] if line["say"] else []
+
+
+def _end_words(T: _T, conn) -> list[str]:
+    """Past the last of a stepped list: "That's the end of the list.", then, with anything in the tray, what is staged and
+    how to apply it."""
+    if not tray.read(conn)["entries"]:
+        return [SAID["step_end"]]
+    return [SAID["step_end"], _staged_words(conn), SAID["apply_hint"]]
+
+
+def _where_words(T: _T, conn, at: dict, *, came_round: bool = False) -> list[str]:
+    """What is said once a stepped list has moved (a Walk row, a decision that moved on): the task now in front's line
+    (after "Back to the ones you skipped." when the move came round), the checkpoint's sentence, or the end's words."""
+    if at["state"] == "checkpoint":
+        return [SAID["checkpoint"].format(N=spoken.view_count(at["looked"]))]
+    if at["state"] != "item" or at["key"] is None:
+        return _end_words(T, conn)
+    return ([SAID["came_round"]] if came_round else []) + _line(T, conn, walk._task_id(at["key"]))
+
+
+def _step(T: _T) -> None:
+    """"Step through them" (Planner's call 4): the working list steps from its first undecided task and becomes current,
+    in one guarded write that needs no focus (it is the list's, not the focus's); a typed turn counts the first line heard.
+    Said: "{n} to go through." and the first task's line; the end's words when nothing is undecided; with no live
+    working list, how to get one."""
+    out = T.out
+    with T.write(front=None, idle_ok=True) as w:
+        try:
+            got = focus.step_list(w, T.cfg, T.today, T.sid, by="aloud")
+        except (walk.NoWalk, walk.Ended, walk.Stale):
+            raise session.Dropped("moved") from None
+        if got["status"] == "ok" and T.by == "typed":
+            focus.heard(w, T.sid, got["token"], keys=[got["key"]])
+        if got["status"] == "none":
+            out.reply = [SAID["no_list_step"]]
+            return
+        if got["status"] == "end":
+            out.reply = _end_words(T, w)
+            return
+        n = got["left"]
+        head = SAID["step_start_1"] if n == 1 else SAID["step_start"].format(N=spoken._ncap(n))
+        out.reply = [head] + _line(T, w, walk._task_id(got["key"]))
+
+
+def _walk(T: _T, m, loose: bool) -> None:
+    """A Walk row (design §5.5, stage 3): "next", "skip", "keep" (outside Review "keep" is "next": it stages nothing and
+    stamps nothing, D15), "back", "keep going". While the working list steps (whatever the current walk: a task tapped
+    between does not end it), the list moves from its own cursor (`focus.walk_move`, next marking the task in front passed,
+    so it comes round) in one guarded write held to the token the line was said under (a stale place or a press drops the
+    turn, nothing moved), and the list is current again; the server says the next line, the checkpoint or the end. Before
+    stepping: "next", "skip", "keep" are "the next one" and "back" "the one before" (a place: no pass is marked); "keep
+    going" says how to start; with no list at all, how to get one."""
+    out = T.out
+    out.set("matched", m.what)
+    on = focus.stepping_list(T.reader, T.sid)
+    if on is None:
+        wid, _ = _working(T)
+        if wid is None:
+            out.reply = [SAID["no_list_step"]]
+            return
+        if m.what == "continue":
+            out.reply = [SAID["not_stepping"]]
+            return
+        _ref(T, matcher.Ask("ref", "next" if m.what == "next" else "before", words=m.words), loose)
+        return
+    T.act = "walk"
+    with T.write(idle_ok=True) as w:
+        try:
+            mv = focus.walk_move(w, T.cfg, T.today, T.sid, m.what, by="aloud")
+        except (walk.NoWalk, walk.Ended):
+            raise session.Dropped("moved") from None
+        if mv["status"] == "not_stepping":
+            out.reply = [SAID["not_stepping"]]
+            return
+        if mv["status"] == "moved":
+            raise session.Dropped("moved")
+        if mv["status"] == "first":
+            out.reply = [SAID["at_first"]]
+            return
+        if mv["status"] == "ok" and T.by == "typed":
+            focus.heard(w, T.sid, mv["token"], keys=[mv["key"]])
+        out.reply = _where_words(T, w, mv, came_round=mv["came_round"])
 
 
 # --- views ------------------------------------------------------------------------------------------------------------
@@ -1131,6 +1234,7 @@ def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
     keys: list[str] = []
     gone: list[str] = []                                     # rows a staging replaced (review_decide's `removed`)
     words = ""
+    advanced = False
     try:
         if what == "keep":
             rows_ = _close_rows(w, tid)
@@ -1149,6 +1253,7 @@ def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
             args = {"until": p["day"]} if what == "later" else None
             res = walk.decide(w, cfg, today, wid, key, DECIDE[what], args=args, origin="said", by="aloud")
             keys = list(res.get("keys") or [])
+            advanced = bool(res.get("advanced"))           # a stepping list moved on (Planner's call 7): its next line after the read-back
             words = SAID[f"s_{what}"].format(day=review_mcp.day_said(p["day"], today) if p.get("day") else "")
         elif what in ("move", "meant"):
             res = review_decide.stage(w, cfg, key, "due", {"due": p["day"]}, today, origin="said", reviews=False)
@@ -1203,10 +1308,16 @@ def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
         walk.note_own(w, wid, key, keys, removed=gone)
     out.wrote = bool(keys or gone)
     name = _name(t)
+    after = []
+    if what in DECIDE and advanced:
+        at = focus._where(w, cfg, today, wid)
+        if at["state"] == "item" and T.by == "typed":
+            focus.heard(w, T.sid, at["token"], keys=[at["key"]])
+        after = _where_words(T, w, at)
     out.last_act = {"seq": T.seq, "rev": tray.rev(w), "keys": keys, "task_id": tid, "name": name, "what": words,
                     "walk_id": wid, "key": key}
     w.execute("UPDATE aloud_sessions SET last_act_json = ? WHERE id = ?", (json.dumps(out.last_act), T.sid))
-    out.reply = [SAID["staged"].format(name=name, what=words)]
+    out.reply = [SAID["staged"].format(name=name, what=words)] + after
     out.others = True
 
 

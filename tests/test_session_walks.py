@@ -215,7 +215,8 @@ def test_the_two_kinds_are_registered_as_the_brief_says():
         assert walk.KINDS[name] is K and K.name == name
         assert (K.shared, K.day_bound, K.arrivals, K.groups, K.place, K.on_open, K.on_arrive) == (False, False, False, None, None, None, None)
         assert K.ends == ("replaced", "finished", "session_ended") and K.drivers == ("aloud", "page")
-        assert K.cap({}) == (review_pass._cap({}) if K is S.LIST else None) and K.steps is False   # a list's checkpoint: Review's (stage 3) and K.undecide == "undecide" and K.first_in_front is True
+        assert K.cap({}) == (review_pass._cap({}) if K is S.LIST else None) and K.steps is False and K.undecide == "undecide" \
+            and K.first_in_front is True                  # a list's checkpoint: Review's (stage 3)
         assert K.moves_on({}, "t:1", "done") is False and K.ends_after_apply(None) is False
         assert set(walk.WORDS_NEEDED) <= set(K.words) and K.words is S.WORDS
     assert S.LIST.moves({}) == ("goto", "end") and S.ONE.moves({}) == ("end",)

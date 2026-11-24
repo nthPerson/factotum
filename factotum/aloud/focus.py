@@ -249,6 +249,88 @@ def goto(w: sqlite3.Connection, cfg: dict, today: date, session_id: int, n: int,
     return dict(none, status="ok", key=key, name=t.get("name"))
 
 
+# --- stepping through the working list (the assistant, stage 3, design §5.5's Walk rows; Planner's calls 4, 5, 8) ----------
+
+STEP_MOVES = ("next", "back", "continue", "first")      # what `walk_move` takes (the engine's moves of a stepping list, less goto / end)
+
+
+def _stepping(r: dict | None) -> bool:
+    return r is not None and r["kind"] == "list" and not r["ended_at"] and bool(r["stepping"])
+
+
+def _make_current(w: sqlite3.Connection, session_id: int, walk_id: int) -> None:
+    """The working list current again (a tapped task between does not end the stepping: Planner's call 5): the live `one`
+    ends `replaced`, `focus_how` 'view', `mode` 'assist'."""
+    _end_one(w, session_id)
+    _set(w, session_id, walk_id=walk_id, focus_how="view", mode="assist")
+
+
+def _where(w: sqlite3.Connection, cfg: dict, today: date, walk_id: int) -> dict:
+    """{state, key, token, looked, left} of a list as it stands inside the write: `key` the task in front (None at a
+    checkpoint or the end), `left` its undecided items."""
+    r = _walk_row(w, walk_id)
+    _, P = walk.read(w, cfg, today, r)
+    state = P.state if P.state in ("item", "checkpoint", "end") else "end"
+    return {"state": state, "key": P.cursor if state == "item" else None, "token": token(r), "looked": r["looked"],
+            "left": len(P.undecided())}
+
+
+def stepping_list(conn: sqlite3.Connection, session_id: int) -> dict | None:
+    """The session's working list when it is live and stepping (whatever the current walk), as its walks row; else None.
+    Reads only."""
+    s = _session(conn, session_id)
+    if s is None or s["ended_at"]:
+        return None
+    r = _walk_row(conn, s["list_walk_id"])
+    return r if _stepping(r) else None
+
+
+def step_list(w: sqlite3.Connection, cfg: dict, today: date, session_id: int, *, by: str) -> dict:
+    """"Step through them" (Planner's call 4): the WORKING list (the one he heard, `list_walk_id`, live) starts stepping
+    (`walk.step`: from its first undecided item, from the top whatever was in front) and becomes current (the live `one`
+    ends `replaced`, `focus_how` 'view'). {status, walk_id, key, token, left, total}: "ok" with the first undecided task in
+    front; "end" with none undecided (nothing in front); "none" and nothing written with no live working list (a list
+    pending is not the working one: W8). Raises what `walk.step` raises (Ended, NoWalk, Stale: the caller rolls back).
+    ValueError for a session `_assist_session` refuses. Inside the caller's write."""
+    s = _assist_session(w, session_id)
+    out = {"status": "none", "walk_id": None, "key": None, "token": None, "left": 0, "total": 0}
+    src = _walk_row(w, s["list_walk_id"])
+    if src is None or src["kind"] != "list" or src["ended_at"]:
+        return out
+    st = walk.step(w, cfg, today, src["id"], by=by, kind="list")
+    _make_current(w, session_id, src["id"])
+    r = _walk_row(w, src["id"])
+    item = st["state"] == "item"
+    return dict(out, status="ok" if item else "end", walk_id=src["id"], key=st["cursor_key"] if item else None, token=token(r),
+                left=st["left"], total=st["total"])
+
+
+def walk_move(w: sqlite3.Connection, cfg: dict, today: date, session_id: int, to: str, *, by: str) -> dict:
+    """A move ("next", "back", "continue", "first") on the STEPPING working list from its own cursor, read inside this
+    write (the caller's guard has held the turn to the focus it named first), whatever the current walk (Planner's call 5).
+    {status, state, walk_id, key, token, came_round, left, looked}: "ok" with a task in front, "checkpoint" (Review's Items per
+    sitting reached: nothing in front, "keep going" goes on), "end" (nothing undecided left); after any of these the list is
+    current again (`focus_how` 'view'). "first" (back at the first) and "moved" (the cursor was not where it was read: never
+    from this function's own read) move nothing and leave the session as it was; "not_stepping" with no live stepping
+    working list, nothing written. ValueError for a move not in STEP_MOVES and for a session `_assist_session` refuses.
+    Raises what `walk.move` raises (NoWalk, Ended, Refused). Inside the caller's write."""
+    if to not in STEP_MOVES:
+        raise ValueError(f"unknown move {str(to)[:20]!r}")
+    s = _assist_session(w, session_id)
+    out = {"status": "not_stepping", "walk_id": None, "key": None, "token": None, "came_round": False, "left": None, "looked": None}
+    src = _walk_row(w, s["list_walk_id"])
+    if not _stepping(src):
+        return out
+    _, P = walk.read(w, cfg, today, src)
+    mv = walk.move(w, cfg, today, src["id"], to, from_key=P.cursor, by=by, kind="list")
+    if not mv.get("moved"):
+        return dict(out, status="first" if mv.get("why") == "first" else "moved", walk_id=src["id"])
+    _make_current(w, session_id, src["id"])
+    at = _where(w, cfg, today, src["id"])
+    return dict(out, status="ok" if at["state"] == "item" else at["state"], state=at["state"], walk_id=src["id"], key=at["key"],
+                token=at["token"], came_round=bool(mv.get("came_round")), left=at["left"], looked=at["looked"])
+
+
 def heard(w: sqlite3.Connection, session_id: int, token_: str, *, keys=()) -> bool:
     """The listening page heard a line (the focus's, or a list's first page): `token_` is what it was told it was saying.
     When it is the CURRENT focus token (the session's current walk, live, at that cursor revision, in Assist mode)

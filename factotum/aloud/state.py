@@ -28,7 +28,7 @@ class MatchState:
     review: dict | None        # {state, options} as turns.take builds them, in Review mode
     focus: dict | None         # {kind: "task", open: bool, heard: bool}
     list: dict | None          # {n, read, page_left: bool, view, takes_window: bool}
-    stepping: bool             # always False in stage 2
+    stepping: bool             # the working list is live and stepping (stage 3), whatever the current walk
     card: dict | None          # always None in stage 2
     projects: dict[str, str]   # normalised exact names and heard_as aliases → the configured name
 
@@ -77,24 +77,26 @@ def _review(conn: sqlite3.Connection, cfg: dict, today: date, front) -> dict:
     return {"state": state, "options": (e.get("spoken") or {}).get("options") if e else None}
 
 
-def _working_list(conn: sqlite3.Connection, walk_id) -> dict | None:
-    """{n, read, page_left, view, takes_window} of the working list (`list_walk_id`), live or ended (its places still
-    resolve, `focus.goto`), in ONE statement whatever its length; None when there is none."""
+def _working_list(conn: sqlite3.Connection, walk_id) -> tuple[dict | None, bool]:
+    """({n, read, page_left, view, takes_window} of the working list (`list_walk_id`), live or ended (its places still
+    resolve, `focus.goto`), or None when there is none; whether it is live and stepping (stage 3)), in ONE statement
+    whatever its length."""
     if walk_id is None:
-        return None
+        return None, False
     r = conn.execute("SELECT w.view_json, (SELECT COUNT(*) FROM walk_items i WHERE i.walk_id = w.id),"
-                     " (SELECT COUNT(*) FROM walk_items i WHERE i.walk_id = w.id AND i.read_at IS NOT NULL)"
+                     " (SELECT COUNT(*) FROM walk_items i WHERE i.walk_id = w.id AND i.read_at IS NOT NULL),"
+                     " w.stepping = 1 AND w.ended_at IS NULL"
                      " FROM walks w WHERE w.id = ? AND w.kind = 'list'", (walk_id,)).fetchone()
     if r is None or not r[1]:
-        return None
+        return None, False
     try:
         v = json.loads(r[0]) if r[0] else None
     except ValueError:
         v = None
     name = v.get("view") if isinstance(v, dict) and v.get("view") in views.VIEWS else None
     spec = views.VIEWS.get(name) or {}
-    return {"n": r[1], "read": r[2], "page_left": r[2] < r[1], "view": name,
-            "takes_window": "window" in tuple(spec.get("needs", ())) + tuple(spec.get("takes", ()))}
+    return ({"n": r[1], "read": r[2], "page_left": r[2] < r[1], "view": name,
+             "takes_window": "window" in tuple(spec.get("needs", ())) + tuple(spec.get("takes", ()))}, bool(r[3]))
 
 
 def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, *, front=None) -> MatchState:
@@ -108,7 +110,8 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
     `review["asked"] = True`, as turns does today (`claude_q`).
 
     Assist mode: `focus` from `focus.current` (the only reader of the focus) and the task's status; `list` the WORKING list
-    (the one he heard: a pending one is not it, W8); `review` None. `stepping` is False and `card` None in stage 2."""
+    (the one he heard: a pending one is not it, W8); `stepping` whether that list is live and stepping (stage 3: a tapped
+    task between does not end it); `review` None. `card` None until stage 3's cards."""
     try:
         r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id FROM aloud_sessions WHERE id = ?",
                          (session_id,)).fetchone()
@@ -132,5 +135,6 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
     if cur is not None:
         t = conn.execute("SELECT status FROM tasks WHERE id = ?", (cur["task_id"],)).fetchone() if cur["task_id"] is not None else None
         foc = {"kind": "task", "open": bool(t and t[0] == "open"), "heard": bool(cur["heard"])}
+    lst, stepping = _working_list(conn, list_walk_id)
     return MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=foc,
-                      list=_working_list(conn, list_walk_id), stepping=False, card=None, projects=projects)
+                      list=lst, stepping=stepping, card=None, projects=projects)

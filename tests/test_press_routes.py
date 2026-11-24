@@ -141,6 +141,24 @@ def _bodies(client, c, sid):
         g = next(x["key"] for x in p["list"] if x["key"].startswith("g:"))
         return ("POST", f"/api/review/pass/{p['id']}/group", {"key": g, "op": "take_out", "task_id": 5}, (200,))
 
+    def walk_move():                                      # stage 3 (Task 3): a heard list of the session's, stepping
+        from factotum import walk
+        from factotum.aloud import focus as F
+        cfg = client.app.state.cfg
+        begin_write(c)
+        b = F.begin_list(c, cfg, D, sid, {"keys": ["t:1", "t:2", "t:3"], "view": "all_open"}, by="page")
+        F.heard(c, sid, b["token"])
+        st = walk.step(c, cfg, D, b["walk_id"], by="page", kind="list")
+        c.commit()
+        return ("POST", f"/api/assistant/walk/{b['walk_id']}/move", {"session_id": sid, "to": "next", "from": st["cursor_key"]}, (200,))
+
+    def walk_decide():                                    # stage 3 (Task 3): a task of the session's walk of one, pinned
+        from factotum.aloud import focus as F
+        begin_write(c)
+        o = F.open_one(c, client.app.state.cfg, D, sid, 2, how="tap", by="page")
+        c.commit()
+        return ("POST", f"/api/assistant/walk/{o['walk_id']}/decide", {"session_id": sid, "key": "t:2", "option": "pin"}, (200,))
+
     pid = {r[1]: r[0] for r in c.execute("SELECT id, label FROM proposals")}
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
@@ -160,6 +178,8 @@ def _bodies(client, c, sid):
         ("POST", "/api/proposals/{pid}/dismiss"): lambda: ("POST", f"/api/proposals/{pid['dismiss me']}/dismiss", {}, (200,)),
         ("POST", "/api/assistant/focus"): lambda: ("POST", "/api/assistant/focus", {"session_id": sid, "task_id": 2, "by": "open"}, (200,)),
         ("POST", "/api/assistant/review"): lambda: ("POST", "/api/assistant/review", {"session_id": sid}, (200,)),
+        ("POST", "/api/assistant/walk/{walk_id}/move"): walk_move,
+        ("POST", "/api/assistant/walk/{walk_id}/decide"): walk_decide,
     }
 
 
@@ -202,7 +222,7 @@ def test_every_press_route_drops_a_turn_in_flight(cfg, tmp_path, monkeypatch, ro
     assert entries0 is not None
 
 
-@pytest.mark.parametrize("route", [r for r in api.PRESS_ROUTES if r[1] not in ("/api/assistant/focus", "/api/assistant/review")],
+@pytest.mark.parametrize("route", [r for r in api.PRESS_ROUTES if not r[1].startswith("/api/assistant/")],     # a live session's own
                          ids=lambda r: f"{r[0]} {r[1]}")
 def test_with_no_live_session_a_press_route_writes_nothing_of_a_session(cfg, tmp_path, monkeypatch, route):
     """The route behaves as before the table: no session row is written, no write lock is taken for the press."""

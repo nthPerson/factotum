@@ -993,7 +993,7 @@ def test_which_one_is_answered_by_the_next_turn(s, db, cfg):
 
 def test_later_stage_asks_get_their_own_sentence(s, db, cfg):
     s.say("what's overdue")
-    for words, key in (("step through them", "cannot_step"), ("add a task call the garage", "cannot_add"),
+    for words, key in (("add a task call the garage", "cannot_add"),          # "step through them" acts since stage 3 (Task 3)
                        ("send it", "send_tap"), ("what's waiting", "cannot_waiting"), ("remind me to call mum", "cannot_add")):
         assert s.say(words).reply == [A.SAID[key]], words
     assert s.row()["misses"] == 0
@@ -1067,8 +1067,7 @@ def test_a_choice_says_only_names_read_from_the_database(s, db, cfg):
     assert asked["ask"] == "Which one, GEOG 582 or BDA M.S.?" and asked["from_others"] == []
 
 
-LATER_WORDS = [("next", "cannot_walk"), ("skip", "cannot_walk"), ("back", "cannot_walk"), ("keep going", "cannot_walk"),
-               ("keep", "cannot_walk"), ("accept", "cannot_card"), ("discard", "cannot_card")]
+LATER_WORDS = [("accept", "cannot_card"), ("discard", "cannot_card")]     # the Walk rows act since stage 3 (Task 3)
 
 
 def test_the_walk_and_card_rows_say_not_yet_and_leave_the_ladder(s, db, cfg):
@@ -1078,6 +1077,8 @@ def test_the_walk_and_card_rows_say_not_yet_and_leave_the_ladder(s, db, cfg):
         assert s.say(words).reply == [A.SAID[key]], words
         assert s.row()["misses"] == 1, words                            # neither a miss nor a match
     assert s.say("something else entirely here").reply == [A.can_say("list")]
+    out = s.say("keep going")                                           # a Walk row: understood (not stepping), a match
+    assert out.reply == [A.SAID["not_stepping"]] and out.turn["how"] == "matched" and s.row()["misses"] == 0
 
 
 def test_reviews_walk_words_stay_reviews(db, cfg, monkeypatch):
@@ -1087,7 +1088,7 @@ def test_reviews_walk_words_stay_reviews(db, cfg, monkeypatch):
     r = Sess(db, cfg, mode="review")
     for words in ("next", "back", "skip", "keep"):
         out = r.say(words)
-        assert out.turn["how"] == "matched" and A.SAID["cannot_walk"] not in out.reply, words
+        assert out.turn["how"] == "matched" and not {A.SAID["not_stepping"], A.SAID["no_list_step"]} & set(out.reply), words
     assert calls == []
 
 

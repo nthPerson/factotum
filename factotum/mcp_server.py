@@ -1681,13 +1681,17 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "after_asking": "The owner is being asked something, so nothing more can be staged or moved this turn. Say nothing more.",
                   # the assistant, stage 2: Assist mode's refusals and answers (told to the model, never spoken)
                   "one_view": "One list per turn, and this turn has made its list. Nothing was changed.",
-                  "no_step": "Stepping through a list is not here yet. Nothing was changed.",
                   "not_a_view": "That is not a list Factotum makes. Name a view with words only: a project, a window, a person or search "
                                 "words as the owner said them, or minutes from 1 to 480, and never a task or its number. Nothing was changed.",
                   "not_seen": "Factotum did not give that task in this session. Name only a ref Factotum gave. Nothing was changed.",
                   "focus_count": "Name one task, or two to ask which, each once. Nothing was changed.",
                   "review_only": "This session is for Review only, so it has no lists and no focus. Nothing was changed.",
-                  "not_yet": "In this mode only a move to a task of the list can be made. Nothing was changed.",
+                  "not_stepping": "The owner is not going through a list now, so only a move to a task of the list can be made. "
+                                  "Nothing was changed.",
+                  # the assistant, stage 3: a stepped list's move or decision that reached its pause or its end (told to the model)
+                  "step_wait": "The list has paused. Factotum tells the owner how to go on. Say nothing more this turn.",
+                  "step_end": "That was the last of the list. Factotum reads back what is staged. Say nothing more this turn.",
+                  "at_first": "That task is the first of the list, so nothing moved.",
                   "no_focus": "Nothing is in focus, so nothing was staged.",
                   "front_assist": "Only the task in focus can be changed here. Nothing was staged.",
                   "not_decision": "Here a decision is done, drop, later with a day, pin, unpin or keep. Nothing was staged.",
@@ -1744,8 +1748,9 @@ ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling
                    "the end), back goes to the one before, repeat stays on it, to goes to the item a `ref` names, first_undecided, continue "
                    "goes on after a pause, one_by_one takes a group's tasks one at a time. `from` is the ref of the item in the message "
                    "(needed for next, back and one_by_one); when that item is no longer in front nothing moves. The answer's `item` is the "
-                   "item now in front. Move only when the owner asks to. Outside Review only to, with the ref of a task of the list the owner "
-                   "heard: it comes into focus. " + FACTOTUM_READS + " " + _rv.DATA,
+                   "item now in front. Move only when the owner asks to. Outside Review: to, with the ref of a task of the list the owner "
+                   "heard, brings it into focus; next and back, with `from` the ref of the task in focus, only while he goes through the "
+                   "list one task at a time, and Factotum says the task it moved to. " + FACTOTUM_READS + " " + _rv.DATA,
     "assistant_status": "How the review stands. Its `say` answers what is staged in all (this turn's and earlier, by anyone) and how many "
                      "items are left, about how long, and how many were passed over; `counts` holds the numbers. When the owner asks what "
                      "is staged or how much is left, say its `say`: Factotum does not read a status out by itself. With list=true, up to "
@@ -1942,7 +1947,7 @@ ALOUD_ERRORS.update({_rv.SAID["no_pass"]: ASSISTANT_SAID["no_review"],        # 
 # Assist mode the six focus tools act on the open turn's focus (`claude_focus`), a change only on a HEARD one; in Review
 # mode they are today's, word for word. Every write is behind the aloud guard (`aloud_context`), on the context's writer.
 
-ASSIST_VIEWS = tuple(n for n in views.NAMES if n not in ("review", "quick"))   # Review's own queue is Review mode's; `quick` is stage 3's
+ASSIST_VIEWS = tuple(n for n in views.NAMES if n != "review")   # Review's own queue is Review mode's; `quick` picks within the working list
 VIEW_WORDS = ("project", "window", "person", "q")      # the words a view may carry as said; `minutes` beside them, a whole number
 VIEW_WORD_MAX = 80
 VIEW_REFS = 20                                         # the most {ref, name} an assistant_view answer hands the model
@@ -1955,10 +1960,12 @@ ASSIST_ONLY = ("assistant_view", "assistant_focus")
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
-              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, all_open, search; Review's own queue is not one: the "
+              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, all_open, search, or quick, the quickest of the "
+              "list he heard by size; Review's own queue is not one: the "
               "owner says back to review); `words` only as the owner said them: project, window (today, this week, next week, by Friday), person, "
               "q (search words), each at most 80 characters, or minutes, a whole number from 1 to 480. Never a task, an id or a number of one: "
-              "Factotum finds the tasks. One list per turn. Factotum itself says the list to the owner the moment it is made. The answer's "
+              "Factotum finds the tasks. With `step` true the owner goes through the list one task at a time: Factotum says the count and the "
+              "first task, and he moves on himself. One list per turn. Factotum itself says the list to the owner the moment it is made. The answer's "
               "`status` is listed (`count`, `left_out` counted by reason, at most 20 `refs` with their names, `understood`), none (nothing "
               "found: no list is made and Factotum says so), or refused with its `problem` and, for a project or a person heard two ways, "
               "`candidates` to ask the owner about. Not in a session started for Review only. " + _rv.DATA)
@@ -1974,7 +1981,7 @@ _FOCUS_DESC = ("Bring one task into focus, or ask the owner which of two: `refs`
                  "properties": {"project": {"type": "string", "maxLength": VIEW_WORD_MAX}, "window": {"type": "string", "maxLength": VIEW_WORD_MAX},
                                 "person": {"type": "string", "maxLength": VIEW_WORD_MAX}, "q": {"type": "string", "maxLength": VIEW_WORD_MAX},
                                 "minutes": {"type": "integer", "minimum": 1, "maximum": 480}}},
-       "step": {"type": "boolean", "description": "stage 3: always refused now"}}, ["view"],
+       "step": {"type": "boolean", "description": "true: go through the list with the owner one task at a time"}}, ["view"],
       skill_only=True, assistant_only=True, annotations=WRITES)
 def assistant_view(ctx: Context, args: dict) -> dict:
     """W10: a view's name and the owner's words, never ids; one per Claude turn (`claude_viewed`); the list is the server's
@@ -1982,8 +1989,9 @@ def assistant_view(ctx: Context, args: dict) -> dict:
     from .aloud import focus as F, session as aloud_session
     if set(args) - {"view", "words", "step"}:
         raise ToolError(ASSISTANT_SAID["not_a_view"])
-    if "step" in args:
-        raise ToolError(ASSISTANT_SAID["no_step"])
+    step = args.get("step", False)
+    if type(step) is not bool:
+        raise ToolError(ASSISTANT_SAID["not_a_view"])
     name, words = args.get("view"), args.get("words", {})
     if not isinstance(name, str) or name not in ASSIST_VIEWS or not isinstance(words, dict):
         raise ToolError(ASSISTANT_SAID["not_a_view"])
@@ -2013,7 +2021,12 @@ def assistant_view(ctx: Context, args: dict) -> dict:
         if r.candidates:
             out["candidates"] = [str(x)[:VIEW_NAME_MAX] for x in r.candidates[:2]]
         return _rv._with_data(out, force=bool(r.candidates))
-    res = views.run(ctx.conn, ctx.cfg, name, r.params, today=today, keep_rows=True)
+    within = None
+    if name == "quick":                                          # Planner's call 9: the working list's open tasks, read from the
+        within = _working_open_ids(ctx.conn, s)                  # session row, never ids from the model
+        if within is None:
+            return {"status": "refused", "problem": "no_list", "understood": r.said}
+    res = views.run(ctx.conn, ctx.cfg, name, r.params, today=today, keep_rows=True, within_ids=within)
     left = {k: len(v) for k, v in (res.get("left_out") or {}).items()}
     understood = dict(r.said)
     with _rv._tx(ctx) as w:                                      # the guard first; then one per turn, read again inside the write
@@ -2039,13 +2052,34 @@ def assistant_view(ctx: Context, args: dict) -> dict:
                 b = F.begin_list(w, ctx.cfg, today, ctx.session_id, stored, by=ctx.driver)
             except ValueError:                                   # the session ended or is Review-only since the check above
                 raise aloud_session.Dropped("ended") from None
+            if b is not None and step:                           # stage 3: the new list steps from its first task, in this write
+                try:
+                    st = walk.step(w, ctx.cfg, today, b["walk_id"], by=ctx.driver, kind="list")
+                except (walk.NoWalk, walk.Ended, walk.Stale):
+                    raise aloud_session.Dropped("moved") from None
+                b = dict(b, stepping=True, left=st["left"], first=st["cursor_key"])
         w.execute("UPDATE aloud_sessions SET claude_viewed = ? WHERE id = ? AND claude_seq = ?", (t["seq"], ctx.session_id, t["seq"]))
     if b is None:                                                # nothing found (or every task of it gone): no list, no focus moved
         return {"status": "none", "count": 0, "left_out": left, "understood": understood}
     names = res.get("names") or {}
     refs = [{"ref": k, "name": spoken.flat(names.get(walk._task_id(k)) or "", words=40)[:VIEW_NAME_MAX]} for k in res["keys"][:min(b["count"], VIEW_REFS)]]
-    return _rv._with_data({"status": "listed", "count": b["count"], "left_out": left, "refs": refs, "understood": understood,
-                           "say": ASSISTANT_SAID["listed"]}, force=True)
+    out = {"status": "listed", "count": b["count"], "left_out": left, "refs": refs, "understood": understood, "say": ASSISTANT_SAID["listed"]}
+    if b.get("stepping"):
+        out.update(stepping=True, left=b["left"])
+    return _rv._with_data(out, force=True)
+
+
+def _working_open_ids(conn, s: dict) -> list[int] | None:
+    """The open tasks of the session's WORKING list (`list_walk_id`, live or ended: the list he heard), in its stored
+    order, as `quick`'s `within_ids`; None when there is no working list. Read from the session row on the tools' own
+    connection: never ids the model passed."""
+    wid = s.get("list_walk_id")
+    if wid is None:
+        return None
+    if conn.execute("SELECT 1 FROM walks WHERE id = ? AND kind = 'list'", (wid,)).fetchone() is None:
+        return None
+    return [r[0] for r in conn.execute("SELECT t.id FROM walk_items i JOIN tasks t ON i.key = 't:' || t.id WHERE i.walk_id = ? "
+                                        "AND t.status = 'open' ORDER BY i.pos, i.key", (wid,))]
 
 
 @tool("assistant_focus", _FOCUS_DESC,
@@ -2157,17 +2191,23 @@ def _assist_decide(ctx: Context, args: dict) -> dict:
             aloud_session.ask(w, ctx.session_id, turn["seq"], stub.out.question)
             return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
         try:
-            walk.decide(w, ctx.cfg, today, foc["walk_id"], key, ASSIST_DECISIONS[what], args={"until": p["day"]} if what == "later" else None,
-                        origin=ctx.source, by=ctx.driver)
+            res = walk.decide(w, ctx.cfg, today, foc["walk_id"], key, ASSIST_DECISIONS[what],
+                              args={"until": p["day"]} if what == "later" else None, origin=ctx.source, by=ctx.driver)
         except (walk.NoWalk, walk.Ended, walk.Stale):
             raise aloud_session.Dropped("moved") from None
         except (session_walks.Refused, session_walks.Gone) as x:
             raise ToolError(str(x) if str(x) in session_walks.WORDS.values() else _rv.SAID["cant_plain"]) from None
+        from .aloud import focus as F
+        nxt = F._where(w, ctx.cfg, today, foc["walk_id"]) if res.get("advanced") else None   # a stepping list moved on (call 7)
     if what == "keep":
         said = assist.SAID["kept_back"].format(name=name)
     else:
         said = assist.SAID["staged"].format(name=name, what=assist.SAID[f"s_{what}"].format(day=_rv.day_said(p["day"], today) if p["day"] else ""))
-    return _rv._with_data({"status": "staged", "said": _rv.speakable(said, today=today)}, force=True)
+    out = {"status": "staged", "said": _rv.speakable(said, today=today)}
+    if nxt is not None:
+        st = _step_answer({"status": nxt["state"] if nxt["state"] in ("checkpoint", "end") else "ok", "key": nxt["key"]})
+        out.update(advanced=True, next=st["status"], **({"ref": st["ref"]} if "ref" in st else {}))
+    return _rv._with_data(out, force=True)
 
 
 def _assist_undo(ctx: Context, args: dict) -> dict:
@@ -2193,14 +2233,56 @@ def _assist_undo(ctx: Context, args: dict) -> dict:
     return {"status": "undone", "say": ASSISTANT_SAID["undone"]}
 
 
+def _step_answer(g: dict) -> dict:
+    """What a move or a decision on a stepped list answers the model (the SERVER says the line, the pause or the end at the
+    turn's end): {moved, status, ref?, say}."""
+    if g["status"] == "ok":
+        return {"moved": True, "status": "ok", "ref": g["key"], "say": ASSISTANT_SAID["focused"]}
+    if g["status"] == "checkpoint":
+        return {"moved": True, "status": "checkpoint", "say": ASSISTANT_SAID["step_wait"]}
+    return {"moved": True, "status": "end", "say": ASSISTANT_SAID["step_end"]}
+
+
+def _assist_step(ctx: Context, args: dict) -> dict:
+    """walk_move next / back in Assist mode (stage 3): only while the WORKING list steps, and only from the open turn's
+    focus (`from` is its key; any other is "moved", nothing moved); the list moves from its own cursor, read inside the
+    guarded write (`focus.walk_move`), so a tapped task between does not stop it (Planner's call 5)."""
+    from .aloud import focus as F, session as aloud_session
+    foc = ctx.focus or {}
+    on = F.stepping_list(ctx.conn, ctx.session_id) if ctx.session_id is not None else None
+    if on is None:
+        raise ToolError(ASSISTANT_SAID["not_stepping"])
+    if foc.get("key") is None or args.get("from") != foc["key"]:
+        with _rv._tx(ctx):                                       # the guard first: a dead or moved turn gets what every tool gets
+            pass
+        return {"moved": False, "status": "moved", "say": ASSISTANT_SAID["moved_on"]}
+    today = _rv._today(ctx)
+    with _rv._tx(ctx) as w:
+        try:
+            g = F.walk_move(w, ctx.cfg, today, ctx.session_id, args["move"], by=ctx.driver)
+        except ValueError:                                       # the session ended or is Review-only since the check above
+            raise aloud_session.Dropped("ended") from None
+        except (walk.NoWalk, walk.Ended):
+            raise aloud_session.Dropped("moved") from None
+    if g["status"] == "not_stepping":
+        raise ToolError(ASSISTANT_SAID["not_stepping"])
+    if g["status"] == "first":
+        return {"moved": False, "status": "first", "say": ASSISTANT_SAID["at_first"]}
+    if g["status"] == "moved":
+        return {"moved": False, "status": "moved", "say": ASSISTANT_SAID["moved_on"]}
+    return _step_answer(g)
+
+
 def _assist_move(ctx: Context, args: dict) -> dict:
-    """walk_move in Assist mode (Planner's call 21): only `to`, a ref of the WORKING list (the one the owner heard) that the
+    """walk_move in Assist mode (Planner's call 21): `to`, a ref of the WORKING list (the one the owner heard) that the
     server HANDED this session's model (`assistant_seen`: a view of forty hands twenty), which `focus.goto` resolves by its
     stored place; the task already in focus moves nothing and says so (the turn's token is unchanged, so what the turn may
-    change is unchanged too); next, back and the rest are stage 3's."""
+    change is unchanged too); next and back while the list steps (stage 3, `_assist_step`); anything else is refused."""
     from .aloud import focus as F, session as aloud_session
+    if args.get("move") in ("next", "back"):
+        return _assist_step(ctx, args)
     if args.get("move") != "to":
-        raise ToolError(ASSISTANT_SAID["not_yet"])
+        raise ToolError(ASSISTANT_SAID["not_stepping"])
     ref, lw = args.get("ref"), (ctx.focus or {}).get("list_walk_id")
     keys = [r[0] for r in ctx.conn.execute("SELECT key FROM walk_items WHERE walk_id = ? ORDER BY pos, key", (lw,))] if lw is not None else []
     if not isinstance(ref, str) or ref not in keys:

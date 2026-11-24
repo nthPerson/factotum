@@ -147,7 +147,9 @@ def test_the_allowlist(a, tmp_path, cfg):
 def test_the_assistant_said_sentences():
     assert set(M.ASSISTANT_SAID) == {"asking", "moved_on", "front_decide", "front_undo", "no_extras", "after_asking",
                                      # the assistant, stage 2 (Task 8): Assist mode's refusals and answers, and the record's
-                                     "one_view", "no_step", "not_a_view", "not_seen", "focus_count", "review_only", "not_yet",
+                                     "one_view", "not_a_view", "not_seen", "focus_count", "review_only", "not_stepping",
+                                     # the assistant, stage 3 (Task 3): a stepped list's pause, end and first
+                                     "step_wait", "step_end", "at_first",
                                      "no_focus", "front_assist", "not_decision", "not_on_list", "not_open", "gone", "merged",
                                      "place_closed", "undone", "nothing_undone", "focused", "listed", "list_left", "not_recorded",
                                      "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here"}

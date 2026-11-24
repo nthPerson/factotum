@@ -710,6 +710,8 @@ class _Turn:
         self.view_said = False              # the view's page (or its "Nothing …") was said: never twice
         self.focused: str | None = None     # assistant_focus brought this ref into focus: its line is said at the turn's end
         self.focus_said = False
+        self.step_said: str | None = None   # stage 3: a stepped list's move or decision reached its pause or its end ("checkpoint" |
+                                            # "end"): the server says it at the turn's end
         self.tags: dict[str, dict] = {}     # a server sentence's tag for the page (the focus token it says): text → tag
         self.ref_names: dict[int, str] = {} # the tasks this turn handed the model (message, view, focus) by id: names_task's refs
         self.common: frozenset = frozenset()  # words a one-word name never counts as this turn (Ruling 25, `common_words`)
@@ -1504,6 +1506,9 @@ class Assistant:
         answering focused: its line is said at the turn's end; asking: the choice the tool stored is said at the end, and the
         model's words after it go to the card only. The ids either handed the model join the turn's refs (`names_task`)."""
         call = t.calls.get(ev.get("id")) if isinstance(ev.get("id"), str) else None
+        if call is not None and call["name"] in ("walk_move", "focus_decide") and t.mode == "assist":
+            self._after_step(t, ev, conn, call["name"])
+            return
         if call is None or call["name"] not in ("assistant_view", "assistant_focus"):
             return
         try:
@@ -1529,6 +1534,41 @@ class Assistant:
         elif status == "asking":
             t.asking = True
 
+    def _after_step(self, t: _Turn, ev: dict, conn, name: str) -> None:
+        """Stage 3, Assist mode: a `walk_move` answering ok, or a `focus_decide` answering `advanced` (a stepped list moved
+        on), sets the turn's focus to the ref it answers (its line is said by the server at the turn's end, `_focus_line`);
+        one reaching the list's pause or its end has the server say that at the end (`step_said`). Read as the result of
+        ITS call only; anything else changes nothing."""
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            return
+        if not isinstance(d, dict) or ev.get("is_error"):
+            return
+        where = d.get("status") if name == "walk_move" else (d.get("next") if d.get("advanced") is True else None)
+        if where == "ok" and isinstance(d.get("ref"), str) and REF_RE.fullmatch(d["ref"]):
+            t.focused, t.focus_said, t.step_said = d["ref"], False, None
+            t.ref_names.update(_names_of(conn, [int(d["ref"][2:])]))
+        elif where in ("checkpoint", "end"):
+            t.focused, t.step_said = None, where
+
+    def _step_words(self, t: _Turn, cfg, conn) -> list[str]:
+        """A stepped list's pause or end, said by the server at the turn's end (the fast path's words, `assist.SAID`), only
+        while the session's working list still stands there."""
+        from . import assist
+        where, t.step_said = t.step_said, None
+        lst = focusmod.stepping_list(conn, t.sid)
+        if where is None or lst is None or focusmod.current(conn, cfg, t.today, t.sid) is not None:
+            return []
+        at = focusmod._where(conn, cfg, t.today, lst["id"])
+        if at["state"] != where:
+            return []
+        if where == "checkpoint":
+            return [assist.SAID["checkpoint"].format(N=spoken.view_count(at["looked"]))]
+        if not tray.read(conn)["entries"]:
+            return [assist.SAID["step_end"]]
+        return [assist.SAID["step_end"], assist._staged_words(conn), assist.SAID["apply_hint"]]
+
     def _say_view(self, t: _Turn, conn, call: dict, status: str) -> None:
         """The view's first page (`views.say_page` over the list walk the tool just made, read on the turn's own connection:
         the session's pending list, only when this turn made the turn's one view), tagged {list: {walk_id, keys_said,
@@ -1553,13 +1593,18 @@ class Assistant:
                 if row is None or row["kind"] != "list" or row["ended_at"]:
                     return
                 snap = walk.snapshot(conn, cfg, t.today, wid)
-                # I1: the tool stores the owner's own span or no q at all (R1, mcp_server.assistant_view); this is the
-                # second line of defence, should a stored view ever hold another string
-                if isinstance(snap.get("view"), dict) and _q_of(snap["view"]) is not None:
-                    snap = dict(snap, view=_with_q(snap["view"], owners_span(_q_of(snap["view"]), t.words)))
-                page = views.say_page(conn, cfg, snap, start=0, today=t.today)
-                text, others = page["say"], bool(page["from_others"])
-                tag = {"list": {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": focusmod.token(row)}}
+                if snap.get("stepping"):                         # stage 3, step true: the count, then the first task's line
+                    text, tag, others = self._step_start(t, cfg, conn, row, snap)
+                    if text is None:
+                        return
+                else:
+                    # I1: the tool stores the owner's own span or no q at all (R1, mcp_server.assistant_view); this is the
+                    # second line of defence, should a stored view ever hold another string
+                    if isinstance(snap.get("view"), dict) and _q_of(snap["view"]) is not None:
+                        snap = dict(snap, view=_with_q(snap["view"], owners_span(_q_of(snap["view"]), t.words)))
+                    page = views.say_page(conn, cfg, snap, start=0, today=t.today)
+                    text, others = page["say"], bool(page["from_others"])
+                    tag = {"list": {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": focusmod.token(row)}}
             else:
                 inp = call.get("input") if isinstance(call.get("input"), dict) else {}
                 name = inp.get("view")
@@ -1591,6 +1636,23 @@ class Assistant:
         except Exception as e:                                   # noqa: BLE001: the turn goes on; the list is on the screen
             print(f"factotum: the assistant's view page: {type(e).__name__}: {e}", file=sys.stderr)
 
+    def _step_start(self, t: _Turn, cfg, conn, row, snap) -> tuple[str | None, dict | None, bool]:
+        """(text, tag, others) of a stepped list just made: "{n} to go through." and the first task's line, as one server
+        sentence tagged {list: {walk_id, keys_said: [the first key], next_start: None, token}} with the walk's token, which
+        is the focus token (the page's heard report makes the list the working one and the line heard); or the end's words
+        when nothing is undecided. (None, None, False) when the list has nothing in front any more."""
+        from . import assist
+        cur = snap.get("cursor_key")
+        left = sum(1 for it in snap["items"] if it["state"] in ("waiting", "passed"))
+        if snap.get("state") != "item" or cur is None:
+            return None, None, False
+        line = views.say_task(conn, cfg, walk._task_id(cur), today=t.today)
+        if not line["say"]:
+            return None, None, False
+        head = assist.SAID["step_start_1"] if left == 1 else assist.SAID["step_start"].format(N=spoken._ncap(left))
+        tag = {"list": {"walk_id": row["id"], "keys_said": [cur], "next_start": None, "token": focusmod.token(row)}}
+        return f"{head} {line['say']}", tag, bool(line["from_others"])
+
     def _focus_line(self, t: _Turn, cfg, conn) -> str | None:
         """The line of the task `assistant_focus` brought into focus, said once at the turn's end, tagged {focus: token} with
         the focus token as it is then (read on the turn's own connection); None when the focus is not that task any more."""
@@ -1616,6 +1678,8 @@ class Assistant:
         line = self._focus_line(t, cfg, conn) if not t.reply.passed else None
         if line:
             out.append(line)
+        if t.step_said and not t.reply.passed:
+            out += self._step_words(t, cfg, conn)
         if outcome != "ok":
             out.append(SAID[outcome + "_assist"] if outcome + "_assist" in SAID else SAID[outcome])
             return out, None, False

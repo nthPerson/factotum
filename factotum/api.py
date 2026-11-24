@@ -61,7 +61,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray, views, walk
+from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
@@ -122,6 +122,8 @@ PRESS_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/proposals/{pid}/dismiss"),                    # new
     ("POST", "/api/assistant/focus"),                            # new: it moves the focus (a token can come back: focus.py)
     ("POST", "/api/assistant/review"),                           # new: it switches the session's mode (item 5a)
+    ("POST", "/api/assistant/walk/{walk_id}/move"),              # stage 3: it moves a session's list (it moves the focus)
+    ("POST", "/api/assistant/walk/{walk_id}/decide"),            # stage 3: it decides on a task of a session's walk
 )
 NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/commands"): "It parses a typed line into changes and writes nothing; what it parsed is staged by /api/tray/ops, which counts.",
@@ -333,6 +335,23 @@ class AssistFocusBody(BaseModel):
     by: str                              # row (a tap on a task's row) | open (an opened task) | list (a numbered row of the list: n)
     n: int | None = None                 # by list: the row's number in the list the owner heard
     page_token: str | None = None        # the page that holds the session sends its token: the line's clips come back to it
+
+
+class AssistMoveBody(BaseModel):
+    session_id: int = ALOUD_SID
+    to: str                              # next | back | continue | first | end
+    from_: str | None = Field(default=None, alias="from")     # next and back: the key the page drew in front
+    page_token: str | None = None        # the page that holds the session: the line's clips come back to it
+
+    model_config = {"populate_by_name": True}
+
+
+class AssistDecideBody(BaseModel):
+    session_id: int = ALOUD_SID
+    key: str = Field(max_length=40)      # "t:<id>": a task of the walk
+    option: str = Field(max_length=20)   # one of session_walks.OFFERS
+    args: dict | None = None             # later: {"until": "YYYY-MM-DD"}
+    page_token: str | None = None
 
 
 class AssistHeardBody(BaseModel):
@@ -2270,8 +2289,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         """The live session's walks as the stack draws them: {session_id, id, rev, kind, title, cursor_n, working, pending,
         front_options}: the current walk's id, revision, kind and title (a list's view name, or "one"), the focus's number,
         the working list and the pending one ({id, kind, rev, title, rows}, or null), and the options a decision on the task
-        in focus has (`session_walks.OFFERS` as they apply to it now). Reads only, on a connection of its own; 409 with no
-        live session; an ended walk is never served."""
+        in focus has (`session_walks.OFFERS` as they apply to it now). Stage 3: `stepping` (the working list steps), `state`
+        (its item | checkpoint | end) and `counts` {total, left, looked, cap} (`cap` Review's Items per sitting, the
+        checkpoint), null with no live working list. Reads only, on a connection of its own; 409 with no live session; an
+        ended walk is never served."""
         ecfg = eff_cfg()
         today = review_queue.today(ecfg)
         c = _read_conn()
@@ -2281,7 +2302,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 return _no_live()
             row = _row_of(c, lv["id"])
             out = {"session_id": lv["id"], "id": None, "rev": None, "kind": None, "title": None, "cursor_n": None,
-                   "working": None, "pending": None, "front_options": [], "from_others": []}
+                   "working": None, "pending": None, "front_options": [], "from_others": [],
+                   "stepping": False, "state": None, "counts": None}
             if not row["walks_open"]:
                 return out
             entries = tray.read(c)["entries"]
@@ -2300,11 +2322,170 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             for k, wid in (("working", row["list_walk_id"]), ("pending", row["pending_walk_id"])):
                 v = view(wid)
                 out[k] = {x: v[x] for x in ("id", "kind", "rev", "title", "rows")} if v is not None else None
+            wv = view(row["list_walk_id"])                       # stage 3: how the working list stands, stepping or not
+            if wv is not None:
+                wrow = _walk_of(c, row["list_walk_id"])
+                out["stepping"] = bool(wrow["stepping"])
+                out["state"] = wv["_snap"]["state"] if wv["_snap"]["state"] in ("item", "checkpoint", "end") else "end"
+                out["counts"] = {"total": wv["_snap"]["counts"]["total"], "left": wv["_snap"]["counts"]["left"],
+                                 "looked": wrow["looked"], "cap": review_pass._cap(ecfg)}
             if any((out[k] or {}).get("rows") for k in ("working", "pending")):
                 out["from_others"] = ["names"]          # task names may come from others' text (a mail, Canvas): draw as data
             return out
         finally:
             c.close()
+
+    WALK_TO = ("next", "back", "continue", "first", "end")
+    WALK_BODY = "to is next, back, continue, first or end; next and back name the key they move from."
+
+    def _not_live_walk(e: aloud_session.NotLive) -> JSONResponse:
+        return JSONResponse({"detail": str(e), "why": "not_live", "ended": e.why, "live": aloud_session.public(e.live)}, status_code=409)
+
+    def _session_walk(c, sid: int, walk_id: int) -> dict:
+        """The live walk `walk_id` when it is one of session `sid`'s own (a `list` or a `one`), inside the route's write;
+        else _Refuse not_session_walk (Review's pass, another session's walk, an ended one, none)."""
+        w = _walk_of(c, walk_id)
+        if w is None or w["session_id"] != sid or w["kind"] not in ("list", "one") or w["ended_at"]:
+            raise _Refuse(aloud_assist.SAID["moved"], "not_session_walk")
+        return w
+
+    def _walk_said(sid: int, ecfg: dict, today, holder: bool) -> dict:
+        """A walk route's answer after its commit, read on a connection of the route's own: {focus, clips} to the page that
+        holds the session (the focus line tagged {focus: token}; at a pause or the end their sentences, untagged), {remote:
+        true, focus: {id, name, n, said_here}} to any other."""
+        c = _read_conn()
+        try:
+            cur = aloud_focus.current(c, ecfg, today, sid)
+            if not holder:
+                return {"remote": True, "focus": _focus_public(c, cur)}
+            if cur is not None:
+                return {"focus": cur, "clips": _focus_clips(sid, c, ecfg, today, cur)}
+            texts = []
+            lst = aloud_focus.stepping_list(c, sid)
+            if lst is not None:                                  # nothing in front: the stepped list's pause, or its end
+                at = aloud_focus._where(c, ecfg, today, lst["id"])
+                if at["state"] == "checkpoint":
+                    texts = [aloud_assist.SAID["checkpoint"].format(N=spoken.view_count(at["looked"]))]
+                elif not tray.read(c)["entries"]:
+                    texts = [aloud_assist.SAID["step_end"]]
+                else:
+                    texts = [aloud_assist.SAID["step_end"], aloud_assist._staged_words(c), aloud_assist.SAID["apply_hint"]]
+            pairs = aloud_clips.reply_parts(texts)
+            return {"focus": None, "clips": _clip_list(pairs, _voice_name(ecfg)) if pairs else []}
+        finally:
+            c.close()
+
+    @app.post("/api/assistant/walk/{walk_id}/move")
+    def assistant_walk_move(walk_id: int, body: AssistMoveBody):
+        """A hand moves a session's list (stage 3, design §5.16; Planner's call 23): `to` next / back (from the key the page drew
+        in front: `from`), continue (on from the pause), first, or end. While the list steps it moves from its own cursor
+        and is current again; `end` ends a list or a walk of one `finished`. A counted press, in the same write. {status,
+        focus, clips} to the page that holds the session (the focus line's clips tagged {focus: token}; at the pause or the
+        end their sentences), {status, remote: true, focus} to any other; status ok | checkpoint | end. 409 {why}:
+        not_live (a session that is not the live one), not_session_walk (Review's pass, another session's walk, an ended
+        one), moved (`from` is not what is in front, or back at the first: nothing moved, no press), not_stepping (a list
+        that does not step, or a walk of one, for anything but end); 400 for a bad `to`."""
+        if body.to not in WALK_TO or (body.to in ("next", "back") and body.from_ is not None and len(body.from_) > 40):
+            return JSONResponse({"detail": WALK_BODY}, status_code=400)
+        ecfg = eff_cfg()
+        today = review_queue.today(ecfg)
+        sid = body.session_id
+        status = "ok"
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, sid)
+                row = _row_of(conn, sid)
+                if not row["assist_ok"]:
+                    raise _Refuse(REVIEW_ONLY, "review_only")
+                holder = _holds(row, body.page_token)
+                w = _session_walk(conn, sid, walk_id)
+                if body.to == "end":
+                    walk.move(conn, ecfg, today, walk_id, "end", by="page", kind=w["kind"])
+                    status = "end"
+                else:
+                    if w["kind"] != "list" or not w["stepping"] or row["list_walk_id"] != walk_id:
+                        raise _Refuse(aloud_assist.SAID["not_stepping"], "not_stepping")
+                    if body.to in ("next", "back"):
+                        _, P = walk.read(conn, ecfg, today, w)
+                        if (body.from_ or None) != P.cursor:
+                            raise _Refuse(aloud_assist.SAID["moved"], "moved")
+                    got = aloud_focus.walk_move(conn, ecfg, today, sid, body.to, by="page")
+                    if got["status"] == "not_stepping":
+                        raise _Refuse(aloud_assist.SAID["not_stepping"], "not_stepping")
+                    if got["status"] in ("first", "moved"):        # back at the first, or a cursor not where it was read
+                        raise _Refuse(aloud_assist.SAID["at_first" if got["status"] == "first" else "moved"], got["status"])
+                    status = got["status"]
+                _pressed()
+            except aloud_session.NotLive as nl:
+                conn.rollback()
+                return _not_live_walk(nl)
+            except _Refuse as e:
+                conn.rollback()
+                return _refused(e)
+            except (walk.NoWalk, walk.Ended, walk.Refused):
+                conn.rollback()
+                return JSONResponse({"detail": aloud_assist.SAID["moved"], "why": "not_session_walk"}, status_code=409)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+        _drop_claude(sid)
+        return dict(_walk_said(sid, ecfg, today, holder), status=status)
+
+    @app.post("/api/assistant/walk/{walk_id}/decide")
+    def assistant_walk_decide(walk_id: int, body: AssistDecideBody):
+        """A hand decides on a task of a session's walk (stage 3, Planner's call 23: the stack's focus row offers its
+        `front_options`): `option` one of `session_walks.OFFERS`, `args` a Later's {until}; staged through `walk.decide`
+        (origin page), so on a stepping list a decision on the task in front moves on (`advanced`). A counted press, in the
+        same write. {keys, removed, advanced, focus, clips | remote, tray}. 409 {why} not_live, not_session_walk, moved (the
+        walk moved meanwhile); 400 {detail} for an option it refuses (its words)."""
+        if body.option not in session_walks.OFFERS:
+            return JSONResponse({"detail": session_walks.WORDS["not_offered"]}, status_code=400)
+        ecfg = eff_cfg()
+        today = review_queue.today(ecfg)
+        sid = body.session_id
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, sid)
+                row = _row_of(conn, sid)
+                if not row["assist_ok"]:
+                    raise _Refuse(REVIEW_ONLY, "review_only")
+                holder = _holds(row, body.page_token)
+                w = _session_walk(conn, sid, walk_id)
+                res = walk.decide(conn, ecfg, today, walk_id, body.key, body.option, args=body.args, origin="page", by="page", kind=w["kind"])
+                _pressed()
+            except aloud_session.NotLive as nl:
+                conn.rollback()
+                return _not_live_walk(nl)
+            except _Refuse as e:
+                conn.rollback()
+                return _refused(e)
+            except (walk.NoWalk, walk.Ended):
+                conn.rollback()
+                return JSONResponse({"detail": aloud_assist.SAID["moved"], "why": "not_session_walk"}, status_code=409)
+            except walk.Stale:
+                conn.rollback()
+                return JSONResponse({"detail": aloud_assist.SAID["moved"], "why": "moved"}, status_code=409)
+            except (session_walks.Refused, session_walks.Gone) as x:
+                conn.rollback()
+                return JSONResponse({"detail": str(x) if str(x) in session_walks.WORDS.values() else session_walks.WORDS["not_offered"]},
+                                    status_code=400)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+        advanced = bool(res.get("advanced"))
+        if advanced:
+            _drop_claude(sid)
+        said = _walk_said(sid, ecfg, today, holder)
+        if holder and not advanced:
+            said["clips"] = []                                   # nothing moved: the line in front is not said again
+        c = _read_conn()
+        try:
+            t = tray.read(c)
+        finally:
+            c.close()
+        return dict(said, keys=list(res.get("keys") or []), removed=list(res.get("removed") or []), advanced=advanced, tray=t)
 
     def _front_options(w: dict, cur: dict | None, entries) -> list[str]:
         """The options of `session_walks.OFFERS` a decision on the task in focus has now: an open task's done, drop, later,

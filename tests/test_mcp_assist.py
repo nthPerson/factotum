@@ -205,7 +205,7 @@ def test_the_same_ref_twice_is_refused_before_any_question(db, cfg, tmp_path):
     {"view": "overdue", "words": {"ids": [1]}}, {"view": "overdue", "words": {"tasks": "t:1"}}, {"view": "search", "words": {"q": ["plumber"]}},
     {"view": "search", "words": {"q": {"x": "plumber"}}}, {"view": "search", "words": {"q": "x" * 81}}, {"view": "fits", "words": {"minutes": 0}},
     {"view": "fits", "words": {"minutes": 481}}, {"view": "fits", "words": {"minutes": "ten"}}, {"view": "fits", "words": {"minutes": True}},
-    {"view": "review"}, {"view": "quick"}, {"view": "nonsense"}, {"view": 3}, {"words": {}}, {"view": "overdue", "words": "overdue"},
+    {"view": "review"}, {"view": "nonsense"},       # "quick" is a view since stage 3 (Task 3: test_assist_step.py) {"view": 3}, {"words": {}}, {"view": "overdue", "words": "overdue"},
 ])
 def test_a_view_call_with_ids_changes_nothing(db, cfg, tmp_path, args):
     s = Sess(db, cfg)
@@ -254,13 +254,18 @@ def test_a_second_view_in_a_turn_is_refused(db, cfg, tmp_path):
     assert not err and res["status"] == "listed"
 
 
-def test_step_is_refused_until_stage_3(db, cfg, tmp_path):
+def test_step_acts_since_stage_3(db, cfg, tmp_path):
+    """Since stage 3 (Task 3) `step` acts: true makes the list and steps it in the same write; false is a plain view; any
+    other value is refused and changes nothing."""
     s = Sess(db, cfg)
     ctx = listed_assist(tmp_path, s)
     before = state(s)
-    for args in ({"view": "overdue", "step": True}, {"view": "overdue", "step": False}):
+    for args in ({"view": "overdue", "step": "yes"}, {"view": "overdue", "step": 1}):
         err, res, _ = call(ctx, "assistant_view", args)
-        assert err and res == M.ASSISTANT_SAID["no_step"] and state(s) == before
+        assert err and res == M.ASSISTANT_SAID["not_a_view"] and state(s) == before
+    err, res, _ = call(ctx, "assistant_view", {"view": "overdue", "step": True})
+    assert not err and res["status"] == "listed" and res["stepping"] is True and res["left"] == res["count"]
+    assert s.read(lambda c: c.execute("SELECT stepping FROM walks WHERE id = ?", (s.cur()["walk_id"],)).fetchone()[0]) == 1
 
 
 def test_a_view_answer_fits_the_budget(db, cfg, tmp_path):
@@ -392,7 +397,7 @@ def test_assist_decisions_and_moves(db, cfg, tmp_path):
     assert not err and res["status"] == "same"
     for mv in ({"move": "next", "from": cur["key"]}, {"move": "back", "from": cur["key"]}, {"move": "repeat"}, {"move": "first_undecided"}):
         err, res, _ = call(ctx, "walk_move", mv)
-        assert err and res == M.ASSISTANT_SAID["not_yet"], mv
+        assert err and res == M.ASSISTANT_SAID["not_stepping"], mv          # the list does not step: stage 3's moves need it
     keys = [x["key"] for x in s.read(lambda c: walk.snapshot(c, cfg, D, cur["walk_id"]))["items"]]
     err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": "t:9999"})
     assert err and res == M.ASSISTANT_SAID["not_on_list"]
@@ -642,7 +647,7 @@ def test_the_aloud_said_sentences_pass_the_checks():
         assert "review_start" not in v and "review_" not in v, v               # no tool the aloud mode does not have
     assert M.ALOUD_ERRORS[RM.SAID["no_pass"]] == M.ASSISTANT_SAID["no_review"]
     assert M.ALOUD_ERRORS[RM.SAID["ended"]] == M.ASSISTANT_SAID["review_ended"]
-    for k in ("one_view", "no_step", "not_a_view", "not_seen", "review_only", "not_yet"):
+    for k in ("one_view", "not_a_view", "not_seen", "review_only", "not_stepping"):
         assert k in M.ASSISTANT_SAID
     for k, s in M.ASSISTANT_SAID.items():
         if "{" not in s and k != "no_extras":
@@ -652,7 +657,7 @@ def test_the_aloud_said_sentences_pass_the_checks():
     assert set(tools) == set(M.ASSISTANT_TOOLS) and len(tools) == 30
     assert tools["assistant_view"]["description"] == M.ALOUD_DESC["assistant_view"]
     assert set(tools["assistant_view"]["inputSchema"]["properties"]["view"]["enum"]) == set(M.ASSIST_VIEWS)
-    assert "review" not in M.ASSIST_VIEWS and "quick" not in M.ASSIST_VIEWS
+    assert "review" not in M.ASSIST_VIEWS and "quick" in M.ASSIST_VIEWS          # quick since stage 3 (Task 3)
 
 
 # --- Review mode is today's, with the wrapper on: a differential -----------------------------------------------------------

@@ -429,7 +429,11 @@ class Ask:
 
 
 ASSIST_LEAD = ("actually",)          # taken off the front by match_in only ("actually, keep it"); LEAD above is unchanged
-ASSIST_KINDS = ("answer", "session", "mode", "ref", "change", "view")
+ASSIST_KINDS = ("answer", "session", "mode", "ref", "change", "walk", "view")
+# The Walk rows (design §5.5, stage 3), Assist mode only: whole utterances → `Ask("walk", what)`. In Review mode these words
+# are Review's own table's and these rows are never tried (`_assist_rows`). Outside Review "keep" is "next": it stages
+# nothing and stamps nothing (D15); "skip" is "next" too.
+WALKS = {"next": "next", "skip": "next", "keep": "next", "back": "back", "keep going": "continue"}
 YES_NO_QUESTIONS = ("decide", "apply", "heard")     # the stored questions a yes or a no answers (today's kinds but "day")
 
 # The answers to a choice question ("Which one, A or B?"): the first, the second, or the other one. A no answers any question.
@@ -456,6 +460,7 @@ REFERENCES = {
     "that one": "that", "which one was that": "which", "whats its number": "number",
     "and after that": "next", "the next one": "next", "whats next": "next", "the one before": "before",
     "more": "more", "read them again": "again", "what about <window>": "what_about",
+    "step through them": "step", "go through them": "step", "lets step through them": "step", "lets go through them": "step",
 }
 _REF_NEEDS_LIST = ("nth", "next", "before", "again", "what_about")
 _REF_NEEDS_FOCUS = ("that", "which", "number")
@@ -659,6 +664,13 @@ def _change_ask(t: str, st, today: date, now: datetime) -> Ask | None:
     return None
 
 
+def _walk_ask(t: str) -> Ask | None:
+    """A Walk row (WALKS): the whole utterance, no slot. Taken whatever the state: what it does depends on whether the
+    working list steps, which the turn reads (`assist._walk`)."""
+    what = WALKS.get(t)
+    return Ask("walk", what, words=t) if what is not None else None
+
+
 def _question_ask(t: str, st, today: date) -> Ask | None:
     q = getattr(st, "question", None)
     if q is None:
@@ -689,8 +701,9 @@ def _question_ask(t: str, st, today: date) -> Ask | None:
 
 def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask | None:
     """The stage-2 rows in their order, first that takes the whole of `t` wins. In Assist mode: the open question, session
-    and mode asks, references, changes, views. In Review mode (after today's table answered nothing): session and mode asks
-    and views only (Review's item is answered by Review's table; a working list is Assist mode's)."""
+    and mode asks, references, changes, the Walk rows (stage 3), views. In Review mode (after today's table answered
+    nothing): session and mode asks and views only (Review's item is answered by Review's table, whose "next", "skip",
+    "keep", "back" and "keep going" are Review's own; a working list is Assist mode's)."""
     if not review:
         r = _question_ask(t, st, today)
         if r is not None:
@@ -699,17 +712,17 @@ def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask
     if r is not None:
         return r
     if not review:
-        r = _ref_ask(t, st, today, now) or _change_ask(t, st, today, now)
+        r = _ref_ask(t, st, today, now) or _change_ask(t, st, today, now) or _walk_ask(t)
         if r is not None:
             return r
     return _view_ask(t, st, today, now, review=review)
 
 
 def _loose_assist_ok(r: Ask) -> bool:
-    """What an ear's extra word may be taken off for on a stage-2 row: a session or mode ask, a reference, a view (each
-    reads or moves the focus, at once and harmless), and a change with no slot (a close is then asked first: `loose`).
+    """What an ear's extra word may be taken off for on a stage-2 row: a session or mode ask, a reference, a view, a Walk
+    row (each reads or moves the focus, at once and harmless), and a change with no slot (a close is then asked first: `loose`).
     Never an answer (yes, no, a day, a choice), nor a change with a day, a time, a project, a note or a place."""
-    if r.kind in ("session", "mode", "ref", "view"):
+    if r.kind in ("session", "mode", "ref", "view", "walk"):
         return True
     if r.kind == "change":
         return r.what in _LOOSE_CHANGES and r.nth is None and r.day is None and r.at is None and r.project is None and r.rest is None
@@ -822,9 +835,10 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     yes / no question takes a yes or a no word, soft ones too: the plain-yes rule for a spoken yes is the caller's, as today;
     a choice question takes "the first", "the second", "the other one"; a day question a day `day` reads), session asks,
     mode asks, references (each needs the state it refers to: a working list, or the focus), changes (each needs the focus;
-    a compound "drop the second one" needs the working list), views. The first row that takes the whole utterance wins; a row
-    whose state is missing answers None, never a guess. Today's Review table is not read in Assist mode, so "skip", "keep",
-    "next" and "back" are not understood there in stage 2.
+    a compound "drop the second one" needs the working list), the Walk rows of stage 3 ("next", "skip", "keep", "back",
+    "keep going": `WALKS`, whatever the state; the turn decides what each does), views. The first row that takes the whole
+    utterance wins; a row whose state is missing answers None, never a guess. Today's Review table is not read in Assist
+    mode; in Review mode the Walk rows are never tried (those words are Review's own).
 
     The loose path: one EAR_LEAD word off the front is tried when the whole matched nothing, as today, and the result says
     `loose`. A stage-2 row may match loosely when it is a session or mode ask, a reference or a view (taken at once: each

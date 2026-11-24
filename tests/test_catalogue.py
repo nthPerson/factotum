@@ -83,7 +83,8 @@ CATALOGUE = [
 
 FAST = {2, 6, 7, 8, 10, 12, 13, 17, 18, 20, 23, 24, 26, 27, 28, 30, 32, 33, 34, 35, 37, 39, 44, 45, 46, 47, 48, 49, 50}
 IN_STATE = {9: "a list whose view takes a window", 11: "a working list", 16: "a choice question", 29: "a focus and a Later"}
-LATER_STAGE = {"40 skip": 3, "40 keep": 3, 41: 3, 42: 3, 56: 5}     # "40 later friday" is FAST; "60" is noise, never a sentence
+LATER_STAGE = {41: 3, 42: 3, 56: 5}     # 40's three forms are FAST (skip and keep since stage 3, Task 3); "60" is noise, never a sentence
+FAST_40 = ("40 later friday", "40 skip", "40 keep")
 
 # The lead's rulings on the two numbers where the catalogue's wording and the brief's sets disagreed (Task 6):
 # 29 goes to the model path in stage 2; its row ("I meant <day>") still takes a day the reader reads, in IN_STATE[29]'s state.
@@ -119,6 +120,8 @@ EXPECT = {
     37: A("change", "remind", at="2026-11-24T09:00", words="remind me tomorrow at nine"),
     39: A("view", "view", view="project", shape="list", project="DiCE Lab", words="go through the dice lab ones"),
     "40 later friday": A("change", "later", day="friday", words="later friday"),
+    "40 skip": A("walk", "next", words="skip"),               # stage 3: the Walk rows (outside Review "keep" is "next")
+    "40 keep": A("walk", "next", words="keep"),
     44: A("change", "project", project="DiCE Lab", words="put that under the dice lab"),
     45: A("session", "staged", words="what have i staged"),
     46: A("session", "undo", words="undo that"),
@@ -201,7 +204,7 @@ def test_the_62_utterances_take_the_path_of_their_stage(cid, projects):
         assert mi(said, off) is None, cid
         return
     got = mi(said, base(projects))
-    if n in FAST or cid == "40 later friday":
+    if n in FAST or cid in FAST_40:
         assert got is not None and isinstance(got, M.Ask), (cid, said)
         assert got == EXPECT[cid if cid in EXPECT else n], (cid, got)
         return

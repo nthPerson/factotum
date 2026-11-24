@@ -87,6 +87,7 @@ def test_a_numbers_comma_is_not_a_names_comma():
 
 
 def test_later_stage_sentences_are_one_per_thing():
-    """Design §5.9: "cannot do: one per thing": stepping through a list, adding a task, what's waiting, sending."""
-    said = [A.SAID[k] for k in ("cannot_step", "cannot_add", "cannot_waiting", "send_tap")]
-    assert len(set(said)) == 4 and A.SAID["send_tap"] == "Sending needs a tap on the screen."
+    """Design §5.9: "cannot do: one per thing": adding a task, what's waiting, sending (stepping through a list acts since
+    stage 3, Task 3: its sentences say how, one per thing)."""
+    said = [A.SAID[k] for k in ("cannot_add", "cannot_waiting", "send_tap", "not_stepping", "no_list_step")]
+    assert len(set(said)) == 5 and A.SAID["send_tap"] == "Sending needs a tap on the screen."

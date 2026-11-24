@@ -101,6 +101,18 @@ def test_view_refuses_what_it_cannot_resolve(tmp_path, monkeypatch, capsys, cfg)
     assert capsys.readouterr().out.splitlines() == ["view: no_window"]
 
 
+def test_view_quick_says_it_has_no_list_and_exits_2(tmp_path, monkeypatch, capsys, cfg):
+    """`quick` picks within the list a voice session heard (stage 3, Task 3): a terminal has none, so the command says so in
+    one plain line and exits 2, never a traceback; with --say or --json as well."""
+    from factotum.__main__ import main
+    _db(tmp_path, monkeypatch, cfg)
+    for argv in (["view", "quick"], ["view", "quick", "--say"], ["view", "quick", "--json"]):
+        assert main(argv) == 2, argv
+        out = capsys.readouterr()
+        assert out.out.splitlines() == ["view: no_list (quick picks within the list a voice session heard; a terminal has none)"]
+        assert out.err == ""
+
+
 def test_view_sizes(tmp_path, monkeypatch, capsys, cfg):
     from factotum.__main__ import main
     _db(tmp_path, monkeypatch, cfg)
