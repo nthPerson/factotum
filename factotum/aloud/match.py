@@ -443,6 +443,7 @@ CARDS = {"accept": "accept", "discard": "discard"}
 # dictation is no command), and the rest is never a slot: what he said after the lead is the task, read by `capture.parse`.
 CAPTURES = ("add a task to", "add a task", "new task", "remind me to")
 YES_NO_QUESTIONS = ("decide", "apply", "heard")     # the stored questions a yes or a no answers (today's kinds but "day")
+ASSIST_YES_NO = YES_NO_QUESTIONS + ("lookup", "note")   # Assist mode's too (stage 4, Planner's call 5): read only by match_in's Assist branch
 
 # The answers to a choice question ("Which one, A or B?"): the first, the second, or the other one. A no answers any question.
 CHOICE_ANSWERS = {"the first": 1, "the first one": 1, "the second": 2, "the second one": 2,
@@ -702,7 +703,7 @@ def _question_ask(t: str, st, today: date) -> Ask | None:
     q = getattr(st, "question", None)
     if q is None:
         return None
-    if q in YES_NO_QUESTIONS:
+    if q in ASSIST_YES_NO:                                # only the Assist branch reaches here (`_assist_rows`, review False)
         if t in YES:
             return Ask("answer", "yes", words=t)
         if t in NO or t in NO_ASKED:

@@ -152,6 +152,8 @@ def test_the_assistant_said_sentences():
                                      "step_wait", "step_end", "at_first",
                                      # the assistant, stage 3 (Task 4): add_task's answers and refusals
                                      "made", "carded", "add_words", "add_review", "add_day", "one_add",
+                                     # the assistant, stage 4 (Task 3): lookup_request's answers and refusals
+                                     "lookup_sent", "lookup_again", "one_lookup", "lookup_refused", "lookups_off", "outside_review",
                                      "no_focus", "front_assist", "not_decision", "not_on_list", "not_open", "gone", "merged",
                                      "place_closed", "undone", "nothing_undone", "focused", "listed", "list_left", "not_recorded",
                                      "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here"}
@@ -784,7 +786,8 @@ def test_every_aloud_tool_records_what_it_returned(a, tmp_path, monkeypatch):
     seq, _, _ = claude(a)
     ctx = ctx_of(a, tmp_path)
     names = listed(ctx)
-    assert names == list(M.ASSISTANT_TOOLS) and set(M.ALOUD_RECORDS) == set(names)          # every tool listed has its record
+    assert names == list(M.ASSISTANT_TOOLS) and set(M.ALOUD_RECORDS) == set(names) | set(M.OUTSIDE_TOOLS)   # every tool listed has its
+    # record, and so has each gate tool (stage 4) a process is given only when `aloud_names` names it (web lookups are off here)
     for name, res in FAKES.items():
         monkeypatch.setitem(next(t for t in M.TOOLS if t["name"] == name), "fn", lambda ctx, args, _r=res: json.loads(json.dumps(_r)))
     last = ("focus_edit", "focus_undo", "focus_decide", "assistant_view", "add_task", "assistant_focus")     # a decision moves the pass on;

@@ -1,8 +1,7 @@
 """Outside information (stage 4 of the assistant, design §5.11, §6.1 B4 to B7, §6.4): what may leave the machine as a web
 lookup's question, and what may come back from a reader run as a finding.
 
-The pure parts (this task; Task 3 adds the database parts below them): no database, no config load, no network but the
-injected resolver of `public_url`.
+The pure parts (stage 4's Task 2): no database, no config load, no network but the injected resolver of `public_url`.
 
     check_question(q) -> (cleaned, None | "not_sendable" | "too_short" | "too_long")
     qnorm(q) -> str                                    the form two questions are compared in (reuse within 30 minutes)
@@ -17,16 +16,44 @@ injected resolver of `public_url`.
 
 Text a web page wrote is read through bounded patterns only, and only after it was found short enough: a claim over
 CLAIM_CHARS is dropped before any pattern sees it.
-"""
+
+The database parts (Task 3, below the pure ones): what may leave and on whose say, and the worker that sends it.
+
+    request(w, cfg, today, *, session_id, seq, question, about) -> {status, lookup?, reason?, say}   the model's ask
+    confirm(w, *, lookup_id, how, token, question=None) -> {status, lookup, say}                      his yes (only two callers)
+    decline(w, *, lookup_id)     edit_token(w, *, lookup_id) -> str     lapse(w, *, now=None) -> int
+    lost_at_start(conn) -> int   public(conn, lookup_id) -> dict | None   newest(conn, session_id) -> {id, state} | None
+    Lookups(db, cfg_fn, ...)     the worker in the API process (and the terminal command's with --lookups)
+
+NOTHING leaves the machine but a question the owner said or said yes to (design §6.1 B4, §6.4 L3 and L4): `request` cleans
+the question (`check_question`) and sends it at once only when `own_words` finds every word in what Python stored for the
+turn (`aloud_turns.heard`, read here inside the write, never the model's account of it); else it stores a question of kind
+`lookup` on the session row with a single-use token and sends nothing. `confirm` is called from exactly two places: the say
+route's turn (`aloud.assist._answer`, a plain yes heard clearly or a tap on the bar's Yes) and the page's confirm route (a
+question he edited on the card, with the row's own token minted for the page that holds the session). No tool reaches it.
+The worker writes the lookup's `egress` row in the same write that marks it running, BEFORE the reader starts."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
 import re
+import secrets
+import shutil
+import signal
+import sys
+import tempfile
+import threading
+import time
 import unicodedata
-from datetime import date
+import weakref
+from datetime import date, datetime, time as dtime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import prompts, spoken
+from . import config as C, prompts, spoken
+from .claude import reader as _reader
 from .claude.reader import MAX_TURNS
 from .claude.runner import _n
 from .urlcheck import public_url
@@ -502,3 +529,611 @@ def prompt(question: str, today, fetch: bool) -> str:
 def _template() -> str:
     from .config import ROOT
     return (ROOT / "prompts" / "lookup.md").read_text(encoding="utf-8")
+
+
+# === the database parts (Task 3): the gate, his yes, and the worker =====================================================
+
+MAX_RUNNING = 2                         # readers at once; the rest wait queued
+ASK_S = 600                             # a lookup asked of him stands ten minutes (review_mcp.CONFIRM_S), then lapses
+REUSE_S = 30 * 60                       # the same question within 30 minutes is answered with the lookup already made
+LOOKUP_MIN_USD = 0.05                   # a reader is not started with less than this left of the day's bound
+HOURLY_CAP, DAILY_USD = 20, 2.00        # assistant.lookups.hourly_cap / .daily_usd (file-only; the three YAML files say the same)
+POLL_S = 1.0                            # the worker looks for queued lookups this often while it has work
+STATES = ("asking", "queued", "running", "done", "failed", "declined", "lapsed", "lost")
+LIVE = ("asking", "queued", "running")
+CONFIRMED = ("own_words", "said", "tap")
+ABOUT = ("focus", "none")
+REFUSALS = ("off", "outside_review", "one_per_turn", "not_sendable", "too_short", "too_long")
+FAILED_SAID = {"over_cap": "over_cap", "timeout": "timeout", "no_claude": "no_claude", "off": "off"}   # else SAID["failed"]
+_WORKERS: "weakref.WeakSet[Lookups]" = weakref.WeakSet()     # every worker made in this process (tests/conftest.py stops them)
+
+
+class Stale(Exception):
+    """A yes that cannot be taken: `why` stale (the token is not the one asked with, used, or lapsed) or not_asking (the
+    lookup is not waiting for a yes)."""
+
+    def __init__(self, why: str = "stale"):
+        super().__init__(why)
+        self.why = why
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
+def _now_iso(now: datetime | None = None) -> str:
+    from .db import now_iso
+    if now is None:
+        return now_iso()
+    now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _age_s(at, now: datetime | None = None) -> float | None:
+    try:
+        t = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    return ((now or datetime.now(timezone.utc)) - t).total_seconds()
+
+
+def _q(question: str) -> str:
+    """The question as said inside “…” (its own quote marks out); "that" when nothing sayable is left."""
+    return spoken._quoted(prompts.one_line(question)) or "that"
+
+
+def _said(key: str, **kw) -> str:
+    from .review_mcp import speakable
+    return speakable(SAID[key].format(**kw))
+
+
+def _row(w, lookup_id) -> dict | None:
+    if type(lookup_id) is not int:
+        return None
+    cur = w.execute("SELECT * FROM lookups WHERE id = ?", (lookup_id,))
+    r = cur.fetchone()
+    return dict(zip([x[0] for x in cur.description], r)) if r is not None else None
+
+
+def _refused(reason: str, say: list | None = None) -> dict:
+    return {"status": "refused", "reason": reason, "say": list(say or [])}
+
+
+def _drop_lookup_question(w, lookup_id: int) -> None:
+    """The session question about this lookup goes, and its token with it (inside the caller's write)."""
+    from .aloud import session as S
+    for sid, raw in w.execute("SELECT id, question_json FROM aloud_sessions WHERE question_json IS NOT NULL AND ended_at IS NULL").fetchall():
+        try:
+            q = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(q, dict) and q.get("kind") == "lookup" and q.get("lookup") == lookup_id:
+            w.execute("UPDATE aloud_sessions SET question_json = NULL WHERE id = ?", (sid,))
+            S._drop_token(w, q.get("token"))
+
+
+def lapse(w, *, now: datetime | None = None) -> int:
+    """A lookup asked of him ASK_S or more ago and not answered is `lapsed`. Inside the caller's write (begun here when none
+    is open); no commit. The number lapsed."""
+    from .db import begin_write
+    begin_write(w)
+    cut = _now_iso((now or datetime.now(timezone.utc)) - timedelta(seconds=ASK_S))
+    return w.execute("UPDATE lookups SET state = 'lapsed', ended_at = ? WHERE state = 'asking' AND asked_at < ?",
+                     (_now_iso(now), cut)).rowcount
+
+
+def _reused(w, cfg: dict, nq: str) -> dict | None:
+    """The newest lookup of the same question asked within REUSE_S: in flight, or done with a card he did not discard."""
+    cut = _now_iso(datetime.now(timezone.utc) - timedelta(seconds=REUSE_S))
+    r = w.execute("SELECT l.id, l.asked_at FROM lookups l LEFT JOIN cards c ON c.id = l.card_id WHERE l.qnorm = ? AND l.asked_at >= ? "
+                  "AND (l.state IN ('queued', 'running') OR (l.state = 'done' AND c.id IS NOT NULL AND c.state != 'discarded')) "
+                  "ORDER BY l.id DESC LIMIT 1", (nq, cut)).fetchone()
+    return {"id": r[0], "asked_at": r[1]} if r is not None else None
+
+
+def _say_time(cfg: dict, at: str) -> str:
+    from . import dates, definitions
+    try:
+        t = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return "earlier"
+    t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(definitions.owner_zone(cfg) or timezone.utc)
+    return dates.say_time(t.hour, t.minute)
+
+
+def request(w, cfg: dict, today, *, session_id: int, seq: int, question, about: str) -> dict:
+    """The model's `lookup_request`, inside the turn's guarded write (the caller's; begun here when none is open; no commit).
+    {status: sent | asking | refused | again, lookup?, reason? (refused: off, outside_review, one_per_turn, not_sendable,
+    too_short, too_long), say: [the server's sentences]}.
+
+    `about` focus: the lookup's task is the focus's, read here (`focus.task_id`), never an id the model gives. His own words
+    (`own_words` on the cleaned question against `aloud_turns.heard` of THIS turn): state queued, confirmed_by own_words, and
+    it goes when the worker takes it. Otherwise state asking, nothing sent: a question of kind `lookup` on the session row
+    ({kind, lookup, ask, token, seq, at, from_others}), its single-use token under `session.CONFIRM_KEY` bound to the lookup
+    and the question's SHA-256 (`review_mcp._confirm_ask`); a newer one makes an older asking lookup of the session lapsed.
+    The same question within REUSE_S answers `again` against that lookup and stores nothing."""
+    from . import review_mcp
+    from .aloud import focus, session as S
+    from .db import begin_write
+    if about not in ABOUT:
+        raise ValueError("about is focus or none")
+    begin_write(w)
+    if C.value(cfg, "assistant.web.enabled") is not True:
+        return _refused("off", [_said("off")])
+    r = w.execute("SELECT mode, assist_ok, ended_at FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if r is None or r[2] is not None or r[0] != "assist" or not r[1]:
+        return _refused("outside_review")
+    if w.execute("SELECT 1 FROM lookups WHERE session_id = ? AND turn_seq = ? LIMIT 1", (session_id, seq)).fetchone():
+        return _refused("one_per_turn")
+    cleaned, why = check_question(question)
+    if why:
+        return _refused(why)
+    lapse(w)
+    nq = qnorm(cleaned)
+    again = _reused(w, cfg, nq)
+    if again is not None:
+        return {"status": "again", "lookup": again["id"], "say": [_said("reused", time=_say_time(cfg, again["asked_at"]))]}
+    task_id = focus.task_id(w, cfg, today, session_id) if about == "focus" else None
+    h = w.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+    own = own_words(cleaned, h[0] if h is not None else None)
+    fetch = 1 if C.value(cfg, "assistant.web.fetch") is True else 0
+    at = _now_iso()
+    if own:
+        lid = w.execute("INSERT INTO lookups (session_id, turn_seq, asked_at, question, qnorm, task_id, own_words, state, confirmed_by, "
+                        "confirmed_at, fetch) VALUES (?, ?, ?, ?, ?, ?, 1, 'queued', 'own_words', ?, ?)",
+                        (session_id, seq, at, cleaned, nq, task_id, at, fetch)).lastrowid
+        return {"status": "sent", "lookup": lid, "say": [_said("looking", q=_q(cleaned))]}
+    w.execute("UPDATE lookups SET state = 'lapsed', ended_at = ? WHERE session_id = ? AND state = 'asking'", (at, session_id))
+    lid = w.execute("INSERT INTO lookups (session_id, turn_seq, asked_at, question, qnorm, task_id, own_words, state, fetch) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 0, 'asking', ?)", (session_id, seq, at, cleaned, nq, task_id, fetch)).lastrowid
+    token = review_mcp._confirm_ask(w, "lookup", store=S.CONFIRM_KEY, lookup=lid, sha=_sha(cleaned))
+    ask = _said("ask", q=_q(cleaned))
+    q = {"kind": "lookup", "lookup": lid, "ask": ask, "token": token, "seq": int(seq), "at": at, "from_others": ["question"]}
+    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ? AND ended_at IS NULL", (json.dumps(q), session_id))
+    return {"status": "asking", "lookup": lid, "say": [ask]}
+
+
+def confirm(w, *, lookup_id: int, how: str, token, question=None) -> dict:
+    """His yes to a lookup asked of him (`how` said or tap), inside the caller's write (begun here when none is open; no
+    commit). With no `question`: `token` must be the session question's (`review_mcp._confirm_take` under
+    `session.CONFIRM_KEY`, bound to this lookup and its question's SHA-256; taken once). With `question` (edited on the card):
+    `token` must be the row's own (`edit_token`: its SHA-256 on the row, compared in constant time, taken once) and the
+    text passes `check_question` again (ValueError with its reason when it does not), counting as his own. Then state queued,
+    confirmed_by, confirmed_at. Stale("not_asking") for a lookup not asking or asked ASK_S or more ago, Stale("stale") for a
+    token that is not the one. Only two callers: `aloud.assist._answer` and the page's confirm route."""
+    from . import review_mcp
+    from .aloud import session as S
+    from .db import begin_write
+    if how not in ("said", "tap"):
+        raise ValueError("how is said or tap")
+    begin_write(w)
+    r = _row(w, lookup_id)
+    if r is None or r["state"] != "asking":
+        raise Stale("not_asking")
+    age = _age_s(r["asked_at"])
+    if age is None or not -review_mcp.CLOCK_SLACK_S <= age < ASK_S:
+        raise Stale("not_asking")
+    if question is None:
+        if not review_mcp._confirm_take(w, token, "lookup", store=S.CONFIRM_KEY, lookup=lookup_id, sha=_sha(r["question"])):
+            raise Stale("stale")
+        text, own = r["question"], r["own_words"]
+    else:
+        stored = r.get("card_token_hash")
+        if not (isinstance(token, str) and token and len(token) <= 200 and isinstance(stored, str) and stored
+                and hmac.compare_digest(_sha(token), stored)):
+            raise Stale("stale")
+        text, why = check_question(question)
+        if why:
+            raise ValueError(why)
+        own = 1
+    _drop_lookup_question(w, lookup_id)
+    at = _now_iso()
+    n = w.execute("UPDATE lookups SET state = 'queued', confirmed_by = ?, confirmed_at = ?, question = ?, qnorm = ?, own_words = ?, "
+                  "card_token_hash = NULL WHERE id = ? AND state = 'asking'", (how, at, text, qnorm(text), own, lookup_id)).rowcount
+    if n != 1:
+        raise Stale("not_asking")
+    return {"status": "sent", "lookup": lookup_id, "say": [_said("looking", q=_q(text))]}
+
+
+def decline(w, *, lookup_id: int) -> None:
+    """His no: state declined, the session question about it and its token gone. Inside the caller's write; no commit."""
+    from .db import begin_write
+    begin_write(w)
+    w.execute("UPDATE lookups SET state = 'declined', ended_at = ? WHERE id = ? AND state = 'asking'", (_now_iso(), lookup_id))
+    _drop_lookup_question(w, lookup_id)
+
+
+def edit_token(w, *, lookup_id: int) -> str:
+    """A fresh token for a question he edits on the card (Planner's call 6): its SHA-256 on the row (a second call replaces
+    it), good once and only while the lookup is asking (ASK_S). Stale("not_asking") otherwise. Inside the caller's write;
+    no commit. The caller hands it only to the page that holds the session."""
+    from .db import begin_write
+    begin_write(w)
+    r = _row(w, lookup_id)
+    age = _age_s(r["asked_at"]) if r is not None else None
+    if r is None or r["state"] != "asking" or age is None or age >= ASK_S:
+        raise Stale("not_asking")
+    tok = secrets.token_urlsafe(24)
+    w.execute("UPDATE lookups SET card_token_hash = ? WHERE id = ?", (_sha(tok), lookup_id))
+    return tok
+
+
+def lost_at_start(conn) -> int:
+    """At the API's start nothing of an earlier run goes on: every asking, queued or running lookup is `lost` and a lookup's
+    egress row with no outcome is ok 0. Inside the caller's write (begun here); the caller commits. The number lost."""
+    from .db import begin_write
+    begin_write(conn)
+    marks = ",".join("?" * len(LIVE))
+    n = conn.execute(f"UPDATE lookups SET state = 'lost', error = 'lost', ended_at = ? WHERE state IN ({marks})", (_now_iso(), *LIVE)).rowcount
+    conn.execute("UPDATE egress SET ok = 0 WHERE kind = 'lookup' AND ok IS NULL")
+    return n
+
+
+def _public_said(r: dict) -> list[str]:
+    st = r["state"]
+    if st == "asking":
+        return [_said("ask", q=_q(r["question"]))]
+    if st in ("queued", "running"):
+        return [_said("looking", q=_q(r["question"]))]
+    if st == "declined":
+        return [_said("declined")]
+    if st == "failed" and r.get("error") != "cancelled":
+        return [_said(FAILED_SAID.get(r.get("error"), "failed"))]
+    return []
+
+
+def public(conn, lookup_id) -> dict | None:
+    """What of a lookup leaves the server: {id, state, question, task: {id, name} | null, card_id, error, at_once, said,
+    from_others}. `at_once`: its card was made within SAY_AT_ONCE_S of its confirmation (the voice says it at once at a gap).
+    `said`: the server's sentences for its state. `from_others` ["question"] unless every word was his own. Never a token,
+    a hash, the run's folder or its events. Reads only; None for no such lookup."""
+    r = _row(conn, lookup_id)
+    if r is None:
+        return None
+    task = None
+    if r["task_id"] is not None:
+        t = conn.execute("SELECT id, name FROM tasks WHERE id = ?", (r["task_id"],)).fetchone()
+        task = {"id": t[0], "name": t[1]} if t is not None else None
+    at_once = False
+    if r["card_id"] is not None and r["confirmed_at"]:
+        c = conn.execute("SELECT made_at FROM cards WHERE id = ?", (r["card_id"],)).fetchone()
+        if c is not None:
+            try:
+                made = datetime.fromisoformat(str(c[0]).replace("Z", "+00:00"))
+                conf = datetime.fromisoformat(str(r["confirmed_at"]).replace("Z", "+00:00"))
+                at_once = 0 <= (made - conf).total_seconds() <= SAY_AT_ONCE_S
+            except ValueError:
+                at_once = False
+    return {"id": r["id"], "state": r["state"], "question": r["question"], "task": task, "card_id": r["card_id"],
+            "error": r["error"], "at_once": at_once, "said": _public_said(r), "from_others": [] if r["own_words"] else ["question"]}
+
+
+def newest(conn, session_id) -> dict | None:
+    """{id, state} of the session's newest lookup, or None. Reads only."""
+    r = conn.execute("SELECT id, state FROM lookups WHERE session_id = ? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+    return {"id": r[0], "state": r[1]} if r is not None else None
+
+
+def error_of(res) -> str:
+    """A reader run's failure as a fixed key (ERRORS): refused (the start check or the watchdog), timeout, budget, no_claude (no
+    program, or signed out), else no_answer. The exact reason stays in the `runs` row."""
+    from .claude import runner
+    err = str(getattr(res, "error", None) or "")
+    if runner.unavailable(res) is not None:
+        return "no_claude"
+    if err.startswith("refused"):
+        return "refused"
+    if err.startswith("timeout"):
+        return "timeout"
+    if err.startswith("budget"):
+        return "budget"
+    return "no_answer"
+
+
+def _file_num(cfg: dict, key: str, default, kind):
+    v = C.get(cfg, key, default)
+    try:
+        v = kind(v)
+    except (TypeError, ValueError):
+        return default
+    return v if not isinstance(v, bool) and v > 0 else default
+
+
+class Lookups:
+    """The lookup worker (`app.state.lookups`; the terminal command's with --lookups). A thread of its own, started by `wake`
+    and ended when it has nothing queued or running (or by `stop`): each pass lapses old questions, then while fewer than
+    MAX_RUNNING readers run takes the oldest queued lookup. Over the hourly or daily bound it is failed `over_cap` and no
+    reader starts. Else ONE write marks it running and writes its `egress` row (kind lookup), committed BEFORE the reader
+    starts; a write that fails starts nothing. Each reader runs on a thread of its own, on connections of its own, never
+    under the API's commit_lock nor inside a write: `reader.run` bounded by `claude.timeouts_s.lookup` and a budget of
+    min(the lookup budget, what the day has left), its run folder outside the repository (a fresh empty temporary folder,
+    removed after). What came back becomes a `finding` card only through `clean_findings` (the run's own fetched hosts); a
+    refused, killed or failed run makes no card. One `runs` row (kind `lookup`, its usage, the exact error), the lookup's
+    run id, counts, cost, end and state (done | failed with its key), and the egress row's outcome, in one write."""
+
+    def __init__(self, db, cfg_fn, *, popen_=None, resolve=None, now=None, killpg_=None, run_root=None, poll_s: float | None = None):
+        self.db, self.cfg_fn = str(db), cfg_fn
+        self.popen_, self.resolve = popen_, resolve
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self.killpg_ = killpg_ or os.killpg
+        self.run_root = None if run_root is None else str(run_root)
+        self.poll_s = POLL_S if poll_s is None else float(poll_s)
+        self._cv = threading.Condition()
+        self._thread: threading.Thread | None = None
+        self._stopping = False
+        self._woken = False
+        self._running: dict[int, dict] = {}
+        _WORKERS.add(self)
+
+    # --- the loop -----------------------------------------------------------------------------------------------------
+    def wake(self) -> None:
+        """Look now (a lookup was queued); the thread starts when none runs. Nothing after `stop`."""
+        with self._cv:
+            if self._stopping:
+                return
+            self._woken = True
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, daemon=True, name="lookups")
+                self._thread.start()
+            self._cv.notify_all()
+
+    def _loop(self) -> None:
+        while True:
+            with self._cv:
+                if self._stopping:
+                    return
+                self._woken = False
+            try:
+                more = self._pass()
+            except Exception as e:                       # noqa: BLE001: a failed pass is said and the worker goes on
+                print(f"factotum: a lookup pass failed: {type(e).__name__}", file=sys.stderr)
+                more = True
+            with self._cv:
+                if self._stopping:
+                    return
+                if not more and not self._running and not self._woken:
+                    self._thread = None
+                    return
+                if not self._woken:
+                    self._cv.wait(self.poll_s)
+
+    def _conn(self):
+        from .db import connect
+        return connect(self.db)
+
+    def _pass(self) -> bool:
+        """One look: lapse, then start what may start. Whether anything is still queued or running."""
+        c = self._conn()
+        try:
+            try:
+                lapse(c, now=self.now())
+                c.commit()
+            except Exception:
+                c.rollback()
+                raise
+            while True:
+                with self._cv:
+                    if self._stopping or len(self._running) >= MAX_RUNNING:
+                        break
+                    busy = list(self._running)
+                skip = f" AND id NOT IN ({','.join('?' * len(busy))})" if busy else ""     # never `NOT IN (NULL)`: that matches nothing
+                cur = c.execute(f"SELECT * FROM lookups WHERE state = 'queued'{skip} ORDER BY id LIMIT 1", busy)
+                r = cur.fetchone()
+                if r is None:
+                    break
+                self._take(c, dict(zip([x[0] for x in cur.description], r)))
+            q = c.execute("SELECT 1 FROM lookups WHERE state = 'queued' LIMIT 1").fetchone() is not None
+            with self._cv:
+                return q or bool(self._running)
+        finally:
+            c.close()
+
+    # --- the bounds ---------------------------------------------------------------------------------------------------
+    def bounds(self, c, cfg: dict) -> tuple[float | None, str | None]:
+        """(the budget a reader may have now, None) or (None, "over_cap"): the hour's lookups that were sent against
+        `assistant.lookups.hourly_cap`, the owner's day's `lookup` runs plus the budget of each one running against
+        `assistant.lookups.daily_usd`; a budget under LOOKUP_MIN_USD is over the cap too."""
+        from . import definitions
+        now = self.now()
+        now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        cap = _file_num(cfg, "assistant.lookups.hourly_cap", HOURLY_CAP, int)
+        daily = _file_num(cfg, "assistant.lookups.daily_usd", DAILY_USD, float)
+        per = _file_num(cfg, "claude.budgets_usd.lookup", 0.15, float)
+        sent = c.execute("SELECT COUNT(*) FROM lookups WHERE started_at IS NOT NULL AND started_at >= ?",
+                         (_now_iso(now - timedelta(hours=1)),)).fetchone()[0]
+        if sent >= cap:
+            return None, "over_cap"
+        zone = definitions.owner_zone(cfg) or timezone.utc
+        start = datetime.combine(definitions.today(cfg), dtime(0), tzinfo=zone)
+        spent = c.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE kind = 'lookup' AND started_at >= ?", (_now_iso(start),)).fetchone()[0]
+        running = c.execute("SELECT COUNT(*) FROM lookups WHERE state = 'running'").fetchone()[0]
+        left = min(per, daily - float(spent or 0) - running * per)
+        if left < LOOKUP_MIN_USD:
+            return None, "over_cap"
+        return round(left, 4), None
+
+    # --- one lookup ---------------------------------------------------------------------------------------------------
+    def _fail(self, c, lookup_id: int, error: str) -> None:
+        from .db import begin_write
+        try:
+            begin_write(c)
+            c.execute("UPDATE lookups SET state = 'failed', error = ?, ended_at = ? WHERE id = ? AND state IN ('queued', 'running')",
+                      (error, _now_iso(), lookup_id))
+            c.commit()
+        except Exception as e:                           # noqa: BLE001
+            print(f"factotum: lookup {lookup_id} could not be marked failed: {type(e).__name__}", file=sys.stderr)
+            c.rollback()
+
+    def _take(self, c, row: dict) -> None:
+        """Start one queued lookup: the bounds, then the write that marks it running WITH its egress row; then its thread."""
+        from . import egress
+        from .db import begin_write
+        cfg = self.cfg_fn()
+        budget, why = self.bounds(c, cfg)
+        if why is not None:
+            self._fail(c, row["id"], why)
+            return
+        fetch = bool(row["fetch"])
+        try:
+            begin_write(c)
+            if c.execute("UPDATE lookups SET state = 'running', started_at = ? WHERE id = ? AND state = 'queued'",
+                         (_now_iso(), row["id"])).rowcount != 1:
+                c.rollback()
+                return
+            eid = egress.write(c, kind="lookup", dest="web search and pages" if fetch else "web search", what=row["question"],
+                               confirmed_by=row["confirmed_by"] if row["confirmed_by"] in CONFIRMED else "own_words",
+                               session_id=row["session_id"], ref=f"l:{row['id']}")
+            c.commit()
+        except Exception as e:                           # noqa: BLE001: nothing was sent; the lookup fails, said
+            c.rollback()
+            print(f"factotum: lookup {row['id']} was not started (what leaves could not be recorded): {type(e).__name__}", file=sys.stderr)
+            self._fail(c, row["id"], "refused")
+            return
+        slot = {"thread": None, "proc": None, "cancelled": False}
+        with self._cv:
+            self._running[row["id"]] = slot
+        t = threading.Thread(target=self._run, args=(row, eid, budget, cfg, slot), daemon=True, name=f"lookup-{row['id']}")
+        slot["thread"] = t
+        t.start()
+
+    def _popen(self, slot: dict):
+        def popen(cmd, **kw):
+            with self._cv:
+                if slot["cancelled"] or self._stopping:
+                    raise OSError("the lookup was cancelled")
+            p = (self.popen_ or _reader.POPEN)(cmd, **kw)
+            with self._cv:
+                slot["proc"] = p
+                gone = slot["cancelled"] or self._stopping
+            if gone:
+                self._kill(p)
+            return p
+        return popen
+
+    def _kill(self, p) -> None:
+        try:
+            self.killpg_(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                p.kill()
+            except Exception:                            # noqa: BLE001
+                pass
+
+    def _run(self, row: dict, eid: int, budget: float, cfg: dict, slot: dict) -> None:
+        from . import cards, definitions, egress
+        from .claude import runner
+        from .db import begin_write, log_run
+        lid, fetch = row["id"], bool(row["fetch"])
+        res, events, err, findings, dropped, answered = None, [], None, [], 0, False
+        t0 = time.monotonic()
+        run_dir = None
+        try:
+            run_dir = Path(tempfile.mkdtemp(prefix=f"factotum-lookup-{lid}-", dir=self.run_root))
+            today = definitions.today(cfg)
+            res, events = _reader.run(cfg, prompt(row["question"], today, fetch), run_dir=run_dir,
+                                      model=str(C.value(cfg, "claude.lookup.model")), budget_usd=budget, fetch=fetch,
+                                      timeout_s=int(C.get(cfg, "claude.timeouts_s.lookup", runner.TIMEOUTS_S["lookup"])),
+                                      check=reader_check(_reader.tools_for(fetch), resolve=self.resolve), popen_=self._popen(slot),
+                                      killpg_=self.killpg_)
+        except Exception as e:                           # noqa: BLE001: a crashed reader is this lookup's failure, not the worker's
+            print(f"factotum: lookup {lid}'s reader failed: {type(e).__name__}", file=sys.stderr)
+            err = "no_answer"
+        finally:
+            if run_dir is not None:
+                shutil.rmtree(run_dir, ignore_errors=True)
+        with self._cv:
+            cancelled = slot["cancelled"] or self._stopping
+        if cancelled:
+            err = "cancelled"
+        elif err is None and (res is None or not res.ok):
+            err = error_of(res)
+        elif err is None:
+            try:
+                findings, dropped = clean_findings(res.data, events, resolve=self.resolve, fetched_hosts=res.fetched_hosts)
+                answered = bool(res.data.get("answered"))
+            except ValueError:
+                err = "no_answer"
+        searches, fetches = counts(events, res.envelope if res is not None else None)
+        c = self._conn()
+        try:
+            begin_write(c)
+            ms = int(res.duration_ms) if res is not None and res.duration_ms else int((time.monotonic() - t0) * 1000)
+            run_error = None if err is None else (str(res.error) if res is not None and res.error else err)[:300]
+            run_id = log_run(c, "lookup", ms, ok=err is None, error=run_error, cost_usd=float(res.cost_usd or 0) if res is not None else 0.0,
+                             usage=res.usage if res is not None else None, session=str(row["session_id"]) if row["session_id"] is not None else None,
+                             claude=res is not None and runner.unavailable(res) != "missing" and res.usage is not None,
+                             summary=f"lookup {lid}: " + (f"{len(findings)} kept, {dropped} dropped" if err is None else err))
+            card_id = None
+            if err is None:
+                card_id = cards.make(c, "finding", title=row["question"], body={"question": row["question"], "findings": findings,
+                                     "answered": answered, "dropped": dropped}, made_by="reader", cfg=cfg,
+                                     session_id=row["session_id"], turn_seq=row["turn_seq"], task_id=row["task_id"], lookup_id=lid)
+            c.execute("UPDATE lookups SET run_id = ?, searches = ?, fetches = ?, cost_usd = ?, ended_at = ?, state = ?, error = ?, card_id = ? "
+                      "WHERE id = ?", (run_id, searches, fetches, float(res.cost_usd or 0) if res is not None else 0.0, _now_iso(),
+                                       "done" if err is None else "failed", err, card_id, lid))
+            egress.done(c, eid, err is None)
+            c.commit()
+        except Exception as e:                           # noqa: BLE001
+            c.rollback()
+            print(f"factotum: lookup {lid} could not be recorded: {type(e).__name__}", file=sys.stderr)
+            self._fail(c, lid, "no_answer")
+        finally:
+            c.close()
+            with self._cv:
+                self._running.pop(lid, None)
+                self._cv.notify_all()
+
+    # --- from outside -------------------------------------------------------------------------------------------------
+    def cancel(self, lookup_id: int, wait_s: float = 5.0) -> bool:
+        """Stop a lookup he asked for: a running reader's group killed (its lookup then fails `cancelled`, no card), a queued
+        one failed `cancelled` at once. Whether there was one to stop."""
+        with self._cv:
+            slot = self._running.get(lookup_id)
+            if slot is not None:
+                slot["cancelled"] = True
+                p = slot["proc"]
+        if slot is not None:
+            if p is not None:
+                self._kill(p)
+            t = slot["thread"]
+            if t is not None and t is not threading.current_thread():
+                t.join(wait_s)
+            return True
+        from .db import begin_write
+        c = self._conn()
+        try:
+            begin_write(c)
+            n = c.execute("UPDATE lookups SET state = 'failed', error = 'cancelled', ended_at = ? WHERE id = ? AND state = 'queued'",
+                          (_now_iso(), lookup_id)).rowcount
+            c.commit()
+            return n == 1
+        except Exception:
+            c.rollback()
+            raise
+        finally:
+            c.close()
+
+    def running(self) -> list[int]:
+        with self._cv:
+            return list(self._running)
+
+    def stop(self, wait_s: float = 5) -> None:
+        """No more lookups start; every running reader's group is killed and its lookup fails `cancelled`; the threads are
+        joined (bounded)."""
+        with self._cv:
+            self._stopping = True
+            slots = list(self._running.values())
+            th = self._thread
+            self._cv.notify_all()
+        for s in slots:
+            s["cancelled"] = True
+            if s["proc"] is not None:
+                self._kill(s["proc"])
+        end = time.monotonic() + wait_s
+        for s in slots:
+            t = s["thread"]
+            if t is not None and t is not threading.current_thread():
+                t.join(max(0.0, end - time.monotonic()))
+        if th is not None and th is not threading.current_thread():
+            th.join(max(0.0, end - time.monotonic()))

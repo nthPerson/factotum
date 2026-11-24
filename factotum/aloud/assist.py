@@ -45,7 +45,7 @@ import re
 import time
 from datetime import date
 
-from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, review_decide, review_mcp, review_pass, spoken, tray, views, walk
+from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, outside, review_decide, review_mcp, review_pass, spoken, tray, views, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect, get_task, now_iso
 from ..speech import Heard
@@ -349,9 +349,10 @@ def _walk_summary(T: _T, cur: dict | None) -> dict | None:
 
 def _ours(raw) -> dict | None:
     """The stored question when it is one an Assist turn answers: a change asked (kind `decide` holding `args.assist`, bound
-    to its focus token), an Apply asked in Assist mode (kind `apply` marked `assist`), a choice (`ask_choice`); a valid one
-    by `turns`' own rules. Else None: a question Review mode stored is Review's, and an Assist turn clears it."""
-    if _choice_of(raw) is not None:
+    to its focus token), an Apply asked in Assist mode (kind `apply` marked `assist`), a choice (`ask_choice`), a web lookup
+    asked of him (`outside.request`, stage 4); a valid one by `turns`' own rules. Else None: a question Review mode stored is
+    Review's, and an Assist turn clears it."""
+    if _choice_of(raw) is not None or _lookup_of(raw) is not None:
         return raw
     q = turns._valid_question(raw)
     if q is None:
@@ -361,6 +362,14 @@ def _ours(raw) -> dict | None:
     if q["kind"] == "decide" and isinstance(q["args"].get("assist"), dict) and is_token(q.get("focus")):
         return q
     return None
+
+
+def _lookup_of(raw) -> dict | None:
+    """A stored lookup question as `outside.request` stores it: kind `lookup`, a whole-number seq and lookup id, a token;
+    else None."""
+    if not isinstance(raw, dict) or raw.get("kind") != "lookup" or type(raw.get("seq")) is not int or type(raw.get("lookup")) is not int:
+        return None
+    return raw if isinstance(raw.get("token"), str) and raw["token"] else None
 
 
 def _bound(T: _T, payload: dict, tok: str) -> dict:
@@ -683,6 +692,28 @@ def _answer(T: _T, q: dict | None, m, norm: str, low: float) -> None:
         else:
             _choose(T, q, m)
         return
+    if q is not None and q.get("kind") == "lookup":         # a web lookup asked of him (stage 4, design §5.11, §6.1 B4)
+        if m.what == "yes" and not turns._sure_yes(T.by, norm, T.heard, low):
+            out.set("asked", "again")                        # only a plain yes heard clearly sends it: the question again
+            out.question = session.KEEP
+            out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": "lookup"}
+            out.reply = [q.get("ask")]
+            return
+        out.question = None
+        out.set("answered", "lookup")
+        try:
+            with T.write(front=None, any_focus=True) as w:  # a press since the turn opened drops it: nothing is sent
+                if m.what == "no":
+                    outside.decline(w, lookup_id=q["lookup"])
+                    out.reply = [outside.SAID["declined"]]
+                else:
+                    got = outside.confirm(w, lookup_id=q["lookup"], how="tap" if T.by == "tap" else "said", token=q["token"])
+                    out.reply = got["say"]
+                    out.others = True                          # the question may hold others' words, said quoted
+        except outside.Stale:
+            out.set("dropped", "lapsed")
+            out.reply = [SAID["lapsed"]]
+        return
     if q is None or m.what not in ("yes", "no"):
         out.question = None                                  # a choice or a day: no such question in stage 2
         out.set("matched", m.what)
@@ -906,7 +937,7 @@ def _undo_act(T: _T, kind: str) -> None:
             return
         if res["status"] != "undone":
             out.reply = [SAID["undo_changed"]]
-        elif la.get("decision") == "discard":
+        elif la.get("decision") in ("discard", "keep"):     # a kept finding waits again (stage 4)
             out.reply = [SAID["card_back"]]
         else:
             out.reply = [SAID["add_undone"].format(name=name)]
@@ -1636,7 +1667,12 @@ def _card(T: _T, m, loose: bool) -> None:
                 out.reply = [SAID["discarded"]]
                 return
             got = cards.accept(w, T.cfg, c["id"], how="said", rev=c["rev"], today=T.today, session_id=T.sid,
-                               now=review_mcp._local_now(T.cfg))      # one batch; it commits
+                               now=review_mcp._local_now(T.cfg))      # one batch; it commits (a finding: kept, no batch)
+            if got["status"] == "kept":
+                begin_write(w)
+                _act(w, T.sid, {"kind": "card", "card_id": c["id"], "rev": got["card"]["rev"], "decision": "keep", "name": name, "seq": T.seq})
+                out.reply = [outside.SAID["kept"]]
+                return
             begin_write(w)
             _act(w, T.sid, {"kind": "card", "card_id": c["id"], "rev": got["card"]["rev"], "decision": "accept",
                             "batch_id": got["batch_id"], "task_id": got["task_id"], "name": name, "seq": T.seq})

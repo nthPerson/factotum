@@ -175,6 +175,16 @@ def _bodies(client, c, sid):
         return ("POST", f"/api/cards/{cid}/undo", {"rev": 2}, (200,))
 
     pid = {r[1]: r[0] for r in c.execute("SELECT id, label FROM proposals")}
+
+    def lookup_confirm():
+        # stage 4: his yes to a lookup question he edited on its card, with that lookup's own token
+        from factotum import outside
+        begin_write(c)
+        lid = c.execute("INSERT INTO lookups (session_id, asked_at, question, qnorm, own_words, state, fetch, card_token_hash) "
+                        "VALUES (?, ?, 'winter school deadline', 'winter school deadline', 0, 'asking', 1, ?)",
+                        (sid, now_iso(), outside._sha("row-token"))).lastrowid
+        c.commit()
+        return ("POST", f"/api/lookups/{lid}/confirm", {"token": "row-token", "question": "winter school deadline"}, (200,))
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
                                                                                 "fields": {"name": "Send it"}, "label": "Rename"}}]}, (200,)),
@@ -198,6 +208,7 @@ def _bodies(client, c, sid):
         ("POST", "/api/cards/{card_id}/accept"): lambda: ("POST", f"/api/cards/{a_card()}/accept", {"rev": 1}, (200,)),
         ("POST", "/api/cards/{card_id}/discard"): lambda: ("POST", f"/api/cards/{a_card()}/discard", {"rev": 1}, (200,)),
         ("POST", "/api/cards/{card_id}/undo"): card_undo,
+        ("POST", "/api/lookups/{lookup_id}/confirm"): lookup_confirm,
     }
 
 

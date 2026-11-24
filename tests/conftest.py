@@ -149,6 +149,21 @@ def _stop_keepers(monkeypatch, request):
         pytest.fail(f"{request.node.nodeid}: {len(alive)} aloud-keeper thread(s) still alive after stop and a 3 s join", pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def _stop_lookups():
+    """Every lookup worker made during the test (`outside.Lookups`, an app's or a test's own) is stopped at its end: its thread
+    and any reader it started (the stand-in, tests/fake_reader.py) never outlive the test that started them."""
+    from factotum import outside
+    before = set(outside._WORKERS)
+    yield
+    for w in list(outside._WORKERS):
+        if w not in before:
+            try:
+                w.stop(wait_s=5)
+            except Exception:                      # noqa: BLE001: one worker's failure never masks the test's own
+                pass
+
+
 @pytest.fixture
 def cfg():
     return C.load(FIXTURE)

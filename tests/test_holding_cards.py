@@ -56,7 +56,7 @@ def test_a_card_is_made_waiting_and_writes_no_evidence(conn, cfg):
     assert (card["session_id"], card["turn_seq"]) == (4, 2)
     assert (_n(conn, "evidence"), _n(conn, "tasks"), _n(conn, "batches")) == (ev, tasks, batch)
     assert [c["id"] for c in cards.waiting(conn)] == [cid]
-    for bad in (dict(kind="finding"), dict(title="   "), dict(made_by="someone")):
+    for bad in (dict(kind="prompt"), dict(title="   "), dict(made_by="someone")):     # stage 4: finding is a kind; prompt (stage 5) not yet
         args = dict(kind="task", title="T", made_by="assistant") | bad
         with pytest.raises(ValueError):
             cards.make(conn, args.pop("kind"), body={}, cfg=cfg, **args)

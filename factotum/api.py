@@ -61,7 +61,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
+from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
@@ -127,6 +127,7 @@ PRESS_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/cards/{card_id}/accept"),                     # stage 3: a card accepted by a tap (counted first: accept commits)
     ("POST", "/api/cards/{card_id}/discard"),                    # stage 3: a card discarded by a tap (counted in its own write)
     ("POST", "/api/cards/{card_id}/undo"),                       # stage 3: a card's decision taken back by a tap (counted first)
+    ("POST", "/api/lookups/{lookup_id}/confirm"),                # stage 4: his yes to a question he edited on the card (inside its write)
 )
 NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/commands"): "It parses a typed line into changes and writes nothing; what it parsed is staged by /api/tray/ops, which counts.",
@@ -151,7 +152,11 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/chat/drafts/open"): "A mail draft shown in Mailbird's window; nothing in Factotum is staged or moved.",
     ("POST", "/api/connectors/arm"): "Settings → Connections; nothing about a task.",
     ("POST", "/api/connectors/{client_id:path}/revoke"): "Settings → Connections; nothing about a task.",
+    ("POST", "/api/lookups/{lookup_id}/edit"): "It hands the holding page the token an edited question is sent with; it sends and changes nothing.",
+    ("POST", "/api/lookups/{lookup_id}/cancel"): "It stops a reader he asked for; no task, no item.",
 }
+LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
+LOOKUP_POLL_S = 0.25
 ASSIST_OFF = "The assistant is off: switch it on in Settings."
 START_MODE = "mode is review or assist."
 START_TASK = "task_id goes with mode assist."
@@ -378,6 +383,16 @@ class CardRevBody(BaseModel):
 class CardHeardBody(BaseModel):
     session_id: int = ALOUD_SID
     page_token: str                      # the start's token: only the page that holds the session reports a card heard
+
+
+class LookupEditBody(BaseModel):
+    session_id: int = ALOUD_SID
+    page_token: str                      # the start's token: only the page that holds the session gets an edited question's token
+
+
+class LookupConfirmBody(BaseModel):
+    token: str = Field(max_length=200)   # the lookup row's own token (POST /api/lookups/{id}/edit), never the session question's
+    question: str = Field(max_length=4000)   # the question as he edited it on the card: checked again
 
 
 class AssistSessionBody(BaseModel):
@@ -657,6 +672,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 pass
             print(f"factotum: could not end the Review aloud session: {e}", file=sys.stderr)
+        try:                             # stage 4: no lookup of an earlier run goes on (asking, queued, running are lost)
+            outside.lost_at_start(conn)
+            conn.commit()
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print(f"factotum: could not end the unfinished lookups: {type(e).__name__}", file=sys.stderr)
     app = FastAPI(title="Factotum", version="0.1.0")
 
     def eff_cfg() -> dict:
@@ -1280,6 +1304,16 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         finally:
             c.close()
 
+    def _lookups_wake() -> None:
+        """The lookup worker looks now (a lookup was queued); never fails the caller."""
+        lk = getattr(app.state, "lookups", None)
+        if lk is None or getattr(app.state, "shutting_down", False):
+            return
+        try:
+            lk.wake()
+        except Exception as e:                       # noqa: BLE001
+            print(f"factotum: the lookup worker was not woken: {type(e).__name__}", file=sys.stderr)
+
     def _assistant() -> aloud_assistant.Assistant:
         """app.state.assistant, Review aloud's one kept-open Claude process for a session's sentences, made on a start's or a
         sentence's first need (a test puts its own there); never from a GET. Making the object starts nothing: its process
@@ -1290,6 +1324,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             a = getattr(app.state, "assistant", None)
             if a is None:
                 a = aloud_assistant.Assistant(db_file, _own_cfg, _clips, lambda: _voice_name(_own_cfg()))
+                a.on_lookup = _lookups_wake                          # a turn's lookup_request queued one: the worker looks now
                 if getattr(app.state, "shutting_down", False):
                     a.end("restart", final=True)
                 else:
@@ -1439,10 +1474,14 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         ids = [x for x in (row.get("walk_id"), row.get("list_walk_id"), row.get("pending_walk_id")) if x is not None]
         ws = c.execute(f"SELECT id, rev, cursor_rev, ended_at IS NOT NULL FROM walks WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id",
                        ids).fetchall() if ids else []
-        return {"strip": _h([tuple(x) for x in strip]),
-                "walk": _h([row.get("mode"), row.get("walk_id"), row.get("list_walk_id"), row.get("pending_walk_id"),
-                            [tuple(x) for x in ws], tray.rev(c)]),
-                "focus": _h([cur["token"], bool(cur["heard"])] if cur else None), "cards": _cards_rev(c, row)}
+        out = {"strip": _h([tuple(x) for x in strip]),
+               "walk": _h([row.get("mode"), row.get("walk_id"), row.get("list_walk_id"), row.get("pending_walk_id"),
+                           [tuple(x) for x in ws], tray.rev(c)]),
+               "focus": _h([cur["token"], bool(cur["heard"])] if cur else None), "cards": _cards_rev(c, row)}
+        lk = c.execute("SELECT id, state, card_id FROM lookups WHERE session_id = ? ORDER BY id DESC LIMIT 5", (sid,)).fetchall()
+        if lk:                                       # stage 4: present once the session has a lookup (a session with none reads as before)
+            out["lookups"] = _h([tuple(x) for x in lk])
+        return out
 
     def _cards_rev(c, row: dict | None) -> str | int:
         """The holding place's revision (stage 3): 0 with no card at all, else a hash of (count, newest id, highest rev, how
@@ -1474,6 +1513,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         """`_question_out`, and for a choice ("Which one, A or B?", no Yes / No) the names marked as others' words
         (`from_others`, read from the stored question; ["names"] when it cannot be read)."""
         out = _question_out(q)
+        if out is not None and out.get("kind") == "lookup":          # stage 4: a lookup's question may hold others' words
+            out["from_others"] = ["question"]
         if out is not None and out.get("kind") == "choice":
             stored = aloud_session.question(c, session_id) if c is not None else None
             fo = stored.get("from_others") if isinstance(stored, dict) and stored.get("seq") == out.get("seq") else None
@@ -1827,6 +1868,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         row's mode after the turn: "review" | "assist"), `walk`, `focus`, `revs`; a choice question's `from_others`."""
         if extra is not None:
             answer.update(mode=extra["row"]["mode"], walk=extra["walk"], focus=extra["focus"], revs=extra["revs"])
+            if extra.get("lookup") is not None:              # stage 4: the session's newest lookup, once it has one
+                answer["lookup"] = extra["lookup"]
             if answer.get("question") is not None:
                 answer["question"] = extra["question"] if extra.get("question") is not None else answer["question"]
         return answer
@@ -1843,7 +1886,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 return None
             cur = aloud_focus.current(c, ecfg, today, session_id) if row["mode"] == "assist" else None
             return {"walk": _walk_head(row, cur), "focus": cur, "revs": _revs(c, row, cur), "row": row,
-                    "question": _question_shown(c, session_id, to.question if to is not None else None)}
+                    "question": _question_shown(c, session_id, to.question if to is not None else None),
+                    "lookup": outside.newest(c, session_id)}
         finally:
             c.close()
 
@@ -2008,6 +2052,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             _turn_failed(sid, seq, type(x).__name__[:60])
             changed = mark is None or _say_mark() != mark
             return JSONResponse({"detail": SAY_FAILED_CHANGED if changed else SAY_FAILED}, status_code=500)
+        if staged and to.turn.get("what") == "lookup":   # stage 4: his yes queued a lookup (a no changes nothing to look at)
+            _lookups_wake()
         out = {"how": to.turn["how"], "what": to.turn["what"], "heard": to.turn["heard"], "question": to.question,
                "reread": to.reread, "pause": to.pause, "stop": to.stop, "applied": to.applied, "tray": to.tray, "pass": to.pass_}
         extra = _assist_extras(sid, ecfg, today, to) if staged else None   # None for a Review-only session: today's answer
@@ -2059,6 +2105,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             extra = _assist_extras(sid, ecfg, review_queue.today(ecfg), None) if aok else None
             if extra is not None:
                 answer.update(mode=extra["row"]["mode"], focus=extra["focus"], walk=extra["walk"], revs=extra["revs"])
+                if extra.get("lookup") is not None:          # stage 4: the session's newest lookup {id, state}, once it has one
+                    answer["lookup"] = extra["lookup"]
             return answer
         ecfg = eff_cfg() if aok else None
         a = getattr(app.state, "assistant", None)
@@ -2079,7 +2127,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 _note_said(sid, x["focus"], focus=True)
             out.append(one)
         q = final.get("question")
-        if isinstance(q, dict) and q.get("kind") == "choice":     # a choice: no Yes / No, its names marked as others' words
+        if isinstance(q, dict) and q.get("kind") in ("choice", "lookup"):     # a choice: no Yes / No, its names marked as others'
+                                                                             # words; a lookup's question: others' words too
             c = _read_conn()
             try:
                 shown = _question_shown(c, sid, q)
@@ -2274,9 +2323,13 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             ct = aloud_session.claude_turn(c, lv["id"])
             cid = _card_just(row)
             card = cards.get(c, cid) if cid is not None else None
-            return {"live": {"id": lv["id"], "device": lv["device"], "mode": row["mode"]}, "revs": _revs(c, row, cur),
-                    "claude": {"seq": ct["seq"]} if ct else None, "focus": _focus_public(c, cur),
-                    "card": {"id": cid} if card is not None and card["state"] == "waiting" else None}
+            now = {"live": {"id": lv["id"], "device": lv["device"], "mode": row["mode"]}, "revs": _revs(c, row, cur),
+                   "claude": {"seq": ct["seq"]} if ct else None, "focus": _focus_public(c, cur),
+                   "card": {"id": cid} if card is not None and card["state"] == "waiting" else None}
+            lk = outside.newest(c, lv["id"])
+            if lk is not None:                       # stage 4: the session's newest lookup {id, state}, once it has one
+                now["lookup"] = lk
+            return now
         finally:
             c.close()
 
@@ -2414,6 +2467,106 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         u = res.get("undo") or {}
         return {"status": res["status"], "card": _card_public(res["card"]),
                 "undone_batch": u.get("batch_id") if u.get("undone") else None, "from_others": CARD_FROM_OTHERS}
+
+    # ---- web lookups (the assistant, stage 4, design §5.11, §5.16; Planner's call 6) ------------------------------------
+    # A lookup's question is said and shown by the server; his yes is the say route's (a plain yes heard clearly, the bar's
+    # Yes) or, for a question he edited on the card, POST /confirm with the row's own token, minted only for the page that
+    # holds the session (POST /edit). No tool on any surface reaches either. The question may be others' words
+    # (`from_others`): the page draws it as plain text.
+    @app.get("/api/lookups/{lookup_id}")
+    def lookup_get(lookup_id: int, after: str | None = None):
+        """A lookup as `outside.public` shows it ({id, state, question, task, card_id, error, at_once, said, from_others}),
+        once its state is not `after`, or after at most LOOKUP_WAIT_S. Reads only, on a connection of its own; 404 {why:
+        gone} for none, 400 for an `after` that is no state."""
+        if after is not None and after not in outside.STATES:
+            return JSONResponse({"detail": "after is a lookup's state."}, status_code=400)
+        end = time.monotonic() + LOOKUP_WAIT_S
+        while True:
+            c = _read_conn()
+            try:
+                p = outside.public(c, lookup_id)
+            finally:
+                c.close()
+            if p is None:
+                return JSONResponse({"detail": "That lookup is gone.", "why": "gone"}, status_code=404)
+            if after is None or p["state"] != after or time.monotonic() >= end:
+                return p
+            time.sleep(LOOKUP_POLL_S)
+
+    @app.post("/api/lookups/{lookup_id}/edit")
+    def lookup_edit(lookup_id: int, body: LookupEditBody):
+        """A fresh token for a question he edits on the card (`outside.edit_token`), for the page that holds the live session
+        the lookup was asked in, while it is asking. {token}. 409 not live, `not_holder`, or `not_asking`. Not a press: it
+        sends and changes nothing."""
+        sid = body.session_id
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, sid)
+                row = _row_of(conn, sid)
+                if not _holds(row, body.page_token):
+                    raise _Refuse(NOT_HOLDER, "not_holder")
+                lk = conn.execute("SELECT session_id FROM lookups WHERE id = ?", (lookup_id,)).fetchone()
+                if lk is None or lk[0] != sid:
+                    raise _Refuse("That lookup is not waiting for a yes.", "not_asking")
+                tok = outside.edit_token(conn, lookup_id=lookup_id)
+                conn.commit()
+            except aloud_session.NotLive as nl:
+                conn.rollback()
+                return _not_live(nl)
+            except _Refuse as e:
+                conn.rollback()
+                return _refused(e)
+            except outside.Stale as e:
+                conn.rollback()
+                return JSONResponse({"detail": "That lookup is not waiting for a yes.", "why": e.why}, status_code=409)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"token": tok}
+
+    @app.post("/api/lookups/{lookup_id}/confirm")
+    def lookup_confirm(lookup_id: int, body: LookupConfirmBody):
+        """His yes to a question he edited on the card: `outside.confirm(how tap)` with the row's own token and the edited
+        text, which is checked again and counts as his own; a press, counted inside this write. {status: sent, lookup}. 409
+        {why: stale | not_asking}; 400 {why: not_sendable | too_short | too_long} (nothing sent, nothing counted)."""
+        with commit_lock:
+            try:
+                begin_write(conn)
+                _pressed()
+                outside.confirm(conn, lookup_id=lookup_id, how="tap", token=body.token, question=body.question)
+                conn.commit()
+            except outside.Stale as e:
+                conn.rollback()
+                return JSONResponse({"detail": "That lookup is not waiting for this yes.", "why": e.why}, status_code=409)
+            except ValueError as e:
+                conn.rollback()
+                why = str(e) if str(e) in outside.REFUSALS else "not_sendable"
+                return JSONResponse({"detail": "That question cannot be sent.", "why": why}, status_code=400)
+            except Exception:
+                conn.rollback()
+                raise
+        _lookups_wake()
+        c = _read_conn()
+        try:
+            return {"status": "sent", "lookup": outside.public(c, lookup_id)}
+        finally:
+            c.close()
+
+    @app.post("/api/lookups/{lookup_id}/cancel")
+    def lookup_cancel(lookup_id: int):
+        """Stop a lookup he asked for (`Lookups.cancel`: a running reader's group killed, or a queued one failed): {state}.
+        404 for none. Not a press: no task, no item."""
+        lk = getattr(app.state, "lookups", None)
+        if lk is not None:
+            lk.cancel(lookup_id)
+        c = _read_conn()
+        try:
+            p = outside.public(c, lookup_id)
+        finally:
+            c.close()
+        if p is None:
+            return JSONResponse({"detail": "That lookup is gone.", "why": "gone"}, status_code=404)
+        return {"state": p["state"]}
 
     @app.post("/api/cards/{card_id}/heard")
     def card_heard(card_id: int, body: CardHeardBody):
@@ -3446,6 +3599,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.aloud_note_said = _note_said       # the record's one door (a test drives it directly)
 
     app.state.keeper = aloud_keep.Keeper(db_file, lambda: [app.state.voice, app.state.ear], _own_cfg)   # the speech workers kept loaded in a live session
+    app.state.lookups = outside.Lookups(db_file, _own_cfg)   # stage 4: the lookup worker; its thread starts when a lookup is queued
 
     def _shutdown() -> None:
         """The service stops: the keeper's thread; the clips queued ahead dropped (one would start the voice again); the
@@ -3462,6 +3616,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             app.state.shutting_down = True
             a = app.state.assistant
         quietly("the keeper", app.state.keeper.stop)
+        lk = getattr(app.state, "lookups", None)
+        if lk is not None:                            # after the flag: no lookup starts, a running reader's group is killed
+            quietly("the lookups", lk.stop)
         c = getattr(app.state, "clips", None)
         if c is not None:
             quietly("the clips", c.clear_queue)

@@ -8,7 +8,10 @@ from . import config as C
 from .db import get_settings
 
 FEATURES = {"sync-file": "Recordings", "mail-triage": "Mail triage", "planner-morning": "Planner", "today-summary": "Today summary",
-            "chat-turn": "Chat and card conversations", "ripple": "Ripples", "filing": "Filing", "check": "Checks", "aloud-turn": "Review aloud"}
+            "chat-turn": "Chat and card conversations", "ripple": "Ripples", "filing": "Filing", "check": "Checks", "aloud-turn": "Review aloud",
+            "lookup": "Web lookups"}
+LOOKUPS = "Web lookups"
+SEARCH_FEE_UNKNOWN = "search_fee_unknown"     # whether a web search's own fee is inside the reported cost is not known (design §5.18)
 
 # Which `runs` rows are Claude's, for every table here (B8: one predicate): a Claude process ran (`claude = 1`), or an older
 # build left the flag NULL and the row has a cost above zero. A flag of 0 never counts.
@@ -96,8 +99,23 @@ def summary(conn, cfg: dict, days: int, now: datetime | None = None) -> dict:
             today_d["runs"] += 1
             today_d["cost_usd"] += float(r["cost_usd"] or 0)
     out = [dict(feature=n, **v) for n, v in sorted(feats.items(), key=lambda kv: -kv[1]["cost_usd"])]
+    for f in out:                                 # stage 4: the web lookups' searches and fetches, from `lookups`, and the note
+        if f["feature"] == LOOKUPS:
+            f["searches"], f["fetches"] = _lookup_counts(conn, tz, first, today, since)
+            f["note"] = SEARCH_FEE_UNKNOWN
     return {"days": days, "complete_since": get_settings(conn).get("state.usage.complete_since"), "features": out,
             "by_day": list(by_day.values()), "total": total, "today": today_d}
+
+
+def _lookup_counts(conn, tz, first: date, today: date, since: str) -> tuple[int, int]:
+    """(searches, fetches) of the lookups whose reader started within the window's days (the owner's)."""
+    n_s = n_f = 0
+    for r in conn.execute("SELECT started_at, searches, fetches FROM lookups WHERE started_at >= ?", (since,)).fetchall():
+        d = _day_of(r[0], tz)
+        if d is not None and first <= d <= today:
+            n_s += int(r[1] or 0)
+            n_f += int(r[2] or 0)
+    return n_s, n_f
 
 
 SESSIONS_SHOWN = 20

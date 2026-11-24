@@ -17,14 +17,14 @@ from datetime import date
 from .. import config as C, definitions, review_pass, views
 from . import focus as F, match as M, session as S
 
-QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice")
+QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice", "lookup")     # lookup: stage 4, stored as a choice is (Planner's call 5)
 
 
 @dataclass(frozen=True)
 class MatchState:
     mode: str                  # review | assist
     assist_ok: bool
-    question: str | None       # decide | apply | heard | day | choice
+    question: str | None       # decide | apply | heard | day | choice | lookup
     review: dict | None        # {state, options} as turns.take builds them, in Review mode
     focus: dict | None         # {kind: "task", open: bool, heard: bool}
     list: dict | None          # {n, read, page_left: bool, view, takes_window: bool}
@@ -59,11 +59,14 @@ def _empty(cfg: dict) -> MatchState:
 
 def _question(raw) -> str | None:
     """The stored question's kind when it is one a turn can answer (today's checks, `turns._valid_question`, for decide,
-    apply, heard and day; a choice needs its seq), else None."""
+    apply, heard and day; a choice needs its seq; a lookup its seq, its lookup id and its token), else None."""
     if not isinstance(raw, dict):
         return None
     if raw.get("kind") == "choice":
         return "choice" if type(raw.get("seq")) is int else None
+    if raw.get("kind") == "lookup":                       # a web lookup asked of him (stage 4): its seq, its lookup, its token
+        ok = type(raw.get("seq")) is int and type(raw.get("lookup")) is int and isinstance(raw.get("token"), str) and raw["token"]
+        return "lookup" if ok else None
     from . import turns                                  # at call time: turns may import this module
     q = turns._valid_question(raw)
     return q["kind"] if q is not None and q["kind"] in QUESTION_KINDS else None
