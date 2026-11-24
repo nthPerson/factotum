@@ -1572,16 +1572,19 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
   Stop is compared with a sample taken at a quarter of the run (V8's own warm-up in the first minutes is not a leak). `--out` may not be inside the repository: its files hold task names. The browser
   tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`). Three faults of the soak tool found in stage 2A
   were fixed on 2026-11-24 (plan 2B, Task 2; `tests/test_aloud_soak_tool.py` tries its pure checks alone): its sentences are sent
-  only with an item in front and no question standing (the driver first says "keep going" at the checkpoint, "next" on a group,
-  "no" to a question, as you would; a sentence with no item in front within 90 s is a failed check and is never sent), and "every
-  sentence was sent with an item in front" is a check; `--dry-sentences` passes when each sentence is answered by the server
+  only with an item in front and no question standing (the driver first says, as you would, "keep going" at the checkpoint, or
+  "yes" when sentences are on, "one by one" on a group, "no" to a question; a sentence with no item in front within 90 s is a
+  failed check and is never sent, named a tool limitation when only groups were ever drawn), each answer that could reach Claude
+  and each sentence passing the dollar gate read just before it is sent, and "every sentence was sent with an item in front" is
+  a check; `--dry-sentences` passes when each sentence is answered by the server
   without Claude and the bar comes back, and no run row of kind `aloud-turn` is written; and its listener check compares
   Chromium's JS event listeners OUTSIDE `#panel` (the total less the listeners on the panel's subtree and on nodes no longer in the
   page, after a forced GC) after Stop with the quarter-run figure + 10 %, because the whole-page count follows which Review card is
   drawn (one card carried about 54 more listeners than another) and the page keeps a replaced panel's nodes alive for a while
   (measured flat at 76 outside the panel over two cards, a group, a suggestion card, the checkpoint, Today, Timeline, the list and
-  after 50 item changes); the whole-page figure stays in the report as information. A reply that says "Nothing to add" is a
-  finding. The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
+  after 50 item changes); the whole-page figure stays in the report as information, and the listeners on nodes no longer in the
+  page after Stop are held to the quarter's plus the largest panel figure (a detached-DOM leak). A reply that says "Nothing to add"
+  is a finding. `--check-gate` reports FAIL and exits 1 by design. The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
   audio device): that is now the watchdog above.
 
 **The checklist.** Try these on the phone, in this order, in the installed app. For each: what to do, what it should look and sound like, what to switch if not, what to note. The tuning keys go under

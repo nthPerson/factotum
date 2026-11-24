@@ -110,7 +110,7 @@ def test_the_listener_check_compares_what_lies_outside_the_panel():
     lc = ns["listener_checks"]
     # Stage 2A's paid run, as the brief gives it: 129 → 212 on the whole page (two different cards), 55 → 55 outside #panel.
     paid = lc({"quarter": {"listeners": 129, "panel_listeners": 74}, "after_stop": {"listeners": 212, "panel_listeners": 157}})
-    assert len(paid) == 2
+    assert len(paid) == 3                     # fix round 1 added the third, the detached-node check
     assert paid[0]["ok"] is True and paid[0]["detail"].startswith("55 → 55")
     assert "outside #panel" in paid[0]["name"]
     assert paid[1]["ok"] is True and "129 → 212" in paid[1]["detail"] and "over" in paid[1]["detail"]
@@ -187,3 +187,155 @@ def test_a_spoken_nothing_to_add_is_a_finding():
     handler = _mjs_section("page.on('response'", "await page.route(")
     assert "saysNothingToAdd(b.sentences)) finding(" in handler and "'/api/aloud/reply'" in handler
     assert "saysNothingToAdd(b.reply)) finding(" in handler
+
+
+
+# --- fix round 1 (the review of Task 2: F1, F2, F3, F5, F6, F7, and F4's line) ------------------------------------------------
+
+# The listener figures of the review's runs (quarter, after Stop: JSEventListeners, on #panel, on nodes no longer in the page;
+# and every #panel figure sampled), each with the verdict the detached check must give.
+REVIEW_RUNS = {
+    "A": ([(117, 32, 0), (157, 31, 32)], (154, 28, 32), (163, 29, 32), True),       # the real page
+    "B": ([(123, 32, 0), (171, 31, 32)], (218, 25, 32), (299, 29, 32), True),       # a live-target leak (the outside check fails it)
+    "C": ([(119, 32, 0), (159, 31, 32)], (159, 25, 32), (171, 29, 32), True),
+    "D": ([(148, 32, 29), (188, 31, 61)], (602, 25, 454), (926, 29, 747), False),   # top-level children held
+    "D2": ([(148, 32, 31), (188, 31, 63)], (602, 25, 482), (924, 29, 795), False),  # every replaced element held: passed every check before
+    "F": ([(93, 20, 0), (122, 19, 20)], (249, 11, 152), (255, 12, 152), True),
+    "M": ([(117, 32, 0), (157, 31, 32)], (152, 25, 32), (204, 29, 32), True),       # ten microphone reopens
+}
+
+
+def _met(run):
+    first, q, e, _ = REVIEW_RUNS[run]
+    m = lambda t: {"listeners": t[0], "panel_listeners": t[1], "detached_listeners": t[2]}      # noqa: E731
+    return {"baseline": m(first[0]), "start": m(first[1]), "quarter": m(q), "after_stop": m(e)}
+
+
+def test_a_detached_dom_leak_fails_the_detached_check():
+    lc = _pure("_outside", "listener_checks")["listener_checks"]
+    for run, (_, _, _, ok) in REVIEW_RUNS.items():
+        third = lc(_met(run))[2]
+        assert third["ok"] is ok, (run, third)
+        assert "nodes no longer in the page" in third["name"]
+    assert lc(_met("D2"))[2]["detail"].startswith("482 → 795 (allowed 514")
+    assert lc(_met("A"))[2]["detail"].startswith("32 → 32 (allowed 64")
+    # A count not read fails; the first check's verdict is not changed by the third.
+    broken = _met("A"); broken["after_stop"]["detached_listeners"] = None
+    assert lc(broken)[2]["ok"] is False
+    assert lc(_met("D2"))[0]["ok"] is True          # D2 passed the outside check: only the third catches it
+    # The detached count the page runs: only nodes NOT connected (counting connected ones would subtract live listeners).
+    r = _node("""out([m.tally([{ node: true, connected: false, n: 5, kind: 'HTMLDivElement' }, { node: true, connected: true, n: 7, kind: 'HTMLButtonElement' },
+                            { node: false, connected: null, n: 1, kind: 'AudioContext' }, { node: false, n: 3, kind: 'MediaStreamTrack' },
+                            { node: true, connected: false, n: 0 }, null]), m.tally(null)]);""")
+    assert r == [{"n": 5, "o": {"AudioContext": 1, "MediaStreamTrack": 3}}, {"n": 0, "o": {}}]
+    heap = _mjs_section("const detachedListeners = async", "const heap = async label")
+    assert "' + tally.toString() + '" in heap                  # the page runs this very function
+
+
+def test_the_microphone_reopens_are_named_beside_the_outside_figure():
+    lc = _pure("_outside", "listener_checks")["listener_checks"]
+    plain, named = lc(_met("M")), lc(_met("M"), 10)
+    assert plain[0]["ok"] is False and named[0]["ok"] is False      # 95 → 143: the verdict stays
+    assert "microphone reopens after the quarter: 10, about 4.6 listeners each on the page as deployed" in named[0]["detail"]
+    assert "microphone" not in plain[0]["detail"] and "microphone" not in lc(_met("M"), 0)[0]["detail"]
+    assert lc(_met("A"), 2)[0]["ok"] is True
+    src = PY.read_text()
+    assert 'reopens = sa.get("gum") - sq.get("gum")' in src and "checks += listener_checks(met, reopens)" in src
+
+
+def _code(src):
+    """The source with whole-line `//` comments blanked (their length kept), so a comment that names a send is not one."""
+    return "\n".join(" " * len(l) if l.lstrip().startswith("//") else l for l in src.split("\n"))
+
+
+def _send_sites(src):
+    return [m.start() for m in re.finditer(r"await say\(|await page\.press\('#aloud-type', 'Enter'\)|"
+                                           r"await page\.evaluate\(w => window\.__soak\.say\(w\), SPOKEN\)", src)]
+
+
+def _without_refusal(text):
+    """The text with the refusal branch cut out (`if (!rec.ok) break;` or `if (!rec.ok) { … break; }`: nothing after it is sent)."""
+    text = text.replace("if (!rec.ok) break;", "")
+    i = text.find("if (!rec.ok) {")
+    if i < 0:
+        return text
+    depth, j = 0, text.index("{", i)
+    for k in range(j, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[k], 0)
+        if depth == 0:
+            return text[:i] + text[k + 1:]
+    raise AssertionError("unbalanced refusal block")
+
+
+def test_every_send_that_could_reach_claude_is_gated_just_before():
+    """F1. Every place the driver says or sends something (`await say(`, the typed sentence's Enter, the spoken sentence) is
+    preceded, within its own few lines, by a gate read (`admit(`, which reads the gate for a word that could reach Claude, or
+    `admitSentence(`, a sentence's), with no `await` between the read and the send but on the refusal path, which breaks out
+    and sends nothing. The text from the last read before the site up to the site, refusal branch cut, holds no `await`."""
+    src = _code(MJS.read_text())
+    sites = _send_sites(src)
+    assert len(sites) == 4                                    # step(), toItem(), the typed sentence, the spoken sentence
+    for at in sites:
+        before = src[max(0, at - 1500):at]
+        read = max(before.rfind("admit("), before.rfind("admitSentence("))
+        assert read >= 0, src[at:at + 60]
+        between = _without_refusal(before[read:])
+        assert "await" not in between, (src[at:at + 60], between)
+    # The sentence's gate is read after toItem brought its item in front, and the answers' gate is `admit`.
+    sent = _mjs_section("// --- minute 4: the sentences", "// --- minute 7")
+    assert sent.index("await toItem(") < sent.index("rec = admitSentence(i);")
+    assert sent.count("admitSentence(") == 2 == sent.count("rec = admitSentence(i);")     # once on each path, typed and spoken
+    assert "admitSentence(" not in sent[:sent.index("await toItem(")] and "gate(" not in sent[:sent.index("await toItem(")]
+    ad = _mjs_section("const admitSentence = i =>", "const say = async")
+    assert "gate(spendText(), Date.now(), ceiling, worst, claudeSent())" in ad and "await" not in ad
+    assert "const ad = admit(word, s, 'next');\n        await say(ad.word, s);" in _mjs_section("const toItem = async", "// --- minute 4")
+    # The gate counts a turn still running at one turn's worst too: never two model turns under one admission.
+    now = 1_000_000
+    f = lambda usd, turns: json.dumps({"counted_usd": usd, "written_ms": now, "turns": turns})      # noqa: E731
+    r = _node(f"""const T = {json.dumps([f(0.10, 1), f(0.10, 1), f(0.10, 1), f(0.12, 0)])};
+out([m.gate(T[0], {now}, 0.30, 0.08).ok, m.gate(T[1], {now}, 0.30, 0.08, 2).ok, m.gate(T[2], {now}, 0.30, 0.08, 3).ok,
+     m.gate(T[3], {now}, 0.30, 0.08, 1).ok, m.gate(T[3], {now}, 0.30, 0.08, 2).why,
+     m.needsGate('yes', 5, 2), m.needsGate('keep going', 5, 2), m.needsGate('one by one', 5, 2), m.needsGate('keep going', 0, 2)]);""")
+    assert r[:4] == [True, True, False, True]
+    assert "2 turn(s) still running" in r[4]
+    assert r[5:] == [False, True, True, False]
+    turns = _pure("claude_turns")["claude_turns"]
+    rows = [(1, "chat-turn", 0.1, 0, 0, 0, 0, 1, 1), (2, "aloud-turn", None, 0, 0, 0, 0, 1, 1), (3, "planner", 0.2, 0, 0, 0, 0, 1, 0)]
+    assert turns(rows, set()) == 2 and turns(rows, {2}) == 1
+    assert '"turns": claude_turns(rows, self.put_in)' in PY.read_text()
+
+
+def test_the_word_before_a_sentence_is_the_matchers():
+    """F3 and F7 (M7): the checkpoint, a question, a group, a settled item; each word one the matcher takes there."""
+    from factotum.aloud import match as M
+    r = _node("""out([m.wordBefore({ check: true }, false, false), m.wordBefore({ check: true }, true, false),
+     m.wordBefore({ item: 'task', q: 'Keep it?' }, true, false), m.wordBefore({ item: 'task', st: 'asking' }, false, false),
+     m.wordBefore({ item: 'group' }, true, false), m.wordBefore({ item: 'group' }, true, true), m.wordBefore({ item: 'settled' }, false, false),
+     m.wordBefore({ item: 'task' }, true, false), m.wordBefore({ fin: 'All 3 looked at.' }, true, false)]);""")
+    assert r == ["keep going", "yes", "no", "no", "one by one", "next", "next", None, None]
+    assert "keep going" in M.CONTINUE and "yes" in M.YES and "no" in M.NO
+    assert "one by one" in M.COMMANDS["one_by_one"] and "next" in M.COMMANDS["next"]
+    to_item = _mjs_section("const toItem = async", "// --- minute 4")
+    assert "wordBefore(s, nSent > 0, kind === 'group' && tried.has(gkey))" in to_item
+    # M6: the settle wait after the bar came to Listening… before a sentence goes.
+    assert "if (now() - since >= SAY_AFTER_MS) return s;" in to_item
+    # A queue that never shows a single item is the tool's limitation, reported apart from the page's findings.
+    assert "TOOL LIMITATION: no single item could be put in front" in to_item and "if (!sawItem) return { tool: true" in to_item
+    sent = _mjs_section("// --- minute 4: the sentences", "// --- minute 7")
+    assert "if (s.tool) R.limits.push(" in sent
+    assert '"## Tool limitations (not faults of the page)"' in PY.read_text()
+
+
+def test_the_gate_lines_say_what_was_sent_and_check_gate_says_it_fails():
+    """F5, F6."""
+    gl = _pure("gate_line")["gate_line"]
+    assert gl({"sentence": 1, "ok": True, "spent": 0, "sent": True}) == "sentence 1: admitted, counted $0, sent"
+    assert gl({"sentence": 2, "ok": True, "spent": 0, "sent": False}) == "sentence 2: admitted, counted $0, NOT sent"
+    assert gl({"sentence": 3, "ok": True, "spent": 0}) == "sentence 3: admitted, counted $0, sent: not recorded"
+    assert gl({"sentence": 4, "ok": False, "spent": None, "why": "not tried after a refusal", "sent": False}).startswith("sentence 4: refused, counted -, not sent")
+    assert gl({"answer": "later friday", "ok": False, "spent": 0.29, "why": "x", "instead": "keep"}) == \
+        'answer "later friday": refused, counted $0.29, not sent: x; "keep" said instead'
+    src = PY.read_text()
+    doc = ast.get_docstring(ast.parse(src))
+    assert "reports FAIL and exits 1 BY DESIGN" in " ".join(doc.split())
+    assert "the run then reports FAIL and exits" in src and '"1 by design")' in src

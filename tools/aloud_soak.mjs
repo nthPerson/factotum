@@ -28,6 +28,14 @@
 //   follows which Review card is drawn (129 against 76 in stage 2A) and stays in the report as information.
 // - A reply that says "Nothing to add" (the say answer's reply, the reply route's sentences) is a finding.
 //
+// Fix round 1 (2026-11-24, the review of Task 2): with --sentences above 0 every answer that could reach Claude (two words or
+// more) and every sentence passes the dollar gate READ JUST BEFORE IT IS SENT (`admit`, synchronous, then the send on the next
+// line; a sentence's gate after `toItem` brought its item in front), and a say seen handed to Claude that the spend file does
+// not count yet is a turn still running, counted at its worst too, so two model turns never share one admission; before a
+// sentence the checkpoint is answered "yes" when sentences are on (one word: never Claude's) and a group "one by one" (the
+// matcher's own words), and a run that never sees a single item names that a tool limitation (`wordBefore`, `toItem`); the
+// detached count is the pure `tally`, run in the page; the gate's records say whether each was sent.
+//
 // One phone-sized page (390×844, touch) on /review. Its microphone is this script's: an init script replaces
 // navigator.mediaDevices.getUserMedia with the stream of a MediaStreamAudioDestinationNode on an AudioContext of its own
 // (a -60 dBFS noise floor under everything), and window.__soak.say(name) plays one of CLIPS (the reading voice's WAVs, base64)
@@ -138,7 +146,42 @@ export function saysNothingToAdd(list) {
   return Array.isArray(list) && list.some(x => x && typeof x.text === 'string' && /nothing to add/i.test(x.text));
 }
 
-export function gate(text, nowMs, ceiling, worst) {
+// The word the driver says before a sentence to bring an item in front, as the owner would (fix round 1, 2026-11-24): at the
+// checkpoint "keep going", or with sentences on ("paid": --sentences above 0) the plain "yes" the matcher takes there as Keep going
+// (aloud/match.py: at the checkpoint a YES word continues), one word, which never reaches Claude; "no" to a question; on a group
+// the matcher's own "one by one" (match.COMMANDS one_by_one), once per group (`tried`), then "next"; "next" on a settled item;
+// null on anything else (an item, the end, nothing drawn).
+export function wordBefore(look, paid, tried) {
+  const kind = screenKind(look);
+  if (kind === 'checkpoint') return paid ? 'yes' : 'keep going';
+  if (look && (look.q || look.st === 'asking')) return 'no';
+  if (kind === 'group') return tried ? 'next' : 'one by one';
+  if (kind === 'settled') return 'next';
+  return null;
+}
+// Whether an answer could reach Claude and so must pass the dollar gate just before it is said: only with sentences asked for
+// (--sentences above 0), and only an answer of at least turns.MIN_WORDS words (a shorter voice turn the matcher does not take is
+// never handed to Claude). A sentence is always gated (typed, it goes to Claude whatever its length).
+export function needsGate(word, nSent, minWords) {
+  return nSent > 0 && String(word || '').split(/\s+/).filter(Boolean).length >= minWords;
+}
+// What lies on the targets Chromium counts, from the entries the page sample reads (one per target with listeners: `node` a DOM
+// node or not, `connected` its isConnected, `n` its listeners, `kind` its constructor's name): `n` the listeners on DOM nodes
+// that are NO LONGER in the page (never a connected node: counting those would subtract live listeners and the outside check
+// could no longer fail), `o` the non-node targets by kind. The page runs this very function (its source is sent with the sample).
+export function tally(entries) {
+  let n = 0; const o = {};
+  for (const e of Array.isArray(entries) ? entries : []) {
+    if (!e || typeof e.n !== 'number' || !(e.n > 0)) continue;
+    if (e.node) { if (e.connected === false) n += e.n; }
+    else { const k = e.kind || 'Other'; o[k] = (o[k] || 0) + e.n; }
+  }
+  return { n, o };
+}
+
+// The dollar gate (fix round 1: `claudeSent`, the says this run has seen handed to Claude so far; those the spend file's `turns`
+// does not count yet are turns still running, each counted at `worst` too, so two model turns never share one admission).
+export function gate(text, nowMs, ceiling, worst, claudeSent = 0) {
   let s;
   try { s = JSON.parse(text); } catch (_) { return { ok: false, why: 'the spend file could not be read' }; }
   if (!s || typeof s !== 'object') return { ok: false, why: 'the spend file holds nothing' };
@@ -147,7 +190,10 @@ export function gate(text, nowMs, ceiling, worst) {
   if (!(typeof ceiling === 'number' && isFinite(ceiling) && typeof worst === 'number' && isFinite(worst))) return { ok: false, why: 'no ceiling given' };
   const age = nowMs - s.written_ms;
   if (!(age >= -15000 && age <= STALE_SPEND_MS)) return { ok: false, why: 'the spend file is ' + Math.round(age / 1000) + ' s old' };
-  if (s.counted_usd + worst > ceiling) return { ok: false, spent: s.counted_usd, why: s.counted_usd.toFixed(4) + ' USD counted, and one more turn (up to ' + worst + ') could pass the ' + ceiling + ' USD ceiling' };
+  const seen = typeof s.turns === 'number' && isFinite(s.turns) ? s.turns : 0;
+  const running = Math.max(0, (Number(claudeSent) || 0) - seen);
+  const more = worst * (1 + running);
+  if (s.counted_usd + more > ceiling) return { ok: false, spent: s.counted_usd, why: s.counted_usd.toFixed(4) + ' USD counted' + (running ? `, ${running} turn(s) still running` : '') + ', and one more turn (up to ' + worst + ') could pass the ' + ceiling + ' USD ceiling' };
   return { ok: true, spent: s.counted_usd };
 }
 
@@ -323,7 +369,7 @@ async function main() {
   // not the page's (task 9's report).
   const audioArgs = a['real-audio'] === '1' ? [] : ['--disable-audio-output'];
   const browser = await pw.chromium.launch({ executablePath: a.chromium || undefined, headless: true, args: ['--autoplay-policy=no-user-gesture-required'].concat(audioArgs) });
-  const R = { minutes, sentences: nSent, metrics: [], gate: [], answer_s: 0, recoveries: [], checks: [], turns: [], findings: [], events: [], errors: [], speaks: [], says: [], snaps: {}, heap: {}, trans: [] };
+  const R = { minutes, sentences: nSent, metrics: [], gate: [], limits: [], answer_s: 0, recoveries: [], checks: [], turns: [], findings: [], events: [], errors: [], speaks: [], says: [], snaps: {}, heap: {}, trans: [] };
   const check = (name, ok, detail) => { R.checks.push({ name, ok: !!ok, detail: detail || '' }); note(`${ok ? 'pass' : 'FAIL'} ${name}${detail ? ': ' + detail : ''}`); return ok; };
   const finding = (what, detail) => { R.findings.push({ t: now(), what, detail: detail || '' }); note(`finding: ${what} ${detail || ''}`); };
   const event = (what, extra) => { R.events.push(Object.assign({ t: now(), what }, extra || {})); note(what); };
@@ -379,7 +425,7 @@ async function main() {
         const q = await cdp.send('Runtime.queryObjects', { prototypeObjectId: proto.result.objectId, objectGroup: 'soak' });
         await cdp.send('Runtime.callFunctionOn', { objectId: q.objects.objectId, functionDeclaration: 'function () { window.__soakNodes = this; }', objectGroup: 'soak' });
         const r = await cdp.send('Runtime.evaluate', { includeCommandLineAPI: true, returnByValue: true, objectGroup: 'soak',
-          expression: '(() => { let n = 0; const o = {}; try { for (const x of window.__soakNodes) { try { if (x instanceof Window) continue; let c = 0; for (const l of Object.values(getEventListeners(x))) c += l.length; if (!c) continue; if (x instanceof Node) { if (!x.isConnected) n += c; } else { const k = (x.constructor && x.constructor.name) || "Other"; o[k] = (o[k] || 0) + c; } } catch (_) {} } } finally { delete window.__soakNodes; } return { n, o }; })()' });
+          expression: '(() => { const es = []; try { for (const x of window.__soakNodes) { try { if (x instanceof Window) continue; let c = 0; for (const l of Object.values(getEventListeners(x))) c += l.length; if (!c) continue; es.push({ node: x instanceof Node, connected: x instanceof Node ? x.isConnected : null, n: c, kind: (x.constructor && x.constructor.name) || "Other" }); } catch (_) {} } } finally { delete window.__soakNodes; } return (' + tally.toString() + ')(es); })()' });
         const v = r && r.result && r.result.value;
         return v && typeof v.n === 'number' ? v : null;
       } catch (_) { return null; } finally {
@@ -415,6 +461,7 @@ async function main() {
         check: !!(p && p.querySelector('.rvcheck')), fin: fin ? fin.textContent : null,
         // What is in front, by structure only (never its words): a group, a settled item, a suggestion card, a task's card.
         item: (() => { const c = p && p.querySelector('.review .card'); return !c ? null : c.classList.contains('group') ? 'group' : c.classList.contains('settled') ? 'settled' : c.dataset.sugg ? 'card' : 'task'; })(),
+        key: (() => { const c = p && p.querySelector('.review .card'); return c ? c.dataset.key || null : null; })(),
         opts: p ? [...p.querySelectorAll('.review [data-opt]')].map(b => b.dataset.opt) : [],
         held: (() => { const t = window.__soak.trans; return t.length ? performance.now() - t[t.length - 1].t : 0; })() };
     });
@@ -456,6 +503,38 @@ async function main() {
       return o.includes(w);
     };
     const saysNow = () => R.says.length;
+    // The dollar gate for ONE answer, read just before it is said (fix round 1): synchronous, so nothing happens on the page
+    // between the read and the send that follows it at once (`await say(...)` on the next line, at every send site; a test reads
+    // the source for that). A word that cannot reach Claude (needsGate false) is not read for; a refused one is replaced by
+    // `instead` (one word, never handed to Claude), and the refusal is a finding, recorded once. Returns the word to say and the
+    // gate record, on which the caller marks `sent` once it is said.
+    const claudeSent = () => R.says.filter(x => x.claude).length;
+    const spendText = () => { try { return a.spend ? readFileSync(a.spend, 'utf8') : ''; } catch (_) { return ''; } };
+    const admit = (word, s, instead) => {
+      if (!needsGate(word, nSent, minWords)) return { word, rec: null };
+      const g = gate(spendText(), Date.now(), ceiling, worst, claudeSent());
+      const rec = { t: now(), sentence: null, answer: word, ok: g.ok, spent: g.spent === undefined ? null : g.spent, why: g.why || '', sent: false };
+      R.gate.push(rec);
+      if (g.ok) return { word, rec };
+      if (!answerRefused) finding('an answer of ' + minWords + ' or more words refused by the dollar gate', `"${word}" not said, "${instead}" said instead: ${g.why}`);
+      answerRefused = true;
+      rec.instead = instead;
+      note(`gate: "${word}" refused, "${instead}" said instead`);
+      return { word: instead, rec };
+    };
+    // A sentence's gate (typed lines go to Claude whatever their length): read just before its send, as `admit`; a refusal is a
+    // finding and a failed check, and the sentences after it are not tried.
+    const admitSentence = i => {
+      const g = gate(spendText(), Date.now(), ceiling, worst, claudeSent());
+      const rec = { t: now(), sentence: i + 1, ok: g.ok, spent: g.spent === undefined ? null : g.spent, why: g.why || '', sent: false };
+      R.gate.push(rec);
+      if (!g.ok) {
+        finding('a sentence refused by the dollar gate', g.why);
+        check(`sentence ${i + 1}: the dollar gate let it go`, false, g.why);
+        for (let j = i + 1; j < nSent; j++) R.gate.push({ t: now(), sentence: j + 1, ok: false, spent: null, why: 'not tried after a refusal', sent: false });
+      }
+      return rec;
+    };
     const say = async (word, s) => {
       const n = saysNow(), at = now();
       const dur = await page.evaluate(w => window.__soak.say(w), word);
@@ -513,22 +592,10 @@ async function main() {
       // value in use comes from aloud_soak.py as --min-words, read from the config the server runs with). So "later friday" or
       // "keep going" misheard could cost a turn, and a one-word answer never can: those need no gate. A refused answer is never
       // said; a one-word answer the screen offers is said instead ("yes" at the checkpoint, Keep when offered, else Next).
-      if (nSent > 0 && word.split(/\s+/).filter(Boolean).length >= minWords) {
-        let text0 = '';
-        try { text0 = a.spend ? readFileSync(a.spend, 'utf8') : ''; } catch (_) { text0 = ''; }
-        const g = gate(text0, Date.now(), ceiling, worst);
-        R.gate.push({ t: now(), sentence: null, answer: word, ok: g.ok, spent: g.spent === undefined ? null : g.spent, why: g.why || '' });
-        if (!g.ok) {
-          const instead = s.check ? 'yes' : offered('keep', s) ? 'keep' : 'next';
-          if (!answerRefused) finding('an answer of ' + minWords + ' or more words refused by the dollar gate', `"${word}" not said, "${instead}" said instead: ${g.why}`);
-          answerRefused = true;
-          R.gate[R.gate.length - 1].instead = instead;
-          note(`gate: "${word}" refused, "${instead}" said instead`);
-          word = instead;
-        }
-      }
       afterSentence = false;
-      await say(word, s);
+      const ad = admit(word, s, s.check ? 'yes' : offered('keep', s) ? 'keep' : 'next');
+      await say(ad.word, s);
+      if (ad.rec) ad.rec.sent = true;
       lastSt = '';
     };
     // The quarter-run heap sample (the lead's Ruling 7: the heap check compares the end with the JIT warmed), taken once, between
@@ -560,16 +627,20 @@ async function main() {
       return null;
     };
     const resumed = async () => { const ok = await click('#aloud [data-aloud="resume"]'); const s = ok && await waitFor(x => LIVE_SAY.includes('st-' + x.st) || x.st === 'speaking', 60000); return s; };
-    // Before a sentence (2026-11-24): an item in front, the bar listening, no question standing, as the owner would bring it:
-    // "keep going" at the checkpoint, "next" on a group or a settled item, "no" to a question, the end screen's "Look again
-    // from the start" (step()), and a pause or a stop the timeline did not ask for recovered by step() as a finding. Words are
-    // said SAY_AFTER_MS after the bar came to Listening… (the echo tail and guard), as in the answering loop. Returns the look
-    // with the item in front, or {why} when none came within `ms`.
+    // Before a sentence (2026-11-24; fix round 1): an item in front, the bar listening, no question standing, as the owner would
+    // bring it: the word `wordBefore` gives (the checkpoint, a question, a group's "one by one" then "next", a settled item), each
+    // through `admit` like any answer, the end screen's "Look again from the start" (step()), and a pause or a stop the timeline
+    // did not ask for recovered by step() as a finding. Words are said SAY_AFTER_MS after the bar came to Listening… (the echo
+    // tail and guard), as in the answering loop. Returns the look with the item in front, or {why, tool} when none came within
+    // `ms`: `tool` is true when no single item was ever drawn (only groups, the checkpoint or the end): a limitation of the
+    // tool's reach, not a fault of the page.
     const toItem = async (ms = 90000) => {
       const end = now() + ms;
-      let key = '', since = now(), last = null;
+      let key = '', since = now(), last = null, sawItem = false;
+      const tried = new Set();
       while (now() < end) {
         const s = await look(); last = s;
+        if (['item', 'settled'].includes(screenKind(s))) sawItem = true;
         const k = s.st + '|' + screenKind(s) + '|' + (s.q || '');
         if (k !== key) { key = k; since = now(); }
         const live = LIVE_SAY.includes('st-' + s.st);
@@ -580,13 +651,19 @@ async function main() {
         if (s.st === 'paused' || s.st === 'lost' || !s.shown || (live && screenKind(s) === 'end')) { await step(); key = ''; continue; }
         if (!live || now() - since < SAY_AFTER_MS) { await sleep(250); continue; }
         const kind = screenKind(s);
-        const word = kind === 'checkpoint' ? 'keep going' : s.q || s.st === 'asking' ? 'no' : kind === 'group' || kind === 'settled' ? 'next' : null;
+        const gkey = kind === 'group' ? String(s.key || 'group') : '';
+        const word = wordBefore(s, nSent > 0, kind === 'group' && tried.has(gkey));
         if (!word) { await sleep(250); continue; }
+        if (word === 'one by one') tried.add(gkey);
         event(`before a sentence: "${word}" said on the ${s.q || s.st === 'asking' ? 'question' : kind}`);
-        await say(word, s);
+        const ad = admit(word, s, 'next');
+        await say(ad.word, s);
+        if (ad.rec) ad.rec.sent = true;
         key = '';
       }
-      return { why: `no item in front within ${Math.round(ms / 1000)} s (last: ${last ? screenKind(last) + ', ' + last.st + (last.q ? ', a question' : '') : 'nothing read'})` };
+      const where = last ? screenKind(last) + ', ' + last.st + (last.q ? ', a question' : '') : 'nothing read';
+      if (!sawItem) return { tool: true, why: `TOOL LIMITATION: no single item could be put in front within ${Math.round(ms / 1000)} s (only groups, the checkpoint or the end were drawn; last: ${where})` };
+      return { why: `no item in front within ${Math.round(ms / 1000)} s (last: ${where})` };
     };
 
     await answerUntil(4 * scale);
@@ -595,37 +672,39 @@ async function main() {
     if (nSent > 0) {
       event('the sentences');
       for (let i = 0; i < nSent; i++) {
-        // The dollar gate, read before every sentence, typed or spoken (and with --dry-sentences too, so it can be tried free).
-        let text0 = '';
-        try { text0 = a.spend ? readFileSync(a.spend, 'utf8') : ''; } catch (_) { text0 = ''; }
-        const g = gate(text0, Date.now(), ceiling, worst);
-        R.gate.push({ t: now(), sentence: i + 1, ok: g.ok, spent: g.spent === undefined ? null : g.spent, why: g.why || '' });
-        if (!g.ok) {
-          finding('a sentence refused by the dollar gate', g.why);
-          check(`sentence ${i + 1}: the dollar gate let it go`, false, g.why);
-          for (let j = i + 1; j < nSent; j++) R.gate.push({ t: now(), sentence: j + 1, ok: false, spent: null, why: 'not tried after a refusal' });
-          break;
-        }
+        // An item in front first; then the dollar gate, read for this sentence just before it is sent (typed or spoken, and with
+        // --dry-sentences too, so it can be tried free), with nothing done on the page between the read and the send.
         const s = await toItem(90000);
         if (s.why) {
-          finding('no item could be brought in front for a sentence', `sentence ${i + 1}: ${s.why}`);
+          if (s.tool) R.limits.push({ t: now(), what: `sentence ${i + 1}: ${s.why}` });
+          else finding('no item could be brought in front for a sentence', `sentence ${i + 1}: ${s.why}`);
           check(`sentence ${i + 1}: an item in front`, false, s.why + '; not sent');
           R.turns.push({ t: now(), word: '(not sent)', sentence: i + 1, screen: 'none', claude: null, answering: false, back_ms: null });
           continue;
         }
-        const n = R.says.length, at = now(), screen = screenKind(s);
-        let text;
-        if (i < Math.min(nSent, 4) && i < 4) {
-          text = TYPED[i];
+        const screen = screenKind(s), typed = i < Math.min(nSent, 4) && i < 4;
+        let text = typed ? TYPED[i] : 'spoken: what does the latest mail on this say';
+        if (typed) {
           if (!(await page.$('#aloud-type:visible'))) await click('#aloud [data-aloud="type"]');
           await page.waitForSelector('#aloud-type', { state: 'visible', timeout: 10000 });
           await page.fill('#aloud-type', text);
+        }
+        const n = R.says.length;
+        let at = now(), rec;
+        if (typed) {
+          rec = admitSentence(i);
+          if (!rec.ok) { try { await page.fill('#aloud-type', ''); } catch (_) {} if (await page.$('#aloud-type:visible')) await click('#aloud [data-aloud="type"]'); break; }
+          at = now();
           await page.press('#aloud-type', 'Enter');
+          rec.sent = true;
           await sleep(300);
           await page.evaluate(() => { const b = document.getElementById('aloud-type'); if (b) b.blur(); });
         } else {
-          text = 'spoken: what does the latest mail on this say';
+          rec = admitSentence(i);
+          if (!rec.ok) break;
+          at = now();
           await page.evaluate(w => window.__soak.say(w), SPOKEN);
+          rec.sent = true;
         }
         let resp = null; const until = now() + 30000;
         while (now() < until) { if (R.says.length > n) { resp = R.says[n]; break; } await sleep(100); }

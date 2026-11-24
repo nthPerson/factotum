@@ -18,9 +18,12 @@ this say?"; the tool's speech worker is stopped before the server starts. Then a
 factotum serve --port PORT --no-scheduler`, its own session, its PID recorded), Review aloud and listening switched on in the
 copy's Settings and sentences on exactly when --sentences is above 0, and tools/aloud_soak.mjs drives a phone-sized Chromium
 through the timeline (see that file): answers by spoken words, the sentences at minute 4 (four typed, the fifth spoken: real
-Claude turns), each sent only with an item in front and no question standing (since 2026-11-24: the driver first answers the
-checkpoint with "keep going", a group or a settled item with "next", a question with "no", as the owner would, and waits up
-to 90 s; a sentence with no item in front is a failed check and is never sent), Pause for 70 s at 7, hidden for 20 s at 10, the microphone lost at 12, silence for 130 s at
+Claude turns), each sent only with an item in front and no question standing (since 2026-11-24: the driver first answers, as
+the owner would, the checkpoint with "keep going" (with --sentences above 0 the one word "yes", which the checkpoint takes the
+same way and which never reaches Claude), a group with the matcher's "one by one" and then "next", a settled item with "next", a
+question with "no", and waits up to 90 s; a sentence with no item in front is a failed check and is never sent, and when no
+single item was ever drawn, only groups, the checkpoint or the end, the report names it a tool limitation, not a page
+fault), Pause for 70 s at 7, hidden for 20 s at 10, the microphone lost at 12, silence for 130 s at
 14, answers to the end, Stop. Nothing is ever applied. The page plays to Chromium's fake audio output (a clock, no device):
 on this WSL2 machine the real one, once in about fifteen Resumes, froze an <audio> element's clock mid-clip with no event at
 all, and the soak's own microphone with it; `--real-audio-out` keeps the device. `--dry-sentences` types and says the
@@ -34,8 +37,11 @@ the reading voice, the ear and the Claude process (`/proc/<pid>/status` VmRSS). 
 <id>` on the copy and reads the copy's `runs` rows written during the run.
 
 The dollar gate. A thread rewrites DIR/spend.json every 2 s from the copy's `runs` above the id the copy started with: the
-sum of their costs, a Claude row with no cost (a killed turn) counted at the product's floor, $0.25 (`KILLED_TURN_USD`). The
-driver reads it before every sentence and sends nothing once that sum plus one turn's worst case ($0.08: the largest turn
+sum of their costs, a Claude row with no cost (a killed turn) counted at the product's floor, $0.25 (`KILLED_TURN_USD`), and
+the model turns they show. The driver reads it for every sentence just before sending it (after the item is brought in front,
+nothing done on the page between the read and the send; fix round 1, 2026-11-24), counts each say it saw handed to Claude that
+the file does not show yet as a turn still running at one turn's worst case, and sends nothing once that sum plus one turn's
+worst case ($0.08: the largest turn
 measured is a session's first, $0.0648 cold on 2026-11-24 with the stage-2 prompt and 30 tools) would pass $0.30, or when the
 file is missing, unreadable, carries an error or is over 30 s old; a refusal is a finding, so the run fails. With --sentences above 0 the gate is also read before every spoken answer
 of the answering loop that has at least `turns.MIN_WORDS` words (the server's `review.aloud.tune.min_words`, read here from the
@@ -45,22 +51,28 @@ is recorded once. With --sentences 0 the gate is never read. If the spend file c
 refuses on the stale file, and the report says when the writer stopped. The same floor counts in the final sum, and the floored
 rows are named. `--check-gate` (with --sentences above 0 and --dry-sentences, so it costs nothing) puts two rows into the copy
 once the server has migrated it, $0.04 and one with no cost, and makes the first answer "later friday", to show the gate
-refusing that answer and then the first sentence.
+refusing that answer and then the first sentence: such a run therefore reports FAIL and exits 1 BY DESIGN (the refusals are
+findings, the sentences are not sent, and "every sentence was sent with an item in front" fails with "none sent"). The report's
+gate lines say for each record whether it was admitted or refused and whether it was then sent.
 
 DIR/soak.md and DIR/soak.json (a warning on the first line of each: they hold task names from the owner's database and must
 never be committed; --out inside the repository is refused): stuck states (starting, hearing or thinking held over 30 s,
 Reading over 60 s; Answering over 95 s), each scheduled check, timers and listeners at the baseline, after Stop and the
 difference by the line that set them, the JS heap and Chromium's own counts (after a forced GC) at the baseline, the session's
-start, a quarter of the run and after Stop, the workers' RSS, the turns, the findings, the session's aloud-report and the runs
-rows. Pass: no finding at all (a reply that says "Nothing to add" is one, since 2026-11-24); no stuck state; every scheduled check; at least max(2, answering seconds / 30) turns answered by
-matched words (the timeline's answering windows, the scheduled checks left out; about one turn in 12 to 15 s was measured);
+start, a quarter of the run and after Stop, the workers' RSS, the turns, the findings, the tool's own limitations, the
+session's aloud-report and the runs rows. Pass: no finding at all (a reply that says "Nothing to add" is one, since
+2026-11-24); no stuck state; every scheduled check; at least max(2, answering seconds / 30) turns answered by matched words
+(the timeline's answering windows, the scheduled checks left out; about one turn in 12 to 15 s was measured);
 with sentences, each one answered (by Claude, or with --dry-sentences without it) and every one sent with an item in front;
 after Stop no more timers than the baseline but one outstanding timer at most of each page poller named in POLLERS, and no
 more listeners than the baseline (the init script's count) nor, outside #panel, more than the quarter-run figure plus 10 %
 (Chromium's JSEventListeners less the listeners on #panel's subtree and on nodes no longer in the page, read through the
 DevTools protocol after the forced GC: since 2026-11-24, because the panel is rebuilt by every render and the whole-page
 figure follows which Review card is drawn, 129 against 76 on two cards in stage 2A; the whole-page comparison stays in the
-report as information); the heap after Stop within 20 % of the quarter-run figure (the session-start figure and the fresh baseline
+report as information; the outside figure's line names the microphone's reopens after the quarter, about 4.6 listeners each
+on the page as deployed, without changing its verdict); the listeners on nodes no longer in the page after Stop no more than the
+quarter's plus the largest #panel figure sampled (fix round 1: what the outside check subtracts, a detached-DOM leak, is held
+here); the heap after Stop within 20 % of the quarter-run figure (the session-start figure and the fresh baseline
 are reported beside it, as information); the reading voice's and the ear's RSS within 15 %, the same process from the first
 sample to the last (a worker that exited or was replaced fails, said as such); and the runs' counted total within $0.30. Exit
 1 on a fail, 2 when the run could not be made. Never the live database but to read it once, never port 8750, no Claude run
@@ -192,13 +204,21 @@ def counted(rows: list) -> tuple[float, list]:
     return round(total, 6), floored
 
 
+def claude_turns(rows: list, put_in: set) -> int:
+    """The model turns the copy's runs show (rows in SPEND_COLS order: a Claude row or an aloud-turn), those --check-gate put in
+    itself left out (pure; fix round 1). The driver's gate counts every say it saw handed to Claude beyond this number as a turn
+    still running, at one turn's worst case each, so two model turns never share one admission."""
+    return sum(1 for r in rows if (r[8] == 1 or r[1] == "aloud-turn") and r[0] not in put_in)
+
+
 class Spend:
     """DIR/spend.json, rewritten every SPEND_EVERY_S from the copy's runs above `since`, for the driver's gate. On any error the
     file says so (the gate refuses). When the file itself cannot be written (a disk error), the writer stops and keeps why and
     when (`died`); the file then goes stale, so the gate refuses (fails closed), and the report says the writer stopped."""
 
-    def __init__(self, db: Path, since: int, path: Path):
+    def __init__(self, db: Path, since: int, path: Path, put_in: set | None = None):
         self.db, self.since, self.path, self.stop = db, since, path, threading.Event()
+        self.put_in = set(put_in or ())
         self.t = threading.Thread(target=self._run, daemon=True)
         self.writes, self.died, self.t0 = 0, None, time.monotonic()
 
@@ -206,7 +226,8 @@ class Spend:
         try:
             rows = one(self.db, f"SELECT {SPEND_COLS} FROM runs WHERE id > ? ORDER BY id", (self.since,))
             total, floored = counted(rows)
-            d = {"counted_usd": total, "rows": len(rows), "floored": floored, "ceiling": CEILING_USD}
+            d = {"counted_usd": total, "rows": len(rows), "floored": floored, "ceiling": CEILING_USD,
+                 "turns": claude_turns(rows, self.put_in)}
         except Exception as e:  # noqa: BLE001 - the gate refuses on it
             d = {"error": f"{type(e).__name__}: {e}"[:200]}
         d["written_ms"] = int(time.time() * 1000)
@@ -451,13 +472,21 @@ def _outside(m: dict):
     return t - p - d
 
 
-def listener_checks(met: dict) -> list[dict]:
-    """The two listener checks from the metrics by label (pure; 2026-11-24). The first passes or fails: Chromium's
+MIC_LISTENERS = 4.6        # listeners each microphone the page opens and lets go leaves alive on the page as deployed (the review's run M)
+
+
+def listener_checks(met: dict, reopens: int | None = None) -> list[dict]:
+    """The three listener checks from the metrics by label (pure; 2026-11-24, the third in fix round 1). The first passes or fails: Chromium's
     JSEventListeners outside #panel after Stop within LISTENERS_PCT % of the quarter-run figure, both read as the total less the
     panel's subtree less the nodes no longer in the page (the panel is rebuilt by every render and a replaced panel's nodes
     stay alive a while, so neither says anything about a leak; measured flat at 76 over two cards, a group, a suggestion card,
     the checkpoint, Today, Timeline, the list view and after 50 item changes). The second is the old whole-page comparison,
-    kept as information and always ok: on stage 2A's data one card carried 53 listeners more than another."""
+    kept as information and always ok: on stage 2A's data one card carried 53 listeners more than another. The third passes or
+    fails: the listeners on nodes no longer in the page after Stop within the quarter's figure plus the largest #panel figure
+    sampled (what one replaced panel can leave), so a detached-DOM leak the first check subtracts is still seen (the review's D2:
+    482 → 795 fails it; the real page holds 32 → 32). `reopens` (the microphone opened again between the quarter and Stop, from
+    the init script's getUserMedia count) is named beside the first check's figure, without changing its verdict: the page as
+    deployed leaves about MIC_LISTENERS listeners alive per reopen."""
     def m(label):
         return met.get(label) or {}
     q, e = m("quarter"), m("after_stop")
@@ -466,14 +495,37 @@ def listener_checks(met: dict) -> list[dict]:
     seen = ", ".join(f"{k} {_outside(m(k))}" for k in ("baseline", "start") if met.get(k))
     lq, l1 = q.get("listeners"), e.get("listeners")
     within = lq is not None and l1 is not None and l1 <= lq * (1 + LISTENERS_PCT / 100)
+    mic = (f"; microphone reopens after the quarter: {reopens}, about {MIC_LISTENERS} listeners each on the page as deployed"
+           if isinstance(reopens, int) and not isinstance(reopens, bool) and reopens > 0 else "")
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)      # noqa: E731
+    dq, de = q.get("detached_listeners"), e.get("detached_listeners")
+    panels = [v.get("panel_listeners") for v in met.values() if isinstance(v, dict) and num(v.get("panel_listeners"))]
+    room = max(panels) if panels else None
+    dok = num(dq) and num(de) and room is not None and de <= dq + room
     return [{"name": f"Chromium's JSEventListeners outside #panel after Stop ≤ the quarter-run figure outside #panel + {LISTENERS_PCT} %",
              "ok": ok,
              "detail": f"{oq} → {oe} (the total less #panel's subtree less nodes no longer in the page: quarter {lq} − {q.get('panel_listeners')} − "
                        f"{q.get('detached_listeners', 0)}, after Stop {l1} − {e.get('panel_listeners')} − {e.get('detached_listeners', 0)})"
-                       + (f"; {seen}" if seen else "")},
+                       + (f"; {seen}" if seen else "") + mic},
             {"name": f"Chromium's JSEventListeners after Stop, the whole page, against the quarter-run figure + {LISTENERS_PCT} % (information)",
              "ok": True,
-             "detail": f"{lq} → {l1}, {'within' if within else 'over'}; information: the count follows which Review card is drawn"}]
+             "detail": f"{lq} → {l1}, {'within' if within else 'over'}; information: the count follows which Review card is drawn"},
+            {"name": "listeners on nodes no longer in the page after Stop ≤ the quarter's + the largest #panel figure sampled",
+             "ok": bool(dok),
+             "detail": f"{dq} → {de} (allowed {dq + room if num(dq) and room is not None else None}: the quarter's + {room}, the largest #panel figure)"}]
+
+
+def gate_line(g: dict) -> str:
+    """One record of the dollar gate as the report says it (pure; fix round 1): a sentence of the minute-4 loop or an answer,
+    admitted or refused, and whether it was then SENT; a record that never says whether it was sent is "sent: not recorded",
+    never "sent"."""
+    usd = "-" if g.get("spent") is None else f"${g['spent']}"
+    what = f"sentence {g['sentence']}" if g.get("sentence") else f"answer \"{g.get('answer')}\""
+    sent = {True: "sent", False: "NOT sent"}.get(g.get("sent"), "sent: not recorded")
+    if g.get("ok"):
+        return f"{what}: admitted, counted {usd}, {sent}"
+    instead = f"; \"{g['instead']}\" said instead" if g.get("instead") else ""
+    return f"{what}: refused, counted {usd}, not sent: {g.get('why', '')}{instead}"
 
 
 def dry_run_check(rows: list, put_in: set) -> dict:
@@ -523,7 +575,9 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     checks.append({"name": "listeners after Stop ≤ baseline (the init script's count)", "ok": bool(after) and not extra_l,
                    "detail": f"{base.get('listeners')}→{after.get('listeners')}; on detached nodes {base.get('detached')}→{after.get('detached')}"
                              + (f"; up: {extra_l[:6]}" if extra_l else "")})
-    checks += listener_checks(met)
+    sq, sa = sn.get("quarter") or {}, after
+    reopens = sa.get("gum") - sq.get("gum") if isinstance(sq.get("gum"), int) and isinstance(sa.get("gum"), int) else None
+    checks += listener_checks(met, reopens)
     checks.append({"name": f"JS heap after Stop within {HEAP_PCT} % of the quarter-run sample (after a forced GC)", "ok": hpct is not None and hpct <= HEAP_PCT,
                    "detail": f"{hq and round(hq / 1048576, 2)} MB → {h1 and round(h1 / 1048576, 2)} MB ({hpct} %); from the session's start "
                              f"{hs and round(hs / 1048576, 2)} MB ({hspct} %, information), fresh baseline {heap.get('baseline') and round(heap['baseline'] / 1048576, 2)} MB"})
@@ -534,16 +588,7 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     checks.append({"name": f"the runs' counted total within ${CEILING_USD:.2f} (a Claude row with no cost at ${NULL_COST_FLOOR_USD})", "ok": spent <= CEILING_USD,
                    "detail": f"${spent} over {len(rows)} rows" + (f"; floored rows {floored}" if floored else "")})
     gate = page.get("gate", [])
-    usd = lambda v: "-" if v is None else f"${v}"      # noqa: E731
 
-    def what(g):                                        # a sentence of the minute-4 loop, or an answer of the answering loop
-        return f"sentence {g['sentence']}" if g.get("sentence") else f"answer \"{g.get('answer')}\""
-
-    def gate_line(g):
-        if g["ok"]:
-            return f"{what(g)}: sent, counted {usd(g['spent'])}"
-        instead = f"; \"{g['instead']}\" said instead" if g.get("instead") else ""
-        return f"{what(g)}: refused, counted {usd(g['spent'])}: {g['why']}{instead}"
     if gate:
         checks.append({"name": "the dollar gate let every sentence and two-word answer go", "ok": all(g.get("ok") for g in gate),
                        "detail": "; ".join(gate_line(g) for g in gate)[:220]})
@@ -592,6 +637,7 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     lines += ["", "## Findings", ""] + ([f"- {round((f['t'] - w0) / 1000)} s: {f['what']} {f['detail']}" for f in page.get("findings", [])] or ["- none"])
     lines += ["", "## Console errors", ""] + ([f"- {round((e['t'] - w0) / 1000)} s: {e['e']}" for e in page.get("errors", [])] or ["- none"])
     lines += ["", "## Events", ""] + [f"- {round((e['t'] - w0) / 1000)} s: {e['what']}" for e in page.get("events", [])]
+    lines += ["", "## Tool limitations (not faults of the page)", ""] + ([f"- {round((x['t'] - w0) / 1000)} s: {x['what']}" for x in page.get("limits", [])] or ["- none"])
     lines += ["", "## Recoveries (each also a finding)", ""] + ([f"- {round((r['t'] - w0) / 1000)} s: {r['what']}{'' if r['pressed'] else ' (not there to press)'}"
                                                               for r in page.get("recoveries", [])] or ["- none"])
     lines += ["", "## The dollar gate", ""] + ([f"- {gate_line(g)}" for g in gate]
@@ -631,7 +677,9 @@ def main(argv=None) -> int:
     p.add_argument("--heap-snapshots", action="store_true", help="V8 heap snapshots at the session's start and after Stop, diffed by constructor in soak.md")
     p.add_argument("--real-audio-out", action="store_true", help="the page plays to the machine's audio device, not Chromium's fake output")
     p.add_argument("--check-gate", action="store_true", help="a check of the dollar gate: with --sentences above 0 and --dry-sentences, two "
-                                                             "rows ($0.04 and one with no cost) go into the copy's runs first, so the first sentence is refused")
+                                                             "rows ($0.04 and one with no cost) go into the copy's runs first, so the first answer "
+                                                             "of two words and the first sentence are refused; the run then reports FAIL and exits "
+                                                             "1 by design")
     a = p.parse_args(argv)
     if a.port == 8750:
         print("aloud_soak: never port 8750 (the live service)", file=sys.stderr)
@@ -694,7 +742,7 @@ def main(argv=None) -> int:
             finally:
                 c.close()
             log("--check-gate: two aloud-turn rows put into the copy's runs ($0.04 and one with no cost)")
-        spend = Spend(db, runs_before, out / "spend.json")
+        spend = Spend(db, runs_before, out / "spend.json", put_in)
         spend.start()
         on = a.sentences > 0 and not a.dry_sentences
         srv.put("/api/settings", {"values": {"review.aloud.enabled": True, "review.aloud.listen": True, "review.aloud.sentences": on}})
