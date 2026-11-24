@@ -53,6 +53,8 @@ SETTINGS_KEYS = [
     "review.aloud.listen",                                                # Review aloud, listening
     "review.aloud.sentences", "claude.aloud.model",                       # Review aloud, sentences
     "assistant.enabled",                                                  # the assistant, stage 2 (its control: plan 2B)
+    "assistant.web.enabled", "assistant.web.fetch",                       # the assistant, stage 4 (their controls: the page task)
+    "claude.budgets_usd.lookup", "claude.lookup.model", "assistant.allowed",
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -90,6 +92,13 @@ DEFAULTS: dict[str, Any] = {
     "claude.aloud.model": "sonnet",  # the model of that process
     "speech.voice": "af_heart",     # the reading voice; its choices come from the worker, so VOICE_RE checks the shape
     "assistant.enabled": True,      # the assistant (stage 2): Assist mode on every task tab beside Review aloud; sends nothing and runs nothing paid by itself (its model turns are review.aloud.sentences'), on when absent (ON_WHEN_NEW)
+    # the assistant, stage 4: what leaves the machine waits for the owner's tick, so OFF when absent (the plan's call 1, against the
+    # design's "on"); in neither PAID_SWITCHES (born after 2026-11-10) nor ON_WHEN_NEW, each with its own default test
+    "assistant.web.enabled": False,  # web lookups: the owner's question to a reader run with WebSearch only
+    "assistant.web.fetch": False,    # and whole pages (WebFetch) beside the search
+    "claude.budgets_usd.lookup": 0.15,   # one lookup's most, as runner.BUDGETS_USD["lookup"]
+    "claude.lookup.model": "sonnet",     # the reader's model
+    "assistant.allowed": {},         # {<source id>: {enabled, tools, cap}}: which declared sources and read tools are on (sources.allowed_problem checks it)
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.

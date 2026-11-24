@@ -19,8 +19,13 @@
     python -m factotum chat-check       # the MCP server over a pipe, then one tiny Claude run that calls a tool through it
     python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real Claude run); --dry-run writes nothing
     python -m factotum speech-check     # Review aloud's speech worker: starts it, reads one sentence, prints the timings
-    python -m factotum assistant WORDS [WORDS ...] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--json]   # one voice
-                                        # session in Assist mode from a terminal, each WORDS a typed turn; never migrates; free unless --sentences
+    python -m factotum source-check ID [--db PATH]   # one of your own sources (assistant.sources.<id>): its tools found, missing or
+                                        # refused, stored for the session; one call recorded in egress; never the result or the token
+    python -m factotum assistant WORDS [WORDS ...] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--lookups] [--json]   # one
+                                        # voice session in Assist mode from a terminal, each WORDS a typed turn; never migrates; free unless
+                                        # --sentences; --lookups: web lookups on for this run, with a worker of its own (each a paid reader run)
+    python -m factotum lookup-check [--question TEXT] [--budget USD] [--search-only]   # one reader run (a real Claude run, at most $0.05),
+                                        # no database: its start check, whether the hook ran, each tool call, the findings kept, the cost
 """
 from __future__ import annotations
 
@@ -59,7 +64,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:5])}" if missing else None
+    return f"it has no {', '.join(missing[:7])}" if missing else None
 
 
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
@@ -198,6 +203,10 @@ ASSISTANT_CEILING_MAX = 1.00          # `assistant --ceiling`: the most a run ma
 ASSISTANT_END_WAIT_S = 10             # `assistant`: a killed model turn's thread is waited for this long to write its `runs` row
 ASSISTANT_REPLY_WAIT_S = 95           # `assistant --sentences`: one model reply is waited for at most this long (the page's claudeMs)
 _ASSISTANT_KW: dict = {}              # extra keyword arguments for the Assistant (a test's stand-in process); never set in use
+_LOOKUP_KW: dict = {}                 # extra keyword arguments for a lookup's reader (`popen_`, `resolve`: a test's stand-ins); never set in use
+LOOKUP_CHECK_MAX_USD = 0.05           # `lookup-check --budget`: at most this
+LOOKUP_CHECK_QUESTION = "when is the next total solar eclipse visible from Europe"   # no person's facts
+ASSISTANT_LOOKUP_WAIT_S = 100         # `assistant --lookups`: a lookup it started is waited for at most this long
 
 
 class _Terminated(BaseException):
@@ -229,7 +238,7 @@ def _capped_assistant(db: str, run_cfg: dict, ceiling: float):
         capped: float | None = None
 
         def _over(self, conn, session_id) -> bool:
-            spent = self._spent(conn, session_id)
+            spent = self._spent(conn, session_id) + _lookups_spent(conn, session_id)
             if spent + A.TURN_WORST_USD > ceiling + 1e-9:
                 self.capped = spent
                 return True
@@ -251,6 +260,128 @@ def _capped_assistant(db: str, run_cfg: dict, ceiling: float):
             return super().begin(**kw)
 
     return Capped(db, lambda: run_cfg, lambda: None, lambda: str(C.value(run_cfg, "speech.voice")), **_ASSISTANT_KW)
+
+
+def _lookups_spent(conn, session_id) -> float:
+    """What the session's web lookups cost (`runs` of kind lookup), beside its model turns, for `--ceiling`."""
+    r = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE kind = 'lookup' AND session = ?", (str(session_id),)).fetchone()
+    return float(r[0] or 0)
+
+
+def _lookup_cfg(run_cfg: dict, db: str, sid_box: dict, ceiling: float | None):
+    """The lookup worker's config for `assistant --lookups`: the run's own, its lookup budget min(the lookup budget, the
+    ceiling less what the session spent: model turns as their budget counts them, a turn still running as TURN_WORST_USD, and
+    lookups) when there is a ceiling. Under LOOKUP_MIN_USD left the worker fails the lookup `over_cap`."""
+    import copy
+    from .aloud import assistant as A
+
+    def cfg_fn():
+        c = copy.deepcopy(run_cfg)
+        sid = sid_box.get("sid")
+        if ceiling is None or sid is None:
+            return c
+        k = connect(db)
+        try:
+            cur = k.execute("SELECT cost_usd, claude, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, error, duration_ms "
+                            "FROM runs WHERE kind = ? AND session = ?", (A.LOG_KIND, str(sid)))
+            cols = [d[0] for d in cur.description]
+            spent = sum(A.counted_usd(dict(zip(cols, r))) for r in cur.fetchall()) + _lookups_spent(k, sid)
+            open_turn = k.execute("SELECT claude_seq FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+            if open_turn is not None and open_turn[0] is not None:
+                spent += A.TURN_WORST_USD                # a model turn still running: its cost is not in `runs` yet
+        finally:
+            k.close()
+        per = float(C.value(c, "claude.budgets_usd.lookup"))
+        C.set_(c, "claude.budgets_usd.lookup", round(max(0.0, min(per, ceiling - spent)), 4))
+        return c
+    return cfg_fn
+
+
+def _wait_lookup(conn, run_cfg: dict, sid: int, lid: int, said, hinted: dict) -> None:
+    """`assistant --lookups`: wait (at most ASSISTANT_LOOKUP_WAIT_S) for a lookup this run started, then print what the voice
+    would say when it is back (`outside.finding_sentences` from its card, or the failure's sentence) and mark its card said
+    and heard, as the holding page would."""
+    import time
+    from . import cards, outside
+    from .db import begin_write
+    end = time.monotonic() + ASSISTANT_LOOKUP_WAIT_S
+    p = outside.public(conn, lid)
+    while p is not None and p["state"] in ("queued", "running") and time.monotonic() < end:
+        time.sleep(0.2)
+        p = outside.public(conn, lid)
+    if p is None or p["state"] in ("queued", "running"):
+        print(f"assistant: lookup {lid} did not come back in {ASSISTANT_LOOKUP_WAIT_S} s", file=sys.stderr)
+        return
+    if p["state"] != "done" or p["card_id"] is None:
+        said(p["said"], {"lookup": lid, "state": p["state"], "error": p["error"]})
+        return
+    card = cards.get(conn, p["card_id"])
+    body = (card or {}).get("body") or {}
+    lines = outside.finding_sentences(body.get("findings") or [], task_name=(p["task"] or {}).get("name"),
+                                      hint=not hinted.get("done"), more=0)
+    hinted["done"] = True
+    begin_write(conn)
+    cards.mark_said(conn, p["card_id"])
+    cards.mark_heard(conn, p["card_id"])
+    conn.commit()
+    said(lines, {"lookup": lid, "state": "done", "card": p["card_id"]})
+
+
+def _lookup_check(a) -> int:
+    """`lookup-check`: one reader run on a question (no database is opened): the start check's view of its init (tools,
+    servers, skills), whether the hook ran (its log has a line), each tool call's name and host, the run's end (`ok` or its
+    exact error, the start check's refusal reason included), the findings kept and the cost at API prices. Exit 0 when the
+    run finished with an answer, 1 when it did not, 2 for arguments refused before anything ran."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from . import outside
+    from .claude import reader, runner
+    if not (0 < a.budget <= LOOKUP_CHECK_MAX_USD):
+        print(f"lookup-check: --budget is more than 0 and at most {LOOKUP_CHECK_MAX_USD:.2f} dollars", file=sys.stderr)
+        return 2
+    q, why = outside.check_question(a.question)
+    if why:
+        print(f"lookup-check: that question cannot be sent ({why})", file=sys.stderr)
+        return 2
+    cfg = C.load()
+    fetch = not a.search_only
+    run_dir = Path(tempfile.mkdtemp(prefix="factotum-lookup-check-"))
+    try:
+        res, events = reader.run(cfg, outside.prompt(q, definitions.today(cfg), fetch), run_dir=run_dir,
+                                 model=str(C.value(cfg, "claude.lookup.model")), budget_usd=a.budget, fetch=fetch,
+                                 timeout_s=int(C.get(cfg, "claude.timeouts_s.lookup", runner.TIMEOUTS_S["lookup"])),
+                                 check=outside.reader_check(reader.tools_for(fetch), resolve=_LOOKUP_KW.get("resolve")),
+                                 popen_=_LOOKUP_KW.get("popen_"))
+        lines = reader.hook_lines(run_dir)
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
+    if init is None:
+        print("init: none seen")
+    else:
+        print(f"init: tools {json.dumps(init.get('tools'))}, servers {json.dumps(init.get('mcp_servers'))}, skills {json.dumps(init.get('skills'))}")
+    print(f"hook ran: {'yes' if lines else 'no'}")
+    for e in events:
+        msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+        for b in msg.get("content") if e.get("type") == "assistant" and isinstance(msg.get("content"), list) else []:
+            if isinstance(b, dict) and b.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
+                url = (b.get("input") or {}).get("url") if isinstance(b.get("input"), dict) else None
+                host = reader.stream_hosts([{"type": "assistant", "message": {"content": [dict(b, type="tool_use")]}}]) if url else ()
+                print(f"call: {b.get('name')}" + (f" {sorted(host)[0]}" if host else ""))
+    print(f"end: {'ok' if res.ok else res.error}")
+    if res.ok:
+        try:
+            found, dropped = outside.clean_findings(res.data, events, resolve=_LOOKUP_KW.get("resolve"), fetched_hosts=res.fetched_hosts)
+        except ValueError:
+            found, dropped = [], None
+            print("findings: the answer was not in the expected shape (no_answer)")
+        for f in found:
+            print(f"finding: {f['host']} ({f['basis']}, {f['confidence']}): {f['claim']}")
+        if dropped is not None:
+            print(f"findings kept {len(found)}, dropped {dropped}")
+    print(f"cost: ${float(res.cost_usd or 0):.4f} at API prices")
+    return 0 if res.ok else 1
 
 
 def _same_file(a, b) -> bool:
@@ -318,7 +449,7 @@ def _assistant_run(a, box: dict) -> int:
         print(f"assistant: {refused}", file=sys.stderr)
         return 2
     conn = connect(path)                       # read and write, but never init_db: no migration
-    sid, asst, term = None, None, None
+    sid, asst, term, lk, sid_box, hinted = None, None, None, None, {}, {}
     old_handlers = {g: signal.signal(g, _on_terminate) for g in (signal.SIGTERM, signal.SIGHUP)}   # every exit runs `finally`
     try:
         ecfg = C.effective(cfg, get_settings(conn))
@@ -331,12 +462,14 @@ def _assistant_run(a, box: dict) -> int:
             return 2
         run_cfg = copy.deepcopy(ecfg)          # this run's switches only: nothing is written to Settings
         C.set_(run_cfg, "review.aloud.sentences", bool(a.sentences))
+        C.set_(run_cfg, "assistant.web.enabled", bool(getattr(a, "lookups", False)))     # web lookups only with --lookups
         if a.sentences:
             C.set_(run_cfg, "claude.budgets_usd.aloud_turn", float(a.ceiling))
         today = definitions.today(run_cfg)
         begin_write(conn)
         sid = session.start(conn, "terminal", mode="assist")[0]["id"]
         conn.commit()
+        sid_box["sid"] = sid
 
         def said(lines, extra=None):
             if a.json:
@@ -354,8 +487,13 @@ def _assistant_run(a, box: dict) -> int:
                 print(f"assistant: task {a.task} cannot be brought into focus ({got['status']})", file=sys.stderr)
                 return 1
             said([views.say_task(conn, run_cfg, a.task, today=today)["say"]], {"task": a.task})
+        if getattr(a, "lookups", False):      # a worker of its own (Planner's call 8); the ceiling counts its runs
+            from . import outside
+            lk = outside.Lookups(str(path), _lookup_cfg(run_cfg, str(path), sid_box, float(a.ceiling)), **_LOOKUP_KW)
         if a.sentences:
             asst = _capped_assistant(str(path), run_cfg, float(a.ceiling))
+            if lk is not None:
+                asst.on_lookup = lk.wake
         seq, showing = 0, None                 # showing: the question the terminal shows (the last turn's), as the page's bar names it
         for words in a.words:
             mode = conn.execute("SELECT mode FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0]
@@ -399,6 +537,15 @@ def _assistant_run(a, box: dict) -> int:
             said(lines, {"seq": seq, "turn": to.turn, "question": to.question, "focus": strip(to.focus, "token"),
                          "list": strip(to.list, "token"), "claude": to.claude is not None, "reread": to.reread, "pause": to.pause,
                          "stop": to.stop, "applied": to.applied})
+            if lk is not None:                 # a lookup this turn started (his own words, or his yes): wait for it, say it
+                from . import outside
+                if to.turn.get("what") == "lookup":
+                    lk.wake()
+                nl = outside.newest(conn, sid)
+                if nl is not None and nl["state"] in ("queued", "running") and nl["id"] not in hinted.setdefault("waited", set()):
+                    hinted["waited"].add(nl["id"])
+                    lk.wake()
+                    _wait_lookup(conn, run_cfg, sid, nl["id"], said, hinted)
             if to.stop:
                 break
         return 0
@@ -414,6 +561,9 @@ def _assistant_run(a, box: dict) -> int:
             if conn.in_transaction:            # a write a signal cut short: never committed with the stop
                 with __import__("contextlib").suppress(Exception):
                     conn.rollback()
+            if lk is not None:                 # a reader still running: its group killed, its lookup failed cancelled
+                with __import__("contextlib").suppress(Exception):
+                    lk.stop()
             if asst is not None:               # a turn running: its process group killed (KeptOpen.kill); idle: stdin closed, then the group
                 turn = getattr(asst, "_running", None)
                 th = getattr(turn, "thread", None)
@@ -468,6 +618,42 @@ def _effective(keys: list[str], as_before: bool) -> int:
             shown = json.dumps(value, ensure_ascii=False)
         print(f"{key:<42} {shown:<26} {origin}")
     return 0
+
+
+def _source_check(a) -> int:
+    """`source-check ID`: `sources.check` and one line per declared read tool. Runs `init_db` (a database it stores the listing in
+    is migrated, as `mail-check`'s is). Exit 0 when the check call answered, 1 otherwise, 2 for an undeclared or refused source.
+    Prints neither the call's result nor the token."""
+    from pathlib import Path
+    from . import sources
+    cfg = C.load()
+    conn = connect(Path(a.db) if a.db else C.db_path())
+    try:
+        init_db(conn)
+        ecfg = C.effective(cfg, get_settings(conn))
+        r = sources.check(conn, ecfg, a.id)
+    finally:
+        conn.close()
+    if r.get("problem"):
+        print(f"source-check {a.id}: {sources.WORDS[r['problem']]}")
+        return 2
+    head = f"{r['label']} at {r['host']}"
+    if r.get("listing") != "ok":
+        print(f"{head}: {sources.WORDS['down'].format(label=r['label'])} (listing: {r.get('listing')})")
+        return 1
+    offered = sum(1 for t in r["tools"] if t["status"] in ("found", "annotations: none"))
+    print(f"{head}: {r['listed']} tools listed; of the declared read tools {offered} may be offered (tick them in Settings → Sources)")
+    for t in r["tools"]:
+        print(f"  {t['name']:<28} {t['status']}")
+    c = r.get("call")
+    if c is None:
+        print(f"call: none ({'check_tool ' + r['check_tool'] + ' is not offered' if r.get('check_tool') else 'no offered read tool needs no arguments'})")
+        return 1
+    if c["ok"]:
+        print(f"call: {c['tool']} answered, {c['length']} characters (recorded in egress)")
+        return 0
+    print(f"call: {c['tool']} did not answer ({c['why']})")
+    return 1
 
 
 def _log_check(conn, name: str, r, passed: bool) -> None:
@@ -713,6 +899,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sentences", action="store_true", help="let what the fast path does not take go to the model (a paid Claude run)")
     p.add_argument("--ceiling", type=float, default=0.30, help="with --sentences: the most this run may spend at API prices (at most 1.00)")
     p.add_argument("--json", action="store_true", help="one JSON object a turn")
+    p.add_argument("--lookups", action="store_true", help="web lookups on for this run, with a worker of its own; each a paid reader run "
+                   "(at most the lookup budget, within --ceiling); its finding's sentences printed when it is back")
+    p = sub.add_parser("lookup-check", help="one reader run on a question (a real Claude run, at most $0.05), no database: its start check, "
+                       "whether the hook ran, each tool call, the findings kept, the cost")
+    p.add_argument("--question", default=LOOKUP_CHECK_QUESTION)
+    p.add_argument("--budget", type=float, default=LOOKUP_CHECK_MAX_USD, help=f"at most {LOOKUP_CHECK_MAX_USD:.2f}")
+    p.add_argument("--search-only", action="store_true", help="WebSearch alone (no pages fetched; the hook then never runs)")
+    p = sub.add_parser("source-check", help="one of your own sources: its tool listing (found, missing, refused: writes), stored for the assistant, and one call; never prints the result or the token")
+    p.add_argument("id")
+    p.add_argument("--db", help="the database to store the listing in (default: FACTOTUM_DB); it is migrated like every command's")
     p = sub.add_parser("effective", help="what each switch is and where it comes from (Settings, the config file, the code's default); read-only")
     p.add_argument("keys", nargs="*")
     p.add_argument("--as-before", action="store_true", help="absent keys as the code before 2026-11-10 read them; diff against the plain output when deploying")
@@ -731,6 +927,10 @@ def main(argv: list[str] | None = None) -> int:
         return _view(a)
     if a.cmd == "assistant":
         return _assistant_cmd(a)
+    if a.cmd == "source-check":
+        return _source_check(a)
+    if a.cmd == "lookup-check":
+        return _lookup_check(a)
 
     cfg = C.load()
     conn = connect(C.db_path())

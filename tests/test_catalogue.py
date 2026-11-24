@@ -81,9 +81,9 @@ CATALOGUE = [
     (62, "(TV in the background) \"…and now the news…\"", "C", "M"),
 ]
 
-FAST = {2, 6, 7, 8, 10, 12, 13, 17, 18, 20, 23, 24, 26, 27, 28, 30, 32, 33, 34, 35, 37, 39, 44, 45, 46, 47, 48, 49, 50}
+FAST = {2, 6, 7, 8, 10, 12, 13, 17, 18, 20, 23, 24, 26, 27, 28, 30, 32, 33, 34, 35, 37, 39, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50}
 IN_STATE = {9: "a list whose view takes a window", 11: "a working list", 16: "a choice question", 29: "a focus and a Later"}
-LATER_STAGE = {41: 3, 42: 3, 56: 5}     # 40's three forms are FAST (skip and keep since stage 3, Task 3); "60" is noise, never a sentence
+LATER_STAGE = {56: 5}     # 40's three forms are FAST (skip and keep since stage 3, Task 3), 41, 42, 43 too (the Capture rows, Task 4); "60" is noise, never a sentence
 FAST_40 = ("40 later friday", "40 skip", "40 keep")
 
 # The lead's rulings on the two numbers where the catalogue's wording and the brief's sets disagreed (Task 6):
@@ -122,6 +122,13 @@ EXPECT = {
     "40 later friday": A("change", "later", day="friday", words="later friday"),
     "40 skip": A("walk", "next", words="skip"),               # stage 3: the Walk rows (outside Review "keep" is "next")
     "40 keep": A("walk", "next", words="keep"),
+    # stage 3 (Task 4): the Capture rows, the rest as he said it (`said`); 43's "under the grant: …" is kept as the name (§12.1 row 7)
+    41: A("capture", "add a task to", rest="call the dentist by thursday", words="add a task to call the dentist by thursday",
+          said="call the dentist by Thursday."),
+    42: A("capture", "remind me to", rest="take the bins out at seven", words="remind me to take the bins out at seven",
+          said="take the bins out at seven."),
+    43: A("capture", "new task", rest="under the grant: draft the budget table", words="new task under the grant: draft the budget table",
+          said="under the grant: draft the budget table."),
     44: A("change", "project", project="DiCE Lab", words="put that under the dice lab"),
     45: A("session", "staged", words="what have i staged"),
     46: A("session", "undo", words="undo that"),

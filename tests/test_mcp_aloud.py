@@ -108,13 +108,13 @@ ALOUD_30 = ("tasks_query", "tasks_search", "task_get", "task_neighbours", "waiti
             "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
             "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
             "focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit",
-            "assistant_view", "assistant_focus")       # the assistant, stage 2: grown by two, and the order tools/list follows
+            "assistant_view", "assistant_focus", "add_task")       # the assistant, stage 2: grown by two, stage 3 by one; the order tools/list follows
 OLD_SIX = ("review_more", "review_status", "review_next", "review_decide", "review_undo", "review_edit")
 
 
 def test_the_allowlist(a, tmp_path, cfg):
     names = {t["name"] for t in M.TOOLS}
-    assert M.ASSISTANT_TOOLS == ALOUD_30 and len(set(M.ASSISTANT_TOOLS)) == 30 and set(M.ASSISTANT_TOOLS) <= names
+    assert M.ASSISTANT_TOOLS == ALOUD_30 and len(set(M.ASSISTANT_TOOLS)) == 31 and set(M.ASSISTANT_TOOLS) <= names
     assert not set(OLD_SIX) & set(M.ASSISTANT_TOOLS) and "review_edit" not in names        # the aloud mode's six under their stage-2 names
     assert M.ALOUD_NAMES == {"focus_more": "review_more", "assistant_status": "review_status", "walk_move": "review_next",
                              "focus_decide": "review_decide", "focus_undo": "review_undo"}
@@ -150,6 +150,10 @@ def test_the_assistant_said_sentences():
                                      "one_view", "not_a_view", "not_seen", "focus_count", "review_only", "not_stepping",
                                      # the assistant, stage 3 (Task 3): a stepped list's pause, end and first
                                      "step_wait", "step_end", "at_first",
+                                     # the assistant, stage 3 (Task 4): add_task's answers and refusals
+                                     "made", "carded", "add_words", "add_review", "add_day", "one_add",
+                                     # the assistant, stage 4 (Task 3): lookup_request's answers and refusals
+                                     "lookup_sent", "lookup_again", "one_lookup", "lookup_refused", "lookups_off", "outside_review",
                                      "no_focus", "front_assist", "not_decision", "not_on_list", "not_open", "gone", "merged",
                                      "place_closed", "undone", "nothing_undone", "focused", "listed", "list_left", "not_recorded",
                                      "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here"}
@@ -648,11 +652,11 @@ def test_serve_stdio_in_the_aloud_mode(a, db, tmp_path):
     assert code == 0, err
     got = _rpc_lines(out)
     assert [m["id"] for m in got] == [1, 2, 3, 4, 5]
-    assert len(got[1]["result"]["tools"]) == 30 and sorted(t["name"] for t in got[1]["result"]["tools"]) == sorted(M.ASSISTANT_TOOLS)
+    assert len(got[1]["result"]["tools"]) == 31 and sorted(t["name"] for t in got[1]["result"]["tools"]) == sorted(M.ASSISTANT_TOOLS)
     assert got[2]["result"]["isError"] and got[2]["result"]["content"][0]["text"] == M.ASSISTANT_SAID["moved_on"]     # no Claude turn open
     assert not got[3]["result"]["isError"]                                                                               # reads work
     assert got[4]["result"]["isError"] and "not available" in got[4]["result"]["content"][0]["text"]
-    assert f"factotum mcp: 30 tools, db {db}, aloud session {a.sid} (may stage)" in err
+    assert f"factotum mcp: 31 tools, db {db}, aloud session {a.sid} (may stage)" in err
     assert a.entries() == []
 
 
@@ -750,6 +754,7 @@ ARGS = {"task_get": {"task_id": 1}, "task_neighbours": {"task_id": 1}, "goal_tre
         "focus_more": {"ref": "t:1"}, "assistant_status": {"list": True}, "walk_move": {"move": "repeat"},
         "focus_edit": {"ref": "t:1", "changes": {"note": "The venue changed."}}, "focus_decide": {"ref": "t:1", "decision": "keep"},
         "focus_undo": {"ref": "t:1"}, "assistant_view": {"view": "all_open"}, "assistant_focus": {"refs": ["t:5"]},
+        "add_task": {"name_words": "Order new toner"},
         "mail_thread": {"conversation_id": "c-1"}, "mail_message": {"message_id": 7}, "plaud_search": {"keyword": "x"},
         "plaud_summary": {"recording_id": "of_abc"}}
 
@@ -781,10 +786,12 @@ def test_every_aloud_tool_records_what_it_returned(a, tmp_path, monkeypatch):
     seq, _, _ = claude(a)
     ctx = ctx_of(a, tmp_path)
     names = listed(ctx)
-    assert names == list(M.ASSISTANT_TOOLS) and set(M.ALOUD_RECORDS) == set(names)          # every tool listed has its record
+    assert names == list(M.ASSISTANT_TOOLS) and set(M.ALOUD_RECORDS) == set(names) | set(M.OUTSIDE_TOOLS)   # every tool listed has its
+    # record, and so has each gate tool (stage 4) a process is given only when `aloud_names` names it (web lookups are off here)
     for name, res in FAKES.items():
         monkeypatch.setitem(next(t for t in M.TOOLS if t["name"] == name), "fn", lambda ctx, args, _r=res: json.loads(json.dumps(_r)))
-    last = ("focus_edit", "focus_undo", "focus_decide", "assistant_view", "assistant_focus")     # a decision moves the pass on
+    last = ("focus_edit", "focus_undo", "focus_decide", "assistant_view", "add_task", "assistant_focus")     # a decision moves the pass on;
+    # add_task (stage 3, Task 4) in Assist mode, which the view makes (in Review mode it is refused)
     order = [n for n in names if n not in last] + list(last)
     for name in order:
         if name == "assistant_focus":                            # the next Claude turn, in Assist mode on the list just made

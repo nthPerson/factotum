@@ -17,19 +17,19 @@ from datetime import date
 from .. import config as C, definitions, review_pass, views
 from . import focus as F, match as M, session as S
 
-QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice")
+QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice", "lookup")     # lookup: stage 4, stored as a choice is (Planner's call 5)
 
 
 @dataclass(frozen=True)
 class MatchState:
     mode: str                  # review | assist
     assist_ok: bool
-    question: str | None       # decide | apply | heard | day | choice
+    question: str | None       # decide | apply | heard | day | choice | lookup
     review: dict | None        # {state, options} as turns.take builds them, in Review mode
     focus: dict | None         # {kind: "task", open: bool, heard: bool}
     list: dict | None          # {n, read, page_left: bool, view, takes_window: bool}
     stepping: bool             # the working list is live and stepping (stage 3), whatever the current walk
-    card: dict | None          # always None in stage 2
+    card: dict | None          # {id, kind, heard} of the card just said (`card_said_json`) while it waits (stage 3), else None
     projects: dict[str, str]   # normalised exact names and heard_as aliases → the configured name
 
 
@@ -59,11 +59,14 @@ def _empty(cfg: dict) -> MatchState:
 
 def _question(raw) -> str | None:
     """The stored question's kind when it is one a turn can answer (today's checks, `turns._valid_question`, for decide,
-    apply, heard and day; a choice needs its seq), else None."""
+    apply, heard and day; a choice needs its seq; a lookup its seq, its lookup id and its token), else None."""
     if not isinstance(raw, dict):
         return None
     if raw.get("kind") == "choice":
         return "choice" if type(raw.get("seq")) is int else None
+    if raw.get("kind") == "lookup":                       # a web lookup asked of him (stage 4): its seq, its lookup, its token
+        ok = type(raw.get("seq")) is int and type(raw.get("lookup")) is int and isinstance(raw.get("token"), str) and raw["token"]
+        return "lookup" if ok else None
     from . import turns                                  # at call time: turns may import this module
     q = turns._valid_question(raw)
     return q["kind"] if q is not None and q["kind"] in QUESTION_KINDS else None
@@ -111,15 +114,15 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
 
     Assist mode: `focus` from `focus.current` (the only reader of the focus) and the task's status; `list` the WORKING list
     (the one he heard: a pending one is not it, W8); `stepping` whether that list is live and stepping (stage 3: a tapped
-    task between does not end it); `review` None. `card` None until stage 3's cards."""
+    task between does not end it); `review` None; `card` the card just said while it waits (stage 3)."""
     try:
-        r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id FROM aloud_sessions WHERE id = ?",
+        r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id, card_said_json FROM aloud_sessions WHERE id = ?",
                          (session_id,)).fetchone()
     except sqlite3.Error:
         return _empty(cfg)
     if r is None or r[2]:
         return _empty(cfg)
-    mode, assist_ok, _, _, list_walk_id = r
+    mode, assist_ok, _, _, list_walk_id, card_said = r
     try:
         raw = S.question(conn, session_id)
     except sqlite3.Error:
@@ -137,4 +140,23 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
         foc = {"kind": "task", "open": bool(t and t[0] == "open"), "heard": bool(cur["heard"])}
     lst, stepping = _working_list(conn, list_walk_id)
     return MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=foc,
-                      list=lst, stepping=stepping, card=None, projects=projects)
+                      list=lst, stepping=stepping, card=_card(conn, card_said), projects=projects)
+
+
+def _card(conn: sqlite3.Connection, raw) -> dict | None:
+    """{id, kind, heard} of the card the session said last (`card_said_json`), while that card waits (an accepted card whose
+    batch was undone waits again: `cards.get`); None otherwise. One statement, and only when a card was said."""
+    if not raw:
+        return None
+    try:
+        said = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    cid = said.get("id") if isinstance(said, dict) else None
+    if type(cid) is not int:
+        return None
+    from .. import cards                                 # at call time: a module of the server's, read only here
+    c = cards.get(conn, cid)
+    if c is None or c["state"] != "waiting":
+        return None
+    return {"id": cid, "kind": c["kind"], "heard": c["heard_at"] is not None}

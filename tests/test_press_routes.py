@@ -159,7 +159,32 @@ def _bodies(client, c, sid):
         c.commit()
         return ("POST", f"/api/assistant/walk/{o['walk_id']}/decide", {"session_id": sid, "key": "t:2", "option": "pin"}, (200,))
 
+    def a_card():                                         # stage 3 (Task 4): a waiting card of the holding place
+        from factotum import cards
+        begin_write(c)
+        cid = cards.make(c, "task", title="Order new toner", body={}, made_by="assistant", cfg=client.app.state.cfg, now=NOW)
+        c.commit()
+        return cid
+
+    def card_undo():
+        from factotum import cards
+        cid = a_card()
+        begin_write(c)
+        cards.discard(c, cid, how="tap", rev=1)          # discarded here, not by the route: that would be a press of its own
+        c.commit()
+        return ("POST", f"/api/cards/{cid}/undo", {"rev": 2}, (200,))
+
     pid = {r[1]: r[0] for r in c.execute("SELECT id, label FROM proposals")}
+
+    def lookup_confirm():
+        # stage 4: his yes to a lookup question he edited on its card, with that lookup's own token
+        from factotum import outside
+        begin_write(c)
+        lid = c.execute("INSERT INTO lookups (session_id, asked_at, question, qnorm, own_words, state, fetch, card_token_hash) "
+                        "VALUES (?, ?, 'winter school deadline', 'winter school deadline', 0, 'asking', 1, ?)",
+                        (sid, now_iso(), outside._sha("row-token"))).lastrowid
+        c.commit()
+        return ("POST", f"/api/lookups/{lid}/confirm", {"token": "row-token", "question": "winter school deadline"}, (200,))
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
                                                                                 "fields": {"name": "Send it"}, "label": "Rename"}}]}, (200,)),
@@ -180,6 +205,10 @@ def _bodies(client, c, sid):
         ("POST", "/api/assistant/review"): lambda: ("POST", "/api/assistant/review", {"session_id": sid}, (200,)),
         ("POST", "/api/assistant/walk/{walk_id}/move"): walk_move,
         ("POST", "/api/assistant/walk/{walk_id}/decide"): walk_decide,
+        ("POST", "/api/cards/{card_id}/accept"): lambda: ("POST", f"/api/cards/{a_card()}/accept", {"rev": 1}, (200,)),
+        ("POST", "/api/cards/{card_id}/discard"): lambda: ("POST", f"/api/cards/{a_card()}/discard", {"rev": 1}, (200,)),
+        ("POST", "/api/cards/{card_id}/undo"): card_undo,
+        ("POST", "/api/lookups/{lookup_id}/confirm"): lookup_confirm,
     }
 
 

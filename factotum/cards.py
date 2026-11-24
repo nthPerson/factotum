@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import batches, config as C
 from .db import begin_write, now_iso
 
-KINDS = ("task",)                                   # finding (stage 4) and prompt (stage 5) join later
+KINDS = ("task", "finding")                         # a finding: what a web lookup came back with (stage 4); prompt (stage 5) joins later
 STATES = ("waiting", "accepted", "discarded")
 HOWS = ("tap", "said", "expired")                   # decided_how; a person decides by tap or said, the nightly job by expired
 MADE_BY = ("assistant", "said", "reader")
@@ -75,6 +75,8 @@ def _out(cur, r) -> dict:
     except ValueError:
         body = {}
     d["body"] = body if isinstance(body, dict) else {}
+    if d.get("kind") == "finding":
+        d["body"] = finding_body(d["body"])           # what another writer left in the row is cut back on every read
     d["from_others"] = ["title", "body"] if d.get("others") else []
     return d
 
@@ -162,12 +164,45 @@ def allowed(cfg: dict, title: str, body, now: datetime) -> tuple[dict, bool]:
     return out, bool(given) and not fa
 
 
+# A finding card's body is this allowlist and nothing else (stage 4, Task 3): the question, the findings as
+# `outside.clean_findings` keeps them (each finding exactly its seven fixed fields, cut back again here), whether the reader
+# said it answered, and how many it dropped.
+FINDING_KEYS = ("question", "findings", "answered", "dropped")
+FINDING_FIELDS = ("claim", "host", "path", "date", "confidence", "disagree", "basis")
+
+
+def finding_body(body) -> dict:
+    """A finding card's body on its allowlist, whatever the caller passed (a row other code wrote is cut back): `question`
+    one line of at most 200 characters; `findings` at most `outside.MAX_FINDINGS`, each exactly FINDING_FIELDS with the values
+    `clean_findings` could have written (a claim of at most CLAIM_CHARS, a host and a path as strings within their caps, a
+    real day or None, high | medium | low, a bool, fetched | search), any other finding dropped and counted in `dropped`;
+    `answered` a bool; `dropped` a whole number."""
+    from . import outside
+    from .prompts import one_line
+    b = body if isinstance(body, dict) else {}
+    q = one_line(b.get("question")) if isinstance(b.get("question"), str) else ""
+    kept, bad = [], 0
+    for f in (b.get("findings") if isinstance(b.get("findings"), list) else [])[:outside.SEEN_MAX]:
+        ok = (isinstance(f, dict) and set(f) == set(FINDING_FIELDS) and isinstance(f["claim"], str) and 0 < len(f["claim"]) <= outside.CLAIM_CHARS
+              and isinstance(f["host"], str) and 0 < len(f["host"]) <= 253 and isinstance(f["path"], str) and len(f["path"]) <= outside.PATH_MAX
+              and (f["date"] is None or (isinstance(f["date"], str) and outside._day(f["date"]) == f["date"]))
+              and f["confidence"] in ("high", "medium", "low") and type(f["disagree"]) is bool and f["basis"] in ("fetched", "search"))
+        if ok and len(kept) < outside.MAX_FINDINGS:
+            kept.append({k: f[k] for k in FINDING_FIELDS})
+        else:
+            bad += 1
+    d = b.get("dropped")
+    return {"question": q[:outside.QUESTION_MAX], "findings": kept, "answered": b.get("answered") is True,
+            "dropped": (d if type(d) is int and 0 <= d <= 10_000 else 0) + bad}
+
+
 def make(w, kind: str, *, title: str, body: dict, made_by: str, cfg: dict, session_id=None, turn_seq=None, task_id=None,
-         others: bool = True, now=None) -> int:
+         others: bool = True, now=None, lookup_id=None) -> int:
     """A waiting card; its id. `title`: one line, at most TITLE_MAX characters (cut). `body`: a task's, reduced to the
     allowlist (`allowed`: the name is the title; a day; a configured project; at most one bare reminder ahead of `now`, the
-    owner's clock, `reminders.local_now` when None); nothing else the caller passed survives. Inside the caller's write (begun
-    here if none is open); no commit. ValueError for a kind, a maker, a title or an id that is not an int."""
+    owner's clock, `reminders.local_now` when None); a finding's to its own (`finding_body`); nothing else the caller passed
+    survives. Inside the caller's write (begun here if none is open); no commit. ValueError for a kind, a maker, a title or
+    an id that is not an int."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     if made_by not in MADE_BY:
@@ -177,13 +212,13 @@ def make(w, kind: str, *, title: str, body: dict, made_by: str, cfg: dict, sessi
         raise ValueError("a card needs a title")
     if not isinstance(body, dict):
         raise ValueError("a card's body must be an object")
-    kept, _ = allowed(cfg, t, body, _owner_now(cfg, now))
-    for name, v in (("session_id", session_id), ("turn_seq", turn_seq), ("task_id", task_id)):
+    kept = finding_body(body) if kind == "finding" else allowed(cfg, t, body, _owner_now(cfg, now))[0]
+    for name, v in (("session_id", session_id), ("turn_seq", turn_seq), ("task_id", task_id), ("lookup_id", lookup_id)):
         _id_or_none(name, v)
     begin_write(w)
-    cur = w.execute("INSERT INTO cards (kind, state, made_at, made_by, session_id, turn_seq, task_id, title, body_json, others, rev) "
-                    "VALUES (?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-                    (kind, now_iso(), made_by, session_id, turn_seq, task_id, t, json.dumps(kept), 1 if others else 0))
+    cur = w.execute("INSERT INTO cards (kind, state, made_at, made_by, session_id, turn_seq, task_id, lookup_id, title, body_json, others, rev) "
+                    "VALUES (?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    (kind, now_iso(), made_by, session_id, turn_seq, task_id, lookup_id, t, json.dumps(kept), 1 if others else 0))
     return cur.lastrowid
 
 
@@ -220,7 +255,8 @@ def _fields(conn, cfg: dict, card: dict, draft: dict | None, now: datetime) -> t
 
 def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict | None = None, device=None, session_id=None, now=None,
            lock=None) -> dict:
-    """Accept a waiting task card in ONE batch (source `ui`, cause {card, applied_by: how, session}): a `create` keyed
+    """Accept a waiting card. A finding is KEPT: state accepted, rev + 1, no batch, status "kept" (nothing is ever made from
+    a finding). A task card in ONE batch (source `ui`, cause {card, applied_by: how, session}): a `create` keyed
     `card:<id>` with Source "Assistant", its fields the stored body checked against the allowlist again (`allowed`, at `now`,
     the owner's clock: a row other code wrote, or a reminder whose time has passed since, is cut back) with the owner's
     `draft` laid over it through `chat.clean_draft` (its links too); or, when a create of this card was undone, the `reopen` of
@@ -241,6 +277,13 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
                 raise Stale("stale")
             if card["state"] != "waiting":
                 raise Stale("not_waiting")
+            if card["kind"] == "finding":           # kept: nothing is made from a finding (Planner's call 16)
+                n = conn.execute("UPDATE cards SET state = 'accepted', decided_at = ?, decided_by = ?, decided_how = ?, batch_id = NULL, "
+                                 "rev = rev + 1 WHERE id = ? AND rev = ?", (now_iso(), device, how, card_id, rev)).rowcount
+                if n != 1:
+                    raise Stale("stale")
+                conn.commit()
+                return {"status": "kept", "task_id": None, "batch_id": None, "card": get(conn, card_id), "reminder_not_set": False}
             if card["kind"] != "task":
                 raise ValueError("only a task card makes a task")
             f, over, links, rems, dropped = _fields(conn, cfg, card, draft, _owner_now(cfg, now))
@@ -303,7 +346,7 @@ def discard(w, card_id, *, how: str, rev: int, device=None) -> dict:
 def undo_decision(conn, card_id, *, rev: int) -> dict:
     """Take back a card's decision, compare-and-set on `rev` (rev + 1): an accepted card's batch through `batches.undo` (which
     skips what changed since and says so; when nothing could be taken back the card stays accepted, status "kept"), a
-    discarded card back to waiting. Commits. {"status": "undone" | "kept", "card", "undo"?}. Raises NoCard, Stale ("stale",
+    discarded card, or a kept finding, back to waiting. Commits. {"status": "undone" | "kept", "card", "undo"?}. Raises NoCard, Stale ("stale",
     "nothing_to_undo")."""
     try:
         begin_write(conn)
@@ -316,7 +359,7 @@ def undo_decision(conn, card_id, *, rev: int) -> dict:
             conn.execute("UPDATE cards SET rev = rev + 1 WHERE id = ? AND rev = ?", (card_id, rev))
             res = batches.undo(conn, card["batch_id"])         # commits the rev with it, or rolls both back
             return {"status": "undone" if res["undone"] else "kept", "card": get(conn, card_id), "undo": res}
-        if card["state"] == "discarded":
+        if card["state"] == "discarded" or (card["kind"] == "finding" and card["state"] == "accepted"):   # a kept finding waits again
             conn.execute("UPDATE cards SET state = 'waiting', decided_at = NULL, decided_by = NULL, decided_how = NULL, rev = rev + 1 "
                          "WHERE id = ? AND rev = ?", (card_id, rev))
             conn.commit()

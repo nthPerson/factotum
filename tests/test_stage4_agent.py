@@ -511,6 +511,14 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     # Review aloud's turns (part 3, task 7): what a spoken, typed or tapped answer is told back.
     from factotum.aloud import turns
     texts += list(turns.SAID.values())
+    # The holding place and adding by voice (the assistant, stage 3, Task 4): the cards' fixed words and Assist mode's sentences.
+    from factotum import cards
+    from factotum.aloud import assist
+    texts += list(cards.WORDS.values()) + list(assist.SAID.values())
+    # Outside information (the assistant, stage 4, Task 3): every fixed sentence of a lookup (prompts/lookup.md is read above with
+    # every prompts/*.md).
+    from factotum import outside
+    texts += list(outside.SAID.values())
     # Review aloud's say route, listening off, and what speech says is missing (fix pass 2026-11-21, C8).
     from factotum import api
     texts += [v for k, v in vars(api).items() if k.startswith("SAY_") and isinstance(v, str)] + [session.LISTEN_OFF, session.OFF]

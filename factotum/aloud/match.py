@@ -395,13 +395,14 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
 # `dates.resolve_window` reads; `<minutes>` 1 to 480 minutes, or half an hour; `<remind>` a `<day>`, "at" and a `<time>`
 # (`clock`) ahead of now; `<project>` only a key of the state's `projects` (an exact configured name or a `heard_as` alias,
 # normalised by `project_key`), a leading "the" taken off when the whole does not name one. A task's name, a card's title or a
-# mail's subject is never a slot: "pin <whatever a task is called>" is no row. Rows of later stages (stepping through a list,
-# "skip" / "keep" / "next" outside Review, adding a task, "what's waiting", "send it") are not here at all.
+# mail's subject is never a slot: "pin <whatever a task is called>" is no row. Rows of later stages ("send it": stage 5) are
+# not here at all; stage 3 brought the Walk rows, "step through them", the Card rows, "what's waiting" and the Capture rows.
 
 @dataclass(frozen=True)
 class Ask:
     """A stage-2 row's match (Review's rows keep answering `Match`): what was understood, never whether to ask first
-    (`confirm.needs_ask` decides that). `kind`: answer | session | mode | ref | change | view. `nth` is 1 to 10, or -1 for
+    (`confirm.needs_ask` decides that). `kind`: answer | card | session | mode | ref | change | walk | view | capture (a
+    capture's `what` is its lead, `rest` the dictation as matched, `said` the raw text after the lead, as a note's). `nth` is 1 to 10, or -1 for
     "the last"; `day` and `window` are the words as said (normalised), read again by the caller with the date readers;
     `at` a reminder's "YYYY-MM-DDTHH:MM"; `project` the configured name; `view` a name of `views.NAMES` and `shape` "list" or
     "pick"; `rest` a note's words (normalised: what the row matched); `words` the utterance as matched (normalised, its leads
@@ -429,12 +430,20 @@ class Ask:
 
 
 ASSIST_LEAD = ("actually",)          # taken off the front by match_in only ("actually, keep it"); LEAD above is unchanged
-ASSIST_KINDS = ("answer", "session", "mode", "ref", "change", "walk", "view")
+ASSIST_KINDS = ("answer", "card", "session", "mode", "ref", "change", "walk", "view", "capture")
 # The Walk rows (design §5.5, stage 3), Assist mode only: whole utterances → `Ask("walk", what)`. In Review mode these words
 # are Review's own table's and these rows are never tried (`_assist_rows`). Outside Review "keep" is "next": it stages
 # nothing and stamps nothing (D15); "skip" is "next" too.
 WALKS = {"next": "next", "skip": "next", "keep": "next", "back": "back", "keep going": "continue"}
+# The Card rows (design §5.5, stage 3): "accept", "discard", whole, on the card JUST SAID (`MatchState.card`) and no other;
+# with no card just said they are no row (the turn says `assist.SAID["no_card"]`). Never loose: a card is the model's words.
+CARDS = {"accept": "accept", "discard": "discard"}
+# The Capture rows (design §5.5, stage 3), tried LAST: a fixed lead and the whole rest as the owner's own dictation, longest
+# lead first (`capture.LEADS`, the same four; a test holds the two equal). Never loose (an ear's extra word in front of a
+# dictation is no command), and the rest is never a slot: what he said after the lead is the task, read by `capture.parse`.
+CAPTURES = ("add a task to", "add a task", "new task", "remind me to")
 YES_NO_QUESTIONS = ("decide", "apply", "heard")     # the stored questions a yes or a no answers (today's kinds but "day")
+ASSIST_YES_NO = YES_NO_QUESTIONS + ("lookup", "note")   # Assist mode's too (stage 4, Planner's call 5): read only by match_in's Assist branch
 
 # The answers to a choice question ("Which one, A or B?"): the first, the second, or the other one. A no answers any question.
 CHOICE_ANSWERS = {"the first": 1, "the first one": 1, "the second": 2, "the second one": 2,
@@ -450,6 +459,7 @@ SESSION_ASKS = {
     "repeat": frozenset(COMMANDS["repeat"]),
     "where": frozenset({"where were we", "where was i"}),
     "help": frozenset({"what can you do", "what can i say", "help"}),
+    "waiting": frozenset({"whats waiting", "what is waiting"}),          # stage 3: the cards that wait, one at a time
 }
 MODE_ASKS = {"review": frozenset({"back to review", "lets review", "review", "go back to review"})}
 
@@ -671,11 +681,29 @@ def _walk_ask(t: str) -> Ask | None:
     return Ask("walk", what, words=t) if what is not None else None
 
 
+def _card_ask(t: str, st) -> Ask | None:
+    """A Card row (CARDS): the whole utterance, only while a card was just said (`MatchState.card`); else no row."""
+    what = CARDS.get(t)
+    return Ask("card", what, words=t) if what is not None and getattr(st, "card", None) else None
+
+
+def _capture_ask(t: str) -> Ask | None:
+    """A Capture row (CAPTURES): a lead and the rest. `rest` the rest as matched (normalised), None when nothing follows
+    the lead (the turn asks for the task); `said` is filled by `match_in` from the raw text."""
+    for lead in CAPTURES:
+        if t == lead:
+            return Ask("capture", lead, words=t)
+        if t.startswith(lead + " "):
+            rest = t[len(lead) + 1:].strip()
+            return Ask("capture", lead, rest=rest[:_REST_CAP] or None, words=t)
+    return None
+
+
 def _question_ask(t: str, st, today: date) -> Ask | None:
     q = getattr(st, "question", None)
     if q is None:
         return None
-    if q in YES_NO_QUESTIONS:
+    if q in ASSIST_YES_NO:                                # only the Assist branch reaches here (`_assist_rows`, review False)
         if t in YES:
             return Ask("answer", "yes", words=t)
         if t in NO or t in NO_ASKED:
@@ -705,7 +733,7 @@ def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask
     nothing): session and mode asks and views only (Review's item is answered by Review's table, whose "next", "skip",
     "keep", "back" and "keep going" are Review's own; a working list is Assist mode's)."""
     if not review:
-        r = _question_ask(t, st, today)
+        r = _question_ask(t, st, today) or _card_ask(t, st)
         if r is not None:
             return r
     r = _session_ask(t)
@@ -715,7 +743,7 @@ def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask
         r = _ref_ask(t, st, today, now) or _change_ask(t, st, today, now) or _walk_ask(t)
         if r is not None:
             return r
-    return _view_ask(t, st, today, now, review=review)
+    return _view_ask(t, st, today, now, review=review) or _capture_ask(t)
 
 
 def _loose_assist_ok(r: Ask) -> bool:
@@ -740,6 +768,13 @@ def _assist(t: str, st, today: date, now: datetime, *, review: bool) -> Ask | No
     if r is None or not _loose_assist_ok(r):
         return None
     return dataclasses.replace(r, loose=True)
+
+
+def _with_said(r, text):
+    """A capture's `said`: the raw text after its lead (as a note's, `_said_after`); None for a bare lead."""
+    if isinstance(r, Ask) and r.kind == "capture" and r.rest:
+        return dataclasses.replace(r, said=_said_after(text, r.words, r.rest))
+    return r
 
 
 def _assist_lead_off(t: str) -> str | None:
@@ -836,7 +871,10 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     a choice question takes "the first", "the second", "the other one"; a day question a day `day` reads), session asks,
     mode asks, references (each needs the state it refers to: a working list, or the focus), changes (each needs the focus;
     a compound "drop the second one" needs the working list), the Walk rows of stage 3 ("next", "skip", "keep", "back",
-    "keep going": `WALKS`, whatever the state; the turn decides what each does), views. The first row that takes the whole
+    "keep going": `WALKS`, whatever the state; the turn decides what each does), views, and last the Capture rows (stage 3:
+    `CAPTURES`, a lead and the whole rest as his dictation, `said` the raw text after the lead); the Card rows ("accept",
+    "discard": `CARDS`) right after the question, only while a card was just said (`MatchState.card`). In Review mode with
+    `assist_ok` the Capture rows are tried too, after the views (Planner's call 11). The first row that takes the whole
     utterance wins; a row whose state is missing answers None, never a guess. Today's Review table is not read in Assist
     mode; in Review mode the Walk rows are never tried (those words are Review's own).
 
@@ -860,7 +898,7 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
             if r is not None:
                 return r
             t = bare
-        return _assist(t, st, today, now, review=True)
+        return _with_said(_assist(t, st, today, now, review=True), text)
     t = _stage2(text)
     if not t:
         return None
@@ -879,4 +917,4 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     r = _assist(t, st, today, now, review=False)
     if isinstance(r, Ask) and r.kind == "change" and r.what == "note" and r.rest:
         r = dataclasses.replace(r, said=_said_after(text, r.words, r.rest))
-    return r
+    return _with_said(r, text)

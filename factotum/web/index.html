@@ -42,6 +42,8 @@
   <div class="aloud" id="aloud" hidden><div id="aloud-row"></div><form id="aloud-typed" hidden><input id="aloud-type" autocomplete="off" enterkeyhint="send" maxlength="300" placeholder="Type an answer: keep, done, later friday…" aria-label="Type an answer"></form><div class="ahint" id="aloud-hint" role="status" hidden></div></div><audio id="aloud-audio" preload="none"></audio>
   <main>
     <aside class="rail collapsed" id="rail"></aside>
+    <!-- The assistant's stack (app.js aloudStackDraw): the list the voice works through and the conversation, outside #panel so render() never rebuilds it -->
+    <section class="assist" id="assist" aria-label="Assistant" hidden></section>
     <div class="panel" id="panel"><div class="empty">Loading…</div></div>
   </main>
   <div class="tray" id="tray">

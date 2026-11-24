@@ -1231,8 +1231,10 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
     assert lines[i + 1] == NO_TEXT_AFTER_VIEW
     old = _prompt_at("3a8b7c2")
     step = [ln for ln in lines if ln.startswith("To go through a list with the owner")]     # stage 3 (Task 3): its one line
-    assert [ln for ln in lines if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step)] == old and len(step) == 1
-    assert len(lines) == len(old) + 3
+    add = [ln for ln in lines if ln.startswith("To add a task call `add_task`")]            # stage 3 (Task 4): its one line
+    look = [ln for ln in lines if ln.startswith("To look something up on the web call `lookup_request`")]     # stage 4 (Task 3): its one line
+    assert [ln for ln in lines if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look)] == old and len(step) == 1 and len(add) == 1
+    assert len(look) == 1 and len(lines) == len(old) + 5
     _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg, keys=("candidates",))
     assert NO_TEXT_AFTER_VIEW in A.head(cfg).splitlines()
     import inspect                                                    # the statuses and the key it names are the tool's own

@@ -57,11 +57,11 @@ import time
 from datetime import date
 from pathlib import Path
 
-from .. import config as C, chat, dates, definitions, prompts, review_mcp, review_pass, spoken, tray, views, walk
+from .. import cards as cardsmod, config as C, chat, dates, definitions, mcp_server, outside, prompts, review_mcp, review_pass, spoken, tray, views, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
-from ..mcp_server import ASSISTANT_TOOLS, REF_RE, VIEW_NAME_MAX, VIEW_REFS, VIEW_WORD_MAX
+from ..mcp_server import REF_RE, VIEW_NAME_MAX, VIEW_REFS, VIEW_WORD_MAX
 from . import clips as clipmod, convo, focus as focusmod, match as matchmod, session, turns
 
 KIND, LOG_KIND = "aloud_turn", "aloud-turn"
@@ -468,7 +468,8 @@ def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, w
     "review" (or "review_only" for a session started for Review only, which can make no view: fix round 1, item 7), `list` (the working list, `_list_out`, or null: always null in a session started for Review only, whose
     walks are never read), `walk` null and `card` null. ASSIST MODE: `said`, `by`, `mode` "assist", `focus` (`_focus_out`:
     {ref, kind, line, heard, how} of the turn's own focus token, or null), `list`, `walk` (`_walk_out`: {kind, position, of,
-    stepping}), `question`, `card` null, `just_said` (on the focus key), `since`, `taps`, `today`; no `item`, no `state`.
+    stepping}), `question`, `card` (stage 3: {id: "c:<id>", kind, heard} of the card just said while it waits, else null; never
+    its words), `just_said` (on the focus key), `since`, `taps`, `today`; no `item`, no `state`.
     `data` also when a list or a focus line is in it: task names may have been written from others' text (design §5.9).
     Never a token, a nonce or a question's arguments."""
     s = _session_row(conn, session_id)
@@ -618,11 +619,26 @@ def _assist_message(conn, cfg: dict, today: date, s: dict, *, session_id: int, s
     lst = _list_out(conn, cfg, today, s)
     ask, just, since, taps = _asked_and_since(conn, today, session_id, seq, key)
     msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "mode": "assist", "focus": foc, "list": lst,
-           "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": None, "just_said": just, "since": since,
+           "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": _card_out(conn, session_id), "just_said": just, "since": since,
            "taps": taps, "today": _today_out(cfg, today)}
     if foc is not None or lst is not None or foc_others or (just and just["others"]) or ask:
         msg["data"] = review_mcp.DATA
     return msg
+
+
+def _card_out(conn, session_id: int) -> dict | None:
+    """The card just said (stage 3), as the message carries it: {id: "c:<id>", kind, heard}, while it waits; never its title
+    (the model's own words, said by the server) or its body. None otherwise."""
+    st = conn.execute("SELECT card_said_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    try:
+        said = json.loads(st[0]) if st is not None and st[0] else None
+    except ValueError:
+        return None
+    cid = said.get("id") if isinstance(said, dict) else None
+    c = cardsmod.get(conn, cid) if type(cid) is int else None
+    if c is None or c["state"] != "waiting":
+        return None
+    return {"id": f"c:{cid}", "kind": c["kind"], "heard": c["heard_at"] is not None}
 
 
 def message_ids(text: str) -> list[int]:
@@ -853,6 +869,7 @@ class Assistant:
         self._watch: threading.Thread | None = None
         self._stop = threading.Event()
         self._warming: dict[int, _Warm] = {}
+        self.on_lookup = None               # stage 4: called (no argument) after a turn's lookup_request queued a lookup: the worker looks now
 
     # --- what the route asks ------------------------------------------------------------------------------------
 
@@ -1144,7 +1161,14 @@ class Assistant:
         if cfg.get("_path"):
             env_mcp["FACTOTUM_CONFIG"] = str(cfg["_path"])
         servers = {"factotum": {"command": sys.executable, "args": ["-m", "factotum", "mcp"], "env": env_mcp}}
-        cmd = runner.kept_command(cfg, KIND, allowed_tools=["mcp__factotum__" + t for t in ASSISTANT_TOOLS], mcp_servers=servers,
+        c = connect(self.db)
+        try:
+            r = c.execute("SELECT * FROM aloud_sessions WHERE id = ?", (int(session_id),))
+            row = dict(zip([x[0] for x in r.description], r.fetchone() or ())) or None
+            names = mcp_server.aloud_names(cfg, row, c)          # decided once, at the process's start (Planner's call 9), as the child does
+        finally:
+            c.close()
+        cmd = runner.kept_command(cfg, KIND, allowed_tools=["mcp__factotum__" + t for t in names], mcp_servers=servers,
                                   model=str(C.value(cfg, "claude.aloud.model")), budget_usd=round(max(budget_usd, 0.0), 4))
         env = dict(os.environ)
         env.pop("FACTOTUM_RUN_DIR", None)                    # the child would take itself for a chat turn's server, with no writer
@@ -1509,6 +1533,12 @@ class Assistant:
         if call is not None and call["name"] in ("walk_move", "focus_decide") and t.mode == "assist":
             self._after_step(t, ev, conn, call["name"])
             return
+        if call is not None and call["name"] == "add_task":
+            self._after_add(t, ev, conn)
+            return
+        if call is not None and call["name"] == "lookup_request":
+            self._after_lookup(t, ev, conn)
+            return
         if call is None or call["name"] not in ("assistant_view", "assistant_focus"):
             return
         try:
@@ -1533,6 +1563,110 @@ class Assistant:
             t.ref_names.update(_names_of(conn, [int(d["ref"][2:])]))
         elif status == "asking":
             t.asking = True
+
+    def _after_add(self, t: _Turn, ev: dict, conn) -> None:
+        """Stage 3: `add_task` answering made or card, read as the result of ITS call only. As after a view, nothing of the
+        model's after it is said (what it holds back is kept as not said), and the server says at once "Added. {name}{fact}."
+        (the task read from the database: his own words, its day and its reminder; tagged {focus: token} when the new task is
+        the focus) or "I've put that on a card. “{name}”." (the card read from the database: the model's words, quoted and
+        marked as others'), then why there is no reminder when a time was said that could not be kept. The ref and the card
+        are believed only when they are this turn's (the task's key `add:voice-<session>-<seq>`, the card's session and seq)."""
+        from . import assist
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            return
+        if not isinstance(d, dict) or ev.get("is_error") or d.get("status") not in ("made", "card"):
+            return
+        t.after_view = True
+        self._release(t, conn)
+        with self._lock:
+            if not self._live(t):
+                return
+        cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+        try:
+            text, tag, others = None, None, False
+            if d["status"] == "made" and isinstance(d.get("ref"), str) and REF_RE.fullmatch(d["ref"]):
+                tid = int(d["ref"][2:])
+                r = conn.execute("SELECT source_key FROM tasks WHERE id = ?", (tid,)).fetchone()
+                if r is None or r[0] != f"add:{assist._key(t.sid, t.seq)}":
+                    return
+                text = assist.added_words(conn, cfg, t.today, tid)
+                cur = focusmod.current(conn, cfg, t.today, t.sid)
+                if cur is not None and cur["task_id"] == tid:
+                    tag = {"focus": cur["token"]}
+            elif d["status"] == "card" and isinstance(d.get("card"), str) and re.fullmatch(r"c:[1-9][0-9]{0,17}", d["card"]):
+                c = cardsmod.get(conn, int(d["card"][2:]))
+                if c is None or c.get("session_id") != t.sid or c.get("turn_seq") != t.seq:
+                    return
+                text, others = assist.card_words(c, "carded"), True
+            if not text:
+                return
+            if others:
+                t.others = True
+                t.reply._set(others=True)
+            more = {"passed": "time_passed", "unread": "time_unread"}.get(d.get("reminder"))
+            for x, tg in ((text, tag), *(((assist.SAID[more], None),) if more else ())):
+                if self._say(t, x, conn, "server", tag=tg) and sum(len(y) + 1 for y in t.card) + len(x) <= SHOWN_CAP:
+                    t.card.append(x)
+        except Exception as e:                                   # noqa: BLE001: the turn goes on; the task or card is on the screen
+            print(f"factotum: the assistant's add: {type(e).__name__}: {e}", file=sys.stderr)
+
+    def _after_lookup(self, t: _Turn, ev: dict, conn) -> None:
+        """Stage 4: `lookup_request` answering sent, again, asking, or refused because lookups are off, read as the result of
+        ITS call only. As after an add, nothing of the model's after it is said (what it holds back is kept as not said). The
+        server says at once, from the DATABASE (never the result's text), "Looking up “…”." (the lookup this very turn made),
+        "You looked that up at …." (the lookup it reused) or the sentence that lookups are off; a question asked of him is
+        said by the server at the turn's end, from the session row (`_assist_end`), and the model's words after it go to the
+        card only. A question not wholly his is marked as others' words. A lookup queued wakes the worker (`on_lookup`)."""
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            return
+        if not isinstance(d, dict) or ev.get("is_error") or d.get("status") not in ("sent", "again", "asking", "refused"):
+            return
+        if d["status"] == "refused" and d.get("reason") != "off":
+            return                                               # the model was told why; it may ask again in his words
+        t.after_view = True
+        self._release(t, conn)
+        if d["status"] == "asking":
+            t.asking = True
+            t.others = True
+            t.reply._set(others=True)
+            return
+        with self._lock:
+            if not self._live(t):
+                return
+        cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+        text, others = None, False
+        try:
+            if d["status"] == "refused":
+                text = outside._said("off")
+            elif isinstance(d.get("lookup"), str) and re.fullmatch(r"l:[1-9][0-9]{0,17}", d["lookup"]):
+                r = conn.execute("SELECT session_id, turn_seq, question, own_words, asked_at, state FROM lookups WHERE id = ?",
+                                 (int(d["lookup"][2:]),)).fetchone()
+                if r is None:
+                    return
+                if d["status"] == "sent":
+                    if r[0] != t.sid or r[1] != t.seq or r[5] not in ("queued", "running", "done", "failed"):
+                        return                                   # believed only when it is this very turn's lookup
+                    text, others = outside._said("looking", q=outside._q(r[2])), not r[3]
+                    if callable(self.on_lookup):
+                        try:
+                            self.on_lookup()
+                        except Exception as e:                   # noqa: BLE001: the worker's own poll takes it
+                            print(f"factotum: the lookup worker was not woken: {type(e).__name__}", file=sys.stderr)
+                else:
+                    text = outside._said("reused", time=outside._say_time(cfg, r[4]))
+            if not text:
+                return
+            if others:
+                t.others = True
+                t.reply._set(others=True)
+            if self._say(t, text, conn, "server") and sum(len(y) + 1 for y in t.card) + len(text) <= SHOWN_CAP:
+                t.card.append(text)
+        except Exception as e:                                   # noqa: BLE001: the turn goes on; the lookup is on the screen
+            print(f"factotum: the assistant's lookup: {type(e).__name__}: {e}", file=sys.stderr)
 
     def _after_step(self, t: _Turn, ev: dict, conn, name: str) -> None:
         """Stage 3, Assist mode: a `walk_move` answering ok, or a `focus_decide` answering `advanced` (a stepped list moved

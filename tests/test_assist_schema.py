@@ -291,7 +291,7 @@ def test_a_database_made_by_bb3ab54_gains_the_columns_and_keeps_its_rows(old_tre
     c = sqlite3.connect(path)
     try:
         assert DB.schema_version(c) == 3
-        assert set(_tables(c)) == set(before) | {"assistant_seen", "assistant_read", "cards"}
+        assert set(_tables(c)) == set(before) | {"assistant_seen", "assistant_read", "cards", "lookups", "egress"}
         for t, (cols, rows) in before.items():
             assert list(_info(c, t))[:len(cols)] == cols, t                 # the old columns, in their order, then the new
             assert _rows(c, t, cols) == rows, t                             # every row equal on the old columns
@@ -391,7 +391,7 @@ def test_the_aloud_mode_names_and_the_connector_keeps_its_own(live_db, tmp_path,
     p, sid = live_db
     aloud = M.aloud_context(connect(p), cfg, sid, db=str(p), run_dir=tmp_path / "run", nonce="n")
     names = _listed(aloud)
-    assert sorted(names) == sorted(M.ASSISTANT_TOOLS) and len(names) == 30 and set(ALOUD_SIX) <= set(names)      # 30 since Task 8
+    assert sorted(names) == sorted(M.ASSISTANT_TOOLS) and len(names) == 31 and set(ALOUD_SIX) <= set(names)      # 30 since Task 8, 31 since stage 3's add_task
     assert not set(OLD_SIX) & set(names)
     listing = {t["name"]: t for t in M.dispatch(aloud, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]}
     text = json.dumps(listing)

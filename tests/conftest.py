@@ -56,6 +56,60 @@ def _no_real_claude(monkeypatch):
     monkeypatch.setattr(A.Assistant, "__init__", init)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_reader(monkeypatch):
+    """Stage 4's reader run (`factotum/claude/reader.py`) starts `claude` with web tools: no test may. Its Popen is read at
+    call time from `reader.POPEN`, so every run a test does not hand its own popen_ (tests/fake_reader.py) refuses, as a
+    machine with no `claude` program would (the run answers "claude binary not found")."""
+    from factotum.claude import reader
+
+    def refuse(cmd, **kw):
+        raise FileNotFoundError("the suite never runs claude")
+    monkeypatch.setattr(reader, "POPEN", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_resolve(monkeypatch):
+    """`urlcheck.public_url` looks a name up through `urlcheck.RESOLVE` unless it is given a resolver: no test resolves a real
+    name (the network, and an answer that changes under the suite). A name is refused unless a test passes its own resolver."""
+    from factotum import urlcheck
+
+    def refuse(*a, **k):
+        raise OSError("the suite never resolves a real name")
+    monkeypatch.setattr(urlcheck, "RESOLVE", refuse)
+
+
+REFUSED_HOSTS: list = []    # hosts the source guard refused during the running test (cleared at each test's start)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_source(monkeypatch):
+    """Stage 4's source client (`factotum/mcp_http.py`) given no transport would open a real connection: every Client made
+    without one gets a transport that reaches this machine only (the fake MCP servers on 127.0.0.1) and refuses any other
+    host before a socket is opened, as a machine with no network would (the call answers `unreachable`)."""
+    import httpx
+    from factotum import mcp_http
+    REFUSED_HOSTS.clear()
+
+    class LoopbackOnly(httpx.BaseTransport):
+        def __init__(self):
+            self._real = None
+
+        def handle_request(self, request):
+            host = request.url.host
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                REFUSED_HOSTS.append(host)
+                raise httpx.ConnectError("the suite never opens a real connection", request=request)
+            if self._real is None:
+                self._real = httpx.HTTPTransport(verify=True)
+            return self._real.handle_request(request)
+
+        def close(self):
+            if self._real is not None:
+                self._real.close()
+    monkeypatch.setattr(mcp_http, "TRANSPORT", LoopbackOnly)
+
+
 KEEPERS: list = []      # the Keepers begun during the running test (per-test state: cleared at each test's start and end)
 
 
@@ -93,6 +147,21 @@ def _stop_keepers(monkeypatch, request):
     alive = [k._thread for k in made if k._thread is not None and k._thread.is_alive()]
     if alive:
         pytest.fail(f"{request.node.nodeid}: {len(alive)} aloud-keeper thread(s) still alive after stop and a 3 s join", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _stop_lookups():
+    """Every lookup worker made during the test (`outside.Lookups`, an app's or a test's own) is stopped at its end: its thread
+    and any reader it started (the stand-in, tests/fake_reader.py) never outlive the test that started them."""
+    from factotum import outside
+    before = set(outside._WORKERS)
+    yield
+    for w in list(outside._WORKERS):
+        if w not in before:
+            try:
+                w.stop(wait_s=5)
+            except Exception:                      # noqa: BLE001: one worker's failure never masks the test's own
+                pass
 
 
 @pytest.fixture
