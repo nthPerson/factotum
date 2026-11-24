@@ -785,57 +785,143 @@ the session's lists and focus, the fast path, the model's new tools, one new pro
 `python -m factotum assistant` (§23). The page is unchanged, so nothing of Assist mode shows on it and nothing is spoken on the
 other tabs yet: that is plan 2B, the page. Nothing to install, no new switch to set, no change to `skills/`.
 
-What you will notice:
+What you will notice (tell yourself at the deploy; each line checked against the code at the deploy's commit):
 
-- **More taps count as a press.** With Review aloud live, a tap on the tray (a staged change), the add line, Apply or Undo in
-  History, a chat Create, a suggestion card's Create or Open, or a proposal's Apply or Dismiss now drops a Review aloud turn
-  still in flight and clears the question it asked, as Review's own controls always did.
+- **More taps count as a press.** With Review aloud live, a tap that changes the tray (a staged change on Today, Timeline,
+  the editor, the add line's staged parts), the add line, Apply or Undo in History, a chat Create, a suggestion card's Create
+  or Open, or a proposal's Apply or Dismiss now drops a Review aloud turn still in flight and clears the question it asked, as
+  Review's own controls always did. The page's own resend of a tray change after a lost answer (at load, its retry, when the
+  network comes back) changes nothing in the tray and counts no press (the whole-stage fix pass: `POST /api/tray/ops` counts
+  only a write that changed the tray). `/api/add` and `/api/chat/create` still count a press when they answer 400, and a
+  reminder's Done or Snooze from a notification counts none (plan 2B).
 - **Review aloud's model has a new prompt and six renamed tools.** One prompt for both modes, `prompts/assistant.md`, keeps
   every rule of the old `prompts/aloud.md`; the model's tools `review_edit`, `review_decide`, `review_undo`, `review_next`,
   `review_more` and `review_status` are `focus_edit`, `focus_decide`, `focus_undo`, `walk_move`, `focus_more` and
   `assistant_status` (only the model sees these names; the connector and the skill keep theirs); its message has four more
-  keys. Its answers on them are checked by the plan's paid soak of five sentences (Task 11) before the deploy, and by your use.
-- **Every Review aloud turn is also recorded in a session thread** (`chat_threads` of origin `assistant`, "Spoken session"),
-  which the Chat tab does not list; plan 2B shows them, read-only.
+  keys and it is offered two tools it may not use in a Review session (`assistant_view`, `assistant_focus`, refused there).
+  What the paid checks of 2026-11-24 found is below ("The paid checks"); its answers may still differ from before in ways only
+  your use will show (the new prompt's "a sentence plainly not meant for you gets no answer" may leave a real question answered
+  only by the item's question: watch for it).
+- **Every Review aloud turn is kept in a hidden session thread, with no end date.** What you said (at most 300 characters a
+  turn) and what was said back (at most 600; of a Claude turn also the sentences it wrote but were not said, at most 2,000
+  characters) go into a `chat_threads` row of origin `assistant` titled "Spoken session", two messages a recorded turn (noise
+  and an echo of the app's own words are not recorded), which the Chat tab does not list (plan 2B shows them, read-only). It
+  stays on this machine and is sent nowhere beyond what a Claude turn already hears, but NOTHING prunes it yet: `aloud_turns`
+  is pruned after 90 days, the session thread is not (plan 2B bounds it, with `assistant_seen`, `assistant_read` and the session
+  walks). At most about 2,400 rows and 2 MB a month at a full twenty-minute
+  session a day.
+- **A session's first sentence costs a little more.** The prompt and the tool list grew (28 to 30 tools), so a session's first
+  model turn writes a larger prompt cache: about $0.006 more at API prices on a cold cache (an estimate; on a subscription not a
+  bill), later turns about $0.0005 more each. The $1.00 session budget is unchanged.
 - **`factotum effective` shows a new key, `assistant.enabled`, on** (origin `default`): Assist mode's switch, with no control
-  in Settings until plan 2B; nothing on today's page uses it. `effective --as-before` reads it as off, so step 4's `diff` now
-  also prints its line (false before, true after) beside the two ripple and filing lines.
+  in Settings until plan 2B; nothing on today's page uses it. `effective --as-before` reads it as off, so step 4's `diff` prints
+  a line for it (false before, true after) beside the lines it printed before for every key of these that your config and
+  Settings leave unset: the four switches that were on before 2026-11-10 when missing (the morning brief, the Notion notes, the
+  planner, the automatic summary: true before, false after) and ripples, filing and Review aloud's sentences (false before,
+  true after). On the tests' fixture, which sets every key, `diff` prints nothing; on a config that sets none, those eight lines.
 - **A fault fixed:** `POST /api/aloud/start` sent the whole session row to the page, its Claude nonce and its question's
   token included (only your own signed-in page received them); a session row now leaves the server only through
   `session.public`.
+- **`python -m factotum assistant` is for a database COPY** (§23): it stages, and applies on "apply" then "yes"; without `--db`
+  it would run on the live file when no voice session is live.
+- **Two faults of Review aloud as deployed before this stage, found by it and NOT fixed** (the said recording keeps them as
+  they are): an item whose "tell me more" text is one very long sentence loses "And more on the screen." to the 600-character
+  clip cut; and after the last decision the reply's words are the connector's ending ("…Apply them now, or leave them for the
+  screen?") while the ending clip says "Say apply…".
 
-**The deploy** is stage 1's guarded line (above, "The deploy, step by step"), with `bb3ab54` in place of `00c6c5a` (the
-commit deployed now: step 1's `rev-parse` prints it, and a back-out resets to it), REV the reviewed commit of this stage and `DB`
-as there.
-Step 2's query names `walks` and `walk_items` (the version-3 tables) and should print `0 3 P I`. Check for a Claude run in
-flight first (`ps -eo pid,args | grep '[c]laude -p'`) and write down `NRestarts` before the kill. It is safe as one line, and
-even a stop-merge-start is not needed for safety this time:
+**The paid checks (2026-11-24, run by the lead on backup-API copies; all costs at API prices, on a subscription not a bill;
+$0.167 in all for stage 2A).**
 
-- **The migration only adds.** The first start's `init_db` adds the session's sixteen columns, `walks.own_json`,
-  `chat_messages.about` and the tables `assistant_seen` and `assistant_read`; it changes no row, so `user_version` stays 3
-  and no backup is written. A `python -m factotum mcp` started from the new code before the restart (a Chat turn, a Review
-  aloud sentence, a new Claude Code session) adds them under the old service, which is harmless: the old code runs beside
-  the new columns (`tests/test_assist_schema.py::test_bb3ab54s_code_runs_on_the_new_schema`).
-- **Success** is seen in the database and the routes, not in the journal: a new PID, `NRestarts` one higher, `active`, and
-  the same PID again 20 s later; "Application startup complete" and no `Traceback` in `journalctl -u factotum -n 30
-  --no-pager`; no new file in `data/backups/` (`ls -lt /home/robert/factotum/data/backups | head -3`);
-  `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);cols=[r[1] for r in c.execute('pragma table_info(aloud_sessions)')];print(c.execute('pragma user_version').fetchone()[0], 'mode' in cols and 'claude_viewed' in cols, c.execute(\"select count(*) from sqlite_master where name in ('assistant_seen','assistant_read')\").fetchone()[0])"`
-  prints `3 True 2`; `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/review/pass` and `/api/aloud` answer
-  `200` to `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>`; and
-  `/home/robert/factotum/.venv/bin/python -m factotum effective assistant.enabled` shows `true`.
-- **No Claude Code session needs a restart this time.** The connector's and the skill's review tools are unchanged (their
-  `tools/list` answers are byte-equal to the release before: `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte`),
-  and a stdio server started before the deploy runs the old code, which works on the new columns. Nothing to upload either.
-- A live Review aloud session ends at the restart, as at every restart (§23).
+- *A general Assist session through the command* (`--sentences`, `--ceiling 0.30`): $0.0910 for five asks, four of them model
+  turns (one was the fast path's, free). A general model turn costs about $0.008 to $0.010 once the session is warm and waits 1.4
+  to 3.8 s to the first said sentence; a session's first model turn costs $0.065 on a cold prompt cache ($0.022 to $0.024 with a
+  warm one). In every model turn the server said the list or the pick the moment the view answered, and the model's only later
+  sentence ("Nothing to add.") was not spoken.
+- *The Review aloud soak with five sentences* (`tools/aloud_soak.py --sentences 5`, the unchanged page in a phone-sized Chromium,
+  twenty minutes): $0.0341. Every functional check passed (start, the five sentences sent and answered, pause, hidden, lost,
+  silence, stop, 61 of 66 turns matched or answered, no stuck state, timers, heap, the workers' memory, a clean shutdown). The tool
+  reported FAIL on one resource check: Chromium's JS event listeners after Stop against the quarter-run figure plus 10 %, 129 →
+  212. Not attributed at this commit: the page is byte-identical to the deployed one, and a rehearsal of the same soak on both
+  builds over the same data is what attributes it. The soak's five sentences all fell while the pass stood at its checkpoint, so
+  the model answered with no item in front and called no tool (a timing of the tool's, not of the product).
+- *The follow-up through the command in Review mode with an item in front* (a Review pass begun on the copy): $0.0420 for four
+  model turns. The model used `focus_more` and `focus_edit` on the item, the server read back what was staged ("Staged: due
+  Friday, …"), and "undo" took Claude's row back. A Review-mode sentence turn costs about $0.004 to $0.007 once warm and waits 1.3
+  to 3.1 s.
 
-**A rollback** is the previous commit (`bb3ab54`) and a restart: the guarded line with `reset --hard bb3ab54` in place of the
-merge, after the clean-status check. No restore: the old code starts and runs beside the new columns and tables and never
-reads them. What you would see: the old Chat tab lists the session threads this release wrote, as ordinary threads titled
-"Spoken session" (the old code does not hide them). They hold only what Review aloud heard and said. Leave them (a later
-deploy hides them again), or remove one with Chat's Delete thread in the old build. To count them first, read only:
-`/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute(\"select count(*) from chat_threads where origin = 'assistant'\").fetchone()[0])"`.
-Removing them all at once is a deletion in the database: do it only if you want it, with the service stopped and a backup
-made first, and ask for the statements then.
+**The deploy, step by step** (stage 1's rehearsed procedure, written out for this release). `REV` is the reviewed commit of this
+stage, its full SHA (never the branch name); `DB=/home/robert/factotum/data/factotum.db`.
+
+1. **The main checkout is clean and at the deployed commit, and `REV` follows it:** `git -C /home/robert/factotum status
+   --porcelain` prints nothing; `git -C /home/robert/factotum rev-parse --short HEAD` prints `bb3ab54`;
+   `git -C /home/robert/factotum merge-base --is-ancestor HEAD REV && echo ff` prints `ff`.
+2. **Idle.** `ps -eo pid,args | grep '[c]laude -p'` prints nothing (a `claude -p --input-format stream-json` child with
+   `FACTOTUM_ALOUD=1` is Review aloud's; end that session first); `systemctl status factotum --no-pager` shows the main PID with
+   no child (no `claude`, no `-m factotum mcp`; a speech worker left from a session in its last five idle minutes is harmless, it
+   ends with its parent); `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"live":null'`
+   prints `"live":null` (no Review aloud session live); and the tray is empty or you accept what it holds (a restart keeps it):
+   `curl -s http://127.0.0.1:8750/api/tray`.
+3. **Your own backup through the backup API** (the source opened read-only):
+   `cd /home/robert/factotum && umask 077 && /home/robert/factotum/.venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-assistant-stage2a-$(date -u +%Y%m%dT%H%M%SZ).db`,
+   and check that it opens at version 3:
+   `/home/robert/factotum/.venv/bin/python -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute('pragma user_version').fetchone()[0])" <that file>` prints `3`.
+4. **From here to step 7: no Chat turn, no Review aloud session, no new Claude Code session.** Write down the restart count:
+   `systemctl show -p NRestarts --value factotum` (step 7 checks it rose by exactly one).
+5. **The merge and the restart on ONE guarded line** (the PID read in the line; an empty or zero PID would make `kill` signal
+   your own shell's process group, so the guard stops there and nothing happens):
+   `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum merge --ff-only REV && kill "$pid"`.
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why.
+6. For about 10 s (`RestartSec=10`) the service is down and open pages' polls fail quietly. If
+   `systemctl show -p MainPID --value factotum` still shows the OLD PID after 10 s, uvicorn is waiting on an open long request:
+   `kill -INT <the old PID>` (a second SIGINT forces it).
+7. **How success is seen** (the additions write no journal line and no backup):
+   - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same
+     PID again 20 s later.
+   - **The new code is the one serving:** `curl -s http://127.0.0.1:8750/api/aloud | grep -c '"assist_why"'` prints `1` (the
+     deployed build's answer has no such key and prints `0`). Nothing else here tells the builds apart: the database checks
+     below are also true after a `python -m factotum mcp` of the new code migrated the file under the OLD service, and the
+     routes answer 200 on both.
+   - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+   - No new file in `data/backups/` but your own (`ls -lt /home/robert/factotum/data/backups | head -3`).
+   - `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);cols=[r[1] for r in c.execute('pragma table_info(aloud_sessions)')];print(c.execute('pragma user_version').fetchone()[0], 'mode' in cols and 'claude_viewed' in cols, c.execute(\"select count(*) from sqlite_master where name in ('assistant_seen','assistant_read')\").fetchone()[0])"`
+     prints `3 True 2`.
+   - `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/review/pass` and `/api/aloud` answer `200` to
+     `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` (all GETs; none writes).
+   - `/home/robert/factotum/.venv/bin/python -m factotum effective assistant.enabled` shows `true`.
+8. **No Claude Code session needs a restart this time.** The connector's and the skill's review tools are unchanged (their
+   `tools/list` answers are byte-equal to the release before:
+   `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte`), and a stdio server
+   started before the deploy runs the old code, which works on the new columns. Nothing to upload either. A live Review aloud
+   session ends at the restart, as at every restart (§23).
+
+Why one line is safe this time: **the migration only adds.** The first start's `init_db` adds the session's sixteen columns,
+`walks.own_json`, `chat_messages.about` and the tables `assistant_seen` and `assistant_read`; it changes no row, so `user_version`
+stays 3 and no backup is written (rehearsed on a backup-API copy of the live data: 0.135 s, every old row equal on its old
+columns). A `python -m factotum mcp` started from the new code before the restart (a Chat turn, a Review aloud sentence, a new
+Claude Code session) adds them under the old service, which is harmless: the old code runs beside the new columns
+(`tests/test_assist_schema.py::test_bb3ab54s_code_runs_on_the_new_schema`; rehearsed: every page route answered 200 meanwhile).
+
+**Back out.** If the first start fails (a `Traceback`, `NRestarts` climbing) or something else is wrong after it: first step 1's
+`git -C /home/robert/factotum status --porcelain` again (it must print nothing: `reset --hard` throws away any change made in the
+checkout since), then the same guarded line with the reset in place of the merge:
+`pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum reset --hard bb3ab54 && kill "$pid"`
+(if the service is not running, `git -C /home/robert/factotum reset --hard bb3ab54` alone: the next automatic start runs the old
+code). No restore.
+
+**A rollback** is the previous commit (`bb3ab54`) and a restart, as above, and needs no restore: the old code starts and runs
+beside the new columns and tables and never reads them (rehearsed: Review, its Apply, Review aloud, Chat, History's Undo of an
+Assist-mode batch, the review tools, a tick and `aloud-report` all worked). What you would see:
+- the old Chat tab lists the session threads this release wrote, as ordinary threads titled "Spoken session" (the old code does
+  not hide them), and since the old list shows the newest 30 threads, a few days of Review aloud can push your own threads off
+  it. They hold only what Review aloud heard and said. Leave them (a later deploy hides them again), or remove one with Chat's
+  Delete thread in the old build. To count them first, read only:
+  `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute(\"select count(*) from chat_threads where origin = 'assistant'\").fetchone()[0])"`.
+  Removing them all at once is a deletion in the database: do it only if you want it, with the service stopped and a backup
+  made first, and ask for the statements then;
+- the old `python -m factotum aloud-report` counts the turns of `python -m factotum assistant` sessions among Review aloud's
+  (only if the command was used on that file);
+- a session walk of the command's left live by a kill stays live under the old code, which never reads it; the next forward
+  start ends it.
 
 ## 19. Notifications from the app
 
@@ -1325,7 +1411,13 @@ exit stops the session (`closed`), Ctrl-C and a SIGTERM included.
 when you say "apply" and then "yes"), so a check is made on a backup-API copy, never on the live file. Without `--db` it uses
 the live database and refuses while a voice session is live there (it would take yours over); a `--db` naming the live file is
 treated the same. It never migrates and never makes a database: a copy made before this release's first start is refused in
-one line ("older than this code …"; make the copy after the deploy). It refuses, too, when `assistant.enabled` is off.
+one line ("older than this code …"). Make the copy after the deploy, or migrate an older COPY first, from the checkout of this
+release, naming the copy and never the live file (`init-db` runs this release's `init_db` on the file `FACTOTUM_DB` names; on
+a version-3 file it only adds the stage's columns and tables, writes no backup and prints `database ready at <path>`):
+`FACTOTUM_DB=$HOME/assist-check/copy.db .venv/bin/python -m factotum init-db`. It refuses, too, when `assistant.enabled` is off.
+One thing it does change on any file it opens, refused or not: it opens it with `db.connect`, which sets WAL mode before the
+command checks the version, so a file in SQLite's older rollback ("DELETE") journal mode is left in WAL mode even when it is
+refused (harmless for a copy; left as it is, plan 2B).
 
 ```bash
 mkdir -p ~/assist-check && chmod 700 ~/assist-check
@@ -1344,11 +1436,15 @@ staged, reads the Apply back and asks, and on the "yes" applies the copy's tray 
 what the fast path does not take is answered by the ladder ("I didn't catch that.", then what can be said). `--sentences` sends
 those sentences to Claude, as Review aloud's sentences do (the `claude` program and its login: `claude-check`), each a paid
 model turn logged in the copy's `runs` table (kind `aloud-turn`), at API prices (on a subscription not a bill). `--ceiling`
-(default $0.30, at most $1.00) bounds the run: before each model turn the command adds $0.06 to what the session's turns have
-counted so far and sends nothing when that would pass the ceiling (one line on stderr, exit 1). A reply is waited for at most 95 s.
+(default $0.30, at most $1.00) bounds the run: before each model turn the command adds $0.08 (`assistant.TURN_WORST_USD`, above
+the largest turn measured, a session's first at $0.0648 cold) to what the session's turns have counted so far and sends nothing
+when that would pass the ceiling (one line on stderr, exit 1). A reply is waited for at most 95 s.
 Spend on the copy:
 `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:'+__import__('os').path.expanduser('~/assist-check/copy.db')+'?mode=ro',uri=True);print(c.execute(\"select count(*), round(coalesce(sum(cost_usd),0),4) from runs where kind = 'aloud-turn'\").fetchone())"`.
-The cost of an Assist-mode model turn was not measured when this was written (plan Task 11).
+Measured on 2026-11-24 (§18 "The paid checks"; API prices, on a subscription not a bill): a general Assist-mode model turn about
+$0.008 to $0.010 once the session is warm, 1.4 to 3.8 s to the first said sentence; a session's first model turn $0.065 on a cold
+prompt cache ($0.022 to $0.024 warm); a Review-mode sentence turn $0.004 to $0.007 warm, 1.3 to 3.1 s; five asks of a general
+session $0.0910 in all.
 
 Exit codes: 0 done; 1 the ceiling reached or a `--task` that cannot be focused; 2 a refusal before the session (no database,
 an older file, the switch off, a live session, a bad ceiling); 130 Ctrl-C; 128 + the signal for SIGTERM and SIGHUP.

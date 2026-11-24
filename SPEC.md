@@ -519,8 +519,8 @@ chosen between (`which_project`); a person is matched the same way on the names 
 are read as said ("ten", "an hour", "an hour and a half"; 1 to `views.MAX_MINUTES`, 480). `added` and `freed` look back from
 today (Ruling 10): for them "this week" is the last seven days, "the last N days" ends today, and a window that only looks
 forward is the problem `past_only`, said "I can say what was added today, yesterday, or in the last few days."; `added` with no
-window is today's. `views.run` reads every open row once, annotates it, lays the tray over it (`views.as_applied`), re-scores
-every row and orders by that (the screen orders its score groups by the score as stored until Apply: §9, Ruling 16) and answers the keys in order (at most `views.VIEW_CAP`, 500), the reason codes per key, what it left out and
+window is today's. `views.run` reads every open row once, annotates it, lays the tray over it as the voice reads it
+(`views.as_applied(..., speech=True)`, below), re-scores every row and orders by that (the screen orders its score groups by the score as stored until Apply: §9, Ruling 16) and answers the keys in order (at most `views.VIEW_CAP`, 500), the reason codes per key, what it left out and
 counts (Later, waiting on a person, waiting on a task; beside `overdue` and a window that starts today the slipped soft
 dates; beside `fits` the unsized and the next size up; `staged`, rows the tray closes, is never said), `total` and `cut`. A
 staged create is in no view. `views.still(conn, cfg, ids, *, since=None, since_rev=None)` reads a list made earlier again,
@@ -528,6 +528,21 @@ with the tray laid over as every view reads it: each task's status and name, wha
 changed since (applied in a batch after `since`, or staged in a tray row above the revision `since_rev`), so "the second one"
 never acts on a task just closed on the screen and not yet applied (Ruling 8). All three read only and are safe on a
 `query_only` connection; no Claude run is involved.
+
+*What the voice lays over* (Ruling 27, widened; the whole-stage fix pass of the assistant's stage 2A, 2026-11-24): every reader
+that SAYS a task (`views.say_task`, `views._rows_now` and so `say_page`, `views.run`, and `views._people`, which `resolve` reads
+a person from) asks `as_applied(..., speech=True)`: a tray row's `name`, `waiting_on` and `counterpart` (`views.SPEECH_TEXT`) are
+laid over only when the row's origin is the owner's hand (`views.SPEECH_ORIGINS`: `page`, `carry`, `said`); a row of any other
+origin (the model's `focus_edit`, origin `assistant`; a connector's or a skill's; an entry with no origin known) keeps the stored
+value of those three fields until it is applied. So the model's words are never said in the server's voice as a task's name or a
+person, and a person only the model staged is not one the tasks know (`resolve` answers `no_person`). Everything else is laid
+over whoever staged it (a close, a merge, Pin, Long-term, a link, a due date, firm or soft, a Later day, a configured project or
+size: each said only in `spoken`'s own words); `context` and `why_now` are laid over but no voice reader says them, and a note or
+a reminder is not laid over. A view's membership follows the same reading (a task the model staged as waiting on someone is not
+in the voice's "waiting" view until Apply). The screen is unchanged: `screen_lists`, the routes' lists, `still` and
+`changed_since` read every row laid over (`speech` False, the default), so while a model's rename is staged the screen shows the
+new name and the voice says the old one. Review's own spoken card never read the tray's text (`review_pass._speak` over
+`review_queue.items`). Pinned by `tests/test_assist_speech_overlay.py`.
 **What a view says** (`spoken.task_line`, `spoken.view_words`, the `v_…` sentences in `spoken.TEMPLATES`; design §5.9, as
 corrected by ear in stage 0). A task line is the short name, its date fact and at most one why sentence; never a task number
 or a score. A pick says the first task's line, then how many more ("Two more after this one."; a pick on `due` says its span
@@ -1072,7 +1087,8 @@ migrated is refused in one line) and never makes a database; it refuses, with ex
 that database (it would take the owner's over). Without `--sentences` this run's sentences are off (nothing is written to
 Settings) and no Claude process can start; it is free. With `--sentences` what the fast path does not take goes to the model:
 each reply is waited for at most 95 s, and a model turn is refused BEFORE it is sent when the session's counted spend
-(`assistant.counted_usd` over its `runs` rows) plus `assistant.TURN_WORST_USD` ($0.06) would pass `--ceiling` (default $0.30,
+(`assistant.counted_usd` over its `runs` rows) plus `assistant.TURN_WORST_USD` ($0.08, above the largest turn measured: a session's
+first, $0.0648 on a cold prompt cache, 2026-11-24) would pass `--ceiling` (default $0.30,
 at most $1.00; one stderr line, exit 1); the process's own budget is the ceiling. Every exit, SIGTERM and SIGHUP included
 (exit 128 + the signal; Ctrl-C 130), stops the session `closed`, so its walks end, and ends the model's process. It writes
 what a session writes: the session, its thread, staged rows, and an Apply when one is said and confirmed. So a check runs it
@@ -1508,8 +1524,11 @@ failing start. A restart loses only a turn in flight.
 modes, `prompts/assistant.md` (it replaced `prompts/aloud.md`): every rule of the old prompt is one of its lines, with the aloud
 mode's tool names (`tests/test_assist_assistant.py::test_the_prompt_keeps_every_rule_of_aloud_md`), under a new role line
 ("Factotum's spoken assistant for the owner's tasks, on every tab; Review is one of its modes"), with lines added for Assist
-mode. So Review aloud's model has a new prompt and six renamed tools from this stage on; its answers on them are checked by a
-paid soak of five sentences (plan Task 11) and by the owner's use. The server's checks stand behind any prompt: the process's
+mode. So Review aloud's model has a new prompt and six renamed tools from this stage on. Plan Task 11's paid checks (2026-11-24,
+SETUP §18 "The paid checks") ran the Review aloud soak with five sentences (every functional check passed; its one failed resource
+check, Chromium's event listeners after Stop, is not attributed at this commit; its sentences fell on the pass's checkpoint, so the
+model called no tool) and a follow-up in Review mode with an item in front (the model used `focus_more` and `focus_edit`, the
+server read back what was staged, "undo" took Claude's row back); beyond that the owner's use is the check. The server's checks stand behind any prompt: the process's
 command line, its start check, `DISALLOWED_KEPT`, `clean_sentence`, `claim_tier` and the front-bound tools are unchanged.
 
 The message (`assistant.message`, one JSON value on one line) has a `mode` of three values (Ruling 24): `review`, `review_only`
@@ -1552,11 +1571,13 @@ server says:
 
 An Assist turn writes the session thread only; a Review-mode Claude turn writes the card's conversation as before and the
 session thread too. One `runs` row per turn, kind `aloud-turn`, the session's $1.00 budget in both modes, under the same
-switch (`review.aloud.sentences`). The cost and the wait of an Assist-mode model turn were not measured when this was written
-(plan Task 11's paid checks). Known open at stage 2A's commit (Ruling 27): a name, or any free-text field, the model stages with
-origin `assistant` is laid over the stored value by `views.as_applied`, so the server's own task lines ("read them again", "where
-were we", "repeat") say the staged name in its voice before it is applied; the ruling is to say the stored value until the Apply
-(the screen keeps showing the staged one), in the stage's fix pass (CLAUDE.md, "Known open points").
+switch (`review.aloud.sentences`). Measured on 2026-11-24 (plan Task 11's paid checks, on backup-API copies; API prices, on a
+subscription not a bill): a general Assist-mode model turn about $0.008 to $0.010 once the session is warm, 1.4 to 3.8 s to the
+first said sentence; a session's first model turn $0.065 on a cold prompt cache ($0.022 to $0.024 warm); a Review-mode sentence
+turn $0.004 to $0.007 warm, 1.3 to 3.1 s. In every Assist model turn the server said the list or the pick the moment the view
+answered, and the model's only later sentence was not spoken. A name or a person the model stages (origin `assistant`) is never
+said by the server until it is applied: the voice's readers lay those fields over only from the owner's own rows (Ruling 27,
+§5 "What the voice lays over").
 
 ## 9. The UI
 
@@ -2223,7 +2244,7 @@ call 17); it never fails the route.
 | Press route (POST) | Since |
 |---|---|
 | `/api/tray/apply`, `/api/review/decide` (when it staged or took back something), `/api/review/pass/{pass_id}/move` (when it moved), `/api/review/pass/{pass_id}/group` | Review aloud, stage 3 |
-| `/api/tray/ops` (after its write succeeds), `/api/add`, `/api/batches/apply`, `/api/batches/{batch_id}/undo`, `/api/chat/create`, `/api/review/suggestions/{evidence_id}/create`, `/api/review/suggestions/{evidence_id}/open`, `/api/proposals/{pid}/apply`, `/api/proposals/{pid}/dismiss` | stage 2A |
+| `/api/tray/ops` (only when its write changed the tray: an identical replay, the page's resend after a lost answer, is none), `/api/add`, `/api/batches/apply`, `/api/batches/{batch_id}/undo`, `/api/chat/create`, `/api/review/suggestions/{evidence_id}/create`, `/api/review/suggestions/{evidence_id}/open`, `/api/proposals/{pid}/apply`, `/api/proposals/{pid}/dismiss` | stage 2A |
 | `/api/assistant/focus` (only when the focus moved), `/api/assistant/review` | stage 2A, new routes |
 
 Not presses: `/api/commands` (parses, writes nothing), `/api/summary/refresh`, `/api/review/finish` and `/api/review/pass` (a
@@ -2256,7 +2277,7 @@ when nothing is live; `focus` and `review` refuse a Review-only session with 409
 | `POST /api/assistant/review` | `session_id` | back to Review (`focus.to_review`), a counted press; `{mode: "review", key, clips}`: the item in front's clips |
 | `GET /api/assistant/now` | | `{live: {id, device, mode}, revs: {strip, walk, focus, cards: 0}, claude: {seq} \| null, focus: {id, name, n, said_here} \| null}`: what a following page polls; `revs` are hashes; never a token |
 | `GET /api/assistant/strip` | | the live session's last four exchanges (`convo.strip`), `rejected` always a list and a Claude turn's unsaid sentences under `not_said`, `from_others` |
-| `GET /api/assistant/walk` | | the current walk, the working list and the pending one, each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged}]}`, and `front_options` (`session_walks.OFFERS` as they apply to the focus now); an ENDED walk is never served |
+| `GET /api/assistant/walk` | | `{session_id, id, rev, kind, title, cursor_n, working, pending, front_options, from_others}`: the CURRENT walk's `id`, `rev`, `kind` and `title` (a list's view name, or `one`) at the top level with `cursor_n` the focus's number (all null in Review mode or with no walk open); `working` and `pending` each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged}]}` or null (only these two carry rows); `front_options` (`session_walks.OFFERS` as they apply to the focus now); `from_others` `["names"]` when either carries rows (task names may be others' text: draw them as data), else `[]`; an ENDED walk is never served |
 
 The three GETs read only, each on a connection of its own (`query_only`), take no lock and build no Review View. A row's `staged`
 on the strip is the fast path's change only (a Claude turn shows False even when it staged): what a turn of the model staged is
@@ -2526,7 +2547,9 @@ measured at API prices (on a subscription not a bill). They are on unless switch
 Assist mode (stage 2A, 2026-11-23) adds no paid switch: `assistant.enabled` (a Settings key on when absent, in `ON_WHEN_NEW`, not in
 `PAID_SWITCHES`; its control is plan 2B's) sends nothing and runs nothing by itself, and Assist mode's model turns are sentences, under
 `review.aloud.sentences` and the same $1.00 a session (the terminal command's under its `--ceiling`, $0.30 by default, checked before
-each model turn). The cost of an Assist-mode model turn was not measured at stage 2A's commit (plan Task 11).
+each model turn, `assistant.TURN_WORST_USD` $0.08 added for the next). Measured on 2026-11-24 (plan Task 11, at API prices): a
+general Assist-mode model turn about $0.008 to $0.010 warm, a session's first $0.065 cold ($0.022 to $0.024 warm), a Review-mode
+sentence turn $0.004 to $0.007 warm; stage 2A's paid checks cost $0.167 in all (SETUP §18 "The paid checks").
 Listening itself adds no Claude run: the matcher is Python and the ear is a local model. Since stage 5 the Claude process of a session is started when the session starts (with sentences on), not at the first sentence: the start writes no `runs` row and was not measured to be free (at most a fraction of a cent a session; a first turn cost $0.0140 warm against $0.0170 cold). `python -m factotum aloud-report [--days N] [--session ID] [--json]` reads the aloud tables and `runs` and prints turns, rates, the ear's score and timings, cost per session at API prices (not a bill) and the values in use; it reads only and never migrates, names tuning keys nothing reads, and with no database file says so on stderr and exits 2 (`tools/aloud_words.py`, `aloud_restart.py` and `aloud_soak.py` are hand-run tools on database copies; the soak is free unless a paid run is asked for with `--sentences N`, and that and `aloud_restart.py --real-claude` are the only paid runs, under $0.30 and $0.05; the soak fails on any finding, and its dollar gate stands before every answer that could reach Claude). An Apply
 by the owner's word is by hand: it is not refused in stage mode, it is outside the hourly cap, and its batch's cause says
 `applied_by: "said"` (`mcp_server.HAND_APPLIED`); it reads back what it will write and waits for a yes first. Its writes
@@ -2737,7 +2760,8 @@ passes is dropped.
 **`focus_edit`** (until stage 2A `review_edit`) changes the item in front with the page editor's keys and shapes: `name` (at most 80 characters), `context` (the whole text, with an `expect`
 so Apply skips it if the text changed meanwhile; at most 2,000), `why_now` (at most 300), `project`, `effort`, `hard`, `due`, `note` (a note added, never
 replacing an earlier one) and `remind_at`; in Assist mode only (Ruling 19) also `waiting_on`, a person's name of at most 120 characters, never an
-address or a link (a name set empties `counterpart` as the page's Who box does; a clear on a task that waits on nobody stages nothing). A value over
+address or a link (a name set on a task that waits on nobody empties `counterpart`, as the page's Who box does when it read "is for";
+a name set on a task that already waits on someone keeps its `counterpart`; a clear on a task that waits on nobody stages nothing). A value over
 its limit is refused, never cut, and a refusal never repeats the value; it never sets an address (`counterpart`, an address as `waiting_on`). It stages, origin `assistant`, and the server reads back what was staged. It is offered to the assistant only; the connector and
 the skill do not have it. The assistant's tool descriptions (`ALOUD_DESC`) are its own and say what the server does; the connector's and the skill's are the
 shared ones, unchanged.
