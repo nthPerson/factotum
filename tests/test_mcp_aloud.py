@@ -154,6 +154,8 @@ def test_the_assistant_said_sentences():
                                      "made", "carded", "add_words", "add_review", "add_day", "one_add",
                                      # the assistant, stage 4 (Task 3): lookup_request's answers and refusals
                                      "lookup_sent", "lookup_again", "one_lookup", "lookup_refused", "lookups_off", "outside_review",
+                                     # the assistant, stage 4 (Task 4): finding_note's and the owner's sources' answers
+                                     "note_staged", "note_refused", "not_this_card", "source_cap", "source_failed",
                                      "no_focus", "front_assist", "not_decision", "not_on_list", "not_open", "gone", "merged",
                                      "place_closed", "undone", "nothing_undone", "focused", "listed", "list_left", "not_recorded",
                                      "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here"}

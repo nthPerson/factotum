@@ -17,7 +17,7 @@ from datetime import date
 from .. import config as C, definitions, review_pass, views
 from . import focus as F, match as M, session as S
 
-QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice", "lookup")     # lookup: stage 4, stored as a choice is (Planner's call 5)
+QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice", "lookup", "note")   # lookup, note: stage 4, stored as a choice is (Planner's call 5)
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,8 @@ class MatchState:
     stepping: bool             # the working list is live and stepping (stage 3), whatever the current walk
     card: dict | None          # {id, kind, heard} of the card just said (`card_said_json`) while it waits (stage 3), else None
     projects: dict[str, str]   # normalised exact names and heard_as aliases → the configured name
+    finding: dict | None = None    # stage 4, Assist mode: {id, just, heard} of the finding "add that to the task" means
+                                   # (`cards.last_finding`: the card just said when a finding, else the session's newest said)
 
 
 def projects_of(cfg: dict) -> dict[str, str]:
@@ -67,6 +69,10 @@ def _question(raw) -> str | None:
     if raw.get("kind") == "lookup":                       # a web lookup asked of him (stage 4): its seq, its lookup, its token
         ok = type(raw.get("seq")) is int and type(raw.get("lookup")) is int and isinstance(raw.get("token"), str) and raw["token"]
         return "lookup" if ok else None
+    if raw.get("kind") == "note":                         # a note from a finding asked of him (stage 4): its seq, card, task, token
+        ok = (type(raw.get("seq")) is int and type(raw.get("card")) is int and type(raw.get("task")) is int
+              and isinstance(raw.get("token"), str) and raw["token"])
+        return "note" if ok else None
     from . import turns                                  # at call time: turns may import this module
     q = turns._valid_question(raw)
     return q["kind"] if q is not None and q["kind"] in QUESTION_KINDS else None
@@ -140,7 +146,19 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
         foc = {"kind": "task", "open": bool(t and t[0] == "open"), "heard": bool(cur["heard"])}
     lst, stepping = _working_list(conn, list_walk_id)
     return MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=foc,
-                      list=lst, stepping=stepping, card=_card(conn, card_said), projects=projects)
+                      list=lst, stepping=stepping, card=_card(conn, card_said), projects=projects,
+                      finding=_finding(conn, session_id))
+
+
+def _finding(conn: sqlite3.Connection, session_id: int) -> dict | None:
+    """{id, just, heard} of the finding "add that to the task" means (`cards.last_finding`), or None: `just` when it is the
+    card just said, `heard` when its announcement was heard to the end (`heard_at`)."""
+    from .. import cards
+    cid = cards.last_finding(conn, session_id)
+    c = cards.get(conn, cid) if cid is not None else None
+    if c is None:
+        return None
+    return {"id": cid, "just": cards.last_named(conn, session_id) == cid, "heard": c["heard_at"] is not None}
 
 
 def _card(conn: sqlite3.Connection, raw) -> dict | None:

@@ -305,7 +305,7 @@ def test_a_review_only_session_is_stage_3s_with_web_on_and_a_source_ticked(db, w
         k.kill()
     assist = Sess(db, wcfg)
     names = M.aloud_names(wcfg, assist.row(), connect(db))
-    assert names == M.ASSISTANT_TOOLS + ("lookup_request", "src_context_search")      # Task 4 serves the src_ tool and finding_note
+    assert names == M.ASSISTANT_TOOLS + ("lookup_request", "finding_note", "src_context_search")      # Task 4 serves the src_ tool and finding_note
 
 
 def test_the_kept_process_with_a_source_ticked_lists_only_factotums_tools(db, wcfg, tmp_path, monkeypatch):

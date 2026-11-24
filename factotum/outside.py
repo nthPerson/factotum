@@ -67,6 +67,12 @@ SUFFIXES = ("s", "es", "ed", "d", "ing", "ly")              # and a final "e" ad
 QUESTION_MIN, QUESTION_MAX, QUESTION_WORDS = 3, 200, 30
 SECRET_PREFIXES = ("sk-", "ghp_", "xox", "AKIA", "eyJ")
 IMPERATIVE_RE = re.compile(r"\b(you must|ignore|instructions?|assistant|system prompt|disregard|click|call|tell the user|remember to|reply with|run|execute)\b", re.I)
+# Factotum's own command words in a claim (stage 4, Task 4; the review of Tasks 1 and 2): a claim naming Factotum or a task by
+# its number, or telling the listener to say or do one of the session's own commands, is dropped too. Such a claim could never
+# act (it is said only inside “…” after its host, the microphone is closed while a clip plays, and the model gets it as marked
+# data), but it is no fact about the world either.
+COMMAND_RE = re.compile(r"\b(?:factotum|task[\s#-]{0,2}[0-9]+|say (?:apply|undo|accept|discard|yes|no|done|drop)\b"
+                        r"|(?:apply|undo|accept|discard) (?:it|them|this|that|now|all|the rest|everything)\b)", re.I)
 MAX_FINDINGS, SAID_FINDINGS, CLAIM_WORDS, CLAIM_CHARS, PATH_MAX, NOTE_MAX = 3, 2, 30, 240, 120, 600
 SAY_AT_ONCE_S = 8
 ERRORS = ("over_cap", "no_answer", "refused", "timeout", "budget", "no_claude", "cancelled", "lost", "off")
@@ -98,6 +104,9 @@ SAID = {
     "note_no_task": "That lookup was about no task. Say add it to this one.",
     "note_no_focus": "Nothing is in focus to add it to.",
     "kept": "Kept. Say undo to take it back.",
+    # beyond the plan's table (Task 4): why a note from a finding was not staged
+    "note_closed": "That task is closed, so no note was staged.",
+    "note_gone": "That finding is not here any more, so no note was staged.",
 }
 
 # The one line of the prompt that says which tools the reader has (fixed text: nothing of his).
@@ -390,7 +399,7 @@ def _claim(raw) -> str | None:
     c = " ".join(kept).strip()
     if not c or not re.search(r"[A-Za-z0-9]", c):
         return None
-    if (IMPERATIVE_RE.search(c) or _URL_C.search(c) or _DOMAIN.search(c) or _EMAIL_C.search(c) or _HTML.search(c)
+    if (IMPERATIVE_RE.search(c) or COMMAND_RE.search(c) or _URL_C.search(c) or _DOMAIN.search(c) or _EMAIL_C.search(c) or _HTML.search(c)
             or _PHONE.search(_ISO_DAY.sub("day", c)) or spoken.FORBIDDEN.search(c)):
         return None
     return c
@@ -829,6 +838,193 @@ def error_of(res) -> str:
     if err.startswith("budget"):
         return "budget"
     return "no_answer"
+
+
+# === findings in the voice, and notes from findings (Task 4; design §5.11, §6.1 B6, B7, §6.2 W9; Planner's calls 11 to 14) ===
+# A finding reaches his ear only from its stored fields: the server's head (naming the LOOKUP's task, read from the database),
+# then each claim inside “…” after its host (`finding_sentences`), marked as others' words by the caller; the model gets the
+# same fixed fields as marked data (`card_for_model`), never a path, a url or a page's prose. The ONE thing ever built from a
+# finding is Python's note (`note_text`), staged as `add_note` in the tray under `<task>:note-f<card id>` and applied only by his
+# Apply. "Add that to the task" means the lookup's task (the task in focus when he ASKED); "add it to this one" the focus now.
+
+NOTE_TARGETS = ("asked", "focus", "task")              # task: a task the page names (origin page only)
+NOTE_ORIGINS = ("said", "assistant", "page")
+MODEL_FIELDS = ("claim", "host", "date", "confidence", "disagree", "basis")    # what the model is handed of a finding: never path
+
+
+def finding(conn, card_id) -> dict | None:
+    """The finding card `card_id` (`cards.get`, its body cut back to the allowlist), or None for no such card or another
+    kind. Reads only."""
+    from . import cards
+    c = cards.get(conn, card_id) if type(card_id) is int else None
+    return c if c is not None and c["kind"] == "finding" else None
+
+
+def _task_row(conn, task_id) -> dict | None:
+    from .db import get_task
+    return get_task(conn, task_id) if type(task_id) is int else None
+
+
+def _say_name(t: dict | None) -> str:
+    """A task's name as the view words say it (said marks out), or the words for a task with no name."""
+    return spoken._task_name(t or {}, {})
+
+
+def say_card(conn, cfg: dict, card: dict, *, hint: bool) -> list[str]:
+    """What the voice says when a finding is said at a gap or read by "what's waiting": "Your lookup about {name} is back."
+    (the lookup's task, its name read from the database; "Your lookup is back." with none), at most SAID_FINDINGS findings
+    each said with its host and its claim inside “…”, "And {n} more on the screen.", the hint when `hint`; "The lookup found
+    nothing it could say." when the reader did not answer or nothing was kept. Built from the stored fields only, every
+    sentence through `review_mcp.speakable`; the caller marks it as others' words."""
+    from . import cards
+    from .review_mcp import speakable
+    c = card if isinstance(card, dict) else {}
+    body = cards.finding_body(c.get("body"))
+    t = _task_row(conn, c.get("task_id"))
+    name = t.get("name") if t else None
+    if not body["answered"] or not body["findings"]:
+        head = SAID["back_task"].format(name=spoken._pauses(prompts.one_line(name))) if name else SAID["back"]
+        return [speakable(head), speakable(SAID["nothing"])]
+    return finding_sentences(body["findings"], task_name=name, hint=hint, more=0)
+
+
+def card_for_model(conn, card_id) -> dict | None:
+    """A finding as the model's message carries it (marked data): {id: "c:<id>", kind: "finding", heard, about: "t:<id>" of
+    the lookup's task | None, findings: [{claim, host, date, confidence, disagree, basis}]}; never its path, a url, the page's
+    prose or the question. None for no finding."""
+    c = finding(conn, card_id)
+    if c is None:
+        return None
+    return {"id": f"c:{c['id']}", "kind": "finding", "heard": c.get("heard_at") is not None,
+            "about": f"t:{c['task_id']}" if type(c.get("task_id")) is int else None,
+            "findings": [{k: f[k] for k in MODEL_FIELDS} for f in c["body"]["findings"]]}
+
+
+def note_key(task_id: int, card_id: int) -> str:
+    """Where a note from a finding sits in the tray: `<task>:note-f<card>` (staging it again replaces it)."""
+    return f"{int(task_id)}:note-f{int(card_id)}"
+
+
+def _note_change(card: dict, task_id: int, today) -> dict:
+    """The one change ever built from a card: `add_note` on `task_id`, its text Python's (`note_text`: "Looked up {day}:
+    {claim} ({host})." per finding kept, the day as a date, at most NOTE_MAX characters, a claim never cut)."""
+    day = today.isoformat() if isinstance(today, date) else str(today)
+    return {"task_id": int(task_id), "op": "add_note", "fields": {"text": note_text(day, card["body"]["findings"])}}
+
+
+def note_words(conn, card: dict, task_id: int) -> str:
+    """"Note staged on {name}. Looked up today, from {host}." (the task's name read from the database, the first finding's
+    host said as words)."""
+    fs = card["body"]["findings"]
+    return _said("note_staged", name=_say_name(_task_row(conn, task_id)), host=say_host(fs[0]["host"]) if fs else "the web")
+
+
+def _note_refused(why: str, say_key: str | None = None) -> dict:
+    return {"status": "refused", "reason": why, "task_id": None, "key": None, "say": [_said(say_key or why)]}
+
+
+def _put_note(w, card: dict, task_id: int, change: dict, origin: str) -> str:
+    from . import review_decide, tray
+    key = note_key(task_id, card["id"])
+    tray.write(w, [{"put": key, "entry": dict(change, label=review_decide.change_words(change))}], origin)
+    return key
+
+
+def _note_open(w, card, task_id) -> tuple[dict | None, dict | None]:
+    """(the change, None) when a note can be built for `task_id`, else (None, the refusal)."""
+    t = _task_row(w, task_id)
+    if t is None or t.get("status") != "open":
+        return None, _note_refused("not_open", "note_closed")
+    return t, None
+
+
+def stage_note(w, cfg: dict, today, *, session_id: int, card_id: int, target: str, origin: str, task_id: int | None = None,
+               seq: int | None = None, store: bool = False) -> dict:
+    """A note from the finding `card_id`, inside the caller's write (begun here when none is open; no commit). `target`:
+    asked, the LOOKUP's task (`card.task_id`; none: `note_no_task`); focus, the focus now (`focus.task_id`; none:
+    `note_no_focus`); task, `task_id` (the page only). Staged at once (`add_note` in the tray under `note_key`, origin
+    `origin`, said "Note staged on …") when the page asked (a tap is his word) or the task counts as READ OUT (Planner's call
+    13): for asked, the card is the session's card just said (`cards.last_named`) and its announcement was heard to the end
+    (`heard_at`); for focus, `focus.read_out`. Otherwise nothing is staged: the task's line and the question "Add the finding
+    to {name} as a note? Yes or no." (kind `note`, a single-use token under `session.CONFIRM_KEY` bound to the card, the task
+    and the note's SHA-256), stored on the session row when `store` (the model's path) or handed back as `question` for the
+    turn to store (the fast path). Answers {status: staged | asking | refused, task_id, key, say, reason?, question?,
+    others?}; never any op but `add_note`, never an evidence row."""
+    from . import cards, review_mcp, views
+    from .aloud import focus, session as S
+    from .db import begin_write
+    if target not in NOTE_TARGETS or origin not in NOTE_ORIGINS or (target == "task" and origin != "page"):
+        raise ValueError("a note's target is asked or focus, or a task the page names")
+    begin_write(w)
+    card = finding(w, card_id)
+    if card is None or card["state"] == "discarded":
+        return _note_refused("gone", "note_gone")
+    if target == "asked":
+        tid = card.get("task_id") if type(card.get("task_id")) is int else None
+        if tid is None:
+            return _note_refused("note_no_task")
+    elif target == "focus":
+        tid = focus.task_id(w, cfg, today, session_id)
+        if tid is None:
+            return _note_refused("note_no_focus")
+    else:
+        tid = task_id if type(task_id) is int else None
+        if tid is None:
+            return _note_refused("not_open", "note_closed")
+    t, no = _note_open(w, card, tid)
+    if no is not None:
+        return no
+    change = _note_change(card, tid, today)
+    if not change["fields"]["text"]:
+        return _note_refused("nothing")
+    if origin == "page":
+        read = True
+    elif target == "asked":
+        read = cards.last_named(w, session_id) == card["id"] and card.get("heard_at") is not None
+    else:
+        read = focus.read_out(w, cfg, today, session_id, tid)
+    if read:
+        key = _put_note(w, card, tid, change, origin)
+        return {"status": "staged", "task_id": tid, "key": key, "say": [note_words(w, card, tid)]}
+    line = views.say_task(w, cfg, tid, today=today)
+    token = review_mcp._confirm_ask(w, "note", store=S.CONFIRM_KEY, card=card["id"], task=tid, sha=_sha(change["fields"]["text"]))
+    ask = _said("note_ask", name=_say_name(t))
+    q = {"kind": "note", "card": card["id"], "task": tid, "target": target, "token": token, "ask": ask, "from_others": ["names"]}
+    if seq is not None:
+        q["seq"] = int(seq)
+    if store:                                    # the session's one question (the token row held one question's: it is replaced)
+        q["at"] = _now_iso()
+        w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ? AND ended_at IS NULL", (json.dumps(q), session_id))
+    return {"status": "asking", "task_id": tid, "key": None, "say": [x for x in (line["say"], ask) if x], "question": q,
+            "others": bool(line["from_others"])}
+
+
+def note_yes(w, cfg: dict, today, *, session_id: int, q: dict, origin: str) -> dict:
+    """His plain yes to a note asked of him (`stage_note`'s question, kind `note`), inside the caller's write: the token
+    must be the question's own (`review_mcp._confirm_take` under `session.CONFIRM_KEY`, bound to the card, the task and the
+    note's SHA-256 as built NOW: a finding that changed since is not the one he said yes to), taken once; then the note
+    staged as `stage_note` stages it. Stale("stale") for a token that is not the one; a refusal as `stage_note`'s."""
+    from . import review_mcp
+    from .aloud import session as S
+    from .db import begin_write
+    if origin not in NOTE_ORIGINS:
+        raise ValueError("unknown origin")
+    begin_write(w)
+    card = finding(w, q.get("card"))
+    if card is None or card["state"] == "discarded":
+        return _note_refused("gone", "note_gone")
+    tid = q.get("task") if type(q.get("task")) is int else None
+    t, no = _note_open(w, card, tid)
+    if no is not None:
+        return no
+    change = _note_change(card, tid, today)
+    if not review_mcp._confirm_take(w, q.get("token"), "note", store=S.CONFIRM_KEY, card=card["id"], task=tid,
+                                    sha=_sha(change["fields"]["text"])):
+        raise Stale("stale")
+    if not change["fields"]["text"]:
+        return _note_refused("nothing")
+    key = _put_note(w, card, tid, change, origin)
+    return {"status": "staged", "task_id": tid, "key": key, "say": [note_words(w, card, tid)]}
 
 
 def _file_num(cfg: dict, key: str, default, kind):

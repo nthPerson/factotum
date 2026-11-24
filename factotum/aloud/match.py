@@ -427,6 +427,7 @@ class Ask:
     words: str = ""
     loose: bool = False
     said: str | None = None
+    target: str | None = None    # a finding row's (stage 4): "asked" (the lookup's task) or "focus" (the focus now)
 
 
 ASSIST_LEAD = ("actually",)          # taken off the front by match_in only ("actually, keep it"); LEAD above is unchanged
@@ -438,6 +439,10 @@ WALKS = {"next": "next", "skip": "next", "keep": "next", "back": "back", "keep g
 # The Card rows (design §5.5, stage 3): "accept", "discard", whole, on the card JUST SAID (`MatchState.card`) and no other;
 # with no card just said they are no row (the turn says `assist.SAID["no_card"]`). Never loose: a card is the model's words.
 CARDS = {"accept": "accept", "discard": "discard"}
+# stage 4 (Planner's call 17): a finding added to a task as a note. "the task" is the LOOKUP's task (the one in focus when he
+# asked), "this one" the focus now (W9); tried with the Card rows, only while a finding was said (`MatchState.finding`).
+FINDING_ROWS = {"add that to the task": "asked", "add it to the task": "asked", "add that to this one": "focus",
+                "add it to this one": "focus"}
 # The Capture rows (design §5.5, stage 3), tried LAST: a fixed lead and the whole rest as the owner's own dictation, longest
 # lead first (`capture.LEADS`, the same four; a test holds the two equal). Never loose (an ear's extra word in front of a
 # dictation is no command), and the rest is never a slot: what he said after the lead is the task, read by `capture.parse`.
@@ -682,7 +687,12 @@ def _walk_ask(t: str) -> Ask | None:
 
 
 def _card_ask(t: str, st) -> Ask | None:
-    """A Card row (CARDS): the whole utterance, only while a card was just said (`MatchState.card`); else no row."""
+    """A Card row (CARDS): the whole utterance, only while a card was just said (`MatchState.card`); else no row. A finding
+    row (FINDING_ROWS, stage 4): the whole utterance, only while there is a finding it can mean (`MatchState.finding`, Assist
+    mode only), `Ask("card", "note", target=...)`; else no row."""
+    target = FINDING_ROWS.get(t)
+    if target is not None:
+        return Ask("card", "note", words=t, target=target) if getattr(st, "finding", None) else None
     what = CARDS.get(t)
     return Ask("card", what, words=t) if what is not None and getattr(st, "card", None) else None
 

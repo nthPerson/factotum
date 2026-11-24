@@ -185,6 +185,17 @@ def _bodies(client, c, sid):
                         (sid, now_iso(), outside._sha("row-token"))).lastrowid
         c.commit()
         return ("POST", f"/api/lookups/{lid}/confirm", {"token": "row-token", "question": "winter school deadline"}, (200,))
+
+    def finding_note():
+        # stage 4 (Task 4): a finding added to a task as a note by a tap
+        from factotum import cards
+        begin_write(c)
+        cid = cards.make(c, "finding", title="winter school deadline", body={"question": "winter school deadline", "answered": True,
+                         "dropped": 0, "findings": [{"claim": "Applications close in March.", "host": "example.org", "path": "/",
+                                                     "date": None, "confidence": "high", "disagree": False, "basis": "fetched"}]},
+                         made_by="reader", cfg=client.app.state.cfg, task_id=2)
+        c.commit()
+        return ("POST", f"/api/cards/{cid}/note", {"rev": 1, "target": "asked"}, (200,))
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
                                                                                 "fields": {"name": "Send it"}, "label": "Rename"}}]}, (200,)),
@@ -209,6 +220,7 @@ def _bodies(client, c, sid):
         ("POST", "/api/cards/{card_id}/discard"): lambda: ("POST", f"/api/cards/{a_card()}/discard", {"rev": 1}, (200,)),
         ("POST", "/api/cards/{card_id}/undo"): card_undo,
         ("POST", "/api/lookups/{lookup_id}/confirm"): lookup_confirm,
+        ("POST", "/api/cards/{card_id}/note"): finding_note,
     }
 
 

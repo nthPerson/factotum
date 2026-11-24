@@ -519,6 +519,9 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     # every prompts/*.md).
     from factotum import outside
     texts += list(outside.SAID.values())
+    # His own sources (stage 4, Task 4): every fixed sentence of `sources` (the three of Task 1 beyond its table among them).
+    from factotum import sources
+    texts += list(sources.WORDS.values())
     # Review aloud's say route, listening off, and what speech says is missing (fix pass 2026-11-21, C8).
     from factotum import api
     texts += [v for k, v in vars(api).items() if k.startswith("SAY_") and isinstance(v, str)] + [session.LISTEN_OFF, session.OFF]
