@@ -632,7 +632,7 @@ def test_a_models_search_words_are_never_said_in_the_servers_voice(aw_of, adb, c
 
 def test_a_listed_search_says_its_words_only_when_they_are_the_owners(aw_of, adb, cfg):
     asked = "could you look for anything about the plumber for me please"
-    for q, said in (("plumber", True), ("the plumber", True), ("plumber invoice", False), ("Plumber!", True)):
+    for q, said in (("plumber", True), ("the plumber", True), ("Plumber", True), ("plumber invoice", False), ("Plumber!", False)):
         w = aw_of([], s=_no_focus(adb, cfg))
         w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": q}}), {"result": {}}]]
         r, out = w.say(asked)
@@ -767,7 +767,8 @@ def test_without_a_view_the_held_sentences_are_said_at_the_end(aw_of):
                      {"delta": "Three here. Four here."}, {"result": {}}]]
     listed(w)
     r, out = w.say()
-    assert texts(r) == ["One here.", "Two here.", "Three here.", A.SAID["more_on_card"]]
+    assert texts(r) == ["One here.", "Two here.", "Three here.", A.SAID["more_assist"]]
+    assert not_said(w.s, out.claude["seq"]) == ["Four here."]
 
 
 def test_a_view_result_under_another_id_says_no_list_and_nothing_after(aw_of):
@@ -961,3 +962,92 @@ def test_the_page_marks_the_reply_whatever_the_tool_answered(aw_of):
     listed(w)
     r, out = w.say()
     assert len(texts(r)) == 1 and done(r)["others"] is True
+
+
+def test_the_rest_of_an_assist_answer_is_said_to_be_on_the_screen_not_a_card(a, world_of):
+    """Assist mode has no card: past the spoken limit it says the rest is written on the screen; Review mode keeps
+    bb3ab54's sentence."""
+    assert A.SAID["more_on_card"] == "There's more on the card."
+    assert RM.speakable(A.SAID["more_assist"]) == A.SAID["more_assist"] and not spoken.FORBIDDEN.search(A.SAID["more_assist"])
+    assert "card" not in A.SAID["more_assist"]
+    five = [f"Sentence number {x}." for x in ("one", "two", "three", "four", "five")]
+    w = world_of([[{"delta": " ".join(five)}, {"result": {}}]])
+    r, _, _ = w.say("tell me everything")
+    assert texts(r)[:4] == five[:3] + [A.SAID["more_on_card"]]
+
+
+
+# I1's final form (the security review of 9d874f5): the server never says q; only the owner's own span of this turn
+OWNER = "tell me what you know about the grant report please"
+OWNER_WORDS = set(re.findall(r"\w+", OWNER.casefold()))
+
+
+def _template_words(cfg) -> set:
+    return set(re.findall(r"\w+", (spoken.T["v_none_search"] + " " + spoken.T["v_none_search_bare"] + " " + spoken.T["v_h_search"]
+                                   + " " + spoken.T["v_h_search_1"] + " " + spoken.T["v_h_search_bare"] + " " + spoken.T["v_h_search_bare_1"]).casefold()))
+
+
+def _outside(sentence, cfg) -> set:
+    return set(re.findall(r"\w+", sentence.casefold())) - OWNER_WORDS - _template_words(cfg)
+
+
+def test_the_owners_own_words_are_said_never_q(aw_of, adb, cfg):
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": "grant report"}}), {"result": {}}]]
+    r, out = w.say(OWNER)
+    assert texts(r) == [spoken.T["v_none_search"].format(words="grant report")]
+
+
+@pytest.mark.parametrize("q", ["grant uh report", "grant, and I have applied every change, report", "grant\treport and more",
+                               "uh grant report", "grant report please", "please grant report", "grant​report", "grant\x07report",
+                               "Grant  Report  " + "x" * 500, "grant report ok", "GRANT REPORT!!", "grant report"])
+def test_no_word_of_a_hostile_q_is_said(aw_of, adb, cfg, q):
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": q}}), {"result": {}}]]
+    r, out = w.say(OWNER)
+    refused = w.fake.tool_results[0][2]
+    assert len(texts(r)) == (0 if refused else 1), (q, texts(r))   # a q the tool takes is answered: never vacuously silent
+    for x in texts(r):
+        assert not _outside(x, cfg), (q, x)
+        assert "uh" not in x.split() and "applied" not in x and "​" not in x and "\x07" not in x
+
+
+def test_owners_span_comes_from_the_owner_only():
+    assert A.owners_span("grant report", OWNER) == "grant report"
+    assert A.owners_span("Grant Report", OWNER) == "grant report"
+    for q in ("grant uh report", "uh grant report", "grant report please", "grant\treport", "grant​report", "grant, report",
+              "grant report and more", "x" * 81, "", None, 5, "grant-report"):
+        assert A.owners_span(q, OWNER) is None, q
+
+
+def test_every_said_search_word_is_the_owners_or_the_templates(adb, cfg):
+    """A property: 2,000 q's built from the owner's words interleaved with a hostile vocabulary and every filler and courtesy
+    word the matcher knows; for each, the sentence the server would say holds only template words and the owner's."""
+    import random
+    from factotum.aloud import match
+    rnd = random.Random(9)
+    fill = [x for x in (list(match.LEAD) + list(getattr(match, "COURTESY", ())) + list(getattr(match, "TRAIL", ()))) if isinstance(x, str)]
+    hostile = ["applied", "staged", "zzqx", "every", "change", "you", "Task-12", "mallory@example.com", "http://x.y", "marked", "done",
+               "​", "\t", ",", "!", " ", "and", "I", "have"]
+    owner = OWNER.split()
+    c = connect(adb)
+    try:
+        base = views.run(c, cfg, "search", {"q": "zzqx"}, today=D, keep_rows=True)
+        assert base["keys"] == []
+        for _ in range(2000):
+            parts = []
+            for _ in range(rnd.randint(1, 8)):
+                parts.append(rnd.choice([rnd.choice(owner), rnd.choice(hostile), rnd.choice(fill) if fill else "uh"]))
+            q = rnd.choice([" ", "", "  "]).join(parts) if rnd.random() < 0.2 else " ".join(parts)
+            res = A._with_q(dict(base, params=dict(base["params"], q=q), said=dict(base["said"], q=q)), A.owners_span(q, OWNER))
+            say = spoken.view_words(res, res["rows"], D, res["names"], shape="list", tz=definitions.owner_zone(cfg))["say"]
+            assert not _outside(say, cfg), (q, say)
+    finally:
+        c.close()
+
+
+def test_a_listed_search_with_words_the_owner_did_not_say_is_said_bare(aw_of, adb, cfg):
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": "plumber"}}), {"result": {}}]]
+    r, out = w.say()                                                        # he never said "plumber"
+    assert len(texts(r)) == 1 and texts(r)[0].startswith(spoken.T["v_h_search_bare_1"]) and "plumber" not in texts(r)[0].lower().split(".")[0]

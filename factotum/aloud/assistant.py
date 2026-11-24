@@ -33,7 +33,7 @@ ASSIST MODE: the turn's front is the focus KEY of the token the line was said un
 item question); the message carries `focus`, `list` and `walk` instead of `item` and `state`, and the ids it hands the
 model are recorded as seen (`focus.seen`, how `message`) in a short write of their own before the line is written; the
 moment `assistant_view` answers `listed` (or `none`) the SERVER says the view's first page (or its "Nothing …"
-sentence), tagged with the walk's token, never with a search word the owner did not say himself (`owners_words`); once a
+sentence), tagged with the walk's token, never with a search word but the owner's own span of this turn (`owners_span`); once a
 view was made in the turn (its result, or `claude_viewed` on the session row) nothing more of the model's is said; the
 model's first sentence is said at once and the rest are held to the turn's end, so a turn with a view says at most one,
 written before it; a model sentence that names a task of the turn's refs (`names_task`) is dropped; after
@@ -61,7 +61,7 @@ from .. import config as C, chat, dates, definitions, prompts, review_mcp, revie
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
-from ..mcp_server import ASSISTANT_TOOLS, REF_RE, VIEW_NAME_MAX, VIEW_REFS
+from ..mcp_server import ASSISTANT_TOOLS, REF_RE, VIEW_NAME_MAX, VIEW_REFS, VIEW_WORD_MAX
 from . import clips as clipmod, convo, focus as focusmod, match as matchmod, session, turns
 
 KIND, LOG_KIND = "aloud_turn", "aloud-turn"
@@ -81,6 +81,7 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         # Assist mode's twins (design §5.6): the same why without Review's options; the ladder then says what can be said here
         "no_claude_assist": "I can't reach Claude right now.",
         "spent_assist": "I've used what I may spend on answers this session.",
+        "more_assist": "The rest is written on the screen, not said.",      # Assist mode has no card: the strip shows the rest
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing new was staged.",
@@ -373,22 +374,41 @@ def _q_of(view: dict) -> str | None:
     return None
 
 
-def owners_words(q, words) -> bool:
-    """I1 (fix round 1): a model's search words may be said by the server only when the OWNER said them this turn: after
-    `match.normalise` on both, every word of `q` in `words`, whole words, in order, one after another. No words: False."""
-    wq = matchmod.normalise(q).split() if isinstance(q, str) else []
-    ww = matchmod.normalise(words).split() if isinstance(words, str) else []
+def owners_span(q, words) -> str | None:
+    """I1 (fix round 1, and the security review of 9d874f5): the search words the SERVER may say for a model's view, taken
+    from the OWNER's utterance of this turn and never from `q`: the run of his own words (`match.normalise(words)`, split)
+    equal to `q`'s words, joined by one space; None when there is none. `q` must be a string of at most VIEW_WORD_MAX
+    characters that `match.normalise` leaves whole: trimmed, case folded and its white space joined, it must equal its own
+    normalised form exactly (a filler, a courtesy word, punctuation, a tab, a zero-width or control character dropped or
+    changed: no match), so the check and what is said can never be two different strings. Nothing derived from `q` is
+    returned."""
+    if not isinstance(q, str) or not isinstance(words, str) or not q.strip() or len(q) > VIEW_WORD_MAX:
+        return None
+    nq = matchmod.normalise(q)
+    if not nq or " ".join(q.casefold().split()) != nq:
+        return None
+    wq, ww = nq.split(), matchmod.normalise(words).split()
     n = len(wq)
-    return n > 0 and any(ww[i:i + n] == wq for i in range(len(ww) - n + 1))
+    for i in range(len(ww) - n + 1):
+        if ww[i:i + n] == wq:
+            return " ".join(ww[i:i + n])                       # the owner's side of the match, not q
+    return None
 
 
-def _without_q(view: dict) -> dict:
-    """A view's answer without its search words, so `spoken` says the bare search sentence ("Nothing open matches your
-    search.", "Two match your search."). Nothing else of it changes."""
+def owners_words(q, words) -> bool:
+    """Whether a model's search words are the owner's own (`owners_span`)."""
+    return owners_span(q, words) is not None
+
+
+def _with_q(view: dict, span: str | None) -> dict:
+    """A view's answer whose search words are `span` (the owner's own, `owners_span`), or none at all, so `spoken` says
+    "I searched for {span}. …" or the bare search sentence ("Nothing open matches your search."). Nothing else changes."""
     out = dict(view)
     for k in ("params", "said"):
         if isinstance(out.get(k), dict) and "q" in out[k]:
             out[k] = {x: v for x, v in out[k].items() if x != "q"}
+            if span:
+                out[k]["q"] = span
     return out
 
 
@@ -1494,8 +1514,8 @@ class Assistant:
                 if row is None or row["kind"] != "list" or row["ended_at"]:
                     return
                 snap = walk.snapshot(conn, cfg, t.today, wid)
-                if isinstance(snap.get("view"), dict) and not owners_words(_q_of(snap["view"]), t.words):
-                    snap = dict(snap, view=_without_q(snap["view"]))     # I1: the model's search words are never said
+                if isinstance(snap.get("view"), dict) and _q_of(snap["view"]) is not None:   # I1: never the model's q, only his own words
+                    snap = dict(snap, view=_with_q(snap["view"], owners_span(_q_of(snap["view"]), t.words)))
                 page = views.say_page(conn, cfg, snap, start=0, today=t.today)
                 text, others = page["say"], bool(page["from_others"])
                 tag = {"list": {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": focusmod.token(row)}}
@@ -1514,8 +1534,8 @@ class Assistant:
                     res["said"]["loose"] = rv.said["loose"]
                 if res["keys"]:
                     return                                       # something came since the tool found nothing: no list was made
-                if not owners_words(_q_of(res), t.words):
-                    res = _without_q(res)                        # I1: the bare search sentence, no word the model chose
+                if _q_of(res) is not None:                       # I1: never the model's q, only his own words
+                    res = _with_q(res, owners_span(_q_of(res), t.words))
                 vw = spoken.view_words(res, res["rows"], t.today, res["names"], shape=views.VIEWS[name]["shape"],
                                        tz=definitions.owner_zone(cfg))
                 text, others = vw["say"], bool(vw["from_others"])
@@ -1756,8 +1776,9 @@ class Assistant:
         if outcome == "passed":
             return [], None, False                               # a turn that never ran says nothing
         out: list[str] = []
+        end_mode = mode_of(conn, t.sid)
         if t.more:
-            out.append(SAID["more_on_card"])
+            out.append(SAID["more_on_card"] if end_mode != "assist" else SAID["more_assist"])
         rb = self._read_back(t, rows)
         if rb:
             out.append(rb)
@@ -1775,7 +1796,7 @@ class Assistant:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
-        if mode_of(conn, t.sid) == "assist":                    # I3: the session's mode at the END (a view or a focus may
+        if end_mode == "assist":                                # I3: the session's mode at the END (a view or a focus may
             return self._assist_end(t, cfg, conn, out, outcome)  # have taken a Review session to Assist): no item question
         if outcome != "ok":
             out.append(SAID[outcome])
