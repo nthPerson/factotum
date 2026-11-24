@@ -45,6 +45,14 @@ class World:
         self.log = tmp / "claude.log"
         self.bin = tmp / "bin"
         self.bin.mkdir()
+        self.bin.chmod(0o755)
+        installed = self.home / ".local" / "bin"
+        installed.mkdir(parents=True)
+        for d in (self.home, self.home / ".local", installed):
+            d.chmod(0o755)
+        self.wrapper = installed / "factotum-handoff"            # installed as the notes say: his alone, nobody else writes it
+        shutil.copyfile(WRAPPER, self.wrapper)
+        self.wrapper.chmod(0o755)
         claude = self.bin / "claude"
         claude.write_text(f'#!/bin/sh\nexec {PY} -I {FAKE} --fake-scripts {self.scripts} "$@"\n')
         claude.chmod(0o755)
@@ -84,12 +92,18 @@ class World:
             "solo": {"path": str(self.solo), "remote": "solo-origin.git", "remote_url": str(self.tmp / "solo-origin.git"),
                      "where": ["main"], "most": "edits"},
         }
-        c = {"claude": str(self.claude), "detach": "setsid", "hour_s": 1, "grace_s": [1, 1], "max_hours": 10,
-             "max_running": 8, "folders": folders}
+        c = {"claude": str(self.claude), "detach": "setsid", "test_route": True, "hour_s": 1, "grace_s": [1, 1],
+             "max_hours": 10, "max_running": 8, "folders": folders}
         c.update(over)
+        self.write_config(c)
+
+    def write_config(self, c, text=None):
         p = self.home / ".config" / "factotum-handoff"
         p.mkdir(parents=True, exist_ok=True)
-        (p / "config.json").write_text(json.dumps(c))
+        p.chmod(0o700)
+        f = p / "config.json"
+        f.write_text(text if text is not None else json.dumps(c))
+        f.chmod(0o600)
 
     def script(self, s: dict, sid: str = "default"):
         s = dict(s)
@@ -97,14 +111,14 @@ class World:
         (self.scripts / f"{sid}.json").write_text(json.dumps(s))
 
     def env(self, ssh=None, **extra):
-        e = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "LANG": "C.UTF-8"}
+        e = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "LANG": "C.UTF-8", "FACTOTUM_HANDOFF_TEST_ROUTE": "1"}
         if ssh is not None:
             e["SSH_ORIGINAL_COMMAND"] = ssh
         e.update(extra)
         return e
 
     def run(self, *args, ssh=None, stdin: bytes = b"", timeout=30, **extra):
-        r = subprocess.run([PY, "-I", str(WRAPPER), *args], input=stdin, capture_output=True, env=self.env(ssh, **extra),
+        r = subprocess.run([PY, "-I", str(self.wrapper), *args], input=stdin, capture_output=True, env=self.env(ssh, **extra),
                            timeout=timeout)
         return r
 
@@ -279,8 +293,9 @@ def test_the_wrappers_file_missing_unreadable_or_malformed_is_refused(w):
              json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x"}}}),
              json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "-uhack"}}}),
              json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "ext::sh -c id"}}})]
-    for name in ("GIT_DIR", "GIT_CONFIG_GLOBAL", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "GH_TOKEN", "MY_SECRET", "NPM_TOKEN",
-                 "AWS_ACCESS_KEY_ID", "DEPLOY_KEY"):
+    for name in ("GIT_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "SSH_AUTH_SOCK", "SSH_ASKPASS", "ANTHROPIC_API_KEY",
+                 "GH_TOKEN", "MY_SECRET", "NPM_TOKEN", "AWS_ACCESS_KEY_ID", "DEPLOY_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH",
+                 "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PYTHONSTARTUP", "NODE_OPTIONS", "BASH_ENV", "ENV"):
         cases.append(json.dumps({**json.loads(good), "env": {name: "x"}}))
     for text in cases:
         cfgp.write_text(text)
@@ -408,7 +423,7 @@ def test_branch_and_main_follow_the_file(w):
     assert sh("git", "branch", "--show-current", cwd=w.repo) == "factotum/h8"
     assert w.run_of(sid)["cwd"] == str(w.repo)
     r, _ = w.start(9, where="branch")
-    assert refused(r) == "busy"
+    assert refused(r) == "wrong_branch"                      # the checkout is on factotum/h8 now: no base for a branch run
     r, _ = w.start(19, folder="plain", where="branch", may="plan")
     assert refused(r) == "limits"
     w.ended(8)
@@ -422,10 +437,12 @@ def test_branch_and_main_follow_the_file(w):
     os.unlink(w.repo / "untracked")
     r, _ = w.start(10, where="main")
     assert refused(r) == "limits"
-    r, sid = w.start(11, folder="solo", where="main", may="edits")
+    r, sid = w.start(11, folder="solo", where="main", may="edits", script={"sleep": 3})
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == {"started": True, "worktree": None, "branch": "main"}
     assert w.run_of(sid)["cwd"] == str(w.solo)
+    r, _ = w.start(13, folder="solo", where="main", may="edits")
+    assert refused(r) == "busy"                              # a second run in that checkout while one works there
     w.ended(11)
     sh("git", "switch", "-q", "-c", "other", cwd=w.solo)
     r, _ = w.start(12, folder="solo", where="main", may="edits")
@@ -683,20 +700,19 @@ def test_the_wrapper_imports_only_the_standard_library():
         assert never not in src
 
 
-def test_the_example_file_is_one_the_wrapper_accepts_and_holds_only_placeholders(tmp_path):
+def test_the_example_file_is_one_the_wrapper_accepts_and_holds_only_placeholders(w):
     ex = ROOT / "tools" / "factotum-handoff.example.json"
-    home = tmp_path / "home"
-    p = home / ".config" / "factotum-handoff"
-    p.mkdir(parents=True)
-    (p / "config.json").write_text(ex.read_text())
-    r = subprocess.run([PY, "-I", str(WRAPPER), "describe"], capture_output=True, timeout=30,
-                       env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+    text = ex.read_text()
+    # its placeholders made real for this machine (claude must be there); every other key as written
+    w.write_config(None, text.replace("/home/YOUR_USER/.local/bin/claude", str(w.claude)))
+    r = w.run("describe")
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert out["folders"]["site"]["where"] == ["worktree", "main"] and out["detach"] == "systemd"
-    text = ex.read_text()
+    assert out["warnings"] == []
     import re
     assert "example-org/" in text and set(re.findall(r"/home/([^/\"]+)", text)) == {"YOUR_USER"}
+    assert '"test_route"' not in text                                  # the suite's route is never in the owner's file
 
 
 def plant(w, repo: Path) -> Path:
@@ -735,13 +751,28 @@ def test_the_wrappers_own_git_runs_no_program_the_repository_names(w):
 def test_a_repository_naming_a_program_the_overrides_cannot_reach_is_refused(w):
     for key, value in (("filter.x.smudge", "touch /tmp/never"), ("diff.x.textconv", "cat"), ("merge.x.driver", "true"),
                        ("include.path", "/dev/null"), ("includeIf.onbranch:worktree-*.path", "/dev/null"),
-                       ("core.worktree", "/tmp"), ("url./tmp/.insteadOf", "x"), ("core.bare", "true")):
+                       ("core.worktree", "/tmp"), ("url./tmp/.insteadOf", "x"), ("core.bare", "true"),
+                       ("uploadpack.packObjectsHook", "touch /tmp/never"), ("protocol.allow", "always"),
+                       ("remote.origin.uploadpack", "touch /tmp/never"), ("core.gitProxy", "touch /tmp/never"),
+                       ("hook.post-checkout.command", "touch /tmp/never"), ("diff.external", "touch /tmp/never")):
         sh("git", "config", key, value, cwd=w.repo)
         assert w.ok("check", "app")["why"] == "git_config", key
         r, _ = w.start(7)
         assert refused(r) == "git_config", key
         sh("git", "config", "--unset", key, cwd=w.repo)
     assert w.ok("check", "app")["ok"] is True and w.runs() == []
+    # the worktree scope is read too
+    sh("git", "config", "extensions.worktreeConfig", "true", cwd=w.repo)
+    sh("git", "config", "--worktree", "filter.x.smudge", "touch /tmp/never", cwd=w.repo)
+    assert w.ok("check", "app")["why"] == "git_config"
+    sh("git", "config", "--worktree", "--unset", "filter.x.smudge", cwd=w.repo)
+    # a config git cannot list counts as dangerous
+    real = shutil.which("git", path="/usr/bin:/bin")
+    stub = w.bin / "listless-git"
+    stub.write_text(f'#!/bin/sh\ncase "$*" in *"config --list"*) exit 1 ;; esac\nexec {real} "$@"\n')
+    stub.chmod(0o755)
+    w.config(git=str(stub))
+    assert w.ok("check", "app")["why"] == "git_config"
 
 
 def test_every_git_the_wrapper_runs_goes_through_its_one_helper():
@@ -763,7 +794,7 @@ def test_every_git_the_wrapper_runs_goes_through_its_one_helper():
     assert '"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"' in src
     assert '"origin"' not in src.split("def ls_remote", 1)[1].split("\ndef ", 1)[0]
     status = src.split("def do_status", 1)[1].split("\ndef ", 1)[0]
-    assert "git" not in status.replace("default_moved", "")
+    assert "git(" not in status and "git_cmd" not in status and "run_bounded" not in status
 
 
 def test_a_submodules_own_config_is_never_reached(w):
@@ -814,3 +845,252 @@ def test_a_key_planted_after_the_first_check_refuses_the_write(w):
     r, _ = w.start(7)
     assert refused(r) == "git_config"
     assert not (w.repo / ".claude" / "worktrees" / "factotum-h7").exists() and w.runs() == [] and not (w.state / "7").exists()
+
+
+# --- fix round 1 (the attack review) ------------------------------------------------------------------------------------
+
+def test_a_file_a_folder_or_a_program_others_can_write_is_refused(w):
+    cfgp = w.home / ".config" / "factotum-handoff" / "config.json"
+    assert w.ok("describe")
+    for mode in (0o644, 0o640, 0o660, 0o604, 0o666):
+        cfgp.chmod(mode)
+        assert refused(w.run("describe")) == "config", oct(mode)
+    cfgp.chmod(0o600)
+    for mode in (0o770, 0o757, 0o777):
+        cfgp.parent.chmod(mode)
+        assert refused(w.run("describe")) == "config", oct(mode)
+    cfgp.parent.chmod(0o755)
+    assert w.ok("describe")
+    cfgp.parent.chmod(0o700)
+    for target, mode in ((w.wrapper, 0o775), (w.wrapper, 0o757), (w.wrapper.parent, 0o777), (w.claude, 0o775),
+                         (w.bin, 0o777)):
+        old = stat.S_IMODE(target.stat().st_mode)
+        target.chmod(mode)
+        assert refused(w.run("describe")) == "config", (target, oct(mode))
+        assert refused(w.run(ssh="status 7")) == "config"
+        target.chmod(old)
+    # claude named through a link into a folder others can write
+    loose = w.tmp / "loose"
+    loose.mkdir()
+    shutil.copyfile(w.claude, loose / "claude")
+    (loose / "claude").chmod(0o755)
+    loose.chmod(0o777)
+    (w.bin / "claude-link").symlink_to(loose / "claude")
+    w.config(claude=str(w.bin / "claude-link"))
+    assert refused(w.run("describe")) == "config"
+    w.config(claude=str(w.tmp / "no-such-claude"))
+    assert refused(w.run("describe")) == "config"
+    w.config(git=str(w.tmp / "no-such-git"))
+    assert refused(w.run("describe")) == "config"
+    # a config file that is a link
+    w.config()
+    real = w.tmp / "real-config.json"
+    real.write_text(cfgp.read_text())
+    real.chmod(0o600)
+    cfgp.unlink()
+    cfgp.symlink_to(real)
+    assert refused(w.run("describe")) == "config"
+    cfgp.unlink()
+    w.config()
+    # a state folder others can read or write: refused, and left as it was, never tightened
+    pre = w.tmp / "shared-state"
+    pre.mkdir()
+    for mode in (0o777, 0o750, 0o705):
+        pre.chmod(mode)
+        w.config(state_dir=str(pre))
+        r, _ = w.start(7)
+        assert refused(r) == "config"
+        assert stat.S_IMODE(pre.stat().st_mode) == mode and list(pre.iterdir()) == []
+    pre.chmod(0o700)
+    r, _ = w.start(7)
+    assert r.returncode == 0, r.stderr
+    w.state = pre
+    w.ended(7)
+    assert w.runs() and len(w.runs()) == 1
+
+
+def test_every_run_starts_from_the_local_default_branch(w):
+    """A branch run leaves the checkout on factotum/h<N>: no later run may start from it (the review's POISON case)."""
+    r, _ = w.start(8, where="branch", script={"append": {"file": "POISON", "line": "x", "commit": "poison"}})
+    assert r.returncode == 0, r.stderr
+    w.ended(8)
+    assert sh("git", "branch", "--show-current", cwd=w.repo) == "factotum/h8"
+    r, _ = w.start(9)
+    assert r.returncode == 0, r.stderr
+    wt = Path(json.loads(r.stdout)["worktree"])
+    log = sh("git", "log", "--format=%s", cwd=wt).splitlines()
+    assert not (wt / "POISON").exists() and "poison" not in log and "unpushed" in log
+    w.ended(9)
+    r, _ = w.start(10, where="branch")
+    assert refused(r) == "wrong_branch"
+    sh("git", "switch", "-q", "main", cwd=w.repo)
+    r, _ = w.start(10, where="branch", script={"sleep": 0.1})
+    assert r.returncode == 0, r.stderr
+    assert not (w.repo / "POISON").exists() and "poison" not in sh("git", "log", "--format=%s", "factotum/h10", cwd=w.repo)
+    w.ended(10)
+    # the owner left his checkout on a feature branch: worktree runs still start from main, branch runs wait
+    sh("git", "switch", "-q", "-c", "feature", "main", cwd=w.repo)
+    (w.repo / "FEATURE").write_text("f\n")
+    sh("git", "add", "FEATURE", cwd=w.repo)
+    sh("git", "commit", "-q", "-m", "feature", cwd=w.repo)
+    r, _ = w.start(11)
+    assert r.returncode == 0, r.stderr
+    assert not (Path(json.loads(r.stdout)["worktree"]) / "FEATURE").exists()
+    w.ended(11)
+    r, _ = w.start(12, where="branch")
+    assert refused(r) == "wrong_branch"
+    # no default branch at all: nothing to start from
+    w.config(folders={"app": {"path": str(w.repo), "remote": "origin.git", "remote_url": str(w.origin), "most": "act",
+                              "default_branch": "trunk"}})
+    r, _ = w.start(13)
+    assert refused(r) == "no_default_branch"
+
+
+def test_a_session_that_outlives_its_supervisor_still_counts(w):
+    r, sid = w.start(7, script={"sleep": 30}, hours="1")
+    assert r.returncode == 0, r.stderr
+    run = w.run_of(sid)
+    sup = json.loads((w.state / "7" / "sup.json").read_text())["pid"]
+    os.kill(sup, signal.SIGKILL)
+    assert gone(sup)
+    time.sleep(2.5)                                           # past the 1 s limit and both graces: nobody ran the ladder
+    s = w.status(7)
+    assert s["state"] == "running" and s["alive"] is True and s["supervisor"] == "gone" and s["ended_by"] is None
+    w.config(max_running=1)
+    r2, _ = w.start(9)
+    assert refused(r2) == "busy"                              # its slot is still taken
+    assert w.ok("stop", "7") == {"stopping": True, "supervisor": "gone"}
+    assert gone(run["pid"])
+    s = w.ended(7)
+    assert s["alive"] is False and s["ended_by"] == "gone"
+    r2, _ = w.start(9, script={"sleep": 0.1})
+    assert r2.returncode == 0, r2.stderr
+    w.ended(9)
+
+
+def test_a_forged_exit_is_not_believed_while_the_session_lives(w):
+    r, sid = w.start(7, script={"sleep": 3})
+    assert r.returncode == 0
+    w.run_of(sid)
+    (w.state / "7" / "exit.json").write_text(json.dumps({"ended_by": "done", "exit_code": 0, "default_moved": False}))
+    s = w.status(7)
+    assert s["state"] == "running" and s["alive"] is True
+    assert w.ended(7)["ended_by"] == "done"
+
+
+def test_the_systemd_route_bounds_the_unit_and_setsid_is_the_suites_only(w):
+    sysbin = w.tmp / "sysbin"
+    sysbin.mkdir()
+    sysbin.chmod(0o755)
+    record = w.tmp / "systemd-run.args"
+    fake = sysbin / "systemd-run"
+    fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\n'
+                    'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\n'
+                    '/usr/bin/setsid "$@" </dev/null >/dev/null 2>&1 &\nexit 0\n')
+    fake.chmod(0o755)
+    w.config(detach="systemd", systemd_run=str(fake), test_route=False)
+    r, _ = w.start(7, hours="2", script={"sleep": 0.2})
+    assert r.returncode == 0, r.stderr
+    args = record.read_text().splitlines()
+    i = args.index("--")
+    assert args[:i] == ["--user", "--collect", "--quiet", "--unit", "factotum-handoff-h7", "-p", "RuntimeMaxSec=129",
+                        "-p", "KillMode=control-group"]                # 2 h of 1 s, graces 1 + 1, the kill 5, two reads 60, 60
+    assert args[i + 2:] == ["-I", str(w.wrapper), "supervise", "7"]
+    w.ended(7)
+    # the setsid route: only with the file's test_route AND the suite's variable
+    w.config(test_route=False)
+    r, _ = w.start(8)
+    assert refused(r) == "detach"
+    w.config()
+    r, _ = w.start(8, FACTOTUM_HANDOFF_TEST_ROUTE="0")
+    assert refused(r) == "detach"
+    w.config(detach="systemd", systemd_run=str(w.tmp / "no-systemd-run"))
+    assert refused(w.run("describe")) == "config"
+    assert not (w.state / "8").exists() and len(w.runs()) == 1
+
+
+def test_check_wants_the_pinned_url_exactly(w):
+    sh("git", "remote", "set-url", "origin", str(w.origin) + "-decoy", cwd=w.repo)
+    assert w.ok("check", "app")["why"] == "remote"
+    sh("git", "remote", "set-url", "origin", "/somewhere/evil-origin.git", cwd=w.repo)
+    assert w.ok("check", "app")["why"] == "remote"
+    r, _ = w.start(7)
+    assert refused(r) == "remote"
+
+
+def test_a_long_final_message_keeps_its_cost(w):
+    r, _ = w.start(7, script={"text": "B" * 5_000_000})
+    assert r.returncode == 0
+    s = w.ended(7, timeout=40)
+    assert s["result"]["total_cost_usd"] == 0.0123 and len(s["result"]["text"]) == 4000 and s["result"]["text_cut"] is False
+    r, _ = w.start(8, script={"text": "C" * 9_000_000})
+    assert r.returncode == 0
+    s = w.ended(8, timeout=60)
+    res = s["result"]
+    assert res["total_cost_usd"] == 0.0123 and res["num_turns"] == 3 and res["text_cut"] is True and res["text"] == ""
+    assert len(w.run("status", "8").stdout) < 65536
+
+
+def test_what_a_session_leaves_in_its_group_is_ended_with_it(w):
+    pidfile = w.tmp / "child7.pid"
+    r, sid = w.start(7, script={"child": str(pidfile)})
+    assert r.returncode == 0
+    s = w.ended(7)
+    assert s["ended_by"] == "done" and w.exit_json(7)["signals"] == ["TERM", "KILL"]
+    assert gone(int(pidfile.read_text()))
+
+
+def test_the_supervisor_has_a_session_of_its_own_and_every_file_is_private(w):
+    r, sid = w.start(7, script={"sleep": 2})
+    assert r.returncode == 0
+    w.run_of(sid)
+    sup = json.loads((w.state / "7" / "sup.json").read_text())["pid"]
+    assert os.getsid(sup) == sup and os.getsid(sup) != os.getsid(0)
+    w.ended(7)
+    loose = []
+    for root, dirs, files in os.walk(w.state):
+        for n in dirs + files:
+            m = stat.S_IMODE(os.lstat(os.path.join(root, n)).st_mode)
+            if m & 0o077:
+                loose.append((n, oct(m)))
+    assert loose == [] and not stat.S_IMODE(w.state.stat().st_mode) & 0o077
+    assert {"events.jsonl", "stderr.log", "exit.json", "run.json", "sup.json", "prompt", "job.json"} <= set(os.listdir(w.state / "7"))
+
+
+def test_the_state_lock_lets_one_start_through_at_a_time(w):
+    real = shutil.which("git", path="/usr/bin:/bin")
+    slow = w.bin / "slow-git"
+    slow.write_text(f'#!/bin/sh\ncase "$*" in *"worktree add"*) sleep 1 ;; esac\nexec {real} "$@"\n')
+    slow.chmod(0o755)
+    w.config(git=str(slow), max_running=1)
+    for hid in (7, 8):
+        w.script({"sleep": 4}, f"00000000-0000-4000-8000-00000000000{hid}")
+    procs = [subprocess.Popen([PY, "-I", str(w.wrapper), "start", str(hid), "app", "worktree", "act", "0.50", "10",
+                               f"00000000-0000-4000-8000-00000000000{hid}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=w.env()) for hid in (7, 8)]
+    for p in procs:                                           # both prompts in at once, so the two starts overlap
+        p.stdin.write(b"Go.")
+        p.stdin.close()
+    outs = [(p.stdout.read(), p.stderr.read()) for p in procs]
+    for p in procs:
+        p.wait(timeout=60)
+    codes = sorted(p.returncode for p in procs)
+    assert codes == [0, 2], outs
+    assert any(b"refused: busy" in e for _, e in outs)
+
+
+def test_alive_tells_a_reused_pid_by_its_start_time(w):
+    d = w.state / "77"
+    d.mkdir(parents=True)
+    for p in (w.state, w.state.parent, d):
+        p.chmod(0o700)
+    (d / "job.json").write_text(json.dumps({"hid": "77"}))
+    other = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        (d / "sup.json").write_text(json.dumps({"pid": other.pid, "ticks": 1}))   # a live pid, another process's start time
+        s = w.status(77)
+        assert s["state"] == "ended" and s["ended_by"] == "gone" and s["supervisor"] == "gone"
+    finally:
+        other.kill()
+        other.wait()
+        (d / "sup.json").unlink()

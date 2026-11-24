@@ -26,6 +26,24 @@ What it writes: its state folder (default ~/.local/state/factotum-handoff, mode 
 worktree, <folder>/.claude/worktrees/factotum-h<hid> on the branch worktree-factotum-h<hid> (for a run on a branch, the
 branch factotum/h<hid> in the folder's own checkout). It never deletes a worktree or a branch and never pushes.
 
+What it trusts. Only files and programs nobody else can write: the wrapper and its folder, the file's folder (no group
+or other write), the file itself and the state folder (0600 / 0700, this user's), and `claude`, `git` and `systemd-run`
+(absolute, there, owned by this user or root, neither they nor their folders writable by others); anything looser is
+refused ("config"), never tightened. The file's `env` may not name a loader or interpreter variable (LD_*, PYTHON*,
+NODE_*, BASH_ENV, ENV and the like), a GIT_* or SSH_* one, or a credential.
+
+Where a run starts. Always from the folder's LOCAL DEFAULT BRANCH (`refs/heads/<default_branch>`), never HEAD: a worktree
+is added from it, a branch run is made from it and only while the checkout is on it (as a main run). A branch run leaves
+the checkout on factotum/h<hid>: the next branch or main run there is refused ("wrong_branch") until the owner is back
+on the default branch.
+
+What bounds a run. Under `detach: systemd` (the only route on a real machine) each run is a transient user unit with
+`RuntimeMaxSec` (the time limit, both graces, the kill, the two reads and a minute) and `KillMode=control-group`, so the
+unit's cgroup ends everything in it whatever becomes of the supervisor. `detach: setsid` is the test suite's route
+only: it is taken when the file says `test_route: true` AND FACTOTUM_HANDOFF_TEST_ROUTE=1 is set, which neither
+Factotum's environment nor an SSH caller carries. A session counts as running while its recorded process or anything in
+its process group lives, whatever its files say.
+
 What it cannot do. In the `act` mode a session can run any command as the owner's user. The deny rules it passes
 against a push are a first line only (a push written another way, a script or an alias steps round them); the one hard
 stop against a push to the default branch is BRANCH PROTECTION on the remote, which the owner sets. The wrapper DETECTS:
@@ -51,6 +69,7 @@ import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -88,10 +107,16 @@ GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c"
             "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false", "-c", "fetch.recurseSubmodules=false")
 CONFIG_DANGER = (r"filter\..+\.(clean|smudge|process)|diff\.external|diff\..+\.(textconv|command)|merge\..+\.driver"
                  r"|core\.(worktree|gitproxy)|include\.path|includeif\..+|url\..+\.(insteadof|pushinsteadof)"
-                 r"|remote\..+\.(uploadpack|receivepack|vcs|proxy)|uploadpack\..+|protocol\..+")
-ENV_REFUSED = r"(GIT_|SSH_|ANTHROPIC_|CLAUDE_|AWS_|GH_|GITHUB_).*|.*(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY|APIKEY).*"
+                 r"|remote\..+\.(uploadpack|receivepack|vcs|proxy)|uploadpack\..+|protocol\..+|hook\..+")
+# A new git verb in this program (a commit, a fetch, `submodule update`) wakes keys this table and GIT_SAFE do not name
+# today (core.editor, pager.*, alias.*, gpg.program, credential.<url>.helper, submodule.*.update): re-run the planted-config
+# table of the stage 5 review against it before adding one.
+ENV_REFUSED = (r"(GIT_|SSH_|ANTHROPIC_|CLAUDE_|AWS_|GH_|GITHUB_|LD_|DYLD_|PYTHON|NODE_|NPM_CONFIG_|PERL|RUBY|JAVA_TOOL).*"
+               r"|BASH_ENV|ENV|ZDOTDIR|PROMPT_COMMAND|IFS|.*(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY|APIKEY).*")
+TEST_ROUTE_ENV = "FACTOTUM_HANDOFF_TEST_ROUTE"   # with `test_route: true` in the file, the only way `detach: setsid` is taken
 TOOL_WAIT_S = 15
 TAIL_BYTES = 2 * 1024 * 1024     # how much of events.jsonl status reads from its end, for the result
+LINE_CAP = 8 * 1024 * 1024       # and, when the result line is longer than that, how much it reads to find it whole
 HEAD_BYTES = 64 * 1024           # and from its start, for the init
 POLL_S = 0.2
 KILL_WAIT_S = 5
@@ -99,8 +124,9 @@ ENV_KEEP = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "SH
             "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started")
 DEFAULTS = {"state_dir": STATE_DEFAULT, "max_running": 2, "detach": "systemd", "max_hours": 4, "hour_s": 3600,
-            "grace_s": [60, 30], "env": {}, "git": "/usr/bin/git"}
-TOP_KEYS = ("claude", "git", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env", "folders")
+            "grace_s": [60, 30], "env": {}, "git": "/usr/bin/git", "systemd_run": "/usr/bin/systemd-run", "test_route": False}
+TOP_KEYS = ("claude", "git", "systemd_run", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env",
+            "test_route", "folders")
 FOLDER_KEYS = ("path", "remote", "remote_url", "default_branch", "where", "most", "max_budget_usd", "uncapped", "max_hours", "allow",
                "model")
 BRANCH_RE = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
@@ -184,13 +210,71 @@ def _text(v, cap: int) -> str:
     return v
 
 
+def _mine(st, *, private: bool) -> bool:
+    """Owned by this user, writable by nobody else; with `private`, readable by nobody else either."""
+    return st.st_uid == os.getuid() and not stat.S_IMODE(st.st_mode) & (0o077 if private else 0o022)
+
+
+def _trusted_program(path: str) -> bool:
+    """A program this file names (claude, git, systemd-run): absolute, there, a regular file, owned by this user or root,
+    and neither it nor the folder it sits in (nor the folder its link names) writable by anyone else."""
+    if not os.path.isabs(path):
+        return False
+    try:
+        real = os.path.realpath(path)
+        checks = [(os.stat(real), True), (os.stat(os.path.dirname(real)), False), (os.stat(os.path.dirname(path)), False)]
+    except OSError:
+        return False
+    for st, is_file in checks:
+        if st.st_uid not in (0, os.getuid()) or stat.S_IMODE(st.st_mode) & 0o022:
+            return False
+        if is_file and not stat.S_ISREG(st.st_mode):
+            return False
+    return True
+
+
+def trusted_place(cfg_dir: str) -> None:
+    """The wrapper's own file and its folder, and the file's folder, are this user's and nobody else can write them
+    (whoever could would choose `claude`, `git` and the environment of every hand-off); else "config"."""
+    try:
+        own = os.stat(WRAPPER)
+        own_dir = os.stat(os.path.dirname(WRAPPER))
+        folder = os.lstat(cfg_dir)
+    except OSError:
+        refuse("config")
+    if own.st_uid not in (0, os.getuid()) or stat.S_IMODE(own.st_mode) & 0o022:
+        refuse("config")
+    if own_dir.st_uid not in (0, os.getuid()) or stat.S_IMODE(own_dir.st_mode) & 0o022:
+        refuse("config")
+    if not stat.S_ISDIR(folder.st_mode) or not _mine(folder, private=False):
+        refuse("config")
+
+
+def state_ok(sd: str) -> None:
+    """The state folder, when it is there, is a real folder of this user's that nobody else can read or write (0700);
+    a looser one is refused, never tightened."""
+    try:
+        st = os.lstat(sd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        refuse("config")
+    if not stat.S_ISDIR(st.st_mode) or not _mine(st, private=True):
+        refuse("config")
+
+
 def load_config(home: str) -> dict:
-    """The machine's file, every key checked; a missing, unreadable, malformed or unknown entry refuses ("config").
-    Keys that start with "_" are comments."""
+    """The machine's file, every key checked; a missing, unreadable, malformed or unknown entry refuses ("config"), and so
+    does a file, a folder or a program others could write (`trusted_place`, `_trusted_program`, `state_ok`). Keys that
+    start with "_" are comments."""
     path = os.path.join(home, *CONFIG_PATH)
+    trusted_place(os.path.dirname(path))
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or not _mine(st, private=True):
+                refuse("config")
             data = f.read(CONFIG_MAX + 1)
     except OSError:
         refuse("config")
@@ -210,19 +294,26 @@ def load_config(home: str) -> dict:
     cfg = {}
     cfg["claude"] = _text(c.get("claude"), 4096)
     cfg["git"] = _text(c["git"], 4096)
-    if not os.path.isabs(cfg["claude"]) or not os.path.isabs(cfg["git"]):
+    cfg["systemd_run"] = _text(c["systemd_run"], 4096)
+    if not _trusted_program(cfg["claude"]) or not _trusted_program(cfg["git"]):
         refuse("config")
+    if type(c["test_route"]) is not bool:
+        refuse("config")
+    cfg["test_route"] = c["test_route"]
     sd = _text(c["state_dir"], 4096)
     sd = os.path.join(home, sd[2:]) if sd.startswith("~/") else sd
     if not os.path.isabs(sd):
         refuse("config")
     cfg["state_dir"] = os.path.normpath(sd)
+    state_ok(cfg["state_dir"])
     if type(c["max_running"]) is not int or not 1 <= c["max_running"] <= 16:
         refuse("config")
     cfg["max_running"] = c["max_running"]
     if c["detach"] not in ("systemd", "setsid"):
         refuse("config")
     cfg["detach"] = c["detach"]
+    if cfg["detach"] == "systemd" and not _trusted_program(cfg["systemd_run"]):
+        refuse("config")
     cfg["max_hours"] = _num(c["max_hours"], 0, 99)
     cfg["hour_s"] = _num(c["hour_s"], 0, 86400)
     g = c["grace_s"]
@@ -365,7 +456,8 @@ def folder_of(cfg: dict, key: str) -> dict:
 
 
 def checkout_root(cfg, env, f: dict):
-    """The folder's real path when it is the top of a git checkout whose origin holds `remote`, else a refusal key."""
+    """The folder's real path when it is the top of a git checkout whose origin is exactly the pinned `remote_url`, else a
+    refusal key."""
     root = os.path.realpath(f["path"])
     if not os.path.isdir(root):
         return None, "missing"
@@ -375,7 +467,7 @@ def checkout_root(cfg, env, f: dict):
     if rc != 0 or os.path.realpath(out.decode("utf-8", "replace").strip()) != root:
         return None, "not_a_checkout"
     rc, out = git(cfg, env, root, "remote", "get-url", "origin")
-    if rc != 0 or f["remote"] not in out.decode("utf-8", "replace").strip():
+    if rc != 0 or out.decode("utf-8", "replace").strip() != f["remote_url"]:
         return None, "remote"
     return root, None
 
@@ -465,11 +557,23 @@ def run_dir(cfg: dict, hid: str) -> str:
     return os.path.join(cfg["state_dir"], hid)
 
 
+def session_alive(run) -> bool:
+    """The session runs while its recorded process lives, or anything is left in its process group (it was started as the
+    leader of a group of its own, so the group's id is its pid)."""
+    if alive(run):
+        return True
+    return isinstance(run, dict) and type(run.get("pid")) is int and run["pid"] > 1 and group_alive(run["pid"])
+
+
 def run_state(d: str):
-    """("running" | "ended" | "unknown", ended_by or None) of one hid's folder, from its own files."""
+    """("running" | "ended" | "unknown", ended_by or None, job) of one hid's folder. A session whose recorded process
+    (or group) is alive is running WHATEVER its files say: an `act` session is the same user and can write its own
+    `exit.json`, and a supervisor that died leaves its files saying nothing true."""
     job = read_json(os.path.join(d, "job.json"))
     if job is None:
         return "unknown", None, None
+    if session_alive(read_json(os.path.join(d, "run.json"))):
+        return "running", None, job
     ex = read_json(os.path.join(d, "exit.json"))
     if ex is not None:
         eb = ex.get("ended_by")
@@ -507,6 +611,7 @@ class Locked:
     def __enter__(self):
         sd = self.cfg["state_dir"]
         os.makedirs(sd, mode=0o700, exist_ok=True)
+        state_ok(sd)
         self.fd = os.open(os.path.join(sd, ".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         end = time.monotonic() + LOCK_WAIT_S
         while True:
@@ -645,8 +750,23 @@ def command_for(cfg: dict, f: dict, where: str, may: str, cap, uuid: str) -> lis
     return cmd
 
 
+def test_route(cfg, env) -> bool:
+    """`detach: setsid` leaves a session with no bound once its supervisor is gone: it is taken only when the file says
+    `test_route: true` AND the test suite's variable is set, which neither Factotum's environment nor an SSH caller carries."""
+    return cfg["test_route"] is True and env.get(TEST_ROUTE_ENV) == "1"
+
+
+def unit_max_s(cfg: dict, hours: float) -> int:
+    """The systemd unit's own bound, whatever happens to the supervisor: the time limit, both graces, the last kill, the
+    two reads of the remote's head and a minute."""
+    g = cfg["grace_s"]
+    return int(math.ceil(hours * cfg["hour_s"] + g[0] + g[1] + KILL_WAIT_S + 2 * GIT_WAIT_S + 60))
+
+
 def do_start(cfg, env, a) -> dict:
     hid = a["hid"]
+    if cfg["detach"] == "setsid" and not test_route(cfg, env):
+        refuse("detach")
     f = folder_of(cfg, a["folder"])
     where, may = a["where"], a["may"]
     if where not in f["where"] or MAYS.index(may) > MAYS.index(f["most"]):
@@ -670,6 +790,10 @@ def do_start(cfg, env, a) -> dict:
     if root is None:
         refuse(why)
     db = f["default_branch"]
+    base_ref = "refs/heads/" + db                       # every run starts from the local default branch, never HEAD
+    rc, _ = git(cfg, env, root, "rev-parse", "--verify", "--quiet", base_ref)
+    if rc != 0:
+        refuse("no_default_branch")
     if where == "worktree":
         base = os.path.join(root, ".claude", "worktrees")
         for p in (os.path.join(root, ".claude"), base):
@@ -686,7 +810,7 @@ def do_start(cfg, env, a) -> dict:
     else:
         if not clean(cfg, env, root):
             refuse("dirty")
-        if where == "main" and current_branch(cfg, env, root) != db:
+        if current_branch(cfg, env, root) != db:     # a branch or main run only from a checkout on the default branch
             refuse("wrong_branch")
         wt, cwd = None, root
         branch = "factotum/h" + hid if where == "branch" else db
@@ -705,13 +829,13 @@ def do_start(cfg, env, a) -> dict:
             with os.fdopen(pf, "wb") as fh:
                 fh.write(prompt)
             if where == "worktree":
-                rc, _ = git_write(cfg, env, root, "worktree", "add", "-b", branch, wt, "HEAD")
+                rc, _ = git_write(cfg, env, root, "worktree", "add", "-b", branch, wt, base_ref)
                 if rc != 0:
                     refuse("worktree")
                 if os.path.realpath(wt) != wt:
                     refuse("path")
             elif where == "branch":
-                rc, _ = git_write(cfg, env, root, "switch", "-c", branch)
+                rc, _ = git_write(cfg, env, root, "switch", "-c", branch, base_ref)
                 if rc != 0:
                     refuse("worktree")
             job = {"version": VERSION, "hid": hid, "folder": a["folder"], "where": where, "may": may, "budget": a["budget"],
@@ -720,7 +844,7 @@ def do_start(cfg, env, a) -> dict:
                    "argv": command_for(cfg, f, where, may, cap, a["uuid"]), "env": clean_env(cfg, env),
                    "created_at": now_iso()}
             write_json(os.path.join(d, "job.json"), job)
-            launch(cfg, env, hid, d)
+            launch(cfg, env, hid, d, hours)
         except Exception:
             _drop_run_dir(d)
             raise
@@ -740,16 +864,22 @@ def _drop_run_dir(d: str) -> None:
         pass
 
 
-def launch(cfg, env, hid: str, d: str) -> None:
-    """The supervisor, detached from this process (and from the service or the SSH session that started it)."""
+def launch(cfg, env, hid: str, d: str, hours: float) -> None:
+    """The supervisor, detached from this process (and from the service or the SSH session that started it). Under
+    systemd the unit's cgroup is the session's bound: `RuntimeMaxSec` stops it at the limit whatever became of the
+    supervisor, and `KillMode=control-group` kills every process in it then, one that left its process group too."""
     sup = [sys.executable, "-I", WRAPPER, "supervise", hid]
     e = clean_env(cfg, env)
     if cfg["detach"] == "systemd":
-        rc, _ = run_bounded(["systemd-run", "--user", "--collect", "--quiet", "--unit", "factotum-handoff-h" + hid, "--", *sup],
+        rc, _ = run_bounded([cfg["systemd_run"], "--user", "--collect", "--quiet", "--unit", "factotum-handoff-h" + hid,
+                             "-p", "RuntimeMaxSec=%d" % unit_max_s(cfg, hours), "-p", "KillMode=control-group", "--", *sup],
                             env=e, timeout=TOOL_WAIT_S)
         if rc != 0:
             refuse("detach")
         return
+    if not test_route(cfg, env):
+        refuse("detach")
+    e[TEST_ROUTE_ENV] = "1"
     log = os.open(os.path.join(d, "sup.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         subprocess.Popen(sup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, env=e, cwd=d,
@@ -894,8 +1024,44 @@ def _numbers(d, depth: int = 0) -> dict:
     return out
 
 
+def _last_result(tail: bytes, partial: bool):
+    """The last `result` event among the whole lines of `tail` (its first line is cut when `partial`), or None."""
+    lines = tail.split(b"\n")
+    if partial:
+        lines = lines[1:]
+    for line in reversed(lines):
+        if b'"result"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            return ev
+    return None
+
+
+def _cut_result(tail: bytes) -> dict:
+    """A result line too long to read whole: the scalars written after its text (cost, turns, denials), read from its
+    last bytes, and no text (`text_cut`)."""
+    end = tail[-262144:]
+    out = {"type": "result", "subtype": None, "is_error": None, "result": "", "text_cut": True}
+    m = re.search(rb'"total_cost_usd":\s*([0-9][0-9.eE+-]{0,30})', end)
+    if m:
+        try:
+            out["total_cost_usd"] = float(m.group(1))
+        except ValueError:
+            pass
+    m = re.search(rb'"num_turns":\s*([0-9]{1,7})[,}]', end)
+    if m:
+        out["num_turns"] = int(m.group(1))
+    return out
+
+
 def _events(path: str):
-    """(the init's session id, the last result event) from events.jsonl, reading at most its first and last bytes."""
+    """(the init's session id, the last result event) from events.jsonl, reading at most its first HEAD_BYTES and its
+    last TAIL_BYTES, then up to LINE_CAP when the last result line is longer than that; a longer one keeps its cost
+    and turns and no text."""
     sid, result = None, None
     try:
         with open(path, "rb") as f:
@@ -903,6 +1069,15 @@ def _events(path: str):
             size = os.fstat(f.fileno()).st_size
             f.seek(max(0, size - TAIL_BYTES))
             tail = f.read(TAIL_BYTES)
+            result = _last_result(tail, size > TAIL_BYTES)
+            if result is None and size > TAIL_BYTES:
+                f.seek(max(0, size - LINE_CAP))
+                tail = f.read(LINE_CAP)
+                result = _last_result(tail, size > LINE_CAP)
+                last = tail.rstrip(b"\n")
+                if result is None and size > LINE_CAP and b"\n" not in last and b'"type":"result"' not in last[-262144:] \
+                        and b'"total_cost_usd"' in last[-262144:]:
+                    result = _cut_result(last)
     except OSError:
         return None, None
     for line in head.split(b"\n")[:200]:
@@ -914,16 +1089,6 @@ def _events(path: str):
             s = ev.get("session_id")
             sid = s if isinstance(s, str) and re.fullmatch(r"[0-9A-Za-z-]{1,64}", s) else None
             break
-    for line in reversed(tail.split(b"\n")):
-        if b'"result"' not in line:
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(ev, dict) and ev.get("type") == "result":
-            result = ev
-            break
     return sid, result
 
 
@@ -932,6 +1097,8 @@ def _head(v):
 
 
 def do_status(cfg, env, a) -> dict:
+    """That run's own files and processes only; no git. `state` is never "ended" while `alive` is true (an `act` session
+    can forge `exit.json` while it runs: what is alive wins); `supervisor` says "gone" when the run outlived it."""
     d = run_dir(cfg, a["hid"])
     st, ended_by, job = run_state(d)
     if st == "unknown":
@@ -949,7 +1116,9 @@ def do_status(cfg, env, a) -> dict:
         sub = r.get("subtype")
         den = r.get("permission_denials")
         result = {"subtype": sub if isinstance(sub, str) and re.fullmatch(r"[a-z_]{1,40}", sub) else None,
-                  "is_error": r.get("is_error") is True, "total_cost_usd": _fin(r.get("total_cost_usd")),
+                  "is_error": None if r.get("is_error") is None and r.get("text_cut") else r.get("is_error") is True,
+                  "text_cut": r.get("text_cut") is True,
+                  "total_cost_usd": _fin(r.get("total_cost_usd")),
                   "usage": _numbers(r.get("usage")),
                   "modelUsage": {k: _numbers(v) for k, v in list((r.get("modelUsage") or {}).items())[:8]
                                  if isinstance(k, str) and re.fullmatch(MODEL_RE, k)}
@@ -958,7 +1127,10 @@ def do_status(cfg, env, a) -> dict:
                   "permission_denials": len(den) if isinstance(den, list) else 0,
                   "text": _clean_text(r.get("result"))}
     ec = ex.get("exit_code")
-    return {"state": st, "last_event_at": last, "alive": alive(run), "exit_code": ec if type(ec) is int else None,
+    sup = read_json(os.path.join(d, "sup.json"))
+    supervisor = "alive" if alive(sup) else ("ended" if ex else ("starting" if sup is None and st == "running" else "gone"))
+    return {"state": st, "last_event_at": last, "alive": session_alive(run), "supervisor": supervisor,
+            "exit_code": ec if type(ec) is int else None,
             "ended_by": ended_by, "session_id": sid, "result": result,
             "remote_main_moved": ex.get("remote_main_moved") if type(ex.get("remote_main_moved")) is bool else None,
             "default_moved": ex.get("default_moved") if type(ex.get("default_moved")) is bool else None,
@@ -972,6 +1144,11 @@ def do_stop(cfg, env, a) -> dict:
     st, _, _ = run_state(d)
     if st != "running":
         return {"state": st}
+    if not alive(read_json(os.path.join(d, "sup.json"))) and read_json(os.path.join(d, "run.json")) is not None:
+        run = read_json(os.path.join(d, "run.json"))           # nobody is left to run the ladder: kill the group now
+        if type(run.get("pid")) is int and run["pid"] > 1:
+            send(run["pid"], signal.SIGKILL)
+        return {"stopping": True, "supervisor": "gone"}
     fd = os.open(os.path.join(d, "stop"), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.close(fd)
     return {"stopping": True}
