@@ -744,3 +744,270 @@ def test_review_mode_with_assist_ok_answers_the_said_scripts_words_as_today(tmp_
     r = Sess(db, cfg, mode=None)                         # a Review-only session never reaches a stage-2 row
     out = r.say("what's overdue")
     assert out.turn["how"] == "not_understood" and r.row()["mode"] == "review" and r.row()["walks_open"] == 0
+
+
+# --- fix round 1 ------------------------------------------------------------------------------------------------------
+
+def _list_on(s, db, tid):
+    """A typed "what's due this week", its walk's start set back an hour (so a batch after it is a later second), then the
+    place of `tid` said: the list walk and the item's key."""
+    keys = s.say("what's due this week").list["keys_said"]
+    c = connect(db)
+    lst = c.execute("SELECT list_walk_id FROM aloud_sessions WHERE id = ?", (s.sid,)).fetchone()[0]
+    full = [r[0] for r in c.execute("SELECT key FROM walk_items WHERE walk_id = ? ORDER BY pos, key", (lst,))]
+    c.execute("UPDATE walks SET started_at = '2026-11-19T07:00:00+00:00' WHERE id = ?", (lst,))
+    c.commit()
+    c.close()
+    s.say(f"the {__import__('factotum').dates.ordinal_words(full.index(f't:{tid}') + 1)} one")
+    assert s.cur()["key"] == f"t:{tid}"
+    return lst, f"t:{tid}"
+
+
+def _changed_of(db, cfg, wid, key):
+    c = connect(db)
+    try:
+        return {i["key"]: i["changed"] for i in walk.snapshot(c, cfg, D, wid)["items"]}[key]
+    finally:
+        c.close()
+
+
+OWN_CASES = [  # (words, task, tray key or None, another device's row under that key or None)
+    ("move it to friday", 5, "5:due", {"task_id": 5, "op": "set", "fields": {"due": "2026-11-25"}}),
+    ("make it firm", 4, "4:edit-hard", {"task_id": 4, "op": "set", "fields": {"hard": 1, "due": "2026-11-27"}}),
+    ("not firm", 2, "2:edit-hard", {"task_id": 2, "op": "set", "fields": {"hard": 1, "due": "2026-11-21"}}),
+    ("put it under GEOG 582", 4, "4:edit-project", {"task_id": 4, "op": "set", "fields": {"project": "BDA M.S."}}),
+    ("note call the office first", 4, None, None),
+    ("remind me tomorrow at 9", 5, "5:r", None),
+]
+
+
+@pytest.mark.parametrize("case", OWN_CASES, ids=[c[0] for c in OWN_CASES])
+def test_a_spoken_edit_is_the_walks_own_doing(s, db, cfg, case):
+    """I1, Ruling 6: a due date, firm or soft, a project, a note or a reminder said on the fast path is the list's own doing:
+    `changed` stays False while staged, after an Assist Apply and after the Undo of that Apply; a row another device then
+    writes under the same key reads changed; the focus token is not changed by the record."""
+    words, tid, tkey, other = case
+    lst, key = _list_on(s, db, tid)
+    tok = s.cur()["token"]
+    out = s.say(words)
+    assert out.reply[0].startswith(f"Staged for {NAMES[tid]}"), out.reply
+    assert s.cur()["token"] == tok
+    assert _changed_of(db, cfg, lst, key) is False
+    out = s.say("apply")
+    out = s.say("yes", showing=out.question["seq"])
+    assert out.applied is not None
+    assert _changed_of(db, cfg, lst, key) is False
+    c = connect(db)
+    batches.undo(c, out.applied["batch_id"])
+    c.commit()
+    c.close()
+    assert _changed_of(db, cfg, lst, key) is False
+    if other is not None:
+        s.say(words)
+        assert _changed_of(db, cfg, lst, key) is False
+        c = connect(db)
+        begin_write(c)
+        tray.write(c, [{"put": tkey, "entry": other}], "page")
+        c.commit()
+        c.close()
+        assert _changed_of(db, cfg, lst, key) is True
+
+
+def test_undo_takes_its_rows_out_of_the_walks_record(s, db, cfg):
+    lst, key = _list_on(s, db, 4)
+    s.say("make it firm")
+    own = json.loads(s.read(lambda c: c.execute("SELECT own_json FROM walks WHERE id = ?", (lst,)).fetchone()[0]))
+    assert "4:edit-hard" in own[key]["rows"]
+    s.say("undo")
+    own = json.loads(s.read(lambda c: c.execute("SELECT own_json FROM walks WHERE id = ?", (lst,)).fetchone()[0]))
+    assert own[key]["rows"] == {}
+
+
+def test_whats_staged_says_other_only_after_decisions(s, db, cfg):
+    assert s.say("what's staged").reply == [RM.SAID["nothing_staged"]]
+    first = s.say("what's overdue").list["keys_said"][0]
+    s.say("pin it")
+    assert s.say("what's staged").reply == ["One change is staged."]
+    s.say("the second one")
+    s.say("pin it")
+    assert s.say("what's staged").reply == ["Two changes are staged."]
+    s.say("mark it done")
+    assert s.say("what's staged").reply == ["One decision staged: one done. Two other changes are staged."]
+    c = connect(db)
+    begin_write(c)
+    tray.write(c, [{"del": f"{first[2:]}:top"}], "page")
+    c.commit()
+    c.close()
+    assert s.say("what's staged").reply == ["One decision staged: one done. One other change is staged."]
+
+
+def test_more_reads_on_and_says_when_there_are_no_more(db, cfg):
+    c = connect(db)
+    for i in (10, 11, 12):
+        mk(c, i, name=f"Overdue extra {i}", hard=1, due="2026-11-15")
+    c.close()
+    s = Sess(db, cfg)
+    first = s.say("what's overdue").list["keys_said"]
+    out = s.say("more")
+    assert len(out.list["keys_said"]) == 3 and not set(out.list["keys_said"]) & set(first)
+    out = s.say("more")
+    assert out.reply == ["There are no more."]
+    s2 = Sess(db, cfg, review=False)
+    assert s2.say("more").reply == [A.SAID["no_list"]] and s2.row()["misses"] == 0
+    c = connect(db)
+    begin_write(c)
+    F.open_one(c, cfg, D, s2.sid, 6, how="tap", by="page")
+    c.commit()
+    c.close()
+    assert s2.say("more").reply == [A.SAID["no_more_text"]]          # no list: the focus's text (none here)
+
+
+def test_keep_it_takes_back_any_staged_close(s, db, cfg):
+    first = s.say("what's overdue").list["keys_said"][0]
+    tid = int(first[2:])
+    s.say("drop it")
+    assert s.say("keep it").reply == [f"The close is taken back, for {NAMES[tid]}."] and s.entries() == []
+    c = connect(db)
+    begin_write(c)
+    tray.write(c, [{"put": f"rel:{tid}:same_as:6", "entry": {"task_id": tid, "op": "merge", "fields": {"into": 6}}}], "page")
+    c.commit()
+    c.close()
+    assert s.say("keep it").reply == [f"The close is taken back, for {NAMES[tid]}."] and s.entries() == []
+
+
+def test_keep_it_after_the_focus_moved_says_moved(s, db, cfg):
+    s.say("what's overdue")
+    seq, presses, front = s.open("typed")
+    c = connect(db)
+    begin_write(c)
+    F.goto(c, cfg, D, s.sid, 2, by="aloud")
+    c.commit()
+    c.close()
+    out = core.turn(s.db, cfg, D, session_id=s.sid, seq=seq, presses=presses, front=front, by="typed", text="keep it")
+    assert out.reply == [A.SAID["moved"]] and out.turn["how"] == "dropped"
+
+
+def test_noise_neither_misses_nor_matches(s, db, cfg):
+    s.say("please reorganise my whole week for me")                   # the why: misses 1
+    assert s.row()["misses"] == 1
+    s.say("uh huh", by="voice")
+    s.say("ok")
+    s.say("okay", by="voice")
+    assert s.row()["misses"] == 1
+    assert s.say("something else entirely here").reply == [A.can_say("start")]
+
+
+def test_a_typed_yes_counts_the_focus_heard(s, db, cfg):
+    s.say("what's overdue", by="voice")
+    s.say("done", by="voice")
+    q = s.question()
+    s.say("yes", showing=q["seq"])
+    assert s.row()["focus_heard"] == q["focus"] and len(s.entries()) == 1
+
+
+def test_stage_two_rows_are_tried_only_on_reviews_plain_miss(db, cfg, monkeypatch):
+    calls = []
+    real = A.review_row
+    monkeypatch.setattr(A, "review_row", lambda *a, **k: calls.append(k["words"]) or real(*a, **k))
+    r = Sess(db, cfg, mode="review")
+    for words, by in (("keep", "typed"), ("undo", "typed"), ("stop", "typed"), ("how many left", "typed"), ("yes", "typed"),
+                      ("done", "voice")):
+        r.say(words, by=by)
+    assert calls == []
+    r.say("banana", by="voice")
+    r.say("what's overdue")
+    assert calls == ["banana", "what's overdue"]
+
+
+def test_a_question_of_one_mode_is_never_answered_in_the_other(db, cfg):
+    s = Sess(db, cfg)
+    s.say("what's overdue")
+    for q in ({"kind": "decide", "args": {"ref": "t:3", "decision": "done"}, "token": "x" * 16, "ask": "Done?", "front": "t:3"},
+              {"kind": "apply", "args": {}, "token": "y" * 16, "ask": "Apply?", "front": "t:3"}):
+        c = connect(db)
+        c.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (json.dumps(dict(q, seq=s.seq, at=datetime.now(timezone.utc).isoformat())), s.sid))
+        c.commit()
+        c.close()
+        out = s.say("yes", showing=s.seq - 0)
+        assert out.reply == [A.SAID["lapsed"]] and s.entries() == [] and out.applied is None
+    s.say("pin it")
+    out = s.say("apply")
+    assert s.question()["assist"] is True
+    s.say("back to review")                                          # the mode switch clears Assist's question and its token
+    assert s.question() is None and s.setting(S.CONFIRM_KEY) is None
+
+
+def test_apply_as_names_assists_kind_only(db, cfg):
+    ctx = T.context(str(db), cfg, guard=None, today=D)
+    ctx.apply_as = {"finish": False, "cause": {"kind": "review", "session": 1}}
+    with pytest.raises(ValueError):
+        RM._apply_as(ctx)
+
+
+def test_which_one_is_answered_by_the_next_turn(s, db, cfg):
+    c = connect(db)
+    begin_write(c)
+    asked = A.ask_choice(c, cfg, s.sid, s.seq, [{"task": 4}, {"task": 5}])
+    c.commit()
+    c.close()
+    assert asked["kind"] == "choice" and asked["ask"] == f"Which one, {NAMES[4]} or {NAMES[5]}?"
+    st = s.read(ST.state_of, cfg, D, s.sid)
+    assert st.question == "choice"
+    out = s.say("the second", showing=asked["seq"])
+    cur = s.cur()
+    assert cur["task_id"] == 5 and cur["how"] == "choice" and out.reply[0].startswith(NAMES[5]) and s.question() is None
+    assert s.say("done").reply[-1] == f"Mark {NAMES[5]} done? Yes or no."          # a focus by a choice: a close asks
+    for words, want in (("no", ["Left as it is."]), ("the first one", None), ("what's overdue", None)):
+        c = connect(db)
+        begin_write(c)
+        asked = A.ask_choice(c, cfg, s.sid, s.seq, [{"task": 4}, {"task": 5}])
+        c.commit()
+        c.close()
+        out = s.say(words, showing=asked["seq"])
+        if want:
+            assert out.reply == want
+        if words == "the first one":
+            assert s.cur()["task_id"] == 4
+        assert s.question() is None
+    with pytest.raises(ValueError):
+        A.choice(connect(db), cfg, [{"task": 4}])
+
+
+def test_later_stage_asks_get_their_own_sentence(s, db, cfg):
+    s.say("what's overdue")
+    for words, key in (("step through them", "cannot_step"), ("add a task call the garage", "cannot_add"),
+                       ("send it", "send_tap"), ("what's waiting", "cannot_waiting"), ("remind me to call mum", "cannot_add")):
+        assert s.say(words).reply == [A.SAID[key]], words
+    assert s.row()["misses"] == 0
+
+
+def test_a_dropped_view_or_apply_says_what_was_not_done(s, db, cfg):
+    seq, presses, front = s.open("typed")
+    c = connect(db)
+    begin_write(c)
+    F.open_one(c, cfg, D, s.sid, 6, how="tap", by="page")
+    c.commit()
+    c.close()
+    out = core.turn(s.db, cfg, D, session_id=s.sid, seq=seq, presses=presses, front=front, by="typed", text="what's overdue")
+    assert out.reply == [A.SAID["view_overtaken"]]
+    s.say("pin it")
+    seq, presses, front = s.open("typed")
+    c = connect(db)
+    begin_write(c)
+    F.open_one(c, cfg, D, s.sid, 5, how="tap", by="page")
+    c.commit()
+    c.close()
+    out = core.turn(s.db, cfg, D, session_id=s.sid, seq=seq, presses=presses, front=front, by="typed", text="apply")
+    assert out.reply == [A.SAID["apply_overtaken"]] and out.applied is None
+
+
+def test_strip_staged_only_when_rows_were_written(s, db, cfg):
+    first = s.say("what's overdue").list["keys_said"][0]
+    assert NAMES[int(first[2:])] == NAMES[3]                         # firm already
+    s.say("keep it")                                                 # nothing staged: as it was
+    assert s.say("make it firm").reply == [A.SAID["same_already"]]  # understood, nothing written
+    s.say("pin it")                                                  # staged
+    strip = convo.strip(connect(db), s.sid, n=10)
+    assert [(x["heard"], x["staged"]) for x in strip][-3:] == [("keep it", False), ("make it firm", False), ("pin it", True)]
+    row = s.read(lambda c: c.execute("SELECT what FROM aloud_turns WHERE session_id = ? AND heard = 'make it firm'", (s.sid,)).fetchone()[0])
+    assert row == "firm:nothing"

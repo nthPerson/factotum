@@ -913,6 +913,27 @@ def _own_staged(conn: sqlite3.Connection, k: Kind, row: dict, key: str, out: dic
     return json.dumps(own)
 
 
+def note_own(conn: sqlite3.Connection, walk_id: int, key: str, keys=(), *, removed=()) -> bool:
+    """Rows a session staged on the item `key` of its walk OUTSIDE `decide` (Assist mode's fast path: a due date, a
+    reminder, firm or soft, a project, a note; the editor's keys), noted as the walk's own doing, so `snapshot`'s `changed`
+    never reads the owner's own change as someone else's (Ruling 6): `own_json` brought up to date as `decide` does it
+    (`_own_staged`: the tray keys `removed` leave the item's record; the tray keys `keys` join it at the revision and with
+    the fields they now have in the tray). Only the record is written, as `_tell` writes it: neither `rev` nor `cursor_rev`
+    rises (a record, not a move, so a focus token is never changed by it). Inside the caller's write (`db.begin_write`;
+    no commit). True when noted; False, nothing written, for no such walk, an ended one, or one of a kind that keeps no
+    record (Review's: `Kind.own` None)."""
+    begin_write(conn)
+    r = rows(conn, "SELECT * FROM walks WHERE id = ?", (walk_id,))
+    if not r or r[0]["ended_at"] or not isinstance(key, str):
+        return False
+    k = KINDS.get(r[0]["kind"])
+    if k is None or k.own is None:
+        return False
+    own = _own_staged(conn, k, r[0], key, {"keys": [str(x) for x in keys], "removed": [str(x) for x in removed]})
+    conn.execute("UPDATE walks SET own_json = ? WHERE id = ?", (own, r[0]["id"]))
+    return True
+
+
 def _own_rows(own: dict) -> bool:
     """Whether a record still holds a staged row of its own (a row an Apply may take)."""
     return any(isinstance(rec, dict) and rec.get("rows") for rec in own.values())

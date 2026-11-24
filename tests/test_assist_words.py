@@ -77,3 +77,16 @@ def test_reviews_card_says_what_it_said():
     assert spoken.count_words(999) == "999" and spoken.count_words(49) == "forty-nine"
     assert spoken.short("Book 10:30 - 11:30 room") == "Book 10:30 - 11:30 room"
     assert spoken.short("Review:2 drafts") == "Review:2 drafts"
+
+
+def test_a_numbers_comma_is_not_a_names_comma():
+    rows = {1: row(1, "Pay $1,250 by 5pm"), 2: row(2, "Call Sam"), 3: row(3, "Book it")}
+    assert spoken.view_words(res("top", [1, 2, 3]), rows, D, {})["say"] == "Three on your Top list. Pay $1,250 by 5pm, Call Sam, and Book it."
+    rows = {1: row(1, "Pay $1,250, then file"), 2: row(2, "Call Sam")}
+    assert spoken.view_words(res("top", [1, 2]), rows, D, {})["say"] == "Two on your Top list. Pay $1,250, then file. And Call Sam."
+
+
+def test_later_stage_sentences_are_one_per_thing():
+    """Design §5.9: "cannot do: one per thing": stepping through a list, adding a task, what's waiting, sending."""
+    said = [A.SAID[k] for k in ("cannot_step", "cannot_add", "cannot_waiting", "send_tap")]
+    assert len(set(said)) == 4 and A.SAID["send_tap"] == "Sending needs a tap on the screen."

@@ -1101,3 +1101,48 @@ def test_a_snapshot_costs_the_same_whatever_the_sessions_walks_hold(conn, cfg):
     assert len(walk.of_session(conn, 7)) == 6
     assert not any(_changed(conn, cfg, wid).values())
     assert _count(conn, lambda: walk.snapshot(conn, cfg, TODAY, wid)) == base == SNAPSHOT_STATEMENTS
+
+
+# --- the assistant, stage 2A, Task 7's fix round: a session's own rows staged outside `decide` (walk.note_own) ----------
+
+def test_note_own_records_rows_staged_outside_decide_without_a_move(conn, cfg):
+    """`note_own`: rows the session staged on an item outside `decide` (the editor's keys, a due date) join the walk's own
+    record at their tray revision, so `changed` stays False for the owner's own change while staged, and a row another place
+    later writes under the same key reads changed; `rev` and `cursor_rev` stay (no move: a focus token never changes for
+    it); a taken-back row leaves the record; the snapshot's cost is unchanged."""
+    tasks(conn, 2)
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"], view={"name": "due", "tray_rev": tray.rev(conn)})
+    before = walk.row(conn, wid)
+    put(conn, "1:edit-hard", {"task_id": 1, "op": "set", "fields": {"hard": 1}, "label": "a firm date"}, None, origin="said")
+    put(conn, "1:due", {"task_id": 1, "op": "set", "fields": {"due": "2026-11-20"}, "label": "due Fri Nov 20"}, None, origin="said")
+    assert _changed(conn, cfg, wid)["t:1"] is True                                  # not noted: read as someone else's
+    assert walk.note_own(conn, wid, "t:1", ["1:edit-hard", "1:due"]) is True
+    conn.commit()
+    after = walk.row(conn, wid)
+    assert (after["rev"], after["cursor_rev"]) == (before["rev"], before["cursor_rev"])
+    own = json.loads(after["own_json"])["t:1"]["rows"]
+    assert set(own) == {"1:edit-hard", "1:due"} and own["1:due"][0] == tray.rev(conn)
+    assert _changed(conn, cfg, wid)["t:1"] is False
+    assert _count(conn, lambda: walk.snapshot(conn, cfg, TODAY, wid)) == SNAPSHOT_STATEMENTS
+    put(conn, "1:due", {"task_id": 1, "op": "set", "fields": {"due": "2026-11-25"}, "label": "due Wed Nov 25"}, None)   # another device
+    assert _changed(conn, cfg, wid)["t:1"] is True
+    walk.note_own(conn, wid, "t:1", [], removed=["1:edit-hard", "1:due"])
+    conn.commit()
+    assert json.loads(walk.row(conn, wid)["own_json"])["t:1"]["rows"] == {}
+
+
+def test_note_own_leaves_reviews_walk_and_an_ended_walk_alone(conn, cfg):
+    tasks(conn, 2)
+    review_pass.begin_or_resume(conn, cfg, TODAY, by="page · Desk")
+    conn.commit()
+    rid = review_pass.live(conn)["id"]
+    put(conn, "1:edit-hard", {"task_id": 1, "op": "set", "fields": {"hard": 1}, "label": "a firm date"}, None, origin="said")
+    assert walk.note_own(conn, rid, "t:1", ["1:edit-hard"]) is False
+    conn.commit()
+    assert review_pass.live(conn)["own_json"] is None
+    wid = begin(conn, cfg, "list", ["t:1", "t:2"])
+    walk.end(conn, wid, "replaced", kind="list")
+    conn.commit()
+    assert walk.note_own(conn, wid, "t:1", ["1:edit-hard"]) is False and walk.note_own(conn, 9999, "t:1", []) is False
+    conn.commit()
+    assert walk.row(conn, wid)["own_json"] is None

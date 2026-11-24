@@ -1302,6 +1302,9 @@ def problem_words(view: str, problem: str) -> str:
     return T[k] if k else ""
 
 
+_NAME_COMMA = re.compile(r"(?<![0-9]),|,(?![0-9])")       # a comma that is not a number's ("$1,250" is one number)
+
+
 def _join(items: list[str], days: bool) -> str:
     """"A, and B"; "A, B, and C"; names with a tail (a day, "added yesterday") each a sentence of their own: "A, Monday.
     B, Tuesday. And C, Friday", so a day is never heard as a name (only commas and full stops are pauses a listener can
@@ -1309,7 +1312,7 @@ def _join(items: list[str], days: bool) -> str:
     Review, draft, and Call Sam" no listener can count three names."""
     if len(items) <= 1:
         return "".join(items)
-    if days or any("," in x for x in items):
+    if days or any(_NAME_COMMA.search(x) for x in items):
         return ". ".join(_cap(x) for x in items[:-1]) + ". And " + items[-1]
     return ", ".join(items[:-1]) + ", and " + items[-1]
 
