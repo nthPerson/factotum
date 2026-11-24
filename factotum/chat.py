@@ -80,6 +80,22 @@ def threads(conn: sqlite3.Connection, limit: int = 30, *, sessions: bool = False
                       "ORDER BY COALESCE(last_at, t.created_at) DESC LIMIT ?", args)
 
 
+SESSION_THREADS_SHOWN = 10
+
+
+def session_threads(conn: sqlite3.Connection, limit: int = SESSION_THREADS_SHOWN) -> list[dict]:
+    """The newest voice sessions' own threads (origin `assistant`), for the Chat tab's read-only list apart from the owner's
+    threads: `threads()`'s columns plus `device` and `started_at` of the session that owns the thread
+    (`aloud_sessions.thread_id`), each read alone, never another column of the session row (Ruling 7 of 2A). A thread no
+    session names any more is listed with both NULL."""
+    return rows(conn, "SELECT t.id, t.title, t.created_at, t.origin, t.task_id, t.card_id, (SELECT MAX(created_at) FROM chat_messages m WHERE m.thread_id = t.id) AS last_at, "
+                      "(SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.id) AS n, "
+                      "(SELECT s.device FROM aloud_sessions s WHERE s.thread_id = t.id ORDER BY s.id DESC LIMIT 1) AS device, "
+                      "(SELECT s.started_at FROM aloud_sessions s WHERE s.thread_id = t.id ORDER BY s.id DESC LIMIT 1) AS started_at "
+                      "FROM chat_threads t WHERE t.origin = ? ORDER BY COALESCE(last_at, t.created_at) DESC, t.id DESC LIMIT ?",
+                (SESSION_ORIGIN, max(0, int(limit))))
+
+
 def new_thread(conn: sqlite3.Connection, title: str | None = None, origin: str | None = None, task_id: int | None = None, card_id: int | None = None) -> int:
     cur = conn.execute("INSERT INTO chat_threads (title, origin, task_id, card_id, created_at) VALUES (?, ?, ?, ?, ?)", ((title or None), origin, task_id, card_id, now_iso()))
     conn.commit()

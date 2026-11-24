@@ -336,7 +336,7 @@ def test_strip_and_walk_read_only_and_never_an_ended_session(client, monkeypatch
     assert st["session_id"] == sid and st["strip"][-1]["heard"] == "what's overdue"
     assert wk["kind"] == "list" and wk["title"] == "overdue" and wk["cursor_n"] == 1 and wk["working"]["id"] == wk["id"]
     row0 = wk["working"]["rows"][0]
-    assert set(row0) == {"n", "task_id", "key", "name", "fact", "state", "read", "staged"} and row0["n"] == 1
+    assert set(row0) == {"n", "task_id", "key", "name", "fact", "state", "read", "staged", "changed"} and row0["n"] == 1
     assert row0["fact"]["class"] == "overdue" and row0["name"] == NAMES[row0["task_id"]]
     assert wk["front_options"][:3] == ["done", "drop", "later"]
     client.post("/api/aloud/stop", json={"session_id": sid, "why": "stopped"})
@@ -351,7 +351,7 @@ def test_the_say_route_answers_walk_focus_and_revs_and_tags_the_focus_clip(clien
     a = _start(client, mode="assist").json()
     sid = a["session"]["id"]
     out = _say(client, sid, 1, "none", text="what's overdue").json()
-    assert set(out) == REVIEW_SAY_KEYS | {"walk", "focus", "revs"}
+    assert set(out) == REVIEW_SAY_KEYS | {"mode", "walk", "focus", "revs"}
     assert out["walk"]["kind"] == "list" and out["walk"]["cursor_n"] == 1 and out["focus"]["n"] == 1
     assert set(out["revs"]) == {"strip", "walk", "focus", "cards"} and out["pass"] is None        # item 5d: no Review View
     tok = out["focus"]["token"]

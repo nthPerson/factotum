@@ -115,7 +115,7 @@ TEMPLATES = {
     "v_f_overdue": ", was due {day}, firm", "v_f_due": ", due {day}", "v_f_due_firm": ", due {day}, firm",
     "v_f_slipped": ", its soft date was {day}", "v_f_none": ", no date",
     "v_f_size": ", sized {size}", "v_f_waits": ", waiting on {person}", "v_f_owed": ", {person} expects it", "v_f_later": ", set aside until {day}",
-    "v_w_top": "It's {nth} on your Top list.", "v_w_manual": "You marked it high priority.", "v_w_needed": "It's needed by {day}, for {name}.",
+    "v_w_top": "It's {nth} on your Top list.", "v_w_manual": "You marked it high priority.", "v_w_needed": "It's needed by {day}, for {name}.", "v_w_needed_past": "It was needed by {day}, for {name}.",
     "v_w_frees_1": "One task waits on it, {name}.", "v_w_frees_n": "{n} tasks wait on it.", "v_w_owed": "{person} expects it.",
     "v_w_quick": "It's small and due soon.", "v_w_start": "It's large and due within a week.", "v_w_mentions": "It came up {n} times.",
     "v_w_weight": "{project} counts for more.",
@@ -1201,7 +1201,9 @@ def _why(t: dict, reason: dict, today: date, names: dict) -> tuple[str, set]:
         day = dates.say_day(r.get("why_day"), today, time=False) if r.get("why_day") else ""
         if day:
             nm, named = _ref_name(r.get("why_ref"), names, own)
-            return T["v_w_needed"].format(name=nm, day=day), {"names"} if named else set()
+            d = dates.parse_date(str(r.get("why_day")))                  # a goal's date that has passed is said in the past
+            key = "v_w_needed_past" if d is not None and d < today else "v_w_needed"
+            return T[key].format(name=nm, day=day), {"names"} if named else set()
         return "", set()
     if w == "frees" and type(n) is int and n >= 1:
         if n == 1:

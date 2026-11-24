@@ -27,13 +27,14 @@ that did something, or failed, lands in `runs` (cost 0) so the Log tab shows it.
 from __future__ import annotations
 
 import sqlite3
+import sys
 import threading
 import time
 import traceback
 from datetime import date, datetime, timedelta
 
 from . import app_push, batches, config as C, filing, lifecycle, notify, relations, reminders, review_queue, suggestions
-from .db import get_settings, log_run, rows, set_setting
+from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
 
@@ -185,9 +186,11 @@ class Scheduler:
         from .aloud import report
         keep = report.keep_days(ecfg)
         pruned = report.prune(self.conn, keep) if keep else 0
+        records = self._prune_assistant(report, keep) if keep else 0
         if keep:
             self.conn.commit()                       # M2: the DELETE's write lock is let go before expire reads every open task
-        pruned_part = f"aloud turns pruned {pruned}" if pruned > 0 else None
+        parts0 = ([f"aloud turns pruned {pruned}"] if pruned > 0 else []) + ([f"assistant records pruned {records}"] if records > 0 else [])
+        pruned_part = "; ".join(parts0) or None
         due = lifecycle.expire(self._open(ecfg), today, ecfg)
         if not due:
             return pruned_part
@@ -197,6 +200,22 @@ class Scheduler:
         parts = [f"faded {len(faded)}: " + " ".join(f"Task-{t}" for t in faded)] if faded else []
         parts += [f"lapsed {len(lapsed)}: " + " ".join(f"Task-{t}" for t in lapsed)] if lapsed else []
         return "; ".join(parts + ([pruned_part] if pruned_part else []))
+
+    def _prune_assistant(self, report, keep: int) -> int:
+        """What ended voice sessions left beside their turns (`report.prune_assistant`, the same `keep`), in a savepoint inside
+        the turns' prune's transaction, committed with it: a failure here is one stderr line and 0, never the night's fading
+        and lapsing."""
+        begin_write(self.conn)                       # inside the turns' prune's transaction (it is open already)
+        self.conn.execute("SAVEPOINT prune_assistant")
+        try:
+            gone = report.prune_assistant(self.conn, keep)
+        except Exception as e:                       # noqa: BLE001
+            self.conn.execute("ROLLBACK TO prune_assistant")
+            self.conn.execute("RELEASE prune_assistant")
+            print(f"factotum: the assistant's records were not pruned: {type(e).__name__}", file=sys.stderr)
+            return 0
+        self.conn.execute("RELEASE prune_assistant")
+        return sum(gone.values())
 
     def _review_push(self, ecfg: dict, today: date, st: dict) -> str | None:
         if st.get("state.last_review_at") == today.isoformat():

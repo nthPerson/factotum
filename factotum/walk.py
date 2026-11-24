@@ -1082,6 +1082,33 @@ def end_session(conn: sqlite3.Connection, session_id: int, why: str = "session_e
     return len(live_)
 
 
+# A walk with no session (Review's) has no row to join; a NULL `ended_at` (a live walk, a session that never ended) compares
+# as nothing, so only an ENDED walk of an ENDED session is ever named.
+_PRUNABLE = ("SELECT w.id FROM walks w JOIN aloud_sessions s ON s.id = w.session_id "
+             "WHERE w.kind IN (SELECT value FROM json_each(?)) AND w.ended_at < ? AND s.ended_at < ?")
+
+
+def prune_ended(conn: sqlite3.Connection, kinds: tuple[str, ...], before: str) -> int:
+    """Deletes the ENDED walks of `kinds` (each a registered kind that is not shared: a session's `list` and `one`) that ended
+    before `before` (a stamp in `now_iso`'s form) and whose session (`walks.session_id`) has ended before it too, their
+    `walk_items` first (foreign_keys is on). A live walk, a walk of a live session or of one that ended at or after `before`,
+    and a walk with no session are never touched. ValueError, nothing written, for kinds given as one string or none, or a
+    kind that is shared (Review's `review`: its pass is never pruned) or not registered. Inside the caller's write (it
+    begins one when none is open); no commit. Answers how many walks were deleted."""
+    if isinstance(kinds, str) or not kinds or not all(isinstance(k, str) for k in kinds):
+        raise ValueError("prune_ended takes a tuple of kind names")
+    for name in kinds:
+        k = KINDS.get(name)
+        if k is None or k.shared:
+            raise ValueError(f"a {str(name)[:40]} walk is never pruned")
+    if not isinstance(before, str) or not before:
+        raise ValueError("prune_ended needs a stamp to prune before")
+    begin_write(conn)
+    args = (json.dumps(list(kinds)), before, before)
+    conn.execute(f"DELETE FROM walk_items WHERE walk_id IN ({_PRUNABLE})", args)
+    return conn.execute(f"DELETE FROM walks WHERE id IN ({_PRUNABLE})", args).rowcount
+
+
 def of_session(conn: sqlite3.Connection, session_id: int) -> list[dict]:
     """Every walk of a session, live or ended, oldest first (whole rows). Reads only."""
     return rows(conn, "SELECT * FROM walks WHERE session_id = ? ORDER BY id", (session_id,))

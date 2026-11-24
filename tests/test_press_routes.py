@@ -398,3 +398,65 @@ def test_a_helper_that_commits_sees_the_press_already_counted(cfg, tmp_path, mon
         r = client.post("/api/review/suggestions/77/create", json={})
     assert r.status_code == 200, r.text[:200]
     assert seen and seen[0] == 1, (which, seen)
+
+
+# --- a reminder's Done or Snooze (stage 2B, Task 3; Planner's call 15) ---------------------------------------------------
+# GET /r/{token} sits outside /api, so `PRESS_ROUTES` does not list it (test_every_write_route_is_classified walks /api only):
+# its Done and Snooze are a hand's change of a task and count a press FIRST, as /api/add does; Open counts none, and a token
+# `reminders.act` would refuse (unknown, used, expired) counts none, so nobody who can reach the URL can drop a voice turn.
+
+def _reminder(c, token, status="sent", sent_ago_h=1.0, task_id=3):    # Task-3: not the item in front of Review
+    from datetime import timedelta, timezone
+    sent = (datetime.now(timezone.utc) - timedelta(hours=sent_ago_h)).replace(microsecond=0).isoformat()
+    c.execute("INSERT INTO reminders (task_id, fire_at, status, token, created_at, sent_at) VALUES (?, '2026-11-19T08:00', ?, ?, ?, ?)",
+              (task_id, status, token, now_iso(), sent))
+    c.commit()
+
+
+def test_a_reminders_done_or_snooze_counts_a_press(cfg, tmp_path, monkeypatch):
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    _cursor(client)
+    sid = client.post("/api/aloud/start", json={"device": "Desk", "mode": "review"}).json()["session"]["id"]
+    _jobs(client)
+    for tok, st, ago in (("r-done", "sent", 1), ("r-snooze", "sent", 1), ("r-open", "sent", 1), ("r-used", "done", 1), ("r-old", "sent", 30)):
+        _reminder(c, tok, st, ago)
+    for tok, a, ok in (("r-open", "open", (307,)), ("r-used", "done", (410,)), ("r-old", "snooze", (410,)), ("r-none", "done", (404,)),
+                       ("r-done", "bogus", (400,))):
+        before = _row(c, sid)["presses"]
+        r = client.get(f"/r/{tok}", params={"a": a}, follow_redirects=False)
+        assert r.status_code in ok, (tok, a, r.status_code)
+        assert _row(c, sid)["presses"] == before, (tok, a)                # Open, a bad token, an unknown action: no press
+    for tok, a in (("r-done", "done"), ("r-snooze", "snooze")):
+        _asked(c, sid, 1 if a == "done" else 3)
+        seq = 2 if a == "done" else 4
+        begin_write(c)
+        front0 = T.front_seen(c, cfg, D)
+        t = S.open_turn(c, sid, seq, front0, "typed")                       # a typed turn opened before the tap
+        c.commit()
+        before = _row(c, sid)
+        r = client.get(f"/r/{tok}", params={"a": a})
+        assert r.status_code == 200, (tok, r.text[:200])
+        after = _row(c, sid)
+        assert after["presses"] == before["presses"] + 1 and after["question_json"] is None, a
+        out = core.turn(str(tmp_path / "press.db"), cfg, D, session_id=sid, seq=seq, presses=t["presses"],
+                        front=front0, by="typed", text="keep")
+        assert out.turn["how"] == "dropped" and out.turn["what"] == "pressed", (a, out.turn)
+        assert not c.in_transaction
+    assert c.execute("SELECT status FROM reminders WHERE token = 'r-done'").fetchone()[0] == "done"
+
+
+def test_a_reminders_done_with_no_live_session_reads_nothing_of_a_session_on_the_shared_connection(cfg, tmp_path, monkeypatch):
+    """With nothing live the route's statements on the shared connection are those it ran before (the check is on a
+    connection of its own): no read of `aloud_sessions` there, no BEGIN of a press."""
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    _reminder(c, "r-quiet")
+    seen = []
+    c.set_trace_callback(seen.append)
+    try:
+        assert client.get("/r/r-quiet", params={"a": "done"}).status_code == 200
+    finally:
+        c.set_trace_callback(None)
+    assert not any("aloud_sessions" in s for s in seen) and not any("SAVEPOINT aloud_press" in s for s in seen)
+    assert c.execute("SELECT status FROM reminders WHERE token = 'r-quiet'").fetchone()[0] == "done"

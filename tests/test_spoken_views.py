@@ -807,3 +807,20 @@ def test_a_project_name_cut_at_its_eighth_word_leaves_no_comma_before_the_full_s
     r = res("all_open", [1], said={"project": long})
     assert spoken.view_words(r, {1: row(1, "Alpha")}, D, {}, shape="list")["say"].startswith(
         "One open for Alpha Beta Gamma Delta Epsilon Zeta Eta Theta. ")
+
+
+def test_a_goal_date_long_past_is_said_in_the_past():
+    """Stage 2B, Task 3: a goal whose date has passed is said "It was needed by …"; a date today or ahead keeps today's
+    sentence. View words only: Review's card never says a why (tests/test_spoken.py)."""
+    t = row(5, "Draft the plan")
+    names = {12: "Book the room"}
+    w = lambda day: spoken.why_words(t, {"fact": "no_date", "why": "needed", "why_n": None, "why_ref": 12, "why_day": day}, D, names)  # noqa: E731
+    assert T["v_w_needed_past"] == "It was needed by {day}, for {name}."
+    assert w("2026-10-04") == "It was needed by October fourth, for Book the room."             # 49 days before D
+    assert w("2026-11-21") == "It was needed by yesterday, for Book the room."
+    assert w("2026-11-21T09:30") == "It was needed by yesterday, for Book the room."
+    assert w("2026-11-22") == "It's needed by today, for Book the room."
+    assert w("2026-11-23") == "It's needed by tomorrow, for Book the room."
+    assert w("2027-01-05") == "It's needed by January fifth, 2027, for Book the room."
+    for s in (w("2026-10-04"), w("2026-11-21")):
+        assert review_mcp.speakable(s) == s and not FORBID.search(s) and not spoken.FORBIDDEN.search(s)
