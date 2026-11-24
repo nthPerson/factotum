@@ -822,6 +822,9 @@ What you will notice (tell yourself at the deploy; each line checked against the
 - **A fault fixed:** `POST /api/aloud/start` sent the whole session row to the page, its Claude nonce and its question's
   token included (only your own signed-in page received them); a session row now leaves the server only through
   `session.public`.
+- **In Assist mode (the terminal command only, in this release) the voice says the stored value of what the model staged**
+  (Ruling 27): a task the model marked as waiting on someone stays in the voice's lists until Apply, while the screen already shows
+  it waiting.
 - **`python -m factotum assistant` is for a database COPY** (§23): it stages, and applies on "apply" then "yes"; without `--db`
   it would run on the live file when no voice session is live.
 - **Two faults of Review aloud as deployed before this stage, found by it and NOT fixed** (the said recording keeps them as
@@ -841,13 +844,47 @@ $0.167 in all for stage 2A).**
   twenty minutes): $0.0341. Every functional check passed (start, the five sentences sent and answered, pause, hidden, lost,
   silence, stop, 61 of 66 turns matched or answered, no stuck state, timers, heap, the workers' memory, a clean shutdown). The tool
   reported FAIL on one resource check: Chromium's JS event listeners after Stop against the quarter-run figure plus 10 %, 129 →
-  212. Not attributed at this commit: the page is byte-identical to the deployed one, and a rehearsal of the same soak on both
-  builds over the same data is what attributes it. The soak's five sentences all fell while the pass stood at its checkpoint, so
-  the model answered with no item in front and called no tool (a timing of the tool's, not of the product).
+  212. The cause is the CHECK, not the product (attributed by the rehearsal of 2026-11-24, which ran the same soak FREE on both
+  builds over copies of the same data): BEFORE (bb3ab54) passed 39 of 39; AFTER failed only that check, 181 → 212, with no model
+  reply at all; a third free run of AFTER with the sentences typed passed it (153 → 160). The check compares two different
+  screens, and Chromium's listener count depends on which Review card is drawn: the paid run and the free AFTER run both stopped
+  on the same card and both read exactly 212; the free BEFORE run took one more turn, stopped on another card and read 158. On
+  copies of the soak's end state, under BOTH builds, that first card reads 129 listeners (79 controls) and the other 76 (25
+  controls), and going back to the first gives 129 again (nothing accumulates); the two builds gave identical figures on every
+  screen, and the page's own listener count stayed 55 → 55 in every run. So: no leak, nothing the new server does; the tool's 10 %
+  threshold cannot hold on data where one card carries about 54 more listeners than another (a known fault of the tool, §23).
+  The paid soak reported FAIL on a check now shown to be wrong; every functional check passed. Its five sentences all fell while
+  the pass stood at its checkpoint, so the model answered with no item in front and called no tool (a timing of the tool's, not of
+  the product).
 - *The follow-up through the command in Review mode with an item in front* (a Review pass begun on the copy): $0.0420 for four
   model turns. The model used `focus_more` and `focus_edit` on the item, the server read back what was staged ("Staged: due
   Friday, …"), and "undo" took Claude's row back. A Review-mode sentence turn costs about $0.004 to $0.007 once warm and waits 1.3
   to 3.1 s.
+
+**The rehearsal (2026-11-24, on backup-API copies of the live data, no paid run; the plan's Task 13).**
+
+- *The start.* The new code answered within about 1.04 s of its start (the old build the same, at the 0.05 s polling grain);
+  `user_version` stayed 3; the sixteen session columns, `walks.own_json`, `chat_messages.about` and the tables `assistant_seen`
+  and `assistant_read` were added; no backup was written and no row changed; the twelve GET routes today's page loads answered
+  200 with no traceback; a second start changed nothing.
+- *The back-out.* The old code (bb3ab54) on the migrated copy answered 200 everywhere: the GET routes, Review, Keep, the tray,
+  Apply, undo, a Review aloud start, speak, said, say and stop. With a killed terminal session's live `list` walk present it still
+  answered 200 everywhere, Apply included, and the new code's next start closed the walk (`session_ended`, `walks_open` 0).
+- *Parity on his data.* 86 steps sent in lockstep to the two builds (the page's GETs, a Review pass with its moves and decisions,
+  the tray, search, a Review aloud session with typed turns; never an Apply, no model): every status equal, and the only
+  differences the expected ones: `GET /api/aloud`'s `assist` / `assist_why`; `effective["assistant.enabled"]` in Settings' answer;
+  the trimmed session row of `POST /api/aloud/start` (the fault this release fixes); each copy's own push key (a copy has no key
+  file); one `moved_at` stamp (the wall clock); the build stamp (an artefact of `git archive`'s file times; the files are
+  byte-identical and a fast-forward merge leaves them untouched, so no open page reloads). Tables differ only by the new code's
+  session thread and the turns' timings.
+- *The page.* 18 screenshot pairs at 1280×900 and 390×844 (Today, Timeline, Settings, Review, and a Review aloud session from
+  Reading to Paused and ended): the same (nine byte-identical, the other nine differing only in the pulsing dot or the tab strip's
+  scroll); the bar's words identical at every step; no control for `assistant.enabled` on Settings.
+- *Timing* (medians, ms, the old build against the new; workers warm): `GET /api/review/pass/now` 1.1–3.0 against 1.1–3.1,
+  `GET /api/tasks` 13.9–19.3 against 13.8–18.2, `GET /api/lists` 6.0–8.5 against 5.9–8.7: unchanged; a typed Review aloud turn
+  68–72 against 83–87, about 15 ms more (+21 %), within the stage's bound (the old × 1.25 + 5 ms) with 5 to 9 ms to spare: the
+  session thread's record write is a second commit on a connection of its own, not nine statements' worth; it is not audible on a
+  voice turn of a second or more. `GET /api/assistant/now` 2.5–5.4.
 
 **The deploy, step by step** (stage 1's rehearsed procedure, written out for this release). `REV` is the reviewed commit of this
 stage, its full SHA (never the branch name); `DB=/home/robert/factotum/data/factotum.db`.
@@ -917,7 +954,10 @@ Assist-mode batch, the review tools, a tick and `aloud-report` all worked). What
   Delete thread in the old build. To count them first, read only:
   `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute(\"select count(*) from chat_threads where origin = 'assistant'\").fetchone()[0])"`.
   Removing them all at once is a deletion in the database: do it only if you want it, with the service stopped and a backup
-  made first, and ask for the statements then;
+  made first, and ask for the statements then. WARNING: the old Chat tab draws such a thread with a working Send box, so a line
+  typed there starts an ordinary PAID Chat turn on a thread that is a record of spoken turns: do not type in a thread whose
+  messages are spoken turns;
+- the old start route sends the whole session row to the page again (the fault this release fixes);
 - the old `python -m factotum aloud-report` counts the turns of `python -m factotum assistant` sessions among Review aloud's
   (only if the command was used on that file);
 - a session walk of the command's left live by a kill stays live under the old code, which never reads it; the next forward
@@ -1529,7 +1569,12 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
   asked for with `--sentences N` (1 to 5, under the tool's $0.30 ceiling), and a dollar gate reads the copy's runs before every answer that could reach Claude and refuses one that could pass the ceiling
   (a Claude row with no cost counts $0.25); `--dry-sentences --check-gate` shows the gate refusing at no cost. Any finding fails the run, and so do too few turns answered by matched words; the heap after
   Stop is compared with a sample taken at a quarter of the run (V8's own warm-up in the first minutes is not a leak). `--out` may not be inside the repository: its files hold task names. The browser
-  tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`). The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
+  tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`). Two known faults of the soak tool (2026-11-24;
+  plan 2B): its check "Chromium's JS event listeners after Stop ≤ the quarter-run figure + 10 %" compares two different screens,
+  and one Review card can carry about 54 more listeners than another, so it fails or passes on which item the twenty minutes stop
+  at (it should go back to the quarter's item after Stop and compare there, or hold the page's own listener count, which stays
+  flat); and `--dry-sentences` can never pass its five sentence checks, which require a Claude turn that mode prevents
+  (`tools/aloud_soak.mjs` about line 503). The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
   audio device): that is now the watchdog above.
 
 **The checklist.** Try these on the phone, in this order, in the installed app. For each: what to do, what it should look and sound like, what to switch if not, what to note. The tuning keys go under

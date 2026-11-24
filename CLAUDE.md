@@ -1335,7 +1335,9 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **A session started with no mode is Review-only for life, and pays nothing but the session thread's record write** (2026-11-23, Planner's
   call 2, Ruling 26): `assist_ok` 0, so no stage-2 row, no walk read, no focus, and no new key on its say, speak or reply answers
   (`tests/test_aloud_say.py`'s KEYS, unedited; `tests/test_assist_api.py::test_a_review_only_session_says_exactly_todays_keys`). Today's page
-  starts every session so. The one cost is `core._record_review`, 9 statements and one connection more per say than at 1926a2c (the
+  starts every session so. The one cost is `core._record_review`, 9 statements and one connection more per say than at 1926a2c,
+  measured on his data (2026-11-24) as about 15 ms more per typed Review aloud turn (median 68–72 → 83–87 ms, +21 %: a second commit
+  on a connection of its own, within the stage's bound, not audible on a voice turn of a second or more; the
   test pins 6 connections and `TYPED_STMTS` 255 statements for a typed say, `VOICE_STMTS` 149 for a voice one, on its own world),
   pinned by `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`, so a growth is seen. It counts only
   the threads that serve the request (2026-11-24, the whole-stage fix pass: a connection opened on an `aloud-keeper` or `aloud-job`
@@ -1521,11 +1523,18 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   screen." to the 600-character clip cut, and after the last decision the reply says the connector's ending ("…Apply them now, or
   leave them for the screen?") while the ending clip says "Say apply…". The paid checks of 2026-11-24 ($0.167 in all, SETUP §18 "The
   paid checks"): every functional check of the Review aloud soak passed, and its one failed resource check (Chromium's JS event
-  listeners after Stop, 129 → 212) is not attributed at this commit (the page is byte-identical to the deployed one; a rehearsal on
-  both builds attributes it). A test of the keeper's family seen failing once in a parallel run and passing alone:
+  listeners after Stop, 129 → 212) is the TOOL's fault, attributed by the rehearsal's free runs on both builds (BEFORE 39 of 39;
+  AFTER failed only that check, 181 → 212, with no model reply; a third AFTER run passed it, 153 → 160): the count follows which
+  Review card is drawn (129 listeners on one card, 76 on another, identical under both builds, nothing accumulating; the page's own
+  count 55 → 55), so the 10 % threshold cannot hold on today's data. Never write that the paid soak passed: it reported FAIL on a
+  check now shown to be wrong. A test of the keeper's family seen failing once in a parallel run and passing alone:
   `tests/test_aloud_say.py::test_the_aloud_routes_touch_the_ear` counts every touch of the ear, and the session's keeper's first look
-  touches it too when it lands after the test's own `touch` is set (not fixed in this pass).
-  **For plan 2B** (the page; each item left out of 2A on purpose): the page always sends a `mode` on `POST /api/aloud/start`, and its
+  touches it too when it lands after the test's own `touch` is set. Ruling 29 makes this the FIRST task of plan 2B: every fixture
+  that makes an app stops its keeper (`tests/test_aloud_say.py`, `tests/test_aloud_sentences.py`, `tests/test_press_routes.py`'s
+  `_app`, `tests/test_aloud_public.py` and `tests/review_said.py` each leak one), and the ear-touch test counts the request's own
+  touches; until then a red whole-suite run that passes when the named test is run alone is this (the rule: run it alone, report
+  both).
+  **For plan 2B** (the page; each item left out of 2A on purpose), FIRST Ruling 29's keeper teardown above; then: the page always sends a `mode` on `POST /api/aloud/start`, and its
   `page_token` on `POST /api/assistant/focus`; it draws the strip's and the walk's text as plain text (their `from_others` marks:
   task names may be others' words); a Settings control for `assistant.enabled`; it marks a tray replay as one (the server now counts
   an identical replay as no press, but a replay that still changes a row is counted); Take back keys off the TRAY (rows of origin
@@ -1539,8 +1548,16 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   succeeded; a turn killed by a signal in the command writing its `runs` row; tests for the survivors F1 (handlers restored: the
   check depends on test order), F5 (no rollback of a write a signal cut short), F15 (the walk's `from_others`: set since Task 10's
   fix, still unpinned by a test of its own) and F16 (note keys uncapped); the soak tool sending its sentences while the pass stands
-  at its checkpoint (send them with an item in front); `db.connect` switching an older DELETE-journal file to WAL before the
-  command refuses it.
+  at its checkpoint (send them with an item in front), its listener check comparing two different screens (go back to the
+  quarter's item after Stop and compare there, or hold the page's own listener count), and its `--dry-sentences` mode that can
+  never pass its five sentence checks (they require a Claude turn the mode prevents, `tools/aloud_soak.mjs` about line 503);
+  `db.connect` switching an older DELETE-journal file to WAL before the command refuses it; the class test of Ruling 27 DRIVING
+  four paths that already go through the speech readers (the server's line after the model's `assistant_focus`, the speak
+  route's `say: focus` / `say: page`, the command-line `view --say`, origin `carry` inside a turn); a row the owner re-stages on
+  the page with exactly the value the model staged keeps origin `assistant` (an identical put changes nothing), so the voice keeps
+  the stored name until Apply; the statement-count test would not count database work moved into an `aloud-job` thread; and
+  Assist mode's task line says "It's needed by <day>, for <goal>" (`spoken.TEMPLATES["v_w_needed"]`, the `needed` why) for a goal
+  date long past (the rehearsal heard "It's needed by October sixth" for a date 49 days past: a wording item, not fixed here).
 
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the

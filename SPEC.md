@@ -752,7 +752,10 @@ passed through untouched, and no stage-2 row, no walk and no focus is ever read.
 only the import that registers the kinds), and a side-by-side test runs the same turns through `core.turn` and `turns.take`
 on two copies and finds every answer and every row equal but the session thread's (`tests/test_assist_turn.py`). Such a
 session pays one thing more: its turns are recorded in the session thread, one short write of nine statements and one
-connection (Ruling 26, pinned by `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`).
+connection (Ruling 26, pinned by `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`). Measured
+on his data (2026-11-24, servers on copies, workers warm) that is about 15 ms more per typed Review aloud turn (median 68–72 ms
+to 83–87 ms, +21 %): a second commit on a connection of its own, within the stage's bound (the old × 1.25 + 5 ms) with 5 to 9 ms
+to spare and not audible on a voice turn of a second or more.
 
 *A session that may leave Review* (a start with a mode and `assistant.enabled` on: `assist_ok` 1). In Review mode Review's table
 answers first, as today; only when `turns.take` answered "not understood" with nothing of its own (a plain miss or a sentence;
@@ -1526,8 +1529,9 @@ mode's tool names (`tests/test_assist_assistant.py::test_the_prompt_keeps_every_
 ("Factotum's spoken assistant for the owner's tasks, on every tab; Review is one of its modes"), with lines added for Assist
 mode. So Review aloud's model has a new prompt and six renamed tools from this stage on. Plan Task 11's paid checks (2026-11-24,
 SETUP §18 "The paid checks") ran the Review aloud soak with five sentences (every functional check passed; its one failed resource
-check, Chromium's event listeners after Stop, is not attributed at this commit; its sentences fell on the pass's checkpoint, so the
-model called no tool) and a follow-up in Review mode with an item in front (the model used `focus_more` and `focus_edit`, the
+check, Chromium's event listeners after Stop, is the tool's own fault: the rehearsal's free runs on both builds showed the count
+follows which Review card is drawn at the two sample moments, the same on both builds, with nothing accumulating; its sentences
+fell on the pass's checkpoint, so the model called no tool) and a follow-up in Review mode with an item in front (the model used `focus_more` and `focus_edit`, the
 server read back what was staged, "undo" took Claude's row back); beyond that the owner's use is the check. The server's checks stand behind any prompt: the process's
 command line, its start check, `DISALLOWED_KEPT`, `clean_sentence`, `claim_tier` and the front-bound tools are unchanged.
 
