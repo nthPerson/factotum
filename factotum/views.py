@@ -1081,3 +1081,94 @@ def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | N
     for i, t in now.items():
         out[i].update(status=t.get("status"), name=t.get("name"), changed=changed[i])
     return out
+
+
+# --- what the voice says of one task and of a page of a session's walk (the assistant, stage 2, design §5.8, §5.9) ----
+
+def _rows_now(conn: sqlite3.Connection, cfg: dict, ids) -> dict[int, dict]:
+    """The tasks `ids` names, open or not, annotated and as applied (the tray laid over), by id: what is said of them now.
+    One read of the rows (plus `annotate`'s and the tray's)."""
+    from . import relations
+    want = sorted({i for i in ids if type(i) is int})
+    if not want:
+        return {}
+    base = [dict(r, reminders=[]) for r in conn.execute(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(want))})", want)]
+    return {t["id"]: t for t in as_applied(conn, relations.annotate(conn, base, cfg))}
+
+
+def say_task(conn: sqlite3.Connection, cfg: dict, task_id: int, *, today: date | None = None) -> dict:
+    """One task's line as the voice says it (`spoken.task_line`: its short name, the date fact, at most one why), read now
+    with the tray laid over: {"say", "from_others"} (`say` "" for a task that does not exist). The why is `run`'s: the
+    open rows re-scored as applied and the Top list's places over them (`definitions.top_places`), none for a Later
+    task. A closed task (it may be in focus: it keeps its place in a list) is said as it is. Never a task number. Reads
+    only."""
+    from . import definitions as Df, lifecycle, relations, spoken
+    if type(task_id) is not int:
+        return {"say": "", "from_others": []}
+    today = today or Df.today(cfg)
+    base = _open_rows(conn)
+    if not any(t["id"] == task_id for t in base):
+        base += [dict(r, reminders=[]) for r in conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))]
+    applied = as_applied(conn, relations.annotate(conn, base, cfg))
+    every = {t["id"]: t for t in applied}
+    t = every.get(task_id)
+    if t is None:
+        return {"say": "", "from_others": []}
+    rows = [x for x in applied if x.get("status") == "open"]
+    for x in rows:
+        x["score"], x["priority"], x["score_reasons"] = relations.score_one(x, today, cfg)
+        x["longterm_effective"] = lifecycle.is_long_term(x, cfg)
+    top = Df.top_places(rows, cfg)
+    reason = Df.reason(t, today, cfg, None if Df.is_later(t, today) else top.get(task_id))
+    ref = reason.get("why_ref")
+    names = _names(conn, {ref} if type(ref) is int else set(), every)
+    say, marks = spoken._line(t, reason, today, names, None)
+    return {"say": say, "from_others": [m for m in spoken._MARKS if m in marks]}
+
+
+def say_page(conn: sqlite3.Connection, cfg: dict, snapshot: dict, *, start: int = 0, n: int = 3,
+             today: date | None = None) -> dict:
+    """A page of a session's list walk as the voice says it (`spoken.view_words`) over the walk's stored view (`view_json`,
+    as `walk.snapshot` hands it back: the view's answer, its shape, what it left out) and its keys in their stored order,
+    with the tasks read now (`_rows_now`): {"say", "keys_said" (the walk's keys whose names were said, in order),
+    "next_start" (where "more" reads on), "from_others"}. `start` 0 is the first page (a pick's line, or a list's head
+    and three names), and above it "more" (the next `n` names, `n` being `spoken.LIST_NAMES`, the only page view words
+    say). A task said on this page that was closed outside the tray since the list was made (the snapshot's `closed`)
+    keeps its place and its name, and is followed by the design's sentence for it (§5.9, `assist.SAID`): "The second
+    one, X, was closed since.", or "The second one was merged into Y." with the survivor's name read now (W8: never
+    replaced). ValueError for a walk with no stored view (a `one`) or a page size other than LIST_NAMES. Reads only."""
+    from . import dates, definitions as Df, spoken
+    from .aloud import assist                      # its SAID holds the session's own sentences (it imports this module)
+    if n != spoken.LIST_NAMES:
+        raise ValueError(f"a page says {spoken.LIST_NAMES} names")
+    view = (snapshot or {}).get("view")
+    if not isinstance(view, dict) or view.get("view") not in VIEWS:
+        raise ValueError("a walk with no stored view has no page")
+    today = today or Df.today(cfg)
+    items = list((snapshot or {}).get("items") or [])
+    keys = [it["key"] for it in items]
+    result = dict(view, keys=keys)
+    tid = lambda k: int(k[2:]) if isinstance(k, str) and k.startswith("t:") and k[2:].isdigit() else None   # noqa: E731
+    ids = {tid(k) for k in keys} | {i for v in (view.get("left_out") or {}).values() if isinstance(v, list) for i in v}
+    refs = {r.get("why_ref") for r in (view.get("reasons") or {}).values() if isinstance(r, dict)}
+    rows = _rows_now(conn, cfg, ids)
+    names = _names(conn, {i for i in refs if type(i) is int}, rows)
+    w = spoken.view_words(result, rows, today, names, start=start, shape=view.get("shape"), tz=Df.owner_zone(cfg))
+    state = {it["key"]: it.get("state") for it in items}
+    extra, marks = [], set(w["from_others"])
+    for k in w["keys_said"]:
+        if state.get(k) != "closed" or tid(k) is None:
+            continue
+        nth = dates.ordinal_words(keys.index(k) + 1)
+        into = conn.execute("SELECT dst FROM relations WHERE kind = 'same_as' AND removed_at IS NULL AND src = ? ORDER BY id DESC LIMIT 1",
+                            (tid(k),)).fetchone()
+        if into is not None:
+            other = _rows_now(conn, cfg, [into[0]]).get(into[0])
+            extra.append(assist.SAID["merged_into"].format(nth=nth, name=spoken._task_name(other or {}, {})))
+        else:
+            t = rows.get(tid(k)) or {}
+            extra.append(assist.SAID["closed_since"].format(nth=nth, name=spoken._task_name(t, {})) if t.get("name")
+                         else assist.SAID["gone_place"].format(nth=nth))
+        marks.add("names")
+    return {"say": " ".join([w["say"]] + extra).strip(), "keys_said": list(w["keys_said"]), "next_start": w["next_start"],
+            "from_others": [m for m in spoken._MARKS if m in marks]}

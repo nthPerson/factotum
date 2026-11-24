@@ -554,7 +554,7 @@ def test_more_past_the_end_of_a_cut_list_names_nothing_it_cannot_read():
     rows = {i: row(i, f"Item {spoken.count_words(i)}") for i in range(1, 4)}
     r = res("top", [1, 2, 3], total=600)
     assert spoken.view_words(r, rows, D, {}, start=3) == {"say": "There are no more.", "keys_said": [], "next_start": 3, "from_others": []}
-    assert say(r, rows, start=2) == "Item three. And 597 more."
+    assert say(r, rows, start=2) == "Item three. And five hundred ninety-seven more."
 
 
 def test_the_problem_words_say_what_a_backward_view_can_do():

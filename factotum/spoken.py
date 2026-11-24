@@ -1020,8 +1020,28 @@ _ASIDE = ("later", "waits_person", "waits_task")
 _MARKS = ("names", "people", "words")
 
 
+def view_count(n: int) -> str:
+    """A count as the view words say it, in words at any size a list can reach (the assistant, stage 2, carried item 17:
+    "Nine hundred ninety-nine more.", never "999 more."): 0 to 99 as `count_words`, then "four hundred five", "nine hundred
+    ninety-nine", "one thousand", "two thousand three hundred", up to 999,999; larger as digits. Review's card keeps
+    `count_words` (its numbers never reach a hundred)."""
+    n = int(n)
+    if n < 100:
+        return count_words(n)
+    if n >= 1_000_000:
+        return str(n)
+    th, rest = divmod(n, 1000)
+    parts = [f"{view_count(th)} thousand"] if th else []
+    h, r = divmod(rest, 100)
+    if h:
+        parts.append(f"{_ONES[h]} hundred")
+    if r or not parts:
+        parts.append(count_words(r))
+    return " ".join(parts)
+
+
 def _ncap(n: int) -> str:
-    return _cap(count_words(n))
+    return _cap(view_count(n))
 
 
 def size_words(size) -> str:
@@ -1034,14 +1054,14 @@ def minutes_words(n: int) -> str:
     """"ten minutes", "an hour", "an hour and a half", "two hours and twenty minutes"."""
     n = int(n)
     h, m = divmod(max(n, 0), 60)
-    mins = T["v_minute_1"] if m == 1 else T["v_minutes"].format(n=count_words(m))
+    mins = T["v_minute_1"] if m == 1 else T["v_minutes"].format(n=view_count(m))
     if h == 0:
         return mins
-    hours = T["v_hour"] if h == 1 else T["v_hours"].format(n=count_words(h))
+    hours = T["v_hour"] if h == 1 else T["v_hours"].format(n=view_count(h))
     if m == 0:
         return hours
     if m == 30:
-        return T["v_hour_half"] if h == 1 else T["v_hours_half"].format(n=count_words(h))
+        return T["v_hour_half"] if h == 1 else T["v_hours_half"].format(n=view_count(h))
     return T["v_hm"].format(hours=hours, minutes=mins)
 
 
@@ -1075,9 +1095,9 @@ def window_words(window, today: date) -> str:
     if start is None or end is None:
         return ""
     if key == "days_n":
-        return T["v_win_days"].format(n=count_words((end - start).days))
+        return T["v_win_days"].format(n=view_count((end - start).days))
     if key == "back_days":
-        return T["v_win_back"].format(n=count_words((end - start).days + 1))
+        return T["v_win_back"].format(n=view_count((end - start).days + 1))
     if start == end:                                     # one day: "today", "tomorrow", "on Friday"
         day = dates.say_day(end, today, time=False)
         return day if day in (T["v_win_today"], T["v_win_tomorrow"]) else T["v_win_on"].format(day=day)
@@ -1108,10 +1128,16 @@ _NUMBER_ONLY = re.compile(r"[0-9]{1,12}(?:[.,][0-9]{1,6})?")
 # semicolon, a colon that is not a time's (10:30 stays), a hyphen with a space on each side, an en or em dash. A hyphen
 # inside a word stays. Only the view words use it: Review's card (`short`, `flat`) says its names as it did.
 _NO_PAUSE = re.compile(r"\s{0,3}(?:;|(?<![0-9]):|:(?![0-9])|\s-\s|[–—])\s{0,3}")
+# A span of two times joined by a dash ("10:30 - 11:30", "9am–11am", "2 pm — 4 pm") is said with "to" (carried item 17); a
+# time is h:mm, or an hour with am or pm, and a bare "9 - 5" is not one (it may be a score, a page range, a count).
+_TIME = r"(?:[0-9]{1,2}:[0-5][0-9](?:\s?[ap]\.?m\.?)?|[0-9]{1,2}\s?[ap]\.?m\.?)"
+_TIME_SPAN = re.compile(rf"(?<![0-9:])({_TIME})(?:\s{{1,3}}-\s{{1,3}}|\s{{0,3}}[–—]\s{{0,3}})({_TIME})(?![0-9:])", re.I)
 
 
 def _pauses(s: str) -> str:
-    """`s` with each mark a voice does not pause at said as a comma: "Plan Q4 — v2" → "Plan Q4, v2"."""
+    """`s` with each mark a voice does not pause at said as a comma: "Plan Q4 — v2" → "Plan Q4, v2"; a dash between two
+    times said "to": "Book 10:30 - 11:30 room" → "Book 10:30 to 11:30 room"."""
+    s = _TIME_SPAN.sub(r"\1 to \2", s)
     s = _NO_PAUSE.sub(", ", " " + s + " ")
     s = re.sub(r"(?:,\s*){2,}", ", ", s)
     return " ".join(s.split()).strip(" ,")
@@ -1190,7 +1216,7 @@ def _why(t: dict, reason: dict, today: date, names: dict) -> tuple[str, set]:
     if w == "start":
         return T["v_w_start"], set()
     if w == "mentions" and type(n) is int and n >= 2:
-        return T["v_w_mentions"].format(n=count_words(n)), set()
+        return T["v_w_mentions"].format(n=view_count(n)), set()
     if w == "weight":
         p = _project_words(t.get("project"))
         return (T["v_w_weight"].format(project=p), set()) if p else ("", set())
@@ -1254,7 +1280,7 @@ def _left(result: dict, rows: dict, today: date, nothing: bool = False) -> tuple
         k = "v_l_next_size_1" if ns["count"] == 1 else "v_l_next_size"
         other.append(T[k].format(n=_ncap(ns["count"]), size=size_words(ns["size"])))
     if cnt["slipped"]:
-        other.append(T["v_l_slipped_1"] if cnt["slipped"] == 1 else T["v_l_slipped"].format(n=count_words(cnt["slipped"])))
+        other.append(T["v_l_slipped_1"] if cnt["slipped"] == 1 else T["v_l_slipped"].format(n=view_count(cnt["slipped"])))
     return aside, other, marks
 
 
@@ -1279,10 +1305,11 @@ def problem_words(view: str, problem: str) -> str:
 def _join(items: list[str], days: bool) -> str:
     """"A, and B"; "A, B, and C"; names with a tail (a day, "added yesterday") each a sentence of their own: "A, Monday.
     B, Tuesday. And C, Friday", so a day is never heard as a name (only commas and full stops are pauses a listener can
-    count on)."""
+    count on). A name that holds a comma itself is joined by full stops too (carried item 17): in a comma list "Plan Q4, v2,
+    Review, draft, and Call Sam" no listener can count three names."""
     if len(items) <= 1:
         return "".join(items)
-    if days:
+    if days or any("," in x for x in items):
         return ". ".join(_cap(x) for x in items[:-1]) + ". And " + items[-1]
     return ", ".join(items[:-1]) + ", and " + items[-1]
 
@@ -1475,7 +1502,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
             ks = rest[:counts[0]]
             body = _cap(_names_said(ks, r, rows, today, names, days, tz)) + "."
             left_n = total - start - len(ks)
-            pieces = [(body, {"names"})] + ([(T["v_more"].format(n=count_words(left_n)), set())] if left_n > 0 else [])
+            pieces = [(body, {"names"})] + ([(T["v_more"].format(n=view_count(left_n)), set())] if left_n > 0 else [])
             return pieces, ks, start + len(ks)
         return capped(more, [min(LIST_NAMES, len(rest))])
 
@@ -1499,7 +1526,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
             n_over = len(over_keys)
             n_main = total - n_over
             head.append((T["v_h_overdue_1"] if n_over == 1 else T["v_h_overdue"].format(n=_ncap(n_over)), set()))
-            after = [(T["v_h_then"].format(n=count_words(n_main), window=w) if n_main > 0 else T["v_none_due"].format(window=w), set())]
+            after = [(T["v_h_then"].format(n=view_count(n_main), window=w) if n_main > 0 else T["v_none_due"].format(window=w), set())]
         elif w:                                 # the window's span qualifies the count of the rest
             after = [(T["v_only_due"].format(window=w) if total <= 1 else T["v_more_after_due_1"].format(window=w) if total == 2
                       else T["v_more_after_due_n"].format(n=_ncap(total - 1), window=w), set())]
@@ -1528,20 +1555,20 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
             pieces.append((T["v_h_overdue_1"] if n_over == 1 else T["v_h_overdue"].format(n=_ncap(n_over)), set()))
             pieces.append((_cap(_join(items, False)) + ".", {"names"}))
             if n_over > co:                     # the overdue part's own "And N more.", before the week is named
-                pieces.append((T["v_more"].format(n=count_words(n_over - co)), set()))
+                pieces.append((T["v_more"].format(n=view_count(n_over - co)), set()))
             if view == "due" and n_main > 0:
-                pieces.append((T["v_h_then"].format(n=count_words(n_main), window=_window_of(r, today)), set()))
+                pieces.append((T["v_h_then"].format(n=view_count(n_main), window=_window_of(r, today)), set()))
                 if cm:
                     body = _names_said(main[:cm], r, rows, today, names, days, tz)
                     pieces.append((_cap(body) + ".", {"names"}))
                     if n_main > cm:
-                        pieces.append((T["v_more"].format(n=count_words(n_main - cm)), set()))
+                        pieces.append((T["v_more"].format(n=view_count(n_main - cm)), set()))
                 # with no name for it, its count was just said: no "And N more." after it
         else:
             pieces.append(_head(view, total, r, today))
             pieces.append((_cap(_names_said(main[:cm], r, rows, today, names, days, tz)) + ".", {"names"}))
             if total > cm:
-                pieces.append((T["v_more"].format(n=count_words(total - cm)), set()))
+                pieces.append((T["v_more"].format(n=view_count(total - cm)), set()))
         return pieces + left(aside), said, len(said)
 
     co = min(LIST_NAMES, len(over))

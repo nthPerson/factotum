@@ -51,7 +51,10 @@ FRIENDLY = {"tasks_query": "Looking at tasks", "tasks_search": "Searching tasks"
             "mail_thread": "Reading a thread", "mail_message": "Reading a message", "mail_draft_reply": "Drafting a reply", "mail_draft_new": "Drafting a message",
             "calendar_events": "Checking the calendar", "plaud_search": "Searching recordings", "plaud_summary": "Reading a recording",
             "task_neighbours": "Looking at linked tasks", "waiting_tasks": "Checking what waits", "twin_candidates": "Looking for twins", "goal_tree": "Reading a goal"}
-ORIGINS = ("review", "today", "task", "search", "suggestion")      # where a conversation in place was asked (NULL: the Chat tab)
+ORIGINS = ("review", "today", "task", "search", "suggestion", "assistant")   # where a conversation in place was asked (NULL: the Chat tab);
+                                                                   # `assistant`: a voice session's own thread (aloud/convo.py), written by the
+                                                                   # session only, never by a chat turn (POST /api/chat/turn answers 409)
+SESSION_ORIGIN = "assistant"
 BOX_ORIGINS = ("today", "search")                 # a box on a tab, about no one task: Today's box, the Search tab's
 TODAY_THREAD_HOURS = 12                           # a box continues its newest thread while that is younger than this
 SEARCH_ATTACH = 10                                # a turn from the Search tab with nothing ticked carries this many of the first results
@@ -67,9 +70,14 @@ PLACE_TEXT = {
 
 # ---- storage -----------------------------------------------------------------------------------
 
-def threads(conn: sqlite3.Connection, limit: int = 30) -> list[dict]:
+def threads(conn: sqlite3.Connection, limit: int = 30, *, sessions: bool = False) -> list[dict]:
+    """The newest threads, for the Chat tab. A voice session's own thread (origin `assistant`) is left out unless
+    `sessions` (plan 2B shows them, read-only)."""
+    where = "" if sessions else "WHERE t.origin IS NOT ? "
+    args = (limit,) if sessions else (SESSION_ORIGIN, limit)
     return rows(conn, "SELECT t.id, t.title, t.created_at, t.origin, t.task_id, t.card_id, (SELECT MAX(created_at) FROM chat_messages m WHERE m.thread_id = t.id) AS last_at, "
-                      "(SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.id) AS n FROM chat_threads t ORDER BY COALESCE(last_at, t.created_at) DESC LIMIT ?", (limit,))
+                      "(SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.id) AS n FROM chat_threads t " + where +
+                      "ORDER BY COALESCE(last_at, t.created_at) DESC LIMIT ?", args)
 
 
 def new_thread(conn: sqlite3.Connection, title: str | None = None, origin: str | None = None, task_id: int | None = None, card_id: int | None = None) -> int:
@@ -499,7 +507,7 @@ def turn(conn: sqlite3.Connection, cfg: dict, thread_id: int, text: str, attache
     said = origin
     if asked and origin in ("review", "task") and asked[0] in ("review", "task") and asked[1] == place_task:
         said = asked[0]
-    place = (said, place_task if said in ("review", "task") else None) if said in ORIGINS else None
+    place = (said, place_task if said in ("review", "task") else None) if said in ORIGINS and said != SESSION_ORIGIN else None
     if said in ("search", "suggestion") and not place_note:
         place = None                                 # continued from the Chat tab: no search and no card is in view there
     prior = messages(conn, thread_id)

@@ -1,0 +1,1175 @@
+"""Assist mode's turn (the assistant, stage 2, design §5.3 to §5.9, §6.3; W1, W2, W3, W5, W8): one spoken, typed or tapped
+turn of a voice session that is not in Review, on the fast path only (`match.match_in`, no Claude run here: a sentence the
+fast path does not take is handed to the model by `core.turn`, or answered by the recovery ladder).
+
+What a turn may do, by what was understood (`match.Ask`):
+- a VIEW ("what's overdue", "read me the top overdue item"): `views.resolve` and `views.run` (the tray laid over), said by
+  `views.say_page` over the list walk `focus.begin_list` makes (a pick is a list whose cursor is on the pick); a view that
+  finds nothing makes no walk and says its "Nothing …" sentence and its left-out clauses only;
+- a REFERENCE ("the second one", "more", "read them again", "what about next week"): resolved by Python against the list he
+  HEARD (`focus.goto`; while a new list is pending, the list before: W8), a closed or merged place named as such
+  (`SAID["closed_since"]`, `["merged_into"]`) and the focus never moved onto a merged one;
+- a CHANGE on the focus ("done", "move it to Friday", "note …"): asked first when `confirm.needs_ask` says so (a focus not
+  yet heard: its line is read and the change asked; a close heard loosely or on a focus that came by a name; any compound
+  "drop the second one", which moves the focus there, reads its line and asks), else staged at once (`walk.decide` on the
+  session walk for a decision, `review_decide` or the editor's tray keys for a date, a reminder, a firm date, a project or
+  a note) and read back with the task's name read from the database; "keep it" takes back a staged close, else "Left as it
+  is."; "undo" takes back only the rows this session's newest write put, while they still carry that write's revision;
+- a SESSION or MODE ask: what's staged, apply (two calls bound to the tray's revision, `review_mcp.apply` through this
+  module's `context`, whose `apply_as` makes the batch the owner's and reviews nothing), pause, stop, say that again,
+  where were we, what can I say, back to review (`focus.to_review`; the item in front is read again);
+- an ANSWER to the session's one question (yes, no): a spoken yes counts only when plain and clear (`turns._sure_yes`).
+
+THE TOKEN. `take` gets the focus token the page (or the route) saw when the line was said, never reads the current one for
+its writes: every write runs `session.guard` with THAT token right after its BEGIN IMMEDIATE, `need_heard` for a change, the
+focus key as `front` and `walk.front_seen` as the cursor as drawn. A focus that moved between the line and the write drops
+the turn (`moved`) and nothing is staged. A turn whose line was said with nothing in focus (no token) may write only what
+needs no focus (a view, a place, a mode or session ask) and only while nothing is in focus still. A typed turn counts the
+focus on the screen as heard (`focus.heard`) inside the very write of its change, before the guard; a voice turn never
+does (the page's heard report is its record).
+
+Every write is one transaction on a connection of the turn's own (`db.connect`, `db.begin_write`, a rollback and a close
+on any error), never the API's shared connection and never under `commit_lock`; the turn's record (`session.close_turn`, the
+session's `misses`, the turn's focus key, the session thread through `convo.record`) is one more write at the end, as
+`turns.take`'s. Every word said is the server's: this module's SAID and EXAMPLES, `spoken`'s view words, `review_mcp`'s
+sentences; each passes `review_mcp.speakable`."""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import json
+import re
+import time
+from datetime import date
+
+from .. import config as C, dates, definitions, mcp_server, review_decide, review_mcp, review_pass, spoken, tray, views, walk
+from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
+from ..db import begin_write, connect, get_task
+from ..speech import Heard
+from . import confirm, convo, focus, match as matcher, session, state as mstate, tune, turns
+
+# Every fixed sentence of Assist mode's turn (the forbidden-words test reads them; each comes back unchanged from
+# review_mcp.speakable). The first five are design §5.9's, word for word; the rest are the builders' (design §10).
+SAID = {
+    # design §5.9, "The session's own sentences"
+    "which_one": "Which one, {a} or {b}?",
+    "left_as_is": "Left as it is.",
+    "send_tap": "Sending needs a tap on the screen.",
+    "closed_since": "The {nth} one, {name}, was closed since.",
+    "merged_into": "The {nth} one was merged into {name}.",
+    # builder-worded (design §10): a change with no focus, not understood (two, alternating), cannot do, what can be said
+    "no_focus": "Nothing is in focus yet. Ask for a list, or tap a task.",
+    "no_list": "There is no list to count in yet. Ask for one first.",
+    "missed_a": "I didn't catch that.",
+    "missed_b": "Sorry, I didn't get that one.",
+    "can_say": "You can say {examples}.",
+    "cannot_yet": "I can't do that yet.",
+    "which": "Which one?",
+    "gone_place": "The {nth} one is not there any more.",
+    "where_were_we": "We were on {line}",
+    "where_last": "The last thing staged was {what}, for {name}.",
+    "where_none": "Nothing is in focus yet.",
+    "review_back": "Back to Review.",
+    "in_review": "We're in Review already.",
+    "view_problem": "I couldn't make a list of that. Say it another way.",
+    "staged": "Staged for {name}: {what}.",
+    "ask_change": "{q}? Yes or no.",
+    "undone": "Taken back for {name}: {what}.",
+    "nothing_to_undo": "Nothing to undo here. An Apply is undone with Undo on the screen.",
+    "kept_back": "The close is taken back, for {name}.",
+    "moved": "That task moved before I took your answer. Nothing was staged.",
+    "lapsed": "That question has lapsed.",
+    "paused": "Paused. Tap Resume to go on.",
+    "stopped": "Stopped. {staged}",
+    "no_more_text": "Nothing more on it.",
+    "nothing_to_repeat": "There is nothing to say again yet.",
+    "staged_others_1": "One other change is staged.",
+    "staged_others_n": "{N} other changes are staged.",
+    "note_long": "That note is too long. Say it shorter.",
+    "note_again": "I didn't get the note's words. Say note, then the words.",
+    "hard_needs_due": "A firm date needs a due date first.",
+    "same_already": "That's how it is already. Nothing was staged.",
+    "not_open": "That task is closed. Reopen it on the screen first.",
+    # the change as asked ("{q}? Yes or no.") and as read back ("Staged for {name}: {what}.")
+    "q_done": "mark it done", "q_drop": "drop it", "q_keep": "take back its close", "q_later": "put it off until {day}",
+    "q_move": "make it due {day}", "q_firm": "make its date firm", "q_not_firm": "make its date soft",
+    "q_pin": "pin it to Top", "q_unpin": "take it off Top", "q_remind": "add a reminder {when}",
+    "q_project": "file it under {project}", "q_note": "add that note",
+    "q_done_n": "mark {name} done", "q_drop_n": "drop {name}",
+    "s_done": "done", "s_drop": "dropped", "s_later": "later, until {day}", "s_move": "due {day}", "s_firm": "a firm date",
+    "s_not_firm": "no firm date", "s_pin": "pinned to Top", "s_unpin": "taken off Top", "s_remind": "a reminder {when}",
+    "s_project": "filed under {project}", "s_note": "a note added",
+}
+
+# What can be said, by the state he is in, for the ladder's second step: each is taken NOW in that state (a test runs each
+# through `match.match_in` in a state built for it).
+EXAMPLES: dict[str, tuple[str, ...]] = {
+    "start": ("what's overdue", "what's due this week", "what's most important"),
+    "focus": ("mark it done", "move it to Friday", "pin it"),
+    "list": ("the second one", "more", "mark it done"),
+    "review": ("next", "keep", "what's overdue"),
+}
+
+TOKEN_RE = re.compile(r"[1-9][0-9]{0,17}\.[0-9]{1,18}")
+LADDER = ("missed_a", "missed_b", "can_say", "silent", "why")     # aloud_turns.what of a missed turn (the ladder's steps)
+CHANGE_WORDS = {"meant": "move"}                                  # "I meant Friday" says and asks as a move
+APPLY_AS = {"finish": False}                                      # an Apply from Assist mode never reviews (design §5.7)
+
+
+def is_token(v) -> bool:
+    """A focus token as `focus.token` writes it: "<walk id>.<cursor revision>"."""
+    return isinstance(v, str) and bool(TOKEN_RE.fullmatch(v))
+
+
+def context(db: str, cfg: dict, *, session_id: int, guard, today: date | None = None, wake=None) -> mcp_server.Context:
+    """The review tools' context for one Assist-mode turn: as `turns.context` (a reader and a writer per write of the
+    turn's own, the owner's word: source `said`, driver `aloud`; the session's question row; the caller reading aloud
+    itself), plus `apply_as`, which makes `review_mcp.apply` write the Apply as Assist mode's (design §5.7): `finish`
+    False (only Review reviews) and the cause {kind: assistant, session}. `apply_as` is set HERE and nowhere else: it is
+    no field of `mcp_server.Context`, so the connector, the stdio server and a network caller can never pass it."""
+    ctx = mcp_server.Context(connect(db), cfg, writer=lambda: connect(db), source="said", driver="aloud", apply_writes=True,
+                             confirm_key=session.CONFIRM_KEY, reads_out=False, guard=guard, wake=wake, today=today)
+    ctx.apply_as = dict(APPLY_AS, cause={"kind": "assistant", "session": int(session_id)})
+    return ctx
+
+
+def _say(s) -> str:
+    return review_mcp.speakable(s)
+
+
+def _name(t: dict | None) -> str:
+    """A task's name as the view words say it (`spoken`'s short name, said marks taken out), or "a task with no name"."""
+    return spoken._task_name(t or {}, {})
+
+
+class _T:
+    """One turn: what it was given, its reader and its context, the focus as it was when the turn opened, and its answer."""
+
+    def __init__(self, db, cfg, today, sid, seq, presses, token, by, heard, t0, sentences, why_not, wake, words):
+        self.db, self.cfg, self.today, self.sid, self.seq, self.presses = db, cfg, today, sid, seq, presses
+        self.token = token if is_token(token) else None
+        self.by, self.heard, self.t0, self.sentences, self.why_not = by, heard, t0, sentences, why_not
+        self.out = turns._Out(words)
+        self.out.list = None                       # {walk_id, keys_said, next_start, token}: a page of a list said this turn
+        self.out.miss = None                       # None: no miss; else the ladder step taken (LADDER)
+        self.out.last_act = None                   # what a staging write recorded (`last_act_json`), for the turn's answer
+        self.ctx = context(db, cfg, session_id=sid, guard=lambda w: self.guard(w), today=today, wake=wake)
+        self.reader = self.ctx.conn
+        self.cur = None                            # focus.current at the turn's open
+        self.front_key = None                      # the focus key the turn's token names (None without a token)
+
+    # -- the guard and the writes ----------------------------------------------------------------------------------
+    def late(self):
+        if self.t0 is not None and turns.clock() - self.t0 > turns.SAY_LATE_S:
+            raise session.Dropped("late")
+
+    def guard(self, w, *, change: bool = False, token=..., front=...):
+        """`session.guard` inside a write, with the turn's token (or `token`), `need_heard` for a change. With no token (the
+        line was said with nothing in focus) only a write that needs no focus passes, and only while nothing is in focus:
+        Review's checks (ended, newer, pressed) run, and the fail-closed `moved` of an Assist session is accepted only when
+        its current walk is still none."""
+        self.late()
+        tok = self.token if token is ... else token
+        fk = self.front_key if front is ... else front
+        if tok is None:
+            if change:
+                raise session.Dropped("moved")             # a change needs the focus it names
+            try:
+                session.guard(w, self.sid, self.seq, self.presses, None)
+            except session.Dropped as d:
+                r = w.execute("SELECT walk_id FROM aloud_sessions WHERE id = ?", (self.sid,)).fetchone()
+                if d.why != "moved" or r is None or r[0] is not None:
+                    raise
+            return
+        wid = int(tok.split(".", 1)[0])
+        session.guard(w, self.sid, self.seq, self.presses, fk, seen_front=lambda: walk.front_seen(w, self.cfg, self.today, wid),
+                      token=tok, need_heard=change)
+
+    @contextlib.contextmanager
+    def write(self, *, change: bool = False, mark_heard: bool = False, token=..., front=...):
+        """One guarded transaction on a writer of the turn's own: BEGIN IMMEDIATE, a typed change's focus counted heard
+        (`focus.heard` with the turn's token: before the guard, so `need_heard` sees it), the guard, the body, the commit;
+        a rollback on any error, the connection closed whatever happens."""
+        w = connect(self.db)
+        try:
+            begin_write(w)
+            if mark_heard and self.token is not None:
+                focus.heard(w, self.sid, self.token)
+            self.guard(w, change=change, token=token, front=front)
+            yield w
+            w.commit()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                w.rollback()
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+
+
+def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, token, by: str,
+         heard: Heard | None = None, text: str | None = None, answer: str | None = None, question_seq: int | None = None,
+         showing: int | None = None, after_ms: int | None = None, tail: str | None = None, t0: float | None = None,
+         sentences: bool = False, why_not=None, wake=None) -> dict:
+    """One Assist-mode turn (the module's docstring): {how, what, heard, reply, question, reread, pause, stop, applied,
+    sentence, others, replay, tray, pass} as `turns.take` answers, plus `walk` (the current walk's snapshot summary: {id,
+    kind, cursor_rev, cursor_key, state, total, read}, or None), `focus` (`focus.current` after the turn) and `list` (the
+    page said this turn: {walk_id, keys_said, next_start, token}, or None). `token` is the focus token the line was said
+    under (None or anything that is not one: nothing was in focus). `sentences` says the model may take what the fast
+    path does not (the caller decided it can run), `why_not` a callable answering why it cannot (None: it can) asked only
+    for a sentence; with `sentences` False a sentence is answered `turns.SAID["not_understood_plain"]` once in the session,
+    then the ladder."""
+    if by not in session.BY:
+        raise ValueError(f"unknown by {str(by)[:20]!r}")
+    if answer is not None and answer not in ("yes", "no"):
+        raise ValueError("an answer is yes or no")
+    start = time.monotonic()
+    words = answer if answer is not None else text if text is not None else (heard.text if heard is not None else "")
+    words = words if isinstance(words, str) else ""
+    T = _T(db, cfg, today, session_id, seq, presses, token, by, heard, t0, sentences is True, why_not, wake, words)
+    out = T.out
+    try:
+        try:
+            try:
+                _turn(T, words=words, answer=answer, question_seq=question_seq, showing=showing, after_ms=after_ms, tail=tail)
+                if isinstance(out.question, dict):
+                    try:
+                        T.late()                              # an ask stages nothing: a late one is dropped, its token too
+                    except session.Dropped:
+                        out.late_q = out.question
+                        raise
+            except session.Dropped as d:
+                out.reply, out.question = ([SAID["moved"]] if d.why == "moved" else []), session.KEEP
+                out.set("dropped", d.why)
+                _quiet(out)
+            except session.NotLive:
+                out.reply, out.question = [], session.KEEP
+                out.set("dropped", "ended")
+                _quiet(out)
+            out.reply = [x for x in (turns._last_guard(s) for s in out.reply if isinstance(s, str)) if x]
+            if isinstance(out.question, dict):
+                out.question["ask"] = turns._last_guard(out.question.get("ask"))
+            _record(T, int((time.monotonic() - start) * 1000))
+        except Exception as x:
+            turns._record_failed(db, session_id, seq, type(x).__name__, out.heard)        # best effort; the caller sees x
+            raise
+        q = out.question if isinstance(out.question, dict) else None
+        shown = {"seq": seq, "ask": q.get("ask"), "kind": q.get("kind")} if q else out.again
+        cur = focus.current(T.reader, cfg, today, session_id)
+        return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply, "question": shown,
+                "reread": out.reread, "pause": out.pause, "stop": out.stop, "applied": out.applied,
+                "sentence": out.sentence, "others": out.others, "replay": out.replay,
+                "tray": tray.read(T.reader), "pass": review_pass.view(T.reader, cfg, today),
+                "walk": _walk_summary(T, cur), "focus": cur, "list": out.list}
+    finally:
+        with contextlib.suppress(Exception):
+            T.reader.close()
+
+
+def _quiet(out) -> None:
+    """A dropped turn says and records nothing more than its drop: no sentence, list, miss, flag or Apply."""
+    out.sentence = out.replay = out.others = False
+    out.list = out.miss = out.last_act = None
+    out.reread = out.pause = out.stop = False
+    out.applied = None
+
+
+def _walk_summary(T: _T, cur: dict | None) -> dict | None:
+    if cur is None:
+        return None
+    try:
+        snap = walk.snapshot(T.reader, T.cfg, T.today, cur["walk_id"])
+    except (walk.NoWalk, ValueError, walk.UnknownKind):
+        return None
+    return {"id": snap["id"], "kind": snap["kind"], "cursor_rev": snap["cursor_rev"], "cursor_key": snap["cursor_key"],
+            "state": snap["state"], "total": snap["counts"]["total"], "read": snap["counts"]["read"]}
+
+
+# --- the question this module asks ------------------------------------------------------------------------------------
+
+def _ours(raw) -> dict | None:
+    """The stored question when it is one an Assist turn answers: a change asked (kind `decide` holding `args.assist`, bound
+    to its focus token) or an Apply asked (kind `apply`); a valid one by `turns`' own rules. Else None (Review's
+    questions are Review's: an Assist turn clears them)."""
+    q = turns._valid_question(raw)
+    if q is None:
+        return None
+    if q["kind"] == "apply":
+        return q
+    if q["kind"] == "decide" and isinstance(q["args"].get("assist"), dict) and is_token(q.get("focus")):
+        return q
+    return None
+
+
+def _bound(T: _T, payload: dict, tok: str) -> dict:
+    """What a change's single-use token is bound to: the session, the focus token, the change exactly."""
+    return {"session": T.sid, "focus": tok, "change": payload}
+
+
+def _ask_change(T: _T, w, key: str, tok: str, payload: dict, ask: str) -> None:
+    """Store a change's question (inside the guarded write that asked it): a single-use token (`review_mcp._confirm_ask`
+    under the aloud session's row) bound to the session, the focus token and the change, and the question on the turn's
+    answer (`close_turn` stores it on the session row)."""
+    ctok = review_mcp._confirm_ask(w, "assist", store=session.CONFIRM_KEY, rev=tray.rev(w), **_bound(T, payload, tok))
+    T.out.question = {"kind": "decide", "args": {"ref": key, "assist": payload}, "token": ctok, "focus": tok, "front": key,
+                      "ask": _say(ask)}
+
+
+# --- one turn ---------------------------------------------------------------------------------------------------------
+
+def _turn(T: _T, *, words, answer, question_seq, showing, after_ms, tail) -> None:
+    out, cfg = T.out, T.cfg
+    norm = matcher.normalise(words)
+    low = tune.server(cfg, "low_logprob")
+    if not norm:
+        out.set("noise")
+        return
+    if T.by == "voice" and turns._echoed(norm, after_ms, tail, tune.server(cfg, "echo_guard_ms")):
+        out.set("noise", "echo")
+        return
+    T.late()
+    T.cur = focus.current(T.reader, cfg, T.today, T.sid)
+    if T.cur is not None and T.token == T.cur["token"]:
+        T.front_key = T.cur["key"]
+    raw = session.question(T.reader, T.sid)
+    mine = _ours(raw)
+    if answer is not None:
+        if mine is None or question_seq != mine["seq"]:
+            out.set("dropped", "lapsed")
+            out.reply = [SAID["lapsed"]]
+            return
+        q = mine
+    else:
+        q = mine if mine is not None and showing == mine["seq"] else None
+    out.pending = raw if isinstance(raw, dict) else None
+    if raw is not None and q is None:
+        out.question = None                                 # stored but not named: cleared before the words are matched
+    if answer is None and showing is not None and q is None and norm in turns._YES_NO:
+        out.set("dropped", "lapsed")
+        out.reply = [SAID["lapsed"]]
+        return
+    st = mstate.state_of(T.reader, cfg, T.today, T.sid)
+    st = dataclasses.replace(st, question=q["kind"] if q is not None else None)
+    now = review_mcp._local_now(cfg)
+    m = matcher.match_in(words, st, today=T.today, now=now)
+    if not isinstance(m, matcher.Ask) and q is None and T.sentences and answer is None and norm in (matcher.YES | matcher.NO):
+        here = T.front_key or "none"                          # Claude's own question (no MatchState kind for it: Task 8's seam)
+        if session.asked_on(T.reader, T.sid) == here:
+            if norm in matcher.YES and not turns._sure_yes(T.by, norm, T.heard, low):
+                out.set("noise", "faint")
+                out.question = session.KEEP
+                return
+            out.set("not_understood", "claude")
+            out.sentence = True
+            return
+    if not isinstance(m, matcher.Ask):
+        _missed(T, words, norm, st, low, answer)
+        return
+    if q is not None and m.kind == "session" and m.what == "repeat":
+        out.set("asked", "repeat")                            # "say that again" while a question stands: the question again
+        out.question = session.KEEP
+        out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": q.get("kind")}
+        out.reply = [q.get("ask")]
+        return
+    if m.kind == "answer":
+        _answer(T, q, m, norm, low)
+        return
+    out.question = None                                       # any other match clears a standing question and goes on
+    quiet = T.heard is not None and T.heard.logprob is not None and T.heard.logprob < low
+    loose = T.by == "voice" and (m.loose or quiet)
+    {"session": _session, "mode": _mode, "ref": _ref, "change": _change, "view": _view_ask}[m.kind](T, m, loose)
+
+
+# --- not understood: the model, the why, the ladder ---------------------------------------------------------------------
+
+def _examples_state(st) -> str:
+    if st.list and st.focus:
+        return "list"
+    if st.focus:
+        return "focus"
+    return "start"
+
+
+def can_say(state: str) -> str:
+    """The ladder's second step: what can be said in `state` (EXAMPLES), "You can say A, B, or C."."""
+    ex = list(EXAMPLES[state])
+    return SAID["can_say"].format(examples=", ".join(ex[:-1]) + ", or " + ex[-1] if len(ex) > 1 else ex[0])
+
+
+def _probe(st, words: str, today: date, now) -> str | None:
+    """Whether the words would be a change or a place with a focus or a list in hand (for the right sentence when there is
+    none): "focus" when a change, "list" when a place; None for anything else. Matches only; nothing is staged."""
+    fake = dataclasses.replace(st, focus=st.focus or {"kind": "task", "open": True, "heard": True},
+                               list=st.list or {"n": 10, "read": 10, "page_left": False, "view": None, "takes_window": False})
+    m = matcher.match_in(words, fake, today=today, now=now)
+    if isinstance(m, matcher.Ask) and m.kind == "change":
+        return "focus" if m.nth is None and not st.focus else "list" if m.nth is not None and not st.list else None
+    if isinstance(m, matcher.Ask) and m.kind == "ref":
+        return "list" if not st.list else "focus" if not st.focus else None
+    return None
+
+
+def _missed(T: _T, words: str, norm: str, st, low: float, answer) -> None:
+    """Words the fast path did not take. Noise (a soft word, a sound) stays noise. A change with nothing in focus, or a
+    place with no list, is said so. A sentence (typed, or by voice of at least min_words heard clearly) goes to the model
+    when it can run; else the reason is said once in the session (`turns.SAID["not_understood_plain"]` with sentences off,
+    the model's own why when it cannot run), then the ladder: a miss is +1 on the session's `misses` (any match clears it);
+    one says `missed_a` and `missed_b` alternately, two `can_say`, three or more nothing."""
+    out = T.out
+    if norm in matcher.SOFT or (T.by == "voice" and matcher.backchannel(words)):
+        out.set("noise")
+        out.question = session.KEEP
+        return
+    out.question = None
+    if answer is None and norm in (matcher.YES_PLAIN | matcher.NO):
+        out.set("matched", "yes" if norm in matcher.YES_PLAIN else "no")
+        out.reply = [turns.SAID["nothing_asked"]]            # a yes or a no with nothing asked: said so, as Review does
+        return
+    need = _probe(st, words, T.today, review_mcp._local_now(T.cfg))
+    if need is not None and answer is None:
+        out.set("matched", "no_focus" if need == "focus" else "no_list")
+        out.reply = [SAID["no_focus" if need == "focus" else "no_list"]]
+        return
+    sentence = answer is None and (T.by != "voice" or (len(norm.split()) >= tune.server(T.cfg, "min_words")
+                                                       and T.heard is not None and T.heard.logprob is not None
+                                                       and T.heard.logprob >= low))
+    if T.by == "voice" and answer is None and not sentence and len(norm.split()) >= tune.server(T.cfg, "min_words"):
+        out.set("not_understood", "unsure")                  # a faint clip never reaches the model: "say it again"
+        out.question = session.KEEP
+        out.reply = [_say(turns.SAID["unsure"].format(heard=turns._echo(words)))]
+        return
+    why = None
+    if sentence and T.sentences:
+        why = T.why_not() if callable(T.why_not) else None
+        if why is None:
+            out.set("not_understood")
+            out.sentence = True                              # the caller hands it to the model
+            return
+    elif sentence:
+        why = turns.SAID["not_understood_plain"].format(heard=turns._echo(words))
+    r = T.reader.execute("SELECT misses FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
+    misses = (r[0] if r else 0) + 1
+    told = T.reader.execute("SELECT 1 FROM aloud_turns WHERE session_id = ? AND how = 'not_understood' AND what = 'why' LIMIT 1",
+                            (T.sid,)).fetchone() is not None
+    if why is not None and not told:
+        out.set("not_understood", "why")
+        out.reply = [_say(why)]
+    elif misses == 1:
+        last = T.reader.execute("SELECT what FROM aloud_turns WHERE session_id = ? AND seq < ? AND what IN ('missed_a', 'missed_b') "
+                                "ORDER BY seq DESC LIMIT 1", (T.sid, T.seq)).fetchone()
+        step = "missed_b" if last is not None and last[0] == "missed_a" else "missed_a"
+        out.set("not_understood", step)
+        out.reply = [SAID[step]]
+    elif misses == 2:
+        out.set("not_understood", "can_say")
+        out.reply = [can_say(_examples_state(st))]
+    else:
+        out.set("not_understood", "silent")                  # three or more: nothing is said; the strip shows the examples
+        out.reply = []
+    out.miss = misses
+
+
+# --- answers to the session's question -------------------------------------------------------------------------------
+
+def _answer(T: _T, q: dict | None, m, norm: str, low: float) -> None:
+    out = T.out
+    if q is None or m.what not in ("yes", "no"):
+        out.question = None                                  # a choice or a day: no such question in stage 2
+        out.set("matched", m.what)
+        out.reply = [SAID["cannot_yet"]]
+        return
+    if m.what == "yes" and not turns._sure_yes(T.by, norm, T.heard, low):
+        out.set("asked", "again")                            # a soft or faint spoken yes: the question again, as it stands
+        out.question = session.KEEP
+        out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": q.get("kind")}
+        out.reply = [q.get("ask")]
+        return
+    out.question = None
+    if m.what == "no":
+        out.set("answered", "no")
+        out.reply = [SAID["left_as_is"] if q["kind"] == "decide" else turns.SAID["apply_no"]]
+        return
+    if q["kind"] == "apply":
+        out.set("answered", "yes")
+        _apply(T, {"confirm": q["token"]})
+        if out.how != "dropped":
+            out.how = "answered"
+        return
+    payload, tok = q["args"]["assist"], q["focus"]
+    if T.token != tok:                                       # the focus moved since the question: it lapsed
+        out.set("dropped", "lapsed")
+        out.reply = [SAID["lapsed"]]
+        return
+    key = q["args"]["ref"]
+    out.set("answered", payload.get("what"))
+    try:
+        with T.write(token=tok, front=key) as w:
+            if not review_mcp._confirm_take(w, q["token"], "assist", store=session.CONFIRM_KEY, rev=tray.rev(w), **_bound(T, payload, tok)):
+                raise _Lapsed()
+            if T.by == "typed":
+                focus.heard(w, T.sid, tok)
+            _stage(T, w, key, payload, tok)
+    except _Lapsed:
+        out.set("dropped", "lapsed")
+        out.reply = [SAID["lapsed"]]
+
+
+class _Lapsed(Exception):
+    pass
+
+
+# --- session and mode asks ---------------------------------------------------------------------------------------------
+
+def _staged_words(conn) -> str:
+    """What is staged, in the server's words: Review's decisions sentence, then how many other changes."""
+    summ = tray.summary(conn)
+    dec = review_mcp._decisions(summ, staged=True)
+    beside = int(summ.get("beside") or 0)
+    rest = SAID["staged_others_1"] if beside == 1 else SAID["staged_others_n"].format(N=spoken._ncap(beside)) if beside else ""
+    return " ".join(x for x in (dec, rest) if x) or review_mcp.SAID["nothing_staged"]
+
+
+def _session(T: _T, m, loose: bool) -> None:
+    out = T.out
+    out.set("matched", m.what)
+    if m.what == "staged":
+        out.reply = [_staged_words(T.reader)]
+    elif m.what == "undo":
+        _undo(T)
+    elif m.what == "apply":
+        _apply(T, {})
+    elif m.what == "pause":
+        out.reply, out.pause = [SAID["paused"]], True
+    elif m.what == "stop":
+        out.reply, out.stop = [SAID["stopped"].format(staged=_staged_words(T.reader))], True
+    elif m.what == "repeat":
+        if T.cur is not None:
+            _say_line(T, T.cur["task_id"])
+        else:
+            r = T.reader.execute("SELECT said FROM aloud_turns WHERE session_id = ? AND seq < ? AND said IS NOT NULL AND said != '' "
+                                 "ORDER BY seq DESC LIMIT 1", (T.sid, T.seq)).fetchone()
+            out.reply = [r[0]] if r else [SAID["nothing_to_repeat"]]
+    elif m.what == "where":
+        if T.cur is None:
+            out.reply = [SAID["where_none"]]
+        else:
+            line = views.say_task(T.reader, T.cfg, T.cur["task_id"], today=T.today)
+            out.reply = [SAID["where_were_we"].format(line=line["say"])]
+            out.others = out.others or bool(line["from_others"])
+            la = _last_act(T.reader, T.sid)
+            if la and la.get("what") and la.get("name"):
+                out.reply.append(SAID["where_last"].format(what=la["what"], name=la["name"]))
+    elif m.what == "help":
+        st = mstate.state_of(T.reader, T.cfg, T.today, T.sid)
+        out.reply = [can_say(_examples_state(st))]
+    else:
+        out.reply = [SAID["cannot_yet"]]
+
+
+def _mode(T: _T, m, loose: bool) -> None:
+    """"Back to review": `focus.to_review` in a guarded write (the working list kept), then the item in front read again
+    (`reread`), as Review's speak does."""
+    T.out.set("matched", "review")
+    with T.write(front=None) as w:
+        focus.to_review(w, T.sid)
+    T.out.reply = [SAID["review_back"]]
+    T.out.reread = True
+
+
+# --- apply and undo ---------------------------------------------------------------------------------------------------
+
+def _apply(T: _T, args: dict) -> None:
+    """A spoken Apply through `review_mcp.apply` on this module's context (`apply_as`: Assist mode's cause, no review):
+    the read-back and its question, then on a plain yes the tray as one `review` batch, `applied_by` `said`."""
+    res = turns._tool(review_mcp.apply, T.ctx, args)
+    turns._answer(T.out, res, None, args={}, kind="apply")
+
+
+def _last_act(conn, sid: int) -> dict | None:
+    r = conn.execute("SELECT last_act_json FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    try:
+        v = json.loads(r[0]) if r is not None and r[0] else None
+    except ValueError:
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _undo(T: _T) -> None:
+    """"Undo": the rows this session's newest staging write put (`aloud_sessions.last_act_json`), deleted, only while the
+    tray's revision is still that write's and each row still carries it: anything written to the tray since, by anyone (a
+    tap, another device, an Apply), makes it "nothing to undo here", and a row another device staged is never touched. The
+    record is cleared in the same write, so a second "undo" does nothing more."""
+    out = T.out
+    with T.write(front=None) as w:
+        la = _last_act(w, T.sid)
+        keys = [k for k in (la or {}).get("keys") or [] if isinstance(k, str)]
+        rev = (la or {}).get("rev")
+        now = tray.read(w)
+        mine = {k for k, _, m in now["entries"] if k in keys and m.get("rev") == rev and m.get("origin") == "said"}
+        if not keys or rev != now["rev"] or not mine:
+            out.reply = [SAID["nothing_to_undo"]]
+            if la is not None:
+                w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
+            return
+        tray.write(w, [{"del": k} for k in keys if k in mine], "said")
+        w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
+    out.reply = [SAID["undone"].format(name=la.get("name") or spoken.T["this_task"], what=la.get("what") or review_mcp.SAID["s_other"])]
+
+
+# --- references ------------------------------------------------------------------------------------------------------
+
+def _say_line(T: _T, task_id) -> None:
+    line = views.say_task(T.reader, T.cfg, task_id, today=T.today)
+    T.out.reply = [line["say"]] if line["say"] else []
+    T.out.others = T.out.others or bool(line["from_others"])
+
+
+def _working(T: _T) -> tuple[int | None, list[str]]:
+    """The working list's id and its keys in their stored order (`walk.snapshot`'s order), or (None, [])."""
+    r = T.reader.execute("SELECT list_walk_id FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
+    if r is None or r[0] is None:
+        return None, []
+    ks = [x[0] for x in T.reader.execute("SELECT key FROM walk_items WHERE walk_id = ? ORDER BY pos, key", (r[0],))]
+    return r[0], ks
+
+
+def _place(T: _T, n: int) -> dict:
+    """"The n-th one": `focus.goto` in a write guarded as needing no focus (a place is the list's, not the focus's), a
+    typed turn counting the new focus heard; the answer said: its line, or the design's sentence for a place closed or
+    merged since (the focus not moved onto it), or "Which one?" for no such place. Answers goto's own answer."""
+    out = T.out
+    with T.write(front=None) as w:
+        g = focus.goto(w, T.cfg, T.today, T.sid, n, by="aloud")
+        if g["status"] == "ok" and T.by == "typed":
+            c = focus.current(w, T.cfg, T.today, T.sid)
+            if c is not None:
+                focus.heard(w, T.sid, c["token"], keys=[c["key"]])
+    nth = dates.ordinal_words(n)
+    if g["status"] == "ok":
+        _say_line(T, walk._task_id(g["key"]))
+    elif g["status"] == "merged":
+        into = views._rows_now(T.reader, T.cfg, [g["into"]]).get(g["into"])
+        out.reply = [SAID["merged_into"].format(nth=nth, name=_name(into))]
+        out.others = True
+    elif g["status"] == "closed":
+        out.reply = [SAID["closed_since"].format(nth=nth, name=_name({"name": g["name"]})) if g["name"] else SAID["gone_place"].format(nth=nth)]
+        out.others = out.others or bool(g["name"])
+    else:
+        out.reply = [SAID["which"]]
+    return g
+
+
+def _page(T: _T, start: int) -> None:
+    """A page of the working list (`views.say_page`); a typed turn marks the keys said as read (`walk.mark_read`)."""
+    wid, _ = _working(T)
+    snap = walk.snapshot(T.reader, T.cfg, T.today, wid)
+    page = views.say_page(T.reader, T.cfg, snap, start=start, today=T.today)
+    if T.by == "typed" and page["keys_said"]:
+        with T.write(front=None) as w:
+            walk.mark_read(w, wid, page["keys_said"])
+    T.out.reply = [page["say"]]
+    T.out.others = T.out.others or bool(page["from_others"])
+    T.out.list = {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": None}
+
+
+def _ref(T: _T, m, loose: bool) -> None:
+    out = T.out
+    out.set("matched", m.what)
+    if m.what in ("nth", "next", "before"):
+        wid, keys = _working(T)
+        if m.what == "nth":
+            n = len(keys) if m.nth == -1 else m.nth
+        else:
+            k = T.cur["key"] if T.cur is not None else None
+            if k not in keys:
+                out.reply = [SAID["which"]]
+                return
+            n = keys.index(k) + 1 + (1 if m.what == "next" else -1)
+        if not 1 <= n <= max(len(keys), 1) or wid is None:
+            out.reply = [SAID["which"]]
+            return
+        _place(T, n)
+    elif m.what in ("that", "which"):
+        if T.cur is None:
+            out.reply = [SAID["where_none"]]
+        else:
+            _say_line(T, T.cur["task_id"])
+    elif m.what == "number":
+        tid = T.cur["task_id"] if T.cur is not None else None
+        out.reply = [spoken.T["number_task"].format(n=spoken.number_words(tid))] if type(tid) is int else [SAID["where_none"]]
+    elif m.what == "more":
+        wid, keys = _working(T)
+        snap = walk.snapshot(T.reader, T.cfg, T.today, wid) if wid is not None else None
+        read = [it["n"] for it in (snap or {}).get("items") or [] if it["read"]]
+        if snap is not None and read and max(read) < len(keys):
+            _page(T, max(read))
+        elif T.cur is not None:
+            t = get_task(T.reader, T.cur["task_id"]) or {}
+            text = spoken.flat(t.get("context"), sentences=2, words=40) if t.get("context") else ""
+            out.reply = [text or SAID["no_more_text"]]
+            out.others = out.others or bool(text)
+        else:
+            out.reply = [spoken.T["v_no_more"]]
+    elif m.what == "again":
+        _page(T, 0)
+    elif m.what == "what_about":
+        wid, _ = _working(T)
+        snap = walk.snapshot(T.reader, T.cfg, T.today, wid)
+        v = snap.get("view") or {}
+        p = v.get("params") or {}
+        words = {k: p[k] for k in ("project", "person", "minutes", "q") if p.get(k) is not None}
+        words["window"] = m.window
+        _view(T, v.get("view"), words, v.get("shape"))
+    else:
+        out.reply = [SAID["cannot_yet"]]
+
+
+# --- views ------------------------------------------------------------------------------------------------------------
+
+def _view_ask(T: _T, m, loose: bool) -> None:
+    T.out.set("matched", m.view)
+    words = {k: v for k, v in (("window", m.window), ("project", m.project), ("minutes", m.minutes)) if v is not None}
+    _view(T, m.view, words, m.shape)
+
+
+def _view(T: _T, name, words: dict, shape) -> None:
+    """A named view said (design §5.8, §5.9): resolved, run with the tray laid over; with nothing found only its "Nothing …"
+    sentence and its left-out clauses are said and nothing is written (the list and the focus stay); else a new list walk
+    (`focus.begin_list`, its view stored with its shape) whose first page is said through `views.say_page`, in one
+    guarded write; a typed turn counts that page as heard (the list becomes the working list at once)."""
+    out, cfg = T.out, T.cfg
+    if name not in views.VIEWS:
+        out.reply = [SAID["view_problem"]]
+        return
+    r = views.resolve(T.reader, cfg, name, words, today=T.today)
+    if r.problem:
+        said = spoken.problem_words(name, r.problem)
+        if r.candidates and len(r.candidates) >= 2:
+            said = SAID["which_one"].format(a=spoken._project_words(r.candidates[0]), b=spoken._project_words(r.candidates[1]))
+        out.reply = [said or SAID["view_problem"]]
+        return
+    res = views.run(T.reader, cfg, name, r.params, today=T.today, keep_rows=True)
+    if "loose" in r.said:
+        res["said"]["loose"] = r.said["loose"]
+    if not res["keys"]:
+        w = spoken.view_words(res, res["rows"], T.today, res["names"], shape=shape, tz=definitions.owner_zone(cfg))
+        out.reply = [w["say"]]
+        out.others = bool(w["from_others"])
+        return
+    stored = {k: v for k, v in res.items() if k not in ("rows", "names")}
+    stored["shape"] = shape
+    with T.write(front=None) as w:
+        b = focus.begin_list(w, cfg, T.today, T.sid, stored, by="aloud")
+        if b is None:
+            raise session.Dropped("moved")                  # every task of it vanished between the read and the write
+        page = views.say_page(w, cfg, walk.snapshot(w, cfg, T.today, b["walk_id"]), start=0, today=T.today)
+        if T.by == "typed":
+            focus.heard(w, T.sid, b["token"], keys=page["keys_said"])
+    out.reply = [page["say"]]
+    out.others = bool(page["from_others"])
+    out.list = {"walk_id": b["walk_id"], "keys_said": page["keys_said"], "next_start": page["next_start"], "token": b["token"]}
+
+
+# --- changes ----------------------------------------------------------------------------------------------------------
+
+def _payload(T: _T, m) -> tuple[dict | None, str | None]:
+    """The change exactly, its values read and checked before anything is written ({what, day, at, project, note}), or
+    (None, the sentence refusing it). A day is `dates.resolve_spoken`'s (a Later after today and within a year, a due not
+    in the past), a reminder ahead of now and within a year (`review_mcp._remind_at`), a project a configured one, a note
+    the words as said (`Ask.said`), refused over the editor's limit (never cut) and asked again when they could not be
+    found (never the normalised `rest`)."""
+    what = m.what
+    p = {"what": what, "day": None, "at": None, "project": None, "note": None}
+    try:
+        if what == "later":
+            p["day"] = review_mcp.resolve_day(m.day, T.today).isoformat()
+        elif what in ("move", "meant"):
+            d = review_mcp._due_day(m.day, T.today)
+            if d is None:
+                return None, SAID["view_problem"]
+            p["day"] = d.isoformat()
+        elif what == "remind":
+            p["at"] = review_mcp._remind_at(m.at, T.cfg)
+        elif what == "project":
+            if m.project not in C.project_names(T.cfg):
+                return None, review_mcp.SAID["bad_project"]
+            p["project"] = m.project
+        elif what == "note":
+            if not isinstance(m.said, str) or not m.said.strip():
+                return None, SAID["note_again"]
+            if len(m.said.strip()) > mcp_server.NOTE_MAX:
+                return None, SAID["note_long"]
+            p["note"] = m.said.strip()
+    except mcp_server.ToolError as x:
+        return None, str(x)
+    return p, None
+
+
+def _q_words(p: dict, name: str, today: date, close_named: bool) -> str:
+    what = CHANGE_WORDS.get(p["what"], p["what"])
+    if close_named and what in ("done", "drop"):
+        return SAID[f"q_{what}_n"].format(name=name)
+    return SAID[f"q_{what}"].format(day=review_mcp.day_said(p["day"], today) if p.get("day") else "",
+                                     when=review_mcp._remind_words(p["at"], today) if p.get("at") else "",
+                                     project=spoken._project_words(p.get("project")))
+
+
+def _staged_close(conn, tid: int) -> bool:
+    """A close (done, drop) staged on the task: a tray row deciding it with that op."""
+    return any(m.get("decides") == f"t:{tid}" and e.get("op") in ("done", "drop") for _, e, m in tray.read(conn)["entries"])
+
+
+def _change(T: _T, m, loose: bool) -> None:
+    out = T.out
+    out.set("matched", m.what)
+    if m.nth is not None:
+        _compound(T, m)
+        return
+    if T.cur is None:
+        out.reply = [SAID["no_focus"]]
+        return
+    if T.token is None:
+        raise session.Dropped("moved")                       # the line was said with nothing in focus: a focus came since
+    tid = T.cur["task_id"]
+    if m.what == "keep" and not _staged_close(T.reader, tid):
+        out.reply = [SAID["left_as_is"]]
+        return
+    p, refused = _payload(T, m)
+    if p is None:
+        out.reply = [refused]
+        return
+    heard = True if T.by == "typed" else bool(T.cur["heard"])
+    verdict = confirm.needs_ask(m.what, T.cur["how"], heard, loose, compound=False)
+    if verdict is None:
+        try:
+            with T.write(change=True, mark_heard=T.by == "typed") as w:
+                _stage(T, w, T.cur["key"], p, T.token)
+            return
+        except session.Dropped as d:
+            if d.why != "unheard":
+                raise
+            verdict = "unheard"                              # heard was taken back meanwhile: read the line and ask
+    t = get_task(T.reader, tid) or {}
+    with T.write() as w:
+        q = _q_words(p, _name(t), T.today, close_named=verdict == "close" and not loose)
+        if verdict == "close" and loose:
+            ask = turns.SAID["did_you_say"].format(heard=turns._echo(m.words))
+        else:
+            ask = SAID["ask_change"].format(q=spoken._cap(q))
+        _ask_change(T, w, T.cur["key"], T.token, p, ask)
+    line = views.say_task(T.reader, T.cfg, tid, today=T.today) if verdict == "unheard" else {"say": "", "from_others": []}
+    out.set("asked", m.what)
+    out.reply = [x for x in (line["say"], out.question["ask"]) if x]
+    out.others = out.others or bool(line["from_others"])
+
+
+def _compound(T: _T, m) -> None:
+    """"Drop the second one" (design §5.5, decision 6, Ruling 12): ALWAYS asked, whatever the change. The focus moves to
+    that place (`focus.goto`, in a write that needs no focus), its line is read and the change asked, bound to the NEW focus
+    token; a place closed or merged since is said so and nothing is asked."""
+    out = T.out
+    _, keys = _working(T)
+    n = len(keys) if m.nth == -1 else m.nth
+    p, refused = _payload(T, m)
+    if p is None:
+        out.reply = [refused]
+        return
+    if not 1 <= n <= max(len(keys), 1):
+        out.reply = [SAID["which"]]
+        return
+    with T.write(front=None) as w:
+        g = focus.goto(w, T.cfg, T.today, T.sid, n, by="aloud")
+        if g["status"] == "ok":
+            c = focus.current(w, T.cfg, T.today, T.sid)       # the NEW focus, made by this very write: the question's binding
+            t = get_task(w, c["task_id"]) or {}
+            if m.what == "keep" and not _staged_close(w, c["task_id"]):
+                out.reply = [SAID["left_as_is"]]
+                g = dict(g, status="kept")
+            else:
+                q = _q_words(p, _name(t), T.today, close_named=False)
+                _ask_change(T, w, c["key"], c["token"], p, SAID["ask_change"].format(q=spoken._cap(q)))
+    nth = dates.ordinal_words(n)
+    if g["status"] == "ok":
+        line = views.say_task(T.reader, T.cfg, walk._task_id(g["key"]), today=T.today)
+        out.set("asked", m.what)
+        out.reply = [x for x in (line["say"], out.question["ask"]) if x]
+        out.others = True
+    elif g["status"] == "merged":
+        into = views._rows_now(T.reader, T.cfg, [g["into"]]).get(g["into"])
+        out.reply, out.others = [SAID["merged_into"].format(nth=nth, name=_name(into))], True
+    elif g["status"] == "closed":
+        out.reply = [SAID["closed_since"].format(nth=nth, name=_name({"name": g["name"]})) if g["name"] else SAID["gone_place"].format(nth=nth)]
+    elif g["status"] == "none":
+        out.reply = [SAID["which"]]
+
+
+DECIDE = {"done": "done", "drop": "drop", "later": "later", "pin": "pin", "unpin": "unpin"}
+
+
+def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
+    """The change `p` on `key` staged inside the caller's guarded write, origin `said`, and read back with the task's name
+    read from the database; `last_act_json` (the keys put and the tray's revision after the write) in the same write, for
+    "undo". A decision goes through `walk.decide` on the session walk holding the focus (Planner's call 16); a new due date
+    and a reminder through `review_decide` (reviews=False); a firm date, a project and a note under the page editor's keys."""
+    out, cfg, today = T.out, T.cfg, T.today
+    tid = walk._task_id(key)
+    t = get_task(w, tid)
+    if t is None or t.get("status") != "open":
+        out.reply = [SAID["not_open"]]
+        return
+    what = p["what"]
+    wid = int(tok.split(".", 1)[0])                          # the walk the guard just held to this very token
+    T_ = {k: e for k, e, _ in tray.read(w)["entries"]}
+    keys: list[str] = []
+    words = ""
+    try:
+        if what == "keep":
+            walk.decide(w, cfg, today, wid, key, "undecide", origin="said", by="aloud")
+            w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
+            out.reply = [SAID["kept_back"].format(name=_name(t))]
+            return
+        if what in DECIDE:
+            args = {"until": p["day"]} if what == "later" else None
+            res = walk.decide(w, cfg, today, wid, key, DECIDE[what], args=args, origin="said", by="aloud")
+            keys = list(res.get("keys") or [])
+            words = SAID[f"s_{what}"].format(day=review_mcp.day_said(p["day"], today) if p.get("day") else "")
+        elif what in ("move", "meant"):
+            res = review_decide.stage(w, cfg, key, "due", {"due": p["day"]}, today, origin="said", reviews=False)
+            keys = list(res.get("keys") or [])
+            words = SAID["s_move"].format(day=review_mcp.day_said(p["day"], today))
+        elif what == "remind":
+            res = review_decide.stage(w, cfg, key, "remind", {"fire_at": p["at"]}, today, origin="said", reviews=False)
+            keys = list(res.get("keys") or [])
+            words = SAID["s_remind"].format(when=review_mcp._remind_words(p["at"], today))
+        elif what in ("firm", "not_firm"):
+            v = 1 if what == "firm" else 0
+            if v and not ((T_.get(f"{tid}:due") or {}).get("fields", {}).get("due") or t.get("due")):
+                out.reply = [SAID["hard_needs_due"]]
+                return
+            k = f"{tid}:edit-hard"
+            if review_mcp._ed_norm(t.get("hard")) == review_mcp._ed_norm(v):
+                if k in T_:
+                    tray.write(w, [{"del": k}], "said")
+                out.reply = [SAID["same_already"]]
+                return
+            c = {"task_id": tid, "op": "set", "fields": {"hard": v}}
+            tray.write(w, [{"put": k, "entry": dict(c, label=review_decide.set_words(c["fields"]))}], "said")
+            keys, words = [k], SAID[f"s_{what}"]
+        elif what == "project":
+            k = f"{tid}:edit-project"
+            if t.get("project") == p["project"]:
+                if k in T_:
+                    tray.write(w, [{"del": k}], "said")
+                out.reply = [SAID["same_already"]]
+                return
+            c = {"task_id": tid, "op": "set", "fields": {"project": p["project"]}}
+            tray.write(w, [{"put": k, "entry": dict(c, label=review_decide.set_words(c["fields"]))}], "said")
+            keys, words = [k], SAID["s_project"].format(project=spoken._project_words(p["project"]))
+        elif what == "note":
+            c = {"task_id": tid, "op": "add_note", "fields": {"text": p["note"]}}
+            k = review_decide.stage_key(c, f"note-a{tray.rev(w) + 1}")
+            tray.write(w, [{"put": k, "entry": dict(c, label=review_decide.change_words(c))}], "said")
+            keys, words = [k], SAID["s_note"]
+        else:
+            out.reply = [SAID["cannot_yet"]]
+            return
+    except (walk.NoWalk, walk.Ended, walk.Stale):
+        raise session.Dropped("moved") from None            # the walk moved under the write: rolled back, nothing staged
+    except (walk.Refused, walk.Gone) as x:
+        out.reply = [_say(str(x)) if str(x) in _walk_words() else SAID["cannot_yet"]]
+        return
+    name = _name(t)
+    out.last_act = {"seq": T.seq, "rev": tray.rev(w), "keys": keys, "task_id": tid, "name": name, "what": words}
+    w.execute("UPDATE aloud_sessions SET last_act_json = ? WHERE id = ?", (json.dumps(out.last_act), T.sid))
+    out.reply = [SAID["staged"].format(name=name, what=words)]
+    out.others = True
+
+
+def _walk_words() -> set[str]:
+    """The session walks' fixed refusals (`session_walks.WORDS`): said as they are; any other refusal (it may repeat a
+    value) is said as `cannot_yet`."""
+    from .. import session_walks
+    return set(session_walks.WORDS.values())
+
+
+# --- the record -------------------------------------------------------------------------------------------------------
+
+def _record(T: _T, act_ms: int) -> None:
+    """The turn's row (`session.close_turn`: how, what, heard, the question set, cleared or left), its focus key on the row
+    (`aloud_turns.front`: Planner's call 7), what it said, the session's `misses` (+1 for a miss, 0 for anything understood,
+    left for noise and a dropped turn), and the exchange in the session's thread (`convo.record`), on a writer of its own.
+    A question that cannot be stored (a press came, or a newer turn) turns the outcome into dropped / pressed: nothing
+    said, nothing asked."""
+    out = T.out
+    w = connect(T.db)
+    try:
+        kw = dict(heard=out.heard or None, act_ms=act_ms)
+        if T.heard is not None:
+            kw.update(logprob=T.heard.logprob, speech_ms=T.heard.speech_ms, hear_ms=T.heard.ms)
+        stored = session.close_turn(w, T.sid, T.seq, how=out.how, what=out.what, question=out.question, presses=T.presses, **kw)
+        if out.late_q is not None:
+            session._drop_token(w, out.late_q.get("token"))
+        if not stored:
+            session.close_turn(w, T.sid, T.seq, how="dropped", what="pressed")
+            out.set("dropped", "pressed")
+            out.reply, out.question = [], session.KEEP
+            out.sentence = out.replay = out.others = False
+            out.list = None
+        elif out.question is None and out.pending is not None:
+            r = w.execute("SELECT turn_seq, question_json FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
+            if r is not None and r[0] == T.seq and r[1] is None:
+                session._drop_token(w, out.pending.get("token"))
+        cur = focus.current(w, T.cfg, T.today, T.sid)
+        about = cur["key"] if cur is not None else (T.front_key or None)
+        said = turns._said_text(out.reply) if not out.sentence else ""
+        w.execute("UPDATE aloud_turns SET front = ?, said = ?, said_others = ? WHERE session_id = ? AND seq = ?",
+                  (about, said or None, 1 if out.others else 0, T.sid, T.seq))
+        r = w.execute("SELECT turn_seq FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
+        newest = r is not None and r[0] == T.seq
+        if newest and out.how not in ("noise", "dropped") and not out.sentence and out.what != "unsure":
+            w.execute("UPDATE aloud_sessions SET misses = ? WHERE id = ?", (out.miss or 0, T.sid))
+        if out.how not in ("noise",) and out.heard and not out.sentence:
+            convo.record(w, T.sid, T.seq, heard=out.heard, said=said, by=T.by, about=about, via=T.by)
+        w.commit()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+# --- in Review mode: the stage-2 rows a Review turn left over (Planner's call 13, Rulings 13 and 15) -----------------------
+
+LEFT_OVER = ("session", "mode", "view")
+
+
+def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, by: str, words: str,
+               taken: dict, heard: Heard | None = None, t0: float | None = None) -> dict | None:
+    """A Review-mode turn of a session that may leave Review (`assist_ok` 1) that `turns.take` answered as not understood
+    (`taken`, its answer: how `not_understood`, what None; a sentence or not): the words matched in the session's state
+    (`match.match_in`, which tries only session asks, mode asks and views after Review's own table: Ruling 13; never a bare
+    "for <project>": Ruling 15). An Ask of those kinds is acted on here and the turn's row rewritten (how `matched`); its
+    answer is `taken` with the reply, the flags and the record changed, `sentence` False. None when nothing new takes the
+    words: `taken` stands exactly as `turns.take` gave it. A view leaves Review for Assist mode (`focus.begin_list`); "back
+    to review" said here is a no-op said in one sentence; "where were we" reads the item in front again; "what can I say"
+    names Review's examples. Every write runs Review's guard (`session.guard` with `front` as the turn's, the View's front
+    as drawn), on connections of the turn's own."""
+    rd = connect(db)
+    try:
+        rd.execute("PRAGMA query_only = 1")
+        st = mstate.state_of(rd, cfg, today, session_id, front=front)
+        if st.mode != "review" or not st.assist_ok:
+            return None
+        st = dataclasses.replace(st, question=None)
+        m = matcher.match_in(words, st, today=today, now=review_mcp._local_now(cfg))
+    finally:
+        rd.close()
+    if not isinstance(m, matcher.Ask) or m.kind not in LEFT_OVER:
+        return None
+    if m.kind == "session" and m.what not in ("where", "help", "staged", "pause"):
+        return None
+    T = _T(db, cfg, today, session_id, seq, presses, None, by, heard, t0, False, None, None, words)
+    out = T.out
+    out.heard = taken.get("heard") or out.heard
+
+    def guard(w, **_):
+        T.late()
+        session.guard(w, session_id, seq, presses, None)
+    T.guard = guard
+    try:
+        try:
+            out.set("matched", m.what if m.kind != "view" else m.view)
+            if m.kind == "mode":
+                out.reply = [SAID["in_review"]]
+            elif m.kind == "view":
+                words_ = {k: v for k, v in (("window", m.window), ("project", m.project), ("minutes", m.minutes)) if v is not None}
+                _view(T, m.view, words_, m.shape)
+            elif m.what == "where":
+                out.reply, out.reread = [], True
+            elif m.what == "help":
+                out.reply = [can_say("review")]
+            elif m.what == "staged":
+                out.reply = [_staged_words(T.reader)]
+            elif m.what == "pause":
+                out.reply, out.pause = [session.SAID["paused"]], True
+        except session.Dropped as d:
+            out.reply = [turns.SAID["moved"]] if d.why == "moved" and by == "voice" else []
+            out.set("dropped", d.why)
+            out.list = None
+            out.reread = out.pause = False
+        except session.NotLive:
+            out.reply = []
+            out.set("dropped", "ended")
+            out.list = None
+        out.reply = [x for x in (turns._last_guard(s) for s in out.reply if isinstance(s, str)) if x]
+        w = connect(db)
+        try:
+            session.close_turn(w, session_id, seq, how=out.how, what=out.what)
+            said = turns._said_text(out.reply)
+            w.execute("UPDATE aloud_turns SET said = ?, said_others = ? WHERE session_id = ? AND seq = ?",
+                      (said or None, 1 if out.others else 0, session_id, seq))
+            w.commit()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                w.rollback()
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+        cur = focus.current(T.reader, cfg, today, session_id)
+        return dict(taken, how=out.how, what=out.what, reply=out.reply, question=None, reread=out.reread, pause=out.pause,
+                    stop=False, applied=None, sentence=False, others=out.others, replay=False, tray=tray.read(T.reader),
+                    **{"pass": review_pass.view(T.reader, cfg, today)}, walk=_walk_summary(T, cur), focus=cur, list=out.list)
+    finally:
+        with contextlib.suppress(Exception):
+            T.reader.close()
+
+
+# --- the hand-off to the model in Assist mode ---------------------------------------------------------------------------
+
+def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, token, t0: float | None = None) -> turns.HandOff:
+    """A sentence (`take` answered `sentence`) handed to the model in Assist mode: in ONE guarded write, the guard with the
+    turn's focus token (none: nothing in focus, and still none), then `session.open_claude` with that token as `focus`
+    (ALWAYS: Ruling 8; the assistant's guard then holds every write of the turn to it, and with no token fails closed) and
+    the turn's row `how = 'claude'`. A Claude turn still open is never replaced (`busy`). `turns.HandOff` as Review's
+    `turns.hand_off` answers; on a drop the turn is recorded dropped with its why. A typed sentence counts the focus on the
+    screen as heard. Never the API's shared connection."""
+    T = _T(db, cfg, today, session_id, seq, presses, token, "typed", None, t0, False, None, None, "")
+    why, by = None, None
+    try:
+        w = connect(db)
+        try:
+            r = w.execute("SELECT by FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+            by = r[0] if r is not None else None
+            cur = focus.current(w, cfg, today, session_id)
+            T.front_key = cur["key"] if cur is not None and cur["token"] == T.token else None
+            try:
+                begin_write(w)
+                if by == "typed" and T.token is not None:
+                    focus.heard(w, session_id, T.token)
+                T.guard(w)
+                if session.claude_turn(w, session_id) is not None:
+                    raise session.Dropped("busy")
+                session.open_claude(w, session_id, seq, presses, T.front_key or "none", focus=T.token)
+                w.execute("UPDATE aloud_turns SET how = 'claude', what = NULL, presses = ?, front = ? WHERE session_id = ? AND seq = ?",
+                          (presses, T.front_key, session_id, seq))
+                w.commit()
+                return turns.HandOff(True)
+            except session.Dropped as d:
+                w.rollback()
+                why = d.why
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    w.rollback()
+                raise
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+    finally:
+        with contextlib.suppress(Exception):
+            T.reader.close()
+    turns._record_dropped(db, session_id, seq, why)
+    say = [turns.SAID["busy_claude"]] if why == "busy" else [SAID["moved"]] if why == "moved" and by == "voice" else []
+    return turns.HandOff(False, why, say)

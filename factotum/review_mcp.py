@@ -1402,6 +1402,18 @@ def _under_cap(w, ctx) -> int:
     return left
 
 
+def _apply_as(ctx) -> dict | None:
+    """The context's `apply_as`, checked: None, or {"finish": a bool, "cause": a dict whose `kind` is "assistant"}; anything
+    else is a builder's bug and refused loudly (ValueError) before anything is read or written."""
+    aa = getattr(ctx, "apply_as", None)
+    if aa is None:
+        return None
+    if not (isinstance(aa, dict) and type(aa.get("finish")) is bool and isinstance(aa.get("cause"), dict)
+            and aa["cause"].get("kind") == "assistant"):
+        raise ValueError("apply_as is {finish, cause} from aloud.assist.context only")
+    return aa
+
+
 def apply(ctx, args: dict) -> dict:
     """review_apply: the whole tray as one undoable `review` batch, always in two calls (design §7.4): the first reads
     back what it covers and asks, with a token bound to the tray's revision; the second, with the token, applies
@@ -1409,8 +1421,14 @@ def apply(ctx, args: dict) -> dict:
     from Claude (`proposals`): those stay the owner's to apply on the screen. Apply mode only, and held to the hourly cap
     of direct writes, for everyone but a hand (`mcp_server.HAND_APPLIED`, Review aloud stage 3): the owner's own word,
     matched in Python, applies in stage mode too and is outside the cap (`max_rows=None`), as a tap on Apply is; its
-    batch says `applied_by` the hand, which `direct_used` and `_spoken_applies` read as the owner's."""
+    batch says `applied_by` the hand, which `direct_used` and `_spoken_applies` read as the owner's.
+
+    `ctx.apply_as` (the assistant, stage 2, design §5.7): set only by `aloud.assist.context`, never a field of the Context
+    and never read from `args`: {"finish": False, "cause": {"kind": "assistant", "session": <id>}} makes the yes apply with
+    that finish (the day is not marked reviewed) and that cause, `applied_by` added as above. None (every other context):
+    today's Apply, word for word."""
     from .mcp_server import HAND_APPLIED                           # lazy: mcp_server imports this module at its end
+    aa = _apply_as(ctx)
     hand = ctx.source in HAND_APPLIED          # ctx.source is set by whoever built the context (turns.context, /mcp, stdio), never from a caller's arguments
     if not hand and not ctx.may_apply():
         raise _fail(SAID["stage_only"])
@@ -1423,11 +1441,16 @@ def apply(ctx, args: dict) -> dict:
         rev = tray.rev(w)
         left = None if hand else _under_cap(w, ctx)                # at the question and again at the yes
         if token is not None and _confirm_take(w, token, "apply", store=ctx.confirm_key, rev=rev):
-            row = review_pass.live(w)
-            pid = row["id"] if row and row["day"] == today.isoformat() else None
+            if aa is None:
+                row = review_pass.live(w)
+                pid = row["id"] if row and row["day"] == today.isoformat() else None
+                finish, cause = True, {"kind": "review", "pass": pid, "applied_by": ctx.source}
+            else:                                                  # Assist mode's Apply (aloud.assist.context): it reviews nothing
+                pid = None
+                finish, cause = aa["finish"], dict(aa["cause"], applied_by=ctx.source)
             try:
-                res = tray.apply(w, ctx.cfg, today, seen_rev=rev, source="review", finish=True, max_rows=left,
-                                 cause={"kind": "review", "pass": pid, "applied_by": ctx.source})       # commits, then its follow-ups
+                res = tray.apply(w, ctx.cfg, today, seen_rev=rev, source="review", finish=finish, max_rows=left,
+                                 cause=cause)                      # commits, then its follow-ups
             except batches.TooMany:                                # rolled back: the tray and the token are as they were
                 raise _fail(SAID["apply_capped"]) from None
             except tray.Stale:

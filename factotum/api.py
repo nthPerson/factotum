@@ -1846,10 +1846,15 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if body.canned is not None and body.canned not in chat.CANNED:
             raise HTTPException(400, f"unknown canned prompt {body.canned!r}")
         with turn_lock:                                      # two quick sends to one place find (or make) one thread, and only one runs
+            if body.origin == chat.SESSION_ORIGIN:           # a voice session's own thread is written by the session only
+                raise HTTPException(409, "a voice session's conversation is read-only here")
             if body.thread_id:
                 thread_id = body.thread_id
-                if not rows(conn, "SELECT 1 FROM chat_threads WHERE id = ?", (thread_id,)):
+                th0 = rows(conn, "SELECT origin FROM chat_threads WHERE id = ?", (thread_id,))
+                if not th0:
                     raise HTTPException(404, "no such thread")
+                if th0[0]["origin"] == chat.SESSION_ORIGIN:
+                    raise HTTPException(409, "a voice session's conversation is read-only here")
             elif body.origin is not None:
                 if body.origin not in chat.ORIGINS:
                     raise HTTPException(400, "unknown origin")
