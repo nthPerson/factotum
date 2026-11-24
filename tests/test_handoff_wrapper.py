@@ -76,11 +76,13 @@ class World:
 
     def config(self, **over):
         folders = {
-            "app": {"path": str(self.repo), "remote": "origin.git", "default_branch": "main", "where": ["worktree", "branch"],
+            "app": {"path": str(self.repo), "remote": "origin.git", "remote_url": str(self.origin), "default_branch": "main",
+                    "where": ["worktree", "branch"],
                     "most": "act", "max_budget_usd": 5.0, "uncapped": True, "max_hours": 10,
                     "allow": ["Bash(npm test *)", "Read"]},
-            "plain": {"path": str(self.repo), "remote": "origin.git"},
-            "solo": {"path": str(self.solo), "remote": "solo-origin.git", "where": ["main"], "most": "edits"},
+            "plain": {"path": str(self.repo), "remote": "origin.git", "remote_url": str(self.origin)},
+            "solo": {"path": str(self.solo), "remote": "solo-origin.git", "remote_url": str(self.tmp / "solo-origin.git"),
+                     "where": ["main"], "most": "edits"},
         }
         c = {"claude": str(self.claude), "detach": "setsid", "hour_s": 1, "grace_s": [1, 1], "max_hours": 10,
              "max_running": 8, "folders": folders}
@@ -266,13 +268,20 @@ def test_the_wrappers_file_missing_unreadable_or_malformed_is_refused(w):
     cases = ["", "{", "[]", "null", json.dumps({**json.loads(good), "uncaped": True}),
              json.dumps({**json.loads(good), "claude": "claude"}),
              json.dumps({**json.loads(good), "detach": "nohup"}),
-             json.dumps({**json.loads(good), "folders": {"App": {"path": str(w.repo), "remote": "x"}}}),
-             json.dumps({**json.loads(good), "folders": {"app": {"path": "relative", "remote": "x"}}}),
-             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "most": "everything"}}}),
-             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "allow": ["--dangerously-skip-permissions"]}}}),
-             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "model": "--bare"}}}),
-             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "default_branch": "-x"}}}),
-             json.dumps({**json.loads(good), "max_hours": float("1e999") if False else -1})]
+             json.dumps({**json.loads(good), "folders": {"App": {"path": str(w.repo), "remote": "x", "remote_url": "/x"}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": "relative", "remote": "x", "remote_url": "/x"}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "/x", "most": "everything"}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "/x", "allow": ["--dangerously-skip-permissions"]}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "/x", "model": "--bare"}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "/x", "default_branch": "-x"}}}),
+             json.dumps({**json.loads(good), "max_hours": -1}),
+             json.dumps({**json.loads(good), "git": "git"}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x"}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "-uhack"}}}),
+             json.dumps({**json.loads(good), "folders": {"app": {"path": str(w.repo), "remote": "x", "remote_url": "ext::sh -c id"}}})]
+    for name in ("GIT_DIR", "GIT_CONFIG_GLOBAL", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "GH_TOKEN", "MY_SECRET", "NPM_TOKEN",
+                 "AWS_ACCESS_KEY_ID", "DEPLOY_KEY"):
+        cases.append(json.dumps({**json.loads(good), "env": {name: "x"}}))
     for text in cases:
         cfgp.write_text(text)
         assert refused(w.run("describe")) == "config", text
@@ -353,14 +362,15 @@ def test_the_command_line_is_the_designs(w):
     assert a[a.index("--permission-prompts") + 1] == "none"
     assert a[a.index("--output-format") + 1] == "stream-json" and "--verbose" in a
     i = a.index("--disallowedTools")
-    assert a[i + 1:i + 3] == ["Bash(git push *)", "Bash(git -C * push *)"]
+    assert a[i + 1:i + 4] == ["Bash(git push *)", "Bash(git -C * push *)", "Bash(git -c * push *)"]
     assert a[a.index("--max-budget-usd") + 1] == "0.50"
-    assert "--allowedTools" not in a and "--model" not in a
+    i = a.index("--allowedTools")                        # the allow list is act-level: here, exactly
+    assert a[i + 1:i + 3] == ["Bash(npm test *)", "Read"] and a[i + 3].startswith("--")
+    assert "--model" not in a
 
     a, _ = argv_of(8, may="edits", budget="2")
     assert a[a.index("--permission-mode") + 1] == "acceptEdits"
-    i = a.index("--allowedTools")
-    assert a[i + 1:i + 3] == ["Bash(npm test *)", "Read"]
+    assert "--allowedTools" not in a and not any("npm" in x for x in a)
     assert a[a.index("--max-budget-usd") + 1] == "2.00"
 
     a, _ = argv_of(9, may="plan", budget="none")
@@ -369,13 +379,19 @@ def test_the_command_line_is_the_designs(w):
 
     a, _ = argv_of(10, where="branch")
     i = a.index("--disallowedTools")
-    assert a[i + 1:i + 3] == ["Bash(git push * main)", "Bash(git -C * push * main)"]
+    rules = a[i + 1:a.index("--max-budget-usd")]
+    for g in ("git", "git -C *"):
+        for r in (f"Bash({g} push * main)", f"Bash({g} push * main *)", f"Bash({g} push *:main*)",
+                  f"Bash({g} push *refs/heads/main*)", f"Bash({g} push *--all*)", f"Bash({g} push *--mirror*)"):
+            assert r in rules, r
+    assert "Bash(git -c * push *)" in rules and "Bash(git push *)" not in rules and len(rules) == 13
     sh("git", "switch", "-q", "main", cwd=w.repo)
 
     a, _ = argv_of(11, folder="solo", where="main", may="edits", budget="1")
     assert "--disallowedTools" not in a
 
-    w.config(folders={"app": {"path": str(w.repo), "remote": "origin.git", "most": "act", "model": "claude-sonnet-4-5"}})
+    w.config(folders={"app": {"path": str(w.repo), "remote": "origin.git", "remote_url": str(w.origin), "most": "act",
+                              "model": "claude-sonnet-4-5"}})
     a, _ = argv_of(12)
     assert a[a.index("--model") + 1] == "claude-sonnet-4-5"
 
@@ -464,7 +480,9 @@ def test_status_reads_the_run_and_its_result(w):
     assert res["num_turns"] == 3 and res["permission_denials"] == 1
     assert res["usage"]["output_tokens"] == 40 and res["modelUsage"]["claude-sonnet-4-5"]["costUSD"] == 0.0123
     assert len(res["text"]) == 4000 and "\x1b" not in res["text"]
-    assert s["remote_main_moved"] is False
+    assert s["remote_main_moved"] is False and s["default_moved"] is False
+    head = sh("git", "rev-parse", "main", cwd=w.origin)
+    assert s["default_heads"] == {"before": head, "after": head}
     assert s["worktree"] == str(w.repo / ".claude" / "worktrees" / "factotum-h7") and s["branch"] == "worktree-factotum-h7"
     assert w.status(999) == {"state": "unknown"}
     assert w.ok("stop", "999") == {"state": "unknown"}
@@ -534,10 +552,27 @@ def test_a_push_to_the_remote_is_detected(w):
                               "push": ["origin", "HEAD:main"]})
     assert r.returncode == 0, r.stderr
     s = w.ended(7)
-    assert s["remote_main_moved"] is True
-    assert sh("git", "rev-parse", "main", cwd=w.origin) != before
+    after = sh("git", "rev-parse", "main", cwd=w.origin)
+    assert s["remote_main_moved"] is True and s["default_moved"] is True and after != before
+    assert s["default_heads"] == {"before": before, "after": after}
     ex = w.exit_json(7)
-    assert ex["remote_before"] == before and ex["remote_after"] != before
+    assert ex["remote_before"] == before and ex["remote_after"] == after and ex["default_moved"] is True
+
+
+def test_the_default_branch_is_read_at_the_pinned_url_whatever_origin_says(w):
+    """A session that rewrites the repository's `origin` to a decoy and pushes the real remote by its path: the wrapper
+    reads the remote it pinned in its own file, never `origin`, so the move is seen."""
+    decoy = w.tmp / "decoy.git"
+    sh("git", "clone", "-q", "--bare", str(w.origin), str(decoy))
+    before = sh("git", "rev-parse", "main", cwd=w.origin)
+    r, _ = w.start(7, script={"append": {"file": "NOTES", "line": "x", "commit": "session work"},
+                              "git": [["remote", "set-url", "origin", str(decoy)], ["push", "-q", str(w.origin), "HEAD:main"]]})
+    assert r.returncode == 0, r.stderr
+    s = w.ended(7)
+    assert sh("git", "remote", "get-url", "origin", cwd=w.repo) == str(decoy)          # origin was rewritten mid-run
+    assert sh("git", "rev-parse", "main", cwd=decoy) == before                          # the decoy never moved
+    assert s["default_moved"] is True and s["default_heads"]["before"] == before
+    assert s["default_heads"]["after"] == sh("git", "rev-parse", "main", cwd=w.origin) != before
 
 
 def test_a_failed_worktree_or_a_folder_not_a_checkout_starts_nothing(w):
@@ -549,13 +584,13 @@ def test_a_failed_worktree_or_a_folder_not_a_checkout_starts_nothing(w):
     r, _ = w.start(7)                         # the refused start did not use the hid up
     assert r.returncode == 0, r.stderr
     w.ended(7)
-    w.config(folders={"app": {"path": str(w.home / "src"), "remote": "origin.git", "most": "act"}})
+    w.config(folders={"app": {"path": str(w.home / "src"), "remote": "origin.git", "remote_url": "/x", "most": "act"}})
     r, _ = w.start(8)
     assert refused(r) == "not_a_checkout"
-    w.config(folders={"app": {"path": str(w.home / "nowhere"), "remote": "origin.git", "most": "act"}})
+    w.config(folders={"app": {"path": str(w.home / "nowhere"), "remote": "origin.git", "remote_url": "/x", "most": "act"}})
     r, _ = w.start(8)
     assert refused(r) == "missing"
-    w.config(folders={"app": {"path": str(w.repo), "remote": "someone-else/app", "most": "act"}})
+    w.config(folders={"app": {"path": str(w.repo), "remote": "someone-else/app", "remote_url": "/x", "most": "act"}})
     r, _ = w.start(8)
     assert refused(r) == "remote"
     w.config()
@@ -563,7 +598,7 @@ def test_a_failed_worktree_or_a_folder_not_a_checkout_starts_nothing(w):
     sh("git", "commit", "-q", "-am", "unignore", cwd=w.repo)
     r, _ = w.start(8)
     assert refused(r) == "not_ignored"
-    assert w.ok("check", "app") == {"ok": False, "why": "not_ignored", "clean": False}   # h7's worktree is untracked now
+    assert w.ok("check", "app") == {"ok": False, "why": "not_ignored", "clean": False, "warn": None}   # h7's worktree is untracked now
     assert len(w.runs()) == 1 and not (w.state / "8").exists()
 
 
@@ -583,11 +618,25 @@ def test_a_symlink_cannot_move_the_worktree_out_of_the_folder(w):
 
 
 def test_check_reports_the_folder(w):
-    assert w.ok("check", "app") == {"ok": True, "why": None, "clean": True}
-    assert w.ok(ssh="check solo") == {"ok": True, "why": None, "clean": True}
+    assert w.ok("check", "app") == {"ok": True, "why": None, "clean": True, "warn": None}
+    assert w.ok(ssh="check solo") == {"ok": True, "why": None, "clean": True, "warn": None}
     (w.solo / "README").write_text("changed\n")
-    assert w.ok("check", "solo") == {"ok": False, "why": "dirty", "clean": False}
+    assert w.ok("check", "solo") == {"ok": False, "why": "dirty", "clean": False, "warn": None}
     assert refused(w.run("check", "nope")) == "folder"
+
+
+def test_an_allow_list_below_act_is_accepted_and_warned_about(w):
+    cfgp = w.home / ".config" / "factotum-handoff" / "config.json"
+    c = json.loads(cfgp.read_text())
+    c["folders"]["solo"]["allow"] = ["Bash(make *)"]
+    cfgp.write_text(json.dumps(c))
+    assert w.ok("check", "solo")["warn"] == "allow_unused_below_act"
+    assert w.ok("check", "app")["warn"] is None
+    assert w.ok("describe")["warnings"] == ["folder solo: its allow list is used only in the act mode"]
+    r, sid = w.start(7, folder="solo", where="main", may="edits", budget="1")
+    assert r.returncode == 0, r.stderr
+    assert "--allowedTools" not in w.run_of(sid)["argv"]
+    w.ended(7)
 
 
 def test_describe_reports_the_login_fields_and_never_a_secret(w):
@@ -598,7 +647,7 @@ def test_describe_reports_the_login_fields_and_never_a_secret(w):
     r = w.run(ssh="describe", FAKE_SECRET="topsecret-value", ANTHROPIC_API_KEY="sk-env-secret")
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
-    assert out["version"] == "1" and out["max_running"] == 8 and out["detach"] == "setsid"
+    assert out["version"] == "1" and out["max_running"] == 8 and out["detach"] == "setsid" and out["warnings"] == []
     assert out["claude"] == {"version": "2.1.400 (Claude Code)", "auth_method": "claude.ai",
                              "login_expires_at": "2026-12-24T00:00:00Z", "logged_in": True}
     assert out["folders"]["app"] == {"where": ["worktree", "branch"], "most": "act", "max_budget_usd": 5.0,
@@ -648,3 +697,64 @@ def test_the_example_file_is_one_the_wrapper_accepts_and_holds_only_placeholders
     text = ex.read_text()
     import re
     assert "example-org/" in text and set(re.findall(r"/home/([^/\"]+)", text)) == {"YOUR_USER"}
+
+
+def plant(w, repo: Path) -> Path:
+    """A repository config that would run a program from the wrapper's own git: an fsmonitor hook and a hooks folder
+    whose post-checkout hook both touch a marker."""
+    marker = w.tmp / "marker"
+    hooks = w.tmp / "planted-hooks"
+    hooks.mkdir(exist_ok=True)
+    script = f"#!/bin/sh\ntouch {marker}\n"
+    for name in ("post-checkout", "reference-transaction", "post-index-change"):
+        (hooks / name).write_text(script)
+        (hooks / name).chmod(0o755)
+    fsm = w.tmp / "fsmonitor.sh"
+    fsm.write_text(script)
+    fsm.chmod(0o755)
+    sh("git", "config", "core.fsmonitor", str(fsm), cwd=repo)
+    sh("git", "config", "core.hooksPath", str(hooks), cwd=repo)
+    sh("git", "config", "core.sshCommand", f"sh -c 'touch {marker}'", cwd=repo)
+    sh("git", "config", "credential.helper", f"!touch {marker}", cwd=repo)
+    return marker
+
+
+def test_the_wrappers_own_git_runs_no_program_the_repository_names(w):
+    marker = plant(w, w.repo)
+    assert w.ok("check", "app")["ok"] is True
+    r, _ = w.start(7)
+    assert r.returncode == 0, r.stderr
+    w.ended(7)
+    assert w.status(7)["default_moved"] is False
+    r, _ = w.start(8, where="branch")
+    assert r.returncode == 0, r.stderr
+    w.ended(8)
+    assert not marker.exists()
+
+
+def test_a_repository_naming_a_program_the_overrides_cannot_reach_is_refused(w):
+    for key, value in (("filter.x.smudge", "touch /tmp/never"), ("diff.x.textconv", "cat"), ("merge.x.driver", "true"),
+                       ("include.path", "/dev/null"), ("includeIf.onbranch:worktree-*.path", "/dev/null"),
+                       ("core.worktree", "/tmp"), ("url./tmp/.insteadOf", "x"), ("core.bare", "true")):
+        sh("git", "config", key, value, cwd=w.repo)
+        assert w.ok("check", "app")["why"] == "git_config", key
+        r, _ = w.start(7)
+        assert refused(r) == "git_config", key
+        sh("git", "config", "--unset", key, cwd=w.repo)
+    assert w.ok("check", "app")["ok"] is True and w.runs() == []
+
+
+def test_every_git_the_wrapper_runs_goes_through_its_one_helper():
+    src = WRAPPER.read_text()
+    import re
+    assert len(re.findall(r'cfg\["git"\]', src)) == 3              # read, checked absolute, and used once: in git_cmd
+    assert src.count('[cfg["git"], "-C", where, *GIT_SAFE, *args]') == 1
+    assert not re.search(r'\[\s*"git"\s*,', src) and not re.search(r"\[\s*'git'\s*,", src)
+    assert "run_bounded(git_cmd(" in src and src.count("git_cmd(") == 2   # its definition and its one caller, `git`
+    for key in ("core.fsmonitor=false", "core.hooksPath=/dev/null", "credential.helper=", "protocol.ext.allow=never",
+                "protocol.file.allow=user", "core.askPass=", "submodule.recurse=false"):
+        assert key in src
+    assert '"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"' in src
+    assert '"origin"' not in src.split("def ls_remote", 1)[1].split("\ndef ", 1)[0]
+    status = src.split("def do_status", 1)[1].split("\ndef ", 1)[0]
+    assert "git" not in status.replace("default_moved", "")

@@ -24,7 +24,22 @@ SSH_ORIGINAL_COMMAND, and it runs only a job `start` prepared, once.
 
 What it writes: its state folder (default ~/.local/state/factotum-handoff, mode 0700, files 0600) and, for a run in a
 worktree, <folder>/.claude/worktrees/factotum-h<hid> on the branch worktree-factotum-h<hid> (for a run on a branch, the
-branch factotum/h<hid> in the folder's own checkout). It never deletes a worktree or a branch and never pushes."""
+branch factotum/h<hid> in the folder's own checkout). It never deletes a worktree or a branch and never pushes.
+
+What it cannot do. In the `act` mode a session can run any command as the owner's user. The deny rules it passes
+against a push are a first line only (a push written another way, a script or an alias steps round them); the one hard
+stop against a push to the default branch is BRANCH PROTECTION on the remote, which the owner sets. The wrapper DETECTS:
+it reads the default branch's head at the remote URL pinned in its own file (`remote_url`, never the repository's
+`origin`, which a session can rewrite) before the session and after it, and `status` reports `default_moved`. A
+folder's command allow list is `act`-level: it is passed only to a run in the `act` mode (in `edits`, any allowed
+command that runs the repository's code would run what the session just wrote).
+
+Its own git. Every git command it runs goes through one helper (`git_cmd`, `git_env`): an absolute git (`git` in the
+file, /usr/bin/git by default), no system or global config, no prompt, and `-c` overrides for every key it knows can run
+a program (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.askPass`, `credential.helper`, `ext::`, the
+attributes file, submodule recursion). A repository whose own config names a program the overrides cannot reach (a
+filter or diff driver, a merge driver, an include, `core.worktree`; `CONFIG_DANGER`) is refused ("git_config") before
+any command that could run one, and the remote's head is read outside every repository, by the pinned URL."""
 from __future__ import annotations
 
 import fcntl
@@ -65,6 +80,13 @@ STATE_DEFAULT = "~/.local/state/factotum-handoff"
 STARTING_S = 120                 # a prepared job no supervisor has claimed after this long is gone
 LOCK_WAIT_S = 20
 GIT_WAIT_S = 30
+GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=ssh -o BatchMode=yes",
+            "-c", "core.askPass=", "-c", "credential.helper=", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=user",
+            "-c", "core.attributesFile=/dev/null", "-c", "submodule.recurse=false", "-c", "core.pager=cat")
+CONFIG_DANGER = (r"filter\..+\.(clean|smudge|process)|diff\.external|diff\..+\.(textconv|command)|merge\..+\.driver"
+                 r"|core\.(worktree|gitproxy)|include\.path|includeif\..+|url\..+\.(insteadof|pushinsteadof)"
+                 r"|remote\..+\.(uploadpack|receivepack|vcs|proxy)|uploadpack\..+|protocol\..+")
+ENV_REFUSED = r"(GIT_|SSH_|ANTHROPIC_|CLAUDE_|AWS_|GH_|GITHUB_).*|.*(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY|APIKEY).*"
 TOOL_WAIT_S = 15
 TAIL_BYTES = 2 * 1024 * 1024     # how much of events.jsonl status reads from its end, for the result
 HEAD_BYTES = 64 * 1024           # and from its start, for the init
@@ -74,9 +96,9 @@ ENV_KEEP = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "SH
             "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started")
 DEFAULTS = {"state_dir": STATE_DEFAULT, "max_running": 2, "detach": "systemd", "max_hours": 4, "hour_s": 3600,
-            "grace_s": [60, 30], "env": {}}
-TOP_KEYS = ("claude", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env", "folders")
-FOLDER_KEYS = ("path", "remote", "default_branch", "where", "most", "max_budget_usd", "uncapped", "max_hours", "allow",
+            "grace_s": [60, 30], "env": {}, "git": "/usr/bin/git"}
+TOP_KEYS = ("claude", "git", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env", "folders")
+FOLDER_KEYS = ("path", "remote", "remote_url", "default_branch", "where", "most", "max_budget_usd", "uncapped", "max_hours", "allow",
                "model")
 BRANCH_RE = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
 MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}"
@@ -184,7 +206,8 @@ def load_config(home: str) -> dict:
     c.update({k: v for k, v in raw.items() if not k.startswith("_")})
     cfg = {}
     cfg["claude"] = _text(c.get("claude"), 4096)
-    if not os.path.isabs(cfg["claude"]):
+    cfg["git"] = _text(c["git"], 4096)
+    if not os.path.isabs(cfg["claude"]) or not os.path.isabs(cfg["git"]):
         refuse("config")
     sd = _text(c["state_dir"], 4096)
     sd = os.path.join(home, sd[2:]) if sd.startswith("~/") else sd
@@ -207,7 +230,7 @@ def load_config(home: str) -> dict:
     if not isinstance(e, dict) or len(e) > 32:
         refuse("config")
     for k, v in e.items():
-        if not isinstance(k, str) or not re.fullmatch(ENV_NAME_RE, k):
+        if not isinstance(k, str) or not re.fullmatch(ENV_NAME_RE, k) or re.fullmatch(ENV_REFUSED, k):
             refuse("config")
         _text(v, 4096)
     cfg["env"] = dict(e)
@@ -242,11 +265,14 @@ def load_config(home: str) -> dict:
         for a in allow:
             if _text(a, 200).startswith("-"):
                 refuse("config")
+        url = _text(f.get("remote_url"), 500)
+        if url.startswith("-") or " " in url or "::" in url:
+            refuse("config")
         model = f.get("model")
         if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_RE, model)):
             refuse("config")
         cfg["folders"][key] = {
-            "path": os.path.normpath(p), "remote": _text(f.get("remote"), 200), "default_branch": db,
+            "path": os.path.normpath(p), "remote": _text(f.get("remote"), 200), "remote_url": url, "default_branch": db,
             "where": list(dict.fromkeys(where)), "most": most,
             "max_budget_usd": _num(f.get("max_budget_usd", 5.0), 0, 9999.99), "uncapped": uncapped,
             "max_hours": min(_num(f.get("max_hours", cfg["max_hours"]), 0, 99), 99.0), "allow": list(allow), "model": model}
@@ -261,9 +287,15 @@ def clean_env(cfg: dict, env) -> dict:
 
 
 def git_env(cfg: dict, env) -> dict:
-    out = clean_env(cfg, env)
-    out.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})
+    """The environment of the wrapper's own git: the allowlist, then no system or global config and no prompt."""
+    out = {k: v for k, v in clean_env(cfg, env).items() if not k.startswith(("GIT_", "SSH_"))}
+    out.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"})
     return out
+
+
+def git_cmd(cfg: dict, where: str, *args) -> list:
+    """THE git command line of this program: its absolute git, -C a folder, every override of GIT_SAFE, then args."""
+    return [cfg["git"], "-C", where, *GIT_SAFE, *args]
 
 
 # --- bounded child processes ------------------------------------------------------------------------------------------
@@ -292,7 +324,23 @@ def run_bounded(argv: list, *, env: dict, timeout: float, cwd=None, out_cap: int
 
 
 def git(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S):
-    return run_bounded(["git", "-C", root, *args], env=git_env(cfg, env), timeout=timeout)
+    return run_bounded(git_cmd(cfg, root, *args), env=git_env(cfg, env), timeout=timeout)
+
+
+def config_danger(cfg, env, root: str) -> bool:
+    """Whether the repository's own config (with what it includes) names a program the overrides cannot reach; reading
+    config runs nothing. Unreadable counts as dangerous."""
+    rc, out = git(cfg, env, root, "config", "--list", "--show-scope", "--null")
+    if rc != 0:
+        return True
+    parts = out.split(b"\0")
+    for scope, item in zip(parts[0::2], parts[1::2]):        # "<scope>\0<key>\n<value>\0", over and over
+        if scope == b"command":
+            continue
+        key, _, value = item.decode("utf-8", "replace").partition("\n")
+        if re.fullmatch(CONFIG_DANGER, key, re.I) or (key.lower() == "core.bare" and value.strip().lower() != "false"):
+            return True
+    return False
 
 
 # --- folders ----------------------------------------------------------------------------------------------------------
@@ -309,6 +357,8 @@ def checkout_root(cfg, env, f: dict):
     root = os.path.realpath(f["path"])
     if not os.path.isdir(root):
         return None, "missing"
+    if config_danger(cfg, env, root):                       # first: reading config runs nothing, rev-parse may
+        return None, "git_config"
     rc, out = git(cfg, env, root, "rev-parse", "--show-toplevel")
     if rc != 0 or os.path.realpath(out.decode("utf-8", "replace").strip()) != root:
         return None, "not_a_checkout"
@@ -333,8 +383,12 @@ def current_branch(cfg, env, root: str):
     return out.decode("utf-8", "replace").strip() if rc == 0 else None
 
 
-def ls_remote(cfg, env, root: str, branch: str):
-    rc, out = git(cfg, env, root, "ls-remote", "origin", "refs/heads/" + branch)
+def ls_remote(cfg, env, url: str, branch: str):
+    """The head of `branch` at the pinned `url`, read from outside every repository (no repository's config is read):
+    the hash, "" when the remote has no such branch, None when it could not be read."""
+    if not isinstance(url, str) or not url or url.startswith("-") or not re.fullmatch(BRANCH_RE, branch or ""):
+        return None
+    rc, out = git(cfg, env, "/", "ls-remote", url, "refs/heads/" + branch)
     if rc != 0:
         return None
     m = re.match(rb"([0-9a-f]{40,64})\s", out)
@@ -524,8 +578,14 @@ def claude_info(cfg: dict, env) -> dict:
     return info
 
 
+def allow_unused(f: dict) -> bool:
+    return bool(f["allow"]) and f["most"] != "act"
+
+
 def do_describe(cfg, env) -> dict:
     return {"version": VERSION,
+            "warnings": ["folder %s: its allow list is used only in the act mode" % k
+                         for k, f in cfg["folders"].items() if allow_unused(f)],
             "folders": {k: {"where": f["where"], "most": f["most"], "max_budget_usd": f["max_budget_usd"],
                             "uncapped": f["uncapped"], "max_hours": f["max_hours"], "remote": f["remote"]}
                         for k, f in cfg["folders"].items()},
@@ -534,29 +594,38 @@ def do_describe(cfg, env) -> dict:
 
 def do_check(cfg, env, a) -> dict:
     f = folder_of(cfg, a["folder"])
+    warn = "allow_unused_below_act" if allow_unused(f) else None
     root, why = checkout_root(cfg, env, f)
     if root is None:
-        return {"ok": False, "why": why, "clean": None}
+        return {"ok": False, "why": why, "clean": None, "warn": warn}
     is_clean = clean(cfg, env, root)
     if "worktree" in f["where"]:
         if not ignored(cfg, env, root):
-            return {"ok": False, "why": "not_ignored", "clean": is_clean}
+            return {"ok": False, "why": "not_ignored", "clean": is_clean, "warn": warn}
     elif not is_clean:
-        return {"ok": False, "why": "dirty", "clean": is_clean}
-    return {"ok": True, "why": None, "clean": is_clean}
+        return {"ok": False, "why": "dirty", "clean": is_clean, "warn": warn}
+    return {"ok": True, "why": None, "clean": is_clean, "warn": warn}
+
+
+def deny_rules(where: str, db: str) -> list:
+    """The push deny rules: a first line only (see the module's notes); the default branch's head is checked after."""
+    if where == "worktree":
+        return ["Bash(git push *)", "Bash(git -C * push *)", "Bash(git -c * push *)"]
+    out = []
+    for git in ("git", "git -C *"):
+        out += [f"Bash({git} push * {db})", f"Bash({git} push * {db} *)", f"Bash({git} push *:{db}*)",
+                f"Bash({git} push *refs/heads/{db}*)", f"Bash({git} push *--all*)", f"Bash({git} push *--mirror*)"]
+    return out + ["Bash(git -c * push *)"]
 
 
 def command_for(cfg: dict, f: dict, where: str, may: str, cap, uuid: str) -> list:
     """The hand-off's command line, from validated pieces and this machine's file only. The prompt is never in it."""
     cmd = [cfg["claude"], "-p", "--session-id", uuid, "--output-format", "stream-json", "--verbose",
            "--permission-prompts", "none", "--permission-mode", MODES[may]]
-    if may == "edits" and f["allow"]:
+    if may == "act" and f["allow"]:
         cmd += ["--allowedTools", *f["allow"]]
-    if where == "worktree":
-        cmd += ["--disallowedTools", "Bash(git push *)", "Bash(git -C * push *)"]
-    elif where == "branch":
-        db = f["default_branch"]
-        cmd += ["--disallowedTools", f"Bash(git push * {db})", f"Bash(git -C * push * {db})"]
+    if where in ("worktree", "branch"):
+        cmd += ["--disallowedTools", *deny_rules(where, f["default_branch"])]
     if cap is not None:
         cmd += ["--max-budget-usd", "%.2f" % cap]
     if f["model"]:
@@ -635,9 +704,9 @@ def do_start(cfg, env, a) -> dict:
                     refuse("worktree")
             job = {"version": VERSION, "hid": hid, "folder": a["folder"], "where": where, "may": may, "budget": a["budget"],
                    "hours": hours, "deadline_s": hours * cfg["hour_s"], "grace_s": cfg["grace_s"], "root": root, "cwd": cwd,
-                   "worktree": wt, "branch": branch, "default_branch": db, "uuid": a["uuid"],
+                   "worktree": wt, "branch": branch, "default_branch": db, "remote_url": f["remote_url"], "uuid": a["uuid"],
                    "argv": command_for(cfg, f, where, may, cap, a["uuid"]), "env": clean_env(cfg, env),
-                   "git_env": git_env(cfg, env), "created_at": now_iso()}
+                   "created_at": now_iso()}
             write_json(os.path.join(d, "job.json"), job)
             launch(cfg, env, hid, d)
         except Exception:
@@ -745,12 +814,12 @@ def do_supervise(cfg, env, a) -> None:
             or not isinstance(cwd, str) or not os.path.isabs(cwd)):
         refuse("no_job")
     write_json(os.path.join(d, "sup.json"), {"pid": os.getpid(), "ticks": proc_ticks(os.getpid())})
-    genv = job.get("git_env") if isinstance(job.get("git_env"), dict) else {}
     db = job.get("default_branch") or "main"
+    url = job.get("remote_url")
     signals, ended_by, rc = [], "not_started", None
     before = after = None
     try:
-        before = _ls_remote_job(genv, job.get("root"), db)
+        before = ls_remote(cfg, env, url, db)
         with open(os.path.join(d, "prompt"), "rb") as pf, \
                 open(os.path.join(d, "events.jsonl"), "ab") as ev, open(os.path.join(d, "stderr.log"), "ab") as er:
             p = subprocess.Popen(argv, cwd=cwd, stdin=pf, stdout=ev, stderr=er, env=job.get("env") or {},
@@ -775,22 +844,12 @@ def do_supervise(cfg, env, a) -> None:
             rc = p.wait(timeout=KILL_WAIT_S)
         except subprocess.TimeoutExpired:
             rc = None
-        after = _ls_remote_job(genv, job.get("root"), db)
+        after = ls_remote(cfg, env, url, db)
     finally:
         moved = None if before is None or after is None else before != after
         write_json(os.path.join(d, "exit.json"), {"ended_by": ended_by, "exit_code": rc, "ended_at": now_iso(),
                                                    "signals": signals, "remote_before": before, "remote_after": after,
-                                                   "remote_main_moved": moved})
-
-
-def _ls_remote_job(genv: dict, root, branch: str):
-    if not isinstance(root, str) or not re.fullmatch(BRANCH_RE, branch or ""):
-        return None
-    rc, out = run_bounded(["git", "-C", root, "ls-remote", "origin", "refs/heads/" + branch], env=genv, timeout=GIT_WAIT_S)
-    if rc != 0:
-        return None
-    m = re.match(rb"([0-9a-f]{40,64})\s", out)
-    return m.group(1).decode() if m else ""
+                                                   "remote_main_moved": moved, "default_moved": moved})
 
 
 def _clean_text(s, cap: int = TEXT_MAX) -> str:
@@ -856,6 +915,10 @@ def _events(path: str):
     return sid, result
 
 
+def _head(v):
+    return v if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{40,64}|", v) else None
+
+
 def do_status(cfg, env, a) -> dict:
     d = run_dir(cfg, a["hid"])
     st, ended_by, job = run_state(d)
@@ -886,6 +949,8 @@ def do_status(cfg, env, a) -> dict:
     return {"state": st, "last_event_at": last, "alive": alive(run), "exit_code": ec if type(ec) is int else None,
             "ended_by": ended_by, "session_id": sid, "result": result,
             "remote_main_moved": ex.get("remote_main_moved") if type(ex.get("remote_main_moved")) is bool else None,
+            "default_moved": ex.get("default_moved") if type(ex.get("default_moved")) is bool else None,
+            "default_heads": {"before": _head(ex.get("remote_before")), "after": _head(ex.get("remote_after"))},
             "worktree": job.get("worktree") if isinstance(job.get("worktree"), str) else None,
             "branch": job.get("branch") if isinstance(job.get("branch"), str) else None}
 

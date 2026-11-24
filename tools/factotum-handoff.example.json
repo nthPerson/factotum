@@ -1,7 +1,8 @@
 {
-  "_comment": "Copy to ~/.config/factotum-handoff/config.json on the machine (mode 0600) and replace every placeholder. Keys that start with _ are comments. This file, not Factotum, decides what a hand-off may do here: a folder not listed is refused, and so is a where, a mode, a budget or a time above what it says.",
+  "_comment": "Copy to ~/.config/factotum-handoff/config.json on the machine (mode 0600) and replace every placeholder. Keys that start with _ are comments. This file, not Factotum, decides what a hand-off may do here: a folder not listed is refused, and so is a where, a mode, a budget or a time above what it says. In the act mode a session can run any command as you: the wrapper DETECTS a push to the default branch (status says default_moved), it cannot prevent one. The one hard stop is branch protection on the remote, which you set there.",
   "claude": "/home/YOUR_USER/.local/bin/claude",
   "_claude": "The absolute path of claude on this machine (`command -v claude`).",
+  "git": "/usr/bin/git",
   "state_dir": "~/.local/state/factotum-handoff",
   "max_running": 2,
   "detach": "systemd",
@@ -13,11 +14,13 @@
   "env": {
     "PATH": "/home/YOUR_USER/.local/bin:/usr/local/bin:/usr/bin:/bin"
   },
-  "_env": "Added to the few variables a run keeps (HOME, USER, PATH, LANG and the like). Never put a secret here.",
+  "_env": "Added to the few variables a run keeps (HOME, USER, PATH, LANG and the like). A name starting GIT_, SSH_, ANTHROPIC_, CLAUDE_, AWS_, GH_ or GITHUB_, or holding TOKEN, SECRET, PASSWORD, CREDENTIAL or _KEY, is refused.",
   "folders": {
     "app": {
       "path": "/home/YOUR_USER/src/app",
       "remote": "example-org/app",
+      "remote_url": "git@github.com:example-org/app.git",
+      "_remote_url": "Pinned here: the default branch's head is read at this URL before and after each run, never at the repository's own origin, which a session can rewrite.",
       "default_branch": "main",
       "where": ["worktree", "branch"],
       "most": "act",
@@ -25,11 +28,12 @@
       "uncapped": false,
       "max_hours": 4,
       "allow": ["Bash(npm test *)", "Bash(npm run lint *)"],
-      "_allow": "What a run in the edits mode may run besides editing files."
+      "_allow": "A command allow list is act-level: it is passed only to a run in the act mode. In plan and edits it is not used (an allowed command that runs the repository's code would run what the session just wrote), and describe and check warn about it."
     },
     "site": {
       "path": "/home/YOUR_USER/src/site",
       "remote": "example-org/site",
+      "remote_url": "git@github.com:example-org/site.git",
       "default_branch": "main",
       "where": ["worktree", "main"],
       "most": "edits",

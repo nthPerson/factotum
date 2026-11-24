@@ -13,6 +13,7 @@ folder in front of the wrapper's arguments (so the wrapper itself has no test-on
   {"events": [ev | {"sleep": s}, ...]}   written to stdout after the init event (which carries the --session-id given)
   {"append": {"file": name, "line": text, "commit": message}}   a line appended in the working folder and committed
   {"push": ["origin", "HEAD:main"]}  `git push` with these arguments, in the working folder
+  {"git": [[args], ...]}      each `git <args>` in the working folder, after the push (a rewritten origin, a second push)
   {"sleep": s}                then this long, in short steps (signals land between them)
   {"ignore_int": true, "ignore_term": true}   SIGINT / SIGTERM ignored; otherwise SIGINT writes a result with subtype
                               error_during_execution and exits 130 (as the real CLI ends its turn)
@@ -93,6 +94,8 @@ def main() -> int:
         subprocess.run(["git", "commit", "-q", "-m", a["commit"]], check=True)
     if script.get("push"):
         subprocess.run(["git", "push", "-q", *script["push"]], check=True)
+    for args in script.get("git") or []:
+        subprocess.run(["git", *args], check=True, capture_output=True)
     end = time.monotonic() + float(script.get("sleep", 0))
     while time.monotonic() < end:
         time.sleep(0.05)
