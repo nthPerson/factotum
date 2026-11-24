@@ -29,7 +29,7 @@ class MatchState:
     focus: dict | None         # {kind: "task", open: bool, heard: bool}
     list: dict | None          # {n, read, page_left: bool, view, takes_window: bool}
     stepping: bool             # the working list is live and stepping (stage 3), whatever the current walk
-    card: dict | None          # always None in stage 2
+    card: dict | None          # {id, kind, heard} of the card just said (`card_said_json`) while it waits (stage 3), else None
     projects: dict[str, str]   # normalised exact names and heard_as aliases → the configured name
 
 
@@ -111,15 +111,15 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
 
     Assist mode: `focus` from `focus.current` (the only reader of the focus) and the task's status; `list` the WORKING list
     (the one he heard: a pending one is not it, W8); `stepping` whether that list is live and stepping (stage 3: a tapped
-    task between does not end it); `review` None. `card` None until stage 3's cards."""
+    task between does not end it); `review` None; `card` the card just said while it waits (stage 3)."""
     try:
-        r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id FROM aloud_sessions WHERE id = ?",
+        r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id, card_said_json FROM aloud_sessions WHERE id = ?",
                          (session_id,)).fetchone()
     except sqlite3.Error:
         return _empty(cfg)
     if r is None or r[2]:
         return _empty(cfg)
-    mode, assist_ok, _, _, list_walk_id = r
+    mode, assist_ok, _, _, list_walk_id, card_said = r
     try:
         raw = S.question(conn, session_id)
     except sqlite3.Error:
@@ -137,4 +137,23 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
         foc = {"kind": "task", "open": bool(t and t[0] == "open"), "heard": bool(cur["heard"])}
     lst, stepping = _working_list(conn, list_walk_id)
     return MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=foc,
-                      list=lst, stepping=stepping, card=None, projects=projects)
+                      list=lst, stepping=stepping, card=_card(conn, card_said), projects=projects)
+
+
+def _card(conn: sqlite3.Connection, raw) -> dict | None:
+    """{id, kind, heard} of the card the session said last (`card_said_json`), while that card waits (an accepted card whose
+    batch was undone waits again: `cards.get`); None otherwise. One statement, and only when a card was said."""
+    if not raw:
+        return None
+    try:
+        said = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    cid = said.get("id") if isinstance(said, dict) else None
+    if type(cid) is not int:
+        return None
+    from .. import cards                                 # at call time: a module of the server's, read only here
+    c = cards.get(conn, cid)
+    if c is None or c["state"] != "waiting":
+        return None
+    return {"id": cid, "kind": c["kind"], "heard": c["heard_at"] is not None}

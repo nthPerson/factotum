@@ -993,8 +993,7 @@ def test_which_one_is_answered_by_the_next_turn(s, db, cfg):
 
 def test_later_stage_asks_get_their_own_sentence(s, db, cfg):
     s.say("what's overdue")
-    for words, key in (("add a task call the garage", "cannot_add"),          # "step through them" acts since stage 3 (Task 3)
-                       ("send it", "send_tap"), ("what's waiting", "cannot_waiting"), ("remind me to call mum", "cannot_add")):
+    for words, key in (("send it", "send_tap"),):          # stepping (Task 3), adding and what's waiting (Task 4) act since stage 3
         assert s.say(words).reply == [A.SAID[key]], words
     assert s.row()["misses"] == 0
 
@@ -1067,7 +1066,7 @@ def test_a_choice_says_only_names_read_from_the_database(s, db, cfg):
     assert asked["ask"] == "Which one, GEOG 582 or BDA M.S.?" and asked["from_others"] == []
 
 
-LATER_WORDS = [("accept", "cannot_card"), ("discard", "cannot_card")]     # the Walk rows act since stage 3 (Task 3)
+LATER_WORDS = [("accept", "no_card"), ("discard", "no_card")]     # the Walk rows act since stage 3 (Task 3); the Card rows with no card just said (Task 4)
 
 
 def test_the_walk_and_card_rows_say_not_yet_and_leave_the_ladder(s, db, cfg):

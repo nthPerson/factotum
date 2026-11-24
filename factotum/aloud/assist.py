@@ -19,6 +19,9 @@ What a turn may do, by what was understood (`match.Ask`):
   module's `context`, whose `apply_as` makes the batch the owner's and reviews nothing), pause, stop, say that again,
   where were we, what can I say, back to review (`focus.to_review`; the item in front is read again);
 - an ANSWER to the session's one question (yes, no): a spoken yes counts only when plain and clear (`turns._sure_yes`).
+- a CAPTURE ("add a task to …", "remind me to …", stage 3): made at once from his dictation (`_capture`); a CARD row
+  ("accept", "discard") on the card just said, once heard (`_card`); "what's waiting" (`_waiting`); and the model's
+  `add_task` (`model_add`): made at once only from his own heard words, else a card.
 
 THE TOKEN. `take` gets the focus token the page (or the route) saw when the line was said, never reads the current one for
 its writes: every write runs `session.guard` with THAT token right after its BEGIN IMMEDIATE, `need_heard` for a change, the
@@ -42,11 +45,11 @@ import re
 import time
 from datetime import date
 
-from .. import config as C, dates, definitions, mcp_server, review_decide, review_mcp, review_pass, spoken, tray, views, walk
+from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, review_decide, review_mcp, review_pass, spoken, tray, views, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect, get_task, now_iso
 from ..speech import Heard
-from . import confirm, convo, focus, match as matcher, session, state as mstate, tune, turns
+from . import capture, confirm, convo, focus, match as matcher, session, state as mstate, tune, turns
 
 # Every fixed sentence of Assist mode's turn (the forbidden-words test reads them; each comes back unchanged from
 # review_mcp.speakable). The first five are design §5.9's, word for word; the rest are the builders' (design §10).
@@ -64,9 +67,29 @@ SAID = {
     "missed_b": "Sorry, I didn't get that one.",
     "can_say": "You can say {examples}.",
     "cannot_yet": "I can't do that yet.",
-    "cannot_add": "I can't add a task by voice yet. Add it on the screen.",
-    "cannot_waiting": "Nothing waits to be read yet.",
-    "cannot_card": "There are no cards to accept or discard yet.",
+    # adding by voice, the holding place, "what's waiting" (stage 3, design §5.5's Capture, Card and Session rows, §5.7, §5.12;
+    # Planner's call 14: the design's two capture sentences with their colons made full stops). `added`'s {line} is the task's
+    # name and its fact as the view words build a line (`spoken.T["v_line"]`, "{name}{fact}.": "Added. {name}{fact}. Say undo
+    # to take it back."); a card's {name} is the model's words, said inside “…” with its own quotation marks taken out.
+    "added": "Added. {line} Say undo to take it back.",
+    "carded": "I've put that on a card. “{name}”. Say accept to add it.",
+    "waiting_one": "A card is waiting. “{name}”. Say accept to add it, or discard.",
+    "waiting_more": "{N} more are waiting.",
+    "waiting_more_1": "One more is waiting.",
+    "nothing_waiting": "Nothing is waiting.",
+    "no_card": "No card was just read. Say what's waiting.",
+    "discarded": "Discarded. Say undo to bring it back.",
+    "card_back": "The card is back.",
+    "add_undone": "Taken back. {name} is not added.",
+    "undo_changed": "That task changed since, so it was not taken back. Undo it on the screen.",
+    "add_empty": "What's the task? Say add a task, then its name.",
+    "add_long": "That name is too long. Say it shorter.",
+    "add_failed": "That task could not be added.",
+    "no_reminder": "No time was said, so there is no reminder.",
+    "time_passed": "That time has passed, so there is no reminder.",
+    "time_unread": "That time could not be read, so there is no reminder.",
+    "card_gone": "That card is not waiting any more.",
+    "f_remind": ", with a reminder {when}",
     # stepping through a list (stage 3, design §5.5's Walk rows; Planner's calls 4 to 7)
     "step_start": "{N} to go through.",
     "step_start_1": "One to go through.",
@@ -172,6 +195,7 @@ class _T:
         self.out.last_act = None                   # what a staging write recorded (`last_act_json`), for the turn's answer
         self.out.keep_misses = False                # the ladder's count left as it is (a later stage's ask)
         self.out.wrote = False                     # a change of this turn wrote tray rows (staged or took back): strip's `staged`
+        self.out.card = False                      # this turn said or decided a card: the card just said is kept (stage 3)
         self.ctx = context(db, cfg, session_id=sid, guard=lambda w: self.guard(w), today=today, wake=wake)
         self.reader = self.ctx.conn
         self.act = None                            # what a write of this turn was doing: "view", "apply" (its dropped sentence)
@@ -183,13 +207,22 @@ class _T:
         if self.t0 is not None and turns.clock() - self.t0 > turns.SAY_LATE_S:
             raise session.Dropped("late")
 
-    def guard(self, w, *, change: bool = False, token=..., front=..., idle_ok: bool = False):
+    def guard(self, w, *, change: bool = False, token=..., front=..., idle_ok: bool = False, any_focus: bool = False):
         """`session.guard` inside a write, with the turn's token (or `token`), `need_heard` for a change. With no token (the
         line was said with nothing in focus) only a write that needs no focus passes, and only while nothing is in focus:
         Review's checks (ended, newer, pressed) run, and the fail-closed `moved` of an Assist session is accepted only when
         its current walk is still none, or (`idle_ok`: a Walk row or "step through them", stage 3) when its current walk
-        still has nothing in front (a stepping list at its checkpoint or its end: `focus.current` None)."""
+        still has nothing in front (a stepping list at its checkpoint or its end: `focus.current` None). `any_focus` (stage 3: an
+        add, a card's accept or discard, "what's waiting", the undo of an add or a card: none is about the focus) runs only
+        Review's checks (ended, newer, pressed), whatever is in focus: a tap that moved the focus is a press anyway."""
         self.late()
+        if any_focus:
+            try:
+                session.guard(w, self.sid, self.seq, self.presses, None)
+            except session.Dropped as d:
+                if d.why != "moved":                       # Assist mode with no token: the fail-closed `moved`, not about this write
+                    raise
+            return
         tok = self.token if token is ... else token
         fk = self.front_key if front is ... else front
         if tok is None:
@@ -209,7 +242,7 @@ class _T:
                       token=tok, need_heard=change)
 
     @contextlib.contextmanager
-    def write(self, *, change: bool = False, mark_heard: bool = False, token=..., front=..., idle_ok: bool = False):
+    def write(self, *, change: bool = False, mark_heard: bool = False, token=..., front=..., idle_ok: bool = False, any_focus: bool = False):
         """One guarded transaction on a writer of the turn's own: BEGIN IMMEDIATE, a typed change's focus counted heard
         (`focus.heard` with the turn's token: before the guard, so `need_heard` sees it), the guard, the body, the commit;
         a rollback on any error, the connection closed whatever happens."""
@@ -218,7 +251,7 @@ class _T:
             begin_write(w)
             if mark_heard and self.token is not None:
                 focus.heard(w, self.sid, self.token)
-            self.guard(w, change=change, token=token, front=front, idle_ok=idle_ok)
+            self.guard(w, change=change, token=token, front=front, idle_ok=idle_ok, any_focus=any_focus)
             yield w
             w.commit()
         except BaseException:
@@ -522,7 +555,8 @@ def _turn(T: _T, *, words, answer, question_seq, showing, after_ms, tail) -> Non
     out.question = None                                       # any other match clears a standing question and goes on
     quiet = T.heard is not None and T.heard.logprob is not None and T.heard.logprob < low
     loose = T.by == "voice" and (m.loose or quiet)
-    {"session": _session, "mode": _mode, "ref": _ref, "change": _change, "walk": _walk, "view": _view_ask}[m.kind](T, m, loose)
+    {"session": _session, "mode": _mode, "ref": _ref, "change": _change, "walk": _walk, "view": _view_ask, "card": _card,
+     "capture": _capture}[m.kind](T, m, loose)
 
 
 # --- not understood: the model, the why, the ladder ---------------------------------------------------------------------
@@ -554,20 +588,18 @@ def _probe(st, words: str, today: date, now) -> str | None:
     return None
 
 
-LATER_ASKS = {"cannot_waiting": ("whats waiting", "what is waiting"),
-              "send_tap": ("send it",),
-              "cannot_card": ("accept", "discard")}                             # §5.5's Card row (stage 3: Task 4)
-ADD_LEADS = ("add a task", "add a task to", "new task", "remind me to")
+LATER_ASKS = {"send_tap": ("send it",)}                                       # §5.5's row of stage 5
+NO_CARD = tuple(matcher.CARDS)                                               # a Card row with no card just said (stage 3)
 
 
 def _later_ask(norm: str) -> str | None:
-    """An ask the design builds in a later stage (§5.5's rows of stage 3 and 5: stepping through a list, adding a task by
-    voice, what's waiting, sending), as whole utterances or a fixed lead: the key of its own sentence in SAID, or None."""
+    """An ask the design builds in a later stage (§5.5's row of stage 5: sending), and a Card row ("accept", "discard")
+    with no card just said: the key of its own sentence in SAID, or None. Neither a miss nor a match for the ladder."""
     for key, ws in LATER_ASKS.items():
         if norm in ws:
             return key
-    if any(norm == x or norm.startswith(x + " ") for x in ADD_LEADS):
-        return "cannot_add"
+    if norm in NO_CARD:
+        return "no_card"
     return None
 
 
@@ -741,6 +773,8 @@ def _session(T: _T, m, loose: bool) -> None:
     elif m.what == "help":
         st = mstate.state_of(T.reader, T.cfg, T.today, T.sid)
         out.reply = [can_say(_examples_state(st))]
+    elif m.what == "waiting":
+        _waiting(T)
     else:
         out.reply = [SAID["cannot_yet"]]
 
@@ -777,13 +811,21 @@ def _last_act(conn, sid: int) -> dict | None:
 
 
 def _undo(T: _T) -> None:
-    """"Undo": the rows this session's newest staging write put (`aloud_sessions.last_act_json`), deleted, only while the
+    """"Undo": exactly ONE act, the session's newest (`aloud_sessions.last_act_json` and its `kind`, Planner's call 20):
+    `tray` (absent means tray: stage 2's records) a staging write's rows, `batch` a task added by voice, `card` a card's
+    accept or discard (`_undo_act`). A tray act: the rows this session's newest staging write put, deleted, only while the
     tray's revision is still that write's and each row still carries it: anything written to the tray since, by anyone (a
     tap, another device, an Apply), makes it "nothing to undo here", and a row another device staged is never touched. The
     record is cleared in the same write, so a second "undo" does nothing more."""
     out = T.out
+    la0 = _last_act(T.reader, T.sid)
+    if (la0 or {}).get("kind") in ("batch", "card"):
+        _undo_act(T, la0["kind"])
+        return
     with T.write(front=None) as w:
         la = _last_act(w, T.sid)
+        if (la or {}).get("kind") not in (None, "tray"):
+            la = None                                      # another act was recorded since the read: this one is not the tray's
         keys = [k for k in (la or {}).get("keys") or [] if isinstance(k, str)]
         rev = (la or {}).get("rev")
         now = tray.read(w)
@@ -799,6 +841,75 @@ def _undo(T: _T) -> None:
         w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
         out.wrote = True
     out.reply = [SAID["undone"].format(name=la.get("name") or spoken.T["this_task"], what=la.get("what") or review_mcp.SAID["s_other"])]
+
+
+def changed_since(conn, task_id, batch_id) -> bool:
+    """A batch not undone, after `batch_id`, wrote a field of the task: the owner (or anything) changed it since it was made.
+    The undo of a create drops the task whatever its fields hold (`batches.undo`), so "undo" asks this first and leaves a
+    task changed since (Planner's call 20: it says so, and the screen's History undoes it)."""
+    return conn.execute("SELECT 1 FROM changes c JOIN batches b ON b.id = c.batch_id WHERE c.task_id = ? AND c.batch_id > ? "
+                        "AND b.undone_at IS NULL LIMIT 1", (task_id, batch_id)).fetchone() is not None
+
+
+def card_changed(conn, card: dict | None) -> bool:
+    """An accepted card whose task (`source_key` card:<id>) was changed since the accept (`changed_since`): its undo would drop
+    a task the owner edited, so neither the voice nor the card's undo route takes it back (History does, on the screen)."""
+    if not card or card.get("state") != "accepted" or type(card.get("batch_id")) is not int:
+        return False
+    r = conn.execute("SELECT id FROM tasks WHERE source_key = ?", (f"card:{card['id']}",)).fetchone()
+    return r is not None and changed_since(conn, r[0], card["batch_id"])
+
+
+def _undo_act(T: _T, kind: str) -> None:
+    """"Undo" of a `batch` act (a task added by voice: `batches.undo`, which drops it) or a `card` act (`cards.undo_decision`:
+    a discarded card waits again, an accepted card's task is dropped and the card waits again), in one write that needs no
+    focus. The record is cleared in that write whatever happens, so the act is taken back once. Nothing is taken back, and
+    "nothing to undo" is said, when a hand pressed since the act (the newest act is then the tap's: Undo on the screen), when
+    the act was undone already (History's undo), or when the card moved on; "changed since" when the task was changed since
+    it was made (kept)."""
+    out = T.out
+    with T.write(front=None, any_focus=True) as w:
+        la = _last_act(w, T.sid)
+        if not la or la.get("kind") != kind:
+            out.reply = [SAID["nothing_to_undo"]]
+            return
+        w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
+        r = w.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (T.sid,)).fetchone()
+        if r is None or r[0] != la.get("presses"):
+            out.reply = [SAID["nothing_to_undo"]]          # a hand acted since: the newest act is the tap's
+            return
+        name = la.get("name") or spoken.T["this_task"]
+        if kind == "batch":
+            b = w.execute("SELECT undone_at FROM batches WHERE id = ?", (la.get("batch_id"),)).fetchone() if type(la.get("batch_id")) is int else None
+            if b is None or b[0]:
+                out.reply = [SAID["nothing_to_undo"]]      # undone already, on the screen
+                return
+            if changed_since(w, la.get("task_id"), la["batch_id"]):
+                out.reply = [SAID["undo_changed"]]
+                return
+            res = batches.undo(w, la["batch_id"])          # commits the record's clearing with it
+            out.reply = [SAID["add_undone"].format(name=name) if res.get("undone") and not res.get("already") else SAID["undo_changed"]]
+            out.wrote = bool(res.get("undone"))
+            return
+        out.card = True
+        c = cards.get(w, la.get("card_id")) if type(la.get("card_id")) is int else None
+        if c is None:
+            out.reply = [SAID["nothing_to_undo"]]
+            return
+        if card_changed(w, c):
+            out.reply = [SAID["undo_changed"]]
+            return
+        try:
+            res = cards.undo_decision(w, c["id"], rev=la.get("rev"))     # commits the record's clearing with it
+        except (cards.Stale, cards.NoCard):
+            out.reply = [SAID["nothing_to_undo"]]
+            return
+        if res["status"] != "undone":
+            out.reply = [SAID["undo_changed"]]
+        elif la.get("decision") == "discard":
+            out.reply = [SAID["card_back"]]
+        else:
+            out.reply = [SAID["add_undone"].format(name=name)]
 
 
 # --- references ------------------------------------------------------------------------------------------------------
@@ -1328,6 +1439,329 @@ def _walk_words() -> set[str]:
     return set(session_walks.WORDS.values())
 
 
+# --- adding by voice, the holding place, "what's waiting" (stage 3: design §5.5's Capture, Card and Session rows, §5.7,
+# §5.12; Planner's calls 10 to 21) -----------------------------------------------------------------------------------------
+# THE RULE: a task is made AT ONCE only from the owner's own heard words (the fast path's dictation after a lead; or, on the
+# model path, `add_task` words that are each a run of what he said in that turn, the name written being HIS run,
+# `capture.dictated`'s return). Anything a model composed is a CARD (`cards.make`, whose body is an allowlist), which he
+# accepts or discards by voice (the card JUST said, and only once heard) or by a tap. A voice add is two short transactions
+# (Planner's call 18): the guarded write `by_hand.add` commits (under `by_hand._ADD_LOCK`, taken before SQLite's write lock,
+# the API's own order: call 17), then the record of the act and, only if no press was counted since, the focus on the new
+# task. "Undo" takes back the newest act (`last_act_json` with its kind).
+
+ADD_ARGS = ("name_words", "day_words", "time_words", "project_words")    # all `add_task` takes: the owner's words, nothing else
+ADD_WORD_MAX = 80                                                        # day, time and project words
+# an address, a web address or a long digit run in any word argument: no add (a phone number, an account, a link the model read)
+_NOT_WORDS = re.compile(r"@|https?:|www\.|\b[a-z0-9-]+\.(?:com|org|net|edu|gov|io|co|uk|ai|dev|app|me)\b|[0-9]{5,}", re.I)
+
+
+def _key(sid: int, seq: int) -> str:
+    """A voice add's key (`by_hand.add`, `source_key` `add:<key>`): a retried turn makes one task (Planner's call 17)."""
+    return f"voice-{int(sid)}-{int(seq)}"
+
+
+def _card_name(title) -> str:
+    """A card's title (the model's words) as it is said inside “…”: on one line, its own quotation marks taken out, no
+    forbidden word (`spoken._quoted`); "a task with no name" when nothing is left."""
+    return spoken._quoted(spoken.flat(title or "", words=25)) or spoken.T["v_unnamed"]
+
+
+def added_words(conn, cfg: dict, today: date, task_id: int, *, quoted: bool = False) -> str:
+    """"Added. {name}{fact}. Say undo to take it back." for a task just made, read from the database: its name (the owner's
+    dictation, as the view words say a name; `quoted`, an accepted card's title, the model's words: inside “…”), its day
+    (", due Friday") and its reminder (", with a reminder tomorrow at 7 PM"), so a day or a time he said is said back."""
+    t = get_task(conn, task_id) or {}
+    name = f"“{_card_name(t.get('name'))}”" if quoted else _name(t)
+    fact = ""
+    d = definitions.due_day(t.get("due"), cfg)
+    if d is not None:
+        fact += spoken.T["v_f_due"].format(day=dates.say_day(d, today))
+    r = conn.execute("SELECT fire_at FROM reminders WHERE task_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+    if r is not None and r[0]:
+        fact += SAID["f_remind"].format(when=dates.say_day(r[0], today))
+    return _say(SAID["added"].format(line=spoken.T["v_line"].format(name=name, fact=fact)))
+
+
+def card_words(card: dict, say: str | None = None) -> str:
+    """The sentence a card is said in: "I've put that on a card. “{name}”." when the model made it this turn (`carded`), "A
+    card is waiting. “{name}”." when "what's waiting" reads it (`waiting`). Its name is others' words: the caller marks
+    the reply so."""
+    return _say(SAID["waiting_one" if say == "waiting" else "carded"].format(name=_card_name(card.get("title"))))
+
+
+def _card_said(conn, sid: int) -> dict | None:
+    r = conn.execute("SELECT card_said_json FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    try:
+        v = json.loads(r[0]) if r is not None and r[0] else None
+    except ValueError:
+        return None
+    return v if isinstance(v, dict) and type(v.get("id")) is int else None
+
+
+def said_card(w, sid: int, seq: int, card_id: int, say: str, *, typed: bool = False) -> None:
+    """The card just said (`card_said_json` {id, seq, say}), stamped said; a typed turn's card counts as heard at once (the
+    page shows it in front of him). Inside the caller's write."""
+    w.execute("UPDATE aloud_sessions SET card_said_json = ? WHERE id = ?",
+              (json.dumps({"id": int(card_id), "seq": int(seq), "say": say}), sid))
+    cards.mark_said(w, card_id)
+    if typed:
+        cards.mark_heard(w, card_id)
+
+
+def _act(w, sid: int, act: dict) -> None:
+    """The session's newest act (`last_act_json`), with the presses counted now: a hand after it makes "undo" the tap's."""
+    r = w.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    w.execute("UPDATE aloud_sessions SET last_act_json = ? WHERE id = ?", (json.dumps(dict(act, presses=r[0] if r else None)), sid))
+
+
+def after_add(writer, cfg: dict, today: date, sid: int, seq: int, presses: int, res: dict, *, by: str, claude: bool = False) -> bool:
+    """The second short write of a voice add (Planner's call 18), on a writer of its own: the act recorded (kind `batch`, for
+    "undo"; a retry that found the task made already records nothing new) and, only while the session is live, the turn is
+    still its newest (`turn_seq`, or `claude_seq` for the model's add) and no press was counted since the add (`presses`),
+    the new task brought into focus (`focus.open_one`, how "added"); a typed turn's focus counts as heard. True when the
+    focus moved. A press in between leaves the task made, the act recorded and the focus where the tap put it. `writer`
+    opens a connection of the caller's own (never the API's shared one)."""
+    tid = res["task_id"]
+    w = writer()
+    try:
+        begin_write(w)
+        col = "claude_seq" if claude else "turn_seq"
+        r = w.execute(f"SELECT presses, {col}, ended_at FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+        moved = False
+        if r is not None:
+            if not res.get("already") and type(res.get("batch_id")) is int:
+                _act(w, sid, {"kind": "batch", "batch_id": res["batch_id"], "task_id": tid, "name": _name(get_task(w, tid)), "seq": seq})
+            if r[2] is None and r[0] == presses and r[1] == seq:
+                o = focus.open_one(w, cfg, today, sid, tid, how="added", by="aloud")
+                moved = o["status"] == "ok"
+                if moved and by == "typed":
+                    focus.heard(w, sid, o["token"], keys=[o["key"]])
+        w.commit()
+        return moved
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def _capture(T: _T, m, loose: bool) -> None:
+    """A Capture row ("add a task to call the dentist by Thursday", "remind me to take the bins out at seven"): what he said
+    after the lead, as given (`Ask.said`, never the normalised `rest`), read by `capture.parse` (a trailing day is the due,
+    a trailing time the reminder, the rest his name for it), made at once by `by_hand.add` (one `ui` batch, Source Manual,
+    its reminder in the create, cause {by: said, session}) in a write that needs no focus, then `after_add`. Said: "Added."
+    with his name and the day and time taken; "remind me to" with no time says there is no reminder, and a time that has
+    passed says so."""
+    out = T.out
+    said = m.said.strip() if isinstance(m.said, str) else ""
+    if not said:
+        out.set("matched", "add_empty")
+        out.reply = [SAID["add_empty"]]
+        return
+    c = capture.parse(said, lead=m.what, today=T.today, now=review_mcp._local_now(T.cfg))
+    if c in ("empty", "long"):
+        out.set("matched", f"add_{c}")
+        out.reply = [SAID[f"add_{c}"]]
+        return
+    fields, rems = capture.fields_of(c)
+    out.set("matched", "added")
+    T.act = "add"
+    try:
+        with by_hand._ADD_LOCK:                            # before SQLite's write lock, as the API's /api/add takes it
+            with T.write(front=None, any_focus=True) as w:
+                res = by_hand.add(w, T.cfg, fields=fields, key=_key(T.sid, T.seq), today=T.today, reminders=rems or None,
+                                  cause={"by": "said", "session": T.sid})
+    except ValueError:
+        out.set("matched", "add_failed")
+        out.reply = [SAID["add_failed"]]
+        return
+    after_add(lambda: connect(T.db), T.cfg, T.today, T.sid, T.seq, T.presses, res, by=T.by)
+    out.wrote = True
+    tail = [SAID["time_passed"]] if c.time_said and not c.fire_at else [SAID["no_reminder"]] if m.what == "remind me to" and not c.time_said else []
+    out.reply = [added_words(T.reader, T.cfg, T.today, res["task_id"])] + tail
+
+
+def _waiting(T: _T) -> None:
+    """"What's waiting": the cards that wait, one at a time (design §5.5): the oldest not yet heard (else the oldest) said in
+    "A card is waiting. “{name}”. Say accept to add it, or discard.", how many more after it, and that card becomes the one
+    just said (a typed turn's heard at once). "Nothing is waiting." with none."""
+    out = T.out
+    ws = cards.waiting(T.reader, kinds=("task",), limit=200)
+    if not ws:
+        out.reply = [SAID["nothing_waiting"]]
+        return
+    first = next((c for c in ws if c.get("heard_at") is None), ws[0])
+    with T.write(front=None, any_focus=True) as w:
+        c = cards.get(w, first["id"])
+        if c is None or c["state"] != "waiting":
+            out.reply = [SAID["nothing_waiting"]]
+            return
+        said_card(w, T.sid, T.seq, c["id"], "waiting", typed=T.by == "typed")
+    n = len(ws) - 1
+    more = [SAID["waiting_more_1"]] if n == 1 else [SAID["waiting_more"].format(N=spoken._ncap(n))] if n > 1 else []
+    out.reply = [card_words(c, "waiting")] + more
+    out.others = out.card = True
+
+
+def _card(T: _T, m, loose: bool) -> None:
+    """"Accept" or "discard" (design §5.12; Planner's call 15), on the card JUST said and no other, and only once it was HEARD
+    (`heard_at`: the holding page's report, or this typed turn, which marks it in the same write); before that its sentence is
+    said again and nothing changes. In one write that needs no focus (a press since the turn opened drops it): `cards.accept`
+    (one batch, `applied_by` said; it commits) or `cards.discard`, then the act recorded (kind `card`) for "undo"."""
+    out = T.out
+    out.set("matched", m.what)
+    out.card = out.others = True
+    got = None
+    try:
+        with T.write(front=None, any_focus=True) as w:
+            said = _card_said(w, T.sid)
+            c = cards.get(w, said["id"]) if said else None
+            if c is None or c["state"] != "waiting":
+                out.card = False
+                out.reply = [SAID["card_gone"]]
+                return
+            if T.by == "typed":
+                cards.mark_heard(w, c["id"])
+                c = cards.get(w, c["id"])
+            if c["heard_at"] is None:
+                out.set("matched", "card_again")
+                out.reply = [card_words(c, said.get("say"))]
+                return
+            name = f"“{_card_name(c['title'])}”"
+            if m.what == "discard":
+                d = cards.discard(w, c["id"], how="said", rev=c["rev"])
+                _act(w, T.sid, {"kind": "card", "card_id": c["id"], "rev": d["rev"], "decision": "discard", "name": name, "seq": T.seq})
+                out.reply = [SAID["discarded"]]
+                return
+            got = cards.accept(w, T.cfg, c["id"], how="said", rev=c["rev"], today=T.today, session_id=T.sid,
+                               now=review_mcp._local_now(T.cfg))      # one batch; it commits
+            begin_write(w)
+            _act(w, T.sid, {"kind": "card", "card_id": c["id"], "rev": got["card"]["rev"], "decision": "accept",
+                            "batch_id": got["batch_id"], "task_id": got["task_id"], "name": name, "seq": T.seq})
+    except (cards.Stale, cards.NoCard):
+        out.reply = [SAID["card_gone"]]
+        return
+    except ValueError:
+        out.reply = [SAID["add_failed"]]
+        return
+    out.wrote = True
+    out.reply = [added_words(T.reader, T.cfg, T.today, got["task_id"], quoted=True)] + \
+        ([cards.WORDS["reminder_not_set"]] if got.get("reminder_not_set") else [])
+
+
+@contextlib.contextmanager
+def _model_write(ctx):
+    """The model's add in one transaction on the context's writer: BEGIN IMMEDIATE, then the aloud guard (`ctx.guard`: the
+    process's nonce, the open Claude turn, the session live, no newer turn, no press since the turn opened); an add is about
+    no task in focus, so the guard's `moved` alone (the focus or the mode is not what the turn opened on) does not refuse
+    it, as the fast path's `any_focus`, unless this turn asked the owner something (Ruling 17: then nothing more is
+    written). A rollback on any error, the connection closed whatever happens."""
+    w = ctx.writer()
+    try:
+        begin_write(w)
+        try:
+            ctx.guard(w)
+        except session.Dropped as d:
+            if d.why != "moved":
+                raise
+            t = session.claude_turn(w, ctx.session_id)
+            if t is None:
+                raise session.Dropped("closed") from None
+            if session._asked_this_turn(w, ctx.session_id, t["seq"]):
+                raise session.Dropped("asking") from None
+        yield w
+        w.commit()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+
+
+def model_add(ctx, args: dict) -> dict:
+    """The model's `add_task` (design §5.6, §5.7; Planner's calls 10, 12, 13; Review Focus 2): four WORD arguments and nothing
+    else. Refused (a ToolError, nothing written) for any other key, a name of no words or over capture.NAME_MAX, a word
+    argument over ADD_WORD_MAX, an address, a web address or a run of five digits in any of them, a day that cannot be read,
+    a session for Review only or in Review mode, a second add in one Claude turn. Inside one write behind the aloud guard,
+    under `by_hand._ADD_LOCK`: when EVERY word it passed is a run of what the owner said in that turn (`capture.dictated`
+    on `aloud_turns.heard` of the open turn, read inside the write), the task is made at once as the fast path makes it,
+    named by HIS run (never the model's string), then `after_add`; otherwise it is a card (`cards.make`, kind task, made by
+    the assistant, its body only these four words' reading) and the card just said. Never an evidence row. Answers
+    {status: made | card, ref: "t:<id>" | None, card: "c:<id>" (a card), reminder: set | none | passed | unread, say}; the
+    guard is `_model_write`'s. The server says "Added." or "I've put that on a card." the moment the answer is read, and nothing of the model's after it."""
+    MS = mcp_server.ASSISTANT_SAID
+    Err = mcp_server.ToolError
+    if not isinstance(args, dict) or set(args) - set(ADD_ARGS):
+        raise Err(MS["add_words"])
+    name_w = args.get("name_words")
+    if not isinstance(name_w, str) or not name_w.strip() or len(name_w) > capture.NAME_MAX:
+        raise Err(MS["add_words"])
+    given = {}
+    for k in ADD_ARGS[1:]:
+        v = args.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, str) or not v.strip() or len(v) > ADD_WORD_MAX:
+            raise Err(MS["add_words"])
+        given[k] = v.strip()
+    if any(_NOT_WORDS.search(v) for v in (name_w, *given.values())):
+        raise Err(MS["add_words"])
+    s = mcp_server._assist_row(ctx)
+    if s is None or not s["assist_ok"]:
+        raise Err(MS["review_only"])
+    if s["mode"] != "assist":
+        raise Err(MS["add_review"])
+    cfg, today = ctx.cfg, review_mcp._today(ctx)
+    now = review_mcp._local_now(cfg)
+    due = None
+    if "day_words" in given:
+        due = capture._day([x for _, _, x in capture._words(given["day_words"])], today)
+        if due is None:
+            raise Err(MS["add_day"])
+    fire, rem = None, "none"
+    if "time_words" in given:
+        text = " ".join(x for _, _, x in capture._words(given["time_words"]))
+        text = text[3:] if text.startswith("at ") else text
+        fire = capture._fire(text, due, today, now) if matcher.clock(text) is not None else None
+        rem = "set" if fire else "passed" if matcher.clock(text) is not None else "unread"
+    project = None
+    if "project_words" in given:
+        pk, projects = matcher.project_key(given["project_words"]), mstate.projects_of(cfg)
+        project = projects.get(pk) or (projects.get(pk[4:]) if pk.startswith("the ") else None)
+    sid = ctx.session_id
+    with by_hand._ADD_LOCK:
+        with _model_write(ctx) as w:                      # the aloud guard first: a press, a newer turn, an old process: nothing
+            t = session.claude_turn(w, sid)
+            if t is None:
+                raise session.Dropped("closed")
+            seq = t["seq"]
+            if w.execute("SELECT 1 FROM tasks WHERE source_key = ?", (f"add:{_key(sid, seq)}",)).fetchone() or \
+                    w.execute("SELECT 1 FROM cards WHERE session_id = ? AND turn_seq = ?", (sid, seq)).fetchone():
+                raise Err(MS["one_add"])
+            h = w.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (sid, seq)).fetchone()
+            heard = h[0] if h is not None else None
+            name = capture.dictated(name_w, heard)
+            if name is not None and all(capture.dictated(v, heard) is not None for v in given.values()):
+                fields = {"name": name, **({"due": due.isoformat()} if due else {}), **({"project": project} if project else {})}
+                res = by_hand.add(w, cfg, fields=fields, key=_key(sid, seq), today=today,
+                                  reminders=[{"fire_at": fire}] if fire else None, cause={"by": "said", "session": sid})
+                made = True
+            else:
+                body = {"name": name_w, **({"due": due.isoformat()} if due else {}), **({"project": project} if project else {}),
+                        **({"reminders": [{"fire_at": fire}]} if fire else {})}
+                cid = cards.make(w, "task", title=name_w, body=body, made_by="assistant", cfg=cfg, session_id=sid, turn_seq=seq, now=now)
+                said_card(w, sid, seq, cid, "carded")
+                made = False
+    if made:
+        after_add(ctx.writer, cfg, today, sid, seq, t["presses"], res, by="aloud", claude=True)
+        return {"status": "made", "ref": f"t:{res['task_id']}", "reminder": rem, "say": MS["made"]}
+    return {"status": "card", "ref": None, "card": f"c:{cid}", "reminder": rem, "say": MS["carded"]}
+
+
 # --- the record -------------------------------------------------------------------------------------------------------
 
 def _record(T: _T, act_ms: int) -> None:
@@ -1366,6 +1800,8 @@ def _record(T: _T, act_ms: int) -> None:
         newest = r is not None and r[0] == T.seq
         if newest and out.how not in ("noise", "dropped") and not out.sentence and out.what != "unsure" and not out.keep_misses:
             w.execute("UPDATE aloud_sessions SET misses = ? WHERE id = ?", (out.miss or 0, T.sid))
+        if newest and out.how not in ("noise", "dropped") and not out.card:      # anything said after a card (stage 3) clears it
+            w.execute("UPDATE aloud_sessions SET card_said_json = NULL WHERE id = ? AND card_said_json IS NOT NULL", (T.sid,))
         if out.how not in ("noise",) and out.heard and not out.sentence:
             convo.record(w, T.sid, T.seq, heard=out.heard, said=said, by=T.by, about=about, via=T.by)
         w.commit()
@@ -1380,17 +1816,18 @@ def _record(T: _T, act_ms: int) -> None:
 
 # --- in Review mode: the stage-2 rows a Review turn left over (Planner's call 13, Rulings 13 and 15) -----------------------
 
-LEFT_OVER = ("session", "mode", "view")
+LEFT_OVER = ("session", "mode", "view", "capture")        # capture since stage 3 (Planner's call 11): an add leaves Review
 
 
 def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, by: str, words: str,
                taken: dict, heard: Heard | None = None, t0: float | None = None) -> dict | None:
     """A Review-mode turn of a session that may leave Review (`assist_ok` 1) that `turns.take` answered as not understood
     (`taken`, its answer: how `not_understood`, what None; a sentence or not): the words matched in the session's state
-    (`match.match_in`, which tries only session asks, mode asks and views after Review's own table: Ruling 13; never a bare
-    "for <project>": Ruling 15). An Ask of those kinds is acted on here and the turn's row rewritten (how `matched`); its
+    (`match.match_in`, which tries only session asks, mode asks, views and, since stage 3, the Capture rows after Review's own
+    table: Ruling 13, Planner's call 11; never a bare "for <project>": Ruling 15). An Ask of those kinds is acted on here and the turn's row rewritten (how `matched`); its
     answer is `taken` with the reply, the flags and the record changed, `sentence` False. None when nothing new takes the
-    words: `taken` stands exactly as `turns.take` gave it. A view leaves Review for Assist mode (`focus.begin_list`); "back
+    words: `taken` stands exactly as `turns.take` gave it. A view leaves Review for Assist mode (`focus.begin_list`), and so
+    does an add ("add a task to …": made at once, its task the focus, `focus.open_one` how "added"); "back
     to review" said here is a no-op said in one sentence; "where were we" reads the item in front again; "what can I say"
     names Review's examples. Every write runs Review's guard (`session.guard`: ended, newer, pressed) with NO front, on
     purpose: a view or a session ask is not about the item in front, so the screen moving to another item does not drop it
@@ -1425,6 +1862,8 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
             elif m.kind == "view":
                 words_ = {k: v for k, v in (("window", m.window), ("project", m.project), ("minutes", m.minutes)) if v is not None}
                 _view(T, m.view, words_, m.shape)
+            elif m.kind == "capture":
+                _capture(T, m, False)                    # made at once; its task comes into focus in Assist mode
             elif m.what == "where":
                 out.reply, out.reread = [], True
             elif m.what == "help":

@@ -482,9 +482,10 @@ def test_actually_is_taken_off_for_the_assistant_only(projects):
 def test_rows_of_later_stages_are_not_understood(projects):
     st = assist(projects)
     # "step through them", "go through them", "skip", "keep", "next", "back" and "keep going" are stage 3's Walk and
-    # Reference rows since Task 3 (tests/test_assist_step.py); the other forms of Review's words stay Review's own
-    for w in ("add a task to call", "add a task to call the dentist", "new task call mum",
-              "remind me to take the bins out", "send it", "what's waiting", "accept", "discard",
+    # Reference rows since Task 3 (tests/test_assist_step.py); "add a task …", "new task …", "remind me to …" and "what's
+    # waiting" its Capture and Session rows since Task 4 (tests/test_assist_add.py), and "accept" / "discard" its Card rows
+    # (no row here: no card was just said); the other forms of Review's words stay Review's own
+    for w in ("send it", "accept", "discard",
               "skip it", "next one", "go back", "one by one", "how many left", "continue"):
         assert mi(w, st) is None, w
 

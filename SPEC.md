@@ -249,8 +249,21 @@ assistant_seen(session_id, task_id, how, at,      -- stage 2A: every task id the
                                                   --   `focus_more` take only an id held here for the session (W4, Ruling 18)
 assistant_read(id, session_id, seq, kind,         -- stage 2A: text others wrote that a tool handed the model: kind mail|slack|discord|recording|calendar|task|view,
      label, ref, at)                              --   a label in Python's words, a ref (what was read, at most 200 characters), the Claude turn's seq; one row per
-                                                  --   (seq, kind, label, ref); index `idx_assistant_read_session`; never pruned yet (stage 5 may, with aloud_turns)
+                                                  --   (seq, kind, label, ref); index `idx_assistant_read_session`; pruned with the session's other records (below)
 ```
+
+**Pruning a session's records** (the assistant, stage 2B, 2026-11-24; Ruling 4, Planner's call 11; `report.prune_assistant`,
+`walk.prune_ended`, `Scheduler._prune_assistant`). The nightly expire job deletes, for every voice session that ENDED more than
+`review.aloud.turns_keep_days` days ago (the same file-only key as `aloud_turns`: 90, never under 31, 0 = never; no new key, no
+migration), what it left beside its turns: its session thread (origin `assistant` only) with that thread's messages first, its
+`assistant_seen` and `assistant_read` rows, and its ended walks of kind `list` and `one` with their items. The session row stays,
+its `thread_id` set NULL once its thread is gone. A live session, a session ended at or after the cut, a walk of kind `review`
+(Review's passes are not pruned, as before), a thread of any other origin and the owner's own Chat threads are never touched. It
+runs in a savepoint inside the turns' prune's transaction and is committed with it before `lifecycle.expire` reads the open tasks;
+a failure there is one stderr line and 0, never the night's fading and lapsing. The Log's expire row says "assistant records
+pruned N" when it deleted any. Pruned rows do not come back with an older build. Measured on a copy of the live data on
+2026-11-24: the first night deletes nothing (the two sessions on it ended one and two days before and left no session thread);
+`tests/test_assist_prune.py` holds every boundary.
 
 `chat_messages.via` is `aloud` for an exchange of Review aloud's sentences (the card's conversation shows it with a "Said aloud" mark).
 Since stage 2A (2026-11-23) every voice session also has a thread of its own, `chat_threads.origin` `assistant` (the session thread,
@@ -258,8 +271,11 @@ Since stage 2A (2026-11-23) every voice session also has a thread of its own, `c
 voice, typed, tap, or `aloud` for a Claude turn, and `about` (new column) the key of the task in focus or of Review's item in front, NULL
 for none. A Claude turn's sentences that were written but not said are on its assistant message as `rejected_json` = `{"seq", "not_said": […]}`
 (Ruling 23; a chat turn's `rejected_json` is a list of refused proposals, so the routes turn the object into `rejected: []` and
-`not_said`, `chat.rejected_of`). The Chat tab does not list these threads (plan 2B draws them read-only), `POST /api/chat/turn`
-refuses one (409) and `DELETE /api/chat/threads/{id}` refuses one (409).
+`not_said`, `chat.rejected_of`). The Chat tab's own list leaves these threads out; since stage 2B (2026-11-24) `GET
+/api/chat/threads` answers `{threads, sessions}` (`chat.session_threads`, the newest ten, each with the session's `device` and
+`started_at`, either null for a thread no session names any more) and the tab draws them apart, read-only, as "Spoken sessions"
+(§9); `GET /api/chat/threads/{id}`'s `thread` carries `origin`. `POST /api/chat/turn` refuses one (409) and `DELETE
+/api/chat/threads/{id}` refuses one (409). They are pruned 90 days after their session ended ("Pruning a session's records", above).
 
 **The tray** (2026-11-19, `factotum/tray.py`; design `docs/superpowers/specs/2026-11-19-spoken-review-design.md`
 §5.3). A row is a staged change under its tray key (the page's `stageKey` as text: `412`, `412:due`, `412:top`,
@@ -402,6 +418,7 @@ a database this release has started is at `user_version` 3. A column added to an
 `walks.own_json`, `chat_messages.about`, `assistant_seen`, `assistant_read`): `user_version` stays 3, no backup is made, the
 build before it (bb3ab54) runs on the new schema (tested: it writes its own columns beside the new ones), and the read-only
 commands name what an older file lacks ("older than this code (it has no assistant_seen, …)") instead of a version.
+Stage 2B (2026-11-24) adds no column and no table; it only deletes, at night, what ended voice sessions left (above).
 
 ## 5. Task lifecycle
 
@@ -740,8 +757,8 @@ any other step "Nothing is in review right now."
 
 **Assist mode: the voice on every tab** (the assistant, stage 2A, 2026-11-23; design
 `docs/superpowers/specs/2026-11-22-assistant-design.md` §5.2-§5.9, §6.3; plan `docs/superpowers/plans/2026-11-23-assistant-stage-2a.md`).
-Built on the server only: no page draws it until plan 2B, so at this stage it is reached only through `python -m factotum
-assistant` (§6) and the routes of §9. A voice session (`aloud_sessions`) is in one of two modes (`mode`). **Review mode** is
+Built on the server in stage 2A, reached then only through `python -m factotum assistant` (§6) and the routes of §9; since
+stage 2B (2026-11-24) the page draws it on every task tab: Talk, the bar's focus line, the stack (§9 "Assist mode on the page"). A voice session (`aloud_sessions`) is in one of two modes (`mode`). **Review mode** is
 Review aloud as before this stage. **Assist mode** acts on a focus: one task, said by its line, that "done" or "move it to
 Friday" acts on. `aloud/core.py`'s `turn` is the one function in front of both (the say route, the terminal command and the
 tests call it): it reads the mode once and hands the turn on.
@@ -886,7 +903,8 @@ when its reply ends (in Review mode the card's own conversation is written as be
 what the session stores already: the heard text at most 300 characters (never audio) and what was SAID at most 600;
 `aloud_turns.said` holds only what was spoken, in both modes, and the model's sentences written but not said live only in the
 thread, as `not_said` (Ruling 23: "repeat" says `said` again, so an unsaid sentence is never said by it; a claim-like sentence
-of a turn that staged nothing is not kept even there). `convo.strip` reads the newest turns for the page's strip (plan 2B).
+of a turn that staged nothing is not kept even there). `convo.strip` reads the newest turns for the stack's Conversation block
+(stage 2B, §9 "Assist mode on the page"; `GET /api/assistant/strip`, which since 2B also names the session's `thread_id`).
 
 **Review's day** is
 `review_queue.today(cfg)`, the date where the owner is (2026-11-19): every Review route, the rule, the finish
@@ -1095,7 +1113,13 @@ first, $0.0648 on a cold prompt cache, 2026-11-24) would pass `--ceiling` (defau
 at most $1.00; one stderr line, exit 1); the process's own budget is the ceiling. Every exit, SIGTERM and SIGHUP included
 (exit 128 + the signal; Ctrl-C 130), stops the session `closed`, so its walks end, and ends the model's process. It writes
 what a session writes: the session, its thread, staged rows, and an Apply when one is said and confirmed. So a check runs it
-with `--db` on a backup-API copy (SETUP §23); never the command grammar, never Chat.
+with `--db` on a backup-API copy (SETUP §23); never the command grammar, never Chat. Since stage 2B (2026-11-24, plan Task 4):
+the version is checked on a read-only connection before the file is opened for writing, so a refused file (older, not a
+database, unreadable) is left byte for byte as it was, with no `-wal` / `-shm`; a `--db` that is the configured file by another
+path (a hard link, a symbolic link, `..`) is that file (`os.path.samefile`); a turn in flight at a SIGTERM or SIGHUP still writes
+its `runs` row (`aloud-turn`, cost NULL, `killed: ended`; the command waits up to `ASSISTANT_END_WAIT_S`, 10 s, for its thread);
+"the session was closed" is printed only after the stop committed, and a stop that fails exits non-zero; the signal handlers are
+ignored during the cleanup and restored at its end.
 
 ## 7. Outputs (each with an `enabled` flag)
 
@@ -1545,6 +1569,16 @@ stepping}), `question`, `card` null, `just_said` (on the focus key), `since`, `t
 whenever a focus or a list is in it (task names may have been written from others' text). It never holds a token, a nonce or a
 question's arguments. The refs the message hands the model are recorded as seen (`assistant_seen`, how `message`) in a short
 write before the line is written; a failure there fails the turn before the model is asked.
+
+The prompt's two lines of stage 2B (2026-11-24; Rulings 3 and 7 of 2B; `tests/test_assist_assistant.py` pins both and the tool's
+`listed`, `none`, `refused` and `candidates` in `mcp_server.assistant_view`'s source): after the view rule, "After `assistant_view`
+answers listed or none, end your turn without writing any text: not even "Nothing to add." When it answers refused, say in one
+sentence what it could not find, or ask him which of its `candidates` he meant."; and between the "You cannot … pin …" line and
+"In assist mode you can pin or unpin the focus with `focus_decide`.", "Where this prompt says you cannot pin, that holds in review
+and review_only mode." (the two lines contradicted each other in Assist mode; both old lines are kept word for word because
+`tests/test_aloud_assistant.py`'s `REQUIRED` and `tests/test_assist_assistant.py`'s `NEW_RULES` pin them). What the model does
+with them is the subject of the stage's one paid check, the lead's (SETUP §18, "This release: the assistant's page"); the
+server's checks stand behind them as before (after a view nothing more of the model's is said, whatever it writes).
 
 A sentence in Assist mode is handed off by `assist.hand_off`, which opens the Claude turn with the token the line was said under
 as its focus (`open_claude(…, focus=token)`; Ruling 8); `Assistant.begin(token=)` passes the turn before any process starts or
@@ -2233,8 +2267,9 @@ warm start of an ended session leaves the live one's process alone. *A restart i
 (best effort); it marks the app shutting down first, so a warm start that runs after it starts nothing. Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
 
 **Presses, and the routes of Assist mode** (the assistant, stage 2A, 2026-11-23; design §5.3, §5.4, §5.16; `factotum/api.py`;
-the page that uses the new routes is plan 2B). Today's page calls none of the new routes and starts every session with no
-mode, so all it sees of this stage is the wider set of presses below.
+the page that uses the new routes is stage 2B's, "Assist mode on the page" below). A page of 2A's time called none of the new
+routes and started every session with no mode; since stage 2B every start the page makes names a mode (Review aloud on the
+Review tab `review`, Talk `assist`), and with `assistant.enabled` off a `review` start is Review-only exactly as before.
 
 *Presses* (`api.PRESS_ROUTES`, `api.NOT_PRESS`). Every POST, PUT and DELETE route under `/api` is in exactly one of the two
 tables (`tests/test_press_routes.py::test_every_write_route_is_classified` walks `app.routes`), each `NOT_PRESS` entry with
@@ -2243,7 +2278,21 @@ the standing question with its confirm token and Claude's last question (`sessio
 writes nothing (`pressed`), in either mode (design §5.4; Ruling 2). With no live session it is one indexed read and nothing
 else. A route whose own write is inside a helper that commits itself (`by_hand.add`, a chat create, `batches.apply` /
 `undo`, a call to Mailbird) counts its press FIRST, in a short write of its own under `commit_lock` (`_press_first`, Planner's
-call 17); it never fails the route.
+call 17); it never fails the route. Since stage 2B (2026-11-24, Planner's call 15) a reminder's Done or Snooze from a notification
+(`GET /r/{token}`, outside `/api`, so in neither table: a comment block in `tests/test_press_routes.py` classifies it) counts a
+press too: the token is checked first on a connection of its own (`_reminder_press_due`: the reminder exists, was sent and is
+inside `reminders.TOKEN_TTL`, and a voice session is live), then the press is counted, then `reminders.act` runs; with nothing
+live the route's statements are as before; `a=open`, an unknown action and an unknown, used or
+expired token count none. Left as they are on purpose (Planner's calls 13, 14): `/api/add` and `/api/chat/create` count a press
+on a 400 and a proposal's Apply on a 409 (each is a hand's tap), and a tray replay is not marked (an identical replay counts no
+press since 2A; one that still changes the tray is the owner's earlier tap landing now).
+
+*The eager drop* (stage 2B, `api._eager_drop`, `NOT_A_MOVE`, `_focus_token`): after a say that did not go to Claude, on a session
+with `assist_ok` and an assistant, when the focus token read just before the turn differs from the one after it (nothing in
+focus counting as none on both sides) and the turn's `how` is not dropped, noise or not_understood, an open Claude turn with a
+smaller seq is dropped at once (`_drop_claude(sid, below=seq)`: outside every lock, process first, on an `aloud-job` thread; a
+failure is one stderr line). A turn that moved nothing, or a move the Claude turn itself made meanwhile, drops nothing; a
+Review-only session reads nothing new for it (`tests/test_assist_page_api.py`).
 
 | Press route (POST) | Since |
 |---|---|
@@ -2269,6 +2318,8 @@ answers keep their keys, key for key.
 | `POST /api/aloud/speak` | `say: "focus"` (the focus's line) and `say: "page"` with `start` (a page of the list); 400 `SPEAK_REVIEW` in Review mode |
 | `GET /api/aloud/reply` | sentences carry the assistant's `list` / `focus` tags; a choice question `from_others` |
 | `GET /api/aloud` | `assist` (whether a start may name mode assist: the switch on and Review aloud ready) and `assist_why`, for every page |
+| `POST /api/aloud/say`, stage 2B | `mode` ("review" \| "assist": the row's mode after the turn) beside `walk`, `focus`, `revs`, in every answer that carries them (a dropped turn's too); a session started with no mode gets no new key |
+| `GET /api/aloud/reply`, stage 2B | an answer with `done` true (and the unknown-seq answer) also carries `mode`, `focus`, `walk` and `revs` (a session with `assist_ok` only), read after the turn recorded itself on a `query_only` connection of the route's own, no lock; the page takes `focus.token` as its next `front` |
 
 *The routes of Assist mode* (each refuses a session that is not live: 409 `{detail, why, live}`, `why` `none` from the three GETs
 when nothing is live; `focus` and `review` refuse a Review-only session with 409 `review_only`, and `heard` answers it 409
@@ -2280,8 +2331,8 @@ when nothing is live; `focus` and `review` refuse a Review-only session with 409
 | `POST /api/assistant/heard` | `session_id`, `page_token`, `token` (the clip's tag), `keys` (a list page's rows, at most 50) | `{heard, focus, keys, why}`: only keys the server said on a page under that token count, and the focus counts as heard only when its line was said under it; `why` `moved` (a token not current), `not_said` (never said here). Not a press. 409 `not_holder` from a page that does not hold the session |
 | `POST /api/assistant/review` | `session_id` | back to Review (`focus.to_review`), a counted press; `{mode: "review", key, clips}`: the item in front's clips |
 | `GET /api/assistant/now` | | `{live: {id, device, mode}, revs: {strip, walk, focus, cards: 0}, claude: {seq} \| null, focus: {id, name, n, said_here} \| null}`: what a following page polls; `revs` are hashes; never a token |
-| `GET /api/assistant/strip` | | the live session's last four exchanges (`convo.strip`), `rejected` always a list and a Claude turn's unsaid sentences under `not_said`, `from_others` |
-| `GET /api/assistant/walk` | | `{session_id, id, rev, kind, title, cursor_n, working, pending, front_options, from_others}`: the CURRENT walk's `id`, `rev`, `kind` and `title` (a list's view name, or `one`) at the top level with `cursor_n` the focus's number (all null in Review mode or with no walk open); `working` and `pending` each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged}]}` or null (only these two carry rows); `front_options` (`session_walks.OFFERS` as they apply to the focus now); `from_others` `["names"]` when either carries rows (task names may be others' text: draw them as data), else `[]`; an ENDED walk is never served |
+| `GET /api/assistant/strip` | | the live session's last four exchanges (`convo.strip`), `rejected` always a list and a Claude turn's unsaid sentences under `not_said`, `from_others`; since 2B `thread_id` (the live session's own thread, origin `assistant` only, null before its first recorded turn) |
+| `GET /api/assistant/walk` | | `{session_id, id, rev, kind, title, cursor_n, working, pending, front_options, from_others}`: the CURRENT walk's `id`, `rev`, `kind` and `title` (a list's view name, or `one`) at the top level with `cursor_n` the focus's number (all null in Review mode or with no walk open); `working` and `pending` each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged, changed}]}` (`changed` since 2B: `walk.snapshot`'s "changed since the list began by something not this session's doing") or null (only these two carry rows); `front_options` (`session_walks.OFFERS` as they apply to the focus now); `from_others` `["names"]` when either carries rows (task names may be others' text: draw them as data), else `[]`; an ENDED walk is never served |
 
 The three GETs read only, each on a connection of its own (`query_only`), take no lock and build no Review View. A row's `staged`
 on the strip is the fast path's change only (a Claude turn shows False even when it staged): what a turn of the model staged is
@@ -2301,6 +2352,93 @@ token only tells his own devices apart on the spoken path.
 `ended_at`, `pass_id`, `mode`; never a nonce, a question with its token, the open Claude turn, the page token's hash, the focus
 or a record. Before this stage `POST /api/aloud/start`'s `session` sent the whole row (its `claude_nonce` and question token reached
 the owner's own signed-in page and nothing else); fixed here.
+
+**Assist mode on the page** (the assistant, stage 2B, 2026-11-24; design `docs/superpowers/specs/2026-11-22-assistant-design.md`
+§5.3, §12; plan `docs/superpowers/plans/2026-11-23-assistant-stage-2b.md`; `web/app.js`, `app.css`, `index.html`; the field
+checklist SETUP §23 "Assist mode on the phone", served at `/static/assist-field.html`). One bar, `#aloud`, serves both modes of
+a voice session; what it may do off Review is decided by the session's MODE, never by whether the page holds a page token
+(Ruling 11).
+
+- *The two starts.* Review aloud on the Review tab starts with `mode: "review"` (Ruling 1), so with `assistant.enabled` on its
+  session may leave Review: a view ask ("what's overdue", "what's most important"), "actually <answer>" and the model's list
+  answers switch it to Assist mode, and "back to review", said or tapped, returns it, the page going to the Review tab first
+  (Planner's call 5). Every Review word answers as before (Review's table first; references and changes never tried in Review
+  mode). **Talk** starts Assist mode (`mode: "assist"`, the tab, and on a task page `task_id`, that task brought into focus); it
+  is drawn in the header of Today, Timeline, Projects, Search and Review (`ALOUD_TALK_TABS`), on a phone also in a task page's top
+  row (an empty slot `#aloud-talk-page` in `taskPageHtml` that `aloudTalkDraw` fills), only where `GET /api/aloud`'s `assist` is
+  true, and not beside a remote bar that offers Take over. The microphone is asked inside Talk's tap, as Review aloud's start
+  asks it; the wake lock is taken on any tab. With `assistant.enabled` off there is no Talk and every start is Review-only: the
+  page is 8fb301c's.
+- *Review mode behaves as deployed on every tab* (Ruling 11): leaving the Review tab ends a Review-mode session ("left"), a task
+  page pauses it ("page"), the media keys act on Review only, opening a task posts no focus, no follow. Only a session in
+  ASSIST mode lives across tabs: the bar follows it everywhere (`aloudSurface`), a task page neither pauses nor ends it, opening a
+  task brings that task into focus, the keys act off Review, and an Assist session's lost or stopped line (with its Start again,
+  which restarts it as Assist, `aloud.again`) stays off Review.
+- *The bar in Assist mode* gains the focus line (`.afocus`, "▸ n · name", dimmed with "(not said yet)" until it is heard; a tap
+  brings the page to the focused task, `aloudGoFocus`) and, on the Review tab, a slot button back to Review aloud
+  (`aloudToReview`); its typed box reads "Ask or answer: what's overdue, the second one, done…". The page's rows of the task in
+  focus are ringed (`.row.infocus`, a 2 px ring, never the keyboard's left bar). Every say names the focus TOKEN as its `front`
+  (from the start, a say's or a reply's `focus.token`); an answer with no `mode` keeps the mode the page has (an older server).
+- *Heard* (Planner's call 27): the page reports a line heard (`POST /api/assistant/heard`, with the page token, `aloudHeard`)
+  only when the last clip of the tag ended, or when a press the server CERTAINLY counts cut a tag whose clip had begun
+  (`aloudCountsSure`: in Assist mode a Review key on the Review tab, a stack row, a row's own action button in `#panel`, a Review
+  option or the tray's Apply; never the generous guess below, never a key off Review). A Listen, Yes / No, a typed send, an
+  uncounted press, a pause, a stall, a failure or a new reading drops what had begun; a spoken change on a line not heard is then
+  asked first and the line said again. Stricter than Review's "read out", the safe direction.
+- *Presses off Review, as the page guesses them* (Planner's call 8): in Assist mode any press on a control outside `#aloud`
+  counts (it drops the page's own question and reply), but those that never reach a counted route (`ALOUD_NOT_COUNTED`: the
+  tabs, folds, the chevron, links, the tray's toggle, the voice's own buttons, Talk); the server's count decides. A single
+  selection tap on a desktop row does not move the focus (Planner's call 6); opening does (`taskOpened`: `openPage`, the
+  chevron, a double-tap, `e`, a Top tile's double-tap, Enter → `aloudFocusOpen`). A device that does not hold the session moves
+  its focus only while that session is in Assist mode (call 7): a desk click never pulls the phone out of Review aloud.
+- *Keys.* Off Review in Assist mode a second capture listener (`aloudKeyElsewhere`, beside 8fb301c's line kept byte for byte)
+  stops the voice on the keys that act on the focused row (`ALOUD_OFF_KEYS`: d, x, s, t, l, e). In earbud mode the media keys act
+  on every tab for an Assist session: play, pause and stop as in Review; Previous says the focus's line again; Next does nothing
+  (stepping is stage 3's, Planner's call 19).
+- *Following and the remote bar* (Planner's call 21). A visible, signed-in page with the assistant on reads `GET
+  /api/assistant/now` every 3 s while a session is live (held here in Assist mode, or elsewhere) and every 15 s with none
+  (`ALOUD_FOLLOW`); never for a Review-only session, nor for a Review-mode session held here on the Review tab (Review's own
+  follow watches the takeover), and never on the Review tab while nothing is held here; a hidden page and the sign-in screen look
+  at nothing, and the follow starts again when the page is shown. A session held elsewhere is drawn as the remote bar, "Talking on
+  <device> · ▸ n · name", with Take over (▶, `aloudTakeOver`: a Review-mode one on the Review tab, an Assist one with its focus by
+  `task_id`) and Close. The Review tab draws no remote bar, and Review aloud started there takes a session held elsewhere over as
+  it always has (Ruling 12). A look that sees the focus on another task drops a standing question from the bar.
+- *The stack* (`#assist`, a `<section>` beside the panel, drawn only for an Assist-mode session held here on a task tab,
+  `aloudStack` / `aloudStackDraw`, every redraw through `afterPress`). From 1280 px it is a third column (with the Top list open the panel's
+  rows then take the two-line layout up to 1599 px); narrower it stands above the panel; on a phone it is in flow above Today's rows, the
+  Top list gives way to it while it is drawn, and it is hidden under a task page. Two blocks, each folding: **List · <view>**,
+  the server's numbered rows (`GET /api/assistant/walk`): number, name, a fact (overdue, date passed, today, tomorrow) and a
+  state (closed since, changed since, gone, read, staged), the focus row bordered; a pending list is drawn while it is read and
+  the working one comes back when the reading fails; a row's tap (`[data-press]`, held by the settle guard) posts
+  `POST /api/assistant/focus` (`by: "list", n` on the working list; a pending row `by: "row", task_id`), and a 409 `moved` reads
+  the walk again; **Conversation**, the last four exchanges (`GET /api/assistant/strip`: You / Factotum, what was written but not
+  said under "written, not said", a fast-path change as "staged · see the tray", Task-N badges that open the task and bring it
+  into focus) with the link "The whole session in Chat". The strip has no Take back of its own (Planner's call 9): the tray lists
+  the model's rows, marked "from Claude", with theirs. Walk and strip are read again when an answer's `revs` say they changed;
+  an older answer is dropped. The third block (Waiting) is stage 3's. Every word of others or of the model is drawn as plain text
+  through `esc` (never `md()`), by six pure helpers outside the controller (`stackListHtml`, `stackRowHtml`, `stackFact`,
+  `stackStripHead`, `stackStripHtml`, `stackExchangeHtml`) that are handed their data and their words (`ALOUD_ROW`,
+  `ALOUD_FACT`, `ALOUD_STRIP`).
+- *The phone.* Under a task page the bar shows for an Assist-mode session only (`body.aloud-aok`; `body.page-on .aloud` hides it
+  for a Review-mode one, as deployed), sticky at the top with the page under it; the header keeps 83 px with Talk in it (a slim
+  pill with a 44 px target); the focus line, the stack's rows and folds and a task page's Talk are 44 px targets; the list box is at
+  most 40vh with its own scroll; nothing of the voice sits at the bottom (`body.kb-open`, `fab-on` and the bottom bars as before).
+- *Settings → Review and lifecycle* gains **Talk on every tab (the assistant)** (`assistant.enabled`, on when absent) after
+  "Answer sentences with Claude", its hint stating the measured costs (about a cent a sentence at API prices once warm, seven
+  cents for a session's first, never more than $1.00 a session); saving it reads `GET /api/aloud` again so Talk comes or goes
+  without a reload; unticking it does not end a live session. Under Review aloud's checklist link, "What to try with Talk on the
+  phone" (`/static/assist-field.html`, a static page, not in `api.STAMPED`).
+- *Chat → Spoken sessions*: the newest ten session threads (`GET /api/chat/threads`'s `sessions`, `[]` from an older server)
+  under the Chat threads, folded unless one is open, each with its device and day; opened, read only (no send box, no Delete:
+  "A spoken session, read only. + New starts a chat."), its messages as plain text (`sessionMessageHtml`), what was written but
+  not said under "written, not said". The owner's own threads are never pushed off the list by voice sessions (Planner's call 10).
+- *What the page must not do.* Keep the page token anywhere but `aloud.pageToken`, in memory (never storage, the DOM, history or
+  a log; sent only as `page_token` to `/api/assistant/focus` and `/heard`); gate an Assist behaviour on the token instead of
+  `aloudMode() === 'assist'`; draw a stranger's or the model's words as markup; post a focus for a Review-mode session; report a
+  line heard after a press the server may not count. The controller of 8fb301c is frozen (`tests/js/aloud_8fb301c.js`, with the
+  code outside it in `tests/js/aloud_outside_8fb301c.js`) and `tests/test_aloud_page_parity.py` runs every Review aloud script on it
+  and on today's page in two shapes (the switch off, and a session holding a page token in Review mode): the two must be equal on
+  the Review tab, and off it but for what its tables declare (CLAUDE.md "Conventions").
 
 ## 10. Reminders and push
 
@@ -2549,7 +2687,8 @@ $1.00 a session (`claude.budgets_usd.aloud_turn`), about 5 cents for a session's
 measured at API prices (on a subscription not a bill). They are on unless switched off (`review.aloud.sentences`, in `ON_WHEN_NEW`, not in
 `PAID_SWITCHES`), because they run only after the owner spoke or typed a sentence and write nothing Take back and History cannot undo.
 Assist mode (stage 2A, 2026-11-23) adds no paid switch: `assistant.enabled` (a Settings key on when absent, in `ON_WHEN_NEW`, not in
-`PAID_SWITCHES`; its control is plan 2B's) sends nothing and runs nothing by itself, and Assist mode's model turns are sentences, under
+`PAID_SWITCHES`; since stage 2B its control is Settings → Review and lifecycle → "Talk on every tab (the assistant)") sends
+nothing and runs nothing by itself, and Assist mode's model turns are sentences, under
 `review.aloud.sentences` and the same $1.00 a session (the terminal command's under its `--ceiling`, $0.30 by default, checked before
 each model turn, `assistant.TURN_WORST_USD` $0.08 added for the next). Measured on 2026-11-24 (plan Task 11, at API prices): a
 general Assist-mode model turn about $0.008 to $0.010 warm, a session's first $0.065 cold ($0.022 to $0.024 warm), a Review-mode
