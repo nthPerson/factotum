@@ -181,3 +181,60 @@ def task(**kw):
                 created_at="2026-10-01T00:00:00+00:00", edited_at="2026-10-01T00:00:00+00:00", last_mention_at="2026-10-01")
     base.update(kw)
     return base
+
+
+class FakeMachine:
+    """A scripted machine for the hand-off tests, standing in for `handoff_machines.RUN` (the stage 5 seam). `answer(verb, value)`
+    sets what every later call of that verb gets: a dict or a list (sent as its JSON on stdout, exit 0), bytes (sent as they are),
+    ("exit", n) (that exit code, nothing on stdout), an exception instance (raised, as subprocess.TimeoutExpired would be), or a
+    callable(cmd, kw) returning one of those. `status` with no answer set is {"state": "unknown"}. `calls` records each call:
+    {cmd, verb, args, input, env, timeout}."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self._answers: dict = {}
+
+    def answer(self, verb: str, value) -> None:
+        self._answers[verb] = value
+
+    def __call__(self, cmd, input=None, capture_output=True, env=None, timeout=None, shell=False, check=False, **kw):
+        import json
+        import subprocess
+        cmd = list(cmd)
+        i = cmd.index("--") + 2 if "--" in cmd else 3
+        verb, args = cmd[i], cmd[i + 1:]
+        self.calls.append({"cmd": cmd, "verb": verb, "args": args, "input": input, "env": dict(env or {}), "timeout": timeout})
+        v = self._answers.get(verb, {"state": "unknown"} if verb == "status" else {})
+        if callable(v):
+            v = v(cmd, {"input": input, "env": env, "timeout": timeout})
+        if isinstance(v, BaseException):
+            raise v
+        if isinstance(v, tuple) and len(v) == 2 and v[0] == "exit":
+            return subprocess.CompletedProcess(cmd, v[1], b"", b"")
+        out = v if isinstance(v, bytes) else json.dumps(v).encode()
+        return subprocess.CompletedProcess(cmd, 0, out, b"")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_machine(monkeypatch):
+    """Stage 5's hand-off reaches a machine only through `handoff_machines.RUN` (ssh, or the wrapper on this machine through
+    the local route): no test may. Its RUN refuses here, loudly, so a test that builds an enabled config and forgets the
+    fake raises instead of running `ssh` or a wrapper; `fake_machine` installs a scripted one. The readiness cache is emptied
+    so one test's answer never reaches another."""
+    from factotum import handoff_machines
+
+    def refuse(cmd, *a, **kw):
+        raise RuntimeError("the suite never reaches a machine (handoff_machines.RUN); use the fake_machine fixture")
+    monkeypatch.setattr(handoff_machines, "RUN", refuse)
+    handoff_machines.forget()
+    yield
+    handoff_machines.forget()
+
+
+@pytest.fixture
+def fake_machine(monkeypatch):
+    """A scripted machine in place of `handoff_machines.RUN` for this test (FakeMachine)."""
+    from factotum import handoff_machines
+    m = FakeMachine()
+    monkeypatch.setattr(handoff_machines, "RUN", m)
+    return m

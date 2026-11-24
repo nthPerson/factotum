@@ -16,6 +16,8 @@ the review time or turning the brief off takes effect at the next tick.
     refresh         when the Today tab asked (`state.refresh.requested`): every enabled sweep now, then the planner
     today_summary   when the Today summary is stale (summary.get) and claude.summary.auto is switched on (off when the key is absent): one light run,
                     no more often than claude.summary.auto_minutes
+    handoffs        every handoff.poll_seconds (in memory, from the first tick), whatever handoff.enabled says: each live hand-off's
+                    status from its machine (handoff.poll, on a connection of its own, nothing held across the call)
     ripples         every tick when claude.ripple.enabled (on when the key is absent): one connected group of queued tasks
                     (ripple.next_group: after claude.ripple.delay_seconds of quiet, at once for an outcome, within the hourly
                     cap); off empties the queue
@@ -33,7 +35,7 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import app_push, batches, config as C, filing, lifecycle, notify, relations, reminders, review_queue, suggestions
+from . import app_push, batches, config as C, filing, handoff, lifecycle, notify, relations, reminders, review_queue, suggestions
 from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
@@ -52,6 +54,7 @@ class Scheduler:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._rem_error_at: datetime | None = None
+        self._handoff_at: float | None = None          # time.monotonic() of the last hand-off poll; None: poll at the first tick
 
     # ---- the tick -------------------------------------------------------------------------
 
@@ -89,7 +92,32 @@ class Scheduler:
                 self.conn.commit()
             self._auto_summary(ecfg, now, st, did)
         self._ripples(ecfg, now, st, did)
+        self._handoffs(ecfg, did)
         return did
+
+    def _handoffs(self, ecfg: dict, did: list[str]) -> None:
+        """Every handoff.poll_seconds, whatever handoff.enabled says (a hand-off already running is still followed): the
+        live hand-offs' status, through handoff.poll on its own connection. This thread's connection is committed first, so
+        nothing of it is held while a machine is asked. A failure is one Log row and the tick goes on."""
+        t = time.monotonic()
+        if self._handoff_at is not None and t - self._handoff_at < handoff.poll_seconds(ecfg):
+            return
+        self._handoff_at = t
+        self.conn.commit()
+        started = time.monotonic()
+        try:
+            path = next((r[2] for r in self.conn.execute("PRAGMA database_list").fetchall() if r[1] == "main"), "")
+            if not path:
+                return
+            n = handoff.poll(path, ecfg)
+        except Exception as e:
+            self.conn.rollback()
+            log_run(self.conn, "handoff-poll", int((time.monotonic() - started) * 1000), ok=False, error=f"{type(e).__name__}: {e}"[:500])
+            self.conn.commit()
+            did.append(f"handoffs: failed ({type(e).__name__})")
+            return
+        if n:
+            did.append(f"handoffs: {n} changed")
 
     def _reminders(self, ecfg: dict, now: datetime, did: list[str]) -> None:
         if not notify.ready(self.conn, ecfg):

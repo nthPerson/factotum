@@ -55,6 +55,7 @@ SETTINGS_KEYS = [
     "assistant.enabled",                                                  # the assistant, stage 2 (its control: plan 2B)
     "assistant.web.enabled", "assistant.web.fetch",                       # the assistant, stage 4 (their controls: the page task)
     "claude.budgets_usd.lookup", "claude.lookup.model", "assistant.allowed",
+    "handoff.enabled",                                                    # the assistant, stage 5 (its control: the page task)
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -99,6 +100,9 @@ DEFAULTS: dict[str, Any] = {
     "claude.budgets_usd.lookup": 0.15,   # one lookup's most, as runner.BUDGETS_USD["lookup"]
     "claude.lookup.model": "sonnet",     # the reader's model
     "assistant.allowed": {},         # {<source id>: {enabled, tools, cap}}: which declared sources and read tools are on (sources.allowed_problem checks it)
+    # the assistant, stage 5: a hand-off sends a prompt to one of the owner's machines, so OFF when absent (the plan's call 1); in neither
+    # PAID_SWITCHES (born after 2026-11-10) nor ON_WHEN_NEW; only the boolean true is on (handoff_machines.enabled)
+    "handoff.enabled": False,
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.

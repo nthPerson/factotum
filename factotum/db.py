@@ -268,6 +268,30 @@ CREATE TABLE IF NOT EXISTS egress (                -- what left the machine, wri
   ok INTEGER                                       -- NULL until known, then 1 or 0
 );
 CREATE INDEX IF NOT EXISTS idx_egress_at ON egress(at);
+CREATE TABLE IF NOT EXISTS handoffs (              -- a prompt for Claude Code on one of the owner's machines (the assistant, stage 5; handoff.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id INTEGER, task_id INTEGER, aloud_session INTEGER,   -- its prompt card, the task it is for, the voice session that drafted it
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  fields_json TEXT NOT NULL,                       -- the model's goal, steps, done_when, look_first, quote (checked)
+  prompt TEXT NOT NULL, prompt_sha256 TEXT NOT NULL, prompt_edited INTEGER NOT NULL DEFAULT 0,
+  read_json TEXT, copied_lines_json TEXT,          -- the read mark and the copied-line flag, Python's
+  repo TEXT, folder_key TEXT, may_run_on_json TEXT,
+  machine TEXT, where_ TEXT, may TEXT, budget_usd REAL, hours REAL,   -- budget_usd NULL: no dollar cap (the time limit stays)
+  state TEXT NOT NULL DEFAULT 'draft',             -- handoff.STATES
+  sent_at TEXT, sent_from TEXT, copied_at TEXT,
+  claude_session_id TEXT, worktree TEXT, branch TEXT,
+  last_event_at TEXT, checked_at TEXT, check_failures INTEGER NOT NULL DEFAULT 0,
+  result_subtype TEXT, result_text TEXT,           -- result_text: the session's report, a stranger's words (at most 4,000 characters)
+  cost_usd REAL, denials INTEGER, remote_main_moved INTEGER,
+  run_id INTEGER, evidence_id INTEGER,
+  error TEXT                                       -- a fixed reason key (handoff.ERRORS), never a machine's own words
+);
+CREATE INDEX IF NOT EXISTS idx_handoffs_state ON handoffs(state);
+CREATE INDEX IF NOT EXISTS idx_handoffs_task ON handoffs(task_id);
+CREATE TABLE IF NOT EXISTS handoff_tokens (        -- the confirmation a send takes once (stage 5): only the token's hash is kept
+  token_hash TEXT PRIMARY KEY, handoff_id INTEGER NOT NULL, binding TEXT NOT NULL, by TEXT NOT NULL,
+  made_at TEXT NOT NULL, used_at TEXT
+);
 """
 
 TASK_FIELDS = [
@@ -337,6 +361,7 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                     "claude_focus": "TEXT",      # the open Claude turn's focus token (Assist mode); claude_front keeps the key
                     "claude_viewed": "INTEGER"},  # the Claude turn seq that called assistant_view
               "walks": {"own_json": "TEXT"},      # the assistant, stage 2: a session walk's record of its own doing (nullable)
+              "assistant_read": {"runs_json": "TEXT"},   # stage 5: the hashed 8-word runs of what a tool returned (the copied-line flag)
               "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
                               "said_others": "INTEGER",
                               "presses": "INTEGER"}}     # presses: the session's presses when a Claude turn opened

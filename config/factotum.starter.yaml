@@ -85,6 +85,15 @@ assistant:                     # the assistant on every task tab, beside Review 
   allowed: {}                   # no source is on
   sources: {}                   # none declared (config/factotum.example.yaml shows how)
 
+handoff:                       # a prompt for Claude Code on one of your machines: off, and no machine (config/factotum.example.yaml shows how)
+  enabled: false
+  ssh_key: null
+  known_hosts: ~/.ssh/known_hosts
+  check_timeout_s: 8
+  poll_seconds: 60
+  stall_minutes: 20
+  machines: []
+
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en, clip_format: wav, keep_warm_s: 900 }   # Review aloud (docs/SETUP.md §23)
 
 claude:

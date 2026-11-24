@@ -381,6 +381,8 @@ def review_flags(conn: sqlite3.Connection) -> dict[int, dict]:
             out.setdefault(int(e["task_id"]), {})["mentioned"] = True
         elif e["kind"] == "proposal":
             out.setdefault(int(e["task_id"]), {})["ripple" if e["account"] == "ripple" else "planner"] = e["label"]
+        elif e["kind"] == "handoff_finished":              # a hand-off to Claude Code ended (stage 5): Review's reason `handoff`
+            out.setdefault(int(e["task_id"]), {})["handoff"] = True
     return out
 
 

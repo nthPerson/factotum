@@ -17,6 +17,7 @@ URGENT_DAYS = 1                                       # a hard date this many da
 CARD_SOON_DAYS = 7                                    # a card due within this many days ranks among the tasks; later or undated, after them
 SLACK_LABEL = re.compile(r"^#([^ ·]{1,80}) · ([^:]{1,80}): (.{0,200})$")     # slack_sweep's label: "#<channel> · <poster>: <text>"
 MAIL_KINDS = ("thread_updated", "reply_from_waiting", "maybe_reply_from_waiting")
+HANDOFF_TEXT_CAP = 600                                # a hand-off's report on a Review card (the whole is on the hand-off's row)
 OWNER_SOURCES = ("ui", "review", "command", "chat", "skill", "connector")   # batch sources that are the owner's own hand: a reopen there is not Back
 
 
@@ -186,7 +187,7 @@ def _card_reason(entry: dict) -> str:
 
 
 def _rank(reason) -> int:
-    return lifecycle.REVIEW_ORDER.index(reason) if reason in lifecycle.REVIEW_ORDER else len(lifecycle.REVIEW_ORDER)
+    return lifecycle.ORDER.index(reason) if reason in lifecycle.ORDER else len(lifecycle.ORDER)
 
 
 def order_key(entry: dict, today: date, cfg: dict | None = None) -> tuple:
@@ -269,7 +270,8 @@ def _at(v):
 
 def evidence_lines(item: dict) -> list[dict]:
     """Who wrote and about what, behind "Thread updated" and "Mentioned in Slack" (design 6.7): one line per unjudged
-    mail or Slack row on the item (`item["evidence"]`). Mail: {kind: "mail", who, subject, at, reply?, maybe?} from the
+    mail or Slack row on the item (`item["evidence"]`), and behind "A hand-off finished" (stage 5) one {kind: "handoff", label,
+    text, at, from_others: ["text"]}: Python's label, and what the session reported cut to HANDOFF_TEXT_CAP, others' words. Mail: {kind: "mail", who, subject, at, reply?, maybe?} from the
     subject (the row's label) and the last sender (its excerpt). Slack: {kind: "slack", who, where, text, at} parsed
     from the label with one bounded pattern; a label that does not parse is shown as it is ({kind, label, at}). Every
     value is capped and an address is never shown alone. Pure."""
@@ -283,6 +285,9 @@ def evidence_lines(item: dict) -> list[dict]:
             elif k == "maybe_reply_from_waiting":
                 line["maybe"] = True
             out.append(line)
+        elif k == "handoff_finished":                # stage 5: Python's own label, then the session's report, a stranger's words
+            out.append({"kind": "handoff", "label": _cap(e.get("label"), 200), "text": _cap(e.get("reason"), HANDOFF_TEXT_CAP),
+                        "at": _at(e.get("at")), "from_others": ["text"]})
         elif k == "slack_mention":
             label = _cap(e.get("label"), 400)
             m = SLACK_LABEL.match(label)

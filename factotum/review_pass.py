@@ -820,7 +820,7 @@ def _line(conn: sqlite3.Connection, cfg: dict, key: str, P: Plan, trows, today: 
     e = P.entries.get(key)
     name = why = due = None
     if e is not None and "task" in e:
-        name, why, due = e["task"].get("name"), lifecycle.REVIEW_LABELS.get(e.get("primary"), ""), e["task"].get("due")
+        name, why, due = e["task"].get("name"), lifecycle.label(e.get("primary")), e["task"].get("due")
     elif e is not None:
         name, why, due = (e.get("fields") or {}).get("name"), _card_why(e), (e.get("fields") or {}).get("due")
     elif key.startswith("t:") and key[2:].isdigit():
@@ -887,4 +887,4 @@ def _view(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: di
     return {"id": row["id"], "rev": row["rev"], "day": row["day"], "today": today.isoformat(), "state": P.state, "cursor_key": cur,
             "lap": row["lap"], "started_by": row["started_by"], "moved_by": row["moved_by"], "moved_at": row["moved_at"],
             "tray_rev": tr["rev"], "speaking": _speaking(row), "speaking_at": _speaking_look(row)[1], "counts": counts, "checkpoint": {"looked": row["looked"], "cap": _cap(cfg)},
-            "labels": lifecycle.REVIEW_LABELS, "current": current, "ahead": ahead_entry, "list": [_line(conn, cfg, k, P, trows, today) for k in P.order]}
+            "labels": lifecycle.labels_shipped(P.entries.values()), "current": current, "ahead": ahead_entry, "list": [_line(conn, cfg, k, P, trows, today) for k in P.order]}

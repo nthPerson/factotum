@@ -30,6 +30,31 @@ REVIEW_LABELS = {
     "fading": "Fading soon",
     "back": "Back · mentioned again",
 }
+# Reasons born after the golden recording (the assistant, stage 5): REVIEW_ORDER and REVIEW_LABELS stay whole, because the
+# frozen pass ships REVIEW_LABELS as the View's `labels` and tests/test_review_said.py holds REVIEW_ORDER to the reasons it
+# recorded. ORDER is Review's whole order, every reason ranked by it; a reason here is shipped in `labels` only when an item
+# carries it (labels_shipped), so a world without one answers exactly as before.
+MORE_LABELS = {"handoff": "A hand-off finished"}
+ORDER = REVIEW_ORDER[:REVIEW_ORDER.index("new")] + ["handoff"] + REVIEW_ORDER[REVIEW_ORDER.index("new"):]
+
+
+def label(reason) -> str:
+    """The words for a reason code: REVIEW_LABELS, then MORE_LABELS; "" for anything else."""
+    return REVIEW_LABELS.get(reason) or MORE_LABELS.get(reason) or ""
+
+
+def labels_shipped(entries) -> dict:
+    """The labels a View or GET /api/review ships: REVIEW_LABELS itself, plus a MORE_LABELS key only when one of `entries`
+    (items, or groups with their members) holds that reason."""
+    extra = set()
+    for e in entries or ():
+        if not isinstance(e, dict):
+            continue
+        for x in [e, *(m for m in e.get("members") or () if isinstance(m, dict))]:
+            extra.update(r for r in x.get("reasons") or () if r in MORE_LABELS)
+    if not extra:
+        return REVIEW_LABELS
+    return {**REVIEW_LABELS, **{k: v for k, v in MORE_LABELS.items() if k in extra}}
 
 
 def tier(task: dict) -> str:
@@ -84,7 +109,7 @@ def set_for_later(task: dict, today: date) -> bool:
 
 
 def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | None, flags: dict | None = None) -> list[str]:
-    """Which review buckets this task belongs to, in REVIEW_ORDER. `flags` carries signals the
+    """Which review buckets this task belongs to, in ORDER (REVIEW_ORDER with stage 5's `handoff` before `new`). `flags` carries signals the
     sweeps and the queue compute (thread_updated, mentioned, planner, ripple; `back`: the day a recording or
     another automation reopened the task from faded or lapsed, review_queue.back_flags)."""
     if task.get("status") != OPEN:
@@ -107,6 +132,8 @@ def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | No
         out.append("planner")
     if flags.get("ripple"):
         out.append("ripple")
+    if flags.get("handoff"):                              # a hand-off to Claude Code ended; answered by a decision, which judges its row
+        out.append("handoff")
     rel = task.get("rel") or {}
     freed_at = parse_date(rel.get("freed_at"))
     closed = rel.get("waits_on_closed") or []
@@ -144,7 +171,7 @@ def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | No
     back = parse_date(flags.get("back")) if isinstance(flags.get("back"), str) else None
     if back and not (reviewed and reviewed >= back):      # answered by any decision on or after the day it came back
         out.append("back")
-    return [r for r in REVIEW_ORDER if r in out]
+    return [r for r in ORDER if r in out]
 
 
 REASON_TEXTS = {
@@ -198,7 +225,7 @@ def build_review_queue(tasks: list[dict], today: date, cfg: dict, last_review_at
         rs = review_reasons(t, today, cfg, last_review_at, flags_by_id.get(t["id"]))
         if rs:
             items.append({"task": t, "reasons": rs, "primary": rs[0]})
-    items.sort(key=lambda i: (REVIEW_ORDER.index(i["primary"]), definitions.due_sort(i["task"], cfg), -(i["task"].get("score") or 0)))
+    items.sort(key=lambda i: (ORDER.index(i["primary"]), definitions.due_sort(i["task"], cfg), -(i["task"].get("score") or 0)))
     cap = int(C.get(cfg, "lifecycle.review_cap", 15)) if cap is None else int(cap)
     return items[:cap]
 

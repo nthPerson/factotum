@@ -53,6 +53,7 @@ LABELS = {
     "accepted": "suggestion accepted", "dismissed": "suggestion dismissed", "mail_accepted": "mail card accepted",
     "not_about": "not about this mail", "follows": "follows the mail thread", "not_same": "not the same as Task-",
     "not_related": "not related to Task-", "new_task": "new task: ", "no_project": "no project",
+    "handoff_seen": "hand-off report seen",          # stage 5: a decision judges a finished hand-off's row
 }
 
 
@@ -443,7 +444,8 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
             return
         for e in evidence:
             if e["id"] != skip and f"e:{e['id']}" not in T:
-                judge(e["id"], tid, "reviewed", LABELS["suggestion_seen"] if e["kind"] == "proposal" else LABELS["thread_seen"], mine)
+                judge(e["id"], tid, "reviewed", LABELS["suggestion_seen"] if e["kind"] == "proposal"
+                      else LABELS["handoff_seen"] if e["kind"] == "handoff_finished" else LABELS["thread_seen"], mine)
 
     if name in ("done", "drop", "keep", "later"):
         text = _note(args)

@@ -294,6 +294,42 @@ assistant:                      # the assistant on every task tab (stage 2)
       timeout_s: 20
       check_tool: ""
 
+handoff:                        # stage 5: off as when absent; the tests switch it on in a copy and replace handoff_machines.RUN (tests/conftest.py)
+  enabled: false
+  ssh_key: null
+  known_hosts: ~/.ssh/known_hosts
+  check_timeout_s: 8
+  poll_seconds: 60
+  stall_minutes: 20
+  machines:                     # fake machines: never reached (tests/conftest.py's guard); their names appear nowhere else (test_handoff_schema)
+    - name: quillowbench
+      aliases: [quillowdesk]
+      route: local
+      wrapper: /nonexistent/quillowbench/factotum-handoff
+      pool: true
+      context_indexed: true
+      folders:
+        - key: lumenfold
+          repo: fixtureorg/lumenrepo
+          projects: [Side project]
+          where: worktree
+          may: act
+          budget_usd: 5.00
+          hours: 4
+    - name: tarnwhistle
+      route: ssh
+      host: tarnwhistle.invalid
+      user: tarnuser
+      pool: true
+      context_indexed: false
+      folders:
+        - key: lumenfold
+          repo: fixtureorg/lumenrepo
+          where: worktree
+          may: plan
+          budget_usd: null
+          hours: 2
+
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en, clip_format: wav, keep_warm_s: 900 }
 
 claude:

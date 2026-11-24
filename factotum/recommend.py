@@ -61,6 +61,7 @@ TEXTS = {
     "keep_both": "Keep both", "keep_all_n": "Keep all {n}", "keep_other_1": "Keep the other one", "keep_other_n": "Keep the other {n}",
     "keep_both_said": "Keep both?", "keep_all_said": "Keep them all?", "keep_other_1_said": "Keep the other one?", "keep_other_n_said": "Keep the other {n}?",
     "group_basis": "New ones are usually kept.", "group_short": "New ones are usually kept.",
+    "handoff_held": "Nothing is suggested. A session's own report is not proof.",
 }
 
 
@@ -183,6 +184,8 @@ def _rule(entry: dict, today: date, names: dict, cfg: dict | None = None) -> tup
     t = entry["task"] or {}
     own = t.get("id")
     reasons = list(entry.get("reasons") or [])
+    if "handoff" in reasons:                                       # stage 5 (Q5): a session's report is not proof; Done is offered, never suggested
+        return None, TEXTS["handoff_held"]
     sugg = list(entry.get("link_suggestions") or [])
     if any(s.get("kind") == "same_as" for s in sugg):              # rule 2: a merge is always asked
         return None, None
@@ -261,7 +264,8 @@ def recommend(entry: dict, today: date, names: dict | None = None, cfg: dict | N
 
 def held(entry: dict, today: date, cfg: dict | None = None) -> str | None:
     """When the rules would have recommended a close (Done, Drop, an accepted done or drop) but `risky_close` gives a
-    reason, the sentence that says so ("Not suggesting Done: it is on Top."); else None. Pure."""
+    reason, the sentence that says so ("Not suggesting Done: it is on Top."); for an item whose reasons hold `handoff`,
+    TEXTS["handoff_held"] (nothing is suggested there); else None. Pure."""
     return _rule(entry, today, {}, cfg)[1]
 
 

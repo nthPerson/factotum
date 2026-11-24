@@ -284,6 +284,47 @@ assistant:                      # the assistant (stage 2): the voice on every ta
       timeout_s: 20             # seconds for one request (1 to 60)
       check_tool: ""            # the tool source-check calls once with no arguments; empty = the first read tool that needs none
 
+handoff:                        # stage 5. A prompt for Claude Code, drafted in Assist mode, sent by one tap to one of your machines (docs/SETUP.md)
+  enabled: false                # Settings (its control comes with the page that draws it). Only the boolean true is on: the text "true" is off. Off: nothing is
+                                # drafted or sent and no machine is checked; a hand-off already running is still followed and can be stopped
+  ssh_key: null                 # file only. The private key whose public half each ssh machine accepts with the restricted command line, e.g. ~/.ssh/factotum_handoff;
+                                # none = an ssh machine is not ready ("No key is set for hand-offs.")
+  known_hosts: ~/.ssh/known_hosts   # file only. The host keys checked strictly for every ssh machine
+  check_timeout_s: 8            # file only. Seconds a machine has to answer a check or a status (1 to 60)
+  poll_seconds: 60              # file only. How often a running hand-off's status is pulled (10 to 3600)
+  stall_minutes: 20             # file only. A live run with no new event this long is shown as stalled; it is never stopped for it
+  machines:                     # file only. Placeholders throughout: your machines' names and hosts live in your own config, never in code
+    - name: desk                # what you call it ("send it to the desk")
+      aliases: []
+      route: local              # REQUIRED: local (the Factotum host, the wrapper at `wrapper`) | ssh (over the restricted key) | copy (Copy only)
+      wrapper: ~/.local/bin/factotum-handoff   # local only
+      pool: true                # "anywhere" may pick it
+      context_indexed: true     # its sessions reach your Claude Context
+      folders:
+        - key: app              # the key in that machine's own wrapper file (the path lives there, not here)
+          repo: example-org/app
+          projects: []          # projects whose tasks hand off to this folder
+          only_here: false      # true: this folder runs only on this machine
+          where: worktree       # worktree | branch | main (as that machine's file allows)
+          may: act              # act | edits | plan
+          budget_usd: 5.00      # the card's default dollar cap; null = no cap (the time limit stays)
+          hours: 4              # the card's default time limit, up to the machine's longest
+          look_first: []
+    - name: laptop
+      aliases: []
+      route: ssh
+      host: laptop              # an ssh-config alias
+      pool: true
+      context_indexed: false
+      folders:
+        - key: app
+          repo: example-org/app
+          projects: []
+          where: worktree
+          may: plan
+          budget_usd: 5.00
+          hours: 4
+
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
   home: ""                      # file only. Where the environment lives; empty = ~/.local/share/factotum-speech (venv/ and models/kokoro/ inside)

@@ -85,6 +85,9 @@ TEMPLATES = {
     "r_linked_changed": "a linked task changed", "r_snooze_over": "its Later day came", "r_slipped": "its soft date passed",
     "r_fading": "it has been quiet and will fade", "r_last_call": "its firm date passed", "r_back": "it was mentioned again after it faded",
     "r_other": "something on it changed", "r_none": "it was asked about",
+    # stage 5: a hand-off to Claude Code ended. The head is Python's own label from the evidence row; the report is others' words
+    "r_handoff": "a hand-off to Claude Code finished", "handoff_head": "A hand-off to Claude Code finished",
+    "handoff_said": "It reported “{text}”.", "handoff_none": "No report came back.", "q_handoff": "Done, keep, or later?",
     "link_step_of": "It is a step of {other}.", "link_has_step": "{other} is a step of it.", "link_waits": "It waits on {other}.",
     "link_frees": "{other} waits on it.", "no_links": "It has no links.",
     "ev_mail": "{who} wrote about “{subject}”, {day}.", "ev_slack": "{who} wrote in {where}: “{text}”.", "ev_label": "A message: “{text}”.",
@@ -599,6 +602,8 @@ def _says_others(ve: dict) -> bool:
     reasons = list(it.get("reasons") or [])
     primary = it.get("primary") or (reasons[0] if reasons else None)
     lines = it.get("evidence_lines") or []
+    if any(l.get("kind") == "handoff" and l.get("text") for l in lines):     # stage 5: the session's report is said
+        return True
     if primary == "thread_updated":
         return any(l.get("kind") == "mail" for l in lines)
     if primary == "mentioned":
@@ -625,8 +630,10 @@ def _task_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
     lines = list(it.get("evidence_lines") or [])
     mails = [l for l in lines if l.get("kind") == "mail"]
     slacks = [l for l in lines if l.get("kind") == "slack"]
+    hands = [l for l in lines if l.get("kind") == "handoff"]
     out: list[str] = []
     done_links = done_props = done_fade = False
+    done_hand = False
 
     def by_of(e):
         return "ripple" if e.get("by") == "ripple" else "planner"
@@ -696,6 +703,10 @@ def _task_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
         out.append(T["lapses"])
     elif primary == "back":
         out.append(f"{T['back_head']}: {nd}.")
+    elif primary == "handoff":
+        out.append(f"{_handoff_label(hands)}: {nd}.")
+        out.append(_handoff_report(hands, today))
+        done_hand = True
     else:
         out.append(f"{_cap(nd)}.")
 
@@ -709,7 +720,22 @@ def _task_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
             out.append(T["mail_also"])
     if "fading" in reasons and not done_fade:
         out += _fades(t, today)
+    if hands and not done_hand:                     # a hand-off ended beside another reason: its label and report after
+        out += [_handoff_label(hands) + ".", _handoff_report(hands, today)]
     return out
+
+
+def _handoff_label(hands: list[dict]) -> str:
+    """Python's own label of the newest hand-off line (it names the owner's machine from the config), else the template."""
+    lab = flat(hands[-1].get("label"), words=16) if hands else ""
+    return _cap(lab.rstrip(".")) if lab else T["handoff_head"]
+
+
+def _handoff_report(hands: list[dict], today: date) -> str:
+    """What the session reported, a stranger's words: through `flat`, with no task name put in for a `Task-N`, said inside
+    quotes with its own quote marks taken out, a sentence holding a forbidden word dropped."""
+    q = _quoted(flat(hands[-1].get("text"), sentences=2, words=QUOTE_WORDS * 2, today=today)) if hands else ""
+    return T["handoff_said"].format(text=q) if q else T["handoff_none"]
 
 
 def _fades(t: dict, today: date) -> list[str]:
@@ -850,7 +876,7 @@ def _question(ve: dict, today: date, names: dict) -> str:
     primary = it.get("primary")
     return T.get({"fading": "q_fading", "slipped": "q_slipped", "snooze_over": "q_snooze", "last_call": "q_last_call",
                   "thread_updated": "q_mail", "mentioned": "q_mail", "planner": "q_mail", "ripple": "q_mail", "blocker_gone": "q_gone",
-                  "steps_done": "q_steps", "new": "q_new"}.get(primary, "q_task"))
+                  "steps_done": "q_steps", "new": "q_new", "handoff": "q_handoff"}.get(primary, "q_task"))
 
 
 def _at(value, today: date, tz=None) -> str:
@@ -910,6 +936,9 @@ def _more(ve: dict, today: date, names: dict, tz=None) -> tuple[dict, list[str]]
         if l.get("kind") == "mail":
             when = _at(l.get("at"), today, tz)
             ev.append(_cap(_mail_line(l)) + (f", {when}." if when else "."))
+        elif l.get("kind") == "handoff":
+            when = _at(l.get("at"), today, tz)
+            ev.append(_handoff_label([l]) + (f", {when}. " if when else ". ") + _handoff_report([l], today))
         else:
             ev.append(_slack_line(l, today, "ev_slack"))
     for e in _proposals(it)[:2]:

@@ -519,6 +519,10 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     # every prompts/*.md).
     from factotum import outside
     texts += list(outside.SAID.values())
+    # The hand-off to Claude Code (the assistant, stage 5, Task 3): what tracking says, the brief's and the machines' fixed words
+    # (prompts/handoff-brief.md is read above with every prompts/*.md).
+    from factotum import handoff, handoff_brief, handoff_machines
+    texts += list(handoff.SAID.values()) + list(handoff_brief.WORDS.values()) + list(handoff_machines.WORDS.values())
     # Review aloud's say route, listening off, and what speech says is missing (fix pass 2026-11-21, C8).
     from factotum import api
     texts += [v for k, v in vars(api).items() if k.startswith("SAY_") and isinstance(v, str)] + [session.LISTEN_OFF, session.OFF]
