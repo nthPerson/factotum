@@ -266,7 +266,7 @@ def test_a_signal_mid_run_stops_the_session_and_leaves_nothing(tmp_path, sig):
     assert not [l for l in ps if str(p) in l], "a process of the command is still running"
 
 
-def test_a_signal_while_the_model_answers_kills_its_process_group(inproc, monkeypatch, capsys):
+def test_a_signal_while_the_model_answers_kills_its_process_group(inproc, monkeypatch, capsys, sentinels):
     """In-process with the stand-in: SIGTERM while a model turn hangs: the stand-in's process is killed, the session closed."""
     import os
     import signal
@@ -274,14 +274,13 @@ def test_a_signal_while_the_model_answers_kills_its_process_group(inproc, monkey
     p = inproc
     fake = FakeClaude([[{"delta": "Thinking"}, {"hang": True}]])
     monkeypatch.setattr(M, "_ASSISTANT_KW", {"popen_": fake, "killpg_": fake.killpg})
-    old = signal.getsignal(signal.SIGTERM)
 
     def later():
         if _wait_for(lambda: fake.lines, 30):
             os.kill(os.getpid(), signal.SIGTERM)
     threading.Thread(target=later, daemon=True).start()
     rc = M.main(["assistant", "--db", str(p), "--sentences", "tell me something about the weather tomorrow"])
-    assert rc == 128 + signal.SIGTERM and signal.getsignal(signal.SIGTERM) is old
+    assert rc == 128 + signal.SIGTERM and signal.getsignal(signal.SIGTERM) is sentinels and signal.getsignal(signal.SIGHUP) is sentinels
     assert fake.procs and all(x.returncode is not None for x in fake.procs)
     assert _rows(p, "SELECT end_why, walks_open FROM aloud_sessions") == [("closed", 0)]
 
@@ -329,3 +328,221 @@ def test_one_turns_worst_case_is_above_the_largest_measured_first_turn():
     tree = ast.parse((ROOT / "tools" / "aloud_soak.py").read_text())
     soak = [n.value.value for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "TURN_WORST_USD"]
     assert soak == [A.TURN_WORST_USD] and A.TURN_WORST_USD == 0.08 > 0.0648
+
+
+# --- the carried faults of stage 2A's reviews (stage 2B, Task 4) -----------------------------------------------------------
+
+def _live_on(p, device="iPhone"):
+    c = connect(p)
+    begin_write(c)
+    S.start(c, device)
+    c.commit()
+    c.close()
+
+
+def test_a_hard_link_to_the_live_file_is_the_live_file(tmp_path):
+    """`--db` naming the configured file through ANY path is the configured file: a hard link has another name and the same
+    inode (`os.path.samefile`), where path equality is blind to it. Refused beside a live session as with no `--db`; with none
+    live it runs on it; a `--db` that is another file when the configured one does not exist is simply another file."""
+    p = _db(tmp_path, "configured.db")
+    _live_on(p)
+    hard = tmp_path / "hard.db"
+    os.link(p, hard)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    for name in (str(hard), str(sub / ".." / "configured.db")):
+        r = _run(tmp_path, "--db", name, "what's overdue")
+        assert r.returncode == 2 and "live" in r.stderr and r.stdout == "", (name, r.stderr)
+    assert _rows(p, "SELECT COUNT(*), MIN(device), MAX(ended_at IS NULL) FROM aloud_sessions") == [(1, "iPhone", 1)]
+    c = connect(p)                                                       # no live session: the owner's own tool runs on it
+    begin_write(c)
+    S.stop(c, S.live(c)["id"], "closed")
+    c.commit()
+    c.close()
+    ok = _run(tmp_path, "--db", str(hard), "what's overdue")
+    assert ok.returncode == 0, ok.stderr
+    other = _db(tmp_path, "other.db")                                    # the configured file absent: --db is another file
+    (tmp_path / "configured.db").unlink()
+    (tmp_path / "hard.db").unlink()
+    assert _run(tmp_path, "--db", str(other), "what's overdue").returncode == 0
+
+
+def _sha(p):
+    import hashlib
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _older_delete_journal_file(tmp_path, name="old.db"):
+    p = _db(tmp_path, name)
+    c = sqlite3.connect(p)
+    c.execute("PRAGMA journal_mode = DELETE")
+    c.execute("ALTER TABLE aloud_sessions DROP COLUMN page_token_hash")      # a deployed file missing a stage-2A column
+    c.commit()
+    c.close()
+    return p
+
+
+def test_an_older_delete_journal_file_is_refused_untouched(tmp_path):
+    p = _older_delete_journal_file(tmp_path)
+    before = _sha(p)
+    r = _run(tmp_path, "--db", str(p), "what's overdue")
+    assert r.returncode == 2 and "older than this code" in r.stderr and len(r.stderr.strip().splitlines()) == 1 and r.stdout == ""
+    assert _sha(p) == before                                             # the bytes are as they were
+    c = sqlite3.connect(p)
+    assert c.execute("PRAGMA journal_mode").fetchone()[0] == "delete"    # not switched to WAL
+    c.close()
+    assert not Path(f"{p}-wal").exists() and not Path(f"{p}-shm").exists() and _sha(p) == before
+
+
+def test_a_file_that_is_no_database_is_refused_in_one_line(tmp_path):
+    junk = tmp_path / "junk.db"
+    junk.write_text("this is not a database, not even close " * 40)
+    before = _sha(junk)
+    r = _run(tmp_path, "--db", str(junk), "hi")
+    assert r.returncode == 2 and len(r.stderr.strip().splitlines()) == 1 and "Traceback" not in r.stderr and "cannot be read" in r.stderr
+    assert _sha(junk) == before and not Path(f"{junk}-wal").exists()
+    d = tmp_path / "adir.db"
+    d.mkdir()
+    r = _run(tmp_path, "--db", str(d), "hi")
+    assert r.returncode == 2 and len(r.stderr.strip().splitlines()) == 1 and "Traceback" not in r.stderr
+    if os.geteuid() != 0:
+        locked = _db(tmp_path, "locked.db")
+        locked.chmod(0)
+        try:
+            r = _run(tmp_path, "--db", str(locked), "hi")
+        finally:
+            locked.chmod(0o600)
+        assert r.returncode == 2 and len(r.stderr.strip().splitlines()) == 1 and "Traceback" not in r.stderr
+
+
+def test_a_current_file_still_opens_and_is_then_in_wal_mode(tmp_path):
+    p = _db(tmp_path)
+    c = sqlite3.connect(p)
+    c.execute("PRAGMA journal_mode = DELETE")
+    c.close()
+    r = _run(tmp_path, "--db", str(p), "what's overdue")
+    assert r.returncode == 0, r.stderr
+    c = sqlite3.connect(p)
+    assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"      # unchanged behaviour: connect() sets it
+    c.close()
+
+
+@pytest.fixture
+def sentinels():
+    """Known handlers for the two signals at a test's start, so what the command leaves is read against them and not against
+    whatever an earlier test's `main` left behind (F1)."""
+    import signal
+
+    def sentinel(signum, frame):
+        raise AssertionError("sentinel handler called")
+    old = {g: signal.signal(g, sentinel) for g in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield sentinel
+    finally:
+        for g, h in old.items():
+            signal.signal(g, h)
+
+
+def test_the_handlers_are_restored_after_every_main(inproc, monkeypatch, sentinels):
+    """F1: after `M.main` (a normal exit, a refusal, a signal, a raise) SIGTERM and SIGHUP are what the test set, never the
+    command's handler."""
+    import signal
+    p = inproc
+    assert M.main(["assistant", "--db", str(p), "what's overdue"]) == 0
+    assert signal.getsignal(signal.SIGTERM) is sentinels and signal.getsignal(signal.SIGHUP) is sentinels
+    assert signal.getsignal(signal.SIGTERM) is not M._on_terminate
+    assert M.main(["assistant", "--db", str(p), "--ceiling", "2", "hi"]) == 2
+    assert signal.getsignal(signal.SIGTERM) is sentinels and signal.getsignal(signal.SIGHUP) is sentinels
+    monkeypatch.setattr(core, "turn", lambda *a, **k: (_ for _ in ()).throw(M._Terminated(signal.SIGHUP)))
+    assert M.main(["assistant", "--db", str(p), "what's overdue"]) == 128 + signal.SIGHUP
+    assert signal.getsignal(signal.SIGTERM) is sentinels and signal.getsignal(signal.SIGHUP) is sentinels
+
+    def boom(*a, **k):
+        raise RuntimeError("inside a turn")
+    monkeypatch.setattr(core, "turn", boom)
+    with pytest.raises(RuntimeError):
+        M.main(["assistant", "--db", str(p), "what's overdue"])
+    assert signal.getsignal(signal.SIGTERM) is sentinels and signal.getsignal(signal.SIGHUP) is sentinels
+
+
+def _terminated_in_a_turn(monkeypatch):
+    import signal
+    monkeypatch.setattr(core, "turn", lambda *a, **k: (_ for _ in ()).throw(M._Terminated(signal.SIGTERM)))
+
+
+def test_closed_is_printed_only_after_the_stop(inproc, monkeypatch, capsys, sentinels):
+    import signal
+    p = inproc
+    _terminated_in_a_turn(monkeypatch)
+    seen = []
+    real = S.stop
+
+    def stop(conn, sid, why):
+        seen.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP), capsys.readouterr().err))
+        return real(conn, sid, why)
+    monkeypatch.setattr(S, "stop", stop)
+    rc = M.main(["assistant", "--db", str(p), "what's overdue"])
+    err = capsys.readouterr().err.strip().splitlines()
+    assert rc == 128 + signal.SIGTERM and err[-1].endswith("the session was closed") and "stopped by signal 15" in err[-1], err
+    assert seen and "closed" not in seen[0][2]                           # nothing said before the stop was tried
+    assert all(h is not sentinels and h is not signal.SIG_DFL and h is not M._on_terminate for h in seen[0][:2])   # a second signal waits
+    assert _rows(p, "SELECT end_why FROM aloud_sessions") == [("closed",)]
+
+
+@pytest.mark.parametrize("signalled", [False, True])
+def test_a_stop_that_fails_is_said_alone_and_exits_non_zero(inproc, monkeypatch, capsys, sentinels, signalled):
+    p = inproc
+    if signalled:
+        _terminated_in_a_turn(monkeypatch)
+
+    def locked(conn, sid, why):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(S, "stop", locked)
+    rc = M.main(["assistant", "--db", str(p), "what's overdue"])
+    out = capsys.readouterr()
+    assert rc != 0 and (rc == 143 if signalled else rc == 1), rc
+    assert out.err.strip().splitlines() == ["assistant: the session could not be stopped: OperationalError"], out.err
+    assert "closed" not in out.err
+
+
+def test_a_signal_mid_turn_still_writes_its_runs_row(inproc, monkeypatch, capsys, sentinels):
+    """A model turn cut by SIGTERM: the command waits for the turn's thread to write its row (the API's kills write one), kind
+    aloud-turn, Claude, cost NULL (the budget counts the floor), then the session stops `closed`."""
+    import os
+    import signal
+    import threading
+    p = inproc
+    fake = FakeClaude([[{"delta": "Thinking"}, {"hang": True}]])
+    monkeypatch.setattr(M, "_ASSISTANT_KW", {"popen_": fake, "killpg_": fake.killpg})
+
+    def later():
+        if _wait_for(lambda: fake.lines, 30):
+            os.kill(os.getpid(), signal.SIGTERM)
+    threading.Thread(target=later, daemon=True).start()
+    rc = M.main(["assistant", "--db", str(p), "--sentences", "tell me something about the weather tomorrow"])
+    assert rc == 128 + signal.SIGTERM
+    assert _rows(p, "SELECT kind, claude, cost_usd, ok, error, session FROM runs") == [("aloud-turn", 1, None, 0, "killed: ended", "1")]
+    assert _rows(p, "SELECT end_why, walks_open FROM aloud_sessions") == [("closed", 0)]
+    assert fake.procs and all(x.returncode is not None for x in fake.procs)
+
+
+def test_a_signal_inside_a_write_rolls_it_back(inproc, monkeypatch, capsys, sentinels):
+    """F5: `_Terminated` raised from inside `session.open_turn` after its BEGIN: the write is rolled back (no `hearing` turn
+    left) and the session stops `closed`; without the rollback the stop's own BEGIN fails inside the open transaction."""
+    import signal
+    p = inproc
+    real = S.open_turn
+
+    def cut(conn, *a, **k):
+        real(conn, *a, **k)                                              # BEGIN, the row written, not committed
+        raise M._Terminated(signal.SIGTERM)
+    monkeypatch.setattr(S, "open_turn", cut)
+    rc = M.main(["assistant", "--db", str(p), "what's overdue"])
+    err = capsys.readouterr().err
+    assert rc == 143 and "the session was closed" in err and "could not be stopped" not in err, err
+    assert _rows(p, "SELECT COUNT(*) FROM aloud_turns") == [(0,)]
+    assert _rows(p, "SELECT end_why, walks_open, ended_at IS NOT NULL FROM aloud_sessions") == [("closed", 0, 1)]
+    c = connect(p)                                                       # nothing holds the write lock
+    begin_write(c)
+    c.commit()
+    c.close()

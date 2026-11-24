@@ -19,12 +19,14 @@ import pytest
 from aloud_fakes import FakeClaude  # noqa: F401 — test_assist_assistant's harness needs it importable
 from test_aloud_assistant import done, texts  # noqa: F401
 from test_aloud_turns import _reviews_day  # noqa: F401 — the autouse fixture by name
-from test_assist_assistant import AW, ASK, _view_step, adb, aw_of  # noqa: F401 — fixtures by name
+from stage4_helpers import mk
+from test_assist_api import _say, _start, client  # noqa: F401 — fixtures by name
+from test_assist_assistant import AW, ASK, _view_step, adb, aw_of, listed  # noqa: F401 — fixtures by name
 from test_assist_turn import D, NAMES, Sess, _days, db, world  # noqa: F401 — the autouse fixture and the world by name
 
 from factotum import batches, review_pass as P, spoken, tray, views
 from factotum.aloud import assist as A
-from factotum.db import begin_write, connect
+from factotum.db import begin_write, connect, init_db
 
 # Each hostile string carries one marker word per field it is staged in, first (`{f}` is replaced by the field's letter),
 # so a marker said can be traced to its field. None of the markers is a word the world or the templates hold.
@@ -274,3 +276,104 @@ def test_a_who_row_taken_back_or_replaced_is_said_as_waiting_on(aw_of, case):
         assert "That replaces what you had staged: its waiting on." in said, said
     else:
         assert "replaces" not in said and "Taken back" not in said, said
+
+
+# --- the four speaking paths the class test did not drive (stage 2B, Task 4) -----------------------------------------------
+# Each goes through a reader that passes `speech=True`; a mutant passing `speech=False` in that reader fails the test named.
+
+@pytest.mark.parametrize("origin, said_it", [("assistant", False), ("connector", False), ("skill", False), ("page", True), ("carry", True)])
+def test_the_line_after_the_models_focus_says_the_stored_name(aw_of, origin, said_it):
+    """`Assistant._focus_line` (`views.say_task`, assistant.py): the model brings a task into focus and the server says its line
+    at the turn's end; a name staged on it by another origin is not said, the owner's own (page, carry) is."""
+    text = HOSTILE[0].format(f="n")
+    w = aw_of([])
+    listed(w)
+    put(w.s.db, origin, {"2:edit-name": (2, {"name": text})})
+    w.fake.turns = [[{"tool": "assistant_focus", "input": {"refs": ["t:2"]}, "run": lambda: w.tool("assistant_focus", {"refs": ["t:2"]})},
+                     {"delta": "That one first."}, {"result": {}}]]
+    r, _ = w.say()
+    said = texts(r)
+    cur = w.s.cur()
+    assert cur["task_id"] == 2 and said[0] == "That one first."
+    line = [x for x, s in zip(said, r.sentences) if s.get("focus") == cur["token"]]
+    assert len(line) == 1, (said, r.sentences)                          # the server's line, tagged with the focus token
+    assert (marker(text, "name") in line[0]) is said_it, line
+    if not said_it:
+        assert line[0].startswith(NAMES[2]) or NAMES[2] in line[0], line
+    assert (marker(text, "name") in " ".join(said)) is said_it, said
+
+
+@pytest.mark.parametrize("origin, said_it", [("assistant", False), ("page", True)])
+def test_the_speak_routes_focus_and_page_say_the_stored_name(client, origin, said_it):
+    """`POST /api/aloud/speak` with `say: focus` (api.py `_focus_clips` → `views.say_task`) and `say: page` (`views.say_page` →
+    `_rows_now`): the clips' texts carry the staged name only when its origin is the owner's own hand."""
+    a = _start(client, mode="assist").json()
+    sid = a["session"]["id"]
+    out = _say(client, sid, 1, "none", text="what's overdue").json()
+    assert out["focus"]["task_id"] == 3
+    text = HOSTILE[1].format(f="n")
+    put(client.db, origin, {"3:edit-name": (3, {"name": text}), "1:edit-name": (1, {"name": HOSTILE[2].format(f="n")})})
+    foc = client.post("/api/aloud/speak", json={"session_id": sid, "say": "focus"})
+    pg = client.post("/api/aloud/speak", json={"session_id": sid, "say": "page", "start": 0})
+    assert foc.status_code == 200 and pg.status_code == 200, (foc.text, pg.text)
+    said_focus = " ".join(x["text"] for x in foc.json()["clips"])
+    said_page = " ".join(x["text"] for x in pg.json()["clips"])
+    assert said_focus and said_page
+    assert (marker(text, "name") in said_focus) is said_it, said_focus
+    assert (marker(text, "name") in said_page) is said_it and (marker(HOSTILE[2], "name") in said_page) is said_it, said_page
+    if not said_it:
+        assert NAMES[3] in said_focus and NAMES[3] in said_page and NAMES[1] in said_page
+
+
+def _cli_db(tmp_path):
+    """A database whose three open tasks are overdue whatever day it is run: the command line has no fixed day."""
+    p = tmp_path / "cli.db"
+    c = connect(p)
+    init_db(c)
+    for i, name in ((1, "Renew the parking permit"), (2, "Send the lab report"), (3, "Book the seminar room")):
+        mk(c, i, name=name, hard=1, due="2020-01-0%d" % i)
+    c.commit()
+    c.close()
+    return p
+
+
+@pytest.mark.parametrize("origin, said_it", [("assistant", False), ("connector", False), ("page", True)])
+def test_view_say_on_the_command_line_says_the_stored_name(tmp_path, origin, said_it):
+    """`python -m factotum view overdue --say` (views.run, which every voice reader asks for as spoken): the staged name of
+    another origin is not said, nor printed in the plain listing; the owner's own is."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    from conftest import FIXTURE
+    p = _cli_db(tmp_path)
+    text = HOSTILE[3].format(f="n")
+    put(p, origin, {"1:edit-name": (1, {"name": text}), "2:edit-who": (2, {"waiting_on": HOSTILE[0].format(f="w"), "counterpart": None})})
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "FACTOTUM_CONFIG": str(FIXTURE), "FACTOTUM_DB": str(p)}
+    root = Path(__file__).resolve().parent.parent
+    outs = {}
+    for flags in (["--say"], []):
+        r = subprocess.run([sys.executable, "-m", "factotum", "view", "overdue", *flags], cwd=str(root), env=env, capture_output=True,
+                           text=True, timeout=120)
+        assert r.returncode == 0, r.stderr
+        outs[" ".join(flags)] = r.stdout
+    assert (marker(text, "name") in outs["--say"]) is said_it, outs["--say"]
+    assert (marker(text, "name") in outs[""]) is said_it, outs[""]
+    wait = marker(HOSTILE[0], "waiting_on")
+    assert (wait in outs["--say"]) is said_it, outs["--say"]                    # nor "waits on <the staged person>"
+    assert said_it or "Renew the parking permit" in outs["--say"]               # the stored name is said instead
+
+
+def test_a_carry_row_is_the_owners_inside_a_turn(db, cfg):
+    """Origin `carry` (the owner's old local tray, carried once) is his own hand: its name is laid over and said by every
+    reader of a typed turn; the same text from `assistant` is not."""
+    text = HOSTILE[2].format(f="n")
+    for origin, said_it in (("carry", True), ("assistant", False)):
+        s = Sess(db, cfg)
+        put(db, origin, {"3:edit-name": (3, {"name": text})})
+        said = {w: " ".join(s.say(w).reply) for w in ("what's overdue", "read them again", "the first one", "where were we")}
+        assert all((marker(text, "name") in r) is said_it for r in said.values()), (origin, said)
+        c = connect(db)
+        begin_write(c)
+        c.execute("DELETE FROM tray")
+        c.commit()
+        c.close()

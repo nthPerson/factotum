@@ -192,6 +192,7 @@ def _links_check() -> int:
 
 
 ASSISTANT_CEILING_MAX = 1.00          # `assistant --ceiling`: the most a run may be allowed to spend at API prices
+ASSISTANT_END_WAIT_S = 10             # `assistant`: a killed model turn's thread is waited for this long to write its `runs` row
 ASSISTANT_REPLY_WAIT_S = 95           # `assistant --sentences`: one model reply is waited for at most this long (the page's claudeMs)
 _ASSISTANT_KW: dict = {}              # extra keyword arguments for the Assistant (a test's stand-in process); never set in use
 
@@ -249,7 +250,42 @@ def _capped_assistant(db: str, run_cfg: dict, ceiling: float):
     return Capped(db, lambda: run_cfg, lambda: None, lambda: str(C.value(run_cfg, "speech.voice")), **_ASSISTANT_KW)
 
 
+def _same_file(a, b) -> bool:
+    """`a` and `b` name one file by any path (a symlink, `..`, a hard link: `os.path.samefile`); a file that does not exist is
+    no file of the other's."""
+    import os
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _unreadable_or_older(path) -> str | None:
+    """One sentence for `assistant`'s refusal of this file, or None when it is a current database. Checked on a READ-ONLY
+    connection (`mode=ro`) BEFORE `db.connect`, which would switch an older DELETE-journal file to WAL: a refused file is
+    left byte for byte as it was."""
+    import sqlite3
+    from urllib.parse import quote
+    ro = None
+    try:
+        ro = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
+        why = _not_migrated(ro)
+    except sqlite3.Error as e:
+        return f"{path} cannot be read as a database ({type(e).__name__})"
+    finally:
+        if ro is not None:
+            ro.close()
+    return f"this database is older than this code ({why}); run it on a copy made after a start of this release" if why else None
+
+
 def _assistant_cmd(a) -> int:
+    """The command's exit code, 1 when the run was fine but its session could not be stopped (`_assistant_run` says so)."""
+    box: dict = {}
+    rc = _assistant_run(a, box)
+    return 1 if rc == 0 and box.get("stop_failed") else rc
+
+
+def _assistant_run(a, box: dict) -> int:
     """`python -m factotum assistant WORDS …`: one voice session in Assist mode driven from a terminal (design §5.7, the
     owner's D7), each WORDS a typed turn through `session.open_turn` and `aloud.core.turn`, exactly as the say route takes
     one; prints each sentence said, one a line (`--json`: one object a turn). It never migrates (the file is opened without
@@ -274,19 +310,19 @@ def _assistant_cmd(a) -> int:
     if not path.is_file():
         print(f"assistant: no database at {path}; it never makes one", file=sys.stderr)
         return 2
+    refused = _unreadable_or_older(path)       # before any `connect`: a refused file is not switched to WAL
+    if refused:
+        print(f"assistant: {refused}", file=sys.stderr)
+        return 2
     conn = connect(path)                       # read and write, but never init_db: no migration
-    sid, asst = None, None
+    sid, asst, term = None, None, None
     old_handlers = {g: signal.signal(g, _on_terminate) for g in (signal.SIGTERM, signal.SIGHUP)}   # every exit runs `finally`
     try:
-        why = _not_migrated(conn)
-        if why:
-            print(f"assistant: this database is older than this code ({why}); run it on a copy made after a start of this release", file=sys.stderr)
-            return 2
         ecfg = C.effective(cfg, get_settings(conn))
         if C.value(ecfg, "assistant.enabled") is not True:
             print("assistant: the assistant is off (assistant.enabled); switch it on in Settings first", file=sys.stderr)
             return 2
-        same = bool(a.db) and Path(a.db).resolve() == Path(C.db_path()).resolve()      # --db naming the configured file is no --db
+        same = bool(a.db) and _same_file(a.db, C.db_path())      # --db naming the configured file (a hard link too) is no --db
         if (not a.db or same) and session.live(conn) is not None:
             print("assistant: a voice session is live on this database and this would take it over; run it with --db on a copy", file=sys.stderr)
             return 2
@@ -366,27 +402,41 @@ def _assistant_cmd(a) -> int:
     except KeyboardInterrupt:
         return 130
     except _Terminated as t:
-        print(f"assistant: stopped by signal {t.signum}; the session was closed", file=sys.stderr)
+        term = t                               # said after the stop, only if it happened
         return 128 + t.signum
     finally:
-        for g, h in old_handlers.items():
-            signal.signal(g, h)
-        if asst is not None:                   # a turn running: its process group killed (KeptOpen.kill); idle: stdin closed, then the group
-            asst.end("closed", final=True)
-        if sid is not None:
-            try:
-                from .aloud import session as S
-                from .db import begin_write as bw
-                if conn.in_transaction:        # a write a signal cut short: never committed with the stop
-                    conn.rollback()
-                bw(conn)
-                S.stop(conn, sid, "closed")
-                conn.commit()
-            except Exception as e:             # noqa: BLE001: said, never hidden
+        for g in old_handlers:                 # a second signal while this cleans up must not end it before the stop is tried
+            signal.signal(g, signal.SIG_IGN)
+        try:
+            if conn.in_transaction:            # a write a signal cut short: never committed with the stop
                 with __import__("contextlib").suppress(Exception):
                     conn.rollback()
-                print(f"assistant: the session could not be stopped: {type(e).__name__}", file=sys.stderr)
-        conn.close()
+            if asst is not None:               # a turn running: its process group killed (KeptOpen.kill); idle: stdin closed, then the group
+                turn = getattr(asst, "_running", None)
+                th = getattr(turn, "thread", None)
+                asst.end("terminated" if term is not None else "closed", final=True)
+                if th is not None and th is not __import__("threading").current_thread():
+                    th.join(ASSISTANT_END_WAIT_S)      # the killed turn's thread writes its `runs` row; the process would exit first
+            stopped = sid is None
+            if sid is not None:
+                try:
+                    from .aloud import session as S
+                    from .db import begin_write as bw
+                    bw(conn)
+                    S.stop(conn, sid, "closed")
+                    conn.commit()
+                    stopped = True
+                except Exception as e:         # noqa: BLE001: said, never hidden
+                    with __import__("contextlib").suppress(Exception):
+                        conn.rollback()
+                    box["stop_failed"] = True
+                    print(f"assistant: the session could not be stopped: {type(e).__name__}", file=sys.stderr)
+            if term is not None and stopped:
+                print(f"assistant: stopped by signal {term.signum}; the session was closed", file=sys.stderr)
+            conn.close()
+        finally:
+            for g, h in old_handlers.items():
+                signal.signal(g, h)
 
 
 def _effective(keys: list[str], as_before: bool) -> int:

@@ -955,3 +955,39 @@ def test_a_session_with_no_hash_is_held_by_no_page(client):
         assert r.status_code == 409 and r.json()["why"] == "not_holder", t
     f = client.post("/api/assistant/focus", json={"session_id": sid, "task_id": 6, "by": "open", "page_token": "anything"}).json()
     assert f["remote"] is True
+
+
+# --- survivors F15 and F16 of stage 2A's reviews (stage 2B, Task 4) ----------------------------------------------------------
+
+def test_the_walk_marks_task_names_as_others_text(client):
+    """F15: `GET /api/assistant/walk` carries `from_others: ["names"]` when a list's rows are drawn (a task's name may be a
+    stranger's mail subject) and `[]` when none are."""
+    a = _start(client, mode="assist").json()
+    sid = a["session"]["id"]
+    assert client.get("/api/assistant/walk").json()["from_others"] == []            # no walk yet: no rows
+    out = _say(client, sid, 1, "none", text="what's overdue").json()
+    wk = client.get("/api/assistant/walk").json()
+    assert wk["working"]["rows"] and wk["from_others"] == ["names"], wk
+    client.post("/api/aloud/stop", json={"session_id": sid, "why": "stopped"})
+    b = _start(client, mode="assist", task_id=6).json()                              # a walk of one task: no list rows
+    wk = client.get("/api/assistant/walk").json()
+    assert wk["kind"] == "one" and not (wk["working"] or {}).get("rows") and not (wk["pending"] or {}).get("rows") and wk["from_others"] == []
+    assert out["walk"]["kind"] == "list" and b["session"]["id"] != sid
+
+
+def test_the_said_record_keeps_at_most_max_items_keys_a_token(client):
+    """F16: one token's noted keys are cut at `walk.MAX_ITEMS` (500): a heard report for a key past the cap is not marked
+    (answered `moved`, nothing read), one inside it is."""
+    a = _start(client, mode="assist").json()
+    sid, tok = a["session"]["id"], a["page_token"]
+    page = _say(client, sid, 1, "none", text="what's overdue").json()["reply"][0]["list"]
+    real = page["keys_said"]
+    assert real and walk.MAX_ITEMS == 500
+    note = client.app.state.aloud_note_said
+    note(sid, page["token"], keys=real + [f"x:{i}" for i in range(700)])
+    kept = client.app.state.aloud_said["tokens"][page["token"]]["keys"]
+    assert len(kept) <= walk.MAX_ITEMS and "x:600" not in kept and "x:0" in kept, len(kept)
+    r = client.post("/api/assistant/heard", json={"session_id": sid, "page_token": tok, "token": page["token"], "keys": ["x:600"]}).json()
+    assert r == {"heard": False, "focus": False, "keys": [], "why": "moved"}
+    r = client.post("/api/assistant/heard", json={"session_id": sid, "page_token": tok, "token": page["token"], "keys": real[:1]}).json()
+    assert r["heard"] is True and r["keys"] == real[:1]
