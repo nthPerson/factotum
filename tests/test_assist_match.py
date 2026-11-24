@@ -271,6 +271,61 @@ def test_a_note_keeps_the_words_as_said(projects, said, want):
     assert r.rest == M.normalise(want) or r.rest == M.normalise(want + " x")[:-2], r
 
 
+@pytest.mark.parametrize("said,want", [
+    ("note that the meeting moved to the 21st", "the meeting moved to the 21st"),
+    ("note that the meeting moved to the 22nd", "the meeting moved to the 22nd"),
+    ("note that it moved to the 23rd floor", "it moved to the 23rd floor"),
+    ("note that the 29th is out", "the 29th is out"),
+    ("note that the 31st", "the 31st"),
+    ("note that it's the 21st, not the 22nd.", "it's the 21st, not the 22nd."),
+    ("note 21st is the deadline", "21st is the deadline"),
+    ("note that 1st-floor room is shut", "1st-floor room is shut"),
+    ("note that 1,000 people came", "1,000 people came"),
+    ("note that it costs 3.50", "it costs 3.50"),
+    ("note that 10:00: start", "10:00: start"),
+    ("note that 5 o'clock is late", "5 o'clock is late"),
+    ("note that R & D is done", "R & D is done"),
+    ("note that 50% is done", "50% is done"),
+    ("note that % is odd", "% is odd"),
+    ("note that \U0001F389 we won", "\U0001F389 we won"),
+    ("note that ... the room moved", "... the room moved"),
+    ("note that U.S. rules apply", "U.S. rules apply"),
+    ("note that #3 is next", "#3 is next"),
+    ("note that C++ code", "C++ code"),
+])
+def test_a_note_keeps_tokens_that_normalise_to_no_word_or_to_several(projects, said, want):
+    """A raw token may normalise to no word ("&", "%", "...", an emoji), one, or several ("21st" is "twenty first"): the
+    words are lined up word by word, and the text is taken from the first raw token after the lead, so none is lost."""
+    r = mi(said, assist(projects))
+    assert r.what == "note" and r.said == want, (said, r)
+
+
+TRICKY = ["21st", "22nd", "3rd", "31st", "1,000", "3.50", "3:30", "9", "a.m.", "p.m.", "long-term", "o'clock", "&", "%", "50%",
+          "\U0001F389", "...", "U.S.", "e.g.", "#3", "@sam", "C++", "Dr.", "O'Neil", "José’s", "café", "Room", "4B", "then",
+          "please", "thanks", "the", "venue", "moved", "1st-floor", "x/y", "(maybe)", "“quoted”", "it's", "—"]
+
+
+def test_a_notes_words_are_kept_whatever_its_tokens(projects):
+    """Two thousand notes of tokens that normalise to no word, one or several, behind four leads: `said` is the text after
+    the lead every time, never None."""
+    rnd = random.Random(14)
+    st = assist(projects)
+    leads = ["note that", "Note,", "Actually, note that", "Um, note", "note:", "note  that\t"]
+    firsts = [w for w in TRICKY if w not in ("&", "%", "...", "\U0001F389", "—", "the", "please", "then", "thanks")]
+    for _ in range(2000):
+        body = " ".join([rnd.choice(firsts)] + [rnd.choice(TRICKY) for _ in range(rnd.randint(0, 6))])
+        r = mi(f"{rnd.choice(leads)} {body}", st)
+        assert r is not None and r.what == "note" and r.said == body.strip(), (body, r)
+
+
+@pytest.mark.parametrize("said,want", [("note: call the venue", "call the venue"), ("Note that: call the venue.", "call the venue."),
+                                       ("note : call the venue", "call the venue"), ("note:  Room 4B, then", "Room 4B, then")])
+def test_a_typed_colon_after_the_lead_is_a_note(projects, said, want):
+    r = mi(said, assist(projects))
+    assert (r.what, r.rest, r.said) == ("note", M.normalise(want), want), (said, r)
+    assert mi("note:", assist(projects)) is None and mi("we meet at 3:30", assist(projects)) is None
+
+
 def test_a_long_note_is_kept_whole(projects):
     body = ("The quarterly report needs the new figures. " * 8)[:300]
     r = mi("note that " + body, assist(projects))
@@ -330,6 +385,8 @@ def test_actually_is_taken_off_for_the_assistant_only(projects):
     assert m("Actually, keep it.", task_opts()) is None
     assert mi("Actually, keep it.", review(task_opts())) is None                               # a Review-only session: today's
     assert mi("Actually, keep it.", review(task_opts(), assist_ok=True)) == m("keep it", task_opts())
+    assert mi("actually\tkeep it", review(task_opts(), assist_ok=True)) == m("keep it", task_opts())
+    assert mi("actually\tkeep it", review(task_opts())) is None and m("actually\tkeep it", task_opts()) is None   # Review-only: as today
     assert mi("Actually, keep it.", assist(projects)) == M.Ask("change", "keep", words="keep it")
     assert mi("actually um what's pinned", assist(projects)).view == "top"
     assert mi("actually", assist(projects)) is None

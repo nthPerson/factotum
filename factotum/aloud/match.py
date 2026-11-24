@@ -407,8 +407,11 @@ class Ask:
     "pick"; `rest` a note's words (normalised: what the row matched); `words` the utterance as matched (normalised, its leads
     off); `loose` when one EAR_LEAD word had to be taken off the front for the match; `said` (a note only, else None) the
     text after the note's lead exactly as given to `match_in` (capitals, apostrophes, digits, punctuation, the trailing
-    words `normalise` drops, a final full stop: all kept; only outer whitespace trimmed), the words written into the task
-    (Ruling 14); None when the lead's end cannot be found in the text as given."""
+    words `normalise` drops, a final full stop: all kept; only outer whitespace trimmed, and a typed colon after the lead),
+    the words written into the task (Ruling 14). `said` is None on a note only when its words cannot be lined up with the
+    raw tokens or the lead ends inside a raw token (`_said_after`); no text tried does either (ordinals, numbers with
+    commas or points, times, a.m., hyphens, apostrophes, symbols, emoji, punctuation alone, accents). The caller then asks
+    again and never writes `rest`, which is only what matched."""
     kind: str
     what: str
     nth: int | None = None
@@ -749,32 +752,50 @@ def _spaced(text):
     return _WS.sub(" ", text) if isinstance(text, str) else text
 
 
-def _token_word(tok: str) -> str:
-    """One raw token as `normalise` writes it (its character-level steps; a token holds no space or dash, so it gives one
-    word or none)."""
+_COLON_END = re.compile(r":(?= |$)")
+
+
+def _stage2(text) -> str:
+    """The utterance as the stage-2 rows read it: `normalise` on the text with every whitespace a space (`_spaced`), and a
+    colon that ends a word taken off ("note: call the venue" is "note call the venue"; "3:30" keeps its colon)."""
+    t = _COLON_END.sub("", normalise(_spaced(text)))
+    return re.sub(r" +", " ", t).strip()
+
+
+def _token_words(tok: str) -> list[str]:
+    """One raw token as `normalise` and `_stage2` write it (their character-level steps): no word ("&", "...", an emoji),
+    one, or several ("21st" is "twenty first")."""
     t = tok.lower().replace("a.m.", "am").replace("p.m.", "pm")
     t = re.sub("[‘’‛ʼ]", "'", t)
     t = re.sub(r"\b([1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)\b", lambda m: dates.ordinal_words(int(m.group(1))), t)
-    return _clean(t)
+    return [w for w in _COLON_END.sub("", _clean(t)).split(" ") if w]
 
 
 def _said_after(text: str, t: str, rest: str) -> str | None:
-    """The raw text from the first word of `rest`: `t` (the normalised utterance as matched, its leads off) ends in `rest`;
-    the raw text is walked token by token (whitespace and dashes split it, as `normalise` does), each token normalised on
-    its own, so the lead's end is found among the raw words, never by an offset into the normalised string. None when the
-    words cannot be lined up."""
+    """The raw text after the note's lead: `t` (the utterance as matched, its leads off) ends in `rest`. The raw text is
+    walked token by token (whitespace and dashes part tokens, as `normalise` parts words), each token normalised on its own
+    into its words (none, one or several), and those words lined up with `t`, so the lead's end is found among the raw
+    tokens, never by an offset into the normalised string. The text is taken from the first raw token after the lead's
+    last token, so a token that gives no word ("& co", "... the room", an emoji) stays in the note. None when the words
+    cannot be lined up, or the lead ends inside a raw token."""
     if not isinstance(text, str):
         return None
-    toks = [(m.start(), _token_word(m.group())) for m in _DASH_SPLIT.finditer(_spaced(text)[:MAX_CHARS])]
-    toks = [(i, w) for i, w in toks if w]
-    words = [w for _, w in toks]
+    raw = list(_DASH_SPLIT.finditer(_spaced(text)[:MAX_CHARS]))
+    parts = [(j, n == 0, w) for j, m in enumerate(raw) for n, w in enumerate(_token_words(m.group()))]
+    words = [w for _, _, w in parts]
     tw, rw = t.split(" "), rest.split(" ")
     k = len(tw) - len(rw)
-    if k < 0 or tw[k:] != rw:
+    if k < 1 or tw[k:] != rw:
         return None
     for i in range(len(words) - len(tw) + 1):
         if words[i:i + len(tw)] == tw:
-            out = text[toks[i + k][0]:].strip()
+            j, first, _ = parts[i + k]
+            if not first or parts[i + k - 1][0] == j:
+                return None                               # the lead ends inside a raw token
+            nxt = parts[i + k - 1][0] + 1
+            if nxt >= len(raw):
+                return None
+            out = re.sub(r"^:+\s*", "", text[raw[nxt].start():].strip())      # "note : call …": a typed colon alone
             return out or None
     return None
 
@@ -815,7 +836,7 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
         r = match(text, options=rv.get("options"), state=rv.get("state") or "none", question=question, today=today, now=now)
         if r is not None or not st.assist_ok:
             return r
-        t = normalise(_spaced(text))
+        t = _stage2(text)
         if not t:
             return None
         bare = _assist_lead_off(t)
@@ -825,7 +846,7 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
                 return r
             t = bare
         return _assist(t, st, today, now, review=True)
-    t = normalise(_spaced(text))
+    t = _stage2(text)
     if not t:
         return None
     bare = _assist_lead_off(t)
