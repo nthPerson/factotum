@@ -177,6 +177,7 @@ def test_review_mode_with_assist_ok_takes_session_mode_and_view_asks_only(projec
     assert mi("what's overdue", st) == M.Ask("view", "view", view="overdue", shape="list", words="whats overdue")
     assert mi("where were we", st).what == "where" and mi("what have I staged", st).what == "staged"
     assert mi("go through the DiCE Lab ones", st).project == "DiCE Lab"
+    assert mi("for DiCE Lab", st) is None                 # Ruling 15: left to the item in Review mode
     for w in ("the second one", "what's next", "that one", "pin that", "move it to friday", "note that the venue changed"):
         assert mi(w, st) is None, w                       # Review's item is answered by Review's table; no list in Review mode
     card = review(OPTION_SETS["card"], assist_ok=True, projects=projects)
@@ -280,15 +281,32 @@ def test_a_long_note_is_kept_whole(projects):
             assert not isinstance(got, M.Ask) or got.said is None, w
 
 
-def test_for_a_project_is_a_view_of_its_own(projects):
-    """Design §5.8: "for <project>" is a pick of the project view (the short form of ask 3, "for the DiCE Lab"), not a
-    narrowing of the list just heard: it is taken with or without a working list, in Assist mode and in Review mode with
-    assist_ok alike; a Review-only session leaves it to the model, as today."""
+def test_for_a_project_is_a_pick_in_assist_mode_and_left_to_the_item_in_review():
+    """Design §5.8: "for <project>" is a pick of the project view (the short form of ask 3, "for the DiCE Lab"), with or
+    without a working list, in Assist mode. In Review mode (Ruling 15) a bare "for <project>" or "for <alias>" is NOT taken:
+    at a Review item it most plausibly says where the item goes, so it goes on as today; "<project> tasks" and "go through
+    the <project> ones" are still taken there. A Review-only session takes nothing new."""
+    cfg = C.load(Path(__file__).parent / "fixtures" / "factotum.fixture.yaml")
+    for p in cfg["taxonomy"]["projects"]:
+        if p["name"] == "DiCE Lab":
+            p["heard_as"] = ["dice"]
+    pj = ST.projects_of(cfg)
     want = M.Ask("view", "view", view="project", shape="pick", project="DiCE Lab", words="for the dice lab")
-    for st in (assist(projects), assist(projects, lst=None), assist(projects, focus=None, lst=None),
-               review(task_opts(), assist_ok=True, projects=projects), review(None, "none", assist_ok=True, projects=projects)):
+    for st in (assist(pj), assist(pj, lst=None), assist(pj, focus=None, lst=None)):
         assert mi("for the DiCE Lab", st) == want
-    assert mi("for the DiCE Lab", review(task_opts(), projects=projects)) is None
+        assert mi("for dice", st) == M.Ask("view", "view", view="project", shape="pick", project="DiCE Lab", words="for dice")
+    for opts, state in ((task_opts(), "item"), (OPTION_SETS["card"], "item"), (None, "none"), (None, "checkpoint")):
+        rv = review(opts, state, assist_ok=True, projects=pj)
+        for w in ("for the DiCE Lab", "for DiCE Lab", "for dice", "and for dice", "actually for dice"):
+            assert mi(w, rv) is None, (state, w)
+        assert mi("DiCE Lab tasks", rv) == M.Ask("view", "view", view="project", shape="list", project="DiCE Lab", words="dice lab tasks")
+        assert mi("dice tasks", rv).project == "DiCE Lab"
+        assert mi("go through the dice ones", rv).shape == "list"
+        assert mi("what's overdue", rv).view == "overdue" and mi("what's due this week", rv).window == "this week"
+        assert mi("where were we", rv).kind == "session" and mi("back to review", rv).kind == "mode"
+        ro = review(opts, state, assist_ok=False, projects=pj)
+        for w in ("for the DiCE Lab", "for dice", "DiCE Lab tasks"):
+            assert mi(w, ro) is None, w
 
 
 def test_small_edges(projects):

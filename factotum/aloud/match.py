@@ -610,8 +610,14 @@ def _session_ask(t: str) -> Ask | None:
     return None
 
 
-def _view_ask(t: str, st, today: date, now: datetime) -> Ask | None:
+# In Review mode a bare "for <project>" is not a view (Ruling 15): at a Review item it most plausibly says where the item goes.
+_NOT_IN_REVIEW = frozenset({"for <project>"})
+
+
+def _view_ask(t: str, st, today: date, now: datetime, *, review: bool = False) -> Ask | None:
     for pattern, (view, shape) in _ordered(VIEW_ASKS):
+        if review and pattern in _NOT_IN_REVIEW:
+            continue
         got = _fit(pattern, t, st, today, now)
         if got is not None:
             return Ask("view", "view", view=view, shape=shape, words=t, **got)
@@ -693,7 +699,7 @@ def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask
         r = _ref_ask(t, st, today, now) or _change_ask(t, st, today, now)
         if r is not None:
             return r
-    return _view_ask(t, st, today, now)
+    return _view_ask(t, st, today, now, review=review)
 
 
 def _loose_assist_ok(r: Ask) -> bool:
@@ -784,7 +790,11 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     (Planner's call 2). With `assist_ok` True and nothing taken: the same table again with "actually" taken off the front,
     then the stage-2 session asks, mode asks and views (Planner's call 13: today's table first). References and changes are
     never tried in Review mode (Ruling 13, "Review mode exactly as today"): in Review the item in front is the focus and its
-    changes are Review's own answers, so "pin that" or "the second one" at a Review item stays what it is today.
+    changes are Review's own answers, so "pin that" or "the second one" at a Review item stays what it is today. For the
+    same reason a bare "for <project>" is not taken in Review mode (Ruling 15): said at an item it reads both as a view
+    and as where the item goes, and most plausibly means the second, so it goes on as today (to Claude, the item in
+    front); the unambiguous view asks ("<project> tasks", "go through the <project> ones", "what's overdue", the windows)
+    and the session and mode asks are taken. In Assist mode "for <project>" is the design's pick (§5.8).
 
     Assist mode (`mode` "assist" and `assist_ok`): "actually" off the front (Planner's call 11), then the open question (a
     yes / no question takes a yes or a no word, soft ones too: the plain-yes rule for a spoken yes is the caller's, as today;
