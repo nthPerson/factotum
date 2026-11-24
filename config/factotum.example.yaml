@@ -265,6 +265,24 @@ review:                         # spoken Review (design §6.12). Settings → Re
 assistant:                      # the assistant (stage 2): the voice on every task tab, beside Review aloud
   enabled: true                 # Settings (its control comes with the page that draws it). On = a page may start a session in Assist mode (needs Review aloud ready); off = Review aloud alone, as before. Free by itself: its model turns spend under review.aloud.sentences and that session's budget
   cards: { keep_days: 90 }      # file only. Days a decided card (a task the assistant composed, accepted or discarded) is kept before the nightly job deletes it; a waiting card is discarded as expired after 30 days
+  web:                          # stage 4. Web lookups: the owner's question, said and shown first, goes to one reader run (WebSearch only, or with WebFetch); OFF when absent
+    enabled: false              # Settings (its control comes with the page that draws it). On = "look up …" in Assist mode can send the question (≈ 1 to 4 cents a lookup, at most claude.budgets_usd.lookup)
+    fetch: false                # Settings. On = the reader may also read whole pages (WebFetch); off = search results only
+  lookups: { hourly_cap: 20, daily_usd: 2.00 }   # file only. At most this many lookups an hour and this many dollars a day (at API prices)
+  allowed: {}                   # Settings → Sources: which declared sources and read tools are on, and each cap, as { <id>: { enabled: true, tools: [search], cap: 8000 } }
+                                # (cap 1000 to 20000 characters a result). It can only name a source declared below and tools in its read_tools; nothing is on until ticked
+  sources:                      # file only. Your own read-only sources the assistant may read directly (docs/SETUP.md); add one, put its token in .env, restart,
+                                # run `python -m factotum source-check <id>` (it fetches the tool list and refuses any tool whose annotations say it writes), then tick it in Settings
+    context:                    # the source's id: its tools reach the assistant as src_<id>_<tool>
+      label: "Claude Context"   # what the strip and the voice call it
+      kind: mcp_http            # mcp_http (built); skill is refused
+      url: "https://YOUR-CONTEXT-SERVER.example/mcp"   # https, or http only to this machine (127.0.0.1, localhost, ::1); never another address
+      auth: bearer              # bearer (a read-only token issued for Factotum alone) or none; oauth (a sign-in step) is refused
+      token_env: CONTEXT_SOURCE_TOKEN   # the NAME of the token's variable in .env, never the token itself
+      trust: own                # own: your own server, called directly; third_party is refused
+      read_tools: [search, read_session, read_message, project_brief, recent_activity]   # the only tools that may ever be offered
+      timeout_s: 20             # seconds for one request (1 to 60)
+      check_tool: ""            # the tool source-check calls once with no arguments; empty = the first read tool that needs none
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
@@ -281,15 +299,16 @@ speech:                         # Review aloud's speech environment: a separate 
 
 claude:                         # headless `claude -p` runs (§2 for the CLI; `factotum claude-check` tests the login)
   binary: claude                # absolute path (`which claude`): the service has systemd's minimal PATH
-  models: { sync_file: sonnet, today_summary: sonnet, mail_triage: sonnet, planner_morning: sonnet, chat_turn: sonnet, check: haiku, filing: sonnet, aloud_turn: sonnet }   # the model per run kind
-  budgets_usd: { sync_file: 1.00, today_summary: 0.30, mail_triage: 0.40, planner_morning: 0.75, chat_turn: 0.60, check: 0.05, filing: 0.10, ripple: 0.30, aloud_turn: 1.00 }   # the most one run may spend; chat_turn: Settings → Claude; aloud_turn: one Review aloud session's sentences, all its turns together
+  models: { sync_file: sonnet, today_summary: sonnet, mail_triage: sonnet, planner_morning: sonnet, chat_turn: sonnet, check: haiku, filing: sonnet, aloud_turn: sonnet, lookup: sonnet }   # the model per run kind
+  budgets_usd: { sync_file: 1.00, today_summary: 0.30, mail_triage: 0.40, planner_morning: 0.75, chat_turn: 0.60, check: 0.05, filing: 0.10, ripple: 0.30, aloud_turn: 1.00, lookup: 0.15 }   # the most one run may spend; chat_turn and lookup: Settings → Claude; aloud_turn: one Review aloud session's sentences, all its turns together
   planner: { enabled: false }   # Settings → Claude. On = one Claude run before the brief (≈ $0.10, at most budgets_usd.planner_morning): the verdict, why-now lines and proposals; off = the plain brief
   summary: { auto: false, auto_minutes: 10 }   # Settings → Claude. auto on = the Today tab's summary is rewritten by one light run (≈ $0.18) when it goes stale,
                                 # at most every auto_minutes; off = a badge and the Refresh button only
   filing: { enabled: true }     # stage 7, Settings → Claude. On = a task you add with only a name gets one small run (no tools, ≈ $0.04, at most budgets_usd.filing) that suggests its project, effort, a likely link and a likely twin as chips; ON when absent: `enabled: false` here or untick it in Settings to keep it off
   ripple: { enabled: true, model: sonnet, delay_seconds: 60, hourly_cap: 10 }   # Settings → Claude. On = when a linked task is closed or changes, one light run (no tools, ≈ $0.03) brings the tasks linked to it up to date: it rewrites their text (History, one Undo) and suggests the rest on Review; delay_seconds of quiet first, at most hourly_cap runs an hour; ON when absent: `enabled: false` here or untick it in Settings to keep it off
   aloud: { model: sonnet }      # Settings → Claude. The model of the one process Review aloud keeps open for a session's sentences (review.aloud.sentences)
-  timeouts_s: { sync_file: 600, today_summary: 180, mail_triage: 240, planner_morning: 480, chat_turn: 240, filing: 120, ripple: 180, aloud_turn: 60 }   # seconds before a run is stopped; aloud_turn: per sentence, the process is kept for the session
+  lookup: { model: sonnet }     # Settings → Claude. The model of a web lookup's reader run (assistant.web.enabled)
+  timeouts_s: { sync_file: 600, today_summary: 180, mail_triage: 240, planner_morning: 480, chat_turn: 240, filing: 120, ripple: 180, aloud_turn: 60, lookup: 90 }   # seconds before a run is stopped; aloud_turn: per sentence, the process is kept for the session
   # max_turns: { sync_file: 40 }   # turns a run kind may take; 40 for every kind not named
 
 server:

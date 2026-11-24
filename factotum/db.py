@@ -238,6 +238,36 @@ CREATE TABLE IF NOT EXISTS cards (                 -- the holding place (the ass
   rev INTEGER NOT NULL DEFAULT 1                   -- compare-and-set for accept, discard and their undo
 );
 CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state, kind);
+CREATE TABLE IF NOT EXISTS lookups (               -- a web lookup the owner asked for (the assistant, stage 4; outside.py): the question, on whose say, the reader's run
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id INTEGER, turn_seq INTEGER,            -- the voice session and turn that asked
+  asked_at TEXT NOT NULL,
+  question TEXT NOT NULL,                          -- at most 200 characters
+  qnorm TEXT NOT NULL,                             -- the question normalised, for reuse within 30 minutes
+  task_id INTEGER,                                 -- the task in focus when it was about the focus
+  own_words INTEGER NOT NULL,                      -- 1: every word was the owner's own from that turn
+  state TEXT NOT NULL,                             -- asking | queued | running | done | failed | declined | lapsed | lost
+  confirmed_by TEXT, confirmed_at TEXT,            -- own_words | said | tap
+  fetch INTEGER NOT NULL,                          -- 1: whole pages (WebFetch) allowed
+  run_id INTEGER, searches INTEGER, fetches INTEGER, cost_usd REAL,
+  started_at TEXT, ended_at TEXT,
+  error TEXT,                                      -- a fixed reason key (outside.ERRORS)
+  card_id INTEGER, card_token_hash TEXT            -- the finding card; the hash of the row's own token for a question edited on the card
+);
+CREATE INDEX IF NOT EXISTS idx_lookups_state ON lookups(state);
+CREATE INDEX IF NOT EXISTS idx_lookups_session ON lookups(session_id);
+CREATE TABLE IF NOT EXISTS egress (                -- what left the machine, written BEFORE it is sent (the assistant, stage 4; egress.py); never a secret
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  kind TEXT NOT NULL,                              -- lookup | source_call | handoff (stage 5)
+  dest TEXT NOT NULL,                              -- "web search", "web search and pages", or a source's label and host
+  what TEXT NOT NULL,                              -- at most 300 characters: the question, or a call's arguments as JSON
+  confirmed_by TEXT NOT NULL,                      -- own_words | said | tap | own_source | page_tap
+  session_id INTEGER,
+  ref TEXT,                                        -- l:<lookup id> or the tool's name
+  ok INTEGER                                       -- NULL until known, then 1 or 0
+);
+CREATE INDEX IF NOT EXISTS idx_egress_at ON egress(at);
 """
 
 TASK_FIELDS = [

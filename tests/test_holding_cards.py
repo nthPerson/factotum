@@ -495,9 +495,11 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
     c = sqlite3.connect(path)
     try:
         after_master = _master(c)
-        assert set(after_master) - set(before_master) == {("table", "cards"), ("index", "idx_cards_state")}
+        assert set(after_master) - set(before_master) == {("table", "cards"), ("index", "idx_cards_state"),
+                                                         ("table", "lookups"), ("index", "idx_lookups_state"), ("index", "idx_lookups_session"),
+                                                         ("table", "egress"), ("index", "idx_egress_at")}    # stage 4 adds two tables beside
         assert {k: v for k, v in after_master.items() if k in before_master} == before_master    # every other table and index untouched
-        assert {t: v for t, v in _dump(c).items() if t != "cards"} == before                     # and every row
+        assert {t: v for t, v in _dump(c).items() if t not in ("cards", "lookups", "egress")} == before   # and every row
         assert [r[1] for r in c.execute("PRAGMA table_info(cards)")] == CARD_COLS
         assert DB.schema_version(c) == 3
     finally:
@@ -528,6 +530,6 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
     assert _old(old_tree, path, "make") == "ok"
     c = sqlite3.connect(path)
     try:
-        assert _not_migrated(c) == "it has no cards"
+        assert _not_migrated(c) == "it has no cards, lookups, egress"           # stage 4's two tables after it
     finally:
         c.close()

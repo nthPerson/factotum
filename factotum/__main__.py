@@ -19,6 +19,8 @@
     python -m factotum chat-check       # the MCP server over a pipe, then one tiny Claude run that calls a tool through it
     python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real Claude run); --dry-run writes nothing
     python -m factotum speech-check     # Review aloud's speech worker: starts it, reads one sentence, prints the timings
+    python -m factotum source-check ID [--db PATH]   # one of your own sources (assistant.sources.<id>): its tools found, missing or
+                                        # refused, stored for the session; one call recorded in egress; never the result or the token
     python -m factotum assistant WORDS [WORDS ...] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--json]   # one voice
                                         # session in Assist mode from a terminal, each WORDS a typed turn; never migrates; free unless --sentences
 """
@@ -59,7 +61,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:5])}" if missing else None
+    return f"it has no {', '.join(missing[:7])}" if missing else None
 
 
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
@@ -470,6 +472,42 @@ def _effective(keys: list[str], as_before: bool) -> int:
     return 0
 
 
+def _source_check(a) -> int:
+    """`source-check ID`: `sources.check` and one line per declared read tool. Runs `init_db` (a database it stores the listing in
+    is migrated, as `mail-check`'s is). Exit 0 when the check call answered, 1 otherwise, 2 for an undeclared or refused source.
+    Prints neither the call's result nor the token."""
+    from pathlib import Path
+    from . import sources
+    cfg = C.load()
+    conn = connect(Path(a.db) if a.db else C.db_path())
+    try:
+        init_db(conn)
+        ecfg = C.effective(cfg, get_settings(conn))
+        r = sources.check(conn, ecfg, a.id)
+    finally:
+        conn.close()
+    if r.get("problem"):
+        print(f"source-check {a.id}: {sources.WORDS[r['problem']]}")
+        return 2
+    head = f"{r['label']} at {r['host']}"
+    if r.get("listing") != "ok":
+        print(f"{head}: {sources.WORDS['down'].format(label=r['label'])} (listing: {r.get('listing')})")
+        return 1
+    offered = sum(1 for t in r["tools"] if t["status"] in ("found", "annotations: none"))
+    print(f"{head}: {r['listed']} tools listed; of the declared read tools {offered} may be offered (tick them in Settings → Sources)")
+    for t in r["tools"]:
+        print(f"  {t['name']:<28} {t['status']}")
+    c = r.get("call")
+    if c is None:
+        print(f"call: none ({'check_tool ' + r['check_tool'] + ' is not offered' if r.get('check_tool') else 'no offered read tool needs no arguments'})")
+        return 1
+    if c["ok"]:
+        print(f"call: {c['tool']} answered, {c['length']} characters (recorded in egress)")
+        return 0
+    print(f"call: {c['tool']} did not answer ({c['why']})")
+    return 1
+
+
 def _log_check(conn, name: str, r, passed: bool) -> None:
     """A check command's Claude run is a paid run like any other: one `check` row, committed, also when the
     check failed (logged before the command exits with its error)."""
@@ -713,6 +751,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sentences", action="store_true", help="let what the fast path does not take go to the model (a paid Claude run)")
     p.add_argument("--ceiling", type=float, default=0.30, help="with --sentences: the most this run may spend at API prices (at most 1.00)")
     p.add_argument("--json", action="store_true", help="one JSON object a turn")
+    p = sub.add_parser("source-check", help="one of your own sources: its tool listing (found, missing, refused: writes), stored for the assistant, and one call; never prints the result or the token")
+    p.add_argument("id")
+    p.add_argument("--db", help="the database to store the listing in (default: FACTOTUM_DB); it is migrated like every command's")
     p = sub.add_parser("effective", help="what each switch is and where it comes from (Settings, the config file, the code's default); read-only")
     p.add_argument("keys", nargs="*")
     p.add_argument("--as-before", action="store_true", help="absent keys as the code before 2026-11-10 read them; diff against the plain output when deploying")
@@ -731,6 +772,8 @@ def main(argv: list[str] | None = None) -> int:
         return _view(a)
     if a.cmd == "assistant":
         return _assistant_cmd(a)
+    if a.cmd == "source-check":
+        return _source_check(a)
 
     cfg = C.load()
     conn = connect(C.db_path())

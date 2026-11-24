@@ -188,10 +188,13 @@ class Scheduler:
         pruned = report.prune(self.conn, keep) if keep else 0
         records = self._prune_assistant(report, keep) if keep else 0
         held = self._prune_cards(ecfg)               # its own keep (assistant.cards.keep_days), never off
+        outside = self._prune_outside()              # egress and lookups, a year (egress.KEEP_DAYS), never off
         self.conn.commit()                           # M2: the DELETE's write lock is let go before expire reads every open task
         parts0 = ([f"aloud turns pruned {pruned}"] if pruned > 0 else []) + ([f"assistant records pruned {records}"] if records > 0 else [])
         if held["expired"] > 0 or held["pruned"] > 0:
             parts0.append(f"assistant cards expired {held['expired']}, pruned {held['pruned']}")
+        if outside > 0:
+            parts0.append(f"what left the machine pruned {outside}")
         pruned_part = "; ".join(parts0) or None
         due = lifecycle.expire(self._open(ecfg), today, ecfg)
         if not due:
@@ -240,6 +243,27 @@ class Scheduler:
             return {"expired": 0, "pruned": 0}
         self.conn.execute("RELEASE prune_cards")
         return got
+
+    def _prune_outside(self) -> int:
+        """What left the machine (`egress`) and the lookups, after `egress.KEEP_DAYS` (365), in a savepoint inside the turns'
+        prune's transaction (begun here when that prune is off), committed with it: a failure here, the write lock it could not
+        take included, is one stderr line and 0, never the night's fading and lapsing."""
+        from . import egress
+        try:
+            begin_write(self.conn)                   # inside the guard, as the cards' prune
+            self.conn.execute("SAVEPOINT prune_outside")
+        except Exception as e:                       # noqa: BLE001
+            print(f"factotum: what left the machine was not pruned: {type(e).__name__}", file=sys.stderr)
+            return 0
+        try:
+            n = egress.prune(self.conn) + egress.prune_lookups(self.conn)
+        except Exception as e:                       # noqa: BLE001
+            self.conn.execute("ROLLBACK TO prune_outside")
+            self.conn.execute("RELEASE prune_outside")
+            print(f"factotum: what left the machine was not pruned: {type(e).__name__}", file=sys.stderr)
+            return 0
+        self.conn.execute("RELEASE prune_outside")
+        return n
 
     def _review_push(self, ecfg: dict, today: date, st: dict) -> str | None:
         if st.get("state.last_review_at") == today.isoformat():
