@@ -287,3 +287,71 @@ def test_pruning_never_breaks_a_later_session(tmp_path, cfg, monkeypatch):
     monkeypatch.setenv("FACTOTUM_DB", str(path))
     assert main(["aloud-report", "--days", "3650"]) == 0
     app.state.keeper.stop()
+
+
+# --- fix round 1: the reviewer's surviving mutants -----------------------------------------------------------------------
+
+def test_a_session_and_a_walk_ended_exactly_at_the_cut_are_kept(db):
+    """M3 (m1, m2): "before the cut" is strict. A session ended exactly at the cut keeps its thread, seen and read; a walk
+    ended exactly at the cut, of a session ended long before it, keeps its rows."""
+    c = db
+    at = _session(c, ended_ago=90)
+    old = _session(c, ended_ago=100)
+    c.commit()
+    tid = _thread(c, at)
+    _seen_read(c, at)
+    w_at = _walk(c, "list", old, ended_ago=90)
+    w_old = _walk(c, "one", old, ended_ago=95)
+    c.commit()
+    assert c.execute("SELECT ended_at FROM aloud_sessions WHERE id = ?", (at,)).fetchone()[0] == _iso(90)
+    got = R.prune_assistant(c, 90, now=NOW)
+    c.commit()
+    assert got["walks"] == 1 and got["seen"] == 0 and got["read"] == 0 and got["threads"] == 0
+    assert _counts(c, "chat_messages", "thread_id", [tid]) == 4
+    assert _counts(c, "assistant_seen", "session_id", [at]) == 1 and _counts(c, "assistant_read", "session_id", [at]) == 1
+    left = {r[0] for r in c.execute("SELECT id FROM walks")}
+    assert w_at in left and w_old not in left and _counts(c, "walk_items", "walk_id", [w_at]) == 2
+
+
+def test_the_assistant_prune_is_committed_before_expire_reads(tmp_path, cfg, monkeypatch):
+    """M3 (m5): the nightly job commits the assistant prune with the turns' prune, before `lifecycle.expire` reads every open
+    task: inside expire the scheduler's connection holds no transaction and another connection already sees the prune."""
+    from factotum import scheduler as SCH
+    from factotum.scheduler import Scheduler
+    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
+    path = tmp_path / "m5.db"
+    c = connect(path)
+    init_db(c)
+    w = _world(c, now=datetime.now(timezone.utc))
+    seen = []
+    real = SCH.lifecycle.expire
+
+    def expire(rows_, today, ecfg):
+        other = connect(path)
+        try:
+            seen.append((c.in_transaction, other.execute("SELECT COUNT(*) FROM chat_threads WHERE id = ?", (w["old_thread"],)).fetchone()[0],
+                         other.execute("SELECT COUNT(*) FROM assistant_seen WHERE session_id = ?", (w["old"],)).fetchone()[0]))
+        finally:
+            other.close()
+        return real(rows_, today, ecfg)
+    monkeypatch.setattr(SCH.lifecycle, "expire", expire)
+    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    assert seen == [(False, 0, 0)]
+    c.close()
+
+
+def test_the_nightly_job_prunes_with_the_configured_keep(tmp_path, cfg):
+    """M3 (m7): keep 31 (the floor) prunes a session ended 40 days ago; the default 90 would not."""
+    from factotum.scheduler import Scheduler
+    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
+    cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = 31
+    now = datetime.now(timezone.utc)
+    c = connect(tmp_path / "keep31.db")
+    init_db(c)
+    sid = _session(c, ended_ago=40, now=now)
+    c.commit()
+    tid = _thread(c, sid)
+    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    assert tid not in {r[0] for r in c.execute("SELECT id FROM chat_threads")}
+    assert "assistant records pruned" in c.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0]
+    c.close()

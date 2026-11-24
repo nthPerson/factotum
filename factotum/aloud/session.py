@@ -202,8 +202,9 @@ def stop(conn: sqlite3.Connection, session_id: int, why: str) -> bool:
     return ended
 
 
-def _live_one(conn: sqlite3.Connection, session_id: int) -> None:
-    """Raise NotLive unless `session_id` is the live session."""
+def _live_one(conn: sqlite3.Connection, session_id: int) -> dict:
+    """Raise NotLive unless `session_id` is the live session; else its row as read (the reply route reads `assist_ok` from it,
+    so its liveness check stays one statement)."""
     r = rows(conn, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
     if not r:
         raise NotLive("unknown", live(conn))
@@ -211,6 +212,7 @@ def _live_one(conn: sqlite3.Connection, session_id: int) -> None:
         raise NotLive(r[0]["end_why"] or "unknown", live(conn))
     if _stale(r[0]):
         raise NotLive("idle", live(conn))
+    return r[0]
 
 
 def touch(conn: sqlite3.Connection, session_id: int) -> None:

@@ -202,8 +202,10 @@ def reason(t: dict, today: date, cfg: dict, top_pos: int | None) -> dict:
         out.update(why="top", why_n=top_pos)
     elif t.get("manual_priority") in ("P0", "P1"):
         out["why"] = "manual"
-    elif rel.get("needed_by"):
-        out.update(why="needed", why_ref=rel.get("needed_by_id"), why_day=rel.get("needed_by"))
+    elif rel.get("needed_by"):                       # the owner's day of the goal's due (`relations.annotate` gives it so with
+        nd = due_day(rel["needed_by"], cfg)          # `cfg`; a raw due with an offset is turned into it here), so "needed by"
+        out.update(why="needed", why_ref=rel.get("needed_by_id"),     # and its past check read the owner's day
+                   why_day=nd.isoformat() if nd else rel.get("needed_by"))
     elif rel.get("frees_open"):
         out.update(why="frees", why_n=len(rel["frees_open"]), why_ref=rel["frees_open"][0])
     elif t.get("counterpart"):

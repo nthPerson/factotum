@@ -824,3 +824,28 @@ def test_a_goal_date_long_past_is_said_in_the_past():
     assert w("2027-01-05") == "It's needed by January fifth, 2027, for Book the room."
     for s in (w("2026-10-04"), w("2026-11-21")):
         assert review_mcp.speakable(s) == s and not FORBID.search(s) and not spoken.FORBIDDEN.search(s)
+
+
+def test_a_goals_date_is_the_owners_day_on_the_boundary():
+    """Fix round 1, M2: the day said for "needed by", and whether it has passed, is the OWNER's day of the goal's due
+    (`definitions.due_day`), never the written date: a goal due 2026-11-24 at 23:30 at -08:00 falls on 2026-11-25 for an
+    owner on UTC, so on 2026-11-25 it is "needed by today", not "was needed by yesterday". Through the real path
+    (`relations.annotate` with the config, `definitions.reason`) and with a raw due handed to `reason` as it is."""
+    from factotum import definitions as Df, relations
+    from factotum.db import connect, init_db, now_iso
+    from stage4_helpers import mk
+    cfg, today = {"owner": {"timezone": "UTC"}}, date(2026, 11, 25)
+    c = connect(":memory:")
+    init_db(c)
+    mk(c, 1, name="Goal thing", hard=1, due="2026-11-24T23:30:00-08:00")
+    mk(c, 2, name="Step one")
+    c.execute("INSERT INTO relations (src, dst, kind, source, created_at) VALUES (2, 1, 'part_of', 'ui', ?)", (now_iso(),))
+    c.commit()
+    t = next(x for x in relations.annotate(c, [dict(r) for r in c.execute("SELECT * FROM tasks")], cfg) if x["id"] == 2)
+    r = Df.reason(t, today, cfg, None)
+    assert r["why"] == "needed" and r["why_day"] == "2026-11-25"
+    assert spoken.why_words(t, r, today, {1: "Goal thing"}) == "It's needed by today, for Goal thing."
+    raw = dict(t, rel=dict(t["rel"], needed_by="2026-11-24T23:30:00-08:00"))
+    r2 = Df.reason(raw, today, cfg, None)
+    assert r2["why_day"] == "2026-11-25" and spoken.why_words(raw, r2, today, {1: "Goal thing"}) == "It's needed by today, for Goal thing."
+    c.close()

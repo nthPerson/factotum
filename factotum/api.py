@@ -1821,17 +1821,32 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         finally:
             c.close()
 
-    def _eager_drop(sid: int, seq: int, front, mode_before, extra: dict) -> None:
-        """A turn of a session that may leave Review, answered without Claude, in Assist mode (before it or after it), that
-        moved the focus (the token after it is not the `front` the page sent): an open Claude turn of an earlier seq is about
-        what is no longer in focus, so it is dropped now (`Assistant.drop`: the process first, then the turn closed on the
-        row), on a job thread outside every lock, as the focus route drops one. Never the turn's own hand-off (this turn did
-        not go to Claude), never in a Review-mode turn, never when the focus did not move. Nothing here fails the say."""
+    NOT_A_MOVE = ("dropped", "noise", "not_understood")    # a turn that did nothing: it never drops a Claude turn
+
+    def _focus_token(sid: int, ecfg: dict, today) -> str | None:
+        """The session's focus token now (`focus.current`), on a `query_only` connection of the route's own, or None (Review
+        mode, nothing in focus). Read just before `core.turn` for the eager drop, so "moved" means moved BY THIS TURN."""
+        c = _read_conn()
         try:
-            if "assist" not in (mode_before, extra["row"]["mode"]):
+            cur = aloud_focus.current(c, ecfg, today, sid)
+            return cur["token"] if cur and aloud_assist.is_token(cur.get("token")) else None
+        finally:
+            c.close()
+
+    def _eager_drop(sid: int, seq: int, before, how, extra: dict) -> None:
+        """A turn of a session that may leave Review, answered without Claude, that MOVED the focus itself: the token after
+        it (`extra["focus"]`) is not the token read just before it (`before`; None and "none" alike: nothing in focus). An
+        open Claude turn of an earlier seq is then about what is no longer in focus, so it is dropped now (`Assistant.drop`:
+        the process first, then the turn closed on the row), on a job thread outside every lock, as the focus route drops
+        one. Never the turn's own hand-off (this turn did not go to Claude), never a turn that did nothing (`NOT_A_MOVE`:
+        dropped, noise, not understood), never when the focus is where it was (a fast-path answer, a back-channel, or the
+        Claude turn having moved it before this say). Nothing here fails the say."""
+        try:
+            if how in NOT_A_MOVE:
                 return
             after = (extra.get("focus") or {}).get("token")
-            if after == front:
+            after = after if aloud_assist.is_token(after) else None
+            if after == before:
                 return
             _drop_claude(sid, below=seq)
         except Exception as e:                       # noqa: BLE001: a say never fails for this
@@ -1860,7 +1875,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         (`_assist_extras`), a choice question carries `from_others`, and in Assist mode a clip that says the focus's line
         carries {focus: token} and a list page's clips {row, list}; a Review-only session's answer is today's, key for key.
         Such a session's answer also carries `mode` (the row's mode after the turn), and a turn answered without Claude that
-        moved the focus drops an open Claude turn of an earlier seq (`_eager_drop`)."""
+        moved the focus itself (the token read just before it is not the one after it) drops an open Claude turn of an earlier
+        seq (`_eager_drop`)."""
         t0 = aloud_turns.clock()                     # when the say arrived (monotonic): a turn past turns.SAY_LATE_S writes nothing
         try:
             s = say_body(body)
@@ -1916,6 +1932,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         mark = _say_mark()
         sch = getattr(app.state, "scheduler", None)
         sentences = C.value(ecfg, "review.aloud.sentences") is True
+        watch = staged and getattr(app.state, "assistant", None) is not None   # a Claude turn may be open: note the focus now
+        before = _focus_token(sid, ecfg, today) if watch else None
         try:                                         # core.turn: Review mode is turns.take exactly; Assist mode the assistant's
             to = aloud_core.turn(db_file, ecfg, today, session_id=sid, seq=seq, front=s["front"], presses=t["presses"],
                                  by=s["by"], heard=heard, text=s.get("text"), answer=s.get("answer"),
@@ -1931,8 +1949,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         out = {"how": to.turn["how"], "what": to.turn["what"], "heard": to.turn["heard"], "question": to.question,
                "reread": to.reread, "pause": to.pause, "stop": to.stop, "applied": to.applied, "tray": to.tray, "pass": to.pass_}
         extra = _assist_extras(sid, ecfg, today, to) if staged else None   # None for a Review-only session: today's answer
-        if extra is not None and to.claude is None:
-            _eager_drop(sid, seq, s["front"], seen.get("mode"), extra)
+        if watch and extra is not None and to.claude is None:
+            _eager_drop(sid, seq, before, to.turn["how"], extra)
         if to.claude is not None:                    # the reply comes through GET /api/aloud/reply; nothing is said here
             return _with(_say_out(seq, out, [], to.claude), extra)
         pairs = aloud_clips.reply_parts(to.reply or [])
@@ -1950,7 +1968,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         kind} | null), tray, pass (both only when done: what the assistant's thread read at the end)}. An unknown seq (none
         handed off here, or an old one let go) answers done and passed with nothing. Waits at most REPLY_WAIT_S on the
         Reply's condition (a sentence, a status, the end, the owner passing it), never on the process. Reads only: the
-        liveness check and the session's `assist_ok`, on a connection of its own; no lock, no transaction, starts and makes
+        liveness check (the session's `assist_ok` from the same row), on a connection of its own; no lock, no transaction, starts and makes
         nothing. For a session that may leave Review (`assist_ok` 1) an answer with `done` true also carries `mode`, `focus`
         (the focus token after the turn, the page's next `front`), `walk` and `revs`, read after the turn ended on a
         `query_only` connection of the route's own (`_assist_extras`: committed state only, so no lock); never the page token,
@@ -1966,8 +1984,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return JSONResponse({"detail": REPLY_QUERY}, status_code=400)
         c = connect(db_file)
         try:
-            aloud_session._live_one(c, sid)
-            aok = c.execute("SELECT assist_ok FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0]
+            aok = aloud_session._live_one(c, sid)["assist_ok"]       # the liveness read's own row: no statement more
         except aloud_session.NotLive as nl:
             return _not_live(nl)
         finally:

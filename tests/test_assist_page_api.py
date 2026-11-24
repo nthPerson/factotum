@@ -319,6 +319,55 @@ def test_a_typed_turn_that_moves_nothing_leaves_the_claude_turn(client):
         _end(client, fake)
 
 
+def _alive(client, fake, sid):
+    _jobs(client)
+    return fake.procs[0].returncode is None and (S.claude_turn(client.app.state.conn, sid) or {}).get("seq") == 1
+
+
+def test_with_nothing_in_focus_a_turn_that_moves_nothing_leaves_the_claude_turn(client):
+    """Fix round 1, I1: an Assist session with nothing in focus sends the front "none" and the focus after is None; that is
+    no move, so "what's staged" (answered by the fast path) leaves the open Claude turn running."""
+    fake = _assistant(client, [[{"delta": "Let me look"}, {"hang": True}]])
+    try:
+        sid = _start(client, mode="assist").json()["session"]["id"]
+        assert _say(client, sid, 1, "none", text=ASK).json()["claude"] == {"seq": 1}
+        assert _wait(lambda: fake.lines and fake.procs)
+        out = _say(client, sid, 2, "none", text="what's staged").json()
+        assert out["claude"] is None and out["turn"]["how"] == "matched" and out["focus"] is None
+        assert _alive(client, fake, sid)
+    finally:
+        _end(client, fake)
+
+
+@pytest.mark.parametrize("words", ["what's staged", "mm hmm", "uh"])
+def test_a_say_after_the_claude_turn_moved_the_focus_leaves_that_turn(client, words):
+    """Fix round 1, I1: the Claude turn moves the focus itself (as its `assistant_focus` does) and is still running; the page
+    learns the new token only at `done`, so its next say carries the OLD front. That say (a fast-path answer, a
+    back-channel, a filler dropped `moved`) moved nothing, and the turn that moved the focus runs on."""
+    from factotum.aloud import focus as F
+    fake = _assistant(client, [])
+    try:
+        a = _start(client, mode="assist", task_id=6).json()
+        sid, tok0 = a["session"]["id"], a["focus"]["token"]
+
+        def move():
+            c = connect(client.db)
+            try:
+                begin_write(c)
+                F.open_one(c, client.app.state.cfg, D, sid, 5, how="model", by="aloud")
+                c.commit()
+            finally:
+                c.close()
+        fake.turns = [[{"call": move}, {"delta": "Here is"}, {"hang": True}]]
+        assert _say(client, sid, 1, tok0, text=ASK).json()["claude"] == {"seq": 1}
+        assert _wait(lambda: fake.lines and fake.procs) and _wait(lambda: _cur(client, sid)["task_id"] == 5)
+        out = _say(client, sid, 2, tok0, text=words).json()
+        assert out["claude"] is None, out["turn"]
+        assert _alive(client, fake, sid), (words, out["turn"])
+    finally:
+        _end(client, fake)
+
+
 def test_a_review_mode_turn_never_drops_the_open_claude_turn(client):
     sid, a, fake = _hanging(client, mode="review")
     try:
@@ -358,5 +407,93 @@ def test_a_sentence_handed_to_claude_is_never_dropped_by_its_own_say(client):
         assert _wait(lambda: fake.lines and fake.procs)
         _jobs(client)
         assert fake.procs[0].returncode is None and S.claude_turn(client.app.state.conn, sid)["seq"] == 1
+    finally:
+        _end(client, fake)
+
+
+# --- fix round 1: the reviewer's surviving mutants -----------------------------------------------------------------------
+
+def test_the_strip_names_only_a_session_thread(client):
+    """M3 (m16): a session row naming a thread of another origin (a hand edit) gives the strip no `thread_id`."""
+    sid = _start(client, mode="assist").json()["session"]["id"]
+    _say(client, sid, 1, "none", text="what's overdue")
+    c = connect(client.db)
+    other = chat.new_thread(c, "Mine", origin="search")
+    c.execute("UPDATE aloud_sessions SET thread_id = ? WHERE id = ?", (other, sid))
+    c.commit()
+    c.close()
+    assert client.get("/api/assistant/strip").json()["thread_id"] is None
+
+
+def test_sessions_lists_session_threads_only_whatever_is_newest(client):
+    """M3 (m14): the owner's own threads NEWER than the session threads are never listed under `sessions`."""
+    sid = _start(client, mode="assist").json()["session"]["id"]
+    _say(client, sid, 1, "none", text="what's overdue")
+    c = connect(client.db)
+    c.execute("UPDATE chat_threads SET created_at = '2026-01-01T00:00:00+00:00'")
+    c.execute("UPDATE chat_messages SET created_at = '2026-01-01T00:00:00+00:00'")
+    c.commit()
+    for i in range(3):
+        chat.new_thread(c, f"Own {i}")
+    c.close()
+    ses = client.get("/api/chat/threads").json()["sessions"]
+    assert ses and all(t["origin"] == chat.SESSION_ORIGIN for t in ses)
+    assert [t["id"] for t in ses] == [_row(client, sid)["thread_id"]]
+
+
+def test_a_review_only_finished_poll_reads_one_statement_on_one_connection(client, monkeypatch):
+    """M1: the reply route's liveness read also gives `assist_ok` (the row `session._live_one` read), so a Review-only
+    session's finished poll costs what it did before stage 2B: one connection, its three PRAGMAs and one SELECT."""
+    from factotum import api as API
+    fake = _assistant(client, [[{"delta": "Fine."}, {"result": {}}]])
+    try:
+        plain = _start(client).json()["session"]["id"]
+        assert _say(client, plain, 1, _front(client), text="what did her mail say about the budget").json()["claude"] == {"seq": 1}
+        r = client.app.state.assistant.reply(plain, 1)
+        assert _wait(lambda: r.wait(0, 0.1)["done"])
+        seen, conns = [], []
+        real = API.connect
+
+        def counted(*a, **k):
+            c = real(*a, **k)
+            conns.append(c)
+            c.set_trace_callback(seen.append)
+            return c
+        monkeypatch.setattr(API, "connect", counted)
+        got = client.get("/api/aloud/reply", params={"session_id": plain, "seq": 1}).json()
+        monkeypatch.setattr(API, "connect", real)
+        assert got["done"] and set(got) == REPLY_KEYS
+        assert len(conns) == 1 and len(seen) == 1, seen                     # the SELECT (connect's PRAGMAs run before the trace)
+    finally:
+        _end(client, fake)
+
+
+@pytest.mark.parametrize("words", ["uh", "mm hmm"])
+def test_a_turn_that_did_nothing_never_drops_even_when_the_focus_moved_meanwhile(client, monkeypatch, words):
+    """Fix round 1, I1: a turn answered dropped, noise or not understood did nothing, so it drops no Claude turn, even when
+    the focus moved while it was taken (here the Claude turn's own move lands in the middle of the say)."""
+    from factotum.aloud import core, focus as F
+    fake = _assistant(client, [[{"delta": "Let me look"}, {"hang": True}]])
+    try:
+        a = _start(client, mode="assist", task_id=6).json()
+        sid, tok0 = a["session"]["id"], a["focus"]["token"]
+        assert _say(client, sid, 1, tok0, text=ASK).json()["claude"] == {"seq": 1}
+        assert _wait(lambda: fake.lines and fake.procs)
+        real = core.turn
+
+        def turn_then_move(*x, **k):
+            out = real(*x, **k)
+            c = connect(client.db)
+            try:
+                begin_write(c)
+                F.open_one(c, client.app.state.cfg, D, sid, 5, how="model", by="aloud")
+                c.commit()
+            finally:
+                c.close()
+            return out
+        monkeypatch.setattr(core, "turn", turn_then_move)
+        out = _say(client, sid, 2, tok0, text=words).json()
+        assert out["turn"]["how"] in ("dropped", "noise", "not_understood") and out["focus"]["token"] != tok0, out["turn"]
+        assert _alive(client, fake, sid), (words, out["turn"])
     finally:
         _end(client, fake)

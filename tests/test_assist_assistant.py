@@ -1194,9 +1194,10 @@ def test_a_one_word_person_name_in_a_turn_is_not_a_name(aw_of, adb):
 
 # --- stage 2B, Task 3: the prompt's two lines ----------------------------------------------------------------------------
 
-NO_TEXT_AFTER_VIEW = 'After `assistant_view` answers, end your turn without writing any text: not even "Nothing to add."'
+NO_TEXT_AFTER_VIEW = ('After `assistant_view` answers listed or none, end your turn without writing any text: not even "Nothing to add." '
+                      "When it answers refused, say in one sentence what it could not find, or ask him which of its `candidates` he meant.")
 PIN_REFUSAL = "You cannot send or draft mail, link or merge tasks, change another task, pin, or search the web: say so in one sentence. You can look in the owner's mail, calendar, messages, recordings and tasks."
-PIN_SCOPE = "In assist mode the line above does not hold for pin."
+PIN_SCOPE = "Where this prompt says you cannot pin, that holds in review and review_only mode."
 PIN_ASSIST = "In assist mode you can pin or unpin the focus with `focus_decide`."
 
 
@@ -1210,11 +1211,11 @@ def _prompt_at(rev):
     return old.stdout.splitlines()
 
 
-def _new_lines_only_say_what_they_may(lines, cfg):
+def _new_lines_only_say_what_they_may(lines, cfg, keys=()):
     for ln in lines:
         assert not re.search(r"\d", ln) and "@" not in ln and "{{" not in ln and not spoken.FORBIDDEN.search(ln), ln
         for tool in re.findall(r"`([a-z_]+)`", ln):
-            assert tool in M.ASSISTANT_TOOLS, tool                        # no tool the aloud mode lacks
+            assert tool in M.ASSISTANT_TOOLS or tool in keys, tool        # no tool the aloud mode lacks; `keys`: a result's keys
         for server in ("Taken back", "Nothing new was staged", "Nothing was staged", "That replaces what you had staged"):
             assert server not in ln, ln
         for name in [p["name"] for p in C.get(cfg, "taxonomy.projects") or []] + list(ANAMES.values()):
@@ -1231,8 +1232,12 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
     old = _prompt_at("3a8b7c2")
     assert [ln for ln in lines if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE)] == old
     assert len(lines) == len(old) + 2
-    _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg)
+    _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg, keys=("candidates",))
     assert NO_TEXT_AFTER_VIEW in A.head(cfg).splitlines()
+    import inspect                                                    # the statuses and the key it names are the tool's own
+    src = inspect.getsource(M.assistant_view)
+    for word in ('"status": "listed"', '"status": "none"', '"status": "refused"', 'out["candidates"]'):
+        assert word in src, word
 
 
 def test_the_pin_refusal_holds_for_review_only(cfg):
