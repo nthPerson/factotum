@@ -55,7 +55,9 @@ WORDS = {
     "may_plan": "planning only",
     "capped": "capped at ${n}",
     "uncapped": "with no dollar cap",
-    "confirm": "Send to {machine}, {folder} folder, {where}, {may}, {budget}, {hours} hours?",
+    "confirm": "Send to {machine}, {folder} folder, {where}, {may}, {budget}, {time}?",
+    "hour": "{n} hour",
+    "hours": "{n} hours",
     "marked": "Drafted after reading {mark}.",
     "copied": "A line repeats words from what the session read.",
     "no_task": "No task.",
@@ -73,7 +75,7 @@ WORDS = {
     "limit_deploy": "No deploys, and nothing that touches production.",
     "limit_capped": "The session stops at a cost of ${n}.",
     "limit_uncapped": "The session has no dollar cap.",
-    "limit_hours": "The session is stopped after {hours} hours.",
+    "limit_hours": "The session is stopped after {time}.",
     "cut": "[cut here]",
 }
 
@@ -97,9 +99,15 @@ _CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _BREAKS = re.compile("\r\n|[\r\x0b\x0c\x1c-\x1e\x85  ]")
 
 
+_SHAPED = re.compile(r"\s*(#|-{3,}|={3,}|>)|.*(QUOTED h[0-9]|---- END)")
+
+
 def _line_ok(s, lo: int, hi: int) -> bool:
+    """One line of the model's, within its length, with no control character and nothing that looks like a heading,
+    a rule, a quote or the fence: those lines stand in the instructions part, so one shaped like the prompt's own
+    structure is refused (never rewritten)."""
     return isinstance(s, str) and lo <= len(s.strip()) and len(s) <= hi and not _CONTROL.search(s) and "\n" not in s \
-        and not _BREAKS.search(s)
+        and not _BREAKS.search(s) and not _SHAPED.match(s)
 
 
 def check_fields(fields) -> str | None:
@@ -187,6 +195,11 @@ def _hours(v) -> str:
     return ("%.2f" % float(v)).rstrip("0").rstrip(".")
 
 
+def _time(v) -> str:
+    n = _hours(v)
+    return (WORDS["hour"] if n == "1" else WORDS["hours"]).format(n=n)
+
+
 def _settings(settings) -> dict:
     s = settings if isinstance(settings, dict) else {}
     where, may, budget, hours = s.get("where"), s.get("may"), s.get("budget_usd"), s.get("hours")
@@ -239,14 +252,14 @@ def brief(*, hid: int, fields: dict, task: dict | None, own: bool, folder: dict,
     look = [p for p in (fields.get("look_first") or [])]
     lims = [WORDS["limit_where_" + s["where"]], WORDS["limit_may_" + s["may"]], WORDS["limit_deploy"],
             WORDS["limit_uncapped"] if s["budget_usd"] is None else WORDS["limit_capped"].format(n=_money(s["budget_usd"])),
-            WORDS["limit_hours"].format(hours=_hours(s["hours"]))]
+            WORDS["limit_hours"].format(time=_time(s["hours"]))]
     values = {
         "id": str(hid),
         "goal": prompts.one_line(fields["goal"]),
         "task_line": task_line,
         "owner_text": owner_text,
         "repo": repo,
-        "where_words": WORDS["where_" + s["where"]] + ".",
+        "where_words": WORDS["where_" + s["where"]],
         "look_first": ", ".join(look) + "." if look else WORDS["look_none"],
         "steps": "\n".join(f"{i}. {prompts.one_line(x)}" for i, x in enumerate(fields["steps"], 1)),
         "limit_lines": "\n".join(lims),
@@ -347,7 +360,8 @@ def confirm_words(*, machine, folder, where, may, budget_usd, hours, mark_words)
                mark_words=mark_words)
     budget = WORDS["uncapped"] if b["budget_usd"] is None else WORDS["capped"].format(n=b["budget_usd"])
     s = WORDS["confirm"].format(machine=prompts.one_line(machine), folder=prompts.one_line(folder),
-                                where=WORDS["where_" + b["where"]], may=WORDS["may_" + b["may"]], budget=budget, hours=b["hours"])
+                                where=WORDS["where_" + b["where"]], may=WORDS["may_" + b["may"]], budget=budget,
+                                time=_time(b["hours"]))
     return s + (" " + WORDS["marked"].format(mark=b["mark"]) if b["mark"] else "")
 
 

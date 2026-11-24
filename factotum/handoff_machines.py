@@ -46,7 +46,8 @@ PATTERNS = {                                        # the wrapper's own (tools/f
     "hours": r"[0-9]{1,2}(\.[0-9]{1,2})?",
     "uuid": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
 }
-HOST_RE = r"[A-Za-z0-9][A-Za-z0-9._@-]{0,99}"
+HOST_RE = r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"        # an ssh-config alias or a host name: no user part, no leading dash
+USER_RE = r"[a-z_][a-z0-9_.-]{0,31}"                # a machine's optional `user`, passed as `-l <user>`
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}"
 PATH_RE = r"/[A-Za-z0-9._/@+-]{1,255}"             # a key, known_hosts or wrapper path: no space, quote or % (ssh reads them)
 MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}"
@@ -67,6 +68,7 @@ ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "USER")
 ENV_LOCAL = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 STATES = ("running", "ended", "unknown")
 ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started")
+SUPERVISOR = ("alive", "ended", "starting", "gone")
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "costUSD")
 
@@ -106,7 +108,8 @@ class MachineError(RuntimeError):
 # --- the config file --------------------------------------------------------------------------------------------------
 
 def enabled(cfg: dict) -> bool:
-    """`handoff.enabled`, off when absent (Task 3 adds the Settings key; the effective config carries an override)."""
+    """`handoff.enabled`, off when absent and off for anything but the boolean true (the text "true" is off): Task 3 adds
+    the Settings key; the effective config carries an override."""
     return C.get(cfg, "handoff.enabled", False) is True
 
 
@@ -187,11 +190,14 @@ def machines(cfg: dict) -> list:
             if isinstance(m.get("aliases"), list) else []
         route = m.get("route")
         host = m.get("host") if isinstance(m.get("host"), str) else ""
+        user = m.get("user") if isinstance(m.get("user"), str) else None
         wrapper = _home_path(m.get("wrapper", WRAPPER))
         problem = None
         if route not in ROUTES:
             problem, route = "no_route", None
         elif route == "ssh" and not re.fullmatch(HOST_RE, host):
+            problem = "no_route"
+        elif route == "ssh" and "user" in m and (user is None or not re.fullmatch(USER_RE, user)):
             problem = "no_route"
         elif route == "ssh" and key is None:
             problem = "no_key"
@@ -200,6 +206,7 @@ def machines(cfg: dict) -> list:
         fs = [f for f in (_folder(x, name) for x in (m.get("folders") or [] if isinstance(m.get("folders"), list) else []))
               if f is not None]
         out.append({"name": name, "aliases": aliases, "route": route, "host": host if route == "ssh" else "",
+                    "user": user if route == "ssh" else None,
                     "wrapper": wrapper if route == "local" else None, "pool": m.get("pool") is True,
                     "context_indexed": m.get("context_indexed") is True, "folders": fs, "problem": problem})
     return out
@@ -301,9 +308,14 @@ def argv(cfg: dict, machine_name: str, verb: str, args) -> list:
         raise MachineError("no_key")
     if known is None or not re.fullmatch(HOST_RE, m["host"]):
         raise MachineError("no_route")
+    if m["user"] is not None and not re.fullmatch(USER_RE, m["user"]):
+        raise MachineError("no_route")
+    # The design names a machine by an ssh-config alias, so ~/.ssh/config is still read; `ControlPath=none` keeps a
+    # multiplexed login of the owner's own from carrying the command instead of the restricted key.
     return ["ssh", "-T", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}", "-o", f"ConnectTimeout={timeout_s(cfg)}",
-            "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "--", m["host"], verb, *args]
+            "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "-o", "ControlPath=none",
+            *(["-l", m["user"]] if m["user"] else []), "--", m["host"], verb, *args]
 
 
 def env_for(machine: dict) -> dict:
@@ -392,10 +404,18 @@ def _cost(v):
     return None if f is None else max(f, 0.0)
 
 
+def _head(v):
+    """A commit hash, "" (the remote had no such branch) or None (not read)."""
+    return v if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{40,64}|", v) else None
+
+
 def clean_status(raw) -> dict:
     """The wrapper's `status` in a fixed shape: a state of STATES, an end of ENDED_BY, a cost finite in 0..1000, counts
-    as whole numbers, the session's text at most 4,000 characters with control characters out; any other key dropped."""
+    as whole numbers, the session's text at most 4,000 characters with control characters out; any other key dropped.
+    `result` may be None (no result line yet, or none was written). A state "ended" with `alive` true never comes from
+    a wrapper of this version; a caller treats it as running."""
     r = raw if isinstance(raw, dict) else {}
+    heads = r.get("default_heads") if isinstance(r.get("default_heads"), dict) else {}
     out = {"state": r.get("state") if r.get("state") in STATES else "unknown",
            "last_event_at": r["last_event_at"] if isinstance(r.get("last_event_at"), str)
            and re.fullmatch(_ISO, r["last_event_at"]) else None,
@@ -406,6 +426,9 @@ def clean_status(raw) -> dict:
            and re.fullmatch(PATTERNS["uuid"], r["session_id"]) else None,
            "result": None,
            "remote_main_moved": r["remote_main_moved"] if type(r.get("remote_main_moved")) is bool else None,
+           "default_moved": r["default_moved"] if type(r.get("default_moved")) is bool else None,
+           "default_heads": {k: _head(heads.get(k)) for k in ("before", "after")},
+           "supervisor": r.get("supervisor") if r.get("supervisor") in SUPERVISOR else None,
            "worktree": clean_text(r["worktree"], 300).replace("\n", "") or None if isinstance(r.get("worktree"), str) else None,
            "branch": r["branch"] if isinstance(r.get("branch"), str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", r["branch"]) else None}
     res = r.get("result")
@@ -415,6 +438,7 @@ def clean_status(raw) -> dict:
         out["result"] = {
             "subtype": res["subtype"] if isinstance(res.get("subtype"), str) and re.fullmatch(r"[a-z_]{1,40}", res["subtype"]) else None,
             "is_error": res.get("is_error") is True,
+            "text_cut": res.get("text_cut") is True,
             "total_cost_usd": _cost(res.get("total_cost_usd")),
             "usage": {k: _count(usage.get(k)) or 0 for k in USAGE_KEYS},
             "modelUsage": {k: {f: (_cost(v.get(f)) if f == "costUSD" else _count(v.get(f))) or 0 for f in MODEL_USAGE_KEYS}

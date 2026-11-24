@@ -25,7 +25,7 @@ def folder(key="app", repo="example-org/app", **kw):
     return f
 
 
-SSH = {"name": "boxa", "route": "ssh", "host": "user@boxa.invalid", "pool": True, "folders": [folder()]}
+SSH = {"name": "boxa", "route": "ssh", "host": "boxa.invalid", "user": "someone", "pool": True, "folders": [folder()]}
 LOCAL = {"name": "here", "route": "local", "wrapper": "/opt/test/factotum-handoff", "folders": [folder(), folder("site", "example-org/site")]}
 COPY = {"name": "paper", "route": "copy", "folders": [folder()]}
 
@@ -77,8 +77,8 @@ def test_call_builds_only_validated_tokens_and_puts_the_prompt_on_stdin(rec):
     argv, kw = rec.calls[-1]
     assert argv == ["ssh", "-T", "-i", KEY, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
                     "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={KNOWN}", "-o", "ConnectTimeout=8",
-                    "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "--",
-                    "user@boxa.invalid", "start", "7", "app", "worktree", "act", "0.50", "4", UUID]
+                    "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "-o", "ControlPath=none",
+                    "-l", "someone", "--", "boxa.invalid", "start", "7", "app", "worktree", "act", "0.50", "4", UUID]
     assert kw["input"] == prompt and kw.get("shell") is False and kw["timeout"] > 0
     assert not any("PROMPTWORD" in a or "rm -rf" in a for a in argv)
     H.call(cfg, "here", "status", ["7"])
@@ -103,12 +103,18 @@ def test_call_builds_only_validated_tokens_and_puts_the_prompt_on_stdin(rec):
 
 
 def test_the_argv_never_takes_an_option_from_outside_the_config(rec):
-    for host in ("-oProxyCommand=x", "a b", "host;id", "", "x" * 101, "$(id)", "host\n"):
+    for host in ("-oProxyCommand=x", "-oProxyCommand", "-x", "a b", "host;id", "", "x" * 101, "$(id)", "host\n",
+                 "user@boxa.invalid", "u@-oProxyCommand"):
         cfg = cfg_of(dict(SSH, host=host))
         assert H.machines(cfg)[0]["problem"] == "no_route"
         with pytest.raises(H.MachineError) as e:
             H.argv(cfg, "boxa", "describe", [])
         assert e.value.why == "no_route"
+    for user in ("-oProxyCommand", "root;id", "a b", "", "Root", "x" * 40, 7):
+        cfg = cfg_of(dict(SSH, user=user))
+        assert H.machines(cfg)[0]["problem"] == "no_route", user
+    a = H.argv(cfg_of({k: v for k, v in SSH.items() if k != "user"}), "boxa", "describe", [])
+    assert "-l" not in a and a[a.index("--") + 1] == "boxa.invalid"
     for key in ("relative/key", "/k ey", "/key%h", "/a/../b"):
         with pytest.raises(H.MachineError):
             H.argv(cfg_of(SSH, ssh_key=key), "boxa", "describe", [])
@@ -200,12 +206,14 @@ def test_clean_status_bounds_everything():
                       "num_turns": True, "permission_denials": [1], "text": text, "more": 1}}
     s = H.clean_status(raw)
     assert set(s) == {"state", "last_event_at", "alive", "exit_code", "ended_by", "session_id", "result",
-                      "remote_main_moved", "worktree", "branch"}
+                      "remote_main_moved", "default_moved", "default_heads", "supervisor", "worktree", "branch"}
+    assert s["default_moved"] is None and s["default_heads"] == {"before": None, "after": None} and s["supervisor"] is None
     assert s["state"] == "unknown" and s["last_event_at"] is None and s["alive"] is False and s["exit_code"] is None
     assert s["ended_by"] is None and s["session_id"] is None and s["remote_main_moved"] is None and s["branch"] is None
     assert s["worktree"] == "/w"
     r = s["result"]
-    assert set(r) == {"subtype", "is_error", "total_cost_usd", "usage", "modelUsage", "num_turns", "permission_denials", "text"}
+    assert set(r) == {"subtype", "is_error", "text_cut", "total_cost_usd", "usage", "modelUsage", "num_turns",
+                      "permission_denials", "text"}
     assert r["subtype"] is None and r["is_error"] is False and r["total_cost_usd"] is None and r["num_turns"] is None
     assert r["usage"] == {k: 0 for k in H.USAGE_KEYS} and r["permission_denials"] == 0
     assert list(r["modelUsage"]) == ["claude-x"] and r["modelUsage"]["claude-x"]["costUSD"] == 0
@@ -218,6 +226,13 @@ def test_clean_status_bounds_everything():
     assert (good["state"], good["ended_by"], good["session_id"], good["exit_code"], good["alive"], good["branch"],
             good["remote_main_moved"], good["result"]) == ("ended", "time_limit", UUID, 0, True, "worktree-factotum-h7", True, None)
     assert H.clean_status("junk")["state"] == "unknown"
+    head = "a" * 40
+    kept = H.clean_status({"default_moved": True, "default_heads": {"before": head, "after": "", "x": 1}, "supervisor": "gone",
+                           "result": {"text_cut": True}})
+    assert kept["default_moved"] is True and kept["default_heads"] == {"before": head, "after": ""}
+    assert kept["supervisor"] == "gone" and kept["result"]["text_cut"] is True
+    odd = H.clean_status({"default_moved": "yes", "default_heads": {"before": "zz;rm"}, "supervisor": "pwned"})
+    assert odd["default_moved"] is None and odd["default_heads"] == {"before": None, "after": None} and odd["supervisor"] is None
 
 
 def test_ready_never_raises_and_caches(rec):
@@ -281,7 +296,8 @@ def test_ready_never_raises_and_caches(rec):
 
 
 def test_off_reaches_nothing(rec):
-    for cfg in (cfg_of(SSH, enabled=False), {"handoff": {"machines": [SSH], "ssh_key": KEY}}, cfg_of(SSH, enabled="yes")):
+    for cfg in (cfg_of(SSH, enabled=False), {"handoff": {"machines": [SSH], "ssh_key": KEY}}, cfg_of(SSH, enabled="yes"),
+                cfg_of(SSH, enabled="true"), cfg_of(SSH, enabled=1)):
         with pytest.raises(H.MachineError) as e:
             H.call(cfg, "boxa", "describe")
         assert e.value.why == "off"
