@@ -220,6 +220,24 @@ CREATE TABLE IF NOT EXISTS assistant_read (        -- others' text an aloud sess
   kind TEXT NOT NULL, label TEXT NOT NULL, ref TEXT, at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assistant_read_session ON assistant_read(session_id);
+CREATE TABLE IF NOT EXISTS cards (                 -- the holding place (the assistant, stage 3; cards.py): what the assistant made that is not a task change; never `evidence`
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,                              -- task (stage 3); finding and prompt are stages 4 and 5
+  state TEXT NOT NULL DEFAULT 'waiting',           -- waiting | accepted | discarded (an accepted card whose batch was undone reads waiting)
+  made_at TEXT NOT NULL,
+  made_by TEXT NOT NULL,                           -- assistant | said | reader
+  session_id INTEGER, turn_seq INTEGER,            -- the voice session and turn that made it
+  task_id INTEGER,                                 -- the task it is about, if any
+  lookup_id INTEGER,                               -- stage 4
+  title TEXT NOT NULL,                             -- at most 80 characters; others' words when `others` is 1
+  body_json TEXT,                                  -- a task card: its draft, as chat.clean_draft keeps it
+  others INTEGER NOT NULL DEFAULT 1,               -- 1: the title and body are a model's or a stranger's words (data, never said as Factotum's)
+  said_at TEXT, heard_at TEXT,
+  decided_at TEXT, decided_by TEXT, decided_how TEXT,   -- decided_how: tap | said | expired
+  batch_id INTEGER,                                -- the accept's batch
+  rev INTEGER NOT NULL DEFAULT 1                   -- compare-and-set for accept, discard and their undo
+);
+CREATE INDEX IF NOT EXISTS idx_cards_state ON cards(state, kind);
 """
 
 TASK_FIELDS = [

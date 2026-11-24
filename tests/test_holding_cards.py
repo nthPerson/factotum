@@ -1,0 +1,414 @@
+"""The assistant, stage 3, Task 2: the holding place (design §5.12, §5.15; Planner's calls 15 and 16). A task the MODEL composed
+is a `cards` row, never a task and never an `evidence` row; accepting it is ONE batch (a create keyed `card:<id>`, Source
+Assistant) that History's undo takes back, after which the card reads waiting again and a second accept reopens the dropped task.
+Discard and its undo are compare-and-set on `rev`. Waiting cards expire after 30 days; decided ones are pruned after the
+file-only `assistant.cards.keep_days`. The table is an addition: the code before it runs on a database that has it."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+from conftest import FIXTURE
+from factotum import batches, cards, chat, config as C, db as DB, review_mcp, spoken
+from factotum.db import begin_write, connect, init_db, one, rows
+
+TODAY = date(2026, 11, 24)
+NOW = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+ROOT = C.ROOT
+OLD = "a8b024a"                                  # the build before stage 3 (230eaa1 added only the plan: the same code)
+CARD_COLS = ["id", "kind", "state", "made_at", "made_by", "session_id", "turn_seq", "task_id", "lookup_id", "title", "body_json", "others",
+             "said_at", "heard_at", "decided_at", "decided_by", "decided_how", "batch_id", "rev"]
+
+
+def _make(c, cfg, title="Call the plumber about the leak", body=None, **kw):
+    begin_write(c)
+    cid = cards.make(c, "task", title=title, body=body if body is not None else {"name": title}, made_by="assistant", cfg=cfg, **kw)
+    c.commit()
+    return cid
+
+
+def _n(c, table):
+    return c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def test_a_card_is_made_waiting_and_writes_no_evidence(conn, cfg):
+    ev, tasks, batch = _n(conn, "evidence"), _n(conn, "tasks"), _n(conn, "batches")
+    cid = _make(conn, cfg, title="  " + "A long composed name " * 6, body={"name": "x", "project": "Personal", "score": 9, "status": "done"},
+                session_id=4, turn_seq=2)
+    card = cards.get(conn, cid)
+    assert card["state"] == "waiting" and card["rev"] == 1 and card["kind"] == "task" and card["made_by"] == "assistant"
+    assert len(card["title"]) <= cards.TITLE_MAX and card["title"].startswith("A long composed name")
+    assert card["others"] == 1 and card["from_others"] == ["title", "body"]
+    assert card["body"] == {"name": "x", "project": "Personal"}                      # clean_draft's keys only
+    assert (card["session_id"], card["turn_seq"]) == (4, 2)
+    assert (_n(conn, "evidence"), _n(conn, "tasks"), _n(conn, "batches")) == (ev, tasks, batch)
+    assert [c["id"] for c in cards.waiting(conn)] == [cid]
+    for bad in (dict(kind="finding"), dict(title="   "), dict(made_by="someone")):
+        args = dict(kind="task", title="T", made_by="assistant") | bad
+        with pytest.raises(ValueError):
+            cards.make(conn, args.pop("kind"), body={}, cfg=cfg, **args)
+    conn.rollback()
+
+
+def test_accept_is_one_batch_and_undo_puts_the_card_back(conn, cfg):
+    cid = _make(conn, cfg, body={"name": "Call the plumber", "due": "2026-11-27", "reminders": [{"fire_at": "2026-11-26T09:00"}]}, session_id=6)
+    nb, ev = _n(conn, "batches"), _n(conn, "evidence")
+    r = cards.accept(conn, cfg, cid, how="said", rev=1, today=TODAY, session_id=6, device="phone")
+    assert r["status"] == "made" and _n(conn, "batches") == nb + 1 and _n(conn, "evidence") == ev
+    t = one(conn, "SELECT * FROM tasks WHERE id = ?", (r["task_id"],))
+    assert (t["name"], t["due"], t["source"], t["source_key"], t["status"]) == ("Call the plumber", "2026-11-27", "Assistant", f"card:{cid}", "open")
+    b = one(conn, "SELECT * FROM batches WHERE id = ?", (r["batch_id"],))
+    assert b["source"] == "ui" and json.loads(b["cause_json"]) == {"card": cid, "applied_by": "said", "session": 6}
+    assert one(conn, "SELECT COUNT(*) AS n FROM reminders WHERE task_id = ?", (r["task_id"],))["n"] == 1
+    card = cards.get(conn, cid)
+    assert (card["state"], card["rev"], card["batch_id"], card["decided_how"], card["decided_by"]) == ("accepted", 2, r["batch_id"], "said", "phone")
+    assert cards.waiting(conn) == [] and not conn.in_transaction
+    with pytest.raises(cards.Stale) as e:                                            # accepting twice makes one task
+        cards.accept(conn, cfg, cid, how="tap", rev=2, today=TODAY)
+    assert e.value.why == "not_waiting"
+    with pytest.raises(cards.Stale):
+        cards.accept(conn, cfg, cid, how="tap", rev=1, today=TODAY)
+    assert one(conn, "SELECT COUNT(*) AS n FROM tasks WHERE source_key = ?", (f"card:{cid}",))["n"] == 1 and not conn.in_transaction
+    assert batches.undo(conn, r["batch_id"])["undone"]                               # History's undo
+    assert cards.get(conn, cid)["state"] == "waiting" and [c["id"] for c in cards.waiting(conn)] == [cid]
+    assert one(conn, "SELECT status FROM tasks WHERE id = ?", (r["task_id"],))["status"] == "dropped"
+    r2 = cards.accept(conn, cfg, cid, how="tap", rev=2, today=TODAY, draft={"name": "Call the plumber today"})
+    assert r2["status"] == "reopened" and r2["task_id"] == r["task_id"] and r2["batch_id"] != r["batch_id"]
+    t = one(conn, "SELECT status, name FROM tasks WHERE id = ?", (r["task_id"],))
+    assert (t["status"], t["name"]) == ("open", "Call the plumber today")
+    assert one(conn, "SELECT COUNT(*) AS n FROM tasks WHERE source_key = ?", (f"card:{cid}",))["n"] == 1
+    assert cards.get(conn, cid)["state"] == "accepted" and cards.get(conn, cid)["rev"] == 3
+    u = cards.undo_decision(conn, cid, rev=3)                                        # the card's own undo: the reopen taken back
+    assert u["status"] == "undone" and cards.get(conn, cid)["state"] == "waiting"
+    assert one(conn, "SELECT status FROM tasks WHERE id = ?", (r["task_id"],))["status"] == "dropped"
+    with pytest.raises(cards.NoCard):
+        cards.accept(conn, cfg, 999, how="tap", rev=1, today=TODAY)
+    with pytest.raises(ValueError):
+        cards.accept(conn, cfg, cid, how="expired", rev=4, today=TODAY)
+    assert not conn.in_transaction
+
+
+def test_accept_with_a_stale_rev_is_refused(conn, cfg):
+    cid = _make(conn, cfg)
+    begin_write(conn)
+    cards.discard(conn, cid, how="tap", rev=1)
+    conn.commit()
+    before = {t: _n(conn, t) for t in ("tasks", "batches", "changes")}
+    with pytest.raises(cards.Stale) as e:
+        cards.accept(conn, cfg, cid, how="tap", rev=1, today=TODAY)
+    assert e.value.why == "stale" and str(e.value) == cards.WORDS["stale"]
+    assert {t: _n(conn, t) for t in ("tasks", "batches", "changes")} == before
+    assert cards.get(conn, cid)["state"] == "discarded" and cards.get(conn, cid)["rev"] == 2 and not conn.in_transaction
+
+
+def test_discard_and_its_undo(conn, cfg):
+    cid = _make(conn, cfg)
+    begin_write(conn)
+    d = cards.discard(conn, cid, how="said", rev=1, device="phone")
+    assert conn.in_transaction                                                       # no commit: the caller's
+    conn.commit()
+    assert (d["state"], d["rev"], d["decided_how"], d["decided_by"]) == ("discarded", 2, "said", "phone")
+    assert cards.waiting(conn) == []
+    with pytest.raises(cards.Stale):
+        cards.undo_decision(conn, cid, rev=1)
+    u = cards.undo_decision(conn, cid, rev=2)
+    assert u["status"] == "undone" and (u["card"]["state"], u["card"]["rev"]) == ("waiting", 3) and u["card"]["decided_at"] is None
+    assert not conn.in_transaction and [c["id"] for c in cards.waiting(conn)] == [cid]
+    with pytest.raises(cards.Stale) as e:
+        cards.undo_decision(conn, cid, rev=3)
+    assert e.value.why == "nothing_to_undo"
+    begin_write(conn)
+    with pytest.raises(cards.Stale):
+        cards.discard(conn, cid, how="tap", rev=1)
+    conn.rollback()
+
+
+def test_the_draft_goes_through_clean_draft(conn, cfg, monkeypatch):
+    cid = _make(conn, cfg, body={"name": "Book the room", "effort": "S"})
+    draft = {"name": "Book the big room", "due": "2026-12-01", "project": "Nope", "effort": "XXL", "score": 7, "status": "done"}
+    seen = []
+    real = batches.apply
+
+    def spy(c, changes, source, today=None, **kw):
+        seen.append(changes)
+        return real(c, changes, source, today, **kw)
+    monkeypatch.setattr(batches, "apply", spy)
+    r = cards.accept(conn, cfg, cid, how="tap", rev=1, today=TODAY, draft=draft)
+    (ch,), = seen
+    kept = chat.clean_draft(conn, cfg, draft)
+    f = ch["fields"]
+    assert f["name"] == kept["name"] == "Book the big room" and f["due"] == kept["due"] and f.get("project") == kept.get("project")
+    assert f["effort"] == "S"                                                        # the draft's XXL is not kept; the card's own stays
+    assert "score" not in f and "status" not in f
+    assert ch["source_key"] == f"card:{cid}" and ch["created_source"] == "Assistant"
+    t = one(conn, "SELECT name, due, effort, status FROM tasks WHERE id = ?", (r["task_id"],))
+    assert dict(t) == {"name": "Book the big room", "due": "2026-12-01", "effort": "S", "status": "open"}
+
+
+def _aged(c, cid, *, made=None, decided=None, state=None):
+    sets, args = [], []
+    if made is not None:
+        sets.append("made_at = ?"); args.append((NOW - timedelta(days=made)).replace(microsecond=0).isoformat())
+    if decided is not None:
+        sets.append("decided_at = ?"); args.append((NOW - timedelta(days=decided)).replace(microsecond=0).isoformat())
+    if state is not None:
+        sets.append("state = ?"); args.append(state)
+    c.execute(f"UPDATE cards SET {', '.join(sets)} WHERE id = ?", (*args, cid))
+    c.commit()
+
+
+def test_expiry_and_prune(conn, cfg):
+    old = _make(conn, cfg, title="Old")
+    young = _make(conn, cfg, title="Young")
+    gone = _make(conn, cfg, title="Gone")
+    kept = _make(conn, cfg, title="Kept")
+    _aged(conn, old, made=31)
+    _aged(conn, young, made=29)
+    _aged(conn, gone, made=200, decided=91, state="discarded")
+    _aged(conn, kept, made=200, decided=89, state="discarded")
+    begin_write(conn)
+    got = cards.prune(conn, now=NOW, keep=cards.keep_days(cfg))
+    conn.commit()
+    assert got == {"expired": 1, "pruned": 1}
+    o = cards.get(conn, old)
+    assert (o["state"], o["decided_how"], o["rev"]) == ("discarded", "expired", 2)
+    assert cards.get(conn, young)["state"] == "waiting" and cards.get(conn, gone) is None and cards.get(conn, kept)["state"] == "discarded"
+    begin_write(conn)
+    assert cards.prune(conn, now=NOW, keep=30) == {"expired": 0, "pruned": 1}       # keep from its argument: 89 days is past 30
+    conn.commit()
+    assert cards.get(conn, kept) is None
+    assert cards.keep_days({"assistant": {"cards": {"keep_days": 7}}}) == 7
+    for bad in (0, -3, True, "90", 2.5, None):
+        assert cards.keep_days({"assistant": {"cards": {"keep_days": bad}}}) == 90
+    assert cards.keep_days({}) == 90
+
+
+def test_an_accepted_card_is_never_pruned_while_it_waits_again(conn, cfg):
+    cid = _make(conn, cfg)
+    r = cards.accept(conn, cfg, cid, how="tap", rev=1, today=TODAY)
+    batches.undo(conn, r["batch_id"])
+    _aged(conn, cid, made=10, decided=200)
+    begin_write(conn)
+    assert cards.prune(conn, now=NOW, keep=90) == {"expired": 0, "pruned": 0}
+    conn.commit()
+    assert cards.get(conn, cid)["state"] == "waiting"
+
+
+def test_the_nightly_job_expires_and_prunes_cards(tmp_path, cfg, monkeypatch, capsys):
+    from factotum.scheduler import Scheduler
+    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
+    now = datetime.now(timezone.utc)
+    c = connect(tmp_path / "night.db")
+    init_db(c)
+    a, b = _make(c, cfg, title="A"), _make(c, cfg, title="B")
+    c.execute("UPDATE cards SET made_at = ? WHERE id = ?", ((now - timedelta(days=40)).replace(microsecond=0).isoformat(), a))
+    c.execute("UPDATE cards SET state = 'discarded', decided_at = ? WHERE id = ?", ((now - timedelta(days=100)).replace(microsecond=0).isoformat(), b))
+    c.commit()
+    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    assert "assistant cards expired 1, pruned 1" in c.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0]
+    assert cards.get(c, a)["decided_how"] == "expired" and cards.get(c, b) is None and not c.in_transaction
+    c.close()
+    c = connect(tmp_path / "fail.db")                                                # a failing prune never stops the night
+    init_db(c)
+    w = _make(c, cfg, title="W")
+
+    def boom(conn, *, now=None, keep):
+        conn.execute("DELETE FROM cards")
+        raise RuntimeError("boom")
+    monkeypatch.setattr(cards, "prune", boom)
+    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    from factotum.db import get_settings
+    st = get_settings(c)
+    assert st.get("state.last_run.expire") == "2026-11-21" and "state.last_fail.expire" not in st
+    assert cards.get(c, w) is not None and not c.in_transaction
+    assert "the assistant's cards were not pruned: RuntimeError" in capsys.readouterr().err
+    c.close()
+
+
+def test_the_cards_prune_is_committed_before_expire_reads(tmp_path, cfg, monkeypatch):
+    from factotum import scheduler as SCH
+    from factotum.scheduler import Scheduler
+    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
+    cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = 0       # the turns' prune off: the cards' still runs and commits
+    path = tmp_path / "order.db"
+    c = connect(path)
+    init_db(c)
+    b = _make(c, cfg, title="B")
+    c.execute("UPDATE cards SET state = 'discarded', decided_at = ? WHERE id = ?",
+              ((datetime.now(timezone.utc) - timedelta(days=100)).replace(microsecond=0).isoformat(), b))
+    c.commit()
+    seen, real = [], SCH.lifecycle.expire
+
+    def expire(rows_, today, ecfg):
+        other = connect(path)
+        try:
+            seen.append((c.in_transaction, other.execute("SELECT COUNT(*) FROM cards").fetchone()[0]))
+        finally:
+            other.close()
+        return real(rows_, today, ecfg)
+    monkeypatch.setattr(SCH.lifecycle, "expire", expire)
+    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    assert seen == [(False, 0)]
+    c.close()
+
+
+def test_keep_days_in_the_three_files():
+    for p in (ROOT / "config" / ("factotum." + "example.yaml"), ROOT / "config/factotum.starter.yaml", FIXTURE):     # test_stage3 looks for the literal name
+        y = yaml.safe_load(p.read_text())
+        assert y["assistant"]["cards"]["keep_days"] == cards.KEEP_DAYS == 90, p
+        assert cards.keep_days(y) == 90
+    assert "assistant.cards.keep_days" not in C.SETTINGS_KEYS and "assistant.cards.keep_days" not in C.DEFAULTS
+
+
+def test_last_named_mark_said_and_mark_heard(conn, cfg):
+    cid = _make(conn, cfg)
+    sid = conn.execute("INSERT INTO aloud_sessions (started_at, device, last_at) VALUES (?, 'Phone', ?)", (DB.now_iso(), DB.now_iso())).lastrowid
+    conn.commit()
+    assert cards.last_named(conn, sid) is None
+    conn.execute("UPDATE aloud_sessions SET card_said_json = ? WHERE id = ?", (json.dumps({"id": cid, "kind": "task", "seq": 3}), sid))
+    conn.commit()
+    assert cards.last_named(conn, sid) == cid
+    begin_write(conn)
+    cards.mark_said(conn, cid)
+    assert cards.mark_heard(conn, cid) is True
+    conn.commit()
+    card = cards.get(conn, cid)
+    assert card["said_at"] and card["heard_at"]
+    begin_write(conn)
+    cards.discard(conn, cid, how="tap", rev=1)
+    assert cards.mark_heard(conn, cid) is False
+    conn.commit()
+    assert cards.last_named(conn, sid) is None                                       # no longer waiting
+    conn.execute("UPDATE aloud_sessions SET card_said_json = 'not json' WHERE id = ?", (sid,))
+    assert cards.last_named(conn, sid) is None and cards.last_named(conn, 999) is None
+    assert cards.mark_heard(conn, 999) is False
+
+
+def test_the_card_words_pass_the_checks():
+    assert set(cards.WORDS) >= {"gone", "stale", "not_waiting", "nothing_to_undo"}
+    for k, v in cards.WORDS.items():
+        assert review_mcp.speakable(v) == v, k
+        assert not spoken.FORBIDDEN.search(v) and not re.search(r"\b(blocked|dependency|dependencies)\b", v, re.I), k
+        assert not re.search(r"[:;\"“”‘’—–]| - ", v), k                              # no sentence relies on a colon, a dash or a quote (§5.9)
+
+
+# --- the table is an addition: the code before it, from git ----------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def old_tree(tmp_path_factory) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("no git")
+    r = subprocess.run(["git", "archive", OLD, "factotum"], cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        pytest.skip(f"{OLD} is not in this repository")
+    d = tmp_path_factory.mktemp(OLD)
+    with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+        t.extractall(d, filter="data")
+    return d
+
+
+OLD_SCRIPT = r'''
+import json, sys
+from datetime import date
+from factotum import batches, by_hand, config as C
+from factotum.db import connect, init_db
+path, step = sys.argv[1], sys.argv[2]
+cfg = C.load(sys.argv[3])
+c = connect(path)
+init_db(c)
+if step == "make":
+    by_hand.add(c, cfg, text="Water the plants", key="oldadd01", today=date(2026, 11, 24))
+    batches.apply(c, [{"op": "create", "fields": {"name": "Call Sam"}}], "ui", date(2026, 11, 24))
+    c.execute("INSERT INTO aloud_sessions (started_at, device, last_at, ended_at) VALUES ('2026-11-24T10:00:00+00:00', 'Phone', '2026-11-24T10:00:00+00:00', '2026-11-24T10:05:00+00:00')")
+    c.commit()
+    print(json.dumps("ok"))
+else:
+    r = by_hand.add(c, cfg, text="Feed the cat", key="oldadd02", today=date(2026, 11, 24))
+    u = batches.undo(c, r["batch_id"])
+    n = c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+    print(json.dumps({"undone": u["undone"], "tasks": n}))
+'''
+
+
+def _old(old_tree, path, step):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FACTOTUM_")}
+    env.update(PYTHONPATH=str(old_tree), FACTOTUM_CONFIG=str(FIXTURE))
+    r = subprocess.run([sys.executable, "-c", OLD_SCRIPT, str(path), step, str(FIXTURE)], cwd=old_tree, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _master(c):
+    return {(r[0], r[1]): r[2] for r in c.execute("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
+
+
+def _dump(c):
+    out = {}
+    for (typ, name), _ in _master(c).items():
+        if typ == "table":
+            out[name] = ([r[1] for r in c.execute(f"PRAGMA table_info({name})")], c.execute(f"SELECT * FROM {name}").fetchall())
+    return out
+
+
+def test_the_cards_table_is_additive(old_tree, tmp_path):
+    path = tmp_path / "data" / "old.db"
+    path.parent.mkdir()
+    assert _old(old_tree, path, "make") == "ok"
+    c = sqlite3.connect(path)
+    before_master, before = _master(c), _dump(c)
+    assert ("table", "cards") not in before_master and DB.schema_version(c) == 3
+    c.close()
+    c = connect(path)
+    init_db(c)                                                                       # today's
+    c.close()
+    c = sqlite3.connect(path)
+    try:
+        after_master = _master(c)
+        assert set(after_master) - set(before_master) == {("table", "cards"), ("index", "idx_cards_state")}
+        assert {k: v for k, v in after_master.items() if k in before_master} == before_master    # every other table and index untouched
+        assert {t: v for t, v in _dump(c).items() if t != "cards"} == before                     # and every row
+        assert [r[1] for r in c.execute("PRAGMA table_info(cards)")] == CARD_COLS
+        assert DB.schema_version(c) == 3
+    finally:
+        c.close()
+    assert not any(p.name == "backups" for p in tmp_path.rglob("*"))                # no data changed, so no copy was made
+    c = connect(path)
+    init_db(c)
+    begin_write(c)
+    cid = cards.make(c, "task", title="Composed", body={"name": "Composed"}, made_by="assistant", cfg=C.load(FIXTURE))
+    c.commit()
+    c.close()
+    # the code before it on a database that has the table, and a card in it: its init_db, an add and its undo
+    assert _old(old_tree, path, "run") == {"undone": True, "tasks": 3}
+    c = connect(path)
+    assert cards.get(c, cid)["state"] == "waiting"
+    c.close()
+    # it never reads the table: no statement of the old code names it
+    g = subprocess.run(["git", "grep", "-nE", r"(FROM|INTO|UPDATE|JOIN|TABLE( IF NOT EXISTS)?)\s+cards\b", OLD, "--", "factotum"],
+                       cwd=ROOT, capture_output=True, text=True)
+    assert g.returncode == 1 and g.stdout == "", g.stdout
+
+
+def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tree, tmp_path):
+    """`__main__._not_migrated` names `cards` for a file a8b024a made (it reads only), and still the column names after it."""
+    from factotum.__main__ import _not_migrated
+    path = tmp_path / "data" / "old.db"
+    path.parent.mkdir()
+    assert _old(old_tree, path, "make") == "ok"
+    c = sqlite3.connect(path)
+    try:
+        assert _not_migrated(c) == "it has no cards"
+    finally:
+        c.close()

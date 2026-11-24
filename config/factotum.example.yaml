@@ -264,6 +264,7 @@ review:                         # spoken Review (design §6.12). Settings → Re
 
 assistant:                      # the assistant (stage 2): the voice on every task tab, beside Review aloud
   enabled: true                 # Settings (its control comes with the page that draws it). On = a page may start a session in Assist mode (needs Review aloud ready); off = Review aloud alone, as before. Free by itself: its model turns spend under review.aloud.sentences and that session's budget
+  cards: { keep_days: 90 }      # file only. Days a decided card (a task the assistant composed, accepted or discarded) is kept before the nightly job deletes it; a waiting card is discarded as expired after 30 days
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)

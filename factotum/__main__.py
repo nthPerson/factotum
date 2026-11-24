@@ -59,7 +59,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:4])}" if missing else None
+    return f"it has no {', '.join(missing[:5])}" if missing else None
 
 
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:

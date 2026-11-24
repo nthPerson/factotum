@@ -187,9 +187,11 @@ class Scheduler:
         keep = report.keep_days(ecfg)
         pruned = report.prune(self.conn, keep) if keep else 0
         records = self._prune_assistant(report, keep) if keep else 0
-        if keep:
-            self.conn.commit()                       # M2: the DELETE's write lock is let go before expire reads every open task
+        held = self._prune_cards(ecfg)               # its own keep (assistant.cards.keep_days), never off
+        self.conn.commit()                           # M2: the DELETE's write lock is let go before expire reads every open task
         parts0 = ([f"aloud turns pruned {pruned}"] if pruned > 0 else []) + ([f"assistant records pruned {records}"] if records > 0 else [])
+        if held["expired"] > 0 or held["pruned"] > 0:
+            parts0.append(f"assistant cards expired {held['expired']}, pruned {held['pruned']}")
         pruned_part = "; ".join(parts0) or None
         due = lifecycle.expire(self._open(ecfg), today, ecfg)
         if not due:
@@ -216,6 +218,23 @@ class Scheduler:
             return 0
         self.conn.execute("RELEASE prune_assistant")
         return sum(gone.values())
+
+    def _prune_cards(self, ecfg: dict) -> dict:
+        """The holding place's nightly pass (`cards.prune`: waiting cards expire, decided ones are deleted after
+        `assistant.cards.keep_days`), in a savepoint inside the turns' prune's transaction (begun here when that prune is off),
+        committed with it: a failure here is one stderr line and nothing done, never the night's fading and lapsing."""
+        from . import cards
+        begin_write(self.conn)
+        self.conn.execute("SAVEPOINT prune_cards")
+        try:
+            got = cards.prune(self.conn, keep=cards.keep_days(ecfg))
+        except Exception as e:                       # noqa: BLE001
+            self.conn.execute("ROLLBACK TO prune_cards")
+            self.conn.execute("RELEASE prune_cards")
+            print(f"factotum: the assistant's cards were not pruned: {type(e).__name__}", file=sys.stderr)
+            return {"expired": 0, "pruned": 0}
+        self.conn.execute("RELEASE prune_cards")
+        return got
 
     def _review_push(self, ecfg: dict, today: date, st: dict) -> str | None:
         if st.get("state.last_review_at") == today.isoformat():

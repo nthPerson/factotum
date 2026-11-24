@@ -291,7 +291,7 @@ def test_a_database_made_by_bb3ab54_gains_the_columns_and_keeps_its_rows(old_tre
     c = sqlite3.connect(path)
     try:
         assert DB.schema_version(c) == 3
-        assert set(_tables(c)) == set(before) | {"assistant_seen", "assistant_read"}
+        assert set(_tables(c)) == set(before) | {"assistant_seen", "assistant_read", "cards"}
         for t, (cols, rows) in before.items():
             assert list(_info(c, t))[:len(cols)] == cols, t                 # the old columns, in their order, then the new
             assert _rows(c, t, cols) == rows, t                             # every row equal on the old columns
