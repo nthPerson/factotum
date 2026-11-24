@@ -1051,3 +1051,10 @@ def test_a_listed_search_with_words_the_owner_did_not_say_is_said_bare(aw_of, ad
     w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": "plumber"}}), {"result": {}}]]
     r, out = w.say()                                                        # he never said "plumber"
     assert len(texts(r)) == 1 and texts(r)[0].startswith(spoken.T["v_h_search_bare_1"]) and "plumber" not in texts(r)[0].lower().split(".")[0]
+
+
+def test_a_q_over_the_view_words_cap_is_never_the_owners_span():
+    long = " ".join(["grant"] * 15 + ["report"] * 2)                       # 91 characters, every word his
+    assert len(long) > M.VIEW_WORD_MAX and A.owners_span(long, "tell me about " + long) is None
+    short = " ".join(["grant"] * 13)
+    assert len(short) <= M.VIEW_WORD_MAX and A.owners_span(short, "tell me about " + short) == short
