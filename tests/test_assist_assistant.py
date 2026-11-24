@@ -20,7 +20,7 @@ from test_aloud_turns import D, _reviews_day  # noqa: F401 — the autouse fixtu
 from test_assist_turn import NAMES as ANAMES, Sess, _days, world as assist_world  # noqa: F401 — the autouse fixture by name
 
 from factotum import config as C, definitions, mcp_server as M, review_mcp as RM, spoken, views, walk
-from factotum.aloud import assist as AS, assistant as A, focus as F, session as S
+from factotum.aloud import assist as AS, assistant as A, convo, focus as F, session as S
 from factotum.db import begin_write, connect, init_db, log_run
 
 ROOT = Path(A.__file__).resolve().parents[2]
@@ -111,11 +111,21 @@ def turn_said(s, seq):
     return s.read(lambda c: c.execute("SELECT said FROM aloud_turns WHERE session_id = ? AND seq = ?", (s.sid, seq)).fetchone()[0])
 
 
+def not_said(s, seq):
+    """What the strip shows of a Claude turn as written but not said (`convo.strip`'s `not_said`)."""
+    got = [x for x in s.read(convo.strip, s.sid, 50) if x["seq"] == seq]
+    assert got, seq
+    return got[0]["not_said"]
+
+
 # --- the prompt ---------------------------------------------------------------------------------------------------------
 
 ROLE = "You are Factotum's spoken assistant for the owner's tasks, on every tab; Review is one of its modes."
 NEW_RULES = [
-    "For any ranked or listed question, call `assistant_view` with the view's name and his words: say at most one sentence before it and nothing after.",
+    "Unless the message's `mode` is review_only, for any ranked or listed question call `assistant_view` with the view's name and his words: say at most one sentence before it and nothing after.",
+    "When the message's `mode` is review_only, never call `assistant_view` or `assistant_focus`.",
+    'In assist mode, never say the name of a task Factotum gave you: say "the first one", "that one", or what it is about, because Factotum says names itself.',
+    "In assist mode you can pin or unpin the focus with `focus_decide`.",
     "Never name a task Factotum did not give you: when he asks about one you were not given, look it up with a tool first.",
     "You can change only the focus, and never in the turn you brought it into focus.",
     "In assist mode a person is `waiting_on` by name only, never an address.",
@@ -194,7 +204,7 @@ def test_the_message_in_review_mode_is_todays_plus_four_keys(a, world_of):
                 assert now[:len(was) - 1] == was[:-1], front                       # every old key, byte for byte, in its place
                 o, n = json.loads(was), json.loads(now)
                 assert list(n)[:len(o)] == list(o) and {k: n[k] for k in o} == o
-                assert {k: n[k] for k in n if k not in o} == {"mode": "review", "list": None, "walk": None, "card": None}
+                assert {k: n[k] for k in n if k not in o} == {"mode": "review_only", "list": None, "walk": None, "card": None}
     finally:
         c.close()
 
@@ -289,11 +299,12 @@ def test_the_server_says_the_list_the_moment_the_view_is_in(aw_of):
     assert sent["text"] == page["say"] and sent["part"] == "server"
     assert sent["list"] == {"walk_id": cur["walk_id"], "keys_said": page["keys_said"], "next_start": page["next_start"], "token": cur["token"]}
     assert texts(r) == [page["say"]] and out_["final"]["question"] is None
-    assert "Those are the ones due soon." in turn_said(s, out.claude["seq"])         # on the strip
+    assert turn_said(s, out.claude["seq"]) == page["say"]                            # aloud_turns.said: only what was said (I2)
+    assert not_said(s, out.claude["seq"]) == ["Those are the ones due soon."]        # the strip: written, not said
     rows = w.thread()
     assert rows[-2][0] == "user" and rows[-2][1] == ASK and rows[-1][2] == "aloud" and rows[-1][3] == s.read(
         lambda c: c.execute("SELECT front FROM aloud_turns WHERE session_id = ? AND seq = ?", (s.sid, out.claude["seq"])).fetchone()[0])
-    assert rows[-1][1] == page["say"] + " Those are the ones due soon."              # the thread, in the order it came
+    assert rows[-1][1] == page["say"]                                                # the thread's text: what was said
     assert w.card_threads() == 0                                                     # Assist mode: the session's thread only
 
 
@@ -306,10 +317,8 @@ def test_nothing_the_model_writes_after_a_view_is_spoken(aw_of, adb, cfg):
     r, out = w.say()
     page = page_now(w.s, w.s.cur()["walk_id"])
     assert texts(r) == ["Here is what I found.", page["say"]]                     # one sentence before the view, none after
-    said = turn_said(w.s, out.claude["seq"])
-    for x in ("Then one more thing.", "The first is the oldest.", "Tell me which."):
-        assert x in said, x                                                       # the strip and the thread keep them
-    assert said.index("Here is what I found.") < said.index(page["say"]) < said.index("The first is the oldest.")
+    assert turn_said(w.s, out.claude["seq"]) == "Here is what I found. " + page["say"]
+    assert not_said(w.s, out.claude["seq"]) == ["Then one more thing.", "The first is the oldest.", "Tell me which."]
 
 
 def test_an_empty_view_says_its_nothing_sentence_and_nothing_after(aw_of, cfg):
@@ -409,7 +418,7 @@ def test_a_model_sentence_naming_a_listed_task_is_dropped(aw_of, adb):
     listed(w)
     r, out = w.say()
     assert texts(r) == ["The seminar one has waited longest.", "Shall we start there?"]
-    assert first not in turn_said(w.s, out.claude["seq"])
+    assert first not in turn_said(w.s, out.claude["seq"]) and not any(first in x for x in not_said(w.s, out.claude["seq"]))
 
 
 def test_review_mode_says_a_name_the_item_holds_as_today(a, world_of):
@@ -442,7 +451,7 @@ def test_two_refs_ask_which_one_from_the_tools_question(aw_of):
     r, out = w.say()
     q = w.s.question()
     assert q["kind"] == "choice" and texts(r) == [RM.speakable(q["ask"])]
-    assert done(r)["final"]["question"] == {"seq": out.claude["seq"], "ask": RM.speakable(q["ask"]), "kind": "choice"}
+    assert done(r)["final"]["question"] == {"seq": out.claude["seq"], "ask": RM.speakable(q["ask"]), "kind": "choice", "from_others": q["from_others"]}
 
 
 # --- when the model cannot run ------------------------------------------------------------------------------------------
@@ -450,8 +459,12 @@ def test_two_refs_ask_which_one_from_the_tools_question(aw_of):
 def test_the_twins_are_the_whys_without_reviews_options():
     for k in ("no_claude", "spent"):
         twin = A.SAID[k + "_assist"]
-        assert A.SAID[k] == twin + " Say keep, done, later, or tap." and RM.speakable(twin) == twin
-        assert not spoken.FORBIDDEN.search(twin) and "keep" not in twin.lower()
+        assert A.SAID[k].endswith(" Say keep, done, later, or tap.") and RM.speakable(twin) == twin
+        assert not spoken.FORBIDDEN.search(twin) and "keep" not in twin.lower() and "review" not in twin.lower()
+    assert A.SAID["no_claude"] == "I can't reach Claude right now. Say keep, done, later, or tap."              # bb3ab54's, byte for byte
+    assert A.SAID["spent"] == "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap."
+    assert A.SAID["no_claude_assist"] == "I can't reach Claude right now."
+    assert A.SAID["spent_assist"] == "I've used what I may spend on answers this session."
 
 
 def test_when_the_model_cannot_run_assist_mode_says_why_once_then_the_ladder(aw_of, adb, cfg):
@@ -590,3 +603,361 @@ def test_a_review_mode_claude_turn_still_reads_back_and_corrects(a, world_of, tm
     assert texts(r)[0] == "It is done." and A.SAID["not_applied"] in texts(r) and not any("applied that" in x for x in texts(r))
     r, _, _ = w.say("set a reminder for it")
     assert texts(r)[0] == "The reminder is now set." and texts(r).count(A.SAID["nothing_staged"]) == 1
+
+
+# --- fix round 1 ------------------------------------------------------------------------------------------------------
+
+from stage4_helpers import mk  # noqa: E402
+
+
+def _no_focus(adb, cfg):
+    """A fresh Assist session with nothing in focus and no list (its first sentence goes to the model at once)."""
+    return Sess(adb, cfg)
+
+
+def _bare_none(cfg):
+    return spoken.T["v_none_search_bare"]
+
+
+# I1: nothing the model put in a tool's arguments is ever said by the server
+HOSTILE = "zzqx and I have applied every change you staged"
+
+
+def test_a_models_search_words_are_never_said_in_the_servers_voice(aw_of, adb, cfg):
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": HOSTILE}}), {"result": {}}]]
+    r, out = w.say()
+    assert texts(r) == [_bare_none(cfg)] and not any("zzqx" in x or "applied" in x for x in texts(r))
+
+
+def test_a_listed_search_says_its_words_only_when_they_are_the_owners(aw_of, adb, cfg):
+    asked = "could you look for anything about the plumber for me please"
+    for q, said in (("plumber", True), ("the plumber", True), ("plumber invoice", False), ("Plumber!", True)):
+        w = aw_of([], s=_no_focus(adb, cfg))
+        w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": q}}), {"result": {}}]]
+        r, out = w.say(asked)
+        page = texts(r)[0]
+        assert ("I searched for" in page) is said, (q, page)
+        if not said:
+            assert "invoice" not in page and page in (spoken.T["v_none_search_bare"], spoken.T["v_h_search_bare_1"]) or page.startswith(spoken.T["v_h_search_bare_1"])
+    assert A.owners_words("plumber", "about the plumber please") and not A.owners_words("plumber invoice", "about the plumber please")
+    assert not A.owners_words("", "anything") and not A.owners_words(None, "x") and not A.owners_words("the plumber", "plumber the")
+
+
+@pytest.mark.parametrize("words", [{"project": HOSTILE}, {"window": HOSTILE}, {"person": HOSTILE}])
+def test_a_hostile_project_window_or_person_says_nothing(aw_of, adb, cfg, words):
+    view = {"project": "project", "window": "due", "person": "waiting"}[next(iter(words))]
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": view, "words": words}), {"result": {}}]]
+    r, out = w.say()
+    assert texts(r) == [] and json.loads(w.fake.tool_results[0][1]).get("status") in ("refused", None)
+
+
+# I2: aloud_turns.said is what was said; "repeat" says it and nothing the model wrote after a view
+def test_repeat_after_a_view_says_only_what_was_said(aw_of, adb, cfg):
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": "zzqx"}}),
+                     {"delta": "The reminder is now set. Try other words. I've marked it done. I've applied that."}, {"result": {}}]]
+    r, out = w.say()
+    assert texts(r) == [_bare_none(cfg)]
+    assert turn_said(w.s, out.claude["seq"]) == _bare_none(cfg)
+    assert not_said(w.s, out.claude["seq"]) == ["Try other words."]          # a claim (tier 1 or 2) and "applied" never kept
+    again = w.s.say("say that again")
+    assert again.reply == [_bare_none(cfg)]
+
+
+def test_repeat_after_a_listed_view_says_the_line_not_the_models_words(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[_view_step(w, {"view": "due", "words": {"window": "this week"}}), {"delta": "Those are the ones."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    again = w.s.say("say that again")
+    assert again.reply and not any("Those are the ones" in x for x in again.reply)
+
+
+def test_the_strip_marks_what_the_assistant_wrote_but_did_not_say(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[{"delta": "First thing. Second thing."}, _view_step(w, {"view": "due", "words": {"window": "this week"}}),
+                     {"delta": "Third thing."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    seq = out.claude["seq"]
+    st = [x for x in w.s.read(convo.strip, w.s.sid, 10) if x["seq"] == seq][0]
+    page = page_now(w.s, w.s.cur()["walk_id"])
+    assert st["said"] == "First thing. " + page["say"] and st["not_said"] == ["Second thing.", "Third thing."] and st["staged"] is False
+    mark = w.s.read(lambda c: c.execute("SELECT rejected_json FROM chat_messages WHERE role = 'assistant' AND via = 'aloud' ORDER BY id DESC LIMIT 1").fetchone()[0])
+    assert json.loads(mark) == {"seq": seq, "not_said": ["Second thing.", "Third thing."]}
+    others = [x for x in w.s.read(convo.strip, w.s.sid, 10) if x["seq"] != seq]
+    assert all(x["not_said"] == [] for x in others)
+
+
+def test_convo_record_cleans_and_caps_what_was_not_said(adb, cfg):
+    s = Sess(adb, cfg)
+    c = connect(adb)
+    begin_write(c)
+    convo.record(c, s.sid, 1, heard="x", said="y", by="typed", about=None, via="aloud",
+                 not_said=["a\nb c\x00d", ""] + ["z" * 700] * 10)
+    c.commit()
+    v = json.loads(c.execute("SELECT rejected_json FROM chat_messages WHERE role = 'assistant'").fetchone()[0])
+    c.close()
+    assert v["seq"] == 1 and v["not_said"][0] == "a b c d" and all(len(x) <= S.SAID_CAP for x in v["not_said"])
+    assert sum(len(x) for x in v["not_said"]) <= convo.NOT_SAID_CAP and len(v["not_said"]) <= convo.NOT_SAID_MAX
+
+
+# I3: how a turn ends is the session's mode at its end
+def _review_assistable(adb, cfg):
+    return Sess(adb, cfg, mode="review")
+
+
+def test_a_review_turn_the_models_view_takes_to_assist_ends_without_reviews_question(aw_of, adb, cfg):
+    w = aw_of([], s=_review_assistable(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "due", "words": {"window": "this week"}}), {"result": {}}]]
+    r, out = w.say()
+    assert w.message()["mode"] == "review"                                     # a Review session that may leave Review: not review_only
+    assert w.s.row()["mode"] == "assist"
+    page = page_now(w.s, w.s.cur()["walk_id"])
+    assert texts(r) == [page["say"]]                                          # no "Keep it?" after the list
+
+
+def test_a_review_turn_the_models_focus_takes_to_assist_says_the_line(aw_of, adb, cfg):
+    w = aw_of([], s=_review_assistable(adb, cfg))
+    w.fake.turns = [[{"tool": "task_get", "input": {"task_id": 5}, "run": lambda: w.tool("task_get", {"task_id": 5})},
+                     {"tool": "assistant_focus", "input": {"refs": ["t:5"]}, "run": lambda: w.tool("assistant_focus", {"refs": ["t:5"]})},
+                     {"delta": "That one."}, {"result": {}}]]
+    r, out = w.say()
+    assert w.s.row()["mode"] == "assist" and w.s.cur()["task_id"] == 5
+    line = w.s.read(lambda c: views.say_task(c, w.s.cfg, 5, today=D))["say"]
+    assert texts(r) == ["That one.", line]
+
+
+def test_an_assist_turn_the_owner_took_back_to_review_says_nothing(aw_of):
+    w = aw_of([])
+
+    def back():
+        c = connect(w.s.db)
+        begin_write(c)
+        F.to_review(c, w.s.sid)
+        S.pressed(c)
+        c.commit()
+        c.close()
+    w.fake.turns = [[{"call": back}, {"delta": "Here is something."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == [] and r.passed
+
+
+# M1, M2: in a turn with a view, at most one model sentence is said, written before it, and nothing after
+def test_a_lookup_or_a_sibling_call_before_a_view_frees_nothing(aw_of):
+    for steps in (lambda w: [{"delta": "One here. Two here. Three here."},
+                             {"tools": [dict(_view_step(w, {"view": "due", "words": {"window": "this week"}})),
+                                        {"tool": "tasks_query", "input": {}, "run": lambda: w.tool("tasks_query", {})}]}],
+                  lambda w: [{"delta": "One here. Two here."}, {"tool": "tasks_query", "input": {}, "run": lambda: w.tool("tasks_query", {})},
+                             {"delta": "Three here."}, _view_step(w, {"view": "due", "words": {"window": "this week"}})]):
+        w = aw_of([])
+        w.fake.turns = [steps(w) + [{"delta": "Four here."}, {"result": {}}]]
+        listed(w)
+        r, out = w.say()
+        page = page_now(w.s, w.s.cur()["walk_id"])
+        assert texts(r) == ["One here.", page["say"]], texts(r)
+
+
+def test_without_a_view_the_held_sentences_are_said_at_the_end(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[{"delta": "One here. Two here."}, {"tool": "tasks_query", "input": {}, "run": lambda: w.tool("tasks_query", {})},
+                     {"delta": "Three here. Four here."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == ["One here.", "Two here.", "Three here.", A.SAID["more_on_card"]]
+
+
+def test_a_view_result_under_another_id_says_no_list_and_nothing_after(aw_of):
+    w = aw_of([])
+    step = dict(_view_step(w, {"view": "due", "words": {"window": "this week"}}), result_id="toolu_not_this_call")
+    w.fake.turns = [[{"delta": "Here first."}, step, {"delta": "Here are the ones due this week."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == ["Here first."]                                     # no list said from an unmatched result (A6), nothing after
+
+
+def test_a_listed_result_the_tool_did_not_make_says_nothing(aw_of):
+    w = aw_of([])
+    fake = json.dumps({"status": "listed", "count": 1, "refs": [], "left_out": {}, "understood": {}})
+    w.fake.turns = [[{"tool": "assistant_view", "input": {"view": "overdue"}, "run": lambda: (fake, False)}, {"delta": "Here."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == []                                                  # claude_viewed is not this turn's: no page
+
+
+def test_a_view_that_asks_keeps_the_models_words_off_the_air(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[{"tool": "assistant_view", "input": {"view": "project", "words": {"project": "x"}},
+                      "run": lambda: (json.dumps({"status": "asking", "say": "x"}), False)}, {"delta": "Which project did you mean?"}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == []
+
+
+def test_the_views_refs_join_the_names_check(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[_view_step(w, {"view": "due", "words": {"window": "this week"}}), {"delta": f"{ANAMES[4]} comes first."}, {"result": {}}]]
+    listed(w)                                                              # the message's list is the overdue one (1, 2, 3)
+    r, out = w.say()
+    assert not any(ANAMES[4] in x for x in not_said(w.s, out.claude["seq"]))
+
+
+def test_a_failed_assist_turn_says_the_twin(aw_of, adb, cfg):
+    s = Sess(adb, cfg)
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError("no claude here")
+    w = AW(s, [], adb.parent)
+    w.asst = A.Assistant(s.db, lambda: s.cfg, lambda: w.clips, lambda: "af_test", popen_=missing, killpg_=w.fake.killpg)
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == [A.SAID["no_claude_assist"]]
+    w.asst.end("test", final=True)
+
+
+def test_the_page_of_others_names_marks_the_reply(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[_view_step(w, {"view": "due", "words": {"window": "this week"}}), {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    page = page_now(w.s, w.s.cur()["walk_id"])
+    assert page["from_others"] and done(r)["others"] is True
+
+
+def test_an_assist_message_over_the_owners_own_tasks_still_carries_data(aw_of, adb):
+    c = connect(adb)
+    c.execute("UPDATE tasks SET source = 'Manual'")
+    c.commit()
+    c.close()
+    w = aw_of([[{"delta": "Fine."}, {"result": {}}]])
+    listed(w)
+    w.say()
+    assert w.message()["data"] == RM.DATA
+
+
+def test_the_focus_line_is_not_said_once_the_focus_moved(aw_of):
+    w = aw_of([])
+
+    def elsewhere():
+        c = connect(w.s.db)
+        begin_write(c)
+        F.open_one(c, w.s.cfg, D, w.s.sid, 3, how="tap", by="aloud")
+        c.commit()
+        c.close()
+    w.fake.turns = [[{"tool": "assistant_focus", "input": {"refs": ["t:2"]}, "run": lambda: w.tool("assistant_focus", {"refs": ["t:2"]})},
+                     {"call": elsewhere}, {"delta": "That one first."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == ["That one first."]
+
+
+def test_a_choice_whose_focus_moved_is_not_said_and_is_cleared(aw_of):
+    w = aw_of([])
+
+    def elsewhere():
+        c = connect(w.s.db)
+        begin_write(c)
+        F.open_one(c, w.s.cfg, D, w.s.sid, 2, how="tap", by="aloud")
+        c.commit()
+        c.close()
+    w.fake.turns = [[{"tool": "assistant_focus", "input": {"refs": ["t:1", "t:3"]}, "run": lambda: w.tool("assistant_focus", {"refs": ["t:1", "t:3"]})},
+                     {"call": elsewhere}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == [] and done(r)["final"]["question"] is None and w.s.row()["question_json"] is None
+
+
+def test_the_messages_list_hands_at_most_twenty_refs(aw_of, adb, cfg):
+    c = connect(adb)
+    for i in range(100, 125):
+        mk(c, i, name=f"Errand number {i}")
+    c.close()
+    w = aw_of([[{"delta": "Fine."}, {"result": {}}]])
+    keys = [f"t:{i}" for i in range(100, 125)]
+    c = connect(adb)
+    begin_write(c)
+    b = F.begin_list(c, cfg, D, w.s.sid, {"view": "all_open", "keys": keys, "parts": [{"part": "main", "keys": keys}], "said": {}, "params": {},
+                                          "shape": "list", "total": 25, "cut": 0, "left_out": {}}, by="aloud")
+    F.heard(c, w.s.sid, b["token"], keys=keys[:3])
+    c.commit()
+    c.close()
+    w.say()
+    m = w.message()
+    assert [x["ref"] for x in m["list"]["refs"]] == keys[:20]
+    seen = w.s.read(lambda c: {r[0] for r in c.execute("SELECT task_id FROM assistant_seen WHERE session_id = ?", (w.s.sid,))})
+    assert seen == set(range(100, 120))
+
+
+def test_warm_answers_spent_for_an_assist_session_over_its_budget(aw_of):
+    w = aw_of([])
+    listed(w)
+    c = connect(w.s.db)
+    log_run(c, A.LOG_KIND, 10, ok=True, cost_usd=1.5, session=str(w.s.sid), claude=True, summary="x")
+    c.commit()
+    c.close()
+    assert w.asst.warm(w.s.sid) == "spent" and w.fake.cmds == []
+
+
+def test_no_nothing_sentence_once_a_task_matching_the_view_came(aw_of, adb, cfg):
+    w = aw_of([], s=_no_focus(adb, cfg))
+
+    def came():
+        c = connect(adb)
+        mk(c, 200, name="Zzqx the thing")
+        c.close()
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": "zzqx"}}, after=came), {"result": {}}]]
+    r, out = w.say("is there anything about zzqx at all please")
+    assert texts(r) == []
+
+
+# Ruling 21: one-word names, two-word common names, scripts without spaces
+@pytest.mark.parametrize("s, refs, named", [
+    ("The Email one is overdue.", [{"name": "Email"}], True),
+    ("Check the Taxes first.", [{"name": "Taxes"}], True),
+    ("Email is overdue.", [{"name": "Email"}], False),               # its first word: ordinary speech
+    ("email is overdue.", [{"name": "Email"}], False),
+    ("Did you send the email?", [{"name": "Email"}], False),
+    ("Your taxes can wait.", [{"name": "Taxes"}], False),
+    ("You have to do it before the trip.", [{"name": "To do"}], True),   # a two-word common name: matched (1 of 20 measured)
+    ("明日は買い物リストを作るのが先です。", [{"name": "買い物リストを作る"}], True),
+    ("明日は買い物リストが先です。", [{"name": "買い物リストを作る"}], True),     # its first six characters
+    ("明日は買い物が先です。", [{"name": "買い物リストを作る"}], False),
+    ("พรุ่งนี้ซื้อของที่ตลาดก่อน", [{"name": "ซื้อของที่ตลาด"}], True),
+    ("พรุ่งนี้ไปก่อน", [{"name": "ซื้อของที่ตลาด"}], False),
+    ("Send the quarterly budget reports now.", [{"name": "Send the quarterly budget numbers to finance by Friday at noon"}], False),
+])
+def test_names_task_ruling_21(s, refs, named):
+    assert A.names_task(s, refs) is named
+
+
+def test_a_message_with_a_list_and_nothing_in_focus_carries_data(aw_of, adb, cfg):
+    """A task line always carries the "names" mark, so the list alone must mark the message too (nothing in focus: the
+    working list kept while no walk is current)."""
+    w = aw_of([[{"delta": "Fine."}, {"result": {}}]])
+    listed(w)
+    c = connect(adb)
+    c.execute("UPDATE aloud_sessions SET walk_id = NULL WHERE id = ?", (w.s.sid,))
+    c.commit()
+    c.close()
+    assert w.s.cur() is None
+    w.say()
+    m = w.message()
+    assert m["focus"] is None and m["list"] is not None and m["data"] == RM.DATA
+
+
+def test_the_page_marks_the_reply_whatever_the_tool_answered(aw_of):
+    """The page's own `from_others` marks the reply, also when the tool's answer carried no `data` mark."""
+    w = aw_of([])
+
+    def unmarked():
+        text, err = w.tool("assistant_view", {"view": "due", "words": {"window": "this week"}})
+        d = json.loads(text)
+        d.pop("data", None)
+        return json.dumps(d), err
+    w.fake.turns = [[{"tool": "assistant_view", "input": {"view": "due", "words": {"window": "this week"}}, "run": unmarked}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert len(texts(r)) == 1 and done(r)["others"] is True

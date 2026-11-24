@@ -25,18 +25,22 @@ Nothing here touches the API's shared connection or `commit_lock`: every read an
 are measured on the monotonic clock (this machine's wall clock steps 12.8 s).
 
 The assistant, stage 2 (Task 9): the same process is the assistant on every tab, with ONE prompt for both modes
-(`prompts/assistant.md`, which keeps every line of Review aloud's). A turn reads its session's mode when it begins. REVIEW
-MODE is everything above, unchanged, the message gaining four keys (`mode`, `list`, `walk`, `card`) and the exchange written
-in the session's thread too. ASSIST MODE: the turn's front is the focus KEY of the token the line was said under (the tray
-checks read it; there is no item question); the message carries `focus`, `list` and `walk` instead of `item` and `state`,
-and the ids it hands the model are recorded as seen (`focus.seen`, how `message`) in a short write of their own before the
-line is written; the moment `assistant_view` answers `listed` (or `none`) the SERVER says the view's first page (or its
-"Nothing …" sentence), tagged with the walk's token, and nothing the model writes after it is spoken (the strip and the
-thread only); of the model's sentences before it at most one is spoken (the rest are held until a tool that is not a
-view, or the turn's end); a model sentence that names a task of the turn's refs (`names_task`) is dropped; after
+(`prompts/assistant.md`, which keeps every line of Review aloud's). A turn reads its session's mode when it begins; how it
+ENDS is decided by the mode at its end (a view or a focus of the model's may take a Review session that may leave Review
+to Assist). REVIEW MODE is everything above, unchanged, the message gaining four keys (`mode` "review", or "review_only"
+for a session that cannot leave Review, `list`, `walk`, `card`) and the exchange written in the session's thread too.
+ASSIST MODE: the turn's front is the focus KEY of the token the line was said under (the tray checks read it; there is no
+item question); the message carries `focus`, `list` and `walk` instead of `item` and `state`, and the ids it hands the
+model are recorded as seen (`focus.seen`, how `message`) in a short write of their own before the line is written; the
+moment `assistant_view` answers `listed` (or `none`) the SERVER says the view's first page (or its "Nothing …"
+sentence), tagged with the walk's token, never with a search word the owner did not say himself (`owners_words`); once a
+view was made in the turn (its result, or `claude_viewed` on the session row) nothing more of the model's is said; the
+model's first sentence is said at once and the rest are held to the turn's end, so a turn with a view says at most one,
+written before it; a model sentence that names a task of the turn's refs (`names_task`) is dropped; after
 `assistant_focus` the server says the task's line at the turn's end, or the choice question the tool stored; the
-exchange goes in the session's thread only. Where the model cannot run, Assist mode says the twins `no_claude_assist` /
-`spent_assist`, which name no Review option."""
+exchange goes in the session's thread only. In both modes `aloud_turns.said` is what was SAID; the model's sentences kept
+but not said are marked as such on the session thread's message (`convo.record`'s `not_said`), for the strip. Where the
+model cannot run, Assist mode says the twins `no_claude_assist` / `spent_assist`, which name no Review option."""
 from __future__ import annotations
 
 import collections
@@ -58,7 +62,7 @@ from .. import kinds  # noqa: F401  (registers every walk kind: review, list, on
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
 from ..mcp_server import ASSISTANT_TOOLS, REF_RE, VIEW_NAME_MAX, VIEW_REFS
-from . import clips as clipmod, convo, focus as focusmod, session, turns
+from . import clips as clipmod, convo, focus as focusmod, match as matchmod, session, turns
 
 KIND, LOG_KIND = "aloud_turn", "aloud-turn"
 MAX_SPOKEN, SPOKEN_CHARS, SHOWN_CAP = 3, 450, 4000   # sentences and characters of the model's words said aloud; the rest only on the card
@@ -76,7 +80,7 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "spent": "Review aloud has used what it may spend on sentences this session. Say keep, done, later, or tap.",
         # Assist mode's twins (design §5.6): the same why without Review's options; the ladder then says what can be said here
         "no_claude_assist": "I can't reach Claude right now.",
-        "spent_assist": "Review aloud has used what it may spend on sentences this session.",
+        "spent_assist": "I've used what I may spend on answers this session.",
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing new was staged.",
@@ -288,43 +292,104 @@ class _Splitter:
 # --- a model sentence that names a task the server says (Assist mode, design §5.6) -----------------------------------
 
 _WORD = re.compile(r"\w+")
-NAME_MIN_WORDS = 2              # a form of a name shorter than this never drops a sentence ("Email", "Call": ordinary words)
+NAME_MIN_WORDS = 2              # a form of a name shorter than this names a task only when written capitalised mid-sentence
 NAME_FIRST_WORDS = 5            # the second form of a name: its first five words
+NAME_FIRST_CHARS = 6            # in a script written without spaces: a long run's first six characters
+# scripts written without spaces between words (Thai, Lao, Myanmar, Khmer, kana, CJK): a run of two or more of their characters
+_NOSPACE = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]{2,}")
+
+
+def _flat(text) -> str:
+    return spoken.flat(text, sentences=40, words=400) if text else ""
 
 
 def _words(text) -> tuple[str, ...]:
     """`text` as `names_task` compares it: through `spoken.flat` (a `Task-N`, an address, a date, markdown taken out as the
     ear gets them), case folded, its runs of word characters (any script, digits included) in order."""
-    s = spoken.flat(text, sentences=40, words=400) if text else ""
-    return tuple(_WORD.findall(s.casefold()))
+    return tuple(_WORD.findall(_flat(text).casefold()))
 
 
-def _name_forms(name) -> list[tuple[str, ...]]:
-    """The forms of a task's name a sentence must hold to name it: its short name (`spoken.short`) and its first five
-    words, each as `_words` gives it; a form of fewer than NAME_MIN_WORDS words, or of small words only (`spoken.SMALL`),
-    is no form (it would silence ordinary speech: "Email", "To the")."""
+def _name_forms(name) -> tuple[list[tuple[str, ...]], list[str], list[str]]:
+    """The forms of a task's name a sentence must hold to name it: (word forms, one-word forms, runs). Its short name
+    (`spoken.short`) and its first five words, each as `_words` gives it: a form of NAME_MIN_WORDS words or more with a
+    word not in `spoken.SMALL` is a word form; a form of ONE word not in `spoken.SMALL` is a one-word form; small words
+    only is no form ("To the"). Runs: each run of two or more characters of a script written without spaces in the name
+    (`_NOSPACE`), and a long run's first NAME_FIRST_CHARS characters too."""
     raw = str(name or "")
-    out: list[tuple[str, ...]] = []
+    forms: list[tuple[str, ...]] = []
+    ones: list[str] = []
     for form in (spoken.short(raw), " ".join(raw.split()[:NAME_FIRST_WORDS])):
         ws = _words(form)
-        if len(ws) >= NAME_MIN_WORDS and any(w not in spoken.SMALL for w in ws) and ws not in out:
-            out.append(ws)
-    return out
+        if not any(w not in spoken.SMALL for w in ws):
+            continue
+        if len(ws) >= NAME_MIN_WORDS:
+            if ws not in forms:
+                forms.append(ws)
+        elif len(ws) == 1 and ws[0] not in ones:
+            ones.append(ws[0])
+    runs: list[str] = []
+    for run in _NOSPACE.findall(_flat(raw)):
+        for r in (run, run[:NAME_FIRST_CHARS]):
+            if r not in runs:
+                runs.append(r)
+    return forms, ones, runs
 
 
 def names_task(sentence: str, refs: list[dict]) -> bool:
-    """The sentence names one of `refs` ({ref, name}): after `spoken.flat` and case folding, it holds, as whole words in
-    order and one after another, the task's short name (`spoken.short`) or the first five words of its name (design §5.6).
-    A name of one word, or of small words only, names nothing (`_name_forms`). Pure; no pattern is built from task text."""
-    words = _words(sentence)
+    """The sentence names one of `refs` ({ref, name}) when, after `spoken.flat`:
+    - case folded, it holds, as whole words in order and one after another, the task's short name (`spoken.short`) or the
+      first five words of its name, either of two words or more and not small words only (design §5.6);
+    - a name of ONE word (as a short name or as its first words) counts only where the sentence writes it CAPITALISED and
+      not as its first word ("the Email one is overdue" names it; "email is overdue" and "Email is overdue" are ordinary
+      speech; Ruling 21 (a)), since a common word would otherwise silence every sentence holding it;
+    - in a script written without spaces (Thai, Lao, Myanmar, Khmer, kana, CJK), a run of two or more of the name's
+      characters, whole or its first NAME_FIRST_CHARS, appears in the sentence (Ruling 21 (b)).
+    A name of small words only, or empty, names nothing. Pure; no pattern is built from task text."""
+    flat = _flat(sentence)
+    words = tuple(_WORD.findall(flat.casefold()))
     if not words:
         return False
+    raw = _WORD.findall(flat)
     for r in refs or ():
-        for form in _name_forms(r.get("name") if isinstance(r, dict) else None):
+        forms, ones, runs = _name_forms(r.get("name") if isinstance(r, dict) else None)
+        for form in forms:
             n = len(form)
             if any(words[i:i + n] == form for i in range(len(words) - n + 1)):
                 return True
+        for one in ones:
+            if any(raw[i].casefold() == one and raw[i][:1].isupper() for i in range(1, len(raw))):
+                return True
+        if any(x in flat for x in runs):
+            return True
     return False
+
+
+def _q_of(view: dict) -> str | None:
+    """The search words a view's answer would say (`spoken._search_words` reads `params.q`, then `said.q`)."""
+    for k in ("params", "said"):
+        d = view.get(k) if isinstance(view, dict) else None
+        if isinstance(d, dict) and isinstance(d.get("q"), str) and d["q"].strip():
+            return d["q"]
+    return None
+
+
+def owners_words(q, words) -> bool:
+    """I1 (fix round 1): a model's search words may be said by the server only when the OWNER said them this turn: after
+    `match.normalise` on both, every word of `q` in `words`, whole words, in order, one after another. No words: False."""
+    wq = matchmod.normalise(q).split() if isinstance(q, str) else []
+    ww = matchmod.normalise(words).split() if isinstance(words, str) else []
+    n = len(wq)
+    return n > 0 and any(ww[i:i + n] == wq for i in range(len(ww) - n + 1))
+
+
+def _without_q(view: dict) -> dict:
+    """A view's answer without its search words, so `spoken` says the bare search sentence ("Nothing open matches your
+    search.", "Two match your search."). Nothing else of it changes."""
+    out = dict(view)
+    for k in ("params", "said"):
+        if isinstance(out.get(k), dict) and "q" in out[k]:
+            out[k] = {x: v for x, v in out[k].items() if x != "q"}
+    return out
 
 
 # --- the message ---------------------------------------------------------------------------------------------------
@@ -344,7 +409,7 @@ def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, w
     words. Never a sentence the page wrote. Reads only.
 
     The assistant, stage 2 (design §14.2): `mode` from the session row. REVIEW MODE: the keys above, unchanged, then `mode`
-    "review", `list` (the working list, `_list_out`, or null: always null in a session started for Review only, whose
+    "review" (or "review_only" for a session started for Review only, which can make no view: fix round 1, item 7), `list` (the working list, `_list_out`, or null: always null in a session started for Review only, whose
     walks are never read), `walk` null and `card` null. ASSIST MODE: `said`, `by`, `mode` "assist", `focus` (`_focus_out`:
     {ref, kind, line, heard, how} of the turn's own focus token, or null), `list`, `walk` (`_walk_out`: {kind, position, of,
     stepping}), `question`, `card` null, `just_said` (on the focus key), `since`, `taps`, `today`; no `item`, no `state`.
@@ -366,7 +431,7 @@ def message(conn, cfg: dict, today: date, *, session_id: int, seq: int, front, w
     if _item_others(item) or (just and just["others"]) or ask:      # a question may name a card, from a stranger's mail
         msg["data"] = review_mcp.DATA
     lst = _list_out(conn, cfg, today, s)
-    msg.update(mode="review", list=lst, walk=None, card=None)
+    msg.update(mode="review" if s is not None and s["assist_ok"] else "review_only", list=lst, walk=None, card=None)
     if lst is not None:
         msg["data"] = review_mcp.DATA
     return prompts.json_breaks(json.dumps(msg, ensure_ascii=False))
@@ -583,8 +648,8 @@ class _Turn:
         self.token = token                  # the focus token the line was said under (Assist mode; else the row's claude_focus)
         self.mode = "review"                # the session's mode when the turn began
         self.cfg: dict | None = None
-        self.strip: list[str] = []          # every text of the turn for the strip, said or not, in order (Assist mode's `said`)
-        self.held: list[str] = []           # Assist mode: model sentences held until we know no view follows them
+        self.assist_ok = False              # the session may leave Review (it may make a view; `claude_viewed` is read for it)
+        self.held: list[str] = []           # Assist mode: model sentences after the first, held to the turn's end (no view: said)
         self.after_view = False             # assistant_view answered listed or none: the model's words after it are not said
         self.view_said = False              # the view's page (or its "Nothing …") was said: never twice
         self.focused: str | None = None     # assistant_focus brought this ref into focus: its line is said at the turn's end
@@ -1108,6 +1173,7 @@ class Assistant:
             try:
                 srow = _session_row(conn, t.sid)
                 t.mode = "assist" if srow is not None and srow["mode"] == "assist" else "review"
+                t.assist_ok = bool(srow is not None and srow["assist_ok"])
                 if t.mode == "assist":
                     row_tok = _turn_token(srow, t.seq)           # the token assist.hand_off put on the row for this turn
                     if t.token is not None and row_tok != t.token:
@@ -1172,7 +1238,7 @@ class Assistant:
                 if ev is _END:
                     for s in t.split.flush():
                         self._model_sentence(t, s, conn)
-                    self._release(t, conn)                       # Assist mode: no view followed what was held
+                    self._release(t, conn)                       # Assist mode: said now unless a view was made this turn
                     return
                 typ = ev.get("type") if isinstance(ev, dict) else None
                 try:
@@ -1193,8 +1259,6 @@ class Assistant:
                         if isinstance(cid, str) and cid and cid not in t.calls:
                             t.calls[cid] = call
                         t.reply._set(status=chat.FRIENDLY.get(name, LOOKING))
-                        if name != "assistant_view":
-                            self._release(t, conn)               # a lookup, not a view: what was held is said now
                     elif typ == "tool_result":
                         self._tool_result(t, ev)
                         self._after_tool(t, ev, conn)
@@ -1290,14 +1354,15 @@ class Assistant:
     # --- the assistant, stage 2: the model's sentences in Assist mode, the view said at once, the focus said at the end ---
 
     def _model_sentence(self, t: _Turn, s: str, conn) -> None:
-        """One complete sentence of the model's. After a view (listed or none) it goes to the strip and the thread only
-        (`_quiet`), in either mode. Review mode: `_sentence`, as ever. Assist mode: dropped when it names a task this turn
-        handed the model (`names_task`, the turn's refs: the message's focus and list, a view's, a focus's: the server says
-        names, the model does not); else the first is said at once and the rest are held (`_release` says them at a tool
-        that is not a view, or at the turn's end; a view puts them on the strip only): at most one sentence before a view."""
+        """One complete sentence of the model's. Assist mode: dropped when it names a task this turn handed the model
+        (`names_task` over the turn's refs: the message's focus and list, a view's, a focus's: the server says names, the
+        model does not). Once a view was made this turn (`_viewed`: the view's result, or the session row's
+        `claude_viewed`, whatever id the stream carried) it is kept, cleaned, as not said (`_quiet`), in either mode.
+        Review mode: `_sentence`, as ever. Assist mode: the first is said at once, the rest are HELD to the turn's end
+        (`_release`), so in a turn that makes a view at most one model sentence is said, written before the view."""
         if t.mode == "assist" and names_task(s, self._refs(t)):
             return
-        if t.after_view:
+        if self._viewed(t, conn):
             self._quiet(t, s, conn)
             return
         if t.mode != "assist":
@@ -1308,25 +1373,46 @@ class Assistant:
             return
         self._sentence(t, s, conn)
 
+    def _viewed(self, t: _Turn, conn) -> bool:
+        """A view was made in this turn: its result was read (`after_view`), or the session row says so (`claude_viewed` is
+        this seq: the tool sets it in the write that makes the list, whatever the stream's ids say, M2). Read only for a
+        session that may leave Review (a session started for Review only never makes a view); an unreadable row is a view
+        (the stricter reading: nothing more is said)."""
+        if t.after_view:
+            return True
+        if not t.assist_ok:
+            return False
+        try:
+            r = conn.execute("SELECT claude_viewed FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+        except Exception:                                        # noqa: BLE001
+            r = (t.seq,)
+        if r is not None and r[0] == t.seq:
+            t.after_view = True
+        return t.after_view
+
     def _release(self, t: _Turn, conn) -> None:
-        """Assist mode: what was held is said now (under `_sentence`'s checks), or, after a view, put on the strip only."""
+        """Assist mode, at the turn's end (or as its view's result comes): what was held is said now under `_sentence`'s
+        checks, or, once a view was made this turn, kept as not said."""
         held, t.held = t.held, []
+        viewed = self._viewed(t, conn) if held else t.after_view
         for s in held:
-            if t.after_view:
+            if viewed:
                 self._quiet(t, s, conn)
             else:
                 self._sentence(t, s, conn)
 
     def _quiet(self, t: _Turn, s: str, conn) -> None:
-        """A model sentence kept for the strip and the thread, never said: through `clean_sentence` as a said one is (a
-        claim the tray does not back, a forbidden word, "applied": not kept); no correction follows (he did not hear it)."""
+        """A model sentence kept as NOT said (the card, and the session thread's `not_said`), never said and never read
+        back: through `clean_sentence` as a said one is (a tier-1 claim, a forbidden word, "applied": not kept), and a
+        tier-2 claim with nothing staged this turn is not kept either (no correction would follow it, M7)."""
         staged, held = self._tray_now(t, conn)
         c = clean_sentence(s, t.today, staged=staged, exempt=t.status_says, held=held)
         if c is None:
             return
+        if claim_tier(s, staged, t.status_says, held) == 2 and _same(c) not in t.status_says and not staged:
+            return
         if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
             t.card.append(c)
-        t.strip.append(c)
         if t.item_others and not t.others:
             t.others = True
             t.reply._set(others=True)
@@ -1354,7 +1440,8 @@ class Assistant:
     def _after_tool(self, t: _Turn, ev: dict, conn) -> None:
         """After `_tool_result`, for the two tools of stage 2, read as the result of ITS call only (matched by id, A6):
         `assistant_view` answering listed or none: the server says its page (or its "Nothing …") NOW and nothing the model
-        writes after it is said; refused, an error or asking: what was held goes on under the usual checks. `assistant_focus`
+        writes after it is said; refused or an error: what was held waits for the turn's end as before; asking: the
+        model's words after it go to the card only. `assistant_focus`
         answering focused: its line is said at the turn's end; asking: the choice the tool stored is said at the end, and the
         model's words after it go to the card only. The ids either handed the model join the turn's refs (`names_task`)."""
         call = t.calls.get(ev.get("id")) if isinstance(ev.get("id"), str) else None
@@ -1374,10 +1461,8 @@ class Assistant:
                 t.after_view = True
                 self._release(t, conn)
                 self._say_view(t, conn, call, status)
-            else:
-                if status == "asking":
-                    t.asking = True
-                self._release(t, conn)
+            elif status == "asking":
+                t.asking = True                                  # the owner is asked: the model's words after it, card only
             return
         if status == "focused" and isinstance(d.get("ref"), str) and REF_RE.fullmatch(d["ref"]):
             t.focused = d["ref"]
@@ -1409,6 +1494,8 @@ class Assistant:
                 if row is None or row["kind"] != "list" or row["ended_at"]:
                     return
                 snap = walk.snapshot(conn, cfg, t.today, wid)
+                if isinstance(snap.get("view"), dict) and not owners_words(_q_of(snap["view"]), t.words):
+                    snap = dict(snap, view=_without_q(snap["view"]))     # I1: the model's search words are never said
                 page = views.say_page(conn, cfg, snap, start=0, today=t.today)
                 text, others = page["say"], bool(page["from_others"])
                 tag = {"list": {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": focusmod.token(row)}}
@@ -1427,6 +1514,8 @@ class Assistant:
                     res["said"]["loose"] = rv.said["loose"]
                 if res["keys"]:
                     return                                       # something came since the tool found nothing: no list was made
+                if not owners_words(_q_of(res), t.words):
+                    res = _without_q(res)                        # I1: the bare search sentence, no word the model chose
                 vw = spoken.view_words(res, res["rows"], t.today, res["names"], shape=views.VIEWS[name]["shape"],
                                        tz=definitions.owner_zone(cfg))
                 text, others = vw["say"], bool(vw["from_others"])
@@ -1478,19 +1567,24 @@ class Assistant:
         if q and q.get("seq") == t.seq and q.get("ask"):
             ask = review_mcp.speakable(q["ask"], clipmod.MAX_CHARS, t.today)
             out.append(ask)
-            return out, {"seq": t.seq, "ask": ask, "kind": q.get("kind")}, False
+            shown = {"seq": t.seq, "ask": ask, "kind": q.get("kind")}
+            if q.get("from_others"):
+                shown["from_others"] = q["from_others"]          # a choice names tasks: as the say route shows it
+            return out, shown, False
         if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more:
             return out, None, True
         return out, None, False
 
-    def _convo(self, w, t: _Turn, stored: str) -> None:
+    def _convo(self, w, t: _Turn, said: str, not_said: list[str]) -> None:
         """The exchange in the session's own thread (`convo.record`, via `aloud`, `about` the focus key in Assist mode or
-        Review's item key), inside the record's write under a savepoint: a failure here loses only this record."""
+        Review's item key): what was SAID (and "Let go …" for a turn let go), and the model's sentences kept but not said
+        (`not_said`, marked so on the message: I2), inside the record's write under a savepoint: a failure here loses only
+        this record."""
         about = _focus_key(t.front) if t.mode == "assist" else turns._item_key(t.front)
         try:
             w.execute("SAVEPOINT assistant_convo")
             try:
-                convo.record(w, t.sid, t.seq, heard=t.words, said=stored, by=t.by, about=about, via="aloud")
+                convo.record(w, t.sid, t.seq, heard=t.words, said=said, by=t.by, about=about, via="aloud", not_said=not_said)
                 w.execute("RELEASE assistant_convo")
             except Exception:
                 w.execute("ROLLBACK TO assistant_convo")
@@ -1530,7 +1624,6 @@ class Assistant:
         except Exception as e:                                   # noqa: BLE001: the sentence is still shown
             print(f"factotum: Review aloud's clip: {type(e).__name__}: {e}", file=sys.stderr)
         t.spoken.append(text)
-        t.strip.append(text)
         if t.first_ms is None and t.t_send is not None:
             t.first_ms = int((time.monotonic() - t.t_send) * 1000)
         t.reply.add(dict({"text": text, "id": cid, "part": part}, **(tag or {})))
@@ -1682,8 +1775,8 @@ class Assistant:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
-        if t.mode == "assist":
-            return self._assist_end(t, cfg, conn, out, outcome)      # the focus line, the twins, no item question
+        if mode_of(conn, t.sid) == "assist":                    # I3: the session's mode at the END (a view or a focus may
+            return self._assist_end(t, cfg, conn, out, outcome)  # have taken a Review session to Assist): no item question
         if outcome != "ok":
             out.append(SAID[outcome])
             ask, _ = self._item_question(t, cfg, conn)           # B2: what the microphone waits for, as after an ok turn
@@ -1738,10 +1831,12 @@ class Assistant:
                           "VALUES (?, 'assistant', ?, ?, ?, ?, ?, 'aloud')",
                           (thread, stored, res.cost_usd if res is not None else 0.0, ms,
                            None if outcome == "ok" or let_go else ((res.error if res is not None else None) or outcome)[:500], now_iso()))
-            if ran:
-                self._convo(w, t, stored)                        # the session's thread, both modes (Planner's call 15)
+            if ran:                                              # the session's thread, both modes (Planner's call 15): what
+                spoken_now = set(t.spoken)                       # was said, and the model's kept sentences that were not (I2)
+                self._convo(w, t, " ".join(t.spoken + ([SAID["let_go"]] if let_go else [])),
+                            [c for c in t.card if c not in spoken_now])
             run_id = self._log(w, t, k, res, fail, outcome, len(rows))
-            said = turns._said_text(t.strip if t.mode == "assist" else t.spoken)   # Assist: the strip holds what was not said too
+            said = turns._said_text(t.spoken)                    # what was SAID, in both modes ("repeat" and just_said read it)
             w.execute("UPDATE aloud_turns SET what = ?, claude_ms = ?, first_ms = ?, run_id = ?, cost_usd = ?, said = ?, said_others = ? "
                       "WHERE session_id = ? AND seq = ?",
                       (outcome if not t.reply.passed else "passed", ms if res is not None else None, t.first_ms, run_id,
