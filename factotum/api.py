@@ -107,7 +107,7 @@ _DIGITS = re.compile(r"[0-9]{1,19}")
 # short write of its own under commit_lock (`_press_first`, Planner's call 17); the others inside their own write. With no
 # live session nothing of a voice session is written (one indexed read).
 PRESS_ROUTES: tuple[tuple[str, str], ...] = (
-    ("POST", "/api/tray/ops"),                                   # new in stage 2
+    ("POST", "/api/tray/ops"),                                   # new in stage 2 (only when the write changed the tray)
     ("POST", "/api/tray/apply"),                                 # counted before
     ("POST", "/api/review/decide"),                              # counted before (when it staged or took back something)
     ("POST", "/api/review/pass/{pass_id}/move"),                 # counted before (when it moved)
@@ -1004,7 +1004,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         with commit_lock:
             try:
                 changed = tray.write(conn, ops, "page", _device(body.device))
-                _pressed()                           # a hand on the tray: in this write, committed with it (stage 2, design §5.4)
+                if changed:                          # a hand on the tray: in this write, committed with it (stage 2, design §5.4);
+                    _pressed()                       # an identical replay (the page's resend after a lost answer) changed nothing: no press
             except ValueError as e:
                 return _tray_error(400, str(e))
             except Exception:

@@ -202,11 +202,50 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
     return out_rows
 
 
-def as_applied(conn: sqlite3.Connection, rows: list[dict], *, entries: Iterable | None = None) -> list[dict]:
+# Ruling 27 (widened, the whole-stage fix pass of the assistant's stage 2A): what the VOICE says of a task is laid over only
+# by the owner's own hand. For speech (`as_applied(..., speech=True)`), the free-text fields a voice reader says as a task's
+# name or a person (SPEECH_TEXT) are taken from a tray row only when its origin is the owner's hand (SPEECH_ORIGINS: a tap on
+# the page, the page's carried tray, his own word matched in Python); a row of any other origin (`assistant`, the model's
+# focus_edit; a connector's or a skill's; one with no origin known) keeps the stored value of those fields until Apply. The
+# set named is the ALLOWED one, so a new origin is closed by default.
+SPEECH_ORIGINS = ("page", "carry", "said")
+SPEECH_TEXT = ("name", "waiting_on", "counterpart")
+
+
+def _for_speech(item) -> tuple:
+    """One tray entry, `(key, entry)` or `(key, entry, meta)`, as the voice may lay it over: unchanged when its meta's origin
+    is the owner's hand, else a copy whose fields lack SPEECH_TEXT (an entry with no meta has no known origin: the same). The
+    tray's own entry is never changed."""
+    k, e = item[0], item[1]
+    m = item[2] if len(item) > 2 else None
+    origin = m.get("origin") if isinstance(m, dict) else None
+    f = _fields(e)
+    if origin in SPEECH_ORIGINS or not any(x in f for x in SPEECH_TEXT):
+        return tuple(item)
+    e = dict(e, fields={x: v for x, v in f.items() if x not in SPEECH_TEXT})
+    return (k, e) + tuple(item[2:])
+
+
+def as_applied(conn: sqlite3.Connection, rows: list[dict], *, entries: Iterable | None = None, speech: bool = False) -> list[dict]:
     """`overlay` over the server's tray (`tray.read`), or over `entries` when given; a task outside `rows` is asked its
-    `tasks.status`. Reads only."""
+    `tasks.status`. Reads only.
+
+    `speech` (Ruling 27): the reading every VOICE reader asks for (`say_task`, `_rows_now` and so `say_page`, `run`,
+    `_people`): a tray row's `name`, `waiting_on` and `counterpart` (SPEECH_TEXT) are laid over only when the row's origin is
+    the owner's hand (SPEECH_ORIGINS: page, carry, said); from any other origin those three keep the stored value until
+    Apply, so the model's own words are never said as a task's name or a person, nor taken by `resolve` as a person the
+    tasks know. Everything else is laid over whoever staged it: a close, a merge, Pin and Long-term, a link, a due date,
+    firm or soft, a Later day, a project (a configured name), an effort (a configured size) are each said only through
+    `spoken`'s own words, never as the staged text. A row's `context` and `why_now` are laid over too, but no voice reader
+    says them (a focus's "more" reads the stored text, `assist._ref`); a note and a reminder are not laid over at all. A
+    view's membership follows the same reading (a task the model staged as waiting on someone is not in the voice's
+    "waiting" view until Apply). `entries` given without meta (pairs) are of no known origin, so for speech they lose the
+    three fields too. False (the default) is today's reading, every row laid over: the screen (`screen_lists`, the routes'
+    lists), `still` and `changed_since` keep it."""
     if entries is None:
-        entries = [(k, e) for k, e, _ in tray.read(conn)["entries"]]
+        entries = tray.read(conn)["entries"] if speech else [(k, e) for k, e, _ in tray.read(conn)["entries"]]
+    if speech:
+        entries = [_for_speech(item) for item in entries]
     seen: dict[int, str | None] = {}
 
     def status_of(i: int) -> str | None:
@@ -588,9 +627,10 @@ def _person_of(v) -> str:
 
 
 def _people(conn: sqlite3.Connection) -> list[tuple[str, list[str]]]:
-    """The people named on open tasks as applied (`counterpart`, `waiting_on`), by name, never by address."""
+    """The people named on open tasks as applied for speech (`counterpart`, `waiting_on`; Ruling 27: a person only the model
+    staged is not one the tasks know), by name, never by address."""
     seen: dict[str, str] = {}
-    for t in as_applied(conn, _open_rows(conn)):
+    for t in as_applied(conn, _open_rows(conn), speech=True):
         if t.get("status") != "open":
             continue
         for f in ("counterpart", "waiting_on"):
@@ -892,9 +932,10 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
     before the cut), "cut", "next_size": {"size", "count"} | None, and with `keep_rows` "rows": {id: row} (the keys' and
     the left-out rows, as applied) and "names": {id: name} (every id a key, a reason or a left-out list names)}.
 
-    The open rows are read once, annotated, laid over with the tray (or `entries`), and every open row re-scored, as
-    `screen_lists` does; a staged create is in no view. `left_out["staged"]` holds rows open in the database that the
-    tray closes and that the view would have listed or set aside. `within_ids` keeps only those task ids (for a list
+    The open rows are read once, annotated, laid over with the tray (or `entries`) as the voice reads it (`as_applied`'s
+    `speech`, Ruling 27: every caller of `run` says what it answers), and every open row re-scored, as `screen_lists`
+    does; a staged create is in no view. `left_out["staged"]` holds rows open in the database that the tray closes and
+    that the view would have listed or set aside. `within_ids` keeps only those task ids (for a list
     Python already holds; never from a model). Raises ValueError(problem) for an unknown view or a missing parameter.
     Reads only."""
     from . import definitions as Df, lifecycle, relations
@@ -904,7 +945,7 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
         today = Df.today(cfg)
     if entries is None:
         tr = tray.read(conn)
-        rev, entries = tr["rev"], [(k, e) for k, e, _ in tr["entries"]]
+        rev, entries = tr["rev"], list(tr["entries"])          # with their meta: the speech reading needs each row's origin
     else:
         rev, entries = None, list(entries)
     keep = None if within_ids is None else {i for i in within_ids if type(i) is int}
@@ -926,7 +967,7 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
         return out
 
     db_rows = relations.annotate(conn, _open_rows(conn), cfg)
-    applied = as_applied(conn, db_rows, entries=entries)
+    applied = as_applied(conn, db_rows, entries=entries, speech=True)     # every caller says it (Ruling 27)
     every = {t["id"]: t for t in applied}
     closed = {t["id"] for t in applied if t.get("status") != "open"}
     rows = [t for t in applied if t.get("status") == "open"]
@@ -1089,21 +1130,21 @@ def still(conn: sqlite3.Connection, cfg: dict, ids: list[int], *, since: str | N
 # --- what the voice says of one task and of a page of a session's walk (the assistant, stage 2, design §5.8, §5.9) ----
 
 def _rows_now(conn: sqlite3.Connection, cfg: dict, ids) -> dict[int, dict]:
-    """The tasks `ids` names, open or not, annotated and as applied (the tray laid over), by id: what is said of them now.
-    One read of the rows (plus `annotate`'s and the tray's)."""
+    """The tasks `ids` names, open or not, annotated and as applied for speech (the tray laid over as `as_applied`'s `speech`
+    reads it, Ruling 27), by id: what is said of them now. One read of the rows (plus `annotate`'s and the tray's)."""
     from . import relations
     want = sorted({i for i in ids if type(i) is int})
     if not want:
         return {}
     base = [dict(r, reminders=[]) for r in conn.execute(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(want))})", want)]
-    return {t["id"]: t for t in as_applied(conn, relations.annotate(conn, base, cfg))}
+    return {t["id"]: t for t in as_applied(conn, relations.annotate(conn, base, cfg), speech=True)}
 
 
 def say_task(conn: sqlite3.Connection, cfg: dict, task_id: int, *, today: date | None = None) -> dict:
     """One task's line as the voice says it (`spoken.task_line`: its short name, the date fact, at most one why), read now
-    with the tray laid over: {"say", "from_others"} (`say` "" for a task that does not exist). The why is `run`'s: the
-    open rows re-scored as applied and the Top list's places over them (`definitions.top_places`), none for a Later
-    task. A closed task (it may be in focus: it keeps its place in a list) is said as it is. Never a task number. Reads
+    with the tray laid over as the voice reads it (`as_applied`'s `speech`, Ruling 27): {"say", "from_others"} (`say` ""
+    for a task that does not exist). The why is `run`'s: the open rows re-scored as applied and the Top list's places over
+    them (`definitions.top_places`), none for a Later task. A closed task (it may be in focus: it keeps its place in a list) is said as it is. Never a task number. Reads
     only."""
     from . import definitions as Df, lifecycle, relations, spoken
     if type(task_id) is not int:
@@ -1112,7 +1153,7 @@ def say_task(conn: sqlite3.Connection, cfg: dict, task_id: int, *, today: date |
     base = _open_rows(conn)
     if not any(t["id"] == task_id for t in base):
         base += [dict(r, reminders=[]) for r in conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))]
-    applied = as_applied(conn, relations.annotate(conn, base, cfg))
+    applied = as_applied(conn, relations.annotate(conn, base, cfg), speech=True)
     every = {t["id"]: t for t in applied}
     t = every.get(task_id)
     if t is None:

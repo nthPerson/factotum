@@ -319,3 +319,13 @@ def test_the_ceilings_backstop_in_begin_refuses_before_anything_starts(inproc, m
         a.begin(session_id=sid, seq=1, front="none", presses=0, words="x", by="typed", today=D, token=None)
     assert fake.procs == [] and a.capped == pytest.approx(0.25) and a.reply(sid, 1) is None      # no turn was begun at all
     a.end("closed", final=True)
+
+
+def test_one_turns_worst_case_is_above_the_largest_measured_first_turn():
+    """The whole-stage fix pass: a session's first model turn was measured at $0.0648 cold (Task 11, 2026-11-24, the stage-2
+    prompt and 30 tools), above the old 0.06; the command's gate and the soak tool's add the same 0.08 for the next turn."""
+    import ast
+    from factotum.aloud import assistant as A
+    tree = ast.parse((ROOT / "tools" / "aloud_soak.py").read_text())
+    soak = [n.value.value for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "TURN_WORST_USD"]
+    assert soak == [A.TURN_WORST_USD] and A.TURN_WORST_USD == 0.08 > 0.0648

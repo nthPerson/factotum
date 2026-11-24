@@ -1567,7 +1567,9 @@ EDIT_WORDS = {"name": "renamed", "context": "its text rewritten", "why_now": "wh
               "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}", "back": "its {field} left as it was",
               "waiting_on": "waiting on someone named", "no_waiting": "no longer waiting"}
 FIELD_SAID = {"name": "name", "context": "text", "why_now": "why now", "project": "project", "effort": "effort", "hard": "firm date",
-              "due": "date", "note": "note", "waiting_on": "waiting on"}                                # a field in plain words, for a refusal or a withdrawal
+              "due": "date", "note": "note", "waiting_on": "waiting on",
+              "who": "waiting on"}      # a field in plain words, for a refusal or a withdrawal; `who` is the Who row's key (`<id>:edit-who`),
+                                        # so a turn says one taken back "its waiting on left as it was", never "waiting on someone named"
 NAME_MAX = 80                            # a name as the validator takes it (mcp_server.NAME_MAX)
 LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")   # every character str.splitlines() splits on
 CLAUDE_PARTS = 6                         # phrases of what Claude staged said in a read-back before "and more"

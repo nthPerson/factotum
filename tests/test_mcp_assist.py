@@ -963,10 +963,12 @@ WHO_CASES = [  # (task's waiting_on, task's counterpart, the model's value, the 
     ("Sam", "Lee", "", {"waiting_on": None}, "Staged: no longer waiting.",
      {"waiting_on": None, "counterpart": "Lee"}),                                         # a clear on a task that waits: counterpart kept
     (None, "Lee", None, None, RM.SAID["waits_on_nobody"], None),                          # R2: a clear on a task that waits on nobody
-]
+    ("Sam", "Lee", "Dana", {"waiting_on": "Dana"}, "Staged: waiting on someone named.",
+     {"waiting_on": "Dana", "counterpart": "Lee"}),                                       # a name set where the box read "waiting on"
+]                                                                                         # (Task 8's survivor m2): counterpart kept
 
 
-@pytest.mark.parametrize("case", WHO_CASES, ids=["name_on_for", "name_on_neither", "clear_waiting", "clear_nobody"])
+@pytest.mark.parametrize("case", WHO_CASES, ids=["name_on_for", "name_on_neither", "clear_waiting", "clear_nobody", "name_on_waiting"])
 def test_waiting_on_follows_the_pages_who_box(db, cfg, tmp_path, case):
     """Fix round 2, R2: the page's edWho writes `counterpart` or `waiting_on`, never both: `counterpart` is emptied only by a row
     that SETS a name where the box read "is for"; a clear on a task that waits on someone leaves its `counterpart`; a clear on

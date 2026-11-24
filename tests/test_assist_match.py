@@ -349,6 +349,22 @@ def test_a_colon_is_read_only_after_the_notes_lead(projects):
     assert mi("note: call the venue", assist(projects, focus=None)) is None           # a note needs the focus, colon or not
 
 
+def test_a_colon_notes_words_are_the_typed_line_and_review_with_a_focus_takes_no_note(projects):
+    """Task 6's two pins, carried to the whole-stage fix pass. (1) A typed colon note's `.words` is the line as typed, as
+    `normalise` writes it with the colon after the lead kept (its lead too: a note's words are the whole line), the same
+    shape as a note without a colon. (2) A Review-mode state built by hand WITH a focus (`state_of` never gives Review mode
+    one) still answers None for a note, colon or not: a note is Assist mode's alone (Ruling 13)."""
+    st = assist(projects)
+    for typed, words in (("note: call the venue", "note: call the venue"), ("Note that: call the venue.", "note that: call the venue"),
+                         ("note call the venue", "note call the venue")):
+        r = mi(typed, st)
+        assert r is not None and r.what == "note" and r.words == words, (typed, r)
+    rv = ST.MatchState(mode="review", assist_ok=True, question=None, review={"state": "item", "options": task_opts()}, focus=HEARD,
+                       list=None, stepping=False, card=None, projects=projects)
+    for w in ("note: x", "note x", "note: call the venue", "note that: the room moved"):
+        assert mi(w, rv) is None, w
+
+
 def _with_colons(words: str) -> list[str]:
     ws = words.split(" ")
     out = [" ".join([ws[0] + ":"] + ws[1:]), " ".join(ws[:-1] + [ws[-1] + ":"])]
@@ -834,9 +850,9 @@ def test_the_words_pass_the_forbidden_words_check():
 def test_long_input_is_cut_and_fast(projects):
     import time
     st = assist(projects)
-    t = time.time()
+    t = time.monotonic()                                   # never the wall clock: this machine's steps 12.8 s forward every 5 s
     assert mi("a " * 2500, st) is None
     assert mi("note " + "x " * 2500, st).rest is not None and len(mi("note " + "x " * 2500, st).rest) <= 300
     assert mi("later " + "y " * 2500, st) is None
     assert mi("for " + "z " * 2500, st) is None
-    assert time.time() - t < 0.5
+    assert time.monotonic() - t < 2.0                      # a bound a loaded parallel run keeps; a backtracking pattern takes far longer

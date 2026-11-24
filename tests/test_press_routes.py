@@ -227,6 +227,58 @@ def test_with_no_live_session_a_press_route_writes_nothing_of_a_session(cfg, tmp
     assert not any("SAVEPOINT aloud_press" in s for s in seen), route
 
 
+def test_a_tray_op_that_changed_nothing_counts_no_press(cfg, tmp_path, monkeypatch):
+    """The page sends its unsent ops again after a lost answer (at load, by its retry, on `online`): an identical put changes
+    nothing in the tray, so it is no hand on it: `presses` stays, the standing question and its token stay, and a turn opened
+    before it is not dropped (the whole-stage review of 2A, finding 4). A put that changes a row is a press: one more, the
+    question gone, the turn opened before it dropped."""
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    _cursor(client)
+    sid = client.post("/api/aloud/start", json={"device": "Desk", "mode": "review"}).json()["session"]["id"]
+    _jobs(client)
+    put = lambda name: {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set", "fields": {"name": name}, "label": "Rename"}}]}  # noqa: E731
+    first = client.post("/api/tray/ops", json=put("Send it"))
+    assert first.status_code == 200 and first.json()["changed"] == ["2:edit-name"]
+    _asked(c, sid, 1)
+    begin_write(c)
+    t = S.open_turn(c, sid, 2, T.front_seen(c, cfg, D), "typed")
+    c.commit()
+    before, rev = _row(c, sid), tray.rev(c)
+    again = client.post("/api/tray/ops", json=put("Send it"))                 # the same op again: the page's replay
+    assert again.status_code == 200 and again.json()["changed"] == [] and tray.rev(c) == rev
+    after = _row(c, sid)
+    assert after["presses"] == before["presses"] and after["question_json"] == before["question_json"] is not None
+    assert c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 1
+    assert not c.in_transaction
+    changed = client.post("/api/tray/ops", json=put("Send it today"))      # a real change: a press
+    assert changed.status_code == 200 and changed.json()["changed"] == ["2:edit-name"]
+    after = _row(c, sid)
+    assert after["presses"] == before["presses"] + 1 and after["question_json"] is None
+    assert c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0
+    out = core.turn(str(tmp_path / "press.db"), cfg, D, session_id=sid, seq=2, presses=t["presses"],
+                    front=T.front_seen(c, cfg, D), by="typed", text="keep")
+    assert out.turn["how"] == "dropped" and out.turn["what"] == "pressed", out.turn
+
+
+def test_an_identical_replay_leaves_a_turn_in_flight_to_write(cfg, tmp_path, monkeypatch):
+    """The other half of the rule: a turn opened before an identical replay still acts (it is not dropped)."""
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    _cursor(client)
+    sid = client.post("/api/aloud/start", json={"device": "Desk", "mode": "review"}).json()["session"]["id"]
+    _jobs(client)
+    body = {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set", "fields": {"name": "Send it"}, "label": "Rename"}}]}
+    assert client.post("/api/tray/ops", json=body).json()["changed"] == ["2:edit-name"]
+    begin_write(c)
+    t = S.open_turn(c, sid, 1, T.front_seen(c, cfg, D), "typed")
+    c.commit()
+    assert client.post("/api/tray/ops", json=body).json()["changed"] == []
+    out = core.turn(str(tmp_path / "press.db"), cfg, D, session_id=sid, seq=1, presses=t["presses"],
+                    front=T.front_seen(c, cfg, D), by="typed", text="keep")
+    assert out.turn["how"] == "matched" and out.turn["what"] == "keep", out.turn
+
+
 def test_a_failing_press_never_fails_a_press_first_route(cfg, tmp_path, monkeypatch):
     client = _app(cfg, tmp_path, monkeypatch)
     c = client.app.state.conn

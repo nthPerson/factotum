@@ -5,6 +5,7 @@ list page's; `speak` says the focus or a page; `/api/assistant/focus | heard | r
 `assistant.enabled`; and the carried items 5a-5i. The voice is a stand-in: no speech worker, no Claude run."""
 import json
 import sqlite3
+import threading
 from datetime import date, datetime
 
 import pytest
@@ -55,7 +56,8 @@ def client(cfg, tmp_path, monkeypatch):
     assert c.put("/api/settings", json={"values": {"review.aloud.enabled": True, "review.aloud.sentences": False}}).status_code == 200
     c.post("/api/review/pass", json={"device": "Desk"})
     c.db = str(tmp_path / "api.db")
-    return c
+    yield c
+    app.state.keeper.stop()              # a session left live keeps its keeper ticking every 30 s for the rest of the process
 
 
 def _jobs(client):
@@ -729,17 +731,42 @@ def test_a_dropped_say_in_assist_mode_carries_no_review_view(client):
     assert set(plain) == REVIEW_SAY_KEYS and plain["pass"] is not None
 
 
-def _counting(monkeypatch):
+FOREIGN = ("aloud-keeper", "aloud-job")       # threads that are not the request's: a keeper's look, a warm or a stop of an earlier answer
+
+
+def _counting(monkeypatch, client):
+    """Connections opened and statements run by the threads that serve a request, from now on. A connection opened on a
+    thread named in FOREIGN is not counted, nor are its statements: a keeper (this app's, or an earlier test's still ticking
+    in this process) looks on its own connection every `tick_s` while a session is live, and before this fix a look that fell
+    inside the counted say tipped the pin (the whole-stage review measured 43 and 30 connections). The jobs an earlier answer
+    started are joined first."""
+    for t in list(client.app.state.aloud_jobs):
+        t.join(10)
     stats = {"conns": 0, "stmts": 0}
     real = sqlite3.connect
 
     def counting(*a, **k):
         c = real(*a, **k)
+        if threading.current_thread().name in FOREIGN:
+            return c
         stats["conns"] += 1
         c.set_trace_callback(lambda s: stats.__setitem__("stmts", stats["stmts"] + 1))
         return c
     monkeypatch.setattr(sqlite3, "connect", counting)
     return stats
+
+
+def _busy_keepers(client):
+    """This app's keeper replaced by one that looks every 5 ms, and a second one on the same file as an earlier test's would
+    be: both tick through the counted says (each look opens a connection), which the count must not see."""
+    from factotum.aloud import keep
+    client.app.state.keeper.stop()
+    ks = [keep.Keeper(client.db, lambda: [client.app.state.voice, client.app.state.ear], lambda: client.app.state.cfg, tick_s=0.005)
+          for _ in range(2)]
+    for k in ks:
+        k.begin()
+    client.app.state.keeper = ks[0]
+    return ks
 
 
 def test_a_review_only_say_pays_only_for_the_session_thread(client, monkeypatch):
@@ -753,7 +780,11 @@ def test_a_review_only_say_pays_only_for_the_session_thread(client, monkeypatch)
     monkeypatch.setattr(core, "_mode", lambda *a, **k: reads.append(1) or ("review", False))
     _say(client, sid, 1, T.front_seen(connect(client.db), client.app.state.cfg, D), text="keep")      # the thread is made here
     front = T.front_seen(connect(client.db), client.app.state.cfg, D)
-    stats = _counting(monkeypatch)
+    keepers = _busy_keepers(client)
+    looks = []
+    monkeypatch.setattr(keepers[1], "tick", lambda real=keepers[1].tick: looks.append(1) or real())
+    stats = _counting(monkeypatch, client)
+    n0 = len(looks)
     out = _say(client, sid, 2, front, text="keep").json()
     assert out["turn"]["how"] == "matched" and strips == [] and reads == []
     typed = dict(stats)
@@ -766,6 +797,9 @@ def test_a_review_only_say_pays_only_for_the_session_thread(client, monkeypatch)
     import base64
     out = _say(client, sid, 3, front, pcm=base64.b64encode(bytes(3200)).decode()).json()
     assert out["turn"]["how"] == "matched" and stats == {"conns": 6, "stmts": VOICE_STMTS}, dict(stats)
+    for k in keepers:
+        k.stop()
+    assert len(looks) > n0                                             # the keepers did look while the says were counted
 
 
 TYPED_STMTS = 255                        # this test's own path; the same say at 1926a2c costs 9 fewer and one connection fewer (the record write)

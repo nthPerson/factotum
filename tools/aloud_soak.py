@@ -30,9 +30,9 @@ the reading voice, the ear and the Claude process (`/proc/<pid>/status` VmRSS). 
 
 The dollar gate. A thread rewrites DIR/spend.json every 2 s from the copy's `runs` above the id the copy started with: the
 sum of their costs, a Claude row with no cost (a killed turn) counted at the product's floor, $0.25 (`KILLED_TURN_USD`). The
-driver reads it before every sentence and sends nothing once that sum plus one turn's worst case ($0.06: the largest turn
-measured, a session's first at $0.053) would pass $0.30, or when the file is missing, unreadable, carries an error or is over
-30 s old; a refusal is a finding, so the run fails. With --sentences above 0 the gate is also read before every spoken answer
+driver reads it before every sentence and sends nothing once that sum plus one turn's worst case ($0.08: the largest turn
+measured is a session's first, $0.0648 cold on 2026-11-24 with the stage-2 prompt and 30 tools) would pass $0.30, or when the
+file is missing, unreadable, carries an error or is over 30 s old; a refusal is a finding, so the run fails. With --sentences above 0 the gate is also read before every spoken answer
 of the answering loop that has at least `turns.MIN_WORDS` words (the server's `review.aloud.tune.min_words`, read here from the
 config copy with `tune.server` and passed to the driver: only an unmatched voice turn of that many words goes to Claude, so a
 one-word answer needs no gate); a refused answer is not said, a one-word one the screen offers is said instead, and the finding
@@ -90,7 +90,8 @@ VOICE, SPEED = "af_heart", 1.0
 CLIPS = {"keep": "Keep.", "next": "Next.", "done": "Done.", "later friday": "Later friday.", "drop": "Drop.", "undo": "Undo.",
          "yes": "Yes.", "no": "No.", "keep going": "Keep going.", "sentence": "What does the latest mail on this say?"}
 CEILING_USD = 0.30
-TURN_WORST_USD = 0.06                   # one more turn's worst case for the gate: the largest measured (a first turn, $0.053)
+TURN_WORST_USD = 0.08                   # one more turn's worst case for the gate: the largest measured is a session's first turn, $0.0648 cold
+                                        # (2026-11-24, the stage-2 prompt and 30 tools; $0.022 to $0.024 with a warm prompt cache)
 NULL_COST_FLOOR_USD = 0.25              # a Claude row with no cost: the product's KILLED_TURN_USD (factotum/aloud/assistant.py)
 SPEND_EVERY_S = 2
 SAMPLE_S = 5

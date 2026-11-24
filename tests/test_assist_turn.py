@@ -603,6 +603,24 @@ def test_every_turn_is_in_the_sessions_thread_and_chat_hides_it(s, db, cfg, tmp_
         assert tid not in {t["id"] for t in client.get("/api/chat/threads").json()["threads"]}
 
 
+@pytest.mark.parametrize("mode", [None, "assist"])
+def test_a_noise_turn_writes_no_row_of_the_session_thread(db, cfg, mode):
+    """The whole-stage review's surviving mutant M10 (`core.turn` records a Review turn unless it was noise or the model's):
+    a back-channel sound and the app's own last words heard back (an echo) are noise, in either mode, and the session
+    thread keeps only what was answered; the echo is never stored as said by the owner."""
+    s = Sess(db, cfg, mode=mode)
+    s.say("what's overdue" if mode == "assist" else "next")              # one answered turn: the thread is made
+    tid = s.row()["thread_id"]
+    n = s.read(lambda c: c.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (tid,)).fetchone()[0])
+    assert tid is not None and n == 2
+    said = "Book the seminar room, was due three days ago, firm."
+    for out in (s.say("uh huh", by="voice"), s.say("okay", by="voice"),
+                s.say("was due three days ago, firm", by="voice", after_ms=200, tail=said)):
+        assert out.turn["how"] == "noise", out.turn
+    assert s.read(lambda c: c.execute("SELECT COUNT(*) FROM chat_messages WHERE thread_id = ?", (tid,)).fetchone()[0]) == n
+    assert s.read(lambda c: c.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0]) == n
+
+
 def test_say_task_and_say_page_read_the_walk_as_said(s, db, cfg):
     keys = s.say("what's overdue").list["keys_said"]
     c = connect(db)
