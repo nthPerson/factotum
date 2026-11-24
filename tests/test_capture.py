@@ -79,6 +79,26 @@ def test_dictated_returns_his_own_run():
     assert K.dictated("draft the budget table", "under the grant: draft the budget table.") == "draft the budget table"
 
 
+def test_negated_before_each_negation_word_right_before_the_run():
+    for neg in ("don't", "dont", "Don’t", "DON'T", "not", "Never", "no", "cannot", "can't", "won’t", "shouldn't", "mustn't"):
+        assert K.negated_before("pay the invoice", f"{neg} pay the invoice") is True, neg
+        assert K.negated_before("pay the invoice", f"please, {neg}, pay the invoice.") is True, neg
+    assert K.negated_before("pay the invoice", "do not pay the invoice") is True
+    assert K.negated_before("Pay The Invoice", "Do Not pay the invoice") is True
+
+
+def test_negated_before_his_own_run_or_no_negation_right_before():
+    assert K.negated_before("pay the invoice", "pay the invoice") is False
+    assert K.negated_before("pay the invoice", "pay the invoice, don't wait") is False
+    assert K.negated_before("don't pay the invoice", "don't pay the invoice") is False
+    assert K.negated_before("do not pay the invoice", "do not pay the invoice") is False
+    assert K.negated_before("pay the invoice", "don't forget to pay the invoice") is False
+    assert K.negated_before("pay the invoice", "not today, pay the invoice") is False
+    assert K.negated_before("pay the invoice", "never mind that") is False
+    assert K.negated_before("", "don't pay") is False and K.negated_before("pay", None) is False
+    assert K.negated_before("pay", "nothing to pay") is False
+
+
 def test_fields_of():
     c = P("ring Sam tomorrow at nine")
     f, rem = K.fields_of(c, project="Personal")

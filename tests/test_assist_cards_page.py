@@ -106,6 +106,25 @@ aloud.walk = STEP(); aloud.focus = FOCUS5; out.elsewhere = aloudStepHtml();
     assert r["notStepping"] == "" and "Going through overdue" in r["elsewhere"] and "step-next" not in r["elsewhere"]
 
 
+def test_a_walk_answer_whose_step_line_changed_redraws_the_bar_once():
+    r = _run(r"""
+await talk(); await sleep(ALOUD_EAR.echoTailMs + 40); await settle();
+aloud.walk = STEP({ state: 'checkpoint', cursor_n: null }); aloud.focus = null; aloudBar();
+out.before = bar.innerHTML;
+const realBar = aloudBar; let barN = 0;
+aloudBar = function () { barN++; return realBar.apply(this, arguments); };
+walkAnswer = () => STEP({ cursor_n: 1 }); aloud.focus = LFOCUS(1);
+aloudWalkGet(); await settle();
+out.changed = barN; out.after = bar.innerHTML;
+barN = 0; aloudWalkGet(); await settle(); out.same = barN;
+aloudBar = realBar;
+""")
+    assert "Keep going" in r["before"] and "Looked at 3 in overdue" in r["before"]
+    assert r["changed"] == 1
+    assert "Keep going" not in r["after"] and "Going through overdue: 1 of 12" in r["after"]
+    assert r["same"] == 0
+
+
 def test_the_bar_draws_no_step_line_in_review_mode():
     r = _run(r"""
 await reviewAloud(); aloud.walk = STEP(); aloud.focus = LFOCUS(3);

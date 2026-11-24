@@ -8,7 +8,8 @@ the outer spaces and a final , . ; : trimmed). A day said is the task's due (sof
 
 `dictated` is the check on the model path (`add_task`): the name written into a task is the owner's own run of words in the
 heard text of that turn, found by normalising (`match.normalise`) a run of his words and comparing it with the model's words
-normalised. What it returns is that run of HIS text, the same string the check was made on, never the model's string."""
+normalised. What it returns is that run of HIS text, the same string the check was made on, never the model's string.
+`negated_before` holds such a run back when his word right before it is a negation ("don't" before "pay the invoice"): a card."""
 from __future__ import annotations
 
 import re
@@ -145,6 +146,32 @@ def dictated(words: str, heard: str | None) -> str | None:
                 best = (j - i, run)
                 break
     return best[1] if best else None
+
+
+NEGATIONS = frozenset({"dont", "not", "never", "no", "cannot", "cant", "wont", "shouldnt", "mustnt"})
+
+
+def negated_before(words: str, heard: str | None) -> bool:
+    """True when a run of the owner's words in `heard` that reads as `words` (as `dictated` finds one) comes right after a
+    negation word of his (`NEGATIONS`, the word read through `match.normalise`: "don't", "Don't", "not" of "do not", "never",
+    "can't" …): "don't pay the invoice" heard and "pay the invoice" passed is the opposite of what he said, so the model's add
+    is a card, never a task made at once. A run that starts with the negation itself is his own words (False), and so is one
+    whose negation is not the word right before it."""
+    if not isinstance(words, str) or not isinstance(heard, str):
+        return False
+    want = match.normalise(words)
+    if not want:
+        return False
+    h = heard[:HEARD_MAX]
+    ws = _words(h)
+    for i in range(1, len(ws)):
+        if match.normalise(h[ws[i - 1][0]:ws[i - 1][1]]) not in NEGATIONS:
+            continue
+        for j in range(i, len(ws)):
+            run = h[ws[i][0]:ws[j][1]].strip().rstrip(_TRIM).strip()
+            if run and match.normalise(run) == want:
+                return True
+    return False
 
 
 def fields_of(c: Capture, *, project: str | None = None) -> tuple[dict, list[dict]]:

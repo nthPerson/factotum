@@ -3977,9 +3977,12 @@
     if (aloud.walkReq !== req) return;
     aloud.walkReq = null;
     if (aloud.session !== s || !r || typeof r !== 'object' || r.session_id !== s.id) return;
+    const stepWas = aloudStepHtml();
     aloud.walk = r;
     if (aloud.playing != null && !(r.pending && r.pending.id === aloud.playing)) aloud.playing = null;
     aloudStackDraw();
+    // The bar's stepping line follows the walk read here (Keep going gone once the list goes on): the bar redrawn when it changed.
+    if (aloudStepHtml() !== stepWas) aloudBar();
   }
   // GET /api/assistant/strip, known by aloud.stripReq, as aloudWalkGet.
   async function aloudStripGet() {

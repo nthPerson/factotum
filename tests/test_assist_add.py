@@ -228,6 +228,29 @@ def test_the_catalogue_rows_of_stage_3(projects):
 
 # --- the model: add_task ----------------------------------------------------------------------------------------------
 
+def test_the_added_and_taken_back_sentences_say_the_whole_name_as_stored(s, db, cfg, tmp_path):
+    """A name with a comma, a clause word and more than eight words is said whole, its comma kept (a pause, never a cut),
+    and a colon said as a comma; the same in undo's sentence and on the model's path."""
+    out = s.say("add a task for sorting out that first one, you word it")
+    t = made_by_turn(s, s.seq)
+    assert t["name"] == "for sorting out that first one, you word it"
+    assert out.reply == ["Added. for sorting out that first one, you word it. Say undo to take it back."]
+    assert s.say("undo").reply == [A.SAID["add_undone"].format(name="for sorting out that first one, you word it")]
+    out = s.say("add a task to ask Sam about the venue: the hall, the tables and the lights for the party")
+    t = made_by_turn(s, s.seq)
+    assert t["name"] == "ask Sam about the venue: the hall, the tables and the lights for the party"
+    assert out.reply == ["Added. ask Sam about the venue, the hall, the tables and the lights for the party. Say undo to take it back."]
+    assert s.say("undo").reply == [A.SAID["add_undone"].format(
+        name="ask Sam about the venue, the hall, the tables and the lights for the party")]
+    seq, err, res = model_add(s, tmp_path, "please add sorting the shed, then the garage, for the weekend",
+                              {"name_words": "sorting the shed, then the garage, for the weekend"})
+    assert not err and res["status"] == "made"
+    assert made_by_turn(s, seq)["name"] == "sorting the shed, then the garage, for the weekend"
+    assert last_act(s)["name"] == "sorting the shed, then the garage, for the weekend"
+    c = A.card_words({"title": "Sort the shed, then the garage, for the weekend"})
+    assert "“Sort the shed, then the garage, for the weekend”" in c
+
+
 def test_a_composed_add_is_a_card_and_writes_no_evidence(s, db, cfg, tmp_path):
     ev, tasks0 = count(s, "evidence"), count(s, "tasks")
     seq, err, res = model_add(s, tmp_path, "put something on my list for the grant",
@@ -262,6 +285,18 @@ def test_the_model_cannot_make_a_task_from_words_he_did_not_say(s, db, cfg, tmp_
         assert err and res == M.ASSISTANT_SAID["add_words"], bad
     _, err, res = model_add(s, tmp_path, heard, {"name_words": "email Sam", "day_words": "someday soonish"})
     assert err and res == M.ASSISTANT_SAID["add_day"]
+
+
+def test_a_negation_right_before_the_models_run_makes_a_card(s, db, cfg, tmp_path):
+    tasks0 = count(s, "tasks")
+    _, err, res = model_add(s, tmp_path, "don't pay the invoice", {"name_words": "pay the invoice"})
+    assert not err and res["status"] == "card" and res["ref"] is None and res["say"] == M.ASSISTANT_SAID["carded"]
+    assert count(s, "tasks") == tasks0
+    c = card(s, int(res["card"][2:]))
+    assert c["title"] == "pay the invoice" and c["state"] == "waiting" and c["made_by"] == "assistant"
+    seq, err, res = model_add(s, tmp_path, "don't pay the invoice", {"name_words": "don't pay the invoice"})
+    assert not err and res["status"] == "made"
+    assert made_by_turn(s, seq)["name"] == "don't pay the invoice" and count(s, "tasks") == tasks0 + 1
 
 
 def test_one_add_per_claude_turn_and_none_in_review_mode(s, db, cfg, tmp_path):
