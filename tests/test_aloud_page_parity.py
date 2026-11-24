@@ -1,14 +1,21 @@
 """Review aloud on the Review tab is what it was at 8fb301c (the assistant, stage 2B, Task 5; plan Review Focus 1 and 5).
 
-The page's controller as deployed at 8fb301c is frozen in `tests/js/aloud_8fb301c.js` (`tests/aloud_frozen.py`). Seven scripts
-drive a whole Review aloud session against `tests/test_aloud_page.py`'s stubs (imported, never edited) once with the frozen
-controller and once with today's, under two server shapes (the assistant switched off: the start answers `page_token: null`;
-on: a token, and every say and final reply carries the keys a stage-2 server adds), and everything the page did is compared
-after every step. The one difference allowed is the start's `mode`, which must be exactly `review`. With the assistant off the
-page is held everywhere; with it on, on the Review tab only (a session holding a token may live off Review from Task 6 on,
-a told change). Beside them: the frozen file checked
-against git, the page token kept only in memory, the four helpers answering exactly today's tests, no `aloud…` function
-testing the tab by itself, and the server half: Review aloud's recorded script said the same with a start that names its mode."""
+The page as deployed at 8fb301c is frozen in two files (`tests/aloud_frozen.py`): the controller (`tests/js/aloud_8fb301c.js`)
+and the glue around it, every place outside the controller that calls it or reads its state (`tests/js/aloud_outside_8fb301c.js`:
+render's end and pause lines, wire's gate, signedOut, the follow, the capture listeners, the bar's click listener, the typed
+box's listeners). Seven scripts drive whole Review aloud sessions against `tests/test_aloud_page.py`'s stubs (imported, never
+edited) through the page's own glue, once with 8fb301c's controller and glue and once with today's, under two server shapes
+(the assistant off: the start answers `page_token: null`; on: a token, and every say and final reply carries the keys a stage-2
+server adds), and everything the page did is compared after every step (`aloud_frozen.diff_traces`). The one difference allowed
+is the start's `mode` (exactly `review`) and today's three new fields (each at its expected value). Off Review a token-shape
+difference is allowed only when `TOKEN_OFF_REVIEW_CHANGES` names it (empty today).
+
+The net is proven by a negative control: every drift of `DRIFTS` (a named source rewrite of today's controller or glue) must
+make the differential report a difference, every one of `EQUIVALENT` must not, and the comparison itself is tested on
+hand-made traces. Beside them: the frozen files checked against git, the page token kept only in memory and the tab read only
+by the helpers (both on a real parse), the four helpers answering today's tests, and the server half: Review aloud's recorded
+script said the same with a start that names its mode."""
+import functools
 import json
 import re
 import shutil
@@ -16,24 +23,31 @@ import subprocess
 
 import pytest
 
-from aloud_frozen import FROZEN_ALOUD, FROZEN_COMMIT, FROZEN_SOURCE, NODE, cut_controller, frozen_controller, functions_of, trace
-from test_aloud_page import ASKED, CLAUDE, DEFER, DRAWS, JS, LISTEN, NOISE_SAY, REAL_START, REVIEW_KEYS, _controller, _fn, _review_keys
+from aloud_frozen import (FROZEN_ALOUD, FROZEN_COMMIT, FROZEN_OUTSIDE, FROZEN_SOURCE, NEW_FIELDS, NODE, OUTSIDE, PRESENCE_ONLY,
+                          cut_controller, cut_outside, diff_traces, frozen_controller, frozen_outside, functions_of, outside_spans,
+                          parse_page, program, run_batch, today_controller, today_glue, trace)
+from test_aloud_page import (ASKED, CARD_OPT, CLAUDE, DEFER, DRAWS, JS, LISTEN, NOISE_SAY, REAL_START, REVIEW_KEYS, _controller, _fn,
+                             _review_keys)
 
 needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
-# ---------- the frozen controller ----------
 
+def _git_show() -> str:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed, so the frozen files cannot be checked against 8fb301c")
+    got = subprocess.run([git, "show", f"{FROZEN_COMMIT}:{FROZEN_SOURCE}"], capture_output=True, text=True, cwd=FROZEN_ALOUD.parent)
+    if got.returncode != 0:
+        pytest.skip(f"commit {FROZEN_COMMIT} is not in this checkout, so the frozen files cannot be checked against it")
+    return got.stdout
+
+
+# ---------- the frozen files ----------
 
 def test_the_frozen_controller_is_8fb301cs():
     """tests/js/aloud_8fb301c.js is `cut_controller` of 8fb301c's app.js and nothing else; its header is comments only, naming
     8fb301c and "never edit"."""
-    git = shutil.which("git")
-    if git is None:
-        pytest.skip("git is not installed, so the frozen controller cannot be checked against 8fb301c")
-    got = subprocess.run([git, "show", f"{FROZEN_COMMIT}:{FROZEN_SOURCE}"], capture_output=True, text=True, cwd=FROZEN_ALOUD.parent)
-    if got.returncode != 0:
-        pytest.skip(f"commit {FROZEN_COMMIT} is not in this checkout, so the frozen controller cannot be checked against it")
-    src = got.stdout
+    src = _git_show()
     assert frozen_controller() == cut_controller(src)
     assert functions_of(frozen_controller()) == sorted(set(re.findall(r"^  (?:async )?function (aloud\w*)\(", src, re.M)))
     head = FROZEN_ALOUD.read_text(encoding="utf-8").split("\n\n", 1)[0]
@@ -41,176 +55,271 @@ def test_the_frozen_controller_is_8fb301cs():
     assert "8fb301c" in head and "never edit" in head.lower()
 
 
+@needs_node
+def test_the_frozen_glue_is_8fb301cs():
+    """tests/js/aloud_outside_8fb301c.js is `cut_outside` of 8fb301c's app.js, parses, and holds every reference to the
+    controller that 8fb301c's page makes outside it (each line of each fragment where `OUTSIDE` says, found by acorn)."""
+    src = _git_show()
+    assert frozen_outside() == cut_outside(src, since=False)
+    head = FROZEN_OUTSIDE.read_text(encoding="utf-8").split("\n\n", 1)[0]
+    assert head and all(line.startswith("// ") for line in head.splitlines()) and "8fb301c" in head and "never edit" in head.lower()
+    got = subprocess.run([NODE, "--check", str(FROZEN_OUTSIDE)], capture_output=True, text=True)
+    assert got.returncode == 0, got.stderr
+    _every_reference_is_in_a_fragment(src, since=False)
+    for fn in ("glue_render", "glue_wire", "glue_signedOut", "glue_followCheck", "glue_listeners", "glue_typingNow", "glue_navHtml"):
+        assert f"function {fn}(" in frozen_outside(), fn
+
+
+def _every_reference_is_in_a_fragment(src: str, since: bool = True) -> None:
+    p = parse_page(src)
+    own = {t["i"] for t in p["tops"] if (t["type"] == "FunctionDeclaration" and t["names"][0].startswith("aloud"))
+           or (t["type"] == "VariableDeclaration" and t["names"] and all(re.match(r"^(aloud|ALOUD_\w+|SILENT_WAV|RV_SETTLE_MS|RV_FREE|rvSettles)$", n) for n in t["names"]))}
+    taken = {n for _, _, _, lines in outside_spans(src, since) for n in lines}
+    loose = [r for r in p["refs"] if r["top"] not in own and r["line"] not in taken]
+    assert loose == [], "a reference to the controller outside every OUTSIDE fragment (add the fragment): " + json.dumps(loose)
+
+
+@needs_node
+def test_todays_glue_is_cut_by_the_same_rule_and_misses_nothing():
+    """Today's page is cut by the same rule, and every reference it makes to the controller outside it is in a fragment: a
+    new call site (a Talk button, a new render line) fails here until `OUTSIDE` names it, so it is run and compared."""
+    _every_reference_is_in_a_fragment(JS)
+    assert "function glue_render(" in today_glue()
+
+
 def test_cut_controller_is_the_harness_rule():
-    """`cut_controller` cuts exactly what tests/test_aloud_page.py's `_controller` cuts, on today's app.js."""
-    assert cut_controller(JS) == _controller()
+    """`cut_controller` cuts exactly what tests/test_aloud_page.py's `_controller` cuts, on today's app.js; the differential's
+    today side is that cut, the helpers in it."""
+    assert cut_controller(JS) == _controller() == today_controller()
+    assert "function aloudSurface(" in today_controller() and "function aloudFrontKey(" in today_controller()
+    assert today_controller() != frozen_controller()
 
 
-# ---------- the differential ----------
+# ---------- the stubbed server, the page around the controller, and the scripts ----------
 
-# The stubbed server and the helpers the scripts use: test_aloud_page.py's blocks as they are, the shape laid over every
-# answer (`shaped`), and the bar's buttons as index.html's click listener maps them (app.js, the `#aloud` listener).
-BASE = DEFER + LISTEN + DRAWS + CLAUDE + ASKED + NOISE_SAY + REAL_START + REVIEW_KEYS + r"""
+# test_aloud_page.py's blocks as they are; the server's shapes laid over every answer (`shaped`: the real say answer always
+# carries the pass and the tray, `GET /api/aloud` the tuning values); the bar's buttons, presses, keys and the typed box
+# through the page's own listeners (the glue registers them).
+TUNE = "{ minSpeechMs: 160, preSpeechPadMs: 288, redemptionMs: 1024, positiveSpeechThreshold: 0.35, negativeSpeechThreshold: 0.2, shortSpeechMs: 1408, shortEndMs: 448, echoTailMs: 416 }"
+BASE = DEFER + LISTEN + DRAWS + CLAUDE + ASKED + NOISE_SAY + REAL_START + REVIEW_KEYS + CARD_OPT + r"""
+// CLAUDE's two names are global; each run keeps its own.
+const placeOf = globalThis.placeOf, loadPlace = globalThis.loadPlace;
 const SHAPED_REVS = { strip: 'a', walk: 'b', focus: 'c', cards: 0 };
+const INFO = () => ({ enabled: true, ready: true, why: null, error: null, voice: 'af_heart', live: null, listen: true, listen_why: null,
+  ear_error: null, sentences: true, sentences_why: null, tune: """ + TUNE + r""", assist: SHAPE === 'token', assist_why: null });
+const viewNow = () => rp.view ? JSON.parse(JSON.stringify(rp.view)) : null;
 const shapeOf = (path, x) => {
   if (!x || typeof x !== 'object') return x;
   if (path === '/api/aloud/start' && x.session) return Object.assign({ took_over: null, voice: 'af_heart' }, x, { page_token: SHAPE === 'token' ? 'pt-1' : null });
-  if (SHAPE !== 'token') return x;
-  if (path === '/api/aloud/say' && x.turn) return Object.assign({ mode: 'review', walk: null, focus: null, revs: SHAPED_REVS }, x);
-  if (path.startsWith('/api/aloud/reply') && x.done) return Object.assign({ mode: 'review', focus: null, walk: null, revs: SHAPED_REVS }, x);
+  if (path === '/api/aloud/say' && x.turn) {
+    // The server's say answer has every key on every path: the pass (Review's View as it stands), the tray, `claude`.
+    x = Object.assign({ claude: null }, x, { pass: x.pass === undefined ? viewNow() : x.pass, tray: x.tray == null ? { rev: 0, entries: [] } : x.tray });
+    if (SHAPE === 'token') x = Object.assign({ mode: 'review', walk: null, focus: null, revs: SHAPED_REVS }, x);
+    return x;
+  }
+  if (SHAPE === 'token' && path.startsWith('/api/aloud/reply') && x.done) return Object.assign({ mode: 'review', focus: null, walk: null, revs: SHAPED_REVS }, x);
   return x;
 };
 const shaped = f => (path, body) => { const r = f(path, body); return r && typeof r.then === 'function' ? r.then(x => shapeOf(path, x)) : shapeOf(path, r); };
-// What CLAUDE's `answer` routes: a reply poll to `replyAnswer`, the rest to LISTEN's `routes`. A script that answers one route
-// otherwise falls back to it.
-const serve = (path, body) => path.startsWith('/api/aloud/reply') ? replyAnswer(path) : routes(path, body);
+// What CLAUDE's `answer` routes: a reply poll to `replyAnswer`, GET /api/aloud to the server's whole answer, the rest to
+// LISTEN's `routes`. A script that answers one route otherwise falls back to it.
+const serve = (path, body) => path.startsWith('/api/aloud/reply') ? replyAnswer(path) : path === '/api/aloud' ? INFO() : routes(path, body);
 answer = shaped(serve);
-const tapBar = k => {
-  if (k === 'start') return aloudStart();
-  if (k === 'pause') return aloudPause('pause');
-  if (k === 'resume') return aloudResume();
-  if (k === 'again') return aloudReadFront();
-  if (k === 'stop') { const p = aloudStop('stopped'); aloudRedraw(); return p; }
-  if (k === 'dismiss') { aloud.lost = ''; aloudBar(); return; }
-  if (k === 'mic') return aloudMicPress();
-  if (k === 'type') return aloudType();
-  if (k === 'yes' || k === 'no') return aloudAnswerTap(k === 'yes');
-};
+const throwing = (status, extra) => { const e = new Error(String(status)); e.status = status; Object.assign(e, extra || {}); throw e; };
+const fail = (status, extra) => () => throwing(status, extra);
+const taken = (id, device) => () => throwing(409, { body: { detail: 'not live', why: 'taken_over', live: { id, device } } });
 const ends = async n => { for (let i = 0; i < n; i++) { audio.onended(); await settle(); } };
 const tail = () => sleep(ALOUD_EAR.echoTailMs + 40);
 // Settled, and a timer of 0 ms run too: node runs setImmediate and a 0 ms timeout in either order, so a step ends after both.
 const calm = async () => { await settle(); await sleep(5); await settle(); };
-const fail = (status, extra) => () => { const e = new Error(String(status)); e.status = status; Object.assign(e, extra || {}); throw e; };
+// The bar's buttons through the page's own click listener on #aloud; a press and a key through its capture listeners.
+const tapBar = k => { fire('aloud', 'click', { target: { closest: s => s === '[data-aloud]' ? { dataset: { aloud: k } } : null } }); return calm(); };
+const press = target => fire('document', 'pointerdown', { type: 'pointerdown', target });
+const key = (k, target) => fire('document', 'keydown', { type: 'keydown', key: k, target: target || node(['body']), ctrlKey: false, metaKey: false, altKey: false });
+const typeIn = text => { typedBox.value = text; fire('aloud-type', 'input', {}); };
+const enter = composing => fire('aloud-type', 'keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {}, isComposing: !!composing });
 const replyNext = async r => { await settle(); const p = pending['/api/aloud/reply'] || []; if (p.length) p[p.length - 1](r); await settle(); };      // the one poll outstanding: the newest
-// Off Review (another tab, a task page) only where the page must be 8fb301c's everywhere: with the assistant off. A session
-// holding a page token may live off Review from Task 6 on, so the token shape holds the Review tab only.
+// Every plain field of `aloud` set to a value of its kind that no session leaves (a handle, the state and the session
+// apart), so that what an end does not clear is seen: today's new fields too.
+const KEEP_AS_IS = ['state', 'session', 'blobs', 'chain', 'vadQ'];
+function setEverything() {
+  for (const k of Object.keys(aloud)) {
+    if (KEEP_AS_IS.includes(k)) continue;
+    const v = aloud[k];
+    if (v === null || v === undefined) aloud[k] = '§' + k;
+    else if (typeof v === 'boolean') aloud[k] = !v;
+    else if (typeof v === 'number') aloud[k] = v + 1000;
+    else if (typeof v === 'string') aloud[k] = v + '§';
+    else if (Array.isArray(v)) aloud[k] = v.concat(['§']);
+    else if (Object.getPrototypeOf(v) === Object.prototype && !Object.values(v).some(x => typeof x === 'function')) aloud[k] = Object.assign({}, v, { '§': 1 });
+  }
+}
+// Leaving Review through the page's own render (the glue's end and pause lines), in both shapes: a task page over Review
+// pauses the session; Today ends it.
 const offTab = async () => {
-  if (SHAPE !== 'switch_off') return;
-  ui.tab = 'today'; aloudBar(); snap('on Today'); aloudRedraw(); snap('redraw on Today');
-  ui.tab = 'review'; ui.page = 5; aloudBar(); snap('under a task page'); aloudRedraw(); snap('redraw under a task page');
-  ui.page = null; aloudBar(); snap('back on Review'); aloudRedraw(); snap('redraw on Review');
+  ui.page = 5; render(); await calm(); snap('a task page over Review');
+  ui.page = null; render(); await calm(); snap('back from the task page');
+  await tapBar('resume'); await ends(3); await tail(); snap('resumed after the task page');
+  ui.tab = 'today'; render(); await calm(); snap('left for Today');
+  ui.tab = 'review'; render(); await calm(); snap('back on Review');
+  startBtn.onclick(); await calm(); await ends(3); await tail(); snap('started again after Today');
 };
 """
 
 SCRIPTS = {
-    # The start, the item read clip by clip, listening, a spoken answer that moves on, Read again, a press, other tabs, Pause,
-    # Resume that opens a new session on the server, the typed box, Stop, and Start again.
+    # The page drawn with no session (GET /api/aloud and its tuning, the start button), the start through it, the item read
+    # clip by clip with the next item asked ahead, an utterance through the detector's frames, a spoken answer that moves on,
+    # Read again, a press, a scroll, a key, a misfire, a task page and Today through render, Listen, Pause, Resume, the typed
+    # box through its listeners, a hidden page, Stop, Start again, the end and a pass finished by an Apply, every field set and
+    # ended, the page closed.
     "whole_session": r"""
-aloud.info = { ready: true, listen: true }; rp.view = item('t:1'); rp.drawn = 't:1';
-snap('before'); out.startHtml0 = aloudStartHtml();
+rp.view = item('t:1', { key: 't:2', spoken: { say: 'y' } }); rp.drawn = 't:1';
+aloud.info = null; render(); await calm(); snap('Review drawn: GET /api/aloud and its tuning');
+answer = shaped((path, body) => path === '/api/aloud' ? Object.assign(INFO(), { tune: { negativeSpeechThreshold: 0.5, positiveSpeechThreshold: 0.4 } }) : serve(path, body));
+aloud.info = null; render(); await calm(); snap('again: a threshold pair the detector would refuse is put back');
+answer = shaped(serve);
+aloud.info = null; render(); await calm(); snap('the start button drawn');
 sayAnswer = moved();
-const p0 = tapBar('start'); snap('start tapped'); await p0; await calm(); snap('started');
+const p0 = startBtn.onclick(); snap('start tapped'); await p0; await calm(); snap('started: the next item asked ahead');
 for (let i = 0; i < 3; i++) { audio.onended(); await calm(); snap('clip ended ' + i); }
 await tail(); snap('listening');
 vads[vads.length - 1].pending = new Float32Array([0.1, -0.1]); vadOpts.onSpeechStart(); snap('speech starts'); for (let i = 0; i < 30; i++) aloudFrame({ isSpeech: i < 6 ? 0.9 : 0.05 }); await calm(); snap('frames: a short answer ends');
 await calm(); snap('said: moved on');
 for (let i = 0; i < 4; i++) { audio.onended(); await calm(); snap('next clip ended ' + i); }
 await tail(); snap('listening again');
-tapBar('again'); await calm(); snap('read again');
+rp.view = item('t:5');      // the View's cursor ran ahead of the item drawn: Read again reads the drawn one
+await tapBar('again'); snap('read again'); rp.view = item('t:2');
 audio.onended(); await calm(); snap('one clip of it');
-aloudPress({ type: 'pointerdown', target: optEl('keep') }); await calm(); snap('a press cuts it');
-rp.view = item('t:3'); rp.drawn = 't:3'; aloudFront('t:3'); await calm(); snap('t:3 in front');
-aloudPress({ type: 'pointerdown', target: node(['.card', '.review .card']) }); snap('a scroll');
-aloudPress({ type: 'keydown', key: 'k', target: node(['body']) }); await calm(); snap('a Review key');
+press(optEl('keep')); await calm(); snap('a press cuts it');
+rp.view = item('t:3'); render(); await calm(); snap('t:3 in front through wire');
+ui.tab = 'today'; aloudBar(); aloudRedraw(); key('k'); await calm(); snap('on Today before render: no bar, a key does nothing'); ui.tab = 'review'; aloudBar(); await calm(); snap('back before render');
+press(node(['.card', '.review .card'])); snap('a scroll');
+key('k'); await calm(); snap('a Review key');
 await tail(); snap('listening on t:3');
 vadOpts.onSpeechStart(); vadOpts.onVADMisfire(); await calm(); snap('a misfire');
 await offTab();
-tapBar('mic'); await calm(); snap('Listen ends nothing under way');
-tapBar('pause'); await calm(); snap('paused');
-const r0 = tapBar('resume'); snap('resume tapped'); await r0; await calm(); snap('resumed: a new session');
+await tapBar('mic'); snap('Listen ends nothing under way');
+await tapBar('pause'); snap('paused');
+const r0 = tapBar('resume'); snap('resume tapped'); await r0; snap('resumed: a new session');
 await ends(3); await tail(); snap('listening after resume');
-tapBar('type'); snap('typed row open'); aloudTypeFocus(); snap('box focused'); aloudTypeInput(); aloudTypeBlur(); await calm(); snap('box let go');
-tapBar('type'); snap('typed row closed');
-aloudHidden(true); await calm(); snap('hidden');
-document.hidden = false;
-const r1 = tapBar('resume'); await r1; await calm(); snap('resumed after hidden');
+await tapBar('type'); snap('typed row open'); fire('aloud-type', 'focus', {}); snap('box focused'); typeIn('kee'); fire('aloud-type', 'blur', {}); typedBox.blur(); await calm(); snap('box let go');
+await tapBar('type'); snap('typed row closed');
+document.hidden = true; fire('document', 'visibilitychange', {}); await calm(); snap('hidden');
+document.hidden = false; fire('document', 'visibilitychange', {}); await calm(); snap('shown: still paused');
+await tapBar('resume'); snap('resumed after hidden');
 await ends(3); await tail(); snap('listening after hidden');
-await tapBar('stop'); await calm(); snap('stopped'); out.startHtml1 = aloudStartHtml();
-const p1 = tapBar('start'); await p1; await calm(); snap('started again');
+await tapBar('stop'); snap('stopped'); out.startHtml1 = aloudStartHtml();
+startBtn.onclick(); await calm(); snap('started again');
 await ends(3); await tail(); snap('listening in the second session');
-rp.view = { id: 1, state: 'end', cursor_key: 'end', current: null, ahead: null }; rp.drawn = 'end'; aloudFront('end'); await calm(); snap('the end read');
+rp.view = { id: 1, state: 'end', cursor_key: 'end', current: null, ahead: null }; render(); await calm(); snap('the end read');
 await ends(1); await calm(); snap('the end said'); aloudFront('end'); await calm(); snap('the end again: said once');
-rp.finished = { why: 'applied' }; rp.view = null; rp.drawn = 'finished'; aloudFront('finished'); await calm(); snap('finished by an Apply');
+rp.finished = { why: 'applied' }; rp.view = { id: 1, state: 'finished', cursor_key: null, current: null }; render(); await calm(); snap('finished by an Apply');
 await ends(1); await calm(); snap('everything applied: stopped');
-await aloudStop('left'); await calm(); snap('left Review');
+rp.finished = null; rp.view = item('t:4'); render(); await calm();
+startBtn.onclick(); await calm(); await ends(3); await tail(); snap('a third session');
+setEverything(); await tapBar('stop'); snap('every field set, then stopped: let go');
+startBtn.onclick(); await calm(); await ends(1); snap('a fourth session, reading');
+fire('window', 'pagehide', {}); await calm(); snap('the page closed');
 """,
-    # A question asked by voice, answered by a tap; asked again and answered by voice; one cut by a card press; "Which day?";
-    # a tap that does not reach Factotum puts its question back; with no microphone, Yes and No still answer.
+    # A question asked by voice, answered by a tap; asked again and answered by voice after a long reply (its tail); one cut by a
+    # card press; "Which day?"; a tap that does not reach Factotum puts its question back; a refused tap; an item clip that
+    # fails and one that never comes; the settle guard on the card; with no microphone, Yes and No still answer.
     "question_and_tap": r"""
 await listening('t:1'); snap('listening');
 sayAnswer = turnWith({ question: asked });
 await utter(); snap('asked: its clip'); audio.onended(); await calm(); snap('asking');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no', heard: null }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
-tapBar('yes'); snap('yes tapped'); tapBar('yes'); snap('a second tap sends nothing'); await calm(); snap('answered');
+fire('aloud', 'click', { target: { closest: s => s === '[data-aloud]' ? { dataset: { aloud: 'yes' } } : null } }); snap('yes tapped');
+await tapBar('yes'); snap('a second tap sends nothing; answered');
 await tail(); snap('listening again');
+sayAnswer = moved({ reply: [{ id: 'long1', part: 'reply', text: 'A reply a good deal longer than twenty characters, so its tail is cut where the page cuts it.' }], pass: undefined });
+await utter(); await ends(1); await calm(); snap('a long reply said');
+await tail();
 sayAnswer = turnWith({ question: Object.assign({}, asked, { seq: 4 }) });
-await utter(); await ends(1); snap('asked again');
+await utter(); await ends(1); snap('asked again: its say carried the long tail');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'yes', heard: 'yes' }, reply: [{ id: 'y' + body.seq, part: 'reply', text: 'Done.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 3, entries: [] }, pass: item('t:2') });
 await tail(); await utter(); snap('yes by voice'); await ends(4); await tail(); snap('the next item read');
 sayAnswer = turnWith({ question: Object.assign({}, asked, { seq: 6 }) });
 await utter(); snap('asked while reading');
-aloudPress({ type: 'pointerdown', target: optEl('keep') }); await calm(); snap('a counted press lets it go');
+press(optEl('keep')); await calm(); snap('a counted press lets it go');
 await tail();
 sayAnswer = turnWith({ question: { seq: 7, ask: 'Which day?', kind: 'day' }, reply: [{ id: 'd1', part: 'reply', text: 'Which day?' }] });
 await utter(); await ends(1); snap('which day');
-tapBar('yes'); await calm(); snap('no yes for a day');
+await tapBar('yes'); snap('no yes for a day');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'later', heard: 'friday' }, reply: [{ id: 'f' + body.seq, part: 'reply', text: 'Later, until Friday.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
 await tail(); await utter(); await ends(1); snap('a day said');
 sayAnswer = turnWith({ question: Object.assign({}, asked, { seq: 8 }) });
 await tail(); await utter(); await ends(1); snap('asked a fourth time');
 sayAnswer = fail(500);
-tapBar('no'); await settle(); await calm(); snap('a tap that did not reach: put back');
+await tapBar('no'); await calm(); snap('a tap that did not reach: put back');
 sayAnswer = fail(422, { detail: 'That question has gone.' });
-tapBar('no'); await calm(); snap('a refused tap');
-await aloudStop('stopped'); await calm(); snap('stopped');
+await tapBar('no'); snap('a refused tap');
+clipFails = { '7a': { status: 503, detail: 'The reading voice did not make this sentence in 30 s.' } };
+rp.view = item('t:7'); render(); await calm(); snap('an item clip that failed');
+clipFails = { '8a': { get status() { throw new TypeError('Failed to fetch'); } } };
+rp.view = item('t:8'); render(); await calm(); snap('an item clip that never came');
+clipFails = {};
+rp.view = item('t:9'); render(); await calm(); await ends(3); snap('t:9 drawn');
+aloud.question = { seq: 20, ask: 'Keep it?' }; press(cardOpt('drop')); await calm(); snap('a card press inside the settle window: not counted');
+await sleep(500); aloud.question = { seq: 21, ask: 'Keep it?' }; press(cardOpt('drop')); await calm(); snap('one after it: counted');
+rp.view = { id: 1, state: 'checkpoint', cursor_key: 't:10', current: null, ahead: null }; render(); await calm(); snap('the checkpoint: silent');
+await tapBar('again'); snap('Read again at the checkpoint: silent');
+await tapBar('stop'); snap('stopped');
 aloud.info = { ready: true, listen: false }; rp.view = item('t:1'); rp.drawn = 't:1';
 sayAnswer = turnWith({ question: Object.assign({}, asked, { seq: 9 }) });
-await aloudStart(); await settle(); await ends(3); snap('no microphone: waiting');
-draft.aloudType = 'apply'; await aloudTypedSend(); await calm(); snap('typed apply: asked');
+await tapBar('start'); await ends(3); snap('no microphone: waiting');
+typeIn('apply'); enter(); await calm(); snap('typed apply: asked');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'no' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
-tapBar('no'); await calm(); snap('no while it is read');
-await aloudStop('stopped'); await calm(); snap('end');
+await tapBar('no'); snap('no while it is read');
+await tapBar('stop'); snap('end');
 """,
-    # The typed box: opened, focused, a refusal, a failure, a line that matches, an Apply by Enter that ends the pass, Escape,
-    # a line held while paused, the 25 s bound.
+    # The typed box through its own listeners: opened, focused, a refusal, a failure, a line that matches, a View that ran
+    # ahead of the item drawn, a reply clip that fails, an Apply by Enter that ends the pass, Escape, a line held while
+    # paused, the form's submit, the 25 s bound.
     "typed_line": r"""
 await listening('t:1'); snap('listening');
 out.open = [aloudTypedOpen()];
-tapBar('type'); snap('typed row'); out.open.push(aloudTypedOpen()); aloudTypeFocus(); await calm(); snap('focused: your turn');
+await tapBar('type'); snap('typed row'); out.open.push(aloudTypedOpen()); fire('aloud-type', 'focus', {}); await calm(); snap('focused: your turn');
 await utter(); snap('heard while the box has focus: nothing sent');
-typedBox.value = draft.aloudType = '  later fri ';
+typeIn('  later fri '); snap('typed');
 sayAnswer = fail(503, { detail: 'The listening model did not answer.' });
-await aloudTypeKey({ key: 'Enter', preventDefault() {}, isComposing: false }); await calm(); snap('503');
+enter(); await calm(); snap('503');
 sayAnswer = fail(400, { detail: 'Listening is off.' });
-answer = shaped((path, body) => path === '/api/aloud' ? { ready: true, listen: true } : serve(path, body));
-await aloudTypedSend(); await calm(); snap('400');
+enter(); await calm(); snap('400');
 sayAnswer = body => { const e = new Error('Failed to fetch'); e.network = true; throw e; };
-await aloudTypedSend(); await calm(); snap('no network');
-await aloudTypeKey({ key: 'Enter', preventDefault() {}, isComposing: true }); snap('composing: nothing');
+enter(); await calm(); snap('no network');
+enter(true); snap('composing: nothing');
+typedBox.blur(); fire('aloud-type', 'blur', {}); await calm(); snap('the box let go, its text kept');
+typedBox.value = ''; aloudBar(); snap('the box rebuilt: its text put back');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'later', heard: 'later fri' }, reply: [{ id: 'k' + body.seq, part: 'reply', text: 'Later, on Friday.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 4, entries: [{ key: '1' }] }, pass: undefined });
-await aloudTypedSend(); await calm(); snap('matched'); await ends(1); snap('its reply said');
+enter(); await calm(); snap('matched'); await ends(1); snap('its reply said');
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'not_understood', what: null, heard: 'zebra' }, reply: [{ id: 'n' + body.seq, part: 'reply', text: 'I heard zebra.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
 rp.view = item('t:5');      // the View's cursor ran ahead of the item drawn (a box had the focus): a say names the drawn one
-typedBox.value = draft.aloudType = 'zebra'; await aloudTypedSend(); await settle(); await ends(1); snap('not understood');
+typeIn('zebra'); enter(); await settle(); snap('not understood: the drawn item named'); await ends(1); snap('its reply said too');
 clipFails = { zz6: { status: 503, detail: 'The reading voice did not make this sentence.' } };
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'keep', heard: 'keep' }, reply: [{ id: 'zz' + body.seq, part: 'reply', text: 'Kept.' }], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined });
-typedBox.value = draft.aloudType = 'keep'; await aloudTypedSend(); await calm(); snap('a reply clip that failed'); out.open.push(aloudTypedOpen());
+typeIn('keep'); enter(); await calm(); snap('a reply clip that failed'); out.open.push(aloudTypedOpen());
 sayAnswer = body => ({ turn: { seq: body.seq, how: 'answered', what: 'apply' }, reply: [{ id: null, part: 'reply', text: 'Applied three.' }, { id: null, part: 'reply', text: 'Nothing left.' }], question: null, reread: false, pause: false, stop: false, applied: { batch_id: 77 }, tray: { rev: 5, entries: [] }, pass: null });
-typedBox.value = draft.aloudType = 'apply'; await aloudTypeKey({ key: 'Enter', preventDefault() {}, isComposing: false }); await calm(); snap('applied by Enter');
-aloudTypeKey({ key: 'Escape', stopPropagation() {} }); aloudTypeBlur(); await calm(); snap('Escape'); out.open.push(aloudTypedOpen());
-tapBar('pause'); typedBox.value = draft.aloudType = 'done'; await aloudTypedSend(); snap('paused: the line waits');
-answer = shaped((path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 7 } } : serve(path, body));
-await tapBar('resume'); await settle(); await ends(3); await tail(); snap('resumed');
+typeIn('apply'); enter(); await calm(); snap('applied by Enter');
+fire('aloud-type', 'keydown', { key: 'Escape', stopPropagation() {}, preventDefault() {} }); fire('aloud-type', 'blur', {}); await calm(); snap('Escape'); out.open.push(aloudTypedOpen());
+await tapBar('pause'); typeIn('done'); fire('aloud-typed', 'submit', { preventDefault() {} }); await calm(); snap('paused: the line waits');
+answer = shaped((path, body) => path === '/api/aloud' ? Object.assign(INFO(), { live: { id: 7 } }) : serve(path, body));
+await tapBar('resume'); await ends(3); await tail(); snap('resumed');
+await tapBar('type'); fire('aloud-typed', 'submit', { preventDefault() {} }); await calm(); snap('sent by the form');
 ALOUD_EAR.sayTimeoutMs = 60;
 answer = shaped((path, body) => path === '/api/aloud/say' ? later(path) : serve(path, body));
-const sent = aloudTypedSend(); await sleep(150); snap('the bound passed');
-pending['/api/aloud/say'][0]({ turn: { seq: 99, how: 'matched' }, reply: [], question: null }); await sent; await calm(); snap('its late answer');
-await aloudStop('stopped'); await calm(); snap('end');
+typeIn('keep'); enter(); await sleep(150); snap('the bound passed');
+pending['/api/aloud/say'][0]({ turn: { seq: 99, how: 'matched' }, reply: [], question: null }); await calm(); snap('its late answer');
+typedBox.blur(); fire('aloud-type', 'blur', {}); ALOUD_EAR.sayTimeoutMs = 25000;
+typeIn('drop'); enter(); await settle(); snap('a say on its way'); press(optEl('keep')); await calm(); snap('a counted press while hearing: the say let go');
+pending['/api/aloud/say'][1]({ turn: { seq: 100, how: 'matched' }, reply: [{ id: 'late', part: 'reply', text: 'Late.' }], question: null }); await calm(); snap('its answer ignored');
+await tapBar('stop'); snap('end');
 """,
-    # A sentence handed to Claude: thinking, sentences arriving, the tool's name, the final with its tray, pass and question;
-    # an uncounted press lets the next one go (and the say after carries `released`); a passed reply; a failed poll; a reply
-    # that moved the front; a counted press; a pause while thinking.
+    # A sentence handed to Claude on a phone: thinking, sentences arriving, the tool's name, the final with its tray, pass and
+    # question; a final with a question while a sentence still plays; an uncounted press; `released`; a passed reply; a failed
+    # poll; a poll past its own bound; a reply that moved the front; a counted press; a pause while thinking.
     "claude_reply": r"""
+phoneOn = true;
 await listening('t:1'); snap('listening');
 sayAnswer = handed;
 await utter(); snap('thinking');
@@ -220,235 +329,610 @@ audio.onended(); await calm(); snap('both said');
 await replyNext(R({ status: 'Searching mail' })); snap('a tool at work');
 await replyNext(R({ done: true, tray: { rev: 5, entries: [] }, pass: item('t:1'), question: { seq: 3, ask: 'Keep it?' } })); snap('the final');
 await tail(); snap('asking after the reply');
+sayAnswer = handed; await utter(); await replyNext(R({ sentences: [S('q1', 'First.'), S('q2', 'Second.')] })); snap('two sentences, the first playing');
+await replyNext(R({ done: true, tray: { rev: 6, entries: [] }, pass: item('t:1'), question: { seq: 30, ask: 'Shall I?' } })); snap('the final with a question while a clip plays: not drawn yet');
+audio.onended(); await calm(); snap('the first said: still not drawn'); audio.onended(); await calm(); snap('both said: the question drawn');
+await tail();
 sayAnswer = handed;
-draft.aloudType = 'what did she say'; typedBox.value = draft.aloudType; await aloudTypedSend(); snap('a typed sentence');
+await tapBar('type'); typeIn('what did she say'); enter(); await calm(); snap('a typed sentence');
+typedBox.blur(); fire('aloud-type', 'blur', {}); await tapBar('type');
 await replyNext(R({ sentences: [S('r3', 'Three.'), S('r4', 'Four.')] })); snap('speaking');
-await offTab();
-aloudPress({ type: 'pointerdown', target: node(['button']) }); await calm(); snap('an uncounted press lets it go');
+press(node(['button'])); await calm(); snap('an uncounted press lets it go');
 await tail(); sayAnswer = noise; await utter(); snap('the next say carries released');
 await tail(); sayAnswer = handed; await utter(); snap('thinking again');
 await replyNext(R({ passed: true })); snap('passed elsewhere');
 await tail(); await utter(); snap('thinking a third time');
-replyAnswer = path => { const e = new Error(500); e.status = 500; throw e; };
+replyAnswer = path => throwing(500);
 await replyNext(R({ sentences: [S('r5', 'Five.')] })); await calm(); snap('the next poll fails');
 await ends(1); await tail(); snap('after the failure');
-replyAnswer = path => later('/api/aloud/reply');
-sayAnswer = handed; await utter(); snap('thinking a fourth time');
+ALOUD_EAR.pollMs = 100; replyAnswer = path => new Promise(() => {});
+sayAnswer = handed; await utter(); await sleep(200); await calm(); snap('a poll past its bound');
+ALOUD_EAR.pollMs = 25000; replyAnswer = path => later('/api/aloud/reply');
+await tail(); sayAnswer = handed; await utter(); snap('thinking a fourth time');
 await replyNext(R({ sentences: [S('r6', 'Moved it.')], done: true, tray: { rev: 6, entries: [] }, pass: item('t:2') })); snap('a final that moved the front');
 await ends(1); await calm(); snap('the new front read');
 await ends(3); await tail(); snap('listening on t:2');
 sayAnswer = handed; await utter(); await replyNext(R({ sentences: [S('r7', 'Seven.'), S('r8', 'Eight.')] })); snap('speaking again');
-aloudPress({ type: 'pointerdown', target: optEl('next') }); await calm(); snap('a counted press lets it go');
-rp.view = item('t:3'); rp.drawn = 't:3'; aloudFront('t:3'); await calm(); snap('the press brought t:3');
+press(optEl('next')); await calm(); snap('a counted press lets it go');
+rp.view = item('t:3'); render(); await calm(); snap('the press brought t:3');
 await ends(3); await tail(); sayAnswer = handed; await utter(); snap('thinking a sixth time');
-tapBar('pause'); await calm(); snap('paused while thinking');
-await aloudStop('stopped'); await calm(); snap('end');
+await tapBar('pause'); snap('paused while thinking');
+await tapBar('stop'); snap('end');
 """,
-    # The quiet pause said aloud, the watchdog of a clip that stops, a hidden page, a lost microphone, the minute that lets
-    # the microphone go, Resume asking for it inside the tap.
+    # The quiet pause said aloud and its 409, the watchdog of a clip that stops, a hidden page, a lost microphone, the minute
+    # that lets the microphone go, Resume asking for it inside the tap, the detector's call past its bound.
     "idle_pause": r"""
 audioEvents = true; ALOUD_EAR.stallMs = 120;
-aloud.info = { ready: true, listen: true }; rp.view = item('t:1'); rp.drawn = 't:1';
-await aloudStart(); await calm(); snap('started');
+aloud.info = INFO(); rp.view = item('t:1'); rp.drawn = 't:1';
+await tapBar('start'); snap('started');
 for (let i = 0; i < 3; i++) { clipEnd(); await calm(); snap('clip ended ' + i); }
 await tail(); snap('listening');
 aloudPause('idle'); await calm(); snap('idle: paused, said'); clipEnd(); await calm(); snap('the pause said');
-answer = shaped((path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 7 } } : serve(path, body));
-await tapBar('resume'); await calm(); snap('resumed');
+answer = shaped((path, body) => path === '/api/aloud' ? Object.assign(INFO(), { live: { id: 7 } }) : serve(path, body));
+await tapBar('resume'); snap('resumed');
 await sleep(300); snap('the clip stood still: stalled');
-await tapBar('resume'); await calm(); snap('resumed after the stall');
+await tapBar('resume'); snap('resumed after the stall');
 audio.paused = true; audio.onpause(); await calm(); snap('a pause the page did not cause');
-await tapBar('resume'); await calm(); snap('resumed again');
+await tapBar('resume'); snap('resumed again');
 for (let i = 0; i < 4; i++) { await sleep(40); advance(); } snap('the clock moves');
 for (let i = 0; i < 3; i++) { clipEnd(); await settle(); } await tail(); snap('listening again');
-document.hidden = true; aloudHidden(true); await calm(); snap('hidden');
-document.hidden = false; await tapBar('resume'); await settle(); await ends(3); await tail(); snap('back');
+document.hidden = true; fire('document', 'visibilitychange', {}); await calm(); snap('hidden');
+document.hidden = false; await tapBar('resume'); await ends(3); await tail(); snap('back');
 const t = tracks[tracks.length - 1]; t.readyState = 'ended'; t.onended(); await calm(); snap('the microphone lost');
-const g0 = gumCalls; const rp1 = tapBar('resume'); out.askedInTap = gumCalls - g0; await rp1; await calm(); snap('resume asks again');
+const g0 = gumCalls; const rp1 = tapBar('resume'); out.askedInTap = gumCalls - g0; await rp1; snap('resume asks again');
 await ends(3); await tail(); snap('listening with the new microphone');
 ALOUD_EAR.hiddenCloseMs = 100;
-tapBar('pause'); await calm(); snap('paused'); await sleep(200); snap('the minute: the microphone let go');
-await tapBar('resume'); await settle(); await ends(3); await tail(); snap('resumed with the microphone asked again');
-await aloudStop('stopped'); await calm(); snap('end');
+await tapBar('pause'); snap('paused'); await sleep(200); snap('the minute: the microphone let go');
+await tapBar('resume'); await ends(3); await tail(); snap('resumed with the microphone asked again');
+answer = shaped((path, body) => path === '/api/aloud/speak' && body.say === 'paused' ? taken(4, 'iPad')() : path === '/api/aloud' ? Object.assign(INFO(), { live: { id: 7 } }) : serve(path, body));
+aloudPause('idle'); await calm(); snap('the pause sentence: 409');
+answer = shaped(serve);
+await tapBar('start'); await ends(3); snap('started again');
+vadStart = v => new Promise(() => {}); ALOUD_EAR.vadCallMs = 100;
+await tail(); await sleep(200); await calm(); snap('the detector never answered');
+await tapBar('stop'); snap('end');
 """,
-    # Another device takes the session over (a say's, a speak's and a said's 409), Close, Start again; a start that fails; Stop
-    # while starting and the late answer stopped; the server ended it meanwhile and Resume opens a new one; the page closed.
+    # The detector that does not load; another device takes the session over (a say's, a speak's, a said's, a poll's and the
+    # follow's look); Close, Start again; a start that fails; Stop while starting and the late answer stopped; the server ended
+    # it meanwhile and Resume opens a new one; the end sentence failing two ways; a refused microphone; the page closed.
     "takeover_409": r"""
+scriptFail = true; aloud.info = INFO(); rp.view = item('t:1'); rp.drawn = 't:1';
+await tapBar('start'); await ends(3); snap('the detector did not load'); await tapBar('stop'); scriptFail = false;
 await listening('t:1'); snap('listening');
-sayAnswer = body => { const e = new Error(409); e.status = 409; e.body = { detail: 'not live', why: 'taken_over', live: { id: 9, device: 'iPhone' } }; throw e; };
+sayAnswer = taken(9, 'iPhone');
 await utter(); await calm(); snap('a say: taken over');
-tapBar('dismiss'); snap('closed');
+await tapBar('dismiss'); snap('closed');
 sayAnswer = noise;
-await tapBar('start'); await calm(); snap('started again');
-answer = shaped((path, body) => { if (path === '/api/aloud/speak') { const e = new Error(409); e.status = 409; e.body = { detail: 'not live', why: 'restart', live: null }; throw e; } return serve(path, body); });
-rp.view = item('t:2'); rp.drawn = 't:2'; aloudFront('t:2'); await calm(); snap('a speak: restarted');
+await tapBar('start'); snap('started again');
+answer = shaped((path, body) => path === '/api/aloud/speak' ? throwing(409, { body: { detail: 'not live', why: 'restart', live: null } }) : serve(path, body));
+rp.view = item('t:2'); render(); await calm(); snap('a speak: restarted');
 answer = shaped(serve);
-await tapBar('start'); await calm(); snap('started a third time');
-answer = shaped((path, body) => { if (path === '/api/aloud/said') { const e = new Error(409); e.status = 409; e.body = { detail: 'not live', why: 'taken_over', live: { id: 11, device: 'iPad' } }; throw e; } return serve(path, body); });
+await tapBar('start'); snap('started a third time');
+answer = shaped((path, body) => path === '/api/aloud/said' ? taken(11, 'iPad')() : serve(path, body));
 await ends(2); await calm(); snap('a said: taken over');
-answer = shaped((path, body) => { if (path === '/api/aloud/start') { const e = new Error(500); e.status = 500; e.detail = 'database is locked'; throw e; } return path === '/api/aloud' ? { ready: true, listen: true } : serve(path, body); });
-await tapBar('start'); await calm(); snap('a start that failed');
+answer = shaped((path, body) => path === '/api/aloud/start' ? throwing(500, { detail: 'database is locked' }) : serve(path, body));
+await tapBar('start'); snap('a start that failed');
 answer = shaped((path, body) => path === '/api/aloud/start' ? later(path) : serve(path, body));
-const s1 = tapBar('start'); snap('starting'); await tapBar('stop'); snap('stopped while starting');
-pending['/api/aloud/start'][0](SESSION); await s1; await calm(); snap('the late answer stopped');
+fire('aloud', 'click', { target: { closest: s => s === '[data-aloud]' ? { dataset: { aloud: 'start' } } : null } }); snap('starting');
+await tapBar('stop'); snap('stopped while starting');
+pending['/api/aloud/start'][0](SESSION); await calm(); snap('the late answer stopped');
 answer = shaped(serve);
-await tapBar('start'); await settle(); await ends(3); await tail(); snap('listening again');
-tapBar('pause'); await calm(); snap('paused');
-answer = shaped((path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: null } : serve(path, body));
-await tapBar('resume'); await calm(); snap('the server had ended it: a new session');
-answer = shaped((path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 12, device: 'iPhone' } } : serve(path, body));
-tapBar('pause'); await settle(); await tapBar('resume'); await calm(); snap('another device had it: taken over by the tap');
+await tapBar('start'); await ends(3); await tail(); snap('listening again');
+await tapBar('pause'); snap('paused');
+await tapBar('resume'); snap('the server had ended it: a new session');
+answer = shaped((path, body) => path === '/api/aloud' ? Object.assign(INFO(), { live: { id: 12, device: 'iPhone' } }) : serve(path, body));
+await tapBar('pause'); await tapBar('resume'); snap('another device had it: taken over by the tap');
 answer = shaped(serve);
 await ends(3); await tail();
 sayAnswer = handed; await utter(); snap('thinking');
-replyAnswer = path => { const e = new Error(409); e.status = 409; e.body = { detail: 'not live', why: 'taken_over', live: { id: 13, device: 'Desk' } }; throw e; };
+replyAnswer = taken(13, 'Desk');
 await replyNext(R({ sentences: [S('r1', 'One.')] })); await calm(); snap('a poll: taken over');
 replyAnswer = path => later('/api/aloud/reply');
+sayAnswer = noise; await tapBar('start'); await ends(3); await tail(); snap('started for the follow');
+rp.view = Object.assign(item('t:1'), { id: 3, rev: 4, tray_rev: 0 }); rp.drawn = 't:1'; pressing = false;
+answer = shaped((path, body) => path === '/api/review/pass/now' ? { aloud: { id: 21, device: 'Desk' }, pass_id: 3, rev: 4, tray_rev: 0, speaking: false, speaking_at: null, last_apply: null } : serve(path, body));
+await glue_followTick(); await calm(); snap('the follow: another device has it');
+answer = shaped(serve);
+await tapBar('start'); await ends(3); await tail(); snap('started for the end');
+answer = shaped((path, body) => path === '/api/aloud/speak' && body.say === 'finished' ? taken(14, 'iPad')() : serve(path, body));
+rp.finished = { why: 'applied' }; rp.view = { id: 3, state: 'finished', cursor_key: null, current: null }; render(); await calm(); snap('the end sentence: 409');
+rp.finished = null; rp.view = item('t:1'); answer = shaped(serve);
+await tapBar('start'); await ends(3); await tail();
+answer = shaped((path, body) => path === '/api/aloud/speak' && body.say === 'finished' ? throwing(500) : serve(path, body));
+rp.finished = { why: 'applied' }; rp.view = { id: 3, state: 'finished', cursor_key: null, current: null }; render(); await calm(); snap('the end sentence: 500, stopped');
+rp.finished = null; rp.view = item('t:1'); answer = shaped(serve);
+const gumReal = navigator.mediaDevices.getUserMedia; navigator.mediaDevices.getUserMedia = () => { throw Object.assign(new Error('no'), { name: 'SecurityError' }); };
+await tapBar('start'); snap('getUserMedia threw in the tap'); await tapBar('stop'); navigator.mediaDevices.getUserMedia = gumReal;
 gumFail = Object.assign(new Error('no'), { name: 'NotAllowedError' });
-sayAnswer = noise; await tapBar('start'); await calm(); snap('started a last time: the microphone refused');
+await tapBar('start'); snap('started a last time: the microphone refused');
 await ends(3); await calm(); snap('read, then waiting');
-await aloudStop('closed'); await calm(); snap('the page closed');
+fire('window', 'pagehide', {}); await calm(); snap('the page closed');
 """,
-    # Earbud mode with the session type: the media keys while listening, speaking, on Review's ] key, Previous, a Claude
-    # reply, off Review and under a task page, paused, a key on a hidden page, the end; then the switches let go.
+    # Earbud mode with the session type: the media keys while listening, speaking, Review's ] key through the page's capture
+    # listener, the sheet, Previous, a Claude reply, off Review and under a task page, the sign-in screen, a hidden page,
+    # paused, Play; a stop reply that holds Previous; the replay-once of the watchdog; the reopen refused; the switches let go;
+    # sign-out through the page's signedOut; stale handlers.
     "earbud_media_keys": r"""
 lsStore['factotum.aloud.earbud'] = '1'; lsStore['factotum.aloud.sessiontype'] = '1';
 const h = navigator.mediaSession.handlers;
 await listening('t:1'); snap('listening');
 h.pause(); h.play(); await calm(); snap('keys while listening');
-rp.view = item('t:2'); rp.drawn = 't:2'; aloudSpeak('t:2'); await calm(); snap('speaking');
+rp.view = item('t:2'); render(); await calm(); snap('speaking');
 h.pause(); await calm(); snap('pause cuts it'); await tail(); snap('listening after the cut');
 """ + _review_keys() + r"""
 aloud.question = { seq: 1, ask: 'Keep it?' };
 h.nexttrack(); await calm(); snap('next: Review ]');
 await ends(3); await tail(); snap('the next item read');
 ui.sheet = 'new'; h.nexttrack(); h.previoustrack(); await settle(); ui.sheet = null; snap('the sheet open: nothing');
-reviewKeys = null; rp.view = item('t:2'); rp.drawn = 't:2';
-aloudSpeak('t:2'); await settle(); h.nexttrack(); await calm(); snap('next while speaking'); await tail();
+reviewKeys = null; rp.view = item('t:2'); render(); await settle();
+h.nexttrack(); await calm(); snap('next while speaking'); await tail();
 h.previoustrack(); await calm(); snap('previous reads again');
 aloud.claude = { seq: 5, front: 't:2', done: false }; aloud.turn = 5; aloud.state = 'speaking';
 h.pause(); await calm(); snap('a reply let go by a key'); await tail();
 aloudSpeak('t:2'); await settle();
-if (SHAPE === 'switch_off') {      // the media keys off Review: the token shape holds the Review tab only (offTab)
-  ui.tab = 'search'; h.pause(); h.nexttrack(); h.previoustrack(); await calm(); snap('off Review: nothing');
-  ui.tab = 'review'; ui.page = 5; h.pause(); h.nexttrack(); await calm(); snap('under a task page: nothing'); ui.page = null;
-}
+ui.tab = 'search'; h.pause(); h.nexttrack(); h.previoustrack(); await calm(); snap('off Review, before render: nothing');
+ui.tab = 'review'; ui.page = 5; h.pause(); h.nexttrack(); await calm(); snap('under a task page, before render: nothing'); ui.page = null;
+signedEl.hidden = false; h.pause(); h.nexttrack(); await calm(); snap('the sign-in screen: nothing'); signedEl.hidden = true;
 document.hidden = true; h.pause(); await calm(); snap('hidden: nothing'); document.hidden = false;
 aloudPause('pause'); await calm(); snap('paused');
-answer = shaped((path, body) => path === '/api/aloud' ? { ready: true, listen: true, live: { id: 7 } } : serve(path, body));
+answer = shaped((path, body) => path === '/api/aloud' ? Object.assign(INFO(), { live: { id: 7 } }) : serve(path, body));
 h.play(); await calm(); snap('play resumes');
 await ends(3); await tail(); snap('listening after the key');
-rp.view = item('t:2'); rp.drawn = 't:2'; aloudSpeak('t:2'); await calm(); snap('speaking: the microphone let go');
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'stop', heard: 'stop' }, reply: [{ id: 'st' + body.seq, part: 'reply', text: 'Stopping.' }], question: null, reread: false, pause: false, stop: true, applied: null, tray: null, pass: undefined });
+await utter(); snap('a stop reply holds');
+h.previoustrack(); await calm(); snap('previous during the hold: nothing');
+await ends(1); await calm(); snap('the reply said: stopped');
+answer = shaped(serve); sayAnswer = noise;
+await tapBar('start'); await ends(3); await tail(); snap('started again');
+ALOUD_EAR.stallMs = 150;
+rp.view = item('t:6'); render(); await calm(); snap('t:6 read');
+aloud.reopening = aloud.micTok; audio.paused = true; audio.onpause(); await calm(); snap('a pause while reopening: played once more');
+await sleep(300); await calm(); snap('the watchdog judged: paused');
+aloud.reopening = null; ALOUD_EAR.stallMs = 8000;
+answer = shaped((path, body) => path === '/api/aloud' ? Object.assign(INFO(), { live: { id: 7 } }) : serve(path, body));
+await tapBar('resume'); await ends(3); await tail(); snap('resumed');
+rp.view = item('t:3'); render(); await calm(); snap('speaking: the microphone let go');
 gumFail = Object.assign(new Error('no'), { name: 'NotAllowedError' });
 await ends(3); await tail(); await calm(); snap('the reopen refused: paused');
-gumFail = null; const g1 = gumCalls; const rr = tapBar('resume'); out.reasked = gumCalls - g1; await rr; await calm(); snap('resume asks in the tap');
+gumFail = null; const g1 = gumCalls; const rr = tapBar('resume'); out.reasked = gumCalls - g1; await rr; snap('resume asks in the tap');
 await ends(3); await tail(); await calm(); snap('listening again');
+rp.view = item('t:7'); render(); await calm(); gumHold = true; ALOUD_EAR.vadCallMs = 150;
+await ends(3); await tail(); await sleep(300); await calm(); snap('a reopen that never came: paused');
+gumHold = null; gumGive(); await calm(); snap('the stream that came after is let go');
+await tapBar('resume'); await ends(3); await tail(); await calm(); snap('resumed after the hang');
+ALOUD_EAR.vadCallMs = 5000; rp.view = item('t:8'); render(); await calm(); gumHold = true;
+await ends(3); await tail(); await calm(); snap('the stream asked for again, on its way');
+rp.view = item('t:9'); render(); await calm(); gumHold = null; gumGive(); await calm(); snap('it came while a clip plays: let go again');
+await ends(3); await tail(); await calm(); snap('listening after it');
 const stale = h.pause, staleNext = h.nexttrack;
 aloudDeviceSet('session', false); snap('session type switched off');
 aloudDeviceSet('earbud', false); snap('earbud switched off');
-await aloudStop('stopped'); await calm(); snap('stopped');
+signedOut(); await calm(); snap('signed out: the session ended');
+signedEl.hidden = true;
 stale(); staleNext(); await calm(); snap('stale handlers');
 """,
 }
 
 SHAPES = ("switch_off", "token")
+# Each script's last step: a run that stops early is a run that did not run.
+SCRIPT_END = {"whole_session": "the page closed", "question_and_tap": "end", "typed_line": "end", "claude_reply": "end",
+              "idle_pause": "end", "takeover_409": "the page closed", "earbud_media_keys": "stale handlers"}
+
+# Off Review, the token shape's differences declared on purpose: (script, step label) → one sentence why. Empty today: Tasks 6
+# and 8 fill it when a session holding a page token lives off Review; a difference off Review not named here fails.
+TOKEN_OFF_REVIEW_CHANGES: dict[tuple[str, str], str] = {}
+
+# ---------- the negative control ----------
+
+# (name, where, old, new, the (script, shape) runs that must report a difference). `where` is "controller" (today's cut
+# controller) or "glue" (today's cut glue); `old` must be found exactly once there.
+DRIFTS = [
+    # the implementer's 21
+    ("bar word", "controller", "speaking: 'Reading',", "speaking: 'Reading.',", ["whole_session/switch_off"]),
+    ("extra api call in aloudFront", "controller", "    if (aloud.state === 'hearing') aloud.turn = 0;\n    if ((key === 'end'",
+     "    api('/api/review/pass/now').catch(() => {});\n    if (aloud.state === 'hearing') aloud.turn = 0;\n    if ((key === 'end'", ["whole_session/token"]),
+    ("a clip played twice", "controller", "    a.src = url;\n    try { const p = a.play();", "    a.src = url; a.play();\n    try { const p = a.play();", ["idle_pause/switch_off"]),
+    ("aloudSurface true on Today", "controller", "function aloudSurface() { return ui.tab === 'review' && ui.page === null; }",
+     "function aloudSurface() { return (ui.tab === 'review' || ui.tab === 'today') && ui.page === null; }", ["whole_session/token"]),
+    ("aloudFrontKey answers t:1", "controller", "function aloudFrontKey() { return rp.drawn; }", "function aloudFrontKey() { return 't:1'; }", ["question_and_tap/token"]),
+    ("aloudFrontKey answers a constant", "controller", "function aloudFrontKey() { return rp.drawn; }", "function aloudFrontKey() { return 'front'; }", ["typed_line/switch_off"]),
+    ("the page token in localStorage", "controller", "aloud.mode = 'review';\n    return true;",
+     "aloud.mode = 'review';\n    try { localStorage.setItem('factotum.aloud.page', String(aloud.pageToken)); } catch (_) {}\n    return true;", ["idle_pause/token"]),
+    ("the start body gains tab", "controller", "    if (o.tab != null) body.tab = o.tab;", "    body.tab = o.tab != null ? o.tab : ui.tab;", ["idle_pause/switch_off"]),
+    ("the start says mode assist", "controller", "body = { device: deviceLabel(), mode: o.mode };", "body = { device: deviceLabel(), mode: 'assist' };", ["idle_pause/token"]),
+    ("Reading drawn only after the speak answers", "controller", "aloud.then = 'listen'; aloud.hold = false; aloud.state = 'speaking';\n    aloudBar();\n    if (!s) return;",
+     "aloud.then = 'listen'; aloud.hold = false;\n    aloudBar();\n    if (!s) return;\n    aloud.state = 'speaking';", ["idle_pause/switch_off"]),
+    ("the queue listens before the last clip's said", "controller", "      aloud.queue.shift();\n      if (c.part === 'say'",
+     "      aloud.queue.shift(); if (!aloud.queue.length) aloudListen();\n      if (c.part === 'say'", ["idle_pause/switch_off"]),
+    ("media keys act off Review", "controller", "if (!aloud.keys || !aloud.session || !aloudSurface() || document.hidden) return;",
+     "if (!aloud.keys || !aloud.session || document.hidden) return;", ["earbud_media_keys/token"]),
+    ("the page token sent on a say", "controller", "JSON.stringify(Object.assign({}, body, { session_id: s.id, seq, front }))",
+     "JSON.stringify(Object.assign({}, body, { session_id: s.id, seq, front }, aloud.pageToken ? { page_token: aloud.pageToken } : {}))", ["typed_line/token"]),
+    ("the page token on the bar", "controller", "<b class=\"aword\" role=\"status\">${word}</b>",
+     "<b class=\"aword\" role=\"status\" data-t=\"${esc(aloud.pageToken || '')}\">${word}</b>", ["idle_pause/token"]),
+    ("a say's front from the View's cursor", "controller", "const front = String(body.front || aloudFrontKey() || 'none')",
+     "const front = String(body.front || (rp.view && rp.view.cursor_key) || 'none')", ["typed_line/switch_off"]),
+    ("aloudRedraw renders off Review", "controller", "afterPress('aloud', () => { if (aloudSurface() && !typingNow()) render(); else aloudBar(); });",
+     "afterPress('aloud', () => { render(); });", ["whole_session/token"]),
+    ("the idle timer never set", "controller", "    aloud.idle = setTimeout(() => {", "    if (false) aloud.idle = setTimeout(() => {", ["idle_pause/switch_off"]),
+    ("between two sentences of a reply it listens", "controller", "      if (aloud.fetching === seq) {      // the item's own clips",
+     "      if (aloud.fetching === seq && !aloud.claude) {      // the item's own clips", ["claude_reply/token"]),
+    ("thinking drawn as listening for a moment", "controller", "aloud.then = 'claude'; aloud.hold = true; aloud.state = 'thinking';",
+     "aloud.then = 'claude'; aloud.hold = true; aloud.state = 'listening'; aloudBar(); aloud.state = 'thinking';", ["claude_reply/switch_off"]),
+    ("the Media Session state not followed", "controller", "    if (aloud.keys) aloudMediaState();\n    const el", "    const el", ["earbud_media_keys/switch_off"]),
+    ("the start's token kept from a start given up", "controller", "    if (aloud.state !== 'starting' || tok !== aloud.startTok) {\n      if (r && r.session)",
+     "    aloud.pageToken = r && typeof r.page_token === 'string' ? r.page_token : null;\n    if (aloud.state !== 'starting' || tok !== aloud.startTok) {\n      if (r && r.session)", ["takeover_409/token"]),
+    # the review's misses
+    ("R06 a reply's question drawn while its clips play", "controller", "    c.question = r.question || null;", "    c.question = r.question || null; aloud.question = c.question;", ["claude_reply/switch_off"]),
+    ("R13a after_ms off by a second", "controller", "Math.max(0, Math.round(at - aloud.endAt)))", "Math.max(0, Math.round(at - aloud.endAt) + 1000))", ["question_and_tap/switch_off"]),
+    ("R13b the tail cut to 20 characters", "controller", "body.tail = aloud.tail.slice(-200);", "body.tail = aloud.tail.slice(-20);", ["question_and_tap/switch_off"]),
+    ("R13c endAt from Date.now", "controller", "aloud.endAt = performance.now(); aloud.tail", "aloud.endAt = Date.now(); aloud.tail", ["question_and_tap/switch_off"]),
+    ("R11a aloudEnd keeps placeAfter", "controller", "aloud.waitHint = false; aloud.placeAfter = null;\n    aloud.pageToken", "aloud.waitHint = false;\n    aloud.pageToken", ["whole_session/switch_off"]),
+    ("R11c aloudEnd keeps lead", "controller", "aloud.question = null; aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0;\n    aloud.endAt",
+     "aloud.question = null; aloud.then = 'listen'; aloud.fetching = 0;\n    aloud.endAt", ["whole_session/switch_off"]),
+    ("R11d aloudEnd keeps noteFull", "controller", "aloud.noteSeen = false; aloud.noteFull = null; aloud.question = null; aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0;",
+     "aloud.noteSeen = false; aloud.question = null; aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0;", ["whole_session/switch_off"]),
+    ("R11e aloudEnd keeps endAt and tail", "controller", "    aloud.endAt = null; aloud.tail = ''; aloud.uttAt = null;      // no clip", "    aloud.uttAt = null;      // no clip", ["whole_session/switch_off"]),
+    ("R11f aloudEnd keeps keyRead", "controller", "aloud.hold = false; aloud.keyRead = null; aloud.typed = false;", "aloud.hold = false; aloud.typed = false;", ["whole_session/switch_off"]),
+    ("R11g aloudEnd keeps fetching", "controller", "aloud.lead = null; aloud.then = 'listen'; aloud.fetching = 0;\n    aloud.endAt", "aloud.lead = null; aloud.then = 'listen';\n    aloud.endAt", ["whole_session/switch_off"]),
+    ("R11h aloudEnd restarts turnSeq", "controller", "    // turnSeq keeps counting", "    aloud.turnSeq = 0;\n    // turnSeq keeps counting", ["question_and_tap/switch_off"]),
+    ("R07 aloudReplyGo does not abort the poll", "controller", "aloud.claude = null; aloud.waitHint = false;\n    if (req && req.ac) { try { req.ac.abort(); } catch (_) {} }",
+     "aloud.claude = null; aloud.waitHint = false;", ["claude_reply/switch_off"]),
+    ("R07b aloudLetGo does not abort the say", "controller", "clearTimeout(aloud.sayT); aloud.sayT = null;\n    if (req && req.ac) { try { req.ac.abort(); } catch (_) {} }\n    aloudReplyGo();",
+     "clearTimeout(aloud.sayT); aloud.sayT = null;\n    aloudReplyGo();", ["typed_line/switch_off"]),
+    ("R14 the bar empties the typed box", "controller", "box.value !== draft.aloudType) box.value = draft.aloudType;", "box.value !== draft.aloudType) box.value = '';", ["typed_line/switch_off"]),
+    ("R15 a media key behind the sign-in screen", "controller", "const so = document.getElementById('signedout'); if (so && !so.hidden) return;", "", ["earbud_media_keys/switch_off"]),
+    ("R16 a keydown listener added at the start", "controller", "    aloud.startOpts = Object.assign({ mode: 'review' }, opts || {});",
+     "    aloud.startOpts = Object.assign({ mode: 'review' }, opts || {});\n    if (document.addEventListener) document.addEventListener('keydown', () => {});", ["idle_pause/switch_off"]),
+    ("R18 a phone class on the bar", "controller", "(aloud.claude && aloud.state !== 'off' ? ' claude' : '');",
+     "(aloud.claude && aloud.state !== 'off' ? ' claude' : '') + (PHONE() ? ' phone' : '');", ["claude_reply/switch_off"]),
+    ("R18b the aloud-on body class always on", "controller", "document.body.classList.toggle('aloud-on', !!html);", "document.body.classList.toggle('aloud-on', true);", ["whole_session/switch_off"]),
+    ("R20 the settle window doubled", "controller", "Date.now() - rp.drawnAt < RV_SETTLE_MS);", "Date.now() - rp.drawnAt < 2 * RV_SETTLE_MS);", ["question_and_tap/switch_off"]),
+    ("R21 typing does not put off the quiet pause", "controller", "  function aloudTypeInput() {\n    if (aloud.state === 'waiting' || aloud.state === 'listening' || aloud.state === 'asking') aloudIdle();",
+     "  function aloudTypeInput() {\n    if (false) aloudIdle();", ["whole_session/switch_off"]),
+    ("R22 an uncounted press does not mark the reply released", "controller", "    if (!counted) aloudReleased(c, true);", "", ["claude_reply/switch_off"]),
+    ("R24 Previous during a reply's hold", "controller", "if (!aloud.hold && (st === 'waiting'", "if ((st === 'waiting'", ["earbud_media_keys/switch_off"]),
+    ("R25 the wake lock never asked", "controller", "    aloudWake();\n    aloudRedraw();\n    aloudReadFront();", "    aloudRedraw();\n    aloudReadFront();", ["idle_pause/switch_off"]),
+    ("R27 the next item never asked ahead", "controller", "  function aloudAhead() {\n", "  function aloudAhead() { return;\n", ["whole_session/switch_off"]),
+    ("R28 an item clip's failure in other words", "controller", "aloud.last = 'Could not read this item: ' + aloudWhy(e);", "aloud.last = 'Could not read: ' + aloudWhy(e);", ["question_and_tap/switch_off"]),
+    ("R29 the tuning ignored", "controller", "aloud.info = await api('/api/aloud'); aloudTune(aloud.info && aloud.info.tune);", "aloud.info = await api('/api/aloud');", ["whole_session/switch_off"]),
+    ("P5 the token into history", "controller", "aloud.mode = 'review';\n    return true;",
+     "aloud.mode = 'review';\n    const pt = aloud.pageToken; try { history.replaceState({ t: pt }, ''); } catch (_) {}\n    return true;", ["idle_pause/switch_off"]),
+    ("the end sentence's 409 not a takeover", "controller", "if (e && e.status === 409) aloudLost((e.body || {}).live, (e.body || {}).why); else { aloudStop('stopped'); aloudRedraw(); }",
+     "aloudStop('stopped'); aloudRedraw();", ["takeover_409/switch_off"]),
+    ("a fixed sentence's 409 ignored", "controller", "catch (e) { if (seq === aloud.seq && e && e.status === 409) aloudLost((e.body || {}).live, (e.body || {}).why); return; }",
+     "catch (e) { return; }", ["idle_pause/switch_off"]),
+    ("the detector's bound never fails it", "controller", "if (tok === aloud.micTok && aloud.mic === 'open') { if (aloud.reopening === tok) aloudMicAgain(); else aloudMicFail('failed'); }", "", ["earbud_media_keys/switch_off"]),
+    ("R09 the watchdog armed on the unlock's silent clip", "controller", "    a.src = SILENT_WAV;\n", "    a.src = SILENT_WAV; if (aloud.session) aloudWatch(a, aloud.seq);\n", ["whole_session/switch_off"]),
+    ("aloudSurface ignores the task page", "controller", "function aloudSurface() { return ui.tab === 'review' && ui.page === null; }", "function aloudSurface() { return ui.tab === 'review'; }", ["whole_session/switch_off", "whole_session/token"]),
+    ("the detector's load failure not said", "controller", "if (tok === aloud.micTok) { console.error('Review aloud: the detector did not load', e); aloudMicFail('failed'); }", "", ["takeover_409/switch_off"]),
+    ("a poll past its bound not given up", "controller", "      aloudClaudeFailed({ detail: 'no answer from Factotum.', late: true });\n    }, ALOUD_EAR.pollMs);",
+     "    }, ALOUD_EAR.pollMs);", ["claude_reply/switch_off"]),
+    ("the watchdog's replay-once dropped", "controller", "if (!aloud.stallReplayed) { aloud.stallReplayed = true; try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {} }",
+     "aloud.stallReplayed = true;", ["earbud_media_keys/switch_off"]),
+    # the glue
+    ("render does not end a session leaving Review", "glue", "if (ui.tab !== 'review') { if (aloudOn()) aloudStop('left'); aloud.lost = ''; }",
+     "if (ui.tab !== 'review') { aloud.lost = ''; }", ["whole_session/switch_off", "whole_session/token"]),
+    ("render does not pause under a task page", "glue", "    else if (ui.page !== null) aloudPause('page');", "    else if (false) aloudPause('page');", ["whole_session/switch_off", "whole_session/token"]),
+    ("wire's gate does not read the new item", "glue", "rp.drawnAt = Date.now(); aloudFront(rp.drawn);", "rp.drawnAt = Date.now();", ["whole_session/token"]),
+    ("the capture keydown acts off Review", "glue", "document.addEventListener('keydown', e => { if (ui.tab === 'review') aloudPress(e); }, true);",
+     "document.addEventListener('keydown', e => { aloudPress(e); }, true);", ["whole_session/switch_off"]),
+    ("the capture pointerdown does not stop the reading", "glue", "document.addEventListener('pointerdown', e => { pressing = true; aloudPress(e); }, true);",
+     "document.addEventListener('pointerdown', e => { pressing = true; }, true);", ["whole_session/switch_off"]),
+    ("signedOut does not end the session", "glue", "    if (aloudOn()) { aloudEnd(); aloudBar(); }      // Review aloud ends here", "    // Review aloud ends here", ["earbud_media_keys/token"]),
+    ("the follow does not see a takeover", "glue", "aloudLost(n.aloud, 'elsewhere');", "void 0;", ["takeover_409/switch_off"]),
+    ("the bar's Read again reads the cursor", "glue", "    else if (k === 'again') aloudReadFront();", "    else if (k === 'again') aloudSpeak(rp.view && rp.view.cursor_key);", ["whole_session/switch_off"]),
+    ("the page's close says left", "glue", "window.addEventListener('pagehide', () => aloudStop('closed'));", "window.addEventListener('pagehide', () => aloudStop('left'));", ["whole_session/switch_off"]),
+    ("a hidden page does not pause", "glue", "document.addEventListener('visibilitychange', () => aloudHidden(document.hidden));",
+     "document.addEventListener('visibilitychange', () => {});", ["idle_pause/switch_off"]),
+    ("the typed form's submit does nothing", "glue", "e.preventDefault(); aloudTypedSend(); });", "e.preventDefault(); });", ["typed_line/switch_off"]),
+    ("the start button not wired", "glue", "panel.querySelectorAll('[data-aloud=\"start\"]').forEach(b => b.onclick = () => aloudStart());", "", ["whole_session/switch_off"]),
+    ("renderReview does not ask GET /api/aloud", "glue", "    if (aloud.info === null) aloudInfo().then(i => { if (i && i.ready) aloudRedraw(); });", "", ["whole_session/switch_off"]),
+    ("navHtml draws no start button", "glue", "<span class=\"rvpos\">${where}</span>${aloudStartHtml()}`", "<span class=\"rvpos\">${where}</span>`", ["whole_session/switch_off"]),
+]
+
+# Rewrites that change nothing the page does: each must produce NO difference in the run named (so the classification is
+# checked, not assumed).
+EQUIVALENT = [
+    ("R03b a clip played one microtask later", "controller", "    a.src = url;\n    try { const p = a.play();", "    a.src = url; await null;\n    try { const p = a.play();",
+     "aloudPlayNext is already past its last await; one more microtask before play() lets nothing run in between that the page or a "
+     "browser could see (no event fires in it)", "whole_session/switch_off"),
+    ("R11b aloudEnd keeps waitHint", "controller", "aloud.released = null; aloud.waitHint = false; aloud.placeAfter = null;\n    aloud.pageToken",
+     "aloud.released = null; aloud.placeAfter = null;\n    aloud.pageToken",
+     "aloudEnd calls aloudLetGo, whose aloudReplyGo clears waitHint itself, a line earlier", "whole_session/switch_off"),
+    ("a comment line added", "controller", "  function aloudAhead() {\n", "  // a note\n  function aloudAhead() {\n", "a comment", "whole_session/switch_off"),
+]
+
+DRIFT_NAMES = [d[0] for d in DRIFTS]
+EQUIVALENT_NAMES = [d[0] for d in EQUIVALENT]
+assert len(set(DRIFT_NAMES)) == len(DRIFT_NAMES) and len(set(EQUIVALENT_NAMES)) == len(EQUIVALENT_NAMES)
 
 
-def _program(shape: str, script: str) -> str:
-    return f"const SHAPE = {json.dumps(shape)};\n" + BASE + script
+def _apply(where: str, old: str, new: str, name: str) -> tuple[str, str]:
+    """Today's controller and glue with one rewrite made; the anchor found exactly once, or the drift's name fails."""
+    ctl, glue = today_controller(), today_glue()
+    text = ctl if where == "controller" else glue
+    n = text.count(old)
+    if n != 1:
+        raise AssertionError(f"drift {name!r}: its anchor is found {n} times in today's {where} (app.js changed: move the anchor)")
+    text = text.replace(old, new)
+    return (text, glue) if where == "controller" else (ctl, text)
 
 
-def _runs(script: str, shape: str):
-    old = trace(frozen_controller(), _program(shape, SCRIPTS[script]))
-    new = trace(_controller(), _program(shape, SCRIPTS[script]))
-    return old, new
+@functools.lru_cache(maxsize=None)
+def batch(script: str) -> dict:
+    """One node process for a script: 8fb301c's page and today's, in both shapes, and every drift and equivalent this script
+    is named for, side by side. Name → result; a drift whose anchor is gone → {"anchor": why}."""
+    runs, broken = {}, {}
+    body = SCRIPTS[script]
+    for shape in SHAPES:
+        runs[f"frozen|{shape}"] = program(frozen_controller(), frozen_outside(), body, shape=shape, base=BASE)
+        runs[f"today|{shape}"] = program(today_controller(), today_glue(), body, shape=shape, base=BASE)
+    for name, where, old, new, *rest in DRIFTS + [(e[0], e[1], e[2], e[3], [e[5]]) for e in EQUIVALENT]:
+        for target in rest[-1]:
+            s, shape = target.split("/")
+            if s != script:
+                continue
+            try:
+                ctl, glue = _apply(where, old, new, name)
+            except AssertionError as e:
+                broken[f"{name}|{shape}"] = {"anchor": str(e)}
+                continue
+            runs[f"{name}|{shape}"] = program(ctl, glue, body, shape=shape, base=BASE)
+    return {**run_batch(runs, timeout=300), **broken}
 
 
-def _starts(t: dict) -> list:
-    return [c["body"] for s in t["snaps"] for c in s["calls"] if c["path"] == "/api/aloud/start"]
+def _differences(script: str, shape: str, key: str) -> list[str]:
+    res = batch(script)
+    new = res[f"{key}|{shape}"]
+    if "anchor" in new:
+        raise AssertionError(new["anchor"])
+    return diff_traces(res[f"frozen|{shape}"], new, shape=shape, script=script, allowed=TOKEN_OFF_REVIEW_CHANGES)
 
 
-def _without_mode(t: dict) -> dict:
-    """The trace with the `mode` of every start's body set aside (the one difference allowed)."""
-    t = json.loads(json.dumps(t))
-    for s in t["snaps"]:
-        for c in s["calls"]:
-            if c["path"] == "/api/aloud/start" and isinstance(c["body"], dict):
-                c["body"].pop("mode", None)
-    return t
+# ---------- the differential ----------
 
-
-def _first_difference(old: dict, new: dict) -> str:
-    for i, (a, b) in enumerate(zip(old["snaps"], new["snaps"])):
-        if a != b:
-            keys = [k for k in a if a.get(k) != b.get(k)]
-            return f"after step {i} {a['label']!r}: " + "; ".join(f"{k}: 8fb301c {json.dumps(a.get(k))[:400]} now {json.dumps(b.get(k))[:400]}" for k in keys)
-    return f"{len(old['snaps'])} steps at 8fb301c, {len(new['snaps'])} now"
+def _outside_memory(t: dict) -> str:
+    """Everything a run recorded but the token's own field: calls, fetches, storage, history, the bar, toasts, console."""
+    snaps = json.loads(json.dumps(t["snaps"]))
+    for x in snaps:
+        x["aloud"].pop("pageToken", None)
+    return json.dumps(snaps)
 
 
 @needs_node
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("script", list(SCRIPTS))
 def test_a_review_aloud_session_is_8fb301cs_but_for_the_starts_mode(script, shape):
-    old, new = _runs(script, shape)
-    assert old["snaps"] and len(old["snaps"]) == len(new["snaps"])
-    starts = _starts(new)
-    assert starts and all(b == {"device": "Chrome on Linux", "mode": "review"} for b in starts), starts
-    assert all(b == {"device": "Chrome on Linux"} for b in _starts(old))
-    a, b = _without_mode(old), _without_mode(new)
-    assert a["snaps"] == b["snaps"], _first_difference(a, b)
-    assert a["out"] == b["out"]
+    res = batch(script)
+    old, new = res[f"frozen|{shape}"], res[f"today|{shape}"]
+    for t in (old, new):
+        assert t.get("end") and t["snaps"] and t["snaps"][-1]["label"] == SCRIPT_END[script], t.get("error")
+    assert _differences(script, shape, "today") == []
+    starts = [c["body"] for s in new["snaps"] for c in s["calls"] if c["path"] == "/api/aloud/start"]
+    assert starts and all(b == {"device": "Chrome on Linux", "mode": "review"} for b in starts)
     for t in (old, new):
         assert not [c for s in t["snaps"] for c in s["calls"] if c["path"].startswith("/api/assistant/")]
-    # The page token went nowhere: no call, fetch, storage, bar, toast or console line holds it.
-    assert "pt-1" not in json.dumps(new["snaps"])
+    assert "pt-1" not in _outside_memory(new)      # held in aloud.pageToken (compared there) and nowhere else
+    # The recorder records: bar draws, timers and the whole state, in every script.
+    assert any(s["bars"] for s in new["snaps"]) and any(s["timers"] for s in new["snaps"]) and len(new["snaps"][0]["aloud"]) >= 70
+
+
+@needs_node
+@pytest.mark.parametrize("name", DRIFT_NAMES)
+def test_every_drift_is_seen(name):
+    """The negative control: each planted drift makes the differential report a difference in every run it is named for."""
+    targets = next(d[-1] for d in DRIFTS if d[0] == name)
+    for target in targets:
+        script, shape = target.split("/")
+        assert _differences(script, shape, name), f"drift {name!r} was not seen in {target}"
+
+
+@needs_node
+@pytest.mark.parametrize("name", EQUIVALENT_NAMES)
+def test_every_equivalent_rewrite_is_not_seen(name):
+    target = next(e[5] for e in EQUIVALENT if e[0] == name)
+    script, shape = target.split("/")
+    assert _differences(script, shape, name) == []
+
+
+def test_a_drift_whose_anchor_is_gone_or_doubled_fails_by_name():
+    """A later edit of app.js that moves a drift's anchor fails that drift loudly, by its name, never skips it."""
+    with pytest.raises(AssertionError, match="'gone'.* found 0 times"):
+        _apply("controller", "no such text in the page", "x", "gone")
+    with pytest.raises(AssertionError, match="'twice'.* found [0-9]{2,}|'twice'.* found [2-9]"):
+        _apply("controller", "aloud.state", "x", "twice")
+    with pytest.raises(AssertionError, match="'glue'.* found 0 times in today's glue"):
+        _apply("glue", "no such text in the glue", "x", "glue")
+    ctl, glue = _apply("controller", "speaking: 'Reading',", "speaking: 'Reading.',", "ok")
+    assert ctl != today_controller() and glue == today_glue()
+
+
+def test_token_off_review_changes_is_empty_today():
+    """Tasks 6 and 8 declare a token session's off-Review behaviour here, one sentence each; empty until then."""
+    assert TOKEN_OFF_REVIEW_CHANGES == {}
+
+
+# ---------- the comparison itself, on hand-made traces ----------
+
+def _snap(label, **kw):
+    s = {"label": label, "aloud": {f"f{i}": 0 for i in range(70)}, "calls": [], "bars": [], "tab": "review", "page": None}
+    s["aloud"].update({"state": "off", "session": None})
+    t = dict(s)
+    t["aloud"] = dict(s["aloud"], pageToken=None, mode="review", startOpts=None)
+    for k, v in kw.items():
+        t[k] = v
+    return s, t
+
+
+def _pair(n=3, **at_last):
+    old, new = [], []
+    for i in range(n):
+        a, b = _snap(f"s{i}", **(at_last if i == n - 1 else {}))
+        old.append(a)
+        new.append(b)
+    return {"snaps": old, "out": {}, "end": True}, {"snaps": new, "out": {}, "end": True}
+
+
+def test_the_comparison_sees_one_value_in_equal_length_traces():
+    old, new = _pair()
+    assert diff_traces(old, new, shape="switch_off") == []
+    new["snaps"][1]["aloud"]["f7"] = 1
+    assert any("aloud.f7" in d for d in diff_traces(old, new, shape="switch_off"))
+    old, new = _pair()
+    new["snaps"][2]["calls"] = [{"path": "/api/aloud/say", "body": {"after_ms": 441}}]
+    assert any("calls" in d for d in diff_traces(old, new, shape="switch_off"))
+
+
+def test_the_comparison_sees_a_run_cut_short_and_a_run_that_failed():
+    old, new = _pair(4)
+    new["snaps"] = new["snaps"][:3]
+    assert any("steps" in d for d in diff_traces(old, new, shape="switch_off"))
+    old, new = _pair()
+    del new["end"]
+    assert any("did not run to its end" in d for d in diff_traces(old, new, shape="switch_off"))
+    old, new = _pair()
+    new["error"] = "TypeError: x"
+    assert any("error" in d for d in diff_traces(old, new, shape="switch_off"))
+
+
+def test_the_comparison_sees_the_bar_log_the_new_fields_and_the_start_body():
+    old, new = _pair()
+    new["snaps"][0]["bars"] = [["aloud st-speaking", False, "x"]]
+    assert any(": bars:" in d for d in diff_traces(old, new, shape="switch_off"))
+    old, new = _pair()
+    new["snaps"][1]["aloud"]["pageToken"] = "pt-1"
+    assert any("pageToken" in d for d in diff_traces(old, new, shape="switch_off"))
+    old, new = _pair()
+    del new["snaps"][1]["aloud"]["mode"]
+    assert any("fields beyond" in d for d in diff_traces(old, new, shape="switch_off"))
+    old, new = _pair()
+    old["snaps"][0]["calls"] = [{"path": "/api/aloud/start", "body": {"device": "Chrome on Linux"}}]
+    new["snaps"][0]["calls"] = [{"path": "/api/aloud/start", "body": {"device": "Chrome on Linux", "mode": "review"}}]
+    assert diff_traces(old, new, shape="switch_off") == []
+    new["snaps"][0]["calls"][0]["body"]["tab"] = "review"
+    assert any("start body" in d for d in diff_traces(old, new, shape="switch_off"))
+
+
+def test_the_token_shape_off_review_allows_only_what_is_declared():
+    old, new = _pair(**{"tab": "today"})
+    new["snaps"][2]["aloud"]["f1"] = 9
+    assert diff_traces(old, new, shape="token", script="x", allowed={}) != []
+    assert diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): "declared"}) == []
+    assert diff_traces(old, new, shape="switch_off", script="x", allowed={("x", "s2"): "declared"}) != []
 
 
 @needs_node
 def test_the_scripts_reach_every_function_a_live_session_runs():
-    """Between them the seven scripts call every `aloud…` function of the frozen controller that a live session on the Review
-    tab runs (recorded by wrapping each one, not guessed). The rest are Settings', the start button's and the microphone
-    permission line's, each drawn or run with no session, and are named here."""
+    """Between them the seven scripts call every `aloud…` function of the frozen controller that a live session runs, recorded
+    by wrapping each one; the rest are Settings' and Play's, named here."""
     reached = set()
     for script in SCRIPTS:
         for shape in SHAPES:
-            reached |= set(trace(frozen_controller(), _program(shape, SCRIPTS[script]))["cover"])
-    not_live = {"aloudDeniedHtml", "aloudDeniedText",      # the refused-microphone line beside the start button: drawn with no session
-                "aloudDeviceHtml", "aloudFieldHtml", "aloudListenError", "aloudListenWhy", "aloudSentencesWhy",
+            reached |= set(batch(script)[f"frozen|{shape}"]["cover"])
+    not_live = {"aloudDeviceHtml", "aloudFieldHtml", "aloudListenError", "aloudListenWhy", "aloudSentencesWhy",
                 "aloudSettingsDrawn", "aloudSettingsError", "aloudSettingsWhy", "aloudVoices",      # Settings → Review
-                "aloudSample", "aloudSampleFailed", "aloudSampleReady", "aloudSampleStop"}      # Settings' Play, which has no session
+                "aloudSample", "aloudSampleFailed", "aloudSampleReady"}      # Settings' Play, which has no session
     every = set(functions_of(frozen_controller()))
     assert every - reached == not_live
 
 
-# ---------- the page token, the helpers, the tab ----------
+# ---------- the page token, the helpers, the tab, on a real parse ----------
 
-def _aloud_functions(src: str) -> dict:
-    """Every top-level `aloud…` function of today's app.js, cut as the page tests cut it."""
-    assert src is JS
-    return {n: _fn(n) for n in sorted(set(re.findall(r"\n  (?:async )?function (aloud\w*)\(", src)))}
+TOKEN_USERS = {"aloudOpen": {"write"}, "aloudEnd": {"write"}, "aloudAssistOk": {"null-test"}}      # Task 6: aloudHeard, aloudFocusPost {"sent:/api/assistant/…"}
+DRAWN_READERS = {"aloudFrontKey", "aloudAnswer", "aloudClaudeEnd", "aloudPassKey", "aloudReadFront"}
 
 
+def _token_problems(src: str) -> list:
+    p = parse_page(src)
+    out = []
+    for fn, s in p["fns"].items():
+        for t in s["token"]:
+            if fn not in TOKEN_USERS or t["how"] not in TOKEN_USERS[fn]:
+                out.append((fn, t))
+        if s["aloud_bare"]:
+            out.append((fn, "aloud named bare (an alias)", s["aloud_bare"]))
+    for t in p["token"]:
+        if t["fn"] is None and not (t["kind"] == "Property" and "aloud" in p["tops"][t["top"]]["names"]):
+            out.append(("outside the controller", t))
+        if t["fn"] is not None and t["kind"] != "MemberExpression":
+            out.append((t["fn"], "pageToken not as aloud.pageToken", t))
+    missing = set(TOKEN_USERS) - {fn for fn, s in p["fns"].items() if s["token"]}
+    if missing:
+        out.append(("the allowlist names a function that does not use it", sorted(missing)))
+    return out
+
+
+def _tab_problems(src: str) -> list:
+    out = []
+    for fn, s in parse_page(src)["fns"].items():
+        reads = {u["what"] for u in s["ui"]}
+        if fn == "aloudSurface":
+            if reads != {"tab", "page"}:
+                out.append((fn, sorted(reads)))
+        elif reads & {"tab", "page", "<bare>", "[computed]"}:
+            out.append((fn, "reads ui", sorted(reads)))
+        rp = {u["what"] for u in s["rp"]}
+        if rp & {"<bare>", "[computed]"} or ("drawn" in rp and fn not in DRAWN_READERS):
+            out.append((fn, "reads rp", sorted(rp)))
+    return out
+
+
+@needs_node
 def test_the_page_token_lives_only_in_memory():
-    """`pageToken` appears on the one `const aloud` line and in aloudOpen (kept from the start's answer), aloudEnd (cleared),
-    aloudAssistOk (read), and, from Task 6, aloudHeard / aloudFocusPost (sent to the two routes that take it); never beside
-    storage, an address, the console, a toast, the DOM or a `data-` attribute. `page_token` is read in aloudOpen only."""
-    allowed = {"aloudOpen", "aloudEnd", "aloudAssistOk", "aloudHeard", "aloudFocusPost"}
-    fns = _aloud_functions(JS)
-    holders = {n for n, body in fns.items() if "pageToken" in body}
-    assert {"aloudOpen", "aloudEnd", "aloudAssistOk"} <= holders <= allowed, holders
-    lines = [line for line in JS.splitlines() if "pageToken" in line and not line.lstrip().startswith("//")]      # code, not comments
-    outside = [line for line in lines if not line.startswith("  const aloud = {") and not any(line in fns[n] for n in holders)]
-    assert outside == []
-    bad = re.compile(r"localStorage|sessionStorage|setAddress|history|console|toast|dataset|data-|innerHTML|textContent|URL|location")
-    assert [line for line in lines if bad.search(line)] == []
-    assert {n for n, body in fns.items() if "page_token" in body} == {"aloudOpen"}
+    """On a real parse: `pageToken` is used only as `aloud.pageToken`, only in the functions TOKEN_USERS names and only as they
+    say (written, compared with null; from Task 6 sent as `page_token` in the body of POST /api/assistant/focus or heard);
+    `aloud` is never aliased; outside the controller only its declaration names it. `page_token` is read in aloudOpen only."""
+    assert _token_problems(JS) == []
+    assert {n for n in functions_of(today_controller()) if "page_token" in _fn(n)} == {"aloudOpen"}
     assert re.search(r"\n  const aloud = \{.*, pageToken: null, mode: 'review', startOpts: null \};", JS)
 
 
 @needs_node
+@pytest.mark.parametrize("plant", [
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; try { localStorage.setItem('x', aloud.pageToken); } catch (_) {}\n"),
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; document.body.dataset.t = aloud.pageToken;\n"),
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; try { history.replaceState({ t: aloud.pageToken }, ''); } catch (_) {}\n"),
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; const pt = aloud.pageToken; try { history.replaceState({ t: pt }, ''); } catch (_) {}\n"),
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; const st = aloud; void st;\n"),
+    ("aloudBar", "  function aloudBar() {\n", "  function aloudBar() {\n    if (aloud.pageToken) toast('x');\n"),
+    ("aloudSend", "const s = aloud.session; if (!s) return null;", "const s = aloud.session; if (!s) return null; body = Object.assign({}, body, { page_token: aloud.pageToken });"),
+])
+def test_the_token_scan_sees_every_plant(plant):
+    fn, old, new = plant
+    body = _fn(fn)
+    assert body.count(old) >= 1, plant
+    planted = JS.replace(body, body.replace(old, new, 1))
+    assert planted != JS and _token_problems(planted) != []
+
+
+@needs_node
+@pytest.mark.parametrize("dodge", [
+    "if (ui.tab == 'review' && ui.page == null) {}", "if (ui['tab'] === 'review') {}", "const u = ui; if (u.tab) {}",
+    "if (ui.page === null && ui.tab === \"review\") {}", "if (ui.tab === 'review') {}", "if (!ui.page) {}",
+    "const f = rp.drawn; void f;", "void rp['drawn'];", "const r = rp; void r;",
+])
+def test_the_tab_scan_sees_every_dodge(dodge):
+    body = _fn("aloudBar")
+    planted = JS.replace(body, body.replace("  function aloudBar() {\n", "  function aloudBar() {\n    " + dodge + "\n", 1))
+    assert _tab_problems(JS) == [] and _tab_problems(planted) != []
+
+
+@needs_node
+def test_no_aloud_function_reads_the_tab_or_a_front_by_itself():
+    """On a real parse: only aloudSurface reads `ui.tab` / `ui.page` (no other `aloud…` function names them, in any spelling,
+    nor `ui` bare, nor a computed member); `rp.drawn` is read only by aloudFrontKey (a say's front) and the five functions that
+    read the item drawn (DRAWN_READERS), never aliased; the three that send a front call aloudFrontKey; the six that ask
+    where the bar is call aloudSurface."""
+    assert _tab_problems(JS) == []
+    for n in ("aloudSend", "aloudSpeechStart", "aloudThink"):
+        assert "aloudFrontKey()" in _fn(n), n
+    for n in ("aloudBar", "aloudMediaAction", "aloudRedraw", "aloudPassOf", "aloudTurnFailed", "aloudReread"):
+        assert "aloudSurface()" in _fn(n), n
+
+
+@needs_node
 def test_the_four_helpers_answer_todays_tests():
-    from test_aloud_page import STUBS
     body = r"""
 const res = [];
 for (const tab of ['review', 'today', 'timeline', 'search']) for (const page of [null, 5]) {
@@ -472,14 +956,14 @@ answer = (path, body) => path === '/api/aloud/start' ? { session: { id: 10 }, pa
 await aloudStart(); await settle(); out.failed = { ok: aloudAssistOk(), token: aloud.pageToken, state: aloud.state };
 answer = () => { const e = new Error(500); e.status = 500; throw e; };
 await aloudStart(); await settle(); out.noStart = { ok: aloudAssistOk(), token: aloud.pageToken, opts: aloud.startOpts };
-// A start given up (Stop inside its round trip): its late answer's token is never this page's.
 let give; answer = (path, body) => path === '/api/aloud/start' ? new Promise(res => { give = res; }) : {};
 const late = aloudStart(); await settle(); await aloudStop('stopped');
 give({ session: { id: 11 }, page_token: 'pt-3' }); await late; await settle();
 out.givenUp = { ok: aloudAssistOk(), token: aloud.pageToken, state: aloud.state, stopped: calls.filter(c => c.path === '/api/aloud/stop').slice(-1)[0].body };
 out.bodies = calls.filter(c => c.path === '/api/aloud/start').map(c => c.body);
 """
-    t = trace(_controller(), body, stubs=STUBS)
+    t = trace(today_controller(), body, base=BASE)
+    assert t.get("end"), t.get("error")
     o = t["out"]
     assert len(o["res"]) == 32 and all(r[3] and r[4] for r in o["res"]), [r for r in o["res"] if not (r[3] and r[4])]
     assert o["mode"] == "review" and o["ok"] is False
@@ -493,48 +977,57 @@ out.bodies = calls.filter(c => c.path === '/api/aloud/start').map(c => c.body);
     assert o["bodies"] == [{"device": "Chrome on Linux", "mode": "review"}] * 6
 
 
-def test_no_aloud_function_tests_the_tab_by_itself():
-    """Only aloudSurface asks whether the bar is drawn here (Review, no task page), and only aloudFrontKey names `rp.drawn` as
-    a say's front: Tasks 6 to 9 change what each answers in Assist mode in one place."""
-    fns = _aloud_functions(JS)
-    tab = re.compile(r"ui\.tab\s*[!=]==\s*'review'\s*(?:&&|\|\|)\s*ui\.page\s*[!=]==\s*null")
-    assert [n for n, body in fns.items() if tab.search(body)] == ["aloudSurface"]
-    assert "return ui.tab === 'review' && ui.page === null;" in fns["aloudSurface"]
-    front = re.compile(r"[Ff]ront\w*\s*(?::|=(?!=))[^;,]*rp\.drawn")
-    assert [n for n, body in fns.items() if front.search(body)] == []
-    assert "return rp.drawn;" in fns["aloudFrontKey"]
-    for n in ("aloudSend", "aloudSpeechStart", "aloudThink"):
-        assert "aloudFrontKey()" in fns[n] and "rp.drawn" not in fns[n], n
-    for n in ("aloudBar", "aloudMediaAction", "aloudRedraw", "aloudPassOf", "aloudTurnFailed", "aloudReread"):
-        assert "aloudSurface()" in fns[n], n
-    # The test's own patterns: the literal as it stood at 8fb301c, and its negation in aloudMediaAction, are both found.
-    assert tab.search("if (ui.tab === 'review' && ui.page === null && !typingNow())") and tab.search("ui.tab !== 'review' || ui.page !== null")
-    assert front.search("const front = String(body.front || rp.drawn || 'none')") and front.search("aloud.uttFront = String(rp.drawn || 'none')")
-    assert not front.search("if (p && front !== rp.drawn && aloud.then === 'listen')")
+# ---------- Assist mode on the Review tab (Ruling 1) ----------
+
+ASSIST_ANSWER = r"""
+const ASSIST_SAY = body => ({ turn: { seq: body.seq, how: 'assist', what: 'view', heard: "what's overdue" },
+  reply: [{ id: 'v1', part: 'reply', text: 'Two are overdue.' }, { id: 'v2', part: 'reply', text: 'The first is the report.' }],
+  question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 0, entries: [] }, pass: null, claude: null,
+  mode: 'assist', walk: { id: 40, kind: 'list', n: 2, at: 1 },
+  focus: { walk_id: 40, kind: 'list', key: 't:5', task_id: 5, token: '40.3', how: 'list', heard: false, n: 1, pending: false },
+  revs: { strip: 'd', walk: 'e', focus: 'f', cards: 1 } });
+"""
 
 
 @needs_node
 def test_an_assist_mode_answer_on_the_review_tab_breaks_nothing():
     """With the assistant on, the server may answer a Review-tab ask with a list and switch the session to Assist mode (Ruling
-    1). This commit's page draws nothing for it: the reply is still said, the bar keeps working, nothing throws."""
-    body = r"""
+    1), in the shape it really sends (`pass: null`, the tray, the focus with its token). This commit's page draws nothing for
+    it: the reply is still said, the bar keeps working, nothing throws."""
+    body = ASSIST_ANSWER + r"""
 await listening('t:1'); snap('listening');
-sayAnswer = body => ({ turn: { seq: body.seq, how: 'assist', what: 'view', heard: "what's overdue" }, reply: [{ id: 'v1', part: 'reply', text: 'Two are overdue.' }, { id: 'v2', part: 'reply', text: 'The first is the report.' }],
-  question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined,
-  mode: 'assist', walk: { id: 40, kind: 'list', cursor: 0, rows: [{ id: 5, name: '<b>x</b>' }] }, focus: { task_id: 5, token: 'f-1', name: '<i>y</i>' }, revs: { strip: 'd', walk: 'e', focus: 'f', cards: 1 } });
+sayAnswer = ASSIST_SAY;
 await utter(); snap('assist answer'); await ends(2); await tail(); snap('said, listening');
 sayAnswer = noise; await utter(); await tail(); snap('a later say');
-tapBar('pause'); await calm(); snap('paused');
-await aloudStop('stopped'); await calm(); snap('stopped');
+await tapBar('pause'); snap('paused');
+await tapBar('stop'); snap('stopped');
 """
-    t = trace(_controller(), _program("token", body))
+    t = trace(today_controller(), body, shape="token", base=BASE)
+    assert t.get("end"), t.get("error")
     s = {x["label"]: x for x in t["snaps"]}
     assert s["assist answer"]["plays"] == ["blob:v1"] and s["said, listening"]["plays"] == ["blob:v2"]
     assert s["said, listening"]["aloud"]["state"] == "listening" and "Listening" in s["said, listening"]["barHtml"]
     assert s["paused"]["aloud"]["state"] == "paused" and "Resume" in s["paused"]["barHtml"]
     assert s["stopped"]["aloud"]["state"] == "off" and s["stopped"]["calls"][-1]["path"] == "/api/aloud/stop"
-    assert "<b>" not in json.dumps([x["drawn"] for x in t["snaps"]]) and "pt-1" not in json.dumps(t["snaps"])
+    assert "pt-1" not in _outside_memory(t)
     assert not [c for x in t["snaps"] for c in x["calls"] if c["path"].startswith("/api/assistant/")]
+
+
+@needs_node
+@pytest.mark.xfail(strict=True, reason="Task 6 item 1: I-1 (the page names the Review item as its front after the server switched to Assist mode)")
+def test_after_a_switch_to_assist_mode_the_next_say_names_the_focus_token():
+    """KNOWN FAULT, I-1, recorded for Task 6: after a say answered in Assist mode with a focus, the next say must name that
+    focus's token as its front (the server drops an item key in Assist mode as 'moved' before matching anything, "back to
+    review" included). Today the page names the Review item."""
+    body = ASSIST_ANSWER + r"""
+await listening('t:1');
+sayAnswer = ASSIST_SAY; await utter(); await ends(2); await tail();
+sayAnswer = noise; await utter(); await calm();
+out.front = calls.filter(c => c.path === '/api/aloud/say').slice(-1)[0].body.front;
+"""
+    t = trace(today_controller(), body, shape="token", base=BASE)
+    assert t.get("end"), t.get("error")
+    assert t["out"]["front"] == "40.3"
 
 
 # ---------- the server half ----------
