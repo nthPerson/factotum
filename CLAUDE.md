@@ -168,12 +168,25 @@ routes (`api.py`); `assistant.enabled` (on when absent, no control until 2B); `p
 sentence Review aloud says (`tests/review_said.py`) and the golden file re-recorded once (`GOLDEN_TREE`). What the owner sees at
 this deploy: nothing of Assist mode from today's page (every page session is Review-only); more taps count as a press; every Review
 aloud turn is also recorded in a session thread the Chat list hides, with no end date; Review aloud's model has the new prompt and
-six renamed tools; `factotum effective` shows `assistant.enabled` on. Nothing is spoken on other tabs yet: plan 2B, the page. Then
+six renamed tools; `factotum effective` shows `assistant.enabled` on. Nothing was spoken on other tabs until stage 2B (below). Then
 the whole-stage fix pass (2026-11-24): Ruling 27 fixed as widened (the voice lays a staged name, `waiting_on` or `counterpart` over
 the stored value only from the owner's own rows: `views.as_applied(..., speech=True)`), a tray op that changed nothing counts no
 press, `TURN_WORST_USD` 0.08 after the measured first turn, a Who row taken back said as "its waiting on", the statement-count
-test counting only the request's threads; the paid checks recorded (SETUP §18). Open: below, "Known open points". Stages 3 to 5
-not built.
+test counting only the request's threads; the paid checks recorded (SETUP §18). Stage 2B of the assistant (2026-11-24, plan
+`docs/superpowers/plans/2026-11-23-assistant-stage-2b.md`, same branch; the page, built under the owner's leaner regime from
+Task 7 on): Talk in the header of the task tabs and a phone's task page (`aloudTalk`, `mode: "assist"`), the bar's focus line,
+heard reported only after a line ended or a press the server certainly counts cut it (`aloudHeard`, `aloudCountsSure`), the
+follow and the remote bar (`GET /api/assistant/now`), the stack beside the panel (the numbered list and the Conversation,
+`aloudStack`, six pure `stack…` helpers), the phone's bar under a task page in Assist mode only (`body.aloud-aok`), Settings'
+"Talk on every tab (the assistant)" and the field checklist `/static/assist-field.html` (SETUP §23, A1 to A12), Chat's Spoken
+sessions, read only; Review aloud on the Review tab starts with `mode: "review"` (Ruling 1) and a Review-mode session behaves
+exactly as deployed on every tab (Ruling 11: only an Assist-mode session lives across tabs); the server's part (`mode` and the
+reply's extras, the strip's `thread_id`, the walk rows' `changed`, `GET /api/chat/threads` `{threads, sessions}`, a reminder's
+Done / Snooze counting a press, the eager drop, the nightly pruning of a session's records, "It was needed by" for a past day,
+two prompt lines); the frozen aloud controller and its differential (`tests/js/aloud_8fb301c.js`, `tests/aloud_frozen.py`,
+`tests/test_aloud_page_parity.py`); the keepers stopped by `tests/conftest.py`; the soak tool's three faults fixed; the terminal
+command's carried fixes; the page tests' programs on node's stdin (Ruling 13). Open: below, "Known open points". Stages 3 to 5
+not built (stage 3's plan, `docs/superpowers/plans/2026-11-24-assistant-stage-3.md`, is written).
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -301,6 +314,14 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | presses, the page token, the `/api/assistant/*` routes and the aloud routes' new fields, `assistant.enabled` | SPEC §9 "Presses, and the routes of Assist mode" | `factotum/api.py` (`PRESS_ROUTES`, `NOT_PRESS`, `_press_first`, `_pressed`, `_drop_claude`, `_holds`, `_token_hash`, `_said_under`, `_note_said`, `_forget_said`, `SAID_TOKENS_KEPT`, `_focus_clips`, `_focus_public`, `_revs`, `_walk_head`, `_walk_rows`, `/api/assistant/focus` / `heard` / `review` / `now` / `strip` / `walk`, `AssistFocusBody`, `AssistHeardBody`, `ASSIST_OFF`, `REVIEW_ONLY`, `NOT_HOLDER`), `config.py` (`assistant.enabled` in `SETTINGS_KEYS`, `DEFAULTS`, `ON_WHEN_NEW`), `tests/test_press_routes.py`, `tests/test_assist_api.py` |
 | `python -m factotum assistant …` | SPEC §6 "`assistant`", SETUP §23 "The assistant from a terminal" | `__main__.py` (`_assistant_cmd`, `_capped_assistant`, `_CeilingReached`, `_Terminated`, `_on_terminate`, `ASSISTANT_CEILING_MAX`, `ASSISTANT_REPLY_WAIT_S`, `_ASSISTANT_KW`), `tests/test_assist_cli.py` |
 | the two recordings of Review aloud and their harnesses: what Review aloud says, and the golden file re-recorded once | plan `docs/superpowers/plans/2026-11-23-assistant-stage-2a.md` Tasks 1 and 4 | `tests/review_said.py` (`said_script`, `record_said`, `same_said`, `said_at_base`, `SAID_BASE`, `TOOL`, `MESSAGE_NEW`, `REQUIRED`), `tests/golden/review_said.json`, `tests/test_review_said.py`; `tests/review_parity.py` (`GOLDEN_TREE`, `at_head`, `record_golden`), `tests/golden/review_walk.json`, `tests/golden_diff.py` (`diff`, `outside`, `lines_of`), `tests/test_golden_rerecording.py` |
+| Assist mode on the page: the bar's two modes, Talk, the focus line, heard, the presses off Review, the keys, following, the remote bar | SPEC §9 "Assist mode on the page"; plan `docs/superpowers/plans/2026-11-23-assistant-stage-2b.md` Task 6 | `web/app.js` (`aloudMode`, `aloudAssistOk`, `aloudElsewhere`, `aloudWhere`, `aloudOnReview`, `aloudSurface`, `aloudModeFrom`, `aloudBackTo`, `aloudOpenedAssist`, `aloudTalk`, `aloudTalkHtml`, `aloudTalkDraw`, `aloudFocusHtml`, `aloudGoFocus`, `aloudRemoteHtml`, `aloudTakeOver`, `aloudClose`, `aloudTagOf`, `aloudTagSig`, `aloudTagBegan`, `aloudTagEnded`, `aloudTagCut`, `aloudTagsDrop`, `aloudHeard`, `aloudCountsSure`, `aloudCountsElsewhere`, `aloudFocusOpen`, `aloudFocusPost`, `taskOpened`, `aloudToReview`, `aloudFollowWant`, `aloudFollowEnsure`, `aloudFollow`, `aloudNow`, `aloudMarkFocus`, `aloudKeyElsewhere`, `ALOUD_ASSIST`, `ALOUD_FOLLOW`, `ALOUD_OFF_KEYS`, `ALOUD_TALK_TABS`, `ALOUD_NOT_COUNTED`, `aloud.pageToken` / `mode` / `again`), `index.html` (`#aloud-talk`), `tests/test_assist_page.py` |
+| the stack: the numbered list, the Conversation, a row's tap, the third column | SPEC §9 "Assist mode on the page" | `web/app.js` (`aloudStack`, `aloudShownList`, `aloudStackDraw`, `aloudStackClick`, `aloudRowSettling`, `aloudRowTap`, `aloudUnplayed`, `aloudStackRevs`, `aloudWalkGet`, `aloudStripGet`, `ALOUD_ROW`, `ALOUD_FACT`, `ALOUD_STRIP`; the pure helpers outside the controller `stackListHtml`, `stackRowHtml`, `stackFact`, `stackStripHead`, `stackStripHtml`, `stackExchangeHtml`), `index.html` (`#assist`), `app.css` (`.assist`, `body.assist-on`, `.row.infocus`), `api.py` (`/api/assistant/walk`, `/strip`), `tests/test_assist_page.py` |
+| the phone's Assist bar: under a task page, Talk in its top row, 44 px targets, the rail and the stack giving way | SPEC §9 "Assist mode on the page" | `app.css` (the phone block: `body.page-on.aloud-aok`, `.afocus`, `.arow`, `.afold`, `.alist`, `.aloud-talk`), `web/app.js` (`aloudBar`'s `aloud-aok`, `aloudTalkHtml(page)`, `taskPageHtml`'s `#aloud-talk-page` slot), `tests/test_assist_page.py` |
+| Chat's spoken sessions, the assistant's switch, the Talk field checklist | SPEC §4, §9; SETUP §23 "Assist mode on the phone" | `chat.py` (`session_threads`, `SESSION_THREADS_SHOWN`), `api.py` (`GET /api/chat/threads` `{threads, sessions}`, a thread's `origin`), `web/app.js` (`sessionsHtml`, `sessionMessageHtml`, `aloudAssistFieldHtml`, `aloudSettingsDrawn`, `renderSettings`, `saveSettings`), `factotum/web/assist-field.html`, `tests/test_assist_settings_chat.py`, `tests/test_assist_field.py` |
+| the server's part of stage 2B: `mode` and the reply's extras, the eager drop, a reminder's press | SPEC §9 "Presses, and the routes of Assist mode" | `api.py` (`_with`, `aloud_reply`, `_eager_drop`, `NOT_A_MOVE`, `_focus_token`, `_reminder_press_due`), `session._live_one`, `spoken.TEMPLATES["v_w_needed_past"]`, `tests/test_assist_page_api.py`, `tests/test_press_routes.py` |
+| pruning a session's records | SPEC §4 "Pruning a session's records" | `factotum/aloud/report.py` (`prune_assistant`, `ASSISTANT_PRUNED`, `SESSION_WALKS`, `keep_days`), `walk.prune_ended`, `scheduler.py` (`_expire`, `_prune_assistant`), `tests/test_assist_prune.py` |
+| the frozen aloud controller and Review's page parity | SPEC §9 "Assist mode on the page" (its last item) | `tests/js/aloud_8fb301c.js`, `tests/js/aloud_outside_8fb301c.js` (never edited), `tests/aloud_frozen.py` (`cut_controller`, `cut_outside`, `OUTSIDE`, `OUTSIDE_SINCE`, `glue_statements`, `glue_problems`, `NEW_FIELDS`, `REST`, `LISTENERS_SINCE`, `run_batch`, `trace`, `diff_traces`), `tests/test_aloud_page_parity.py` (`SCRIPTS`, `SHAPES`, `TOKEN_OFF_REVIEW_CHANGES`, `GLUE_CHANGES`, `GLUE_EDITS`, `DRIFTS`, `EQUIVALENT`, `TOKEN_USERS`, `TAB_READERS`, `DRAWN_READERS`, `COMPUTED_ALOUD_OK`) |
+| the keepers a test begins, stopped | plan 2B Task 1 | `tests/conftest.py` (`_stop_keepers`, `KEEPERS`), `tests/test_keepers.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -347,7 +368,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python -m factotum aloud-report [--days N] [--session ID] [--json]   # what Review aloud's records say (turns, rates, timings, cost at API prices, values in use, tuning keys not read); read-only, never migrates; no database file: one stderr line, exit 2
 .venv/bin/python tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]   # one-word answers through the real detector in Chromium and the real ear; free; --ear-only skips the browser
 .venv/bin/python tools/aloud_restart.py --copy-of DB [--port N] [--early] [--real-claude] [--out DIR]   # kills a second server mid-session on a copy and lists what survived; stand-in Claude (free); --real-claude is one paid round, at most $0.05
-.venv/bin/python tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences N] [--dry-sentences] [--check-gate]   # a twenty-minute session in a phone-sized Chromium on a copy; the bare command is free (--sentences 0 is the default); a paid run is asked for with --sentences N (1 to 5, ceiling $0.30, a dollar gate before every answer that could reach Claude); any finding fails the run
+.venv/bin/python tools/aloud_soak.py --copy-of DB [--port N] [--minutes N] [--sentences N] [--dry-sentences] [--check-gate] [--app-root DIR] [--config PATH]   # a twenty-minute session in a phone-sized Chromium on a copy (`--app-root` a `git archive` of the build to soak); the bare command is free (--sentences 0 is the default); a paid run is asked for with --sentences N (1 to 5, ceiling $0.30, a dollar gate before every answer that could reach Claude); any finding fails the run
 # the assistant, stage 1: hand-run, free, never imported by a test (a subprocess test pins only its refusals)
 .venv/bin/python tools/walk_parity.py --copy-of DB [--old REV] [--new REV] [--out DIR] [--config PATH] [--port-old 8752] [--port-new 8753] [--python PATH] [--new-tree DIR]   # the old build (default 00c6c5a) against the new (default HEAD, the commit) on two backup-API copies of a version-2 database read once read-only, each served --no-scheduler with PATH=/usr/bin:/bin; migration 3 checked column by column, the same allowlisted Review reads and moves compared; never an Apply, never a model; refuses 8750, busy or equal ports, an --out inside a working tree or not empty; exit 0 equal, 1 different, 2 could not run (SETUP §18)
 # the assistant, stage 2A: one voice session in Assist mode from a terminal, each WORDS a typed turn (SETUP §23 "The assistant from a terminal")
@@ -1504,10 +1525,119 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   that may leave Review to Assist mode is intended, as the fast path's views do (Ruling 20); Assist mode's `walk_move` takes only `to`
   (next and back are stage 3's) and `assistant_focus` marks every focus `model` (Planner's calls 20, 21); a strip row's `staged` is the
   fast path's change only, so a page's Take back keys off the tray (rows of origin `assistant` above the turn's revision), never off it.
-- **Known open points after stage 2A's whole-stage fix pass** (2026-11-24; the ledger is kept under `.superpowers/kept/assistant/stage2a/`
-  after the deploy, as stages 0 and 1's are). Ruling 27 is FIXED as widened (the bullet above: the voice's speech reading of
-  `as_applied`). Three questions are the OWNER's, about code deployed before this stage and not changed by it, each with the words
-  to put to him (the whole-stage review, section D): (1) an Apply said aloud is trusted like a tap (`applied_by` `said` is in
+- **The MODE decides what a voice session may do off Review, never the page token** (2026-11-24, Ruling 11 of stage 2B;
+  `web/app.js` `render`'s end and pause statement, `aloudSurface`, `aloudElsewhere`, `aloudFocusOpen`, `aloudFollowWant`, the second
+  capture keydown, `body.aloud-aok`): a Review-mode session, token or not, is ended by leaving the Review tab ("left"), paused under a
+  task page ("page"), has the media keys on Review only, posts no focus and is not followed, exactly as at 8fb301c; only a session in
+  Assist mode lives across tabs. Every new behaviour off Review is gated on `aloudMode() === 'assist'` (or a remote session in Assist
+  mode), never on `aloudAssistOk()` or a held token: a token session in Review mode is the shape every real page is in with the
+  switch on, and the differential holds it to the frozen page (`tests/test_aloud_page_parity.py`, shape `token`;
+  `tests/test_assist_page.py::test_a_review_mode_session_ends_off_review_and_pauses_under_a_task_page_as_deployed`). An answer with
+  no `mode` keeps the mode the page has (`aloudModeFrom`; drift A01). Carrying Review aloud across tabs would be the owner's call.
+- **Review aloud's controller of 8fb301c is frozen, and today's page is held to it by a differential; new page code is written for
+  the net** (2026-11-24, plan 2B Task 5 and its fix rounds; `tests/js/aloud_8fb301c.js` and `tests/js/aloud_outside_8fb301c.js`,
+  never edited, each checked against `git show 8fb301c`; `tests/aloud_frozen.py`, `tests/test_aloud_page_parity.py`): every Review
+  aloud script runs on both pages, in two shapes (`switch_off`, and `token`: a session holding a page token in Review mode), and must
+  be equal on the Review tab step by step (calls with bodies, plays, the bar, every field of `aloud`); off it only what a table
+  declares may differ. The cut is `tests/test_aloud_page.py`'s rule: the one `const aloud = {…}` line (a new field goes on THAT line,
+  in `NEW_FIELDS` and `REST`, and is cleared by `aloudEnd`, with an "aloudEnd forgets …" drift), one-line `const ALOUD_…` constants,
+  and each top-level `function aloud…` from its line to the next top-level `function`, `async function`, `window.` or `// ` line, so
+  a new top-level line placed after an `aloud…` function is cut INTO it: give each new function, and any line after one, its own
+  `// ` comment line above. A function the unedited page tests run gains no call to a page function they do not stub (the node run
+  throws): draw through a helper that returns early when its element is absent (`aloudStackDraw` with no `#assist`). Code outside the
+  controller that calls it or reads `aloud.` is the glue, cut by whole statements with a real parse (node's acorn): a changed glue
+  statement is a `GLUE_CHANGES` entry ("-" and "+" with a real reason; an empty reason is refused) or, for a long one, a
+  `GLUE_EDITS` exact edit of 8fb301c's text; a new top-level function naming the controller an `OUTSIDE_SINCE` entry (only for a
+  function 8fb301c lacks); a listener registered at load a `LISTENERS_SINCE` entry; a deliberate off-Review difference of the token
+  shape a `TOKEN_OFF_REVIEW_CHANGES` entry naming exactly its fields, never a Review-tab step. Every table goes stale LOUDLY (an
+  entry that no longer matches fails by name), and `DRIFTS` (planted changes, each of which the differential must see; 70 and more)
+  and `EQUIVALENT` (rewrites it must not see) keep the net honest: a change that moves a drift's anchor renames or retargets that
+  drift, never deletes it. Never edit a helper so that it changes `ui`, `rp` or `aloud` before a glue statement runs (the glue rule
+  does not look inside called functions: N-8).
+- **The page tests hand node their program on stdin, never as one `-e` argument** (2026-11-24, Ruling 13; `tests/test_aloud_page.py`'s
+  two launch lines, its only edit since 8fb301c, and `tests/test_assist_page.py`): Linux caps one argument at 131072 bytes
+  (MAX_ARG_STRLEN) and the controller plus its stubs had about 2 KB left; past it every node test fails with "Argument list too long".
+  A new test that runs the controller in node uses `[NODE, "-"]` with `input=script`. Never move product code out of the controller
+  to dodge a launcher limit.
+- **In Assist mode a cut line is heard only after a press the server CERTAINLY counts** (2026-11-24, Planner's call 27 and review
+  6-B's I1; `aloudCountsSure`, `aloudTagCut`, `aloudHeard`): the page reports a focus line or a list page heard (`POST
+  /api/assistant/heard`) when the tag's LAST clip ended, or when such a press cut a tag whose clip had begun: a Review key on the
+  Review tab, a stack row (`[data-press]`, not while the settle guard holds it), a row's own action button (`#panel [data-act]`), a
+  Review option or the tray's Apply. Never `aloudCountsElsewhere` (the generous guess, kept only for dropping the page's own question
+  and reply), never a key off Review, never Listen, Yes / No or a typed send. A new control that should make a half-said line heard
+  posts to a press route the server certainly counts AND joins `aloudCountsSure`
+  (`tests/test_assist_page.py::test_a_half_said_line_is_heard_only_after_a_press_the_server_certainly_counts`). Known and left: a
+  tray op that changed nothing and a focus tap the server refuses as `moved` count no press, yet are "certain" here.
+- **The page token lives only in `aloud.pageToken`, in memory** (2026-11-24; `tests/test_aloud_page_parity.py::test_the_page_token_lives_only_in_memory`,
+  `TOKEN_USERS`, `test_the_token_scan_sees_every_plant`): written by `aloudOpen` (the only reader of the start's `page_token`) and
+  `aloudEnd`, compared with null by `aloudAssistOk`, sent as `page_token` only by `aloudHeard` (to `/api/assistant/heard`) and
+  `aloudFocusPost` (to `/api/assistant/focus`); never in storage, the DOM, history, a toast, another request or a log, never through
+  an alias of `aloud` or a computed member (`COMPUTED_ALOUD_OK` is empty). A new user is a `TOKEN_USERS` entry made on purpose. Only
+  `aloudSurface` and `aloudWhere` read `ui.tab` / `ui.page` (`TAB_READERS`).
+- **Every word of others or of the model in the stack, the strip and a spoken session is drawn through `esc`, never `md()`**
+  (2026-11-24; `stackListHtml`, `stackRowHtml`, `stackFact`, `stackStripHead`, `stackStripHtml`, `stackExchangeHtml`,
+  `sessionsHtml`, `sessionMessageHtml`; `tests/test_assist_page.py::test_hostile_text_is_drawn_as_text_everywhere_in_the_stack`,
+  `tests/test_assist_settings_chat.py::test_a_session_thread_draws_its_messages_as_plain_text`): a task name may be a stranger's
+  words (`from_others`), the model's sentences too, and an id in an attribute is escaped like text.
+- **The six `stack…` helpers are pure and live outside the controller** (2026-11-24, Task 7; `web/app.js`): each is handed its data
+  and its words (`ALOUD_ROW`, `ALOUD_FACT`, `ALOUD_STRIP` from `aloudStack`) and names nothing of the controller, so it is no glue and
+  needs no declaration. Keep markup that big out of the controller, and keep these helpers free of `aloud`, `ui`, `rp` and any fetch
+  (a helper that names the controller becomes glue and must be declared).
+- **Pruning never touches a live session, Review's walks or a thread of another origin** (2026-11-24, Ruling 4; `report.prune_assistant`,
+  `walk.prune_ended`, `Scheduler._prune_assistant`, `tests/test_assist_prune.py`): only what a session that ended before the cut left
+  (its thread of origin `assistant` and that thread's messages, `assistant_seen`, `assistant_read`, its ended `list` / `one` walks with
+  their items), by the same `review.aloud.turns_keep_days` as `aloud_turns`; the session row stays with `thread_id` NULL (its walk ids
+  dangle: every reader reads live walks only). A new table a session writes joins `ASSISTANT_PRUNED` and the test, or it grows for
+  ever. The prune is committed before `lifecycle.expire` reads.
+- **The field checklists' items are numbered apart: `**N. ` for Review aloud, `**AN. ` for Talk** (2026-11-24, Planner's call 18; SETUP
+  §23 "Assist mode on the phone" before "### On the phone", `factotum/web/assist-field.html`, `tests/test_assist_field.py`):
+  `tests/test_aloud_field.py` reads every `**N. ` line from "### On the phone" to the END of SETUP and pins its 17 items, so Talk's
+  list stands before that heading and its items are `A1.` to `A12.`. Each page is the same items in the same order as its section;
+  change both together.
+- **A test that counts stderr lines sets `FACTOTUM_CONFIG`** (2026-11-24, Ruling 10 of 2B;
+  `tests/test_aloud_report.py::test_the_command_on_a_missing_database_exits_2`): in a checkout without `config/factotum.yaml` (every
+  worktree and clone) the first config load of a PROCESS prints the starter's line, once per process, so such a test passed or failed
+  by which test ran before it on its xdist worker, and passed in the main checkout only by reading the owner's file. Point it at
+  `conftest.FIXTURE`.
+- **Whether a whole-suite run is on is ONE look, never a wait loop** (2026-11-24): `ps -eo pid,args | grep -E "[p]ython3? .*/pytest .* -n 8"`,
+  read by eye. A `while … grep pytest …; do sleep …; done` whose own command line names pytest (it runs the suite after the wait)
+  finds itself every time and never ends.
+- **Known open points after stage 2B** (2026-11-24; the ledger `.superpowers/sdd/2026-11-23-assistant-stage-2b/progress.md`, to be
+  kept under `.superpowers/kept/assistant/stage2b/` after the deploy). Of stage 2A's list "For plan 2B": DONE: the keepers stopped
+  from `tests/conftest.py` (`_stop_keepers`) and the ear-touch test counting the request's own touches (Ruling 29); a `mode` on every
+  start the page makes; the `page_token` on `POST /api/assistant/focus`; the strip's and the walk's text as plain text; Settings'
+  control for `assistant.enabled`; the model's rows taken back from the TRAY (the strip has no Take back: Planner's call 9); the
+  prompt's two lines (the paid check of them is the lead's, Task 11 Step 7); the eager drop; pruning; `/r/{token}` counting a press;
+  the command's `os.path.samefile`, "closed" only after the stop, a signalled turn's `runs` row, the read-only probe before an older
+  file is refused (no WAL switch); the tests for F1, F5, F15, F16; the soak tool's three faults; the class test of Ruling 27 driving
+  the four speaking paths; the statement-count test's `aloud-job` blind spot; "It was needed by …" for a past goal date
+  (`v_w_needed_past`). RULED OUT: marking a tray replay (Planner's call 13) and counting no press for `/api/add` / `/api/chat/create`
+  on a 400 or a proposal's Apply on a 409 (call 14). CARRIED TO STAGE 3 (its plan's "Carried" list): a row the owner re-stages with
+  exactly the model's value keeps origin `assistant`; the matcher's tuning list ("note that one is wrong", "remind me at nine" with no
+  day, "I've got an hour", "for the the grant", "Mm", "I meant Friday week"); Review aloud's two faults as deployed (a long "tell me
+  more" losing "And more on the screen.", the ending's reply against its clip); F9 and a stranger's display name exempting a one-word
+  name from `names_task`; a tool comparing two builds on a version-3 copy; walks of kind `review` not pruned. Ruling 12: the Review
+  tab draws no remote bar, and Review aloud started there takes a session held elsewhere over as it always has (an Assist session on
+  the phone included, with no line; told at the deploy). Left by the stage's reviews, minor: the first follow look comes 15 to 22 s
+  after a load; a session's lost line is drawn up to 15 s late on another device; `aloudWhere` is outside the tab scan;
+  `taskOpened`, the `.infocus` marks and Talk are outside the differential (held by node tests only); `aloudMicOpen` closed during the
+  detector's load leaves the worklet port open; a heard-but-not-promoted list is drawn as pending until the next walk read; a tap the
+  server refuses as `moved`, and a replayed row button, count as "certain" for heard; the fixture's "a keeper still alive fails the
+  test" branch is untested; a listener re-added to a panel node between two renders is uncounted by the soak while that node lives;
+  a Claude tool's own move landing during a fast-path say still drops that turn (one `core.turn` wide) and `not_understood` in
+  `NOT_A_MOVE` is unpinned; an Assist say costs 121 statements on 7 connections (109 on 6 before 2B); `report.keep_days` reads a value
+  under the floor as the default 90, not 31; the command's join of a killed turn's thread is not under `suppress`, a WAL-mode older
+  file it refuses keeps empty `-wal` / `-shm`, a SIGINT during its cleanup can still cut the stop, a signal between turns leaves a
+  committed `hearing` turn row; the page keeps a replaced Review panel's nodes alive for a while (bounded); not looked at: 701 to
+  1279 px with the stack, dark mode, a real iPhone. Found by the whole-stage review (`final-review.md`, DEPLOY GO, no hold), for stage 3:
+  a session thread missing from the newest ten `sessions` would be drawn with a composer and Delete (the server refuses both with
+  409; its mutant M8 survives, the smallest test opens such a thread); "pin it" on a task already pinned says "Staged for …: pinned to
+  Top." though nothing was staged (`pin:nothing`). Fixed in its fix pass (`6130086`): Talk's invisible tap edge reached 4 px into the
+  phone's tab row; its tap area is now about 33 px tall (the screen's top to the tabs), not the 39 px a phone target wants. In the
+  minute between a merge and the restart Talk on the old server reads lists but draws no focus line and "back to review" stays on
+  the tab (no `mode` in the old answers): SETUP §18 says to tap no Talk then. The sentences' own hint in Settings still says "five cents for a session's first"
+  (`tests/test_aloud_page.py` pins it word for word); the measured figures are on Talk's switch. Three questions are the OWNER's,
+  unchanged by this stage, each with the words to put to him: (1) an Apply said aloud is trusted like a tap (`applied_by` `said` is in
   `mcp_server.HAND_APPLIED`), even when the tray holds a row a connector or skill staged with a stranger's address, so
   `_spoken_applies` then counts that address as known (the 2026-11-20 convention above reads stricter than the code: it distrusts
   only an Apply made without a hand). "When you say "apply" aloud, Factotum treats it like your tap on Apply, even if a Claude
@@ -1518,47 +1648,10 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   version replaces yours and you are told so. Should Claude instead be refused when you have already staged that field?" (3) The
   Apply read-back says "renamed" but not the new name, and since the fix of Ruling 27 the voice keeps saying the OLD name until the
   Apply. "When Claude renames a task by voice, you hear only "renamed", and until you apply it the voice keeps the old name. Should
-  the read-back say the new name, quoted as Claude's words ("renamed to …")?" Two faults of Review aloud as deployed, recorded as
-  they are by the said recording and NOT fixed: an item whose "tell me more" text is one very long sentence loses "And more on the
-  screen." to the 600-character clip cut, and after the last decision the reply says the connector's ending ("…Apply them now, or
-  leave them for the screen?") while the ending clip says "Say apply…". The paid checks of 2026-11-24 ($0.167 in all, SETUP §18 "The
-  paid checks"): every functional check of the Review aloud soak passed, and its one failed resource check (Chromium's JS event
-  listeners after Stop, 129 → 212) is the TOOL's fault, attributed by the rehearsal's free runs on both builds (BEFORE 39 of 39;
-  AFTER failed only that check, 181 → 212, with no model reply; a third AFTER run passed it, 153 → 160): the count follows which
-  Review card is drawn (129 listeners on one card, 76 on another, identical under both builds, nothing accumulating; the page's own
-  count 55 → 55), so the 10 % threshold cannot hold on today's data (since 2026-11-24 the tool compares the figure outside `#panel`
-  and keeps the whole-page one as information). Never write that the paid soak passed: it reported FAIL on a
-  check now shown to be wrong. A test of the keeper's family seen failing once in a parallel run and passing alone:
-  `tests/test_aloud_say.py::test_the_aloud_routes_touch_the_ear` counts every touch of the ear, and the session's keeper's first look
-  touches it too when it lands after the test's own `touch` is set. Ruling 29 makes this the FIRST task of plan 2B: every fixture
-  that makes an app stops its keeper (`tests/test_aloud_say.py`, `tests/test_aloud_sentences.py`, `tests/test_press_routes.py`'s
-  `_app`, `tests/test_aloud_public.py` and `tests/review_said.py` each leak one), and the ear-touch test counts the request's own
-  touches; until then a red whole-suite run that passes when the named test is run alone is this (the rule: run it alone, report
-  both).
-  **For plan 2B** (the page; each item left out of 2A on purpose), FIRST Ruling 29's keeper teardown above; then: the page always sends a `mode` on `POST /api/aloud/start`, and its
-  `page_token` on `POST /api/assistant/focus`; it draws the strip's and the walk's text as plain text (their `from_others` marks:
-  task names may be others' words); a Settings control for `assistant.enabled`; it marks a tray replay as one (the server now counts
-  an identical replay as no press, but a replay that still changes a row is counted); Take back keys off the TRAY (rows of origin
-  `assistant` above the turn's revision), never off `strip.staged`, which is the fast path's change only; the prompt's line to end a
-  turn with no text after a view (the model writes "Nothing to add.", unspoken: a prompt change needs its own paid check), and "You
-  cannot … pin" scoped to Review; a typed fast-path turn that moves the focus drops the open Claude turn eagerly (today its writes
-  are refused and it runs to its 60 s deadline); pruning of the session thread, `assistant_read`, `assistant_seen` and the session
-  walks (none is pruned today; `aloud_turns` is, after 90 days); `/r/{token}` Done / Snooze counting a press; `/api/add`,
-  `/api/chat/create` (a 400) and a proposal's Apply (a 409) counting none when they fail; `--db` of the command checked by
-  `os.path.samefile` (a hard link to the live file is not caught); the command printing "the session was closed" only after the stop
-  succeeded; a turn killed by a signal in the command writing its `runs` row; tests for the survivors F1 (handlers restored: the
-  check depends on test order), F5 (no rollback of a write a signal cut short), F15 (the walk's `from_others`: set since Task 10's
-  fix, still unpinned by a test of its own) and F16 (note keys uncapped); (the soak tool's three faults, its sentences falling on the
-  checkpoint, its listener check comparing two different screens and `--dry-sentences` never passing, were fixed on 2026-11-24 by
-  plan 2B's Task 2: SETUP §23 "Three tools by hand"); `db.connect` switching an older DELETE-journal file to WAL before the command
-  refuses it; the class test of Ruling 27 DRIVING
-  four paths that already go through the speech readers (the server's line after the model's `assistant_focus`, the speak
-  route's `say: focus` / `say: page`, the command-line `view --say`, origin `carry` inside a turn); a row the owner re-stages on
-  the page with exactly the value the model staged keeps origin `assistant` (an identical put changes nothing), so the voice keeps
-  the stored name until Apply; the statement-count test would not count database work moved into an `aloud-job` thread; and
-  Assist mode's task line says "It's needed by <day>, for <goal>" (`spoken.TEMPLATES["v_w_needed"]`, the `needed` why) for a goal
-  date long past (the rehearsal heard "It's needed by October sixth" for a date 49 days past: a wording item, not fixed here).
-
+  the read-back say the new name, quoted as Claude's words ("renamed to …")?" The paid checks of 2026-11-24 for stage 2A ($0.167 in
+  all, SETUP §18 "The paid checks"): never write that the paid soak passed; it reported FAIL on a listener check since shown to be
+  the tool's fault and fixed (the check compares the figure outside `#panel`). Stage 2B's rehearsal: SETUP §18 "This release: the
+  assistant's page".
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.

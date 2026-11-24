@@ -48,7 +48,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp config/factotum.example.yaml config/factotum.yaml   # make it yours: projects, addresses, the integrations you use
 cp .env.example .env                                   # only the secrets of the integrations you switch on (docs/SETUP.md)
 .venv/bin/python -m factotum effective                 # what each switch is and where it comes from
-.venv/bin/pytest                                       # offline
+.venv/bin/pytest -q -p no:cacheprovider -rf -n 8      # offline, in parallel (pytest-xdist; about five minutes, 5000 tests); a plain .venv/bin/pytest runs it in one process (over twenty minutes)
 ```
 
 Moving from a Notion tasks database is `import-notion --dry-run` (a report, writes nothing), then

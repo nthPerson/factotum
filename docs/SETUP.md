@@ -783,7 +783,7 @@ user_version 3: this tool compares a version-2 database"); it runs only on a ver
 server side of the voice on every tab, "Assist mode" (SPEC §5 "Assist mode", §9 "Presses, and the routes of Assist mode"):
 the session's lists and focus, the fast path, the model's new tools, one new prompt, the `/api/assistant/*` routes and
 `python -m factotum assistant` (§23). The page is unchanged, so nothing of Assist mode shows on it and nothing is spoken on the
-other tabs yet: that is plan 2B, the page. Nothing to install, no new switch to set, no change to `skills/`.
+other tabs yet: that was plan 2B, the page (built: "This release: the assistant's page", below). Nothing to install, no new switch to set, no change to `skills/`.
 
 What you will notice (tell yourself at the deploy; each line checked against the code at the deploy's commit):
 
@@ -793,7 +793,7 @@ What you will notice (tell yourself at the deploy; each line checked against the
   Review's own controls always did. The page's own resend of a tray change after a lost answer (at load, its retry, when the
   network comes back) changes nothing in the tray and counts no press (the whole-stage fix pass: `POST /api/tray/ops` counts
   only a write that changed the tray). `/api/add` and `/api/chat/create` still count a press when they answer 400, and a
-  reminder's Done or Snooze from a notification counts none (plan 2B).
+  reminder's Done or Snooze from a notification counts none (since stage 2B it counts one; the two others stay, on purpose).
 - **Review aloud's model has a new prompt and six renamed tools.** One prompt for both modes, `prompts/assistant.md`, keeps
   every rule of the old `prompts/aloud.md`; the model's tools `review_edit`, `review_decide`, `review_undo`, `review_next`,
   `review_more` and `review_status` are `focus_edit`, `focus_decide`, `focus_undo`, `walk_move`, `focus_more` and
@@ -805,16 +805,16 @@ What you will notice (tell yourself at the deploy; each line checked against the
 - **Every Review aloud turn is kept in a hidden session thread, with no end date.** What you said (at most 300 characters a
   turn) and what was said back (at most 600; of a Claude turn also the sentences it wrote but were not said, at most 2,000
   characters) go into a `chat_threads` row of origin `assistant` titled "Spoken session", two messages a recorded turn (noise
-  and an echo of the app's own words are not recorded), which the Chat tab does not list (plan 2B shows them, read-only). It
+  and an echo of the app's own words are not recorded), which the Chat tab does not list (stage 2B shows them, read-only, as Spoken sessions). It
   stays on this machine and is sent nowhere beyond what a Claude turn already hears, but NOTHING prunes it yet: `aloud_turns`
-  is pruned after 90 days, the session thread is not (plan 2B bounds it, with `assistant_seen`, `assistant_read` and the session
-  walks). At most about 2,400 rows and 2 MB a month at a full twenty-minute
+  is pruned after 90 days, the session thread is not (stage 2B bounds it, with `assistant_seen`, `assistant_read` and the session
+  walks, at the same 90 days). At most about 2,400 rows and 2 MB a month at a full twenty-minute
   session a day.
 - **A session's first sentence costs a little more.** The prompt and the tool list grew (28 to 30 tools), so a session's first
   model turn writes a larger prompt cache: about $0.006 more at API prices on a cold cache (an estimate; on a subscription not a
   bill), later turns about $0.0005 more each. The $1.00 session budget is unchanged.
 - **`factotum effective` shows a new key, `assistant.enabled`, on** (origin `default`): Assist mode's switch, with no control
-  in Settings until plan 2B; nothing on today's page uses it. `effective --as-before` reads it as off, so step 4's `diff` prints
+  in Settings until stage 2B (Talk on every tab); nothing on that release's page used it. `effective --as-before` reads it as off, so step 4's `diff` prints
   a line for it (false before, true after) beside the lines it printed before for every key of these that your config and
   Settings leave unset: the four switches that were on before 2026-11-10 when missing (the morning brief, the Notion notes, the
   planner, the automatic summary: true before, false after) and ripples, filing and Review aloud's sentences (false before,
@@ -963,6 +963,207 @@ Assist-mode batch, the review tools, a tick and `aloud-report` all worked). What
   (only if the command was used on that file);
 - a session walk of the command's left live by a kill stays live under the old code, which never reads it; the next forward
   start ends it.
+
+**This release: the assistant's page (stage 2B, 2026-11-24; plan `docs/superpowers/plans/2026-11-23-assistant-stage-2b.md`).**
+The page of Assist mode: Talk, the bar on every tab in Assist mode, the stack, Settings' switch, Chat's Spoken sessions, the
+field checklist (SPEC §9 "Assist mode on the page", §23 "Talk"). The deployed commit is `8fb301c`. No migration, no new key, no
+change to `skills/`, nothing to install. The page reloads (`app.js`, `app.css` and `index.html` change the build stamp: an open
+page shows "Update ready" or reloads on return), and a live voice session ends at the restart, as at every restart.
+
+What you will notice (each line checked against the code of this release):
+
+1. **Talk.** A Talk button in the header on Today, Timeline, Projects, Search and Review; on a phone's task page, where the header
+   is hidden, in the page's own top row. It shows only while no voice session is live on this device, with the assistant on
+   (`assistant.enabled`, on when absent) and Review aloud ready; never on Chat, Log or Settings, and not beside a remote bar that
+   offers Take over. With nothing open it asks for the microphone (with listening on), says nothing and listens; with a task open
+   (the phone's task page, or exactly one row opened in place on a desktop) it says that task's line first.
+2. **The bar in Assist mode, on every tab.** A session in Assist mode keeps its bar on every tab, the phone's task page included,
+   with one more line, the focus line ("▸ 2 · <task>", dimmed with "(not said yet)" until the line has been heard on this device;
+   a tap on it opens the task), and the typed box's hint "Ask or answer: what's overdue, the second one, done…". The focused
+   task's rows are ringed.
+3. **The stack.** Beside the list on the task tabs (a right-hand column from 1280 px, above the list when narrower, in flow above
+   Today's rows on a phone, where the Top list gives way to it and a task page hides it): the numbered list you heard (numbers
+   that never move; a row's state read, staged, closed since, changed since or gone) and the last four exchanges (what you said,
+   what was said back, a model's sentence written but not said marked "written, not said", tasks named as links), with "The whole
+   session in Chat". A tap on a numbered row brings that task into focus and its line is said.
+4. **Opening a task in Assist mode brings it into focus** (on a phone a tap on a row; on a desktop the chevron, a double-tap, `e`,
+   a Top tile's double-tap, a link in the stack; a single selection tap does not, nor do `j` / `k`).
+5. **Review aloud on the Review tab** (for someone who never taps Talk): the same button, the same bar markup, the same words and
+   the same answers to every Review word. It still ENDS when you leave the Review tab and PAUSES under a task page, and the media
+   keys act on Review only (Ruling 11: a Review-mode session behaves exactly as before on every tab). What is new: the start names a
+   mode, so with the assistant on the session may switch to Assist mode: "what's overdue", "anything overdue", "what's most
+   important", "what should I work on", "what's pinned", "who am I waiting on", "<project> tasks", "go through the <project> ones",
+   "I've got ten minutes", "what's due this week", "how many open tasks" and "where were we" are answered with a list or a pick and
+   the session switches (the focus line and the stack appear, on the Review tab too); "actually, keep it" is Keep without a model
+   turn; Claude, answering a sentence, may answer a listed question with a list, which switches too; "back to review" (said, or the
+   "Review aloud" button the bar shows on Review in Assist mode) returns, the page going to the Review tab. A bare "for <project>"
+   at a Review item still goes to Claude. With `assistant.enabled` off Review aloud is exactly as before.
+6. **A second device** shows the remote bar, "Talking on <device> · ▸ n · <task>", with Take over and Close, within 3 to 15 s. While
+   the phone is in Assist mode, opening a task at the desk moves the phone's focus and the phone says its name; a phone in Review
+   mode is not moved by the desk. The Review tab draws no remote bar, and Review aloud started there takes a session held on another
+   device over, an Assist session included, with no line saying so (Ruling 12).
+7. **Earbuds.** In earbud mode the media keys act on every tab for a session in Assist mode: play, pause and stop as on Review;
+   Previous says the focus's line again; Next does nothing until stage 3 (stepping through a list).
+8. **Settings → Review and lifecycle** gains the switch "Talk on every tab (the assistant)" with the measured costs on its hint
+   (unticking it removes Talk; a live session runs on until you stop it) and the link "What to try with Talk on the phone"
+   (`/static/assist-field.html`, items A1 to A12, the same as §23). The hint of "Answer sentences with Claude" is unchanged.
+9. **Chat** lists the voice sessions apart, "Spoken sessions" (the newest ten), folded unless one is open. Each opens read only:
+   what you said, what was said back, a model's unsaid sentences marked "written, not said"; no Send box and no Delete. Your own
+   threads keep their list of 30.
+10. **What costs money.** Talk, the fast path (every short ask above) and the voice are free. A sentence the fast path does not take
+    goes to Claude while "Answer sentences with Claude" (`review.aloud.sentences`, on when absent) is on: about 1 cent a model turn
+    once warm, 1.4 to 3.8 s to the first word; about 6.5 cents for a session's first model turn on a cold prompt cache (2.2 to 2.4
+    cents warm); at most $1.00 a session; all at API prices measured on 2026-11-24 (§18 "The paid checks"), on a subscription not a
+    bill. The prompt tells the model to write nothing after a list (it wrote "Nothing to add.", never spoken).
+11. **What is stored, now bounded.** Each session's thread keeps, two messages a turn, what you said (at most 300 characters), what
+    was said back (at most 600) and a model's unsaid sentences (at most 2,000 characters). The thread, the records of what the model
+    was handed (`assistant_seen`, `assistant_read`) and the ended session lists (walks of kind `list` and `one`) are deleted at night
+    90 days after their session ended (`review.aloud.turns_keep_days`, the file-only number that already prunes `aloud_turns`: at
+    least 31, 0 never). A live session's records and Review's own passes are never pruned.
+12. **Smaller changes.** A reminder's Done or Snooze from a notification counts as a press (it drops a voice turn still in flight,
+    as any tap does). A task whose goal's date has passed is said "It was needed by <day>, for …" instead of "It's needed by …".
+    `python -m factotum assistant` leaves a file it refuses untouched, treats a hard link to the live file as the live file, and
+    writes a signalled turn's `runs` row (§23).
+
+**The rehearsal (2026-11-24, on backup-API copies of the live data; free, no `claude` run; AFTER = `git archive 324ef60`, BEFORE =
+`git archive 8fb301c`, each served `--no-scheduler` with `PATH=/usr/bin:/bin` and your config, sentences switched off on every
+copy).**
+
+- *The start (the deploy in small).* AFTER on a fresh copy of the live data started, bound and served; `PRAGMA user_version` 3
+  before and after; no file appeared in the copy's `backups/` folder; `/api/review/count`, `/api/review/pass/now`, `/api/tray`,
+  `/api/aloud` (`assist` true, `assist_why` null), `/api/assistant/now` and `/api/chat/threads` answered 200 with no traceback. The
+  positive sign: `/api/chat/threads` answers `{threads, sessions}` (30 own threads and the sessions apart), so `grep -c
+  '"sessions"'` prints `1`; `8fb301c` answers its list and prints `0`.
+- *The back-out.* On that same copy, after AFTER had served a short typed Assist session there ("what's overdue", "the second
+  one", "keep it": one session thread with six messages, one ended `list` walk), BEFORE started and served: 11 GET routes 200, a
+  Review aloud session (start, a typed turn, stop) 200, no traceback, `user_version` 3. What the old page then shows that is odd:
+  nothing but the absence of this release (no Talk, no Settings switch, no Spoken sessions: the old Chat hides the session thread,
+  whose own route still answers 200 by its id); the old Usage view lists the Assist session among its sessions, as it did in 2A.
+- *The window* (BEFORE's Python serving AFTER's `factotum/web/`, on its own copy, 390×844): all eight tabs load with no console
+  error and no 4xx / 5xx; Review aloud starts, a typed "keep" is answered, Pause, Stop: no error. Talk is drawn there too (2A's
+  server answers `assist`) and partly works: "what's overdue" reads the list and draws the stack, but the old server's answers
+  carry no `mode`, so no focus line is drawn and "back to review" leaves the page on its tab with the stack ("Your turn"); Stop
+  ends it cleanly. So: tap no Talk between the merge and the restart (the one guarded line makes that window about 10 s).
+- *`effective`* (AFTER and BEFORE, each with your config, on a copy): the two builds print the same 56 lines, byte for byte, and
+  the same under `--as-before`; `effective` against `--as-before` differs in four lines only, all your config's and Settings'
+  unset defaults: `claude.ripple.enabled`, `claude.filing.enabled`, `review.aloud.sentences` and `assistant.enabled`, true now,
+  false as before 2026-11-10 (the same four as at 2A's deploy; nothing new in this release).
+- *The first night's prune on your data* (a copy; `report.prune` and `report.prune_assistant` at 90 days, as the nightly job runs
+  them, then committed): 0 rows of every kind (threads 0, messages 0, seen 0, read 0, walks 0, `aloud_turns` 0); at 31 days and
+  even at 0 days also 0 (your two sessions ended one and two days ago, before 2A's deploy, and left no session thread); your 30
+  Chat threads, 4 Review walks with their 61 items and the session rows untouched; `user_version` 3 and every table's row count
+  unchanged after the commit. On a copy holding the rehearsal's Assist session, a 0-day prune (rolled back) took its 2 session threads
+  (that session's and the old build's Review aloud session's), 8 messages and 1 ended walk, and nothing else. The whole-stage review found the same on its own copy (its check 1e).
+- *Review aloud unchanged.* The bar's markup (`#aloud`'s outerHTML) at 390×844 on BEFORE and AFTER, each on its own copy with
+  the assistant on, at Reading, after a typed "keep", at a question ("apply": Yes or no?), after "No" (Listening…), Paused and
+  after Stop: byte-for-byte equal at every state (not even a masked difference). The whole-stage review found the same at
+  1280×900 and 390×844 through more states (its section 2).
+- *The soak* (`tools/aloud_soak.py --copy-of <copy> --sentences 5 --dry-sentences`, on AFTER, twenty minutes, free): 49 of 50
+  checks passed: Start, the five sentences each sent with an item in front and answered without Claude, Pause, Hidden, Lost,
+  Silence, Stop, 60 of 66 turns matched or answered, no stuck state, timers 2 → 2, the page's own listeners 55 → 55, Chromium's
+  listeners outside `#panel` 97 → 90 (detached 32 → 32), the heap +5.0 %, the voice worker the same process (+4.0 %), no
+  `aloud-turn` row, a clean shutdown. ONE check FAILED: "the ear worker's RSS within 15 %, the same process throughout",
+  "restarted": at minute 6 one hear took over 15 s ("Could not hear that: the listening model took longer than 15 s"), the worker
+  was ended and the next turn started a fresh one, which heard everything after it (the product's designed recovery). Cause: load
+  on this machine, not this release: the whole-stage review ran four Chromium sessions with four reading-voice workers at once
+  from about 13:20 to 13:30, and the timeout fell at 13:21; `factotum/speech/` is unchanged since `8fb301c`. Not re-run (one soak
+  a stage).
+- *A restart in the middle* (`tools/aloud_restart.py --copy-of <copy>` on AFTER, stand-in Claude, free): every check passed in
+  both rounds (SIGTERM: the server ended in 10.3 s; SIGKILL): nothing of the first server alive 10 s after it, the bar said
+  "Review aloud stopped. Tap to start again." within 6 s (1.7 s and 0.1 s), the tray and the pass rows as recorded, the session's
+  `end_why` `restart`, Start again read an item; 16 processes recorded, none left, the port free.
+- *A terminal session* (`python -m factotum assistant --db <copy>` with "what's overdue", "the second one", "done", "yes",
+  "apply", "yes", free): the overdue list was said with the soft dates' count, the second task's line (with "It was needed by
+  <day>, for <goal>." for a goal date past), "Staged for <task>: done." (a typed turn counts the line as heard, so no question),
+  the first "yes" "Nothing is being asked right now.", "apply" "Apply one decision: one done?", and on "yes" "Applied. You can
+  undo it in Factotum's History."; the batch is source `review`, cause `{kind: assistant, session, applied_by: said, staged_by:
+  {said: 1}}`; History's Undo (`POST /api/batches/<id>/undo`) restored 3 fields, skipped none, and the task was open again as on
+  the original copy.
+- *The look* (AFTER, assistant on, sentences off, 1280×900 and 390×844, every screenshot opened): Talk in the header on Today
+  (a slim pill on the phone, the header unchanged); a list read and "the second one": the stack with four numbered rows, the
+  second bordered and the panel's row ringed (a third column at 1280, above Today on the phone with the Top list gone); the
+  Conversation with both exchanges and "The whole session in Chat"; a phone task page opened during the session: the bar at the top
+  with the focus line, the page under it, Done / Later / More at the bottom; the remote bar on the phone while the desk talked
+  ("Talking on Chrome on Linux · ▸ 1 · …", Take over, Close, no Talk); Settings → Review: the switch after "Answer sentences with
+  Claude" with its costs and the checklist link; Chat → Spoken sessions, one opened: plain text, the read-only line, no send box;
+  Review aloud's bar on the phone as before. No page error, no console error, no 4xx / 5xx. Not reached: a choice question (only
+  the model asks one: no `claude` here).
+- *Timing* (medians in ms, two rounds each, BEFORE → AFTER, workers warm, your data): 20 `GET /api/assistant/now` 2.0 / 2.9 → 3.4 /
+  3.1; 30 typed Review aloud turns ("repeat", every one matched; BEFORE started with no mode, AFTER with `mode: "review"`,
+  `assist_ok` 1) 46.1 / 45.2 → 39.8 / 44.9, within the bound (BEFORE × 1.25 + 5 ms = 62.6 / 61.5); 20 `GET /api/chat/threads` 3.6 /
+  2.6 → 2.1 / 2.7. (The 2A rehearsal's 68 to 87 ms typed turns were "keep" turns that stage; these are "repeat" turns.)
+
+**The paid check** (the lead's, plan Task 11 Step 7; ceiling $0.30): TO BE FILLED IN BY THE LEAD (the prompt's two lines: no text
+after a view that answered listed or none, one sentence after a refused one; "pin this one" through `focus_decide` in Assist mode and
+refused in Review mode; per turn the path, the tool calls, the cost from `runs`, `claude_ms`, `first_ms`; the total).
+
+**After the fix pass:** the whole-stage review (one reviewer, 2026-11-24) found NO hold and gave DEPLOY GO; the fix pass is one
+commit, `6130086`: the header's Talk keeps its invisible tap edge out of the phone's tab row (`.talkslot .talk::after` inset
+`-10px -4px -5px`; at 390×844 a tap 35 to 37 px down on the Projects tab started Talk before; now every tab takes its top edge,
+and Talk's tap area runs from the screen's top to y 33, about 33 px, against about 38 before, of which 4 lay over the tab), and one sentence of
+the page net (`LISTENERS_SINCE`) brought true to Ruling 11. Tell yourself at the deploy, beside the list above: Review aloud can
+switch itself to Assist mode on a list-like phrase ("what's overdue", "what should I work on"; "back to review" returns); a
+desk left on another tab shows "Talking on <device>" while the phone talks; unticking the switch only stops NEW Assist sessions
+(a live one runs on until Stop); every open page off Review asks the server every 15 s (`GET /api/assistant/now`, about 3 ms) and
+every 3 s while a session is live; and Review aloud started on the Review tab takes over a session another device holds, an Assist
+one included, with no line saying so (Ruling 12). The review's own deploy checks 1a to 1e (the new page on the old server, the old
+page on the new server, the schema and routes, `effective` byte-equal between the builds, the prune on your data: all 0) agree
+with the rehearsal above.
+
+**The deploy, step by step** (2A's procedure; `REV` is the reviewed commit of this stage, its full SHA, never the branch name;
+`DB=/home/robert/factotum/data/factotum.db`).
+
+1. **The main checkout is clean and at the deployed commit, and `REV` follows it:** `git -C /home/robert/factotum status
+   --porcelain` prints nothing; `git -C /home/robert/factotum rev-parse --short HEAD` prints `8fb301c`;
+   `git -C /home/robert/factotum merge-base --is-ancestor HEAD REV && echo ff` prints `ff`.
+2. **Idle.** `ps -eo pid,args | grep '[c]laude -p'` prints nothing (a `claude -p --input-format stream-json` child with
+   `FACTOTUM_ALOUD=1` is Review aloud's; end that session first); `systemctl status factotum --no-pager` shows the main PID with
+   no child but a speech worker in its last idle minutes; `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"live":null'` prints
+   `"live":null`; the tray is empty or you accept what it holds (a restart keeps it): `curl -s http://127.0.0.1:8750/api/tray`.
+3. **Your own backup through the backup API** (the source opened read-only):
+   `cd /home/robert/factotum && umask 077 && /home/robert/factotum/.venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-assistant-stage2b-$(date -u +%Y%m%dT%H%M%SZ).db`,
+   and check that it opens at version 3 (the same one-line check as 2A's step 3 prints `3`).
+4. **Write down the restart count:** `systemctl show -p NRestarts --value factotum`. No migration this time, so a Chat turn or a
+   new Claude Code session meanwhile changes nothing in the database; still, start no voice session until step 7.
+5. **The merge and the restart on ONE guarded line:**
+   `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum merge --ff-only REV && kill "$pid"`.
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. The one line matters less than in 2A (no
+   migration), but between a merge and the restart the OLD Python serves the NEW page ("The window" below), so keep them together.
+6. For about 10 s (`RestartSec=10`) the service is down. If the OLD PID still shows after 10 s, `kill -INT <the old PID>`.
+7. **How success is seen** (nothing writes a journal line or a backup):
+   - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same PID
+     again 20 s later.
+   - **The new code is the one serving:** `curl -s http://127.0.0.1:8750/api/chat/threads | grep -c '"sessions"'` prints `1`
+     (`8fb301c` answers a list with no such key and prints `0`). `GET /api/assistant/strip` is not a sign: 2A has it.
+   - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+   - No new file in `data/backups/` but your own; `PRAGMA user_version` is still `3`
+     (`/home/robert/factotum/.venv/bin/python -c "import sqlite3;print(sqlite3.connect('file:$DB?mode=ro',uri=True).execute('pragma user_version').fetchone()[0])"`).
+   - `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/assistant/now` and `/api/chat/threads` answer
+     `200` to `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` (all GETs; none writes);
+     `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"assist":[a-z]*'` prints `"assist":true` with Review aloud ready.
+   - An open page shows "Update ready" (or reloads on return); after the reload Talk stands in the header of Today.
+8. **No Claude Code session needs a restart**, nothing to upload. Send yourself the field checklist (§23 "Assist mode on the
+   phone", A1 to A12, also at `/static/assist-field.html`) and the three open questions (CLAUDE.md "Known open points after stage
+   2B").
+
+**The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `8fb301c`'s Python with
+this release's `factotum/web/`): the window is item 3 of the rehearsal above: everything of Review aloud works; Talk partly works (no focus line, "back to review"
+stays on the tab, no error) because the old server sends no `mode`. Tap no Talk until step 7. The whole-stage review found the same
+(its check 1a), and the old page on the new server (a page left open across the restart until it reloads) starts Review-only
+sessions with no error (its check 1b).
+
+**Back out** if the first start fails or something is wrong after it: step 1's `git status --porcelain` again (it must print
+nothing), then
+`pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum reset --hard 8fb301c && kill "$pid"`
+(if the service is not running, the reset alone). No restore.
+
+**A rollback** is the previous commit (`8fb301c`) and a restart, as above, and needs no restore: nothing of this release's data is
+read by the old code but the session thread and the walks it already knew (rehearsed: BEFORE served the copy AFTER had written a typed Assist session on (11 GET routes, a Review aloud session, no traceback; the
+whole-stage review's check 1c the same)). What you would see:
+- the old Chat tab hides the session threads again (no Spoken sessions);
+- no Talk, no Settings switch, no stack; Review aloud exactly as before;
+- nothing is pruned any more under the old code, and rows pruned before the rollback do not come back;
+- `factotum effective` reads the same, key for key (nothing in this release changes a key or its default).
 
 ## 19. Notifications from the app
 
@@ -1436,8 +1637,8 @@ Keeping Claude warm from the session's start and tuning for a phone are stage 5'
 
 ### The assistant from a terminal (the assistant, stage 2A; still part of §23)
 
-Stage 2A built Assist mode on the server only (SPEC §5 "Assist mode"): no page shows it until plan 2B. Until then it is tried
-from a terminal, with no speech environment and no microphone:
+Stage 2A built Assist mode on the server (SPEC §5 "Assist mode"); since stage 2B the page draws it (Talk, below). The command
+below tries it from a terminal, with no speech environment and no microphone:
 
 ```
 .venv/bin/python -m factotum assistant WORDS [WORDS ...] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--json]
@@ -1456,9 +1657,11 @@ one line ("older than this code …"). Make the copy after the deploy, or migrat
 release, naming the copy and never the live file (`init-db` runs this release's `init_db` on the file `FACTOTUM_DB` names; on
 a version-3 file it only adds the stage's columns and tables, writes no backup and prints `database ready at <path>`):
 `FACTOTUM_DB=$HOME/assist-check/copy.db .venv/bin/python -m factotum init-db`. It refuses, too, when `assistant.enabled` is off.
-One thing it does change on any file it opens, refused or not: it opens it with `db.connect`, which sets WAL mode before the
-command checks the version, so a file in SQLite's older rollback ("DELETE") journal mode is left in WAL mode even when it is
-refused (harmless for a copy; left as it is, plan 2B).
+Since stage 2B (2026-11-24) it checks the file on a read-only connection before it opens it for writing, so a file it refuses
+(older, not a database, unreadable: one line, exit 2) is left byte for byte as it was, with no `-wal` or `-shm` beside it; a
+`--db` that is the live file by another path (a hard link, a symbolic link, `..`) is the live file (`os.path.samefile`); on
+SIGTERM or SIGHUP the turn in flight still writes its `runs` row (`aloud-turn`, cost NULL, `killed: ended`) and "the session
+was closed" is printed only after the stop committed (a stop that fails prints "could not be stopped" and exits non-zero).
 
 ```bash
 mkdir -p ~/assist-check && chmod 700 ~/assist-check
@@ -1489,6 +1692,21 @@ session $0.0910 in all.
 
 Exit codes: 0 done; 1 the ceiling reached or a `--task` that cannot be focused; 2 a refusal before the session (no database,
 an older file, the switch off, a live session, a bad ceiling); 130 Ctrl-C; 128 + the signal for SIGTERM and SIGHUP.
+
+### Talk: Assist mode on the page (the assistant, stage 2B; still part of §23)
+
+Nothing to install beyond Review aloud's speech environment above: Talk uses its voice, its ear and its listening, and Settings'
+**Talk on every tab (the assistant)** (Review and lifecycle, after "Answer sentences with Claude"; `assistant.enabled`, on when
+absent) shows or hides it. With Review aloud ready and the switch on, **Talk** stands in the header of Today, Timeline, Projects,
+Search and Review (on a phone also in a task page's top row). A tap starts a voice session in Assist mode on that tab: ask "what's
+overdue" or "what's most important", go through the list ("the second one"), change the task in focus ("done", "move it to
+Friday", "pin it"), then "apply" and "yes", by voice or in the bar's typed box; "back to review" goes to Review aloud. The list and
+the last four exchanges stand beside the page (the stack), and Chat lists each spoken session apart, read only. Review aloud on the
+Review tab works as before; with the switch on its session can also answer those asks and switch to Assist mode, and it still
+ends when you leave the Review tab and pauses under a task page (SPEC §9 "Assist mode on the page"). Sentences go to Claude only
+with "Answer sentences with Claude" on, at the costs measured in §18 ("The paid checks"). Unticking the switch removes Talk; a
+session already live runs on until you stop it. Every change is staged; only an Apply (a tap, or "apply" then "yes") writes, and
+History undoes it.
 
 ### Assist mode on the phone (the assistant, stage 2B; still part of §23)
 
@@ -1599,7 +1817,8 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
 - **Three tools by hand**, all free, none imported by a test, all on a copy of the database and never the live one:
   `tools/aloud_words.py --config PATH --out DIR [--quick] [--ear-only] [--set name=value,…]`; `tools/aloud_restart.py --copy-of DB [--port N] [--early] [--real-claude] [--out DIR]`
   (`--real-claude` is the one paid round, at most $0.05; the rest uses a stand-in Claude; `--early` fails unless a speech worker was seen under the server before the kill; its config copy is made 0600);
-  `tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences N] [--dry-sentences] [--check-gate]` (twenty minutes by default). The soak is free as typed: `--sentences` is 0 unless you ask; a paid run is
+  `tools/aloud_soak.py --copy-of DB [--port N] [--minutes N] [--sentences N] [--dry-sentences] [--check-gate] [--heap-snapshots] [--real-audio-out] [--out DIR] [--config PATH] [--app-root DIR] [--python PATH] [--playwright DIR] [--chromium PATH] [--node PATH]`
+  (twenty minutes by default; `--app-root` is the tree whose page and server are soaked, so a `git archive` of a build is soaked by naming it; `--config` defaults to `FACTOTUM_CONFIG`, else the tool's own checkout's `config/factotum.yaml`; `--heap-snapshots` diffs V8 heap snapshots at the start and after Stop; `--real-audio-out` plays to the machine's device instead of Chromium's fake output). The soak is free as typed: `--sentences` is 0 unless you ask; a paid run is
   asked for with `--sentences N` (1 to 5, under the tool's $0.30 ceiling), and a dollar gate reads the copy's runs before every answer that could reach Claude and refuses one that could pass the ceiling
   (a Claude row with no cost counts $0.25); `--dry-sentences --check-gate` shows the gate refusing at no cost. Any finding fails the run, and so do too few turns answered by matched words; the heap after
   Stop is compared with a sample taken at a quarter of the run (V8's own warm-up in the first minutes is not a leak). `--out` may not be inside the repository: its files hold task names. The browser
