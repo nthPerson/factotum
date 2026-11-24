@@ -319,11 +319,82 @@ def test_a_notes_words_are_kept_whatever_its_tokens(projects):
 
 
 @pytest.mark.parametrize("said,want", [("note: call the venue", "call the venue"), ("Note that: call the venue.", "call the venue."),
-                                       ("note : call the venue", "call the venue"), ("note:  Room 4B, then", "Room 4B, then")])
+                                       ("note : call the venue", "call the venue"), ("note:  Room 4B, then", "Room 4B, then"),
+                                       ("note that : the room moved", "the room moved"), ("Actually, note: x", "x"),
+                                       ("Um, note that: the room moved", "the room moved"),
+                                       ("note: Dr. O: he's in at 3:30", "Dr. O: he's in at 3:30"),
+                                       ("note: 10:00: start", "10:00: start")])
 def test_a_typed_colon_after_the_lead_is_a_note(projects, said, want):
+    """Only the note's lead may end in a typed colon: "note:", "note that:", "note :", "note that :"; a colon later in the
+    note is the owner's and stays, in `rest` as `normalise` writes it and in `said` as typed."""
     r = mi(said, assist(projects))
     assert (r.what, r.rest, r.said) == ("note", M.normalise(want), want), (said, r)
-    assert mi("note:", assist(projects)) is None and mi("we meet at 3:30", assist(projects)) is None
+
+
+def test_a_colon_is_read_only_after_the_notes_lead(projects):
+    """At 72663da every one of these answered None (checked in a `git archive 72663da` copy), and so they do now: a
+    typed stray colon never turns a line into a close, an Apply, a Later or a reference; and a note with a colon is still
+    a change on the focus, never in Review mode (Ruling 13)."""
+    st = assist(projects)
+    for w in ("done:", "drop: it", "drop it:", "apply:", "again:", "later: friday", "pin: that", "what's due: today",
+              "keep: it", "undo:", "the second: one", "for: the DiCE Lab"):
+        assert mi(w, st) is None, w
+    rv = review(task_opts(), assist_ok=True, projects=projects)
+    for w in ("actually drop: it", "actually cancel:", "actually keep: it", "actually done:", "drop: it", "keep: it",
+              "note: call the venue", "note that: the room moved"):
+        assert mi(w, rv) is None and m(w, task_opts()) is None, w
+    for w in ("note:", "note: that", "Note:call the venue", "note:: x", "note that:", "note that :", "note :"):
+        assert mi(w, st) is None, w
+    assert mi("note call Dr. O: he's in at 3:30", st).said == "call Dr. O: he's in at 3:30"
+    assert mi("note: call the venue", assist(projects, focus=None)) is None           # a note needs the focus, colon or not
+
+
+def _with_colons(words: str) -> list[str]:
+    ws = words.split(" ")
+    out = [" ".join([ws[0] + ":"] + ws[1:]), " ".join(ws[:-1] + [ws[-1] + ":"])]
+    return list(dict.fromkeys(out))
+
+
+def test_a_colon_on_any_table_word_takes_nothing_new(projects):
+    """Every key of every stage-2 table and of Review's tables, with a colon on its first word and on its last: in Review
+    mode with assist_ok the answer is Review's own (`match`) or None, never a stage-2 Ask; in Assist mode None, unless the
+    text is a note (a note row, or a note with a colon after its lead). One exception, as at 72663da: a day or a window
+    slot ending in a colon ("what's due next week:", "later friday:") is read by the date readers, which take a trailing
+    colon off themselves (`dates.resolve_spoken`); `test_the_colon_answers_are_those_of_72663da` pins those."""
+    keys = []
+    for table in (M.SESSION_ASKS, M.MODE_ASKS):
+        for ws in table.values():
+            keys += sorted(ws)
+    keys += [_fill(p) for p in list(M.REFERENCES) + list(M.CHANGES) + list(M.VIEW_ASKS)] + list(M.CHOICE_ANSWERS)
+    keys += _todays_words()
+    rv = review(task_opts(), assist_ok=True, projects=projects)
+    states = [assist(projects, lst=dict(LIST3, view="due", takes_window=True))] + [assist(projects, question=q) for q in ("choice", "day", "decide")]
+    for k in keys:
+        for w in _with_colons(M.normalise(k) or k):
+            got = mi(w, rv)
+            if not (isinstance(got, M.Ask) and w.endswith(":") and got.window):
+                assert got == m(w, task_opts()) and not isinstance(got, M.Ask), w
+            for st in states:
+                got = mi(w, st)
+                if got is not None and w.endswith(":") and (got.day or got.window):
+                    continue                              # the date readers take "friday:" themselves, as at 72663da (below)
+                assert got is None or (got.kind == "change" and got.what == "note"), (w, got)
+
+
+def test_the_colon_answers_are_those_of_72663da(projects):
+    """What 72663da answered for a date slot ending in a colon (checked in a `git archive 72663da` copy): the date readers
+    take the colon off, so these were and are taken."""
+    st = assist(projects, lst=dict(LIST3, view="due", takes_window=True))
+    assert mi("what about next week:", st).window == "next week:"
+    assert mi("whats due next week:", st).window == "next week:"
+    assert mi("later friday:", st).day == "friday:"
+    assert mi("whats due next week:", review(task_opts(), assist_ok=True, projects=projects)).window == "next week:"
+
+
+def test_the_said_guards():
+    """Two guards no real text reaches: a lead of no word, and a lead that would end inside a raw token."""
+    assert M._said_after("note x", "x", "x") is None
+    assert M._said_after("21st x", "twenty first x", "first x") is None
 
 
 def test_a_long_note_is_kept_whole(projects):

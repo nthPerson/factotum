@@ -752,23 +752,24 @@ def _spaced(text):
     return _WS.sub(" ", text) if isinstance(text, str) else text
 
 
-_COLON_END = re.compile(r":(?= |$)")
+# A note typed with a colon after its lead ("note: call the venue", "note that : …"): the only place a colon is read as
+# part of a lead. Every other row reads the utterance as `normalise` writes it, colons and all.
+_NOTE_COLON = re.compile(r"^(note(?: that)?)(?::| :) (?P<rest>.+)$")
+_NOTE_COLON_ALONE = re.compile(r"^note(?: that)?(?::| :)$")             # the lead and its colon, nothing after: no note
 
 
 def _stage2(text) -> str:
-    """The utterance as the stage-2 rows read it: `normalise` on the text with every whitespace a space (`_spaced`), and a
-    colon that ends a word taken off ("note: call the venue" is "note call the venue"; "3:30" keeps its colon)."""
-    t = _COLON_END.sub("", normalise(_spaced(text)))
-    return re.sub(r" +", " ", t).strip()
+    """The utterance as the stage-2 rows read it: `normalise` on the text with every whitespace a space (`_spaced`)."""
+    return normalise(_spaced(text))
 
 
 def _token_words(tok: str) -> list[str]:
-    """One raw token as `normalise` and `_stage2` write it (their character-level steps): no word ("&", "...", an emoji),
-    one, or several ("21st" is "twenty first")."""
+    """One raw token as `normalise` writes it (its character-level steps): no word ("&", "...", an emoji), one, or several
+    ("21st" is "twenty first")."""
     t = tok.lower().replace("a.m.", "am").replace("p.m.", "pm")
     t = re.sub("[‘’‛ʼ]", "'", t)
     t = re.sub(r"\b([1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)\b", lambda m: dates.ordinal_words(int(m.group(1))), t)
-    return [w for w in _COLON_END.sub("", _clean(t)).split(" ") if w]
+    return [w for w in _clean(t).split(" ") if w]
 
 
 def _said_after(text: str, t: str, rest: str) -> str | None:
@@ -795,7 +796,7 @@ def _said_after(text: str, t: str, rest: str) -> str | None:
             nxt = parts[i + k - 1][0] + 1
             if nxt >= len(raw):
                 return None
-            out = re.sub(r"^:+\s*", "", text[raw[nxt].start():].strip())      # "note : call …": a typed colon alone
+            out = text[raw[nxt].start():].strip()
             return out or None
     return None
 
@@ -854,6 +855,13 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
         t = bare
     if not t:
         return None
+    if _NOTE_COLON_ALONE.match(t):
+        return None
+    c = _NOTE_COLON.match(t)
+    if c is not None:                                     # a note typed with a colon after its lead, and nothing else
+        r = _change_ask(f"{c.group(1)} {c.group('rest')}", st, today, now)
+        if isinstance(r, Ask) and r.what == "note" and r.rest:
+            return dataclasses.replace(r, words=t, said=_said_after(text, t, r.rest))
     r = _assist(t, st, today, now, review=False)
     if isinstance(r, Ask) and r.kind == "change" and r.what == "note" and r.rest:
         r = dataclasses.replace(r, said=_said_after(text, r.words, r.rest))
