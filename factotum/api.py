@@ -1866,8 +1866,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 _note_said(session_id, lst.get("token"), keys=lst.get("keys_said") or ())
                 return [dict(x, row=n, list=lst) for x in clips]
             cur = extra["focus"]
-            if cur and cur.get("how") == "added" and to.turn.get("what") == "added":
-                # stage 3: a task added by voice is the focus, and its read-back ("Added. …") is its line as said here
+            made = c.execute("SELECT 1 FROM tasks WHERE id = ? AND source_key = ?", (cur["task_id"], f"add:voice-{session_id}-{to.turn.get('seq')}")).fetchone() \
+                if cur and cur.get("how") == "added" and to.turn.get("what") == "added" else None
+            if made is not None:
+                # stage 3: the task THIS turn added by voice is the focus, and its read-back ("Added. …") is its line as said here
                 _note_said(session_id, cur["token"], keys=[cur["key"]], focus=True)
                 return [dict(x, focus=cur["token"]) for x in clips]
             line = _focus_line(c, ecfg, today, cur)
@@ -2284,6 +2286,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     # stale; not_waiting for a card decided already; gone, 404, for none); the heard report is not a press and comes only
     # from the page that holds the session (409 as /api/assistant/heard). No tool on any surface reaches these.
     CARD_FROM_OTHERS = ["title", "body"]
+    CARD_CHANGED = "That task was changed since it was added, so it was not taken back. Undo it in its History."
 
     def _card_public(card: dict | None, just: int | None = None) -> dict | None:
         """What of a card leaves the server: {id, kind, state, title, body, made_at, rev, said, just_said}."""
@@ -2392,13 +2395,22 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def card_undo(card_id: int, body: CardRevBody):
         """Take back a card's decision by a tap (`cards.undo_decision`, compare-and-set on `rev`): a discarded card waits again,
         an accepted card's batch is undone (its task dropped) and the card waits again. A press, counted FIRST (the undo
-        commits inside). {status: undone | kept, card, undone_batch}; 409 {why: stale | nothing_to_undo}; 404 {why: gone}."""
+        commits inside). {status: undone | kept, card, undone_batch}; 409 {why: stale | nothing_to_undo | changed}; 404 {why:
+        gone}. `changed`: the accepted card's task was changed since the accept (`assist.card_changed`, the voice's own check),
+        so nothing is dropped; History undoes it on the screen."""
         _press_first()
         with commit_lock:
             try:
+                begin_write(conn)
+                if aloud_assist.card_changed(conn, cards.get(conn, card_id)):
+                    conn.rollback()
+                    return JSONResponse({"detail": CARD_CHANGED, "why": "changed"}, status_code=409)
                 res = cards.undo_decision(conn, card_id, rev=body.rev)
             except (cards.Stale, cards.NoCard) as e:
                 return _card_refused(e)
+            except Exception:
+                conn.rollback()
+                raise
         u = res.get("undo") or {}
         return {"status": res["status"], "card": _card_public(res["card"]),
                 "undone_batch": u.get("batch_id") if u.get("undone") else None, "from_others": CARD_FROM_OTHERS}

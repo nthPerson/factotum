@@ -207,3 +207,24 @@ def test_nothing_reaches_a_card_but_the_owner():
     assert callers == {"api.py", "aloud/assist.py"}, callers
     src = inspect.getsource(M.add_task) + inspect.getsource(__import__("factotum.aloud.assist", fromlist=["x"]).model_add)
     assert not re.search(r"cards\.(accept|discard|undo_decision)", src)
+
+
+def test_the_undo_route_keeps_a_task_changed_since_the_accept(app_client):
+    """Follow-up item 2: the card's undo route asks the voice's own check (`assist.card_changed`): an accepted card whose task
+    was renamed since is not taken back (409 changed, nothing dropped); once the rename is undone in History, it is."""
+    s, client, ptok = app_client
+    cid = make_card(s)
+    acc = client.post(f"/api/cards/{cid}/accept", json={"rev": 1}).json()
+    c = connect(s.db)
+    bid = batches.apply(c, [{"op": "set", "task_id": acc["task_id"], "fields": {"name": "Draft the big budget table"}}], "ui", D)["batch_id"]
+    c.close()
+    r = client.post(f"/api/cards/{cid}/undo", json={"rev": acc["card"]["rev"]})
+    assert r.status_code == 409 and r.json()["why"] == "changed" and r.json()["detail"]
+    assert card(s, cid)["state"] == "accepted"
+    assert s.read(lambda x: x.execute("SELECT status FROM tasks WHERE id = ?", (acc["task_id"],)).fetchone()[0]) == "open"
+    assert not client.app.state.conn.in_transaction
+    c = connect(s.db)
+    batches.undo(c, bid)
+    c.close()
+    r = client.post(f"/api/cards/{cid}/undo", json={"rev": acc["card"]["rev"]})
+    assert r.status_code == 200 and r.json()["status"] == "undone" and card(s, cid)["state"] == "waiting"

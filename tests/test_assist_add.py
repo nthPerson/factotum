@@ -14,6 +14,7 @@ import pytest
 from aloud_fakes import FakeClaude, FakeClips  # noqa: F401
 from test_aloud_assistant import done, texts  # noqa: F401
 from test_assist_assistant import adb, aw_of  # noqa: F401 — fixtures by name
+from test_assist_step import app_client  # noqa: F401 — the fixture by name
 from test_assist_turn import D, NOW, Sess, _days, db, s, world  # noqa: F401 — fixtures by name
 from test_catalogue import EXPECT, projects  # noqa: F401
 from test_mcp_assist import call, claude, ctx_of, end_claude
@@ -411,3 +412,57 @@ def test_undo_takes_back_only_the_sessions_newest_act(s, db, cfg, tmp_path):
     assert s.say("discard").reply == [A.SAID["discarded"]]
     assert s.say("undo").reply == [A.SAID["card_back"]] and card(s, cid)["state"] == "waiting"
     assert s.say("undo").reply == [A.SAID["nothing_to_undo"]]
+
+
+# --- the follow-up of the combined review of Tasks 3 and 4 --------------------------------------------------------------
+
+def test_a_voice_adds_focus_is_not_heard_so_a_change_asks_first(s, db, cfg):
+    """R3: a voice add's focus counts as heard only through the page's report, so a spoken change on it asks first and
+    stages nothing."""
+    s.say("add a task to call the glazier", by="voice")
+    t = made_by_turn(s, s.seq)
+    cur = s.cur()
+    assert cur["task_id"] == t["id"] and cur["how"] == "added" and not cur["heard"]
+    out = s.say("pin it", by="voice")
+    assert out.question is not None and s.entries() == []
+
+
+def test_undo_after_an_undone_rename_takes_the_add_back(s, db, cfg):
+    """R4: a change made since and undone in History is no change since (`changed_since` leaves undone batches out)."""
+    s.say("add a task to call the mason")
+    t = made_by_turn(s, s.seq)
+    c = s.c()
+    bid = batches.apply(c, [{"op": "set", "task_id": t["id"], "fields": {"name": "Call the stonemason"}}], "ui", D)["batch_id"]
+    batches.undo(c, bid)
+    c.close()
+    assert s.say("undo").reply == [A.SAID["add_undone"].format(name="call the mason")]
+    assert s.read(lambda x: x.execute("SELECT status FROM tasks WHERE id = ?", (t["id"],)).fetchone()[0]) == "dropped"
+
+
+def test_an_added_read_back_is_tagged_only_for_the_task_this_turn_added(app_client, monkeypatch):
+    """Item 3: a second add whose focus stayed on the first added task (a press came between) is not tagged with the first
+    task's focus token."""
+    from test_assist_api import _say
+    s, client, ptok = app_client
+    s.seq = 0
+
+    def front():
+        cur = s.cur()
+        return cur["token"] if cur else "none"
+    s.seq += 1
+    r = _say(client, s.sid, s.seq, front(), text="add a task to call the glazier")
+    assert r.status_code == 200, r.text
+    first = made_by_turn(s, s.seq)
+    assert s.cur()["task_id"] == first["id"] and r.json()["reply"] and all(x.get("focus") == s.cur()["token"] for x in r.json()["reply"])
+    real = A.by_hand.add
+
+    def add_then_tap(*a, **kw):
+        res = real(*a, **kw)
+        press(s)
+        return res
+    monkeypatch.setattr(A.by_hand, "add", add_then_tap)
+    s.seq += 1
+    r = _say(client, s.sid, s.seq, front(), text="add a task to call the roofer")
+    second = made_by_turn(s, s.seq)
+    assert second is not None and s.cur()["task_id"] == first["id"]          # the press left the focus on the first
+    assert r.json()["reply"] and not any("focus" in x for x in r.json()["reply"])

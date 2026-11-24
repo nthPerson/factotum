@@ -205,7 +205,8 @@ def test_the_same_ref_twice_is_refused_before_any_question(db, cfg, tmp_path):
     {"view": "overdue", "words": {"ids": [1]}}, {"view": "overdue", "words": {"tasks": "t:1"}}, {"view": "search", "words": {"q": ["plumber"]}},
     {"view": "search", "words": {"q": {"x": "plumber"}}}, {"view": "search", "words": {"q": "x" * 81}}, {"view": "fits", "words": {"minutes": 0}},
     {"view": "fits", "words": {"minutes": 481}}, {"view": "fits", "words": {"minutes": "ten"}}, {"view": "fits", "words": {"minutes": True}},
-    {"view": "review"}, {"view": "nonsense"},       # "quick" is a view since stage 3 (Task 3: test_assist_step.py) {"view": 3}, {"words": {}}, {"view": "overdue", "words": "overdue"},
+    # "quick" is a view since stage 3 (Task 3: test_assist_step.py), so it is not among these
+    {"view": "review"}, {"view": "nonsense"}, {"view": 3}, {"words": {}}, {"view": "overdue", "words": "overdue"},
 ])
 def test_a_view_call_with_ids_changes_nothing(db, cfg, tmp_path, args):
     s = Sess(db, cfg)

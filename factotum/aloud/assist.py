@@ -843,12 +843,21 @@ def _undo(T: _T) -> None:
     out.reply = [SAID["undone"].format(name=la.get("name") or spoken.T["this_task"], what=la.get("what") or review_mcp.SAID["s_other"])]
 
 
-def _changed_since(conn, task_id, batch_id) -> bool:
+def changed_since(conn, task_id, batch_id) -> bool:
     """A batch not undone, after `batch_id`, wrote a field of the task: the owner (or anything) changed it since it was made.
     The undo of a create drops the task whatever its fields hold (`batches.undo`), so "undo" asks this first and leaves a
     task changed since (Planner's call 20: it says so, and the screen's History undoes it)."""
     return conn.execute("SELECT 1 FROM changes c JOIN batches b ON b.id = c.batch_id WHERE c.task_id = ? AND c.batch_id > ? "
                         "AND b.undone_at IS NULL LIMIT 1", (task_id, batch_id)).fetchone() is not None
+
+
+def card_changed(conn, card: dict | None) -> bool:
+    """An accepted card whose task (`source_key` card:<id>) was changed since the accept (`changed_since`): its undo would drop
+    a task the owner edited, so neither the voice nor the card's undo route takes it back (History does, on the screen)."""
+    if not card or card.get("state") != "accepted" or type(card.get("batch_id")) is not int:
+        return False
+    r = conn.execute("SELECT id FROM tasks WHERE source_key = ?", (f"card:{card['id']}",)).fetchone()
+    return r is not None and changed_since(conn, r[0], card["batch_id"])
 
 
 def _undo_act(T: _T, kind: str) -> None:
@@ -875,7 +884,7 @@ def _undo_act(T: _T, kind: str) -> None:
             if b is None or b[0]:
                 out.reply = [SAID["nothing_to_undo"]]      # undone already, on the screen
                 return
-            if _changed_since(w, la.get("task_id"), la["batch_id"]):
+            if changed_since(w, la.get("task_id"), la["batch_id"]):
                 out.reply = [SAID["undo_changed"]]
                 return
             res = batches.undo(w, la["batch_id"])          # commits the record's clearing with it
@@ -887,8 +896,7 @@ def _undo_act(T: _T, kind: str) -> None:
         if c is None:
             out.reply = [SAID["nothing_to_undo"]]
             return
-        if la.get("decision") == "accept" and c["state"] == "accepted" and type(c.get("batch_id")) is int \
-                and _changed_since(w, la.get("task_id"), c["batch_id"]):
+        if card_changed(w, c):
             out.reply = [SAID["undo_changed"]]
             return
         try:
