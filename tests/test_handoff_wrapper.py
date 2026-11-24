@@ -1087,10 +1087,183 @@ def test_alive_tells_a_reused_pid_by_its_start_time(w):
     (d / "job.json").write_text(json.dumps({"hid": "77"}))
     other = subprocess.Popen(["/bin/sleep", "30"])
     try:
-        (d / "sup.json").write_text(json.dumps({"pid": other.pid, "ticks": 1}))   # a live pid, another process's start time
+        (d / "sup.json").write_text(json.dumps({"pid": other.pid, "ticks": 1, "boot": boot()}))   # a live pid, another start time
         s = w.status(77)
         assert s["state"] == "ended" and s["ended_by"] == "gone" and s["supervisor"] == "gone"
     finally:
         other.kill()
         other.wait()
         (d / "sup.json").unlink()
+
+
+# --- fix round 2 (the re-check): identity, not just a number ------------------------------------------------------------
+
+def boot() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def ticks(pid: int) -> int:
+    data = Path(f"/proc/{pid}/stat").read_bytes()
+    return int(data[data.rindex(b")") + 2:].split()[19])
+
+
+def unrelated_group():
+    """A live process group of the owner's that has nothing to do with any run: the test's own, a leader and a member."""
+    p = subprocess.Popen(["/bin/sh", "-c", "/bin/sleep 60 & exec /bin/sleep 60"], start_new_session=True)
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not member_of(p.pid):
+        time.sleep(0.02)
+    return p
+
+
+def member_of(pgid: int) -> bool:
+    """Whether a process other than the leader is in that group."""
+    for n in os.listdir("/proc"):
+        if n.isdigit() and int(n) != pgid:
+            try:
+                data = Path(f"/proc/{n}/stat").read_bytes()
+            except OSError:
+                continue
+            if int(data[data.rindex(b")") + 2:].split()[2]) == pgid:
+                return True
+    return False
+
+
+def end_group(p) -> None:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    p.wait()
+
+
+def test_a_reused_pid_is_not_the_run_and_is_never_killed(w):
+    r, _ = w.start(7, script={"sleep": 0.1})
+    assert r.returncode == 0
+    w.ended(7)
+    other = unrelated_group()
+    try:
+        d = w.state / "7"
+        run = json.loads((d / "run.json").read_text())
+        run["pid"] = other.pid                                  # the recorded pid now names someone else's group
+        (d / "run.json").write_text(json.dumps(run))
+        s = w.status(7)
+        assert s["state"] == "ended" and s["alive"] is False
+        w.config(max_running=1)
+        r, _ = w.start(8, script={"sleep": 0.1})
+        assert r.returncode == 0, r.stderr                      # its slot is free
+        w.ended(8)
+        assert w.ok("stop", "7") == {"state": "ended"}
+        (d / "exit.json").unlink()                              # and with no exit.json: a crash, the supervisor gone
+        sup = json.loads((d / "sup.json").read_text())
+        sup["pid"] = other.pid
+        (d / "sup.json").write_text(json.dumps(sup))
+        assert w.status(7)["state"] == "ended"
+        assert w.ok("stop", "7") == {"state": "ended"}
+        time.sleep(0.2)
+        assert other.poll() is None and member_of(other.pid)    # leader and member alive: nothing signalled that group
+    finally:
+        end_group(other)
+
+
+def test_a_run_recorded_in_another_boot_has_ended(w):
+    r, _ = w.start(7, script={"sleep": 0.1})
+    assert r.returncode == 0
+    w.ended(7)
+    other = unrelated_group()
+    try:
+        d = w.state / "7"
+        (d / "exit.json").unlink()
+        for name in ("run.json", "sup.json"):
+            rec = json.loads((d / name).read_text())
+            rec.update(pid=other.pid, ticks=ticks(other.pid), boot="00000000-0000-4000-8000-000000000000")
+            (d / name).write_text(json.dumps(rec))
+        s = w.status(7)
+        assert s["state"] == "ended" and s["ended_by"] == "reboot" and s["alive"] is False
+        assert w.ok("stop", "7") == {"state": "ended"}
+        assert other.poll() is None
+    finally:
+        end_group(other)
+
+
+def test_a_run_whose_identity_cannot_be_known_holds_its_slot_and_is_never_killed(w):
+    r, _ = w.start(7, script={"sleep": 0.1})
+    assert r.returncode == 0
+    w.ended(7)
+    other = unrelated_group()
+    try:
+        d = w.state / "7"
+        (d / "exit.json").unlink()
+        (d / "run.json").write_text(json.dumps({"pid": other.pid, "ticks": ticks(other.pid)}))   # written with no boot id
+        s = w.status(7)
+        assert s["state"] == "unknown" and s["why"] == "identity" and s["alive"] is None
+        w.config(max_running=1)
+        r, _ = w.start(8)
+        assert refused(r) == "busy"                             # fail closed for starting more
+        assert w.ok("stop", "7") == {"stopping": False, "why": "identity"}
+        time.sleep(0.2)
+        assert other.poll() is None
+    finally:
+        end_group(other)
+
+
+def test_a_live_run_of_this_boot_is_running_and_stopped(w):
+    r, sid = w.start(7, script={"sleep": 30})
+    assert r.returncode == 0
+    run = w.run_of(sid)
+    rec = json.loads((w.state / "7" / "run.json").read_text())
+    assert rec["boot"] == boot() and rec["ticks"] == ticks(rec["pid"]) and rec["unit"] is None
+    sup = json.loads((w.state / "7" / "sup.json").read_text())
+    assert sup["boot"] == boot() and sup["ticks"] == ticks(sup["pid"])
+    s = w.status(7)
+    assert s["state"] == "running" and s["alive"] is True
+    os.kill(sup["pid"], signal.SIGKILL)                         # the supervisor gone: the orphan path, identity holds
+    assert gone(sup["pid"])
+    assert w.ok("stop", "7") == {"stopping": True, "supervisor": "gone"}
+    assert gone(run["pid"])
+    assert w.ended(7)["ended_by"] == "gone"
+
+
+def test_a_process_name_with_parentheses_and_spaces_is_read_right(w):
+    """The session's leader is a shell script named so that its /proc stat line holds ") (" and spaces: fields are read
+    after the LAST ")", so its start time matches and the run is seen as running."""
+    odd = w.bin / "cl) (x y"
+    odd.write_text(f'#!/bin/sh\n{PY} -I {FAKE} --fake-scripts {w.scripts} "$@"\n')
+    odd.chmod(0o755)
+    w.config(claude=str(odd))
+    r, sid = w.start(7, script={"sleep": 4})
+    assert r.returncode == 0, r.stderr
+    w.run_of(sid)
+    rec = json.loads((w.state / "7" / "run.json").read_text())
+    assert ") (" in Path(f"/proc/{rec['pid']}/stat").read_text()
+    s = w.status(7)
+    assert s["state"] == "running" and s["alive"] is True
+    w.ended(7)
+
+
+def test_under_systemd_an_orphan_is_stopped_through_its_unit(w):
+    sysbin = w.tmp / "sysbin"
+    sysbin.mkdir()
+    sysbin.chmod(0o755)
+    record = w.tmp / "systemctl.args"
+    run_fake = sysbin / "systemd-run"
+    run_fake.write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\n'
+                        '/usr/bin/setsid "$@" </dev/null >/dev/null 2>&1 &\nexit 0\n')
+    ctl_fake = sysbin / "systemctl"
+    ctl_fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\nexit 0\n')
+    for f in (run_fake, ctl_fake):
+        f.chmod(0o755)
+    w.config(detach="systemd", systemd_run=str(run_fake), systemctl=str(ctl_fake), test_route=False)
+    r, sid = w.start(7, script={"sleep": 30})
+    assert r.returncode == 0, r.stderr
+    run = w.run_of(sid)
+    assert json.loads((w.state / "7" / "run.json").read_text())["unit"] == "factotum-handoff-h7"
+    sup = json.loads((w.state / "7" / "sup.json").read_text())["pid"]
+    os.kill(sup, signal.SIGKILL)
+    assert gone(sup)
+    assert w.ok("stop", "7") == {"stopping": True, "supervisor": "gone", "by": "unit"}
+    assert record.read_text().splitlines() == ["--user", "stop", "factotum-handoff-h7"]
+    time.sleep(0.3)
+    assert not gone(run["pid"], timeout=0.2)                    # the wrapper signalled no pid: the unit's stop is systemd's
+    w.config(detach="systemd", systemd_run=str(run_fake), systemctl=str(w.tmp / "no-systemctl"))
+    assert refused(w.run("describe")) == "config"

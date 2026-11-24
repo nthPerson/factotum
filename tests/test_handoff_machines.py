@@ -205,7 +205,7 @@ def test_clean_status_bounds_everything():
                       "modelUsage": {"m;x": {"costUSD": 1}, "claude-x": {"costUSD": float("inf"), "outputTokens": 3.5}},
                       "num_turns": True, "permission_denials": [1], "text": text, "more": 1}}
     s = H.clean_status(raw)
-    assert set(s) == {"state", "last_event_at", "alive", "exit_code", "ended_by", "session_id", "result",
+    assert set(s) == {"state", "why", "last_event_at", "alive", "exit_code", "ended_by", "session_id", "result",
                       "remote_main_moved", "default_moved", "default_heads", "supervisor", "worktree", "branch"}
     assert s["default_moved"] is None and s["default_heads"] == {"before": None, "after": None} and s["supervisor"] is None
     assert s["state"] == "unknown" and s["last_event_at"] is None and s["alive"] is False and s["exit_code"] is None
@@ -226,6 +226,9 @@ def test_clean_status_bounds_everything():
     assert (good["state"], good["ended_by"], good["session_id"], good["exit_code"], good["alive"], good["branch"],
             good["remote_main_moved"], good["result"]) == ("ended", "time_limit", UUID, 0, True, "worktree-factotum-h7", True, None)
     assert H.clean_status("junk")["state"] == "unknown"
+    assert H.clean_status({"state": "unknown", "why": "identity"})["why"] == "identity"
+    assert H.clean_status({"state": "ended", "ended_by": "reboot", "why": "pwned"})["why"] is None
+    assert H.clean_status({"state": "ended", "ended_by": "reboot"})["ended_by"] == "reboot"
     head = "a" * 40
     kept = H.clean_status({"default_moved": True, "default_heads": {"before": head, "after": "", "x": 1}, "supervisor": "gone",
                            "result": {"text_cut": True}})

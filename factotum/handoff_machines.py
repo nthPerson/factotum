@@ -67,7 +67,8 @@ LOGIN_SOON = timedelta(days=1)
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "USER")
 ENV_LOCAL = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 STATES = ("running", "ended", "unknown")
-ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started")
+ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started", "reboot")
+WHYS = ("identity",)                                # a state "unknown" for a run the wrapper knows: identity not established
 SUPERVISOR = ("alive", "ended", "starting", "gone")
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 MODEL_USAGE_KEYS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "costUSD")
@@ -417,6 +418,7 @@ def clean_status(raw) -> dict:
     r = raw if isinstance(raw, dict) else {}
     heads = r.get("default_heads") if isinstance(r.get("default_heads"), dict) else {}
     out = {"state": r.get("state") if r.get("state") in STATES else "unknown",
+           "why": r.get("why") if r.get("why") in WHYS else None,
            "last_event_at": r["last_event_at"] if isinstance(r.get("last_event_at"), str)
            and re.fullmatch(_ISO, r["last_event_at"]) else None,
            "alive": r.get("alive") is True,

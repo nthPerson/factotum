@@ -42,7 +42,11 @@ What bounds a run. Under `detach: systemd` (the only route on a real machine) ea
 unit's cgroup ends everything in it whatever becomes of the supervisor. `detach: setsid` is the test suite's route
 only: it is taken when the file says `test_route: true` AND FACTOTUM_HANDOFF_TEST_ROUTE=1 is set, which neither
 Factotum's environment nor an SSH caller carries. A session counts as running while its recorded process or anything in
-its process group lives, whatever its files say.
+its process group lives, whatever its files say, and only while it is still THAT process: the boot it was recorded in
+(the kernel's boot id) and its start time in clock ticks must match (`identity`, `session_identity`), so a pid reused after
+a reboot or a wrap is never taken for the run, never holds a slot and is never signalled; a run whose identity cannot be
+read is "unknown": it holds its slot, and Stop kills nothing for it. Stop goes through the supervisor's ladder while the
+supervisor lives, and with the supervisor gone through `systemctl --user stop <its unit>` (no pid signalled at all).
 
 What it cannot do. In the `act` mode a session can run any command as the owner's user. The deny rules it passes
 against a push are a first line only (a push written another way, a script or an alias steps round them); the one hard
@@ -122,10 +126,13 @@ POLL_S = 0.2
 KILL_WAIT_S = 5
 ENV_KEEP = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "XDG_RUNTIME_DIR",
             "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
-ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started")
+ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started", "reboot")
+UNIT_RE = r"factotum-handoff-h[1-9][0-9]{0,8}"
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
 DEFAULTS = {"state_dir": STATE_DEFAULT, "max_running": 2, "detach": "systemd", "max_hours": 4, "hour_s": 3600,
-            "grace_s": [60, 30], "env": {}, "git": "/usr/bin/git", "systemd_run": "/usr/bin/systemd-run", "test_route": False}
-TOP_KEYS = ("claude", "git", "systemd_run", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env",
+            "grace_s": [60, 30], "env": {}, "git": "/usr/bin/git", "systemd_run": "/usr/bin/systemd-run",
+            "systemctl": "/usr/bin/systemctl", "test_route": False}
+TOP_KEYS = ("claude", "git", "systemd_run", "systemctl", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env",
             "test_route", "folders")
 FOLDER_KEYS = ("path", "remote", "remote_url", "default_branch", "where", "most", "max_budget_usd", "uncapped", "max_hours", "allow",
                "model")
@@ -295,6 +302,7 @@ def load_config(home: str) -> dict:
     cfg["claude"] = _text(c.get("claude"), 4096)
     cfg["git"] = _text(c["git"], 4096)
     cfg["systemd_run"] = _text(c["systemd_run"], 4096)
+    cfg["systemctl"] = _text(c["systemctl"], 4096)
     if not _trusted_program(cfg["claude"]) or not _trusted_program(cfg["git"]):
         refuse("config")
     if type(c["test_route"]) is not bool:
@@ -312,7 +320,7 @@ def load_config(home: str) -> dict:
     if c["detach"] not in ("systemd", "setsid"):
         refuse("config")
     cfg["detach"] = c["detach"]
-    if cfg["detach"] == "systemd" and not _trusted_program(cfg["systemd_run"]):
+    if cfg["detach"] == "systemd" and not (_trusted_program(cfg["systemd_run"]) and _trusted_program(cfg["systemctl"])):
         refuse("config")
     cfg["max_hours"] = _num(c["max_hours"], 0, 99)
     cfg["hour_s"] = _num(c["hour_s"], 0, 86400)
@@ -522,65 +530,125 @@ def write_json(path: str, obj: dict) -> None:
     os.replace(tmp, path)
 
 
-def proc_ticks(pid: int):
-    """The process's start time in clock ticks (Linux /proc), to tell a pid from a reused one; None where unknown."""
+def proc_stat(pid: int):
+    """{state, pgrp, start} of a process from /proc/<pid>/stat, its fields read after the LAST ")" (a name may hold spaces
+    and parentheses); None when there is no such process; "unreadable" when there is one and it cannot be read."""
     try:
         with open(f"/proc/{pid}/stat", "rb") as f:
-            s = f.read(4096)
-        rest = s[s.rindex(b")") + 2:].split()
-        if rest[0] == b"Z":
-            return "zombie"
-        return int(rest[19])
-    except (OSError, ValueError, IndexError):
+            data = f.read(4096)
+    except FileNotFoundError:
         return None
+    except OSError:
+        return "unreadable"
+    try:
+        rest = data[data.rindex(b")") + 2:].split()
+        return {"state": rest[0], "pgrp": int(rest[2]), "start": int(rest[19])}
+    except (ValueError, IndexError):
+        return "unreadable"
+
+
+def proc_ticks(pid: int):
+    st = proc_stat(pid)
+    return st["start"] if isinstance(st, dict) else None
+
+
+def boot_id():
+    """This boot's id, or None where it cannot be read (then no process's identity can be established)."""
+    try:
+        with open(BOOT_ID) as f:
+            b = f.read(64).strip()
+    except OSError:
+        return None
+    return b if re.fullmatch(PATTERNS["uuid"], b) else None
+
+
+def identity(rec) -> str:
+    """Whether the process a record names is still THAT process: "alive" (same boot, same pid, same start time, not a
+    zombie), "dead", "reboot" (recorded in another boot) or "unknown" (no /proc, no boot id, a stat that cannot be read,
+    a record without them). A number alone is never enough: a pid is reused, and after a reboot every pid is."""
+    if not isinstance(rec, dict) or type(rec.get("pid")) is not int or rec["pid"] <= 1:
+        return "dead"
+    boot = boot_id()
+    if boot is None or not os.path.isdir("/proc/self") or type(rec.get("ticks")) is not int:
+        return "unknown"
+    if not isinstance(rec.get("boot"), str):
+        return "unknown"
+    if rec["boot"] != boot:
+        return "reboot"
+    st = proc_stat(rec["pid"])
+    if st == "unreadable":
+        return "unknown"
+    if st is not None and st["state"] != b"Z" and st["start"] == rec["ticks"]:
+        return "alive"
+    return "dead"
 
 
 def alive(rec) -> bool:
-    if not isinstance(rec, dict) or type(rec.get("pid")) is not int or rec["pid"] <= 1:
-        return False
-    pid = rec["pid"]
+    return identity(rec) == "alive"
+
+
+def session_identity(run) -> str:
+    """The session's identity: its leader's (`identity`), else, in the same boot, its process group: the leader was
+    started as the leader of a group of its own, so its members carry its pid as their group id, and the kernel does not
+    give that pid to another process while any of them lives. So the group counts only when no OTHER live process has
+    the pid (one that has it, with another start time, is a reuse: the run's group is gone), and only through members
+    started no earlier than the leader."""
+    i = identity(run)
+    if i != "dead" or not isinstance(run, dict) or type(run.get("pid")) is not int or type(run.get("ticks")) is not int:
+        return i
+    pid, ticks = run["pid"], run["ticks"]
+    own = proc_stat(pid)
+    if isinstance(own, dict) and not (own["state"] == b"Z" and own["start"] == ticks):
+        return "dead"
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return False
-    t = proc_ticks(pid)
-    if t == "zombie":
-        return False
-    if t is not None and rec.get("ticks") is not None and t != rec.get("ticks"):
-        return False
-    return True
+        names = os.listdir("/proc")
+    except OSError:
+        return "unknown"
+    for n in names:
+        if not n.isdigit() or int(n) == pid:
+            continue
+        st = proc_stat(int(n))
+        if isinstance(st, dict) and st["pgrp"] == pid and st["state"] != b"Z" and st["start"] >= ticks:
+            return "alive"
+    return "dead"
+
+
+def session_alive(run) -> bool:
+    return session_identity(run) == "alive"
 
 
 def run_dir(cfg: dict, hid: str) -> str:
     return os.path.join(cfg["state_dir"], hid)
 
 
-def session_alive(run) -> bool:
-    """The session runs while its recorded process lives, or anything is left in its process group (it was started as the
-    leader of a group of its own, so the group's id is its pid)."""
-    if alive(run):
-        return True
-    return isinstance(run, dict) and type(run.get("pid")) is int and run["pid"] > 1 and group_alive(run["pid"])
-
-
 def run_state(d: str):
-    """("running" | "ended" | "unknown", ended_by or None, job) of one hid's folder. A session whose recorded process
-    (or group) is alive is running WHATEVER its files say: an `act` session is the same user and can write its own
-    `exit.json`, and a supervisor that died leaves its files saying nothing true."""
+    """("running" | "ended" | "unknown", ended_by or why, job) of one hid's folder. A session whose recorded leader (or
+    group) is still that session is running WHATEVER its files say: an `act` session is the same user and can write its
+    own `exit.json`, and a supervisor that died leaves its files saying nothing true. A record from another boot is
+    ended ("reboot"). A session whose identity cannot be established is ("unknown", "identity", job): live for
+    `max_running`, and Stop kills nothing for it."""
     job = read_json(os.path.join(d, "job.json"))
     if job is None:
         return "unknown", None, None
-    if session_alive(read_json(os.path.join(d, "run.json"))):
+    s = session_identity(read_json(os.path.join(d, "run.json")))
+    if s == "alive":
         return "running", None, job
+    if s == "unknown":
+        return "unknown", "identity", job
     ex = read_json(os.path.join(d, "exit.json"))
     if ex is not None:
         eb = ex.get("ended_by")
         return "ended", eb if eb in ENDED_BY else "gone", job
+    if s == "reboot":
+        return "ended", "reboot", job
     sup = read_json(os.path.join(d, "sup.json"))
     if sup is not None:
-        return ("running", None, job) if alive(sup) else ("ended", "gone", job)
+        i = identity(sup)
+        if i == "alive":
+            return "running", None, job
+        if i == "unknown":
+            return "unknown", "identity", job
+        return "ended", "reboot" if i == "reboot" else "gone", job
     try:
         age = time.time() - os.stat(os.path.join(d, "job.json")).st_mtime
     except OSError:
@@ -597,7 +665,7 @@ def live_runs(cfg: dict) -> list:
     for n in names[:100000]:
         if re.fullmatch(PATTERNS["hid"], n):
             st, _, job = run_state(os.path.join(cfg["state_dir"], n))
-            if st == "running":
+            if st == "running" or (st == "unknown" and job is not None):    # an identity not known counts: fail closed
                 out.append(job)
     return out
 
@@ -842,6 +910,7 @@ def do_start(cfg, env, a) -> dict:
                    "hours": hours, "deadline_s": hours * cfg["hour_s"], "grace_s": cfg["grace_s"], "root": root, "cwd": cwd,
                    "worktree": wt, "branch": branch, "default_branch": db, "remote_url": f["remote_url"], "uuid": a["uuid"],
                    "argv": command_for(cfg, f, where, may, cap, a["uuid"]), "env": clean_env(cfg, env),
+                   "unit": "factotum-handoff-h" + hid if cfg["detach"] == "systemd" else None,
                    "created_at": now_iso()}
             write_json(os.path.join(d, "job.json"), job)
             launch(cfg, env, hid, d, hours)
@@ -955,7 +1024,7 @@ def do_supervise(cfg, env, a) -> None:
     if (not isinstance(argv, list) or not argv or any(not isinstance(x, str) for x in argv)
             or not isinstance(cwd, str) or not os.path.isabs(cwd)):
         refuse("no_job")
-    write_json(os.path.join(d, "sup.json"), {"pid": os.getpid(), "ticks": proc_ticks(os.getpid())})
+    write_json(os.path.join(d, "sup.json"), {"pid": os.getpid(), "ticks": proc_ticks(os.getpid()), "boot": boot_id()})
     db = job.get("default_branch") or "main"
     url = job.get("remote_url")
     signals, ended_by, rc = [], "not_started", None
@@ -967,7 +1036,9 @@ def do_supervise(cfg, env, a) -> None:
             p = subprocess.Popen(argv, cwd=cwd, stdin=pf, stdout=ev, stderr=er, env=job.get("env") or {},
                                  start_new_session=True, close_fds=True, shell=False)
         ended_by = "done"
-        write_json(os.path.join(d, "run.json"), {"pid": p.pid, "ticks": proc_ticks(p.pid), "started_at": now_iso()})
+        unit = job.get("unit") if isinstance(job.get("unit"), str) and re.fullmatch(UNIT_RE, job["unit"]) else None
+        write_json(os.path.join(d, "run.json"), {"pid": p.pid, "ticks": proc_ticks(p.pid), "boot": boot_id(),
+                                                  "unit": unit, "started_at": now_iso()})
         grace = job.get("grace_s") or [60, 30]
         deadline = time.monotonic() + float(job.get("deadline_s") or 0)
         while p.poll() is None:
@@ -1101,7 +1172,7 @@ def do_status(cfg, env, a) -> dict:
     can forge `exit.json` while it runs: what is alive wins); `supervisor` says "gone" when the run outlived it."""
     d = run_dir(cfg, a["hid"])
     st, ended_by, job = run_state(d)
-    if st == "unknown":
+    if st == "unknown" and job is None:
         return {"state": "unknown"}
     ex = read_json(os.path.join(d, "exit.json")) or {}
     run = read_json(os.path.join(d, "run.json"))
@@ -1129,9 +1200,11 @@ def do_status(cfg, env, a) -> dict:
     ec = ex.get("exit_code")
     sup = read_json(os.path.join(d, "sup.json"))
     supervisor = "alive" if alive(sup) else ("ended" if ex else ("starting" if sup is None and st == "running" else "gone"))
-    return {"state": st, "last_event_at": last, "alive": session_alive(run), "supervisor": supervisor,
+    sess = session_identity(run)
+    return {"state": st, "why": ended_by if st == "unknown" else None, "last_event_at": last,
+            "alive": None if sess == "unknown" else sess == "alive", "supervisor": supervisor,
             "exit_code": ec if type(ec) is int else None,
-            "ended_by": ended_by, "session_id": sid, "result": result,
+            "ended_by": ended_by if st == "ended" else None, "session_id": sid, "result": result,
             "remote_main_moved": ex.get("remote_main_moved") if type(ex.get("remote_main_moved")) is bool else None,
             "default_moved": ex.get("default_moved") if type(ex.get("default_moved")) is bool else None,
             "default_heads": {"before": _head(ex.get("remote_before")), "after": _head(ex.get("remote_after"))},
@@ -1140,18 +1213,29 @@ def do_status(cfg, env, a) -> dict:
 
 
 def do_stop(cfg, env, a) -> dict:
+    """The supervisor's ladder through its `stop` file while the supervisor lives. With the supervisor gone: under systemd,
+    `systemctl --user stop` of the run's unit (the name recorded in run.json, made of validated pieces), never a pid
+    signalled; on the suite's route, SIGKILL to the run's group only while `session_identity` holds. A session whose
+    identity cannot be established gets nothing: {"stopping": false, "why": "identity"}."""
     d = run_dir(cfg, a["hid"])
-    st, _, _ = run_state(d)
+    st, why, job = run_state(d)
+    if st == "unknown" and job is not None:
+        return {"stopping": False, "why": "identity"}
     if st != "running":
         return {"state": st}
-    if not alive(read_json(os.path.join(d, "sup.json"))) and read_json(os.path.join(d, "run.json")) is not None:
-        run = read_json(os.path.join(d, "run.json"))           # nobody is left to run the ladder: kill the group now
-        if type(run.get("pid")) is int and run["pid"] > 1:
-            send(run["pid"], signal.SIGKILL)
-        return {"stopping": True, "supervisor": "gone"}
-    fd = os.open(os.path.join(d, "stop"), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    os.close(fd)
-    return {"stopping": True}
+    run = read_json(os.path.join(d, "run.json"))
+    if alive(read_json(os.path.join(d, "sup.json"))) or run is None:
+        fd = os.open(os.path.join(d, "stop"), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(fd)
+        return {"stopping": True}
+    unit = run.get("unit")
+    if isinstance(unit, str) and re.fullmatch(UNIT_RE, unit) and unit == "factotum-handoff-h" + a["hid"]:
+        rc, _ = run_bounded([cfg["systemctl"], "--user", "stop", unit], env=clean_env(cfg, env), timeout=TOOL_WAIT_S)
+        return {"stopping": True, "supervisor": "gone", "by": "unit"} if rc == 0 else {"stopping": False, "why": "unit"}
+    if session_identity(run) != "alive":                       # nobody's group is killed on a number alone
+        return {"stopping": False, "why": "identity"}
+    send(run["pid"], signal.SIGKILL)                            # nobody is left to run the ladder
+    return {"stopping": True, "supervisor": "gone"}
 
 
 def main(argv: list, env) -> int:
