@@ -2,8 +2,10 @@
 back"): one pure function of its arguments, `needs_ask`. Reading, listing and moving a cursor are never asked; a staged
 change on a heard focus is staged at once and read back ("undo" takes it back); a change on a focus not yet heard is not
 staged: the line is read and the change asked; a close (done, drop, dismiss, merge) is asked first when it was heard
-loosely or quietly, always when the focus came by a name, by the model or by a choice, and always for a compound ("drop the
-second one"). A change this table does not know is refused loudly (ValueError), never staged at once."""
+loosely or quietly, and always when the focus came by a name, by the model or by a choice. A compound "<change> the <nth>
+one" always asks, whatever the change (design §5.5's Change row: "A compound ("drop the second one") moves the focus to the
+second, reads its line and asks the change"; decision 6: "A compound "<change> the <nth> one" always asks"). A change this
+table does not know is refused loudly (ValueError), never staged at once."""
 from __future__ import annotations
 
 from .focus import HOWS
@@ -19,9 +21,10 @@ ASKS = ("unheard", "close")
 
 
 def needs_ask(change: str, focus_how: str | None, heard: bool, loose_or_quiet: bool, *, compound: bool = False) -> str | None:
-    """"unheard" when the focus's line was not heard (read it, then ask the change); "close" for a close (CLOSES) heard
-    loosely or quietly, on a focus that came `named`, by the `model` or by a `choice`, or said as a compound; None: stage
-    at once. `focus_how` is one of `focus.HOWS` or None (no recorded how); `heard`, `loose_or_quiet` and `compound` are
+    """"unheard" when the focus's line was not heard (read it, then ask the change), and for EVERY change said as a
+    compound ("drop the second one", "pin the second one": the focus moves to that task, its line is read and the change
+    asked, whatever `heard`, `focus_how` and `loose_or_quiet` are; design §5.5, decision 6); "close" for a close (CLOSES)
+    heard loosely or quietly, or on a focus that came `named`, by the `model` or by a `choice`; None: stage at once. `focus_how` is one of `focus.HOWS` or None (no recorded how); `heard`, `loose_or_quiet` and `compound` are
     bools. ValueError for a change not in CHANGES, a how not in HOWS, or a flag that is not a bool."""
     if not isinstance(change, str) or change not in CHANGES:
         raise ValueError(f"unknown change {str(change)[:20]!r}")
@@ -30,8 +33,8 @@ def needs_ask(change: str, focus_how: str | None, heard: bool, loose_or_quiet: b
     for name, v in (("heard", heard), ("loose_or_quiet", loose_or_quiet), ("compound", compound)):
         if type(v) is not bool:
             raise ValueError(f"{name} is True or False")
-    if not heard:
+    if compound or not heard:
         return "unheard"
-    if change in CLOSES and (loose_or_quiet or focus_how in ASKED_HOWS or compound):
+    if change in CLOSES and (loose_or_quiet or focus_how in ASKED_HOWS):
         return "close"
     return None

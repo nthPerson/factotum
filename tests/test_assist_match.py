@@ -333,12 +333,16 @@ CHANGES_63 = CLOSES_63 + ("keep", "later", "move", "meant", "firm", "not_firm", 
 
 
 def _expected(change, how, heard, loose, compound):
-    """Design §6.3, row by row: "Any change on a focus not yet heard: not staged: the line is read and the change asked";
+    """Design §6.3, row by row, with §5.5's compound (the lead's ruling): "A compound ("drop the second one") moves the
+    focus to the second, reads its line and asks the change", for every change (decision 6: "A compound "<change> the
+    <nth> one" always asks"); "Any change on a focus not yet heard: not staged: the line is read and the change asked";
     "A close ... asked first when heard loosely or quietly, always when the focus came by name, by the model or by a
-    choice, and always for a compound"; "A staged change on a heard focus: at once"."""
+    choice"; "A staged change on a heard focus: at once"."""
+    if compound:
+        return "unheard"
     if not heard:
         return "unheard"
-    if change in CLOSES_63 and (loose or how in BY_NAME_MODEL_CHOICE or compound):
+    if change in CLOSES_63 and (loose or how in BY_NAME_MODEL_CHOICE):
         return "close"
     return None
 
@@ -349,6 +353,13 @@ def test_needs_ask_is_the_table_of_6_3(change):
         assert CF.needs_ask(change, how, heard, loose, compound=compound) == _expected(change, how, heard, loose, compound), \
             (change, how, heard, loose, compound)
     assert set(CF.CHANGES) == set(CHANGES_63)
+
+
+@pytest.mark.parametrize("change", ["pin", "keep", "later", "note", "done", "drop"])
+def test_a_compound_always_asks_whatever_the_change(change):
+    """"pin the second one" on a heard focus that came by a view, said clearly: still the line read and the change asked."""
+    assert CF.needs_ask(change, "view", True, False, compound=True) == "unheard"
+    assert CF.needs_ask(change, None, True, False, compound=True) == "unheard"
 
 
 def test_needs_ask_refuses_what_it_does_not_know():

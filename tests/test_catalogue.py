@@ -85,10 +85,10 @@ FAST = {2, 6, 7, 8, 10, 12, 13, 17, 18, 20, 23, 24, 26, 27, 28, 30, 32, 33, 34, 
 IN_STATE = {9: "a list whose view takes a window", 11: "a working list", 16: "a choice question", 29: "a focus and a Later"}
 LATER_STAGE = {"40 skip": 3, "40 keep": 3, 41: 3, 42: 3, 56: 5}     # "40 later friday" is FAST; "60" is noise, never a sentence
 
-# Where the catalogue's wording, the design's row and the brief's set disagree, the brief's set is kept and the case is
-# pinned as the code answers it, for the lead to rule (Task 6's report): 29's "Friday week" is not a day
-# `dates.resolve_spoken` reads, so "I meant <day>" cannot take it; the row itself takes a day the reader reads.
-DISAGREE = {29: "dates.resolve_spoken does not read 'friday week'"}
+# The lead's rulings on the two numbers where the catalogue's wording and the brief's sets disagreed (Task 6):
+# 29 goes to the model path in stage 2; its row ("I meant <day>") still takes a day the reader reads, in IN_STATE[29]'s state.
+MODEL_IN_STAGE_2 = {29: "resolve_spoken does not read '<weekday> week'; teaching it changes Review mode's spoken Later, a deliberate later change"}
+# 60: "uh huh" and "thanks" are noise; "mm" is answered as not understood today (it is in no existing table); a deliberate later change.
 
 # The path each fast utterance takes: (kind, what) of its Ask.
 EXPECT = {
@@ -157,13 +157,14 @@ def test_the_catalogue_is_the_62():
 @pytest.mark.parametrize("cid", list(CASES), ids=[str(c) for c in CASES])
 def test_the_62_utterances_take_the_path_of_their_stage(cid, projects):
     said, n = CASES[cid], _num(cid)
+    if n in MODEL_IN_STAGE_2:
+        on, off = named_state(n, projects)
+        assert mi(said, on) is None and mi(said, base(projects)) is None, MODEL_IN_STAGE_2[n]
+        assert mi("I meant friday", on) == M.Ask("change", "meant", day="friday", words="i meant friday")
+        assert mi("I meant friday", off) is None
+        return
     if n in IN_STATE:
         on, off = named_state(n, projects)
-        if n in DISAGREE:
-            assert mi(said, on) is None, DISAGREE[n]       # kept as the brief's set; the lead rules (report)
-            assert mi("I meant friday", on) == M.Ask("change", "meant", day="friday", words="i meant friday")
-            assert mi("I meant friday", off) is None
-            return
         got = mi(said, on)
         assert got is not None and (got.kind, got.what) == EXPECT[n], (cid, got)
         assert mi(said, off) is None, cid
@@ -174,7 +175,7 @@ def test_the_62_utterances_take_the_path_of_their_stage(cid, projects):
         assert (got.kind, got.what) == EXPECT[cid if cid in EXPECT else n], (cid, got)
         return
     assert got is None, (cid, said, got)                     # LATER_STAGE and every other number: not the fast path
-    if n == 60:                                              # noise: never a sentence for the model
+    if n == 60:                                              # never a sentence for the model ("mm": not understood today)
         t = M.normalise(said)
         assert t == "" or M.backchannel(said) or t in M.SOFT or len(t.split()) < T.MIN_WORDS, said
 
