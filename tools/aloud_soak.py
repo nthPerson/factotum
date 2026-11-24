@@ -65,9 +65,10 @@ session's aloud-report and the runs rows. Pass: no finding at all (a reply that 
 (the timeline's answering windows, the scheduled checks left out; about one turn in 12 to 15 s was measured);
 with sentences, each one answered (by Claude, or with --dry-sentences without it) and every one sent with an item in front;
 after Stop no more timers than the baseline but one outstanding timer at most of each page poller named in POLLERS, and no
-more listeners than the baseline (the init script's count, outside #panel since fix round 2: a group's screen has no note box,
-a task's card has one with its keydown listener) nor, outside #panel, more than the quarter-run figure plus 10 %
-(Chromium's JSEventListeners less the listeners on #panel's subtree and on nodes no longer in the page, read through the
+more listeners than the baseline (the init script's count, leaving out what #panel draws since fix round 2: a group's screen
+has no note box, a task's card has one with its keydown listener; #panel itself is counted, fix round 3) nor, outside #panel, more than the quarter-run figure plus 10 %
+(Chromium's JSEventListeners less the listeners on what #panel draws (its descendants: #panel's own count outside, fix round 3)
+and on nodes no longer in the page, read through the
 DevTools protocol after the forced GC: since 2026-11-24, because the panel is rebuilt by every render and the whole-page
 figure follows which Review card is drawn, 129 against 76 on two cards in stage 2A; the whole-page comparison stays in the
 report as information; the outside figure's line names the microphone's reopens after the quarter, about 4.6 listeners each
@@ -466,7 +467,8 @@ def heap_diff(out: Path) -> list[str]:
 
 
 def _outside(m: dict):
-    """One sample's listeners outside #panel on live targets: JSEventListeners less those on #panel's subtree and those on
+    """One sample's listeners outside #panel on live targets: JSEventListeners less those on what #panel draws (its descendants;
+    since fix round 3 a listener on #panel itself counts here, render() never replaces it) and those on
     nodes no longer in the page (a sample without the detached count counts none; one whose count could not be read, None)."""
     t, p, d = m.get("listeners"), m.get("panel_listeners"), m.get("detached_listeners", 0)
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (t, p, d)):
@@ -506,7 +508,7 @@ def listener_checks(met: dict, reopens: int | None = None) -> list[dict]:
     dok = num(dq) and num(de) and room is not None and de <= dq + room
     return [{"name": f"Chromium's JSEventListeners outside #panel after Stop ≤ the quarter-run figure outside #panel + {LISTENERS_PCT} %",
              "ok": ok,
-             "detail": f"{oq} → {oe} (the total less #panel's subtree less nodes no longer in the page: quarter {lq} − {q.get('panel_listeners')} − "
+             "detail": f"{oq} → {oe} (the total less #panel's content less nodes no longer in the page: quarter {lq} − {q.get('panel_listeners')} − "
                        f"{q.get('detached_listeners', 0)}, after Stop {l1} − {e.get('panel_listeners')} − {e.get('detached_listeners', 0)})"
                        + (f"; {seen}" if seen else "") + mic},
             {"name": f"Chromium's JSEventListeners after Stop, the whole page, against the quarter-run figure + {LISTENERS_PCT} % (information)",

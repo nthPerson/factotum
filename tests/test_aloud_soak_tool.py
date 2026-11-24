@@ -443,7 +443,60 @@ def test_the_init_scripts_count_leaves_the_panel_out():
     #panel, as the Chromium figure does, and says it beside."""
     init = MJS.read_text()
     snap = init[init.index("S.snap = () => {"):init.index("S.media = [];")]
-    assert "if (e.node && pan && pan.contains(t)) { panel++; continue; }" in snap
+    assert "isPanel: t === pan, inPanel: !!(pan && e.node && pan.contains(t)) });" in snap
+    assert "if (where === 'detached') { detached++; continue; }" in snap and "if (where === 'inside') { panel++; continue; }" in snap
     assert snap.index("panel++") < snap.index("counts[e.k] = (counts[e.k] || 0) + 1; listeners++;")
     assert "return { detached, panel," in snap
     assert "inside #panel {base.get('panel')}→{after.get('panel')} (not compared" in PY.read_text()
+
+
+
+# --- fix round 3 (the second re-review: R2, C2) --------------------------------------------------------------------------------
+
+def test_a_listener_on_the_panel_element_itself_counts_outside():
+    """R2. #panel is never replaced by render(): a listener on it is outside, in the init script's exact count and in Chromium's
+    figure alike; only what the panel DRAWS is set apart."""
+    r = _node("""out([m.placeOf({ node: true, connected: true, isPanel: true, inPanel: true }),
+     m.placeOf({ node: true, connected: true, isPanel: false, inPanel: true }),
+     m.placeOf({ node: false }), m.placeOf({ node: true, connected: true, isPanel: false, inPanel: false }),
+     m.placeOf({ node: true, connected: false, isPanel: false, inPanel: false }), m.placeOf({ node: true, connected: false, isPanel: false, inPanel: true }),
+     m.placeOf(null),
+     m.panelDescendants([{ backendNodeId: 7 }, { backendNodeId: 7 }, { backendNodeId: 9 }, { backendNodeId: 11 }], 7),
+     m.panelDescendants([{ backendNodeId: 9 }], 7), m.panelDescendants([], 7), m.panelDescendants(null, 7), m.panelDescendants([{ backendNodeId: 9 }], null)]);""")
+    # #panel itself outside; a child inside; window / document / a track (not nodes) outside; the body or the bar (connected,
+    # not in the panel) outside; a former child no longer in the page detached.
+    assert r == ["outside", "inside", "outside", "outside", "detached", "detached", "outside", 2, 1, 0, None, None]
+    src = MJS.read_text()
+    assert "const placeOf = ${placeOf.toString()};" in src                 # the init script runs this very function
+    pl = _mjs_section("const panelListeners = async", "const detachedListeners = async")
+    assert "DOM.describeNode" in pl and "panelDescendants(listeners, d && d.node ? d.node.backendNodeId : null)" in pl
+
+
+# The reviewer's H2 (a listener added to #panel ITSELF at every redraw): at 0fc5390 the panel figure counted #panel's own
+# listeners, so quarter 174 − 47 − 32 = 95 and after Stop 197 − 63 − 32 = 102 passed, and the detached room widened to 63.
+# With only the panel's descendants subtracted (H2_FIXED: the figures of this round's own H2 run), the growth is outside.
+H2_OLD = {"baseline": (123, 38, 0), "start": (164, 38, 32), "quarter": (174, 47, 32), "after_stop": (197, 63, 32)}
+H2_FIXED = {"baseline": (123, 32, 0), "start": (164, 31, 32), "quarter": (174, 25, 32), "after_stop": (196, 29, 32)}   # 117 → 135
+
+
+def _met3(fig):
+    return {k: {"listeners": a, "panel_listeners": b, "detached_listeners": c} for k, (a, b, c) in fig.items()}
+
+
+def test_a_leak_on_the_panel_element_fails_and_cannot_widen_the_detached_room():
+    lc = _pure("_outside", "listener_checks")["listener_checks"]
+    old = lc(_met3(H2_OLD))
+    assert old[0]["ok"] is True and old[2]["detail"].endswith("the quarter's + 63, the largest #panel figure)")   # the blind spot as it was
+    new = lc(_met3(H2_FIXED))
+    assert new[0]["ok"] is False                                         # the leak is outside now: the outside check fails
+    assert max(v[1] for v in H2_FIXED.values()) < 40                     # the room is the panel's descendants, not the leak
+    assert new[2]["ok"] is True
+
+
+def test_a_refusal_fallback_is_one_word_with_a_clip():
+    """C2. What replaces a refused answer is said without the gate, so it must be one word (never handed to Claude) and have a clip."""
+    words = _node("""const looks = [{ check: true }, { item: 'task', opts: ['keep'] }, { item: 'task', opts: [] }, { item: 'group', opts: ['keep_all'] },
+  { item: 'group', opts: [] }, { item: 'card', opts: ['create'] }, { item: 'settled' }, { fin: 'x' }, {}, null];
+out([...new Set(looks.map(m.insteadOf).concat([m.BEFORE_INSTEAD]))].map(w => [w, m.needsGate(w, 5, 2), w.split(' ').length]));""")
+    assert words and all(gate is False and n == 1 for _, gate, n in words), words
+    assert {w for w, _, _ in words} <= set(_clips())

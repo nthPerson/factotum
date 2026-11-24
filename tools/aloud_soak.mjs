@@ -22,7 +22,7 @@
 // - --dry-sentences can pass: each sentence's check is `sentenceOk(turn, true)`: answered by the server without Claude, and the
 //   bar back; aloud_soak.py adds that no run row of kind aloud-turn was written.
 // - Chromium's listener figure is taken outside #panel on live targets (`outsidePanel`): at each sample the listeners on
-//   #panel's subtree (DOMDebugger.getEventListeners, depth -1, pierce) and those on nodes no longer in the page
+//   #panel's descendants (DOMDebugger.getEventListeners, depth -1, pierce, less #panel's own: fix round 3) and those on nodes no longer in the page
 //   (Runtime.queryObjects on EventTarget.prototype, after the forced GC) are kept beside JSEventListeners, with the listeners
 //   on targets that are not nodes by kind as information. The whole-page figure
 //   follows which Review card is drawn (129 against 76 in stage 2A) and stays in the report as information.
@@ -130,7 +130,7 @@ export function everySentAtItem(turns, n) {
   const sent = (Array.isArray(turns) ? turns : []).filter(t => t && t.sentence);
   return n > 0 && sent.length === n && sent.every(t => t.screen === 'item');
 }
-// Chromium's JSEventListeners less the listeners on #panel's subtree and those on DOM nodes no longer in the page (alive after
+// Chromium's JSEventListeners less the listeners on #panel's descendants and those on DOM nodes no longer in the page (alive after
 // the forced GC): what lies outside the panel on live targets (window, document, the bar, <audio>, the tray, the microphone's
 // tracks, the detector). The panel is rebuilt on every render, and the page keeps a replaced panel's nodes alive for a while
 // (measured 2026-11-24: 31 then 51 listeners on such nodes, whatever was drawn before), so neither belongs in a leak figure.
@@ -200,6 +200,22 @@ export function toItemWord(look, paid, tried) {
 // Whether a single item (a task's card, a suggestion card, or one that left the queue) was drawn: what `toItem` needs to have
 // seen before a run that never sent a sentence is a fault of the page rather than the tool's reach, N2.
 export function sawAnItem(look) { return ['item', 'settled'].includes(screenKind(look)); }
+// Where one listener's target lies, for the init script's exact count (fix round 3, 2026-11-24): `detached` a DOM node no
+// longer in the page; `inside` a node the panel DRAWS (a descendant of #panel, rebuilt by every render, so its count follows the
+// screen); `outside` anything else: window, document, the body, the bar, <audio>, a track, and #panel ITSELF, which render()
+// never replaces (wire() delegates on it), so a listener added to it again and again is a leak and must be counted. `t` is
+// {node, connected, isPanel, inPanel}. The init script runs this very function (its source is put in the script).
+export function placeOf(t) {
+  if (!t || !t.node) return 'outside';
+  if (t.connected === false) return 'detached';
+  return t.inPanel && !t.isPanel ? 'inside' : 'outside';
+}
+// The listeners DOMDebugger.getEventListeners returns on #panel's subtree (depth -1) less those on #panel itself: what the
+// panel draws (fix round 3). Each listener names its node by `backendNodeId`; null when the panel's own id is not known.
+export function panelDescendants(listeners, panelId) {
+  if (!Array.isArray(listeners) || typeof panelId !== 'number') return null;
+  return listeners.filter(l => !(l && l.backendNodeId === panelId)).length;
+}
 export function needsGate(word, nSent, minWords) {
   return nSent > 0 && String(word || '').split(/\s+/).filter(Boolean).length >= minWords;
 }
@@ -237,6 +253,7 @@ export function gate(text, nowMs, ceiling, worst, claudeSent = 0) {
 
 const INIT = String.raw`(() => {
   if (window.__soak) return;
+  const placeOf = ${placeOf.toString()};
   const S = window.__soak = {};
   const oST = window.setTimeout, oCT = window.clearTimeout, oSI = window.setInterval, oCI = window.clearInterval;
   const live = new Map();
@@ -359,15 +376,17 @@ const INIT = String.raw`(() => {
   S.snap = () => {
     const bySite = {}, kinds = { timeout: 0, interval: 0 };
     for (const v of live.values()) { kinds[v.kind]++; const k = v.kind + ' ' + v.where; bySite[k] = (bySite[k] || 0) + 1; }
-    // A listener on a node inside #panel is counted apart (fix round 2): the panel is rebuilt by every render, so what it holds
-    // follows which screen is drawn (a task's card has its note box, a group none) and says nothing about a leak.
+    // A listener on a node the panel draws is counted apart (fix round 2): the panel's content is rebuilt by every render, so
+    // what it holds follows which screen is drawn (a task's card has its note box, a group none). #panel ITSELF is never
+    // replaced and counts with the rest (fix round 3, placeOf).
     const counts = {}; let listeners = 0, detached = 0, panel = 0;
     const pan = document.getElementById('panel');
     for (const e of every) {
       const t = e.ref.deref();
       if (!t) { every.delete(e); continue; }
-      if (e.node && !t.isConnected) { detached++; continue; }
-      if (e.node && pan && pan.contains(t)) { panel++; continue; }
+      const where = placeOf({ node: e.node, connected: e.node ? t.isConnected : null, isPanel: t === pan, inPanel: !!(pan && e.node && pan.contains(t)) });
+      if (where === 'detached') { detached++; continue; }
+      if (where === 'inside') { panel++; continue; }
       counts[e.k] = (counts[e.k] || 0) + 1; listeners++;
     }
     return { detached, panel, at: performance.now(), timeouts: kinds.timeout, intervals: kinds.interval, set: S.set, fired: S.fired, cleared: S.cleared, bySite,
@@ -448,8 +467,9 @@ async function main() {
     await page.route('**/*', route => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
     cdp = await ctx.newCDPSession(page);
     await cdp.send('Performance.enable');
+    try { await cdp.send('DOM.enable'); } catch (_) {}
     // A forced GC, then Chromium's own counts, kept under `label` (baseline, start, quarter, after_stop).
-    // Beside JSEventListeners (the whole page, information since 2026-11-24): the listeners on #panel's subtree and those on
+    // Beside JSEventListeners (the whole page, information since 2026-11-24): the listeners on #panel's descendants and those on
     // nodes no longer in the page, each read through the DevTools protocol in an object group released at once, so the sample
     // keeps nothing alive; a count that cannot be read is null, and the check then fails rather than guess.
     const panelListeners = async () => {
@@ -457,7 +477,8 @@ async function main() {
         const { result } = await cdp.send('Runtime.evaluate', { expression: 'document.getElementById("panel")', objectGroup: 'soak' });
         if (!result || !result.objectId) return null;
         const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId, depth: -1, pierce: true });
-        return Array.isArray(listeners) ? listeners.length : null;
+        const d = await cdp.send('DOM.describeNode', { objectId: result.objectId });
+        return panelDescendants(listeners, d && d.node ? d.node.backendNodeId : null);      // fix round 3: #panel's own listeners count outside
       } catch (_) { return null; } finally { try { await cdp.send('Runtime.releaseObjectGroup', { objectGroup: 'soak' }); } catch (_) {} }
     };
     // Also, as information, the listeners on targets that are not nodes (tracks, the audio graph, workers), by constructor.
