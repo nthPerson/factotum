@@ -193,3 +193,14 @@ def test_with_no_out_a_temporary_folder_inside_a_working_tree_is_refused(tmp_pat
                        capture_output=True, text=True, timeout=60, cwd=str(ROOT), env=env)
     assert r.returncode == 2 and "TMPDIR" in r.stderr and "inside a git working tree" in r.stderr, r.stderr
     assert list(tmp.iterdir()) == []
+
+
+def test_every_request_goes_through_an_opener_with_no_proxy():
+    """Read as text (carried item 18): the one opener is built with an empty ProxyHandler, so a caller's http_proxy is never
+    used, not even for 127.0.0.1, and no request bypasses it through urllib's module-level urlopen (which honours the proxy
+    variables)."""
+    src = TOOL.read_text()
+    assert "OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())" in src
+    assert src.count("build_opener(") == 1
+    assert "urlopen(" not in src and "install_opener(" not in src
+    assert src.count("OPENER.open(") >= 2
