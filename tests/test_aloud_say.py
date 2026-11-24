@@ -493,16 +493,18 @@ def test_a_turn_that_comes_back_late_is_dropped(on, monkeypatch):
 
 def test_the_aloud_routes_touch_the_ear(on):
     client, sid, p = on()
+    client.app.state.keeper.stop()                       # a keeper's tick touches the workers too: this app's is stopped first
     ear = client.app.state.ear
-    ear.touched = 0
+    ear.touched = []
 
     def touch():
-        ear.touched += 1
+        ear.touched.append(threading.current_thread().name)
     ear.touch = touch
     client.post("/api/aloud/speak", json={"session_id": sid, "key": "t:1"})
     client.post("/api/aloud/said", json={"session_id": sid, "key": "t:1"})
     _say(client, sid, 1, "t:1", text="keep")
-    assert ear.touched == 3
+    mine = [n for n in ear.touched if n != "aloud-keeper"]          # the request's own touches: speak, said, say
+    assert len(mine) == 3, ear.touched
     _drain(client)
 
 

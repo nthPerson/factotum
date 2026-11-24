@@ -56,6 +56,45 @@ def _no_real_claude(monkeypatch):
     monkeypatch.setattr(A.Assistant, "__init__", init)
 
 
+KEEPERS: list = []      # the Keepers begun during the running test (per-test state: cleared at each test's start and end)
+
+
+@pytest.fixture(autouse=True)
+def _stop_keepers(monkeypatch, request):
+    """Every Keeper begun during the test, whoever made its app (a fixture, a helper, a harness such as
+    tests/review_said.py's _Run), is stopped at the test's end and its thread joined (bounded); a keeper thread still
+    alive after that fails the test by name. A test that starts a session through a client and never stops its app left a
+    daemon thread `aloud-keeper` looking at the database every 30 s for the rest of the process (35 alive at once were
+    seen), and a look that fell inside a test counting connections or ear touches tipped it. `KEEPERS` is the one list,
+    emptied at the start and the end of each test, so no test sees another's; stopping twice is harmless (a test that
+    stops its own keeper, as test_assist_api's client does)."""
+    import threading
+    from factotum.aloud.keep import Keeper
+    KEEPERS.clear()
+    real = Keeper.begin
+
+    def begin(self, *a, **k):
+        if self not in KEEPERS:
+            KEEPERS.append(self)
+        return real(self, *a, **k)
+    monkeypatch.setattr(Keeper, "begin", begin)
+    yield
+    made = list(KEEPERS)
+    KEEPERS.clear()
+    for k in made:
+        try:
+            k.stop()
+        except Exception:                      # noqa: BLE001: one keeper's failure never skips the others nor masks the test's own
+            pass
+    for k in made:
+        t = k._thread
+        if t is not None and t is not threading.current_thread():
+            t.join(3)
+    alive = [k._thread for k in made if k._thread is not None and k._thread.is_alive()]
+    if alive:
+        pytest.fail(f"{request.node.nodeid}: {len(alive)} aloud-keeper thread(s) still alive after stop and a 3 s join", pytrace=False)
+
+
 @pytest.fixture
 def cfg():
     return C.load(FIXTURE)

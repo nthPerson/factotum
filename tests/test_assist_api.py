@@ -742,12 +742,15 @@ def _counting(monkeypatch, client):
     started are joined first."""
     for t in list(client.app.state.aloud_jobs):
         t.join(10)
-    stats = {"conns": 0, "stmts": 0}
+    stats = {"conns": 0, "stmts": 0, "jobs": []}      # jobs: names of aloud-job threads that opened a connection (never counted)
     real = sqlite3.connect
 
     def counting(*a, **k):
         c = real(*a, **k)
-        if threading.current_thread().name in FOREIGN:
+        name = threading.current_thread().name
+        if name in FOREIGN:
+            if name == "aloud-job":
+                stats["jobs"].append(name)
             return c
         stats["conns"] += 1
         c.set_trace_callback(lambda s: stats.__setitem__("stmts", stats["stmts"] + 1))
@@ -787,16 +790,19 @@ def test_a_review_only_say_pays_only_for_the_session_thread(client, monkeypatch)
     n0 = len(looks)
     out = _say(client, sid, 2, front, text="keep").json()
     assert out["turn"]["how"] == "matched" and strips == [] and reads == []
+    _jobs(client)                                                      # a job the say started has opened its connection by now
     typed = dict(stats)
+    assert stats["jobs"] == [], "a Review-only typed say did database work on an aloud-job thread"
+    typed.pop("jobs")
     assert typed == {"conns": 6, "stmts": TYPED_STMTS}, typed          # 1926a2c: 5 connections, 9 statements fewer
     ear = client.app.state.ear = type("E", (), {"hear": lambda self, pcm, rate=16000: __import__("factotum.speech", fromlist=["Heard"]).Heard("keep", -0.2, 600, 120),
                                               "touch": lambda self: None, "warm": lambda self: {}, "stop": lambda self: None, "last_error": None})()
     assert ear is not None
     front = T.front_seen(connect(client.db), client.app.state.cfg, D)
-    stats.update(conns=0, stmts=0)
+    stats.update(conns=0, stmts=0, jobs=[])
     import base64
     out = _say(client, sid, 3, front, pcm=base64.b64encode(bytes(3200)).decode()).json()
-    assert out["turn"]["how"] == "matched" and stats == {"conns": 6, "stmts": VOICE_STMTS}, dict(stats)
+    assert out["turn"]["how"] == "matched" and {k: v for k, v in stats.items() if k != "jobs"} == {"conns": 6, "stmts": VOICE_STMTS}, dict(stats)
     for k in keepers:
         k.stop()
     assert len(looks) > n0                                             # the keepers did look while the says were counted
