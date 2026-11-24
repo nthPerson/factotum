@@ -35,11 +35,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import collections
 import contextlib
 import hashlib
+import hmac
 import json
 import re
 import queue
+import secrets
 import sys
 import threading
 import time
@@ -58,8 +61,8 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray, views
-from .aloud import assistant as aloud_assistant, clips as aloud_clips, detector as aloud_detector, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
+from . import app_push, batches, by_hand, commands, config as C, definitions, filing, lifecycle, oauth, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, speech, summary, tray, views, walk
+from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
@@ -95,6 +98,65 @@ REPLY_WAIT_S = 10                        # one poll waits at most this long for 
 REPLY_AFTER_MAX = 64                     # `after`: the sentences the page has had (a turn says a handful)
 REPLY_QUERY = "A poll names its session_id, its seq (1 to 2147483648) and after (0 to 64)."
 _DIGITS = re.compile(r"[0-9]{1,19}")
+
+# The assistant, stage 2 (design §5.3, §5.4, §5.16). Every POST / PUT / DELETE route under /api is in exactly one of the two
+# tables below (tests/test_press_routes.py walks app.routes). A PRESS route is one a hand uses: with a live voice session its
+# `presses` goes up by one and its standing question (with the confirm token) and Claude's last question go
+# (`aloud.session.pressed`), so a turn opened before the tap writes nothing (`pressed`). A route whose own write is inside a
+# helper that commits itself (by_hand.add, a chat create, batches.apply / undo, a Mailbird call) counts its press FIRST, in a
+# short write of its own under commit_lock (`_press_first`, Planner's call 17); the others inside their own write. With no
+# live session nothing of a voice session is written (one indexed read).
+PRESS_ROUTES: tuple[tuple[str, str], ...] = (
+    ("POST", "/api/tray/ops"),                                   # new in stage 2
+    ("POST", "/api/tray/apply"),                                 # counted before
+    ("POST", "/api/review/decide"),                              # counted before (when it staged or took back something)
+    ("POST", "/api/review/pass/{pass_id}/move"),                 # counted before (when it moved)
+    ("POST", "/api/review/pass/{pass_id}/group"),                # counted before
+    ("POST", "/api/add"),                                        # new
+    ("POST", "/api/batches/apply"),                              # new
+    ("POST", "/api/batches/{batch_id}/undo"),                    # new
+    ("POST", "/api/chat/create"),                                # new
+    ("POST", "/api/review/suggestions/{evidence_id}/create"),    # new
+    ("POST", "/api/review/suggestions/{evidence_id}/open"),      # new
+    ("POST", "/api/proposals/{pid}/apply"),                      # new
+    ("POST", "/api/proposals/{pid}/dismiss"),                    # new
+    ("POST", "/api/assistant/focus"),                            # new: it moves the focus (a token can come back: focus.py)
+    ("POST", "/api/assistant/review"),                           # new: it switches the session's mode (item 5a)
+)
+NOT_PRESS: dict[tuple[str, str], str] = {
+    ("POST", "/api/commands"): "It parses a typed line into changes and writes nothing; what it parsed is staged by /api/tray/ops, which counts.",
+    ("POST", "/api/summary/refresh"): "It asks the scheduler for a sweep of the inputs; it stages, decides and moves nothing a turn acts on.",
+    ("POST", "/api/review/finish"): "It stamps the day reviewed and stages or moves no item (Planner's call 25).",
+    ("POST", "/api/tray/carry"): "A browser's old local tray handed over once at load, by the page itself, not by a hand.",
+    ("POST", "/api/review/pass"): "A begin or a resume of Review's pass, which every Review page and the voice make; it moves no item (Planner's call 25).",
+    ("POST", "/api/aloud/start"): "The voice's own start: a new session, and a takeover ends the old one, whose turns end with it.",
+    ("POST", "/api/aloud/stop"): "The voice's own stop: the session and its turns end with it.",
+    ("POST", "/api/aloud/speak"): "The voice asking for clips of what it is about to say; it decides and moves nothing.",
+    ("POST", "/api/aloud/said"): "The voice's own report that an item was read out; counting it would drop the turn the reading led to.",
+    ("POST", "/api/aloud/say"): "A turn of the voice itself; a newer turn drops an older one by its own seq.",
+    ("POST", "/api/aloud/sample"): "Settings' Play: the sample sentence in a voice, with no session.",
+    ("POST", "/api/assistant/heard"): "The listening page's report that a line was heard; it is what lets a spoken change act, never a change itself.",
+    ("POST", "/api/push/subscribe"): "A device's notifications switched on in Settings; nothing about a task.",
+    ("POST", "/api/push/unsubscribe"): "A device's notifications switched off in Settings; nothing about a task.",
+    ("POST", "/api/push/test"): "A test notification from Settings; nothing about a task.",
+    ("PUT", "/api/settings"): "Settings; nothing about a task or an item in front.",
+    ("DELETE", "/api/chat/threads/{thread_id}"): "Chat history removed; nothing a turn applied or staged is touched.",
+    ("POST", "/api/chat/turn"): "A chat turn stages nothing; what it proposes is staged by a counted route.",
+    ("POST", "/api/chat/drafts/open"): "A mail draft shown in Mailbird's window; nothing in Factotum is staged or moved.",
+    ("POST", "/api/connectors/arm"): "Settings → Connections; nothing about a task.",
+    ("POST", "/api/connectors/{client_id:path}/revoke"): "Settings → Connections; nothing about a task.",
+}
+ASSIST_OFF = "The assistant is off: switch it on in Settings."
+START_MODE = "mode is review or assist."
+START_TASK = "task_id goes with mode assist."
+START_TAB = "tab is one of Factotum's tabs."
+REVIEW_ONLY = "This session reads Review only."
+NOT_HOLDER = "This page does not hold the session."
+NO_LIVE = "No voice session is live."
+SPEAK_REVIEW = "Say focus and say page belong to Assist mode."
+FOCUS_BY = "by is row, open or list; list names its n."
+HEARD_BODY = "A heard report names its token and at most 50 keys."
+SAID_TOKENS_KEPT = 64                    # what the server said under each token, kept per live session (the heard report's check)
 
 
 _ID_RE = re.compile(r"-?[0-9]+")
@@ -244,6 +306,9 @@ class GroupBody(BaseModel):
 
 class AloudStartBody(BaseModel):
     device: str | None = None            # the bare device label ("Chrome on Linux", "iPhone")
+    mode: str | None = None              # the assistant, stage 2: review | assist from a stage-2 page; absent: today's start (Review only)
+    task_id: int | None = None           # with mode assist: the task the page has open, brought into focus (focus.open_one, how opened)
+    tab: str | None = None               # the tab the page was on (one of PAGE_TABS); checked, kept for the page's own use
 
 
 ALOUD_SID = Field(ge=1, lt=2 ** 63)     # a session's id: SQLite's integer range, else 422 like any bad body
@@ -257,7 +322,27 @@ class AloudStopBody(BaseModel):
 class AloudSpeakBody(BaseModel):
     session_id: int = ALOUD_SID
     key: str | None = None               # an item of the live pass
-    say: str | None = None               # or a fixed sentence's name (aloud.session.SAID)
+    say: str | None = None               # or a fixed sentence's name (aloud.session.SAID); Assist mode also: focus | page
+    start: int | None = None             # say page: the place the page starts at (0: the first page)
+
+
+class AssistFocusBody(BaseModel):
+    session_id: int = ALOUD_SID
+    task_id: int = Field(ge=1, lt=2 ** 63)
+    by: str                              # row (a tap on a task's row) | open (an opened task) | list (a numbered row of the list: n)
+    n: int | None = None                 # by list: the row's number in the list the owner heard
+    page_token: str | None = None        # the page that holds the session sends its token: the line's clips come back to it
+
+
+class AssistHeardBody(BaseModel):
+    session_id: int = ALOUD_SID
+    page_token: str                      # the start's token: only the page that holds the session reports what was heard
+    token: str                           # the focus or list token the clip was tagged with
+    keys: list[str] | None = None        # a list page's rows that were read out (only keys the server said on that page count)
+
+
+class AssistSessionBody(BaseModel):
+    session_id: int = ALOUD_SID
 
 
 class AloudSaidBody(BaseModel):
@@ -358,6 +443,11 @@ def _page(title: str, text: str, base: str, undo: bool = False, task_id: int | N
 
 def _whole(v) -> bool:
     return type(v) is int
+
+
+def _token_hash(page_token: str) -> str:
+    """What a session row keeps of the page token a start handed out (`aloud_sessions.page_token_hash`): its SHA-256."""
+    return hashlib.sha256(page_token.encode("utf-8")).hexdigest()
 
 
 def say_body(b: Any) -> dict:
@@ -697,6 +787,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.post("/api/add")
     def add_task(body: AddBody):
+        _press_first()                               # a hand's tap: a voice turn in flight is dropped before the task exists
         try:
             res = by_hand.add(conn, eff_cfg(), text=body.text, fields=body.fields, key=body.key, today=definitions.today(eff_cfg()), verb=body.verb, lock=commit_lock)
         except ValueError as e:
@@ -713,6 +804,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         changes = [{k: v for k, v in c.items() if k not in ("source_key", "created_source", "source_link", "account", "reminder_status")} for c in body.changes]   # the page never chooses these
         try:
             with chat._CREATE_LOCK, commit_lock:     # a chat create staged here and its Create button never make two
+                _press_first()                       # a hand's Apply: a voice turn in flight is dropped first (batches.apply commits)
                 left_out: list[dict] = []
                 changes = chat.resolve_staged(conn, eff_cfg(), changes, left_out)
                 if not changes:                      # every entry was a create made already: no empty batch row, no Undo for nothing
@@ -732,6 +824,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def undo_batch(batch_id: int):
         try:
             with commit_lock:
+                _press_first()                       # a hand's Undo: a voice turn in flight is dropped first (batches.undo commits)
                 return batches.undo(conn, batch_id)
         except batches.NoSuchBatch:
             raise HTTPException(404, "no such batch")
@@ -829,6 +922,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             made = plan.summary
             if not plan.changes:                # a second tap: the same task, nothing written
                 return {"task_id": made["task_id"], "batch_id": None, "skipped": [], "reopened": False, "already": True}
+            _press_first()                      # a hand's Create: a voice turn in flight is dropped first (batches.apply commits)
             res = batches.apply(conn, plan.changes, "review", today, cause={"applied_by": "page"})     # a tap: the owner's (mcp_server.direct_used)
             if made["task_id"] is not None:     # Create after Undo (reopened), or a card whose task was closed since (judged only)
                 return {"task_id": made["task_id"], "batch_id": res["batch_id"], "skipped": [s["why"] for s in res["skipped"]],
@@ -856,6 +950,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         mail = review_cards.suggestion_mail(e[0]) if e else None
         if not mail:
             raise HTTPException(404, "no mail behind this suggestion")
+        _press_first()                          # a hand's tap; counted and let go before Mailbird is called
         try:
             client = mailbird.Client(eff_cfg())
             try:
@@ -908,6 +1003,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         with commit_lock:
             try:
                 changed = tray.write(conn, ops, "page", _device(body.device))
+                _pressed()                           # a hand on the tray: in this write, committed with it (stage 2, design §5.4)
             except ValueError as e:
                 return _tray_error(400, str(e))
             except Exception:
@@ -939,6 +1035,24 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             aloud_session.pressed(conn)
         except Exception as e:                       # noqa: BLE001
             print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
+
+    def _press_first() -> None:
+        """A press counted FIRST, in a short write of its own under commit_lock (Planner's call 17), for a route whose own
+        write is inside a helper that commits itself (by_hand.add, a chat create, batches.apply / undo) or that calls
+        Mailbird: a voice turn in flight is dropped before the tap's effect lands. With no live session it is one indexed
+        read and nothing else (no transaction is begun, so no write lock is waited for). Never fails the route."""
+        with commit_lock:
+            try:
+                r = rows(conn, aloud_session.PRESS_READ)
+                if not r or aloud_session._stale(r[0]):
+                    return
+                begin_write(conn)
+                _pressed()
+                conn.commit()
+            except Exception as e:                   # noqa: BLE001: a press never fails its route
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+                print(f"factotum: Review aloud press not counted: {type(e).__name__}", file=sys.stderr)
 
     @app.post("/api/tray/apply")
     def tray_apply(body: TrayApplyBody):
@@ -1198,6 +1312,109 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         ids = _clips().request([t for _, t in pairs], name)
         return [{"id": i, "part": p, "text": t} for i, (p, t) in zip(ids, pairs)]
 
+    # ---- the assistant, stage 2: what was said under which token, the page token, the reads ------------------------
+    # What the server said to the live session's page, by the token a clip was tagged with: the keys of a list page and
+    # whether a focus line was said. A heard report counts only keys the server said on a page of that token (keys the page
+    # invents are not marked read); the newest session alone is kept, SAID_TOKENS_KEPT tokens of it. Under aloud_lock.
+    def _note_said(session_id: int, token, *, keys=(), focus: bool = False) -> None:
+        if not aloud_assist.is_token(token):
+            return
+        with aloud_lock:
+            st = app.state.aloud_said
+            if st.get("sid") != session_id:
+                st = app.state.aloud_said = {"sid": session_id, "tokens": collections.OrderedDict()}
+            rec = st["tokens"].setdefault(token, {"keys": set(), "focus": False})
+            st["tokens"].move_to_end(token)
+            rec["keys"].update(k for k in keys or () if isinstance(k, str))
+            rec["focus"] = rec["focus"] or bool(focus)
+            while len(st["tokens"]) > SAID_TOKENS_KEPT:
+                st["tokens"].popitem(last=False)
+
+    def _said_under(session_id: int, token) -> dict | None:
+        with aloud_lock:
+            st = app.state.aloud_said
+            rec = st["tokens"].get(token) if st.get("sid") == session_id else None
+            return {"keys": set(rec["keys"]), "focus": rec["focus"]} if rec else None
+
+    def _read_conn():
+        """A connection of the route's own on which nothing can be written (`query_only`): committed state only, never
+        another request's half-written transaction on the shared one, so a read takes no lock."""
+        c = connect(db_file)
+        c.execute("PRAGMA query_only = ON")
+        return c
+
+    def _holds(row: dict | None, page_token) -> bool:
+        """The page sent the token the start handed it: its hash is the row's (a constant-time compare of the hashes)."""
+        stored = (row or {}).get("page_token_hash")
+        if not isinstance(page_token, str) or not page_token or len(page_token) > 200 or not isinstance(stored, str) or not stored:
+            return False
+        return hmac.compare_digest(_token_hash(page_token), stored)
+
+    def _row_of(c, session_id: int) -> dict | None:
+        r = rows(c, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
+        return r[0] if r else None
+
+    def _walk_of(c, walk_id) -> dict | None:
+        r = rows(c, "SELECT * FROM walks WHERE id = ?", (walk_id,)) if walk_id is not None else []
+        return r[0] if r else None
+
+    def _focus_line(c, ecfg: dict, today, cur: dict | None) -> list[tuple[str, str]]:
+        """The focus task's line as clips' parts (`views.say_task`, the server's words), or []."""
+        if not cur or cur.get("task_id") is None:
+            return []
+        line = views.say_task(c, ecfg, cur["task_id"], today=today)
+        return aloud_clips.reply_parts([line["say"]]) if line["say"] else []
+
+    def _focus_clips(session_id: int, c, ecfg: dict, today, cur: dict | None) -> list[dict]:
+        """The focus line's clips, each tagged {focus: token}, the token noted as said to this session's page."""
+        pairs = _focus_line(c, ecfg, today, cur)
+        if not pairs:
+            return []
+        _note_said(session_id, cur["token"], keys=[cur["key"]], focus=True)
+        return [dict(x, focus=cur["token"]) for x in _clip_list(pairs, _voice_name(ecfg))]
+
+    def _focus_public(c, cur: dict | None) -> dict | None:
+        """What a remote page or a poll may see of the focus: {id, name, n, said_here}; never a token."""
+        if not cur:
+            return None
+        r = c.execute("SELECT name FROM tasks WHERE id = ?", (cur["task_id"],)).fetchone() if cur.get("task_id") is not None else None
+        return {"id": cur["task_id"], "name": r[0] if r else None, "n": cur["n"], "said_here": bool(cur["heard"])}
+
+    def _h(v) -> str:
+        return hashlib.sha256(json.dumps(v, default=str).encode()).hexdigest()[:12]
+
+    def _revs(c, row: dict, cur: dict | None) -> dict:
+        """One opaque revision each for the strip, the walk and the focus (`cards` 0 until stage 3): a page that polls sees
+        what moved without fetching it. Hashes, so no token is ever read from them. Three small reads."""
+        sid = row["id"]
+        strip = c.execute("SELECT seq, how, what, length(said) FROM aloud_turns WHERE session_id = ? AND how NOT IN ('hearing', 'noise') "
+                          "ORDER BY seq DESC LIMIT 4", (sid,)).fetchall()
+        ids = [x for x in (row.get("walk_id"), row.get("list_walk_id"), row.get("pending_walk_id")) if x is not None]
+        ws = c.execute(f"SELECT id, rev, cursor_rev, ended_at IS NOT NULL FROM walks WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id",
+                       ids).fetchall() if ids else []
+        return {"strip": _h([tuple(x) for x in strip]),
+                "walk": _h([row.get("mode"), row.get("walk_id"), row.get("list_walk_id"), row.get("pending_walk_id"),
+                            [tuple(x) for x in ws], tray.rev(c)]),
+                "focus": _h([cur["token"], bool(cur["heard"])] if cur else None), "cards": 0}
+
+    def _walk_head(row: dict, cur: dict | None) -> dict | None:
+        """The say answer's `walk`: the current walk's id and kind, the focus's place, the working and pending lists' ids
+        (GET /api/assistant/walk has their rows). None in Review mode with no list kept."""
+        if not row.get("walks_open"):
+            return None
+        return {"id": row.get("walk_id"), "kind": cur["kind"] if cur else None, "cursor_n": cur["n"] if cur else None,
+                "working": row.get("list_walk_id"), "pending": row.get("pending_walk_id")}
+
+    def _question_shown(c, session_id: int, q) -> dict | None:
+        """`_question_out`, and for a choice ("Which one, A or B?", no Yes / No) the names marked as others' words
+        (`from_others`, read from the stored question; ["names"] when it cannot be read)."""
+        out = _question_out(q)
+        if out is not None and out.get("kind") == "choice":
+            stored = aloud_session.question(c, session_id) if c is not None else None
+            fo = stored.get("from_others") if isinstance(stored, dict) and stored.get("seq") == out.get("seq") else None
+            out["from_others"] = list(fo) if isinstance(fo, list) else ["names"]
+        return out
+
     @app.get("/api/aloud")
     def aloud_state():
         """{enabled, ready, why, error, voice, live, listen, listen_why, ear_error, sentences, sentences_why, tune}: `ready` and `why` are static (the switch
@@ -1208,16 +1425,20 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         and the listening model installed); `ear_error` is the listening model's newest worker-level failure. `sentences` is
         the switch review.aloud.sentences (what a short answer does not cover goes to Claude), `sentences_why` the sentence
         Settings shows when Claude cannot run on this machine today (`runner.unavailable_today`: missing, signed out), else
-        null. `tune` is the file-only pauses and thresholds of listening (`aloud.tune.page`). Reads only; starts no worker, makes none, and starts or makes no assistant."""
+        null. `tune` is the file-only pauses and thresholds of listening (`aloud.tune.page`). `assist` (the assistant, stage 2):
+        whether a start may name mode assist (assistant.enabled on and Review aloud ready), static as `ready` is; `assist_why`
+        the sentence why not (the switch off first, then Review aloud's own `why`), else null. Reads only; starts no worker,
+        makes none, and starts or makes no assistant."""
         ecfg = eff_cfg()
         v, e = getattr(app.state, "voice", None), getattr(app.state, "ear", None)
         cl = getattr(app.state, "clips", None)
         why, lwhy = aloud_session.ready(ecfg), aloud_session.listen_ready(ecfg)
+        assist_on = C.value(ecfg, "assistant.enabled") is True
         return {"enabled": C.value(ecfg, "review.aloud.enabled") is True, "ready": why is None, "why": why,
                 "error": (v.last_error if v is not None else None) or getattr(cl, "mp3_error", None), "voice": _voice_name(ecfg), "live": aloud_session.public(aloud_session.live(conn)),
                 "listen": lwhy is None, "listen_why": lwhy, "ear_error": e.last_error if e is not None else None,
                 "sentences": C.value(ecfg, "review.aloud.sentences") is True, "sentences_why": _sentences_why(),
-                "tune": aloud_tune.page(ecfg)}
+                "tune": aloud_tune.page(ecfg), "assist": assist_on and why is None, "assist_why": ASSIST_OFF if not assist_on else why}
 
     def _sentences_why() -> str | None:
         cause = claude_runner.unavailable_today(conn, date.today())       # the day Settings reads it for
@@ -1232,14 +1453,40 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         found unable to run here today, the assistant's process is started on a thread too (`Assistant.warm`: nothing is
         written to it and it writes no `runs` row; not measured to be free: at most a fraction of a cent a session; the first
         sentence no longer pays the process start). The keeper is begun:
-        it keeps the speech workers loaded while the session is live and recently active (`aloud.keep`)."""
+        it keeps the speech workers loaded while the session is live and recently active (`aloud.keep`).
+
+        The assistant, stage 2: a body that names no `mode` (today's page) is today's start exactly, Review only for the
+        session's life (`assist_ok` 0), and its answer has today's keys. With `mode` (review | assist, a stage-2 page) and
+        assistant.enabled on, the session may leave Review (`assist_ok` 1) and the answer carries `page_token`, a fresh random
+        token for this page alone, ONCE (the row keeps only its SHA-256; a takeover makes a new one, so the old page's is
+        dead); with the switch off, mode assist is refused (400 ASSIST_OFF) and mode review is a Review-only start whose
+        `page_token` is null. `task_id` (mode assist): that task brought into focus (`focus.open_one`, how opened) in the
+        start's write, its line answered as `clips` tagged {focus: token} with its `status`."""
         ecfg = eff_cfg()
         why = aloud_session.ready(ecfg)
         if why:
             return JSONResponse({"detail": why}, status_code=400)
+        mode = body.mode
+        if mode is not None and mode not in aloud_session.MODES:
+            return JSONResponse({"detail": START_MODE}, status_code=400)
+        if body.task_id is not None and (mode != "assist" or not 1 <= body.task_id < 2 ** 63):
+            return JSONResponse({"detail": START_TASK}, status_code=400)
+        if body.tab is not None and body.tab not in PAGE_TABS:
+            return JSONResponse({"detail": START_TAB}, status_code=400)
+        named = mode is not None
+        if named and C.value(ecfg, "assistant.enabled") is not True:
+            if mode == "assist":
+                return JSONResponse({"detail": ASSIST_OFF}, status_code=400)
+            mode = None                              # Review aloud from a stage-2 page with the switch off: Review only
+        page_token = secrets.token_urlsafe(32) if mode is not None else None
+        opened = None
+        today = review_queue.today(ecfg)
         with commit_lock:
             try:
-                s, took = aloud_session.start(conn, _device(body.device))
+                s, took = aloud_session.start(conn, _device(body.device), mode=mode,
+                                              page_token_hash=_token_hash(page_token) if page_token else None)
+                if body.task_id is not None:
+                    opened = aloud_focus.open_one(conn, ecfg, today, s["id"], body.task_id, how="opened", by="page")
             except Exception:
                 conn.rollback()
                 raise
@@ -1253,7 +1500,17 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             sid = s["id"]
             _aloud_job(lambda: _assistant().warm(sid))
         app.state.keeper.begin()
-        return {"session": aloud_session.public(s), "took_over": aloud_session.public(took), "voice": _voice_name(ecfg)}
+        out = {"session": aloud_session.public(s), "took_over": aloud_session.public(took), "voice": _voice_name(ecfg)}
+        if named:
+            out["page_token"] = page_token
+        if opened is not None:
+            c = _read_conn()
+            try:
+                cur = aloud_focus.current(c, ecfg, today, s["id"]) if opened["status"] == "ok" else None
+                out.update(status=opened["status"], into=opened["into"], focus=cur, clips=_focus_clips(s["id"], c, ecfg, today, cur))
+            finally:
+                c.close()
+        return out
 
     @app.post("/api/aloud/stop")
     def aloud_stop(body: AloudStopBody):
@@ -1290,8 +1547,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         pass does not hold; 400 otherwise."""
         if (body.key is None) == (body.say is None):
             return JSONResponse({"detail": "send key or say, one of them"}, status_code=400)
-        if body.say is not None and body.say not in aloud_session.SAID and body.say != "end":
+        assist_say = body.say in ("focus", "page")   # the assistant, stage 2: the focus's line, a page of the list
+        if body.say is not None and not assist_say and body.say not in aloud_session.SAID and body.say != "end":
             return JSONResponse({"detail": f"say is one of {', '.join(aloud_session.SAID)}, end"}, status_code=400)
+        if body.start is not None and (body.say != "page" or not 0 <= body.start <= walk.MAX_ITEMS):
+            return JSONResponse({"detail": "start goes with say page, 0 to the list's length"}, status_code=400)
         ecfg = eff_cfg()
         why = aloud_session.ready(ecfg)
         if why:
@@ -1303,6 +1563,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         except aloud_session.NotLive as nl:
             return _not_live(nl)
         _ear_touch()
+        if assist_say:
+            return _speak_assist(body, ecfg, today)
         e = review_pass.entry(conn, ecfg, today, body.key) if body.key is not None else None   # reads; no transaction, no lock
         if body.key is not None and e is None:
             return JSONResponse({"detail": "Review does not hold that item now."}, status_code=404)
@@ -1311,6 +1573,40 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         else:
             pairs = aloud_clips.parts(e) if body.say is None else [("said", aloud_session.SAID[body.say])]
         return {"key": body.key, "clips": _clip_list(pairs, _voice_name(ecfg))}
+
+    def _speak_assist(body: AloudSpeakBody, ecfg: dict, today):
+        """speak's `say: focus` (the focus task's line, clips tagged {focus: token}) and `say: page` (a page of the list being
+        read: the pending list while one is, else the working list; from `start`; clips tagged {row: the first row's number,
+        list: {walk_id, keys_said, next_start, token}}), built after the touch's commit on a connection of the route's own.
+        400 SPEAK_REVIEW for a session in Review mode (Review's own speak bodies are unchanged); nothing to say: no clips."""
+        c = _read_conn()
+        try:
+            row = _row_of(c, body.session_id)
+            if row is None or not row["assist_ok"] or row["mode"] != "assist":
+                return JSONResponse({"detail": SPEAK_REVIEW}, status_code=400)
+            if body.say == "focus":
+                cur = aloud_focus.current(c, ecfg, today, body.session_id)
+                return {"say": "focus", "focus": cur, "clips": _focus_clips(body.session_id, c, ecfg, today, cur)}
+            wid = row["pending_walk_id"] if row["pending_walk_id"] is not None else row["list_walk_id"]
+            w = _walk_of(c, wid)
+            if w is None or w["ended_at"] or w["kind"] != "list":
+                return {"say": "page", "list": None, "clips": []}
+            snap = walk.snapshot(c, ecfg, today, wid)
+            page = views.say_page(c, ecfg, snap, start=body.start or 0, today=today)
+            lst = {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": aloud_focus.token(w)}
+            return {"say": "page", "list": lst, "clips": _list_clips(body.session_id, snap, lst, aloud_clips.reply_parts([page["say"]]), ecfg)}
+        finally:
+            c.close()
+
+    def _list_clips(session_id: int, snap: dict, lst: dict, pairs, ecfg: dict) -> list[dict]:
+        """A list page's clips, each tagged {row, list}: `row` the number of the first row said (its place in the walk's
+        stored order, which never moves), `list` the page as said; its keys noted as said under its token."""
+        if not pairs:
+            return []
+        first = lst["keys_said"][0] if lst.get("keys_said") else None
+        n = next((it["n"] for it in snap.get("items") or [] if it["key"] == first), None) if first else None
+        _note_said(session_id, lst.get("token"), keys=lst.get("keys_said") or ())
+        return [dict(x, row=n, list=lst) for x in _clip_list(pairs, _voice_name(ecfg))]
 
     @app.get("/api/aloud/audio/{clip_id}")
     def aloud_audio(clip_id: str):
@@ -1445,59 +1741,72 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return None, False
         return ct["seq"], r is not None and ct["presses"] != r[0]
 
-    def _claude_failed(session_id: int, seq: int) -> None:
-        """A Claude turn opened that could not begin: closed on a fresh writer (so the next sentence is not answered busy) and
-        the turn recorded failed. Best effort; the watch closes a leftover."""
-        w = None
-        try:
-            w = connect(db_file)
-            aloud_session.close_claude(w, session_id, seq)
-            aloud_session.close_turn(w, session_id, seq, how="failed", what="assistant")
-            w.commit()
-        except Exception as x:                       # noqa: BLE001
-            print(f"factotum: Review aloud's Claude turn not closed: {type(x).__name__}", file=sys.stderr)
-            if w is not None:
-                with contextlib.suppress(Exception):
-                    w.rollback()
-        finally:
-            if w is not None:
-                with contextlib.suppress(Exception):
-                    w.close()
+    def _told(session_id: int) -> bool:
+        """core.turn's `told`: whether this session was told why its sentences cannot go to Claude, marking it told; only the
+        live session is ever kept (B5), as the route kept it before core.turn."""
+        with aloud_lock:
+            was = session_id in app.state.aloud_told
+            app.state.aloud_told = {session_id}
+            return was
 
-    def _sentence(s: dict, out: dict, t: dict, ecfg: dict, today, t0: float) -> tuple[dict, dict | None]:
-        """A sentence (`take` answered `sentence`, the switch on), in the plan's order: what keeps it from Claude
-        (`why_not`: stage 3's reply, then the why once per session), the hand-off (a dropped one answered as any dropped
-        turn; an open Claude turn the owner has pressed past is dropped and the hand-off tried once more, Ruling 16), then
-        `begin`, which only starts a thread. (out, claude): `claude` is {seq} when handed off. Never waits on the assistant
-        but for that one drop (a kill and a reap, KEPT_KILL_WAIT_S + KEPT_JOIN_S); raises what fails (the route answers 500)."""
-        sid, seq = s["session_id"], s["seq"]
-        a = _assistant()
-        c = connect(db_file)
+    class _LazyAssistant:
+        """`app.state.assistant` made only when core.turn first asks it something (a sentence's `why_not`, `begin`, ...), as
+        the route made it before: a turn the fast path answers makes no assistant."""
+        def __getattr__(self, name):
+            return getattr(_assistant(), name)
+
+    def _with(answer: dict, extra: dict | None) -> dict:
+        if extra is not None:
+            answer.update(walk=extra["walk"], focus=extra["focus"], revs=extra["revs"])
+            if answer.get("question") is not None:
+                answer["question"] = extra["question"] if extra.get("question") is not None else answer["question"]
+        return answer
+
+    def _assist_extras(session_id: int, ecfg: dict, today, to) -> dict | None:
+        """What a stage-2 page reads beside a turn's answer (a session that may leave Review, `assist_ok` 1): `walk`
+        (`_walk_head`), `focus` (`focus.current` after the turn: the token the page names as its front), `revs`, and a choice
+        question with its `from_others`. None for a Review-only session, whose answer stays today's. Reads on a connection
+        of the route's own, after the turn."""
+        c = _read_conn()
         try:
-            why = a.why_not(c, ecfg, sid, today)
+            row = _row_of(c, session_id)
+            if row is None or not row["assist_ok"]:
+                return None
+            cur = aloud_focus.current(c, ecfg, today, session_id) if row["mode"] == "assist" else None
+            return {"walk": _walk_head(row, cur), "focus": cur, "revs": _revs(c, row, cur), "row": row,
+                    "question": _question_shown(c, session_id, to.question if to is not None else None)}
         finally:
             c.close()
-        if why is not None:
-            with aloud_lock:
-                told = sid in app.state.aloud_told
-                app.state.aloud_told = {sid}         # B5: only the live session is ever told; ended ones are dropped
-            return dict(out, reply=list(out.get("reply") or []) + ([] if told else [why])), None
-        hand = lambda: aloud_turns.hand_off(db_file, ecfg, today, session_id=sid, seq=seq, presses=t["presses"], front=s["front"], t0=t0)   # noqa: E731
-        h = hand()
-        if not h and h.why == "busy":
-            open_seq, passed = _open_claude(sid)
-            # Ruling 16: a turn the owner pressed past; B7: one no thread here is running any more (it died): dropped at once
-            if open_seq is not None and (passed or not a.running(sid, open_seq)):
-                a.drop(sid, open_seq)                # the process first, then that turn closed on the row
-                h = hand()
-        if not h:
-            return dict(out, how="dropped", what=h.why, reply=list(h.reply), question=None), None
+
+    def _tag_reply(session_id: int, ecfg: dict, today, to, clips: list[dict], extra: dict) -> list[dict]:
+        """An Assist-mode reply's clips tagged for the page's heard report: a list page said this turn (`to.list`: the reply
+        IS that page) each {row, list}; else the clips of a reply text that says the focus task's line, {focus: token}. The
+        tokens noted as said to this session's page. Nothing in Review mode."""
+        if extra["row"]["mode"] != "assist":
+            return clips
+        c = _read_conn()
         try:
-            a.begin(session_id=sid, seq=seq, front=s["front"], presses=t["presses"], words=out.get("heard") or "", by=s["by"], today=today)
-        except Exception:
-            _claude_failed(sid, seq)
-            raise
-        return dict(out, how="claude", what=None, reply=[], question=None), {"seq": seq}
+            if to.list and to.list.get("walk_id") is not None:
+                lst = dict(to.list)
+                if not aloud_assist.is_token(lst.get("token")):
+                    w = _walk_of(c, lst["walk_id"])
+                    lst["token"] = aloud_focus.token(w) if w is not None else None
+                snap = walk.snapshot(c, ecfg, today, lst["walk_id"]) if _walk_of(c, lst["walk_id"]) is not None else {"items": []}
+                first = lst["keys_said"][0] if lst.get("keys_said") else None
+                n = next((it["n"] for it in snap.get("items") or [] if it["key"] == first), None) if first else None
+                _note_said(session_id, lst.get("token"), keys=lst.get("keys_said") or ())
+                return [dict(x, row=n, list=lst) for x in clips]
+            cur = extra["focus"]
+            line = _focus_line(c, ecfg, today, cur)
+            if not line:
+                return clips
+            mine = {t for _, t in line}
+            if not any(x["text"] in mine for x in clips):
+                return clips
+            _note_said(session_id, cur["token"], keys=[cur["key"]], focus=True)
+            return [dict(x, focus=cur["token"]) if x["text"] in mine else x for x in clips]
+        finally:
+            c.close()
 
     @app.post(SAY_PATH)
     def aloud_say(body: Any = Body(None)):
@@ -1508,12 +1817,19 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         connections of its own. {turn: {seq, how, what, heard}, reply: [{id, part, text}] (for a tap `id` is null: the
         sentences as words for the page's bar, no clip made, the voice untouched), question: {seq, ask, kind} | null (kind
         `day` is answered by a day, not by Yes / No), reread, pause, stop, applied, tray, pass, claude}. With
-        review.aloud.sentences on, words the matcher does not take (`take`'s `sentence`) go to Claude (`_sentence`): then
+        review.aloud.sentences on, words the matcher does not take (`take`'s `sentence`) go to Claude (`core.turn`): then
         `turn.how` is `claude`, the reply [] and the question null, and `claude` is {seq}, the reply read from GET
         /api/aloud/reply; the route never waits for Claude. `claude` is null on every other answer. 400 {detail} for a bad body
         or what keeps it from listening; 409 as speak for a session that is not live; 503 when the listening model failed
         (the turn is recorded failed); 500 {detail} when the turn could not be taken (a Claude turn that opened and could not
-        begin is closed first). Nothing of the clip, the words or a reply is logged or echoed in an error."""
+        begin is closed first). Nothing of the clip, the words or a reply is logged or echoed in an error.
+
+        The assistant, stage 2: the turn is `aloud.core.turn` (Review mode: `turns.take` as before, its answer passed through;
+        Assist mode: `aloud.assist`), given `front` exactly as the page sent it: the item key in Review mode, the focus token
+        in Assist mode (the token the page saw when the line was said, never read again here; a front of the other mode is
+        dropped `moved`). For a session that may leave Review (`assist_ok` 1) the answer gains `walk`, `focus` and `revs`
+        (`_assist_extras`), a choice question carries `from_others`, and in Assist mode a clip that says the focus's line
+        carries {focus: token} and a list page's clips {row, list}; a Review-only session's answer is today's, key for key."""
         t0 = aloud_turns.clock()                     # when the say arrived (monotonic): a turn past turns.SAY_LATE_S writes nothing
         try:
             s = say_body(body)
@@ -1532,8 +1848,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         except aloud_session.NotLive as nl:
             return _not_live(nl)
         if t is None:                                # a retry, or a turn overtaken before it got here: nothing is done
-            return _say_out(seq, {"how": "dropped", "what": "old", "heard": None, "tray": tray.read(conn),
-                                  "pass": review_pass.view(conn, ecfg, today)}, [])
+            return _with(_say_out(seq, {"how": "dropped", "what": "old", "heard": None, "tray": tray.read(conn),
+                                        "pass": review_pass.view(conn, ecfg, today)}, []), _assist_extras(sid, ecfg, today, None))
         if s.get("released") is not None:            # A8: the page let that reply go; it is dropped as a passed one is
             open_seq, _ = _open_claude(sid)
             if open_seq == s["released"]:
@@ -1546,8 +1862,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             if gone is not None:                     # a newer turn or a press came while it travelled: never transcribed
                 pcm = None
                 _turn_dropped(sid, seq, gone)
-                return _say_out(seq, {"how": "dropped", "what": gone, "heard": None, "tray": tray.read(conn),
-                                      "pass": review_pass.view(conn, ecfg, today)}, [])
+                return _with(_say_out(seq, {"how": "dropped", "what": gone, "heard": None, "tray": tray.read(conn),
+                                            "pass": review_pass.view(conn, ecfg, today)}, []), _assist_extras(sid, ecfg, today, None))
             try:
                 heard = _ear().hear(pcm)             # no lock held, no transaction open: a tap meanwhile lands and wins
             except speech.Refused as e:
@@ -1561,31 +1877,29 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         mark = _say_mark()
         sch = getattr(app.state, "scheduler", None)
         sentences = C.value(ecfg, "review.aloud.sentences") is True
-        try:
-            out = aloud_turns.take(db_file, ecfg, today, session_id=sid, seq=seq, front=s["front"], presses=t["presses"],
-                                   by=s["by"], heard=heard, text=s.get("text"), answer=s.get("answer"),
-                                   question_seq=s.get("question"), showing=s.get("showing"), after_ms=s.get("after_ms"),
-                                   tail=s.get("tail"), t0=t0, wake=sch.wake if sch is not None else None, sentences=sentences)
-        except Exception as x:                       # noqa: BLE001 - take has recorded the turn failed where it could
-            print(f"factotum: Review aloud turn failed: {type(x).__name__}", file=sys.stderr)
+        try:                                         # core.turn: Review mode is turns.take exactly; Assist mode the assistant's
+            to = aloud_core.turn(db_file, ecfg, today, session_id=sid, seq=seq, front=s["front"], presses=t["presses"],
+                                 by=s["by"], heard=heard, text=s.get("text"), answer=s.get("answer"),
+                                 question_seq=s.get("question"), showing=s.get("showing"), after_ms=s.get("after_ms"),
+                                 tail=s.get("tail"), t0=t0, wake=sch.wake if sch is not None else None, sentences=sentences,
+                                 assistant=_LazyAssistant() if sentences else None, told=_told)
+        except Exception as x:                       # noqa: BLE001 - the turn is recorded failed where it could be; a Claude
+            print(f"factotum: Review aloud turn failed: {type(x).__name__}", file=sys.stderr)   # turn that opened is closed first
             _turn_failed(sid, seq, type(x).__name__[:60])
             changed = mark is None or _say_mark() != mark
             return JSONResponse({"detail": SAY_FAILED_CHANGED if changed else SAY_FAILED}, status_code=500)
-        claude = None
-        if sentences and out.get("sentence"):
-            try:
-                out, claude = _sentence(s, out, t, ecfg, today, t0)
-            except Exception as x:                   # noqa: BLE001 - the Claude turn is closed (`_claude_failed`) when it opened
-                print(f"factotum: Review aloud sentence failed: {type(x).__name__}", file=sys.stderr)
-                _turn_failed(sid, seq, type(x).__name__[:60])
-                changed = mark is None or _say_mark() != mark
-                return JSONResponse({"detail": SAY_FAILED_CHANGED if changed else SAY_FAILED}, status_code=500)
-            if claude is not None:                   # the reply comes through GET /api/aloud/reply; nothing is said here
-                return _say_out(seq, out, [], claude)
-        pairs = aloud_clips.reply_parts(out.get("reply") or [])
+        out = {"how": to.turn["how"], "what": to.turn["what"], "heard": to.turn["heard"], "question": to.question,
+               "reread": to.reread, "pause": to.pause, "stop": to.stop, "applied": to.applied, "tray": to.tray, "pass": to.pass_}
+        extra = _assist_extras(sid, ecfg, today, to)            # None for a Review-only session: today's answer, key for key
+        if to.claude is not None:                    # the reply comes through GET /api/aloud/reply; nothing is said here
+            return _with(_say_out(seq, out, [], to.claude), extra)
+        pairs = aloud_clips.reply_parts(to.reply or [])
         if s["by"] == "tap":                         # after a tap nothing is spoken: the sentences as words, no clip made
-            return _say_out(seq, out, [{"id": None, "part": p, "text": t} for p, t in pairs])
-        return _say_out(seq, out, _clip_list(pairs, _voice_name(ecfg)) if pairs else [])
+            return _with(_say_out(seq, out, [{"id": None, "part": p, "text": t} for p, t in pairs]), extra)
+        clips = _clip_list(pairs, _voice_name(ecfg)) if pairs else []
+        if extra is not None and clips:
+            clips = _tag_reply(sid, ecfg, today, to, clips, extra)
+        return _with(_say_out(seq, out, clips), extra)
 
     @app.get("/api/aloud/reply")
     def aloud_reply(session_id: str | None = None, seq: str | None = None, after: str | None = None):
@@ -1617,9 +1931,286 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return {"seq": sq, "sentences": [], "status": None, "done": True, "passed": True, "question": None, "tray": None, "pass": None}
         w = r.wait(af, REPLY_WAIT_S)
         final = (w.get("final") or {}) if w["done"] else {}
-        return {"seq": sq, "sentences": [{"id": x.get("id"), "part": "reply", "text": x.get("text")} for x in w["sentences"]],
-                "status": w["status"], "done": bool(w["done"]), "passed": bool(w["passed"]),
-                "question": _question_out(final.get("question")), "tray": final.get("tray"), "pass": final.get("pass")}
+        out = []
+        for x in w["sentences"]:                     # the assistant's tags (Assist mode: a list page, a focus line) passed on untouched
+            one = {"id": x.get("id"), "part": "reply", "text": x.get("text")}
+            for k in ("list", "focus"):
+                if k in x:
+                    one[k] = x[k]
+            if isinstance(x.get("list"), dict):
+                _note_said(sid, x["list"].get("token"), keys=x["list"].get("keys_said") or ())
+            if aloud_assist.is_token(x.get("focus")):
+                _note_said(sid, x["focus"], focus=True)
+            out.append(one)
+        q = final.get("question")
+        if isinstance(q, dict) and q.get("kind") == "choice":     # a choice: no Yes / No, its names marked as others' words
+            c = _read_conn()
+            try:
+                shown = _question_shown(c, sid, q)
+            finally:
+                c.close()
+        else:
+            shown = _question_out(q)
+        return {"seq": sq, "sentences": out, "status": w["status"], "done": bool(w["done"]), "passed": bool(w["passed"]),
+                "question": shown, "tray": final.get("tray"), "pass": final.get("pass")}
+
+    # ---- the assistant, stage 2 (design §5.3, §5.10, §5.16): the focus, heard, and what a page polls -----------------
+    class _Refuse(Exception):
+        """A route's refusal raised inside its write, so the write rolls back before it is answered (409)."""
+        def __init__(self, detail: str, why: str):
+            super().__init__(detail)
+            self.detail, self.why = detail, why
+
+    def _refused(e: "_Refuse") -> JSONResponse:
+        return JSONResponse({"detail": e.detail, "why": e.why}, status_code=409)
+
+    def _no_live() -> JSONResponse:
+        return JSONResponse({"detail": NO_LIVE, "why": "none", "live": None}, status_code=409)
+
+    @app.post("/api/assistant/focus")
+    def assistant_focus(body: AssistFocusBody):
+        """A hand brings a task into focus (design §5.3, D6): `by` open (an opened task, how `opened`) or row (a tap on its
+        row, how `tap`) makes it a walk of one (`focus.open_one`); `by` list taps the n-th row of the list he heard
+        (`focus.goto`; 409 `moved` when that row is not `task_id` any more). A counted press, in the same write (a token can
+        come back: focus.py). {status, into?, ...}: status ok, or none / closed / merged with nothing written and no press.
+        To the page that holds the session (its `page_token`): {status, focus, clips} with the line tagged {focus: token},
+        built after the commit; to any other page (a tap on the desk while the phone listens): {status, remote: true,
+        focus: {id, name, n, said_here}}, and the listening page learns it from GET /api/assistant/now. 409 for a session
+        that is not live, one that reads Review only (`review_only`) or a row that moved; 400 for a bad `by`."""
+        if body.by not in ("row", "open", "list") or (body.by == "list") != (body.n is not None) or \
+                (body.n is not None and not 1 <= body.n <= walk.MAX_ITEMS):
+            return JSONResponse({"detail": FOCUS_BY}, status_code=400)
+        ecfg = eff_cfg()
+        today = review_queue.today(ecfg)
+        sid = body.session_id
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, sid)                   # BEGIN IMMEDIATE; NotLive when it is not the live session
+                row = _row_of(conn, sid)
+                if not row["assist_ok"]:
+                    raise _Refuse(REVIEW_ONLY, "review_only")
+                holder = _holds(row, body.page_token)
+                if body.by == "list":
+                    got = aloud_focus.goto(conn, ecfg, today, sid, body.n, by="page")
+                    if got["status"] == "ok" and got["key"] != f"t:{body.task_id}":
+                        raise _Refuse(aloud_assist.SAID["moved"], "moved")
+                else:
+                    got = aloud_focus.open_one(conn, ecfg, today, sid, body.task_id, how="opened" if body.by == "open" else "tap", by="page")
+                if got["status"] != "ok":
+                    conn.rollback()                              # nothing was written but the touch: no press for nothing done
+                    return {"status": got["status"], "into": got.get("into")}
+                _pressed()
+            except aloud_session.NotLive as nl:
+                conn.rollback()
+                return _not_live(nl)
+            except _Refuse as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+        c = _read_conn()
+        try:
+            cur = aloud_focus.current(c, ecfg, today, sid)
+            if not holder:
+                return {"status": "ok", "remote": True, "focus": _focus_public(c, cur)}
+            return {"status": "ok", "focus": cur, "clips": _focus_clips(sid, c, ecfg, today, cur)}
+        finally:
+            c.close()
+
+    @app.post("/api/assistant/heard")
+    def assistant_heard(body: AssistHeardBody):
+        """The page that holds the session heard a clip to its end (or a press cut it short): `token` the tag it carried,
+        `keys` a list page's rows. Only keys the server said on a page under that token count (`_said_under`), and the
+        focus counts as heard only when its line was said under the token (a focus clip, or a page whose rows hold the
+        item in front): then `focus.heard` (which also makes a pending list the working one); a page that said other rows
+        only marks those read. {heard, focus, keys, why}: `why` moved for a token that is not current any more (nothing
+        marked), not_said for one the server never said here. Not a press (it is what lets a spoken change act). 409 for a
+        session that is not live, and for a page that does not hold it (`not_holder`): nothing marked."""
+        keys = body.keys or []
+        if not aloud_assist.is_token(body.token) or len(keys) > 50 or any(not isinstance(k, str) or len(k) > 40 for k in keys):
+            return JSONResponse({"detail": HEARD_BODY}, status_code=400)
+        sid = body.session_id
+        rec = _said_under(sid, body.token)
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, sid)
+                if not _holds(_row_of(conn, sid), body.page_token):
+                    raise _Refuse(NOT_HOLDER, "not_holder")
+                if rec is None:
+                    conn.commit()
+                    return {"heard": False, "focus": False, "keys": [], "why": "not_said"}
+                wid = int(body.token.split(".", 1)[0])
+                w = _walk_of(conn, wid)
+                live_here = w is not None and w["session_id"] == sid and not w["ended_at"] and aloud_focus.token(w) == body.token
+                front = walk.front(conn, wid) if live_here else None
+                ok_keys = [k for k in dict.fromkeys(keys) if k in rec["keys"]]
+                if rec["focus"] and front is not None and front not in ok_keys:
+                    ok_keys.append(front)                        # the focus line said under this token is the front's
+                did, focus_too = False, False
+                if live_here and (rec["focus"] or (front is not None and front in ok_keys)):
+                    did = focus_too = aloud_focus.heard(conn, sid, body.token, keys=ok_keys)
+                elif live_here and ok_keys:
+                    walk.mark_read(conn, wid, ok_keys)           # a later page of a list: its rows read, the focus untouched
+                    did = True
+                conn.commit()
+            except aloud_session.NotLive as nl:
+                conn.rollback()
+                return _not_live(nl)
+            except _Refuse as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"heard": did, "focus": focus_too, "keys": ok_keys if did else [], "why": None if did else "moved"}
+
+    @app.post("/api/assistant/review")
+    def assistant_review(body: AssistSessionBody):
+        """Back to Review from the page (design §5.16): `focus.to_review` (the working list kept; a standing Assist question
+        and its confirm token cleared in the same write: item 5a) and a counted press (a turn in flight on the old focus is
+        dropped). Then the clips of Review's item in front, read as speak reads one: {mode: "review", key, clips} (key null
+        and no clips when the pass holds no item in front). 409 for a session that is not live or reads Review only."""
+        ecfg = eff_cfg()
+        today = review_queue.today(ecfg)
+        sid = body.session_id
+        with commit_lock:
+            try:
+                aloud_session.touch(conn, sid)
+                if not _row_of(conn, sid)["assist_ok"]:
+                    raise _Refuse(REVIEW_ONLY, "review_only")
+                aloud_focus.to_review(conn, sid)
+                _pressed()
+            except aloud_session.NotLive as nl:
+                conn.rollback()
+                return _not_live(nl)
+            except _Refuse as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+            conn.commit()
+        c = _read_conn()
+        try:
+            front = aloud_session.front_of(c)
+            e = review_pass.entry(c, ecfg, today, front) if front not in ("none", "end", "empty") and not front.startswith("checkpoint:") else None
+        finally:
+            c.close()
+        return {"mode": "review", "key": front if e is not None else None,
+                "clips": _clip_list(aloud_clips.parts(e), _voice_name(ecfg)) if e is not None else []}
+
+    @app.get("/api/assistant/now")
+    def assistant_now():
+        """What a page following the session polls (every few seconds): {live: {id, device, mode}, revs: {strip, walk, focus,
+        cards: 0}, claude: {seq} | null, focus: {id, name, n, said_here} | null}; with no live session every part null. Reads
+        only, on a connection of its own (`query_only`); never a page token, a focus token, a nonce or a question; builds no
+        list page and no Review View."""
+        ecfg = eff_cfg()
+        c = _read_conn()
+        try:
+            lv = aloud_session.live(c)
+            if lv is None:
+                return {"live": None, "revs": None, "claude": None, "focus": None}
+            row = _row_of(c, lv["id"])
+            cur = aloud_focus.current(c, ecfg, review_queue.today(ecfg), lv["id"]) if row["mode"] == "assist" and row["walks_open"] else None
+            ct = aloud_session.claude_turn(c, lv["id"])
+            return {"live": {"id": lv["id"], "device": lv["device"], "mode": row["mode"]}, "revs": _revs(c, row, cur),
+                    "claude": {"seq": ct["seq"]} if ct else None, "focus": _focus_public(c, cur)}
+        finally:
+            c.close()
+
+    @app.get("/api/assistant/strip")
+    def assistant_strip():
+        """The live session's last four exchanges (`convo.strip`): {session_id, strip}. Reads only, on a connection of its
+        own; 409 with no live session (an ended session's record is the Chat tab's, read-only: plan 2B)."""
+        c = _read_conn()
+        try:
+            lv = aloud_session.live(c)
+            if lv is None:
+                return _no_live()
+            return {"session_id": lv["id"], "strip": aloud_convo.strip(c, lv["id"], 4)}
+        finally:
+            c.close()
+
+    def _walk_rows(c, ecfg: dict, today, w: dict | None, tray_entries) -> dict | None:
+        """A live session walk as the stack draws it: {id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read,
+        staged}]} (`walk.snapshot`'s items, the names and dates read now, `staged` when a tray row is about the task), or
+        None for none or an ENDED walk (a later Apply would read there as someone else's change: item 5g)."""
+        if w is None or w["ended_at"] or w["kind"] not in ("list", "one"):
+            return None
+        snap = walk.snapshot(c, ecfg, today, w["id"])
+        ids = [it["task_id"] for it in snap["items"] if it["task_id"] is not None]
+        ts = {r["id"]: r for r in rows(c, "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+                                          (json.dumps(ids),))} if ids else {}
+        staged = {e.get("task_id") for _, e, _ in tray_entries if isinstance(e, dict)}
+        out = []
+        for it in snap["items"]:
+            t = ts.get(it["task_id"]) or {}
+            d = definitions.due_day(t.get("due"), ecfg) if t.get("due") else None
+            out.append({"n": it["n"], "task_id": it["task_id"], "key": it["key"], "name": t.get("name"),
+                        "fact": {"due": d.isoformat() if d else None, "class": definitions.due_class(t, today, ecfg) if t else None},
+                        "state": it["state"], "read": it["read"], "staged": it["task_id"] in staged})
+        title = (snap.get("view") or {}).get("view") if w["kind"] == "list" else "one"
+        return {"id": w["id"], "kind": w["kind"], "rev": w["rev"], "title": title, "rows": out, "_snap": snap, "_tasks": ts}
+
+    @app.get("/api/assistant/walk")
+    def assistant_walk():
+        """The live session's walks as the stack draws them: {session_id, id, rev, kind, title, cursor_n, working, pending,
+        front_options}: the current walk's id, revision, kind and title (a list's view name, or "one"), the focus's number,
+        the working list and the pending one ({id, kind, rev, title, rows}, or null), and the options a decision on the task
+        in focus has (`session_walks.OFFERS` as they apply to it now). Reads only, on a connection of its own; 409 with no
+        live session; an ended walk is never served."""
+        ecfg = eff_cfg()
+        today = review_queue.today(ecfg)
+        c = _read_conn()
+        try:
+            lv = aloud_session.live(c)
+            if lv is None:
+                return _no_live()
+            row = _row_of(c, lv["id"])
+            out = {"session_id": lv["id"], "id": None, "rev": None, "kind": None, "title": None, "cursor_n": None,
+                   "working": None, "pending": None, "front_options": []}
+            if not row["walks_open"]:
+                return out
+            entries = tray.read(c)["entries"]
+            cache: dict = {}
+
+            def view(wid):
+                if wid not in cache:
+                    cache[wid] = _walk_rows(c, ecfg, today, _walk_of(c, wid), entries) if wid is not None else None
+                return cache[wid]
+            cur = aloud_focus.current(c, ecfg, today, lv["id"]) if row["mode"] == "assist" else None
+            now_w = view(row["walk_id"]) if row["mode"] == "assist" else None
+            if now_w is not None:
+                out.update(id=now_w["id"], rev=now_w["rev"], kind=now_w["kind"], title=now_w["title"])
+                out["cursor_n"] = cur["n"] if cur else None
+                out["front_options"] = _front_options(now_w, cur, entries)
+            for k, wid in (("working", row["list_walk_id"]), ("pending", row["pending_walk_id"])):
+                v = view(wid)
+                out[k] = {x: v[x] for x in ("id", "kind", "rev", "title", "rows")} if v is not None else None
+            return out
+        finally:
+            c.close()
+
+    def _front_options(w: dict, cur: dict | None, entries) -> list[str]:
+        """The options of `session_walks.OFFERS` a decision on the task in focus has now: an open task's done, drop, later,
+        pin or unpin, longterm or not_longterm; a closed one's reopen; undecide while one is staged on it."""
+        if not cur or cur.get("task_id") is None:
+            return []
+        t = w["_tasks"].get(cur["task_id"])
+        if not t:
+            return []
+        state = next((it["state"] for it in w["_snap"]["items"] if it["key"] == cur["key"]), None)
+        if t["status"] != "open":
+            opts = ["reopen"]
+        else:
+            opts = ["done", "drop", "later", "unpin" if definitions.top_rank(t) is not None else "pin",
+                    "not_longterm" if t.get("longterm") else "longterm"]
+        if state == "decided" and any(m.get("decides") == cur["key"] for _, _, m in entries):
+            opts.append("undecide")
+        return opts
 
     @app.get("/api/aloud/voices")
     def aloud_voices():
@@ -1829,8 +2420,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         """Remove a thread and its messages (chat history only: nothing a turn applied is undone, and
         the run rows with their cost stay in the Log)."""
         with turn_lock:                                      # a turn that has just found this thread marks it busy under the same lock
-            if not rows(conn, "SELECT 1 FROM chat_threads WHERE id = ?", (thread_id,)):
+            found = rows(conn, "SELECT origin FROM chat_threads WHERE id = ?", (thread_id,))
+            if not found:
                 raise HTTPException(404, "no such thread")
+            if found[0]["origin"] == chat.SESSION_ORIGIN:    # a voice session's own record is read-only here (item 5e)
+                raise HTTPException(409, "a voice session's conversation is read-only here")
             if thread_id in app.state.chat_busy:             # the turn would end by writing into a thread that is gone
                 raise HTTPException(409, "a turn is still running in this thread; delete it when it has answered")
             with commit_lock:
@@ -1928,6 +2522,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.post("/api/chat/create")
     def chat_create(body: CreateBody):
+        _press_first()                               # a hand's Create: counted before the helper takes its locks and commits
         try:
             tid = chat.create_from_proposal(conn, eff_cfg(), body.message_id, body.index, definitions.today(eff_cfg()), lock=commit_lock)
         except ValueError as e:
@@ -1985,6 +2580,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         p = _proposal(pid)
         # Claim it first: two quick taps must not apply it twice (a create would make a twin).
         claimed = conn.execute("UPDATE proposals SET applied_at = ? WHERE id = ? AND applied_at IS NULL AND dismissed_at IS NULL", (now_iso(), pid)).rowcount
+        if claimed == 1:
+            _pressed()                               # a hand's Apply: in the claim's write, before batches.apply commits its own
         conn.commit()
         if claimed != 1:
             raise HTTPException(409, "already applied")
@@ -2007,6 +2604,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         with commit_lock:
             _proposal(pid)
             conn.execute("UPDATE proposals SET dismissed_at = ? WHERE id = ?", (now_iso(), pid))
+            _pressed()                               # a hand's Dismiss: in this write
             conn.commit()
         return {"ok": True}
 
@@ -2315,6 +2913,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.state.shutting_down = False              # set first by the shutdown handler: no assistant is made after it (M6)
     app.state.assistant = None                   # Review aloud's assistant (aloud.assistant.Assistant), made at a sentence's first need; tests put their own
     app.state.aloud_told = set()                 # the sessions told once why their sentences cannot go to Claude
+    app.state.aloud_said = {}                    # the assistant, stage 2: what was said to the live session's page by token (`_note_said`)
 
     app.state.keeper = aloud_keep.Keeper(db_file, lambda: [app.state.voice, app.state.ear], _own_cfg)   # the speech workers kept loaded in a live session
 

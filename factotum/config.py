@@ -52,6 +52,7 @@ SETTINGS_KEYS = [
     "review.aloud.enabled", "speech.voice",                               # Review aloud
     "review.aloud.listen",                                                # Review aloud, listening
     "review.aloud.sentences", "claude.aloud.model",                       # Review aloud, sentences
+    "assistant.enabled",                                                  # the assistant, stage 2 (its control: plan 2B)
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -88,10 +89,11 @@ DEFAULTS: dict[str, Any] = {
     "review.aloud.sentences": True,  # Review aloud: what a short answer does not cover goes to one Claude process kept open for the session; on when absent (ON_WHEN_NEW), about a cent a sentence at API prices
     "claude.aloud.model": "sonnet",  # the model of that process
     "speech.voice": "af_heart",     # the reading voice; its choices come from the worker, so VOICE_RE checks the shape
+    "assistant.enabled": True,      # the assistant (stage 2): Assist mode on every task tab beside Review aloud; sends nothing and runs nothing paid by itself (its model turns are review.aloud.sentences'), on when absent (ON_WHEN_NEW)
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.
-ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences")
+ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences", "assistant.enabled")
 # The code's defaults before 2026-11-10 (the four paid / mailing switches were on when absent; no ripple or
 # filing run existed), for `factotum effective --as-before` only: diff it against the plain output when deploying.
 OLD_DEFAULTS: dict[str, Any] = {**DEFAULTS, **{k: True for k in PAID_SWITCHES}, **{k: False for k in ON_WHEN_NEW}}

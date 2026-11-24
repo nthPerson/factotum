@@ -282,12 +282,17 @@ def heard(w: sqlite3.Connection, session_id: int, token_: str, *, keys=()) -> bo
 
 def to_review(w: sqlite3.Connection, session_id: int) -> None:
     """"Back to review": `mode` 'review', the live `one` ended `replaced`, `walk_id` NULL; the working list (and a pending
-    one) kept, live, for when the owner comes back. ValueError, nothing written, for a session `_assist_session` refuses
-    (none, ended, Review-only). Inside the caller's write."""
+    one) kept, live, for when the owner comes back. A question standing on the session (an Assist change asked, an Assist
+    Apply asked, a choice) goes with the mode, and the session's confirm token with it, in this same write (Task 10, item
+    5a): a Review "yes" must never answer an Assist question, nor apply the tray with Review's cause and review the day.
+    ValueError, nothing written, for a session `_assist_session` refuses (none, ended, Review-only). Inside the caller's
+    write."""
+    from . import session                                # a call-time import: session imports this module
     s = _assist_session(w, session_id)
     if s["walks_open"]:
         _end_one(w, session_id)
-    _set(w, session_id, mode="review", walk_id=None)
+    _set(w, session_id, mode="review", walk_id=None, question_json=None)
+    w.execute("DELETE FROM settings WHERE key = ?", (session.CONFIRM_KEY,))
 
 
 def end_walks(w: sqlite3.Connection, session_id: int, why: str = "session_ended") -> int:

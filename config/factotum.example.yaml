@@ -262,6 +262,9 @@ review:                         # spoken Review (design §6.12). Settings → Re
       short_end_ms: 500               # a short answer ends after this much quiet (128 to 3000)
       echo_tail_ms: 400               # how long after a clip the microphone waits before it listens (0 to 2000)
 
+assistant:                      # the assistant (stage 2): the voice on every task tab, beside Review aloud
+  enabled: true                 # Settings (its control comes with the page that draws it). On = a page may start a session in Assist mode (needs Review aloud ready); off = Review aloud alone, as before. Free by itself: its model turns spend under review.aloud.sentences and that session's budget
+
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)
   home: ""                      # file only. Where the environment lives; empty = ~/.local/share/factotum-speech (venv/ and models/kokoro/ inside)

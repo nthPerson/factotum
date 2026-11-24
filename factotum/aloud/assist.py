@@ -269,10 +269,13 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
         q = out.question if isinstance(out.question, dict) else None
         shown = {"seq": seq, "ask": q.get("ask"), "kind": q.get("kind")} if q else out.again
         cur = focus.current(T.reader, cfg, today, session_id)
+        # Task 10, item 5d: Review's pass View (about 29 statements) only when the session is in Review mode after the turn
+        # (back to review: the page reads the item in front again from it); an Assist-mode answer reads none and carries none.
+        m = T.reader.execute("SELECT mode FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
         return {"how": out.how, "what": out.what, "heard": out.heard, "reply": out.reply, "question": shown,
                 "reread": out.reread, "pause": out.pause, "stop": out.stop, "applied": out.applied,
                 "sentence": out.sentence, "others": out.others, "replay": out.replay,
-                "tray": tray.read(T.reader), "pass": review_pass.view(T.reader, cfg, today),
+                "tray": tray.read(T.reader), "pass": review_pass.view(T.reader, cfg, today) if m is None or m[0] != "assist" else None,
                 "walk": _walk_summary(T, cur), "focus": cur, "list": out.list}
     finally:
         with contextlib.suppress(Exception):
@@ -840,7 +843,9 @@ def _page(T: _T, start: int) -> None:
             walk.mark_read(w, wid, page["keys_said"])
     T.out.reply = [page["say"]]
     T.out.others = T.out.others or bool(page["from_others"])
-    T.out.list = {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": None}
+    # Task 10, item 5c: every page said carries its walk's token (focus.token of the walk as read for this page), so the
+    # page's heard report for page two names what it heard; the heard route marks its keys read on that walk.
+    T.out.list = {"walk_id": wid, "keys_said": page["keys_said"], "next_start": page["next_start"], "token": focus.token(snap)}
 
 
 def _ref(T: _T, m, loose: bool) -> None:

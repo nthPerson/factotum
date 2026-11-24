@@ -19,6 +19,8 @@
     python -m factotum chat-check       # the MCP server over a pipe, then one tiny Claude run that calls a tool through it
     python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real Claude run); --dry-run writes nothing
     python -m factotum speech-check     # Review aloud's speech worker: starts it, reads one sentence, prints the timings
+    python -m factotum assistant WORDS [WORDS ...] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--json]   # one voice
+                                        # session in Assist mode from a terminal, each WORDS a typed turn; never migrates; free unless --sentences
 """
 from __future__ import annotations
 
@@ -187,6 +189,181 @@ def _links_check() -> int:
     finally:
         conn.close()
     return 0
+
+
+ASSISTANT_CEILING_MAX = 1.00          # `assistant --ceiling`: the most a run may be allowed to spend at API prices
+ASSISTANT_REPLY_WAIT_S = 95           # `assistant --sentences`: one model reply is waited for at most this long (the page's claudeMs)
+_ASSISTANT_KW: dict = {}              # extra keyword arguments for the Assistant (a test's stand-in process); never set in use
+
+
+class _CeilingReached(Exception):
+    """`assistant --sentences`: the next model turn could pass the ceiling; nothing was sent to the model."""
+
+
+def _capped_assistant(db: str, run_cfg: dict, ceiling: float):
+    """The session's Assistant (`aloud.assistant`), refusing a model turn BEFORE it is sent when what the session's turns
+    have cost as the budget counts them (`Assistant._spent`, `counted_usd`) plus `TURN_WORST_USD` would pass `ceiling`:
+    `why_not` answers the spent sentence (no hand-off) and `begin` raises `_CeilingReached` (a hand-off that did not ask
+    `why_not` first). Its process's budget is `run_cfg`'s `claude.budgets_usd.aloud_turn`, set to the ceiling, less what was
+    spent (the Assistant's own sum)."""
+    from .aloud import assistant as A
+
+    class Capped(A.Assistant):
+        capped: float | None = None
+
+        def _over(self, conn, session_id) -> bool:
+            spent = self._spent(conn, session_id)
+            if spent + A.TURN_WORST_USD > ceiling + 1e-9:
+                self.capped = spent
+                return True
+            return False
+
+        def why_not(self, conn, cfg, session_id, today):
+            if self._over(conn, session_id):
+                return A.SAID["spent_assist" if A.mode_of(conn, session_id) == "assist" else "spent"]
+            return super().why_not(conn, cfg, session_id, today)
+
+        def begin(self, **kw):
+            c = connect(self.db)
+            try:
+                over = self._over(c, kw.get("session_id"))
+            finally:
+                c.close()
+            if over:
+                raise _CeilingReached()
+            return super().begin(**kw)
+
+    return Capped(db, lambda: run_cfg, lambda: None, lambda: str(C.value(run_cfg, "speech.voice")), **_ASSISTANT_KW)
+
+
+def _assistant_cmd(a) -> int:
+    """`python -m factotum assistant WORDS …`: one voice session in Assist mode driven from a terminal (design §5.7, the
+    owner's D7), each WORDS a typed turn through `session.open_turn` and `aloud.core.turn`, exactly as the say route takes
+    one; prints each sentence said, one a line (`--json`: one object a turn). It never migrates (the file is opened without
+    `init_db`; an older one is refused in one line, exit 2), never makes a database, refuses (exit 2) with the assistant off
+    and, without `--db`, beside a live session (it would take the owner's over). Without `--sentences` sentences are off for
+    this run only (nothing is written to Settings) and no Assistant is made, so no `claude` can start; with it each reply is
+    waited for at most ASSISTANT_REPLY_WAIT_S and a model turn is refused before it is sent when the session's counted spend
+    plus TURN_WORST_USD would pass `--ceiling` (0.30 by default, at most 1.00; exit 1). Every exit stops its session `closed`,
+    so its walks end. Never the command grammar, never Chat: a line here can reach the model only with `--sentences`."""
+    import copy
+    import time
+    from pathlib import Path
+    from . import views
+    from .aloud import core, focus, session, turns
+    from .db import begin_write
+    if not (a.ceiling > 0 and a.ceiling <= ASSISTANT_CEILING_MAX):
+        print(f"assistant: --ceiling is more than 0 and at most {ASSISTANT_CEILING_MAX:.2f} dollars", file=sys.stderr)
+        return 2
+    cfg = C.load()
+    path = Path(a.db) if a.db else C.db_path()
+    if not path.is_file():
+        print(f"assistant: no database at {path}; it never makes one", file=sys.stderr)
+        return 2
+    conn = connect(path)                       # read and write, but never init_db: no migration
+    sid, asst = None, None
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"assistant: this database is older than this code ({why}); run it on a copy made after a start of this release", file=sys.stderr)
+            return 2
+        ecfg = C.effective(cfg, get_settings(conn))
+        if C.value(ecfg, "assistant.enabled") is not True:
+            print("assistant: the assistant is off (assistant.enabled); switch it on in Settings first", file=sys.stderr)
+            return 2
+        if not a.db and session.live(conn) is not None:
+            print("assistant: a voice session is live on this database and this would take it over; run it with --db on a copy", file=sys.stderr)
+            return 2
+        run_cfg = copy.deepcopy(ecfg)          # this run's switches only: nothing is written to Settings
+        C.set_(run_cfg, "review.aloud.sentences", bool(a.sentences))
+        if a.sentences:
+            C.set_(run_cfg, "claude.budgets_usd.aloud_turn", float(a.ceiling))
+        today = definitions.today(run_cfg)
+        begin_write(conn)
+        sid = session.start(conn, "terminal", mode="assist")[0]["id"]
+        conn.commit()
+
+        def said(lines, extra=None):
+            if a.json:
+                print(json.dumps(dict(extra or {}, said=lines), ensure_ascii=False, default=str))
+            else:
+                for x in lines:
+                    print(x)
+        if a.task is not None:
+            begin_write(conn)
+            got = focus.open_one(conn, run_cfg, today, sid, a.task, how="opened", by="page")
+            if got["status"] == "ok":
+                focus.heard(conn, sid, got["token"], keys=[got["key"]])     # its line is printed here: a typed turn's rule
+            conn.commit()
+            if got["status"] != "ok":
+                print(f"assistant: task {a.task} cannot be brought into focus ({got['status']})", file=sys.stderr)
+                return 1
+            said([views.say_task(conn, run_cfg, a.task, today=today)["say"]], {"task": a.task})
+        if a.sentences:
+            asst = _capped_assistant(str(path), run_cfg, float(a.ceiling))
+        seq, showing = 0, None                 # showing: the question the terminal shows (the last turn's), as the page's bar names it
+        for words in a.words:
+            mode = conn.execute("SELECT mode FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0]
+            if mode == "assist":
+                cur = focus.current(conn, run_cfg, today, sid)
+                front = cur["token"] if cur else "none"
+            else:
+                front = turns.front_seen(conn, run_cfg, today)
+            seq += 1
+            begin_write(conn)
+            t = session.open_turn(conn, sid, seq, front, "typed")
+            conn.commit()
+            if t is None:
+                continue
+            try:
+                to = core.turn(str(path), run_cfg, today, session_id=sid, seq=seq, presses=t["presses"], front=front, by="typed",
+                               text=words, showing=showing, sentences=bool(a.sentences), assistant=asst)
+            except _CeilingReached:
+                to = None
+            if asst is not None and asst.capped is not None:
+                print(f"assistant: the next model turn could pass the ceiling of ${a.ceiling:.2f} (${asst.capped:.4f} counted so far); nothing was sent",
+                      file=sys.stderr)
+                return 1
+            lines = list(to.reply)
+            showing = to.question["seq"] if isinstance(to.question, dict) and type(to.question.get("seq")) is int else None
+            if to.claude is not None:
+                r = asst.reply(sid, to.claude["seq"]) if asst is not None else None
+                end, got_n, w = time.monotonic() + ASSISTANT_REPLY_WAIT_S, 0, None
+                while r is not None and time.monotonic() < end:
+                    w = r.wait(got_n, min(10.0, max(0.0, end - time.monotonic())))
+                    lines += [x.get("text") for x in w["sentences"] if x.get("text")]
+                    got_n += len(w["sentences"])
+                    if w["done"] or w["passed"]:
+                        q = (w.get("final") or {}).get("question")
+                        showing = q["seq"] if isinstance(q, dict) and type(q.get("seq")) is int else None
+                        break
+                if r is not None and not (w and (w["done"] or w["passed"])):
+                    asst.drop(sid, to.claude["seq"])
+                    print(f"assistant: no reply came in {ASSISTANT_REPLY_WAIT_S} s; the turn was let go", file=sys.stderr)
+            strip = lambda d, *ks: {k: v for k, v in (d or {}).items() if k not in ks} if d else None   # noqa: E731
+            said(lines, {"seq": seq, "turn": to.turn, "question": to.question, "focus": strip(to.focus, "token"),
+                         "list": strip(to.list, "token"), "claude": to.claude is not None, "reread": to.reread, "pause": to.pause,
+                         "stop": to.stop, "applied": to.applied})
+            if to.stop:
+                break
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if asst is not None:
+            asst.end("closed", final=True)
+        if sid is not None:
+            try:
+                from .aloud import session as S
+                from .db import begin_write as bw
+                bw(conn)
+                S.stop(conn, sid, "closed")
+                conn.commit()
+            except Exception as e:             # noqa: BLE001: said, never hidden
+                with __import__("contextlib").suppress(Exception):
+                    conn.rollback()
+                print(f"assistant: the session could not be stopped: {type(e).__name__}", file=sys.stderr)
+        conn.close()
 
 
 def _effective(keys: list[str], as_before: bool) -> int:
@@ -453,6 +630,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("connectors", help="the OAuth connectors (claude.ai, Claude Desktop) that registered against /mcp; --revoke CLIENT_ID")
     p.add_argument("--revoke", metavar="CLIENT_ID")
     p.add_argument("--arm", action="store_true", help="allow a never-granted connector to be approved for the next 10 minutes (the Settings button)")
+    p = sub.add_parser("assistant", help="one voice session in Assist mode from a terminal, each WORDS a typed turn; never migrates; free unless --sentences")
+    p.add_argument("words", nargs="+", metavar="WORDS")
+    p.add_argument("--db", help="the database file (a copy); without it the configured one, refused beside a live session")
+    p.add_argument("--task", type=int, help="bring this task into focus first (as an opened task)")
+    p.add_argument("--sentences", action="store_true", help="let what the fast path does not take go to the model (a paid Claude run)")
+    p.add_argument("--ceiling", type=float, default=0.30, help="with --sentences: the most this run may spend at API prices (at most 1.00)")
+    p.add_argument("--json", action="store_true", help="one JSON object a turn")
     p = sub.add_parser("effective", help="what each switch is and where it comes from (Settings, the config file, the code's default); read-only")
     p.add_argument("keys", nargs="*")
     p.add_argument("--as-before", action="store_true", help="absent keys as the code before 2026-11-10 read them; diff against the plain output when deploying")
@@ -469,6 +653,8 @@ def main(argv: list[str] | None = None) -> int:
         return _aloud_report(a.days, a.session, a.json)
     if a.cmd == "view":
         return _view(a)
+    if a.cmd == "assistant":
+        return _assistant_cmd(a)
 
     cfg = C.load()
     conn = connect(C.db_path())

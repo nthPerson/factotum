@@ -24,7 +24,7 @@ import threading
 from dataclasses import dataclass
 from datetime import date
 
-from ..db import connect
+from ..db import begin_write, connect
 from ..speech import Heard
 from . import assist, convo, session, turns
 
@@ -89,6 +89,8 @@ def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
     model cannot run, marking it told (the route passes its own record; the default is this module's). The turn must have
     been opened (`session.open_turn`). Raises what `turns.take` / `assist.take` raise (they record the turn failed first)."""
     mode, assist_ok = _mode(db, session_id)
+    if _other_modes_front(mode, front):
+        return _moved(db, cfg, today, session_id, seq, presses, mode, by=by, heard=heard, text=text, answer=answer)
     claude = None
     if mode != "assist":
         out = turns.take(db, cfg, today, session_id=session_id, seq=seq, front=front, presses=presses, by=by, heard=heard,
@@ -130,6 +132,52 @@ def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
                    reply=list(out.get("reply") or []), question=q if isinstance(q, dict) else None, focus=out.get("focus"),
                    list=out.get("list"), strip=strip, claude=claude, reread=bool(out.get("reread")), pause=bool(out.get("pause")),
                    stop=bool(out.get("stop")), applied=out.get("applied"), tray=out.get("tray"), pass_=out.get("pass"))
+
+
+def _other_modes_front(mode: str, front) -> bool:
+    """The line was said under the other mode's front (Task 10, item 5b): a focus token arriving in Review mode (the
+    session switched to Review after the page drew an Assist focus), or a Review item's key (anything but a token, "" or
+    "none") arriving in Assist mode. Such a line is about something the session no longer holds in front."""
+    if mode == "assist":
+        return isinstance(front, str) and front not in ("", "none") and not assist.is_token(front)
+    return assist.is_token(front)
+
+
+def _moved(db: str, cfg: dict, today: date, session_id: int, seq: int, presses: int, mode: str, *, by: str, heard, text,
+           answer) -> TurnOut:
+    """A line said under the other mode's front: dropped before anything matches it, as the guard would name it in its
+    order (`ended`, `newer`, `pressed`: a tap that switched the mode counted a press; else `moved`), `moved` in the fixed
+    words of the mode it was said in (Assist's for a token, Review's for an item key; nothing after a tap), its question
+    kept, nothing staged or moved; the turn recorded on a writer of its own. Review mode's answer carries the tray and the
+    pass as `turns.take`'s do; Assist mode's the tray alone (item 5d)."""
+    from .. import review_pass, tray                    # call-time: review_pass is Review's facade, read only here
+    words = answer if answer is not None else text if text is not None else (heard.text if heard is not None else None)
+    words = words if isinstance(words, str) else None
+    w = connect(db)
+    try:
+        begin_write(w)
+        r = w.execute("SELECT ended_at, turn_seq, presses FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+        why = "ended" if r is None or r[0] else "newer" if r[1] != seq else "pressed" if r[2] != presses else "moved"
+        session.close_turn(w, session_id, seq, how="dropped", what=why, heard=words)
+        w.commit()
+    except BaseException:
+        with contextlib.suppress(Exception):
+            w.rollback()
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            w.close()
+    said = [] if by == "tap" or why != "moved" else [assist.SAID["moved"] if mode != "assist" else turns.SAID["moved"]]
+    r = connect(db)
+    try:
+        r.execute("PRAGMA query_only = 1")
+        tr = tray.read(r)
+        pv = review_pass.view(r, cfg, today) if mode != "assist" else None
+        strip = convo.strip(r, session_id)
+    finally:
+        r.close()
+    return TurnOut(turn={"seq": seq, "how": "dropped", "what": why, "heard": words}, reply=said, question=None, focus=None,
+                   list=None, strip=strip, claude=None, reread=False, pause=False, stop=False, applied=None, tray=tr, pass_=pv)
 
 
 def _record_review(db: str, session_id: int, seq: int, out: dict, *, by: str, front) -> None:
@@ -194,8 +242,10 @@ def _assist_sentence(db, cfg, today, out: dict, a, *, session_id, seq, presses, 
     finally:
         c.close()
     try:
+        # Task 10, item 5h: the token the line was said under (the page's `front`), never the row's re-read: a turn whose
+        # token is not the one the hand-off put on the row for this seq starts nothing (Assistant.begin).
         a.begin(session_id=session_id, seq=seq, front=r[0] if r else "none", presses=presses, words=out.get("heard") or "",
-                by=by, today=today)
+                by=by, today=today, token=token if assist.is_token(token) else None)
     except Exception:
         _claude_failed(db, session_id, seq)
         raise

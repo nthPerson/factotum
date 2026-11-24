@@ -1,0 +1,314 @@
+"""The assistant, stage 2A, Task 10: what counts as a press (design §5.4, §5.16). Every POST / PUT / DELETE route under /api
+is in exactly one of `api.PRESS_ROUTES` (a hand uses it) and `api.NOT_PRESS` (with the reason it must not drop a turn).
+Each press route, with a live voice session, adds one to its `presses`, clears its standing question and that question's
+confirm token, and a typed turn opened before the press writes nothing (`pressed`); with no live session nothing of a
+voice session is written. Routes whose own write is inside a helper that commits count their press first (Planner's call
+17). The voice routes never count. The suite never needs a speech worker: the voice is a stand-in."""
+import json
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from stage4_helpers import mk
+from test_review_groups import new
+
+from factotum import api, batches, definitions, mailbird, review_mcp as RM, review_queue, speech, tray
+from factotum.aloud import core, session as S, turns as T
+from factotum.api import create_app
+from factotum.db import begin_write, connect, now_iso, set_setting
+
+D = date(2026, 11, 19)
+NOW = datetime(2026, 11, 19, 8, 30)
+
+
+@pytest.fixture(autouse=True)
+def _days(monkeypatch):
+    monkeypatch.setattr(review_queue, "today", lambda cfg: D)
+    monkeypatch.setattr(definitions, "today", lambda cfg: D)
+    monkeypatch.setattr(RM, "_local_now", lambda cfg: NOW)
+
+
+class FakeWorker:
+    """The reading voice and the ear, stood in: clips are bytes, nothing starts."""
+    last_error = None
+
+    def speak(self, text, name, fmt="wav"):
+        return b"RIFF" + text.encode()
+
+    def warm(self):
+        return {}
+
+    def stop(self):
+        pass
+
+    def touch(self):
+        pass
+
+
+def _app(cfg, tmp_path, monkeypatch, name="press.db"):
+    monkeypatch.setattr(speech, "ready", lambda cfg: None)
+    monkeypatch.setattr(speech, "ear_ready", lambda cfg: None)
+    app = create_app(cfg, db_path=str(tmp_path / name))
+    app.state.voice, app.state.ear = FakeWorker(), FakeWorker()
+    c = app.state.conn
+    for i, n in ((1, "Renew the parking permit"), (2, "Send the lab report"), (3, "Book the seminar room")):
+        mk(c, i, name=n, hard=1, due="2026-11-17")
+    for i in (4, 5, 6):
+        new(c, i, rec="of_aaa", name=f"Recorded step {i}")
+    c.execute("INSERT INTO evidence (id, task_id, kind, ref, label, excerpt, at) VALUES (77, NULL, 'proposal', ?, 'create: Plain', 'r', '2026-11-18')",
+              (json.dumps({"op": "create", "fields": {"name": "Plain card"}}),))
+    c.execute("INSERT INTO evidence (id, task_id, kind, ref, label, excerpt, at) VALUES (78, NULL, 'proposal', ?, 'create: Mail', 'r', '2026-11-18')",
+              (json.dumps({"op": "create", "fields": {"name": "Mail card"}, "mail": {"ref": "conv-ask", "subject": "s"}}),))
+    for label in ("apply me", "dismiss me"):
+        c.execute("INSERT INTO proposals (source, label, changes_json, created_at) VALUES ('connector', ?, ?, ?)",
+                  (label, json.dumps([{"op": "set", "task_id": 2, "fields": {"name": "Send the lab report today"}}]), now_iso()))
+    c.commit()
+    client = TestClient(app)
+    assert client.put("/api/settings", json={"values": {"review.aloud.enabled": True, "review.aloud.sentences": False}}).status_code == 200
+    monkeypatch.setattr(mailbird, "Client", lambda cfg: SimpleNamespace(call_write=lambda tool, args: None, close=lambda: None))
+    return client
+
+
+def _jobs(client):
+    for t in list(client.app.state.aloud_jobs):
+        t.join(10)
+
+
+def _row(c, sid):
+    cur = c.execute("SELECT * FROM aloud_sessions WHERE id = ?", (sid,))
+    return dict(zip([d[0] for d in cur.description], cur.fetchone()))
+
+
+def _chat_msg(c, proposals) -> int:
+    from factotum import chat
+    tid = chat.new_thread(c, "t")
+    cur = c.execute("INSERT INTO chat_messages (thread_id, role, text, proposals_json, created_at) VALUES (?, 'assistant', 'ok', ?, ?)",
+                    (tid, json.dumps(proposals), now_iso()))
+    c.commit()
+    return int(cur.lastrowid)
+
+
+def _route_paths(app) -> set[tuple[str, str]]:
+    out = set()
+    for r in app.routes:
+        path = getattr(r, "path", "")
+        if not path.startswith("/api/"):
+            continue
+        for m in getattr(r, "methods", None) or ():
+            if m in ("POST", "PUT", "DELETE", "PATCH"):
+                out.add((m, path))
+    return out
+
+
+def test_every_write_route_is_classified(cfg, tmp_path):
+    app = create_app(cfg, db_path=str(tmp_path / "c.db"))
+    every = _route_paths(app)
+    press, not_press = set(api.PRESS_ROUTES), set(api.NOT_PRESS)
+    assert len(api.PRESS_ROUTES) == len(press), "a press route is listed twice"
+    assert not press & not_press, press & not_press
+    assert press | not_press == every, {"unclassified": every - press - not_press, "no such route": (press | not_press) - every}
+    for k, why in api.NOT_PRESS.items():
+        assert isinstance(why, str) and len(why.split()) >= 6 and why.endswith("."), k
+    assert ("POST", "/api/assistant/heard") in not_press and ("POST", "/api/assistant/focus") in press
+    assert ("POST", "/api/assistant/review") in press and ("POST", "/api/review/pass") in not_press
+
+
+def _cursor(client):
+    return client.post("/api/review/pass", json={"device": "Desk"}).json()["pass"]
+
+
+def _bodies(client, c, sid):
+    """(method, url, body, statuses accepted) of each press route, each built on the world as it is now."""
+    p = _cursor(client)
+
+    def tray_apply():
+        begin_write(c)
+        tray.write(c, [{"put": "3:edit-name", "entry": {"task_id": 3, "op": "set", "fields": {"name": "Book the big room"}, "label": "Rename"}}], "page")
+        c.commit()
+        return ("POST", "/api/tray/apply", {"seen_rev": tray.rev(c)}, (200,))
+
+    def undo():
+        bid = batches.apply(c, [{"op": "set", "task_id": 1, "fields": {"name": "Renew the permit"}}], "ui", D)["batch_id"]
+        return ("POST", f"/api/batches/{bid}/undo", {}, (200,))
+
+    def chat_create():
+        mid = _chat_msg(c, [{"op": "create", "task_id": None, "fields": {"name": "From a chat"}}])
+        return ("POST", "/api/chat/create", {"message_id": mid, "index": 0}, (200,))
+
+    def group():
+        g = next(x["key"] for x in p["list"] if x["key"].startswith("g:"))
+        return ("POST", f"/api/review/pass/{p['id']}/group", {"key": g, "op": "take_out", "task_id": 5}, (200,))
+
+    pid = {r[1]: r[0] for r in c.execute("SELECT id, label FROM proposals")}
+    return {
+        ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
+                                                                                "fields": {"name": "Send it"}, "label": "Rename"}}]}, (200,)),
+        ("POST", "/api/tray/apply"): tray_apply,
+        ("POST", "/api/review/decide"): lambda: ("POST", "/api/review/decide", {"key": p["cursor_key"], "option": "keep"}, (200,)),
+        ("POST", "/api/review/pass/{pass_id}/move"): lambda: ("POST", f"/api/review/pass/{p['id']}/move", {"to": "next", "from": p["cursor_key"]}, (200,)),
+        ("POST", "/api/review/pass/{pass_id}/group"): group,
+        ("POST", "/api/add"): lambda: ("POST", "/api/add", {"text": "Water the fern", "key": "k-press-1"}, (200,)),
+        ("POST", "/api/batches/apply"): lambda: ("POST", "/api/batches/apply", {"source": "ui", "changes": [{"op": "set", "task_id": 1,
+                                                                                                              "fields": {"name": "Renew it"}}]}, (200,)),
+        ("POST", "/api/batches/{batch_id}/undo"): undo,
+        ("POST", "/api/chat/create"): chat_create,
+        ("POST", "/api/review/suggestions/{evidence_id}/create"): lambda: ("POST", "/api/review/suggestions/77/create", {}, (200,)),
+        ("POST", "/api/review/suggestions/{evidence_id}/open"): lambda: ("POST", "/api/review/suggestions/78/open", {}, (200,)),
+        ("POST", "/api/proposals/{pid}/apply"): lambda: ("POST", f"/api/proposals/{pid['apply me']}/apply", {}, (200,)),
+        ("POST", "/api/proposals/{pid}/dismiss"): lambda: ("POST", f"/api/proposals/{pid['dismiss me']}/dismiss", {}, (200,)),
+        ("POST", "/api/assistant/focus"): lambda: ("POST", "/api/assistant/focus", {"session_id": sid, "task_id": 2, "by": "open"}, (200,)),
+        ("POST", "/api/assistant/review"): lambda: ("POST", "/api/assistant/review", {"session_id": sid}, (200,)),
+    }
+
+
+def _asked(c, sid, seq):
+    """A question standing on the session (as a turn stores one) with its confirm token."""
+    begin_write(c)
+    S.open_turn(c, sid, seq, "t:1", "typed")
+    S.close_turn(c, sid, seq, how="asked", what="done", question={"kind": "decide", "args": {"ref": "t:1", "decision": "done"},
+                                                                  "token": "tok", "front": "t:1", "ask": "Mark it done?"})
+    set_setting(c, S.CONFIRM_KEY, {"token": "tok", "what": "decide"})
+    c.execute("UPDATE aloud_sessions SET claude_asked = ? WHERE id = ?", (json.dumps({"front": "t:1", "at": now_iso()}), sid))
+    c.commit()
+
+
+@pytest.mark.parametrize("route", list(api.PRESS_ROUTES), ids=lambda r: f"{r[0]} {r[1]}")
+def test_every_press_route_drops_a_turn_in_flight(cfg, tmp_path, monkeypatch, route):
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    _cursor(client)
+    sid = client.post("/api/aloud/start", json={"device": "Desk", "mode": "review"}).json()["session"]["id"]
+    _jobs(client)
+    _asked(c, sid, 1)
+    begin_write(c)
+    t = S.open_turn(c, sid, 2, T.front_seen(c, cfg, D), "typed")   # a typed turn opened before the press
+    c.commit()
+    before, entries0 = _row(c, sid), tray.read(c)
+    method, url, body, ok = _bodies(client, c, sid)[route]()
+    r = client.request(method, url, json=body)
+    assert r.status_code in ok, (route, r.status_code, r.text[:300])
+    after = _row(c, sid)
+    assert after["presses"] == before["presses"] + 1, route
+    assert after["question_json"] is None and after["claude_asked"] is None, route
+    assert c.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0] == 0, route
+    assert not c.in_transaction
+    mid = tray.read(c)
+    out = core.turn(str(tmp_path / "press.db"), cfg, D, session_id=sid, seq=2, presses=t["presses"],
+                    front=T.front_seen(c, cfg, D) if after["mode"] != "assist" else "t:1", by="typed", text="keep")
+    assert out.turn["how"] == "dropped" and out.turn["what"] == "pressed", (route, out.turn)
+    assert tray.read(c)["rev"] == mid["rev"], route                    # the dropped turn wrote nothing to the tray
+    assert entries0 is not None
+
+
+@pytest.mark.parametrize("route", [r for r in api.PRESS_ROUTES if r[1] not in ("/api/assistant/focus", "/api/assistant/review")],
+                         ids=lambda r: f"{r[0]} {r[1]}")
+def test_with_no_live_session_a_press_route_writes_nothing_of_a_session(cfg, tmp_path, monkeypatch, route):
+    """The route behaves as before the table: no session row is written, no write lock is taken for the press."""
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    _cursor(client)
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+    client.post("/api/aloud/stop", json={"session_id": sid, "why": "stopped"})
+    _jobs(client)
+    before = _row(c, sid)
+    method, url, body, ok = _bodies(client, c, sid)[route]()
+    seen = []
+    c.set_trace_callback(seen.append)
+    try:
+        r = client.request(method, url, json=body)
+    finally:
+        c.set_trace_callback(None)
+    assert r.status_code in ok, (route, r.text[:300])
+    assert _row(c, sid) == before and not c.in_transaction
+    assert not any("UPDATE aloud_sessions" in s for s in seen), route
+    assert not any("SAVEPOINT aloud_press" in s for s in seen), route
+
+
+def test_a_failing_press_never_fails_a_press_first_route(cfg, tmp_path, monkeypatch):
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(S, "pressed", boom)
+    r = client.post("/api/add", json={"text": "Water the fern", "key": "k-boom"})
+    assert r.status_code == 200 and r.json()["task_id"] and not c.in_transaction
+    r = client.post("/api/batches/apply", json={"source": "ui", "changes": [{"op": "set", "task_id": 1, "fields": {"name": "Renewed"}}]})
+    assert r.status_code == 200 and r.json()["batch_id"] and not c.in_transaction
+    assert _row(c, sid)["presses"] == 0
+
+
+def test_a_press_first_route_counts_before_its_helper_commits(cfg, tmp_path, monkeypatch):
+    """Planner's call 17: the press is committed in a write of its own before by_hand.add / batches.apply run, so a turn in
+    flight is dropped before the tap's effect lands (the helper sees the press already counted)."""
+    from factotum import by_hand
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+    seen = []
+    real_add, real_apply = by_hand.add, batches.apply
+
+    def add(conn, *a, **k):
+        o = connect(tmp_path / "press.db")
+        seen.append(("add", o.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0]))
+        o.close()
+        return real_add(conn, *a, **k)
+
+    def apply(conn, *a, **k):
+        o = connect(tmp_path / "press.db")
+        seen.append(("apply", o.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()[0]))
+        o.close()
+        return real_apply(conn, *a, **k)
+    monkeypatch.setattr(by_hand, "add", add)
+    monkeypatch.setattr(batches, "apply", apply)
+    assert client.post("/api/add", json={"text": "Water the fern", "key": "k-order"}).status_code == 200
+    assert client.post("/api/batches/apply", json={"source": "ui", "changes": [{"op": "set", "task_id": 1, "fields": {"name": "x"}}]}).status_code == 200
+    assert seen[0] == ("add", 1) and ("apply", 2) in seen
+
+
+def test_the_voice_routes_never_count(cfg, tmp_path, monkeypatch):
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    p = _cursor(client)
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+    client.post("/api/aloud/speak", json={"session_id": sid, "key": p["cursor_key"]})
+    client.post("/api/aloud/said", json={"session_id": sid, "key": p["cursor_key"]})
+    client.post("/api/aloud/say", json={"session_id": sid, "seq": 1, "front": p["cursor_key"], "text": "what is this"})
+    client.post("/api/commands", json={"text": "done 1"})
+    client.post("/api/review/pass", json={"device": "Desk"})
+    client.post("/api/tray/carry", json={"carry_id": "x1", "entries": []})
+    assert _row(c, sid)["presses"] == 0
+
+
+def test_with_no_live_session_a_press_first_route_takes_no_write_lock(cfg, tmp_path, monkeypatch):
+    """`_press_first` with nothing live is one indexed read: no BEGIN, so no wait behind the scheduler's write lock."""
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    seen = []
+    c.set_trace_callback(seen.append)
+    try:
+        assert client.post("/api/review/suggestions/78/open", json={}).status_code == 200
+    finally:
+        c.set_trace_callback(None)
+    assert not any(s.lstrip().upper().startswith("BEGIN") for s in seen) and any("aloud_sessions" in s for s in seen)
+
+
+def test_a_press_that_cannot_take_the_write_lock_never_fails_its_route(cfg, tmp_path, monkeypatch):
+    import sqlite3
+    client = _app(cfg, tmp_path, monkeypatch)
+    c = client.app.state.conn
+    sid = client.post("/api/aloud/start", json={"device": "Desk"}).json()["session"]["id"]
+    _jobs(client)
+
+    def locked(conn):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(api, "begin_write", locked)
+    r = client.post("/api/add", json={"text": "Water the fern", "key": "k-locked"})
+    assert r.status_code == 200 and r.json()["task_id"] and not c.in_transaction and _row(c, sid)["presses"] == 0

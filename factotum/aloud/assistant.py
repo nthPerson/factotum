@@ -127,6 +127,7 @@ _PHONE = re.compile(r"(?<!\w)\+?\(?[0-9]{1,4}\)?(?:[ .-]\(?[0-9]{1,4}\)?){1,5}(?
 UNKNOWN_TURN_USD = 0.05       # a turn the say route dropped within DROP_EARLY_MS of its start: a process's first turn, $0.054 in task 7's paid check
 KILLED_TURN_USD = 0.25        # any other killed turn (its deadline, a takeover, no start): a 60 s turn that loops on lookups can cost tens of cents
 DROP_EARLY_MS = 10_000
+TURN_WORST_USD = 0.06         # `python -m factotum assistant --sentences`: what one more model turn is allowed for before it is sent
 EST_IN_PER_MTOK, EST_CACHE_READ_PER_MTOK, EST_CACHE_WRITE_PER_MTOK, EST_OUT_PER_MTOK = 3.0, 0.30, 3.75, 15.0
 OTHERS_TOOLS = frozenset(("mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary", "slack_channels",
                           "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages",
