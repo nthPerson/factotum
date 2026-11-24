@@ -936,32 +936,96 @@ def test_waiting_on_is_a_name_never_an_address(db, cfg, tmp_path, value, said):
     assert str(value)[:12] not in text or str(value)[:12] in said
 
 
-def test_waiting_on_writes_the_pages_who_row(db, cfg, tmp_path):
-    from factotum.db import get_task
+def _who_world(db, cfg, tmp_path, waiting_on, counterpart):
     s = Sess(db, cfg)
     ctx = listed_assist(tmp_path, s)
-    cur = s.cur()
-    tid = cur["task_id"]
+    tid = s.cur()["task_id"]
     c = s.c()
-    c.execute("UPDATE tasks SET counterpart = 'Lee' WHERE id = ?", (tid,))       # "is for" Lee: the page empties it on "waiting on"
+    c.execute("UPDATE tasks SET waiting_on = ?, counterpart = ? WHERE id = ?", (waiting_on, counterpart, tid))
     c.commit()
     c.close()
-    err, res, text = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": "  Dana Smith "}})
-    assert not err and res["said"] == "Staged: who it waits on set." and "Dana" not in text
-    rows = {k: (e, m["origin"]) for k, e, m in s.entries()}
-    assert rows == {f"{tid}:edit-who": ({"task_id": tid, "op": "set", "fields": {"waiting_on": "Dana Smith", "counterpart": None},
-                                          "label": "waiting on Dana Smith"}, "assistant")}
-    err, res, _ = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": ""}})     # empty: no longer waiting
-    assert not err and res["said"] == "Staged: no longer waiting."
+    return s, ctx, tid
+
+
+def _apply_assist(s):
+    end_claude(s)
+    out = s.say("apply")
+    out = s.say("yes", showing=out.question["seq"])
+    assert out.applied is not None
+    return s.read(lambda c: dict(c.execute("SELECT waiting_on, counterpart FROM tasks WHERE id = ?", (s.cur()["task_id"],)).fetchone()))
+
+
+WHO_CASES = [  # (task's waiting_on, task's counterpart, the model's value, the staged fields or None, said, after the Apply)
+    (None, "Lee", "Dana", {"waiting_on": "Dana", "counterpart": None}, "Staged: waiting on someone named.",
+     {"waiting_on": "Dana", "counterpart": None}),                                        # a name set where the box read "is for"
+    (None, None, "Dana", {"waiting_on": "Dana", "counterpart": None}, "Staged: waiting on someone named.",
+     {"waiting_on": "Dana", "counterpart": None}),                                        # a name set on a task with neither
+    ("Sam", "Lee", "", {"waiting_on": None}, "Staged: no longer waiting.",
+     {"waiting_on": None, "counterpart": "Lee"}),                                         # a clear on a task that waits: counterpart kept
+    (None, "Lee", None, None, RM.SAID["waits_on_nobody"], None),                          # R2: a clear on a task that waits on nobody
+]
+
+
+@pytest.mark.parametrize("case", WHO_CASES, ids=["name_on_for", "name_on_neither", "clear_waiting", "clear_nobody"])
+def test_waiting_on_follows_the_pages_who_box(db, cfg, tmp_path, case):
+    """Fix round 2, R2: the page's edWho writes `counterpart` or `waiting_on`, never both: `counterpart` is emptied only by a row
+    that SETS a name where the box read "is for"; a clear on a task that waits on someone leaves its `counterpart`; a clear on
+    a task that waits on nobody is no change at all, said so, and its `counterpart` survives the Apply."""
+    waiting, counterpart, value, fields, said, after = case
+    s, ctx, tid = _who_world(db, cfg, tmp_path, waiting, counterpart)
+    lst = s.cur()["walk_id"]
+    own_before = s.read(lambda c: c.execute("SELECT own_json FROM walks WHERE id = ?", (lst,)).fetchone()[0])
+    err, res, text = call(ctx, "focus_edit", {"ref": s.cur()["key"], "changes": {"waiting_on": value}})
+    assert not err and res["said"] == said and "Dana" not in text
     rows = {k: e for k, e, m in s.entries()}
-    assert rows[f"{tid}:edit-who"]["fields"] == {"waiting_on": None, "counterpart": None}
+    if fields is None:
+        assert rows == {}
+        assert s.read(lambda c: c.execute("SELECT own_json FROM walks WHERE id = ?", (lst,)).fetchone()[0]) == own_before
+        assert s.read(lambda c: c.execute("SELECT counterpart FROM tasks WHERE id = ?", (tid,)).fetchone()[0]) == counterpart
+        return
+    label = f"waiting on {value}" if value else "no longer waiting"
+    assert rows == {f"{tid}:edit-who": {"task_id": tid, "op": "set", "fields": fields, "label": label}}
+    assert _apply_assist(s) == after
+
+
+def test_a_clear_takes_back_a_name_staged_before(db, cfg, tmp_path):
+    s, ctx, tid = _who_world(db, cfg, tmp_path, None, "Lee")
+    key = s.cur()["key"]
+    assert not call(ctx, "focus_edit", {"ref": key, "changes": {"waiting_on": "Dana"}})[0]
+    err, res, _ = call(ctx, "focus_edit", {"ref": key, "changes": {"waiting_on": None}})
+    assert not err and res["said"] == "Taken back: its waiting on left as it was." and s.entries() == []
+    assert s.read(lambda c: c.execute("SELECT counterpart FROM tasks WHERE id = ?", (tid,)).fetchone()[0]) == "Lee"
+
+
+def test_the_apply_read_back_says_one_phrase_for_a_who_row(db, cfg, tmp_path):
+    """R3: the Apply's read-back names the model's Who row once and truly ("waiting on someone named", "no longer waiting"),
+    never its `counterpart` as a second change."""
+    s, ctx, tid = _who_world(db, cfg, tmp_path, None, "Lee")
+    assert not call(ctx, "focus_edit", {"ref": s.cur()["key"], "changes": {"waiting_on": "Dana"}})[0]
+    end_claude(s)
+    ask = s.say("apply").question["ask"]
+    assert "One change was staged by Claude: waiting on someone named." in ask and "staged, " not in ask
+    from factotum.db import begin_write as bw
     c = s.c()
-    c.execute("UPDATE tasks SET counterpart = NULL WHERE id = ?", (tid,))
+    bw(c)
+    tray.write(c, [{"del": f"{tid}:edit-who"}], "page")
+    c.execute("UPDATE tasks SET waiting_on = 'Sam' WHERE id = ?", (tid,))
     c.commit()
     c.close()
-    err, res, _ = call(ctx, "focus_edit", {"ref": cur["key"], "changes": {"waiting_on": None}})   # as the task is: the key goes
-    assert not err and f"{tid}:edit-who" not in {k for k, e, m in s.entries()}
-    assert get_task(connect(db), tid)["waiting_on"] is None
+    claude(s)
+    assert not call(ctx, "focus_edit", {"ref": s.cur()["key"], "changes": {"waiting_on": ""}})[0]
+    end_claude(s)
+    assert "One change was staged by Claude: no longer waiting." in s.say("apply").question["ask"]
+
+
+def test_a_name_of_the_limit_is_taken_and_one_more_refused(db, cfg, tmp_path):
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    key = s.cur()["key"]
+    err, res, _ = call(ctx, "focus_edit", {"ref": key, "changes": {"waiting_on": "D" * (RM.WHO_MAX + 1)}})
+    assert err and res == RM.SAID["who_long"] and s.entries() == []
+    err, res, _ = call(ctx, "focus_edit", {"ref": key, "changes": {"waiting_on": "D" * RM.WHO_MAX}})
+    assert not err and res["status"] == "staged" and RM.WHO_MAX == 120
 
 
 def test_a_list_of_forty_hands_twenty_and_no_more(db, cfg, tmp_path):
@@ -1214,3 +1278,58 @@ def test_a_merged_or_gone_option_is_refused_in_the_models_words(db, cfg, tmp_pat
     c.close()
     err, res, _ = call(ctx, "assistant_focus", {"refs": ["t:4", "t:6"]})
     assert err and res == M.ASSISTANT_SAID["gone"] and state(s) == before
+
+
+
+@pytest.mark.parametrize("how", ["press", "nonce", "ended", "closed"])
+def test_a_dead_turn_is_not_told_the_task_is_already_in_focus(db, cfg, tmp_path, how):
+    """R1: walk_move to the turn's own focus runs the guard first: a dead or moved turn gets `moved_on`, never "already"."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    key = s.cur()["key"]
+    if how == "press":
+        c = s.c()
+        begin_write(c)
+        S.pressed(c)
+        c.commit()
+        c.close()
+    elif how == "nonce":
+        ctx = M.aloud_context(connect(s.db), s.cfg, s.sid, db=s.db, run_dir=tmp_path / "r2", nonce="other")
+    elif how == "ended":
+        c = s.c()
+        S.stop(c, s.sid, S.ENDS[0])
+        c.commit()
+        c.close()
+    else:
+        end_claude(s)
+    before = state(s)
+    err, res, _ = call(ctx, "walk_move", {"move": "to", "ref": key})
+    assert err and res == M.ASSISTANT_SAID["moved_on"] and state(s)[1:] == before[1:]
+
+
+def test_an_id_only_inside_a_string_is_not_held(db, cfg, tmp_path, monkeypatch):
+    """The re-review's n2: past the cut, an id written only inside another string ("t:779" in a name, `"id": 777` quoted) is not
+    handed."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    big = {"tasks": [{"id": 9, "name": 'see "id": 777 and "t:778" and t:779'}] + [{"id": i, "name": "y" * 400} for i in range(100, 400)]
+           + [{"id": 777}, {"id": 778}, {"id": 779}]}
+    monkeypatch.setitem(next(t for t in M.TOOLS if t["name"] == "tasks_query"), "fn", lambda ctx, args: big)
+    r = M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tasks_query", "arguments": {}}})["result"]
+    assert '{"id": 777' not in r["content"][0]["text"]
+    got = seen(s)
+    assert 9 in got and not {777, 778, 779} & set(got)
+    assert not M._held(779, '"name": "a t:779 b"') and M._held(779, '"ref": "t:779"')
+
+
+def test_a_failed_record_after_a_question_says_done(db, cfg, tmp_path, monkeypatch):
+    """The re-review's n4: a close asked on a model focus is a write that landed (the question stands): a failed record says done."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    seen_by_model(s, 6)
+    call(ctx, "assistant_focus", {"refs": ["t:6"]})
+    end_claude(s)
+    claude(s)
+    monkeypatch.setattr(F, "seen", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
+    assert err and res == M.ASSISTANT_SAID["done_unrecorded"] and s.question() is not None

@@ -149,6 +149,7 @@ SAID = {
     "edit_fields_assist": "A change names name, context, why now, project, effort, hard, due, note, remind at or waiting on.",
     "who_address": "Waiting on takes a person's name, never an address or a link.",
     "who_long": "That name is too long. Say the person's name only.",
+    "waits_on_nobody": "It waits on nobody already, so that was left as it is.",
     "hard_needs_due": "A firm date needs a due date.",
     "edit_refused": "That can't be staged: {why}.",
     "edited": "Staged: {parts}.", "edit_same": "That's how it is already; nothing was changed.",
@@ -1388,6 +1389,8 @@ def _field_words(k: str, v, today: date) -> str | None:
         return SAID["s_pin" if v else "s_unpin"]
     if k == "snoozed_until":
         return SAID["w_later"]
+    if k == "waiting_on":                                               # Assist mode's Who row (Task 8): one true phrase for it
+        return EDIT_WORDS["waiting_on" if v else "no_waiting"]
     return EDIT_WORDS.get(k) or SAID["s_other"]
 
 
@@ -1405,8 +1408,8 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
         return [SAID["w_create_one"] if op == "create_suggestion" else SAID["w_dismiss"]]
     if op == "judge_evidence":
         return []
-    if op == "set":
-        return [x for x in (_field_words(fk, fv, today) for fk, fv in f.items()) if x]
+    if op == "set":                                                     # a Who row's `counterpart` goes with its `waiting_on`
+        return [x for x in (_field_words(fk, fv, today) for fk, fv in f.items() if not (fk == "counterpart" and "waiting_on" in f)) if x]
     if op == "add_note":
         return [EDIT_WORDS["note"]]
     if op == "add_reminder":
@@ -1562,7 +1565,7 @@ SET_FIELDS = ("name", "context", "why_now", "project", "effort", "hard")      # 
 EDIT_WORDS = {"name": "renamed", "context": "its text rewritten", "why_now": "why now changed", "project": "filed under {project}",
               "no_project": "no project", "effort": "effort {effort}", "hard": "a firm date", "soft": "no firm date", "due": "due {day}",
               "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}", "back": "its {field} left as it was",
-              "waiting_on": "who it waits on set", "no_waiting": "no longer waiting"}
+              "waiting_on": "waiting on someone named", "no_waiting": "no longer waiting"}
 FIELD_SAID = {"name": "name", "context": "text", "why_now": "why now", "project": "project", "effort": "effort", "hard": "firm date",
               "due": "date", "note": "note", "waiting_on": "waiting on"}                                # a field in plain words, for a refusal or a withdrawal
 NAME_MAX = 80                            # a name as the validator takes it (mcp_server.NAME_MAX)
@@ -1736,12 +1739,16 @@ def edit(ctx, args: dict) -> dict:
             check.append((f, ch))
         if "note" in vals:
             check.append(("note", {"op": "add_note", "task_id": tid, "fields": {"text": vals["note"]}}))
-        who = None
+        who, nobody = None, False
         if "waiting_on" in vals:                                            # Assist mode only: the page's Who box, "waiting on"
-            who = {"waiting_on": vals["waiting_on"]}
-            if not t.get("waiting_on"):                                     # the page's edWho: a name moved from "is for" empties it
-                who["counterpart"] = None
-            check.append(("waiting_on", {"op": "set", "task_id": tid, "fields": dict(who)}))
+            v_ = vals["waiting_on"]
+            if v_ is None and not t.get("waiting_on"):
+                nobody = True                                               # R2: it waits on nobody: no change, its counterpart kept
+            else:
+                who = {"waiting_on": v_}
+                if v_ is not None and not t.get("waiting_on"):              # the page's edWho: a NAME set where the box read "is
+                    who["counterpart"] = None                               # for" empties `counterpart` (never both); a clear never
+                check.append(("waiting_on", {"op": "set", "task_id": tid, "fields": dict(who)}))
         for f, ch in check:                                                 # never the validator's words: they repeat the value
             _, rejected, ignored = _validate_changes(ctx, [ch], direct=True)
             if rejected or ignored:
@@ -1778,6 +1785,10 @@ def edit(ctx, args: dict) -> dict:
                 ops.append({"put": key, "entry": {"task_id": tid, "op": "set", "fields": dict(who),
                                                   "label": f"waiting on {v_}" if v_ else "no longer waiting"}})
                 said["waiting_on"] = EDIT_WORDS["waiting_on" if v_ else "no_waiting"]
+        if nobody and f"{tid}:edit-who" in T:                               # a name staged before is taken back (as the task is)
+            ops.append({"del": f"{tid}:edit-who"})
+            back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
+            nobody = False
         put = [o["put"] for o in ops if "put" in o]                         # what this call stages and takes out: the walk's own record
         dels = [o["del"] for o in ops if "del" in o]
         try:
@@ -1799,7 +1810,7 @@ def edit(ctx, args: dict) -> dict:
                 k_, d_ = _beside(w, ctx, today, v, ref, "remind", {"fire_at": vals["remind_at"]})
                 put, dels = put + k_, dels + d_
                 said["remind_at"] = EDIT_WORDS["remind"].format(when=_remind_words(vals["remind_at"], today))
-            if foc is not None:                                            # Assist mode: the model's rows are its walk's own doing
+            if foc is not None and (put or dels):                          # Assist mode: the model's rows are its walk's own doing
                 walk.note_own(w, foc["walk_id"], ref, keys=put, removed=dels)
         except (review_decide.Refused, ValueError):                         # never the rule's words: they may repeat a value
             raise _fail(SAID["cant_plain"]) from None
@@ -1810,7 +1821,8 @@ def edit(ctx, args: dict) -> dict:
     parts = [said[f] for f in EDIT_FIELDS + ASSIST_EDIT_FIELDS if said.get(f)]
     backs = [back[f] for f in EDIT_FIELDS + ASSIST_EDIT_FIELDS if back.get(f)]
     out = " ".join(x for x in (SAID["edited"].format(parts=", ".join(parts)) if parts else None,
-                               SAID["edit_back"].format(parts=", ".join(backs)) if backs else None) if x) or SAID["edit_same"]
+                               SAID["edit_back"].format(parts=", ".join(backs)) if backs else None,
+                               SAID["waits_on_nobody"] if nobody else None) if x) or SAID["edit_same"]
     return {"status": "staged", "said": speakable(out, SPEAK_CAP, today), "ref": ref, "mode": _mode(ctx)}
 
 

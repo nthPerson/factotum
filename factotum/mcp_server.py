@@ -2197,6 +2197,8 @@ def _assist_move(ctx: Context, args: dict) -> dict:
     if not isinstance(ref, str) or ref not in keys:
         raise ToolError(ASSISTANT_SAID["not_on_list"])
     if ref == (ctx.focus or {}).get("key"):
+        with _rv._tx(ctx):                                       # the guard first (R1): a dead or moved turn gets what every tool gets
+            pass
         return {"moved": False, "status": "already", "ref": ref, "say": ASSISTANT_SAID["already_focus"]}
     today = _rv._today(ctx)
     with _rv._tx(ctx) as w:
