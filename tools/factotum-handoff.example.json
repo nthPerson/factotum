@@ -1,0 +1,41 @@
+{
+  "_comment": "Copy to ~/.config/factotum-handoff/config.json on the machine (mode 0600) and replace every placeholder. Keys that start with _ are comments. This file, not Factotum, decides what a hand-off may do here: a folder not listed is refused, and so is a where, a mode, a budget or a time above what it says.",
+  "claude": "/home/YOUR_USER/.local/bin/claude",
+  "_claude": "The absolute path of claude on this machine (`command -v claude`).",
+  "state_dir": "~/.local/state/factotum-handoff",
+  "max_running": 2,
+  "detach": "systemd",
+  "_detach": "systemd: each run is its own `systemd-run --user` unit, so neither the SSH session's end nor a restart of the Factotum service ends it (needs the user manager to run without a login: `loginctl enable-linger YOUR_USER`). setsid: a new session only, for a machine without a user manager.",
+  "max_hours": 4,
+  "hour_s": 3600,
+  "grace_s": [60, 30],
+  "_grace_s": "At the time limit or on Stop: SIGINT, SIGTERM grace_s[0] seconds later, SIGKILL grace_s[1] seconds after that.",
+  "env": {
+    "PATH": "/home/YOUR_USER/.local/bin:/usr/local/bin:/usr/bin:/bin"
+  },
+  "_env": "Added to the few variables a run keeps (HOME, USER, PATH, LANG and the like). Never put a secret here.",
+  "folders": {
+    "app": {
+      "path": "/home/YOUR_USER/src/app",
+      "remote": "example-org/app",
+      "default_branch": "main",
+      "where": ["worktree", "branch"],
+      "most": "act",
+      "max_budget_usd": 5.00,
+      "uncapped": false,
+      "max_hours": 4,
+      "allow": ["Bash(npm test *)", "Bash(npm run lint *)"],
+      "_allow": "What a run in the edits mode may run besides editing files."
+    },
+    "site": {
+      "path": "/home/YOUR_USER/src/site",
+      "remote": "example-org/site",
+      "default_branch": "main",
+      "where": ["worktree", "main"],
+      "most": "edits",
+      "max_budget_usd": 2.00,
+      "uncapped": false,
+      "max_hours": 2
+    }
+  }
+}

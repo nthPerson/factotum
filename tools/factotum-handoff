@@ -1,0 +1,924 @@
+#!/usr/bin/env python3
+"""factotum-handoff: the one program Factotum may run on a machine of the owner's (the assistant, stage 5).
+
+One standard-library Python 3 file, installed by hand on each machine as ~/.local/bin/factotum-handoff, with its own
+file ~/.config/factotum-handoff/config.json (the example: tools/factotum-handoff.example.json). Over SSH it sits behind
+a forced command on a key that can do nothing else:
+
+    command="/usr/bin/python3 -I /home/<user>/.local/bin/factotum-handoff",restrict ssh-ed25519 <key> factotum-handoff
+
+so the caller's wishes arrive ONLY as SSH_ORIGINAL_COMMAND (a verb and a few bounded tokens) and stdin (the prompt).
+Locally Factotum runs it with an argv list and stdin, never through a shell. It accepts exactly five verbs:
+
+    describe                                                     its version, folders and limits, the claude login fields
+    check <folder>                                               {ok, why, clean}: a checkout, its origin, ignored, clean
+    start <hid> <folder> <where> <may> <budget|none> <hours> <uuid>   the prompt on stdin; returns at once
+    status <hid>                                                 that run's state and result, bounded
+    stop <hid>                                                   the time-limit ladder, now
+
+Every token is matched whole against its own pattern; every limit is read from this machine's file and a request
+above it is refused; anything else is one line on stderr and exit 2, with nothing written and nothing started. Every
+answer is one JSON object on stdout. `supervise <hid>` is not a verb: it is how `start` launches the detached
+supervisor that owns the run (its time limit, Stop, the kill of its process group), never accepted under
+SSH_ORIGINAL_COMMAND, and it runs only a job `start` prepared, once.
+
+What it writes: its state folder (default ~/.local/state/factotum-handoff, mode 0700, files 0600) and, for a run in a
+worktree, <folder>/.claude/worktrees/factotum-h<hid> on the branch worktree-factotum-h<hid> (for a run on a branch, the
+branch factotum/h<hid> in the folder's own checkout). It never deletes a worktree or a branch and never pushes."""
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+VERSION = "1"
+VERBS = ("describe", "check", "start", "status", "stop")
+ARGS = {"describe": (), "check": ("folder",), "start": ("hid", "folder", "where", "may", "budget", "hours", "uuid"),
+        "status": ("hid",), "stop": ("hid",)}
+PATTERNS = {
+    "hid": r"[1-9][0-9]{0,8}",
+    "folder": r"[a-z0-9][a-z0-9_-]{0,31}",
+    "where": r"worktree|branch|main",
+    "may": r"plan|edits|act",
+    "budget": r"none|[0-9]{1,4}(\.[0-9]{1,2})?",
+    "hours": r"[0-9]{1,2}(\.[0-9]{1,2})?",
+    "uuid": r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+}
+SSH_COMMAND = r"[a-z0-9._-]{1,64}( [a-z0-9._-]{1,64}){0,7}"   # the whole SSH_ORIGINAL_COMMAND, before it is split
+WHERES = ("worktree", "branch", "main")
+MAYS = ("plan", "edits", "act")                                  # in rising order
+MODES = {"plan": "plan", "edits": "acceptEdits", "act": "auto"}
+PROMPT_MAX = 65536
+STDIN_WAIT_S = 30
+TEXT_MAX = 4000
+CONFIG_MAX = 256 * 1024
+CONFIG_PATH = (".config", "factotum-handoff", "config.json")
+STATE_DEFAULT = "~/.local/state/factotum-handoff"
+STARTING_S = 120                 # a prepared job no supervisor has claimed after this long is gone
+LOCK_WAIT_S = 20
+GIT_WAIT_S = 30
+TOOL_WAIT_S = 15
+TAIL_BYTES = 2 * 1024 * 1024     # how much of events.jsonl status reads from its end, for the result
+HEAD_BYTES = 64 * 1024           # and from its start, for the init
+POLL_S = 0.2
+KILL_WAIT_S = 5
+ENV_KEEP = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "TMPDIR", "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started")
+DEFAULTS = {"state_dir": STATE_DEFAULT, "max_running": 2, "detach": "systemd", "max_hours": 4, "hour_s": 3600,
+            "grace_s": [60, 30], "env": {}}
+TOP_KEYS = ("claude", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env", "folders")
+FOLDER_KEYS = ("path", "remote", "default_branch", "where", "most", "max_budget_usd", "uncapped", "max_hours", "allow",
+               "model")
+BRANCH_RE = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
+MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}"
+ENV_NAME_RE = r"[A-Z_][A-Z0-9_]{0,63}"
+WRAPPER = os.path.abspath(__file__)
+
+
+class Refused(Exception):
+    def __init__(self, key: str):
+        super().__init__(key)
+        self.key = key
+
+
+def refuse(key: str):
+    raise Refused(key)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- the command ------------------------------------------------------------------------------------------------------
+
+def parse(argv: list, env) -> tuple:
+    """(verb, {name: token}) from SSH_ORIGINAL_COMMAND when it is set (and then argv must be empty), else from argv.
+    Each token is matched whole against its pattern; `supervise` only from argv with no SSH_ORIGINAL_COMMAND."""
+    raw = env.get("SSH_ORIGINAL_COMMAND")
+    if raw is not None:
+        if argv:
+            refuse("command")
+        if not re.fullmatch(SSH_COMMAND, raw):
+            refuse("command")
+        toks = raw.split(" ")
+    else:
+        toks = list(argv)
+        if not toks or len(toks) > 8:
+            refuse("command")
+        for t in toks:
+            if not isinstance(t, str) or not re.fullmatch(r"[a-z0-9._-]{1,64}", t):
+                refuse("command")
+    verb = toks[0]
+    if verb == "supervise":
+        if raw is not None or "SSH_ORIGINAL_COMMAND" in env:
+            refuse("command")
+        if len(toks) != 2 or not re.fullmatch(PATTERNS["hid"], toks[1]):
+            refuse("arguments")
+        return verb, {"hid": toks[1]}
+    if verb not in VERBS:
+        refuse("verb")
+    names = ARGS[verb]
+    if len(toks) - 1 != len(names):
+        refuse("arguments")
+    out = {}
+    for name, tok in zip(names, toks[1:]):
+        if not re.fullmatch(PATTERNS[name], tok):
+            refuse("arguments")
+        out[name] = tok
+    return verb, out
+
+
+# --- this machine's file ------------------------------------------------------------------------------------------------
+
+def home_dir(env) -> str:
+    h = env.get("HOME") or ""
+    if os.path.isabs(h):
+        return h
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _num(v, lo: float, hi: float) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo < v <= hi:
+        refuse("config")
+    return float(v)
+
+
+def _text(v, cap: int) -> str:
+    if not isinstance(v, str) or not v or len(v) > cap or any(ord(c) < 32 or ord(c) == 127 for c in v):
+        refuse("config")
+    return v
+
+
+def load_config(home: str) -> dict:
+    """The machine's file, every key checked; a missing, unreadable, malformed or unknown entry refuses ("config").
+    Keys that start with "_" are comments."""
+    path = os.path.join(home, *CONFIG_PATH)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(CONFIG_MAX + 1)
+    except OSError:
+        refuse("config")
+    if len(data) > CONFIG_MAX:
+        refuse("config")
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        refuse("config")
+    if not isinstance(raw, dict):
+        refuse("config")
+    for k in raw:
+        if not (isinstance(k, str) and (k in TOP_KEYS or k.startswith("_"))):
+            refuse("config")
+    c = dict(DEFAULTS)
+    c.update({k: v for k, v in raw.items() if not k.startswith("_")})
+    cfg = {}
+    cfg["claude"] = _text(c.get("claude"), 4096)
+    if not os.path.isabs(cfg["claude"]):
+        refuse("config")
+    sd = _text(c["state_dir"], 4096)
+    sd = os.path.join(home, sd[2:]) if sd.startswith("~/") else sd
+    if not os.path.isabs(sd):
+        refuse("config")
+    cfg["state_dir"] = os.path.normpath(sd)
+    if type(c["max_running"]) is not int or not 1 <= c["max_running"] <= 16:
+        refuse("config")
+    cfg["max_running"] = c["max_running"]
+    if c["detach"] not in ("systemd", "setsid"):
+        refuse("config")
+    cfg["detach"] = c["detach"]
+    cfg["max_hours"] = _num(c["max_hours"], 0, 99)
+    cfg["hour_s"] = _num(c["hour_s"], 0, 86400)
+    g = c["grace_s"]
+    if not isinstance(g, list) or len(g) != 2:
+        refuse("config")
+    cfg["grace_s"] = [_num(g[0], 0, 3600), _num(g[1], 0, 3600)]
+    e = c["env"]
+    if not isinstance(e, dict) or len(e) > 32:
+        refuse("config")
+    for k, v in e.items():
+        if not isinstance(k, str) or not re.fullmatch(ENV_NAME_RE, k):
+            refuse("config")
+        _text(v, 4096)
+    cfg["env"] = dict(e)
+    fs = c.get("folders")
+    if not isinstance(fs, dict) or len(fs) > 64:
+        refuse("config")
+    cfg["folders"] = {}
+    for key, f in fs.items():
+        if not isinstance(key, str) or not re.fullmatch(PATTERNS["folder"], key) or not isinstance(f, dict):
+            refuse("config")
+        for k in f:
+            if not (isinstance(k, str) and (k in FOLDER_KEYS or k.startswith("_"))):
+                refuse("config")
+        p = _text(f.get("path"), 4096)
+        if not os.path.isabs(p):
+            refuse("config")
+        db = f.get("default_branch", "main")
+        if not isinstance(db, str) or not re.fullmatch(BRANCH_RE, db) or ".." in db:
+            refuse("config")
+        where = f.get("where", ["worktree"])
+        if not isinstance(where, list) or not where or any(w not in WHERES for w in where):
+            refuse("config")
+        most = f.get("most", "plan")
+        if most not in MAYS:
+            refuse("config")
+        uncapped = f.get("uncapped", False)
+        if type(uncapped) is not bool:
+            refuse("config")
+        allow = f.get("allow", [])
+        if not isinstance(allow, list) or len(allow) > 64:
+            refuse("config")
+        for a in allow:
+            if _text(a, 200).startswith("-"):
+                refuse("config")
+        model = f.get("model")
+        if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_RE, model)):
+            refuse("config")
+        cfg["folders"][key] = {
+            "path": os.path.normpath(p), "remote": _text(f.get("remote"), 200), "default_branch": db,
+            "where": list(dict.fromkeys(where)), "most": most,
+            "max_budget_usd": _num(f.get("max_budget_usd", 5.0), 0, 9999.99), "uncapped": uncapped,
+            "max_hours": min(_num(f.get("max_hours", cfg["max_hours"]), 0, 99), 99.0), "allow": list(allow), "model": model}
+    return cfg
+
+
+def clean_env(cfg: dict, env) -> dict:
+    """The environment of everything this program starts: the allowlist from its own, then the file's `env`. Nothing else."""
+    out = {k: env[k] for k in ENV_KEEP if k in env and "\0" not in env[k]}
+    out.update(cfg.get("env") or {})
+    return out
+
+
+def git_env(cfg: dict, env) -> dict:
+    out = clean_env(cfg, env)
+    out.update({"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})
+    return out
+
+
+# --- bounded child processes ------------------------------------------------------------------------------------------
+
+def run_bounded(argv: list, *, env: dict, timeout: float, cwd=None, out_cap: int = 1024 * 1024):
+    """(returncode, stdout bytes) of argv run with no shell, in a process group of its own, killed whole at the timeout
+    (returncode None then). Never raises for the child's own failure; an argv that cannot start is (None, b"")."""
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                             cwd=cwd, start_new_session=True, close_fds=True, shell=False)
+    except OSError:
+        return None, b""
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=KILL_WAIT_S)
+        except subprocess.TimeoutExpired:
+            pass
+        return None, b""
+    return p.returncode, (out or b"")[:out_cap]
+
+
+def git(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S):
+    return run_bounded(["git", "-C", root, *args], env=git_env(cfg, env), timeout=timeout)
+
+
+# --- folders ----------------------------------------------------------------------------------------------------------
+
+def folder_of(cfg: dict, key: str) -> dict:
+    f = cfg["folders"].get(key)
+    if f is None:
+        refuse("folder")
+    return f
+
+
+def checkout_root(cfg, env, f: dict):
+    """The folder's real path when it is the top of a git checkout whose origin holds `remote`, else a refusal key."""
+    root = os.path.realpath(f["path"])
+    if not os.path.isdir(root):
+        return None, "missing"
+    rc, out = git(cfg, env, root, "rev-parse", "--show-toplevel")
+    if rc != 0 or os.path.realpath(out.decode("utf-8", "replace").strip()) != root:
+        return None, "not_a_checkout"
+    rc, out = git(cfg, env, root, "remote", "get-url", "origin")
+    if rc != 0 or f["remote"] not in out.decode("utf-8", "replace").strip():
+        return None, "remote"
+    return root, None
+
+
+def ignored(cfg, env, root: str) -> bool:
+    rc, _ = git(cfg, env, root, "check-ignore", "-q", "--no-index", ".claude/worktrees/factotum-h1")
+    return rc == 0
+
+
+def clean(cfg, env, root: str) -> bool:
+    rc, out = git(cfg, env, root, "status", "--porcelain")
+    return rc == 0 and not out.strip()
+
+
+def current_branch(cfg, env, root: str):
+    rc, out = git(cfg, env, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    return out.decode("utf-8", "replace").strip() if rc == 0 else None
+
+
+def ls_remote(cfg, env, root: str, branch: str):
+    rc, out = git(cfg, env, root, "ls-remote", "origin", "refs/heads/" + branch)
+    if rc != 0:
+        return None
+    m = re.match(rb"([0-9a-f]{40,64})\s", out)
+    return m.group(1).decode() if m else ""
+
+
+# --- the state folder -------------------------------------------------------------------------------------------------
+
+def read_json(path: str, cap: int = 1024 * 1024):
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(cap + 1)
+        if len(data) > cap:
+            return None
+        v = json.loads(data.decode("utf-8"))
+        return v if isinstance(v, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def write_json(path: str, obj: dict) -> None:
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def proc_ticks(pid: int):
+    """The process's start time in clock ticks (Linux /proc), to tell a pid from a reused one; None where unknown."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            s = f.read(4096)
+        rest = s[s.rindex(b")") + 2:].split()
+        if rest[0] == b"Z":
+            return "zombie"
+        return int(rest[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def alive(rec) -> bool:
+    if not isinstance(rec, dict) or type(rec.get("pid")) is not int or rec["pid"] <= 1:
+        return False
+    pid = rec["pid"]
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False
+    t = proc_ticks(pid)
+    if t == "zombie":
+        return False
+    if t is not None and rec.get("ticks") is not None and t != rec.get("ticks"):
+        return False
+    return True
+
+
+def run_dir(cfg: dict, hid: str) -> str:
+    return os.path.join(cfg["state_dir"], hid)
+
+
+def run_state(d: str):
+    """("running" | "ended" | "unknown", ended_by or None) of one hid's folder, from its own files."""
+    job = read_json(os.path.join(d, "job.json"))
+    if job is None:
+        return "unknown", None, None
+    ex = read_json(os.path.join(d, "exit.json"))
+    if ex is not None:
+        eb = ex.get("ended_by")
+        return "ended", eb if eb in ENDED_BY else "gone", job
+    sup = read_json(os.path.join(d, "sup.json"))
+    if sup is not None:
+        return ("running", None, job) if alive(sup) else ("ended", "gone", job)
+    try:
+        age = time.time() - os.stat(os.path.join(d, "job.json")).st_mtime
+    except OSError:
+        age = STARTING_S + 1
+    return ("running", None, job) if age < STARTING_S else ("ended", "gone", job)
+
+
+def live_runs(cfg: dict) -> list:
+    out = []
+    try:
+        names = os.listdir(cfg["state_dir"])
+    except OSError:
+        return out
+    for n in names[:100000]:
+        if re.fullmatch(PATTERNS["hid"], n):
+            st, _, job = run_state(os.path.join(cfg["state_dir"], n))
+            if st == "running":
+                out.append(job)
+    return out
+
+
+class Locked:
+    """An exclusive lock on the state folder's .lock, waited for at most LOCK_WAIT_S (else "busy")."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+
+    def __enter__(self):
+        sd = self.cfg["state_dir"]
+        os.makedirs(sd, mode=0o700, exist_ok=True)
+        self.fd = os.open(os.path.join(sd, ".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        end = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    os.close(self.fd)
+                    refuse("busy")
+                time.sleep(0.05)
+
+    def __exit__(self, *a):
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self.fd)
+
+
+# --- stdin ------------------------------------------------------------------------------------------------------------
+
+def read_prompt(fd: int = 0) -> bytes:
+    """At most PROMPT_MAX bytes of UTF-8 with no NUL, read within STDIN_WAIT_S; one byte more is "too_long"."""
+    buf = bytearray()
+    end = time.monotonic() + STDIN_WAIT_S
+    try:
+        while len(buf) <= PROMPT_MAX:
+            left = end - time.monotonic()
+            if left <= 0:
+                refuse("stdin")
+            r, _, _ = select.select([fd], [], [], left)
+            if not r:
+                refuse("stdin")
+            chunk = os.read(fd, min(65536, PROMPT_MAX + 1 - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+    except OSError:
+        refuse("stdin")
+    if len(buf) > PROMPT_MAX:
+        refuse("too_long")
+    if not buf:
+        refuse("empty")
+    if b"\0" in buf:
+        refuse("not_text")
+    try:
+        text = bytes(buf).decode("utf-8")
+    except UnicodeDecodeError:
+        refuse("not_text")
+    if not text.strip():
+        refuse("empty")
+    return bytes(buf)
+
+
+# --- the verbs --------------------------------------------------------------------------------------------------------
+
+def claude_info(cfg: dict, env) -> dict:
+    e = clean_env(cfg, env)
+    info = {"version": None, "auth_method": None, "login_expires_at": None, "logged_in": False}
+    rc, out = run_bounded([cfg["claude"], "--version"], env=e, timeout=TOOL_WAIT_S, out_cap=4096)
+    if rc == 0:
+        line = (out.decode("utf-8", "replace").strip().splitlines() or [""])[0]
+        v = re.sub(r"[^A-Za-z0-9 ._()+-]", "", line)[:80].strip()
+        info["version"] = v or None
+    rc, out = run_bounded([cfg["claude"], "auth", "status", "--json"], env=e, timeout=TOOL_WAIT_S, out_cap=65536)
+    try:
+        st = json.loads(out.decode("utf-8")) if out else None
+    except (ValueError, UnicodeDecodeError):
+        st = None
+    if isinstance(st, dict):
+        info["logged_in"] = st.get("loggedIn") is True
+        am = st.get("authMethod")
+        if isinstance(am, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", am):
+            info["auth_method"] = am
+        exp = st.get("loginExpiresAt")
+        if isinstance(exp, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.]{5,15}(Z|[+-][0-9]{2}:?[0-9]{2})?", exp):
+            info["login_expires_at"] = exp
+        elif type(exp) is int and 0 < exp < 10 ** 14:
+            secs = exp / 1000 if exp > 10 ** 11 else exp
+            info["login_expires_at"] = datetime.fromtimestamp(secs, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return info
+
+
+def do_describe(cfg, env) -> dict:
+    return {"version": VERSION,
+            "folders": {k: {"where": f["where"], "most": f["most"], "max_budget_usd": f["max_budget_usd"],
+                            "uncapped": f["uncapped"], "max_hours": f["max_hours"], "remote": f["remote"]}
+                        for k, f in cfg["folders"].items()},
+            "max_running": cfg["max_running"], "detach": cfg["detach"], "claude": claude_info(cfg, env)}
+
+
+def do_check(cfg, env, a) -> dict:
+    f = folder_of(cfg, a["folder"])
+    root, why = checkout_root(cfg, env, f)
+    if root is None:
+        return {"ok": False, "why": why, "clean": None}
+    is_clean = clean(cfg, env, root)
+    if "worktree" in f["where"]:
+        if not ignored(cfg, env, root):
+            return {"ok": False, "why": "not_ignored", "clean": is_clean}
+    elif not is_clean:
+        return {"ok": False, "why": "dirty", "clean": is_clean}
+    return {"ok": True, "why": None, "clean": is_clean}
+
+
+def command_for(cfg: dict, f: dict, where: str, may: str, cap, uuid: str) -> list:
+    """The hand-off's command line, from validated pieces and this machine's file only. The prompt is never in it."""
+    cmd = [cfg["claude"], "-p", "--session-id", uuid, "--output-format", "stream-json", "--verbose",
+           "--permission-prompts", "none", "--permission-mode", MODES[may]]
+    if may == "edits" and f["allow"]:
+        cmd += ["--allowedTools", *f["allow"]]
+    if where == "worktree":
+        cmd += ["--disallowedTools", "Bash(git push *)", "Bash(git -C * push *)"]
+    elif where == "branch":
+        db = f["default_branch"]
+        cmd += ["--disallowedTools", f"Bash(git push * {db})", f"Bash(git -C * push * {db})"]
+    if cap is not None:
+        cmd += ["--max-budget-usd", "%.2f" % cap]
+    if f["model"]:
+        cmd += ["--model", f["model"]]
+    return cmd
+
+
+def do_start(cfg, env, a) -> dict:
+    hid = a["hid"]
+    f = folder_of(cfg, a["folder"])
+    where, may = a["where"], a["may"]
+    if where not in f["where"] or MAYS.index(may) > MAYS.index(f["most"]):
+        refuse("limits")
+    if a["budget"] == "none":
+        if not f["uncapped"]:
+            refuse("limits")
+        cap = None
+    else:
+        cap = float(a["budget"])
+        if not 0 < cap <= f["max_budget_usd"]:
+            refuse("limits")
+    hours = float(a["hours"])
+    if not 0 < hours <= f["max_hours"]:
+        refuse("limits")
+    d = run_dir(cfg, hid)
+    if os.path.lexists(d):
+        refuse("seen")
+    prompt = read_prompt()
+    root, why = checkout_root(cfg, env, f)
+    if root is None:
+        refuse(why)
+    db = f["default_branch"]
+    if where == "worktree":
+        base = os.path.join(root, ".claude", "worktrees")
+        for p in (os.path.join(root, ".claude"), base):
+            if os.path.islink(p) or (os.path.lexists(p) and not os.path.isdir(p)):
+                refuse("path")
+        if os.path.realpath(base) != base:
+            refuse("path")
+        wt = os.path.join(base, "factotum-h" + hid)
+        if os.path.lexists(wt):
+            refuse("path")
+        if not ignored(cfg, env, root):
+            refuse("not_ignored")
+        branch, cwd = "worktree-factotum-h" + hid, wt
+    else:
+        if not clean(cfg, env, root):
+            refuse("dirty")
+        if where == "main" and current_branch(cfg, env, root) != db:
+            refuse("wrong_branch")
+        wt, cwd = None, root
+        branch = "factotum/h" + hid if where == "branch" else db
+    with Locked(cfg):
+        if os.path.lexists(d):
+            refuse("seen")
+        live = live_runs(cfg)
+        if len(live) >= cfg["max_running"]:
+            refuse("busy")
+        if where in ("branch", "main") and any(j.get("folder") == a["folder"] and j.get("where") in ("branch", "main")
+                                                for j in live):
+            refuse("busy")
+        os.mkdir(d, 0o700)
+        try:
+            pf = os.open(os.path.join(d, "prompt"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(pf, "wb") as fh:
+                fh.write(prompt)
+            if where == "worktree":
+                rc, _ = git(cfg, env, root, "worktree", "add", "-b", branch, wt, "HEAD")
+                if rc != 0:
+                    refuse("worktree")
+                if os.path.realpath(wt) != wt:
+                    refuse("path")
+            elif where == "branch":
+                rc, _ = git(cfg, env, root, "switch", "-c", branch)
+                if rc != 0:
+                    refuse("worktree")
+            job = {"version": VERSION, "hid": hid, "folder": a["folder"], "where": where, "may": may, "budget": a["budget"],
+                   "hours": hours, "deadline_s": hours * cfg["hour_s"], "grace_s": cfg["grace_s"], "root": root, "cwd": cwd,
+                   "worktree": wt, "branch": branch, "default_branch": db, "uuid": a["uuid"],
+                   "argv": command_for(cfg, f, where, may, cap, a["uuid"]), "env": clean_env(cfg, env),
+                   "git_env": git_env(cfg, env), "created_at": now_iso()}
+            write_json(os.path.join(d, "job.json"), job)
+            launch(cfg, env, hid, d)
+        except Exception:
+            _drop_run_dir(d)
+            raise
+    return {"started": True, "worktree": wt, "branch": branch}
+
+
+def _drop_run_dir(d: str) -> None:
+    """A start refused after its folder was made leaves no trace of the hid (nothing was started)."""
+    for n in ("prompt", "job.json", "job.json.tmp", "sup.log"):
+        try:
+            os.unlink(os.path.join(d, n))
+        except OSError:
+            pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+
+
+def launch(cfg, env, hid: str, d: str) -> None:
+    """The supervisor, detached from this process (and from the service or the SSH session that started it)."""
+    sup = [sys.executable, "-I", WRAPPER, "supervise", hid]
+    e = clean_env(cfg, env)
+    if cfg["detach"] == "systemd":
+        rc, _ = run_bounded(["systemd-run", "--user", "--collect", "--quiet", "--unit", "factotum-handoff-h" + hid, "--", *sup],
+                            env=e, timeout=TOOL_WAIT_S)
+        if rc != 0:
+            refuse("detach")
+        return
+    log = os.open(os.path.join(d, "sup.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        subprocess.Popen(sup, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, env=e, cwd=d,
+                         start_new_session=True, close_fds=True, shell=False)
+    except OSError:
+        refuse("detach")
+    finally:
+        os.close(log)
+
+
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def send(pgid: int, sig) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        pass
+
+
+def ladder(p, grace: list, signals: list) -> None:
+    """SIGINT to the run's process group, SIGTERM grace[0] later, SIGKILL grace[1] after that; each step only while
+    anything of the group is left."""
+    steps = ((signal.SIGINT, "INT", grace[0]), (signal.SIGTERM, "TERM", grace[1]), (signal.SIGKILL, "KILL", KILL_WAIT_S))
+    for sig, name, wait in steps:
+        p.poll()
+        if p.returncode is not None and not group_alive(p.pid):
+            return
+        send(p.pid, sig)
+        signals.append(name)
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            p.poll()
+            if p.returncode is not None and not group_alive(p.pid):
+                return
+            time.sleep(0.05)
+
+
+def leftovers(p, grace: list, signals: list) -> None:
+    """After the session ended by itself: SIGTERM to what it left in its group, SIGKILL grace[1] later."""
+    for sig, name, wait in ((signal.SIGTERM, "TERM", grace[1]), (signal.SIGKILL, "KILL", KILL_WAIT_S)):
+        if not group_alive(p.pid):
+            return
+        send(p.pid, sig)
+        signals.append(name)
+        end = time.monotonic() + wait
+        while time.monotonic() < end and group_alive(p.pid):
+            p.poll()
+            time.sleep(0.05)
+
+
+def do_supervise(cfg, env, a) -> None:
+    hid = a["hid"]
+    d = run_dir(cfg, hid)
+    job = read_json(os.path.join(d, "job.json"))
+    if job is None or job.get("hid") != hid:
+        refuse("no_job")
+    try:
+        fd = os.open(os.path.join(d, "claim"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+    except FileExistsError:
+        refuse("claimed")
+    except OSError:
+        refuse("no_job")
+    argv, cwd = job.get("argv"), job.get("cwd")
+    if (not isinstance(argv, list) or not argv or any(not isinstance(x, str) for x in argv)
+            or not isinstance(cwd, str) or not os.path.isabs(cwd)):
+        refuse("no_job")
+    write_json(os.path.join(d, "sup.json"), {"pid": os.getpid(), "ticks": proc_ticks(os.getpid())})
+    genv = job.get("git_env") if isinstance(job.get("git_env"), dict) else {}
+    db = job.get("default_branch") or "main"
+    signals, ended_by, rc = [], "not_started", None
+    before = after = None
+    try:
+        before = _ls_remote_job(genv, job.get("root"), db)
+        with open(os.path.join(d, "prompt"), "rb") as pf, \
+                open(os.path.join(d, "events.jsonl"), "ab") as ev, open(os.path.join(d, "stderr.log"), "ab") as er:
+            p = subprocess.Popen(argv, cwd=cwd, stdin=pf, stdout=ev, stderr=er, env=job.get("env") or {},
+                                 start_new_session=True, close_fds=True, shell=False)
+        ended_by = "done"
+        write_json(os.path.join(d, "run.json"), {"pid": p.pid, "ticks": proc_ticks(p.pid), "started_at": now_iso()})
+        grace = job.get("grace_s") or [60, 30]
+        deadline = time.monotonic() + float(job.get("deadline_s") or 0)
+        while p.poll() is None:
+            if os.path.exists(os.path.join(d, "stop")):
+                ended_by = "stop"
+                ladder(p, grace, signals)
+                break
+            if time.monotonic() >= deadline:
+                ended_by = "time_limit"
+                ladder(p, grace, signals)
+                break
+            time.sleep(POLL_S)
+        if group_alive(p.pid):                      # whatever the session left behind in its group
+            leftovers(p, grace, signals)
+        try:
+            rc = p.wait(timeout=KILL_WAIT_S)
+        except subprocess.TimeoutExpired:
+            rc = None
+        after = _ls_remote_job(genv, job.get("root"), db)
+    finally:
+        moved = None if before is None or after is None else before != after
+        write_json(os.path.join(d, "exit.json"), {"ended_by": ended_by, "exit_code": rc, "ended_at": now_iso(),
+                                                   "signals": signals, "remote_before": before, "remote_after": after,
+                                                   "remote_main_moved": moved})
+
+
+def _ls_remote_job(genv: dict, root, branch: str):
+    if not isinstance(root, str) or not re.fullmatch(BRANCH_RE, branch or ""):
+        return None
+    rc, out = run_bounded(["git", "-C", root, "ls-remote", "origin", "refs/heads/" + branch], env=genv, timeout=GIT_WAIT_S)
+    if rc != 0:
+        return None
+    m = re.match(rb"([0-9a-f]{40,64})\s", out)
+    return m.group(1).decode() if m else ""
+
+
+def _clean_text(s, cap: int = TEXT_MAX) -> str:
+    s = s if isinstance(s, str) else ""
+    s = "".join(c for c in s[: cap * 2] if c in "\n\t" or not (ord(c) < 32 or 127 <= ord(c) < 160 or c in "  "))
+    return s[:cap]
+
+
+def _fin(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return v if math.isfinite(f) and 0 <= f < 1e15 else None
+
+
+def _numbers(d, depth: int = 0) -> dict:
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    for k, v in list(d.items())[:20]:
+        if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,40}", k):
+            continue
+        if _fin(v) is not None:
+            out[k] = v
+        elif isinstance(v, dict) and depth < 1:
+            out[k] = _numbers(v, depth + 1)
+    return out
+
+
+def _events(path: str):
+    """(the init's session id, the last result event) from events.jsonl, reading at most its first and last bytes."""
+    sid, result = None, None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(HEAD_BYTES)
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - TAIL_BYTES))
+            tail = f.read(TAIL_BYTES)
+    except OSError:
+        return None, None
+    for line in head.split(b"\n")[:200]:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "system" and ev.get("subtype") == "init":
+            s = ev.get("session_id")
+            sid = s if isinstance(s, str) and re.fullmatch(r"[0-9A-Za-z-]{1,64}", s) else None
+            break
+    for line in reversed(tail.split(b"\n")):
+        if b'"result"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            result = ev
+            break
+    return sid, result
+
+
+def do_status(cfg, env, a) -> dict:
+    d = run_dir(cfg, a["hid"])
+    st, ended_by, job = run_state(d)
+    if st == "unknown":
+        return {"state": "unknown"}
+    ex = read_json(os.path.join(d, "exit.json")) or {}
+    run = read_json(os.path.join(d, "run.json"))
+    evp = os.path.join(d, "events.jsonl")
+    try:
+        last = datetime.fromtimestamp(os.stat(evp).st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        last = None
+    sid, r = _events(evp)
+    result = None
+    if r is not None:
+        sub = r.get("subtype")
+        den = r.get("permission_denials")
+        result = {"subtype": sub if isinstance(sub, str) and re.fullmatch(r"[a-z_]{1,40}", sub) else None,
+                  "is_error": r.get("is_error") is True, "total_cost_usd": _fin(r.get("total_cost_usd")),
+                  "usage": _numbers(r.get("usage")),
+                  "modelUsage": {k: _numbers(v) for k, v in list((r.get("modelUsage") or {}).items())[:8]
+                                 if isinstance(k, str) and re.fullmatch(MODEL_RE, k)}
+                  if isinstance(r.get("modelUsage"), dict) else {},
+                  "num_turns": r.get("num_turns") if type(r.get("num_turns")) is int and 0 <= r["num_turns"] < 10 ** 6 else None,
+                  "permission_denials": len(den) if isinstance(den, list) else 0,
+                  "text": _clean_text(r.get("result"))}
+    ec = ex.get("exit_code")
+    return {"state": st, "last_event_at": last, "alive": alive(run), "exit_code": ec if type(ec) is int else None,
+            "ended_by": ended_by, "session_id": sid, "result": result,
+            "remote_main_moved": ex.get("remote_main_moved") if type(ex.get("remote_main_moved")) is bool else None,
+            "worktree": job.get("worktree") if isinstance(job.get("worktree"), str) else None,
+            "branch": job.get("branch") if isinstance(job.get("branch"), str) else None}
+
+
+def do_stop(cfg, env, a) -> dict:
+    d = run_dir(cfg, a["hid"])
+    st, _, _ = run_state(d)
+    if st != "running":
+        return {"state": st}
+    fd = os.open(os.path.join(d, "stop"), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+    return {"stopping": True}
+
+
+def main(argv: list, env) -> int:
+    os.umask(0o077)
+    try:
+        verb, a = parse(argv, env)
+        cfg = load_config(home_dir(env))
+        if verb == "supervise":
+            do_supervise(cfg, env, a)
+            return 0
+        out = {"describe": do_describe, "check": do_check, "start": do_start, "status": do_status,
+               "stop": do_stop}[verb](cfg, env, *([a] if verb != "describe" else []))
+    except Refused as r:
+        sys.stderr.write("factotum-handoff: refused: %s\n" % r.key)
+        return 2
+    except Exception as e:                                   # never a traceback, never a caller's word echoed
+        sys.stderr.write("factotum-handoff: error: %s\n" % type(e).__name__)
+        return 1
+    sys.stdout.write(json.dumps(out, separators=(",", ":")) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], os.environ))
