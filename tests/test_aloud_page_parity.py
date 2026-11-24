@@ -772,6 +772,12 @@ DRIFTS = [
     ("render pauses no Review-mode token session under a task page", "glue", "    else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');", "    else if (ui.page !== null && !aloudAssistOk()) aloudPause('page');", ["whole_session/token"]),
     ("A01 an answer with no mode taken as Assist", "controller", "    if (r.mode !== 'assist') return false;\n", "    if (r.mode !== 'assist' && r.mode !== undefined) return false;\n", ["typed_line/token"]),
     ("the bar's Close keeps the stopped bar's sentence", "glue", "else if (k === 'dismiss') aloudClose();", "else if (k === 'dismiss') aloudBar();", ["takeover_409/switch_off"]),
+    # Stage 3, Task 5: what aloudEnd lets go of each of the holding place's fields (the "every field set, then stopped" step)
+    ("aloudEnd forgets cards", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", ["whole_session/switch_off"]),
+    ("aloudEnd forgets cardsReq", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", ["whole_session/switch_off"]),
+    ("aloudEnd forgets cardsRev", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsReq = null; aloud.cardSaid = null; aloud.cardBusy = null;", ["whole_session/switch_off"]),
+    ("aloudEnd forgets cardSaid", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardBusy = null;", ["whole_session/switch_off"]),
+    ("aloudEnd forgets cardBusy", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null;", ["whole_session/switch_off"]),
 ]
 
 # Rewrites that change nothing the page does: each must produce NO difference in the run named (so the classification is
@@ -1102,8 +1108,13 @@ def test_the_scripts_reach_every_function_a_live_session_runs():
 # aloudOpen writes it from the start's answer and asks whether it is held to set the mode; aloudEnd lets it go; aloudAssistOk
 # asks whether it is held; aloudHeard sends it with a heard report (POST /api/assistant/heard), only when held; aloudFocusPost
 # sends it with an opened task (POST /api/assistant/focus), only when held (a page that does not hold the session sends none).
+# Stage 3 (Task 5): aloudHeard also sends it with a card's heard report (POST /api/cards/{id}/heard, its own route), and
+# aloudStepMove with a move of the stepped list (POST /api/assistant/walk/{id}/move), only from a session in Assist mode held here.
 TOKEN_USERS = {"aloudOpen": {"write", "null-test"}, "aloudEnd": {"write"}, "aloudAssistOk": {"null-test"},
-               "aloudHeard": {"null-test", "sent:/api/assistant/heard"}, "aloudFocusPost": {"null-test", "sent:/api/assistant/focus"}}
+               "aloudHeard": {"null-test", "sent:/api/assistant/heard", "sent:/api/cards/{}/heard"},
+               "aloudFocusPost": {"null-test", "sent:/api/assistant/focus"},
+               # stage 3, Task 5: a move of the stepped list, from the bar or the earbuds, sends it so the line comes back here
+               "aloudStepMove": {"sent:/api/assistant/walk/{}/move"}}
 DRAWN_READERS = {"aloudFrontKey", "aloudAnswer", "aloudClaudeEnd", "aloudPassKey", "aloudReadFront"}
 # The functions that read `ui.tab` / `ui.page`, each exactly those two: aloudSurface (where the bar is drawn) and, since Task 6,
 # aloudWhere (where the page is, for Talk's start, the follow and aloudOnReview, which every other function asks).
@@ -1155,7 +1166,7 @@ def test_the_page_token_lives_only_in_memory():
     say (written, compared with null; from Task 6 sent as `page_token` in the body of POST /api/assistant/focus or heard);
     `aloud` is never aliased; outside the controller only its declaration names it. `page_token` is read in aloudOpen only."""
     assert _token_problems(JS) == []
-    assert {n for n in functions_of(today_controller()) if "page_token" in _fn(n)} == {"aloudOpen", "aloudHeard", "aloudFocusPost"}
+    assert {n for n in functions_of(today_controller()) if "page_token" in _fn(n)} == {"aloudOpen", "aloudHeard", "aloudFocusPost", "aloudStepMove"}
     assert re.search(r"\n  const aloud = \{.*, pageToken: null, mode: 'review', startOpts: null, focus: null, .*\};", JS)
 
 
