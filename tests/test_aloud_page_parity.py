@@ -690,6 +690,15 @@ DRIFTS = [
     ("aloudEnd forgets remote", "controller", "aloud.revs = null; aloud.remote = null; aloud.tags = null;", "aloud.revs = null; aloud.tags = null;", ["whole_session/switch_off"]),
     ("aloudEnd forgets tags", "controller", "aloud.remote = null; aloud.tags = null; aloud.saidFocusRev = null;", "aloud.remote = null; aloud.saidFocusRev = null;", ["whole_session/switch_off"]),
     ("aloudEnd forgets saidFocusRev", "controller", "aloud.tags = null; aloud.saidFocusRev = null;\n", "aloud.tags = null;\n", ["whole_session/switch_off"]),
+    # Task 7: what aloudEnd lets go of each of the stack's fields (the "every field set, then stopped" step sees one it keeps)
+    ("aloudEnd forgets walk", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets strip", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets walkReq", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.strip = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets stripReq", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets walkRev", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets stripRev", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets listAt", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.playing = null;      // the stack's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets playing", "controller", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's", "aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0;      // the stack's", ["whole_session/switch_off"]),
     # Task 6: Assist mode's gates, each made too wide, so a Review aloud session on Review would change: each must be seen
     ("aloudModeFrom takes a Review-mode answer's revs", "controller", "    if (r.mode === 'review') {\n      if (aloudMode() !== 'assist') return false;",
      "    if (r.mode === 'review') {\n      aloud.revs = r.revs || null;\n      if (aloudMode() !== 'assist') return false;", ["typed_line/token"]),
@@ -1222,8 +1231,9 @@ const MOVED_SAY = body => ({ turn: { seq: body.seq, how: 'dropped', what: 'moved
 def test_an_assist_mode_answer_on_the_review_tab_breaks_nothing():
     """With the assistant on, the server may answer a Review-tab ask with a list and switch the session to Assist mode (Ruling
     1), in the shape it really sends (`pass: null`, the tray, the focus with its token). The reply is said, the bar keeps
-    working, nothing throws, and since Task 6 the page's one call to the assistant's routes is the heard report of the list page
-    it played to its end (its token and its keys, with the page token: aloudHeard)."""
+    working, nothing throws, and since Task 6 the page's one write to the assistant's routes is the heard report of the list page
+    it played to its end (its token and its keys, with the page token: aloudHeard); since Task 7 the stack reads the walk and
+    the strip (GET, no body) when the switching answer's revisions are new."""
     body = ASSIST_ANSWER + r"""
 await listening('t:1'); snap('listening');
 sayAnswer = ASSIST_SAY;
@@ -1240,7 +1250,8 @@ await tapBar('stop'); snap('stopped');
     assert s["paused"]["aloud"]["state"] == "paused" and "Resume" in s["paused"]["barHtml"]
     assert s["stopped"]["aloud"]["state"] == "off" and s["stopped"]["calls"][-1]["path"] == "/api/aloud/stop"
     assistant = [c for x in t["snaps"] for c in x["calls"] if c["path"].startswith("/api/assistant/")]
-    assert assistant == [{"path": "/api/assistant/heard", "body": {"session_id": 7, "page_token": "pt-1", "token": "40.3", "keys": ["t:5", "t:6"]}, "signal": False}]
+    assert assistant == [{"path": "/api/assistant/walk", "body": None, "signal": False}, {"path": "/api/assistant/strip", "body": None, "signal": False},
+                         {"path": "/api/assistant/heard", "body": {"session_id": 7, "page_token": "pt-1", "token": "40.3", "keys": ["t:5", "t:6"]}, "signal": False}]
     rest = json.loads(json.dumps(t))      # the token in its field and in that one body, nowhere else
     for x in rest["snaps"]:
         x["aloud"].pop("pageToken", None)

@@ -567,7 +567,7 @@ def today_glue() -> str:
 
 # The fields today's `aloud` has that 8fb301c's has not, each with what it must be in every snapshot.
 NEW_FIELDS = ("pageToken", "mode", "startOpts", "focus", "revs", "remote", "followT", "nowReq", "nowGen", "focusReq", "tags", "heardSeq",
-              "saidFocusRev", "again")
+              "saidFocusRev", "again", "walk", "strip", "walkReq", "stripReq", "walkRev", "stripRev", "listAt", "playing")
 # Fields of `aloud` whose value is a handle: compared by `ser` as its kind (so: there or not), never as a value. Each is a
 # timer handle, a promise or a browser object; nothing else is spared.
 PRESENCE_ONLY = {
@@ -583,7 +583,9 @@ NOT_COMPARED: dict[str, str] = {}      # nothing of the snapshot is set aside
 # Task 6's fields: in a Review aloud session every one stays at its rest value (Assist mode never begins in these scripts), but
 # the follow's timer, which a session holding a page token sets off Review (a handle, so its kind): there it may be set or not.
 REST = {"focus": None, "revs": None, "remote": None, "followT": None, "nowReq": None, "nowGen": 0, "focusReq": None, "tags": None,
-        "heardSeq": 0, "saidFocusRev": None, "again": None}
+        "heardSeq": 0, "saidFocusRev": None, "again": None,
+        # Task 7's (the stack): read and drawn only in Assist mode, so at rest in every Review aloud script
+        "walk": None, "strip": None, "walkReq": None, "stripReq": None, "walkRev": None, "stripRev": None, "listAt": 0, "playing": None}
 
 
 def new_field_problems(snap: dict, shape: str) -> list[str]:

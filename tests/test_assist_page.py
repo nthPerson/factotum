@@ -469,7 +469,9 @@ await talk(); const n = calls.length;
 sayAnswer = assistSay(); draft.aloudType = "what's overdue"; await aloudTypedSend(); await settle();
 out.paths = calls.slice(n).map(c => c.path); out.body = says().slice(-1)[0];
 """)
-    assert r["paths"] == ["/api/aloud/say"] and r["body"]["text"] == "what's overdue" and r["body"]["front"] == "none"
+    # since Task 7 the answer's new revisions make the stack read the walk and the strip again (GETs, no body): nothing else
+    assert [p for p in r["paths"] if p not in ("/api/assistant/walk", "/api/assistant/strip")] == ["/api/aloud/say"]
+    assert r["body"]["text"] == "what's overdue" and r["body"]["front"] == "none"
 
 
 def test_the_focus_line_the_remote_bar_and_a_choice_draw_hostile_text_as_text():
@@ -738,3 +740,236 @@ aloud.lost = ''; ui.tab = 'review'; rp.view = item('t:1'); rp.drawn = 't:1'; awa
 """)
     assert r["talk"] == "Could not start the assistant: database is locked"
     assert r["review"] == "Could not start Review aloud: database is locked"
+
+
+# ---------- Task 7: the stack (#assist): the numbered list, the pending list, the strip, row taps ----------
+
+# The stack's pure markup lives outside the controller (stackListHtml and the rest: the controller is passed to `node -e` and the
+# argument has a size limit); its scripts add those functions at the top level and are given to node on stdin.
+STACK_HELPERS = ("stackListHtml", "stackRowHtml", "stackFact", "stackStripHead", "stackStripHtml", "stackExchangeHtml")
+
+# #assist, the body's classes, the folds, Chat's state, and the walk and strip routes answered by script.
+STACK = r"""
+const assistEl = { innerHTML: '', hidden: true, onclick: null };
+const bodyCls = new Set(); document.body.classList.toggle = (c, on) => { if (on) bodyCls.add(c); else bodyCls.delete(c); };
+const gidS = document.getElementById; document.getElementById = id => id === 'assist' ? assistEl : gidS(id);
+const foldsS = {}; globalThis.folded = (k, d) => Object.prototype.hasOwnProperty.call(foldsS, k) ? foldsS[k] : !!d; globalThis.setFold = (k, v) => { foldsS[k] = !!v; };
+globalThis.chat = { current: null, threads: [] };
+const arow = (n, id, name, extra) => Object.assign({ n, task_id: id, key: 't:' + id, name, fact: { due: '2026-11-20', class: 'overdue' }, state: 'waiting', read: false, staged: false, changed: false }, extra || {});
+const WORK = { id: 60, kind: 'list', rev: 3, title: 'overdue', rows: [arow(2, 6, 'Call the plumber', { state: 'closed' }), arow(1, 5, 'Renew the parking permit', { read: true }), arow(5, 7, 'Pay rent', { fact: { due: '2026-11-28', class: 'week' }, staged: true })] };
+const PEND = { id: 61, kind: 'list', rev: 1, title: 'due', rows: [arow(1, 8, 'Book flights'), arow(2, 5, 'Renew the parking permit')] };
+const walkOf = (working, pending) => ({ session_id: 7, id: working ? working.id : null, rev: 3, kind: 'list', title: 'overdue', cursor_n: 1, working: working || null, pending: pending || null, front_options: [], from_others: ['names'] });
+const ex = (seq, extra) => Object.assign({ seq, by: 'typed', heard: 'heard ' + seq, said: 'said ' + seq, not_said: [], how: 'matched', about: null, chips: [], staged: false, others: false }, extra || {});
+let walkAnswer = () => walkOf(WORK);
+let stripAnswer = () => ({ session_id: 7, thread_id: 12, strip: [ex(1)], from_others: [] });
+const aS = answer; answer = (path, body) => path === '/api/assistant/walk' ? walkAnswer() : path === '/api/assistant/strip' ? stripAnswer() : aS(path, body);
+const gets = p => calls.filter(c => c.path === p).length;
+const rowsDrawn = () => [...assistEl.innerHTML.matchAll(/data-aloud-row="(\d+)" data-task="(\d+)"/g)].map(m => [+m[1], +m[2]]);
+const rowT = (n, id, pending) => ({ closest: s => s === '[data-aloud-row]' ? { dataset: { aloudRow: String(n), task: String(id), alist: pending ? 'pending' : undefined } } : null });
+const tap = t => { const e = { target: t, prevented: false, preventDefault() { this.prevented = true; } }; assistEl.onclick(e); return e; };
+const fail409 = why => { const e = new Error('409'); e.status = 409; e.body = { why }; throw e; };
+"""
+
+
+def _run7(body, glue=""):
+    if NODE is None:
+        pytest.skip("node is not installed")
+    from test_aloud_page import _fn as fn
+    helpers = "\n".join(fn(n) for n in STACK_HELPERS)
+    prelude = DEFER + LISTEN + DRAWS + CLAUDE + ROUTES + REVIEW_START + STACK
+    script = (STUBS + TIMERS + ASSIST_STUBS + _controller() + "\n" + helpers + "\n" + glue + "\n(async () => {\nconst out = {};\n" + prelude + body
+              + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
+    got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr[-3000:]
+    return json.loads(got.stdout.strip().splitlines()[-1])
+
+
+def _interpolations(src: str) -> list[str]:
+    """Every `${…}` expression of `src` (nested ones too), white space collapsed."""
+    out, i = [], 0
+    while (i := src.find("${", i)) >= 0:
+        depth, j = 1, i + 2
+        while depth:
+            depth += {"{": 1, "}": -1}.get(src[j], 0)
+            j += 1
+        out.append(" ".join(src[i + 2:j - 1].split()))
+        i += 2
+    return out
+
+
+def test_the_list_is_the_servers_and_numbers_never_move():
+    r = _run7(r"""
+await talk(); out.rows = rowsDrawn(); out.html = assistEl.innerHTML; out.hidden = assistEl.hidden; out.on = bodyCls.has('assist-on');
+out.gets = [gets('/api/assistant/walk'), gets('/api/assistant/strip')];
+""")
+    assert r["rows"] == [[2, 6], [1, 5], [5, 7]]      # the answer's order and its numbers, a closed row kept in its place
+    html = r["html"]
+    assert r["hidden"] is False and r["on"] is True and r["gets"] == [1, 1]
+    closed = html[html.index('data-aloud-row="2"') - 40:html.index('data-aloud-row="1"')]
+    assert 'class="arow struck"' in closed and "closed since" in closed and ">2<" in closed
+    assert ">read<" in html and ">staged<" in html and ">overdue<" in html and "List · overdue" in html
+    for name in ("stackListHtml", "stackRowHtml"):
+        src = _fn(name)
+        assert ".sort(" not in src and ".filter(" not in src and ".length" not in src, name      # nothing ranked, filtered or counted
+
+
+def test_a_pending_list_is_drawn_while_it_plays_and_the_working_one_comes_back_on_failure():
+    r = _run7(r"""
+const LISTP = { walk_id: 61, keys_said: ['t:8', 't:5'], next_start: 2, token: '61.1' };
+walkAnswer = () => walkOf(WORK, PEND);
+await talk(); out.before = rowsDrawn();
+await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = assistSay({ reply: [{ id: 'p1', part: 'reply', text: 'Two are due.', row: 1, list: LISTP }, { id: 'p2', part: 'reply', text: 'Book flights.', row: 1, list: LISTP }], revs: { strip: 's1', walk: 'w1', focus: 'f1', cards: 0 } });
+await utter(); await settle(); out.playing = rowsDrawn(); out.pendingMark = assistEl.innerHTML.includes('data-alist="pending"');
+aloudPause('pause'); await settle(); out.paused = rowsDrawn(); out.markAfter = assistEl.innerHTML.includes('data-alist="pending"');
+""")
+    assert r["before"] == [[2, 6], [1, 5], [5, 7]]
+    assert r["playing"] == [[1, 8], [2, 5]] and r["pendingMark"] is True
+    assert r["paused"] == [[2, 6], [1, 5], [5, 7]] and r["markAfter"] is False
+
+
+def test_a_row_tap_sets_the_focus_and_is_held_by_the_settle_guard():
+    r = _run7(r"""
+await talk(); const f0 = post('/api/assistant/focus').length;
+tap(rowT(5, 7)); await settle(); out.held = post('/api/assistant/focus').length - f0;
+out.sureHeld = aloudCountsSure({ type: 'pointerdown', target: node(['button', '[data-press]']) });
+await sleep(RV_SETTLE_MS + 30);
+out.sure = aloudCountsSure({ type: 'pointerdown', target: node(['button', '[data-press]']) });
+tap(rowT(5, 7)); await settle(); out.post = post('/api/assistant/focus').slice(f0);
+tap(rowT(2, 5, true)); await settle(); out.pending = post('/api/assistant/focus').slice(-1)[0];
+const g0 = gets('/api/assistant/walk'); focusAnswer = () => fail409('moved');
+tap(rowT(1, 5)); await settle(); out.note = aloud.note; out.reread = gets('/api/assistant/walk') - g0;
+""")
+    assert r["held"] == 0 and r["sureHeld"] is False and r["sure"] is True
+    assert r["post"] == [{"session_id": 7, "task_id": 7, "by": "list", "n": 5, "page_token": "pt-1"}]
+    assert r["pending"] == {"session_id": 7, "task_id": 5, "by": "row", "page_token": "pt-1"}      # n names the working list only
+    assert r["note"] == "That row moved before the tap: nothing changed." and r["reread"] == 1
+
+
+def test_the_strip_keeps_four_and_marks_what_was_not_said():
+    r = _run7(r"""
+stripAnswer = () => ({ session_id: 7, thread_id: 12, from_others: [], strip: [ex(1), ex(2), ex(3, { chips: [{ id: 5, name: 'Renew the parking permit' }], staged: true }),
+  ex(4), ex(5), ex(6, { how: 'claude', said: 'Two are overdue.', not_said: ['I also looked at your mail.'] })] });
+await talk(); out.html = assistEl.innerHTML;
+const e = tap({ closest: s => s === 'a.lb' ? { getAttribute: () => '/t/5' } : null }); await settle();
+out.prevented = e.prevented; out.opened = opened.slice(); out.focus = post('/api/assistant/focus').slice(-1)[0];
+const e2 = tap({ closest: s => s === '[data-thread]' ? { dataset: { thread: '12' } } : null });
+out.thread = { prevented: e2.prevented, current: chat.current, goes: goes.slice(-1) };
+""")
+    html = r["html"]
+    assert "heard 1" not in html and "heard 2" not in html and all(f"heard {n}" in html for n in (3, 4, 5, 6))
+    assert '<div class="anotsaid"><span class="alabel">written, not said</span> I also looked at your mail.</div>' in html
+    assert '<a class="lb" href="/t/5">Task-5</a> Renew the parking permit' in html and "staged · see the tray" in html
+    assert '<a class="athread" href="/chat" data-thread="12">The whole session in Chat</a>' in html and "Take back" not in html
+    assert r["prevented"] is True and r["opened"] == [5] and r["focus"] == {"session_id": 7, "task_id": 5, "by": "open", "page_token": "pt-1"}
+    assert r["thread"] == {"prevented": True, "current": 12, "goes": ["chat"]}
+
+
+def test_hostile_text_is_drawn_as_text_everywhere_in_the_stack():
+    bad = "<img src=x onerror=alert(1)> &quot; ' \" $&"
+    r = _run7(r"""
+const BAD = %s;
+walkAnswer = () => walkOf(Object.assign({}, WORK, { title: BAD, rows: [arow(1, 5, BAD), arow(2, 6, BAD, { fact: { due: BAD, class: BAD } })] }));
+stripAnswer = () => ({ session_id: 7, thread_id: 12, from_others: ['said'], strip: [ex(1, { heard: BAD, said: BAD, not_said: [BAD], chips: [{ id: 5, name: BAD }], others: true })] });
+await talk(); out.html = assistEl.innerHTML;
+""" % json.dumps(bad))
+    html = r["html"]
+    assert "<img" not in html and html.count("&lt;img src=x onerror=alert(1)&gt;") == 7
+    assert "&amp;quot; ' &quot; $&amp;" in html
+    # every interpolation of the stack's markup is esc(…) or one of these, each built from the page's own words or markup
+    safe = {"!shut", "cls", "th", "chips", "staged", "chips}${staged", "shut ? ' folded' : ''", "pending ? ' data-alist=\"pending\"' : ''",
+            "x.others ? ' data-others=\"said\"' : ''", "rows.map(r => stackRowHtml(r, fid, pending, rowWords, factWords)).join('')",
+            "rows.map(x => stackExchangeHtml(x, words)).join('')", "shut ? '' : stackListHtml(w, shown.pending, fid, ALOUD_ROW, ALOUD_FACT)",
+            "stackStripHead(st, shut, ALOUD_STRIP)", "shut ? '' : stackStripHtml(st, ALOUD_STRIP)",
+            "title ? ' · ' + esc(title) : ''"}
+    found = [x for n in STACK_HELPERS + ("aloudStack",) for x in _interpolations(_fn(n))]
+    cond = re.compile(r"^[\w.|! ]+ \? `")      # a conditional whose branch is markup: its own interpolations are in `found` too
+    loose = [x for x in found if not x.startswith("esc(") and x not in safe and not cond.match(x)]
+    assert loose == []
+    assert not [x for x in found if cond.match(x) and not re.search(r"` : ''$", x)]      # such a conditional's other branch is ''
+
+
+def test_an_older_walk_or_strip_answer_is_dropped():
+    r = _run7(r"""
+walkAnswer = () => later('/api/assistant/walk'); stripAnswer = () => later('/api/assistant/strip');
+await talk(); aloudWalkGet(); aloudStripGet(); await settle();
+const NEW = Object.assign({}, WORK, { rows: [arow(1, 8, 'Book flights')] });
+pending['/api/assistant/walk'][1](walkOf(NEW)); await settle(); pending['/api/assistant/walk'][0](walkOf(WORK)); await settle(); out.walk = rowsDrawn();
+pending['/api/assistant/strip'][1]({ session_id: 7, thread_id: 12, strip: [ex(2)] }); await settle();
+pending['/api/assistant/strip'][0]({ session_id: 7, thread_id: 12, strip: [ex(1)] }); await settle(); out.strip = [assistEl.innerHTML.includes('heard 2'), assistEl.innerHTML.includes('heard 1')];
+aloudWalkGet(); aloudStripGet(); await settle(); await aloudStop('stopped'); await settle();
+pending['/api/assistant/walk'][2](walkOf(WORK)); pending['/api/assistant/strip'][2]({ session_id: 7, thread_id: 12, strip: [ex(1)] }); await settle();
+out.after = { walk: aloud.walk, strip: aloud.strip, html: assistEl.innerHTML, hidden: assistEl.hidden, on: bodyCls.has('assist-on') };
+""")
+    assert r["walk"] == [[1, 8]] and r["strip"] == [True, False]
+    assert r["after"] == {"walk": None, "strip": None, "html": "", "hidden": True, "on": False}
+
+
+def test_every_stack_redraw_waits_for_the_press():
+    writes = [m.start() for m in re.finditer(r"\.innerHTML = ", JS)]
+    draw = _fn("aloudStackDraw")
+    assert draw.count(".innerHTML = ") == 1
+    body = draw[draw.index("afterPress('assist', () => {"):]
+    assert ".innerHTML = " in body
+    assert sum(1 for n in re.findall(r"getElementById\('assist'\)", JS)) == 1      # the one place #assist is written
+    assert writes      # (the page writes innerHTML elsewhere: only aloudStackDraw names #assist)
+
+
+def test_the_stack_is_outside_the_panel():
+    main = HTML[HTML.index("<main>"):HTML.index("</main>")]
+    sec = '<section class="assist" id="assist" aria-label="Assistant" hidden></section>'
+    assert main.count(sec) == 1 and main.index(sec) < main.index('id="panel"') and main.index('id="rail"') < main.index(sec)
+    panel = main[main.index('<div class="panel" id="panel">'):]
+    assert 'id="assist"' not in panel
+
+
+def test_review_mode_draws_no_stack_and_chat_log_settings_draw_none():
+    r = _run7(r"""
+const sa0 = startAnswer;
+await reviewAloud(); out.review = aloudStack(); aloud.walk = walkOf(WORK); out.reviewWithWalk = aloudStack(); aloudBar();
+out.reviewEl = { html: assistEl.innerHTML, hidden: assistEl.hidden, on: bodyCls.has('assist-on') };
+out.reviewGets = gets('/api/assistant/walk') + gets('/api/assistant/strip'); await aloudStop('stopped');
+await reviewAloud(false); ui.tab = 'today'; out.reviewOnly = aloudStack(); await aloudStop('stopped');
+startAnswer = sa0; await talk(); out.tabs = {};
+for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 'log', 'settings']) { ui.tab = t; out.tabs[t] = aloudStack() !== ''; }
+""")
+    assert r["review"] == "" and r["reviewWithWalk"] == "" and r["reviewOnly"] == "" and r["reviewGets"] == 0
+    assert r["reviewEl"] == {"html": "", "hidden": True, "on": False}
+    assert r["tabs"] == {"today": True, "timeline": True, "projects": True, "search": True, "review": True, "chat": False, "log": False, "settings": False}
+
+
+def test_the_strip_and_row_words_pass_the_forbidden_words_check():
+    for const, keys in (("ALOUD_ROW", ("closed", "changed", "gone", "read", "decided")), ("ALOUD_FACT", ("overdue", "slipped", "today", "tomorrow")),
+                        ("ALOUD_STRIP", ("title", "notSaid", "staged", "heard", "said", "thread", "list"))):
+        line = next(x for x in JS.splitlines() if x.startswith(f"  const {const} = "))
+        for word in ("blocked", "dependency", "dependencies"):
+            assert word not in line.lower(), const
+        for k in keys:
+            assert f" {k}: " in line, (const, k)
+    assert "  const ALOUD_ROW = { closed: 'closed since', changed: 'changed since', gone: 'gone', read: 'read', decided: 'staged' };" in JS.splitlines()
+
+
+def test_back_to_review_with_a_changed_tray_reaches_review_before_the_tray_renders():
+    """Task 6's re-check, item 3: "back to review" said on Today, answered with a tray that changed (its answer renders at once):
+    the page is on the Review tab before that render, so the session lives on and the item is read; by a say, and by a reply's final."""
+    r = _run7(r"""
+trayAnswer = t => { trayAnswers.push(t); renderGlue(); };
+const TRAY = { rev: 2, entries: [{ key: '9', entry: { task_id: 9, op: 'set' } }] };
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'review', heard: 'back to review' }, reply: [{ id: 'rb', part: 'reply', text: 'Back to Review.' }],
+  question: null, reread: true, pause: false, stop: false, applied: null, tray: TRAY, pass: item('t:9'), claude: null, mode: 'review', walk: null, focus: null, revs: { strip: 'a', walk: 'b', focus: 'd', cards: 0 } });
+rp.view = item('t:9'); rp.drawn = 't:9';
+await utter(); out.say = { goes: goes.slice(), state: aloud.state, stops: post('/api/aloud/stop').length, mode: aloudMode(), trays: trayAnswers.length };
+await ends(1); out.sayRead = speaks().slice(-1)[0].body;
+await aloudStop('stopped'); goes.length = 0; ui.tab = 'today'; const st0 = post('/api/aloud/stop').length;
+const aR = answer; answer = (path, body) => path.startsWith('/api/aloud/reply') ? replyAnswer(path) : aR(path, body);
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = handed; await utter();
+await reply(0, R({ done: true, sentences: [S('r1', 'Back to Review.')], tray: TRAY, pass: item('t:9'), mode: 'review', focus: null, revs: { strip: 'a2', walk: 'b2', focus: 'd2', cards: 0 } }));
+out.final = { goes: goes.slice(), state: aloud.state, stops: post('/api/aloud/stop').length - st0, mode: aloudMode() };
+const s0 = speaks().length; await ends(1); await settle(); out.finalRead = speaks().slice(s0).map(c => c.body);
+""", glue=_render_glue())
+    assert r["say"] == {"goes": ["review"], "state": "speaking", "stops": 0, "mode": "review", "trays": 1}
+    assert r["sayRead"] == {"session_id": 7, "key": "t:9"}
+    assert r["final"]["goes"] == ["review"] and r["final"]["state"] != "off" and r["final"]["stops"] == 0 and r["final"]["mode"] == "review"
+    assert r["finalRead"] == [{"session_id": 7, "key": "t:9"}]

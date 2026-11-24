@@ -75,7 +75,7 @@
   // The assistant, stage 2B: `pageToken` the token the start answered when the assistant is on (a string, else null; kept here
   // and nowhere else, never shown), `mode` the session's ('review' or 'assist'), `startOpts` what the start was asked for
   // ({mode, tab?, task_id?}: Resume opens a session the server ended with the same). All let go by aloudEnd.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null, focus: null, revs: null, remote: null, followT: null, nowReq: null, nowGen: 0, focusReq: null, tags: null, heardSeq: 0, saidFocusRev: null, again: null };
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null, focus: null, revs: null, remote: null, followT: null, nowReq: null, nowGen: 0, focusReq: null, tags: null, heardSeq: 0, saidFocusRev: null, again: null, walk: null, strip: null, walkReq: null, stripReq: null, walkRev: null, stripRev: null, listAt: 0, playing: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -117,6 +117,10 @@
   const ALOUD_FOLLOW = { liveMs: 3000, idleMs: 15000 };
   const ALOUD_OFF_KEYS = ['d', 'x', 's', 't', 'l', 'e'];      // off Review, the keys that act on the focused row (Today's d x s t l and e opening it)
   const ALOUD_TALK_TABS = ['today', 'timeline', 'projects', 'search', 'review'];
+  // The stack (Task 7): a row's state, a row's date class, and the strip's words, each as the page draws them.
+  const ALOUD_ROW = { closed: 'closed since', changed: 'changed since', gone: 'gone', read: 'read', decided: 'staged' };
+  const ALOUD_FACT = { overdue: 'overdue', slipped: 'date passed', today: 'today', tomorrow: 'tomorrow' };
+  const ALOUD_STRIP = { title: 'Conversation', notSaid: 'written, not said', staged: 'staged · see the tray', heard: 'You', said: 'Factotum', thread: 'The whole session in Chat', list: 'List' };
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -3001,6 +3005,7 @@
     aloud.again = aloud.startOpts && aloud.startOpts.mode === 'assist' ? 'assist' : null;      // a session Talk started restarts as Talk
     clearTimeout(aloud.followT); aloud.followT = null; aloud.nowReq = null; aloud.nowGen = 0; aloud.focusReq = null; aloud.heardSeq = 0;
     aloud.focus = null; aloud.revs = null; aloud.remote = null; aloud.tags = null; aloud.saidFocusRev = null;
+    aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's
     aloud.pageToken = null; aloud.mode = 'review'; aloud.startOpts = null;
     for (const p of aloud.blobs.values()) p.then(u => URL.revokeObjectURL(u), () => {});
     aloud.blobs.clear();
@@ -3457,13 +3462,14 @@
     if (r.mode === 'review') {
       if (aloudMode() !== 'assist') return false;
       aloud.mode = 'review'; aloud.focus = null; aloud.revs = null; aloud.saidFocusRev = null; aloud.nowGen++;
+      aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.playing = null;      // the stack goes with Assist mode
       return true;
     }
     if (r.mode !== 'assist') return false;
     if (aloudMode() !== 'assist') { aloud.mode = 'assist'; aloud.key = null; aloud.keyRead = null; }      // Review's item is not what is read now
     aloud.nowGen++;      // newer than any look of the follow on its way
     if (Object.prototype.hasOwnProperty.call(r, 'focus')) aloud.focus = r.focus && typeof r.focus === 'object' ? Object.assign({}, r.focus, { heard: !!r.focus.heard }) : null;
-    if (r.revs && typeof r.revs === 'object') { aloud.revs = Object.assign({}, r.revs); if (r.revs.focus != null) aloud.saidFocusRev = r.revs.focus; }
+    if (r.revs && typeof r.revs === 'object') { aloud.revs = Object.assign({}, r.revs); if (r.revs.focus != null) aloud.saidFocusRev = r.revs.focus; aloudStackRevs(r.revs); }
     return false;
   }
   // Back to review, held here: the Review tab, where the item is read (Planner's call 5).
@@ -3475,6 +3481,7 @@
   function aloudOpenedAssist(r) {
     aloudWake();
     if (r && typeof r === 'object') { aloudModeFrom({ mode: 'assist', focus: r.focus || null }); if (r.status && r.status !== 'ok') aloudStatusNote(r.status, r.into); }
+    aloudWalkGet(); aloudStripGet();      // the stack: what the voice works through, and the conversation so far
     aloudRedraw();
     const clips = r && Array.isArray(r.clips) ? r.clips : [];
     if (clips.length) aloudReply(clips);
@@ -3585,7 +3592,7 @@
     if (!c || typeof c !== 'object') return null;
     if (typeof c.focus === 'string' && c.focus) return { token: c.focus, keys: [] };
     const l = c.list;
-    if (l && typeof l === 'object' && typeof l.token === 'string' && l.token) return { token: l.token, keys: Array.isArray(l.keys_said) ? l.keys_said.filter(k => typeof k === 'string').slice(0, 50) : [] };
+    if (l && typeof l === 'object' && typeof l.token === 'string' && l.token) return { token: l.token, keys: Array.isArray(l.keys_said) ? l.keys_said.filter(k => typeof k === 'string').slice(0, 50) : [], walk: Number.isInteger(l.walk_id) ? l.walk_id : null };
     return null;
   }
   // A tag's signature: its token and the rows it said (one heard report per signature).
@@ -3594,7 +3601,7 @@
   function aloudTagBegan(c, p, seq) {
     const tag = aloudTagOf(c);
     if (!tag || !aloudAssistOk() || aloudMode() !== 'assist') return;
-    const mark = () => { if (seq !== aloud.seq) return; if (!aloud.tags) aloud.tags = { began: {}, sent: [] }; aloud.tags.began[aloudTagSig(tag)] = tag; };
+    const mark = () => { if (seq !== aloud.seq) return; if (!aloud.tags) aloud.tags = { began: {}, sent: [] }; aloud.tags.began[aloudTagSig(tag)] = tag; if (tag.walk != null && aloud.playing !== tag.walk) { aloud.playing = tag.walk; aloudStackDraw(); } };
     if (p && typeof p.then === 'function') p.then(mark, () => {}); else mark();
   }
   // A tagged clip ended: when it was its tag's last clip in the queue, the tag was heard here.
@@ -3611,9 +3618,10 @@
     const t = aloud.tags; if (!t) return;
     const began = t.began; t.began = {};
     if (counted) for (const k of Object.keys(began)) aloudHeard(began[k]);
+    else aloudUnplayed();
   }
   // The queue let go (a pause, a failure, a stall, a new reading): what had begun is not heard.
-  function aloudTagsDrop() { if (aloud.tags) aloud.tags.began = {}; }
+  function aloudTagsDrop() { if (aloud.tags) aloud.tags.began = {}; aloudUnplayed(); }
   // POST heard, only from the page that holds the session (its page token), once per tag; {focus: true} marks the focus line
   // heard; a 409 means the session is not this page's any more.
   function aloudHeard(tag) {
@@ -3625,7 +3633,7 @@
     aloud.tags.sent = aloud.tags.sent.concat([k]).slice(-24);
     ++aloud.heardSeq;
     api('/api/assistant/heard', { method: 'POST', body: JSON.stringify({ session_id: s.id, page_token: aloud.pageToken, token: tag.token, keys: tag.keys }) })
-      .then(r => { if (aloud.session !== s || !r || !r.focus || !aloud.focus || aloud.focus.token !== tag.token || aloud.focus.heard) return; aloud.focus = Object.assign({}, aloud.focus, { heard: true }); aloudBar(); })
+      .then(r => { if (aloud.session === s && r && r.heard && tag.walk != null) aloudWalkGet(); if (aloud.session !== s || !r || !r.focus || !aloud.focus || aloud.focus.token !== tag.token || aloud.focus.heard) return; aloud.focus = Object.assign({}, aloud.focus, { heard: true }); aloudBar(); })
       .catch(e => { if (aloud.session === s && e && e.status === 409) aloudLost((e.body || {}).live, (e.body || {}).why); });
   }
   // An opened task (openPage, the chevron, a double-tap, e, a Top tile's double-tap, through taskOpened): brought into focus
@@ -3661,7 +3669,7 @@
       aloud.focusReq = null;
       if (!held || aloud.session !== s || (e && e.message === 'signed out')) return;
       const b = (e && e.body) || {};
-      if (e && e.status === 409 && (b.why === 'moved' || b.why === 'review_only')) { aloudNote(ALOUD_ASSIST.why[b.why]); return; }
+      if (e && e.status === 409 && (b.why === 'moved' || b.why === 'review_only')) { aloudNote(ALOUD_ASSIST.why[b.why]); if (b.why === 'moved') aloudWalkGet(); return; }
       if (e && e.status === 409) { aloudLost(b.live, b.why); return; }
       aloudNote(ALOUD_REACH.tap);
       return;
@@ -3676,6 +3684,7 @@
     }
     if (!held || aloud.session !== s) return;
     aloudModeFrom({ mode: 'assist', focus: r.focus || null });
+    aloudWalkGet();      // the stack: the focus's place (and a walk of one) moved
     aloud.question = null;      // the open is a press the server counts: a question asked is gone
     if (aloud.state === 'hearing' || aloud.state === 'thinking') { aloud.turn = 0; aloudLetGo(); }      // the server drops that turn
     if (aloud.state === 'paused') { aloudBar(); return; }      // Resume says it
@@ -3761,7 +3770,9 @@
       if (aloud.session !== mine) return;
       if (!live || live.id !== mine.id) { aloudLost(live, 'elsewhere'); return; }
       if (aloudMode() !== 'assist') return;
+      aloudStackRevs(n.revs);
       const rev = n.revs && n.revs.focus, f = n.focus;
+      if (aloud.question && f && aloud.focus && Number.isInteger(f.id) && f.id !== aloud.focus.task_id) { aloud.question = null; aloudBar(); }      // a question about a task no longer in focus
       if (rev == null || rev === aloud.saidFocusRev) return;
       if (!f || f.said_here) { aloud.saidFocusRev = rev; return; }
       if ((aloud.state !== 'listening' && aloud.state !== 'waiting') || aloud.turn || aloud.claude || aloud.hold) return;
@@ -3782,7 +3793,8 @@
     if (!aloudElsewhere()) return aloudCounts(e);
     if (e.type === 'keydown') return aloudOnReview() && ALOUD_PRESS_KEYS.includes(e.key);
     if (!t || !t.closest || t.closest('#aloud')) return false;
-    if (t.closest('[data-press]') || t.closest('#panel [data-act]')) return true;
+    if (t.closest('[data-press]')) return !aloudRowSettling();      // a row held by the settle guard posts nothing
+    if (t.closest('#panel [data-act]')) return true;
     return aloudCounts(e, true);
   }
   // Elsewhere (aloudElsewhere), the page's guess at a press the server counts (Planner's call 8): a key that acts there, a row of
@@ -3812,6 +3824,158 @@
     if (box.aloudHint == null) box.aloudHint = box.placeholder || '';
     const want = aloudMode() === 'assist' ? ALOUD_ASSIST.typed : box.aloudHint;
     if (box.placeholder !== want) box.placeholder = want;
+  }
+  // ---------- the assistant, stage 2B: the stack (Task 7) ----------
+  // Beside the panel, outside it (#assist), for a session in Assist mode held here: the list the voice works through, as the
+  // server numbered it (numbers never move, closed rows struck), the pending list in its place while its first page is read,
+  // and the last four exchanges. Every string of the server's or of others' is drawn as text (esc). Nothing is sorted,
+  // filtered or counted here.
+  // The stack's markup: '' but for a session in Assist mode held here on a task tab.
+  function aloudStack() {
+    if (!aloudAssistOk() || aloudMode() !== 'assist' || !ALOUD_TALK_TABS.includes(aloudWhere().tab)) return '';
+    const shown = aloudShownList(), w = shown.list;
+    let out = '';
+    if (w && w.kind === 'list') {
+      const shut = folded('assist:list', false), title = String(w.title || '').replace(/_/g, ' ');
+      const f = aloud.focus, fid = f && Number.isInteger(f.task_id) ? f.task_id : null;
+      out += `<div class="ablock${shut ? ' folded' : ''}"><h3 class="ahead"><button class="afold" data-fold="assist:list" aria-expanded="${!shut}">${esc(ALOUD_STRIP.list)}${title ? ' · ' + esc(title) : ''}</button></h3>${shut ? '' : stackListHtml(w, shown.pending, fid, ALOUD_ROW, ALOUD_FACT)}</div>`;
+    }
+    const st = aloud.strip;
+    if (st && Array.isArray(st.strip) && st.strip.length) {
+      let phone = false; try { phone = PHONE(); } catch (_) {}
+      const shut = folded('assist:talk', phone);
+      out += `<div class="ablock${shut ? ' folded' : ''}">${stackStripHead(st, shut, ALOUD_STRIP)}${shut ? '' : stackStripHtml(st, ALOUD_STRIP)}</div>`;
+    }
+    return out;
+  }
+  // The list drawn: the pending one while its first page plays (aloud.playing), else the working one; {list, pending}.
+  function aloudShownList() {
+    const a = aloud.walk;
+    if (!a || typeof a !== 'object') return { list: null, pending: false };
+    if (a.pending && aloud.playing != null && a.pending.id === aloud.playing) return { list: a.pending, pending: true };
+    return { list: a.working || null, pending: false };
+  }
+  // Drawn into #assist through afterPress (never inside a press), only when its markup changed; body.assist-on with it. A new
+  // list drawn starts the settle guard (aloud.listAt). Its click handler is set once, here.
+  function aloudStackDraw() {
+    const el = document.getElementById('assist'); if (!el) return;
+    afterPress('assist', () => {
+      const html = aloudStack();
+      if (el.aloudHtml !== html) { el.innerHTML = html; el.aloudHtml = html; }
+      if (el.hidden !== !html) el.hidden = !html;
+      const w = aloudShownList(), lk = html && w.list ? (w.pending ? 'p' : 'w') + w.list.id : '';
+      if (lk !== (el.aloudList || '')) { el.aloudList = lk; if (lk) aloud.listAt = performance.now(); }
+      if (!el.onclick) el.onclick = aloudStackClick;
+      if (document.body) document.body.classList.toggle('assist-on', !!html);
+    });
+  }
+  // A click in the stack: a numbered row into focus; a task's badge opened (and so brought into focus); the thread in Chat; a fold.
+  function aloudStackClick(e) {
+    const t = e && e.target; if (!t || !t.closest) return;
+    const row = t.closest('[data-aloud-row]');
+    if (row) { aloudRowTap(+row.dataset.aloudRow, +row.dataset.task, row.dataset.alist === 'pending'); return; }
+    const lb = t.closest('a.lb');
+    if (lb) { if (e.preventDefault) e.preventDefault(); const id = +String(lb.getAttribute('href') || '').split('/').pop(); if (Number.isInteger(id) && id > 0) { openTask(id); aloudFocusOpen(id); } return; }
+    const th = t.closest('[data-thread]');
+    if (th) { if (e.preventDefault) e.preventDefault(); chat.current = +th.dataset.thread; chat.threads = null; go('chat'); return; }
+    const fb = t.closest('[data-fold]');
+    if (fb) { let phone = false; try { phone = PHONE(); } catch (_) {} const k = fb.dataset.fold; setFold(k, !folded(k, k === 'assist:talk' && phone)); aloudStackDraw(); }
+  }
+  // Within RV_SETTLE_MS of a new list drawn: a tap on its rows is not taken.
+  function aloudRowSettling() { return aloud.listAt > 0 && performance.now() - aloud.listAt < RV_SETTLE_MS; }
+  // A numbered row tapped: POST focus {by: list, n, task_id} (the server resolves n in the working list and answers 409
+  // moved when that place is not this task any more). A row of the pending list, which n does not name yet, by its task
+  // ({by: row}). Held by the settle guard after a new list.
+  function aloudRowTap(n, taskId, pending) {
+    const s = aloud.session;
+    if (!s || !aloudAssistOk() || aloudMode() !== 'assist' || !(ALOUD_LIVE.includes(aloud.state) || aloud.state === 'paused')) return;
+    if (!Number.isInteger(taskId) || taskId < 1 || aloudRowSettling()) return;
+    if (pending || !Number.isInteger(n) || n < 1) aloudFocusPost({ session_id: s.id, task_id: taskId, by: 'row' });
+    else aloudFocusPost({ session_id: s.id, task_id: taskId, by: 'list', n });
+  }
+  // A list reading let go before it was heard: the working list is drawn again.
+  function aloudUnplayed() {
+    if (aloud.playing === null) return;
+    aloud.playing = null; aloudStackDraw();
+  }
+  // The revisions of an answer or a look: the walk and the strip read again when theirs moved.
+  function aloudStackRevs(revs) {
+    if (!revs || typeof revs !== 'object' || !aloud.session || !aloudAssistOk() || aloudMode() !== 'assist') return;
+    if (revs.walk != null && revs.walk !== aloud.walkRev) { aloud.walkRev = revs.walk; aloudWalkGet(); }
+    if (revs.strip != null && revs.strip !== aloud.stripRev) { aloud.stripRev = revs.strip; aloudStripGet(); }
+  }
+  // GET /api/assistant/walk, known by aloud.walkReq: an answer a newer request superseded, or one after the session ended or
+  // changed, touches nothing; 409 (nothing live) is no list. A list read out and heard here stops being "playing".
+  async function aloudWalkGet() {
+    const s = aloud.session;
+    if (!s || !aloudAssistOk() || aloudMode() !== 'assist') return;
+    const req = {}; aloud.walkReq = req;
+    let r;
+    try { r = await api('/api/assistant/walk'); }
+    catch (e) { if (aloud.walkReq !== req) return; aloud.walkReq = null; if (aloud.session === s && e && e.status === 409) { aloud.walk = null; aloudStackDraw(); } return; }
+    if (aloud.walkReq !== req) return;
+    aloud.walkReq = null;
+    if (aloud.session !== s || !r || typeof r !== 'object' || r.session_id !== s.id) return;
+    aloud.walk = r;
+    if (aloud.playing != null && !(r.pending && r.pending.id === aloud.playing)) aloud.playing = null;
+    aloudStackDraw();
+  }
+  // GET /api/assistant/strip, known by aloud.stripReq, as aloudWalkGet.
+  async function aloudStripGet() {
+    const s = aloud.session;
+    if (!s || !aloudAssistOk() || aloudMode() !== 'assist') return;
+    const req = {}; aloud.stripReq = req;
+    let r;
+    try { r = await api('/api/assistant/strip'); }
+    catch (e) { if (aloud.stripReq !== req) return; aloud.stripReq = null; if (aloud.session === s && e && e.status === 409) { aloud.strip = null; aloudStackDraw(); } return; }
+    if (aloud.stripReq !== req) return;
+    aloud.stripReq = null;
+    if (aloud.session !== s || !r || typeof r !== 'object' || r.session_id !== s.id) return;
+    aloud.strip = r;
+    aloudStackDraw();
+  }
+  // The stack's markup, pure and outside the controller: each helper is handed the data and its words (ALOUD_ROW, ALOUD_FACT,
+  // ALOUD_STRIP) and draws every string of the server's or of others' as text (esc). Nothing is sorted, filtered or counted.
+  // The numbered rows, in the server's order with the server's numbers: each a button the settle guard holds ([data-press]).
+  function stackListHtml(w, pending, fid, rowWords, factWords) {
+    const rows = w && Array.isArray(w.rows) ? w.rows : [];
+    return `<ol class="alist">${rows.map(r => stackRowHtml(r, fid, pending, rowWords, factWords)).join('')}</ol>`;
+  }
+  // One row: "n · name · fact · state", its words as text; a closed or gone row struck, keeping its number.
+  function stackRowHtml(r, fid, pending, rowWords, factWords) {
+    const gone = r.name == null, struck = gone || r.state === 'closed';
+    const st = gone ? 'gone' : r.state === 'closed' ? 'closed' : r.state === 'decided' || r.staged ? 'decided' : r.changed ? 'changed' : r.read ? 'read' : '';
+    const fact = stackFact(r.fact, factWords);
+    const cls = 'arow' + (fid !== null && r.task_id === fid ? ' infocus' : '') + (struck ? ' struck' : '');
+    return `<li><button class="${cls}" data-press data-aloud-row="${esc(r.n)}" data-task="${esc(r.task_id)}"${pending ? ' data-alist="pending"' : ''}><span class="an">${esc(r.n)}</span><span class="aname">${esc(r.name)}</span>${fact ? `<span class="afact">${esc(fact)}</span>` : ''}${st ? `<span class="ast">${esc(rowWords[st])}</span>` : ''}</button></li>`;
+  }
+  // A row's date in words: its class when it says enough (overdue, passed, today, tomorrow), else the day.
+  function stackFact(fact, factWords) {
+    if (!fact || typeof fact !== 'object') return '';
+    if (Object.prototype.hasOwnProperty.call(factWords, fact.class)) return factWords[fact.class];
+    if (typeof fact.due !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fact.due)) return '';
+    try { return new Date(fact.due + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); } catch (_) { return fact.due; }
+  }
+  // The strip's heading: the fold, and the session's thread in Chat (a real path, /chat) when it has one.
+  function stackStripHead(st, shut, words) {
+    const th = Number.isInteger(st.thread_id) ? `<a class="athread" href="/chat" data-thread="${esc(st.thread_id)}">${esc(words.thread)}</a>` : '';
+    return `<h3 class="ahead"><button class="afold" data-fold="assist:talk" aria-expanded="${!shut}">${esc(words.title)}</button>${th}</h3>`;
+  }
+  // The last four exchanges: what was heard, what was said, what was written and not said (muted), the task it was about as
+  // a badge, a fast-path turn's staged chip. No Take back here (Planner's call 9: the tray has it).
+  function stackStripHtml(st, words) {
+    const rows = Array.isArray(st && st.strip) ? st.strip.slice(-4) : [];
+    return `<ul class="astrip">${rows.map(x => stackExchangeHtml(x, words)).join('')}</ul>`;
+  }
+  // One exchange, every string as text.
+  function stackExchangeHtml(x, words) {
+    const said = Array.isArray(x.said) ? x.said.join(' ') : x.said, quiet = Array.isArray(x.not_said) ? x.not_said : [];
+    const chips = (Array.isArray(x.chips) ? x.chips : []).map(c => Number.isInteger(c && c.id) ? `<span class="achip"><a class="lb" href="/t/${esc(c.id)}">Task-${esc(c.id)}</a> ${esc(c.name)}</span>` : '').join('');
+    const staged = x.staged ? `<span class="chip astaged">${esc(words.staged)}</span>` : '';
+    return `<li class="ax">${x.heard ? `<div class="aheard"><b>${esc(words.heard)}</b> ${esc(x.heard)}</div>` : ''}`
+      + `${said ? `<div class="asaid"${x.others ? ' data-others="said"' : ''}><b>${esc(words.said)}</b> ${esc(said)}</div>` : ''}`
+      + `${quiet.length ? `<div class="anotsaid"><span class="alabel">${esc(words.notSaid)}</span> ${esc(quiet.join(' '))}</div>` : ''}`
+      + `${chips || staged ? `<div class="achips">${chips}${staged}</div>` : ''}</li>`;
   }
   // ---------- Review aloud listening (design §6.1, 7.1; stage 3) ----------
   // Half-duplex, as the owner chose: the detector runs only while listening (or asking), never while a clip plays, and starts
@@ -4252,7 +4416,12 @@
     const t = r.turn || {}, how = t.how, live = aloud.state === 'hearing';
     // A spoken, typed or tapped Apply: read in as the page's own, and its Undo offered as after the page's own Apply (task 10).
     if (r.applied && r.applied.batch_id != null) { lastBatch = r.applied.batch_id; rp.lastApply = r.applied.batch_id; const b = r.applied.batch_id; afterSpokenApply().then(() => toast('Applied', true, { batch: b })); }
+    // Back to review with a changed tray: the Review tab first, under the hold, since the tray's answer may render and render
+    // off Review ends a session in Review mode (Task 6's re-check, item 3).
+    const early = back && !!r.tray, held = aloud.hold;
+    if (early) { aloud.hold = true; aloudBackTo(); }
     if (r.tray) trayAnswer(r.tray, null);
+    if (early) aloud.hold = held;
     // Noise and a dropped turn leave a question asked as it stands (the server keeps it); a lapsed one is gone.
     if (how === 'dropped' && t.what === 'lapsed') aloud.question = null;
     else if (how !== 'noise' && how !== 'dropped') aloud.question = r.question || null;
@@ -4404,7 +4573,10 @@
   // read again; then, once the queue has been said, aloudClaudeEnd.
   function aloudFinal(r, c) {
     const back = aloudModeFrom(r);
+    const early = back && !!r.tray, held = aloud.hold;      // back to review: the Review tab before the tray's answer may render (as aloudAnswer)
+    if (early) { aloud.hold = true; aloudBackTo(); }
     if (r.tray) trayAnswer(r.tray, null);
+    if (early) aloud.hold = held;
     if (r.pass) passAnswer(r.pass);
     if (!r.tray || (!r.pass && aloudMode() !== 'assist')) aloudReread();
     if (back) aloudBackTo();
@@ -4603,7 +4775,7 @@
   function aloudBar() {
     if (aloud.keys) aloudMediaState();
     const el = document.getElementById('aloud'), row = document.getElementById('aloud-row'); if (!el || !row) return;
-    aloudTalkDraw(); aloudFollowEnsure(); aloudMarkFocus();      // the assistant: Talk in the header, the follow, the rows of the focus
+    aloudTalkDraw(); aloudFollowEnsure(); aloudMarkFocus(); aloudStackDraw();      // the assistant: Talk in the header, the follow, the rows of the focus, the stack
     const remote = aloud.state === 'off' && !aloud.lost && !!aloud.remote && !aloud.remote.closed;      // the remote bar, on every tab
     const html = aloudSurface() || remote || (aloud.state === 'off' && aloud.again && aloud.lost) ? aloudBarHtml() : '';
     if (row.aloudHtml !== html) { row.innerHTML = html; row.aloudHtml = html; }

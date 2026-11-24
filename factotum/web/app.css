@@ -1275,7 +1275,51 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .talkslot:empty { display: none; }
 .talkslot .talk { display: inline-flex; align-items: center; gap: 6px; border-color: var(--accent); color: var(--accent); white-space: nowrap; }
 .talkslot .talk .ai { display: inline-flex; line-height: 1; }
-.row.infocus .main { box-shadow: inset 3px 0 0 var(--ok); }
+.row.infocus .main { box-shadow: inset 0 0 0 2px var(--ok); }      /* the voice's focus: a ring, never the keyboard's left bar (.focus) */
+.row.focus.infocus .main { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 2px var(--ok); }
+/* The stack (app.js aloudStack, Task 7): the voice's numbered list and the conversation, outside #panel. A third column at
+   1280 px and wider, above the panel in its column from 861 px, in flow above the panel at 860 px and below. */
+.assist { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+.assist[hidden] { display: none; }
+.assist .ahead { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.assist .afold { font: inherit; text-transform: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; flex: 1; min-width: 0; }
+.assist .afold::before { content: "▾ "; }
+.assist .folded .afold::before { content: "▸ "; }
+.assist .athread { text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--accent); white-space: nowrap; }
+.assist .alist { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.assist .arow { width: 100%; display: flex; align-items: baseline; gap: 6px; font: inherit; font-size: 13px; text-align: left; color: var(--fg); background: none;
+  border: 1px solid transparent; border-radius: var(--radius); padding: 5px 8px; cursor: pointer; min-height: 34px; }
+.assist .arow:hover { background: var(--surface-2); }
+.assist .arow.infocus { border-color: var(--ok); background: var(--surface-2); }
+.assist .arow .an { font-weight: 600; flex: none; min-width: 1.4em; }
+.assist .arow .aname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assist .arow .afact, .assist .arow .ast { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.assist .arow .ast { font-style: italic; }
+.assist .arow.struck .aname { text-decoration: line-through; color: var(--muted); }
+.assist .astrip { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.assist .ax { display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.assist .ax b { font-weight: 600; margin-right: 4px; }
+.assist .anotsaid { color: var(--muted); font-style: italic; }
+.assist .anotsaid .alabel { font-style: normal; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-right: 4px; }
+.assist .achips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+@media (min-width: 1280px) {
+  body.assist-on main { grid-template-columns: 320px minmax(0, 1fr) 340px; max-width: 1600px; }
+  body.assist-on main.rail-min { grid-template-columns: 58px minmax(0, 1fr) 340px; }
+  .assist { grid-column: 3; grid-row: 1; position: sticky; top: calc(var(--bar-h, 52px) + 16px); max-height: calc(100vh - var(--bar-h, 52px) - 110px); overflow-y: auto; }
+}
+/* With the Top list open beside the third column the panel is under 670 px up to 1439 px wide: its rows take the phone's two
+   lines, as at 700 px and below (the meta column took the title's width: one letter a line, seen at 1280). */
+@media (min-width: 1280px) and (max-width: 1439px) {
+  body.assist-on main:not(.rail-min) .row .main { grid-template-columns: 24px minmax(0, 1fr) 36px; grid-template-areas: "ck title chev" ". meta meta"; }
+  body.assist-on main:not(.rail-min) .row .meta { justify-content: flex-start; }
+  body.assist-on main:not(.rail-min) .row .chev { justify-self: end; }
+}
+@media (min-width: 861px) and (max-width: 1279px) {
+  body.assist-on main { grid-template-rows: auto 1fr; }
+  body.assist-on aside.rail { grid-row: 1 / span 2; }
+  .assist { grid-column: 2; grid-row: 1; }
+  body.assist-on .panel { grid-column: 2; grid-row: 2; }
+}
 @media (max-width: 700px) { .aloud .afocus { order: 3; margin-bottom: 8px; } }      /* the focus line under the page's sentence and the question */
 @media (max-width: 700px) {
   .aloud #aloud-row { gap: 8px; padding-block: 0; }
