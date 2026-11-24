@@ -85,7 +85,7 @@ for (const st of ast.body) {
   if (c && /FunctionExpression$/.test(c.type) && c.body.type === 'BlockStatement') { body = c.body.body; break; }
 }
 if (!body) throw new Error('no IIFE');
-const tops = body.map((s, i) => ({ i, type: s.type, l0: s.loc.start.line, l1: s.loc.end.line,
+const tops = body.map((s, i) => ({ i, type: s.type, l0: s.loc.start.line, l1: s.loc.end.line, async: !!s.async,
   names: s.type === 'FunctionDeclaration' ? [s.id.name] : s.type === 'VariableDeclaration' ? s.declarations.filter(d => d.id.type === 'Identifier').map(d => d.id.name) : [] }));
 function walk(node, anc, visit) {
   visit(node, anc);
@@ -102,7 +102,7 @@ function walk(node, anc, visit) {
 const isRef = (n, p) => n.type === 'Identifier' && !(p && p.type === 'MemberExpression' && p.property === n && !p.computed)
   && !(p && p.type === 'Property' && p.key === n && !p.computed && !p.shorthand) && !(p && p.type === 'MethodDefinition' && p.key === n);
 const prop = m => m.computed ? (m.property.type === 'Literal' ? String(m.property.value) : '[computed]') : m.property.name;
-const refs = [], fns = {}, token = [];
+const refs = [], fns = {}, token = [], computed = [], bodies = {};
 body.forEach((s, i) => {
   const fn = s.type === 'FunctionDeclaration' && /^aloud/.test(s.id.name) ? s.id.name : null;
   const scan = fn ? (fns[fn] = { ui: [], rp: [], token: [], aloud_bare: [] }) : null;
@@ -110,6 +110,8 @@ body.forEach((s, i) => {
     const p = anc[anc.length - 1];
     if (isRef(n, p) && /^(aloud|ALOUD_)/.test(n.name) && !(p && p.type === 'FunctionDeclaration' && p.id === n))
       refs.push({ name: n.name, line: n.loc.start.line, top: i });
+    if (n.type === 'MemberExpression' && n.computed && n.object.type === 'Identifier' && n.object.name === 'aloud' && !(n.property.type === 'Literal' && typeof n.property.value === 'string'))
+      computed.push({ top: i, fn, line: n.loc.start.line });
     if (n.type === 'Identifier' && n.name === 'pageToken' || n.type === 'MemberExpression' && prop(n) === 'pageToken' || n.type === 'Property' && !n.computed && n.key.name === 'pageToken')
       if (n.type !== 'Identifier' || isRef(n, p)) token.push({ top: i, fn, line: n.loc.start.line, kind: n.type });
     if (!scan) return;
@@ -136,7 +138,38 @@ body.forEach((s, i) => {
     }
   });
 });
-process.stdout.write(JSON.stringify({ tops, refs, fns, token }));
+// Each top-level function's body, statement by statement: its lines, whether it names the controller, whether it can leave the
+// function (a return or a throw not inside a nested function), what it writes (an assignment's or an update's target, a declared
+// name) and what it reads (each outermost member path, each other name), less the names it declares inside itself.
+const path = n => n.type === 'Identifier' ? n.name : n.type === 'ThisExpression' ? 'this' : n.type === 'MemberExpression'
+  ? path(n.object) + (n.computed ? (n.property.type === 'Literal' ? '.' + n.property.value : '') : '.' + n.property.name) : '<expr>';
+const isFn = n => /Function/.test(n.type);
+const idsOf = (pat, out) => { if (!pat) return out; if (pat.type === 'Identifier') out.push(pat.name); else if (pat.type === 'ObjectPattern') pat.properties.forEach(q => idsOf(q.value || q.argument, out));
+  else if (pat.type === 'ArrayPattern') pat.elements.forEach(q => idsOf(q, out)); else if (pat.type === 'RestElement') idsOf(pat.argument, out); else if (pat.type === 'AssignmentPattern') idsOf(pat.left, out); return out; };
+body.forEach(s => {
+  if (s.type !== 'FunctionDeclaration') return;
+  bodies[s.id.name] = s.body.body.map(st => {
+    const info = { l0: st.loc.start.line, l1: st.loc.end.line, refs: false, exits: false, writes: [], reads: [], inner: [] };
+    if (st.type === 'VariableDeclaration') st.declarations.forEach(d => idsOf(d.id, info.writes));
+    walk(st, [], (n, anc) => {
+      const p = anc[anc.length - 1];
+      const inFn = anc.some(isFn);
+      if (isRef(n, p) && /^(aloud|ALOUD_)/.test(n.name)) info.refs = true;
+      if ((n.type === 'ReturnStatement' || n.type === 'ThrowStatement') && !inFn) info.exits = true;
+      if (n.type === 'AssignmentExpression') info.writes.push(path(n.left));
+      if (n.type === 'UpdateExpression') info.writes.push(path(n.argument));
+      if (n.type === 'VariableDeclarator' && anc.length > 1) idsOf(n.id, info.inner);
+      if (isFn(n)) n.params.forEach(q => idsOf(q, info.inner));
+      if (n.type === 'CatchClause' && n.param) idsOf(n.param, info.inner);
+      if (n.type === 'MemberExpression' && !(p && p.type === 'MemberExpression' && p.object === n)) info.reads.push(path(n));
+      if (isRef(n, p) && !(p && p.type === 'MemberExpression' && p.object === n) && !(p && p.type === 'VariableDeclarator' && p.id === n)) info.reads.push(n.name);
+    });
+    info.reads = [...new Set(info.reads)].filter(r => !info.inner.includes(r.split('.')[0]));
+    info.writes = [...new Set(info.writes)];
+    return info;
+  });
+});
+process.stdout.write(JSON.stringify({ tops, refs, fns, token, computed, bodies }));
 """
 
 _PARSED: dict[str, dict] = {}
@@ -163,7 +196,13 @@ def parse_page(src: str) -> dict:
 # is every call of it inside the glue). "lines": the lines of that top-level function that hold such a reference, each line
 # whole, in order, inside `function glue_<name>(<PARAMS>) { … }`. "top": every top-level statement of the page that is not
 # a function and not one of the controller's own constants and holds such a reference, whole, in order, inside
-# `function glue_listeners() { … }`. Run in the harness: render (pageRender), renderReview, wire, signedOut, typingNow,
+# `function glue_listeners() { … }`. A "lines" fragment takes STATEMENTS, not lines (fix round 2, N-1): every statement of the
+# function's body (its top level) that holds a reference, whole, with its condition and its else; and every earlier statement of
+# that body that can leave the function (a `return` or a `throw` not inside a nested function) or writes something an included
+# statement reads (an assignment's or an update's target, or a declared name, against each outermost member path or name read,
+# a path and its prefixes both ways), until nothing more joins; whole, in the body's order, inside `function glue_<name>() { … }`.
+# So a guard wrapped around a line, an early return before it or a variable it reads changed before it is in the cut and runs.
+# Run in the harness: render (pageRender), renderReview, wire, signedOut, typingNow,
 # followTick, followCheck, navHtml, the listeners. Frozen only (they draw or save Settings, or reload the page; no session):
 # onReturn, loadSettings, renderSettings, saveSettings.
 OUTSIDE = (("typingNow", "whole"), ("onReturn", "whole"), ("signedOut", "whole"), ("render", "lines"), ("followTick", "whole"),
@@ -171,8 +210,11 @@ OUTSIDE = (("typingNow", "whole"), ("onReturn", "whole"), ("signedOut", "whole")
            ("renderSettings", "whole"), ("wire", "lines"), ("saveSettings", "lines"), ("listeners", "top"))
 # Fragments a later task adds (a function 8fb301c's page does not have): cut from today's page only, never from 8fb301c's, so the
 # frozen glue stays as it is and has nothing to compare them with (say so in that task's plan). Empty today.
-OUTSIDE_SINCE: tuple = ()
-PARAMS = {"wire": "panel", "saveSettings": "snap"}
+OUTSIDE_SINCE: dict[str, tuple[str, str]] = {}      # name → (kind, why); see outside_since_problems
+
+
+def _frags(since: bool) -> tuple:
+    return OUTSIDE + (tuple((n, k) for n, (k, _) in OUTSIDE_SINCE.items()) if since else ())
 CONTROLLER_CONST = re.compile(r"^(aloud|ALOUD_\w+|SILENT_WAV|RV_SETTLE_MS|RV_FREE|rvSettles)$")
 
 
@@ -190,7 +232,7 @@ def outside_spans(src: str, since: bool = True) -> list[tuple[str, int, int, lis
     for r in p["refs"]:
         by_line.setdefault(r["top"], set()).add(r["line"])
     out = []
-    for name, kind in OUTSIDE + (OUTSIDE_SINCE if since else ()):
+    for name, kind in _frags(since):
         if kind == "top":
             for t in p["tops"]:
                 if t["type"] == "FunctionDeclaration" or t["i"] not in by_line:
@@ -200,17 +242,42 @@ def outside_spans(src: str, since: bool = True) -> list[tuple[str, int, int, lis
                 out.append(("listeners", t["l0"], t["l1"], list(range(t["l0"], t["l1"] + 1))))
             continue
         t = _top(p, name)
-        lines = list(range(t["l0"], t["l1"] + 1)) if kind == "whole" else sorted(by_line.get(t["i"], ()))
+        lines = list(range(t["l0"], t["l1"] + 1)) if kind == "whole" else _statements_taken(p["bodies"][name])
         assert lines, f"{name}: no reference to the controller"
         out.append((name, t["l0"], t["l1"], lines))
     return sorted(out, key=lambda x: x[1])
+
+
+def _affects(w: str, r: str) -> bool:
+    return r == w or r.startswith(w + ".") or w.startswith(r + ".")
+
+
+def _statements_taken(stmts: list[dict]) -> list[int]:
+    """The lines of a "lines" fragment: the statements that name the controller, and every earlier one that can leave the
+    function or writes what an included one reads (to a fixpoint)."""
+    taken = {i for i, st in enumerate(stmts) if st["refs"]}
+    if not taken:
+        return []
+    last = max(taken)
+    grew = True
+    while grew:
+        grew = False
+        reads = {r for i in taken for r in stmts[i]["reads"]}
+        for j in range(last):
+            if j in taken:
+                continue
+            st = stmts[j]
+            if st["exits"] or any(_affects(w, r) for w in st["writes"] for r in reads):
+                taken.add(j)
+                grew = True
+    return [n for i in sorted(taken) for n in range(stmts[i]["l0"], stmts[i]["l1"] + 1)]
 
 
 def cut_outside(src: str, since: bool = True) -> str:
     """The glue of `src` as `OUTSIDE` says (and `OUTSIDE_SINCE`, with `since`: never for 8fb301c's page), runnable beside a
     controller: each fragment under one `// ` line naming it."""
     lines = src.split("\n")
-    frags = OUTSIDE + (OUTSIDE_SINCE if since else ())
+    frags = _frags(since)
     renamed = [n for n, k in frags if k == "whole"]
     chunks, tops = [], []
     for name, l0, l1, taken in outside_spans(src, since):
@@ -220,11 +287,72 @@ def cut_outside(src: str, since: bool = True) -> str:
             continue
         kind = dict(frags)[name]
         if kind == "lines":
-            text = f"  function glue_{name}({PARAMS.get(name, '')}) {{\n{text}\n  }}"
+            text = f"  {'async ' if _top(parse_page(src), name)['async'] else ''}function glue_{name}() {{\n{text}\n  }}"
         chunks.append(f"  // {name} ({kind})\n{text}")
     chunks.append("  // the page's top-level statements (top)\n  function glue_listeners() {\n" + "\n".join(tops) + "\n  }")
     out = "\n".join(chunks)
     return re.sub(r"\b(" + "|".join(renamed) + r")\b", r"glue_\1", out)
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split())
+
+
+def glue_statements(src: str, since: bool = True) -> dict[str, list[str]]:
+    """Fragment → the statements the cut takes, each as its source text with white space collapsed: a "whole" function's
+    first line and each statement of its body; a "lines" fragment's statements; "listeners": each top-level statement. What
+    `glue_problems` compares, statement for statement."""
+    p, lines = parse_page(src), src.split("\n")
+    out = {}
+    for name, l0, l1, taken in outside_spans(src, since):
+        kind = "top" if name == "listeners" else dict(_frags(since))[name]
+        if kind == "top":
+            out.setdefault("listeners", []).append(_norm("\n".join(lines[l0 - 1:l1])))
+            continue
+        stmts = p["bodies"][name]
+        keep = set(taken)
+        body = [_norm("\n".join(lines[st["l0"] - 1:st["l1"]])) for st in stmts if st["l0"] in keep]
+        out[name] = ([_norm(lines[l0 - 1])] if kind == "whole" else []) + body
+    return out
+
+
+def glue_problems(old_src: str, new_src: str, declared: dict) -> list[str]:
+    """Every statement of the glue that 8fb301c's page (`old_src`) and today's (`new_src`) do not share, fragment by fragment
+    and in order, unless `declared` names it: (fragment, "+" today only | "-" 8fb301c only, its text with white space
+    collapsed) → why. A declared entry that matches no such statement is stale and is a problem too. `OUTSIDE_SINCE` fragments
+    are declared by their own entry, not here."""
+    import difflib
+    old, new = glue_statements(old_src, since=False), glue_statements(new_src, since=True)
+    found, out = set(), []
+    for frag in sorted(set(old) | set(new)):
+        if frag in OUTSIDE_SINCE:
+            continue
+        a, b = old.get(frag, []), new.get(frag, [])
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+            if tag == "equal":
+                continue
+            for sign, texts in (("-", a[i1:i2]), ("+", b[j1:j2])):
+                for t in texts:
+                    found.add((frag, sign, t))
+                    if (frag, sign, t) not in declared:
+                        out.append(f"{frag}: {'today only' if sign == '+' else '8fb301c only'} and not declared in GLUE_CHANGES: {t[:300]}")
+    out += [f"stale GLUE_CHANGES entry (matches no changed statement): {k}" for k in declared if k not in found]
+    return out
+
+
+def outside_since_problems(old_src: str, new_src: str) -> list[str]:
+    """Each `OUTSIDE_SINCE` entry must name a top-level function today's page has and 8fb301c's has not, with its reason; one
+    that no longer matches (gone today, or present at 8fb301c, where `OUTSIDE` should name it) is stale."""
+    have = lambda src, n: any(t["type"] == "FunctionDeclaration" and t["names"] == [n] for t in parse_page(src)["tops"])
+    out = []
+    for name, (kind, why) in OUTSIDE_SINCE.items():
+        if kind not in ("whole", "lines") or not str(why).strip():
+            out.append(f"OUTSIDE_SINCE {name}: needs a kind (whole or lines) and a reason")
+        if not have(new_src, name):
+            out.append(f"stale OUTSIDE_SINCE entry {name}: today's page has no such function")
+        if have(old_src, name):
+            out.append(f"stale OUTSIDE_SINCE entry {name}: 8fb301c has it too, so OUTSIDE names it")
+    return out
 
 
 def frozen_outside() -> str:
@@ -243,6 +371,10 @@ const Date = class extends globalThis.Date { static now() { return 1800000000000
 const timerLog = [];
 const setTimeout = (f, ms, ...a) => { const d = Math.max(0, Number(ms) || 0); timerLog.push(d); const due = vnow + d;
   return globalThis.setTimeout(() => { if (vnow < due) vnow = due; f(...a); }, d); };
+const intervalLog = [], liveIntervals = new Set();
+const setInterval = (f, ms, ...a) => { const d = Math.max(1, Number(ms) || 0); intervalLog.push(d); let due = vnow + d;
+  const h = globalThis.setInterval(() => { if (vnow < due) vnow = due; due += d; f(...a); }, d); liveIntervals.add(h); return h; };
+const clearInterval = h => { liveIntervals.delete(h); globalThis.clearInterval(h); };
 const consoleLines = [];
 const console = {};
 for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = (...a) => { consoleLines.push([k, a.map(x => { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (_) { return String(x); } }).join(' ')]); };
@@ -294,7 +426,7 @@ function pageRender() {
     rp.drawing = !v ? rp.drawn : v.state === 'checkpoint' ? 'checkpoint:' + v.cursor_key : v.state === 'item' ? v.cursor_key : v.state;
     glue_renderReview();
   }
-  glue_wire(panelStub);
+  glue_wire();
 }
 const sessionStore = {};
 const sessionStorage = { getItem(k) { return Object.prototype.hasOwnProperty.call(sessionStore, k) ? sessionStore[k] : null; },
@@ -324,7 +456,7 @@ const cover = new Set();
 const barLog = [];
 { let cls = bar.className; Object.defineProperty(bar, 'className', { get() { return cls; }, set(v) { cls = v; barLog.push([v, bar.hidden, bar.innerHTML]); } }); }
 const snaps = [];
-const seen = { bars: 0, timers: 0, calls: 0, fetches: 0, plays: 0, ops: 0, toasts: 0, ms: 0, msState: 0, as: 0, console: 0, keys: 0,
+const seen = { intervals: 0, bars: 0, timers: 0, calls: 0, fetches: 0, plays: 0, ops: 0, toasts: 0, ms: 0, msState: 0, as: 0, console: 0, keys: 0,
   trays: 0, passes: 0, polls: 0, rereads: 0, renders: 0, hist: 0, wake: 0, scrolls: 0, reloaded: 0 };
 const since = (arr, k) => { const out = arr.slice(seen[k]); seen[k] = arr.length; return out; };
 const tryOr = f => { try { return ser(f()); } catch (e) { return '<throws ' + (e && e.name) + '>'; } };
@@ -344,6 +476,7 @@ function snap(label) {
     meta: ser(navigator.mediaSession.metadata), pbs: navigator.mediaSession.playbackState,
     ls: Object.assign({}, lsStore), ss: Object.assign({}, sessionStore), toasts: since(toasts, 'toasts'), console: since(consoleLines, 'console'),
     bars: since(barLog, 'bars'), timers: since(timerLog, 'timers').sort((x, y) => x - y),
+    intervals: since(intervalLog, 'intervals'), liveIntervals: liveIntervals.size,
     keys: since(keydowns, 'keys'), trays: since(trayAnswers, 'trays').length, passes: since(passAnswers, 'passes').length,
     polls: since(polls, 'polls').length, rereads: since(rereads, 'rereads').length, renders: since(renders, 'renders').length,
     lis: listeners.map(l => l.t + ':' + l.type).sort(), body: [...bodyClasses].sort(), hist: since(histLog, 'hist'), wake: since(wakeLog, 'wake'),
@@ -471,7 +604,9 @@ def off_review(snap: dict) -> bool:
 def diff_traces(old: dict, new: dict, *, shape: str, script: str = "", allowed: dict | None = None) -> list[str]:
     """Every difference between 8fb301c's run (`old`) and today's (`new`), step by step, [] when none. Set aside: the start
     body's `mode` (asserted to be exactly "review" on today's side) and today's `NEW_FIELDS` (asserted to hold their values
-    for the shape). `allowed`: (script, label) → why, differences of the token shape off Review declared on purpose."""
+    for the shape). `allowed`: (script, label) → {"fields": [...], "why": ...}, the token shape's differences off Review declared on
+    purpose: only the fields named are excused at that step (an aloud field as "aloud.<name>"), never the start body nor the new
+    fields; an entry whose fields no longer differ, whose step does not exist or is on the Review tab is a problem itself."""
     out = []
     for side, t in (("8fb301c", old), ("today", new)):
         if t.get("error"):
@@ -487,13 +622,14 @@ def diff_traces(old: dict, new: dict, *, shape: str, script: str = "", allowed: 
             continue
         a2, pa = _start_bodies(a, False)
         b2, pb = _start_bodies(b, True)
-        here = [f"{where}: {p}" for p in pa + pb + new_field_problems(b, shape)]
+        fixed = [f"{where}: {p}" for p in pa + pb + new_field_problems(b, shape)]      # never excused
         extra = set(b2["aloud"]) - set(a2["aloud"])
         if extra != set(NEW_FIELDS):
-            here.append(f"{where}: today's aloud fields beyond 8fb301c's are {sorted(extra)}, expected {sorted(NEW_FIELDS)}")
+            fixed.append(f"{where}: today's aloud fields beyond 8fb301c's are {sorted(extra)}, expected {sorted(NEW_FIELDS)}")
         missing = set(a2["aloud"]) - set(b2["aloud"])
         if missing:
-            here.append(f"{where}: today's aloud lacks {sorted(missing)}")
+            fixed.append(f"{where}: today's aloud lacks {sorted(missing)}")
+        fields = {}      # compared field → its difference (an aloud field as "aloud.<name>")
         for k in NEW_FIELDS:
             b2["aloud"].pop(k, None)
         for k in sorted(set(a2) | set(b2)):
@@ -501,13 +637,25 @@ def diff_traces(old: dict, new: dict, *, shape: str, script: str = "", allowed: 
                 continue
             if a2.get(k) != b2.get(k):
                 if k == "aloud":
-                    ks = [f for f in sorted(set(a2[k]) | set(b2[k])) if a2[k].get(f) != b2[k].get(f)]
-                    here.append(f"{where}: aloud.{', aloud.'.join(ks)}: 8fb301c {json.dumps({f: a2[k].get(f) for f in ks})[:400]} today {json.dumps({f: b2[k].get(f) for f in ks})[:400]}")
+                    for f in sorted(set(a2[k]) | set(b2[k])):
+                        if a2[k].get(f) != b2[k].get(f):
+                            fields[f"aloud.{f}"] = f"{where}: aloud.{f}: 8fb301c {json.dumps(a2[k].get(f))[:400]} today {json.dumps(b2[k].get(f))[:400]}"
                 else:
-                    here.append(f"{where}: {k}: 8fb301c {json.dumps(a2.get(k))[:400]} today {json.dumps(b2.get(k))[:400]}")
-        if here and shape == "token" and off_review(b) and allowed and (script, a.get("label")) in allowed:
-            continue
-        out.extend(here)
+                    fields[k] = f"{where}: {k}: 8fb301c {json.dumps(a2.get(k))[:400]} today {json.dumps(b2.get(k))[:400]}"
+        entry = (allowed or {}).get((script, a.get("label"))) if shape == "token" else None
+        if entry is not None:
+            names = set(entry.get("fields") or ())
+            if not off_review(b):
+                fixed.append(f"{where}: TOKEN_OFF_REVIEW_CHANGES declares a step on the Review tab, which nothing may excuse")
+            elif not names or not str(entry.get("why", "")).strip():
+                fixed.append(f"{where}: a TOKEN_OFF_REVIEW_CHANGES entry names no field or no reason")
+            else:
+                fixed += [f"{where}: stale TOKEN_OFF_REVIEW_CHANGES entry: {f} no longer differs" for f in sorted(names) if f not in fields]
+                fields = {f: m for f, m in fields.items() if f not in names}
+        out.extend(fixed + list(fields.values()))
+    if shape == "token":
+        labels = {x.get("label") for x in new.get("snaps", [])}
+        out += [f"stale TOKEN_OFF_REVIEW_CHANGES entry: {script} has no step {lab!r}" for (sc, lab) in (allowed or {}) if sc == script and lab not in labels]
     if old.get("out") != new.get("out"):
         out.append(f"out: 8fb301c {json.dumps(old.get('out'))[:400]} today {json.dumps(new.get('out'))[:400]}")
     return out

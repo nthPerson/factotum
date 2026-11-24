@@ -3,7 +3,8 @@
 // capture listeners, the #aloud click listener, the typed box's listeners, Settings' lines). Frozen: never edit this file.
 // tests/test_aloud_page_parity.py runs it beside tests/js/aloud_8fb301c.js and holds today's glue to it, step for step.
 // Cut mechanically from `git show 8fb301c:factotum/web/app.js` (commit 8fb301c) by tests/aloud_frozen.py `cut_outside`, fragment
-// by fragment as its OUTSIDE table says (a whole function renamed glue_<name>; the lines of a function that hold a reference;
+// by fragment as its OUTSIDE table says (a whole function renamed glue_<name>; the statements of a function's body that hold a
+// reference, with every earlier one that can leave the function or writes what they read (cut again in fix round 2);
 // the page's top-level statements that hold one), the references found by node's own acorn. Checked against git by the test.
 
   // glue_typingNow (whole)
@@ -192,15 +193,61 @@
     </div>`;
   }
   // wire (lines)
-  function glue_wire(panel) {
+  function glue_wire() {
+    const panel = document.getElementById('panel');
     panel.querySelectorAll('[data-aloud="start"]').forEach(b => b.onclick = () => aloudStart());      // Review aloud: the tap starts it (audio is allowed only inside one)
     if (ui.tab === 'review' && ui.page === null && rp.drawing !== rp.drawn) { const first = rp.drawn === null; rp.drawn = rp.drawing; rp.drawnAt = Date.now(); aloudFront(rp.drawn); if (!first) window.scrollTo(0, 0); }
+    if (ui.tab === 'settings') {
+      // A change is captured at once (the map, not the DOM, is what a save reads), so leaving the tab
+      // inside the 300 ms still saves it, and a control nobody touched is never sent.
+      const later = () => { clearTimeout(saveSettings.t); saveSettings.t = setTimeout(saveSettings, 300); };
+      panel.querySelectorAll('[data-key]').forEach(el => el.addEventListener('change', () => {
+        const v = controlValue(el); if (v === undefined) return;
+        settingsDirty.set(el.dataset.key, v); later();
+      }));
+      panel.querySelectorAll('[data-acc]').forEach(el => el.addEventListener('change', () => {
+        const a = settings.accounts[+el.dataset.acc]; const f = el.dataset.f; if (!a) return;
+        if (f === 'roles') a.roles = el.value.split(',').map(s => s.trim()).filter(Boolean);
+        else if (f === 'enabled') a.enabled = el.checked; else a[f] = el.value;
+        settingsDirty.set('#accounts', true); later();
+      }));
+      panel.querySelectorAll('[data-accdel]').forEach(b => b.onclick = () => { settings.accounts.splice(+b.dataset.accdel, 1); settingsDirty.set('#accounts', true); render(); later(); });
+      const pOn = document.getElementById('push-on'); if (pOn) pOn.onclick = pushOn;      // pushOn asks the permission before its first await
+      const pOff = document.getElementById('push-off'); if (pOff) pOff.onclick = pushOff;
+      const pTest = document.getElementById('push-test'); if (pTest) pTest.onclick = pushTest;
+      panel.querySelectorAll('[data-push-remove]').forEach(b => b.onclick = () => pushRemove(+b.dataset.pushRemove));
+      // Play: the picker's voice as it stands, saved or not; aloudSample unlocks the audio before its first await.
       panel.querySelectorAll('[data-aloud="sample"]').forEach(b => b.onclick = () => aloudSample((document.getElementById('s-speech.voice') || {}).value));
+      // This device's two Review aloud switches: browser storage, never settingsDirty (aloudDeviceHtml).
       panel.querySelectorAll('[data-aloud-dev]').forEach(el => el.addEventListener('change', () => aloudDeviceSet(el.dataset.aloudDev, el.checked)));
+    }
   }
   // saveSettings (lines)
-  function glue_saveSettings(snap) {
+  async function glue_saveSettings() {
+    if (!settingsDirty.size) { toast('Nothing to save'); return; }
+    const snap = new Map(settingsDirty); settingsDirty.clear();
+    const values = {};
+    for (const [k, v] of snap) if (k !== '#accounts') values[k] = v;
+    const body = { values };
+    let waiting = false;      // a row still being typed: the server's table stays until it has an address
+    if (snap.has('#accounts')) {
+      if (settings.accounts.some(a => !String(a.address || '').trim())) { waiting = true; settingsDirty.set('#accounts', true); }
+      else body.accounts = settings.accounts.map(a => ({ address: a.address, display: a.display, roles: a.roles, enabled: a.enabled }));
+    }
+    try {
+      const kept = settings.accounts;
+      settings = await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
+      // The page's rows, a half-typed one included, over the server's; also when an account changed during the request.
+      if (!body.accounts || settingsDirty.has('#accounts')) settings.accounts = kept;
+      toast(waiting ? 'Settings saved · the new account row needs an address' : 'Settings saved');
+      const held = heldSettingsBox();
+      render(); restoreSettingsBox(held);
+      // A switch or the voice changed: GET /api/aloud again, so the sentences here, Review's start button and listening follow it.
       if (snap.has('review.aloud.enabled') || snap.has('review.aloud.listen') || snap.has('speech.voice') || snap.has('review.aloud.sentences') || snap.has('claude.aloud.model')) aloudInfo().then(aloudSettingsDrawn);
+    } catch (e) {
+      for (const [k, v] of snap) if (!settingsDirty.has(k)) settingsDirty.set(k, v);      // a newer change made meanwhile wins
+      toast('Save failed: ' + e.message);
+    }
   }
   // the page's top-level statements (top)
   function glue_listeners() {

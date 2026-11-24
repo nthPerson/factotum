@@ -23,9 +23,11 @@ import subprocess
 
 import pytest
 
+import aloud_frozen
 from aloud_frozen import (FROZEN_ALOUD, FROZEN_COMMIT, FROZEN_OUTSIDE, FROZEN_SOURCE, NEW_FIELDS, NODE, OUTSIDE, PRESENCE_ONLY,
-                          cut_controller, cut_outside, diff_traces, frozen_controller, frozen_outside, functions_of, outside_spans,
-                          parse_page, program, run_batch, today_controller, today_glue, trace)
+                          cut_controller, cut_outside, diff_traces, frozen_controller, frozen_outside, functions_of, glue_problems,
+                          glue_statements, outside_since_problems, outside_spans, parse_page, program, run_batch, today_controller,
+                          today_glue, trace)
 from test_aloud_page import (ASKED, CARD_OPT, CLAUDE, DEFER, DRAWS, JS, LISTEN, NOISE_SAY, REAL_START, REVIEW_KEYS, _controller, _fn,
                              _review_keys)
 
@@ -518,9 +520,17 @@ SHAPES = ("switch_off", "token")
 SCRIPT_END = {"whole_session": "the page closed", "question_and_tap": "end", "typed_line": "end", "claude_reply": "end",
               "idle_pause": "end", "takeover_409": "the page closed", "earbud_media_keys": "stale handlers"}
 
-# Off Review, the token shape's differences declared on purpose: (script, step label) → one sentence why. Empty today: Tasks 6
-# and 8 fill it when a session holding a page token lives off Review; a difference off Review not named here fails.
-TOKEN_OFF_REVIEW_CHANGES: dict[tuple[str, str], str] = {}
+# Off Review, the token shape's differences declared on purpose: (script, step label) → {"fields": [the snapshot fields that
+# differ there, an aloud field as "aloud.<name>"], "why": one sentence}. Only those fields are excused at that step (never the
+# start body nor the new fields); an entry whose fields no longer differ, whose step is gone or is on the Review tab fails.
+# Empty today: Tasks 6 and 8 fill it when a session holding a page token lives off Review.
+TOKEN_OFF_REVIEW_CHANGES: dict[tuple[str, str], dict] = {}
+
+# Deliberate changes of the glue (render, wire, renderReview, signedOut, the follow, the listeners…) since 8fb301c, statement by
+# statement: (fragment, "+" for a statement only today | "-" for one only at 8fb301c, its text with white space collapsed) →
+# why. A change not named here fails `test_todays_glue_differs_from_8fb301cs_only_where_declared`; an entry that matches no
+# changed statement is stale and fails too. Empty today.
+GLUE_CHANGES: dict[tuple[str, str, str], str] = {}
 
 # ---------- the negative control ----------
 
@@ -628,6 +638,18 @@ DRIFTS = [
     ("the typed form's submit does nothing", "glue", "e.preventDefault(); aloudTypedSend(); });", "e.preventDefault(); });", ["typed_line/switch_off"]),
     ("the start button not wired", "glue", "panel.querySelectorAll('[data-aloud=\"start\"]').forEach(b => b.onclick = () => aloudStart());", "", ["whole_session/switch_off"]),
     ("renderReview does not ask GET /api/aloud", "glue", "    if (aloud.info === null) aloudInfo().then(i => { if (i && i.ready) aloudRedraw(); });", "", ["whole_session/switch_off"]),
+    ("G5 render's stop wrapped in a guard", "glue", "    if (ui.tab !== 'review') { if (aloudOn()) aloudStop('left'); aloud.lost = ''; }",
+     "    const keepVoice = ui.tab === 'today';\n    if (keepVoice) {} else if (ui.tab !== 'review') { if (aloudOn()) aloudStop('left'); aloud.lost = ''; }",
+     ["whole_session/switch_off", "whole_session/token"]),
+    ("G6 a statement before wire's gate changes what it reads", "glue", "    if (ui.tab === 'review' && ui.page === null && rp.drawing !== rp.drawn) {",
+     "    if (ui.tab === 'review' && rp.view && rp.view.state === 'checkpoint') rp.drawing = rp.drawn;\n    if (ui.tab === 'review' && ui.page === null && rp.drawing !== rp.drawn) {",
+     ["question_and_tap/switch_off"]),
+    ("G7 renderReview leaves early before its line", "glue", "    if (aloud.info === null) aloudInfo().then(",
+     "    if (rp.view && rp.view.state === 'item' && rp.view.ahead) return '';\n    if (aloud.info === null) aloudInfo().then(", ["whole_session/switch_off"]),
+    ("G8 the keydown listener leaves early for one key", "glue", "document.addEventListener('keydown', e => { if (ui.tab === 'review') aloudPress(e); }, true);",
+     "document.addEventListener('keydown', e => {\n    if (e.key === 'k') return;\n    if (ui.tab === 'review') aloudPress(e);\n  }, true);", ["whole_session/switch_off"]),
+    ("N5 an interval left running", "controller", "    aloud.startOpts = Object.assign({ mode: 'review' }, opts || {});",
+     "    aloud.startOpts = Object.assign({ mode: 'review' }, opts || {});\n    setInterval(() => {}, 1000);", ["typed_line/switch_off"]),
     ("navHtml draws no start button", "glue", "<span class=\"rvpos\">${where}</span>${aloudStartHtml()}`", "<span class=\"rvpos\">${where}</span>`", ["whole_session/switch_off"]),
 ]
 
@@ -749,8 +771,55 @@ def test_a_drift_whose_anchor_is_gone_or_doubled_fails_by_name():
 
 
 def test_token_off_review_changes_is_empty_today():
-    """Tasks 6 and 8 declare a token session's off-Review behaviour here, one sentence each; empty until then."""
+    """Tasks 6 and 8 declare a token session's off-Review behaviour here, fields and a sentence each; empty until then. Every
+    entry names a script of SCRIPTS (its step and fields are checked by the differential itself)."""
     assert TOKEN_OFF_REVIEW_CHANGES == {}
+    assert all(sc in SCRIPTS and set(v) == {"fields", "why"} for (sc, _), v in TOKEN_OFF_REVIEW_CHANGES.items())
+
+
+@needs_node
+def test_todays_glue_differs_from_8fb301cs_only_where_declared():
+    """Statement for statement (a "whole" function's first line and body, a "lines" fragment's statements, each top-level
+    statement), today's glue is 8fb301c's but for what GLUE_CHANGES declares; a declared entry that matches nothing fails.
+    And every OUTSIDE_SINCE entry names a function today has and 8fb301c has not, with its reason."""
+    src = _git_show()
+    assert glue_problems(src, JS, GLUE_CHANGES) == []
+    assert outside_since_problems(src, JS) == []
+
+
+@needs_node
+@pytest.mark.parametrize("name", ["G5 render's stop wrapped in a guard", "G6 a statement before wire's gate changes what it reads",
+                                  "G7 renderReview leaves early before its line", "G8 the keydown listener leaves early for one key"])
+def test_a_glue_drift_made_in_the_source_is_in_the_cut(name):
+    """The glue drifts rewrite the cut; made in app.js itself, each statement they add (a guard, an early exit, a statement that
+    writes what a taken one reads) is taken by the statement rule, so the differential runs it. At 8d36bb6 the line rule left
+    G6's and G7's out (the run saw nothing) and G5's first statement (the run stopped on a ReferenceError)."""
+    _, where, old, new, _ = next(d for d in DRIFTS if d[0] == name)
+    assert JS.count(old) == 1
+    glue = cut_outside(JS.replace(old, new))
+    assert all(line.strip() in glue for line in new.split("\n")), name
+
+
+@needs_node
+def test_a_glue_change_must_be_declared_and_a_stale_declaration_fails():
+    render = _fn("render")
+    planted = JS.replace(render, render.replace("    if (ui.tab !== 'review') { if (aloudOn())", "    const keepVoice = ui.tab === 'today';\n    if (keepVoice) {} else if (ui.tab !== 'review') { if (aloudOn())", 1))
+    assert planted != JS
+    found = glue_problems(JS, planted, {})
+    assert len(found) == 3 and all("render" in f and "not declared" in f for f in found), found      # the guard, the old statement gone, the new one
+    plus = glue_statements(planted)["render"]
+    declared = {("render", "+", t): "why" for t in plus if t not in glue_statements(JS)["render"]}
+    declared.update({("render", "-", t): "why" for t in glue_statements(JS)["render"] if t not in plus})
+    assert glue_problems(JS, planted, declared) == []
+    assert any("stale" in f for f in glue_problems(JS, JS, declared))
+
+
+@needs_node
+def test_an_outside_since_entry_must_be_new_and_present(monkeypatch):
+    monkeypatch.setattr(aloud_frozen, "OUTSIDE_SINCE", {"render": ("lines", "why"), "noSuchFunction": ("whole", "why"), "pushOn": ("whole", "")})
+    found = outside_since_problems(JS, JS)
+    assert any("render: 8fb301c has it too" in f for f in found) and any("noSuchFunction: today's page has no such function" in f for f in found)
+    assert any("pushOn: needs a kind" in f for f in found)
 
 
 # ---------- the comparison itself, on hand-made traces ----------
@@ -814,12 +883,47 @@ def test_the_comparison_sees_the_bar_log_the_new_fields_and_the_start_body():
     assert any("start body" in d for d in diff_traces(old, new, shape="switch_off"))
 
 
-def test_the_token_shape_off_review_allows_only_what_is_declared():
+def _off_pair():
+    """A pair whose last step is off Review on both sides, equal until a test changes it."""
     old, new = _pair(**{"tab": "today"})
+    old["snaps"][2]["tab"] = "today"
+    return old, new
+
+
+def test_the_token_shape_off_review_allows_only_what_is_declared():
+    old, new = _off_pair()
     new["snaps"][2]["aloud"]["f1"] = 9
+    ok = {("x", "s2"): {"fields": ["aloud.f1"], "why": "declared"}}
     assert diff_traces(old, new, shape="token", script="x", allowed={}) != []
-    assert diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): "declared"}) == []
-    assert diff_traces(old, new, shape="switch_off", script="x", allowed={("x", "s2"): "declared"}) != []
+    assert diff_traces(old, new, shape="token", script="x", allowed=ok) == []
+    assert diff_traces(old, new, shape="switch_off", script="x", allowed=ok) != []      # the token shape only
+
+
+def test_a_declared_step_excuses_only_its_fields():
+    old, new = _off_pair()
+    new["snaps"][2]["aloud"]["f1"] = 9
+    new["snaps"][2]["calls"] = [{"path": "/api/aloud/say", "body": {}}]
+    found = diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): {"fields": ["aloud.f1"], "why": "declared"}})
+    assert found and all(": calls:" in f for f in found)
+    new["snaps"][2]["aloud"]["pageToken"] = "leaked"      # a new field's value is never excused
+    found = diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): {"fields": ["aloud.f1", "calls", "aloud.pageToken"], "why": "declared"}})
+    assert any("pageToken is" in f for f in found)
+
+
+def test_a_stale_or_review_tab_declaration_fails():
+    old, new = _off_pair()
+    found = diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): {"fields": ["aloud.f1"], "why": "declared"}})
+    assert any("stale" in f and "aloud.f1 no longer differs" in f for f in found)
+    found = diff_traces(old, new, shape="token", script="x", allowed={("x", "no such step"): {"fields": ["aloud.f1"], "why": "x"}})
+    assert any("has no step 'no such step'" in f for f in found)
+    old, new = _pair()      # on the Review tab
+    new["snaps"][2]["aloud"]["f1"] = 9
+    found = diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): {"fields": ["aloud.f1"], "why": "declared"}})
+    assert any("on the Review tab" in f for f in found) and any("aloud.f1" in f for f in found)
+    old, new = _off_pair()
+    new["snaps"][2]["aloud"]["f1"] = 9
+    found = diff_traces(old, new, shape="token", script="x", allowed={("x", "s2"): {"fields": [], "why": "declared"}})
+    assert any("names no field" in f for f in found)
 
 
 @needs_node
@@ -843,9 +947,13 @@ TOKEN_USERS = {"aloudOpen": {"write"}, "aloudEnd": {"write"}, "aloudAssistOk": {
 DRAWN_READERS = {"aloudFrontKey", "aloudAnswer", "aloudClaudeEnd", "aloudPassKey", "aloudReadFront"}
 
 
+# Functions allowed a computed member of `aloud` whose key is not a plain string literal (`aloud[k]`), each with its reason: none.
+COMPUTED_ALOUD_OK: dict[str, str] = {}
+
+
 def _token_problems(src: str) -> list:
     p = parse_page(src)
-    out = []
+    out = [("a computed member of aloud", c) for c in p["computed"] if c["fn"] not in COMPUTED_ALOUD_OK]
     for fn, s in p["fns"].items():
         for t in s["token"]:
             if fn not in TOKEN_USERS or t["how"] not in TOKEN_USERS[fn]:
@@ -897,6 +1005,9 @@ def test_the_page_token_lives_only_in_memory():
     ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; const st = aloud; void st;\n"),
     ("aloudBar", "  function aloudBar() {\n", "  function aloudBar() {\n    if (aloud.pageToken) toast('x');\n"),
     ("aloudSend", "const s = aloud.session; if (!s) return null;", "const s = aloud.session; if (!s) return null; body = Object.assign({}, body, { page_token: aloud.pageToken });"),
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; try { localStorage.setItem('x', aloud['page' + 'Token']); } catch (_) {}\n"),
+    ("aloudOpen", "aloud.mode = 'review';\n", "aloud.mode = 'review'; try { localStorage.setItem('x', aloud[`pageToken`]); } catch (_) {}\n"),
+    ("render", "  function render() {\n", "  function render() {\n    const k = 'pageTok' + 'en'; void aloud[k];\n"),
 ])
 def test_the_token_scan_sees_every_plant(plant):
     fn, old, new = plant
@@ -979,13 +1090,20 @@ out.bodies = calls.filter(c => c.path === '/api/aloud/start').map(c => c.body);
 
 # ---------- Assist mode on the Review tab (Ruling 1) ----------
 
+# The server's real answers (factotum/api.py `_say_out` with `_with`; factotum/aloud/core.py): the say that switches a Review-tab
+# session to Assist mode is matched as a view ask and still carries Review's View as its pass, with the mode, the walk and the
+# focus (its token what a say must name next); a line said after it under the Review item's key is dropped as "moved" before
+# anything matches, and in Assist mode carries no pass (`pass: null`) and the tray.
 ASSIST_ANSWER = r"""
-const ASSIST_SAY = body => ({ turn: { seq: body.seq, how: 'assist', what: 'view', heard: "what's overdue" },
+const FOCUS = { walk_id: 40, kind: 'list', key: 't:5', task_id: 5, token: '40.3', how: 'list', heard: false, n: 1, pending: false };
+const ASSIST_SAY = body => ({ turn: { seq: body.seq, how: 'matched', what: 'overdue', heard: "what's overdue" },
   reply: [{ id: 'v1', part: 'reply', text: 'Two are overdue.' }, { id: 'v2', part: 'reply', text: 'The first is the report.' }],
+  question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 0, entries: [] }, pass: viewNow(), claude: null,
+  mode: 'assist', walk: { id: 40, kind: 'list', n: 2, at: 1 }, focus: FOCUS, revs: { strip: 'd', walk: 'e', focus: 'f', cards: 1 } });
+const MOVED_SAY = body => ({ turn: { seq: body.seq, how: 'dropped', what: 'moved', heard: body.text || null },
+  reply: [{ id: 'm' + body.seq, part: 'reply', text: 'That task moved before I took your answer. Nothing was staged.' }],
   question: null, reread: false, pause: false, stop: false, applied: null, tray: { rev: 0, entries: [] }, pass: null, claude: null,
-  mode: 'assist', walk: { id: 40, kind: 'list', n: 2, at: 1 },
-  focus: { walk_id: 40, kind: 'list', key: 't:5', task_id: 5, token: '40.3', how: 'list', heard: false, n: 1, pending: false },
-  revs: { strip: 'd', walk: 'e', focus: 'f', cards: 1 } });
+  mode: 'assist', walk: { id: 40, kind: 'list', n: 2, at: 1 }, focus: FOCUS, revs: { strip: 'd', walk: 'e', focus: 'f', cards: 1 } });
 """
 
 
@@ -998,7 +1116,7 @@ def test_an_assist_mode_answer_on_the_review_tab_breaks_nothing():
 await listening('t:1'); snap('listening');
 sayAnswer = ASSIST_SAY;
 await utter(); snap('assist answer'); await ends(2); await tail(); snap('said, listening');
-sayAnswer = noise; await utter(); await tail(); snap('a later say');
+sayAnswer = MOVED_SAY; await utter(); await ends(1); await tail(); snap('a later say, dropped');
 await tapBar('pause'); snap('paused');
 await tapBar('stop'); snap('stopped');
 """
@@ -1014,20 +1132,27 @@ await tapBar('stop'); snap('stopped');
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="Task 6 item 1: I-1 (the page names the Review item as its front after the server switched to Assist mode)")
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Task 6 item 1: I-1 (the page names the Review item as its front after the server switched to Assist mode)")
 def test_after_a_switch_to_assist_mode_the_next_say_names_the_focus_token():
-    """KNOWN FAULT, I-1, recorded for Task 6: after a say answered in Assist mode with a focus, the next say must name that
-    focus's token as its front (the server drops an item key in Assist mode as 'moved' before matching anything, "back to
-    review" included). Today the page names the Review item."""
+    """KNOWN FAULT, I-1, recorded for Task 6: after the say the server answered in Assist mode with a focus, the next say must
+    name that focus's token as its front (the server drops an item key in Assist mode as 'moved' before matching anything,
+    "back to review" included). Today the page names the Review item. Everything before that one assertion is checked with
+    pytest.fail, so a harness or stub fault is a plain failure, never the expected one."""
     body = ASSIST_ANSWER + r"""
 await listening('t:1');
 sayAnswer = ASSIST_SAY; await utter(); await ends(2); await tail();
-sayAnswer = noise; await utter(); await calm();
-out.front = calls.filter(c => c.path === '/api/aloud/say').slice(-1)[0].body.front;
+sayAnswer = MOVED_SAY; await utter(); await calm();
+const said = calls.filter(c => c.path === '/api/aloud/say');
+out.n = said.length; out.first = said[0] && said[0].body.front; out.front = said[said.length - 1] && said[said.length - 1].body.front;
+out.plays = audio.plays.slice(-3);
 """
     t = trace(today_controller(), body, shape="token", base=BASE)
-    assert t.get("end"), t.get("error")
-    assert t["out"]["front"] == "40.3"
+    if not t.get("end"):
+        pytest.fail(f"the run did not end: {t.get('error')}")
+    o = t["out"]
+    if not (o["n"] == 2 and o["first"] == "t:1" and o["plays"][:2] == ["blob:v1", "blob:v2"]):
+        pytest.fail(f"the set-up is not as the server answers: {o}")
+    assert o["front"] == "40.3", "the next say's front is the focus token the server answered"
 
 
 # ---------- the server half ----------
