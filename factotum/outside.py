@@ -9,7 +9,7 @@ injected resolver of `public_url`.
     own_words(question, heard) -> bool                 every word of the question is one he said in this turn
     public_url(u, *, resolve=None) -> bool             factotum/urlcheck.py's, the one home of the address check
     reader_check(expected, *, resolve=None)            a stateful check for `reader.run`: ev -> reason | None
-    clean_findings(data, events, *, resolve=None, hook_hosts=None) -> (findings, dropped)
+    clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> (findings, dropped)
     counts(events, result_env) -> (searches, fetches)
     note_text(day, findings) -> str                    the note Python alone builds from a finding
     finding_sentences(findings, *, task_name, hint, more) -> [sentences]
@@ -370,19 +370,21 @@ def _day(v) -> str | None:
     return None
 
 
-def clean_findings(data, events, *, resolve=None, hook_hosts=None) -> tuple[list[dict], int]:
+def clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> tuple[list[dict], int]:
     """A reader's reply → (at most MAX_FINDINGS findings `{claim, host, path, date, confidence, disagree, basis}`, how many
     were dropped). The reply must be exactly `{"findings": [...], "answered": bool}` else ValueError("no_answer"). A finding
     is dropped, never mended, when it is not exactly the five known keys with a claim and a url, its claim fails `_claim`,
     its url fails `public_url`, or its url is neither an address this run fetched without error (basis `fetched`) nor a
-    link of this run's search results (basis `search`, confidence at most medium). With `hook_hosts` (the hosts the hook
-    allowed, `reader.hook_lines`), a fetched finding's host must be one of them."""
+    link of this run's search results (basis `search`, confidence at most medium). A `fetched` finding is kept only when its
+    host is in `fetched_hosts`, the record of what the run fetched (`reader.ReaderResult.fetched_hosts`: the stream's
+    WebFetch calls and the hook's log); no record (None) drops every fetched finding. A `search` finding does not depend on
+    that record or on the hook: its url must be exactly a link of this run's own WebSearch results and pass `public_url`."""
     if not isinstance(data, dict) or set(data) != {"findings", "answered"} or not isinstance(data["findings"], list) \
             or type(data["answered"]) is not bool:
         raise ValueError("no_answer")
     items = data["findings"]
     fetched, links = sources_of(events)
-    allowed = {h.lower() for h in hook_hosts} if hook_hosts is not None else None
+    allowed = frozenset(str(h).lower().rstrip(".") for h in (fetched_hosts or ()))     # None or empty: no fetched finding is kept
     out: list[dict] = []
     for f in items[:SEEN_MAX]:
         if len(out) >= MAX_FINDINGS:
@@ -399,7 +401,7 @@ def clean_findings(data, events, *, resolve=None, hook_hosts=None) -> tuple[list
             continue
         p = urlsplit(url)
         host = (p.hostname or "").rstrip(".")
-        if basis == "fetched" and allowed is not None and host not in allowed:
+        if basis == "fetched" and host.lower() not in allowed:
             continue
         dis = f.get("others_disagree", False)
         if dis is None:

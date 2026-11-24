@@ -229,7 +229,8 @@ def test_a_good_run_answers_and_is_killed_after_its_result(tmp_path):
         os.killpg(pid, sig)
     res, events, _ = go(tmp_path, {"events": happy_events() + [{"sleep": 30}]}, killpg_=killpg_)
     assert res.ok and res.data == json.loads(ANSWER) and res.cost_usd == 0.02 and killed
-    found, dropped = outside.clean_findings(res.data, events, resolve=public_resolver)
+    assert res.stream_hosts == {"example.org"} and res.hook_hosts is None and res.fetched_hosts == {"example.org"}
+    found, dropped = outside.clean_findings(res.data, events, resolve=public_resolver, fetched_hosts=res.fetched_hosts)
     assert [f["host"] for f in found] == ["example.org"] and found[0]["basis"] == "fetched" and dropped == 0
 
 
@@ -356,3 +357,27 @@ def test_urlcheck_imports_the_standard_library_only():
             pytest.fail("no __import__")
     names.discard("__future__")
     assert names and names <= set(sys.stdlib_module_names), names - set(sys.stdlib_module_names)
+
+
+def test_the_record_of_fetched_hosts_is_the_union_of_the_hook_and_the_stream(tmp_path):
+    """Fix round 1: the reader's result names the hosts the stream's WebFetch calls fetched (each judged by the watchdog) and
+    those the hook allowed (None when the hook never wrote its log); `fetched_hosts` is their union."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "hook.log").write_text("")                         # the hook ran and judged nothing
+    res, events, _ = go(tmp_path, {"events": happy_events()})
+    assert res.ok and res.hook_hosts == frozenset() and res.stream_hosts == {"example.org"}
+    assert res.fetched_hosts == {"example.org"}                   # an empty log never empties the stream's record
+    found, _ = outside.clean_findings(res.data, events, resolve=public_resolver, fetched_hosts=res.fetched_hosts)
+    assert len(found) == 1
+    (run_dir / "hook.log").write_text("allow other.org\nrefuse 10.0.0.1\nallow Example.ORG.\n")
+    res, _, _ = go(tmp_path, {"events": happy_events()})
+    assert res.hook_hosts == {"other.org", "example.org"} and res.fetched_hosts == {"other.org", "example.org"}
+    # a refused or failed run carries a result of the same kind, with the stream's hosts all the same
+    res, _, _ = go(tmp_path, {"events": [FR.tool_use("WebFetch", {"url": "http://10.0.0.1/"}, "t1")]})
+    assert isinstance(res, R.ReaderResult) and res.error == "refused: private_fetch" and res.data is None
+    res, _ = R.run(CFG, "p", run_dir=tmp_path / "r2", model="sonnet", budget_usd=0.1, fetch=True, timeout_s=5,
+                   check=outside.reader_check(R.TOOLS))
+    assert isinstance(res, R.ReaderResult) and res.fetched_hosts == frozenset()
+    assert R.stream_hosts([FR.tool_use("WebFetch", {"url": "https://WWW.Example.org./a"}, "t"), FR.tool_use("WebSearch", {"query": "q"}, "s"),
+                           FR.tool_use("WebFetch", {"url": "http://a@b.org/"}, "u"), FR.tool_use("WebFetch", {}, "v")]) == {"www.example.org"}

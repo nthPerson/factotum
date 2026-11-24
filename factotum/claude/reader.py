@@ -29,9 +29,11 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 from .. import config as C
+from ..urlcheck import _host_of
 from .runner import _AUTH_RE, _MISSING, RunResult, _finish, _num, usage_of
 
 TOOLS = ("WebSearch", "WebFetch")
@@ -48,6 +50,41 @@ KILL_WAIT_S = 2
 JOIN_S = 1
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}")
 URLCHECK = C.ROOT / "factotum" / "urlcheck.py"
+
+
+@dataclass
+class ReaderResult(RunResult):
+    """A reader run's result with the record of what it fetched (fix round 1, the security review): `stream_hosts`, the hosts
+    of every WebFetch call in the stream (each judged by the watchdog, which kills the run on one it refuses), and
+    `hook_hosts`, the hosts the hook allowed (None when the hook never wrote its log: it did not run). `fetched_hosts` is
+    their union, what `outside.clean_findings` takes: a hook that does not run under the isolation flags leaves the stream's
+    record, and an empty log never empties it."""
+    stream_hosts: frozenset = frozenset()
+    hook_hosts: frozenset | None = None
+
+    @property
+    def fetched_hosts(self) -> frozenset:
+        return self.stream_hosts | (self.hook_hosts or frozenset())
+
+
+def stream_hosts(events) -> frozenset:
+    """The hosts of the WebFetch calls in `events`, as `urlcheck` reads them (lower case, one trailing dot off); a call with
+    no address, or one in a form the address check refuses before any lookup, gives none."""
+    out = set()
+    for ev in events or []:
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
+            continue
+        msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+        for b in msg.get("content") if isinstance(msg.get("content"), list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "WebFetch":
+                url = b.get("input", {}).get("url") if isinstance(b.get("input"), dict) else None
+                try:
+                    host = _host_of(url)
+                except Exception:  # noqa: BLE001 - an address that cannot be read is none
+                    host = None
+                if host:
+                    out.add(host)
+    return frozenset(out)
 
 
 def tools_for(fetch: bool) -> tuple[str, ...]:
@@ -121,9 +158,19 @@ def _judge(final: dict, stderr: str, model: str, ms: int) -> RunResult:
 
 
 def run(cfg: dict, question_prompt: str, *, run_dir, model, budget_usd, fetch: bool, timeout_s, check, popen_=None,
-        killpg_=os.killpg) -> tuple[RunResult, list[dict]]:
-    """One reader run; see the module's text. Returns the result and every event seen (for `outside.clean_findings` and
-    `outside.counts`); a refused or timed-out run's `data` is None whatever its events held."""
+        killpg_=os.killpg) -> tuple[ReaderResult, list[dict]]:
+    """One reader run; see the module's text. Returns the result, with the record of fetched hosts, and every event seen
+    (for `outside.clean_findings` and `outside.counts`); a refused or timed-out run's `data` is None whatever its events held."""
+    res, events = _run(cfg, question_prompt, run_dir=run_dir, model=model, budget_usd=budget_usd, fetch=fetch, timeout_s=timeout_s,
+                       check=check, popen_=popen_, killpg_=killpg_)
+    lines = hook_lines(run_dir)
+    hook = None if lines is None else frozenset(h.lower().rstrip(".") for v, h in lines if v == "allow")
+    return ReaderResult(**{f.name: getattr(res, f.name) for f in fields(RunResult)}, stream_hosts=stream_hosts(events),
+                        hook_hosts=hook), events
+
+
+def _run(cfg: dict, question_prompt: str, *, run_dir, model, budget_usd, fetch: bool, timeout_s, check, popen_, killpg_
+         ) -> tuple[RunResult, list[dict]]:
     t0 = time.monotonic()
     model = str(model)
     events: list[dict] = []

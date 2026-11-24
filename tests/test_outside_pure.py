@@ -142,6 +142,9 @@ def F(claim, url="https://example.org/page", **kw):
 
 
 def clean(findings, evs, **kw):
+    """With the record of fetched hosts the reader gives for these events (the stream's WebFetch calls), unless a test names one."""
+    from factotum.claude import reader
+    kw.setdefault("fetched_hosts", reader.stream_hosts(evs))
     return O.clean_findings({"findings": findings, "answered": True}, evs, resolve=pub, **kw)
 
 
@@ -192,11 +195,28 @@ def test_clean_findings_drops_what_a_planted_page_writes():
     long = "https://www.example.org/" + "p" * 300
     found, _ = clean([F("The forms open Monday.", url=long + "/")], events_for(fetched=[long]))
     assert found[0]["host"] == "example.org" and len(found[0]["path"]) == O.PATH_MAX
-    # a fetched finding's host must be in the hook's log when the hook ran
-    found, _ = clean([F("The forms open Monday.")], evs, hook_hosts={"other.org"})
+
+
+def test_a_fetched_finding_is_kept_only_when_its_host_is_in_the_record_of_what_was_fetched():
+    """Fix round 1 (the security review): fail closed. No record drops every fetched finding; a search finding does not
+    depend on the record (its url must be one of this run's search links)."""
+    evs = events_for(fetched=["https://example.org/page"], links=["https://searched.org/r"])
+    page, link = F("The forms open Monday."), F("The forms open Tuesday.", url="https://searched.org/r")
+    found, dropped = clean([page, link], evs, fetched_hosts=None)
+    assert [f["basis"] for f in found] == ["search"] and dropped == 1                 # no record: the fetched one is dropped
+    found, _ = clean([page], evs, fetched_hosts=frozenset({"other.org"}))
+    assert found == []                                                               # a record without its host: dropped
+    found, _ = clean([page], evs, fetched_hosts=frozenset())
     assert found == []
-    found, _ = clean([F("The forms open Monday.")], evs, hook_hosts={"example.org"})
-    assert len(found) == 1
+    found, _ = clean([page], evs, fetched_hosts=frozenset({"example.org"}))
+    assert len(found) == 1 and found[0]["basis"] == "fetched"                        # the stream's record alone keeps it
+    # a host the run only searched: a link of its results is a search finding; another page of that host is neither
+    found, _ = clean([F("The forms open Monday.", url="https://searched.org/other")], evs)
+    assert found == []
+    found, _ = clean([F("The forms open Monday.", url="https://searched.org/other")], evs, fetched_hosts=frozenset({"searched.org"}))
+    assert found == []                                                               # never fetched: no basis, whatever the record
+    found, _ = clean([link], evs, fetched_hosts=frozenset())
+    assert found[0]["basis"] == "search" and found[0]["confidence"] == "medium"
 
 
 def test_every_pattern_on_a_strangers_text_is_bounded():
