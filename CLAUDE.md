@@ -114,9 +114,9 @@ only of screen rows; "Which day?" as a question a bare day answers (`kind: day`)
 the ear's idle clock touched by a live session; the microphone closed after a minute of any pause, at sign-out and when it is lost; the licence texts in the detector's notice. Stage 4, sentences (2026-11-21, plan `docs/superpowers/plans/2026-11-21-review-aloud-part-4.md`, same branch):
 what a short answer does not cover (typed, or spoken with two words and a clear clip, never noise: `turns.take`'s `sentence`, `turns.hand_off`) goes to one
 Claude process kept open for the session (`runner.KeptOpen`, `runner.kept_command`, started at the first sentence; `factotum/aloud/assistant.py`,
-`prompts/aloud.md`; run kind `aloud_turn`, `runs.kind` `aloud-turn`, Sonnet, $1.00 a session summed in Python, 60 s a turn; `review.aloud.sentences`, on
+`prompts/aloud.md`, since 2026-11-23 `prompts/assistant.md`; run kind `aloud_turn`, `runs.kind` `aloud-turn`, Sonnet, $1.00 a session summed in Python, 60 s a turn; `review.aloud.sentences`, on
 when absent, `claude.aloud.model`), through the aloud mode of the stdio MCP server (`FACTOTUM_ALOUD_SESSION`, `ASSISTANT_TOOLS`, `session.assistant_guard`,
-the open turn on the session row) and a new tool, `review_edit`, so Claude stages changes with origin `assistant` on the item in front and the server reads
+the open turn on the session row) and a new tool, `review_edit` (since 2026-11-23 `focus_edit`), so Claude stages changes with origin `assistant` on the item in front and the server reads
 them back (`assistant.clean_sentence`, `claim_tier`); the reply as it is made (`GET /api/aloud/reply`, the page's thinking state, `aloudPollReply`), the
 ending, "Said aloud" on a card's conversation (`chat_messages.via`), and sessions on Log → Usage (`usage.sessions`). Not built: interrupting a running turn
 by voice, the Factotum card inside the Claude app (the warm process and the phone's tuning are stage 5, below). Then the whole-stage review's fix pass
@@ -154,7 +154,22 @@ plan `docs/superpowers/plans/2026-11-23-assistant-stage-1.md`, same branch): Rev
 `walk_items` through migration 3, with a live pass carried; one reading of a Top rank outside Review (`definitions.top_rank`) and the
 rail's number said (`definitions.top_places`); Review reads a Later as Today does (`lifecycle.set_for_later`), the stage's one visible
 change; the parity harness (`tests/review_parity.py`, the frozen pass, the golden file) and `tools/walk_parity.py`. Nothing is spoken
-yet; stages 2 to 5 not built.
+yet in stage 1. Stage 2A of the assistant (2026-11-23/24, plan `docs/superpowers/plans/2026-11-23-assistant-stage-2a.md`, same branch;
+the server only, the page unchanged): the voice on every tab as "Assist mode" beside Review mode. The engine's changes (`walk.py`: a
+savepoint per walk after an Apply, `Kind.moves` / `undecide` / `first_in_front` / `own`, `end_session`, `snapshot`, `note_own`) and a
+session's two walk kinds (`factotum/session_walks.py`, `list` and `one`, registered with Review's by `factotum/kinds.py`); the session's
+columns, `walks.own_json` and the tables `assistant_seen`, `assistant_read` as additions (`db.MIGRATIONS`, `user_version` stays 3); the
+focus, its token and the guard that fails closed (`aloud/focus.py`, `session.guard(token=, need_heard=)`); the fast path
+(`aloud/state.py`, `aloud/confirm.py`, `match.match_in` and its stage-2 tables); the Assist-mode turn (`aloud/assist.py`) and the one
+function in front of both modes (`aloud/core.py`); the session thread (`aloud/convo.py`); the model's two new tools, six renamed ones and
+the wrapper that records what each returned (`mcp_server.py`); one prompt for both modes (`prompts/assistant.md`, replacing
+`prompts/aloud.md`) and the message's new keys (`aloud/assistant.py`); the press tables, the page token and the `/api/assistant/*`
+routes (`api.py`); `assistant.enabled` (on when absent, no control until 2B); `python -m factotum assistant`; a recording of every
+sentence Review aloud says (`tests/review_said.py`) and the golden file re-recorded once (`GOLDEN_TREE`). What the owner sees at
+this deploy: nothing of Assist mode from today's page (every page session is Review-only); more taps count as a press; every Review
+aloud turn is also recorded in a session thread the Chat list hides; Review aloud's model has the new prompt and six renamed tools;
+`factotum effective` shows `assistant.enabled` on. Nothing is spoken on other tabs yet: plan 2B, the page. Known open at this
+commit: Ruling 27 (below, "Known open points"). Stages 3 to 5 not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -239,9 +254,9 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | Review aloud: the speech environment, the worker, the client, `ready`, `speech-check` | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, SPEC §9 "Review aloud", SETUP §23 | `factotum/speech/__init__.py` (`Voice`, `ready`, `paths`, `voice_names`, `FILE_DEFAULTS`, `worker_env`, `voice_for`, `SpeechError`, `Refused`), `factotum/speech/worker.py` (`load_kokoro`, `Silent`, `pcm16`), `__main__.py` (`_speech_check`), `tests/test_speech.py`, `tests/test_speech_worker.py` |
 | Review aloud: the live session, the clips, the routes | SPEC §4 "aloud_sessions", §9 | `factotum/aloud/session.py` (`ready`, `live`, `start`, `stop`, `touch`, `said`, `end_live`, `NotLive`, `SAID`), `factotum/aloud/clips.py` (`parts`, `Clips`), `api.py` (`/api/aloud*`, `_not_live`, `_worker_failed`), `tests/test_aloud_session.py`, `tests/test_aloud_api.py` |
 | Review aloud sentences: the kept-open process, its command line, init check, per-turn cost, deadlines | design `docs/superpowers/specs/2026-11-20-review-aloud-design.md` §7.4, research `kept-open.md`; SPEC §8.8 | `factotum/claude/runner.py` (`kept_command`, `KeptOpen` `turn` / `close` / `kill`, `KeptTurn`, `turn_usage`, `kept_init_ok`, `DISALLOWED_KEPT`, `KEPT_PREFIX`), `tests/fake_claude.py`, `tests/test_runner_kept.py`, `conftest._no_real_claude` |
-| Review aloud sentences: the assistant, its prompt, the message, the reply's checks, the server's read-back, the budget, the watchdog | design §7, §6.3; SPEC §8.8 | `factotum/aloud/assistant.py` (`Assistant` `why_not` / `begin` / `reply` / `drop` / `end`, `Reply.wait`, `message`, `clean_sentence`, `claim_tier`, `SAID`, `MAX_SPOKEN`, `BUSY_WAIT_S`, `WATCH_S`, `UNKNOWN_TURN_USD`, `KILLED_TURN_USD`, `counted_usd`, `estimate_usd`, `_tray_now`, `_tray_diff`, `_run` / `_live` / `_process`, `running`), `prompts/aloud.md`, `tests/aloud_fakes.py`, `tests/test_aloud_assistant.py` |
+| Review aloud sentences: the assistant, its prompt, the message, the reply's checks, the server's read-back, the budget, the watchdog | design §7, §6.3; SPEC §8.8 | `factotum/aloud/assistant.py` (`Assistant` `why_not` / `begin` / `reply` / `drop` / `end`, `Reply.wait`, `message`, `clean_sentence`, `claim_tier`, `SAID`, `MAX_SPOKEN`, `BUSY_WAIT_S`, `WATCH_S`, `UNKNOWN_TURN_USD`, `KILLED_TURN_USD`, `counted_usd`, `estimate_usd`, `_tray_now`, `_tray_diff`, `_run` / `_live` / `_process`, `running`), `prompts/assistant.md` (until 2026-11-23 `prompts/aloud.md`), `tests/aloud_fakes.py`, `tests/test_aloud_assistant.py` |
 | what Python answers first, the hand-off, Claude's own question, the open turn on the session row | design §7.2; SPEC §5 "A sentence" | `factotum/aloud/turns.py` (`take` `sentences=`, `hand_off`, `HandOff`, `ending`, `MIN_WORDS`), `aloud/match.py` (`BACKCHANNEL`, `backchannel`), `aloud/session.py` (`open_claude`, `claude_turn`, `close_claude`, `assistant_guard`, `ask`, `mark_asked`, `asked_on`, `ASKED_S`, `read_out`), `tests/test_aloud_sentences.py`, `tests/test_aloud_turns.py` |
-| the aloud mode of the MCP server, `ASSISTANT_TOOLS`, the front-only tools, `review_edit` | design §7.3; SPEC §15 "The aloud mode" | `factotum/mcp_server.py` (`aloud_context`, `ASSISTANT_TOOLS`, `FRONT_BOUND`, `ASSISTANT_SAID`, `ALOUD_DESC`, `ALOUD_LISTED`, `serve_stdio`), `factotum/review_mcp.py` (`edit`, `EDIT_FIELDS`, `EDIT_WORDS`, the read-back), `tests/test_mcp_aloud.py`, `tests/test_review_edit.py` |
+| the aloud mode of the MCP server, `ASSISTANT_TOOLS`, the front-only tools, `focus_edit` (until 2026-11-23 `review_edit`) | design §7.3; SPEC §15 "The aloud mode" | `factotum/mcp_server.py` (`aloud_context`, `ASSISTANT_TOOLS`, `ALOUD_NAMES`, `OLD_NAMES`, `aloud_words`, `FRONT_BOUND`, `ASSISTANT_SAID`, `ALOUD_DESC`, `ALOUD_LISTED`, `ALOUD_ERRORS`, `serve_stdio`), `factotum/review_mcp.py` (`edit`, `EDIT_FIELDS`, `ASSIST_EDIT_FIELDS`, `EDIT_WORDS`, the read-back), `tests/test_mcp_aloud.py`, `tests/test_review_edit.py` |
 | the say route's hand-off and the reply route; sentences in Settings and `GET /api/aloud` | SPEC §9 "Sentences on the page" | `factotum/api.py` (`aloud_say`, `aloud_reply`, `REPLY_WAIT_S`, `app.state.assistant`, the shutdown handler, `sentences` / `sentences_why`), `factotum/config.py` (`SETTINGS_KEYS`, `DEFAULTS`, `ON_WHEN_NEW`, `FREE_MODELS`), `tests/test_aloud_say.py`, `tests/test_aloud_api.py` |
 | the page's part of a reply: thinking, the poll, the tap, the card's "Said aloud", the ending | SPEC §9 "Sentences on the page" | `web/app.js` (`aloudPollReply`, `aloudBlip`, `aloudLetGo`, `aloudClaudeEnd`, `aloudClaudeFailed`, `aloudEnd`, `aloudReleased`, `aloudPlaceReload`, `ALOUD_EAR` `pollMs` / `claudeMs`, `ALOUD_REPLY`), `tests/test_aloud_page.py` |
 | sessions on the Usage view | SPEC §13 | `factotum/usage.py` (`sessions`, `SESSIONS_SHOWN`), `api.py` (`/api/usage`), `web/app.js` (`usageSessionsHtml`, `usageCost`), `tests/test_usage.py`, `tests/test_usage_page.py` |
@@ -272,12 +287,27 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | `tasks_query`: every open match scored before the cut, `why`, `left_out`, `offered`, `window`, `fits_minutes`, `total` | SPEC §15 "`tasks_query` on the definitions" | `factotum/mcp_server.py` (`tasks_query`, `CLOSED_READ`, `WINDOW_ERROR`, `OPEN_ONLY`, `ROW_CAP`, `TOOL_BUDGET`), `skills/factotum-planner/SKILL.md`, `tests/test_tasks_query_views.py` |
 | `python -m factotum view NAME …`, `view sizes` | SPEC §6 "`view`", SETUP §24 | `__main__.py` (`_view`, `_view_sizes`, `_open_reading`, `_not_migrated`), `tests/test_view_cli.py` |
 | the parity harness for the walk: the frozen pass, the golden recording, the differential, the hand-run comparison of two builds | plan `docs/superpowers/plans/2026-11-23-assistant-stage-1.md`; SETUP §18 "This release: the walk" | `tests/frozen/` (`review_pass_00c6c5a.py`, `review_pass_tables_00c6c5a.sql`, `raw_reads_00c6c5a.py`), `tests/review_parity.py` (`as_old`, `tripwired`, `golden_script`, `record_golden`, `diff_run`, `LoseRace`, `norm`), `tests/golden/review_walk.json`, `tests/test_review_walk_parity.py`, `tools/walk_parity.py`, `tests/test_walk_parity_tool.py` |
+| a session's walks: the kinds `list` and `one`, their states, `reviews=False`, the own-doing record and `changed`, the ends of a session's walks | SPEC §4 "A session's walks"; design `docs/superpowers/specs/2026-11-22-assistant-design.md` §5.2 | `factotum/session_walks.py` (`LIST`, `ONE`, `KINDS`, `OFFERS`, `ENDS`, `WORDS`, `source`), `factotum/kinds.py` (`NAMES`, `loaded`), `walk.py` (`Kind.moves` / `undecide` / `first_in_front` / `own`, `note_own`, `_own_staged`, `_own_applied`, `_session_own`, `_changed`, `snapshot`, `front`, `front_seen`, `mark_read`, `end_session`, `of_session`, `_tell_ended`), `walks.own_json`, `views.changed_since`, `review_decide.plan` / `stage` (`reviews=`, `REVIEWS_ONLY`), `batches._next_top_rank`, `tests/test_session_walks.py`, `tests/test_walk_engine.py` |
+| the focus, its token and the guard; heard; the pending list; `to_review`; the ends of a session's walks; what the model was handed | SPEC §5 "Assist mode"; design §5.3, §5.4 | `factotum/aloud/focus.py` (`token`, `current`, `task_id`, `read_out`, `open_one`, `begin_list`, `goto`, `heard`, `to_review`, `end_walks`, `after_apply`, `seen`, `read`, `seen_of`, `HOWS`, `SEEN_CAP`, `READ_KINDS`), `aloud/session.py` (`guard` `token=` / `need_heard=`, `assistant_guard`, `open_claude(focus=)`, `close_claude`, `_end`, `_end_walks`, `end_live`'s sweep, `start(mode=, page_token_hash=)`, `MODES`, `PUBLIC`, `public`, `read_record`, `CLAUDE_COLS`), `tray._after_apply_sessions`, `tests/test_assist_focus.py`, `tests/test_aloud_public.py` |
+| the fast path: the state an utterance is matched in, the stage-2 rows, what asks first | SPEC §5 "Assist mode"; design §5.5, §6.3 | `factotum/aloud/state.py` (`MatchState`, `state_of`, `projects_of`, `QUESTION_KINDS`), `aloud/match.py` (`match_in`, `Ask`, `Ask.said`, `ASSIST_LEAD`, `ASSIST_KINDS`, `YES_NO_QUESTIONS`, `CHOICE_ANSWERS`, `SESSION_ASKS`, `MODE_ASKS`, `REFERENCES`, `CHANGES`, `VIEW_ASKS`, `MAX_ASK_MINUTES`, `project_key`, `_said_after`), `factotum/aloud/confirm.py` (`needs_ask`, `CLOSES`, `OTHERS`, `CHANGES`, `ASKED_HOWS`), `tests/test_assist_match.py`, `tests/test_catalogue.py` |
+| one turn in either mode, the Assist-mode turn: views, places, changes, keep, undo, the ladder, the spoken Apply, back to review | SPEC §5 "Assist mode"; design §5.7-§5.9 | `factotum/aloud/core.py` (`turn`, `TurnOut`, `_left_over`, `_other_modes_front`, `_record_review`, `_review_sentence`, `_assist_sentence`), `factotum/aloud/assist.py` (`take`, `review_row`, `hand_off`, `context` (`apply_as`, `APPLY_AS`), `SAID`, `EXAMPLES`, `can_say`, `LATER_ASKS`, `ADD_LEADS`, `ask_choice`, `choice`, `_missed`, `_undo`, `_stage`, `_change`, `_compound`, `_view`, `_page`, `_ref`, `LADDER`, `is_token`), `review_mcp.apply` (`_apply_as`), `views.say_task` / `say_page`, `tests/test_assist_turn.py`, `tests/test_assist_words.py` |
+| the session thread: what a turn records, the strip, `not_said` | SPEC §4 (`chat_messages`), §5 "Assist mode"; design §5.7 | `factotum/aloud/convo.py` (`thread_of`, `record`, `strip`, `ORIGIN`, `VIA`, `NOT_SAID_MAX`), `chat.py` (`SESSION_ORIGIN`, `threads(sessions=)`, `rejected_of`), `api.py` (`/api/chat/turn` and `DELETE /api/chat/threads/{id}` refusing a session thread), `tests/test_assist_turn.py`, `tests/test_assist_api.py` |
+| the model's Assist tools and the recording wrapper: `assistant_view`, `assistant_focus`, the six focus tools in Assist mode, seen and read | SPEC §15 "The aloud mode's 30 tools"; design §5.6, W4, W10, W11 | `factotum/mcp_server.py` (`assistant_view`, `assistant_focus`, `ASSIST_VIEWS`, `VIEW_WORDS`, `REF_RE`, `_ID_IN_WORDS`, `_assist_focus_tool`, `_assist_row`, `_assist_decide`, `_assist_undo`, `_assist_move`, `_focus_of`, `ALOUD_RECORDS`, `Record`, `_record`, `_held`, `_landed`, `_aloud_call`, `OWN_SOURCES`, `RESULT_CAP`), `review_mcp.py` (`_focus_entry`, `_status_assist`, `_who`, `_beside`), `focus.seen` / `read` / `seen_of`, `session.read_record`, `tests/test_mcp_assist.py`, `tests/test_mcp_aloud.py` |
+| the assistant's one prompt, the message's keys and its three `mode` values, what the server says after a view or a focus, `names_task`, `owners_span`, the twins | SPEC §8.8 "In Assist mode"; design §5.6, §14.2 | `prompts/assistant.md`, `factotum/aloud/assistant.py` (`PROMPT`, `message`, `_assist_message`, `_list_out`, `_focus_out`, `_walk_out`, `message_ids`, `mode_of`, `names_task`, `common_words`, `CALENDAR_WORDS`, `owners_span`, `owners_words`, `_q_of`, `_with_q`, `_model_sentence`, `_viewed`, `_release`, `_quiet`, `SAID` (`no_claude_assist`, `spent_assist`, `more_assist`), `TURN_WORST_USD`), `tests/test_assist_assistant.py` |
+| presses, the page token, the `/api/assistant/*` routes and the aloud routes' new fields, `assistant.enabled` | SPEC §9 "Presses, and the routes of Assist mode" | `factotum/api.py` (`PRESS_ROUTES`, `NOT_PRESS`, `_press_first`, `_pressed`, `_drop_claude`, `_holds`, `_token_hash`, `_said_under`, `_note_said`, `_forget_said`, `SAID_TOKENS_KEPT`, `_focus_clips`, `_focus_public`, `_revs`, `_walk_head`, `_walk_rows`, `/api/assistant/focus` / `heard` / `review` / `now` / `strip` / `walk`, `AssistFocusBody`, `AssistHeardBody`, `ASSIST_OFF`, `REVIEW_ONLY`, `NOT_HOLDER`), `config.py` (`assistant.enabled` in `SETTINGS_KEYS`, `DEFAULTS`, `ON_WHEN_NEW`), `tests/test_press_routes.py`, `tests/test_assist_api.py` |
+| `python -m factotum assistant …` | SPEC §6 "`assistant`", SETUP §23 "The assistant from a terminal" | `__main__.py` (`_assistant_cmd`, `_capped_assistant`, `_CeilingReached`, `_Terminated`, `_on_terminate`, `ASSISTANT_CEILING_MAX`, `ASSISTANT_REPLY_WAIT_S`, `_ASSISTANT_KW`), `tests/test_assist_cli.py` |
+| the two recordings of Review aloud and their harnesses: what Review aloud says, and the golden file re-recorded once | plan `docs/superpowers/plans/2026-11-23-assistant-stage-2a.md` Tasks 1 and 4 | `tests/review_said.py` (`said_script`, `record_said`, `same_said`, `said_at_base`, `SAID_BASE`, `TOOL`, `MESSAGE_NEW`, `REQUIRED`), `tests/golden/review_said.json`, `tests/test_review_said.py`; `tests/review_parity.py` (`GOLDEN_TREE`, `at_head`, `record_golden`), `tests/golden/review_walk.json`, `tests/golden_diff.py` (`diff`, `outside`, `lines_of`), `tests/test_golden_rerecording.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
 
 ```bash
-.venv/bin/pytest                                   # offline, must stay green
+.venv/bin/pytest -q -p no:cacheprovider -rf -n 8   # the WHOLE suite, offline, in parallel (pytest-xdist): must stay green; keep its full output in a file.
+                                                   # Measured 2026-11-23 on 4dd6841: about 22 minutes in one process, 4 min 45 s with -n 8, 3 min 22 s with -n 12,
+                                                   # the same counts (4550 passed + 2 skipped). Never two whole runs at once on this machine (`ps -eo args | grep "[p]ytest"`).
+                                                   # A test that fails only in parallel is run again ALONE, in one process, and both results are reported by name:
+                                                   # a finding about the test (shared state, a fixed port, a timing wait), never re-run until green.
+.venv/bin/pytest tests/test_walk_engine.py         # one file (or a few): a plain run, no -n; pyproject sets no addopts
 .venv/bin/python -m factotum init-db
 .venv/bin/python -m factotum import-notion --dry-run          # bucket report, writes nothing
 .venv/bin/python -m factotum import-notion --apply            # the one-time migration
@@ -316,6 +346,11 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python tools/aloud_soak.py --copy-of DB [--minutes N] [--sentences N] [--dry-sentences] [--check-gate]   # a twenty-minute session in a phone-sized Chromium on a copy; the bare command is free (--sentences 0 is the default); a paid run is asked for with --sentences N (1 to 5, ceiling $0.30, a dollar gate before every answer that could reach Claude); any finding fails the run
 # the assistant, stage 1: hand-run, free, never imported by a test (a subprocess test pins only its refusals)
 .venv/bin/python tools/walk_parity.py --copy-of DB [--old REV] [--new REV] [--out DIR] [--config PATH] [--port-old 8752] [--port-new 8753] [--python PATH] [--new-tree DIR]   # the old build (default 00c6c5a) against the new (default HEAD, the commit) on two backup-API copies of a version-2 database read once read-only, each served --no-scheduler with PATH=/usr/bin:/bin; migration 3 checked column by column, the same allowlisted Review reads and moves compared; never an Apply, never a model; refuses 8750, busy or equal ports, an --out inside a working tree or not empty; exit 0 equal, 1 different, 2 could not run (SETUP §18)
+# the assistant, stage 2A: one voice session in Assist mode from a terminal, each WORDS a typed turn (SETUP §23 "The assistant from a terminal")
+.venv/bin/python -m factotum assistant WORDS [WORDS …] --db COPY [--task ID] [--sentences] [--ceiling USD] [--json]   # free unless --sentences (each
+                                                   # model turn a paid `aloud-turn` run; refused before it is sent when the session's counted spend + $0.06 would pass
+                                                   # --ceiling, default $0.30, at most $1.00); never migrates, never makes a database; for a check only with --db on a
+                                                   # backup-API COPY (it stages, and applies on "apply" + "yes"); without --db, or naming the live file, refused beside a live session
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -693,7 +728,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   switch that did not exist before 2026-11-10 stays out of it and gets its own default test.
 - **A filing run is dequeued before it runs** (2026-11-11): a failed one is logged and not retried; `file-task` runs
   it again by hand.
-- **Every subcommand but `effective`, `links-check`, `aloud-report` and `view` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22): never run one from a new checkout against the live database while the old service is up (SETUP §18).
+- **Every subcommand but `effective`, `links-check`, `aloud-report`, `view` and `assistant` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22; `assistant` 2026-11-23, which opens the file read and write but never runs `init_db` and refuses a file this code has not migrated, `__main__._not_migrated`): never run one from a new checkout against the live database while the old service is up (SETUP §18).
 - **A run kind's budget, timeout and model default to `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`** (2026-11-11), the example's values (a test pins them): a new run kind needs a line in all three and in the example.
 - **Where Claude cannot run, ripples and filing wait quietly** (2026-11-11; on by default, so a new person's machine
   may have no `claude` program or no login): `runner.unavailable` tells those two causes from a run's own failure;
@@ -773,7 +808,9 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `review_mcp._arrived` → `walk.arrived`, `turns.group_ids` → `walk.members`), each with its frozen twin in
   `tests/frozen/raw_reads_00c6c5a.py`. `live` and `_row` return the whole `walks` row, its new columns too (Ruling 5): no route or tool
   sends the row out whole, and the golden test would show a new key. A change to Review goes in its kind's hooks or the facade, not
-  in the engine.
+  in the engine. A session's own walks (`list`, `one`, since 2026-11-23) are not Review's: `focus`, `session_walks`, `aloud.assist`,
+  `mcp_server`, `review_mcp`'s Assist branches and the `/api/assistant/*` routes call `walk` for them directly, and only for a session
+  whose `walks_open` is 1 or whose mode is `assist` (below).
 - **`walk.py` imports no Review module, and a hook looks its callee up when called** (2026-11-23,
   `tests/test_walk_engine.py::test_the_engine_imports_none_of_reviews_modules`, `test_reviews_hooks_look_their_callees_up_when_called`):
   never `review_queue`, `review_pass`, `suggestions`, `recommend` or `lifecycle`, no `importlib` or `__import__` (it takes
@@ -1125,28 +1162,28 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   writes outside the tray or sends mail also joins `runner.DISALLOWED_KEPT` (`tests/test_mcp_aloud.py`).
 - **The assistant's decide, edit and take-back act only on the item in front, and a decision carries nothing else** (2026-11-21, `mcp_server.FRONT_BOUND`,
   `ASSISTANT_SAID`): `ref` is required and must be the open turn's front (a member of the group in front for a decision); no extras and no note beside a
-  decision, so change first (`review_edit`) and decide last. A stored question holds only what the question says (the ref, the decision, a Later's day, a
+  decision, so change first (`focus_edit`; until 2026-11-23 `review_edit`) and decide last. A stored question holds only what the question says (the ref, the decision, a Later's day, a
   group's exceptions), and a token the model passes is dropped, so a yes confirms exactly what was asked. Once a tool has asked, that turn writes nothing more,
   and the asked question is said only while its item is in front.
-- **`review_edit` writes the page editor's keys and shapes only** (2026-11-21, `review_mcp.edit`, `EDIT_FIELDS`): never an address, a value over its limit
+- **`focus_edit` (until 2026-11-23 `review_edit`) writes the page editor's keys and shapes only** (2026-11-21, `review_mcp.edit`, `EDIT_FIELDS`; in Assist mode also `waiting_on` by name, Ruling 19, below): never an address, a value over its limit
   (text 2,000, why now 300, name 80) is refused and never cut (cutting would lose the end of the owner's own words at Apply), and a refusal never repeats the
   value. A note is `<id>:note-a<rev>`, so a second note never replaces the first. The Apply read-back names what Claude staged, a note beside a decision too.
 - **The model's words reach the owner only through `assistant.clean_sentence`** (2026-11-21): at most `MAX_SPOKEN` (3) sentences, the rest only on the card;
   the server says what this turn staged after them. "Staged this turn" is the TRAY's answer, read on the turn's own connection when a sentence is judged
   (`Assistant._tray_now`: rows of origin `assistant` above the revision read when the turn began, the read-back's own source; fix pass 2026-11-21, Ruling 23):
-  a tool answering `staged` decides nothing (review_edit answers it for an edit that changed nothing). With nothing staged, tier 1 of `claim_tier` is dropped (a
+  a tool answering `staged` decides nothing (focus_edit answers it for an edit that changed nothing). With nothing staged, tier 1 of `claim_tier` is dropped (a
   bare option word, a first-person claim; the closing verbs too: closed, completed, finished, removed, deleted, cleared, cancelled, archived, resolved, unpinned)
-  and tier 2 (any other claim-like sentence) is said and followed once by "Nothing new was staged."; the `review_status` exemption is per sentence. A model
+  and tier 2 (any other claim-like sentence) is said and followed once by "Nothing new was staged."; the `assistant_status` (until 2026-11-23 `review_status`) exemption is per sentence. A model
   sentence opening in the server's words (`SERVER_WORDS_RE`: "Taken back", "Nothing was staged", "Nothing new was staged") is tier 1 staged or not; one with
   "staged" elsewhere (`STAGED_RE`, final round 2026-11-21, Ruling 30) is tier 1 when this turn staged or the tray holds no row on the item in front, and tier 2
   when nothing was staged this turn and a row of any origin is held there (`held`, from the same tray read as `staged`, a group's members included through
-  `turns.front_keys` / `group_ids`: it may describe that row); a question or a `review_status` sentence of this turn is exempt from both. No flag a tool's result sets may switch a check off (a check a tool call can flip is not a guard), and a result counts
+  `turns.front_keys` / `group_ids`: it may describe that row); a question or an `assistant_status` sentence of this turn is exempt from both. No flag a tool's result sets may switch a check off (a check a tool call can flip is not a guard), and a result counts
   only as the result of ITS call: `KeptOpen` passes the `tool_use` id and the `tool_result`'s `tool_use_id` (`id` on both events) and `_tool_result` reads
   `t.calls[id]`; a result with no id or another id marks and exempts nothing. A prompt rule is not the check: the checks stand behind it.
 - **The server says what a turn took back or replaced, from the tray, not from a tool** (fix pass 2026-11-21, Ruling 25, `Assistant._tray_diff`,
-  `turns.of_item`): the item's rows at the turn's start (`t.snap`) gone now are "Taken back: its date left as it was." (review_edit's `back` words for an
+  `turns.of_item`): the item's rows at the turn's start (`t.snap`) gone now are "Taken back: its date left as it was." (focus_edit's `back` words for an
   edit or a due date, the read-back's words otherwise), those of origin page, carry or said that an `assistant` row of this turn replaced are "That replaces
-  what you had staged: its name."; a decision review_undo took back (and what was staged beside it) is only review_undo's own sentence. With "Taken back…"
+  what you had staged: its name."; a decision focus_undo took back (and what was staged beside it) is only focus_undo's own sentence. With "Taken back…"
   said and every claim an undo claim (`UNDO_CLAIM_RE`), "Nothing new was staged." is not added; any other claim still gets it. A passed turn builds neither
   sentence (M3, final round: a press or an Apply may have changed the tray meanwhile). A turn the owner let go (dropped, passed, replaced, its session ended)
   is stored on the card as what it said and `SAID["let_go"]` ("Let go before it was answered."), with no error; one that failed by itself keeps its error.
@@ -1282,6 +1319,178 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   reachable) so no `claude` program can be found, and a script types only lines it has checked with
   `factotum.commands.parse` first, never into the Chat box or a conversation box.
 
+- **Review mode is `turns.take`, and `turns.py` is not edited** (2026-11-23, stage 2A of the assistant, `aloud/core.py`): `core.turn` calls
+  `turns.take` exactly as the say route called it and passes its answer through untouched; the stage-2 rows are tried only AFTER it, only when
+  it answered "not understood" with `what` None, and only for a session that may leave Review (`assist.review_row`, `core._left_over`).
+  `turns.py` gains only the import that registers the kinds. That is what keeps Review aloud provably as it was: a change to what Review mode
+  answers is made in `turns.py` on purpose, with a new said recording in that stage's plan, never by making `core` or `assist` answer for
+  Review. Pinned side by side (`tests/test_assist_turn.py::test_review_mode_is_turns_take_unchanged_side_by_side`,
+  `::test_review_mode_with_assist_ok_answers_the_said_scripts_words_as_today`) and by `tests/test_review_said.py`.
+- **A session started with no mode is Review-only for life, and pays nothing but the session thread's record write** (2026-11-23, Planner's
+  call 2, Ruling 26): `assist_ok` 0, so no stage-2 row, no walk read, no focus, and no new key on its say, speak or reply answers
+  (`tests/test_aloud_say.py`'s KEYS, unedited; `tests/test_assist_api.py::test_a_review_only_session_says_exactly_todays_keys`). Today's page
+  starts every session so. The one cost is `core._record_review`, 9 statements and one connection more per say (typed 256 → 265 at the
+  route, voice 150 → 159), pinned by `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`, so a growth is
+  seen. The say route learns `mode` / `assist_ok` from `session.open_turn`'s own read (`seen=`): add no read of its own.
+- **No public `walk` function, and no read of `walks`, on Review's path** (2026-11-23, the plan's Global Constraints): a path that a
+  Review-only session, a Review route, a review tool or `tray.apply` takes reaches a public `walk` function only after finding
+  `aloud_sessions.walks_open = 1` or `mode = 'assist'` (`tray._after_apply_sessions`, `session._end` / `end_live`'s sweep, `state.state_of`,
+  `assistant._list_out`); Review reads its walk only through `review_pass`. The parity harness's old world has no `walks` table and its
+  tripwire trips on any public `walk` function (`tests/test_assist_focus.py::test_a_review_only_session_never_touches_the_walks`).
+- **The focus token is `"<walk id>.<cursor_rev>"`, taken when the turn OPENS, never re-read inside the write, and the guard fails closed in
+  Assist mode** (2026-11-23, Ruling 8; `focus.token`, `session.guard(token=, need_heard=)`, `assistant_guard`, `open_claude(focus=)`): a
+  write that re-reads `focus.current()` makes the guard a no-op. `guard(token=None)`, and `assistant_guard` with `claude_focus` NULL, on a
+  session whose `mode` is `assist` raise `Dropped("moved")`, so a caller that forgot the token stages nothing (a fresh Assist session with
+  nothing in focus included). In Assist mode always `open_claude(…, focus=token)`, and `claude_viewed` is set after it (`close_claude`
+  clears both). A token can come back (ABA: a walk whose cursor did not move gives its old token), so every route that moves the focus
+  also counts a press. Tests: `tests/test_assist_focus.py::test_a_fresh_assist_session_with_nothing_in_focus_fails_closed`,
+  `tests/test_assist_turn.py::test_the_token_is_taken_when_the_turn_opens`, `tests/test_assist_api.py::test_a_claude_turn_holds_the_token_the_line_was_said_under`.
+- **A spoken change needs the focus HEARD, and only the page holding the page token, or a typed turn, makes it heard** (2026-11-23, W2;
+  `need_heard`, `focus.heard`, `POST /api/assistant/heard`, `api._holds`, `_said_under`): a voice turn never marks anything heard; the heard
+  route marks only keys the server said to that page under that token (kept in memory, the newest 64 tokens of the live session) and
+  compares the token's SHA-256 with `hmac.compare_digest`; a typed turn marks the focus heard inside its change's own write (a typed view,
+  its first page). A new list is pending until heard, and a place means the working list meanwhile (W8). Tests:
+  `tests/test_assist_focus.py::test_a_spoken_change_waits_until_the_focus_was_heard`,
+  `::test_a_new_list_is_pending_until_heard_and_places_resolve_against_the_list_before`,
+  `tests/test_assist_api.py::test_heard_from_a_page_that_does_not_hold_the_session_is_409`.
+- **A compound always asks** (2026-11-23, Ruling 12, `confirm.needs_ask(…, compound=True)` → `unheard` for EVERY change): "pin the second
+  one" moves the focus there, reads its line and asks, as "drop the second one" does (design §5.5's Change row, decision 6); a close on a
+  focus that came by a name, the model or a choice always asks (`ASKED_HOWS`). A change `needs_ask` does not know raises, never stages
+  (`tests/test_assist_match.py::test_a_compound_always_asks_whatever_the_change`, `tests/test_assist_turn.py::test_a_close_on_a_named_focus_or_a_compound_always_asks`).
+- **In Review mode with `assist_ok`, only session asks, mode asks and views are tried, after Review's table; never a bare "for
+  <project>"** (2026-11-23, Rulings 13, 15; `match.match_in`, `assist.review_row`, `LEFT_OVER`): at a Review item a reference or a change is
+  Review's own answer, and "for <project>" there most plausibly means "file it there", so it goes to the model as before; "<project> tasks"
+  and "go through the <project> ones" are taken. With `assist_ok` False `match_in` IS `match`, on every input
+  (`tests/test_assist_match.py::test_a_review_only_session_takes_nothing_new`, `::test_for_a_project_is_a_pick_in_assist_mode_and_left_to_the_item_in_review`).
+- **A note's text is `Ask.said`, never `rest`** (2026-11-23, Ruling 14, `match._said_after`): `rest` is what the row matched, normalised
+  (a dictated note would lose its capitals, apostrophes and punctuation); `said` is the words after the lead exactly as given, outer
+  whitespace trimmed. A note whose `said` is None is asked again, never written from `rest`; one over `mcp_server.NOTE_MAX` is refused, never cut; a
+  typed colon after the lead ("note: …") is read in Assist mode only (`tests/test_assist_match.py::test_a_note_keeps_the_words_as_said`,
+  `tests/test_assist_turn.py::test_a_note_is_written_as_said_and_never_cut`).
+- **Nothing a MODEL supplied is said in the server's voice** (2026-11-23, Ruling 22 and the security review of Task 9's fix): never a tool
+  argument. A view's search words are said only as the OWNER's own run of words from this turn's utterance (`assistant.owners_span`: the
+  model's `q` must be at most 80 characters, equal to its own normalised form, and found as a run in his words; what is said is his run,
+  never anything derived from `q`), else the bare search sentence; the list walk's stored view (`walks.view_json`) holds only that span or
+  no search words (`assistant._with_q`, inside `assistant_view`'s write; the search itself ran with the model's words), so "read them
+  again" and "more" cannot say a model's string. A choice question's names are read from the database by `assist.choice` /
+  `ask_choice` from refs; a caller's `name` is refused. A new sentence built from a tool's input reads its words from the database, the
+  config or the owner's utterance. Tests: `tests/test_assist_assistant.py::test_every_said_search_word_is_the_owners_or_the_templates`,
+  `::test_a_hostile_q_is_never_stored_with_the_list_so_read_them_again_cannot_say_it`,
+  `tests/test_mcp_assist.py::test_a_view_stores_no_search_word_the_owner_did_not_say`. Open at stage 2A's commit: Ruling 27 (below).
+- **`aloud_turns.said` holds only what was SPOKEN; unsaid sentences live in the session thread's `rejected_json` object** (2026-11-23,
+  Ruling 23; `convo.record(not_said=)`, `chat.rejected_of`): "repeat" says `said` again, so it must never hold a sentence the server did not
+  say (a model's words after a view, past the spoken limit). On a session thread's assistant message `rejected_json` is
+  `{"seq", "not_said": […]}` where a chat turn's is a list of refused proposals: every route turns it into `rejected: []` and `not_said`
+  (`tests/test_assist_api.py::test_rejected_is_always_a_list_and_not_said_has_its_own_key`), and a claim-like sentence of a turn that
+  staged nothing is never kept even there (`tests/test_assist_assistant.py::test_an_unsaid_claim_of_a_turn_that_staged_nothing_is_not_kept`,
+  `::test_repeat_after_a_view_says_only_what_was_said`).
+- **The model's rows have origin `assistant` and never go through `assist._stage`** (2026-11-23, Task 8): `_stage` writes origin `said`
+  and the owner's undo record (`last_act_json`), so a row a stranger's text steered would count as the owner's word (the hourly cap,
+  `known_recipients`, his "undo"). The model decides through `walk.decide` with origin `assistant` and edits through `review_mcp.edit`,
+  whose Assist branch ends with `walk.note_own`. Never build the model's context with `assist.context` either: its source `said` and its
+  `apply_as` make an Apply the owner's (`tests/test_mcp_assist.py::test_the_models_edit_is_the_walks_own_doing`).
+- **The wrapper records from the RESULT, never the arguments, and hands the model nothing when its record fails** (2026-11-23, W4;
+  `mcp_server._aloud_call`, `_record`, `_held`, `ALOUD_RECORDS`): every tool of `ASSISTANT_TOOLS` has a `Record` (an assert at import), so a
+  new tool needs one (its ids finder, whether it carries others' text, kind, label, ref) or it is refused before it runs. A result over
+  `RESULT_CAP` records only the ids the model can read, as task references (`_held`: never bare digits, a date or an amount). A failed
+  record answers `not_recorded`, or `done_unrecorded` after a write that landed, and the answer itself is never handed over
+  (`tests/test_mcp_aloud.py::test_every_aloud_tool_records_what_it_returned`, `::test_a_tool_whose_record_fails_hands_the_model_nothing`,
+  `tests/test_mcp_assist.py::test_the_long_result_filter_reads_task_references_only`).
+- **"Seen" means returned by a tool in this session, an id the model asked for by its number included (Ruling 18), and every ref the model
+  acts on must be seen** (2026-11-23, F2; `focus.seen_of`): `assistant_focus`, `walk_move` `to` and `focus_more` refuse an unseen ref (the
+  open turn's own focus key excepted), and the refs the message hands the model are recorded seen (how `message`) before its line is
+  written. Do not "fix" Ruling 18 by leaving out asked-for ids: a model that may read any task reaches one by title through search anyway;
+  what protects the owner is that the server says the line, nothing changes in that turn, a change needs the line heard, and a close on a
+  model's focus is asked (`tests/test_mcp_assist.py::test_focus_takes_only_refs_the_server_gave`, `::test_a_task_looked_up_by_number_is_seen_by_design`).
+- **`waiting_on` by name, in Assist mode only** (2026-11-23, Ruling 19; `review_mcp.ASSIST_EDIT_FIELDS`, `_who`, `WHO_MAX` 120): never an
+  address or a link (any "@", an email or web address), refused over 120 characters and never cut; a name set empties `counterpart`, as the
+  page's Who box does; a clear on a task that waits on nobody stages nothing. Review mode's `focus_edit` is the old tool key for key
+  (`tests/test_mcp_assist.py::test_waiting_on_is_a_name_never_an_address`, `::test_waiting_on_follows_the_pages_who_box`,
+  `::test_review_mode_edit_answers_as_at_1c72b59`). `known_recipients` reads `waiting_on`, which is why the address rule matters.
+- **`names_task`: a one-word name counts only written capitalised mid-sentence, and never as a common word** (2026-11-23, Rulings 21, 25;
+  `assistant.names_task`, `common_words`, `CALENDAR_WORDS`): in Assist mode a model sentence naming a task of the turn's refs is dropped
+  (Factotum says names). A name of two words or more counts as whole words in order; a one-word name only capitalised and not first, never
+  a weekday or month, a configured project or alias, a person's name the open tasks know, nor in a sentence in capitals only; a script with
+  no spaces, the name's whole run or its first six characters. Without the exemptions 17 of 36 ordinary sentences were silenced; do not
+  remove them, nor widen the no-space rule to any two characters (`tests/test_assist_assistant.py::test_names_task_ruling_21`,
+  `::test_ruling_25_exemptions`). Known and deferred: a stranger's display name that became a counterpart exempts that word.
+- **The message's `mode` has three values: `review`, `review_only`, `assist`** (2026-11-23, Ruling 24; `assistant.message`): the prompt's
+  "never call `assistant_view` or `assistant_focus`" in a Review-only session needs something the model can read. A Review-mode message
+  is the old one plus exactly four keys, `mode`, `list`, `walk`, `card` (`tests/test_assist_assistant.py::test_the_message_in_review_mode_is_todays_plus_four_keys`;
+  `tests/test_review_said.py::test_a_message_may_gain_only_the_stage_2_keys` allows those four only).
+- **Every write route is in `PRESS_ROUTES` or `NOT_PRESS`, and a press route whose helper commits counts its press FIRST** (2026-11-23,
+  Ruling 2, Planner's call 17; `api._press_first`): `tests/test_press_routes.py::test_every_write_route_is_classified` walks `app.routes`, so
+  a new POST, PUT or DELETE route needs its entry (in `NOT_PRESS` with the sentence why). A route whose write is inside a helper that commits
+  itself (`by_hand.add`, `chat.create_from_proposal`, `batches.apply` / `undo`, a Mailbird call) counts its press in a short write of its
+  own under `commit_lock` before calling it: counted after, a turn in flight could write after the tap. With no live session it is one
+  indexed read and never a BEGIN, and it never fails the route
+  (`tests/test_press_routes.py::test_a_helper_that_commits_sees_the_press_already_counted`). Known and left: `/api/add` and
+  `/api/chat/create` count a press on a 400; `/r/{token}` Done / Snooze counts none; the page's own tray resends count (plan 2B marks a replay).
+- **`to_review` clears a standing Assist question, the switch route counts a press, and the routes that move the focus or switch the mode
+  drop the open Claude turn** (2026-11-23, Task 10 item 5a and M9; `focus.to_review`, `/api/assistant/review`, `/api/assistant/focus`,
+  `api._drop_claude`): a Review "yes" must never answer an Assist question, nor apply the tray with Review's cause and mark the day
+  reviewed. Other press routes leave the turn to the next say (its writes are refused already)
+  (`tests/test_assist_api.py::test_a_switch_to_review_clears_a_standing_assist_apply_question`, `::test_a_tap_or_a_switch_drops_the_open_claude_turn`).
+- **A session row leaves the server only through `session.public`** (2026-11-23, Ruling 7; `session.PUBLIC`: id, device, started_at,
+  ended_at, pass_id, mode): an allowlist, so a column added later stays on the server unless named there; never a nonce, a question with
+  its token, the open Claude turn, the page token's hash, the focus or a record. Python callers still get the whole row. Before it the
+  start route sent the whole row (`tests/test_aloud_public.py`).
+- **Stage 2A's migration is ADDITIVE** (2026-11-23, Planner's call 6; `db.MIGRATIONS`, `SCHEMA`): the session's sixteen columns,
+  `walks.own_json`, `chat_messages.about` and two tables, every column nullable or with a default; `user_version` stays 3, no backup, and
+  the build before (bb3ab54) runs beside them, so the deployed code may meet them early (a `python -m factotum mcp` started before the
+  restart adds them) and a rollback is the previous commit and a restart (`tests/test_assist_schema.py`). `aloud_turns` gains no column
+  (Planner's call 7: `tests/test_aloud_session.py::test_the_new_columns_and_the_turns_table_on_a_fresh_database` pins its columns). A later
+  change that only adds goes the same way; one that changes data is a `VERSIONED` step with its backup.
+- **`GOLDEN_TREE`, and the two recordings are never edited** (2026-11-23, Ruling 4, Planner's calls 8 and 9; `tests/review_parity.py`,
+  `tests/review_said.py`). `tests/golden/review_walk.json` was re-recorded ONCE, in the commit that renamed the aloud tools and added the
+  session's columns (597a2c0): `BASE` stays 00c6c5a (the frozen pass's commit) and `GOLDEN_TREE` names the tree of `factotum/` the
+  recording was made on (`git rev-parse HEAD:factotum`); `record_golden` refuses unless `review_parity.at_head` finds `factotum/` equal
+  to HEAD's tree file for file, whatever the index holds. It was made by: the harness edits with `GOLDEN_TREE = "PENDING"`, a work-in-progress
+  commit, `FACTOTUM_RECORD_GOLDEN=1 pytest tests/test_review_walk_parity.py -k answers_as_recorded`, `GOLDEN_TREE` set to the header's
+  tree, the commit amended (only `tests/` changed, so the tree stayed); `tests/test_golden_rerecording.py` pins, with `tests/golden_diff.py`,
+  that it differs from bb3ab54's recording by exactly the two renamed calls and the sixteen columns at their defaults.
+  `tests/golden/review_said.json` (Review's sayings, `SAID_BASE` bb3ab54) is recorded only on that base (`record_said`, `said_at_base`,
+  `FACTOTUM_RECORD_SAID=1`) and a later change edits only `review_said.TOOL`; `review_said._cards` reads only threads of origin `review`
+  and `suggestion`, so the session thread never shows there. A deliberate re-recording of either is a step of the plan of the stage that
+  changes Review's answers, made the same way, never to make a test pass.
+- **`walk.py` still imports no Review module; `review_mcp` imports `kinds`** (2026-11-23): `walk.py` now also imports `views` (for
+  `snapshot`'s `changed`, `views.changed_since`), still none of `review_queue`, `review_pass`, `suggestions`, `recommend`, `lifecycle`.
+  `factotum/kinds.py` registers `review`, `list` and `one` and is imported only by entry points (`api`, `mcp_server`, `review_mcp`,
+  `__main__`, the aloud modules); `import factotum.walk` alone registers nothing, and `walk.after_apply` passes a walk of an unregistered
+  kind over with one `UnknownKind` stderr line (`tests/test_walk_engine.py::test_the_engine_imports_none_of_reviews_modules`,
+  `tests/test_session_walks.py::test_loaded_names_only_this_modules_own_kinds`).
+- **A session walk keeps a record of its own doing, and `changed` leaves out the whole session's** (2026-11-23, Rulings 5 and 6;
+  `walks.own_json`, `Kind.own`, `walk.decide`, `walk.note_own`, `walk.after_apply`): a place that stages on a session walk outside
+  `decide` calls `walk.note_own` inside its write (`assist._stage`, `review_mcp.edit`'s Assist branch, `assist._undo`'s removed rows), and
+  every tray Apply tells the session walks (`tray._after_apply_sessions` → `focus.after_apply`, both kinds named, in a savepoint of its
+  own after Review's), or the owner's own change reads "changed since". `note_own` raises neither `rev` nor `cursor_rev` (a record, never a
+  move of the focus token); `own_json` is never copied into a new walk; drivers are read by name, never by iterating `drivers_json`. The
+  tray keeps no history, so someone else's row that wrote the very value the walk's own would have counts as the walk's
+  (`tests/test_session_walks.py::test_the_sessions_walks_leave_out_one_anothers_own_doing`,
+  `::test_note_own_records_rows_staged_outside_decide_without_a_move`, `::test_writing_the_own_record_alone_never_moves_the_focus_token`,
+  `tests/test_assist_turn.py::test_a_spoken_edit_is_the_walks_own_doing`).
+- **Left as they are on purpose in stage 2A; do not "fix" them in passing** (2026-11-23): "I meant Friday week" goes to the model,
+  because `dates.resolve_spoken`, Review's reader of a spoken Later, does not read "<weekday> week" and teaching it changes Review aloud
+  (Ruling 10); "Mm" is answered as not understood, because adding it to `match.BACKCHANNEL` changes what Review aloud answers (Ruling 11);
+  "seen" includes an id the model asked for by number (Ruling 18, above); the model's `assistant_view` switching a Review-mode session
+  that may leave Review to Assist mode is intended, as the fast path's views do (Ruling 20); Assist mode's `walk_move` takes only `to`
+  (next and back are stage 3's) and `assistant_focus` marks every focus `model` (Planner's calls 20, 21); a strip row's `staged` is the
+  fast path's change only, so a page's Take back keys off the tray (rows of origin `assistant` above the turn's revision), never off it.
+- **Known open points at stage 2A's commit** (2026-11-24; the ledger kept under `.superpowers/kept/assistant/stage2a/`). Ruling 27: a
+  free-text field the model stages with origin `assistant` (a name, or any other field whose text is said) is laid over the stored
+  value by `views.overlay` / `as_applied`, so in Assist mode "read them again", "where were we" and "repeat" say it in the server's voice
+  and unmarked, while the Apply read-back said only "renamed"; the ruling is to say the stored value until it is applied (the screen keeps
+  showing the staged one), fixed in the stage's fix pass: check the ledger for whether that has landed before relying on either
+  behaviour. And three questions that are the OWNER's, about code deployed before this stage and not changed by it: (1) an Apply said
+  aloud is trusted like a tap (`applied_by` `said` is in `mcp_server.HAND_APPLIED`), even when the tray holds a row a connector or skill
+  staged with a stranger's address, so `_spoken_applies` then counts that address as known (the 2026-11-20 convention above reads
+  stricter than the code: it distrusts only an Apply made without a hand); (2) the model's edit of a field replaces, or deletes, a row the
+  owner staged under the same editor key (origin page, said or carry), said as "That replaces what you had staged …" or "Taken back …";
+  (3) the Apply read-back says "renamed" but not the new name. Two faults of Review aloud as deployed, recorded as they are by the said
+  recording: an item whose "tell me more" text is one very long sentence loses "And more on the screen." to the 600-character clip cut,
+  and after the last decision the reply says the connector's ending ("…Apply them now, or leave them for the screen?") while the ending
+  clip says "Say apply…".
+
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.
@@ -1304,7 +1513,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   still creates Notion task rows for every recording until it is stopped, and the cron would import
   them as twins of what sync-file just wrote. Removed at the phase 3 restart.
 - **Restarting mid-run loses that recording** (2026-09-16). Before `systemctl restart factotum`,
-  check for a Claude run in flight and wait for it: `systemctl status factotum --no-pager` (a `claude` child under the service) or `pgrep -af 'claude -p'` (nothing when idle); the journal shows only the Plaud trigger's runs (2026-11-11).
+  check for a Claude run in flight and wait for it: `systemctl status factotum --no-pager` (a `claude` child under the service) or `ps -eo pid,args | grep '[c]laude -p'` (nothing when idle; not `pgrep -af 'claude -p'`, which from a shell Claude Code started matches that shell's own line: 2026-11-23); the journal shows only the Plaud trigger's runs (2026-11-11).
   A `claude -p --input-format stream-json` child with `FACTOTUM_ALOUD=1` is Review aloud's, not a recording's (2026-11-21): a restart loses only that session's
   turn in flight, so it does not need waiting for.
 - **A release with a migration is merged and restarted as one step** (2026-11-23, migration 3): `python -m factotum mcp` runs

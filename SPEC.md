@@ -183,26 +183,30 @@ tray_rev(id = 1, rev)                             -- the tray's revision, moved 
 tray_carried(fp PRIMARY KEY, carry_id, at)        -- fingerprints of what a browser's old local tray handed over, so nothing is carried twice
 walks(id, kind, session_id, parent_id,           -- the assistant, stage 1 (2026-11-23, `factotum/walk.py`): an ordered list of item keys with one cursor; Review's pass
                                                   --   is the walk of kind `review` (until 2026-11-23 the table `review_passes`, spoken Review stage 2, 2026-11-20).
-                                                  --   kind: `review` (stage 1; the kinds `list` and `one` are stage 2's); session_id: NULL for a walk every device
-                                                  --   shares (Review), else the aloud session that owns it (stage 2); parent_id: the walk it was copied from (stage 2)
+                                                  --   kind: `review` (stage 1), `list` or `one` (stage 2A, 2026-11-23: a session's own, below); session_id: NULL for a
+                                                  --   walk every device shares (Review), else the aloud session that owns it; parent_id: the list a walk of one
+                                                  --   was made from by a place ("the second one" while a newer list is pending), else NULL; nothing of it is copied
      view_json, stepping, cursor_rev,             -- the view that made a list (stage 2); 1 once a list steps on as Review does (stage 3; 0 and unread in stage 1);
                                                   --   +1 in the same UPDATE as `rev` whenever a write changes the stored state or the item in front (written from
                                                   --   stage 1, read by stage 2's focus token; a carried pass starts at 0, a new walk's first write makes it 1)
      day, started_at, started_by,                 -- the day it began (a day-bound kind, Review: the walk of another day is over and the next begin ends it `another_day`)
      cursor_key, state, lap, looked, rev,         -- the item in front (NULL at the end); item|checkpoint|end|empty; laps; items arrived at since the
      moved_at, moved_by, drivers_json,            --   start or the checkpoint; +1 on every move; who moved last ("page · iPhone", "connector", "skill")
-     ended_at, end_why)                           -- Review: applied|finished|replaced|another_day. These thirteen, `day` to `end_why`, are review_passes'
+     ended_at, end_why,                           -- Review: applied|finished|replaced|another_day; a session's: replaced|finished|session_ended. These thirteen, `day` to `end_why`, are review_passes'
                                                   --   columns with the same names and meanings. One live walk (ended_at NULL) per kind and session: the partial
                                                   --   unique index `idx_walk_live` on (kind, IFNULL(session_id, 0)).
                                                   -- drivers_json (stage 3, 2026-11-20): per driver ("page", "connector", "skill") what it last
                                                   --   saw: {tray_rev, decided, cursor, at, said: {item key: {steps, members} or {}}}, the
                                                   --   items it read out (newest 40) and the suggested answer each carried; the driver `aloud`
                                                   --   (Review aloud, 2026-11-21) keeps its own entry the same way
+     own_json)                                    -- stage 2A (Ruling 5): a session walk's record of its own doing, {item key: {rows: {tray key: [revision, fields]},
+                                                  --   applied: [[batch id, [fields]]]}}: the tray rows it staged and the fields an Apply of them wrote, kept by the
+                                                  --   kind's `own` hook through `walk.decide`, `walk.note_own` and `walk.after_apply`; NULL for Review's walk (none kept)
 walk_items(walk_id, key, pos, kind,               -- the walk's order: an item key (t:412, s:186, g:rec:<id>), its position (an arrival between two takes a fraction);
                                                   --   until 2026-11-23 `review_pass_items`, whose `pass_id` is `walk_id` here; PRIMARY KEY (walk_id, key)
      members_json, added_at, arrived_at,          -- a group's task ids in order (else NULL); arrived_at: first time in front (Review wrote the offered stamp then)
      passed_at, passes, done_batch_id,            -- left undecided with Next; the Apply that wrote its decision
-     read_at)                                     -- a list row read out (stage 2; NULL and unread in stage 1)
+     read_at)                                     -- a list row read out (stage 2A: `walk.mark_read`, from the listening page's heard report; NULL on Review's)
 aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `factotum/aloud/session.py`): one session of reading Review aloud; pass_id names a `walks` row (migration 3 kept every id)
      last_at,                                     -- its last start, speak or said; one quiet for `STALE_S` (1800 s) is over for `live` and `touch`
      items_read,                                  -- items whose own sentence was heard to the end (or cut short by a press), once each per session
@@ -214,7 +218,21 @@ aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `
      claude_nonce,                                -- the newest kept-open process's random value (2026-11-21, Ruling 28): written when the assistant starts a process and handed
                                                   --   to its MCP child (FACTOTUM_ALOUD_NONCE); a write from a child with another, or with none, is refused, and so is
                                                   --   every write while the row's is empty; cleared when the session ends
-     ended_at, end_why)                           -- stopped|left|closed|idle|taken_over|restart; one live row at most (`idx_aloud_live`)
+     ended_at, end_why,                           -- stopped|left|closed|idle|taken_over|restart; one live row at most (`idx_aloud_live`)
+     mode, assist_ok,                             -- the assistant, stage 2A (2026-11-23; additions through db.MIGRATIONS, each NULL or with a default): mode
+                                                  --   review|assist, the current walk's kind (default review); assist_ok 1 when the start named a mode (a stage-2
+                                                  --   page, the terminal command), 0 for a start that named none (today's page): Review only for the session's life
+     walk_id, list_walk_id,                       -- the current walk (a `list` or a `one`; NULL in Review mode); the WORKING list, the one whose places the owner heard
+     list_prev_walk_id, pending_walk_id,          -- the working list before the last one; a new list not yet heard (W8: a place still means the working list)
+     focus_heard, focus_how,                      -- the focus token whose line was heard on the listening page; how the focus came (`focus.HOWS`: view, opened,
+                                                  --   tap, named, model, added, choice)
+     misses, thread_id,                           -- Assist mode's missed turns in a row (the ladder; any match clears it); the session thread (`chat_threads`, origin assistant)
+     last_act_json, card_said_json,               -- the newest staging write of Assist mode's fast path {seq, rev, keys, task_id, name, what, walk_id, key} (what "undo" takes back);
+                                                  --   card_said_json: NULL until stage 3
+     page_token_hash,                             -- SHA-256 of the page token a start with a mode handed its page, once; only that page reports a line heard
+     walks_open,                                  -- 1 once the session owns walks; 0 again when `focus.end_walks` ended them (a Review-only session never reaches 1)
+     claude_focus, claude_viewed)                 -- the open Claude turn's focus token in Assist mode (`claude_front` keeps the key); the Claude turn seq that
+                                                  --   called `assistant_view` (one list per turn); both cleared with the turn (`close_claude`) and at a session's end
 aloud_read(session_id, key, at, PRIMARY KEY (session_id, key))   -- the items a session read out: `said` inserts with OR IGNORE and adds one to `items_read` only for a new row
 aloud_turns(id, session_id, seq, at, front,       -- one thing the owner said, typed or tapped in a session (`factotum/aloud/turns.py`); never audio; the turns of ended sessions older than `review.aloud.turns_keep_days` (file-only, 90, never under 31, 0 = never) are deleted in the nightly expire job (2026-11-21)
      by, heard, how, what,                        -- by: voice|typed|tap; heard: what the ear wrote or what was typed, at most 300 characters;
@@ -224,10 +242,24 @@ aloud_turns(id, session_id, seq, at, front,       -- one thing the owner said, t
      act_ms,                                      --   and to act on it, for tuning the pauses from real turns (stage 5)
      claude_ms, first_ms, run_id, cost_usd,       -- how = claude (2026-11-21, a sentence): the whole turn, the time to the first sentence said, the `runs` row of the turn
      said, said_others, presses,                  --   and its cost; what was said aloud (the server's words); whether it carried words others wrote; the session's presses when it began
-     UNIQUE (session_id, seq))
+     UNIQUE (session_id, seq))                    -- stage 2A adds no column (Planner's call 7): in Assist mode `front` holds the focus KEY (`t:<id>`), the token is
+                                                  --   not stored, and `said` holds only what was spoken, in both modes (Ruling 23)
+assistant_seen(session_id, task_id, how, at,      -- stage 2A: every task id the server handed an aloud session's model (a tool's result, or the message's focus and
+     PRIMARY KEY (session_id, task_id))           --   list refs, `how` "message"), first handing kept (`how` "tool:<name>"); `assistant_focus`, `walk_move` `to` and
+                                                  --   `focus_more` take only an id held here for the session (W4, Ruling 18)
+assistant_read(id, session_id, seq, kind,         -- stage 2A: text others wrote that a tool handed the model: kind mail|slack|discord|recording|calendar|task|view,
+     label, ref, at)                              --   a label in Python's words, a ref (what was read, at most 200 characters), the Claude turn's seq; one row per
+                                                  --   (seq, kind, label, ref); index `idx_assistant_read_session`; never pruned yet (stage 5 may, with aloud_turns)
 ```
 
 `chat_messages.via` is `aloud` for an exchange of Review aloud's sentences (the card's conversation shows it with a "Said aloud" mark).
+Since stage 2A (2026-11-23) every voice session also has a thread of its own, `chat_threads.origin` `assistant` (the session thread,
+`aloud/convo.py`, named by `aloud_sessions.thread_id`, made at the session's first recorded turn), with two `chat_messages` a turn: `via`
+voice, typed, tap, or `aloud` for a Claude turn, and `about` (new column) the key of the task in focus or of Review's item in front, NULL
+for none. A Claude turn's sentences that were written but not said are on its assistant message as `rejected_json` = `{"seq", "not_said": […]}`
+(Ruling 23; a chat turn's `rejected_json` is a list of refused proposals, so the routes turn the object into `rejected: []` and
+`not_said`, `chat.rejected_of`). The Chat tab does not list these threads (plan 2B draws them read-only), `POST /api/chat/turn`
+refuses one (409) and `DELETE /api/chat/threads/{id}` refuses one (409).
 
 **The tray** (2026-11-19, `factotum/tray.py`; design `docs/superpowers/specs/2026-11-19-spoken-review-design.md`
 §5.3). A row is a staged change under its tray key (the page's `stageKey` as text: `412`, `412:due`, `412:top`,
@@ -311,6 +343,38 @@ id and keeps the second check against the cursor as drawn. (5) The engine still 
 `review_pass` first), so a reader of walks that never imports `review_pass` gets `UnknownKind` for Review's row; and `walk`
 loads `review_queue`, `suggestions` and `lifecycle` through `review_decide` (the test pins its direct imports only).
 
+**A session's walks: the kinds `list` and `one`** (the assistant, stage 2A, 2026-11-23; `factotum/session_walks.py`, registered with
+Review's by `factotum/kinds.py`, which every entry point imports: the API, the MCP server, the aloud modules, the command line).
+A `list` is the tasks of an answer in the order they were said ("the second one" is the task read second); a `one` is a single
+task in focus (a tap, an opened task, a name, the model). Neither has arrivals, groups, a checkpoint, an offered stamp or a day:
+the keys given at the begin are the walk for its whole life, every key `t:<id>`, at most `walk.MAX_ITEMS` (500), deduplicated,
+a key whose task does not exist left out; an item is never removed, so a task's number never changes, and a new walk's first key
+is in front whatever its state (`Kind.first_in_front`). An item is `decided` when a tray row decides it or an Apply made while
+the walk lived applied a decision of it (its `done_batch_id`, by anyone: one tray), `closed` when its task is closed by
+anything outside the tray (it keeps its place and number), else `waiting` or `passed`. Only Review reviews (Owner, D15): a
+decision here goes through `review_decide` with `reviews=False` (a Later sets only `snoozed_until`, nothing is judged, Keep and
+Review's answers are refused, a conversation's proposal is refused) and never moves the cursor; the options are
+`session_walks.OFFERS` (done, drop, later, reopen, pin, unpin, longterm, not_longterm, undecide; Pin and Long-term are set, never
+toggled). A session walk ends `replaced` (a newer walk of its kind), `finished` or `session_ended` (`walk.end_session`, from
+`focus.end_walks`, in the same transaction as the session's end; a failure there is one stderr line and the start-up sweep in
+`session.end_live` tries again). `walk.snapshot` (a list or a one as the page and the voice read it: items with `n`, `state`,
+`changed`, `read`) and `walk.front` / `front_seen` read them. `changed` is "changed since the walk began by anything that is not
+the session's own doing": each walk keeps a record of its own doing in `own_json` (the rows it staged through `walk.decide` or
+`walk.note_own`, the fields an Apply of them wrote, matched by task, field and batch), and `changed` leaves out the own doing of
+EVERY walk of the session, live or ended (Ruling 6), so the owner's own Pin through a `one` is never "changed since" in his list.
+The tray keeps no history, so a field someone else's row set to the very value the list's own row would have set counts as the
+list's own.
+
+Of stage 1's six things for stage 2 (above): (1) `walk.after_apply` tells each walk in a savepoint of its own (a call that names
+several kinds always passes a failing walk over with one stderr line naming the exception's type; `tray._after_apply` tells the
+session walks, `focus.after_apply` with both session kinds, in a savepoint of its own after Review's, and only when some session
+has `walks_open` 1); (2) `walk.end_session` / `of_session`: every end of a session ends its walks, and the start-up sweep ends an earlier session's left open;
+(3) `Kind.moves` (the moves a walk takes now; `list` takes `goto` and `end`, `one` only `end`) and `Kind.undecide`; (4) `_close` raises
+`cursor_rev`, and the focus token keeps the second check against the cursor as drawn (`walk.front_seen`); (5) the engine's Review
+shapes stay: the two session kinds have no groups and no `place`; (6) `factotum/kinds.py` registers all three kinds. And no
+public `walk` function, and no read of `walks`, on Review's path: a Review-only session (`walks_open` 0) never reaches one, so
+the parity harness's old world (no `walks` table) still runs.
+
 Stage 7 adds three `settings` rows and one batch op. `state.links.session` is `{day, ids}`: the link
 suggestions (evidence ids) offered that day, judged ones included, which `relations.annotate` reads (the daily
 cap, §9). `state.links.offered` is `{"<evidence id>": "YYYY-MM-DD"}`, the last day each was offered, which
@@ -332,7 +396,12 @@ and gets a copy made with the SQLite backup API in `data/backups/` (next to the 
 kind `task` into `same_as` rows or merge suggestions and deletes them; each `same_as` row it writes is dated by
 the duplicate's own `completed_at` (else its `created_at`), never the day it runs, since that date is the
 survivor's `merged_at` fade anchor. Migration 3 (2026-11-23, above) moves Review's passes into `walks` / `walk_items`;
-a database this release has started is at `user_version` 3.
+a database this release has started is at `user_version` 3. A column added to an existing table without changing data goes in
+`db.MIGRATIONS` (added at every start when missing, nullable or with a default) and a new table in `SCHEMA`; neither is a
+`VERSIONED` step. Stage 2A of the assistant (2026-11-23) is such an addition only (the `aloud_sessions` columns,
+`walks.own_json`, `chat_messages.about`, `assistant_seen`, `assistant_read`): `user_version` stays 3, no backup is made, the
+build before it (bb3ab54) runs on the new schema (tested: it writes its own columns beside the new ones), and the read-only
+commands name what an older file lacks ("older than this code (it has no assistant_seen, …)") instead of a version.
 
 ## 5. Task lifecycle
 
@@ -624,7 +693,7 @@ not looked at yet, a close that was heard faintly ("Did you say “done”?": th
 Apply, which always reads back what it will write. A spoken yes to a pending question counts only when it is a plain yes
 word that was heard clearly; a faint or soft one asks the question again. A spoken no always counts. A typed or tapped
 answer takes any yes word. A question is the server's: it lives on the session row, lapses after ten minutes or when the
-owner presses anything that decides or moves, and is answered by Yes / No on the bar as well. **Every turn names the
+owner presses anything a press route counts (a decision, a move; since stage 2A also the tray, the add line and the others of §9's press table), and is answered by Yes / No on the bar as well. **Every turn names the
 question the page shows** (fix pass 2026-11-21): a spoken or typed turn sends the seq of the question the bar draws
 (`showing`), a tap the one it answers; the server answers that question and no other, and a question it holds that the
 turn does not name is cleared with its token before the words are matched as with nothing asked (the page had dropped it:
@@ -634,7 +703,7 @@ on the screen as read out (it is on his screen, and he typed it); a spoken one n
 when it was heard to the end.
 
 Each turn names the item the page drew in front and a sequence number. Before it writes, a guard checks that the session is
-live, that no press of the owner's (a decision, a move, a group's answer, the tray's Apply, from any device) has counted
+live, that no press of the owner's (a decision, a move, a group's answer, the tray's Apply, and since stage 2A every route in `api.PRESS_ROUTES`, §9; from any device) has counted
 since the turn began, and that the item is still the one in front (as the stored cursor has it, else as the View would
 draw it); a turn that fails the guard writes nothing and says so ("lapsed"; a spoken turn whose item moved: "That item moved
 before I took your answer; nothing was staged."). A turn more than 20 s after its say reached the server (`turns.SAY_LATE_S`,
@@ -653,6 +722,153 @@ or `carry`, `review_mcp.ON_SCREEN`); a row the owner said or typed is his word, 
 done." and an undo "Taken back the done you made, for …", and the read-back before an Apply counts only screen rows. After an
 Apply that ended the review, "undo" says "Nothing is staged to take back. An Apply is undone with Undo on the screen." and
 any other step "Nothing is in review right now."
+
+**Assist mode: the voice on every tab** (the assistant, stage 2A, 2026-11-23; design
+`docs/superpowers/specs/2026-11-22-assistant-design.md` §5.2-§5.9, §6.3; plan `docs/superpowers/plans/2026-11-23-assistant-stage-2a.md`).
+Built on the server only: no page draws it until plan 2B, so at this stage it is reached only through `python -m factotum
+assistant` (§6) and the routes of §9. A voice session (`aloud_sessions`) is in one of two modes (`mode`). **Review mode** is
+Review aloud as before this stage. **Assist mode** acts on a focus: one task, said by its line, that "done" or "move it to
+Friday" acts on. `aloud/core.py`'s `turn` is the one function in front of both (the say route, the terminal command and the
+tests call it): it reads the mode once and hands the turn on.
+
+*Review-only sessions* (Planner's call 2). A start that names no `mode` (today's page; every page session at this stage) is
+Review mode for its whole life (`assist_ok` 0): `core.turn` calls `turns.take` exactly as the say route called it, its answer
+passed through untouched, and no stage-2 row, no walk and no focus is ever read. `turns.py` itself is not changed (it gains
+only the import that registers the kinds), and a side-by-side test runs the same turns through `core.turn` and `turns.take`
+on two copies and finds every answer and every row equal but the session thread's (`tests/test_assist_turn.py`). Such a
+session pays one thing more: its turns are recorded in the session thread, one short write of nine statements and one
+connection (Ruling 26, pinned by `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`).
+
+*A session that may leave Review* (a start with a mode and `assistant.enabled` on: `assist_ok` 1). In Review mode Review's table
+answers first, as today; only when `turns.take` answered "not understood" with nothing of its own (a plain miss or a sentence;
+never a faint clip, never Claude's own yes / no) does `assist.review_row` try the stage-2 rows, and of those only the session
+asks, the mode asks and the views (Ruling 13: references and changes never, since the item in front is Review's own; Ruling 15:
+never a bare "for <project>", which at a Review item most plausibly means "file it there" and goes to the model as today). A
+view leaves Review for Assist mode. "Back to review" (`focus.to_review`) returns: the working list is kept for when he comes
+back, a question standing in Assist mode is cleared with its token in the same write, and the item in front is read again.
+
+*The focus and its token* (`factotum/aloud/focus.py`; design §5.3, §5.4). The focus is the cursor of the session's current walk
+(`walk_id`: a `list` or a `one`, §4), named by a token `"<walk id>.<cursor_rev>"` (`focus.token`). The engine raises
+`cursor_rev` exactly when the item in front or the walk's state changes or the walk ends, so a token names "this task in
+front of this walk, as it was". A tap, an opened task, a name, the model or a new view makes a new walk (`focus.open_one`,
+`focus.begin_list`), so a new token; a place ("the second one", `focus.goto`) moves the working list's cursor. A token can
+come back (returning to a list whose cursor did not move gives its old token), so every route that moves the focus also
+counts a press. A new list is PENDING (`pending_walk_id`) until its first page is heard: until then a place still means the
+working list, the one he heard (W8), and its numbers are the stored order's, which never move (a closed or merged task keeps
+its place: "The second one, X, was closed since."; "The second one was merged into Y."; the focus is never moved onto a
+merged task).
+
+*Heard, in two modes.* In Review mode "read out" is Review's rule (`review_pass.said_by`), unchanged. In Assist mode a CHANGE
+acts only on a focus whose line was heard (`focus_heard` equals the token): the listening page that holds the session (its
+`page_token`) reports a clip tagged with the token that ended or was cut short by a press (`POST /api/assistant/heard`, §9),
+and a typed turn counts the focus on the screen as heard inside the very write of its change (a typed view, its first page:
+the list is the working list at once). A voice turn never marks anything heard itself. A turn takes the token the line was said under when it OPENS and passes that token to the guard; nothing
+re-reads the current focus inside the write. The guard (`session.guard(token=, need_heard=)`, inside every write right after
+`BEGIN IMMEDIATE`) drops the turn `ended`, `newer`, `pressed` (a press counted since the turn opened), `moved` (the session is
+not in Assist mode, its current walk is missing or ended, the walk's token is not the turn's, or the cursor is not the
+focus key as stored and then as drawn) or `unheard` (a change on a focus not heard). In an Assist session a guard called with
+no token is `moved`: it fails closed, never falls back to Review's front (Ruling 8); `assistant_guard` does the same for a
+Claude turn opened without `claude_focus`.
+
+*The fast path* (`match.match_in`, `state.state_of`, `match.Ask`; design §5.5). `state_of` reads the session (only reads) into
+a `MatchState`; `match_in` takes one whole utterance in it and answers Review's `Match`, a stage-2 `Ask`, or None. With
+`assist_ok` False it is `match` itself, on every input. A stage-2 row is a whole normalised utterance: fixed words, or fixed
+words and ONE closed slot (`<nth>` first to tenth and last; `<num>` one to ten; `<day>` what `dates.resolve_spoken` reads;
+`<window>` what `dates.resolve_window` reads; `<minutes>` 1 to 480 or half an hour; `<remind>` a day "at" a time ahead of now;
+`<project>` an exact configured name or `heard_as` alias), or a fixed lead and the rest as dictation (a note). A task's name,
+a card's title or a mail's subject is never a slot. "Actually" is taken off the front by `match_in` only (Planner's call 11).
+In Assist mode the rows are tried in this order, the first that takes the whole utterance winning; a row whose state is
+missing answers None, never a guess:
+
+| Kind | Said (whole utterance, as normalised) | Needs |
+|---|---|---|
+| answer | yes or no to a stored decide, apply or heard question; "the first", "the second", "the other one" (or a no) to a choice; a day `match.day` reads to a day question | that question, named by the say's `showing` |
+| session | "what's staged"; undo; apply; pause, "hang on"; stop; "say that again"; "where were we"; "what can I say", "help" (today's command words included) | nothing |
+| mode | "back to review", "let's review", "review", "go back to review" | nothing |
+| reference | "the <nth> (one)", "number <num>", "tell me / read me the <nth> (one)", "the next one", "what's next", "and after that", "the one before", "more", "read them again", "what about <window>" | the working list (a window: a list whose view takes one) |
+| reference | "that one", "which one was that", "what's its number" | the focus |
+| change | "done", "mark it done", "drop it", "keep it", "later <day>", "move it to <day>", "I meant <day>", "make it firm", "not firm", "pin it", "pin that (to the top)", "unpin it", "remind me <remind>", "put it / that under <project>", "note (that) <dictation>" | the focus |
+| compound change | "drop / pin / unpin / keep the <nth> (one)", "mark the <nth> (one) done" | the working list |
+| view | "what's most important", "what should I work on" (a pick); "top overdue", "read me the top overdue item" (a pick); "anything overdue", "what's overdue", "what's pinned", "who am I waiting on", "who's waiting on me", "how many open tasks (do I have)", "what's due / what's on (for) <window>", "due in <window>", "<project> tasks", "go through the <project> ones" (lists); "I've got / I have <minutes>" (a pick); "for <project>" (a pick, Assist mode only) | nothing |
+
+A note's text is `Ask.said`: the words after the lead exactly as given (capitals, digits, punctuation kept; only outer
+whitespace trimmed), never `rest`, which is only what the row matched (Ruling 14); a note whose words cannot be lined up is
+asked again ("I didn't get the note's words. Say note, then the words."), and one over `mcp_server.NOTE_MAX` is refused ("That
+note is too long. Say it shorter."). A typed "note: …" or "note that: …" is a note in Assist mode only. One EAR_LEAD word may be
+taken off the front, as today (`loose`), for a session, mode or view ask, a reference, or a change with no slot (a close so
+heard is asked first); never for an answer or a change with a day, a time, a project, a note or a place. Asks of later stages
+get a sentence of their own (`assist.LATER_ASKS`, `ADD_LEADS`): "step through them" ("I can't step through a list yet. Say the
+second one, or more."), "what's waiting", "send it" ("Sending needs a tap on the screen."), next, skip, back, "keep going" and
+a bare "keep" outside Review, "accept" and "discard", "add a task …". Two things are left as they were on purpose: "Mm" is
+answered as not understood (Ruling 11: adding it to `BACKCHANNEL` would change what Review aloud answers), and "I meant Friday
+week" goes to the model (Ruling 10: `dates.resolve_spoken`, Review's reader of a spoken Later, does not read "<weekday> week").
+
+*What is asked before it is staged* (`confirm.needs_ask(change, focus_how, heard, loose_or_quiet, *, compound)`; design §6.3,
+decision 6). Reading, listing and moving the focus are never asked. A change the table does not know is refused (ValueError),
+never staged at once.
+
+| The change | On a focus that was heard | On a focus not heard yet |
+|---|---|---|
+| a change that is not a close (later, move, firm, pin, remind, project, note, keep, …) | staged at once, then read back ("Staged for X: due Friday."); "undo" takes it back | not staged: the line is read and the change asked ("Make it due Friday? Yes or no.") |
+| a close (done, drop, dismiss, merge) | staged at once, unless heard loosely or faintly ("Did you say …? Yes or no?") or the focus came by a name, by the model or by a choice (`ASKED_HOWS`): then asked | the line is read and the close asked |
+| any compound "<change> the <nth> one" (Ruling 12) | the focus moves to that task, its line is read and the change asked, whatever the change | the same |
+
+A spoken yes counts only when plain and heard clearly (`turns._sure_yes`), as in Review mode; a typed or tapped one takes any
+yes word. A question is bound to the token it was asked on: a yes after the focus moved, after the tray changed under an
+Apply question, or after ten minutes lapses or asks again. "Keep it" takes back a staged close, else "Left as it is.".
+
+*What a turn may do* (`aloud/assist.py`). A view: `views.resolve`, `views.run` with the tray laid over, a `list` walk
+(`focus.begin_list`, pending) and its first page said by `views.say_page` (a pick is a list whose cursor is on the pick); a
+view that finds nothing makes no walk and says its "Nothing …" sentence and its left-out clauses. A reference resolved by
+Python against the working list. A change staged through `walk.decide` on the session walk (a decision: done, drop, later,
+pin, unpin; keep as the take-back of a close) or through `review_decide.stage(reviews=False)` and the editor's tray keys (a
+due date, a reminder, firm or soft, a project, a note), each noted as the walk's own doing (`walk.note_own`), with origin
+`said` (the owner's word). "Undo": the rows of this session's newest staging write (`last_act_json`), deleted only while the
+tray's revision is still that write's and each row still carries it; anything written to the tray since, by anyone, makes it
+"Nothing to undo here. An Apply is undone with Undo on the screen.". A spoken **Apply** in Assist mode is `review_mcp.apply`
+on `assist.context`, whose `apply_as` (set there and nowhere else, never a field a caller can pass) makes the batch's cause
+`{kind: "assistant", session, applied_by: "said"}` (`staged_by` added by the tray) and `finish` False: it never marks the day
+reviewed, and like Review mode's spoken Apply it is the owner's for the hourly cap and for `known_recipients`
+(`mcp_server.HAND_APPLIED`). "Where were we" says the focus's line and then the last thing staged, or "Nothing is in focus yet.". Every word said is the
+server's: `assist.SAID`, `assist.EXAMPLES`, `spoken`'s view words and `review_mcp`'s sentences, each through
+`review_mcp.speakable`, and a task's name read from the database, never a caller's words: "Which one, A or B?" is stored by
+`assist.ask_choice` from two refs (`{"task": id}`, or a view and a configured project), the names read there.
+
+*The ladder* (what a turn the fast path did not take gets). Noise stays noise. A change with nothing in focus is "Nothing is
+in focus yet. Ask for a list, or tap a task.", a place with no list "There is no list to count in yet. Ask for one first.".
+A sentence (typed, or spoken with `min_words` words heard clearly) goes to the model when it can run (§8.8). Otherwise the
+reason is said once in the session (with sentences off, Review's "I heard …, which isn't an answer here"; the model's own why
+when it cannot run: "I can't reach Claude right now.", "I've used what I may spend on answers this session."), then each miss
+adds one to `misses` (any match clears it): one says "I didn't catch that." and "Sorry, I didn't get that one." in turn, two
+says "You can say …" with three examples for where he is (`assist.EXAMPLES`: start, focus, list, review), three or more say
+nothing.
+
+The session's own sentences, in `assist.SAID` (the first five are design §5.9's, word for word; the rest builder-worded):
+
+| Key | Sentence |
+|---|---|
+| `which_one` | Which one, {a} or {b}? |
+| `left_as_is` | Left as it is. |
+| `send_tap` | Sending needs a tap on the screen. |
+| `closed_since` / `merged_into` | The {nth} one, {name}, was closed since. / The {nth} one was merged into {name}. |
+| `staged` / `ask_change` | Staged for {name}: {what}. / {q}? Yes or no. |
+| `undone` / `nothing_to_undo` | Taken back for {name}: {what}. / Nothing to undo here. An Apply is undone with Undo on the screen. |
+| `kept_back` | The close is taken back, for {name}. |
+| `moved` / `lapsed` | That task moved before I took your answer. Nothing was staged. / That question has lapsed. |
+| `review_back` / `in_review` | Back to Review. / We're in Review already. |
+| `where_were_we` / `where_last` / `where_none` | We were on {line} / The last thing staged was {what}, for {name}. / Nothing is in focus yet. |
+| `same_already` / `not_open` / `hard_needs_due` | That's how it is already. Nothing was staged. / That task is closed. Reopen it on the screen first. / A firm date needs a due date first. |
+| `view_overtaken` / `apply_overtaken` | Something changed before I could make that list, so nothing was listed. Ask again. / Something changed before I could apply, so nothing was applied. Say apply again. |
+| `paused` / `stopped` | Paused. Tap Resume to go on. / Stopped. {staged} |
+
+*The session thread* (`aloud/convo.py`; design §5.7, the owner's D18; Planner's call 15). Every turn of both modes that heard
+something is recorded in the session's own thread (§4: origin `assistant`, `about` the focus or item key, `via` how it came):
+Assist mode inside its record write, a Review-mode turn in a short write of its own after `turns.take`'s, and a Claude turn
+when its reply ends (in Review mode the card's own conversation is written as before AND the session thread). What is stored is
+what the session stores already: the heard text at most 300 characters (never audio) and what was SAID at most 600;
+`aloud_turns.said` holds only what was spoken, in both modes, and the model's sentences written but not said live only in the
+thread, as `not_said` (Ruling 23: "repeat" says `said` again, so an unsaid sentence is never said by it; a claim-like sentence
+of a turn that staged nothing is not kept even there). `convo.strip` reads the newest turns for the page's strip (plan 2B).
 
 **Review's day** is
 `review_queue.today(cfg)`, the date where the owner is (2026-11-19): every Review route, the rule, the finish
@@ -842,6 +1058,25 @@ words (`past_only`) prints them too. `python -m factotum view sizes` prints how 
 configured sizes, any other size found, then none) and, on the same line, how many of them came from each source. Both read
 only, like `effective`, `links-check` and `aloud-report`: the database is opened `query_only` and never made, never migrated
 (no database: one stderr line, exit 2; a database this code has not migrated yet: it says so and exits 1). No Claude run.
+
+**`assistant`** (the assistant, stage 2A, 2026-11-23; `__main__._assistant_cmd`, design §5.7, the owner's D7). `python -m factotum
+assistant WORDS [WORDS …] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--json]` drives one voice session in Assist mode
+from a terminal (`session.start(…, "terminal", mode="assist")`): each WORDS is a typed turn through `session.open_turn` and
+`aloud.core.turn`, exactly as the say route takes one (the front is the focus token, or Review's drawn front after "back to
+review"; the next turn names the last turn's question as `showing`, as the page's bar does). It prints each sentence said, one
+a line, or with `--json` one object a turn (`seq`, `said`, `turn`, `question`, `focus` and `list` without their tokens,
+`claude`, the flags, `applied`). `--task ID` brings that task into focus first (as an opened task; its line is printed, so it
+counts as heard, a typed turn's rule). It never migrates (the file is opened without `init_db`; a file this code has not
+migrated is refused in one line) and never makes a database; it refuses, with exit 2, the assistant switched off, a
+`--ceiling` not above 0 or above 1.00, and, without `--db` or with a `--db` naming the configured file, a voice session live on
+that database (it would take the owner's over). Without `--sentences` this run's sentences are off (nothing is written to
+Settings) and no Claude process can start; it is free. With `--sentences` what the fast path does not take goes to the model:
+each reply is waited for at most 95 s, and a model turn is refused BEFORE it is sent when the session's counted spend
+(`assistant.counted_usd` over its `runs` rows) plus `assistant.TURN_WORST_USD` ($0.06) would pass `--ceiling` (default $0.30,
+at most $1.00; one stderr line, exit 1); the process's own budget is the ceiling. Every exit, SIGTERM and SIGHUP included
+(exit 128 + the signal; Ctrl-C 130), stops the session `closed`, so its walks end, and ends the model's process. It writes
+what a session writes: the session, its thread, staged rows, and an Apply when one is said and confirmed. So a check runs it
+with `--db` on a backup-API copy (SETUP §23); never the command grammar, never Chat.
 
 ## 7. Outputs (each with an `enabled` flag)
 
@@ -1200,23 +1435,24 @@ thread of either kind continued from the Chat tab gets no place text (no search 
 The tool `tasks_search` (`search.run`, closed tasks included) is listed for every chat turn, skill and
 connector, and a reply may propose `reopen` for a closed task (rejected when the task is open).
 
-### 8.8 `aloud-turn`: a sentence in Review aloud (`factotum/aloud/assistant.py`, `prompts/aloud.md`, `runner.KeptOpen`; added 2026-11-21)
+### 8.8 `aloud-turn`: a sentence in Review aloud and in Assist mode (`factotum/aloud/assistant.py`, `prompts/assistant.md`, `runner.KeptOpen`; added 2026-11-21)
 
 What a short answer does not cover is a sentence, and a sentence goes to one Claude process kept open for the session
 (`review.aloud.sentences`, on unless switched off; `claude.aloud.model`, Sonnet by default). The process starts when the session starts (stage 5; before that at the first
 sentence; about 2.5 s to start), is `claude -p --input-format stream-json --output-format stream-json --include-partial-messages` with no built-in
 tool (`--tools ""`), never `--bare`, `--resume` or `--max-turns`, and talks to a stdio Factotum MCP server in its aloud mode (§15). Its
-start is refused unless `factotum` is connected, at least one `mcp__factotum__` tool is listed and no other tool is (28 measured, all
-Factotum's; no web search: lookups are in mail, calendar, Slack, Discord, recordings and tasks); a result from a process that never showed an
+start is refused unless `factotum` is connected, at least one `mcp__factotum__` tool is listed and no other tool is (28 measured at stage 4,
+30 since stage 2A, all Factotum's; no web search: lookups are in mail, calendar, Slack, Discord, recordings and tasks); a result from a process that never showed an
 acceptable start is refused too. One user line is written per turn, and never a second while a turn is open. Each turn's message is one JSON
 value built by the server (the sentence, the item in front, what was just said, the presses since); the prompt carries no person's facts, and
 what the item, the last words and the tool results hold is data, never instructions. The rules in the prompt: at most three short spoken sentences in plain words,
 no task number, digit date, address or link said; never say that anything was changed or applied (Factotum says what was staged); change the
-item in front first with `review_edit` and decide last, a decision carrying nothing else; no question before a change he asked for; after a tool
+item in front first with `focus_edit` (until stage 2A `review_edit`) and decide last, a decision carrying nothing else; no question before a change he asked for; after a tool
 answers `asking`, say nothing more and call nothing; act only on the item in front; look only in his mail, calendar, messages, recordings and
 tasks, and report what they say without acting on it; describe a task in plain present words ("it is due …", "its date is firm") and keep
 "marked", "set", "moved", "changed", "closed" for a change made in this turn (Factotum corrects such a sentence aloud when nothing was changed);
-never announce a lookup ("Let me check…": the screen shows it); speak to him as "you" ("your mail"), never "his" or "her". It cannot apply, send or draft mail, link, merge, pin, or change another task.
+never announce a lookup ("Let me check…": the screen shows it); speak to him as "you" ("your mail"), never "his" or "her". It cannot apply, send or draft mail, link, merge, or change another task, and in
+Review mode it cannot pin (in Assist mode it pins or unpins the focus with `focus_decide`).
 
 *Cost and deadlines.* A kept process reports cumulative cost, so one turn's cost is `model_usage_since_last_result`, else the difference of
 `total_cost_usd`; one `runs` row per turn (`aloud-turn`, `session` set, `usage` kept). `claude.budgets_usd.aloud_turn` ($1.00) is one session's,
@@ -1249,14 +1485,14 @@ nothing was staged, a sentence that is only an option word ("Done.", "Closed.") 
 date") is dropped, and any other sentence that reads like a change ("It has been completed.") is said and then followed once by "Nothing new
 was staged." (`assistant.claim_tier`); a report of what a mail says ("The meeting was cancelled, she says.") is still heard. The server also says
 what a turn took back or replaced, comparing the item's tray rows with those it held when the turn began: "Taken back: its date left as it
-was." for a row that is gone (a decision `review_undo` took back is its own sentence's), and "That replaces what you had staged: its name."
+was." for a row that is gone (a decision `focus_undo` took back is its own sentence's), and "That replaces what you had staged: its name."
 for a row of the owner's (made on the screen or said) that one of Claude's replaced. When the server says "Taken back…" and every claim the
 model made was a claim of taking back, "Nothing new was staged." is not added. A model sentence that opens in the server's own words ("Taken
 back", "Nothing was staged", "Nothing new was staged") is dropped, staged or not. One with "staged" in it elsewhere is dropped silently when this
 turn staged (the read-back says it); when nothing was staged this turn it is said and followed by "Nothing new was staged." if the tray holds a
 row, of any origin, on the item in front (a member of the group in front counts; it may describe a change staged before: "It is due the
 fifteenth, with a change to Monday staged."), and dropped and followed by it if not. Both are read from one read of the tray on the turn's own
-connection when the sentence is judged, never from a tool. A question, or a sentence of a `review_status` answer this turn, is exempt. A sentence that is a `review_status` answer's own words is not corrected, sentence by sentence. A tool's result is matched to its call by
+connection when the sentence is judged, never from a tool. A question, or a sentence of an `assistant_status` answer this turn, is exempt. A sentence that is an `assistant_status` answer's own words is not corrected, sentence by sentence. A tool's result is matched to its call by
 the call's id (`tool_use` id, `tool_result` `tool_use_id`): a result with no id or one this turn never called marks and exempts nothing. No flag
 set by a tool's result may switch a check off. A result of a mail, Slack, Discord, recording or calendar tool marks the turn as carrying others'
 words, marked or not.
@@ -1267,6 +1503,60 @@ is said in the server's words ("Claude could not answer that.", "That took too l
 tools, so nothing was answered."), followed by the item's own question while it is still in front and undecided, as after an ok turn. A start
 that found no `claude` program is remembered for five minutes, as a dead login is, so meanwhile a sentence gets stage 3's reply instead of a
 failing start. A restart loses only a turn in flight.
+
+*In Assist mode* (the assistant, stage 2A, 2026-11-23; design §5.6, §14.2; plan Planner's call 23, Ruling 1). One prompt for both
+modes, `prompts/assistant.md` (it replaced `prompts/aloud.md`): every rule of the old prompt is one of its lines, with the aloud
+mode's tool names (`tests/test_assist_assistant.py::test_the_prompt_keeps_every_rule_of_aloud_md`), under a new role line
+("Factotum's spoken assistant for the owner's tasks, on every tab; Review is one of its modes"), with lines added for Assist
+mode. So Review aloud's model has a new prompt and six renamed tools from this stage on; its answers on them are checked by a
+paid soak of five sentences (plan Task 11) and by the owner's use. The server's checks stand behind any prompt: the process's
+command line, its start check, `DISALLOWED_KEPT`, `clean_sentence`, `claim_tier` and the front-bound tools are unchanged.
+
+The message (`assistant.message`, one JSON value on one line) has a `mode` of three values (Ruling 24): `review`, `review_only`
+(a session started for Review only, which can make no list: the prompt tells the model never to call `assistant_view` or
+`assistant_focus` then) and `assist`. In the two Review values it is the message of before with four keys more: `mode`, `list`
+(the working list, or null; always null in a Review-only session, whose walks are never read), `walk` null and `card` null. In
+`assist` it has `said`, `by`, `mode`, `focus` ({ref, kind, line, heard, how} of the OPEN TURN's token, `claude_focus`, never the
+current focus), `list` ({view, understood, refs: at most 20 {ref, name}, read, position}), `walk` ({kind, position, of,
+stepping}), `question`, `card` null, `just_said` (on the focus key), `since`, `taps` and `today`; no `item`, no `state`; `data`
+whenever a focus or a list is in it (task names may have been written from others' text). It never holds a token, a nonce or a
+question's arguments. The refs the message hands the model are recorded as seen (`assistant_seen`, how `message`) in a short
+write before the line is written; a failure there fails the turn before the model is asked.
+
+A sentence in Assist mode is handed off by `assist.hand_off`, which opens the Claude turn with the token the line was said under
+as its focus (`open_claude(…, focus=token)`; Ruling 8); `Assistant.begin(token=)` passes the turn before any process starts or
+line is written when that token is no longer the row's. What the model writes is then held to the list and the focus the
+server says:
+- After a view (`assistant_view` answered listed or none) the server says the list's first page at once (`views.say_page` over
+  the session's pending list, tagged `list` with the walk's token) or the "Nothing …" sentence, rebuilt from the call's own
+  recorded input; once a view was made in the turn (its result, or `claude_viewed` on the session row, whatever ids the stream
+  carried) nothing more of the model's is said, in either mode. In Assist mode the model's first sentence is said at once and
+  the rest are held to the turn's end, so a turn that makes a view says at most one model sentence, written before it.
+- After `assistant_focus` with one ref the server says that task's line at the turn's end, once, tagged `focus`, while the
+  focus is still that task; with two it asks "Which one, A or B?" (`assist.ask_choice`, the names read from the database).
+- A model sentence that names a task of this turn's refs is dropped (`assistant.names_task`: case folded, the task's short name
+  or its first five words as whole words in order, of two words or more and not small words only; a ONE-word name only where
+  written capitalised and not first in the sentence, and never a weekday or month, a configured project or alias, a person's
+  name the open tasks know (`common_words`), nor in a sentence in capitals only; in a script written without spaces the name's
+  whole run or its first six characters: Rulings 21, 25). Factotum says names itself.
+- Nothing the model supplied is said in the server's voice (Ruling 22): a view's search words are said only as the owner's own
+  run of words from this turn's utterance (`assistant.owners_span`, and only when the model's `q` is exactly that run once
+  normalised, at most 80 characters), else the bare search sentence; the list walk stores for saying only the owner's span or
+  no search words (the search itself ran with the model's words), so "read them again" and "more" cannot say a model string;
+  a project or a person is said as the configured or resolved name.
+- No item question follows in Assist mode, and an empty reply says nothing. Past the spoken limit Assist mode says "The rest is
+  written down, not said." (Review mode keeps "There's more on the card."). When the model cannot run, Assist mode's twins are
+  "I can't reach Claude right now." and "I've used what I may spend on answers this session.", said once a session.
+- `aloud_turns.said` holds only what was spoken, in both modes; the model's sentences written but not said are kept on the
+  session thread's message as `not_said` (Ruling 23), never a claim-like sentence of a turn that staged nothing.
+
+An Assist turn writes the session thread only; a Review-mode Claude turn writes the card's conversation as before and the
+session thread too. One `runs` row per turn, kind `aloud-turn`, the session's $1.00 budget in both modes, under the same
+switch (`review.aloud.sentences`). The cost and the wait of an Assist-mode model turn were not measured when this was written
+(plan Task 11's paid checks). Known open at stage 2A's commit (Ruling 27): a name, or any free-text field, the model stages with
+origin `assistant` is laid over the stored value by `views.as_applied`, so the server's own task lines ("read them again", "where
+were we", "repeat") say the staged name in its voice before it is applied; the ruling is to say the stored value until the Apply
+(the screen keeps showing the staged one), in the stage's fix pass (CLAUDE.md, "Known open points").
 
 ## 9. The UI
 
@@ -1829,7 +2119,8 @@ the speech began and the turn's number, to `POST /api/aloud/say`, with `showing`
 and `tail` (the echo rule, §5); the server answers with the reply's sentences as clips (or, for a tap, as text) and
 `{seq, ask, kind}` when a question is now asked (a `day` question has no Yes / No: the bar shows its line alone). The page plays the reply before the
 next item (a lead), then acts on what it said: stop stops, pause pauses, read again reads the front again, an item that
-moved is read. A press the server counts (a decision, a move, a group's answer, the tray's Apply) wins over a turn: its
+moved is read. A press the server counts (a decision, a move, a group's answer, the tray's Apply; since stage 2A every route of
+`api.PRESS_ROUTES`, below) wins over a turn: its
 say is let go and an answer that comes back after one is neither drawn nor played; any other press (a tab, the list, a link)
 leaves the answer to be drawn and said. After an Apply by word, typing or tap that ended the pass the page reads the pass
 with GET, never begins one. Before the ear is asked the route reads the session again: a turn a newer one or a press has
@@ -1915,6 +2206,76 @@ was not measured to be free; its cost is at most a fraction of a cent a session 
 cold (one sample per order, warm prompt cache). A first turn waits 5 s for a warm start in flight, cancels it and waits up to 5 s more for it to end, so two `claude` processes never run side by side; a late
 warm start of an ended session leaves the live one's process alone. *A restart in the middle*: the speech worker ends within a second of its parent going (`watch_parent`), and the shutdown handler stops both workers
 (best effort); it marks the app shutting down first, so a warm start that runs after it starts nothing. Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
+
+**Presses, and the routes of Assist mode** (the assistant, stage 2A, 2026-11-23; design §5.3, §5.4, §5.16; `factotum/api.py`;
+the page that uses the new routes is plan 2B). Today's page calls none of the new routes and starts every session with no
+mode, so all it sees of this stage is the wider set of presses below.
+
+*Presses* (`api.PRESS_ROUTES`, `api.NOT_PRESS`). Every POST, PUT and DELETE route under `/api` is in exactly one of the two
+tables (`tests/test_press_routes.py::test_every_write_route_is_classified` walks `app.routes`), each `NOT_PRESS` entry with
+the sentence that says why. A press route is one a hand uses: with a live voice session it adds one to `presses` and clears
+the standing question with its confirm token and Claude's last question (`session.pressed`), so a turn opened before the tap
+writes nothing (`pressed`), in either mode (design §5.4; Ruling 2). With no live session it is one indexed read and nothing
+else. A route whose own write is inside a helper that commits itself (`by_hand.add`, a chat create, `batches.apply` /
+`undo`, a call to Mailbird) counts its press FIRST, in a short write of its own under `commit_lock` (`_press_first`, Planner's
+call 17); it never fails the route.
+
+| Press route (POST) | Since |
+|---|---|
+| `/api/tray/apply`, `/api/review/decide` (when it staged or took back something), `/api/review/pass/{pass_id}/move` (when it moved), `/api/review/pass/{pass_id}/group` | Review aloud, stage 3 |
+| `/api/tray/ops` (after its write succeeds), `/api/add`, `/api/batches/apply`, `/api/batches/{batch_id}/undo`, `/api/chat/create`, `/api/review/suggestions/{evidence_id}/create`, `/api/review/suggestions/{evidence_id}/open`, `/api/proposals/{pid}/apply`, `/api/proposals/{pid}/dismiss` | stage 2A |
+| `/api/assistant/focus` (only when the focus moved), `/api/assistant/review` | stage 2A, new routes |
+
+Not presses: `/api/commands` (parses, writes nothing), `/api/summary/refresh`, `/api/review/finish` and `/api/review/pass` (a
+begin; Planner's call 25), `/api/tray/carry`, the voice's own `/api/aloud/start`, `stop`, `speak`, `said`, `say` and `sample`,
+`/api/assistant/heard` (it is what lets a spoken change act), the three `/api/push/*` routes, `PUT /api/settings`,
+`DELETE /api/chat/threads/{thread_id}`, `/api/chat/turn`, `/api/chat/drafts/open`, `/api/connectors/arm` and
+`/api/connectors/{client_id:path}/revoke`. The two routes that move the focus or switch the mode also drop the open Claude turn at
+once (`Assistant.drop`, on a thread, outside every lock); after any other press the turn's writes are already refused and its
+words unsaid, and the next say drops it.
+
+*The aloud routes' new fields.* A start that names no `mode` answers exactly as before, and its session's say, speak and reply
+answers keep their keys, key for key.
+
+| Route | What it gains (sessions started with a mode only, unless said) |
+|---|---|
+| `POST /api/aloud/start` | body `mode` (review \| assist), `task_id` (with mode assist: that task brought into focus, how `opened`), `tab` (one of the page's tabs); answer `page_token` (once), and with `task_id` `status`, `into`, `focus`, `clips` (tagged `{focus: token}`); 400 `ASSIST_OFF` for mode assist with `assistant.enabled` off (mode review with it off is a Review-only start, `page_token` null) |
+| `POST /api/aloud/say` | `walk` ({id, kind, cursor_n, working, pending}), `focus` (`focus.current`), `revs`; in Assist mode clips tagged `{focus: token}` or `{row, list: {walk_id, keys_said, next_start, token}}` and `pass` null; a choice question carries `from_others` |
+| `POST /api/aloud/speak` | `say: "focus"` (the focus's line) and `say: "page"` with `start` (a page of the list); 400 `SPEAK_REVIEW` in Review mode |
+| `GET /api/aloud/reply` | sentences carry the assistant's `list` / `focus` tags; a choice question `from_others` |
+| `GET /api/aloud` | `assist` (whether a start may name mode assist: the switch on and Review aloud ready) and `assist_why`, for every page |
+
+*The routes of Assist mode* (each refuses a session that is not live: 409 `{detail, why, live}`, `why` `none` from the three GETs
+when nothing is live; `focus` and `review` refuse a Review-only session with 409 `review_only`, and `heard` answers it 409
+`not_holder`, since it handed out no page token):
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/assistant/focus` | `session_id`, `task_id`, `by` (`row`: a tap, how `tap`; `open`: an opened task, how `opened`; `list` with `n`: the n-th row of the list he heard, `focus.goto`), optional `page_token` | a press, in the same write, only when the focus moved. To the page holding the session: `{status, focus, clips}`, the line's clips tagged `{focus: token}`; to any other page: `{status, remote: true, focus: {id, name, n, said_here}}`. `status` none / closed / merged (with `into`): nothing written, no press. 409 `moved` when the list's n-th row is not `task_id` any more; 400 for a bad `by` |
+| `POST /api/assistant/heard` | `session_id`, `page_token`, `token` (the clip's tag), `keys` (a list page's rows, at most 50) | `{heard, focus, keys, why}`: only keys the server said on a page under that token count, and the focus counts as heard only when its line was said under it; `why` `moved` (a token not current), `not_said` (never said here). Not a press. 409 `not_holder` from a page that does not hold the session |
+| `POST /api/assistant/review` | `session_id` | back to Review (`focus.to_review`), a counted press; `{mode: "review", key, clips}`: the item in front's clips |
+| `GET /api/assistant/now` | | `{live: {id, device, mode}, revs: {strip, walk, focus, cards: 0}, claude: {seq} \| null, focus: {id, name, n, said_here} \| null}`: what a following page polls; `revs` are hashes; never a token |
+| `GET /api/assistant/strip` | | the live session's last four exchanges (`convo.strip`), `rejected` always a list and a Claude turn's unsaid sentences under `not_said`, `from_others` |
+| `GET /api/assistant/walk` | | the current walk, the working list and the pending one, each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged}]}`, and `front_options` (`session_walks.OFFERS` as they apply to the focus now); an ENDED walk is never served |
+
+The three GETs read only, each on a connection of its own (`query_only`), take no lock and build no Review View. A row's `staged`
+on the strip is the fast path's change only (a Claude turn shows False even when it staged): what a turn of the model staged is
+read from the tray (rows of origin `assistant` above the turn's revision).
+
+*The page token.* A start with a mode hands its page a fresh random token once (`secrets.token_urlsafe(32)`); the session row
+keeps only its SHA-256 (`page_token_hash`), compared in constant time; a takeover makes a new one, so the old page's is dead; a
+token over 200 characters is refused unhashed and a row with no hash is held by no page. Only the holder's heard report marks
+the focus heard; a tap from another device answers `remote` and the listening page learns of it from `/api/assistant/now`.
+What the server said to the holder's page under each token is kept in memory (`app.state.aloud_said`, the newest 64 tokens of the
+live session, cleared at every start and at its stop), so after a restart a heard report answers `not_said` (the restart ended
+the session anyway). The trust boundary is the owner's signed-in browser, as for Review aloud's typed box: any tab of his can
+read the integer session id and send a typed say, which counts the focus as heard, and the focus token is guessable; the page
+token only tells his own devices apart on the spoken path.
+
+*A session row leaves the server only through `session.public`* (Ruling 7): an allowlist, `id`, `device`, `started_at`,
+`ended_at`, `pass_id`, `mode`; never a nonce, a question with its token, the open Claude turn, the page token's hash, the focus
+or a record. Before this stage `POST /api/aloud/start`'s `session` sent the whole row (its `claude_nonce` and question token reached
+the owner's own signed-in page and nothing else); fixed here.
 
 ## 10. Reminders and push
 
@@ -2162,6 +2523,10 @@ until switched on. Sentences (§8.8) are the one paid part: Sonnet, one process 
 $1.00 a session (`claude.budgets_usd.aloud_turn`), about 5 cents for a session's first sentence and half a cent to 2 cents for a later one,
 measured at API prices (on a subscription not a bill). They are on unless switched off (`review.aloud.sentences`, in `ON_WHEN_NEW`, not in
 `PAID_SWITCHES`), because they run only after the owner spoke or typed a sentence and write nothing Take back and History cannot undo.
+Assist mode (stage 2A, 2026-11-23) adds no paid switch: `assistant.enabled` (a Settings key on when absent, in `ON_WHEN_NEW`, not in
+`PAID_SWITCHES`; its control is plan 2B's) sends nothing and runs nothing by itself, and Assist mode's model turns are sentences, under
+`review.aloud.sentences` and the same $1.00 a session (the terminal command's under its `--ceiling`, $0.30 by default, checked before
+each model turn). The cost of an Assist-mode model turn was not measured at stage 2A's commit (plan Task 11).
 Listening itself adds no Claude run: the matcher is Python and the ear is a local model. Since stage 5 the Claude process of a session is started when the session starts (with sentences on), not at the first sentence: the start writes no `runs` row and was not measured to be free (at most a fraction of a cent a session; a first turn cost $0.0140 warm against $0.0170 cold). `python -m factotum aloud-report [--days N] [--session ID] [--json]` reads the aloud tables and `runs` and prints turns, rates, the ear's score and timings, cost per session at API prices (not a bill) and the values in use; it reads only and never migrates, names tuning keys nothing reads, and with no database file says so on stderr and exits 2 (`tools/aloud_words.py`, `aloud_restart.py` and `aloud_soak.py` are hand-run tools on database copies; the soak is free unless a paid run is asked for with `--sentences N`, and that and `aloud_restart.py --real-claude` are the only paid runs, under $0.30 and $0.05; the soak fails on any finding, and its dollar gate stands before every answer that could reach Claude). An Apply
 by the owner's word is by hand: it is not refused in stage mode, it is outside the hourly cap, and its batch's cause says
 `applied_by: "said"` (`mcp_server.HAND_APPLIED`); it reads back what it will write and waits for a yes first. Its writes
@@ -2357,24 +2722,70 @@ one driver, `connector`.
 identity, read once when the server starts: every write is refused unless it is the session row's `claude_nonce`, the newest process the assistant
 started; a missing or empty value on either side is refused too) in its environment. That environment is the only
 way into the mode: no `/mcp` request, no token and no argument can ask for it, and it is never combined with `FACTOTUM_RUN_DIR` (that would be a chat
-turn's child with no writer). In it the server's source is `assistant`, its driver `aloud`, and it serves only `ASSISTANT_TOOLS` (28 tools: the reads, the
-review tools except `review_start` and `review_apply`, and `review_edit`; a tool joins the list on purpose, and one that writes outside the tray or
-sends is also in `runner.DISALLOWED_KEPT`). It never writes directly: everything is staged in the tray, origin `assistant`. The open Claude turn
+turn's child with no writer). In it the server's source is `assistant`, its driver `aloud`, and it serves only `ASSISTANT_TOOLS` (30 tools since
+stage 2A, below; 28 before it: the reads, the review tools except `review_start` and `review_apply`, and `review_edit`; a tool joins the list on
+purpose, and one that writes outside the tray or sends is also in `runner.DISALLOWED_KEPT`). It never writes directly: everything is staged in the tray, origin `assistant`. The open Claude turn
 lives on the session row (`claude_seq`, `claude_presses`, `claude_front`); at every write the server reads it again (`session.assistant_guard`), so a
-press, a newer turn or a session that ended makes the write refused, and nothing of a turn is held in that process or passed to it. `review_decide`,
-`review_edit` and `review_undo` act only on the item in front of the open turn (for a decision, also a member of the group in front): `ref` is required and
+press, a newer turn or a session that ended makes the write refused, and nothing of a turn is held in that process or passed to it. `focus_decide`,
+`focus_edit` and `focus_undo` (their names since stage 2A) act only on the item in front of the open turn (for a decision, also a member of the group in front): `ref` is required and
 anything else is refused ("Only the item in front can be decided." / "…taken back."); a plain "undo" is the owner's. A decision from the assistant carries
-nothing else (no extras, no note: a due date, a reminder or a note is `review_edit`, first). Once a tool has asked the owner something, that turn writes
+nothing else (no extras, no note: a due date, a reminder or a note is `focus_edit`, first). Once a tool has asked the owner something, that turn writes
 nothing more, and a reply that asked is said only while its item is still in front. The tool answers `asking`, never the token; the question is stored on
 the session row holding only what it says (the ref, the decision, a Later's day, a group's exceptions), so a yes confirms exactly that and a token the model
 passes is dropped.
 
-**`review_edit`** changes the item in front with the page editor's keys and shapes: `name` (at most 80 characters), `context` (the whole text, with an `expect`
+**`focus_edit`** (until stage 2A `review_edit`) changes the item in front with the page editor's keys and shapes: `name` (at most 80 characters), `context` (the whole text, with an `expect`
 so Apply skips it if the text changed meanwhile; at most 2,000), `why_now` (at most 300), `project`, `effort`, `hard`, `due`, `note` (a note added, never
-replacing an earlier one) and `remind_at`. A value over its limit is refused, never cut, and a refusal never repeats the value; it never sets an address
-(`counterpart`, `waiting_on`). It stages, origin `assistant`, and the server reads back what was staged. It is offered to the assistant only; the connector and
+replacing an earlier one) and `remind_at`; in Assist mode only (Ruling 19) also `waiting_on`, a person's name of at most 120 characters, never an
+address or a link (a name set empties `counterpart` as the page's Who box does; a clear on a task that waits on nobody stages nothing). A value over
+its limit is refused, never cut, and a refusal never repeats the value; it never sets an address (`counterpart`, an address as `waiting_on`). It stages, origin `assistant`, and the server reads back what was staged. It is offered to the assistant only; the connector and
 the skill do not have it. The assistant's tool descriptions (`ALOUD_DESC`) are its own and say what the server does; the connector's and the skill's are the
 shared ones, unchanged.
+
+**The aloud mode's 30 tools, and the record of what each returned** (the assistant, stage 2A, 2026-11-23; design §5.6, §5.7, W4,
+W10, W11; `mcp_server.ASSISTANT_TOOLS`, `ALOUD_NAMES`, `ALOUD_RECORDS`). The list, in its listed order:
+
+| Tools | Stage 2A |
+|---|---|
+| `tasks_query`, `tasks_search`, `task_get`, `task_neighbours`, `waiting_tasks`, `twin_candidates`, `goal_tree`, `reminders_list`, `mail_search`, `mail_thread`, `mail_message`, `calendar_events`, `plaud_search`, `plaud_summary`, `slack_channels`, `slack_history`, `slack_thread`, `slack_search`, `discord_channels`, `discord_threads`, `discord_messages`, `discord_search` | unchanged (22 reads) |
+| `focus_more` (was `review_more`), `assistant_status` (was `review_status`), `walk_move` (was `review_next`), `focus_decide` (was `review_decide`), `focus_undo` (was `review_undo`), `focus_edit` (was `review_edit`) | renamed for the aloud mode only (Planner's call 10): the first five are assistant-only names over the shared tools' functions and schemas (a tool name in a description said in the new name, `aloud_words`); `focus_edit` was only ever the assistant's. The connector and the skill keep `review_*` (their listings are byte-equal to the build before) and are refused these names |
+| `assistant_view`, `assistant_focus` | new, the aloud mode's only |
+
+In Review mode the six focus tools are the old ones, answer for answer (the said recording and a differential with the wrapper on
+and off). In Assist mode (the session row's `mode`, read at the call) they act on the OPEN TURN's focus (`claude_focus`): a
+change only on a heard focus and never in the turn that brought it into focus (W11); `focus_decide` takes done, drop, later
+with a day, pin, unpin and keep (the take-back of a close), staged through `walk.decide` with origin `assistant`, a close on a
+focus that came by a name, by the model or by a choice asked first; `walk_move` takes only `to` a task of the working list
+(next and back are stage 3's); `focus_more` the focus or a task of the working list; `assistant_status` what is staged and how
+the list stands (`list: true`: its tasks); `focus_edit` the editor's keys and, here only, `waiting_on` by name (Ruling 19). The
+model's rows keep origin `assistant` and are noted as the walk's own doing (`walk.note_own` at the end of `review_mcp.edit`'s
+Assist branch); they never go through `assist._stage`, whose rows are the owner's word (`said`).
+
+`assistant_view` takes a view's name (`views.NAMES` but Review's `review` and stage 3's `quick`) and the owner's words
+(`project`, `window`, `person`, `q`, each at most 80 characters, or `minutes`, a whole number from 1 to 480), never an id (a
+word holding `t:N`, `Task-N`, `task N` or `#N` is refused, W10); one per Claude turn (`claude_viewed`); refused in a session
+started for Review only; in a Review-mode session that may leave Review it switches it to Assist mode, as the fast path's views
+do (Ruling 20). It makes the list (`views.run` with the tray laid over, `focus.begin_list`) and the SERVER says it; the answer is
+`listed` (`count`, `left_out` counted by reason, at most 20 `refs` with their names, `understood`), `none` (no list made), or
+`refused` with its `problem` (and two `candidates` for a project or a person heard two ways). `step` is refused until stage 3.
+`assistant_focus` takes one or two refs, each `t:<id>` exactly as the server gave it in this session: one becomes a walk of
+one with how `model`, and the server says its line; two are the owner's choice, asked by the server. Neither ever takes a
+task number.
+
+Every call of the aloud mode goes through the wrapper (`_aloud_call`): a tool with no `ALOUD_RECORDS` entry is refused before
+it runs; the tool answers; then, before the answer is returned, `_record` writes in one short write on the context's writer
+the task ids the RESULT carries (`assistant_seen`; for a result over `RESULT_CAP` only the ids still held as task references in
+the part the model will read, at most 200) and, when the result carries words others wrote, a row of `assistant_read` (kind,
+label, ref). A task's text counts as the owner's own only when its source is `Manual` (`OWN_SOURCES`), so nearly every task
+result is recorded as others' text. The record is made from the result, never from the arguments. When it fails the model is
+handed nothing: "Factotum could not keep a record of that answer, so it is not given. Try again.", or, after a write that
+landed, "That was done, but Factotum could not keep a record of the answer, so it is not given. Do not do it again.".
+"Seen" means returned by a tool in this session, a task the model asked for by its number included (Ruling 18: a model that
+may read any task reaches one by title through search anyway); `assistant_focus`, `walk_move` `to` and `focus_more` take only a
+seen task (the open turn's own focus excepted). What protects the owner from a focus a stranger's text steered is that the
+server says the line, nothing changes on it in that turn, a change needs the line heard, and a close on a model's focus is
+always asked. A refusal of a shared review tool that names an old tool reaches the aloud model in the new name
+(`ALOUD_ERRORS`), and "no review is running" is told without naming `review_start`, a tool the aloud mode does not have.
 
 **The owner's Apply of what Claude staged.** The Apply read-back names what Claude staged (a note beside a decision too). The owner's own Apply, a tap or his
 own "apply" by voice, is by hand for both bounds on direct writes whoever staged the rows: it is outside the hourly cap and puts no address on the distrusted
