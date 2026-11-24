@@ -751,10 +751,66 @@ def test_every_git_the_wrapper_runs_goes_through_its_one_helper():
     assert src.count('[cfg["git"], "-C", where, *GIT_SAFE, *args]') == 1
     assert not re.search(r'\[\s*"git"\s*,', src) and not re.search(r"\[\s*'git'\s*,", src)
     assert "run_bounded(git_cmd(" in src and src.count("git_cmd(") == 2   # its definition and its one caller, `git`
+    # every git call that changes state checks the config again first: worktree add and switch go through git_write
+    for line in src.splitlines():
+        if re.search(r'git(_write)?\(cfg, env, root, "(worktree|switch|commit|push|checkout|reset|branch|config", "--(add|unset))', line):
+            assert "git_write(" in line, line
+    assert 'git(cfg, env, root, "status", "--porcelain", "--ignore-submodules=all")' in src
     for key in ("core.fsmonitor=false", "core.hooksPath=/dev/null", "credential.helper=", "protocol.ext.allow=never",
-                "protocol.file.allow=user", "core.askPass=", "submodule.recurse=false"):
+                "protocol.file.allow=user", "core.askPass=", "submodule.recurse=false", "diff.ignoreSubmodules=all",
+                "status.submoduleSummary=false", "fetch.recurseSubmodules=false"):
         assert key in src
     assert '"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"' in src
     assert '"origin"' not in src.split("def ls_remote", 1)[1].split("\ndef ", 1)[0]
     status = src.split("def do_status", 1)[1].split("\ndef ", 1)[0]
     assert "git" not in status.replace("default_moved", "")
+
+
+def test_a_submodules_own_config_is_never_reached(w):
+    """A submodule whose own config names a clean filter and whose file is stat-dirty: a git status that recursed into it
+    would run the filter. The wrapper's git never recurses, and never initialises a submodule in a worktree."""
+    marker = w.tmp / "submarker"
+    sub_origin = w.tmp / "sub-src"
+    sub_origin.mkdir()
+    sh("git", "init", "-q", "-b", "main", cwd=sub_origin)
+    sh("git", "config", "user.name", "T", cwd=sub_origin)
+    sh("git", "config", "user.email", "t@invalid", cwd=sub_origin)
+    (sub_origin / ".gitattributes").write_text("* filter=x\n")
+    (sub_origin / "f.txt").write_text("hello\n")
+    sh("git", "add", ".", cwd=sub_origin)
+    sh("git", "commit", "-q", "-m", "sub", cwd=sub_origin)
+    sh("git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub_origin), "sub", cwd=w.repo)
+    sh("git", "commit", "-q", "-m", "add sub", cwd=w.repo)
+    subgit = w.repo / ".git" / "modules" / "sub"
+    script = w.tmp / "subfilter.sh"
+    script.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    script.chmod(0o755)
+    sh("git", "config", "--file", str(subgit / "config"), "filter.x.clean", str(script))
+    sh("git", "config", "--file", str(subgit / "config"), "core.fsmonitor", str(script))
+    os.utime(w.repo / "sub" / "f.txt", (1, 1))                           # stat-dirty: a recursing status would re-read it
+    assert w.ok("check", "app")["ok"] is True
+    r, _ = w.start(7)
+    assert r.returncode == 0, r.stderr
+    w.ended(7)
+    r, _ = w.start(8, where="branch")
+    assert r.returncode == 0, r.stderr
+    w.ended(8)
+    assert not marker.exists()
+    assert list((w.repo / ".claude" / "worktrees" / "factotum-h7" / "sub").iterdir()) == []   # not initialised
+
+
+def test_a_key_planted_after_the_first_check_refuses_the_write(w):
+    """A git that plants a filter in the repository's config right after the read-only checks (as a session still running
+    elsewhere could): the check git_write makes just before `worktree add` refuses, and nothing starts."""
+    real = shutil.which("git", path="/usr/bin:/bin")
+    racer = w.bin / "racing-git"
+    racer.write_text(f'#!/bin/sh\ncase "$*" in *check-ignore*) {real} -C {w.repo} config filter.y.smudge "touch {w.tmp}/race" ;; esac\n'
+                     f'exec {real} "$@"\n')
+    racer.chmod(0o755)
+    w.config(git=str(racer))
+    assert w.ok("check", "app")["ok"] is True                          # check-ignore is its last git: planted after its check
+    assert w.ok("check", "app")["why"] == "git_config"                 # and seen by the next one
+    sh("git", "config", "--unset", "filter.y.smudge", cwd=w.repo)
+    r, _ = w.start(7)
+    assert refused(r) == "git_config"
+    assert not (w.repo / ".claude" / "worktrees" / "factotum-h7").exists() and w.runs() == [] and not (w.state / "7").exists()

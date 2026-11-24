@@ -39,7 +39,9 @@ file, /usr/bin/git by default), no system or global config, no prompt, and `-c` 
 a program (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.askPass`, `credential.helper`, `ext::`, the
 attributes file, submodule recursion). A repository whose own config names a program the overrides cannot reach (a
 filter or diff driver, a merge driver, an include, `core.worktree`; `CONFIG_DANGER`) is refused ("git_config") before
-any command that could run one, and the remote's head is read outside every repository, by the pinned URL."""
+any command that could run one, and again by `git_write` just before each command that changes state; no command recurses
+into a submodule (`--ignore-submodules=all`, and the overrides), and none initialises one, so a worktree's submodules are
+left empty. The remote's head is read outside every repository, by the pinned URL."""
 from __future__ import annotations
 
 import fcntl
@@ -82,7 +84,8 @@ LOCK_WAIT_S = 20
 GIT_WAIT_S = 30
 GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=ssh -o BatchMode=yes",
             "-c", "core.askPass=", "-c", "credential.helper=", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=user",
-            "-c", "core.attributesFile=/dev/null", "-c", "submodule.recurse=false", "-c", "core.pager=cat")
+            "-c", "core.attributesFile=/dev/null", "-c", "submodule.recurse=false", "-c", "core.pager=cat",
+            "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false", "-c", "fetch.recurseSubmodules=false")
 CONFIG_DANGER = (r"filter\..+\.(clean|smudge|process)|diff\.external|diff\..+\.(textconv|command)|merge\..+\.driver"
                  r"|core\.(worktree|gitproxy)|include\.path|includeif\..+|url\..+\.(insteadof|pushinsteadof)"
                  r"|remote\..+\.(uploadpack|receivepack|vcs|proxy)|uploadpack\..+|protocol\..+")
@@ -327,6 +330,15 @@ def git(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S):
     return run_bounded(git_cmd(cfg, root, *args), env=git_env(cfg, env), timeout=timeout)
 
 
+def git_write(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S):
+    """A git command that changes state: the repository's config is checked again first, in this one place, so a key
+    planted after the folder's first check refuses ("git_config") and nothing runs. `worktree add` and `switch -c`
+    check out no submodule (they are left empty: `submodule.recurse=false`), and no command here recurses into one."""
+    if config_danger(cfg, env, root):
+        refuse("git_config")
+    return git(cfg, env, root, *args, timeout=timeout)
+
+
 def config_danger(cfg, env, root: str) -> bool:
     """Whether the repository's own config (with what it includes) names a program the overrides cannot reach; reading
     config runs nothing. Unreadable counts as dangerous."""
@@ -374,7 +386,7 @@ def ignored(cfg, env, root: str) -> bool:
 
 
 def clean(cfg, env, root: str) -> bool:
-    rc, out = git(cfg, env, root, "status", "--porcelain")
+    rc, out = git(cfg, env, root, "status", "--porcelain", "--ignore-submodules=all")
     return rc == 0 and not out.strip()
 
 
@@ -693,13 +705,13 @@ def do_start(cfg, env, a) -> dict:
             with os.fdopen(pf, "wb") as fh:
                 fh.write(prompt)
             if where == "worktree":
-                rc, _ = git(cfg, env, root, "worktree", "add", "-b", branch, wt, "HEAD")
+                rc, _ = git_write(cfg, env, root, "worktree", "add", "-b", branch, wt, "HEAD")
                 if rc != 0:
                     refuse("worktree")
                 if os.path.realpath(wt) != wt:
                     refuse("path")
             elif where == "branch":
-                rc, _ = git(cfg, env, root, "switch", "-c", branch)
+                rc, _ = git_write(cfg, env, root, "switch", "-c", branch)
                 if rc != 0:
                     refuse("worktree")
             job = {"version": VERSION, "hid": hid, "folder": a["folder"], "where": where, "may": may, "budget": a["budget"],
