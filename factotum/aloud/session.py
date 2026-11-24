@@ -385,7 +385,8 @@ def guard(w: sqlite3.Connection, session_id: int, seq: int, presses: int, front:
 def pressed(conn: sqlite3.Connection) -> None:
     """The owner's hand on a Review control (a decision, a move, a regroup, the tray's Apply; any device): inside the
     route's own write, under the lock it holds and before its commit. With a live session: its `presses` + 1 (a turn in
-    flight is then dropped by `guard`), its question and what Claude's last reply asked (`claude_asked`) cleared and the
+    flight is then dropped by `guard`), its question, what Claude's last reply asked (`claude_asked`) and the card just said
+    (`card_said_json`: "accept" and "discard" act only on a card nothing was tapped after, stage 3) cleared and the
     aloud confirm token deleted. With none: one indexed
     read and nothing written. With no transaction open it does nothing at all (a SAVEPOINT would start one and its
     RELEASE commit it: the hook adds no transaction of its own). Never raises: a failure is undone to the savepoint taken
@@ -406,7 +407,8 @@ def pressed(conn: sqlite3.Connection) -> None:
         print(f"factotum: Review aloud press not counted: {e}", file=sys.stderr)
         return
     try:
-        conn.execute("UPDATE aloud_sessions SET presses = presses + 1, question_json = NULL, claude_asked = NULL WHERE id = ?", (row["id"],))
+        conn.execute("UPDATE aloud_sessions SET presses = presses + 1, question_json = NULL, claude_asked = NULL, card_said_json = NULL "
+                     "WHERE id = ?", (row["id"],))
         conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))
     except Exception as e:                                      # noqa: BLE001
         try:

@@ -1670,7 +1670,8 @@ ASSISTANT_TOOLS = ("tasks_query", "tasks_search", "task_get", "task_neighbours",
                    "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
                    "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
                    "focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit",
-                   "assistant_view", "assistant_focus")     # the list's order too (tools/list follows it): today's 28, then stage 2's two
+                   "assistant_view", "assistant_focus", "add_task")     # the list's order too (tools/list follows it): today's 28, then
+                                                             # stage 2's two, then stage 3's one
 FRONT_BOUND = ("focus_decide", "focus_edit", "focus_undo")     # the tools that act on an item: only on the open turn's front (Ruling 8)
 ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and aloud. Do not call again and do not ask it yourself; say nothing more about it.",
                   "moved_on": "That item is no longer in front, so nothing was staged. Say nothing more about it.",
@@ -1712,6 +1713,14 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "already_focus": "That task is the one in focus already. Nothing moved.",
                   "cant_here": "Factotum could not do that here. Nothing was changed.",
                   "no_review": "No review is running, so there is nothing in front to act on.",
+                  # the assistant, stage 3: add_task's answers and refusals (told to the model, never spoken)
+                  "made": "Factotum added it and tells the owner now. Say nothing more this turn.",
+                  "carded": "Factotum put it on a card for the owner to accept or discard, and tells the owner now. Say nothing more this turn.",
+                  "add_words": "Give the task only as the owner's own words: a name, and a day, a time or a project as he said them, "
+                               "never an address, a link or a long number. Nothing was added.",
+                  "add_review": "In Review the owner adds a task himself by saying add a task, then its name. Nothing was added.",
+                  "add_day": "Factotum could not read that day. Nothing was added.",
+                  "one_add": "One task per turn, and this turn has added one. Nothing more was added.",
                   "review_ended": "This review has ended, so there is nothing in front to act on."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
@@ -1956,7 +1965,7 @@ REF_RE = re.compile(r"t:[1-9][0-9]{0,17}")             # a task's ref exactly as
 _ID_IN_WORDS = re.compile(r"(?i)(?<![a-z0-9])[ts]\s*:\s*[0-9]|\btask\s*[-#:]?\s*[0-9]|#\s*[0-9]")   # t:N, s:N, Task-N, task N, #N
 ASSIST_DECISIONS = {"done": "done", "drop": "drop", "later": "later", "pin": "pin", "unpin": "unpin", "keep": "undecide"}   # the fast
                                                        # path's (`aloud.assist.DECIDE`, and keep as its take-back of a close)
-ASSIST_ONLY = ("assistant_view", "assistant_focus")
+ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task")
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
@@ -2131,7 +2140,27 @@ def assistant_focus(ctx: Context, args: dict) -> dict:
     return {"status": "focused", "ref": refs[0], "say": ASSISTANT_SAID["focused"]}
 
 
-ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC)     # registered with these: their listing is their own
+_ADD_DESC = ("Add a task the owner asked for, with his own words: `name_words` the task as he said it, and only if he said them "
+             "`day_words` (by Friday, tomorrow), `time_words` (at seven) and `project_words`, each as he said it. Never an address, "
+             "a link or a number you read somewhere. Factotum makes the task at once when every word is his, else puts it on a card "
+             "he accepts or discards; it tells him which itself, so never say it was added. One task per turn. Not in Review, where "
+             "he says add a task himself. The answer's `status` is made (`ref` the new task) or card. " + _rv.DATA)
+
+
+@tool("add_task", _ADD_DESC,
+      {"name_words": {"type": "string", "minLength": 1, "maxLength": 200, "description": "the task, in the owner's own words"},
+       "day_words": {"type": "string", "maxLength": 80, "description": "the day as he said it, only if he said one"},
+       "time_words": {"type": "string", "maxLength": 80, "description": "the time as he said it, only if he said one"},
+       "project_words": {"type": "string", "maxLength": 80, "description": "the project as he said it, only if he said one"}},
+      ["name_words"], skill_only=True, assistant_only=True, annotations=WRITES)
+def add_task(ctx: Context, args: dict) -> dict:
+    """Stage 3 (design §5.6, §5.7): the owner's words only; made at once from his heard words, else a card
+    (`aloud.assist.model_add`). Never an evidence row; no tool on any surface accepts, discards or takes back a card."""
+    from .aloud import assist
+    return assist.model_add(ctx, args)
+
+
+ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC, add_task=_ADD_DESC)     # registered with these: their listing is their own
 
 
 def _assist_row(ctx: Context) -> dict | None:
@@ -2512,6 +2541,8 @@ ALOUD_RECORDS: dict[str, Record] = {
                              lambda r: bool(_rows(r, "refs")) or bool(_one(r, "understood")), "view", "a list", by_source=True,
                              ref=lambda a, r: a.get("view") if isinstance(a.get("view"), str) else None),
     "assistant_focus": Record(_refs_in, False, "task", "a task brought into focus"),
+    "add_task": Record(lambda r: _int_ids([int(r["ref"][2:])]) if isinstance(r, dict) and isinstance(r.get("ref"), str)
+                       and REF_RE.fullmatch(r["ref"]) else [], False, "task", "a task added"),
 }
 assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS), "every tool the aloud mode serves has its record"
 
@@ -2534,7 +2565,7 @@ def _landed(name: str, res) -> bool:
     """A write tool's answer that says something was written (a row staged, a question stored, a list made, the focus moved)."""
     if not isinstance(res, dict) or name not in FOCUS_TOOLS + ASSIST_ONLY:
         return False
-    return res.get("status") in ("staged", "asking", "undone", "listed", "focused") or res.get("moved") is True
+    return res.get("status") in ("staged", "asking", "undone", "listed", "focused", "made", "card") or res.get("moved") is True
 
 
 def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:

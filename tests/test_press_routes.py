@@ -159,6 +159,21 @@ def _bodies(client, c, sid):
         c.commit()
         return ("POST", f"/api/assistant/walk/{o['walk_id']}/decide", {"session_id": sid, "key": "t:2", "option": "pin"}, (200,))
 
+    def a_card():                                         # stage 3 (Task 4): a waiting card of the holding place
+        from factotum import cards
+        begin_write(c)
+        cid = cards.make(c, "task", title="Order new toner", body={}, made_by="assistant", cfg=client.app.state.cfg, now=NOW)
+        c.commit()
+        return cid
+
+    def card_undo():
+        from factotum import cards
+        cid = a_card()
+        begin_write(c)
+        cards.discard(c, cid, how="tap", rev=1)          # discarded here, not by the route: that would be a press of its own
+        c.commit()
+        return ("POST", f"/api/cards/{cid}/undo", {"rev": 2}, (200,))
+
     pid = {r[1]: r[0] for r in c.execute("SELECT id, label FROM proposals")}
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
@@ -180,6 +195,9 @@ def _bodies(client, c, sid):
         ("POST", "/api/assistant/review"): lambda: ("POST", "/api/assistant/review", {"session_id": sid}, (200,)),
         ("POST", "/api/assistant/walk/{walk_id}/move"): walk_move,
         ("POST", "/api/assistant/walk/{walk_id}/decide"): walk_decide,
+        ("POST", "/api/cards/{card_id}/accept"): lambda: ("POST", f"/api/cards/{a_card()}/accept", {"rev": 1}, (200,)),
+        ("POST", "/api/cards/{card_id}/discard"): lambda: ("POST", f"/api/cards/{a_card()}/discard", {"rev": 1}, (200,)),
+        ("POST", "/api/cards/{card_id}/undo"): card_undo,
     }
 
 

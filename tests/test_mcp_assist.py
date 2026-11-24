@@ -596,7 +596,10 @@ def test_no_aloud_tool_applies_sends_or_creates(db, cfg, tmp_path, monkeypatch):
             more, e2 = _reach(funcs, imports, extra)
             reached |= more
             edges.update(e2)
-        bad = sorted((m, f) for m, f in reached if (_short(m), f) in FORBIDDEN_CALLS)
+        # stage 3 (Task 4): add_task makes a task at once from the owner's own heard words, through by_hand.add alone (one
+        # batch); every other way to write, apply, send or create stays out of its reach, and out of every other tool's
+        allowed = {("by_hand", "add"), ("batches", "apply")} if name == "add_task" else set()
+        bad = sorted((m, f) for m, f in reached if (_short(m), f) in FORBIDDEN_CALLS - allowed)
         assert bad == [], (name, bad, [edges.get(b) for b in bad])
         for m, f in reached:
             for node in funcs[(m, f)]:
@@ -654,7 +657,7 @@ def test_the_aloud_said_sentences_pass_the_checks():
             assert RM.speakable(s) == s, k
     tools = {t["name"]: t for t in M.dispatch(M.Context(connect(":memory:"), {}, source="assistant"),
                                              {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]}
-    assert set(tools) == set(M.ASSISTANT_TOOLS) and len(tools) == 30
+    assert set(tools) == set(M.ASSISTANT_TOOLS) and len(tools) == 31
     assert tools["assistant_view"]["description"] == M.ALOUD_DESC["assistant_view"]
     assert set(tools["assistant_view"]["inputSchema"]["properties"]["view"]["enum"]) == set(M.ASSIST_VIEWS)
     assert "review" not in M.ASSIST_VIEWS and "quick" in M.ASSIST_VIEWS          # quick since stage 3 (Task 3)

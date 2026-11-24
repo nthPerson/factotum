@@ -295,7 +295,7 @@ def _writes(stmts):
 
 
 def test_now_reads_only_and_carries_no_token(client, monkeypatch):
-    assert client.get("/api/assistant/now").json() == {"live": None, "revs": None, "claude": None, "focus": None}
+    assert client.get("/api/assistant/now").json() == {"live": None, "revs": None, "claude": None, "focus": None, "card": None}   # card: stage 3
     a = _start(client, mode="assist", task_id=6).json()
     sid = a["session"]["id"]
     seen = _traced(client, monkeypatch)
@@ -307,7 +307,7 @@ def test_now_reads_only_and_carries_no_token(client, monkeypatch):
         client.app.state.conn.set_trace_callback(None)
     assert _writes(seen) == [] and _writes(shared) == []
     assert any("query_only" in s for s in seen)
-    assert set(now) == {"live", "revs", "claude", "focus"} and now["live"] == {"id": sid, "device": "Desk", "mode": "assist"}
+    assert set(now) == {"live", "revs", "claude", "focus", "card"} and now["live"] == {"id": sid, "device": "Desk", "mode": "assist"}
     assert set(now["revs"]) == {"strip", "walk", "focus", "cards"} and now["revs"]["cards"] == 0
     text = json.dumps(now)
     assert a["page_token"] not in text and a["focus"]["token"] not in text and "nonce" not in text and "question" not in text
