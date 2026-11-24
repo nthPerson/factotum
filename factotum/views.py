@@ -458,9 +458,10 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
 
 VIEW_CAP = 500
 NAMES = ("most_important", "ready", "overdue", "due", "project", "fits", "waiting", "owed", "top", "slipped", "later",
-         "freed", "added", "all_open", "search", "review")
+         "freed", "added", "all_open", "search", "review", "quick")
 PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
-            "past_only")                     # past_only: a window that only looks forward, asked of a view that looks back
+            "past_only", "no_list")          # past_only: a window that only looks forward, asked of a view that looks back;
+                                             # no_list: `quick` asked with no list to pick from (no `within_ids`)
 FREED_DAYS = 7                       # `freed`: a task whose last waited-on task closed within this many days (0 to 6 back)
 LOOSE = 0.8                          # `search.closeness` a heard word needs with a word of a name, for a loose match
 _SET_ASIDE = ("later", "waits_person", "waits_task")
@@ -484,6 +485,7 @@ VIEWS: dict[str, dict] = {
     "all_open": {"shape": "list", "needs": (), "takes": ("project",)},
     "search": {"shape": "list", "needs": ("q",), "takes": ()},
     "review": {"shape": "review", "needs": (), "takes": ()},
+    "quick": {"shape": "pick", "needs": (), "takes": ()},       # the working list by size (stage 3): needs `within_ids`
 }
 
 
@@ -876,6 +878,15 @@ def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -
         start, end, _ = _window(params) or (today, today, True)
         cands = [t for t in rows if (d := Df.due_day(t.get("created_at"), cfg)) is not None and start <= d <= end]
         return [("main", sorted(cands, key=O["added"]))], left
+    if name == "quick":                        # the rows given (a list Python holds) by size, smallest first, then importance;
+        em = Df.effort_minutes(cfg)            # a size with no minutes after every timed one, the config's order between equals
+        listed = list(em)
+        rank = {s: (em[s] is None, em[s] or 0, listed.index(s)) for s in listed}
+        sized = [t for t in rows if t.get("effort") in rank]
+        unsized = [t for t in rows if t.get("effort") not in rank]          # no size, or one the config does not name
+        if unsized:
+            left["unsized"] = sorted(unsized, key=O["important"])
+        return [("main", sorted(sized, key=lambda t: (rank[t["effort"]], O["important"](t))))], left
     raise ValueError(f"not a task view: {name}")
 
 
@@ -936,11 +947,14 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
     `speech`, Ruling 27: every caller of `run` says what it answers), and every open row re-scored, as `screen_lists`
     does; a staged create is in no view. `left_out["staged"]` holds rows open in the database that the tray closes and
     that the view would have listed or set aside. `within_ids` keeps only those task ids (for a list
-    Python already holds; never from a model). Raises ValueError(problem) for an unknown view or a missing parameter.
+    Python already holds; never from a model; `quick` needs it). Raises ValueError(problem) for an unknown view, a missing
+    parameter or `quick` with no `within_ids` (`no_list`).
     Reads only."""
     from . import definitions as Df, lifecycle, relations
     params = dict(params or {})
     _needs_check(name, params)
+    if name == "quick" and within_ids is None:
+        raise ValueError("no_list")
     if today is None:
         today = Df.today(cfg)
     if entries is None:

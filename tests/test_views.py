@@ -112,9 +112,9 @@ def test_resolve_minutes_windows_and_names(conn, cfg, owners_day):
     assert views.resolve(conn, cfg, "search", {"q": " the  recorder "}).params == {"q": "the recorder"}
     # a view reads only what it needs or takes
     assert views.resolve(conn, cfg, "overdue", {"window": "whenever", "minutes": "lots"}) == views.Resolved("overdue", {}, {}, None, None)
-    assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 16
+    assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 17
     assert set(views.PROBLEMS) == {"unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
-                                   "past_only"}
+                                   "past_only", "no_list"}
 
 
 def test_resolve_people_never_by_address(conn, cfg):
@@ -322,7 +322,7 @@ def test_views_read_the_tray_as_applied(conn, cfg, world):
     for name in views.NAMES:
         if name == "review":
             continue
-        r = run(conn, cfg, name, _params_for(conn, cfg, name))
+        r = run(conn, cfg, name, _params_for(conn, cfg, name), **_within_for(conn, name))
         assert set(ids_of(r["keys"])) <= held, name
     assert run(conn, cfg, "all_open")["total"] == n
     r = run(conn, cfg, "due", week, entries=[])          # given entries are laid over instead of the tray
@@ -402,12 +402,17 @@ def _params_for(conn, cfg, name) -> dict:
             "project": {"project": P(cfg)["plain"]}, "fits": {"minutes": 10}, "search": {"q": "soft"}}.get(name, {})
 
 
+def _within_for(conn, name) -> dict:
+    """`quick` (stage 3) picks from a list Python holds: every task here, as its `within_ids`."""
+    return {"within_ids": [r[0] for r in conn.execute("SELECT id FROM tasks ORDER BY id")]} if name == "quick" else {}
+
+
 def test_views_never_write(conn, cfg, world, tmp_path):
     ro = connect(tmp_path / "t.db")
     ro.execute("PRAGMA query_only = 1")
     before = ro.total_changes
     for name in views.NAMES:
-        r = views.run(ro, cfg, name, _params_for(ro, cfg, name), today=D, keep_rows=True)
+        r = views.run(ro, cfg, name, _params_for(ro, cfg, name), today=D, keep_rows=True, **_within_for(ro, name))
         assert isinstance(r["keys"], list), name
         views.resolve(ro, cfg, name, {"project": "dice lab", "person": "dana", "window": "this week", "minutes": "ten", "q": "x"}, today=D)
     views.still(ro, cfg, [world["staged_done"], world["closed_done"]], since="2026-11-01T00:00:00+00:00")
@@ -606,7 +611,7 @@ def test_run_refuses_a_view_it_cannot_answer(conn, cfg):
 
 def test_an_empty_database_answers_every_view_with_nothing(conn, cfg):
     for name in views.NAMES:
-        r = run(conn, cfg, name, _params_for(conn, cfg, name))
+        r = run(conn, cfg, name, _params_for(conn, cfg, name), **_within_for(conn, name))
         assert (r["keys"], r["total"], r["cut"], r["left_out"], r["reasons"]) == ([], 0, 0, {}, {}), name
         assert all(p["keys"] == [] for p in r["parts"]), name
 

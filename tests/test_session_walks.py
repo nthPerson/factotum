@@ -215,7 +215,7 @@ def test_the_two_kinds_are_registered_as_the_brief_says():
         assert walk.KINDS[name] is K and K.name == name
         assert (K.shared, K.day_bound, K.arrivals, K.groups, K.place, K.on_open, K.on_arrive) == (False, False, False, None, None, None, None)
         assert K.ends == ("replaced", "finished", "session_ended") and K.drivers == ("aloud", "page")
-        assert K.cap({}) is None and K.steps is False and K.undecide == "undecide" and K.first_in_front is True
+        assert K.cap({}) == (review_pass._cap({}) if K is S.LIST else None) and K.steps is False   # a list's checkpoint: Review's (stage 3) and K.undecide == "undecide" and K.first_in_front is True
         assert K.moves_on({}, "t:1", "done") is False and K.ends_after_apply(None) is False
         assert set(walk.WORDS_NEEDED) <= set(K.words) and K.words is S.WORDS
     assert S.LIST.moves({}) == ("goto", "end") and S.ONE.moves({}) == ("end",)
@@ -1155,3 +1155,27 @@ def test_note_own_leaves_reviews_walk_and_an_ended_walk_alone(conn, cfg):
     assert walk.note_own(conn, wid, "t:1", ["1:edit-hard"]) is False and walk.note_own(conn, 9999, "t:1", []) is False
     conn.commit()
     assert walk.row(conn, wid)["own_json"] is None
+
+
+# --- stepping (the assistant, stage 3, Task 1) ---------------------------------------------------------------------
+
+def test_a_list_steps_once_asked_and_a_one_never(conn, cfg):
+    """A list takes next, back, first and continue only while it steps, decides onward then, and has Review's "Items per
+    sitting" as its checkpoint; a one never steps. Its snapshot says whether it steps."""
+    assert S.LIST.moves({"stepping": 0}) == ("goto", "end") and S.LIST.moves({}) == ("goto", "end")
+    assert S.LIST.moves({"stepping": 1}) == ("goto", "end", "next", "back", "first", "continue")
+    assert S.LIST.steps_when({"stepping": 1}) is True and S.LIST.steps_when({"stepping": 0}) is False and S.ONE.steps_when is None
+    assert S.LIST.cap(cfg) == review_pass._cap(cfg) and S.ONE.cap(cfg) is None and S.LIST.steps is False
+    tasks(conn)
+    lw = begin(conn, cfg, "list", ["t:1", "t:2", "t:3"])
+    assert walk.snapshot(conn, cfg, TODAY, lw)["stepping"] is False
+    walk.step(conn, cfg, TODAY, lw, by=BY)
+    conn.commit()
+    assert walk.snapshot(conn, cfg, TODAY, lw)["stepping"] is True
+    assert walk.move(conn, cfg, TODAY, lw, "next", from_key="t:1", by=BY) == {"moved": True}
+    conn.commit()
+    assert decide(conn, cfg, lw, "t:2", "done")["advanced"] is True and walk.front(conn, lw) == "t:3"
+    ow = begin(conn, cfg, "one", ["t:3"], sid=8)
+    with pytest.raises(ValueError):
+        walk.step(conn, cfg, TODAY, ow, by=BY)
+    assert walk.row(conn, ow)["stepping"] == 0

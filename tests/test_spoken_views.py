@@ -497,7 +497,8 @@ def test_every_view_word_passes_the_spoken_checks(conn, cfg, world):  # noqa: F8
             continue
         r = views.resolve(conn, cfg, name, words.get(name, {}), today=D)
         assert r.problem is None, (name, r.problem)
-        result = views.run(conn, cfg, name, r.params, today=D, keep_rows=True)
+        within = {"within_ids": [x[0] for x in conn.execute("SELECT id FROM tasks ORDER BY id")]} if name == "quick" else {}   # stage 3: a list it picks from
+        result = views.run(conn, cfg, name, r.params, today=D, keep_rows=True, **within)
         for shape in ("pick", "list"):
             for start in (0, 1, 4):
                 out = spoken.view_words(result, result["rows"], D, result["names"], start=start, shape=shape, tz=ZoneInfo("America/Los_Angeles"))

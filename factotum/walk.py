@@ -94,6 +94,9 @@ class Kind:
     ends_after_apply: Callable[["Plan"], bool] = lambda P: False
     steps: bool = False                       # a decision that settles an undecided item in front moves on, as Next does
                                               #   (Review); False: only what moves_on says (a list before stepping, a one)
+    steps_when: Callable[[dict], bool] | None = None   # a kind that can step (stage 3: a session's list): True while its
+                                              #   row steps (its `walks` row), and then a decision moves on as with
+                                              #   `steps`; None (Review, a one): never read, and `step` refuses the walk
     moves: Callable[[dict], tuple[str, ...]] = lambda row: MOVES   # the moves the walk takes now (row: its `walks` row); a move
                                               #   not among them is refused in the kind's `no_move` words before any write
     undecide: str | None = None               # the option that puts its item back in front (Review: "undecide"); None: no
@@ -715,11 +718,41 @@ def move(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, to: str
     return out
 
 
+def step(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, *, by: str | None, kind: str | None = None) -> dict:
+    """The walk starts stepping, as Review's pass does (the assistant, stage 3: "step through them"): `stepping` 1, `looked`
+    0, `lap` 0, and the walk's first undecided item comes in front, from the top whatever was in front (decided and closed
+    items are passed over); with none undecided the walk is at its end. One compare-and-set write, so `cursor_rev` rises
+    exactly when the item in front or the state changed. A walk that steps already starts again from the top. Answers
+    {stepping: True, state: "item" | "end", cursor_key, left (undecided), total (every item)}.
+
+    ValueError, before anything is written or a transaction begun, for a kind without `steps_when` (Review's, a `one`): a
+    caller's bug. `kind`: a walk of another kind is NoWalk. Raises NoWalk, Ended, Stale (in the kind's words, after
+    nothing but its own reads and the walk's arrivals: the caller rolls back). No commit."""
+    k0 = kind_of(row(conn, walk_id, kind=kind))                  # read first, outside the write: a refusal begins nothing
+    if k0.steps_when is None:
+        raise ValueError(f"a {k0.name} walk does not step")
+    begin_write(conn)
+    r, k = _live_row(conn, walk_id, today, kind)
+    _, P = read(conn, cfg, today, r)
+    w = _Write(conn, cfg, today, r, P, by, k)
+    w.persist()
+    w.set(stepping=1, looked=0, lap=0)
+    und = P.undecided()
+    if und:
+        w.arrive(und[0], forward=True)
+    else:
+        w.set(state="end", cursor_key=None)
+    if not w.save():
+        raise Stale(_w(k, "moved_meanwhile"))
+    return {"stepping": True, "state": w.get("state"), "cursor_key": w.get("cursor_key"), "left": len(und), "total": len(P.order)}
+
+
 def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: str, option, *, args: dict | None = None,
            note: str | None = None, from_chat: dict | None = None, origin: str, device: str | None = None, by: str | None,
            kind: str | None = None) -> dict:
     """One option on one item, staged by the kind (`stage`), then the cursor: on an undecided item in front, a stage that
-    settles it moves on by the rule of Next (nothing marked passed; the checkpoint as Next) when the kind `steps`; on one
+    settles it moves on by the rule of Next (nothing marked passed; the checkpoint as Next) when the kind `steps` (or,
+    asked only then, its `steps_when` holds for the walk's row: a session's list while it steps); on one
     settled before the call only what `moves_on` calls a decision moves on (a group's member never: its group is the
     item); the kind's `undecide` option (Review: `undecide`; none for a kind without one) puts the item in front; anything
     else moves nothing. A kind with no `stage` is Refused in its `no_decisions` words. Answers the stage's {keys, removed,
@@ -747,7 +780,8 @@ def decide(conn: sqlite3.Connection, cfg: dict, today: date, walk_id: int, key: 
     if from_chat is None and k.undecide is not None and option == k.undecide and back_to in P2.pos and P2.states[back_to] != "gone":   # from a conversation
         # the option staged is the stored proposal's, never `undecide`, whatever the request names (pinned by a test)
         w.arrive(back_to, forward=False)
-    elif front and P2.states.get(item) in SETTLED and ((k.steps and P.states.get(item) in UNDECIDED) or
+    elif front and P2.states.get(item) in SETTLED and (((k.steps or (k.steps_when is not None and k.steps_when(r)))
+                                                         and P.states.get(item) in UNDECIDED) or
                                                         (group is None and k.moves_on(P.entries.get(key), key, judged))):
         target, _ = after(P2, item)
         if target is None:

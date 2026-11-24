@@ -3,9 +3,11 @@ they were said ("what's due this week": "the second one" is the task read second
 (a tapped task, an opened one, one named). Both are kinds of the walk engine (`factotum/walk.py`), registered here at
 import (every entry point imports `factotum/kinds.py`, which imports this module).
 
-Neither kind has arrivals, groups, a checkpoint, an offered stamp or a day: the keys given at the begin are the walk, in
-that order, for its whole life, and a new walk's first key is in front whatever its state (`first_in_front`). Their
-states read the one tray like Review: a task decided in the tray is decided in every walk that holds it (design §5.2).
+Neither kind has arrivals, groups, an offered stamp or a day: the keys given at the begin are the walk, in that order,
+for its whole life, and a new walk's first key is in front whatever its state (`first_in_front`). A list can step (stage
+3, `walk.step`): then it moves as Review's pass does, with Review's "Items per sitting" as its checkpoint; a one never
+steps. Their states read the one tray like Review: a task decided in the tray is decided in every walk that holds it
+(design §5.2).
 An item is `decided` when a tray row decides it, or when an Apply made while this walk lived applied a decision of it
 (its `done_batch_id`, written by `walk.after_apply`, names a batch not undone), whoever staged that decision (the list,
 Review, Today's Done on another device: one tray), so a task set for Later in a list stays decided after the Apply and
@@ -29,7 +31,7 @@ import json
 import sqlite3
 from datetime import date
 
-from . import batches, review_decide, tray, walk
+from . import batches, review_decide, review_pass, tray, walk
 from .db import get_task
 
 KINDS = ("list", "one")
@@ -179,16 +181,26 @@ def stage(conn: sqlite3.Connection, cfg: dict, today: date, P: walk.Plan, key: s
                                reviews=False), option
 
 
-def _kind(name: str, moves) -> walk.Kind:
+def _kind(name: str, moves, **more) -> walk.Kind:
     return walk.Kind(name=name, shared=False, day_bound=False, arrivals=False, ends=ENDS, drivers=DRIVERS, words=WORDS,
                      source=lambda conn, cfg, today, row: source(conn, cfg, today, row),
                      state=lambda key, stored, entry, deciding, keys, evs: state(key, stored, entry, deciding, keys, evs),
                      stage=lambda *a, **k: stage(*a, **k),
                      moves=moves, undecide="undecide", first_in_front=True,
-                     own=lambda conn, entry: writes(conn, entry))
+                     own=lambda conn, entry: writes(conn, entry), **more)
 
 
-# A list moves only by place ("the second one") and ends; stepping (stage 3) adds next, back, first and continue.
-LIST = walk.register(_kind("list", lambda row: ("goto", "end")))
-# A walk of one never moves: a new focus is a new walk; it ends.
+STEP_MOVES = ("next", "back", "first", "continue")
+
+
+def _stepping(row: dict) -> bool:
+    return bool((row or {}).get("stepping"))
+
+
+# A list moves only by place ("the second one") and ends until it is asked to step (`walk.step`, stage 3: "step through
+# them"); then it takes next, back, first and continue too, a decision on the item in front moves on (`steps_when`), and
+# Review's "Items per sitting" is its checkpoint (`cap`, reached only on a forward move, so only while it steps).
+LIST = walk.register(_kind("list", lambda row: ("goto", "end") + (STEP_MOVES if _stepping(row) else ()),
+                           steps_when=lambda row: _stepping(row), cap=lambda cfg: review_pass._cap(cfg)))
+# A walk of one never moves: a new focus is a new walk; it ends. It never steps.
 ONE = walk.register(_kind("one", lambda row: ("end",)))

@@ -147,6 +147,8 @@ TEMPLATES = {
     "v_none_top": "Nothing is pinned.", "v_none_slipped": "No soft dates have passed.", "v_none_later": "Nothing is set for later.",
     "v_none_freed": "Nothing was freed in the last seven days.", "v_none_freed_in": "Nothing was freed {window}.", "v_none_added": "Nothing was added {window}.", "v_none_all_open": "No open tasks.",
     "v_none_search": "I searched for {words}. Nothing open matches.", "v_none_search_bare": "Nothing open matches your search.",
+    "v_none_quick": "None of these has a size yet.", "v_h_quick": "{n} with a size, the quickest first.",
+    "v_no_list_quick": "There is no list to pick from yet. Ask for one first.",
     # left out
     "v_l_later": "{n} more set for later.", "v_l_person": "{n} more wait on someone.", "v_l_person_1": "One more waits on {person}.",
     "v_l_task": "{n} more wait on another task.", "v_l_task_1": "One more waits on another task.",
@@ -1015,7 +1017,7 @@ def wants(view_entry: dict) -> set[int]:
 MAX_LIST_SAY = 60
 LIST_NAMES = 3
 DAYS_VIEWS = ("due", "slipped", "added", "freed")          # a list of these says each name with its day
-EXTRA = {"fits": "size", "waiting": "waits", "owed": "owed", "later": "later"}      # the fact a view's task line adds
+EXTRA = {"fits": "size", "quick": "size", "waiting": "waits", "owed": "owed", "later": "later"}      # the fact a view's task line adds
 _ASIDE = ("later", "waits_person", "waits_task")
 _MARKS = ("names", "people", "words")
 
@@ -1295,11 +1297,13 @@ def left_out_words(result: dict, rows: dict, today: date, *, nothing: bool = Fal
     return " ".join(aside + other)
 
 
-PROBLEM_WORDS = {("added", "past_only"): "v_past_only_added", ("freed", "past_only"): "v_past_only_freed"}
+PROBLEM_WORDS = {("added", "past_only"): "v_past_only_added", ("freed", "past_only"): "v_past_only_freed",
+                 ("quick", "no_list"): "v_no_list_quick"}
 
 
 def problem_words(view: str, problem: str) -> str:
-    """What a view can do, when the words asked of it are a problem it can say (`views.resolve`'s `past_only`); "" else."""
+    """What a view can do, when the words asked of it are a problem it can say (`views.resolve`'s `past_only`; `quick`'s
+    `no_list`, which the caller finds: no working list); "" else."""
     k = PROBLEM_WORDS.get((view, problem))
     return T[k] if k else ""
 
