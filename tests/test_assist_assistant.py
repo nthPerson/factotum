@@ -1190,3 +1190,59 @@ def test_a_one_word_person_name_in_a_turn_is_not_a_name(aw_of, adb):
     listed(w)
     r, out = w.say()
     assert texts(r) == ["Ask Dana about the slides."]
+
+
+# --- stage 2B, Task 3: the prompt's two lines ----------------------------------------------------------------------------
+
+NO_TEXT_AFTER_VIEW = 'After `assistant_view` answers, end your turn without writing any text: not even "Nothing to add."'
+PIN_REFUSAL = "You cannot send or draft mail, link or merge tasks, change another task, pin, or search the web: say so in one sentence. You can look in the owner's mail, calendar, messages, recordings and tasks."
+PIN_SCOPE = "In assist mode the line above does not hold for pin."
+PIN_ASSIST = "In assist mode you can pin or unpin the focus with `focus_decide`."
+
+
+def _prompt_at(rev):
+    try:
+        old = subprocess.run(["git", "show", f"{rev}:prompts/assistant.md"], cwd=ROOT, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("no git here")
+    if old.returncode != 0 or not old.stdout.strip():
+        pytest.skip(f"{rev} is not in this checkout")
+    return old.stdout.splitlines()
+
+
+def _new_lines_only_say_what_they_may(lines, cfg):
+    for ln in lines:
+        assert not re.search(r"\d", ln) and "@" not in ln and "{{" not in ln and not spoken.FORBIDDEN.search(ln), ln
+        for tool in re.findall(r"`([a-z_]+)`", ln):
+            assert tool in M.ASSISTANT_TOOLS, tool                        # no tool the aloud mode lacks
+        for server in ("Taken back", "Nothing new was staged", "Nothing was staged", "That replaces what you had staged"):
+            assert server not in ln, ln
+        for name in [p["name"] for p in C.get(cfg, "taxonomy.projects") or []] + list(ANAMES.values()):
+            assert name not in ln, name
+
+
+def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
+    """2A's paid check: after every view the model wrote "Nothing to add.", which was never spoken; the prompt now says to
+    write nothing. The line sits right after the rule that sends ranked and listed questions to `assistant_view`, and the
+    prompt differs from 3a8b7c2's by this line and the pin scope only (no other line changed)."""
+    lines = A.PROMPT.read_text(encoding="utf-8").splitlines()
+    i = lines.index(NEW_RULES[0])
+    assert lines[i + 1] == NO_TEXT_AFTER_VIEW
+    old = _prompt_at("3a8b7c2")
+    assert [ln for ln in lines if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE)] == old
+    assert len(lines) == len(old) + 2
+    _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg)
+    assert NO_TEXT_AFTER_VIEW in A.head(cfg).splitlines()
+
+
+def test_the_pin_refusal_holds_for_review_only(cfg):
+    """The refusal of pin (Review aloud's line, pinned word for word by tests/test_aloud_assistant.py's REQUIRED and by the
+    old prompt's every line) is kept verbatim; the line after it scopes it to Review, and the Assist line follows, so the
+    pair cannot be read as a contradiction. tests/test_stage4_agent.py reads the whole head for forbidden words."""
+    lines = A.PROMPT.read_text(encoding="utf-8").splitlines()
+    i = lines.index(PIN_REFUSAL)
+    assert lines[i + 1: i + 3] == [PIN_SCOPE, PIN_ASSIST]
+    _new_lines_only_say_what_they_may([PIN_SCOPE], cfg)
+    head = A.head(cfg).splitlines()
+    j = head.index(PIN_REFUSAL)
+    assert head[j + 1: j + 3] == [PIN_SCOPE, PIN_ASSIST]
