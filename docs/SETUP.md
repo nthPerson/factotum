@@ -1066,8 +1066,11 @@ copy).**
   "restarted": at minute 6 one hear took over 15 s ("Could not hear that: the listening model took longer than 15 s"), the worker
   was ended and the next turn started a fresh one, which heard everything after it (the product's designed recovery). Cause: load
   on this machine, not this release: the whole-stage review ran four Chromium sessions with four reading-voice workers at once
-  from about 13:20 to 13:30, and the timeout fell at 13:21; `factotum/speech/` is unchanged since `8fb301c`. Not re-run (one soak
-  a stage).
+  from about 13:20 to 13:30, and the timeout fell at 13:21; `factotum/speech/` is unchanged since `8fb301c`. Because a FAIL is
+  never called a pass on reasoning alone, the lead ran the whole soak again (the same command on a fresh copy, 13:52 to 14:12,
+  after that review had ended): 50 of 50 checks passed: 66 turns said, 61 acted on, every sentence sent with an item in front,
+  the ear worker the same process throughout (1497 → 1498 MB), the voice worker the same (+6.9 %), Chromium's listeners outside
+  `#panel` 97 → 90, on nodes no longer in the page 32 → 32, the heap +5.4 %.
 - *A restart in the middle* (`tools/aloud_restart.py --copy-of <copy>` on AFTER, stand-in Claude, free): every check passed in
   both rounds (SIGTERM: the server ended in 10.3 s; SIGKILL): nothing of the first server alive 10 s after it, the bar said
   "Review aloud stopped. Tap to start again." within 6 s (1.7 s and 0.1 s), the tray and the pass rows as recorded, the session's
@@ -1093,9 +1096,18 @@ copy).**
   `assist_ok` 1) 46.1 / 45.2 → 39.8 / 44.9, within the bound (BEFORE × 1.25 + 5 ms = 62.6 / 61.5); 20 `GET /api/chat/threads` 3.6 /
   2.6 → 2.1 / 2.7. (The 2A rehearsal's 68 to 87 ms typed turns were "keep" turns that stage; these are "repeat" turns.)
 
-**The paid check** (the lead's, plan Task 11 Step 7; ceiling $0.30): TO BE FILLED IN BY THE LEAD (the prompt's two lines: no text
-after a view that answered listed or none, one sentence after a refused one; "pin this one" through `focus_decide` in Assist mode and
-refused in Review mode; per turn the path, the tool calls, the cost from `runs`, `claude_ms`, `first_ms`; the total).
+**The paid check** (the lead's, plan Task 11 Step 7; ceiling $0.30; 2026-11-24, on a backup-API copy, the code at `324ef60`):
+`python -m factotum assistant --db <copy> --sentences --ceiling 0.30 --json` with six typed turns, four of which reached the model:
+$0.1027 at API prices in all (`runs`: 0.0762 for the session's first turn, six model turns inside it; then 0.0099, 0.0100 and
+0.0066; sonnet). What it showed: (1) a list asked in free words ("which of my tasks matter most right now") goes through
+`assistant_view`, the server says the list, and the model writes nothing after it (stage 2A's "Nothing to add." is gone);
+(2) a view the server refuses (a project that does not exist) is answered aloud in two sentences ("I couldn't find a project
+called …" and a question for its name): the prompt's line for a refused view wins over "nothing after", so there is no silence;
+(3) "pin this one please" in Assist mode is acted on, not refused (one tool call recorded on the focus); the task was already
+first on the Top list, so nothing was staged and what was heard was "Nothing new was staged." (the wording for a pin that is
+already there is on stage 3's list); (4) after "back to review", "can you pin this for me" is refused in Review ("I can't pin
+anything in Review …"). Also seen: a list the MODEL made stays pending in the terminal command, where no page reports it heard,
+so "the second one" answered "There is no list to count in yet": the command's limit, not the page's.
 
 **After the fix pass:** the whole-stage review (one reviewer, 2026-11-24) found NO hold and gave DEPLOY GO; the fix pass is one
 commit, `6130086`: the header's Talk keeps its invisible tap edge out of the phone's tab row (`.talkslot .talk::after` inset
