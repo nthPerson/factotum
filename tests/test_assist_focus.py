@@ -959,3 +959,58 @@ def test_an_applys_cost_does_not_grow_with_the_walks_of_ended_sessions(conn, cfg
     tray.apply(conn, cfg, D, keys=["2:top"], cause={"applied_by": "page"})
     conn.set_trace_callback(None)
     assert len(n) == base                                                                   # four ended ones with nothing staged: free
+
+
+# --- fix round 2: three tests the re-review's mutants asked for ----------------------------------------------------------
+
+def test_a_fresh_assist_session_with_nothing_in_focus_fails_closed(conn, cfg, world_review):
+    """F01: in Assist mode with no walk begun yet (`walk_id` NULL) a guard with no token is `moved` all the same."""
+    sid = assist(conn)
+    assert row(conn, sid)["mode"] == "assist" and row(conn, sid)["walk_id"] is None
+    conn.execute("UPDATE aloud_sessions SET claude_nonce = 'n1' WHERE id = ?", (sid,))
+    front = S.front_of(conn)
+    seq, presses = turn(conn, sid, front)
+    assert dropped(conn, sid, seq, presses, front) == "moved" and dropped(conn, sid, seq, presses, None) == "moved"
+    inw(conn, S.open_claude, sid, seq, presses, front)
+    assert _ag(conn, sid, front_bound=True, need_heard=False) == "moved"
+    assert _ag(conn, sid, front_bound=False, need_heard=False) == "moved"
+
+
+def _second_close_fails(monkeypatch):
+    real, calls = walk._close, []
+
+    def close(conn, walk_id, why):
+        calls.append(walk_id)
+        if len(calls) == 2:
+            raise RuntimeError("Task number 5 is a secret")
+        return real(conn, walk_id, why)
+    monkeypatch.setattr(walk, "_close", close)
+    return calls
+
+
+def test_a_walks_end_that_fails_halfway_keeps_none_of_it(conn, cfg, monkeypatch):
+    """F04: the end of the first walk is rolled back with the second's failure: both stay live, walks_open 1."""
+    tasks(conn)
+    sid, wids = _walking(conn, cfg)
+    assert [walk.row(conn, w)["ended_at"] for w in wids] == [None, None]
+    calls = _second_close_fails(monkeypatch)
+    assert S.stop(conn, sid, "stopped") is True
+    conn.commit()
+    assert len(calls) == 2 and row(conn, sid)["ended_at"] and row(conn, sid)["walks_open"] == 1
+    assert [walk.row(conn, w)["ended_at"] for w in wids] == [None, None]
+
+
+def test_a_failed_walks_end_releases_its_savepoint(conn, cfg, monkeypatch):
+    """F02: after the rollback the savepoint is released (a second RELEASE has nothing to release), and the caller's
+    transaction goes on: a further write in it commits."""
+    tasks(conn)
+    sid, wids = _walking(conn, cfg)
+    _second_close_fails(monkeypatch)
+    begin_write(conn)
+    assert S.stop(conn, sid, "stopped") is True
+    with pytest.raises(sqlite3.OperationalError, match="no such savepoint"):
+        conn.execute("RELEASE aloud_end_walks")
+    assert conn.in_transaction
+    conn.execute("UPDATE tasks SET name = 'Written after' WHERE id = 1")
+    conn.commit()
+    assert get_task(conn, 1)["name"] == "Written after" and row(conn, sid)["ended_at"] and row(conn, sid)["walks_open"] == 1
