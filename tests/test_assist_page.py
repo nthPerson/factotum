@@ -93,7 +93,7 @@ def _run(body):
     prelude = DEFER + LISTEN + DRAWS + CLAUDE + ROUTES + REVIEW_START
     script = (STUBS + TIMERS + ASSIST_STUBS + _controller() + "\n(async () => {\nconst out = {};\n" + prelude + body
               + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
-    got = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=60)
     assert got.returncode == 0, got.stderr[-3000:]
     return json.loads(got.stdout.strip().splitlines()[-1])
 
