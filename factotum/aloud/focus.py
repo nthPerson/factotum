@@ -402,7 +402,7 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id, *, cfg: dict, today
 # `mcp_server`'s wrapper writes these after every tool an aloud session's Claude process calls and before the model sees
 # the result, in one short write of its own; `assistant_focus` takes only an id this table holds for the session.
 
-READ_KINDS = ("mail", "slack", "discord", "recording", "calendar", "task", "view")   # assistant_read.kind
+READ_KINDS = ("mail", "slack", "discord", "recording", "calendar", "task", "view", "source", "finding")   # assistant_read.kind (source, finding: stage 4)
 SEEN_CAP = 200                       # the most task ids one tool result records (the first ones, in the result's order)
 HOW_CAP = 60                         # assistant_seen.how: "tool:<name>"
 LABEL_CAP = 120

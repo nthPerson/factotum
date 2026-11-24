@@ -128,6 +128,7 @@ PRESS_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/cards/{card_id}/discard"),                    # stage 3: a card discarded by a tap (counted in its own write)
     ("POST", "/api/cards/{card_id}/undo"),                       # stage 3: a card's decision taken back by a tap (counted first)
     ("POST", "/api/lookups/{lookup_id}/confirm"),                # stage 4: his yes to a question he edited on the card (inside its write)
+    ("POST", "/api/cards/{card_id}/note"),                       # stage 4: a finding added to a task as a note by a tap (counted first)
 )
 NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/commands"): "It parses a typed line into changes and writes nothing; what it parsed is staged by /api/tray/ops, which counts.",
@@ -383,6 +384,13 @@ class CardRevBody(BaseModel):
 class CardHeardBody(BaseModel):
     session_id: int = ALOUD_SID
     page_token: str                      # the start's token: only the page that holds the session reports a card heard
+    cut: bool = False                    # stage 4: a finding's clips cut short by a counted press (only said, not heard)
+
+
+class CardNoteBody(BaseModel):
+    rev: int                             # the finding card's revision the page drew (409 stale)
+    target: str                          # asked (the lookup's task) or task (`task_id`: the focus or the opened task)
+    task_id: int | None = None
 
 
 class LookupEditBody(BaseModel):
@@ -2382,11 +2390,21 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         finally:
             c.close()
 
+    def _card_clips(clips: list[dict], card_id: int) -> list[dict]:
+        """THE one place a finding said at a gap tags its clips: every clip `{card: id}` and no other tag, the shape stage 3's
+        card tag gives a card said in a turn (the page reports `POST /api/cards/{card}/heard` when the last tagged clip ended,
+        or a counted press cut it). Stage 3's server fix (`_note_card`) reconciles here: note the card as said to the holding
+        page in this helper."""
+        return [{"id": x["id"], "part": x["part"], "text": x["text"], "card": int(card_id)} for x in clips]
+
     @app.get("/api/cards/next")
     def cards_next(session_id: str | None = None):
-        """What "what's waiting" would say now for the live session (Planner's call 21: stage 4's, for findings at gaps): {card:
-        {id, title} | null, say, clips, from_others}. Reads only: it marks nothing (the card just said is set only by a turn that
-        says it). 400 for a bad session id; 409 for a session that is not live."""
+        """The finding to say at the live session's next gap (Planner's call 11; stage 4): the oldest waiting finding of THAT
+        session not yet said (`cards.next_finding`; a task card is never one: the turn that makes it says it), {card: {id,
+        title, task: {id, name} | null} | null, say, clips (each tagged {card: id}), from_others}: `say` is `outside.say_card`'s
+        sentences (the lookup's task named, each claim inside “…” after its host, the hint once a session), the title and the
+        claims others' words. Reads only: it marks nothing (the page's heard report does). 400 for a bad session id; 409 for a
+        session that is not live."""
         sid = int(session_id) if session_id is not None and _DIGITS.fullmatch(session_id) and 1 <= int(session_id) < 2 ** 63 else None
         if sid is None:
             return JSONResponse({"detail": "A read names its session_id."}, status_code=400)
@@ -2397,12 +2415,59 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 aloud_session._live_one(c, sid)
             except aloud_session.NotLive as nl:
                 return _not_live(nl)
-            first, say = _cards_said(cards.waiting(c, kinds=("task",), limit=200))
+            first = cards.next_finding(c, sid)
+            if first is None:
+                return {"card": None, "say": "", "clips": [], "from_others": []}
+            say = outside.say_card(c, ecfg, first, hint=not cards.said_finding(c, sid))
+            t = c.execute("SELECT id, name FROM tasks WHERE id = ?", (first["task_id"],)).fetchone() if type(first.get("task_id")) is int else None
         finally:
             c.close()
         pairs = aloud_clips.reply_parts(say)
-        return {"card": {"id": first["id"], "title": first["title"]} if first else None, "say": " ".join(say),
-                "clips": _clip_list(pairs, _voice_name(ecfg)) if pairs else [], "from_others": ["title"] if first else []}
+        clips = _card_clips(_clip_list(pairs, _voice_name(ecfg)), first["id"]) if pairs else []
+        return {"card": {"id": first["id"], "title": first["title"], "task": {"id": t[0], "name": t[1]} if t is not None else None},
+                "say": " ".join(say), "clips": clips, "from_others": ["title", "say"]}
+
+    @app.post("/api/cards/{card_id}/note")
+    def card_note(card_id: int, body: CardNoteBody):
+        """A finding added to a task as a note by a tap (Planner's call 15): `target` asked (the lookup's task) or task
+        (`task_id`, the focus or the opened task the page names); `outside.stage_note` with origin `page`, no question (his tap
+        is his word): `add_note` under `<task>:note-f<card>` in the tray, applied by his Apply. A press, counted first.
+        {status: staged | refused, key, task: {id, name} | null, say, reason?}; 409 {why: stale | not_finding}; 404 {why:
+        gone}; 400 for a target that is not one."""
+        if body.target not in ("asked", "task") or (body.target == "task" and type(body.task_id) is not int):
+            return JSONResponse({"detail": "A note's target is asked, or task with a task_id."}, status_code=400)
+        _press_first()
+        ecfg = eff_cfg()
+        today = definitions.today(ecfg)
+        with commit_lock:
+            try:
+                begin_write(conn)
+                card = cards.get(conn, card_id)
+                if card is None:
+                    conn.rollback()
+                    return JSONResponse({"detail": cards.WORDS["gone"], "why": "gone"}, status_code=404)
+                if card["kind"] != "finding":
+                    conn.rollback()
+                    return JSONResponse({"detail": "Only a finding is added as a note.", "why": "not_finding"}, status_code=409)
+                if card["rev"] != body.rev:
+                    conn.rollback()
+                    return JSONResponse({"detail": cards.WORDS["stale"], "why": "stale"}, status_code=409)
+                lv = aloud_session.live(conn)
+                res = outside.stage_note(conn, ecfg, today, session_id=lv["id"] if lv else 0, card_id=card_id, target=body.target,
+                                         origin="page", task_id=body.task_id)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        c = _read_conn()
+        try:
+            t = c.execute("SELECT id, name FROM tasks WHERE id = ?", (res["task_id"],)).fetchone() if res.get("task_id") is not None else None
+        finally:
+            c.close()
+        out = {"status": res["status"], "key": res["key"], "task": {"id": t[0], "name": t[1]} if t is not None else None, "say": res["say"]}
+        if res["status"] == "refused":
+            out["reason"] = res["reason"]
+        return out
 
     @app.post("/api/cards/{card_id}/accept")
     def card_accept(card_id: int, body: CardBody):
@@ -2581,7 +2646,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 row = _row_of(conn, sid)
                 if not _holds(row, body.page_token):
                     raise _Refuse(NOT_HOLDER, "not_holder")
-                did = _card_just(row) == card_id and cards.mark_heard(conn, card_id)
+                card = cards.get(conn, card_id)
+                if card is not None and card["kind"] == "finding":     # stage 4: said at a gap; cut: said, not heard (call 12)
+                    did = cards.heard(conn, card_id, session_id=sid, cut=body.cut)
+                else:
+                    did = _card_just(row) == card_id and cards.mark_heard(conn, card_id)
                 conn.commit()
             except aloud_session.NotLive as nl:
                 conn.rollback()
@@ -2907,7 +2976,27 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             "sinks": {k: {"enabled": C.value(ecfg, f"sinks.{k}.enabled")} for k in ("notion_notes", "notion_tasks_mirror")},
             # "missing" / "signed_out" when a ripple or filing run found today that Claude cannot run on this machine
             "claude_unavailable": claude_runner.unavailable_today(conn, date.today()),
+            # stage 4: his own sources as the file declares them (Settings → Sources; `sources` above is the inputs' switches)
+            "assistant_sources": _assistant_sources(ecfg),
         }
+
+    def _assistant_sources(ecfg: dict) -> list[dict]:
+        """Each source the file declares, as Settings → Sources draws it (stage 4): {id, label, kind, trust, auth, host,
+        read_tools, found: [the read tools `source-check` found and offers], refused: [names it refused as writing], checked_at,
+        problem: the sentence why it cannot be on | null}. Never the url's path, never `token_env`'s value (whether it is set
+        is the problem `no_token`). Reads the stored listing only."""
+        from . import sources
+        out = []
+        for sid, d in sorted(sources.declared(ecfg).items()):
+            st = sources._state(conn, sid) or {}
+            stored = [t.get("name") for t in st.get("tools") or [] if isinstance(t, dict) and isinstance(t.get("name"), str)]
+            refused = [x for x in st.get("refused") or [] if isinstance(x, str)] if isinstance(st.get("refused"), list) else []
+            problem = d["problem"] or ("no_token" if d["auth"] == "bearer" and not d["token_set"] else None)
+            out.append({"id": sid, "label": d["label"], "kind": d["kind"], "trust": d["trust"], "auth": d["auth"], "host": d["host"],
+                        "read_tools": list(d["read_tools"]), "found": [n for n in stored if n in d["read_tools"] and n not in refused],
+                        "refused": refused, "checked_at": st.get("checked_at") if isinstance(st.get("checked_at"), str) else None,
+                        "problem": sources.WORDS[problem] if problem else None})
+        return out
 
     def push_state() -> dict:
         public, error = None, None
@@ -2972,6 +3061,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     @app.put("/api/settings")
     def put_settings(body: SettingsBody):
         bad = [p for p in (C.setting_problem(k, v) for k, v in body.values.items() if k in C.SETTINGS_KEYS) if p]   # all checked before any is written
+        if "assistant.allowed" in body.values and not bad:
+            from . import sources                            # stage 4: a mapping its own validator checks (design §5.13)
+            why = sources.allowed_problem(eff_cfg(), body.values["assistant.allowed"])
+            if why:
+                bad.append(why)
         if bad:
             raise HTTPException(400, "; ".join(bad))
         for k, v in body.values.items():
@@ -3002,6 +3096,24 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         by = {r["status"]: r["n"] for r in rows(conn, "SELECT status, COUNT(*) n FROM tasks GROUP BY status")}
         cost = rows(conn, "SELECT COALESCE(SUM(cost_usd),0) c FROM runs WHERE started_at >= date('now','-7 days')")[0]["c"]
         return {"by_status": by, "cost_7d_usd": cost}
+
+    @app.get("/api/egress")
+    def egress_rows(days: str | None = "7"):
+        """What left the machine (Log → What left; stage 4, design §6.4): the `egress` rows of the last `days` (1 to 365,
+        default 7), newest first, at most egress.ROWS_MAX: {rows: [{id, at, kind, dest, what, confirmed_by, ref, ok}],
+        from_others: ["what"]} (a question or a call's arguments may hold others' words: drawn as text). Never a session's
+        content beyond what was sent, never a token. Reads only, on a connection of its own; 400 for days out of range."""
+        from . import egress
+        n = int(days) if isinstance(days, str) and _DIGITS.fullmatch(days) and len(days) <= 3 else None
+        if n is None or not 1 <= n <= 365:
+            return JSONResponse({"detail": "days is a whole number from 1 to 365."}, status_code=400)
+        c = _read_conn()
+        try:
+            rs = egress.rows(c, days=n)
+        finally:
+            c.close()
+        keep = ("id", "at", "kind", "dest", "what", "confirmed_by", "ref", "ok")
+        return {"rows": [{k: r.get(k) for k in keep} for r in rs], "from_others": ["what"]}
 
     @app.get("/api/usage")
     def usage_summary(days: int = 7):

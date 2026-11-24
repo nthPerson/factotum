@@ -97,7 +97,12 @@ def strip(conn: sqlite3.Connection, session_id: int, n: int = 4) -> list[dict]:
     ids = sorted({i for i in (_task_of(r["front"]) for r in got) if i is not None})
     names = {r["id"]: r["name"] for r in rows(conn, f"SELECT id, name FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
     quiet: dict[int, list] = {}
+    reading: dict[int, str] = {}
     if any(r["how"] == "claude" for r in got):
+        seqs = [r["seq"] for r in got if r["how"] == "claude"]
+        for sq, label in conn.execute(f"SELECT seq, label FROM assistant_read WHERE session_id = ? AND kind = 'source' AND seq IN "
+                                      f"({','.join('?' * len(seqs))}) ORDER BY id", (session_id, *seqs)):
+            reading.setdefault(sq, label)               # stage 4: a turn that read one of his sources (the page draws "Reading {label}…")
         for (mk,) in conn.execute("SELECT m.rejected_json FROM chat_messages m JOIN aloud_sessions s ON s.thread_id = m.thread_id "
                                   "WHERE s.id = ? AND m.role = 'assistant' AND m.via = 'aloud' AND m.rejected_json IS NOT NULL "
                                   "ORDER BY m.id DESC LIMIT 200", (session_id,)):
@@ -116,4 +121,6 @@ def strip(conn: sqlite3.Connection, session_id: int, n: int = 4) -> list[dict]:
                     "chips": [{"id": t, "name": names.get(t)}] if t is not None and t in names else [],
                     "staged": r["how"] in ("matched", "answered") and r["what"] in confirm.CHANGES,
                     "others": bool(r["said_others"])})
+        if r["seq"] in reading:
+            out[-1]["reading"] = reading[r["seq"]]          # only on a turn that read a source: its label, as data
     return out

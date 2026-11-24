@@ -138,7 +138,16 @@ TURN_WORST_USD = 0.08         # `python -m factotum assistant --sentences`: what
 EST_IN_PER_MTOK, EST_CACHE_READ_PER_MTOK, EST_CACHE_WRITE_PER_MTOK, EST_OUT_PER_MTOK = 3.0, 0.30, 3.75, 15.0
 OTHERS_TOOLS = frozenset(("mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary", "slack_channels",
                           "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages",
-                          "discord_search"))       # B3: what these answer is other people's words, marked or not
+                          "discord_search", "finding_note"))       # B3: what these answer is other people's words, marked or not;
+                                                   # finding_note (stage 4) is about a web page's words; every `src_*` tool too (`_others_tool`)
+
+
+def others_tool(name: str) -> bool:
+    """A tool whose answer is others' words, marked or not (B3): OTHERS_TOOLS, and every `src_*` tool of his sources (stage 4:
+    his own server's, but text he did not write, Planner's call 19)."""
+    return name in OTHERS_TOOLS or (isinstance(name, str) and name.startswith("src_"))
+
+
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
 _MARK = ""              # a probe: does the text so far end a sentence?
 
@@ -621,8 +630,8 @@ def _assist_message(conn, cfg: dict, today: date, s: dict, *, session_id: int, s
     msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "mode": "assist", "focus": foc, "list": lst,
            "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": _card_out(conn, session_id), "just_said": just, "since": since,
            "taps": taps, "today": _today_out(cfg, today)}
-    if foc is not None or lst is not None or foc_others or (just and just["others"]) or ask:
-        msg["data"] = review_mcp.DATA
+    if foc is not None or lst is not None or foc_others or (just and just["others"]) or ask or (msg["card"] or {}).get("kind") == "finding":
+        msg["data"] = review_mcp.DATA                           # a finding's claims are a web page's words (stage 4)
     return msg
 
 
@@ -638,6 +647,8 @@ def _card_out(conn, session_id: int) -> dict | None:
     c = cardsmod.get(conn, cid) if type(cid) is int else None
     if c is None or c["state"] != "waiting":
         return None
+    if c["kind"] == "finding":                 # stage 4: its fixed fields as marked data (`outside.card_for_model`)
+        return outside.card_for_model(conn, cid)
     return {"id": f"c:{cid}", "kind": c["kind"], "heard": c["heard_at"] is not None}
 
 
@@ -647,7 +658,8 @@ def message_ids(text: str) -> list[int]:
         m = json.loads(text)
     except ValueError:
         return []
-    refs = [((m.get("focus") or {}).get("ref"))] + [r.get("ref") for r in ((m.get("list") or {}).get("refs") or []) if isinstance(r, dict)]
+    refs = [((m.get("focus") or {}).get("ref"))] + [r.get("ref") for r in ((m.get("list") or {}).get("refs") or []) if isinstance(r, dict)] \
+        + [(m.get("card") or {}).get("about") if isinstance(m.get("card"), dict) else None]     # a finding's task (stage 4)
     return list(dict.fromkeys(int(x[2:]) for x in refs if isinstance(x, str) and REF_RE.fullmatch(x)))
 
 
@@ -1268,7 +1280,7 @@ class Assistant:
                 text, ids = None, []
                 if fail is None:
                     text = message(conn, cfg, t.today, session_id=t.sid, seq=t.seq, front=t.front, words=t.words, by=t.by)
-                    t.item_others = _item_others(json.loads(text).get("item"))
+                    t.item_others = _item_others(json.loads(text).get("item")) or bool((json.loads(text).get("card") or {}).get("findings"))
                     ids = message_ids(text)
                     if ids:
                         t.ref_names.update(_names_of(conn, ids))
@@ -1387,7 +1399,7 @@ class Assistant:
             t.changed = True                                     # the item changed since it was read: it is read again at the end
         if status == "undone" and name == "focus_undo" and isinstance(d, dict) and isinstance(d.get("say"), str):
             t.undone.append(d["say"])                            # said by the server; not a staged change for the claim tiers
-        if name in OTHERS_TOOLS or _has_data(d):
+        if others_tool(name) or _has_data(d):
             t.others = True
             t.reply._set(others=True)
 
@@ -1539,6 +1551,9 @@ class Assistant:
         if call is not None and call["name"] == "lookup_request":
             self._after_lookup(t, ev, conn)
             return
+        if call is not None and call["name"] == "finding_note":
+            self._after_note(t, ev, conn)
+            return
         if call is None or call["name"] not in ("assistant_view", "assistant_focus"):
             return
         try:
@@ -1667,6 +1682,51 @@ class Assistant:
                 t.card.append(text)
         except Exception as e:                                   # noqa: BLE001: the turn goes on; the lookup is on the screen
             print(f"factotum: the assistant's lookup: {type(e).__name__}: {e}", file=sys.stderr)
+
+    def _after_note(self, t: _Turn, ev: dict, conn) -> None:
+        """Stage 4: `finding_note` answering staged, asking or refused, read as the result of ITS call only. As after an add,
+        nothing of the model's after it is said. The server says at once, from the DATABASE (never the result's text):
+        "Note staged on {name}. Looked up today, from {host}." when the tray holds the note under `<task>:note-f<card>` staged
+        by the assistant (the card the session's, the task read from the row); the task's line when it asks (the question
+        itself is said at the turn's end from the session row, `_assist_end`); the refusal's own sentence (no task, nothing
+        in focus, a closed task). Marked as others' words: a finding is a web page's."""
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            return
+        if not isinstance(d, dict) or ev.get("is_error") or d.get("status") not in ("staged", "asking", "refused"):
+            return
+        t.after_view = True
+        self._release(t, conn)
+        t.others = True
+        t.reply._set(others=True)
+        with self._lock:
+            if not self._live(t):
+                return
+        cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+        try:
+            texts = []
+            card = outside.finding(conn, int(d["card"][2:])) if isinstance(d.get("card"), str) and re.fullmatch(r"c:[1-9][0-9]{0,17}", d["card"]) else None
+            tid = int(d["task"][2:]) if isinstance(d.get("task"), str) and REF_RE.fullmatch(d["task"]) else None
+            if d["status"] == "staged" and card is not None and tid is not None:
+                key = outside.note_key(tid, card["id"])
+                row = next((m for k, _, m in tray.read(conn)["entries"] if k == key), None)
+                if row is None or row.get("origin") != "assistant":
+                    return                                       # believed only when the tray holds this very note
+                texts = [outside.note_words(conn, card, tid)]
+            elif d["status"] == "asking":
+                t.asking = True
+                q = session.question(conn, t.sid)
+                if q and q.get("kind") == "note" and q.get("seq") == t.seq and type(q.get("task")) is int:
+                    line = views.say_task(conn, cfg, q["task"], today=t.today)["say"]
+                    texts = [line] if line else []
+            elif d["status"] == "refused" and d.get("reason") in ("note_no_task", "note_no_focus", "not_open", "gone"):
+                texts = [outside._said({"not_open": "note_closed", "gone": "note_gone"}.get(d["reason"], d["reason"]))]
+            for x in texts:
+                if self._say(t, x, conn, "server") and sum(len(y) + 1 for y in t.card) + len(x) <= SHOWN_CAP:
+                    t.card.append(x)
+        except Exception as e:                                   # noqa: BLE001: the turn goes on; the note is on the screen
+            print(f"factotum: the assistant's note: {type(e).__name__}: {e}", file=sys.stderr)
 
     def _after_step(self, t: _Turn, ev: dict, conn, name: str) -> None:
         """Stage 3, Assist mode: a `walk_move` answering ok, or a `focus_decide` answering `advanced` (a stepped list moved

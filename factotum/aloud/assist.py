@@ -90,6 +90,9 @@ SAID = {
     "time_unread": "That time could not be read, so there is no reminder.",
     "card_gone": "That card is not waiting any more.",
     "f_remind": ", with a reminder {when}",
+    # stage 4 (the plan's can_do_more, appended to "what can I say" in Assist mode; each only when it is on)
+    "can_do_web": "I can also look things up on the web.",
+    "can_do_read": "I can also read {name}.",
     # stepping through a list (stage 3, design §5.5's Walk rows; Planner's calls 4 to 7)
     "step_start": "{N} to go through.",
     "step_start_1": "One to go through.",
@@ -352,7 +355,7 @@ def _ours(raw) -> dict | None:
     to its focus token), an Apply asked in Assist mode (kind `apply` marked `assist`), a choice (`ask_choice`), a web lookup
     asked of him (`outside.request`, stage 4); a valid one by `turns`' own rules. Else None: a question Review mode stored is
     Review's, and an Assist turn clears it."""
-    if _choice_of(raw) is not None or _lookup_of(raw) is not None:
+    if _choice_of(raw) is not None or _lookup_of(raw) is not None or _note_of(raw) is not None:
         return raw
     q = turns._valid_question(raw)
     if q is None:
@@ -370,6 +373,15 @@ def _lookup_of(raw) -> dict | None:
     if not isinstance(raw, dict) or raw.get("kind") != "lookup" or type(raw.get("seq")) is not int or type(raw.get("lookup")) is not int:
         return None
     return raw if isinstance(raw.get("token"), str) and raw["token"] else None
+
+
+def _note_of(raw) -> dict | None:
+    """A stored note question as `outside.stage_note` asks it (stage 4): kind `note`, a whole-number seq, card and task, a
+    token; else None."""
+    if not isinstance(raw, dict) or raw.get("kind") != "note":
+        return None
+    ok = all(type(raw.get(k)) is int for k in ("seq", "card", "task")) and isinstance(raw.get("token"), str) and raw["token"]
+    return raw if ok else None
 
 
 def _bound(T: _T, payload: dict, tok: str) -> dict:
@@ -714,6 +726,9 @@ def _answer(T: _T, q: dict | None, m, norm: str, low: float) -> None:
             out.set("dropped", "lapsed")
             out.reply = [SAID["lapsed"]]
         return
+    if q is not None and q.get("kind") == "note":           # a note from a finding asked of him (stage 4, Planner's call 13)
+        _note_answer(T, q, m, norm, low)
+        return
     if q is None or m.what not in ("yes", "no"):
         out.question = None                                  # a choice or a day: no such question in stage 2
         out.set("matched", m.what)
@@ -803,7 +818,7 @@ def _session(T: _T, m, loose: bool) -> None:
                 out.reply.append(SAID["where_last"].format(what=la["what"], name=la["name"]))
     elif m.what == "help":
         st = mstate.state_of(T.reader, T.cfg, T.today, T.sid)
-        out.reply = [can_say(_examples_state(st))]
+        out.reply = [can_say(_examples_state(st))] + can_do_more(T.reader, T.cfg)
     elif m.what == "waiting":
         _waiting(T)
     else:
@@ -1616,10 +1631,11 @@ def _capture(T: _T, m, loose: bool) -> None:
 
 def _waiting(T: _T) -> None:
     """"What's waiting": the cards that wait, one at a time (design §5.5): the oldest not yet heard (else the oldest) said in
-    "A card is waiting. “{name}”. Say accept to add it, or discard.", how many more after it, and that card becomes the one
-    just said (a typed turn's heard at once). "Nothing is waiting." with none."""
+    "A card is waiting. “{name}”. Say accept to add it, or discard." (a finding, stage 4: as at a gap, `outside.say_card`,
+    the hint the first time the session says a finding), how many more after it, and that card becomes the one just said (a
+    typed turn's heard at once). "Nothing is waiting." with none."""
     out = T.out
-    ws = cards.waiting(T.reader, kinds=("task",), limit=200)
+    ws = cards.waiting(T.reader, kinds=("task", "finding"), limit=200)
     if not ws:
         out.reply = [SAID["nothing_waiting"]]
         return
@@ -1629,10 +1645,12 @@ def _waiting(T: _T) -> None:
         if c is None or c["state"] != "waiting":
             out.reply = [SAID["nothing_waiting"]]
             return
+        hint = c["kind"] == "finding" and not cards.said_finding(w, T.sid)
         said_card(w, T.sid, T.seq, c["id"], "waiting", typed=T.by == "typed")
     n = len(ws) - 1
     more = [SAID["waiting_more_1"]] if n == 1 else [SAID["waiting_more"].format(N=spoken._ncap(n))] if n > 1 else []
-    out.reply = [card_words(c, "waiting")] + more
+    said = outside.say_card(T.reader, T.cfg, c, hint=hint) if c["kind"] == "finding" else [card_words(c, "waiting")]
+    out.reply = said + more
     out.others = out.card = True
 
 
@@ -1642,6 +1660,9 @@ def _card(T: _T, m, loose: bool) -> None:
     said again and nothing changes. In one write that needs no focus (a press since the turn opened drops it): `cards.accept`
     (one batch, `applied_by` said; it commits) or `cards.discard`, then the act recorded (kind `card`) for "undo"."""
     out = T.out
+    if m.what == "note":
+        _note(T, m)
+        return
     out.set("matched", m.what)
     out.card = out.others = True
     got = None
@@ -1658,7 +1679,7 @@ def _card(T: _T, m, loose: bool) -> None:
                 c = cards.get(w, c["id"])
             if c["heard_at"] is None:
                 out.set("matched", "card_again")
-                out.reply = [card_words(c, said.get("say"))]
+                out.reply = outside.say_card(w, T.cfg, c, hint=False) if c["kind"] == "finding" else [card_words(c, said.get("say"))]
                 return
             name = f"“{_card_name(c['title'])}”"
             if m.what == "discard":
@@ -1685,6 +1706,103 @@ def _card(T: _T, m, loose: bool) -> None:
     out.wrote = True
     out.reply = [added_words(T.reader, T.cfg, T.today, got["task_id"], quoted=True)] + \
         ([cards.WORDS["reminder_not_set"]] if got.get("reminder_not_set") else [])
+
+
+# --- a finding added to a task as a note (stage 4, design §5.11, §6.1 B7, §6.2 W9; Planner's calls 13, 14, 17) -------------
+
+def _finding_just(conn, sid: int) -> bool:
+    """The session's card just said is a waiting finding."""
+    cid = cards.last_named(conn, sid)
+    c = cards.get(conn, cid) if cid is not None else None
+    return c is not None and c["kind"] == "finding"
+
+
+def _note_act(T: _T, w, res: dict) -> None:
+    """A note staged by his word: the turn's act for "undo" (`last_act_json`, a tray act: the key put and the tray's revision
+    after the write), noted as the walk's own doing when the task is the focus (Ruling 6), inside the note's write."""
+    cur = focus.current(w, T.cfg, T.today, T.sid)
+    t = get_task(w, res["task_id"])
+    act = {"seq": T.seq, "rev": tray.rev(w), "keys": [res["key"]], "task_id": res["task_id"], "name": _name(t), "what": SAID["s_note"]}
+    if cur is not None and cur["task_id"] == res["task_id"]:
+        walk.note_own(w, cur["walk_id"], cur["key"], [res["key"]])
+        act.update(walk_id=cur["walk_id"], key=cur["key"])
+    T.out.last_act = act
+    w.execute("UPDATE aloud_sessions SET last_act_json = ? WHERE id = ?", (json.dumps(act), T.sid))
+
+
+def _note(T: _T, m) -> None:
+    """"Add that to the task" (target asked: the LOOKUP's task) or "add it to this one" (target focus), on the finding the
+    session said (`cards.last_finding`), in one write that needs no focus (a press since the turn opened drops it):
+    `outside.stage_note`, origin `said`. Staged at once only when the task counts as read out (Planner's call 13: the
+    finding's announcement heard to the end and nothing named since, or the focus heard; a typed turn counts the card or
+    the focus on the screen as heard); otherwise the task's line is said and the note asked (Yes or no). Never any op but
+    `add_note`; "undo" takes the staged note back."""
+    out = T.out
+    out.set("matched", "note")
+    out.card = out.others = True
+    with T.write(front=None, any_focus=True, mark_heard=T.by == "typed") as w:
+        cid = cards.last_finding(w, T.sid)
+        if cid is None:
+            out.reply = [SAID["card_gone"]]
+            return
+        if T.by == "typed" and cards.last_named(w, T.sid) == cid:
+            cards.mark_heard(w, cid)                       # the card on the screen in front of him: heard, as a typed accept
+        res = outside.stage_note(w, T.cfg, T.today, session_id=T.sid, card_id=cid, target=m.target, origin="said", seq=T.seq)
+        if res["status"] == "staged":
+            _note_act(T, w, res)
+            out.wrote = True
+    out.reply = list(res["say"])
+    if res["status"] == "asking":
+        out.question = res["question"]
+    elif res["status"] == "refused":
+        out.set("matched", "note:nothing")
+
+
+def _note_answer(T: _T, q: dict, m, norm: str, low: float) -> None:
+    """The answer to "Add the finding to {name} as a note? Yes or no.": a plain yes heard clearly (`turns._sure_yes`; typed
+    and tapped yes words count) stages the note the question names (`outside.note_yes`, its token taken once, origin
+    `said`); a faint yes asks again; a no leaves it as it is."""
+    out = T.out
+    if m.what == "yes" and not turns._sure_yes(T.by, norm, T.heard, low):
+        out.set("asked", "again")
+        out.question = session.KEEP
+        out.again = {"seq": q["seq"], "ask": q.get("ask"), "kind": "note"}
+        out.reply = [q.get("ask")]
+        return
+    out.question = None
+    if m.what == "no":
+        out.set("answered", "no")
+        out.reply = [SAID["left_as_is"]]
+        return
+    out.set("answered", "note")
+    out.card = out.others = True
+    try:
+        with T.write(front=None, any_focus=True) as w:
+            res = outside.note_yes(w, T.cfg, T.today, session_id=T.sid, q=q, origin="said")
+            if res["status"] == "staged":
+                _note_act(T, w, res)
+                out.wrote = True
+    except outside.Stale:
+        out.set("dropped", "lapsed")
+        out.reply = [SAID["lapsed"]]
+        return
+    out.reply = list(res["say"])
+
+
+def can_do_more(conn, cfg: dict) -> list[str]:
+    """What "what can I say" adds in Assist mode (stage 4): "I can also look things up on the web." while web lookups are on,
+    and "I can also read {labels}." naming each of his sources whose tools are offered now (`sources`), each only when on."""
+    from .. import sources
+    out = []
+    if C.value(cfg, "assistant.web.enabled") is True:
+        out.append(SAID["can_do_web"])
+    try:
+        labels = sorted({e["label"] for e in sources._offered(conn, cfg).values()})
+    except Exception:                                    # noqa: BLE001: no sources named, never no answer
+        labels = []
+    if labels:
+        out.append(SAID["can_do_read"].format(name=", ".join(labels[:-1]) + " and " + labels[-1] if len(labels) > 1 else labels[0]))
+    return [_say(x) for x in out]
 
 
 @contextlib.contextmanager
@@ -1836,7 +1954,9 @@ def _record(T: _T, act_ms: int) -> None:
         newest = r is not None and r[0] == T.seq
         if newest and out.how not in ("noise", "dropped") and not out.sentence and out.what != "unsure" and not out.keep_misses:
             w.execute("UPDATE aloud_sessions SET misses = ? WHERE id = ?", (out.miss or 0, T.sid))
-        if newest and out.how not in ("noise", "dropped") and not out.card:      # anything said after a card (stage 3) clears it
+        if newest and out.how not in ("noise", "dropped") and not out.card and not (out.sentence and _finding_just(w, T.sid)):
+            # anything said after a card (stage 3) clears it; a sentence handed to the model keeps a finding just said
+            # (stage 4): the model's message carries it as data, for `finding_note`
             w.execute("UPDATE aloud_sessions SET card_said_json = NULL WHERE id = ? AND card_said_json IS NOT NULL", (T.sid,))
         if out.how not in ("noise",) and out.heard and not out.sentence:
             convo.record(w, T.sid, T.seq, heard=out.heard, said=said, by=T.by, about=about, via=T.by)

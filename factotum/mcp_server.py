@@ -1730,6 +1730,12 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                                     "short or too long. Ask with the owner's own words. Nothing was sent.",
                   "lookups_off": "Web lookups are off, and Factotum tells the owner so. Say nothing more this turn.",
                   "outside_review": "In Review there are no lookups. Nothing was sent.",
+                  # the assistant, stage 4, Task 4: finding_note's and the owner's sources' answers (told to the model, never spoken)
+                  "note_staged": "Factotum staged the note and tells the owner now. Say nothing more this turn.",
+                  "note_refused": "Factotum tells the owner why no note was staged. Say nothing more this turn.",
+                  "not_this_card": "Only the finding Factotum just said can be added as a note. Nothing was staged.",
+                  "source_cap": "That is as many reads of the owner's sources as one session may make. Nothing was sent.",
+                  "source_failed": "That source could not be read now. Nothing more was sent.",
                   "review_ended": "This review has ended, so there is nothing in front to act on."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
@@ -1976,7 +1982,7 @@ REF_RE = re.compile(r"t:[1-9][0-9]{0,17}")             # a task's ref exactly as
 _ID_IN_WORDS = re.compile(r"(?i)(?<![a-z0-9])[ts]\s*:\s*[0-9]|\btask\s*[-#:]?\s*[0-9]|#\s*[0-9]")   # t:N, s:N, Task-N, task N, #N
 ASSIST_DECISIONS = {"done": "done", "drop": "drop", "later": "later", "pin": "pin", "unpin": "unpin", "keep": "undecide"}   # the fast
                                                        # path's (`aloud.assist.DECIDE`, and keep as its take-back of a close)
-ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request")
+ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request", "finding_note")
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
@@ -2174,7 +2180,7 @@ def add_task(ctx: Context, args: dict) -> dict:
 # ---- the assistant, stage 4: the gate tool (design §5.11, §6.1 B4, B11; Planner's call 9) ---------------------------------
 # `lookup_request` passes WORDS only: Python decides what may leave (`outside.request`). No tool on any surface reaches
 # `outside.confirm` or the edit route: his yes is the say route's (a plain yes heard clearly, a tap) or the page's.
-OUTSIDE_TOOLS = ("lookup_request",)                    # finding_note joins in Task 4; offered only to a process `aloud_names` named it for
+OUTSIDE_TOOLS = ("lookup_request", "finding_note")    # offered only to a process `aloud_names` named them for
 _LOOKUP_DESC = ("Have something looked up on the web for the owner. `question` is in the owner's own words from this turn, 3 to 200 "
                 "characters, never an address, a link, a handle, a long number or a code; `about` is focus when it is about the task in "
                 "focus, else none. Factotum says the question to him and sends it at once only when every word is his, else asks him "
@@ -2210,11 +2216,16 @@ def lookup_request(ctx: Context, args: dict) -> dict:
     return {"status": res["status"], "lookup": f"l:{res['lookup']}", "say": ASSISTANT_SAID[say]}
 
 
+SRC_NAME_RE = re.compile(r"src_[A-Za-z0-9_]{1,60}")      # a source tool's name offered to a process: a safe identifier only
+
+
 def aloud_names(cfg: dict, session_row: dict | None, conn=None) -> tuple[str, ...]:
     """The tools a session's Claude process may have, decided ONCE at its start (Planner's call 9; `Assistant._start`'s
     allowlist and the MCP child's `aloud_context` both read it): stage 3's 31 (ASSISTANT_TOOLS), and for a session that may
-    leave Review (`assist_ok` 1) `lookup_request` when `assistant.web.enabled`, and its sources' `src_*` read tools
-    (`sources.assistant_names`, served from Task 4 on). A session started for Review only gets the 31, whatever is on."""
+    leave Review (`assist_ok` 1) `lookup_request` and `finding_note` when `assistant.web.enabled`, and its sources' `src_*`
+    read tools (`sources.assistant_names`: from the listing `source-check` stored, never fetched here; a name that is not a
+    safe identifier or that is a Factotum tool's is not offered). A session started for Review only gets the 31, whatever
+    is on."""
     out = tuple(ASSISTANT_TOOLS)
     if not isinstance(session_row, dict) or not session_row.get("assist_ok"):
         return out
@@ -2223,13 +2234,102 @@ def aloud_names(cfg: dict, session_row: dict | None, conn=None) -> tuple[str, ..
     if conn is not None:
         try:
             from . import sources
-            out += tuple(n for n in sources.assistant_names(cfg, conn) if n not in out)
+            ours = {t["name"] for t in TOOLS}
+            out += tuple(n for n in sources.assistant_names(cfg, conn) if n not in out and n not in ours and SRC_NAME_RE.fullmatch(n))
         except Exception as e:                                   # noqa: BLE001: no source tools, never no process
             print(f"factotum mcp: the sources were not read: {type(e).__name__}", file=sys.stderr)
     return out
 
 
-ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC, add_task=_ADD_DESC, lookup_request=_LOOKUP_DESC)     # registered with these: their listing is their own
+_NOTE_DESC = ("Add the web finding Factotum just said to a task as a note: `card` is the `id` of the message's `card` (a finding), "
+              "`target` is asked for the task the lookup was about, or focus for the task in focus now. Factotum builds the note from "
+              "the finding itself, stages it or first asks the owner, and tells him which; never say yourself that it was added. "
+              "Only the finding just said, and not in Review. The answer's `status` is staged, asking or refused. " + _rv.DATA)
+
+
+@tool("finding_note", _NOTE_DESC,
+      {"card": {"type": "string", "description": "the `id` of the message's `card`, as Factotum gave it"},
+       "target": {"type": "string", "enum": ["asked", "focus"], "description": "asked: the task the lookup was about; focus: the task in focus"}},
+      ["card", "target"], skill_only=True, assistant_only=True, annotations=WRITES)
+def finding_note(ctx: Context, args: dict) -> dict:
+    """Stage 4 (design §5.11, §6.1 B7, §6.2 W9; Planner's calls 13, 19): the finding JUST SAID (`cards.last_named`, read inside
+    the turn's guarded write), and no other, as a note through `outside.stage_note` (origin `assistant`): staged when the
+    task counts as read out, else the task's line and a question stored on the session row. No text argument: the note is
+    Python's. In Review mode, or a session for Review only, `outside_review`."""
+    from . import cards, outside
+    from .aloud import session as aloud_session
+    s = _assist_row(ctx)
+    if s is None or s["mode"] != "assist" or not s["assist_ok"]:
+        raise ToolError(ASSISTANT_SAID["outside_review"])
+    card, target = args.get("card"), args.get("target")
+    if set(args) - {"card", "target"} or target not in ("asked", "focus") or not isinstance(card, str) \
+            or not re.fullmatch(r"c:[1-9][0-9]{0,17}", card):
+        raise ToolError(ASSISTANT_SAID["not_this_card"])
+    cid = int(card[2:])
+    with _rv._tx(ctx) as w:                                      # the guard first: a press, a newer turn or an ended session writes nothing
+        t = aloud_session.claude_turn(w, ctx.session_id)
+        if t is None:
+            raise aloud_session.Dropped("closed")
+        just = cards.last_named(w, ctx.session_id)
+        if just != cid or outside.finding(w, cid) is None:
+            raise ToolError(ASSISTANT_SAID["not_this_card"])
+        res = outside.stage_note(w, ctx.cfg, _rv._today(ctx), session_id=ctx.session_id, card_id=cid, target=target,
+                                 origin="assistant", seq=t["seq"], store=True)
+    out = {"status": res["status"], "card": card, "say": ASSISTANT_SAID[{"staged": "note_staged", "asking": "asking"}.get(res["status"], "note_refused")]}
+    if res.get("task_id") is not None:
+        out["task"] = f"t:{res['task_id']}"
+    if res["status"] == "refused":
+        out["reason"] = res["reason"]
+    return out
+
+
+# ---- the owner's own sources in the session (stage 4, design §5.13, §6.1 B8, §6.4 L2; Planner's calls 9, 10, 19) ----------
+# `src_<id>_<tool>` tools are not in TOOLS: `aloud_names` offers them (from the stored listing) to an Assist-able process at its
+# start, `tools/list` lists them from `sources.listing`, and `tools/call` runs them through `sources.call` (the egress row
+# first, the session's cap, the token scrubbed, the result marked as data), recorded as others' text with no task seen.
+
+def _src_tools(ctx: Context) -> list[dict]:
+    """The source tools this process lists: `sources.listing` now, only those `aloud_names` gave it at its start."""
+    from . import sources
+    if ctx.allowed is None:
+        return []
+    try:
+        return [t for t in sources.listing(ctx.conn, ctx.cfg) if t["name"] in ctx.allowed and SRC_NAME_RE.fullmatch(t["name"])]
+    except Exception as e:                                       # noqa: BLE001: no source tools listed, never no list
+        print(f"factotum mcp: the sources were not listed: {type(e).__name__}", file=sys.stderr)
+        return []
+
+
+def _src_label(cfg: dict, name: str) -> str:
+    from . import sources
+    for sid, d in sources.declared(cfg).items():
+        if name.startswith(f"src_{sid}_"):
+            return d["label"]
+    return "a source"
+
+
+def _src_call(ctx: Context, name: str, args: dict) -> dict:
+    """One call of a source tool by the session's model: only in Assist mode (Review mode, or a session for Review only:
+    `outside_review`, nothing sent), only with a Claude turn open, the arguments passed as data to `sources.call` (it strips
+    them to the tool's schema and refuses over ARGS_MAX_BYTES), then recorded (`_record`: ids none, others' text, kind
+    source, the source's label) before the model sees it."""
+    from . import sources
+    from .aloud import session as aloud_session
+    s = _assist_row(ctx)
+    if s is None or s["mode"] != "assist" or not s["assist_ok"] or s["ended_at"] is not None:
+        raise ToolError(ASSISTANT_SAID["outside_review"])
+    if aloud_session.claude_turn(ctx.conn, ctx.session_id) is None:
+        raise ToolError(ASSISTANT_SAID["moved_on"])
+    res = sources.call(ctx.writer, ctx.cfg, session_id=ctx.session_id, name=name, args=args if isinstance(args, dict) else {})
+    if res.get("status") == "refused":
+        raise ToolError(ASSISTANT_SAID["source_cap" if res.get("why") == "calls" else "source_failed"])
+    label = res.get("source") if isinstance(res.get("source"), str) else _src_label(ctx.cfg, name)
+    _record(ctx, name, Record(lambda r: [], True, "source", label, ref=lambda a, r: name), args, res)
+    return res
+
+
+ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC, add_task=_ADD_DESC, lookup_request=_LOOKUP_DESC,
+                  finding_note=_NOTE_DESC)     # registered with these: their listing is their own
 
 
 def _assist_row(ctx: Context) -> dict | None:
@@ -2613,6 +2713,9 @@ ALOUD_RECORDS: dict[str, Record] = {
     "add_task": Record(lambda r: _int_ids([int(r["ref"][2:])]) if isinstance(r, dict) and isinstance(r.get("ref"), str)
                        and REF_RE.fullmatch(r["ref"]) else [], False, "task", "a task added"),
     "lookup_request": Record(lambda r: [], False, "lookup", "a web lookup"),
+    "finding_note": Record(lambda r: _int_ids([int(r["task"][2:])]) if isinstance(r, dict) and isinstance(r.get("task"), str)
+                           and REF_RE.fullmatch(r["task"]) else [], True, "finding", "a web finding added as a note",
+                           ref=lambda a, r: a.get("card") if isinstance(a.get("card"), str) else None),
 }
 assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(OUTSIDE_TOOLS), "every tool the aloud mode serves has its record"
 
@@ -2718,13 +2821,16 @@ def dispatch(ctx: Context, msg) -> dict | None:
         return _ok(id_, {})
     if method == "tools/list":
         if ctx.source == "assistant":                            # the aloud mode lists in ASSISTANT_TOOLS' order (the allowlist's),
-            by = {t["name"]: t for t in TOOLS}                   # then the gate tools `aloud_names` gave this process
-            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS + OUTSIDE_TOOLS if n in by and _offered(ctx, by[n])]})
+            by = {t["name"]: t for t in TOOLS}                   # then the gate tools `aloud_names` gave this process, then its sources'
+            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS + OUTSIDE_TOOLS if n in by and _offered(ctx, by[n])]
+                             + _src_tools(ctx)})
         return _ok(id_, {"tools": [_listing(ctx, t) for t in TOOLS if _offered(ctx, t)]})
     if method == "tools/call":
         name = str(params.get("name") or "")
         args = params.get("arguments") or {}
         t = next((t for t in TOOLS if t["name"] == name), None)
+        if t is None and ctx.source == "assistant" and name.startswith("src_"):
+            return _src_dispatch(ctx, id_, name, args)
         if t is None:
             ctx.tool_log.append((name, False))
             return _ok(id_, _tool_result(f"unknown tool {name!r}", True))
@@ -2751,6 +2857,27 @@ def dispatch(ctx: Context, msg) -> dict | None:
             ctx.record("tools", {"tool": name, "ok": False, "error": f"{type(e).__name__}: {e}"[:300]})
             return _ok(id_, _tool_result(f"{name} failed: {type(e).__name__}: {str(e)[:300]}", True))
     return _err(id_, -32601, f"method not found: {method}")
+
+
+def _src_dispatch(ctx: Context, id_, name: str, args) -> dict:
+    """tools/call of a `src_*` name in the aloud mode: offered only when `aloud_names` gave it to this process at its start
+    (`ctx.allowed`, a safe name); then `_src_call`."""
+    if ctx.allowed is None or name not in ctx.allowed or not SRC_NAME_RE.fullmatch(name):
+        ctx.tool_log.append((name, False))
+        return _ok(id_, _tool_result(f"{name[:80]} is not available in this run", True))
+    if not isinstance(args, dict):
+        ctx.tool_log.append((name, False))
+        return _ok(id_, _tool_result("arguments must be an object", True))
+    ctx.calling = name
+    try:
+        res = _src_call(ctx, name, args)
+        ctx.tool_log.append((name, True))
+        ctx.record("tools", {"tool": name, "ok": True})
+        return _ok(id_, _tool_result(json.dumps(res, ensure_ascii=False, default=str)))
+    except ToolError as e:
+        ctx.tool_log.append((name, False))
+        ctx.record("tools", {"tool": name, "ok": False, "error": str(e)[:300]})
+        return _ok(id_, _tool_result(str(e), True))
 
 
 def serve(ctx: Context, inp, out) -> None:

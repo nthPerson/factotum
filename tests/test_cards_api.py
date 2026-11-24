@@ -142,22 +142,20 @@ def test_cards_list_marks_the_card_just_said_and_others(app_client, monkeypatch)
 
 
 def test_next_reads_only(app_client, monkeypatch):
+    """Stage 4 (Planner's call 11): `next` answers findings only, of the session, not yet said; a task card is said by the turn
+    that makes it, never at a gap (the pin changed from stage 3's "what's waiting" over task cards)."""
+    from test_findings import make_finding
     s, client, ptok = app_client
     a = make_card(s, title="Book the van")
-    b = make_card(s, title="Order the cake")
-    c = connect(s.db)
-    begin_write(c)
-    cards.mark_heard(c, a)
-    c.commit()
-    c.close()
-    before = (s.row()["card_said_json"], card(s, a), card(s, b))
+    f = make_finding(s)
+    before = (s.row()["card_said_json"], card(s, a), card(s, f))
     seen = _traced(monkeypatch)
     r = client.get(f"/api/cards/next?session_id={s.sid}")
     assert r.status_code == 200
     body = r.json()
-    assert body["card"] == {"id": b, "title": "Order the cake"} and body["from_others"] == ["title"]
-    assert body["say"] == "A card is waiting. “Order the cake”. Say accept to add it, or discard. One more is waiting."
-    assert (s.row()["card_said_json"], card(s, a), card(s, b)) == before
+    assert body["card"]["id"] == f and body["from_others"] == ["title", "say"]
+    assert body["say"].startswith("Your lookup about ") and all(x["card"] == f for x in body["clips"])
+    assert (s.row()["card_said_json"], card(s, a), card(s, f)) == before
     assert not any(re.match(r"\s*(INSERT|UPDATE|DELETE|BEGIN)", x, re.I) for x in seen), seen
     assert client.get("/api/cards/next?session_id=abc").status_code == 400
     assert client.get(f"/api/cards/next?session_id={s.sid + 50}").status_code == 409

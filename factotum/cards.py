@@ -387,6 +387,64 @@ def mark_heard(w, card_id) -> bool:
     return True
 
 
+def next_finding(conn, session_id: int) -> dict | None:
+    """The finding to say at the session's next gap (Planner's call 11): the oldest waiting finding of THAT session (its lookup
+    was asked there: `cards.session_id`) not yet said (`said_at` NULL), as `get` gives it; None when there is none. A task card
+    is never one (the turn that makes it says it). Reads only."""
+    if type(session_id) is not int:
+        return None
+    cur = conn.execute("SELECT c.*, b.undone_at AS _undone FROM cards c LEFT JOIN batches b ON b.id = c.batch_id "
+                       "WHERE c.kind = 'finding' AND c.state = 'waiting' AND c.session_id = ? AND c.said_at IS NULL ORDER BY c.id LIMIT 1",
+                       (session_id,))
+    r = cur.fetchone()
+    return _out(cur, r) if r is not None else None
+
+
+def said_finding(conn, session_id: int) -> bool:
+    """Whether a finding of the session was said already (the once-a-session hint rides on the first one). Reads only."""
+    return conn.execute("SELECT 1 FROM cards WHERE kind = 'finding' AND session_id = ? AND said_at IS NOT NULL LIMIT 1",
+                        (session_id,)).fetchone() is not None
+
+
+def last_finding(conn, session_id: int) -> int | None:
+    """The finding "add that to the task" means (Planner's calls 13, 17): the session's card just said when it is a waiting
+    finding, else the waiting finding of that session said most recently (`said_at`), else None. Reads only."""
+    cid = last_named(conn, session_id)
+    if cid is not None:
+        c = get(conn, cid)
+        return cid if c is not None and c["kind"] == "finding" else None
+    if type(session_id) is not int:
+        return None
+    r = conn.execute("SELECT id FROM cards WHERE kind = 'finding' AND state = 'waiting' AND session_id = ? AND said_at IS NOT NULL "
+                     "ORDER BY said_at DESC, id DESC LIMIT 1", (session_id,)).fetchone()
+    return r[0] if r is not None else None
+
+
+def heard(w, card_id: int, *, session_id: int, cut: bool) -> bool:
+    """The holding page's report on a finding said at a gap (Planner's call 12): with `cut` False (its clips ended) the card
+    is said (`said_at`), heard (`heard_at`, the first time) and becomes the session's card just said (`card_said_json` {id,
+    kind: finding, heard: true}), so "accept", "discard" and "add that to the task" may act on it; with `cut` True (a press
+    cut it short) only `said_at` is set: it is not offered again at a gap, "what's waiting" still reaches it, and nothing may
+    act on it as heard. Only a waiting finding of that session, or the one the session said last. False, nothing written,
+    otherwise. Inside the caller's write (begun here when none is open); no commit."""
+    if type(card_id) is not int or type(session_id) is not int:
+        return False
+    begin_write(w)
+    card = get(w, card_id)
+    if card is None or card["kind"] != "finding" or card["state"] != "waiting":
+        return False
+    if card.get("session_id") != session_id and last_named(w, session_id) != card_id:
+        return False
+    at = now_iso()
+    if cut:
+        w.execute("UPDATE cards SET said_at = COALESCE(said_at, ?) WHERE id = ?", (at, card_id))
+        return True
+    w.execute("UPDATE cards SET said_at = COALESCE(said_at, ?), heard_at = COALESCE(heard_at, ?) WHERE id = ?", (at, at, card_id))
+    w.execute("UPDATE aloud_sessions SET card_said_json = ? WHERE id = ? AND ended_at IS NULL",
+              (json.dumps({"id": card_id, "kind": "finding", "heard": True}), session_id))
+    return True
+
+
 def last_named(conn, session_id: int) -> int | None:
     """The card the session said last (`aloud_sessions.card_said_json`'s id), while that card waits; else None. Reads only."""
     r = conn.execute("SELECT card_said_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
