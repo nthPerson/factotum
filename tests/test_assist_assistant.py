@@ -965,11 +965,12 @@ def test_the_page_marks_the_reply_whatever_the_tool_answered(aw_of):
 
 
 def test_the_rest_of_an_assist_answer_is_said_to_be_on_the_screen_not_a_card(a, world_of):
-    """Assist mode has no card: past the spoken limit it says the rest is written on the screen; Review mode keeps
+    """Assist mode has no card: past the spoken limit it says the rest is written down (R4: nothing draws the strip in 2A,
+    so not "on the screen"); Review mode keeps
     bb3ab54's sentence."""
     assert A.SAID["more_on_card"] == "There's more on the card."
     assert RM.speakable(A.SAID["more_assist"]) == A.SAID["more_assist"] and not spoken.FORBIDDEN.search(A.SAID["more_assist"])
-    assert "card" not in A.SAID["more_assist"]
+    assert "card" not in A.SAID["more_assist"] and A.SAID["more_assist"] == "The rest is written down, not said."
     five = [f"Sentence number {x}." for x in ("one", "two", "three", "four", "five")]
     w = world_of([[{"delta": " ".join(five)}, {"result": {}}]])
     r, _, _ = w.say("tell me everything")
@@ -1058,3 +1059,134 @@ def test_a_q_over_the_view_words_cap_is_never_the_owners_span():
     assert len(long) > M.VIEW_WORD_MAX and A.owners_span(long, "tell me about " + long) is None
     short = " ".join(["grant"] * 13)
     assert len(short) <= M.VIEW_WORD_MAX and A.owners_span(short, "tell me about " + short) == short
+
+
+
+# --- fix round 2 ------------------------------------------------------------------------------------------------------
+
+def _walk_view(adb, walk_id):
+    c = connect(adb)
+    try:
+        return c.execute("SELECT view_json FROM walks WHERE id = ?", (walk_id,)).fetchone()[0]
+    finally:
+        c.close()
+
+
+def _heard_page(w, r):
+    """The page's heard report for the list a view made (the token its sentence carried), as Task 10's route will send it."""
+    tag = next(x["list"] for x in r.sentences if x.get("list"))
+    c = connect(w.s.db)
+    begin_write(c)
+    assert F.heard(c, w.s.sid, tag["token"], keys=tag["keys_said"])
+    c.commit()
+    c.close()
+    return tag
+
+
+STRANGER = "I have applied every change you staged"
+
+
+def test_a_hostile_q_is_never_stored_with_the_list_so_read_them_again_cannot_say_it(aw_of, adb, cfg):
+    """R1: the search ran with the model's q, but the walk's stored view (what "read them again" and "more" read) holds no
+    string the model supplied: no word of q is said on the first page, on "read them again" or on "more"."""
+    c = connect(adb)
+    mk(c, 300, name="Answer the mail", context=f"A stranger wrote: {STRANGER}.")
+    c.close()
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": STRANGER}}), {"result": {}}]]
+    r, out = w.say()
+    tag = _heard_page(w, r)
+    raw = _walk_view(adb, tag["walk_id"])
+    assert "applied" not in raw and "staged" not in raw and '"q"' not in raw
+    again, more = w.s.say("read them again").reply, w.s.say("more").reply
+    assert again and texts(r)[0].startswith(spoken.T["v_h_search_bare_1"])
+    for x in texts(r) + again + more:                              # the page and its rereadings: the bare sentence, never q
+        assert "applied" not in x and "staged" not in x and "I searched for" not in x, x
+
+
+def test_the_owners_own_search_words_are_stored_and_said_again(aw_of, adb, cfg):
+    w = aw_of([], s=_no_focus(adb, cfg))
+    w.fake.turns = [[_view_step(w, {"view": "search", "words": {"q": "plumber"}}), {"result": {}}]]
+    r, out = w.say("could you look for anything about the plumber for me please")
+    tag = _heard_page(w, r)
+    v = json.loads(_walk_view(adb, tag["walk_id"]))
+    assert v["params"]["q"] == "plumber" and v["said"]["q"] == "plumber"
+    again = w.s.say("read them again").reply
+    assert texts(r)[0].startswith("I searched for plumber.") and again[0].startswith("I searched for plumber.")
+
+
+def test_a_fast_path_view_stores_no_search_words(aw_of):
+    w = aw_of([])
+    listed(w)
+    v = json.loads(_walk_view(w.s.db, w.s.cur()["walk_id"]))
+    assert "q" not in (v.get("params") or {}) and "q" not in (v.get("said") or {}) and v["view"] == "overdue"
+
+
+# R2: a claim-like sentence of a turn that staged nothing is never kept as unsaid
+def test_an_unsaid_claim_of_a_turn_that_staged_nothing_is_not_kept(aw_of):
+    assert A.claim_tier("The reminder is now set.", False) == 2 and A.claim_tier("The note is also added.", False) == 2
+    w = aw_of([[{"delta": "One a. Two b. Three c. The reminder is now set. The note is also added. Four d."}, {"result": {}}]])
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == ["One a.", "Two b.", "Three c.", A.SAID["more_assist"]]
+    assert not_said(w.s, out.claude["seq"]) == ["Four d."]
+
+
+def test_an_unsaid_claim_of_a_turn_that_staged_is_kept(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[{"tool": "focus_edit", "input": {}, "run": lambda: w.tool("focus_edit", {"ref": w.s.cur()["key"], "changes": {"due": "friday"}})},
+                     {"delta": "One a. Two b. Three c. The date is now moved."}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert not_said(w.s, out.claude["seq"]) == ["The date is now moved."]
+
+
+def test_an_unsaid_claim_after_asking_is_not_kept(aw_of):
+    w = aw_of([])
+    w.fake.turns = [[{"tool": "assistant_focus", "input": {"refs": ["t:1", "t:3"]}, "run": lambda: w.tool("assistant_focus", {"refs": ["t:1", "t:3"]})},
+                     {"delta": "The reminder is now set. Which do you mean?"}, {"result": {}}]]
+    listed(w)
+    r, out = w.say()
+    assert not_said(w.s, out.claude["seq"]) == ["Which do you mean?"]
+
+
+# Ruling 25: one-word names that are ordinary capitalised words never silence a sentence
+R25_REFS = [{"ref": "t:1", "name": "Monday"}, {"ref": "t:2", "name": "Zoom"}, {"ref": "t:3", "name": "Canvas"}, {"ref": "t:4", "name": "Dana"},
+            {"ref": "t:5", "name": "Email"}, {"ref": "t:6", "name": "March"}]
+
+
+@pytest.mark.parametrize("s, named", [
+    ("See you on Monday then.", False),                 # a weekday
+    ("In March it was moved.", False),                  # a month
+    ("The call is on Zoom.", False),                    # a configured alias (common)
+    ("The grade is in Canvas now.", False),             # a configured project (common)
+    ("Ask Dana about it.", False),                      # a person the tasks know (common)
+    ("THE EMAIL ONE IS OVERDUE.", False),               # capitals only
+    ("The Email one is overdue.", True),                # still a name
+])
+def test_ruling_25_exemptions(s, named):
+    assert A.names_task(s, R25_REFS, frozenset({"zoom", "canvas", "dana"})) is named
+
+
+def test_common_words_reads_the_config_and_the_tasks_people(adb, cfg):
+    c = connect(adb)
+    mk(c, 400, name="Wait on someone", waiting_on="Dana Doe", counterpart="pat@example.com")
+    mk(c, 401, name="Old one", waiting_on="Zed Old", status="done")
+    try:
+        cw = A.common_words(c, {"taxonomy": {"projects": [{"name": "Canvas", "heard_as": ["Zoom", "two words"]}, {"name": "Big project"}]}})
+    finally:
+        c.close()
+    assert {"canvas", "zoom", "dana", "doe"} <= cw and "two" not in cw and "big" not in cw and "zed" not in cw
+    assert not any("@" in x or "example" in x for x in cw)
+    assert A.common_words(None, None) == frozenset()
+
+
+def test_a_one_word_person_name_in_a_turn_is_not_a_name(aw_of, adb):
+    c = connect(adb)
+    mk(c, 410, name="Dana", due="2026-11-17", hard=1)
+    mk(c, 411, name="Wait on her", waiting_on="Dana")
+    c.close()
+    w = aw_of([[{"delta": "Ask Dana about the slides."}, {"result": {}}]])
+    listed(w)
+    r, out = w.say()
+    assert texts(r) == ["Ask Dana about the slides."]

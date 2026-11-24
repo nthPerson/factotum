@@ -520,8 +520,11 @@ def _same_word(h: str, w: str) -> bool:
 
 def _variants(heard: str) -> list[list[str]]:
     """The heard words, then without the leading article or possessive, then without a trailing generic word, then
-    without both; each non-empty and once."""
+    without both; each non-empty and once. Heard words with no word in them (punctuation only) have no reading: [] (no
+    match, as an unknown name; it raised IndexError before, Task 9's fix round 2)."""
     ws = _norm(heard).split()
+    if not ws:
+        return []
     lead = list(ws)
     while len(lead) > 1 and lead[0] in _LEADING:
         lead = lead[1:]

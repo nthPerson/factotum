@@ -973,3 +973,28 @@ def test_the_backward_windows_edges(conn, cfg):
         assert got("the last two days") == {ids[0], ids[1]}
     assert set(ids_of(run(conn, cfg, "freed")["keys"])) == {freed[0], freed[1], freed[6]}        # no window: as before
     assert set(ids_of(run(conn, cfg, "added")["keys"])) == {made[0]}                               # no window: today's, as before
+
+
+@pytest.mark.parametrize("view, key, value", [("project", "project", ","), ("project", "project", " .. "), ("waiting", "person", "!"),
+                                              ("owed", "person", "—")])
+def test_a_project_or_person_of_punctuation_only_is_no_match(conn, cfg, view, key, value):
+    """Task 9, fix round 2 (R5): a value with no word in it is no match, as an unknown name, never an IndexError."""
+    r = views.resolve(conn, cfg, view, {key: value})
+    assert r.problem == f"no_{key}" and r.params == {}
+    assert views._variants(value) == []
+
+
+def test_punctuation_only_answers_in_words_from_the_cli_the_tools_and_the_aloud_tool(tmp_path, monkeypatch, capsys, cfg):
+    from factotum import __main__ as M, mcp_server as MS
+    from test_view_cli import _db
+    p = _db(tmp_path, monkeypatch, cfg)
+    assert M.main(["view", "project", "--project", ",", "--say"]) in (0, 1)
+    out = capsys.readouterr()
+    assert "Traceback" not in out.out + out.err and "IndexError" not in out.out + out.err and out.out.strip()
+    c = connect(p)
+    ctx = MS.Context(c, cfg, run_dir=tmp_path)
+    try:
+        res = next(t for t in MS.TOOLS if t["name"] == "tasks_query")["fn"](ctx, {"project": ","})
+    finally:
+        c.close()
+    assert isinstance(res, dict) and "tasks" in res

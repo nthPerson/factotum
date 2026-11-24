@@ -81,7 +81,7 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         # Assist mode's twins (design §5.6): the same why without Review's options; the ladder then says what can be said here
         "no_claude_assist": "I can't reach Claude right now.",
         "spent_assist": "I've used what I may spend on answers this session.",
-        "more_assist": "The rest is written on the screen, not said.",      # Assist mode has no card: the strip shows the rest
+        "more_assist": "The rest is written down, not said.",      # Assist mode has no card (R4: nothing draws the strip in 2A)
         "no_tools": "Claude started without Factotum's tools, so nothing was answered.",
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing new was staged.",
@@ -336,13 +336,46 @@ def _name_forms(name) -> tuple[list[tuple[str, ...]], list[str], list[str]]:
     return forms, ones, runs
 
 
-def names_task(sentence: str, refs: list[dict]) -> bool:
+CALENDAR_WORDS = frozenset(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february",
+                            "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"))
+PEOPLE_READ = 500               # the most open tasks' counterpart / waiting_on values read for `common_words`
+
+
+def common_words(conn, cfg: dict | None) -> frozenset:
+    """Ruling 25: words a ONE-word task name never counts as, because they are written capitalised in ordinary speech:
+    each configured project's name and `heard_as` alias that is one word (from `cfg`), and every word of a person's name
+    the open tasks know (`counterpart`, `waiting_on`, at most PEOPLE_READ values), case folded. The weekday and month
+    names are `names_task`'s own (CALENDAR_WORDS). Reads only; never raises (an unreadable source adds nothing)."""
+    out: set[str] = set()
+    try:
+        for p in C.get(cfg or {}, "taxonomy.projects") or []:
+            if isinstance(p, dict):
+                for x in [p.get("name")] + list(p.get("heard_as") or []):
+                    ws = _WORD.findall(str(x or "").casefold())
+                    if len(ws) == 1:
+                        out.add(ws[0])
+    except Exception:                                            # noqa: BLE001
+        pass
+    try:
+        for a, b in conn.execute("SELECT counterpart, waiting_on FROM tasks WHERE status = 'open' AND (counterpart IS NOT NULL "
+                                 "OR waiting_on IS NOT NULL) LIMIT ?", (PEOPLE_READ,)):
+            for v in (a, b):
+                if isinstance(v, str) and "@" not in v:
+                    out.update(w for w in _WORD.findall(v.casefold()) if w not in spoken.SMALL)
+    except Exception:                                            # noqa: BLE001
+        pass
+    return frozenset(out)
+
+
+def names_task(sentence: str, refs: list[dict], common=frozenset()) -> bool:
     """The sentence names one of `refs` ({ref, name}) when, after `spoken.flat`:
     - case folded, it holds, as whole words in order and one after another, the task's short name (`spoken.short`) or the
       first five words of its name, either of two words or more and not small words only (design §5.6);
     - a name of ONE word (as a short name or as its first words) counts only where the sentence writes it CAPITALISED and
       not as its first word ("the Email one is overdue" names it; "email is overdue" and "Email is overdue" are ordinary
-      speech; Ruling 21 (a)), since a common word would otherwise silence every sentence holding it;
+      speech; Ruling 21 (a)), since a common word would otherwise silence every sentence holding it; and never (Ruling 25)
+      when it is a weekday or a month (CALENDAR_WORDS), one of `common` (`common_words`: a configured project or alias, a
+      person the tasks know), or in a sentence written in capitals only;
     - in a script written without spaces (Thai, Lao, Myanmar, Khmer, kana, CJK), a run of two or more of the name's
       characters, whole or its first NAME_FIRST_CHARS, appears in the sentence (Ruling 21 (b)).
     A name of small words only, or empty, names nothing. Pure; no pattern is built from task text."""
@@ -351,13 +384,14 @@ def names_task(sentence: str, refs: list[dict]) -> bool:
     if not words:
         return False
     raw = _WORD.findall(flat)
+    shouting = any(c.isalpha() and c.isupper() for c in flat) and not any(c.isalpha() and c.islower() for c in flat)
     for r in refs or ():
         forms, ones, runs = _name_forms(r.get("name") if isinstance(r, dict) else None)
         for form in forms:
             n = len(form)
             if any(words[i:i + n] == form for i in range(len(words) - n + 1)):
                 return True
-        for one in ones:
+        for one in ([] if shouting else [o for o in ones if o not in CALENDAR_WORDS and o not in common]):
             if any(raw[i].casefold() == one and raw[i][:1].isupper() for i in range(1, len(raw))):
                 return True
         if any(x in flat for x in runs):
@@ -676,6 +710,7 @@ class _Turn:
         self.focus_said = False
         self.tags: dict[str, dict] = {}     # a server sentence's tag for the page (the focus token it says): text → tag
         self.ref_names: dict[int, str] = {} # the tasks this turn handed the model (message, view, focus) by id: names_task's refs
+        self.common: frozenset = frozenset()  # words a one-word name never counts as this turn (Ruling 25, `common_words`)
         self.q: queue.Queue = queue.Queue()
         self.split = _Splitter()
         self.card: list[str] = []           # every cleaned sentence of the model's
@@ -1210,6 +1245,8 @@ class Assistant:
                     if ids:
                         t.ref_names.update(_names_of(conn, ids))
                         t.item_others = t.item_others or bool(json.loads(text).get("data"))
+                    if t.mode == "assist":
+                        t.common = common_words(conn, cfg)       # once per turn, with the refs (Ruling 25)
                     if first:
                         text = head(cfg) + "\n\n" + text
             finally:
@@ -1380,7 +1417,7 @@ class Assistant:
         `claude_viewed`, whatever id the stream carried) it is kept, cleaned, as not said (`_quiet`), in either mode.
         Review mode: `_sentence`, as ever. Assist mode: the first is said at once, the rest are HELD to the turn's end
         (`_release`), so in a turn that makes a view at most one model sentence is said, written before the view."""
-        if t.mode == "assist" and names_task(s, self._refs(t)):
+        if t.mode == "assist" and names_task(s, self._refs(t), t.common):
             return
         if self._viewed(t, conn):
             self._quiet(t, s, conn)
@@ -1514,7 +1551,9 @@ class Assistant:
                 if row is None or row["kind"] != "list" or row["ended_at"]:
                     return
                 snap = walk.snapshot(conn, cfg, t.today, wid)
-                if isinstance(snap.get("view"), dict) and _q_of(snap["view"]) is not None:   # I1: never the model's q, only his own words
+                # I1: the tool stores the owner's own span or no q at all (R1, mcp_server.assistant_view); this is the
+                # second line of defence, should a stored view ever hold another string
+                if isinstance(snap.get("view"), dict) and _q_of(snap["view"]) is not None:
                     snap = dict(snap, view=_with_q(snap["view"], owners_span(_q_of(snap["view"]), t.words)))
                 page = views.say_page(conn, cfg, snap, start=0, today=t.today)
                 text, others = page["say"], bool(page["from_others"])
@@ -1855,7 +1894,8 @@ class Assistant:
             if ran:                                              # the session's thread, both modes (Planner's call 15): what
                 spoken_now = set(t.spoken)                       # was said, and the model's kept sentences that were not (I2)
                 self._convo(w, t, " ".join(t.spoken + ([SAID["let_go"]] if let_go else [])),
-                            [c for c in t.card if c not in spoken_now])
+                            [c for c in t.card if c not in spoken_now                  # R2: a claim-like sentence of a turn
+                             and (rows or claim_tier(c, False, t.status_says) is None)])  # that staged nothing is not kept
             run_id = self._log(w, t, k, res, fail, outcome, len(rows))
             said = turns._said_text(t.spoken)                    # what was SAID, in both modes ("repeat" and just_said read it)
             w.execute("UPDATE aloud_turns SET what = ?, claude_ms = ?, first_ms = ?, run_id = ?, cost_usd = ?, said = ?, said_others = ? "

@@ -2026,6 +2026,15 @@ def assistant_view(ctx: Context, args: dict) -> dict:
         if res["keys"]:
             stored = {k: v for k, v in res.items() if k not in ("rows", "names")}
             stored["shape"] = views.VIEWS[name]["shape"]
+            # R1 (Task 9, fix round 2): the walk's stored view is what every later saying of the list reads ("read them
+            # again", "more", the page), so it never holds a string the model supplied: the search RAN with the model's q
+            # (its keys are stored above), but the q kept for saying is the owner's own run of words from this turn's
+            # utterance (`aloud_turns.heard` of the open Claude turn, read inside this write), or none (the bare sentence).
+            from .aloud import assistant as aloud_assistant
+            h = w.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (ctx.session_id, t["seq"])).fetchone()
+            q = aloud_assistant._q_of(stored)
+            if q is not None:
+                stored = aloud_assistant._with_q(stored, aloud_assistant.owners_span(q, h[0] if h is not None else None))
             try:
                 b = F.begin_list(w, ctx.cfg, today, ctx.session_id, stored, by=ctx.driver)
             except ValueError:                                   # the session ended or is Review-only since the check above

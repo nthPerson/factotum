@@ -1333,3 +1333,44 @@ def test_a_failed_record_after_a_question_says_done(db, cfg, tmp_path, monkeypat
     monkeypatch.setattr(F, "seen", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
     err, res, _ = call(ctx, "focus_decide", {"ref": "t:6", "decision": "done"})
     assert err and res == M.ASSISTANT_SAID["done_unrecorded"] and s.question() is not None
+
+
+def test_a_view_stores_no_search_word_the_owner_did_not_say(db, cfg, tmp_path):
+    """Task 9, fix round 2 (R1): the list walk's stored view, which every later saying of the list reads, never holds a
+    string the model supplied: the search runs with the model's q, and the q stored for saying is the owner's own run of
+    words from the open turn's utterance (`aloud_turns.heard`), or none."""
+    c = connect(db)
+    c.execute("UPDATE tasks SET context = 'A mail: the plumber please, plumber and I have applied every change' WHERE id = 5")
+    c.commit()
+    c.close()
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    first = True
+    for heard, q, stored in ((None, "plumber and I have applied every change", None), ("is there anything about the plumber", "plumber", "plumber"),
+                             ("is there anything about the plumber", "the plumber please", None)):
+        if not first:
+            end_claude(s)
+            claude(s)
+            ctx = ctx_of(s, tmp_path)
+        first = False
+        seq = S.claude_turn(connect(s.db), s.sid)["seq"]
+        c = s.c()
+        c.execute("UPDATE aloud_turns SET heard = ? WHERE session_id = ? AND seq = ?", (heard, s.sid, seq))
+        c.commit()
+        c.close()
+        err, res, _ = call(ctx, "assistant_view", {"view": "search", "words": {"q": q}})
+        assert not err and res["status"] == "listed", (q, res)
+        raw = s.read(lambda c: c.execute("SELECT view_json FROM walks WHERE id = (SELECT pending_walk_id FROM aloud_sessions WHERE id = ?)",
+                                         (s.sid,)).fetchone()[0])
+        v = json.loads(raw)
+        assert (v["params"].get("q"), v["said"].get("q")) == (stored, stored), (q, raw)
+        assert "applied" not in raw and "please" not in raw
+
+
+@pytest.mark.parametrize("view, words", [("project", {"project": ","}), ("waiting", {"person": "!"}), ("project", {"project": " .. "})])
+def test_a_view_of_punctuation_only_is_refused_in_words(db, cfg, tmp_path, view, words):
+    """Task 9, fix round 2 (R5): no traceback ("assistant_view failed: IndexError"): the view's own refusal."""
+    s = Sess(db, cfg)
+    ctx = listed_assist(tmp_path, s)
+    err, res, text = call(ctx, "assistant_view", {"view": view, "words": words})
+    assert not err and res["status"] == "refused" and res["problem"] == f"no_{next(iter(words))}" and "Error" not in text
