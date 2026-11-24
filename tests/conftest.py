@@ -56,6 +56,29 @@ def _no_real_claude(monkeypatch):
     monkeypatch.setattr(A.Assistant, "__init__", init)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_reader(monkeypatch):
+    """Stage 4's reader run (`factotum/claude/reader.py`) starts `claude` with web tools: no test may. Its Popen is read at
+    call time from `reader.POPEN`, so every run a test does not hand its own popen_ (tests/fake_reader.py) refuses, as a
+    machine with no `claude` program would (the run answers "claude binary not found")."""
+    from factotum.claude import reader
+
+    def refuse(cmd, **kw):
+        raise FileNotFoundError("the suite never runs claude")
+    monkeypatch.setattr(reader, "POPEN", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_resolve(monkeypatch):
+    """`urlcheck.public_url` looks a name up through `urlcheck.RESOLVE` unless it is given a resolver: no test resolves a real
+    name (the network, and an answer that changes under the suite). A name is refused unless a test passes its own resolver."""
+    from factotum import urlcheck
+
+    def refuse(*a, **k):
+        raise OSError("the suite never resolves a real name")
+    monkeypatch.setattr(urlcheck, "RESOLVE", refuse)
+
+
 KEEPERS: list = []      # the Keepers begun during the running test (per-test state: cleared at each test's start and end)
 
 
