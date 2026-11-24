@@ -1627,6 +1627,7 @@ def _card(T: _T, m, loose: bool) -> None:
                 c = cards.get(w, c["id"])
             if c["heard_at"] is None:
                 out.set("matched", "card_again")
+                said_card(w, T.sid, T.seq, c["id"], said.get("say") or "carded")     # said again this turn: its clips are tagged
                 out.reply = [card_words(c, said.get("say"))]
                 return
             name = f"“{_card_name(c['title'])}”"
