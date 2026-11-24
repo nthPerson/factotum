@@ -973,3 +973,156 @@ const s0 = speaks().length; await ends(1); await settle(); out.finalRead = speak
     assert r["sayRead"] == {"session_id": 7, "key": "t:9"}
     assert r["final"]["goes"] == ["review"] and r["final"]["state"] != "off" and r["final"]["stops"] == 0 and r["final"]["mode"] == "review"
     assert r["finalRead"] == [{"session_id": 7, "key": "t:9"}]
+
+
+# ---------- Task 8: the phone (its CSS, Talk on the task page, the bar under an opened task) ----------
+import subprocess as _sp      # noqa: E402
+from pathlib import Path      # noqa: E402
+
+CSS = (Path(__file__).resolve().parent.parent / "factotum" / "web" / "app.css").read_text(encoding="utf-8")
+PHONE_TALK = r"""
+const pageTalkEl = { innerHTML: '', onclick: null };
+const gidP = document.getElementById; document.getElementById = id => id === 'aloud-talk-page' ? pageTalkEl : gidP(id);
+"""
+
+
+def _phone_blocks(css: str) -> str:
+    """Every `@media (max-width: 700px) { … }` block of `css`, joined (brackets counted)."""
+    out, i = [], 0
+    while (i := css.find("@media (max-width: 700px) {", i)) >= 0:
+        j, depth = css.index("{", i) + 1, 1
+        while depth:
+            depth += {"{": 1, "}": -1}.get(css[j], 0)
+            j += 1
+        out.append(css[i:j])
+        i = j
+    return "\n".join(out)
+
+
+def _rules(css: str):
+    """(selector, declarations) of every innermost rule of `css`, comments taken out."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(s.strip(), d) for s, d in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_the_task_page_shows_the_bar_and_talk_sits_in_its_top_row():
+    """Task 8: on a phone's task page with nothing held here, Talk is drawn into the page's top row (the slot taskPageHtml puts
+    in .pbar, filled by aloudTalkDraw as the header's is); a session in Assist mode sets body.aloud-aok, so the bar shows under the
+    page; a Review-mode session, a page token or not, never does (Ruling 11); the remote bar of an Assist session elsewhere does,
+    one in Review mode does not, and Talk is not drawn beside a remote bar that offers Take over."""
+    bar_slot = _fn("taskPageHtml")
+    assert '<span class="talkslot pslot" id="aloud-talk-page"></span>' in bar_slot.split('<div class="pbar">', 1)[1].split("</div>", 1)[0]
+    r = _run7(PHONE_TALK + r"""
+phoneOn = true; aloud.info = Object.assign({}, INFO_A); ui.tab = 'today'; ui.page = 5; aloudBar();
+out.idle = { page: pageTalkEl.innerHTML, header: talkEl.innerHTML, aok: bodyCls.has('aloud-aok') };
+await talk({ page: 5 }); aloudBar(); out.assist = { page: pageTalkEl.innerHTML, aok: bodyCls.has('aloud-aok'), hidden: bar.hidden };
+await aloudStop('stopped'); aloud.lost = ''; aloud.again = null; aloudBar(); out.after = bodyCls.has('aloud-aok');
+await reviewAloud(); ui.page = 5; aloudBar(); out.review = { aok: bodyCls.has('aloud-aok'), mode: aloudMode() }; await aloudStop('stopped');
+await reviewAloud(false); aloudBar(); out.reviewOnly = bodyCls.has('aloud-aok'); await aloudStop('stopped');
+aloud.lost = ''; aloud.again = null; ui.tab = 'today'; ui.page = 5; aloud.info = Object.assign({}, INFO_A); aloud.remote = null; aloudBar(); out.free = talkEl.innerHTML;
+aloud.remote = { id: 9, device: 'Desk', mode: 'assist', focus: null, closed: false }; aloudBar();
+out.remote = { aok: bodyCls.has('aloud-aok'), page: pageTalkEl.innerHTML, header: talkEl.innerHTML };
+aloud.remote = { id: 9, device: 'Desk', mode: 'review', focus: null, closed: false }; aloudBar(); out.remoteReview = bodyCls.has('aloud-aok');
+aloud.remote = { id: 9, device: 'Desk', mode: 'assist', focus: null, closed: true }; aloudBar(); out.closed = { aok: bodyCls.has('aloud-aok'), header: talkEl.innerHTML };
+""")
+    idle = r["idle"]
+    assert 'data-aloud="talk"' in idle["page"] and "aloud-talk" in idle["page"] and 'id="aloud-talk-btn"' not in idle["page"]
+    assert 'id="aloud-talk-btn"' in idle["header"] and idle["aok"] is False
+    assert r["assist"] == {"page": "", "aok": True, "hidden": False}
+    assert r["after"] is False
+    assert r["review"] == {"aok": False, "mode": "review"} and r["reviewOnly"] is False
+    assert 'data-aloud="talk"' in r["free"]
+    assert r["remote"]["aok"] is True and r["remote"]["page"] == "" and r["remote"]["header"] == ""
+    assert r["remoteReview"] is False
+    assert r["closed"]["aok"] is False and 'data-aloud="talk"' in r["closed"]["header"]
+
+
+def test_talk_on_the_page_carries_the_microphones_line():
+    """Talk's title holds the microphone's line where the browser says one; a refused microphone (with listening on) is said beside
+    it as text, since an iPhone shows no title."""
+    r = _run7(PHONE_TALK + r"""
+phoneOn = true; aloud.info = Object.assign({}, INFO_A); ui.tab = 'today'; ui.page = 5;
+aloud.perm = 'granted'; aloudBar(); out.granted = pageTalkEl.innerHTML;
+aloud.perm = 'denied'; aloudBar(); out.denied = pageTalkEl.innerHTML;
+""")
+    assert ALOUD_PERM_GRANTED in r["granted"] and "aloud-denied" not in r["granted"]
+    assert '<span class="hint warn aloud-denied">' + ALOUD_PERM_DENIED + "</span>" in r["denied"]
+
+
+ALOUD_PERM_GRANTED = "This device lets Review aloud use the microphone."
+ALOUD_PERM_DENIED = "This device refused the microphone. Allow it in the browser or the phone settings, then start again."
+
+
+def test_nothing_of_the_voice_sits_at_the_bottom_of_a_phone():
+    voice = re.compile(r"\.aloud\b|\.assist\b|#assist\b|\.aloud-talk\b|\.afocus\b|\.arow\b|\.talkslot\b|aloud-aok")
+    for sel, decl in _rules(CSS):
+        if voice.search(sel):
+            assert not re.search(r"position:\s*fixed|(^|[;\s])bottom\s*:", decl), sel
+    old = _sp.run(["git", "show", "8fb301c:factotum/web/app.css"], capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+    oldjs = _sp.run(["git", "show", "8fb301c:factotum/web/app.js"], capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+    if old.returncode or oldjs.returncode:
+        pytest.skip("8fb301c is not in this checkout")
+    bottom = re.compile(r"body\.kb-open|body\.kb-note|body\.fab-on|\.rvbar|\.pagebar|\.bulk\b|\.tray\b")
+    assert [x for x in CSS.splitlines() if bottom.search(x)] == [x for x in old.stdout.splitlines() if bottom.search(x)]
+    def fn(src, name):
+        i = src.index(f"\n  function {name}(")
+        return src[i:src.index("\n  }\n", i)]
+    assert fn(JS, "bottomRule") == fn(oldjs.stdout, "bottomRule")
+
+
+def test_every_target_is_44px_on_a_phone():
+    phone = _rules(_phone_blocks(CSS))
+    for want in (".assist .arow", ".aloud .afocus", ".assist .afold", ".aloud-talk"):
+        decls = [d for s, d in phone if want in [x.strip() for x in s.split(",")] or s.endswith(want)]
+        assert any(re.search(r"min-height:\s*44px", d) for d in decls), want
+
+
+def test_the_page_hides_the_bar_for_a_review_only_session_as_before():
+    phone = _phone_blocks(CSS)
+    assert "body.page-on .aloud { display: none; }" in phone
+    assert "body.page-on.aloud-aok .aloud:not([hidden]) { display: block; }" in phone
+    assert phone.index("body.page-on .aloud { display: none; }") < phone.index("body.page-on.aloud-aok .aloud:not([hidden]) { display: block; }")
+    for rule in ("body.assist-on aside.rail { display: none; }", "body.page-on #assist { display: none; }"):
+        assert rule in phone, rule
+    assert re.search(r"\.assist \.alist \{ max-height: 40vh; overflow-y: auto;", phone)
+    toggle = next(x for x in _fn("aloudBar").splitlines() if "'aloud-aok'" in x)
+    assert "aloudMode() === 'assist'" in toggle or "aloudElsewhere()" in toggle
+    assert "aloudAssistOk()" not in toggle.replace("aloudElsewhere()", "")
+
+
+def test_talk_asks_for_the_microphone_inside_its_tap():
+    talk, start = _fn("aloudTalk"), _fn("aloudStart")
+    assert "await" not in talk and "aloudStart(opts)" in talk
+    first = start.index("await")
+    assert -1 < start.index("aloudUnlock();") < first and -1 < start.index("aloudMicAsk();") < first
+    r = _run7(r"""
+gumFail = Object.assign(new Error('no'), { name: 'NotAllowedError' });
+await talk(); await sleep(ALOUD_EAR.echoTailMs + 40); await settle(); out.bar = aloudBarHtml(); out.mic = aloud.mic;
+""")
+    assert "The microphone was refused: answer by tapping or typing." in r["bar"]
+
+
+def test_the_wake_lock_is_taken_on_any_tab():
+    r = _run7(r"""
+const wakes = [], released = [];
+navigator.wakeLock = { request: async t => { wakes.push(t); return { release() { released.push(1); return Promise.resolve(); } }; } };
+await talk(); await settle(); out.today = { wakes: wakes.slice(), held: !!aloud.wake };
+aloudPause('pause'); await settle(); out.paused = { released: released.length, held: !!aloud.wake };
+""")
+    assert r["today"] == {"wakes": ["screen"], "held": True}
+    assert r["paused"] == {"released": 1, "held": False}
+
+
+def test_the_stack_reads_nothing_new_in_review_mode():
+    """Task 7's review, a surviving mutant: new revisions handed to aloudStackRevs in Review mode ask for neither the walk nor
+    the strip (its `aloudMode() !== 'assist'` guard)."""
+    r = _run7(r"""
+await reviewAloud(); const n0 = gets('/api/assistant/walk') + gets('/api/assistant/strip');
+aloudStackRevs({ walk: 'w9', strip: 's9', focus: 'f9' }); await settle();
+out.gets = gets('/api/assistant/walk') + gets('/api/assistant/strip') - n0; out.mode = aloudMode(); out.token = aloudAssistOk();
+""")
+    assert r == {"gets": 0, "mode": "review", "token": True}
+
+
+def test_the_rows_beside_the_stack_take_two_lines_up_to_1599px():
+    assert "@media (min-width: 1280px) and (max-width: 1599px) {\n  body.assist-on main:not(.rail-min) .row .main {" in CSS

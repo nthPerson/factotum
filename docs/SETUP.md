@@ -1490,6 +1490,39 @@ session $0.0910 in all.
 Exit codes: 0 done; 1 the ceiling reached or a `--task` that cannot be focused; 2 a refusal before the session (no database,
 an older file, the switch off, a live session, a bad ceiling); 130 Ctrl-C; 128 + the signal for SIGTERM and SIGHUP.
 
+### Assist mode on the phone (the assistant, stage 2B; still part of §23)
+
+Stage 2B put the voice on every task tab (Talk, Assist mode) and was built without the phone. These are the checks a build cannot make: the
+phone, the owner's voice and earbuds decide them. The same list is a page the app serves, so it can be read on the phone being tried:
+Settings → Review and lifecycle → **What to try with Talk on the phone** (`/static/assist-field.html`, behind the sign-in). Review aloud's own
+checklist is the next subsection.
+
+**The checklist.**
+
+**A1. Talk with nothing open.** *Do:* Open the installed app on Today with no task open and tap Talk in the header. *Should be:* The bar says Listening… and the voice says nothing; Talk leaves the header while the session lasts. *If not:* Note what was said or shown. A voice that speaks first, or a bar that never says Listening…, is a fault of the start. *Note:* Whether the phone asked for the microphone, and how long it took to say Listening….
+
+**A2. A list by voice.** *Do:* Say “what’s most important”, then “read me the top overdue item”. *Should be:* Each is answered aloud. The list is drawn numbered above Today’s rows, and the number in the line under the bar matches the row that was read. *If not:* Say it again more slowly, or type it in the bar’s box; note which words were not taken (the bar shows what was heard). *Note:* The words heard, and whether the numbers on the screen matched what was said.
+
+**A3. The second one, then done.** *Do:* With a list read, say “the second one”, then “done”. *Should be:* The second task’s line is read and it comes into focus; “done” is asked first (Yes or no?) and nothing is staged until the yes. *If not:* Say no, and note whether anything reached the tray. *Note:* Whether the question came, and whether the yes staged exactly that task.
+
+**A4. A tap at the desk while the phone listens.** *Do:* While the phone listens in Assist mode, open another task at the desk. On the phone say “done” before its name has been said to the end. *Should be:* The phone says the newly opened task’s name. A “done” said before the name ends is asked, not staged. *If not:* Note whether the phone said the name at all, and whether the tray got a row. *Note:* How long after the tap the phone spoke.
+
+**A5. Review aloud and Talk side by side.** *Do:* Start Review aloud on the Review tab and open a task from Review’s list; come back with Back and tap Resume. Then, on Today, tap Talk and say “back to review”. *Should be:* Opening the task pauses Review aloud, as it always has, and Resume reads the item again. “back to review” goes to the Review tab and reads the item in front. *If not:* Note what was said and where the page went. *Note:* Whether the item read after “back to review” was the one in front.
+
+**A6. The task page with a session.** *Do:* With Talk on, open a task on the phone and scroll down its page, then tap the bar’s typed box. *Should be:* The bar stays at the top of the task page while it scrolls; the page’s Done, Later and More bar and the tray are at the bottom and reachable; nothing of the voice is at the bottom. The typed box stays in sight above the keyboard. *If not:* Note what covered what (a screenshot helps). *Note:* Whether the line under the bar named the task the page shows.
+
+**A7. The earbuds’ keys on Today.** *Do:* In Assist mode on Today, press pause and play on the earbuds, then Previous, then Next. *Should be:* Pause and play pause and resume the voice; Previous says the line in focus again; Next does nothing. *If not:* Note which key did what; the earbud switch in Settings, Review and lifecycle, may change it. *Note:* Which earbuds, and whether the phone’s own media controls showed Factotum.
+
+**A8. Apply by voice on Today.** *Do:* With something staged, say “apply” on Today, then “yes”. *Should be:* The changes are applied after the read-back; the Log says they were applied by speech; the day is not marked as reviewed. *If not:* Note the Log’s line and the words of the read-back. *Note:* Whether the read-back named what was about to be applied.
+
+**A9. A glance while cooking.** *Do:* Prop the phone up about a metre away during a session and glance at it now and then. *Should be:* From the bar alone: whose turn it is (Listening…, Reading, Yes or no?), what is in focus (the line under it), and, under the list, what was just said. *If not:* Note what could not be read from there. *Note:* The distance at which the bar stopped being readable.
+
+**A10. Chat, Spoken sessions.** *Do:* After a session, open Chat and the Spoken sessions group under the threads, then the session. *Should be:* The session is listed with the phone’s name and the day; opened, it reads as plain text, with no box to send from and no Delete. *If not:* Note what was missing or wrong. *Note:* Whether the lines marked “written, not said” make sense.
+
+**A11. The microphone permission across a reload.** *Do:* Start Talk on the phone, reload the app (or close and open it), then tap Take over, or Talk. *Should be:* The session is taken over and listens again. *If not:* Settings, Review and lifecycle, shows the microphone line: note what it says. *Note:* Whether the phone asked for the microphone again after the reload.
+
+**A12. “Mm” between answers.** *Do:* During a session say “mm” or “hmm” between answers, a few times. *Should be:* Today it is answered “I heard …, which isn’t an answer here”, on purpose. *If not:* Note anything else that happened. *Note:* How often it came up in one session: a candidate change for stage 3.
+
 ### On the phone (Review aloud, stage 5; still part of §23)
 
 Stage 5 was built on a machine with no phone. It made what could be made and measured there, added two switches that are off, and wrote

@@ -732,6 +732,11 @@ body.tray-on .chat-main .composer { bottom: 84px; }
 .threads .thread.cur { background: var(--accent-soft); }
 .threads .thread .t { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .threads .thread .d { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.threads .tsessions { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; display: flex; flex-direction: column; }      /* the spoken sessions, apart (Task 9) */
+.threads .tfold { font: inherit; background: none; border: 0; width: 100%; text-align: left; cursor: pointer; min-height: 36px; }
+.chat .hint.readonly { padding: 10px 2px; }
+.msg .hint.notsaid { font-style: italic; margin-top: 4px; }
+.msg .hint.notsaid .alabel { font-style: normal; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-right: 4px; }
 .chat .backdrop { display: none; }
 @media (max-width: 860px) {
   .chat { display: block; }
@@ -1307,9 +1312,9 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   body.assist-on main.rail-min { grid-template-columns: 58px minmax(0, 1fr) 340px; }
   .assist { grid-column: 3; grid-row: 1; position: sticky; top: calc(var(--bar-h, 52px) + 16px); max-height: calc(100vh - var(--bar-h, 52px) - 110px); overflow-y: auto; }
 }
-/* With the Top list open beside the third column the panel is under 670 px up to 1439 px wide: its rows take the phone's two
+/* With the Top list open beside the third column the panel is under 670 px up to 1599 px wide: its rows take the phone's two
    lines, as at 700 px and below (the meta column took the title's width: one letter a line, seen at 1280). */
-@media (min-width: 1280px) and (max-width: 1439px) {
+@media (min-width: 1280px) and (max-width: 1599px) {
   body.assist-on main:not(.rail-min) .row .main { grid-template-columns: 24px minmax(0, 1fr) 36px; grid-template-areas: "ck title chev" ". meta meta"; }
   body.assist-on main:not(.rail-min) .row .meta { justify-content: flex-start; }
   body.assist-on main:not(.rail-min) .row .chev { justify-self: end; }
@@ -1342,4 +1347,25 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .aloud #aloud-type { min-height: 44px; }
   body.page-on .aloud { display: none; }
+  /* The assistant, stage 2B, on a phone (Task 8). Under a task page the bar shows for a session in Assist mode only (body.aloud-aok,
+     app.js aloudBar; a Review-mode session is hidden there as above, Ruling 11), sticky at the very top since the header is hidden
+     (--bar-h is 0). Nothing of the voice is at the bottom: that stays the page's own bar, the tray or the short bar. */
+  body.page-on.aloud-aok .aloud:not([hidden]) { display: block; }
+  .aloud .afocus { min-height: 44px; align-items: center; }
+  .assist .arow { min-height: 44px; align-items: center; }
+  .assist .afold { min-height: 44px; }
+  .assist .alist { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
+  body.assist-on aside.rail { display: none; }      /* while the stack is drawn the Top list gives way to it (back when the session ends): Today's rows stay near */
+  body.page-on #assist { display: none; }      /* a task page is the focus itself: the stack waits behind Back, the page starts under the bar */      /* the list scrolls in its own box: the page's rows stay near */
+  .assist .ahead { flex-wrap: wrap; row-gap: 0; }
+  .assist .athread { flex-basis: 100%; padding-bottom: 6px; }      /* the link to Chat under the heading, at the left: never at the corner the round button covers */
+  .taskpage .pbar .aloud-talk { min-height: 44px; padding: 8px 14px; font-size: 15px; }
+  .taskpage .pbar .talkslot { margin-left: auto; gap: 8px; }
+  .taskpage .pbar .talkslot .aloud-denied { font-size: 12px; max-width: 12em; }
+  /* Talk in the header keeps the header's height (83 px, as without it): a slim pill in the brand's row, its target 44 px tall
+     through an invisible edge around it. */
+  .talkslot .talk { position: relative; min-height: 0; padding: 1px 10px; font-size: 14px; line-height: 1.3; }
+  .talkslot .talk::after { content: ""; position: absolute; inset: -10px -4px; }
 }
+.taskpage .pbar .talkslot.pslot { display: none; }      /* a desktop's task page keeps Talk in the header */
+@media (max-width: 700px) { .taskpage .pbar .talkslot.pslot:not(:empty) { display: flex; } }

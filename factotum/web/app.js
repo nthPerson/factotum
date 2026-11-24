@@ -132,7 +132,7 @@
   const RV_FREE = /^(?:say|list|next|back|first|continue|end|goto:)/;
   const rvSettles = (opt, inCard) => inCard && !RV_FREE.test(String(opt || ''));
   let lastBatch = null;
-  let chat = { threads: null, current: null, messages: [], live: null, busy: false, place: null };   // place: the key of the conversation in place whose turn runs (stage 6)
+  let chat = { threads: null, sessions: [], origin: null, current: null, messages: [], live: null, busy: false, place: null };   // place: the key of the conversation in place whose turn runs (stage 6)
   let lastTap = { id: null, at: 0 };   // for the hand-rolled double-click on rows
   let railTap = { id: null, timer: null };   // a Top tile waits a moment for a second tap before it acts
   // What is being typed, kept outside the DOM: every render() rebuilds the panel (a chat turn's status
@@ -2132,7 +2132,7 @@
   // other actions show under More.
   function taskPageHtml() {
     const id = ui.page, d = detailCache.get(id), from = history.state && history.state.from;
-    const bar = `<div class="pbar"><button class="btn" id="page-back">‹ ${Number.isInteger(from) ? 'Task-' + from : 'Back'}</button><span class="code">Task-${id}</span></div>`;
+    const bar = `<div class="pbar"><button class="btn" id="page-back">‹ ${Number.isInteger(from) ? 'Task-' + from : 'Back'}</button><span class="code">Task-${id}</span><span class="talkslot pslot" id="aloud-talk-page"></span></div>`;
     const srv = byId(id) || (d && !d.missing && !d.failed ? d : null);
     if (!srv) return `<div class="taskpage" data-id="${id}">${bar}<div class="empty">${!d ? `Loading Task-${id}…` : d.missing ? `Task-${id} does not exist.` : `Could not load Task-${id} (${esc(d.failed)}).`}</div></div>`;
     const closed = srv.status !== 'open', phone = PHONE();
@@ -3532,18 +3532,25 @@
     if (task !== null) opts.task_id = task;
     return aloudStart(opts);
   }
-  // Talk's markup: only where the design puts it, with the assistant on and Review aloud ready, while nothing talks here.
-  function aloudTalkHtml() {
+  // Talk's markup: only where the design puts it, with the assistant on and Review aloud ready, while nothing talks here and no
+  // remote bar offers Take over (that is the way in then). `page`: the phone's task page's top row (no id; a refused microphone
+  // said beside it as text, since an iPhone shows no title). The microphone's line, where the browser says one, in the title.
+  function aloudTalkHtml(page) {
     const i = aloud.info;
     if (!i || !i.ready || !i.assist || aloud.state !== 'off' || !ALOUD_TALK_TABS.includes(aloudWhere().tab)) return '';
-    return `<button class="btn small talk" id="aloud-talk-btn" data-aloud="talk" title="${esc(ALOUD_ASSIST.talkTitle)}"><span class="ai" aria-hidden="true">${ALOUD_ICON.mic}</span><span>${ALOUD_ASSIST.talk}</span></button>`;
+    if (aloud.remote && !aloud.remote.closed && !aloud.lost) return '';
+    const perm = aloudPermText(aloudListenOn()), title = ALOUD_ASSIST.talkTitle + (perm ? ' · ' + perm : ''), denied = page ? aloudDeniedText() : '';
+    return `<button class="btn small talk${page ? ' aloud-talk' : ''}"${page ? '' : ' id="aloud-talk-btn"'} data-aloud="talk" title="${esc(title)}"><span class="ai" aria-hidden="true">${ALOUD_ICON.mic}</span><span>${ALOUD_ASSIST.talk}</span></button>${denied ? `<span class="hint warn aloud-denied">${esc(denied)}</span>` : ''}`;
   }
-  // Talk drawn into the header's #aloud-talk (when its markup changed), and its own click handler, set once.
+  // Talk drawn into the header's #aloud-talk and the task page's #aloud-talk-page (render draws that slot empty in the page's
+  // top row; the header is hidden there on a phone), each when its markup changed, with its own click handler, set once.
   function aloudTalkDraw() {
-    const el = document.getElementById('aloud-talk'); if (!el) return;
-    const html = aloudTalkHtml();
-    if (el.aloudHtml !== html) { el.innerHTML = html; el.aloudHtml = html; }
-    if (!el.onclick) el.onclick = e => { const t = e && e.target; if (t && t.closest && t.closest('[data-aloud="talk"]')) aloudTalk(); };
+    for (const [id, page] of [['aloud-talk', false], ['aloud-talk-page', true]]) {
+      const el = document.getElementById(id); if (!el) continue;
+      const html = aloudTalkHtml(page);
+      if (el.aloudHtml !== html) { el.innerHTML = html; el.aloudHtml = html; }
+      if (!el.onclick) el.onclick = e => { const t = e && e.target; if (t && t.closest && t.closest('[data-aloud="talk"]')) aloudTalk(); };
+    }
   }
   // The focus line under the bar in Assist mode: "▸ n · name", the name the page's own row's (byId, as text), dimmed with
   // "(not said yet)" until its line was heard here. A tap goes to the task.
@@ -4133,6 +4140,10 @@
   // (a real path, never a fragment; it opens in the same app).
   function aloudFieldHtml() {
     return '<div class="field"><label>What to try on the phone<span class="sub">The checks for Review aloud on a phone, with what to change when one fails.</span></label><div><a id="aloud-field-link" href="/static/aloud-field.html">What to try on the phone</a></div></div>';
+  }
+  // Settings → Review, under Review aloud's checklist: the owner's checks for Talk on the phone (a static page, a real path).
+  function aloudAssistFieldHtml() {
+    return '<div class="field"><label>What to try with Talk on the phone<span class="sub">The checks for Talk and Assist mode on a phone, with what to note when one fails.</span></label><div><a id="assist-field-link" href="/static/assist-field.html">What to try with Talk on the phone</a></div></div>';
   }
   // The detector's stream in earbud mode (its getStream and resumeStream): the live one, else, after aloudMicLetGo, asked for
   // again outside a tap (the phone allowed it in a launch where permission was given: an assumption the phone checks). It is
@@ -4788,6 +4799,7 @@
     if (box && document.activeElement !== box && box.value !== draft.aloudType) box.value = draft.aloudType;
     if (box && (aloudMode() === 'assist' || box.aloudHint != null)) aloudTypedHint(box);
     if (document.body) document.body.classList.toggle('aloud-on', !!html);
+    if (document.body) document.body.classList.toggle('aloud-aok', !!html && (aloudElsewhere() || (remote && aloud.remote.mode === 'assist') || (aloud.state === 'off' && aloud.again === 'assist')));      // the bar under a phone's task page: Assist mode only (Ruling 11)
   }
   // ---------- Review aloud in Settings: the switch's sentence, the reading voice, Play ----------
   // The voices as the installed model names them, by their first letter (a… American English, b… British English, the rest
@@ -4856,6 +4868,7 @@
     const son = !!(document.getElementById('s-review.aloud.sentences') || {}).checked;
     const sw = document.getElementById('aloud-sentences-why'); if (sw) sw.textContent = aloudSentencesWhy(son);
     const m = document.getElementById('aloud-sample-msg'); if (m) m.textContent = aloud.sampleMsg;
+    aloudTalkDraw();      // GET /api/aloud read again: Talk comes or goes with the assistant's switch
   }
   // Play: the server's sample sentence in `voice` (the picker's, saved or not, Review aloud on or off), played as a queue of
   // clips with no session. The audio is unlocked inside the tap, before anything is awaited; a second tap cuts the first and
@@ -5279,8 +5292,8 @@
         .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
     }
   }
-  async function loadChatThreads() { const r = await api('/api/chat/threads'); chat.threads = r.threads; if (chat.current === null && chat.threads.length) chat.current = chat.threads[0].id; if (chat.current !== null) await loadChatThread(chat.current); else render(); }
-  async function loadChatThread(id) { try { const r = await api(`/api/chat/threads/${id}`); chat.current = id; chat.messages = r.messages; chat.scroll = true; } catch (_) { chat.current = null; chat.messages = []; } render(); }
+  async function loadChatThreads() { const r = await api('/api/chat/threads'); chat.threads = r.threads; chat.sessions = Array.isArray(r.sessions) ? r.sessions : []; if (chat.current === null && chat.threads.length) chat.current = chat.threads[0].id; if (chat.current !== null) await loadChatThread(chat.current); else render(); }
+  async function loadChatThread(id) { try { const r = await api(`/api/chat/threads/${id}`); chat.current = id; chat.origin = (r.thread && r.thread.origin) || null; chat.messages = r.messages; chat.scroll = true; } catch (_) { chat.current = null; chat.origin = null; chat.messages = []; } render(); }
   const propKey = (p, mid, i) => stageKey(p, ['done', 'drop', 'reopen', 'pin_top', 'longterm'].includes(p.op) ? undefined : 'c' + mid + '-' + i);
   // An op the page cannot stage is left out (false), never turned into a `set`; the toast's count says so.
   // A new task is staged as `from_chat` (the server makes the stored proposal); a link to a new task of the
@@ -5352,6 +5365,20 @@
     const rej = m.rejected && m.rejected.length ? `<details class="rej"><summary>${m.rejected.length} proposal${m.rejected.length === 1 ? '' : 's'} rejected by Factotum</summary>${m.rejected.map(r => `<div>${esc(r)}</div>`).join('')}</details>` : '';
     return `<div class="msg ai"><div class="bubble">${md(m.text)}</div>${proposalsHtml(m)}${draftsHtml(m)}${rej}<div class="meta">${cost}</div></div>`;
   }
+  // A spoken session's message, read only and as plain text (its words may be a stranger's or the model's): what was said to the
+  // voice, what it said back, and under that what was written but not said; never md(), no proposals.
+  function sessionMessageHtml(m) {
+    if (m.role === 'user') return `<div class="msg user"><div class="bubble">${esc(m.text)}</div></div>`;
+    const quiet = Array.isArray(m.not_said) && m.not_said.length ? `<div class="hint notsaid"><span class="alabel">written, not said</span> ${m.not_said.map(t => esc(t)).join(' ')}</div>` : '';
+    return `<div class="msg ai"><div class="bubble">${esc(m.text)}</div>${quiet}</div>`;
+  }
+  // The spoken sessions, under the threads as a group of their own (folded unless one of them is open), each tagged with its
+  // device and its day; opened read only.
+  function sessionsHtml(when) {
+    const list = chat.sessions || []; if (!list.length) return '';
+    const mine = list.some(t => t.id === chat.current), shut = !mine && folded('chat:sessions', true);
+    return `<div class="tsessions"><button class="thead tfold" id="chat-sessions-fold" aria-expanded="${!shut}"><b>${shut ? '▸' : '▾'} Spoken sessions</b></button>${shut ? '' : list.map(t => `<button class="thread ${t.id === chat.current ? 'cur' : ''}" data-thread="${esc(t.id)}"><span class="t">${esc(t.title || 'A spoken session')}</span><span class="d"><span class="otag">${esc(t.device || 'a device')}</span> · ${when({ last_at: t.started_at || t.last_at, created_at: t.created_at })}</span></button>`).join('')}</div>`;
+  }
   function liveHtml() {
     if (!chat.live) return '';
     return `<div class="msg ai live"><div class="bubble"><span class="spin"></span> ${esc(chat.live.status || 'Working…')}${chat.live.texts.length ? `<div class="hint">${esc(chat.live.texts[chat.live.texts.length - 1].slice(0, 300))}</div>` : ''}</div></div>`;
@@ -5359,22 +5386,24 @@
   function renderChat() {
     if (!chat.threads) { loadChatThreads(); return '<div class="empty">Loading chat…</div>'; }
     const when = t => new Date(t.last_at || t.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' });
-    const cur = chat.threads.find(t => t.id === chat.current);
+    const spoken = chat.current !== null && (chat.origin === 'assistant' || (chat.sessions || []).some(t => t.id === chat.current));
+    const cur = chat.threads.find(t => t.id === chat.current) || (chat.sessions || []).find(t => t.id === chat.current);
     const list = `<nav class="threads ${ui.chatDrawer ? 'open' : ''}" id="chat-threads" aria-label="Threads">
         <div class="thead"><b>Threads</b><button class="btn small primary" id="chat-new">+ New</button><button class="btn small close" id="chat-threads-close" aria-label="Close">×</button></div>
         ${chat.threads.length ? chat.threads.map(t => `<button class="thread ${t.id === chat.current ? 'cur' : ''}" data-thread="${t.id}"><span class="t">${esc(t.title || 'untitled')}</span><span class="d">${threadTag(t)}${when(t)}</span></button>`).join('') : '<div class="hint">No threads yet.</div>'}
+        ${sessionsHtml(when)}
       </nav>`;
-    const head = `<div class="chat-head"><button class="btn small" id="chat-threads-toggle" aria-label="Threads">☰ Threads</button><span class="cur">${cur ? esc(cur.title || 'untitled') : 'New thread'}</span>${cur ? `<span class="spacer"></span><button class="btn small" id="chat-delete" ${chat.busy ? 'disabled' : ''} title="Delete this thread and its messages. Nothing it applied is undone.">Delete thread</button>` : ''}</div>`;
+    const head = `<div class="chat-head"><button class="btn small" id="chat-threads-toggle" aria-label="Threads">☰ Threads</button><span class="cur">${cur ? esc(cur.title || (spoken ? 'A spoken session' : 'untitled')) : 'New thread'}</span>${cur && !spoken ? `<span class="spacer"></span><button class="btn small" id="chat-delete" ${chat.busy ? 'disabled' : ''} title="Delete this thread and its messages. Nothing it applied is undone.">Delete thread</button>` : ''}</div>`;
     const eff = settings && settings.effective;
     const noMail = !!eff && !eff['sources.mail.enabled'];      // settings not loaded yet: today's text
     const STARTERS = ['What should I work on next, and why?', 'What is overdue, and what could I drop?'].concat(noMail ? [] : ['Is there anything in my mail from this week that I have not dealt with?']);
     const intro = noMail
       ? `Ask about your tasks${eff['sources.calendar.enabled'] ? ', your calendar' : ''}. A prompt can carry tasks (＋ Attach a task below, or select rows on another tab) or none at all. Everything Claude proposes is staged into the tray; nothing changes until you Apply.`
       : 'Ask about your tasks, your mail or your calendar. A prompt can carry tasks (＋ Attach a task below, or select rows on another tab) or none at all. Everything Claude proposes is staged into the tray; nothing changes until you Apply. Drafts it writes land in Mailbird and are never sent.';
-    const body = chat.messages.length || chat.live ? chat.messages.map(messageHtml).join('') + liveHtml()
+    const body = spoken ? chat.messages.map(sessionMessageHtml).join('') : chat.messages.length || chat.live ? chat.messages.map(messageHtml).join('') + liveHtml()
       : `<div class="note">${intro}</div>
          <div class="starters">${STARTERS.map((t, i) => `<button class="btn small" data-starter="${i}">${esc(t)}</button>`).join('')}</div>`;
-    return `<div class="chat">${list}<div class="chat-main">${head}<div class="msgs" id="msgs">${body}</div>${composer()}</div><div class="backdrop ${ui.chatDrawer ? 'on' : ''}" id="chat-backdrop"></div></div>`;
+    return `<div class="chat">${list}<div class="chat-main">${head}<div class="msgs" id="msgs">${body}</div>${spoken ? '<div class="hint readonly">A spoken session, read only. + New starts a chat.</div>' : composer()}</div><div class="backdrop ${ui.chatDrawer ? 'on' : ''}" id="chat-backdrop"></div></div>`;
   }
   // Where a thread was started (stage 6): a Review card, an opened task or the Today box; nothing for the Chat tab's own.
   function threadTag(t) {
@@ -6093,9 +6122,11 @@
       ${f('review.aloud.enabled', 'Review aloud', 'Factotum reads each Review item aloud. You answer by tapping, typing or, with listening on, speaking. Needs the speech extra (docs/SETUP.md §23).', bool('review.aloud.enabled') + `<div class="hint warn aloud-why" id="aloud-why">${esc(aloudSettingsWhy())}</div><div class="hint warn aloud-why" id="aloud-error">${esc(aloudSettingsError())}</div>`)}
       ${f('review.aloud.listen', 'Listen for answers', 'While Review aloud is on, the app listens between its sentences and takes short answers (keep, done, later Friday, next, undo, apply). Off: it only reads; you answer by tapping or typing.', bool('review.aloud.listen') + `<div class="hint warn aloud-why" id="aloud-listen-why">${esc(aloudListenWhy(listenOn))}</div><div class="hint warn aloud-why" id="aloud-listen-error">${esc(aloudListenError(listenOn))}</div><div class="hint aloud-why${aloudPermText(listenOn) && aloud.perm === 'denied' ? ' warn' : ''}" id="aloud-perm">${esc(aloudPermText(listenOn))}</div>`)}
       ${f('review.aloud.sentences', 'Answer sentences with Claude', 'While Review aloud listens, anything longer than a short answer (“what did her mail say”, “move it to Friday”) goes to one Claude process kept open for the session. A change it makes is staged and read back; only you apply. About a cent a sentence at API prices, five cents for a session\'s first; see Log → Usage.', bool('review.aloud.sentences') + ' &nbsp; ' + `<select id="s-claude.aloud.model" data-key="claude.aloud.model" aria-label="Sentence model">${rippleModels(e['claude.aloud.model']).map(m => `<option value="${esc(m)}" ${(e['claude.aloud.model'] || 'sonnet') === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` + `<div class="hint warn aloud-why" id="aloud-sentences-why">${esc(aloudSentencesWhy(sentencesOn))}</div>`)}
+      ${f('assistant.enabled', 'Talk on every tab (the assistant)', 'Talk, in the header of Today, Timeline, Projects, Search and Review (on a phone also in a task page\'s top row), starts the voice there: ask what is overdue or what is most important, go through a list, and change a task by voice or by typing. It uses Review aloud\'s voice and listening, and its sentences go to Claude only with the switch above on: about a cent a sentence at API prices once warm, seven cents for a session\'s first, never more than $1.00 a session (Log → Usage). Every change is staged; only you apply. Off: no Talk, and Review aloud is as it was.', bool('assistant.enabled'))}
       ${f('speech.voice', 'Reading voice', 'The voice Review aloud reads in, from every voice the installed model offers. Play says one sentence in the voice chosen here, saved or not, also while Review aloud is off.', `<span class="voicepick"><select id="s-speech.voice" data-key="speech.voice">${voiceOptionsHtml(aloud.voices && aloud.voices.list, settingsDirty.has('speech.voice') ? settingsDirty.get('speech.voice') : e['speech.voice'])}</select><button class="btn small" id="aloud-sample" data-aloud="sample" title="Play one sentence in the chosen voice" ${aloudSampleReady() ? '' : 'disabled'}>Play</button><span class="hint" id="aloud-sample-msg" role="status">${esc(aloud.sampleMsg)}</span></span>`)}
       ${aloudDeviceHtml()}
       ${aloudFieldHtml()}
+      ${aloudAssistFieldHtml()}
       ${f('links.suggestions_per_review', 'Suggested links', 'At most this many suggested links a day, in Review and as dashed badges; the rest wait for another day. 0 shows none (what was suggested for a task you just added still shows as chips on it).', num('links.suggestions_per_review', 0, 20) + ' a day')}
       <h3>Notifications</h3>
       ${f('notify.provider', 'Send reminders to', 'Reminders and the evening review nudge go here. ntfy needs its app and a topic; The app needs notifications turned on below, on each device.', `<select id="s-notify.provider" data-key="notify.provider">${[['ntfy', 'ntfy'], ['app', 'The app'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${e['notify.provider'] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
@@ -7276,6 +7307,7 @@
       catch (e) { toast('Mailbird did not open it (' + e.message + '); the draft is in its Drafts folder'); }
     });
     panel.querySelectorAll('[data-thread]').forEach(b => b.onclick = () => { ui.chatDrawer = false; loadChatThread(+b.dataset.thread); });
+    const cs = document.getElementById('chat-sessions-fold'); if (cs) cs.onclick = () => { setFold('chat:sessions', !folded('chat:sessions', true)); render(); };
     const cn = document.getElementById('chat-new'); if (cn) cn.onclick = () => { chat.current = null; chat.messages = []; ui.chatDrawer = false; render(); };
     const tt = document.getElementById('chat-threads-toggle'); if (tt) tt.onclick = () => { ui.chatDrawer = !ui.chatDrawer; render(); };
     ['chat-threads-close', 'chat-backdrop'].forEach(id => { const el = document.getElementById(id); if (el) el.onclick = () => { ui.chatDrawer = false; render(); }; });
@@ -7488,7 +7520,7 @@
       const held = heldSettingsBox();
       render(); restoreSettingsBox(held);
       // A switch or the voice changed: GET /api/aloud again, so the sentences here, Review's start button and listening follow it.
-      if (snap.has('review.aloud.enabled') || snap.has('review.aloud.listen') || snap.has('speech.voice') || snap.has('review.aloud.sentences') || snap.has('claude.aloud.model')) aloudInfo().then(aloudSettingsDrawn);
+      if (snap.has('review.aloud.enabled') || snap.has('review.aloud.listen') || snap.has('speech.voice') || snap.has('review.aloud.sentences') || snap.has('claude.aloud.model') || snap.has('assistant.enabled')) aloudInfo().then(aloudSettingsDrawn);
     } catch (e) {
       for (const [k, v] of snap) if (!settingsDirty.has(k)) settingsDirty.set(k, v);      // a newer change made meanwhile wins
       toast('Save failed: ' + e.message);

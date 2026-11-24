@@ -560,6 +560,50 @@ GLUE_CHANGES: dict[tuple[str, str, str], str] = {
         "Task 6 (the brief): the start button's slot on Review is a visible Review aloud in Assist mode; the panel holds none in a Review aloud script, so nothing is wired there",
 }
 
+
+# Task 9 (Settings' switch for the assistant): two statements changed by these exact edits only, declared as edits of 8fb301c's
+# text instead of pasted whole (Settings' return statement is 14 KB). Each `old` must occur exactly once in 8fb301c's statement
+# (else the import fails); the "+" entry is that statement with the edits made, so any other change to it is undeclared and fails
+# test_todays_glue_differs_from_8fb301cs_only_where_declared, and a statement that no longer changes makes both entries stale.
+GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] = {
+    ("renderSettings", "return `<div class=\"settings\">"): (
+        (("${f('speech.voice', 'Reading voice',", "${f('assistant.enabled', 'Talk on every tab (the assistant)', 'Talk, in the header of Today, Timeline, Projects, Search and Review (on a phone also in a task page\\'s top row), starts the voice there: ask what is overdue or what is most important, go through a list, and change a task by voice or by typing. It uses Review aloud\\'s voice and listening, and its sentences go to Claude only with the switch above on: about a cent a sentence at API prices once warm, seven cents for a session\\'s first, never more than $1.00 a session (Log → Usage). Every change is staged; only you apply. Off: no Talk, and Review aloud is as it was.', bool('assistant.enabled'))}" + " ${f('speech.voice', 'Reading voice',"),
+         ("${aloudFieldHtml()}", "${aloudFieldHtml()} ${aloudAssistFieldHtml()}")),
+        "Task 9: 8fb301c's Settings markup, replaced by the one below",
+        "Task 9 (the brief): the assistant's switch after the sentences' (its hint states the measured costs; the sentences' own hint "
+        "stays 8fb301c's, which tests/test_aloud_page.py pins), and the link to Talk's field checklist (aloudAssistFieldHtml, a pure "
+        "controller function no Review aloud script reaches) after Review aloud's; no script renders Settings"),
+    ("saveSettings", "try { const kept = settings.accounts;"): (
+        (("snap.has('claude.aloud.model')) aloudInfo()", "snap.has('claude.aloud.model') || snap.has('assistant.enabled')) aloudInfo()"),),
+        "Task 9: 8fb301c's save, which reads GET /api/aloud again only for Review aloud's keys",
+        "Task 9: a saved assistant switch reads GET /api/aloud again too, so Talk comes or goes without a reload (Task 6's report); "
+        "no Review aloud script saves Settings, and for any other key the statement does what 8fb301c's did"),
+}
+
+
+def _glue_edits() -> dict[tuple[str, str, str], str]:
+    """GLUE_EDITS as GLUE_CHANGES entries, from 8fb301c's page (nothing without git, node or that commit: the glue test skips then)."""
+    git = shutil.which("git")
+    if git is None or NODE is None:
+        return {}
+    got = subprocess.run([git, "show", f"{FROZEN_COMMIT}:{FROZEN_SOURCE}"], capture_output=True, text=True, cwd=FROZEN_ALOUD.parent)
+    if got.returncode != 0:
+        return {}
+    old = glue_statements(got.stdout, since=False)
+    out = {}
+    for (frag, start), (edits, why_old, why_new) in GLUE_EDITS.items():
+        found = [t for t in old[frag] if t.startswith(start)]
+        assert len(found) == 1, (frag, start)
+        new = found[0]
+        for a, b in edits:
+            assert new.count(a) == 1, (frag, a)
+            new = new.replace(a, b)
+        out[(frag, "-", found[0])], out[(frag, "+", new)] = why_old, why_new
+    return out
+
+
+GLUE_CHANGES.update(_glue_edits())
+
 # ---------- the negative control ----------
 
 # (name, where, old, new, the (script, shape) runs that must report a difference). `where` is "controller" (today's cut
@@ -625,6 +669,8 @@ DRIFTS = [
     ("R18 a phone class on the bar", "controller", "(aloud.claude && aloud.state !== 'off' ? ' claude' : '');",
      "(aloud.claude && aloud.state !== 'off' ? ' claude' : '') + (PHONE() ? ' phone' : '');", ["claude_reply/switch_off"]),
     ("R18b the aloud-on body class always on", "controller", "document.body.classList.toggle('aloud-on', !!html);", "document.body.classList.toggle('aloud-on', true);", ["whole_session/switch_off"]),
+    ("Task 8: the bar under a phone's task page for a Review-mode session", "controller", "document.body.classList.toggle('aloud-aok', !!html && (aloudElsewhere() ||",
+     "document.body.classList.toggle('aloud-aok', !!html && (aloudAssistOk() ||", ["whole_session/token"]),
     ("R20 the settle window doubled", "controller", "Date.now() - rp.drawnAt < RV_SETTLE_MS);", "Date.now() - rp.drawnAt < 2 * RV_SETTLE_MS);", ["question_and_tap/switch_off"]),
     ("R21 typing does not put off the quiet pause", "controller", "  function aloudTypeInput() {\n    if (aloud.state === 'waiting' || aloud.state === 'listening' || aloud.state === 'asking') aloudIdle();",
      "  function aloudTypeInput() {\n    if (false) aloudIdle();", ["whole_session/switch_off"]),
