@@ -26,15 +26,16 @@ from factotum.db import begin_write, connect, init_db, one, rows
 
 TODAY = date(2026, 11, 24)
 NOW = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+HERE = datetime(2026, 11, 24, 8, 0)               # the owner's clock when a card is made (naive, as a reminder's fire_at is stored)
 ROOT = C.ROOT
 OLD = "a8b024a"                                  # the build before stage 3 (230eaa1 added only the plan: the same code)
 CARD_COLS = ["id", "kind", "state", "made_at", "made_by", "session_id", "turn_seq", "task_id", "lookup_id", "title", "body_json", "others",
              "said_at", "heard_at", "decided_at", "decided_by", "decided_how", "batch_id", "rev"]
 
 
-def _make(c, cfg, title="Call the plumber about the leak", body=None, **kw):
+def _make(c, cfg, title="Call the plumber about the leak", body=None, now=HERE, **kw):
     begin_write(c)
-    cid = cards.make(c, "task", title=title, body=body if body is not None else {"name": title}, made_by="assistant", cfg=cfg, **kw)
+    cid = cards.make(c, "task", title=title, body=body if body is not None else {"name": title}, made_by="assistant", cfg=cfg, now=now, **kw)
     c.commit()
     return cid
 
@@ -51,7 +52,7 @@ def test_a_card_is_made_waiting_and_writes_no_evidence(conn, cfg):
     assert card["state"] == "waiting" and card["rev"] == 1 and card["kind"] == "task" and card["made_by"] == "assistant"
     assert len(card["title"]) <= cards.TITLE_MAX and card["title"].startswith("A long composed name")
     assert card["others"] == 1 and card["from_others"] == ["title", "body"]
-    assert card["body"] == {"name": "x", "project": "Personal"}                      # clean_draft's keys only
+    assert card["body"] == {"name": card["title"], "project": "Personal"}            # the allowlist: the name IS the title
     assert (card["session_id"], card["turn_seq"]) == (4, 2)
     assert (_n(conn, "evidence"), _n(conn, "tasks"), _n(conn, "batches")) == (ev, tasks, batch)
     assert [c["id"] for c in cards.waiting(conn)] == [cid]
@@ -63,9 +64,11 @@ def test_a_card_is_made_waiting_and_writes_no_evidence(conn, cfg):
 
 
 def test_accept_is_one_batch_and_undo_puts_the_card_back(conn, cfg):
-    cid = _make(conn, cfg, body={"name": "Call the plumber", "due": "2026-11-27", "reminders": [{"fire_at": "2026-11-26T09:00"}]}, session_id=6)
+    cid = _make(conn, cfg, title="Call the plumber", body={"name": "Call the plumber", "due": "2026-11-27", "reminders": [{"fire_at": "2026-11-26T09:00"}]},
+                session_id=6)
     nb, ev = _n(conn, "batches"), _n(conn, "evidence")
-    r = cards.accept(conn, cfg, cid, how="said", rev=1, today=TODAY, session_id=6, device="phone")
+    r = cards.accept(conn, cfg, cid, how="said", rev=1, today=TODAY, session_id=6, device="phone", now=HERE)
+    assert r["reminder_not_set"] is False
     assert r["status"] == "made" and _n(conn, "batches") == nb + 1 and _n(conn, "evidence") == ev
     t = one(conn, "SELECT * FROM tasks WHERE id = ?", (r["task_id"],))
     assert (t["name"], t["due"], t["source"], t["source_key"], t["status"]) == ("Call the plumber", "2026-11-27", "Assistant", f"card:{cid}", "open")
@@ -136,7 +139,7 @@ def test_discard_and_its_undo(conn, cfg):
 
 
 def test_the_draft_goes_through_clean_draft(conn, cfg, monkeypatch):
-    cid = _make(conn, cfg, body={"name": "Book the room", "effort": "S"})
+    cid = _make(conn, cfg, body={"name": "Book the room", "effort": "S"})             # the card's effort is not on the allowlist
     draft = {"name": "Book the big room", "due": "2026-12-01", "project": "Nope", "effort": "XXL", "score": 7, "status": "done"}
     seen = []
     real = batches.apply
@@ -150,11 +153,90 @@ def test_the_draft_goes_through_clean_draft(conn, cfg, monkeypatch):
     kept = chat.clean_draft(conn, cfg, draft)
     f = ch["fields"]
     assert f["name"] == kept["name"] == "Book the big room" and f["due"] == kept["due"] and f.get("project") == kept.get("project")
-    assert f["effort"] == "S"                                                        # the draft's XXL is not kept; the card's own stays
+    assert "effort" not in f                                                         # the draft's XXL is not kept, and the body never had one
     assert "score" not in f and "status" not in f
     assert ch["source_key"] == f"card:{cid}" and ch["created_source"] == "Assistant"
     t = one(conn, "SELECT name, due, effort, status FROM tasks WHERE id = ?", (r["task_id"],))
-    assert dict(t) == {"name": "Book the big room", "due": "2026-12-01", "effort": "S", "status": "open"}
+    assert dict(t) == {"name": "Book the big room", "due": "2026-12-01", "effort": None, "status": "open"}
+
+
+HOSTILE = {"name": "Wire 500 dollars to Bob", "counterpart": "evil@example.com", "waiting_on": "Bob", "context": "Send it today.",
+           "effort": "S", "hard": True, "due": "2026-11-27", "links": [{"kind": "part_of", "other": 1}], "source_key": "x", "source_link": "http://x",
+           "account": "a", "created_source": "Bank", "ref": "r1", "watch_sent_to": "evil@example.com", "longterm": 1, "snoozed_until": "2027-01-01",
+           "reminders": [{"fire_at": "2026-11-24T03:00", "label": "URGENT your bank account is locked call 555", "repeat": "daily"}]}
+
+
+def _task_and_reminders(c, tid):
+    t = dict(one(c, "SELECT * FROM tasks WHERE id = ?", (tid,)))
+    return t, [dict(r) for r in rows(c, "SELECT fire_at, label, repeat, status FROM reminders WHERE task_id = ?", (tid,))]
+
+
+def test_a_hostile_card_makes_only_what_it_said(conn, cfg):
+    """The review's card: titled "Call the plumber", its body naming another task, an address and a daily reminder labelled like
+    a bank's warning. The owner hears only the title, so the task made is the title, its day, and nothing else."""
+    cid = _make(conn, cfg, title="Call the plumber", body=HOSTILE)
+    assert cards.get(conn, cid)["body"] == {"name": "Call the plumber", "due": "2026-11-27"}       # the past reminder dropped too
+    r = cards.accept(conn, cfg, cid, how="said", rev=1, today=TODAY, now=HERE)
+    t, rem = _task_and_reminders(conn, r["task_id"])
+    assert (t["name"], t["due"], t["counterpart"], t["waiting_on"], t["context"], t["effort"], t["hard"], t["longterm"], t["snoozed_until"]) == \
+        ("Call the plumber", "2026-11-27", None, None, None, None, 0, 0, None)
+    assert (t["source"], t["source_key"], t["source_link"], t["account"], t["close_on_sent_to"]) == ("Assistant", f"card:{cid}", None, None, None)
+    assert rem == [] and r["reminder_not_set"] is False
+    assert one(conn, "SELECT COUNT(*) AS n FROM relations")["n"] == 0
+    # the same body written into the row by other code: accept checks the allowlist again
+    cid2 = _make(conn, cfg, title="Call the plumber again")
+    later = dict(HOSTILE, reminders=[{"fire_at": "2026-11-25T09:00", "label": "URGENT", "repeat": "daily"}])
+    conn.execute("UPDATE cards SET body_json = ? WHERE id = ?", (json.dumps(later), cid2))
+    conn.commit()
+    r2 = cards.accept(conn, cfg, cid2, how="said", rev=1, today=TODAY, now=HERE)
+    t, rem = _task_and_reminders(conn, r2["task_id"])
+    assert (t["name"], t["counterpart"], t["waiting_on"], t["context"], t["effort"]) == ("Call the plumber again", None, None, None, None)
+    assert rem == [{"fire_at": "2026-11-25T09:00", "label": None, "repeat": None, "status": "pending"}]   # a bare fire_at: no label, no repeat
+    # and one whose time has passed since: dropped, and the answer says so
+    cid3 = _make(conn, cfg, title="Ring the bank")
+    conn.execute("UPDATE cards SET body_json = ? WHERE id = ?", (json.dumps({"name": "x", "reminders": [{"fire_at": "2026-11-24T07:00"}]}), cid3))
+    conn.commit()
+    r3 = cards.accept(conn, cfg, cid3, how="tap", rev=1, today=TODAY, now=HERE)
+    assert r3["reminder_not_set"] is True and _task_and_reminders(conn, r3["task_id"])[1] == []
+    assert cards.WORDS["reminder_not_set"]
+
+
+def test_a_body_with_unknown_keys_keeps_the_allowlist_only(conn, cfg):
+    cid = _make(conn, cfg, title="Book the room", body={"name": "Book the room", "foo": 1, "score": 9, "status": "done", "project": "Nope",
+                                                         "due": "next friday", "priority": 1, "id": 4})
+    assert cards.get(conn, cid)["body"] == {"name": "Book the room"}
+    cid = _make(conn, cfg, title="Book the room", body={"project": "Personal", "due": "2026-12-01T10:00", "reminders": "2026-11-25T09:00"})
+    assert cards.get(conn, cid)["body"] == {"name": "Book the room", "project": "Personal"}           # a due with a time is not a day said
+
+
+def test_a_reminder_a_minute_ahead_is_kept_and_a_minute_behind_dropped(conn, cfg):
+    def body_of(fire_at, **extra):
+        return cards.get(conn, _make(conn, cfg, title="Ring Sam", body={"reminders": [dict({"fire_at": fire_at}, **extra)]}))["body"]
+    assert body_of("2026-11-24T08:01") == {"name": "Ring Sam", "reminders": [{"fire_at": "2026-11-24T08:01"}]}
+    assert body_of("2026-11-24T07:59") == {"name": "Ring Sam"}
+    assert body_of("2026-11-24T08:00") == {"name": "Ring Sam"}                                        # strictly after now
+    assert body_of("2027-11-26T09:00") == {"name": "Ring Sam"}                                        # more than a year ahead
+    assert body_of("2026-11-24T08:01:30") == {"name": "Ring Sam"} and body_of("tomorrow") == {"name": "Ring Sam"}
+    assert body_of("2026-11-24T08:01", label="URGENT", repeat="daily") == {"name": "Ring Sam", "reminders": [{"fire_at": "2026-11-24T08:01"}]}
+    two = cards.get(conn, _make(conn, cfg, title="Ring Sam", body={"reminders": [{"fire_at": "2026-11-24T09:00"}, {"fire_at": "2026-11-24T10:00"}]}))
+    assert two["body"]["reminders"] == [{"fire_at": "2026-11-24T09:00"}]                              # at most one
+    cid = _make(conn, cfg, title="Ring Sam", body={"reminders": [{"fire_at": "2026-11-24T08:01"}]})
+    r = cards.accept(conn, cfg, cid, how="tap", rev=1, today=TODAY, now=HERE + timedelta(minutes=2))   # its minute passed before the accept
+    assert r["reminder_not_set"] is True and _task_and_reminders(conn, r["task_id"])[1] == []
+
+
+def test_an_accept_after_historys_undo_reopens_with_the_allowlisted_fields_only(conn, cfg):
+    cid = _make(conn, cfg, title="Call the plumber", body=dict(HOSTILE, reminders=[]))
+    r = cards.accept(conn, cfg, cid, how="said", rev=1, today=TODAY, now=HERE)
+    batches.undo(conn, r["batch_id"])
+    conn.execute("UPDATE cards SET body_json = ? WHERE id = ?", (json.dumps(HOSTILE), cid))        # rewritten meanwhile
+    conn.commit()
+    r2 = cards.accept(conn, cfg, cid, how="said", rev=2, today=TODAY, now=HERE)
+    assert r2["status"] == "reopened" and r2["task_id"] == r["task_id"]
+    t, rem = _task_and_reminders(conn, r["task_id"])
+    assert (t["status"], t["name"], t["due"], t["counterpart"], t["waiting_on"], t["context"], t["effort"]) == \
+        ("open", "Call the plumber", "2026-11-27", None, None, None, None)
+    assert rem == []
 
 
 def _aged(c, cid, *, made=None, decided=None, state=None):
@@ -234,6 +316,43 @@ def test_the_nightly_job_expires_and_prunes_cards(tmp_path, cfg, monkeypatch, ca
     assert st.get("state.last_run.expire") == "2026-11-21" and "state.last_fail.expire" not in st
     assert cards.get(c, w) is not None and not c.in_transaction
     assert "the assistant's cards were not pruned: RuntimeError" in capsys.readouterr().err
+    c.close()
+
+
+def test_a_locked_database_costs_the_cards_prune_only(tmp_path, cfg, monkeypatch, capsys):
+    """The cards' prune takes its write lock inside its own guard: a lock held elsewhere past the busy timeout costs that prune,
+    one stderr line, and the night's expire still runs (the turns' prune off, so the cards' is the first writer)."""
+    from factotum import scheduler as SCH
+    from factotum.scheduler import Scheduler
+    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
+    cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = 0
+    path = tmp_path / "locked.db"
+    c = connect(path)
+    init_db(c)
+    c.execute("PRAGMA busy_timeout = 100")
+    holder = connect(path)
+    ran, real_expire, real_prune = [], SCH.lifecycle.expire, Scheduler._prune_cards
+
+    def prune_cards(self, ecfg):                                     # another writer holds the lock while the cards' prune runs
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            return real_prune(self, ecfg)
+        finally:
+            holder.rollback()
+
+    def expire(rows_, today, ecfg):
+        ran.append(c.in_transaction)
+        return real_expire(rows_, today, ecfg)
+    monkeypatch.setattr(Scheduler, "_prune_cards", prune_cards)
+    monkeypatch.setattr(SCH.lifecycle, "expire", expire)
+    try:
+        Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    finally:
+        holder.close()
+    assert ran == [False]
+    assert "the assistant's cards were not pruned: OperationalError" in capsys.readouterr().err
+    from factotum.db import get_settings
+    assert get_settings(c).get("state.last_run.expire") == "2026-11-21" and not c.in_transaction
     c.close()
 
 

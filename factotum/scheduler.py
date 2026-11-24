@@ -222,10 +222,15 @@ class Scheduler:
     def _prune_cards(self, ecfg: dict) -> dict:
         """The holding place's nightly pass (`cards.prune`: waiting cards expire, decided ones are deleted after
         `assistant.cards.keep_days`), in a savepoint inside the turns' prune's transaction (begun here when that prune is off),
-        committed with it: a failure here is one stderr line and nothing done, never the night's fading and lapsing."""
+        committed with it: a failure here, the write lock it could not take included, is one stderr line and nothing done,
+        never the night's fading and lapsing."""
         from . import cards
-        begin_write(self.conn)
-        self.conn.execute("SAVEPOINT prune_cards")
+        try:
+            begin_write(self.conn)                   # inside the guard: a lock held elsewhere past the busy timeout costs this prune only
+            self.conn.execute("SAVEPOINT prune_cards")
+        except Exception as e:                       # noqa: BLE001
+            print(f"factotum: the assistant's cards were not pruned: {type(e).__name__}", file=sys.stderr)
+            return {"expired": 0, "pruned": 0}
         try:
             got = cards.prune(self.conn, keep=cards.keep_days(ecfg))
         except Exception as e:                       # noqa: BLE001

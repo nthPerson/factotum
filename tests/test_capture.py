@@ -42,6 +42,11 @@ def test_trailing_days_and_times():
     assert c.fire_at == "2026-11-25T15:00"                                   # with a day said, the clock's own reading
     c = P("meet Jo at the cafe")
     assert (c.name, c.due, c.fire_at, c.time_said) == ("meet Jo at the cafe", None, None, False)
+    c = P("call Sam yesterday")
+    assert (c.name, c.due, c.day_said) == ("call Sam yesterday", None, False)                # a past day is never a due: it stays in the name
+    c = P("pay rent on 2026-11-20")                                                          # a day resolve_spoken reads, before today
+    assert (c.name, c.due, c.day_said) == ("pay rent on 2026-11-20", None, False)
+    assert P("pay rent on 2026-11-24").due == "2026-11-24"                                   # today is not past
     c = P("remind Sam", lead="remind me to")
     assert (c.name, c.fire_at, c.time_said) == ("remind Sam", None, False)
 

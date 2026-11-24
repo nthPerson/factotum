@@ -2,8 +2,10 @@
 change. In stage 3 its one kind is `task`: a task the MODEL composed (its words were not one run of what the owner said) waits
 here as a card until he accepts or discards it. It is never an `evidence` row, so the planner and Review never read it.
 
-A card's title and body are a model's or a stranger's words (`others` 1): stored as given (the title one line, at most
-TITLE_MAX; the body as `chat.clean_draft` keeps a draft), handed out as data with `from_others`, never said as Factotum's.
+A card's title is a model's or a stranger's words (`others` 1): stored as given (one line, at most TITLE_MAX), handed out
+as data with `from_others`, never said as Factotum's. A task card's body is an ALLOWLIST (`allowed`): the name IS the title,
+a day, a configured project, at most one bare reminder ahead; nothing else survives `make`, and `accept` checks it again, so
+what an accept makes is exactly what the card said.
 
 Accept is ONE batch through `batches.apply`: a `create` keyed `card:<id>` (Source "Assistant", cause {card, applied_by,
 session}). History's undo of that batch drops the task, and the card then reads `waiting` again (derived, never written:
@@ -14,9 +16,10 @@ from __future__ import annotations
 
 import contextlib
 import json
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import date, datetime, timedelta, timezone
 
-from . import batches
+from . import batches, config as C
 from .db import begin_write, now_iso
 
 KINDS = ("task",)                                   # finding (stage 4) and prompt (stage 5) join later
@@ -24,7 +27,6 @@ STATES = ("waiting", "accepted", "discarded")
 HOWS = ("tap", "said", "expired")                   # decided_how; a person decides by tap or said, the nightly job by expired
 MADE_BY = ("assistant", "said", "reader")
 TITLE_MAX = 80
-REMINDERS_MAX = 3
 EXPIRE_DAYS = 30
 KEEP_DAYS = 90                                      # assistant.cards.keep_days (file-only); the example, the starter and the fixture say the same
 KEEP_MAX = 3650
@@ -36,6 +38,7 @@ WORDS = {
     "stale": "That card changed just now, so nothing was done.",
     "not_waiting": "That card was already decided.",
     "nothing_to_undo": "That card has nothing to take back.",
+    "reminder_not_set": "The reminder was not set.",
 }
 
 
@@ -109,26 +112,62 @@ def _id_or_none(name: str, v):
     return v
 
 
-def _reminders(given) -> list[dict]:
-    """A card's reminders ({fire_at, label?, repeat?}), each checked as `batches` checks an add_reminder; ValueError else."""
-    if given is None:
-        return []
-    if not isinstance(given, list) or len(given) > REMINDERS_MAX:
-        raise ValueError(f"reminders must be a list of at most {REMINDERS_MAX}")
-    out = []
-    for r in given:
-        if not isinstance(r, dict):
-            raise ValueError("a reminder must be an object with fire_at")
-        out.append({k: v for k, v in batches._reminder_fields({"fields": r}).items() if v is not None})
-    return out
+# A task card's body is this allowlist and nothing else (fix round 1 of Task 2): what an accept makes is what the card SAID.
+# The owner hears only the title, so the name IS the title; a day said; a configured project; at most one bare reminder ahead.
+BODY_KEYS = ("name", "due", "project", "reminders")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}")
+
+
+def _owner_now(cfg: dict, now) -> datetime:
+    """The owner's clock, naive (as a reminder's fire_at is stored): `now` when given, else `reminders.local_now`."""
+    if now is not None:
+        return now.replace(tzinfo=None)
+    from .reminders import local_now
+    return local_now(cfg)
+
+
+def _fire_at(v, now: datetime) -> str | None:
+    """A reminder's time kept only as `YYYY-MM-DDTHH:MM`, strictly after `now` and within a year (as `review_mcp._remind_at`
+    bounds a spoken one); else None."""
+    if not isinstance(v, str) or not _AT.fullmatch(v):
+        return None
+    try:
+        t = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    return v if now < t <= now + timedelta(days=366) else None
+
+
+def allowed(cfg: dict, title: str, body, now: datetime) -> tuple[dict, bool]:
+    """(a task card's body on the allowlist, whether a reminder it asked for was not kept). `name` is `title`, always; `due` a
+    day (YYYY-MM-DD that is a date); `project` a configured project's name; `reminders` at most one, `[{"fire_at"}]` and no
+    label, no repeat, nothing else, its time ahead of `now`. Everything else is dropped, whatever the caller passed."""
+    b = body if isinstance(body, dict) else {}
+    out: dict = {"name": title}
+    d = b.get("due")
+    if isinstance(d, str) and _DAY.fullmatch(d):
+        try:
+            out["due"] = date.fromisoformat(d).isoformat()
+        except ValueError:
+            pass
+    p = b.get("project")
+    if isinstance(p, str) and p in C.project_names(cfg):
+        out["project"] = p
+    given = b.get("reminders")
+    first = given[0] if isinstance(given, list) and given else None
+    fa = _fire_at(first.get("fire_at"), now) if isinstance(first, dict) else None
+    if fa:
+        out["reminders"] = [{"fire_at": fa}]
+    return out, bool(given) and not fa
 
 
 def make(w, kind: str, *, title: str, body: dict, made_by: str, cfg: dict, session_id=None, turn_seq=None, task_id=None,
-         others: bool = True) -> int:
-    """A waiting card; its id. `title`: one line, at most TITLE_MAX characters (cut); `body`: a task's draft, kept as
-    `chat.clean_draft` keeps one (needs `cfg` for the projects and sizes), with its reminders checked. Inside the caller's
-    write (begun here if none is open); no commit. ValueError for a kind, a maker, a title or a value it cannot hold."""
-    from . import chat                                       # lazy: chat pulls in the MCP server and the runner
+         others: bool = True, now=None) -> int:
+    """A waiting card; its id. `title`: one line, at most TITLE_MAX characters (cut). `body`: a task's, reduced to the
+    allowlist (`allowed`: the name is the title; a day; a configured project; at most one bare reminder ahead of `now`, the
+    owner's clock, `reminders.local_now` when None); nothing else the caller passed survives. Inside the caller's write (begun
+    here if none is open); no commit. ValueError for a kind, a maker, a title or an id that is not an int."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     if made_by not in MADE_BY:
@@ -138,10 +177,7 @@ def make(w, kind: str, *, title: str, body: dict, made_by: str, cfg: dict, sessi
         raise ValueError("a card needs a title")
     if not isinstance(body, dict):
         raise ValueError("a card's body must be an object")
-    kept = chat.clean_draft(w, cfg, body)
-    rems = _reminders(body.get("reminders"))
-    if rems:
-        kept["reminders"] = rems
+    kept, _ = allowed(cfg, t, body, _owner_now(cfg, now))
     for name, v in (("session_id", session_id), ("turn_seq", turn_seq), ("task_id", task_id)):
         _id_or_none(name, v)
     begin_write(w)
@@ -165,33 +201,34 @@ def _derive(cfg: dict, f: dict) -> dict:
     return f
 
 
-def _fields(conn, cfg: dict, card: dict, draft: dict | None) -> tuple[dict, dict, list | None]:
-    """(the new task's fields: the card's body with the draft laid over it; the draft's own fields, for a reopen; the links),
-    each part through `chat.clean_draft`."""
+def _fields(conn, cfg: dict, card: dict, draft: dict | None, now: datetime) -> tuple[dict, dict, list | None, list, bool]:
+    """(the new task's fields: the card's body checked against the allowlist again, with the owner's draft laid over it through
+    `chat.clean_draft`; the draft's own fields, for a reopen; the draft's links; the reminders kept; whether one was dropped)."""
     from . import chat
-    base = chat.clean_draft(conn, cfg, card["body"])
+    base, dropped = allowed(cfg, card["title"], card["body"], now)
+    rems = base.pop("reminders", [])
     over = chat.clean_draft(conn, cfg, draft) if draft is not None else {}
     if isinstance(draft, dict) and "name" in draft and not over.get("name"):
         raise ValueError("a task needs a name")
-    links = over.pop("links", None) if "links" in over else base.pop("links", None)
-    base.pop("links", None)
+    links = over.pop("links", None)
     f = dict(base, **over)
-    f["name"] = f.get("name") or card["title"]
     if not f.get("due"):
         f.pop("due", None)
         f.pop("hard", None)
-    return _derive(cfg, f), _derive(cfg, over), links
+    return _derive(cfg, f), _derive(cfg, over), links, rems, dropped
 
 
-def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict | None = None, device=None, session_id=None,
+def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict | None = None, device=None, session_id=None, now=None,
            lock=None) -> dict:
     """Accept a waiting task card in ONE batch (source `ui`, cause {card, applied_by: how, session}): a `create` keyed
-    `card:<id>` with Source "Assistant", its fields the card's body with `draft` laid over it (both through
-    `chat.clean_draft`), its links and reminders; or, when a create of this card was undone, the `reopen` of that dropped task
-    with the draft as one `set`. The card's own write rides in the batch's transaction, compare-and-set on `rev`. Commits.
-    {"status": "made" | "reopened" | "already", "task_id", "batch_id", "card"}; "already" (no batch) only when the card's task
-    is open again by other means. Raises NoCard, Stale ("stale", "not_waiting"), ValueError; never writes an evidence row.
-    `lock`: the API's commit_lock."""
+    `card:<id>` with Source "Assistant", its fields the stored body checked against the allowlist again (`allowed`, at `now`,
+    the owner's clock: a row other code wrote, or a reminder whose time has passed since, is cut back) with the owner's
+    `draft` laid over it through `chat.clean_draft` (its links too); or, when a create of this card was undone, the `reopen` of
+    that dropped task with the draft as one `set`. The card's own write rides in the batch's transaction, compare-and-set on
+    `rev`. Commits. {"status": "made" | "reopened" | "already", "task_id", "batch_id", "card", "reminder_not_set"}:
+    `reminder_not_set` True when the card asked for a reminder this accept did not make (its time passed, or a reopen), said
+    with WORDS["reminder_not_set"]; "already" (no batch) only when the card's task is open again by other means. Raises NoCard,
+    Stale ("stale", "not_waiting"), ValueError; never writes an evidence row. `lock`: the API's commit_lock."""
     if how not in ("tap", "said"):
         raise ValueError("how must be tap or said")
     with lock or contextlib.nullcontext():
@@ -206,14 +243,14 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
                 raise Stale("not_waiting")
             if card["kind"] != "task":
                 raise ValueError("only a task card makes a task")
-            f, over, links = _fields(conn, cfg, card, draft)
+            f, over, links, rems, dropped = _fields(conn, cfg, card, draft, _owner_now(cfg, now))
             key = f"card:{card_id}"
             t = conn.execute("SELECT id, status, closed_by FROM tasks WHERE source_key = ?", (key,)).fetchone()
             if t is None:
                 create = dict(f, **({"links": links} if links else {}))
                 ch = {"op": "create", "fields": create, "source_key": key, "created_source": CREATED_SOURCE}
-                if card["body"].get("reminders"):
-                    ch["reminders"] = card["body"]["reminders"]
+                if rems:
+                    ch["reminders"] = rems
                 changes, status = [ch], "made"
             elif t[1] == "dropped" and t[2] == "undo":
                 changes = [{"op": "reopen", "task_id": t[0]}] + ([{"op": "set", "task_id": t[0], "fields": over}] if over else []) + \
@@ -225,9 +262,10 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
                              "WHERE id = ? AND rev = ?", (now_iso(), device, how, card_id, rev)).rowcount
             if n != 1:
                 raise Stale("stale")
+            not_set = dropped or (bool(rems) and status != "made")      # a reopen does not bring a reminder back
             if not changes:
                 conn.commit()
-                return {"status": status, "task_id": t[0], "batch_id": None, "card": get(conn, card_id)}
+                return {"status": status, "task_id": t[0], "batch_id": None, "card": get(conn, card_id), "reminder_not_set": not_set}
         except Exception:
             conn.rollback()
             raise
@@ -241,7 +279,7 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
         begin_write(conn)
         conn.execute("UPDATE cards SET batch_id = ? WHERE id = ?", (res["batch_id"], card_id))
         conn.commit()
-        return {"status": status, "task_id": tid, "batch_id": res["batch_id"], "card": get(conn, card_id)}
+        return {"status": status, "task_id": tid, "batch_id": res["batch_id"], "card": get(conn, card_id), "reminder_not_set": not_set}
 
 
 def discard(w, card_id, *, how: str, rev: int, device=None) -> dict:
