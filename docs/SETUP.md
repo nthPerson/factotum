@@ -852,10 +852,11 @@ $0.167 in all for stage 2A).**
   copies of the soak's end state, under BOTH builds, that first card reads 129 listeners (79 controls) and the other 76 (25
   controls), and going back to the first gives 129 again (nothing accumulates); the two builds gave identical figures on every
   screen, and the page's own listener count stayed 55 → 55 in every run. So: no leak, nothing the new server does; the tool's 10 %
-  threshold cannot hold on data where one card carries about 54 more listeners than another (a known fault of the tool, §23).
+  threshold cannot hold on data where one card carries about 54 more listeners than another (a fault of the tool, §23, fixed
+  on 2026-11-24: the check now compares what lies outside `#panel`).
   The paid soak reported FAIL on a check now shown to be wrong; every functional check passed. Its five sentences all fell while
   the pass stood at its checkpoint, so the model answered with no item in front and called no tool (a timing of the tool's, not of
-  the product).
+  the product; fixed on 2026-11-24: the sentences now wait for an item in front).
 - *The follow-up through the command in Review mode with an item in front* (a Review pass begun on the copy): $0.0420 for four
   model turns. The model used `focus_more` and `focus_edit` on the item, the server read back what was staged ("Staged: due
   Friday, …"), and "undo" took Claude's row back. A Review-mode sentence turn costs about $0.004 to $0.007 once warm and waits 1.3
@@ -1569,12 +1570,18 @@ on the phone being tried: Settings → Review and lifecycle → **What to try on
   asked for with `--sentences N` (1 to 5, under the tool's $0.30 ceiling), and a dollar gate reads the copy's runs before every answer that could reach Claude and refuses one that could pass the ceiling
   (a Claude row with no cost counts $0.25); `--dry-sentences --check-gate` shows the gate refusing at no cost. Any finding fails the run, and so do too few turns answered by matched words; the heap after
   Stop is compared with a sample taken at a quarter of the run (V8's own warm-up in the first minutes is not a leak). `--out` may not be inside the repository: its files hold task names. The browser
-  tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`). Two known faults of the soak tool (2026-11-24;
-  plan 2B): its check "Chromium's JS event listeners after Stop ≤ the quarter-run figure + 10 %" compares two different screens,
-  and one Review card can carry about 54 more listeners than another, so it fails or passes on which item the twenty minutes stop
-  at (it should go back to the quarter's item after Stop and compare there, or hold the page's own listener count, which stays
-  flat); and `--dry-sentences` can never pass its five sentence checks, which require a Claude turn that mode prevents
-  (`tools/aloud_soak.mjs` about line 503). The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
+  tools need `PLAYWRIGHT_CORE` and `CHROMIUM` (or `--playwright` and `--chromium`). Three faults of the soak tool found in stage 2A
+  were fixed on 2026-11-24 (plan 2B, Task 2; `tests/test_aloud_soak_tool.py` tries its pure checks alone): its sentences are sent
+  only with an item in front and no question standing (the driver first says "keep going" at the checkpoint, "next" on a group,
+  "no" to a question, as you would; a sentence with no item in front within 90 s is a failed check and is never sent), and "every
+  sentence was sent with an item in front" is a check; `--dry-sentences` passes when each sentence is answered by the server
+  without Claude and the bar comes back, and no run row of kind `aloud-turn` is written; and its listener check compares
+  Chromium's JS event listeners OUTSIDE `#panel` (the total less the listeners on the panel's subtree and on nodes no longer in the
+  page, after a forced GC) after Stop with the quarter-run figure + 10 %, because the whole-page count follows which Review card is
+  drawn (one card carried about 54 more listeners than another) and the page keeps a replaced panel's nodes alive for a while
+  (measured flat at 76 outside the panel over two cards, a group, a suggestion card, the checkpoint, Today, Timeline, the list and
+  after 50 item changes); the whole-page figure stays in the report as information. A reply that says "Nothing to add" is a
+  finding. The soak's first runs found a clip whose playback clock stops leaving the bar on Reading (seen only through this machine's
   audio device): that is now the watchdog above.
 
 **The checklist.** Try these on the phone, in this order, in the installed app. For each: what to do, what it should look and sound like, what to switch if not, what to note. The tuning keys go under

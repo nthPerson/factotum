@@ -9,7 +9,24 @@
 // sends nothing once the counted sum plus --turn-worst would pass --ceiling, or when the file cannot be believed (`gate`, fails
 // closed); a refused answer is replaced by a one-word one. --first-word (aloud_soak.py --check-gate only) is the first answer. Every
 // finding (a state the timeline did not ask for, a word not heard or not understood, a refusal) fails the run in aloud_soak.py.
-// Importing this file runs nothing: the pure checks (`allLive`, `newestLive`, `allEnded`, `gate`) can be tried alone.
+// Importing this file runs nothing: the pure checks (`allLive`, `newestLive`, `allEnded`, `gate`, and since 2026-11-24
+// `screenKind`, `itemInFront`, `sentenceOk`, `everySentAtItem`, `outsidePanel`, `saysNothingToAdd`) can be tried alone, and
+// tests/test_aloud_soak_tool.py does, in node.
+//
+// Fixed 2026-11-24 (stage 2B, task 2), before the page changes:
+// - The sentences are sent only with an item in front. Before each one the driver reads the screen and brings an item in front
+//   the way the owner would: at the checkpoint it says "keep going", on a group or a settled item "next", to a question "no",
+//   from the end screen it looks again from the start; it waits up to 90 s, and a sentence with no item in front is a failed
+//   check ("sentence i: an item in front") and is never sent. Each sentence's turn records the screen it was sent on, and
+//   "every sentence was sent with an item in front" is a check. (In stage 2A all five fell on the checkpoint.)
+// - --dry-sentences can pass: each sentence's check is `sentenceOk(turn, true)`: answered by the server without Claude, and the
+//   bar back; aloud_soak.py adds that no run row of kind aloud-turn was written.
+// - Chromium's listener figure is taken outside #panel on live targets (`outsidePanel`): at each sample the listeners on
+//   #panel's subtree (DOMDebugger.getEventListeners, depth -1, pierce) and those on nodes no longer in the page
+//   (Runtime.queryObjects on EventTarget.prototype, after the forced GC) are kept beside JSEventListeners, with the listeners
+//   on targets that are not nodes by kind as information. The whole-page figure
+//   follows which Review card is drawn (129 against 76 in stage 2A) and stays in the report as information.
+// - A reply that says "Nothing to add" (the say answer's reply, the reply route's sentences) is a finding.
 //
 // One phone-sized page (390×844, touch) on /review. Its microphone is this script's: an init script replaces
 // navigator.mediaDevices.getUserMedia with the stream of a MediaStreamAudioDestinationNode on an AudioContext of its own
@@ -25,7 +42,7 @@
 //
 // The timeline (minutes scaled by --minutes / 20; the timed checks keep their real lengths): answers by spoken words from the
 // start, the clip chosen by what the screen shows and said only when the bar says Listening… or Yes or no?; at 4, the
-// sentences (up to four typed in the typed box, the fifth spoken); at 7, Pause for 70 s, then Resume; at 10, hidden for 20 s,
+// sentences (up to four typed in the typed box, the fifth spoken), each with an item in front and no question standing; at 7, Pause for 70 s, then Resume; at 10, hidden for 20 s,
 // shown, Resume; at 12, the microphone lost, Resume; at 14, silence for 130 s, Resume; answers to the end; Stop. Never Apply:
 // a question about applying is answered No, the end screen is looked at again from the start, nothing else touches the tray.
 //
@@ -75,6 +92,52 @@ export function allEnded(streams) { return Array.isArray(streams) && streams.len
 // The dollar gate before each sentence. aloud_soak.py rewrites the spend file every 2 s from the copy's runs (a Claude row with
 // no cost counted at the product's $0.25 floor). It fails closed: unreadable, no figure, an error, stale, no ceiling, or a sum
 // that one more turn's worst case would take past the ceiling all refuse.
+// --- the pure checks of 2026-11-24 (stage 2B, task 2): what the driver sees, a sentence, the listener figure -----------------
+// The kind of screen in front, from what `look` read in the DOM (structure only, never a task's words): the checkpoint
+// (.rvcheck), the end or a finished pass (.finish h2), a group (.card.group), an item that left the queue (.card.settled), an
+// item (a task's card, or a suggestion card: .card[data-sugg]), or nothing of these (loading, another tab).
+export function screenKind(look) {
+  if (!look || typeof look !== 'object') return 'other';
+  if (look.check) return 'checkpoint';
+  if (look.end || look.fin) return 'end';
+  if (look.item === 'group') return 'group';
+  if (look.item === 'task' || look.item === 'card') return 'item';
+  return look.item === 'settled' ? 'settled' : 'other';
+}
+// An item in front: a task's card or a suggestion card, not the checkpoint, the end, a group or a settled item. Whether a
+// question stands is asked apart (`look.q`): a sentence waits for both.
+export function itemInFront(look) { return screenKind(look) === 'item'; }
+// A sentence's check. With dry false (a paid run): it went to Claude (the say answer's `claude`), Answering came, and the bar
+// came back to listening. With dry true (--dry-sentences, sentences off on the copy): it reached the server as a turn and was
+// answered (the say answer came, with no `claude`), and the bar came back; Answering is never required, and a dry sentence that
+// reached Claude fails. `claude` is null on a turn whose say answer never came.
+export function sentenceOk(turn, dry) {
+  if (!turn || typeof turn !== 'object') return false;
+  if (turn.status !== undefined && turn.status !== 200) return false;
+  if (dry) return turn.claude === false && !!turn.back && (turn.how === undefined || !!turn.how);
+  return turn.claude === true && !!turn.answering && !!turn.back;
+}
+// Every sentence asked for was sent, and each with an item in front (its `screen` the kind `screenKind` read just before it).
+export function everySentAtItem(turns, n) {
+  const sent = (Array.isArray(turns) ? turns : []).filter(t => t && t.sentence);
+  return n > 0 && sent.length === n && sent.every(t => t.screen === 'item');
+}
+// Chromium's JSEventListeners less the listeners on #panel's subtree and those on DOM nodes no longer in the page (alive after
+// the forced GC): what lies outside the panel on live targets (window, document, the bar, <audio>, the tray, the microphone's
+// tracks, the detector). The panel is rebuilt on every render, and the page keeps a replaced panel's nodes alive for a while
+// (measured 2026-11-24: 31 then 51 listeners on such nodes, whatever was drawn before), so neither belongs in a leak figure.
+// null when the total or the panel's count is missing, or when the detached count was asked for and could not be read.
+export function outsidePanel(total, inPanel, detached) {
+  const num = v => typeof v === 'number' && isFinite(v);
+  if (!num(total) || !num(inPanel)) return null;
+  if (detached === undefined) return total - inPanel;
+  return num(detached) ? total - inPanel - detached : null;
+}
+// A reply's sentences (a say answer's `reply`, the reply route's `sentences`) said "Nothing to add": never spoken in Review mode.
+export function saysNothingToAdd(list) {
+  return Array.isArray(list) && list.some(x => x && typeof x.text === 'string' && /nothing to add/i.test(x.text));
+}
+
 export function gate(text, nowMs, ceiling, worst) {
   let s;
   try { s = JSON.parse(text); } catch (_) { return { ok: false, why: 'the spend file could not be read' }; }
@@ -266,6 +329,7 @@ async function main() {
   const event = (what, extra) => { R.events.push(Object.assign({ t: now(), what }, extra || {})); note(what); };
   const recovery = (what, ok) => { R.recoveries.push({ t: now(), what, pressed: !!ok }); note(`recovery: ${what}${ok ? '' : ' (the button was not there)'}`); };
   let stopped = false, answerRefused = false, firstWord = a['first-word'] || '';
+  const dry = a['dry-sentences'] === '1';
   const ceiling = Number(a.ceiling), worst = Number(a['turn-worst']);
   const minWords = Number(a['min-words']) >= 1 ? Number(a['min-words']) : 2;      // turns.MIN_WORDS's default when aloud_soak.py gave none
   let page, cdp, t0 = now();
@@ -280,20 +344,56 @@ async function main() {
       if (p === '/api/aloud/speak') { let b = {}; try { b = JSON.parse(r.postData() || '{}'); } catch (_) {} R.speaks.push({ t: now(), say: b.say || null, key: b.key || null }); }
     });
     page.on('response', async r => {
-      if (new URL(r.url()).pathname !== '/api/aloud/say' || r.request().method() !== 'POST') return;
+      const path = new URL(r.url()).pathname;
+      if (path === '/api/aloud/reply') {      // a Claude reply as it is made: never "Nothing to add" (final-review-safety D)
+        let b = null; try { b = await r.json(); } catch (_) {}
+        if (b && saysNothingToAdd(b.sentences)) finding('a reply said "Nothing to add"', 'the reply route');
+        return;
+      }
+      if (path !== '/api/aloud/say' || r.request().method() !== 'POST') return;
       const t = now();
       let b = null; try { b = await r.json(); } catch (_) {}
-      R.says.push({ t, status: r.status(), turn: b && b.turn, claude: !!(b && b.claude), question: b && b.question ? b.question.ask : null, reply: b && Array.isArray(b.reply) ? b.reply.length : 0 });
+      if (b && saysNothingToAdd(b.reply)) finding('a reply said "Nothing to add"', 'the say answer');
+      // claude: true or false from the say answer, null when no answer could be read (sentenceOk tells the two apart).
+      R.says.push({ t, status: r.status(), turn: b && b.turn, claude: b ? !!b.claude : null, question: b && b.question ? b.question.ask : null, reply: b && Array.isArray(b.reply) ? b.reply.length : 0 });
     });
     await page.route('**/*', route => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
     cdp = await ctx.newCDPSession(page);
     await cdp.send('Performance.enable');
     // A forced GC, then Chromium's own counts, kept under `label` (baseline, start, quarter, after_stop).
+    // Beside JSEventListeners (the whole page, information since 2026-11-24): the listeners on #panel's subtree and those on
+    // nodes no longer in the page, each read through the DevTools protocol in an object group released at once, so the sample
+    // keeps nothing alive; a count that cannot be read is null, and the check then fails rather than guess.
+    const panelListeners = async () => {
+      try {
+        const { result } = await cdp.send('Runtime.evaluate', { expression: 'document.getElementById("panel")', objectGroup: 'soak' });
+        if (!result || !result.objectId) return null;
+        const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId, depth: -1, pierce: true });
+        return Array.isArray(listeners) ? listeners.length : null;
+      } catch (_) { return null; } finally { try { await cdp.send('Runtime.releaseObjectGroup', { objectGroup: 'soak' }); } catch (_) {} }
+    };
+    // Also, as information, the listeners on targets that are not nodes (tracks, the audio graph, workers), by constructor.
+    const detachedListeners = async () => {
+      try {
+        const proto = await cdp.send('Runtime.evaluate', { expression: 'EventTarget.prototype', objectGroup: 'soak' });
+        const q = await cdp.send('Runtime.queryObjects', { prototypeObjectId: proto.result.objectId, objectGroup: 'soak' });
+        await cdp.send('Runtime.callFunctionOn', { objectId: q.objects.objectId, functionDeclaration: 'function () { window.__soakNodes = this; }', objectGroup: 'soak' });
+        const r = await cdp.send('Runtime.evaluate', { includeCommandLineAPI: true, returnByValue: true, objectGroup: 'soak',
+          expression: '(() => { let n = 0; const o = {}; try { for (const x of window.__soakNodes) { try { if (x instanceof Window) continue; let c = 0; for (const l of Object.values(getEventListeners(x))) c += l.length; if (!c) continue; if (x instanceof Node) { if (!x.isConnected) n += c; } else { const k = (x.constructor && x.constructor.name) || "Other"; o[k] = (o[k] || 0) + c; } } catch (_) {} } } finally { delete window.__soakNodes; } return { n, o }; })()' });
+        const v = r && r.result && r.result.value;
+        return v && typeof v.n === 'number' ? v : null;
+      } catch (_) { return null; } finally {
+        try { await cdp.send('Runtime.evaluate', { expression: 'delete window.__soakNodes' }); } catch (_) {}
+        try { await cdp.send('Runtime.releaseObjectGroup', { objectGroup: 'soak' }); } catch (_) {}
+      }
+    };
     const heap = async label => {
       for (let i = 0; i < 2; i++) { try { await cdp.send('HeapProfiler.collectGarbage'); } catch (_) {} }
       const m = await cdp.send('Performance.getMetrics');
       const get = n => { const v = (m.metrics || []).find(x => x.name === n); return v ? v.value : null; };
-      R.metrics.push({ label, at: now(), heap: get('JSHeapUsedSize'), nodes: get('Nodes'), listeners: get('JSEventListeners'), docs: get('Documents') });
+      const listeners = get('JSEventListeners'), panel = await panelListeners(), off = await detachedListeners(), detached = off ? off.n : null;
+      R.metrics.push({ label, at: now(), heap: get('JSHeapUsedSize'), nodes: get('Nodes'), listeners, docs: get('Documents'),
+        panel_listeners: panel, detached_listeners: detached, other_targets: off ? off.o : null, outside: outsidePanel(listeners, panel, detached), screen: screenKind(await look().catch(() => null)) });
       R.heap[label] = get('JSHeapUsedSize');
       return R.heap[label];
     };
@@ -313,6 +413,8 @@ async function main() {
       return { st: el ? ((/\bst-([a-z]+)/.exec(el.className) || [])[1] || '') : '', word: w ? w.textContent : '', shown: !!el && !el.hidden,
         text: el && !el.hidden ? el.innerText.replace(/\s+/g, ' ').trim().slice(0, 200) : '', q: q ? q.textContent : null,
         check: !!(p && p.querySelector('.rvcheck')), fin: fin ? fin.textContent : null,
+        // What is in front, by structure only (never its words): a group, a settled item, a suggestion card, a task's card.
+        item: (() => { const c = p && p.querySelector('.review .card'); return !c ? null : c.classList.contains('group') ? 'group' : c.classList.contains('settled') ? 'settled' : c.dataset.sugg ? 'card' : 'task'; })(),
         opts: p ? [...p.querySelectorAll('.review [data-opt]')].map(b => b.dataset.opt) : [],
         held: (() => { const t = window.__soak.trans; return t.length ? performance.now() - t[t.length - 1].t : 0; })() };
     });
@@ -361,7 +463,7 @@ async function main() {
       let resp = null;
       const end = now() + 30000;
       while (now() < end) { if (R.says.length > n) { resp = R.says[n]; break; } await sleep(100); }
-      const turn = { t: at, word, screen: s.check ? 'checkpoint' : s.q ? 'question' : 'item', q: s.q, clip_s: Math.round(dur * 100) / 100,
+      const turn = { t: at, word, screen: s.q ? 'question' : screenKind(s), q: s.q, clip_s: Math.round(dur * 100) / 100,
         heard: resp && resp.turn ? resp.turn.heard : null, how: resp && resp.turn ? resp.turn.how : null, what: resp && resp.turn ? resp.turn.what : null,
         claude: resp ? resp.claude : false, status: resp ? resp.status : null, ms: resp ? Math.round(resp.t - at) : null };
       R.turns.push(turn);
@@ -458,6 +560,34 @@ async function main() {
       return null;
     };
     const resumed = async () => { const ok = await click('#aloud [data-aloud="resume"]'); const s = ok && await waitFor(x => LIVE_SAY.includes('st-' + x.st) || x.st === 'speaking', 60000); return s; };
+    // Before a sentence (2026-11-24): an item in front, the bar listening, no question standing, as the owner would bring it:
+    // "keep going" at the checkpoint, "next" on a group or a settled item, "no" to a question, the end screen's "Look again
+    // from the start" (step()), and a pause or a stop the timeline did not ask for recovered by step() as a finding. Words are
+    // said SAY_AFTER_MS after the bar came to Listening… (the echo tail and guard), as in the answering loop. Returns the look
+    // with the item in front, or {why} when none came within `ms`.
+    const toItem = async (ms = 90000) => {
+      const end = now() + ms;
+      let key = '', since = now(), last = null;
+      while (now() < end) {
+        const s = await look(); last = s;
+        const k = s.st + '|' + screenKind(s) + '|' + (s.q || '');
+        if (k !== key) { key = k; since = now(); }
+        const live = LIVE_SAY.includes('st-' + s.st);
+        if (live && itemInFront(s) && s.st === 'listening' && !s.q) {
+          if (now() - since >= SAY_AFTER_MS) return s;
+          await sleep(250); continue;
+        }
+        if (s.st === 'paused' || s.st === 'lost' || !s.shown || (live && screenKind(s) === 'end')) { await step(); key = ''; continue; }
+        if (!live || now() - since < SAY_AFTER_MS) { await sleep(250); continue; }
+        const kind = screenKind(s);
+        const word = kind === 'checkpoint' ? 'keep going' : s.q || s.st === 'asking' ? 'no' : kind === 'group' || kind === 'settled' ? 'next' : null;
+        if (!word) { await sleep(250); continue; }
+        event(`before a sentence: "${word}" said on the ${s.q || s.st === 'asking' ? 'question' : kind}`);
+        await say(word, s);
+        key = '';
+      }
+      return { why: `no item in front within ${Math.round(ms / 1000)} s (last: ${last ? screenKind(last) + ', ' + last.st + (last.q ? ', a question' : '') : 'nothing read'})` };
+    };
 
     await answerUntil(4 * scale);
 
@@ -476,10 +606,14 @@ async function main() {
           for (let j = i + 1; j < nSent; j++) R.gate.push({ t: now(), sentence: j + 1, ok: false, spent: null, why: 'not tried after a refusal' });
           break;
         }
-        const s = await toListening(90000);
-        if (!s) { check(`sentence ${i + 1}: Listening… before it`, false, 'not reached in 90 s'); continue; }
-        await sleep(SAY_AFTER_MS);
-        const n = R.says.length, at = now();
+        const s = await toItem(90000);
+        if (s.why) {
+          finding('no item could be brought in front for a sentence', `sentence ${i + 1}: ${s.why}`);
+          check(`sentence ${i + 1}: an item in front`, false, s.why + '; not sent');
+          R.turns.push({ t: now(), word: '(not sent)', sentence: i + 1, screen: 'none', claude: null, answering: false, back_ms: null });
+          continue;
+        }
+        const n = R.says.length, at = now(), screen = screenKind(s);
         let text;
         if (i < Math.min(nSent, 4) && i < 4) {
           text = TYPED[i];
@@ -495,15 +629,20 @@ async function main() {
         }
         let resp = null; const until = now() + 30000;
         while (now() < until) { if (R.says.length > n) { resp = R.says[n]; break; } await sleep(100); }
-        const answered = a['dry-sentences'] === '1' ? null : await waitFor(x => x.word === 'Answering', 100000, 200);
+        const answered = dry ? null : await waitFor(x => x.word === 'Answering', 100000, 200);
         const back = await waitFor(x => LIVE_SAY.includes('st-' + x.st) || x.st === 'waiting', 120000, 300);
-        const turn = { t: at, word: text, screen: 'sentence', heard: resp && resp.turn ? resp.turn.heard : null, how: resp && resp.turn ? resp.turn.how : null,
-          what: resp && resp.turn ? resp.turn.what : null, claude: !!(resp && resp.claude), answering: !!answered, back_ms: back ? Math.round(now() - at) : null };
+        const turn = { t: at, word: text, sentence: i + 1, screen, heard: resp && resp.turn ? resp.turn.heard : null, how: resp && resp.turn ? resp.turn.how : null,
+          what: resp && resp.turn ? resp.turn.what : null, claude: resp ? resp.claude : null, status: resp ? resp.status : null, answering: !!answered,
+          back: !!back, bar: back ? back.text : null, back_ms: back ? Math.round(now() - at) : null };
         R.turns.push(turn);
-        check(`sentence ${i + 1} went to Claude and was answered`, !!(resp && resp.claude && answered && back), `${text}; heard ${turn.heard}; ${back ? Math.round((now() - at) / 1000) + ' s' : 'no return to listening'}`);
+        const how = `${text}; sent on ${screen}; heard ${turn.heard}; ${turn.how} ${turn.what}; ${back ? Math.round((now() - at) / 1000) + ' s' : 'no return to listening'}`;
+        if (dry) check(`sentence ${i + 1} was typed or said and answered without a Claude turn`, sentenceOk(turn, true), how + (back ? `; the bar: ${String(back.text || '').slice(0, 80)}` : ''));
+        else check(`sentence ${i + 1} went to Claude and was answered`, sentenceOk(turn, false), how);
         afterSentence = true;
         if (await page.$('#aloud-type:visible')) await click('#aloud [data-aloud="type"]');
       }
+      check('every sentence was sent with an item in front', everySentAtItem(R.turns, nSent),
+        R.turns.filter(t => t.sentence).map(t => `${t.sentence}: ${t.screen}`).join(', ') || 'none sent');
     }
     await answerUntil(7 * scale);
 

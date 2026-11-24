@@ -1526,7 +1526,8 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   listeners after Stop, 129 → 212) is the TOOL's fault, attributed by the rehearsal's free runs on both builds (BEFORE 39 of 39;
   AFTER failed only that check, 181 → 212, with no model reply; a third AFTER run passed it, 153 → 160): the count follows which
   Review card is drawn (129 listeners on one card, 76 on another, identical under both builds, nothing accumulating; the page's own
-  count 55 → 55), so the 10 % threshold cannot hold on today's data. Never write that the paid soak passed: it reported FAIL on a
+  count 55 → 55), so the 10 % threshold cannot hold on today's data (since 2026-11-24 the tool compares the figure outside `#panel`
+  and keeps the whole-page one as information). Never write that the paid soak passed: it reported FAIL on a
   check now shown to be wrong. A test of the keeper's family seen failing once in a parallel run and passing alone:
   `tests/test_aloud_say.py::test_the_aloud_routes_touch_the_ear` counts every touch of the ear, and the session's keeper's first look
   touches it too when it lands after the test's own `touch` is set. Ruling 29 makes this the FIRST task of plan 2B: every fixture
@@ -1547,11 +1548,10 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `os.path.samefile` (a hard link to the live file is not caught); the command printing "the session was closed" only after the stop
   succeeded; a turn killed by a signal in the command writing its `runs` row; tests for the survivors F1 (handlers restored: the
   check depends on test order), F5 (no rollback of a write a signal cut short), F15 (the walk's `from_others`: set since Task 10's
-  fix, still unpinned by a test of its own) and F16 (note keys uncapped); the soak tool sending its sentences while the pass stands
-  at its checkpoint (send them with an item in front), its listener check comparing two different screens (go back to the
-  quarter's item after Stop and compare there, or hold the page's own listener count), and its `--dry-sentences` mode that can
-  never pass its five sentence checks (they require a Claude turn the mode prevents, `tools/aloud_soak.mjs` about line 503);
-  `db.connect` switching an older DELETE-journal file to WAL before the command refuses it; the class test of Ruling 27 DRIVING
+  fix, still unpinned by a test of its own) and F16 (note keys uncapped); (the soak tool's three faults, its sentences falling on the
+  checkpoint, its listener check comparing two different screens and `--dry-sentences` never passing, were fixed on 2026-11-24 by
+  plan 2B's Task 2: SETUP §23 "Three tools by hand"); `db.connect` switching an older DELETE-journal file to WAL before the command
+  refuses it; the class test of Ruling 27 DRIVING
   four paths that already go through the speech readers (the server's line after the model's `assistant_focus`, the speak
   route's `say: focus` / `say: page`, the command-line `view --say`, origin `carry` inside a turn); a row the owner re-stages on
   the page with exactly the value the model staged keeps origin `assistant` (an identical put changes nothing), so the voice keeps
