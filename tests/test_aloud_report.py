@@ -220,8 +220,10 @@ def test_the_command_says_not_read_in_text_and_json(tmp_path, monkeypatch, capsy
 def test_the_command_on_a_missing_database_exits_2(tmp_path, monkeypatch, capsys):
     """S10: no database file: exit 2 with one line on stderr; nothing is created or migrated."""
     from factotum.__main__ import main
+    from conftest import FIXTURE
     p = tmp_path / "none.db"
     monkeypatch.setenv("FACTOTUM_DB", str(p))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
     assert main(["aloud-report"]) == 2
     out, err = capsys.readouterr()
     assert out == "" and len(err.strip().splitlines()) == 1 and str(p) in err
