@@ -145,7 +145,7 @@ def _run(body):
         pytest.skip("node is not installed")
     # The quiet timer (two minutes) would keep node alive: the script ends itself once it has printed.
     script = STUBS + _controller() + "\n(async () => {\n" + body + "\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n"
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
 
@@ -355,7 +355,7 @@ console.log(JSON.stringify(out));""")
 def _node(script):
     if NODE is None:
         pytest.skip("node is not installed")
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout.strip().splitlines()[-1])
 

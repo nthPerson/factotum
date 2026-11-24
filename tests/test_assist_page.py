@@ -93,7 +93,7 @@ def _run(body):
     prelude = DEFER + LISTEN + DRAWS + CLAUDE + ROUTES + REVIEW_START
     script = (STUBS + TIMERS + ASSIST_STUBS + _controller() + "\n(async () => {\nconst out = {};\n" + prelude + body
               + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
-    got = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=60)
     assert got.returncode == 0, got.stderr[-3000:]
     return json.loads(got.stdout.strip().splitlines()[-1])
 
@@ -168,8 +168,9 @@ await run('list', async () => {
   sayAnswer = assistSay({ reply: [{ id: 'l1', part: 'reply', text: 'Two.', row: 1, list: LIST }, { id: 'l2', part: 'reply', text: 'The first.', row: 1, list: LIST }] });
   await sleep(ALOUD_EAR.echoTailMs + 40); await utter(); await ends(1); out.listAfterOne = heards().length - n; await ends(1);
 });
-await run('counted', async () => { aloudPress({ type: 'keydown', key: 'd', target: node(['body']) }); });
-await run('countedTap', async () => { aloudPress({ type: 'pointerdown', target: node(['button', '.row']) }); });
+await run('counted', async () => { aloudPress({ type: 'pointerdown', target: node(['button', '#panel [data-act]']) }); });
+await run('keyOffReview', async () => { aloudPress({ type: 'keydown', key: 'd', target: node(['body']) }); });
+await run('rowTap', async () => { aloudPress({ type: 'pointerdown', target: node(['button', '.row']) }); });
 await run('listen', async () => { aloudMicPress(); });
 await run('typed', async () => { draft.aloudType = 'what is overdue'; sayAnswer = assistSay(); await aloudTypedSend(); });
 await run('yesno', async () => { aloud.question = { seq: 3, ask: 'Mark it done?' }; aloudAnswerTap(true); });
@@ -183,7 +184,9 @@ clipFails = {};
 await run('twice', async () => { await ends(1); aloudHeard({ token: '50.1', keys: [] }); aloudSpeakFocus(); await settle(); await ends(1); });
 """)
     one = [{"session_id": 7, "page_token": "pt-1", "token": "50.1", "keys": []}]
-    assert r["ended"] == one and r["counted"] == one and r["countedTap"] == one and r["twice"] == one
+    assert r["ended"] == one and r["counted"] == one and r["twice"] == one
+    # I1: a key off Review and a plain control are guessed as counted for the turn's answer, never certainly: not heard
+    assert r["keyOffReview"] == [] and r["rowTap"] == []
     assert r["listAfterOne"] == 0
     assert r["list"][-1] == {"session_id": 7, "page_token": "pt-1", "token": "60.2", "keys": ["t:5", "t:6"]}
     for name in ("listen", "typed", "yesno", "tab", "pause", "stall", "timers", "failed"):
@@ -271,18 +274,18 @@ out.focus = aloud.focus.token; out.plays = blobs().slice(-1);
     assert "aloud" not in _fn("jumpTo") and "taskOpened" not in _fn("jumpTo") and "aloud" not in _fn("openTask")
 
 
-def test_opening_a_task_during_review_aloud_focuses_it_without_a_pause():
-    r = _run(r"""
+def test_opening_a_task_during_review_aloud_posts_no_focus_and_the_page_pauses_it():
+    """Ruling 11 (it reverses the plan's "opening a task during Review aloud brings it into focus"): a session in Review mode,
+    with a page token, posts no focus when a task is opened; render pauses it under the task page, as deployed."""
+    r = _run(_render_glue() + r"""
 await reviewAloud(); out.modeBefore = aloudMode();
-aloudFocusOpen(5); await settle();
-out.focusPost = post('/api/assistant/focus'); out.state = aloud.state; out.mode = aloudMode(); out.plays = blobs().slice(-1); out.bar = aloudBarHtml();
+ui.page = 5; renderGlue(); await settle(); aloudFocusOpen(5); await settle();
+out.focusPost = post('/api/assistant/focus'); out.state = aloud.state; out.mode = aloudMode();
 """)
-    assert r["modeBefore"] == "review" and r["focusPost"] == [{"session_id": 7, "task_id": 5, "by": "open", "page_token": "pt-1"}]
-    assert r["state"] == "speaking" and r["mode"] == "assist" and r["plays"] == ["blob:f50_1"]
-    assert 'class="afocus unsaid"' in r["bar"] and "(not said yet)" in r["bar"]
+    assert r == {"modeBefore": "review", "focusPost": [], "state": "paused", "mode": "review"}
     rend = _fn("render")
-    assert "if (ui.tab !== 'review') { if (aloudOn() && !aloudAssistOk()) aloudStop('left'); aloud.lost = ''; }" in rend
-    assert "else if (ui.page !== null && !aloudAssistOk()) aloudPause('page');" in rend
+    assert "if (ui.tab !== 'review') { if (aloudOn() && aloudMode() !== 'assist') aloudStop('left'); if (aloud.again !== 'assist') aloud.lost = ''; }" in rend
+    assert "else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');" in rend
 
 
 def test_a_review_only_session_keeps_8fb301cs_page_behaviour():
@@ -435,7 +438,7 @@ out.counts = { tab: aloudCounts({ type: 'pointerdown', target: node(['button', '
     assert r["d"]["state"] in ("listening", "waiting") and r["d"]["q"] is None
     assert r["counts"] == {"tab": False, "row": True, "press": True, "chev": False}
     assert "  document.addEventListener('keydown', e => { if (ui.tab === 'review') aloudPress(e); }, true);      // Review's keys stop the reading too (aloudPress)\n" in JS
-    assert "  document.addEventListener('keydown', e => { if (ui.tab !== 'review' && aloudAssistOk()) aloudKeyElsewhere(e); }, true);" in JS
+    assert "  document.addEventListener('keydown', e => { if (ui.tab !== 'review' && aloudMode() === 'assist') aloudKeyElsewhere(e); }, true);" in JS
     assert "aloudPress(e);" in _fn("aloudKeyElsewhere")
 
 
@@ -466,7 +469,9 @@ await talk(); const n = calls.length;
 sayAnswer = assistSay(); draft.aloudType = "what's overdue"; await aloudTypedSend(); await settle();
 out.paths = calls.slice(n).map(c => c.path); out.body = says().slice(-1)[0];
 """)
-    assert r["paths"] == ["/api/aloud/say"] and r["body"]["text"] == "what's overdue" and r["body"]["front"] == "none"
+    # since Task 7 the answer's new revisions make the stack read the walk and the strip again (GETs, no body): nothing else
+    assert [p for p in r["paths"] if p not in ("/api/assistant/walk", "/api/assistant/strip")] == ["/api/aloud/say"]
+    assert r["body"]["text"] == "what's overdue" and r["body"]["front"] == "none"
 
 
 def test_the_focus_line_the_remote_bar_and_a_choice_draw_hostile_text_as_text():
@@ -579,3 +584,545 @@ await aloudFollow(); aloudBar(); out.gone = { hidden: bar.hidden, remote: aloud.
 """)
     assert r["shown"] is True and r["closed"] is True and r["html"] == "" and r["again"] is True
     assert r["newOne"] == {"hidden": False, "html": True} and r["gone"] == {"hidden": True, "remote": None}
+
+
+# ---------- fix round 1 (Ruling 11; I1; M-A2; review B's m2, m6, m8, m9, m10, m18; M3, M4, M6) ----------
+
+def _render_glue() -> str:
+    """render's end / pause statement as the page has it (two lines), run as `renderGlue()` in node."""
+    lines = _fn("render").splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith("    if (ui.tab !== 'review') { if (aloudOn()"))
+    assert lines[i + 1].startswith("    else if (ui.page !== null")
+    return "const renderGlue = () => {\n" + lines[i] + "\n" + lines[i + 1] + "\n};\n"
+
+
+def test_a_review_mode_session_ends_off_review_and_pauses_under_a_task_page_as_deployed():
+    """Ruling 11: a session in Review mode, a page token or not, is the deployed page's off Review: Today ends it ('left'), a
+    task page pauses it ('page'); before that render its bar is not drawn off Review, the earbuds do nothing there, the second
+    keydown does nothing, opening a task posts no focus and the follow does not look."""
+    r = _run(_render_glue() + r"""
+lsStore['factotum.aloud.earbud'] = '1';
+await reviewAloud(); aloud.info = Object.assign({}, aloud.info, { assist: true });
+ui.tab = 'today'; out.surface = aloudSurface(); aloudBar(); out.hidden = bar.hidden; out.follow = aloudFollowWant();
+const st = aloud.state; navigator.mediaSession.handlers.pause(); await settle(); out.keyed = aloud.state !== st;
+aloudKeyElsewhere({ type: 'keydown', key: 'd', target: node(['body']) }); out.dKey = aloud.state !== st;
+aloudFocusOpen(5); await settle(); out.focusPosts = post('/api/assistant/focus').length;
+renderGlue(); await settle(); out.left = { state: aloud.state, stop: post('/api/aloud/stop').slice(-1)[0] };
+ui.tab = 'review'; await reviewAloud(); ui.page = 5; renderGlue(); await settle(); out.page = aloud.state;
+""")
+    assert r["surface"] is False and r["hidden"] is True and r["follow"] == 0 and r["keyed"] is False and r["dKey"] is False
+    assert r["focusPosts"] == 0
+    assert r["left"] == {"state": "off", "stop": {"session_id": 7, "why": "left"}} and r["page"] == "paused"
+
+
+def test_an_assist_mode_session_lives_on_every_tab_and_under_a_task_page():
+    r = _run(_render_glue() + r"""
+await talk({ page: 5 }); await ends(1);
+ui.tab = 'timeline'; ui.page = null; renderGlue(); await settle(); out.timeline = aloud.state; aloudBar(); out.hidden = bar.hidden;
+ui.page = 6; renderGlue(); await settle(); out.page = aloud.state;
+out.stops = post('/api/aloud/stop').length; out.surface = aloudSurface(); out.follow = aloudFollowWant();
+""")
+    assert r["timeline"] not in ("off", "paused") and r["page"] not in ("off", "paused") and r["hidden"] is False
+    assert r["stops"] == 0 and r["surface"] is True and r["follow"] == 3000
+
+
+def test_a_half_said_line_is_heard_only_after_a_press_the_server_certainly_counts():
+    """I1: a press cutting a focus line marks it heard only when it certainly reaches a counted route (a row's own action
+    button in the panel, here Done, which stages through /api/tray/ops; a numbered row of the stack; the tray's Apply): "+ New
+    task" (a plain button that posts nothing) leaves the line "(not said yet)"; a line whose last clip ended is heard."""
+    r = _run(r"""
+const two = tok => [{ id: 'a' + tok.replace('.', '_'), part: 'reply', text: 'One.', focus: tok }, { id: 'b' + tok.replace('.', '_'), part: 'reply', text: 'Two.', focus: tok }];
+startAnswer = body => ({ session: { id: 7, device: 'Chrome on Linux' }, took_over: null, voice: 'af', page_token: 'pt-1', status: 'ok', into: null, focus: FOCUS5, clips: two('50.1') });
+await talk({ page: 5 }); await sleep(300);
+aloudPress({ type: 'pointerdown', target: node(['button']) }); await settle();
+out.newTask = { heard: heards().length, focusHeard: aloud.focus.heard, bar: aloudBarHtml().includes('(not said yet)') };
+await aloudStop('stopped');
+await talk({ page: 5 }); await sleep(300);
+aloudPress({ type: 'pointerdown', target: node(['button', '#panel [data-act]']) }); await settle(); out.act = heards().length;
+await aloudStop('stopped'); const n = heards().length;
+await talk({ page: 5 }); await ends(1); out.firstEnded = heards().length - n; await ends(1); out.lastEnded = heards().length - n;
+""")
+    assert r["newTask"] == {"heard": 0, "focusHeard": False, "bar": True}
+    assert r["act"] == 1 and r["firstEnded"] == 0 and r["lastEnded"] == 1
+
+
+def test_an_answer_with_no_mode_keeps_the_mode_the_session_has():
+    """M-A2: a server before 2B answers no `mode`: a Review aloud session stays in Review mode (its next say names Review's
+    item), an Assist session stays in Assist mode (its next say names the focus token)."""
+    r = _run(r"""
+const bare = body => ({ turn: { seq: body.seq, how: 'matched', what: 'x', heard: 'x' }, reply: [], question: null, reread: false, pause: false, stop: false, applied: null, tray: null, pass: undefined, claude: null, walk: null, focus: null, revs: { strip: 'a', walk: 'b', focus: 'c', cards: 0 } });
+sayAnswer = bare;
+await reviewAloud(); await utter(); await sleep(ALOUD_EAR.echoTailMs + 40); await utter();
+out.review = { mode: aloudMode(), front: says().slice(-1)[0].front };
+await aloudStop('stopped');
+startAnswer = body => ({ session: { id: 7, device: 'Chrome on Linux' }, took_over: null, voice: 'af', page_token: 'pt-1', status: 'ok', into: null, focus: FOCUS5, clips: fclips('50.1') });
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+await utter(); await sleep(ALOUD_EAR.echoTailMs + 40); await utter();
+out.assist = { mode: aloudMode(), front: says().slice(-1)[0].front, focus: aloud.focus && aloud.focus.token };
+""")
+    assert r["review"] == {"mode": "review", "front": "t:1"}
+    assert r["assist"] == {"mode": "assist", "front": "50.1", "focus": "50.1"}
+
+
+def test_a_look_with_the_same_revision_after_the_line_was_said_says_nothing_more():
+    """m2: the tap elsewhere is said once; when the voice is idle again a look with the same revision says nothing."""
+    r = _run(r"""
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+focusSpeak = body => ({ say: 'focus', focus: FOCUS6, clips: fclips('51.1', 'Call the plumber.') });
+nowAnswer = () => ({ live: { id: 7, device: 'Chrome on Linux', mode: 'assist' }, revs: { strip: 'a', walk: 'b', focus: 'r1', cards: 0 }, claude: null, focus: { id: 6, name: 'Call the plumber', n: 1, said_here: false } });
+const fs = () => speaks().filter(c => c.body.say === 'focus').length;
+await aloudFollow(); await settle(); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40); out.state = aloud.state;
+await aloudFollow(); await settle(); out.speaks = fs();
+""")
+    assert r == {"state": "listening", "speaks": 1}
+
+
+def test_a_heard_answer_for_an_older_token_leaves_the_newer_focus_dimmed():
+    """m6 (Review Focus 4): the heard report of 50.1 answered after the focus moved to 51.1 does not undim 51.1."""
+    r = _run(r"""
+heardAnswer = body => later('/api/assistant/heard');
+await talk({ page: 5 }); await ends(1);
+focusAnswer = body => ({ status: 'ok', focus: FOCUS6, clips: [] }); aloudFocusOpen(6); await settle();
+pending['/api/assistant/heard'][0]({ heard: true, focus: true, keys: [], why: null }); await settle();
+out.focus = { token: aloud.focus.token, heard: aloud.focus.heard, bar: aloudBarHtml().includes('afocus unsaid') };
+""")
+    assert r["focus"] == {"token": "51.1", "heard": False, "bar": True}
+
+
+def test_a_focus_line_asked_for_and_overtaken_by_a_press_is_never_played():
+    """m18 (Review Focus 4): Read again in Assist mode asks speak {say: focus}; a press before its answer comes means its clips
+    are never played."""
+    r = _run(r"""
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+focusSpeak = body => later('/api/aloud/speak');
+aloudReadFront(); await settle(); const p0 = audio.plays.length;
+aloudPress({ type: 'pointerdown', target: node(['button', '.row']) }); await settle();
+pending['/api/aloud/speak'][0]({ say: 'focus', focus: FOCUS6, clips: fclips('51.1', 'Late.') }); await settle();
+out.plays = audio.plays.slice(p0); out.state = aloud.state; out.queue = aloud.queue.length; out.focus = aloud.focus.token;
+""")
+    assert r["plays"] == [] and r["state"] in ("listening", "waiting") and r["queue"] == 0 and r["focus"] == "50.1"
+
+
+def test_the_follow_never_looks_on_a_hidden_or_signed_out_page_and_comes_back_when_shown():
+    """m8, m9, m10 and M3: no look on a hidden page or behind the sign-in screen; a hidden page clears the follow's timer, and
+    the page shown again sets it again (no render needed)."""
+    r = _run(r"""
+aloud.info = Object.assign({}, INFO_A); ui.tab = 'today';
+out.idle = aloudFollowWant();
+document.hidden = true; out.hidden = aloudFollowWant(); document.hidden = false;
+signedEl2.hidden = false; out.signedOut = aloudFollowWant(); signedEl2.hidden = true;
+aloudFollowEnsure(); out.armed = aloud.followT !== null;
+document.hidden = true; aloudHidden(true); out.cleared = aloud.followT === null;
+const n0 = calls.filter(c => c.path === '/api/assistant/now').length; fireTimers(); await settle();
+out.looksWhileHidden = calls.filter(c => c.path === '/api/assistant/now').length - n0;
+document.hidden = false; aloudHidden(false); out.rearmed = aloud.followT !== null;
+""")
+    assert r == {"idle": 15000, "hidden": 0, "signedOut": 0, "armed": True, "cleared": True, "looksWhileHidden": 0, "rearmed": True}
+
+
+def test_an_assist_sessions_lost_line_stays_off_review_and_a_review_ones_goes_as_deployed():
+    """M4: render clears the stopped bar's sentence off Review for a Review aloud session (as deployed), and keeps an Assist
+    session's ("The assistant stopped…", with its Start again)."""
+    r = _run(_render_glue() + r"""
+await talk({ page: 5 }); aloudLost(null, 'restart'); ui.tab = 'timeline'; renderGlue(); out.assist = aloud.lost; aloudBar(); out.shown = !bar.hidden;
+aloud.lost = ''; aloud.again = null;
+await reviewAloud(); aloudLost(null, 'restart'); ui.tab = 'today'; renderGlue(); out.review = aloud.lost;
+""")
+    assert r["assist"] == "The assistant stopped. Tap Talk to start again." and r["shown"] is True and r["review"] == ""
+
+
+def test_talks_failed_start_says_so_in_the_assistants_words():
+    """M6: a Talk start that fails is said in ALOUD_ASSIST's words, Review aloud's in its own."""
+    r = _run(r"""
+startAnswer = () => { const e = new Error('500'); e.status = 500; e.detail = 'database is locked'; throw e; };
+await talk(); out.talk = aloud.lost;
+aloud.lost = ''; ui.tab = 'review'; rp.view = item('t:1'); rp.drawn = 't:1'; await aloudStart(); await settle(); out.review = aloud.lost;
+""")
+    assert r["talk"] == "Could not start the assistant: database is locked"
+    assert r["review"] == "Could not start Review aloud: database is locked"
+
+
+# ---------- Task 7: the stack (#assist): the numbered list, the pending list, the strip, row taps ----------
+
+# The stack's pure markup lives outside the controller (stackListHtml and the rest: the controller is passed to `node -e` and the
+# argument has a size limit); its scripts add those functions at the top level and are given to node on stdin.
+STACK_HELPERS = ("stackListHtml", "stackRowHtml", "stackFact", "stackStripHead", "stackStripHtml", "stackExchangeHtml")
+
+# #assist, the body's classes, the folds, Chat's state, and the walk and strip routes answered by script.
+STACK = r"""
+const assistEl = { innerHTML: '', hidden: true, onclick: null };
+const bodyCls = new Set(); document.body.classList.toggle = (c, on) => { if (on) bodyCls.add(c); else bodyCls.delete(c); };
+const gidS = document.getElementById; document.getElementById = id => id === 'assist' ? assistEl : gidS(id);
+const foldsS = {}; globalThis.folded = (k, d) => Object.prototype.hasOwnProperty.call(foldsS, k) ? foldsS[k] : !!d; globalThis.setFold = (k, v) => { foldsS[k] = !!v; };
+globalThis.chat = { current: null, threads: [] };
+const arow = (n, id, name, extra) => Object.assign({ n, task_id: id, key: 't:' + id, name, fact: { due: '2026-11-20', class: 'overdue' }, state: 'waiting', read: false, staged: false, changed: false }, extra || {});
+const WORK = { id: 60, kind: 'list', rev: 3, title: 'overdue', rows: [arow(2, 6, 'Call the plumber', { state: 'closed' }), arow(1, 5, 'Renew the parking permit', { read: true }), arow(5, 7, 'Pay rent', { fact: { due: '2026-11-28', class: 'week' }, staged: true })] };
+const PEND = { id: 61, kind: 'list', rev: 1, title: 'due', rows: [arow(1, 8, 'Book flights'), arow(2, 5, 'Renew the parking permit')] };
+const walkOf = (working, pending) => ({ session_id: 7, id: working ? working.id : null, rev: 3, kind: 'list', title: 'overdue', cursor_n: 1, working: working || null, pending: pending || null, front_options: [], from_others: ['names'] });
+const ex = (seq, extra) => Object.assign({ seq, by: 'typed', heard: 'heard ' + seq, said: 'said ' + seq, not_said: [], how: 'matched', about: null, chips: [], staged: false, others: false }, extra || {});
+let walkAnswer = () => walkOf(WORK);
+let stripAnswer = () => ({ session_id: 7, thread_id: 12, strip: [ex(1)], from_others: [] });
+const aS = answer; answer = (path, body) => path === '/api/assistant/walk' ? walkAnswer() : path === '/api/assistant/strip' ? stripAnswer() : aS(path, body);
+const gets = p => calls.filter(c => c.path === p).length;
+const rowsDrawn = () => [...assistEl.innerHTML.matchAll(/data-aloud-row="(\d+)" data-task="(\d+)"/g)].map(m => [+m[1], +m[2]]);
+const rowT = (n, id, pending) => ({ closest: s => s === '[data-aloud-row]' ? { dataset: { aloudRow: String(n), task: String(id), alist: pending ? 'pending' : undefined } } : null });
+const tap = t => { const e = { target: t, prevented: false, preventDefault() { this.prevented = true; } }; assistEl.onclick(e); return e; };
+const fail409 = why => { const e = new Error('409'); e.status = 409; e.body = { why }; throw e; };
+"""
+
+
+def _run7(body, glue=""):
+    if NODE is None:
+        pytest.skip("node is not installed")
+    from test_aloud_page import _fn as fn
+    helpers = "\n".join(fn(n) for n in STACK_HELPERS)
+    prelude = DEFER + LISTEN + DRAWS + CLAUDE + ROUTES + REVIEW_START + STACK
+    script = (STUBS + TIMERS + ASSIST_STUBS + _controller() + "\n" + helpers + "\n" + glue + "\n(async () => {\nconst out = {};\n" + prelude + body
+              + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
+    got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0, got.stderr[-3000:]
+    return json.loads(got.stdout.strip().splitlines()[-1])
+
+
+def _interpolations(src: str) -> list[str]:
+    """Every `${…}` expression of `src` (nested ones too), white space collapsed."""
+    out, i = [], 0
+    while (i := src.find("${", i)) >= 0:
+        depth, j = 1, i + 2
+        while depth:
+            depth += {"{": 1, "}": -1}.get(src[j], 0)
+            j += 1
+        out.append(" ".join(src[i + 2:j - 1].split()))
+        i += 2
+    return out
+
+
+def test_the_list_is_the_servers_and_numbers_never_move():
+    r = _run7(r"""
+await talk(); out.rows = rowsDrawn(); out.html = assistEl.innerHTML; out.hidden = assistEl.hidden; out.on = bodyCls.has('assist-on');
+out.gets = [gets('/api/assistant/walk'), gets('/api/assistant/strip')];
+""")
+    assert r["rows"] == [[2, 6], [1, 5], [5, 7]]      # the answer's order and its numbers, a closed row kept in its place
+    html = r["html"]
+    assert r["hidden"] is False and r["on"] is True and r["gets"] == [1, 1]
+    closed = html[html.index('data-aloud-row="2"') - 40:html.index('data-aloud-row="1"')]
+    assert 'class="arow struck"' in closed and "closed since" in closed and ">2<" in closed
+    assert ">read<" in html and ">staged<" in html and ">overdue<" in html and "List · overdue" in html
+    for name in ("stackListHtml", "stackRowHtml"):
+        src = _fn(name)
+        assert ".sort(" not in src and ".filter(" not in src and ".length" not in src, name      # nothing ranked, filtered or counted
+
+
+def test_a_pending_list_is_drawn_while_it_plays_and_the_working_one_comes_back_on_failure():
+    r = _run7(r"""
+const LISTP = { walk_id: 61, keys_said: ['t:8', 't:5'], next_start: 2, token: '61.1' };
+walkAnswer = () => walkOf(WORK, PEND);
+await talk(); out.before = rowsDrawn();
+await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = assistSay({ reply: [{ id: 'p1', part: 'reply', text: 'Two are due.', row: 1, list: LISTP }, { id: 'p2', part: 'reply', text: 'Book flights.', row: 1, list: LISTP }], revs: { strip: 's1', walk: 'w1', focus: 'f1', cards: 0 } });
+await utter(); await settle(); out.playing = rowsDrawn(); out.pendingMark = assistEl.innerHTML.includes('data-alist="pending"');
+aloudPause('pause'); await settle(); out.paused = rowsDrawn(); out.markAfter = assistEl.innerHTML.includes('data-alist="pending"');
+""")
+    assert r["before"] == [[2, 6], [1, 5], [5, 7]]
+    assert r["playing"] == [[1, 8], [2, 5]] and r["pendingMark"] is True
+    assert r["paused"] == [[2, 6], [1, 5], [5, 7]] and r["markAfter"] is False
+
+
+def test_a_row_tap_sets_the_focus_and_is_held_by_the_settle_guard():
+    r = _run7(r"""
+await talk(); const f0 = post('/api/assistant/focus').length;
+tap(rowT(5, 7)); await settle(); out.held = post('/api/assistant/focus').length - f0;
+out.sureHeld = aloudCountsSure({ type: 'pointerdown', target: node(['button', '[data-press]']) });
+await sleep(RV_SETTLE_MS + 30);
+out.sure = aloudCountsSure({ type: 'pointerdown', target: node(['button', '[data-press]']) });
+tap(rowT(5, 7)); await settle(); out.post = post('/api/assistant/focus').slice(f0);
+tap(rowT(2, 5, true)); await settle(); out.pending = post('/api/assistant/focus').slice(-1)[0];
+const g0 = gets('/api/assistant/walk'); focusAnswer = () => fail409('moved');
+tap(rowT(1, 5)); await settle(); out.note = aloud.note; out.reread = gets('/api/assistant/walk') - g0;
+""")
+    assert r["held"] == 0 and r["sureHeld"] is False and r["sure"] is True
+    assert r["post"] == [{"session_id": 7, "task_id": 7, "by": "list", "n": 5, "page_token": "pt-1"}]
+    assert r["pending"] == {"session_id": 7, "task_id": 5, "by": "row", "page_token": "pt-1"}      # n names the working list only
+    assert r["note"] == "That row moved before the tap: nothing changed." and r["reread"] == 1
+
+
+def test_the_strip_keeps_four_and_marks_what_was_not_said():
+    r = _run7(r"""
+stripAnswer = () => ({ session_id: 7, thread_id: 12, from_others: [], strip: [ex(1), ex(2), ex(3, { chips: [{ id: 5, name: 'Renew the parking permit' }], staged: true }),
+  ex(4), ex(5), ex(6, { how: 'claude', said: 'Two are overdue.', not_said: ['I also looked at your mail.'] })] });
+await talk(); out.html = assistEl.innerHTML;
+const e = tap({ closest: s => s === 'a.lb' ? { getAttribute: () => '/t/5' } : null }); await settle();
+out.prevented = e.prevented; out.opened = opened.slice(); out.focus = post('/api/assistant/focus').slice(-1)[0];
+const e2 = tap({ closest: s => s === '[data-thread]' ? { dataset: { thread: '12' } } : null });
+out.thread = { prevented: e2.prevented, current: chat.current, goes: goes.slice(-1) };
+""")
+    html = r["html"]
+    assert "heard 1" not in html and "heard 2" not in html and all(f"heard {n}" in html for n in (3, 4, 5, 6))
+    assert '<div class="anotsaid"><span class="alabel">written, not said</span> I also looked at your mail.</div>' in html
+    assert '<a class="lb" href="/t/5">Task-5</a> Renew the parking permit' in html and "staged · see the tray" in html
+    assert '<a class="athread" href="/chat" data-thread="12">The whole session in Chat</a>' in html and "Take back" not in html
+    assert r["prevented"] is True and r["opened"] == [5] and r["focus"] == {"session_id": 7, "task_id": 5, "by": "open", "page_token": "pt-1"}
+    assert r["thread"] == {"prevented": True, "current": 12, "goes": ["chat"]}
+
+
+def test_hostile_text_is_drawn_as_text_everywhere_in_the_stack():
+    bad = "<img src=x onerror=alert(1)> &quot; ' \" $&"
+    r = _run7(r"""
+const BAD = %s;
+walkAnswer = () => walkOf(Object.assign({}, WORK, { title: BAD, rows: [arow(1, 5, BAD), arow(2, 6, BAD, { fact: { due: BAD, class: BAD } })] }));
+stripAnswer = () => ({ session_id: 7, thread_id: 12, from_others: ['said'], strip: [ex(1, { heard: BAD, said: BAD, not_said: [BAD], chips: [{ id: 5, name: BAD }], others: true })] });
+await talk(); out.html = assistEl.innerHTML;
+""" % json.dumps(bad))
+    html = r["html"]
+    assert "<img" not in html and html.count("&lt;img src=x onerror=alert(1)&gt;") == 7
+    assert "&amp;quot; ' &quot; $&amp;" in html
+    # every interpolation of the stack's markup is esc(…) or one of these, each built from the page's own words or markup
+    safe = {"!shut", "cls", "th", "chips", "staged", "chips}${staged", "shut ? ' folded' : ''", "pending ? ' data-alist=\"pending\"' : ''",
+            "x.others ? ' data-others=\"said\"' : ''", "rows.map(r => stackRowHtml(r, fid, pending, rowWords, factWords)).join('')",
+            "rows.map(x => stackExchangeHtml(x, words)).join('')", "shut ? '' : stackListHtml(w, shown.pending, fid, ALOUD_ROW, ALOUD_FACT)",
+            "stackStripHead(st, shut, ALOUD_STRIP)", "shut ? '' : stackStripHtml(st, ALOUD_STRIP)",
+            "title ? ' · ' + esc(title) : ''"}
+    found = [x for n in STACK_HELPERS + ("aloudStack",) for x in _interpolations(_fn(n))]
+    cond = re.compile(r"^[\w.|! ]+ \? `")      # a conditional whose branch is markup: its own interpolations are in `found` too
+    loose = [x for x in found if not x.startswith("esc(") and x not in safe and not cond.match(x)]
+    assert loose == []
+    assert not [x for x in found if cond.match(x) and not re.search(r"` : ''$", x)]      # such a conditional's other branch is ''
+
+
+def test_an_older_walk_or_strip_answer_is_dropped():
+    r = _run7(r"""
+walkAnswer = () => later('/api/assistant/walk'); stripAnswer = () => later('/api/assistant/strip');
+await talk(); aloudWalkGet(); aloudStripGet(); await settle();
+const NEW = Object.assign({}, WORK, { rows: [arow(1, 8, 'Book flights')] });
+pending['/api/assistant/walk'][1](walkOf(NEW)); await settle(); pending['/api/assistant/walk'][0](walkOf(WORK)); await settle(); out.walk = rowsDrawn();
+pending['/api/assistant/strip'][1]({ session_id: 7, thread_id: 12, strip: [ex(2)] }); await settle();
+pending['/api/assistant/strip'][0]({ session_id: 7, thread_id: 12, strip: [ex(1)] }); await settle(); out.strip = [assistEl.innerHTML.includes('heard 2'), assistEl.innerHTML.includes('heard 1')];
+aloudWalkGet(); aloudStripGet(); await settle(); await aloudStop('stopped'); await settle();
+pending['/api/assistant/walk'][2](walkOf(WORK)); pending['/api/assistant/strip'][2]({ session_id: 7, thread_id: 12, strip: [ex(1)] }); await settle();
+out.after = { walk: aloud.walk, strip: aloud.strip, html: assistEl.innerHTML, hidden: assistEl.hidden, on: bodyCls.has('assist-on') };
+""")
+    assert r["walk"] == [[1, 8]] and r["strip"] == [True, False]
+    assert r["after"] == {"walk": None, "strip": None, "html": "", "hidden": True, "on": False}
+
+
+def test_every_stack_redraw_waits_for_the_press():
+    writes = [m.start() for m in re.finditer(r"\.innerHTML = ", JS)]
+    draw = _fn("aloudStackDraw")
+    assert draw.count(".innerHTML = ") == 1
+    body = draw[draw.index("afterPress('assist', () => {"):]
+    assert ".innerHTML = " in body
+    assert sum(1 for n in re.findall(r"getElementById\('assist'\)", JS)) == 1      # the one place #assist is written
+    assert writes      # (the page writes innerHTML elsewhere: only aloudStackDraw names #assist)
+
+
+def test_the_stack_is_outside_the_panel():
+    main = HTML[HTML.index("<main>"):HTML.index("</main>")]
+    sec = '<section class="assist" id="assist" aria-label="Assistant" hidden></section>'
+    assert main.count(sec) == 1 and main.index(sec) < main.index('id="panel"') and main.index('id="rail"') < main.index(sec)
+    panel = main[main.index('<div class="panel" id="panel">'):]
+    assert 'id="assist"' not in panel
+
+
+def test_review_mode_draws_no_stack_and_chat_log_settings_draw_none():
+    r = _run7(r"""
+const sa0 = startAnswer;
+await reviewAloud(); out.review = aloudStack(); aloud.walk = walkOf(WORK); out.reviewWithWalk = aloudStack(); aloudBar();
+out.reviewEl = { html: assistEl.innerHTML, hidden: assistEl.hidden, on: bodyCls.has('assist-on') };
+out.reviewGets = gets('/api/assistant/walk') + gets('/api/assistant/strip'); await aloudStop('stopped');
+await reviewAloud(false); ui.tab = 'today'; out.reviewOnly = aloudStack(); await aloudStop('stopped');
+startAnswer = sa0; await talk(); out.tabs = {};
+for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 'log', 'settings']) { ui.tab = t; out.tabs[t] = aloudStack() !== ''; }
+""")
+    assert r["review"] == "" and r["reviewWithWalk"] == "" and r["reviewOnly"] == "" and r["reviewGets"] == 0
+    assert r["reviewEl"] == {"html": "", "hidden": True, "on": False}
+    assert r["tabs"] == {"today": True, "timeline": True, "projects": True, "search": True, "review": True, "chat": False, "log": False, "settings": False}
+
+
+def test_the_strip_and_row_words_pass_the_forbidden_words_check():
+    for const, keys in (("ALOUD_ROW", ("closed", "changed", "gone", "read", "decided")), ("ALOUD_FACT", ("overdue", "slipped", "today", "tomorrow")),
+                        ("ALOUD_STRIP", ("title", "notSaid", "staged", "heard", "said", "thread", "list"))):
+        line = next(x for x in JS.splitlines() if x.startswith(f"  const {const} = "))
+        for word in ("blocked", "dependency", "dependencies"):
+            assert word not in line.lower(), const
+        for k in keys:
+            assert f" {k}: " in line, (const, k)
+    assert "  const ALOUD_ROW = { closed: 'closed since', changed: 'changed since', gone: 'gone', read: 'read', decided: 'staged' };" in JS.splitlines()
+
+
+def test_back_to_review_with_a_changed_tray_reaches_review_before_the_tray_renders():
+    """Task 6's re-check, item 3: "back to review" said on Today, answered with a tray that changed (its answer renders at once):
+    the page is on the Review tab before that render, so the session lives on and the item is read; by a say, and by a reply's final."""
+    r = _run7(r"""
+trayAnswer = t => { trayAnswers.push(t); renderGlue(); };
+const TRAY = { rev: 2, entries: [{ key: '9', entry: { task_id: 9, op: 'set' } }] };
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = body => ({ turn: { seq: body.seq, how: 'matched', what: 'review', heard: 'back to review' }, reply: [{ id: 'rb', part: 'reply', text: 'Back to Review.' }],
+  question: null, reread: true, pause: false, stop: false, applied: null, tray: TRAY, pass: item('t:9'), claude: null, mode: 'review', walk: null, focus: null, revs: { strip: 'a', walk: 'b', focus: 'd', cards: 0 } });
+rp.view = item('t:9'); rp.drawn = 't:9';
+await utter(); out.say = { goes: goes.slice(), state: aloud.state, stops: post('/api/aloud/stop').length, mode: aloudMode(), trays: trayAnswers.length };
+await ends(1); out.sayRead = speaks().slice(-1)[0].body;
+await aloudStop('stopped'); goes.length = 0; ui.tab = 'today'; const st0 = post('/api/aloud/stop').length;
+const aR = answer; answer = (path, body) => path.startsWith('/api/aloud/reply') ? replyAnswer(path) : aR(path, body);
+await talk({ page: 5 }); await ends(1); await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = handed; await utter();
+await reply(0, R({ done: true, sentences: [S('r1', 'Back to Review.')], tray: TRAY, pass: item('t:9'), mode: 'review', focus: null, revs: { strip: 'a2', walk: 'b2', focus: 'd2', cards: 0 } }));
+out.final = { goes: goes.slice(), state: aloud.state, stops: post('/api/aloud/stop').length - st0, mode: aloudMode() };
+const s0 = speaks().length; await ends(1); await settle(); out.finalRead = speaks().slice(s0).map(c => c.body);
+""", glue=_render_glue())
+    assert r["say"] == {"goes": ["review"], "state": "speaking", "stops": 0, "mode": "review", "trays": 1}
+    assert r["sayRead"] == {"session_id": 7, "key": "t:9"}
+    assert r["final"]["goes"] == ["review"] and r["final"]["state"] != "off" and r["final"]["stops"] == 0 and r["final"]["mode"] == "review"
+    assert r["finalRead"] == [{"session_id": 7, "key": "t:9"}]
+
+
+# ---------- Task 8: the phone (its CSS, Talk on the task page, the bar under an opened task) ----------
+import subprocess as _sp      # noqa: E402
+from pathlib import Path      # noqa: E402
+
+CSS = (Path(__file__).resolve().parent.parent / "factotum" / "web" / "app.css").read_text(encoding="utf-8")
+PHONE_TALK = r"""
+const pageTalkEl = { innerHTML: '', onclick: null };
+const gidP = document.getElementById; document.getElementById = id => id === 'aloud-talk-page' ? pageTalkEl : gidP(id);
+"""
+
+
+def _phone_blocks(css: str) -> str:
+    """Every `@media (max-width: 700px) { … }` block of `css`, joined (brackets counted)."""
+    out, i = [], 0
+    while (i := css.find("@media (max-width: 700px) {", i)) >= 0:
+        j, depth = css.index("{", i) + 1, 1
+        while depth:
+            depth += {"{": 1, "}": -1}.get(css[j], 0)
+            j += 1
+        out.append(css[i:j])
+        i = j
+    return "\n".join(out)
+
+
+def _rules(css: str):
+    """(selector, declarations) of every innermost rule of `css`, comments taken out."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(s.strip(), d) for s, d in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_the_task_page_shows_the_bar_and_talk_sits_in_its_top_row():
+    """Task 8: on a phone's task page with nothing held here, Talk is drawn into the page's top row (the slot taskPageHtml puts
+    in .pbar, filled by aloudTalkDraw as the header's is); a session in Assist mode sets body.aloud-aok, so the bar shows under the
+    page; a Review-mode session, a page token or not, never does (Ruling 11); the remote bar of an Assist session elsewhere does,
+    one in Review mode does not, and Talk is not drawn beside a remote bar that offers Take over."""
+    bar_slot = _fn("taskPageHtml")
+    assert '<span class="talkslot pslot" id="aloud-talk-page"></span>' in bar_slot.split('<div class="pbar">', 1)[1].split("</div>", 1)[0]
+    r = _run7(PHONE_TALK + r"""
+phoneOn = true; aloud.info = Object.assign({}, INFO_A); ui.tab = 'today'; ui.page = 5; aloudBar();
+out.idle = { page: pageTalkEl.innerHTML, header: talkEl.innerHTML, aok: bodyCls.has('aloud-aok') };
+await talk({ page: 5 }); aloudBar(); out.assist = { page: pageTalkEl.innerHTML, aok: bodyCls.has('aloud-aok'), hidden: bar.hidden };
+await aloudStop('stopped'); aloud.lost = ''; aloud.again = null; aloudBar(); out.after = bodyCls.has('aloud-aok');
+await reviewAloud(); ui.page = 5; aloudBar(); out.review = { aok: bodyCls.has('aloud-aok'), mode: aloudMode() }; await aloudStop('stopped');
+await reviewAloud(false); aloudBar(); out.reviewOnly = bodyCls.has('aloud-aok'); await aloudStop('stopped');
+aloud.lost = ''; aloud.again = null; ui.tab = 'today'; ui.page = 5; aloud.info = Object.assign({}, INFO_A); aloud.remote = null; aloudBar(); out.free = talkEl.innerHTML;
+aloud.remote = { id: 9, device: 'Desk', mode: 'assist', focus: null, closed: false }; aloudBar();
+out.remote = { aok: bodyCls.has('aloud-aok'), page: pageTalkEl.innerHTML, header: talkEl.innerHTML };
+aloud.remote = { id: 9, device: 'Desk', mode: 'review', focus: null, closed: false }; aloudBar(); out.remoteReview = bodyCls.has('aloud-aok');
+aloud.remote = { id: 9, device: 'Desk', mode: 'assist', focus: null, closed: true }; aloudBar(); out.closed = { aok: bodyCls.has('aloud-aok'), header: talkEl.innerHTML };
+""")
+    idle = r["idle"]
+    assert 'data-aloud="talk"' in idle["page"] and "aloud-talk" in idle["page"] and 'id="aloud-talk-btn"' not in idle["page"]
+    assert 'id="aloud-talk-btn"' in idle["header"] and idle["aok"] is False
+    assert r["assist"] == {"page": "", "aok": True, "hidden": False}
+    assert r["after"] is False
+    assert r["review"] == {"aok": False, "mode": "review"} and r["reviewOnly"] is False
+    assert 'data-aloud="talk"' in r["free"]
+    assert r["remote"]["aok"] is True and r["remote"]["page"] == "" and r["remote"]["header"] == ""
+    assert r["remoteReview"] is False
+    assert r["closed"]["aok"] is False and 'data-aloud="talk"' in r["closed"]["header"]
+
+
+def test_talk_on_the_page_carries_the_microphones_line():
+    """Talk's title holds the microphone's line where the browser says one; a refused microphone (with listening on) is said beside
+    it as text, since an iPhone shows no title."""
+    r = _run7(PHONE_TALK + r"""
+phoneOn = true; aloud.info = Object.assign({}, INFO_A); ui.tab = 'today'; ui.page = 5;
+aloud.perm = 'granted'; aloudBar(); out.granted = pageTalkEl.innerHTML;
+aloud.perm = 'denied'; aloudBar(); out.denied = pageTalkEl.innerHTML;
+""")
+    assert ALOUD_PERM_GRANTED in r["granted"] and "aloud-denied" not in r["granted"]
+    assert '<span class="hint warn aloud-denied">' + ALOUD_PERM_DENIED + "</span>" in r["denied"]
+
+
+ALOUD_PERM_GRANTED = "This device lets Review aloud use the microphone."
+ALOUD_PERM_DENIED = "This device refused the microphone. Allow it in the browser or the phone settings, then start again."
+
+
+def test_nothing_of_the_voice_sits_at_the_bottom_of_a_phone():
+    voice = re.compile(r"\.aloud\b|\.assist\b|#assist\b|\.aloud-talk\b|\.afocus\b|\.arow\b|\.talkslot\b|aloud-aok")
+    for sel, decl in _rules(CSS):
+        if voice.search(sel):
+            assert not re.search(r"position:\s*fixed|(^|[;\s])bottom\s*:", decl), sel
+    old = _sp.run(["git", "show", "8fb301c:factotum/web/app.css"], capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+    oldjs = _sp.run(["git", "show", "8fb301c:factotum/web/app.js"], capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+    if old.returncode or oldjs.returncode:
+        pytest.skip("8fb301c is not in this checkout")
+    bottom = re.compile(r"body\.kb-open|body\.kb-note|body\.fab-on|\.rvbar|\.pagebar|\.bulk\b|\.tray\b")
+    assert [x for x in CSS.splitlines() if bottom.search(x)] == [x for x in old.stdout.splitlines() if bottom.search(x)]
+    def fn(src, name):
+        i = src.index(f"\n  function {name}(")
+        return src[i:src.index("\n  }\n", i)]
+    assert fn(JS, "bottomRule") == fn(oldjs.stdout, "bottomRule")
+
+
+def test_every_target_is_44px_on_a_phone():
+    phone = _rules(_phone_blocks(CSS))
+    for want in (".assist .arow", ".aloud .afocus", ".assist .afold", ".aloud-talk"):
+        decls = [d for s, d in phone if want in [x.strip() for x in s.split(",")] or s.endswith(want)]
+        assert any(re.search(r"min-height:\s*44px", d) for d in decls), want
+
+
+def test_the_page_hides_the_bar_for_a_review_only_session_as_before():
+    phone = _phone_blocks(CSS)
+    assert "body.page-on .aloud { display: none; }" in phone
+    assert "body.page-on.aloud-aok .aloud:not([hidden]) { display: block; }" in phone
+    assert phone.index("body.page-on .aloud { display: none; }") < phone.index("body.page-on.aloud-aok .aloud:not([hidden]) { display: block; }")
+    for rule in ("body.assist-on aside.rail { display: none; }", "body.page-on #assist { display: none; }"):
+        assert rule in phone, rule
+    assert re.search(r"\.assist \.alist \{ max-height: 40vh; overflow-y: auto;", phone)
+    toggle = next(x for x in _fn("aloudBar").splitlines() if "'aloud-aok'" in x)
+    assert "aloudMode() === 'assist'" in toggle or "aloudElsewhere()" in toggle
+    assert "aloudAssistOk()" not in toggle.replace("aloudElsewhere()", "")
+
+
+def test_talk_asks_for_the_microphone_inside_its_tap():
+    talk, start = _fn("aloudTalk"), _fn("aloudStart")
+    assert "await" not in talk and "aloudStart(opts)" in talk
+    first = start.index("await")
+    assert -1 < start.index("aloudUnlock();") < first and -1 < start.index("aloudMicAsk();") < first
+    r = _run7(r"""
+gumFail = Object.assign(new Error('no'), { name: 'NotAllowedError' });
+await talk(); await sleep(ALOUD_EAR.echoTailMs + 40); await settle(); out.bar = aloudBarHtml(); out.mic = aloud.mic;
+""")
+    assert "The microphone was refused: answer by tapping or typing." in r["bar"]
+
+
+def test_the_wake_lock_is_taken_on_any_tab():
+    r = _run7(r"""
+const wakes = [], released = [];
+navigator.wakeLock = { request: async t => { wakes.push(t); return { release() { released.push(1); return Promise.resolve(); } }; } };
+await talk(); await settle(); out.today = { wakes: wakes.slice(), held: !!aloud.wake };
+aloudPause('pause'); await settle(); out.paused = { released: released.length, held: !!aloud.wake };
+""")
+    assert r["today"] == {"wakes": ["screen"], "held": True}
+    assert r["paused"] == {"released": 1, "held": False}
+
+
+def test_the_stack_reads_nothing_new_in_review_mode():
+    """Task 7's review, a surviving mutant: new revisions handed to aloudStackRevs in Review mode ask for neither the walk nor
+    the strip (its `aloudMode() !== 'assist'` guard)."""
+    r = _run7(r"""
+await reviewAloud(); const n0 = gets('/api/assistant/walk') + gets('/api/assistant/strip');
+aloudStackRevs({ walk: 'w9', strip: 's9', focus: 'f9' }); await settle();
+out.gets = gets('/api/assistant/walk') + gets('/api/assistant/strip') - n0; out.mode = aloudMode(); out.token = aloudAssistOk();
+""")
+    assert r == {"gets": 0, "mode": "review", "token": True}
+
+
+def test_the_rows_beside_the_stack_take_two_lines_up_to_1599px():
+    assert "@media (min-width: 1280px) and (max-width: 1599px) {\n  body.assist-on main:not(.rail-min) .row .main {" in CSS
