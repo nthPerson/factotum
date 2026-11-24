@@ -22,6 +22,7 @@ import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
+from typing import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -75,6 +76,10 @@ class Context:
                                              # `aloud_context`, from the stdio server's own environment, never from a request
     calling_ref: object = field(default=None, kw_only=True)    # the aloud mode only: the `ref` the call names, set by `dispatch` with
                                              # `calling` (the guard holds a FRONT_BOUND write to the open turn's front with it)
+    focus: dict | None = field(default=None, kw_only=True)     # Assist mode only (the assistant, stage 2): the open Claude turn's focus
+                                             # as the session row holds it ({key, task_id, token, walk_id, list_walk_id}; key None
+                                             # when nothing was in focus), set by `dispatch` around a call of the focus tools and
+                                             # by nothing else; None in Review mode and for every other context
     tool_log: list = field(default_factory=list)
     _mail: object = field(default=None, repr=False)
     _accounts: dict | None = field(default=None, repr=False)
@@ -1577,6 +1582,8 @@ def _err(id_, code: int, message: str) -> dict:
 
 from . import review_mcp as _rv  # noqa: E402  (review_mcp imports this module's ToolError lazily)
 from . import kinds  # noqa: E402,F401  (registers every walk kind: review, list, one)
+from . import spoken, views, walk  # noqa: E402  (Assist mode's tools; imported after kinds, which loads the walk engine)
+from .db import get_task  # noqa: E402
 
 
 @tool("review_start", _rv.DESC["review_start"], *_rv.PROPS["review_start"], skill_only=True, annotations=WRITES)
@@ -1652,7 +1659,8 @@ del _new, _old, _t
 ASSISTANT_TOOLS = ("tasks_query", "tasks_search", "task_get", "task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "reminders_list",
                    "mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary",
                    "slack_channels", "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages", "discord_search",
-                   "focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
+                   "focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit",
+                   "assistant_view", "assistant_focus")     # the list's order too (tools/list follows it): today's 28, then stage 2's two
 FRONT_BOUND = ("focus_decide", "focus_edit", "focus_undo")     # the tools that act on an item: only on the open turn's front (Ruling 8)
 ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and aloud. Do not call again and do not ask it yourself; say nothing more about it.",
                   "moved_on": "That item is no longer in front, so nothing was staged. Say nothing more about it.",
@@ -1660,7 +1668,33 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "front_undo": "Only the item in front can be taken back here. Nothing was changed.",
                   "no_extras": "A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "
                                "Pin and Long-term are the owner's own.",
-                  "after_asking": "The owner is being asked something, so nothing more can be staged or moved this turn. Say nothing more."}
+                  "after_asking": "The owner is being asked something, so nothing more can be staged or moved this turn. Say nothing more.",
+                  # the assistant, stage 2: Assist mode's refusals and answers (told to the model, never spoken)
+                  "one_view": "One list per turn, and this turn has made its list. Nothing was changed.",
+                  "no_step": "Stepping through a list is not here yet. Nothing was changed.",
+                  "not_a_view": "That is not a list Factotum makes. Name a view with words only: a project, a window, a person or search "
+                                "words as the owner said them, or minutes from 1 to 480, and never a task or its number. Nothing was changed.",
+                  "not_seen": "Factotum did not give that task in this session. Name only a ref Factotum gave. Nothing was changed.",
+                  "focus_count": "Name one task, or two to ask which, each once. Nothing was changed.",
+                  "review_only": "This session is for Review only, so it has no lists and no focus. Nothing was changed.",
+                  "not_yet": "In this mode only a move to a task of the list can be made. Nothing was changed.",
+                  "no_focus": "Nothing is in focus, so nothing was staged.",
+                  "front_assist": "Only the task in focus can be changed here. Nothing was staged.",
+                  "not_decision": "Here a decision is done, drop, later with a day, pin, unpin or keep. Nothing was staged.",
+                  "not_on_list": "That task is not on the list the owner heard. Nothing was changed.",
+                  "not_open": "That task is closed. The owner reopens it on the screen. Nothing was staged.",
+                  "gone": "That task is not there any more. Nothing was changed.",
+                  "merged": "That task was merged into another one. Nothing was changed.",
+                  "place_closed": "That task is closed or merged since the list was made, so the focus stayed where it was.",
+                  "undone": "Its decision is taken back.",
+                  "nothing_undone": "Nothing is decided on it to take back.",
+                  "focused": "Factotum says its line to the owner now. Nothing can be changed on it in this turn.",
+                  "listed": "Factotum says the list to the owner now. Say nothing more this turn.",
+                  "list_left": "{N} of {M} left on the list.",
+                  "not_recorded": "Factotum could not keep a record of that answer, so it is not given. Try again.",
+                  "no_record": "That tool has no record here, so its answer is not given.",
+                  "no_review": "No review is running, so there is nothing in front to act on.",
+                  "review_ended": "This review has ended, so there is nothing in front to act on."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
@@ -1668,6 +1702,9 @@ DECIDE_CONFIRM_SENTENCE = ("When it is confirm, nothing is staged yet: ask its `
                            "same arguments and `confirm` set to its token (never on silence, never on your own). ")
 ORDER_LINE = "Change first with focus_edit, decide last: a decision moves on to the next item."
 FACTOTUM_READS = "Factotum itself reads the item, its question and what this turn staged aloud: do not repeat them."
+ASSIST_DECIDE = ("Outside Review it decides the task in focus instead, once the owner has heard it: `ref` is that task's ref and "
+                 "`decision` is done, drop, later (with `day`), pin, unpin or keep; a close on a task that came into focus by a name, "
+                 "by you or by a choice is asked first, and nothing is decided in the turn its focus came. ")
 ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling 8), and what each tool does and answers, never what to say
                          # (task 7, fix round 1); the connector's and the skill's are review_mcp.DESC
     "focus_decide": "Stage the owner's decision on the Review item in front, and only that one: `ref` is the ref of the item in the message "
@@ -1678,22 +1715,27 @@ ALOUD_DESC = {           # the aloud mode's own descriptions: front only (Ruling
                      "The answer's `status` is staged (`said` is Factotum's own sentence for it); changed (the item changed since it was "
                      "read: nothing was staged, and Factotum reads the item again); settled (it was decided meanwhile: nothing was "
                      "staged); or asking. When the answer's status is asking, the owner is being asked on the screen and aloud: say "
-                     "nothing more about it and do not call again. " + FACTOTUM_READS + " " + _rv.DATA,
+                     "nothing more about it and do not call again. " + ASSIST_DECIDE + FACTOTUM_READS + " " + _rv.DATA,
     "focus_undo": "Take back the staged decision on the Review item in front: `ref` is the ref of the item in the message, and is "
-                   "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. " + ORDER_LINE + " " + _rv.DATA,
-    "focus_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + ORDER_LINE + " " + _rv.DATA,
+                   "required. It stays in front, undecided. An applied decision is undone in Factotum's History, not here. Outside Review it takes back "
+                   "the decision staged on the task in focus. " + ORDER_LINE + " " + _rv.DATA,
+    "focus_edit": _rv.DESC["review_edit"][:-len(_rv.DATA)] + "Outside Review it changes the task in focus, once the owner has heard it. "
+                  + ORDER_LINE + " " + _rv.DATA,
     "focus_more": "More about one Review item: why it is here, its text, its links, the mail or messages behind it, or all of these "
                    "(`what`). The answer's `say` is that text, for you to answer the owner's question from; `from_others` names the "
-                   "parts other people wrote. " + FACTOTUM_READS + " " + _rv.DATA,
+                   "parts other people wrote. Outside Review, `ref` is the task in focus or one of the list the owner heard. " + FACTOTUM_READS
+                  + " " + _rv.DATA,
     "walk_move": "Move the Review cursor that the screen follows too. next leaves the item in front undecided (it comes round again at "
                    "the end), back goes to the one before, repeat stays on it, to goes to the item a `ref` names, first_undecided, continue "
                    "goes on after a pause, one_by_one takes a group's tasks one at a time. `from` is the ref of the item in the message "
                    "(needed for next, back and one_by_one); when that item is no longer in front nothing moves. The answer's `item` is the "
-                   "item now in front. Move only when the owner asks to. " + FACTOTUM_READS + " " + _rv.DATA,
+                   "item now in front. Move only when the owner asks to. Outside Review only to, with the ref of a task of the list the owner "
+                   "heard: it comes into focus. " + FACTOTUM_READS + " " + _rv.DATA,
     "assistant_status": "How the review stands. Its `say` answers what is staged in all (this turn's and earlier, by anyone) and how many "
                      "items are left, about how long, and how many were passed over; `counts` holds the numbers. When the owner asks what "
                      "is staged or how much is left, say its `say`: Factotum does not read a status out by itself. With list=true, up to "
-                     "30 items with their ref, a short name and their state, to find one the owner names. " + _rv.DATA,
+                     "30 items with their ref, a short name and their state, to find one the owner names. Outside Review it answers what is staged "
+                     "and how the list the owner heard stands; with list=true, that list's tasks. " + _rv.DATA,
 }
 
 
@@ -1780,8 +1822,28 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
 
     def guard(w):
         bound = ctx.calling in FRONT_BOUND
-        aloud_session.assistant_guard(w, session_id, front_bound=bound, nonce=nonce,
-                                      seen_front=lambda: turns.front_seen(w, ctx.cfg, review_queue.today(ctx.cfg)))
+        s = w.execute("SELECT mode, claude_focus, walk_id FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+        if s is None or s[0] != "assist":                        # Review mode: today's guard, word for word
+            aloud_session.assistant_guard(w, session_id, front_bound=bound, nonce=nonce,
+                                          seen_front=lambda: turns.front_seen(w, ctx.cfg, review_queue.today(ctx.cfg)))
+            if bound:
+                on_front(w)
+            return
+        # Assist mode (the assistant, stage 2): the open turn's focus token (`claude_focus`, set when the turn opened, never
+        # read again from the focus here) held by the guard; a change (FRONT_BOUND) only on that focus, heard, still in front
+        # as the walk draws it. With no focus at the open (`claude_focus` NULL) only a write that needs none (a view, a
+        # focus, a move) passes, and only while nothing is in focus still (as the fast path's `assist._T.guard`).
+        tok = s[1]
+        wid = int(tok.split(".", 1)[0]) if isinstance(tok, str) and re.fullmatch(r"[1-9][0-9]{0,17}\.[0-9]{1,18}", tok) else None
+        seen = (lambda: walk.front_seen(w, ctx.cfg, review_queue.today(ctx.cfg), wid)) if wid is not None else None
+        try:
+            aloud_session.assistant_guard(w, session_id, front_bound=bound, nonce=nonce, seen_front=seen, need_heard=bound)
+        except aloud_session.Dropped as d:
+            if d.why != "moved" or bound or tok or s[2] is not None:
+                raise
+            t = aloud_session.claude_turn(w, session_id)
+            if t is not None and aloud_session._asked_this_turn(w, session_id, t["seq"]):
+                raise aloud_session.Dropped("asking") from None
         if bound:
             on_front(w)
 
@@ -1855,6 +1917,313 @@ def _assistant_ask(ctx: Context, args: dict, res: dict) -> dict:
 
 FRONT_SAID = {"focus_decide": ASSISTANT_SAID["front_decide"], "focus_undo": ASSISTANT_SAID["front_undo"]}     # focus_edit: its own edit_front
 ALOUD_ERRORS = {v: aloud_words(v) for v in _rv.SAID.values() if aloud_words(v) != v}    # a review tool's refusal naming a tool, as the aloud model reads it
+ALOUD_ERRORS.update({_rv.SAID["no_pass"]: ASSISTANT_SAID["no_review"],        # Task 4's review: "start one with review_start" named a
+                     _rv.SAID["ended"]: ASSISTANT_SAID["review_ended"]})      # tool the aloud mode does not have (whole-text match only)
+
+
+# ---- the assistant, stage 2: Assist mode's tools (design §5.6; W1, W2, W4, W10, W11) ------------------------------------
+# Two tools of the aloud mode only: `assistant_view` names a view and its words (never a task) and makes the list the
+# SERVER then says; `assistant_focus` brings into focus only a task the server handed this session (`assistant_seen`). In
+# Assist mode the six focus tools act on the open turn's focus (`claude_focus`), a change only on a HEARD one; in Review
+# mode they are today's, word for word. Every write is behind the aloud guard (`aloud_context`), on the context's writer.
+
+ASSIST_VIEWS = tuple(n for n in views.NAMES if n not in ("review", "quick"))   # Review's own queue is Review mode's; `quick` is stage 3's
+VIEW_WORDS = ("project", "window", "person", "q")      # the words a view may carry as said; `minutes` beside them, a whole number
+VIEW_WORD_MAX = 80
+VIEW_REFS = 20                                         # the most {ref, name} an assistant_view answer hands the model
+VIEW_NAME_MAX = 80
+REF_RE = re.compile(r"t:[1-9][0-9]{0,17}")             # a task's ref exactly as the server writes it, and no other form
+_ID_IN_WORDS = re.compile(r"(?i)(?<![a-z0-9])[ts]\s*:\s*[0-9]|\btask\s*[-#:]?\s*[0-9]|#\s*[0-9]")   # t:N, s:N, Task-N, task N, #N
+ASSIST_DECISIONS = {"done": "done", "drop": "drop", "later": "later", "pin": "pin", "unpin": "unpin", "keep": "undecide"}   # the fast
+                                                       # path's (`aloud.assist.DECIDE`, and keep as its take-back of a close)
+ASSIST_ONLY = ("assistant_view", "assistant_focus")
+FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
+
+_VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
+              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, all_open, search; Review's own queue is not one: the "
+              "owner says back to review); `words` only as the owner said them: project, window (today, this week, next week, by Friday), person, "
+              "q (search words), each at most 80 characters, or minutes, a whole number from 1 to 480. Never a task, an id or a number of one: "
+              "Factotum finds the tasks. One list per turn. Factotum itself says the list to the owner the moment it is made. The answer's "
+              "`status` is listed (`count`, `left_out` counted by reason, at most 20 `refs` with their names, `understood`), none (nothing "
+              "found: no list is made and Factotum says so), or refused with its `problem` and, for a project or a person heard two ways, "
+              "`candidates` to ask the owner about. Not in a session started for Review only. " + _rv.DATA)
+_FOCUS_DESC = ("Bring one task into focus, or ask the owner which of two: `refs` holds one or two refs, each exactly as Factotum gave it in "
+               "this session (a list's or another tool's answer); a ref Factotum did not give is refused. With one, Factotum says its line "
+               "to the owner and nothing can be changed on it in this turn; with two, Factotum asks the owner which one and the answer's "
+               "status is asking: say nothing more about it. Not in a session started for Review only. " + _rv.DATA)
+
+
+@tool("assistant_view", _VIEW_DESC,
+      {"view": {"type": "string", "enum": list(ASSIST_VIEWS)},
+       "words": {"type": "object", "additionalProperties": False,
+                 "properties": {"project": {"type": "string", "maxLength": VIEW_WORD_MAX}, "window": {"type": "string", "maxLength": VIEW_WORD_MAX},
+                                "person": {"type": "string", "maxLength": VIEW_WORD_MAX}, "q": {"type": "string", "maxLength": VIEW_WORD_MAX},
+                                "minutes": {"type": "integer", "minimum": 1, "maximum": 480}}},
+       "step": {"type": "boolean", "description": "stage 3: always refused now"}}, ["view"],
+      skill_only=True, assistant_only=True, annotations=WRITES)
+def assistant_view(ctx: Context, args: dict) -> dict:
+    """W10: a view's name and the owner's words, never ids; one per Claude turn (`claude_viewed`); the list is the server's
+    (`views.resolve`, `views.run` with the tray laid over, `focus.begin_list`), said by the server, not by the model."""
+    from .aloud import focus as F, session as aloud_session
+    if set(args) - {"view", "words", "step"}:
+        raise ToolError(ASSISTANT_SAID["not_a_view"])
+    if "step" in args:
+        raise ToolError(ASSISTANT_SAID["no_step"])
+    name, words = args.get("view"), args.get("words", {})
+    if not isinstance(name, str) or name not in ASSIST_VIEWS or not isinstance(words, dict):
+        raise ToolError(ASSISTANT_SAID["not_a_view"])
+    clean: dict = {}
+    for k, v in words.items():
+        if k == "minutes":
+            if type(v) is not int or not 1 <= v <= 480:
+                raise ToolError(ASSISTANT_SAID["not_a_view"])
+        elif k in VIEW_WORDS:
+            if not isinstance(v, str) or not v.strip() or len(v) > VIEW_WORD_MAX or _ID_IN_WORDS.search(v) \
+                    or (k == "q" and v.strip().strip(".,;:!?").isdigit()):
+                raise ToolError(ASSISTANT_SAID["not_a_view"])
+            v = v.strip()
+        else:
+            raise ToolError(ASSISTANT_SAID["not_a_view"])
+        clean[k] = v
+    s = _assist_row(ctx)
+    if s is None or not s["assist_ok"]:
+        raise ToolError(ASSISTANT_SAID["review_only"])
+    t = aloud_session.claude_turn(ctx.conn, ctx.session_id)
+    if t is not None and s["claude_viewed"] == t["seq"]:
+        raise ToolError(ASSISTANT_SAID["one_view"])
+    today = _rv._today(ctx)
+    r = views.resolve(ctx.conn, ctx.cfg, name, clean, today=today)
+    if r.problem:
+        out = {"status": "refused", "problem": r.problem, "understood": r.said}
+        if r.candidates:
+            out["candidates"] = [str(x)[:VIEW_NAME_MAX] for x in r.candidates[:2]]
+        return _rv._with_data(out, force=bool(r.candidates))
+    res = views.run(ctx.conn, ctx.cfg, name, r.params, today=today, keep_rows=True)
+    left = {k: len(v) for k, v in (res.get("left_out") or {}).items()}
+    understood = dict(r.said)
+    with _rv._tx(ctx) as w:                                      # the guard first; then one per turn, read again inside the write
+        t = aloud_session.claude_turn(w, ctx.session_id)
+        if t is None:
+            raise aloud_session.Dropped("closed")
+        if w.execute("SELECT claude_viewed FROM aloud_sessions WHERE id = ?", (ctx.session_id,)).fetchone()[0] == t["seq"]:
+            raise ToolError(ASSISTANT_SAID["one_view"])
+        b = None
+        if res["keys"]:
+            stored = {k: v for k, v in res.items() if k not in ("rows", "names")}
+            stored["shape"] = views.VIEWS[name]["shape"]
+            b = F.begin_list(w, ctx.cfg, today, ctx.session_id, stored, by=ctx.driver)
+        w.execute("UPDATE aloud_sessions SET claude_viewed = ? WHERE id = ? AND claude_seq = ?", (t["seq"], ctx.session_id, t["seq"]))
+    if b is None:                                                # nothing found (or every task of it gone): no list, no focus moved
+        return {"status": "none", "count": 0, "left_out": left, "understood": understood}
+    names = res.get("names") or {}
+    refs = [{"ref": k, "name": spoken.flat(names.get(walk._task_id(k)) or "", words=40)[:VIEW_NAME_MAX]} for k in res["keys"][:min(b["count"], VIEW_REFS)]]
+    return _rv._with_data({"status": "listed", "count": b["count"], "left_out": left, "refs": refs, "understood": understood,
+                           "say": ASSISTANT_SAID["listed"]}, force=True)
+
+
+@tool("assistant_focus", _FOCUS_DESC,
+      {"refs": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string"},
+                "description": "one ref, or two to ask the owner which, exactly as Factotum gave them in this session"}}, ["refs"],
+      skill_only=True, assistant_only=True, annotations=WRITES)
+def assistant_focus(ctx: Context, args: dict) -> dict:
+    """W4, W5: only a task the server handed this session (`assistant_seen`); one ref is a walk of one with focus how
+    `model` (Planner's call 20: a close on it always asks); two are the owner's choice, asked by the server."""
+    from .aloud import focus as F, session as aloud_session
+    refs = args.get("refs")
+    if set(args) - {"refs"} or not isinstance(refs, list) or not 1 <= len(refs) <= 2:
+        raise ToolError(ASSISTANT_SAID["focus_count"])
+    if not all(isinstance(x, str) and REF_RE.fullmatch(x) for x in refs):
+        raise ToolError(ASSISTANT_SAID["not_seen"])
+    if len(set(refs)) != len(refs):
+        raise ToolError(ASSISTANT_SAID["focus_count"])
+    s = _assist_row(ctx)
+    if s is None or not s["assist_ok"]:
+        raise ToolError(ASSISTANT_SAID["review_only"])
+    ids = [int(x[2:]) for x in refs]
+    today = _rv._today(ctx)
+    with _rv._tx(ctx) as w:
+        if F.seen_of(w, ctx.session_id, ids) != set(ids):
+            raise ToolError(ASSISTANT_SAID["not_seen"])
+        t = aloud_session.claude_turn(w, ctx.session_id)
+        if t is None:
+            raise aloud_session.Dropped("closed")
+        if len(ids) == 2:
+            tasks = [get_task(w, i) for i in ids]
+            if any(x is None for x in tasks):
+                raise ToolError(ASSISTANT_SAID["gone"])
+            _store_choice(w, ctx.session_id, t["seq"], refs, tasks, front=t["front"])
+            return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
+        o = F.open_one(w, ctx.cfg, today, ctx.session_id, ids[0], how="model", by=ctx.driver)
+        if o["status"] == "none":
+            raise ToolError(ASSISTANT_SAID["gone"])
+        if o["status"] == "merged":
+            raise ToolError(ASSISTANT_SAID["merged"])
+    return {"status": "focused", "ref": refs[0], "say": ASSISTANT_SAID["focused"]}
+
+
+ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC)     # registered with these: their listing is their own
+
+
+def _store_choice(w, session_id: int, seq: int, refs: list[str], tasks: list[dict], *, front) -> dict:
+    """"Which one, A or B?" (design §5.9, `aloud.assist.SAID["which_one"]`) stored as the session's question, inside the
+    caller's guarded write, in the shape `aloud.state` reads as MatchState.question "choice" (kind `choice`, an int `seq`)
+    and with what the other Assist questions carry (`aloud.assist._ask_change`): the two refs in the order the model gave
+    them, the asked sentence, a single-use token under the aloud session's confirm row (`review_mcp._confirm_ask`) bound
+    to the session, the refs and the tray's revision, the turn's front, `at` (it lapses as every question does,
+    `session.QUESTION_S`). The turn writes nothing more once it is stored (`session._asked_this_turn`). TO BE REPLACED by
+    `aloud.assist`'s own function for storing a choice when Task 7's fix round lands (the fast path then answers it)."""
+    from .aloud import assist, session as aloud_session
+    from . import tray
+    from .db import now_iso
+    names = [assist._name(t) for t in tasks]
+    ask = _rv.speakable(assist.SAID["which_one"].format(a=names[0], b=names[1]))
+    old = aloud_session.question(w, session_id)
+    if isinstance(old, dict):
+        aloud_session._drop_token(w, old.get("token"))
+    token = _rv._confirm_ask(w, "choice", store=aloud_session.CONFIRM_KEY, rev=tray.rev(w), session=session_id, refs=list(refs))
+    q = {"kind": "choice", "refs": list(refs), "ask": ask, "token": token, "front": front, "seq": seq, "at": now_iso()}
+    w.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ? AND ended_at IS NULL", (json.dumps(q), session_id))
+    return q
+
+
+def _assist_row(ctx: Context) -> dict | None:
+    """The session row's Assist-mode columns, read on the tools' own connection (query_only), or None with no session."""
+    if ctx.session_id is None:
+        return None
+    r = rows(ctx.conn, "SELECT mode, assist_ok, ended_at, walk_id, list_walk_id, focus_how, claude_seq, claude_front, claude_focus, "
+                       "claude_viewed FROM aloud_sessions WHERE id = ?", (ctx.session_id,))
+    return r[0] if r else None
+
+
+def _focus_of(s: dict) -> dict:
+    """ctx.focus for Assist mode: the open turn's focus (its token and key: what the turn may act on) and the working list."""
+    tok, key = s.get("claude_focus"), s.get("claude_front")
+    has = isinstance(tok, str) and bool(tok) and isinstance(key, str) and REF_RE.fullmatch(key) is not None
+    return {"key": key if has else None, "task_id": int(key[2:]) if has else None, "token": tok if has else None,
+            "walk_id": int(tok.split(".", 1)[0]) if has else None, "list_walk_id": s.get("list_walk_id")}
+
+
+def _assist_decide(ctx: Context, args: dict) -> dict:
+    """focus_decide in Assist mode: one decision on the open turn's focus, heard (the guard's `need_heard`), staged through
+    `walk.decide` on the session walk that holds it (the fast path's call in `aloud.assist._stage`, origin the context's
+    `assistant`, so the walk's own record keeps it), a close on a focus that came by a name, the model or a choice asked
+    first (`confirm.needs_ask`) and stored as the fast path stores its question (`aloud.assist._ask_change`), answered by
+    the owner's plain yes through the fast path."""
+    from types import SimpleNamespace
+    from .aloud import assist, confirm, session as aloud_session
+    from . import session_walks
+    foc = ctx.focus or {}
+    if foc.get("key") is None:
+        raise ToolError(ASSISTANT_SAID["no_focus"])
+    if args.get("ref") != foc["key"]:
+        raise ToolError(ASSISTANT_SAID["front_assist"])
+    what = args.get("decision")
+    if what not in ASSIST_DECISIONS or args.get("except") is not None:
+        raise ToolError(ASSISTANT_SAID["not_decision"])
+    today = _rv._today(ctx)
+    p = {"what": what, "day": None, "at": None, "project": None, "note": None}
+    if what == "later":
+        p["day"] = _rv.resolve_day(args.get("day"), today).isoformat()
+    key, tok, tid = foc["key"], foc["token"], foc["task_id"]
+    with _rv._tx(ctx) as w:                                      # the guard: this turn's focus, heard, still in front
+        t = get_task(w, tid)
+        if t is None:
+            raise ToolError(ASSISTANT_SAID["gone"])
+        if t.get("status") != "open":
+            raise ToolError(ASSISTANT_SAID["not_open"])
+        name = assist._name(t)
+        if what == "keep" and not assist._staged_close(w, tid):
+            return {"status": "same", "said": assist.SAID["left_as_is"]}
+        how = w.execute("SELECT focus_how FROM aloud_sessions WHERE id = ?", (ctx.session_id,)).fetchone()[0]
+        if confirm.needs_ask(what, how if how in confirm.HOWS else None, True, False):
+            turn = aloud_session.claude_turn(w, ctx.session_id)
+            stub = SimpleNamespace(sid=ctx.session_id, out=SimpleNamespace(question=None))
+            ask = assist.SAID["ask_change"].format(q=spoken._cap(assist._q_words(p, name, today, close_named=True)))
+            assist._ask_change(stub, w, key, tok, p, ask)
+            aloud_session.ask(w, ctx.session_id, turn["seq"], stub.out.question)
+            return {"status": "asking", "say": ASSISTANT_SAID["asking"]}
+        try:
+            walk.decide(w, ctx.cfg, today, foc["walk_id"], key, ASSIST_DECISIONS[what], args={"until": p["day"]} if what == "later" else None,
+                        origin=ctx.source, by=ctx.driver)
+        except (walk.NoWalk, walk.Ended, walk.Stale):
+            raise aloud_session.Dropped("moved") from None
+        except (session_walks.Refused, session_walks.Gone) as x:
+            raise ToolError(str(x) if str(x) in session_walks.WORDS.values() else _rv.SAID["cant_plain"]) from None
+    if what == "keep":
+        said = assist.SAID["kept_back"].format(name=name)
+    else:
+        said = assist.SAID["staged"].format(name=name, what=assist.SAID[f"s_{what}"].format(day=_rv.day_said(p["day"], today) if p["day"] else ""))
+    return _rv._with_data({"status": "staged", "said": _rv.speakable(said, today=today)}, force=True)
+
+
+def _assist_undo(ctx: Context, args: dict) -> dict:
+    """focus_undo in Assist mode: the decision staged on the heard focus taken back (`walk.decide` undecide, as the page's
+    take-back), whoever staged it; nothing else."""
+    from .aloud import session as aloud_session
+    from . import session_walks, tray
+    foc = ctx.focus or {}
+    if foc.get("key") is None:
+        raise ToolError(ASSISTANT_SAID["no_focus"])
+    if args.get("ref") != foc["key"]:
+        raise ToolError(ASSISTANT_SAID["front_assist"])
+    today = _rv._today(ctx)
+    with _rv._tx(ctx) as w:
+        if not any(m.get("decides") == foc["key"] for _, _, m in tray.read(w)["entries"]):
+            return {"status": "nothing", "say": ASSISTANT_SAID["nothing_undone"]}
+        try:
+            walk.decide(w, ctx.cfg, today, foc["walk_id"], foc["key"], "undecide", origin=ctx.source, by=ctx.driver)
+        except (walk.NoWalk, walk.Ended, walk.Stale):
+            raise aloud_session.Dropped("moved") from None
+        except (session_walks.Refused, session_walks.Gone) as x:
+            raise ToolError(str(x) if str(x) in session_walks.WORDS.values() else _rv.SAID["cant_plain"]) from None
+    return {"status": "undone", "say": ASSISTANT_SAID["undone"]}
+
+
+def _assist_move(ctx: Context, args: dict) -> dict:
+    """walk_move in Assist mode (Planner's call 21): only `to`, a ref of the WORKING list (the one the owner heard), which
+    `focus.goto` resolves by its stored place; next, back and the rest are stage 3's."""
+    from .aloud import focus as F
+    if args.get("move") != "to":
+        raise ToolError(ASSISTANT_SAID["not_yet"])
+    ref, lw = args.get("ref"), (ctx.focus or {}).get("list_walk_id")
+    keys = [r[0] for r in ctx.conn.execute("SELECT key FROM walk_items WHERE walk_id = ? ORDER BY pos, key", (lw,))] if lw is not None else []
+    if not isinstance(ref, str) or ref not in keys:
+        raise ToolError(ASSISTANT_SAID["not_on_list"])
+    today = _rv._today(ctx)
+    with _rv._tx(ctx) as w:
+        keys = F._ordered(w, lw)                                 # the stored order, read again inside the write
+        if ref not in keys:
+            raise ToolError(ASSISTANT_SAID["not_on_list"])
+        g = F.goto(w, ctx.cfg, today, ctx.session_id, keys.index(ref) + 1, by=ctx.driver)
+    if g["status"] == "ok":
+        return {"moved": True, "ref": g["key"], "say": ASSISTANT_SAID["focused"]}
+    return {"moved": False, "status": g["status"], "say": ASSISTANT_SAID["place_closed"]}
+
+
+def _assist_focus_tool(ctx: Context, name: str, args: dict):
+    """One of the six focus tools in Assist mode (`ctx.focus` set by `dispatch`): focus_decide, focus_undo and walk_move
+    here; focus_edit, focus_more and assistant_status through review_mcp's own functions, which read `ctx.focus`."""
+    if name == "focus_decide":
+        return _assist_decide(ctx, args)
+    if name == "focus_undo":
+        return _assist_undo(ctx, args)
+    if name == "walk_move":
+        return _assist_move(ctx, args)
+    if name == "focus_more":
+        lw = (ctx.focus or {}).get("list_walk_id")
+        ok = {(ctx.focus or {}).get("key")} - {None}
+        if lw is not None:
+            ok |= {r[0] for r in ctx.conn.execute("SELECT key FROM walk_items WHERE walk_id = ?", (lw,))}
+        if args.get("ref") not in ok:
+            raise ToolError(ASSISTANT_SAID["not_on_list"])
+        return _rv.guarded(_rv.more)(ctx, args)
+    if name == "focus_edit":
+        if (ctx.focus or {}).get("key") is None:
+            raise ToolError(ASSISTANT_SAID["no_focus"])
+        if args.get("ref") != ctx.focus["key"]:
+            raise ToolError(ASSISTANT_SAID["front_assist"])
+        return _rv.guarded(_rv.edit)(ctx, args)
+    return _rv.guarded(_rv.status)(ctx, args)
 
 
 def _assistant_answer(ctx: Context, t: dict, args: dict):
@@ -1862,20 +2231,33 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
     `confirm`: only Python answers a question; an exception carries no note); a tool that acts on an item acts only on the
     open turn's front (`ref` required; NotFront from the guard, inside the write); a write the guard refuses is `moved_on`;
     and a `focus_decide` answer that asks (status confirm) becomes a question on the session row: the model gets
-    `asking`, never the token, the question or its arguments."""
+    `asking`, never the token, the question or its arguments. In Assist mode (the session row's `mode`, read now) the six
+    focus tools act on the open turn's focus (`ctx.focus`, set here around the call and cleared after it); in Review mode
+    they are today's. `assistant_view` and `assistant_focus` check their own arguments whole (nothing is dropped)."""
     from .aloud import session as aloud_session
-    if t["name"] == "focus_decide" and any(k in args for k in NOT_BESIDE):
+    name = t["name"]
+    if name == "focus_decide" and any(k in args for k in NOT_BESIDE):
         raise ToolError(ASSISTANT_SAID["no_extras"])             # refused, not dropped: the model must make the edit itself
-    schema = ALOUD_DECIDE["inputSchema"] if t["name"] == "focus_decide" else t["inputSchema"]
-    args = {k: v for k, v in args.items() if k in schema["properties"] and k != "confirm"}
-    if t["name"] == "focus_decide" and isinstance(args.get("except"), list):
-        args["except"] = [{k: v for k, v in x.items() if k in EXCEPT_KEYS} if isinstance(x, dict) else x for x in args["except"]]
-    front_said = FRONT_SAID.get(t["name"], _rv.SAID["edit_front"])
-    ctx.calling_ref = args.get("ref") if t["name"] in FRONT_BOUND else None
-    if t["name"] in FRONT_BOUND and not (isinstance(args.get("ref"), str) and args["ref"]):
+    if name not in ASSIST_ONLY:
+        schema = ALOUD_DECIDE["inputSchema"] if name == "focus_decide" else t["inputSchema"]
+        args = {k: v for k, v in args.items() if k in schema["properties"] and k != "confirm"}
+        if name == "focus_decide" and isinstance(args.get("except"), list):
+            args["except"] = [{k: v for k, v in x.items() if k in EXCEPT_KEYS} if isinstance(x, dict) else x for x in args["except"]]
+    s = _assist_row(ctx) if name in FOCUS_TOOLS else None
+    assist = s is not None and s["mode"] == "assist"
+    front_said = ASSISTANT_SAID["front_assist"] if assist else FRONT_SAID.get(name, _rv.SAID["edit_front"])
+    ctx.calling_ref = args.get("ref") if name in FRONT_BOUND else None
+    if name in FRONT_BOUND and not (isinstance(args.get("ref"), str) and args["ref"]):
         raise ToolError(front_said)                              # a plain undo with no ref is the owner's own, by the matcher
     try:
-        res = t["fn"](ctx, args)
+        if assist:
+            ctx.focus = _focus_of(s)
+            try:
+                res = _assist_focus_tool(ctx, name, args)
+            finally:
+                ctx.focus = None
+        else:
+            res = t["fn"](ctx, args)
     except aloud_session.Dropped as d:
         raise ToolError(ASSISTANT_SAID["after_asking" if d.why == "asking" else "moved_on"]) from None
     except NotFront:
@@ -1884,8 +2266,193 @@ def _assistant_answer(ctx: Context, t: dict, args: dict):
         if str(e) not in ALOUD_ERRORS:
             raise
         raise ToolError(ALOUD_ERRORS[str(e)]) from None
-    if t["name"] == "focus_decide" and isinstance(res, dict) and res.get("status") == "confirm":
+    except ValueError:
+        if not (assist or name in ASSIST_ONLY):
+            raise
+        raise ToolError(ASSISTANT_SAID["moved_on"]) from None    # a focus write on a session that ended or is Review-only meanwhile
+    if name == "focus_decide" and not assist and isinstance(res, dict) and res.get("status") == "confirm":
         return _assistant_ask(ctx, args, res)
+    return res
+
+
+# ---- the record of what every aloud tool handed the model (design §5.6, §5.7; W4) -----------------------------------------
+# Before the model sees a tool's result, the task ids in it go into `assistant_seen` and, when it is text others wrote, one
+# row into `assistant_read`, in one short write of the wrapper's own on the context's writer, AFTER the tool ran (a mail,
+# Slack or Plaud call is a network call: no write is open across it). If that write fails the model gets one fixed
+# sentence and nothing of the result. What a tool returns is never changed.
+
+@dataclass(frozen=True)
+class Record:
+    ids: Callable[[object], list[int]]          # the task ids in the tool's result (read from the result, never the arguments)
+    others: bool | Callable[[object], bool]     # the result is text others wrote
+    kind: str                                   # assistant_read.kind: mail, slack, discord, recording, calendar, task, view
+    label: str = "a tool's answer"              # assistant_read.label: what was read, in Python's words
+    by_source: bool = False                     # also others' text when a task it carries has a source not the owner's own
+    ref: Callable[[dict, object], str | None] | None = None     # assistant_read.ref: what was read (args, result) -> text
+
+
+OWN_SOURCES = ("Manual",)                       # a task's `source` that is the owner's own words (batches.created_source of a hand)
+_REL_IDS = re.compile(r"(?:waits on|frees|part of|same as) ([0-9]+(?:, [0-9]+)*)")
+
+
+def _int_ids(xs) -> list[int]:
+    return [x for x in xs if type(x) is int]
+
+
+def _rel_ids(s) -> list[int]:
+    """The task ids `relations.short` writes into a row's `rel` ("waits on 412 · frees 430, 431 · part of 380 · same as 12")."""
+    return [int(n) for m in _REL_IDS.finditer(s) for n in m.group(1).split(", ")] if isinstance(s, str) else []
+
+
+def _rows(r, key: str) -> list[dict]:
+    v = r.get(key) if isinstance(r, dict) else None
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _one(r, key: str) -> dict:
+    v = r.get(key) if isinstance(r, dict) else None
+    return v if isinstance(v, dict) else {}
+
+
+def _refs_in(x) -> list[int]:
+    """Every task ref ("t:<id>") under a key `ref` anywhere in a review tool's answer (an item, its members, a list)."""
+    out: list[int] = []
+    if isinstance(x, dict):
+        for k, v in x.items():
+            if k == "ref" and isinstance(v, str) and REF_RE.fullmatch(v):
+                out.append(int(v[2:]))
+            else:
+                out += _refs_in(v)
+    elif isinstance(x, list):
+        for v in x:
+            out += _refs_in(v)
+    return out
+
+
+def _task_rows(r) -> list[int]:
+    return _int_ids([x.get("id") for x in _rows(r, "tasks")] + [x.get("same_as") for x in _rows(r, "tasks")]) + \
+        [i for x in _rows(r, "tasks") for i in _rel_ids(x.get("rel"))]
+
+
+def _task_get_ids(r) -> list[int]:
+    t = _one(r, "task")
+    return _int_ids([t.get("id")] + [_one(x, "other").get("id") for x in _rows(r, "linked")] + [x.get("id") for x in _rows(r, "nearby")]) \
+        + _rel_ids(t.get("rel"))
+
+
+def _arg(*keys):
+    def ref(args, _res):
+        vals = [str(args.get(k)) for k in keys if isinstance(args, dict) and args.get(k) not in (None, "")]
+        return " ".join(vals)[:200] or None
+    return ref
+
+
+_DATA = lambda r: isinstance(r, dict) and "data" in r                     # noqa: E731 — review_mcp marks an answer carrying others' words
+_FROM_REVIEW = Record(ids=_refs_in, others=_DATA, kind="task", label="a task of the review or the list", by_source=True,
+                      ref=lambda a, r: a.get("ref") if isinstance(a.get("ref"), str) else None)
+_MAIL, _SLACK, _DISCORD = "mail", "slack", "discord"
+
+ALOUD_RECORDS: dict[str, Record] = {
+    "tasks_query": Record(_task_rows, False, "task", "the task list", by_source=True),
+    "tasks_search": Record(_task_rows, False, "task", "a task search", by_source=True, ref=_arg("q")),
+    "task_get": Record(_task_get_ids, lambda r: bool(_rows(r, "evidence") or _rows(r, "links")), "task", "a task in full", by_source=True,
+                       ref=lambda a, r: f"t:{_one(r, 'task').get('id')}" if type(_one(r, "task").get("id")) is int else None),
+    "task_neighbours": Record(lambda r: _int_ids([_one(r, "task").get("id")] + [x.get("id") for x in _rows(r, "nodes")]), False, "task",
+                              "a task's linked tasks", by_source=True),
+    "waiting_tasks": Record(lambda r: _int_ids([x.get("id") for x in _rows(r, "waiting")]
+                                               + [b.get("id") for x in _rows(r, "waiting") for b in _rows(x, "waits_on")]), False, "task",
+                            "tasks that wait", by_source=True),
+    "twin_candidates": Record(lambda r: _int_ids([_one(p, s).get("id") for p in _rows(r, "pairs") for s in ("a", "b")]
+                                                 + [p.get("keep") for p in _rows(r, "pairs")]), False, "task", "tasks that may be twins",
+                              by_source=True),
+    "goal_tree": Record(lambda r: _int_ids([_one(r, "goal").get("id")] + [x.get("id") for x in _rows(r, "steps")]
+                                           + [i for x in _rows(r, "steps") for i in (x.get("waits_on") or []) if not isinstance(x.get("waits_on"), str)]),
+                        False, "task", "a goal and its steps", by_source=True),
+    "reminders_list": Record(lambda r: _int_ids([x.get("task_id") for x in _rows(r, "reminders")]), False, "task", "reminders", by_source=True),
+    "mail_search": Record(lambda r: [], True, _MAIL, "a mail search", ref=_arg("query")),
+    "mail_thread": Record(lambda r: [], True, _MAIL, "a mail thread", ref=_arg("conversation_id")),
+    "mail_message": Record(lambda r: [], True, _MAIL, "a mail message", ref=_arg("message_id")),
+    "calendar_events": Record(lambda r: [], True, "calendar", "calendar events"),
+    "plaud_search": Record(lambda r: [], True, "recording", "a recordings search", ref=_arg("keyword")),
+    "plaud_summary": Record(lambda r: [], True, "recording", "a recording's summary", ref=_arg("recording_id")),
+    "slack_channels": Record(lambda r: [], True, _SLACK, "Slack channels", ref=_arg("workspace")),
+    "slack_history": Record(lambda r: [], True, _SLACK, "Slack messages", ref=_arg("workspace", "channel")),
+    "slack_thread": Record(lambda r: [], True, _SLACK, "a Slack thread", ref=_arg("workspace", "channel", "thread_ts")),
+    "slack_search": Record(lambda r: [], True, _SLACK, "a Slack search", ref=_arg("workspace", "query")),
+    "discord_channels": Record(lambda r: [], True, _DISCORD, "Discord channels", ref=_arg("server")),
+    "discord_threads": Record(lambda r: [], True, _DISCORD, "Discord threads", ref=_arg("server")),
+    "discord_messages": Record(lambda r: [], True, _DISCORD, "Discord messages", ref=_arg("server", "channel")),
+    "discord_search": Record(lambda r: [], True, _DISCORD, "a Discord search", ref=_arg("server", "query")),
+    "focus_more": _FROM_REVIEW,
+    "assistant_status": _FROM_REVIEW,
+    "walk_move": _FROM_REVIEW,
+    "focus_decide": _FROM_REVIEW,
+    "focus_undo": _FROM_REVIEW,
+    "focus_edit": _FROM_REVIEW,
+    "assistant_view": Record(lambda r: _int_ids([int(x["ref"][2:]) for x in _rows(r, "refs") if isinstance(x.get("ref"), str)
+                                                 and REF_RE.fullmatch(x["ref"])]),
+                             lambda r: bool(_rows(r, "refs")) or bool(_one(r, "understood")), "view", "a list", by_source=True,
+                             ref=lambda a, r: a.get("view") if isinstance(a.get("view"), str) else None),
+    "assistant_focus": Record(_refs_in, False, "task", "a task brought into focus"),
+}
+assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS), "every tool the aloud mode serves has its record"
+
+
+def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
+    """The record of one result (the module's comment above): the ids `rec.ids` finds in it, only those the model can read
+    (a result over RESULT_CAP is cut by `_tool_result`: an id past the cut was not handed), at most `focus.SEEN_CAP`; others'
+    text when `rec.others` says so, or a task it carries has a source not the owner's own (`by_source`). One write on the
+    context's writer; ToolError (not_recorded) on any failure, the write rolled back and the connection closed."""
+    from .aloud import focus as F, session as aloud_session
+    from .db import begin_write
+    w = None
+    try:
+        ids = list(dict.fromkeys(rec.ids(res)))
+        text = json.dumps(res, ensure_ascii=False, default=str)
+        if len(text) > RESULT_CAP:
+            shown = _tool_result(text)["content"][0]["text"]
+            ids = [i for i in ids if re.search(rf"(?<![0-9]){i}(?![0-9])", shown)]
+        ids = ids[:F.SEEN_CAP]
+        if ctx.writer is None:
+            raise RuntimeError("no writer")
+        w = ctx.writer()
+        begin_write(w)
+        F.seen(w, ctx.session_id, ids, how=f"tool:{name}")
+        others = rec.others(res) if callable(rec.others) else bool(rec.others)
+        if not others and rec.by_source and ids:
+            others = w.execute("SELECT 1 FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND COALESCE(source, '') NOT IN "
+                               f"({', '.join('?' * len(OWN_SOURCES))}) LIMIT 1", (json.dumps(ids), *OWN_SOURCES)).fetchone() is not None
+        if others:
+            t = aloud_session.claude_turn(w, ctx.session_id)
+            F.read(w, ctx.session_id, t["seq"] if t else None, kind=rec.kind, label=rec.label,
+                   ref=rec.ref(args, res) if rec.ref is not None else None)
+        w.commit()
+    except Exception:   # noqa: BLE001 — whatever failed, the model is handed nothing the record does not hold
+        if w is not None:
+            try:
+                w.rollback()
+            except Exception:   # noqa: BLE001
+                pass
+        raise ToolError(ASSISTANT_SAID["not_recorded"]) from None
+    finally:
+        if w is not None:
+            try:
+                w.close()
+            except Exception:   # noqa: BLE001
+                pass
+
+
+def _aloud_call(ctx: Context, t: dict, args: dict, *, record: bool = True):
+    """The aloud mode's call: the tool's answer (`_assistant_answer`), then its record (`_record`) before it is returned; a
+    tool with no entry in ALOUD_RECORDS is refused before it runs. `record` False is for one test only (the Review-mode
+    differential: the same calls with the wrapper bypassed); no caller passes it. A context with no session (a test's bare
+    assistant Context: only `aloud_context` makes the real one, and it always has one) has nothing to record against."""
+    rec = ALOUD_RECORDS.get(t["name"])
+    if rec is None:
+        raise ToolError(ASSISTANT_SAID["no_record"])
+    res = _assistant_answer(ctx, t, args)
+    if record and ctx.session_id is not None:
+        _record(ctx, t["name"], rec, args, res)
     return res
 
 
@@ -1910,6 +2477,9 @@ def dispatch(ctx: Context, msg) -> dict | None:
     if method == "ping":
         return _ok(id_, {})
     if method == "tools/list":
+        if ctx.source == "assistant":                            # the aloud mode lists in ASSISTANT_TOOLS' order (the allowlist's)
+            by = {t["name"]: t for t in TOOLS}
+            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS if n in by and _offered(ctx, by[n])]})
         return _ok(id_, {"tools": [_listing(ctx, t) for t in TOOLS if _offered(ctx, t)]})
     if method == "tools/call":
         name = str(params.get("name") or "")
@@ -1928,7 +2498,7 @@ def dispatch(ctx: Context, msg) -> dict | None:
             ctx.today = definitions.today(ctx.cfg)
         ctx.calling = name
         try:
-            res = _assistant_answer(ctx, t, args) if ctx.source == "assistant" else t["fn"](ctx, args)
+            res = _aloud_call(ctx, t, args) if ctx.source == "assistant" else t["fn"](ctx, args)
             ctx.tool_log.append((name, True))
             ctx.record("tools", {"tool": name, "ok": True})
             return _ok(id_, _tool_result(json.dumps(res, ensure_ascii=False, default=str)))

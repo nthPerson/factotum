@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
 from . import batches, dates, definitions, reminders, review_decide, review_pass, review_queue, spoken, tray, walk
+from . import kinds  # noqa: F401  (registers every walk kind: Assist mode's status reads a list walk's snapshot)
 from .db import begin_write, get_task, set_setting
 from .ripple import EMAIL_RE, _web_spans
 
@@ -642,6 +643,26 @@ def next_(ctx, args: dict) -> dict:
                        "at_start": at_start, "checkpoint": place["checkpoint"], "done": place["done"], "left": c["undecided"], "passed_over": c["passed"]})
 
 
+def _focus_entry(ctx, ref, today: date) -> dict | None:
+    """Assist mode (the assistant, stage 2): one task (the focus, or one of the working list: the caller checks which) as a
+    View entry carrying `spoken`, built by Review's own builders (`review_queue.task_item`, `review_pass._speak`), so that
+    `more` says of it what Review would; a closed task as its row with no reason. None for a ref that is not a task's or a
+    task that does not exist. Reads only; never Review's pass."""
+    if not (isinstance(ref, str) and ref.startswith("t:") and ref[2:].isdigit() and not ref[2:].startswith("0") and len(ref) <= 20):
+        return None
+    tid = int(ref[2:])
+    item = review_queue.task_item(ctx.conn, ctx.cfg, today, tid)
+    if item is None:
+        t = get_task(ctx.conn, tid)
+        if t is None:
+            return None
+        item = {"task": dict(t), "reasons": [], "primary": None}
+    e = {"key": ref, "kind": "task", "state": "waiting", "item": item, "provenance": None, "recommendation": None, "options": [],
+         "staged": {"decision": None, "beside": []}, "evidence_lines": item.get("evidence_lines") or []}
+    review_pass._speak(ctx.conn, ctx.cfg, today, [e])
+    return e
+
+
 def more(ctx, args: dict) -> dict:
     """review_more: more on one item of the pass, read through the pass's builder (no stamp, no move)."""
     ref, what = args.get("ref"), args.get("what") or "all"
@@ -650,7 +671,13 @@ def more(ctx, args: dict) -> dict:
     if not isinstance(ref, str):
         raise _fail(SAID["not_in"])
     today = _today(ctx)
-    e = review_pass.entry(ctx.conn, ctx.cfg, today, ref)
+    foc = getattr(ctx, "focus", None)                                   # Assist mode: the task in focus or on the working list
+    if foc is not None:
+        e = _focus_entry(ctx, ref, today)
+        if e is None:
+            raise _fail(SAID["nothing_more"])
+    else:
+        e = review_pass.entry(ctx.conn, ctx.cfg, today, ref)
     if e is None:
         raise _fail(SAID["not_in"] if review_pass.view(ctx.conn, ctx.cfg, today, spoken=False) else SAID["no_pass"])
     sp = e.get("spoken") or {}
@@ -678,8 +705,40 @@ def _list_row(r: dict) -> dict:
     return {"ref": r["key"], "said": speakable(spoken.short(r.get("name")), 120) or SAID["this_one"], "state": r.get("state")}
 
 
+def _status_assist(ctx, args: dict, foc: dict) -> dict:
+    """assistant_status in Assist mode (the assistant, stage 2): what is staged, in the fast path's words
+    (`aloud.assist._staged_words`), and how the working list stands; with `list`, its tasks (ref, short name, state).
+    Reads only; never Review's pass."""
+    from .aloud import assist                                           # lazy: it imports mcp_server, which imports this module
+    from .mcp_server import ASSISTANT_SAID
+    today = _today(ctx)
+    summ = tray.summary(ctx.conn)
+    staged = sum((summ.get("decisions") or {}).values())
+    snap = None
+    if foc.get("list_walk_id") is not None:
+        try:
+            snap = walk.snapshot(ctx.conn, ctx.cfg, today, foc["list_walk_id"])
+        except (walk.NoWalk, walk.UnknownKind, ValueError):
+            snap = None
+    c = (snap or {}).get("counts") or {}
+    left = ASSISTANT_SAID["list_left"].format(N=spoken._cap(spoken.view_count(c.get("left") or 0)),
+                                              M=spoken.view_count(c.get("total") or 0)) if snap else None
+    out = {"say": speakable(_join(assist._staged_words(ctx.conn), left)), "mode": "assist", "focus": foc.get("key"),
+           "counts": {"left": c.get("left") or 0, "items": c.get("total") or 0, "read": c.get("read") or 0, "staged": staged}}
+    if args.get("list") is True and snap:
+        its = snap["items"][:LIST_ROWS]
+        ids = [it["task_id"] for it in its if type(it.get("task_id")) is int]
+        names = {r[0]: r[1] for r in ctx.conn.execute("SELECT id, name FROM tasks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
+        out["list"] = [{"ref": it["key"], "said": speakable(spoken.short(names.get(it.get("task_id"))), 120) or SAID["this_one"],
+                        "state": it["state"]} for it in its]
+    return _with_data(out, force="list" in out)
+
+
 def status(ctx, args: dict) -> dict:
     """review_status: how many are left, how many passed over, what is staged; with `list`, the items."""
+    foc = getattr(ctx, "focus", None)
+    if foc is not None:
+        return _status_assist(ctx, args, foc)
     today = _today(ctx)
     v = review_pass.view(ctx.conn, ctx.cfg, today, spoken=False)
     summ = tray.summary(ctx.conn)
@@ -1575,6 +1634,16 @@ def _edit_values(ctx, changes, today: date) -> dict:
     return out
 
 
+def _beside(w, ctx, today: date, v: dict | None, ref: str, option: str, args: dict) -> None:
+    """A due date or a reminder staged beside the edit: on Review's pass (`review_pass.decide`) in Review mode; in Assist
+    mode (no pass: `v` None) through the rule with `reviews=False`, as the fast path stages them (`aloud.assist._stage`'s
+    call, the same keys `<id>:due` and `<id>:r`)."""
+    if v is None:
+        review_decide.stage(w, ctx.cfg, ref, option, args, today, origin=ctx.source, reviews=False)
+    else:
+        review_pass.decide(w, ctx.cfg, today, v["id"], ref, option, args=args, origin=ctx.source, by=ctx.driver)
+
+
 def edit(ctx, args: dict) -> dict:
     """review_edit: stage the changes the owner asked for on the Review item in front, exactly as the page's editor
     would stage them (its tray keys, ops and labels; origin the context's source): a field as a `set` under
@@ -1583,18 +1652,26 @@ def edit(ctx, args: dict) -> dict:
     `add_note` under `<id>:note-a<revision>` so a second never replaces the first. Never an address, a decision, a
     link, Pin or Long-term, never another item. Every value is checked as a direct write's is
     (`mcp_server._validate_changes(direct=True)`) and a call is staged whole or not at all, in one write behind the
-    context's guard. Answers what was staged in the server's words, never the new text."""
+    context's guard. Answers what was staged in the server's words, never the new text. In Assist mode (`ctx.focus`, set
+    only by the aloud server's dispatch: the assistant, stage 2) the task is the open turn's focus instead of the Review item,
+    Review's pass is not read, and a due date or a reminder is staged through the rule with `reviews=False` (`_beside`)."""
     from .mcp_server import _validate_changes                          # lazy: mcp_server imports this module at its end
     _need_writer(ctx)
     ref, changes = args.get("ref"), args.get("changes")
     today = _today(ctx)
     vals = _edit_values(ctx, changes, today)
+    foc = getattr(ctx, "focus", None)                                   # Assist mode (the assistant, stage 2): the task in focus
     with _tx(ctx) as w:
-        v = review_pass.view(w, ctx.cfg, today, spoken=False)
-        if v is None:
-            raise _fail(SAID["no_pass"])
-        if not isinstance(ref, str) or v.get("state") != "item" or v.get("cursor_key") != ref:
-            raise _fail(SAID["edit_front"])
+        if foc is not None:
+            v = None
+            if not isinstance(ref, str) or ref != foc.get("key"):
+                raise _fail(SAID["edit_front"])
+        else:
+            v = review_pass.view(w, ctx.cfg, today, spoken=False)
+            if v is None:
+                raise _fail(SAID["no_pass"])
+            if not isinstance(ref, str) or v.get("state") != "item" or v.get("cursor_key") != ref:
+                raise _fail(SAID["edit_front"])
         if not ref.startswith("t:") or not ref[2:].isdigit():
             raise _fail(SAID["task_only"])
         tid = int(ref[2:])
@@ -1662,12 +1739,14 @@ def edit(ctx, args: dict) -> dict:
                         tray.write(w, [{"del": f"{tid}:due"}], ctx.source)
                         back["due"] = EDIT_WORDS["back"].format(field=FIELD_SAID["due"])
                 else:
-                    review_pass.decide(w, ctx.cfg, today, v["id"], ref, "due", args={"due": vals["due"]}, origin=ctx.source, by=ctx.driver)
+                    _beside(w, ctx, today, v, ref, "due", {"due": vals["due"]})
                     said["due"] = _field_words("due", vals["due"], today)
             if "remind_at" in vals:
-                review_pass.decide(w, ctx.cfg, today, v["id"], ref, "remind", args={"fire_at": vals["remind_at"]}, origin=ctx.source, by=ctx.driver)
+                _beside(w, ctx, today, v, ref, "remind", {"fire_at": vals["remind_at"]})
                 said["remind_at"] = EDIT_WORDS["remind"].format(when=_remind_words(vals["remind_at"], today))
         except (review_decide.Refused, ValueError):                         # never the rule's words: they may repeat a value
+            raise _fail(SAID["cant_plain"]) from None
+        except (review_decide.Gone, review_decide.Stale):                   # Assist mode: the task went or changed under the write
             raise _fail(SAID["cant_plain"]) from None
     parts = [said[f] for f in EDIT_FIELDS if said.get(f)]
     backs = [back[f] for f in EDIT_FIELDS if back.get(f)]

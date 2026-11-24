@@ -202,7 +202,7 @@ def test_edit_refuses_what_it_may_not_do(cfg, db):
 
 def test_no_pass_and_no_writer(cfg, db):
     ctx = aloud(db, cfg)
-    assert refused(ctx, "t:5", {"name": "x"}) == RM.SAID["no_pass"]
+    assert refused(ctx, "t:5", {"name": "x"}) == M.ASSISTANT_SAID["no_review"]      # Task 8: no tool the aloud mode lacks is named
     RM.start(ctx, {})
     none = M.Context(connect(db), cfg, writer=None, source="assistant", driver="aloud", today=D)
     assert refused(none, "t:5", {"name": "x"}) == RM.SAID["no_writer"]

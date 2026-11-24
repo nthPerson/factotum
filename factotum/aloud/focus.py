@@ -34,7 +34,7 @@ from datetime import date
 
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .. import session_walks, tray, walk
-from ..db import get_task, rows
+from ..db import get_task, now_iso, rows
 
 HOWS = ("view", "opened", "tap", "named", "model", "added", "choice")   # aloud_sessions.focus_how: how the focus came
 
@@ -309,3 +309,62 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id, *, cfg: dict, today
     told of the batch (`walk.after_apply`: their decided items get it, and their own records, an ended walk's of a session
     still walking too). Called by the tray only when some session has `walks_open` 1, inside its own savepoint."""
     walk.after_apply(conn, decided, batch_id, cfg=cfg, today=today, kinds=session_walks.KINDS)
+
+
+# --- what the session's model was handed (the assistant, stage 2, design §5.6, §5.7; W4) --------------------------------
+# `mcp_server`'s wrapper writes these after every tool an aloud session's Claude process calls and before the model sees
+# the result, in one short write of its own; `assistant_focus` takes only an id this table holds for the session.
+
+READ_KINDS = ("mail", "slack", "discord", "recording", "calendar", "task", "view")   # assistant_read.kind
+SEEN_CAP = 200                       # the most task ids one tool result records (the first ones, in the result's order)
+HOW_CAP = 60                         # assistant_seen.how: "tool:<name>"
+LABEL_CAP = 120
+REF_CAP = 200
+
+
+def seen(w: sqlite3.Connection, session_id: int, ids, *, how: str) -> None:
+    """The task ids a tool handed the session's model (`assistant_seen`), one row per (session, id): an id seen before keeps
+    its first row (how and when it was first handed), so the table grows by the distinct ids of a session and no more.
+    `ids`: ints (anything else is passed over), at most SEEN_CAP taken, in the order given. Inside the caller's write; no
+    commit. ValueError for a session id or a `how` that is not one."""
+    _in_write(w)
+    if type(session_id) is not int:
+        raise ValueError("a session id is a whole number")
+    if not isinstance(how, str) or not how:
+        raise ValueError("how is the tool that handed the ids")
+    keep = list(dict.fromkeys(i for i in (ids or ()) if type(i) is int and 0 < i < 10 ** 18))[:SEEN_CAP]
+    if not keep:
+        return
+    w.execute("INSERT INTO assistant_seen (session_id, task_id, how, at) SELECT ?, value, ?, ? FROM json_each(?) WHERE 1 "
+              "ON CONFLICT (session_id, task_id) DO NOTHING", (session_id, how[:HOW_CAP], now_iso(), json.dumps(keep)))
+
+
+def read(w: sqlite3.Connection, session_id: int, seq, *, kind: str, label: str, ref: str | None) -> None:
+    """Text others wrote that a tool handed the session's model (`assistant_read`): one row, a kind (READ_KINDS), a label in
+    Python's words and a ref (what was read, at most REF_CAP characters), for the Claude turn `seq` (None: none open). The
+    same (seq, kind, label, ref) read twice in a turn is one row. Inside the caller's write; no commit. ValueError for a
+    kind not in READ_KINDS or a label that is not text."""
+    _in_write(w)
+    if type(session_id) is not int:
+        raise ValueError("a session id is a whole number")
+    if kind not in READ_KINDS:
+        raise ValueError(f"unknown kind {str(kind)[:20]!r}")
+    if not isinstance(label, str) or not label:
+        raise ValueError("a label is text")
+    seq = seq if type(seq) is int else None
+    ref = str(ref)[:REF_CAP] if ref is not None else None
+    label = label[:LABEL_CAP]
+    if w.execute("SELECT 1 FROM assistant_read WHERE session_id = ? AND seq IS ? AND kind = ? AND label = ? AND ref IS ? LIMIT 1",
+                 (session_id, seq, kind, label, ref)).fetchone():
+        return
+    w.execute("INSERT INTO assistant_read (session_id, seq, kind, label, ref, at) VALUES (?, ?, ?, ?, ?, ?)",
+              (session_id, seq, kind, label, ref, now_iso()))
+
+
+def seen_of(conn: sqlite3.Connection, session_id: int, ids) -> set[int]:
+    """Which of `ids` the server handed this session's model (`assistant_seen`). Reads only."""
+    ks = [i for i in (ids or ()) if type(i) is int]
+    if type(session_id) is not int or not ks:
+        return set()
+    return {r[0] for r in conn.execute("SELECT task_id FROM assistant_seen WHERE session_id = ? AND task_id IN (SELECT value FROM json_each(?))",
+                                       (session_id, json.dumps(ks)))}

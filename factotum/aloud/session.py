@@ -650,3 +650,16 @@ def asked_on(conn: sqlite3.Connection, session_id: int) -> str | None:
     if age is None or not -review_mcp.CLOCK_SLACK_S <= age < ASKED_S:
         return None
     return v["front"]
+
+
+def read_record(conn: sqlite3.Connection, session_id: int, upto: int | None = None) -> list[dict]:
+    """What the session's model was handed of text others wrote (`assistant_read`, written by `mcp_server`'s wrapper), in
+    the order it was handed: [{id, seq, kind, label, ref, at}]; with `upto`, only the rows of Claude turns up to that seq
+    (and those read with no turn open). A hand-off's mark is built from it (design §5.7). Reads only."""
+    sql, args = "SELECT id, seq, kind, label, ref, at FROM assistant_read WHERE session_id = ?", [session_id]
+    if upto is not None:
+        if type(upto) is not int:
+            raise ValueError("upto is a turn's seq")
+        sql += " AND (seq IS NULL OR seq <= ?)"
+        args.append(upto)
+    return rows(conn, sql + " ORDER BY id", tuple(args))
