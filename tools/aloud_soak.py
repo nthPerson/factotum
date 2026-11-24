@@ -13,7 +13,7 @@ It makes a COPY of DB (SQLite's backup API, the source opened read-only) under D
 session needs about forty). It writes a config copy under DIR (never printed) that differs from --config only in
 `claude.budgets_usd.aloud_turn`, set to at most $0.30, the paid check's ceiling, which the assistant sums per session in
 Python. The clips are made first by the real reading voice (`speech.voice_for(cfg)`, af_heart at speed 1.0): the answers
-keep, next, done, later friday, drop, undo, yes, no, keep going and the one spoken sentence "What does the latest mail on
+keep, next, done, later friday, drop, undo, yes, no, keep going, one by one and the one spoken sentence "What does the latest mail on
 this say?"; the tool's speech worker is stopped before the server starts. Then a second server on the copy (`python -m
 factotum serve --port PORT --no-scheduler`, its own session, its PID recorded), Review aloud and listening switched on in the
 copy's Settings and sentences on exactly when --sentences is above 0, and tools/aloud_soak.mjs drives a phone-sized Chromium
@@ -65,7 +65,8 @@ session's aloud-report and the runs rows. Pass: no finding at all (a reply that 
 (the timeline's answering windows, the scheduled checks left out; about one turn in 12 to 15 s was measured);
 with sentences, each one answered (by Claude, or with --dry-sentences without it) and every one sent with an item in front;
 after Stop no more timers than the baseline but one outstanding timer at most of each page poller named in POLLERS, and no
-more listeners than the baseline (the init script's count) nor, outside #panel, more than the quarter-run figure plus 10 %
+more listeners than the baseline (the init script's count, outside #panel since fix round 2: a group's screen has no note box,
+a task's card has one with its keydown listener) nor, outside #panel, more than the quarter-run figure plus 10 %
 (Chromium's JSEventListeners less the listeners on #panel's subtree and on nodes no longer in the page, read through the
 DevTools protocol after the forced GC: since 2026-11-24, because the panel is rebuilt by every render and the whole-page
 figure follows which Review card is drawn, 129 against 76 on two cards in stage 2A; the whole-page comparison stays in the
@@ -109,7 +110,8 @@ GATE_FIRST_WORD = "later friday"        # --check-gate: the driver's first answe
 
 VOICE, SPEED = "af_heart", 1.0
 CLIPS = {"keep": "Keep.", "next": "Next.", "done": "Done.", "later friday": "Later friday.", "drop": "Drop.", "undo": "Undo.",
-         "yes": "Yes.", "no": "No.", "keep going": "Keep going.", "sentence": "What does the latest mail on this say?"}
+         "yes": "Yes.", "no": "No.", "keep going": "Keep going.", "one by one": "One by one.",
+         "sentence": "What does the latest mail on this say?"}
 CEILING_USD = 0.30
 TURN_WORST_USD = 0.08                   # one more turn's worst case for the gate: the largest measured is a session's first turn, $0.0648 cold
                                         # (2026-11-24, the stage-2 prompt and 30 tools; $0.022 to $0.024 with a warm prompt cache)
@@ -572,8 +574,9 @@ def report(a, out: Path, page: dict, mon: Monitor, marks: dict, rep_text: str, r
     checks.append({"name": "timers after Stop ≤ baseline (one outstanding timer each of followPass, watchSummary excused)", "ok": bool(after) and not extra_t,
                    "detail": f"timeouts {base.get('timeouts')}→{after.get('timeouts')}, intervals {base.get('intervals')}→{after.get('intervals')}"
                              + (f"; more: {extra_t[:4]}" if extra_t else "")})
-    checks.append({"name": "listeners after Stop ≤ baseline (the init script's count)", "ok": bool(after) and not extra_l,
-                   "detail": f"{base.get('listeners')}→{after.get('listeners')}; on detached nodes {base.get('detached')}→{after.get('detached')}"
+    checks.append({"name": "listeners after Stop ≤ baseline (the init script's count, outside #panel)", "ok": bool(after) and not extra_l,
+                   "detail": f"{base.get('listeners')}→{after.get('listeners')}; on detached nodes {base.get('detached')}→{after.get('detached')}; "
+                             f"inside #panel {base.get('panel')}→{after.get('panel')} (not compared: the panel follows the screen)"
                              + (f"; up: {extra_l[:6]}" if extra_l else "")})
     sq, sa = sn.get("quarter") or {}, after
     reopens = sa.get("gum") - sq.get("gum") if isinstance(sq.get("gum"), int) and isinstance(sa.get("gum"), int) else None

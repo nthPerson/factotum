@@ -249,8 +249,28 @@ def _code(src):
 
 
 def _send_sites(src):
-    return [m.start() for m in re.finditer(r"await say\(|await page\.press\('#aloud-type', 'Enter'\)|"
-                                           r"await page\.evaluate\(w => window\.__soak\.say\(w\), SPOKEN\)", src)]
+    """Every place words reach the page (fix round 2, X2: in ANY form): a call of the driver's `say(`, the typed path's Enter
+    (`page.press` or `page.keyboard` into the typed box), and any `__soak.say(` outside the driver's own `say` (whose callers are
+    the gated sites) and outside the init script's definition of it. Each site is the start of its line, so the `await` that
+    sends is the site's own."""
+    own = src.index("const say = async (word, s) => {")
+    own_end = src.index("\n    };", own)
+    found = set()
+    for m in re.finditer(r"\bsay\(|page\.press\('#aloud-type'|page\.keyboard\.(?:press|type)\(|__soak\.say\(", src):
+        at = m.start()
+        if src[at - 1:at] == "." and m.group(0) == "say(":
+            continue                                          # `S.say(` / `x.say(`: not the driver's say
+        if m.group(0) == "say(" and src[max(0, at - 6):at] in ("const ", "async "):
+            continue
+        if own <= at <= own_end and "__soak" in m.group(0):
+            continue                                          # inside the driver's say: its callers are the sites
+        if "S.say = name" in src[max(0, at - 40):at + 10]:
+            continue
+        line = src.rfind("\n", 0, at) + 1
+        if src[line:at].lstrip().startswith("const say ="):
+            continue
+        found.add(line)
+    return sorted(found)
 
 
 def _without_refusal(text):
@@ -273,7 +293,7 @@ def test_every_send_that_could_reach_claude_is_gated_just_before():
     `admitSentence(`, a sentence's), with no `await` between the read and the send but on the refusal path, which breaks out
     and sends nothing. The text from the last read before the site up to the site, refusal branch cut, holds no `await`."""
     src = _code(MJS.read_text())
-    sites = _send_sites(src)
+    sites = [at for at in _send_sites(src) if "page.keyboard.press(']')" not in src[at:src.index("\n", at)]]      # Next by key: no words
     assert len(sites) == 4                                    # step(), toItem(), the typed sentence, the spoken sentence
     for at in sites:
         before = src[max(0, at - 1500):at]
@@ -286,9 +306,11 @@ def test_every_send_that_could_reach_claude_is_gated_just_before():
     assert sent.index("await toItem(") < sent.index("rec = admitSentence(i);")
     assert sent.count("admitSentence(") == 2 == sent.count("rec = admitSentence(i);")     # once on each path, typed and spoken
     assert "admitSentence(" not in sent[:sent.index("await toItem(")] and "gate(" not in sent[:sent.index("await toItem(")]
+    adm = _mjs_section("const admit = (word, s, instead) =>", "const admitSentence = i =>")
+    assert "gate(spendText(), Date.now(), ceiling, worst, claudeSent())" in adm and "await" not in adm      # N1
     ad = _mjs_section("const admitSentence = i =>", "const say = async")
     assert "gate(spendText(), Date.now(), ceiling, worst, claudeSent())" in ad and "await" not in ad
-    assert "const ad = admit(word, s, 'next');\n        await say(ad.word, s);" in _mjs_section("const toItem = async", "// --- minute 4")
+    assert "const ad = admit(plan.word, s, BEFORE_INSTEAD);\n        await say(ad.word, s);" in _mjs_section("const toItem = async", "// --- minute 4")
     # The gate counts a turn still running at one turn's worst too: never two model turns under one admission.
     now = 1_000_000
     f = lambda usd, turns: json.dumps({"counted_usd": usd, "written_ms": now, "turns": turns})      # noqa: E731
@@ -310,13 +332,16 @@ def test_the_word_before_a_sentence_is_the_matchers():
     from factotum.aloud import match as M
     r = _node("""out([m.wordBefore({ check: true }, false, false), m.wordBefore({ check: true }, true, false),
      m.wordBefore({ item: 'task', q: 'Keep it?' }, true, false), m.wordBefore({ item: 'task', st: 'asking' }, false, false),
-     m.wordBefore({ item: 'group' }, true, false), m.wordBefore({ item: 'group' }, true, true), m.wordBefore({ item: 'settled' }, false, false),
+     m.wordBefore({ item: 'group', opts: ['keep_all'] }, true, false), m.wordBefore({ item: 'group', opts: ['keep_all'] }, true, true), m.wordBefore({ item: 'settled' }, false, false),
      m.wordBefore({ item: 'task' }, true, false), m.wordBefore({ fin: 'All 3 looked at.' }, true, false)]);""")
     assert r == ["keep going", "yes", "no", "no", "one by one", "next", "next", None, None]
+    # A group all of whose members are decided offers no Keep all, and the matcher takes "one by one" only with it: "next".
+    assert _node("out([m.wordBefore({ item: 'group' }, true, false), m.wordBefore({ item: 'group', opts: ['one_by_one'] }, false, false)]);") == ["next", "next"]
+    assert "one_by_one" in M.COMMANDS and "keep_all" in open(ROOT / "factotum" / "aloud" / "match.py").read()
     assert "keep going" in M.CONTINUE and "yes" in M.YES and "no" in M.NO
     assert "one by one" in M.COMMANDS["one_by_one"] and "next" in M.COMMANDS["next"]
     to_item = _mjs_section("const toItem = async", "// --- minute 4")
-    assert "wordBefore(s, nSent > 0, kind === 'group' && tried.has(gkey))" in to_item
+    assert "toItemWord(s, nSent > 0, tried)" in to_item
     # M6: the settle wait after the bar came to Listening… before a sentence goes.
     assert "if (now() - since >= SAY_AFTER_MS) return s;" in to_item
     # A queue that never shows a single item is the tool's limitation, reported apart from the page's findings.
@@ -339,3 +364,86 @@ def test_the_gate_lines_say_what_was_sent_and_check_gate_says_it_fails():
     doc = ast.get_docstring(ast.parse(src))
     assert "reports FAIL and exits 1 BY DESIGN" in " ".join(doc.split())
     assert "the run then reports FAIL and exits" in src and '"1 by design")' in src
+
+
+
+# --- fix round 2 (the re-review: R1, X2, N1, N2, N3) ---------------------------------------------------------------------------
+
+def _clips():
+    tree = ast.parse(PY.read_text())
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "CLIPS":
+            return ast.literal_eval(n.value)
+    raise AssertionError("no CLIPS")
+
+
+def _first_word():
+    tree = ast.parse(PY.read_text())
+    return next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "GATE_FIRST_WORD")
+
+
+def test_every_word_the_driver_can_say_has_a_clip():
+    """R1. The words are collected by RUNNING the driver's own choosers over every kind of screen and state (`answerWord`,
+    `insteadOf`, `toItemWord`, `BEFORE_INSTEAD`, `SPOKEN`, and --check-gate's first word), and the source is held to saying only
+    what those choosers give; each word must be a key of CLIPS, the clips the soak's microphone can play."""
+    first = _first_word()
+    words = set(_node(f"""
+const looks = [{{ check: true, st: 'listening' }}, {{ item: 'task', st: 'asking', q: 'Apply 2 changes?' }}, {{ item: 'task', st: 'asking', q: 'Keep it?' }},
+  {{ item: 'task', st: 'listening', opts: ['keep', 'done', 'later', 'drop', 'until:x'] }}, {{ item: 'task', st: 'listening', opts: [] }},
+  {{ item: 'card', st: 'listening', opts: ['create', 'dismiss'] }}, {{ item: 'group', key: 'g:1', st: 'listening', opts: ['keep_all'] }},
+  {{ item: 'settled', st: 'listening', opts: [] }}, {{ fin: 'All 3 looked at.', st: 'listening' }}, {{}}];
+const said = new Set([m.SPOKEN, m.BEFORE_INSTEAD]);
+for (const l of looks) {{
+  said.add(m.insteadOf(l));
+  for (const paid of [false, true]) for (const tried of [new Set(), new Set(['g:1'])]) {{ const w = m.toItemWord(l, paid, tried).word; if (w) said.add(w); }}
+  for (let cyc = 0; cyc <= m.CYCLE.length; cyc++) for (const yn of [0, 1]) for (const after of [false, true]) for (const fw of ['', {json.dumps(first)}])
+    said.add(m.answerWord(l, {{ cyc, yn, afterSentence: after, firstWord: fw }}).word);
+}}
+out([...said]);"""))
+    assert words - {None, ""} == words and len(words) >= 10
+    missing = sorted(words - set(_clips()))
+    assert not missing, f"words the driver can say with no clip: {missing}"
+    # The driver says only what those choosers give: every say goes through admit, whose word is the chooser's or its `instead`.
+    src = _code(MJS.read_text())
+    step = _mjs_section("const step = async () =>", "const quarterMaybe")
+    to_item = _mjs_section("const toItem = async", "// --- minute 4")
+    assert "answerWord(s, ans)" in step and "admit(word, s, insteadOf(s))" in step
+    assert "toItemWord(s, nSent > 0, tried)" in to_item and "admit(plan.word, s, BEFORE_INSTEAD)" in to_item
+    assert sorted(re.findall(r"\badmit\((.*?)\);", src)) == ["plan.word, s, BEFORE_INSTEAD", "word, s, insteadOf(s)"]
+    assert set(re.findall(r"\bawait say\(([^,]+),", src)) == {"ad.word"}
+    assert re.findall(r"__soak\.say\(w\), (\w+)\)", src) == ["word", "SPOKEN"]
+    # A word the page cannot play is a finding and the run goes on; a driver that dies anyway is still said plainly.
+    say = _mjs_section("const say = async (word, s) =>", "// One step of the loop")
+    assert ".catch(" in say and "finding('the soak microphone could not say a word'" in say
+    assert '"the driver ran to the end", "ok": False' in PY.read_text()
+
+
+def test_the_words_before_a_sentence_and_the_tool_limitation_are_pure():
+    """N2, N3."""
+    r = _node("""
+const t = new Set();
+const g = k => ({ item: 'group', key: k, st: 'listening', opts: ['keep_all', 'one_by_one'] });
+const a = m.toItemWord(g('g:1'), true, t);
+const b = m.toItemWord(g('g:1'), true, a.tried);
+const c = m.toItemWord(g('g:2'), true, b.tried);
+out([a.word, b.word, c.word, [...c.tried].sort(), t.size,
+     m.sawAnItem({ item: 'task' }), m.sawAnItem({ item: 'card' }), m.sawAnItem({ item: 'settled' }), m.sawAnItem({ item: 'group' }),
+     m.sawAnItem({ check: true }), m.sawAnItem({ fin: 'x' }), m.sawAnItem(null)]);""")
+    assert r[:4] == ["one by one", "next", "one by one", ["g:1", "g:2"]]
+    assert r[4] == 0                                          # the caller's set is not changed in place
+    assert r[5:] == [True, True, True, False, False, False, False]
+    to_item = _mjs_section("const toItem = async", "// --- minute 4")
+    assert "if (sawAnItem(s)) sawItem = true;" in to_item and "tried = plan.tried;" in to_item
+
+
+
+def test_the_init_scripts_count_leaves_the_panel_out():
+    """Fix round 2, seen in the five-group run: the baseline drawn on a group (no note box) and after Stop on a task's card (its
+    note box's keydown) failed the init script's exact count, 42 → 43, with nothing leaking. The count leaves out what lies inside
+    #panel, as the Chromium figure does, and says it beside."""
+    init = MJS.read_text()
+    snap = init[init.index("S.snap = () => {"):init.index("S.media = [];")]
+    assert "if (e.node && pan && pan.contains(t)) { panel++; continue; }" in snap
+    assert snap.index("panel++") < snap.index("counts[e.k] = (counts[e.k] || 0) + 1; listeners++;")
+    assert "return { detached, panel," in snap
+    assert "inside #panel {base.get('panel')}→{after.get('panel')} (not compared" in PY.read_text()

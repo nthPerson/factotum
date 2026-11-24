@@ -80,9 +80,9 @@ const now = () => performance.timeOrigin + performance.now();
 
 // What the brief's sentences are: information only, never a change.
 const TYPED = ['what is this task about', 'when is it due', 'what is it linked to', 'is its date firm'];
-const SPOKEN = 'sentence';                       // the clip "What does the latest mail on this say?"
+export const SPOKEN = 'sentence';                       // the clip "What does the latest mail on this say?"
 // The answers, in turn, on an item; one the item does not offer is "next".
-const CYCLE = ['keep', 'next', 'done', 'keep', 'later friday', 'next', 'drop', 'undo', 'keep', 'next'];
+export const CYCLE = ['keep', 'next', 'done', 'keep', 'later friday', 'next', 'drop', 'undo', 'keep', 'next'];
 const LIVE_SAY = ['st-listening', 'st-asking'];
 const MIC_LOST = 'The microphone stopped: tap Resume to listen again.';      // app.js ALOUD_MIC.lost
 const PAUSED_SAID = 'paused';                                                   // the speak name of "Review aloud paused. Tap Resume to go on."
@@ -149,19 +149,57 @@ export function saysNothingToAdd(list) {
 // The word the driver says before a sentence to bring an item in front, as the owner would (fix round 1, 2026-11-24): at the
 // checkpoint "keep going", or with sentences on ("paid": --sentences above 0) the plain "yes" the matcher takes there as Keep going
 // (aloud/match.py: at the checkpoint a YES word continues), one word, which never reaches Claude; "no" to a question; on a group
-// the matcher's own "one by one" (match.COMMANDS one_by_one), once per group (`tried`), then "next"; "next" on a settled item;
+// the matcher's own "one by one" (match.COMMANDS one_by_one), which it takes only while the group offers Keep all (the card's
+// data-opt "keep_all": some member undecided), once per group (`tried`), else "next"; "next" on a settled item;
 // null on anything else (an item, the end, nothing drawn).
 export function wordBefore(look, paid, tried) {
   const kind = screenKind(look);
   if (kind === 'checkpoint') return paid ? 'yes' : 'keep going';
   if (look && (look.q || look.st === 'asking')) return 'no';
-  if (kind === 'group') return tried ? 'next' : 'one by one';
+  if (kind === 'group') return tried || !(look && Array.isArray(look.opts) && look.opts.includes('keep_all')) ? 'next' : 'one by one';
   if (kind === 'settled') return 'next';
   return null;
 }
 // Whether an answer could reach Claude and so must pass the dollar gate just before it is said: only with sentences asked for
 // (--sentences above 0), and only an answer of at least turns.MIN_WORDS words (a shorter voice turn the matcher does not take is
 // never handed to Claude). A sentence is always gated (typed, it goes to Claude whatever its length).
+// Fix round 2 (2026-11-24): every word the driver says comes from these pure choosers, so a test can run them over every kind
+// of screen and hold each word to the clips the soak's microphone can play (aloud_soak.py CLIPS).
+// Whether the screen offers what a word answers (`look.opts`: the Review card's data-opt ids).
+export function offeredOn(w, look) {
+  const o = (look && Array.isArray(look.opts)) ? look.opts : [];
+  if (w === 'next' || w === 'undo') return true;
+  if (w === 'keep') return o.includes('keep') || o.includes('keep_all');
+  if (w === 'later friday') return o.includes('later') || o.some(x => x.startsWith('until:'));
+  return o.includes(w);
+}
+// The answering loop's word and its next state ({cyc, yn, afterSentence, firstWord}): "keep going" at the checkpoint; to a
+// question "no" when it asks to apply or a sentence was just sent, else yes and no in turn; --first-word once; else the CYCLE,
+// "next" for a word the screen does not offer.
+export function answerWord(look, st) {
+  let { cyc = 0, yn = 0, afterSentence = false, firstWord = '' } = st || {};
+  let word;
+  if (look && look.check) word = 'keep going';
+  else if (look && look.st === 'asking') word = (look.q && /apply/i.test(look.q)) || afterSentence ? 'no' : (yn++ % 2 === 0 ? 'yes' : 'no');
+  else if (firstWord) { word = firstWord; firstWord = ''; }
+  else { word = CYCLE[cyc++ % CYCLE.length]; if (!offeredOn(word, look)) word = 'next'; }
+  return { word, cyc, yn, firstWord };
+}
+// What is said instead of an answer the dollar gate refused: one word, never Claude's ("yes" at the checkpoint, Keep when
+// offered, else Next); before a sentence, Next.
+export function insteadOf(look) { return look && look.check ? 'yes' : offeredOn('keep', look) ? 'keep' : 'next'; }
+export const BEFORE_INSTEAD = 'next';
+// The word before a sentence and the groups already answered "one by one" (a new Set; the one given is not changed), N3.
+export function toItemWord(look, paid, tried) {
+  const kind = screenKind(look), done = new Set(tried || []);
+  const gkey = kind === 'group' ? String((look && look.key) || 'group') : '';
+  const word = wordBefore(look, paid, kind === 'group' && done.has(gkey));
+  if (word === 'one by one') done.add(gkey);
+  return { word, tried: done };
+}
+// Whether a single item (a task's card, a suggestion card, or one that left the queue) was drawn: what `toItem` needs to have
+// seen before a run that never sent a sentence is a fault of the page rather than the tool's reach, N2.
+export function sawAnItem(look) { return ['item', 'settled'].includes(screenKind(look)); }
 export function needsGate(word, nSent, minWords) {
   return nSent > 0 && String(word || '').split(/\s+/).filter(Boolean).length >= minWords;
 }
@@ -321,14 +359,18 @@ const INIT = String.raw`(() => {
   S.snap = () => {
     const bySite = {}, kinds = { timeout: 0, interval: 0 };
     for (const v of live.values()) { kinds[v.kind]++; const k = v.kind + ' ' + v.where; bySite[k] = (bySite[k] || 0) + 1; }
-    const counts = {}; let listeners = 0, detached = 0;
+    // A listener on a node inside #panel is counted apart (fix round 2): the panel is rebuilt by every render, so what it holds
+    // follows which screen is drawn (a task's card has its note box, a group none) and says nothing about a leak.
+    const counts = {}; let listeners = 0, detached = 0, panel = 0;
+    const pan = document.getElementById('panel');
     for (const e of every) {
       const t = e.ref.deref();
       if (!t) { every.delete(e); continue; }
       if (e.node && !t.isConnected) { detached++; continue; }
+      if (e.node && pan && pan.contains(t)) { panel++; continue; }
       counts[e.k] = (counts[e.k] || 0) + 1; listeners++;
     }
-    return { detached, at: performance.now(), timeouts: kinds.timeout, intervals: kinds.interval, set: S.set, fired: S.fired, cleared: S.cleared, bySite,
+    return { detached, panel, at: performance.now(), timeouts: kinds.timeout, intervals: kinds.interval, set: S.set, fired: S.fired, cleared: S.cleared, bySite,
              listeners, byKind: Object.assign({}, counts), added: S.added, removed: S.removed, wake: Object.assign({}, S.wake), gum: S.gum, tracks: S.tracks() };
   };
 
@@ -495,13 +537,6 @@ async function main() {
 
     // --- answering ---------------------------------------------------------------------------------------------------------
     let cyc = 0, yn = 0, listenAt = now(), lastSt = '', afterSentence = false, waitingSince = null;
-    const offered = (w, s) => {
-      const o = s.opts;
-      if (w === 'next' || w === 'undo') return true;
-      if (w === 'keep') return o.includes('keep') || o.includes('keep_all');
-      if (w === 'later friday') return o.includes('later') || o.some(x => x.startsWith('until:'));
-      return o.includes(w);
-    };
     const saysNow = () => R.says.length;
     // The dollar gate for ONE answer, read just before it is said (fix round 1): synchronous, so nothing happens on the page
     // between the read and the send that follows it at once (`await say(...)` on the next line, at every send site; a test reads
@@ -537,7 +572,14 @@ async function main() {
     };
     const say = async (word, s) => {
       const n = saysNow(), at = now();
-      const dur = await page.evaluate(w => window.__soak.say(w), word);
+      let sayErr = null;
+      const dur = await page.evaluate(w => window.__soak.say(w), word).catch(e => { sayErr = String(e && e.message || e).slice(0, 160); return null; });
+      if (dur === null) {
+        finding('the soak microphone could not say a word', `${word}: ${sayErr}`);
+        const turn = { t: at, word, screen: s.q ? 'question' : screenKind(s), q: s.q, clip_s: null, heard: null, how: null, what: null, claude: false, status: null, ms: null };
+        R.turns.push(turn);
+        return turn;
+      }
       if (dur < 0) finding('the soak microphone\'s own audio clock stalled while saying', word);
       let resp = null;
       const end = now() + 30000;
@@ -582,18 +624,18 @@ async function main() {
       if (s.fin && /^All /.test(s.fin)) { event('the end screen: looked at again from the start'); await click('.finish [data-opt^="goto:"]'); await sleep(1500); return; }
       if (s.fin && /finished/i.test(s.fin)) { event('a finished pass: started again'); await click('[data-opt="restart"]'); await sleep(1500); return; }
       if (now() - listenAt < SAY_AFTER_MS) { await sleep(SAY_AFTER_MS - (now() - listenAt)); return; }
-      let word;
-      if (s.check) word = 'keep going';
-      else if (s.st === 'asking') word = (s.q && /apply/i.test(s.q)) || afterSentence ? 'no' : (yn++ % 2 === 0 ? 'yes' : 'no');
-      else if (firstWord) { word = firstWord; firstWord = ''; }      // --first-word (--check-gate only): this answer first, offered or not; the gate decides
-      else { word = CYCLE[cyc++ % CYCLE.length]; if (!offered(word, s)) word = 'next'; }
+      // --first-word (--check-gate only) is the first answer, offered or not; the gate decides.
+      const ans = { cyc, yn, afterSentence, firstWord };
+      const pick = answerWord(s, ans);
+      const word = pick.word;
+      cyc = pick.cyc; yn = pick.yn; firstWord = pick.firstWord;
       // The dollar gate in the answering loop too (fix round 2), when this run has sentences on: the server hands a VOICE turn to
       // Claude only when it is not matched and has at least turns.MIN_WORDS words (the tune key review.aloud.tune.min_words; the
       // value in use comes from aloud_soak.py as --min-words, read from the config the server runs with). So "later friday" or
       // "keep going" misheard could cost a turn, and a one-word answer never can: those need no gate. A refused answer is never
       // said; a one-word answer the screen offers is said instead ("yes" at the checkpoint, Keep when offered, else Next).
       afterSentence = false;
-      const ad = admit(word, s, s.check ? 'yes' : offered('keep', s) ? 'keep' : 'next');
+      const ad = admit(word, s, insteadOf(s));
       await say(ad.word, s);
       if (ad.rec) ad.rec.sent = true;
       lastSt = '';
@@ -636,11 +678,10 @@ async function main() {
     // tool's reach, not a fault of the page.
     const toItem = async (ms = 90000) => {
       const end = now() + ms;
-      let key = '', since = now(), last = null, sawItem = false;
-      const tried = new Set();
+      let key = '', since = now(), last = null, sawItem = false, tried = new Set();
       while (now() < end) {
         const s = await look(); last = s;
-        if (['item', 'settled'].includes(screenKind(s))) sawItem = true;
+        if (sawAnItem(s)) sawItem = true;
         const k = s.st + '|' + screenKind(s) + '|' + (s.q || '');
         if (k !== key) { key = k; since = now(); }
         const live = LIVE_SAY.includes('st-' + s.st);
@@ -651,12 +692,11 @@ async function main() {
         if (s.st === 'paused' || s.st === 'lost' || !s.shown || (live && screenKind(s) === 'end')) { await step(); key = ''; continue; }
         if (!live || now() - since < SAY_AFTER_MS) { await sleep(250); continue; }
         const kind = screenKind(s);
-        const gkey = kind === 'group' ? String(s.key || 'group') : '';
-        const word = wordBefore(s, nSent > 0, kind === 'group' && tried.has(gkey));
-        if (!word) { await sleep(250); continue; }
-        if (word === 'one by one') tried.add(gkey);
-        event(`before a sentence: "${word}" said on the ${s.q || s.st === 'asking' ? 'question' : kind}`);
-        const ad = admit(word, s, 'next');
+        const plan = toItemWord(s, nSent > 0, tried);
+        if (!plan.word) { await sleep(250); continue; }
+        tried = plan.tried;
+        event(`before a sentence: "${plan.word}" said on the ${s.q || s.st === 'asking' ? 'question' : kind}`);
+        const ad = admit(plan.word, s, BEFORE_INSTEAD);
         await say(ad.word, s);
         if (ad.rec) ad.rec.sent = true;
         key = '';
