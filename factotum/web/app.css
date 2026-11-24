@@ -1260,6 +1260,23 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 @keyframes aloud-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .aloud.st-speaking .adot, .aloud.st-listening .adot, .aloud.st-hearing .adot, .aloud.st-asking .adot, .aloud.st-thinking .adot { animation: none; } }
 .pmsg .chip.aloud-via { margin-left: 6px; font-size: 11px; vertical-align: 1px; }      /* an exchange of Review aloud, on the card's conversation */
+/* The assistant, stage 2B (app.js aloudFocusHtml, aloudRemoteHtml, aloudTalkHtml, aloudMarkFocus): the focus line under the bar
+   in Assist mode, dimmed with "(not said yet)" until its line was heard here; the remote bar of another device's session; Talk
+   in the header; the rows of the task in focus. */
+.aloud .afocus { flex: 1 0 100%; display: flex; align-items: baseline; gap: .35em; min-width: 0; margin: 0 0 6px; padding: 4px 10px; cursor: pointer;
+  font: inherit; text-align: left; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.aloud .afocus .afn { font-weight: 600; white-space: nowrap; flex: none; }
+.aloud .afocus .afname { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aloud .afocus .afunsaid { flex: none; white-space: nowrap; color: var(--muted); font-style: italic; }
+.aloud .afocus.unsaid { opacity: .6; border-style: dashed; }
+.aloud.st-remote .adot { background: var(--muted); }
+.aloud .atext.aremote { color: var(--fg); }
+.talkslot { display: flex; align-items: center; }
+.talkslot:empty { display: none; }
+.talkslot .talk { display: inline-flex; align-items: center; gap: 6px; border-color: var(--accent); color: var(--accent); white-space: nowrap; }
+.talkslot .talk .ai { display: inline-flex; line-height: 1; }
+.row.infocus .main { box-shadow: inset 3px 0 0 var(--ok); }
+@media (max-width: 700px) { .aloud .afocus { order: 3; margin-bottom: 8px; } }      /* the focus line under the page's sentence and the question */
 @media (max-width: 700px) {
   .aloud #aloud-row { gap: 8px; padding-block: 0; }
   .aloud .abtns { gap: 0; margin-right: -8px; }

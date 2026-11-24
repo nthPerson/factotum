@@ -210,7 +210,11 @@ OUTSIDE = (("typingNow", "whole"), ("onReturn", "whole"), ("signedOut", "whole")
            ("renderSettings", "whole"), ("wire", "lines"), ("saveSettings", "lines"), ("listeners", "top"))
 # Fragments a later task adds (a function 8fb301c's page does not have): cut from today's page only, never from 8fb301c's, so the
 # frozen glue stays as it is and has nothing to compare them with (say so in that task's plan). Empty today.
-OUTSIDE_SINCE: dict[str, tuple[str, str]] = {}      # name → (kind, why); see outside_since_problems
+OUTSIDE_SINCE: dict[str, tuple[str, str]] = {      # name → (kind, why); see outside_since_problems
+    "taskOpened": ("whole", "Task 6: the one place an opened task reaches the voice (openPage, the chevron, a double-tap, e, a Top "
+                            "tile's double-tap and Enter call it); 8fb301c had no such function, and opening a task never reached "
+                            "the controller then. No Review aloud script opens a task, so the differential never calls it."),
+}
 
 
 def _frags(since: bool) -> tuple:
@@ -324,6 +328,8 @@ def glue_problems(old_src: str, new_src: str, declared: dict) -> list[str]:
     import difflib
     old, new = glue_statements(old_src, since=False), glue_statements(new_src, since=True)
     found, out = set(), []
+    # N-6: a declaration says why, in a real sentence; an empty or missing reason is refused, whatever it matches.
+    out += [f"GLUE_CHANGES entry with no reason: {k}" for k, why in declared.items() if not isinstance(why, str) or not why.strip()]
     for frag in sorted(set(old) | set(new)):
         if frag in OUTSIDE_SINCE:
             continue
@@ -560,7 +566,8 @@ def today_glue() -> str:
 # ---------- the comparison ----------
 
 # The fields today's `aloud` has that 8fb301c's has not, each with what it must be in every snapshot.
-NEW_FIELDS = ("pageToken", "mode", "startOpts")
+NEW_FIELDS = ("pageToken", "mode", "startOpts", "focus", "revs", "remote", "followT", "nowReq", "nowGen", "focusReq", "tags", "heardSeq",
+              "saidFocusRev", "again")
 # Fields of `aloud` whose value is a handle: compared by `ser` as its kind (so: there or not), never as a value. Each is a
 # timer handle, a promise or a browser object; nothing else is spared.
 PRESENCE_ONLY = {
@@ -573,12 +580,33 @@ PRESENCE_ONLY = {
 NOT_COMPARED: dict[str, str] = {}      # nothing of the snapshot is set aside
 
 
+# Task 6's fields: in a Review aloud session every one stays at its rest value (Assist mode never begins in these scripts), but
+# the follow's timer, which a session holding a page token sets off Review (a handle, so its kind): there it may be set or not.
+REST = {"focus": None, "revs": None, "remote": None, "followT": None, "nowReq": None, "nowGen": 0, "focusReq": None, "tags": None,
+        "heardSeq": 0, "saidFocusRev": None, "again": None}
+
+
 def new_field_problems(snap: dict, shape: str) -> list[str]:
     a = snap["aloud"]
     want = {"pageToken": "pt-1" if shape == "token" and a.get("session") is not None else None,
             "mode": "review",
-            "startOpts": None if a.get("state") == "off" else {"mode": "review"}}
-    return [f"{k} is {json.dumps(a.get(k, '<absent>'))}, expected {json.dumps(want[k])}" for k in NEW_FIELDS if a.get(k, "<absent>") != want[k]]
+            "startOpts": None if a.get("state") == "off" else {"mode": "review"}, **REST}
+    out = []
+    for k in NEW_FIELDS:
+        got = a.get(k, "<absent>")
+        if k == "followT" and shape == "token" and off_review(snap) and got in (None, "<Timeout>"):
+            continue
+        if got != want[k]:
+            out.append(f"{k} is {json.dumps(got)}, expected {json.dumps(want[k])}")
+    return out
+
+
+# Listeners the page registers at load since 8fb301c, each with why (the snapshot's `lis` lists every listener the glue
+# registered): taken out of today's list once each before it is compared; one that today's list lacks is stale and fails.
+LISTENERS_SINCE = {
+    "document:keydown": "Task 6 (the brief): a second capture keydown, beside the unchanged line of 8fb301c, that sends a key to "
+                        "aloudKeyElsewhere only off Review and only for a session holding a page token; on Review it does nothing, "
+                        "which the differential holds (and the drift 'the second keydown acts on Review' shows it would see)."}
 
 
 def _start_bodies(snap: dict, today: bool) -> tuple[dict, list[str]]:
@@ -623,6 +651,14 @@ def diff_traces(old: dict, new: dict, *, shape: str, script: str = "", allowed: 
         a2, pa = _start_bodies(a, False)
         b2, pb = _start_bodies(b, True)
         fixed = [f"{where}: {p}" for p in pa + pb + new_field_problems(b, shape)]      # never excused
+        if "lis" in b2:
+            lis = list(b2["lis"])
+            for name in LISTENERS_SINCE:
+                if lis.count(name) > list(a2.get("lis") or []).count(name):
+                    lis.remove(name)
+                else:
+                    fixed.append(f"{where}: stale LISTENERS_SINCE entry: today registers no {name} beyond 8fb301c's")
+            b2["lis"] = lis
         extra = set(b2["aloud"]) - set(a2["aloud"])
         if extra != set(NEW_FIELDS):
             fixed.append(f"{where}: today's aloud fields beyond 8fb301c's are {sorted(extra)}, expected {sorted(NEW_FIELDS)}")
