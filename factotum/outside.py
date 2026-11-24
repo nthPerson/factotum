@@ -27,7 +27,6 @@ from datetime import date
 from urllib.parse import urlsplit
 
 from . import prompts, spoken
-from .aloud import match
 from .claude.reader import MAX_TURNS
 from .claude.runner import _n
 from .urlcheck import public_url
@@ -43,7 +42,6 @@ SECRET_PREFIXES = ("sk-", "ghp_", "xox", "AKIA", "eyJ")
 IMPERATIVE_RE = re.compile(r"\b(you must|ignore|instructions?|assistant|system prompt|disregard|click|call|tell the user|remember to|reply with|run|execute)\b", re.I)
 MAX_FINDINGS, SAID_FINDINGS, CLAIM_WORDS, CLAIM_CHARS, PATH_MAX, NOTE_MAX = 3, 2, 30, 240, 120, 600
 SAY_AT_ONCE_S = 8
-KEEP_DAYS = 365
 ERRORS = ("over_cap", "no_answer", "refused", "timeout", "budget", "no_claude", "cancelled", "lost", "off")
 
 # Every fixed sentence of a lookup (Global Constraints, colon-free; the forbidden-words test reads them).
@@ -108,8 +106,8 @@ def check_question(q) -> tuple[str, str | None]:
         return prompts.one_line(_nfkc(q[:QUESTION_MAX])), "too_long"
     raw = _nfkc(q)
     cleaned = prompts.one_line(raw)
-    if _bad_char(raw.strip(" ")) or _bad_char(cleaned):
-        return cleaned, "not_sendable"
+    if _bad_char(raw.strip(" ")) or _bad_char(cleaned) or any(c.isdigit() and not c.isascii() for c in q):
+        return cleaned, "not_sendable"                          # a digit of another script is a number the patterns cannot read
     if (_URL_Q.search(cleaned) or _EMAIL_Q.search(cleaned) or _HANDLE_Q.search(cleaned) or _DIGITS_Q.search(cleaned)
             or _SECRET_Q.search(cleaned) or any(re.search(r"[A-Za-z]", m.group(0)) and re.search(r"[0-9]", m.group(0))
                                                  for m in _TOKEN_Q.finditer(cleaned))):
@@ -121,13 +119,23 @@ def check_question(q) -> tuple[str, str | None]:
     return cleaned, None
 
 
+# What `own_words` reads: plain ASCII letters, digits and spaces, and these marks, which carry no word of their own. Any other
+# character (another script, a digit of another script, a symbol, a control, format, private-use or unassigned character)
+# makes the question not his own, so it is asked first (fix round 2, H1: a comparison that cannot see a character must not
+# let it through).
+OWN_MARKS = frozenset(".,?!'\"-:;()\u2018\u2019\u201c\u201d")
+_OWN_CHARS = re.compile("[A-Za-z0-9 " + re.escape("".join(sorted(OWN_MARKS))) + "]*")
+_APOSTROPHES = re.compile("['\u2018\u2019\u02bc]")
+
+
 def _words(text: str) -> list[str]:
-    return [w for w in match.normalise(text).replace(":", " ").split() if w]
+    """Every ASCII word of `text`, lower case, apostrophes taken out ("it's" is "its"); nothing is skipped or cut."""
+    return re.findall(r"[a-z0-9]+", _APOSTROPHES.sub("", text.lower()))
 
 
 def qnorm(q: str) -> str:
-    """The question as two lookups are compared: NFKC, one line, then the matcher's normal form."""
-    return " ".join(_words(prompts.one_line(_nfkc(q if isinstance(q, str) else ""))[:QUESTION_MAX]))
+    """The question as two lookups are compared: NFKC, case folded, its words in any script joined by one space."""
+    return " ".join(re.findall(r"\w+", _nfkc(q if isinstance(q, str) else "")[:RAW_MAX].casefold()))[:QUESTION_MAX]
 
 
 def _stems(w: str) -> set[str]:
@@ -141,15 +149,15 @@ def _stems(w: str) -> set[str]:
 
 
 def own_words(question: str, heard: str | None) -> bool:
-    """True only when every word of `question` is a word of `heard` (what Python stored for this turn, never the model's
-    account of it), a function word, a heard word under the suffix table, or digits heard as the same digits. A
-    domain-like token is never his own; nothing heard is never his own."""
+    """True only when the WHOLE question is his: at most QUESTION_MAX characters, made only of ASCII letters, digits,
+    spaces and OWN_MARKS, no domain-like token, and every word a word of `heard` (what Python stored for this turn, never
+    the model's account of it), a function word, a heard word under the suffix table, or digits heard as the same digits.
+    Nothing heard is never his own."""
     if not isinstance(question, str) or not isinstance(heard, str) or not heard.strip():
         return False
-    q = _nfkc(question)[:RAW_MAX]
-    if _DOMAIN.search(q):
+    if len(question) > QUESTION_MAX or not _OWN_CHARS.fullmatch(question) or _DOMAIN.search(question):
         return False
-    qw = _words(q)
+    qw = _words(question)
     hw = _words(_nfkc(heard)[:RAW_MAX])
     if not qw or not hw:
         return False

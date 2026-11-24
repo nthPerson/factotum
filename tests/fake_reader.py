@@ -7,10 +7,10 @@ script beside the settings file the command names (`--settings <run_dir>/reader-
 the reader's environment is an allowlist, so nothing can be passed to it there.
 
 It first records what it was started with in `<run_dir>/fake-seen.json`: {"argv", "env", "cwd", "cwd_list", "stdin"}. Then:
-  {"init": {...fields over INIT} | false, "events": [event | {"sleep": s} | {"stderr": text} | {"hook": url}, ...],
+  {"init": {...fields over INIT} | false, "events": [event | {"sleep": s} | {"stderr": text} | {"hook": url} | {"big": n}, ...],
    "mode": "hang" | "exit", "grandchild": <pidfile>, "exit": code}
 `{"hook": url}` runs the settings file's hook command as the CLI would (the PreToolUse JSON on its stdin) and writes a
-tool_result for it: an error when the hook exited 2. With "mode": "hang" it writes the init, then sleeps for ever (after
+tool_result for it: an error when the hook exited 2. `{"big": n}` writes one line of n characters. With "mode": "hang" it writes the init, then sleeps for ever (after
 starting a sleeping grandchild whose pid goes to `grandchild`, so a group kill can be seen to take it)."""
 import json
 import os
@@ -98,6 +98,12 @@ def main() -> int:
         elif "stderr" in ev and len(ev) == 1:
             sys.stderr.write(str(ev["stderr"]) + "\n")
             sys.stderr.flush()
+        elif "big" in ev and len(ev) == 1:
+            chunk = "x" * 1_000_000
+            for _ in range(int(ev["big"]) // len(chunk)):
+                sys.stdout.write(chunk)
+            sys.stdout.write("\n")
+            sys.stdout.flush()
         elif "hook" in ev and len(ev) == 1:
             run_hook(settings, ev["hook"], n)
         else:

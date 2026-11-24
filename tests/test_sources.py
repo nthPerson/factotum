@@ -322,3 +322,26 @@ def test_egress_write_records_what_left_on_one_line_and_never_commits(conn):
 
 def test_source_error_reasons_are_the_five():
     assert {SourceError(w).why for w in ("unreachable", "http", "refused", "not_allowed", "bad_reply")} == {"unreachable", "http", "refused", "not_allowed", "bad_reply"}
+
+
+def test_a_result_that_echoes_the_token_never_hands_it_on(live):
+    """Fix round 2: a source that echoes the bearer token back must not hand it to the model: its value is scrubbed from the
+    text before the cap, the answer and anything recorded."""
+    cfg, path = live
+    t, _ = _transport(result=lambda a: f"you sent {TOKEN} and Bearer {TOKEN}.")
+    out = sources.call(lambda: connect(path), cfg, session_id=3, name="src_context_search", args={"query": "q"}, transport=t)
+    assert TOKEN not in json.dumps(out) and out["result"].startswith("you sent ") and TOKEN not in json.dumps(_rows(path))
+
+
+def test_a_tool_annotated_destructive_only_is_not_offered(scfg, conn, monkeypatch):
+    import fake_mcp_server as F
+    monkeypatch.setenv("CONTEXT_SOURCE_TOKEN", TOKEN)
+    tools = [dict(t) for t in F.TOOLS]
+    tools[0] = dict(tools[0], annotations={"destructiveHint": True})          # search: no readOnlyHint, destructive
+    monkeypatch.setattr(F, "TOOLS", tools)
+    assert sources._writes({"destructiveHint": True}) and not sources._writes({"destructiveHint": False}) and not sources._writes(None)
+    t, _ = _transport()
+    on = _allowed(scfg, {"context": {"enabled": True, "tools": ["search", "read_note"]}})
+    out = sources.check(conn, on, "context", transport=t)
+    assert {"name": "search", "status": "refused: writes"} in out["tools"]
+    assert "src_context_search" not in sources.assistant_names(on, conn)

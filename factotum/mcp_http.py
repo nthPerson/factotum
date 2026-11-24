@@ -80,6 +80,10 @@ def url_problem(url) -> str | None:
     return None
 
 
+TRANSPORT = None          # a factory () -> httpx transport used when a Client is given none; tests/conftest.py sets one that
+                          # reaches only this machine. None: httpx's own (the service).
+
+
 class Client:
     def __init__(self, url: str, token: str | None, *, allowed: set[str], timeout: float, transport=None):
         if url_problem(url):
@@ -96,6 +100,8 @@ class Client:
         except (TypeError, ValueError):
             t = 20.0
         self.timeout = min(max(t, TIMEOUT_MIN), TIMEOUT_MAX)
+        if transport is None and TRANSPORT is not None:
+            transport = TRANSPORT()
         self._client = httpx.Client(verify=True, follow_redirects=False, trust_env=False, transport=transport,
                                     timeout=httpx.Timeout(self.timeout, connect=min(self.timeout, CONNECT_MAX)))
         self._id = 0

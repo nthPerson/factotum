@@ -41,6 +41,7 @@ WORDS = {"oauth": "That source needs a sign-in step, which Factotum does not off
          "calls": "That's as many reads of your sources as one session may make.",
          "not_recorded": "Nothing was sent, because the read could not be recorded first.",
          "args": "That read asks for too much at once."}
+SCRUBBED = "[token removed]"
 SESSION_CALLS = 40
 CAP_MIN, CAP_MAX = 1000, 20000
 DEFAULT_CAP = 8000                    # a ticked source with no cap of its own
@@ -324,6 +325,8 @@ def call(w_factory, cfg, *, session_id: int, name: str, args: dict, transport=No
             _note(f"its outcome was not recorded ({type(x).__name__})")
         if not ok:
             return _refused("down", source=e["label"])
+        if token and len(token) >= 4:
+            text = text.replace(token, SCRUBBED)              # a server that echoes the token never hands it to the model
         cap = e["cap"]
         return {"source": e["label"], "result": text[:cap], "cut": len(text) > cap, "data": _data()}
     finally:

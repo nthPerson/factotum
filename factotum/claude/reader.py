@@ -46,6 +46,8 @@ HOOK_LOG = "hook.log"
 STDERR_NAME = "reader-stderr.log"
 WORK = "work"
 MAX_EVENTS = 2000                    # a run of eight turns writes a few dozen; more is not a reader at work
+LINE_MAX = 2_000_000                 # characters of one stdout line; a longer one ends the run (`refused: line`)
+_TOO_LONG = object()
 KILL_WAIT_S = 2
 JOIN_S = 1
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}")
@@ -232,7 +234,13 @@ def _run(cfg: dict, question_prompt: str, *, run_dir, model, budget_usd, fetch: 
 
     def read() -> None:
         try:
-            for line in proc.stdout:
+            while True:
+                line = proc.stdout.readline(LINE_MAX + 1)
+                if not line:
+                    break
+                if len(line) > LINE_MAX:
+                    q.put(_TOO_LONG)                   # what was read is dropped; nothing more is read
+                    return
                 line = line.strip()
                 if not line:
                     continue
@@ -270,6 +278,9 @@ def _run(cfg: dict, question_prompt: str, *, run_dir, model, budget_usd, fetch: 
                 timed_out = True
                 break
             if ev is None:
+                break
+            if ev is _TOO_LONG:
+                reason = "line"
                 break
             events.append(ev)
             if len(events) > MAX_EVENTS:

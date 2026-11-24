@@ -381,3 +381,11 @@ def test_the_record_of_fetched_hosts_is_the_union_of_the_hook_and_the_stream(tmp
     assert isinstance(res, R.ReaderResult) and res.fetched_hosts == frozenset()
     assert R.stream_hosts([FR.tool_use("WebFetch", {"url": "https://WWW.Example.org./a"}, "t"), FR.tool_use("WebSearch", {"query": "q"}, "s"),
                            FR.tool_use("WebFetch", {"url": "http://a@b.org/"}, "u"), FR.tool_use("WebFetch", {}, "v")]) == {"www.example.org"}
+
+
+def test_a_line_over_the_cap_ends_the_run_at_the_cap(tmp_path):
+    """Fix round 2: the reader's stdout is read a line at a time with a size cap; a 50 MB line costs at most the cap."""
+    t0 = time.monotonic()
+    res, events, _ = go(tmp_path, {"events": [{"big": 50_000_000}] + happy_events()})
+    assert res.error == "refused: line" and res.data is None and time.monotonic() - t0 < 15
+    assert R.LINE_MAX <= 4_000_000

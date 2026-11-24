@@ -223,3 +223,38 @@ def test_the_fake_server_round_trip_with_an_event_stream_and_the_bearer():
         with pytest.raises(SourceError) as e:
             Client(fake.url, None, allowed={"search"}, timeout=5).call("search", {})
         assert e.value.why == "bad_reply"
+
+
+def test_an_answer_that_drips_is_cut_at_the_deadline():
+    """Fix round 2: the whole answer is bounded by the client's deadline, not only each read: one byte every 0.3 s."""
+    import time
+
+    def drip():
+        for _ in range(30):                                            # 9 s in all: well past the 1 s deadline
+            time.sleep(0.3)
+            yield b"x"
+
+    def handle(req):
+        msg = json.loads(req.content)
+        if "id" not in msg:
+            return httpx.Response(202)
+        if msg["method"] == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], "result": {}}, headers={"Mcp-Session-Id": "s"})
+        return httpx.Response(200, stream=_Gen(drip()))
+    c = Client("https://ctx.example.org/mcp", TOKEN, allowed={"search"}, timeout=1, transport=httpx.MockTransport(handle))
+    t0 = time.monotonic()
+    with pytest.raises(SourceError) as e:
+        c.call("search", {})
+    assert e.value.why == "unreachable" and time.monotonic() - t0 < 3
+
+
+def test_the_suite_opens_no_real_connection_through_the_default_transport():
+    """Fix round 2: tests/conftest.py's guard: a Client given no transport may reach this machine (the fake servers) and
+    nothing else; a request to any other host is refused before a socket is opened."""
+    assert mcp_http.TRANSPORT is not None
+    c = Client("https://ctx.example.org/mcp", TOKEN, allowed={"search"}, timeout=5)
+    with pytest.raises(SourceError) as e:
+        c.call("search", {})
+    assert e.value.why == "unreachable"
+    import conftest
+    assert conftest.REFUSED_HOSTS and conftest.REFUSED_HOSTS[-1] == "ctx.example.org"

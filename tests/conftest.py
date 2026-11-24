@@ -79,6 +79,37 @@ def _no_real_resolve(monkeypatch):
     monkeypatch.setattr(urlcheck, "RESOLVE", refuse)
 
 
+REFUSED_HOSTS: list = []    # hosts the source guard refused during the running test (cleared at each test's start)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_source(monkeypatch):
+    """Stage 4's source client (`factotum/mcp_http.py`) given no transport would open a real connection: every Client made
+    without one gets a transport that reaches this machine only (the fake MCP servers on 127.0.0.1) and refuses any other
+    host before a socket is opened, as a machine with no network would (the call answers `unreachable`)."""
+    import httpx
+    from factotum import mcp_http
+    REFUSED_HOSTS.clear()
+
+    class LoopbackOnly(httpx.BaseTransport):
+        def __init__(self):
+            self._real = None
+
+        def handle_request(self, request):
+            host = request.url.host
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                REFUSED_HOSTS.append(host)
+                raise httpx.ConnectError("the suite never opens a real connection", request=request)
+            if self._real is None:
+                self._real = httpx.HTTPTransport(verify=True)
+            return self._real.handle_request(request)
+
+        def close(self):
+            if self._real is not None:
+                self._real.close()
+    monkeypatch.setattr(mcp_http, "TRANSPORT", LoopbackOnly)
+
+
 KEEPERS: list = []      # the Keepers begun during the running test (per-test state: cleared at each test's start and end)
 
 
