@@ -91,15 +91,45 @@ MODEL_IN_STAGE_2 = {29: "resolve_spoken does not read '<weekday> week'; teaching
 # 60: "uh huh" and "thanks" are noise; "mm" is answered as not understood today (it is in no existing table); a deliberate later change.
 
 # The path each fast utterance takes: (kind, what) of its Ask.
+A = M.Ask
+# The whole Ask each fast utterance takes, written from the catalogue's wording and the design (§5.5 rows, §5.8 shapes, the
+# views' names): kind, what, every slot (nth, day, at, window, minutes, project, view, shape), the matched words, and a
+# note's text as said. TODAY is a Monday, NOW 08:00, so "tomorrow at nine" is 2026-11-24T09:00.
 EXPECT = {
-    2: ("view", "view"), 6: ("view", "view"), 7: ("view", "view"), 8: ("view", "view"), 10: ("ref", "next"),
-    12: ("ref", "again"), 13: ("ref", "nth"), 17: ("ref", "which"), 18: ("ref", "number"), 20: ("view", "view"),
-    23: ("view", "view"), 24: ("view", "view"), 26: ("change", "done"), 27: ("change", "done"), 28: ("change", "move"),
-    30: ("change", "firm"), 32: ("change", "note"), 33: ("change", "keep"), 34: ("change", "drop"), 35: ("change", "pin"),
-    37: ("change", "remind"), 39: ("view", "view"), "40 later friday": ("change", "later"), 44: ("change", "project"),
-    45: ("session", "staged"), 46: ("session", "undo"), 47: ("session", "apply"), "48 pause": ("session", "pause"),
-    "48 hang on": ("session", "pause"), 49: ("session", "stop"), 50: ("session", "help"),
-    9: ("ref", "what_about"), 11: ("ref", "next"), 16: ("answer", "other"),
+    2: A("view", "view", view="overdue", shape="pick", words="read me the top overdue item"),
+    6: A("view", "view", view="due", shape="list", window="today", words="whats due today"),
+    7: A("view", "view", view="overdue", shape="list", words="anything overdue"),
+    8: A("view", "view", view="due", shape="list", window="tomorrow", words="whats on for tomorrow"),
+    10: A("ref", "next", words="and after that"),
+    12: A("ref", "again", words="read them again"),
+    13: A("ref", "nth", nth=2, words="tell me the second one"),
+    17: A("ref", "which", words="which one was that"),
+    18: A("ref", "number", words="whats its number"),
+    20: A("view", "view", view="owed", shape="list", words="whos waiting on me"),
+    23: A("view", "view", view="top", shape="list", words="whats pinned"),
+    24: A("view", "view", view="all_open", shape="list", words="how many open tasks do i have"),
+    26: A("change", "done", words="mark it done"),
+    27: A("change", "done", words="done"),
+    28: A("change", "move", day="friday", words="move it to friday"),
+    30: A("change", "firm", words="make it firm"),
+    32: A("change", "note", rest="the venue changed", said="the venue changed.", words="note that the venue changed"),
+    33: A("change", "keep", words="keep it"),
+    34: A("change", "drop", nth=2, words="drop the second one"),
+    35: A("change", "pin", words="pin that to the top"),
+    37: A("change", "remind", at="2026-11-24T09:00", words="remind me tomorrow at nine"),
+    39: A("view", "view", view="project", shape="list", project="DiCE Lab", words="go through the dice lab ones"),
+    "40 later friday": A("change", "later", day="friday", words="later friday"),
+    44: A("change", "project", project="DiCE Lab", words="put that under the dice lab"),
+    45: A("session", "staged", words="what have i staged"),
+    46: A("session", "undo", words="undo that"),
+    47: A("session", "apply", words="apply"),
+    "48 pause": A("session", "pause", words="pause"),
+    "48 hang on": A("session", "pause", words="hang on"),
+    49: A("session", "stop", words="thats all"),
+    50: A("session", "help", words="what can i say"),
+    9: A("ref", "what_about", window="next week", words="what about next week"),
+    11: A("ref", "next", words="whats next"),
+    16: A("answer", "other", words="no the other one"),
 }
 
 
@@ -149,6 +179,7 @@ def mi(text, st):
 
 def test_the_catalogue_is_the_62():
     assert [n for n, *_ in CATALOGUE] == list(range(1, 63))
+    assert {_num(k) for k in EXPECT} == (set(FAST) | set(IN_STATE) | {40}) - set(MODEL_IN_STAGE_2)
     assert set(FAST) | set(IN_STATE) <= set(range(1, 63)) and not set(FAST) & set(IN_STATE)
     assert {_num(k) for k in LATER_STAGE} & (set(FAST) | set(IN_STATE)) == set()
     assert set(CASES) >= {"40 skip", "40 keep", "40 later friday", "48 pause", "48 hang on", "60 uh huh", "60 mm", "60 thanks"}
@@ -166,13 +197,13 @@ def test_the_62_utterances_take_the_path_of_their_stage(cid, projects):
     if n in IN_STATE:
         on, off = named_state(n, projects)
         got = mi(said, on)
-        assert got is not None and (got.kind, got.what) == EXPECT[n], (cid, got)
+        assert got == EXPECT[n], (cid, got)
         assert mi(said, off) is None, cid
         return
     got = mi(said, base(projects))
     if n in FAST or cid == "40 later friday":
         assert got is not None and isinstance(got, M.Ask), (cid, said)
-        assert (got.kind, got.what) == EXPECT[cid if cid in EXPECT else n], (cid, got)
+        assert got == EXPECT[cid if cid in EXPECT else n], (cid, got)
         return
     assert got is None, (cid, said, got)                     # LATER_STAGE and every other number: not the fast path
     if n == 60:                                              # never a sentence for the model ("mm": not understood today)

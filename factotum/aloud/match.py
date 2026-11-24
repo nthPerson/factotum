@@ -404,8 +404,11 @@ class Ask:
     (`confirm.needs_ask` decides that). `kind`: answer | session | mode | ref | change | view. `nth` is 1 to 10, or -1 for
     "the last"; `day` and `window` are the words as said (normalised), read again by the caller with the date readers;
     `at` a reminder's "YYYY-MM-DDTHH:MM"; `project` the configured name; `view` a name of `views.NAMES` and `shape` "list" or
-    "pick"; `rest` a note's words; `words` the utterance as matched (normalised, its leads off); `loose` when one EAR_LEAD word
-    had to be taken off the front for the match."""
+    "pick"; `rest` a note's words (normalised: what the row matched); `words` the utterance as matched (normalised, its leads
+    off); `loose` when one EAR_LEAD word had to be taken off the front for the match; `said` (a note only, else None) the
+    text after the note's lead exactly as given to `match_in` (capitals, apostrophes, digits, punctuation, the trailing
+    words `normalise` drops, a final full stop: all kept; only outer whitespace trimmed), the words written into the task
+    (Ruling 14); None when the lead's end cannot be found in the text as given."""
     kind: str
     what: str
     nth: int | None = None
@@ -419,6 +422,7 @@ class Ask:
     rest: str | None = None
     words: str = ""
     loose: bool = False
+    said: str | None = None
 
 
 ASSIST_LEAD = ("actually",)          # taken off the front by match_in only ("actually, keep it"); LEAD above is unchanged
@@ -469,6 +473,8 @@ CHANGES = {
 }
 _LOOSE_CHANGES = ("done", "drop", "keep", "firm", "not_firm", "pin", "unpin")    # with no slot: as today's options, loose
 _REST_CAP = 300
+# A note whose rest is only these words is no dictation ("note that", said before a pause; "note that um"): not a note.
+_NOTE_EMPTY = frozenset({w for w in LEAD if " " not in w} | EAR_LEAD | {"that", "this", "it", "er", "erm", "um", "uh", "hmm"})
 
 # Views: pattern → (view name, shape). The fixed rows are tried before the rows with a slot, and the project rows last, so a
 # project named like fixed words is shadowed by them (never the other way round). The view's own shape unless design §5.8
@@ -555,6 +561,8 @@ def _slot(name: str, s: str, st, today: date, now: datetime) -> dict | None:
             p = projects.get(s[4:])
         return {"project": p} if isinstance(p, str) else None
     if name == "rest":
+        if all(w in _NOTE_EMPTY for w in s.split(" ")):
+            return None                                   # "note that" with a pause after it, "note that um": no dictation
         return {"rest": s[:_REST_CAP]}
     raise ValueError(f"unknown slot {name!r}")
 
@@ -724,6 +732,47 @@ def _assist_lead_off(t: str) -> str | None:
     return out
 
 
+_DASH_SPLIT = re.compile(r"[^\s\u2010-\u2015-]+")
+_WS = re.compile(r"\s")
+
+
+def _spaced(text):
+    """Every whitespace character as a space, so a tab or a line break between two typed words parts them on the stage-2
+    path (`normalise` deletes them, which joins the words). Only `match_in`'s stage-2 path reads this; `match` gets the text
+    as given."""
+    return _WS.sub(" ", text) if isinstance(text, str) else text
+
+
+def _token_word(tok: str) -> str:
+    """One raw token as `normalise` writes it (its character-level steps; a token holds no space or dash, so it gives one
+    word or none)."""
+    t = tok.lower().replace("a.m.", "am").replace("p.m.", "pm")
+    t = re.sub("[‘’‛ʼ]", "'", t)
+    t = re.sub(r"\b([1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)\b", lambda m: dates.ordinal_words(int(m.group(1))), t)
+    return _clean(t)
+
+
+def _said_after(text: str, t: str, rest: str) -> str | None:
+    """The raw text from the first word of `rest`: `t` (the normalised utterance as matched, its leads off) ends in `rest`;
+    the raw text is walked token by token (whitespace and dashes split it, as `normalise` does), each token normalised on
+    its own, so the lead's end is found among the raw words, never by an offset into the normalised string. None when the
+    words cannot be lined up."""
+    if not isinstance(text, str):
+        return None
+    toks = [(m.start(), _token_word(m.group())) for m in _DASH_SPLIT.finditer(_spaced(text)[:MAX_CHARS])]
+    toks = [(i, w) for i, w in toks if w]
+    words = [w for _, w in toks]
+    tw, rw = t.split(" "), rest.split(" ")
+    k = len(tw) - len(rw)
+    if k < 0 or tw[k:] != rw:
+        return None
+    for i in range(len(words) - len(tw) + 1):
+        if words[i:i + len(tw)] == tw:
+            out = text[toks[i + k][0]:].strip()
+            return out or None
+    return None
+
+
 def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None:
     """One whole utterance in a session's state (`state.MatchState`): a `Match` (Review's table), an `Ask` (a stage-2 row) or
     None. Pure.
@@ -733,7 +782,9 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     decide, apply or heard, or when the caller marks Claude's own question with `review["asked"]`; a "day" question is
     answered by turns before the match, as today). With `assist_ok` False that is all: match_in IS match, on every input
     (Planner's call 2). With `assist_ok` True and nothing taken: the same table again with "actually" taken off the front,
-    then the stage-2 session asks, mode asks and views (Planner's call 13: today's table first).
+    then the stage-2 session asks, mode asks and views (Planner's call 13: today's table first). References and changes are
+    never tried in Review mode (Ruling 13, "Review mode exactly as today"): in Review the item in front is the focus and its
+    changes are Review's own answers, so "pin that" or "the second one" at a Review item stays what it is today.
 
     Assist mode (`mode` "assist" and `assist_ok`): "actually" off the front (Planner's call 11), then the open question (a
     yes / no question takes a yes or a no word, soft ones too: the plain-yes rule for a spoken yes is the caller's, as today;
@@ -754,7 +805,7 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
         r = match(text, options=rv.get("options"), state=rv.get("state") or "none", question=question, today=today, now=now)
         if r is not None or not st.assist_ok:
             return r
-        t = normalise(text)
+        t = normalise(_spaced(text))
         if not t:
             return None
         bare = _assist_lead_off(t)
@@ -764,7 +815,7 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
                 return r
             t = bare
         return _assist(t, st, today, now, review=True)
-    t = normalise(text)
+    t = normalise(_spaced(text))
     if not t:
         return None
     bare = _assist_lead_off(t)
@@ -772,4 +823,7 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
         t = bare
     if not t:
         return None
-    return _assist(t, st, today, now, review=False)
+    r = _assist(t, st, today, now, review=False)
+    if isinstance(r, Ask) and r.kind == "change" and r.what == "note" and r.rest:
+        r = dataclasses.replace(r, said=_said_after(text, r.words, r.rest))
+    return r

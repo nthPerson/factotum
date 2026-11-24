@@ -237,6 +237,74 @@ def test_a_project_is_only_a_configured_name_or_alias():
     assert mi("pin buy the milk", st) is None and mi("buy the milk tasks", st) is None
 
 
+def test_a_note_needs_dictation(projects):
+    """A note is a fixed lead and the whole rest as his dictation; a lead with nothing after it (a pause after "note
+    that"), or only filler words, is no note."""
+    st = assist(projects)
+    for w in ("note that", "note", "note that that", "Note that, um.", "note that uh", "note it", "note this", "note that so"):
+        assert mi(w, st) is None, w
+    r = mi("note that's the wrong room", st)
+    assert (r.what, r.rest, r.said) == ("note", "thats the wrong room", "that's the wrong room")
+
+
+@pytest.mark.parametrize("said,want", [
+    ("note that Dr. O'Neil said 3:30, not 4", "Dr. O'Neil said 3:30, not 4"),
+    ("Note, that Dr. O'Neil said 3:30, not 4", "Dr. O'Neil said 3:30, not 4"),
+    ("note that we meet then", "we meet then"),
+    ("note that we meet then please", "we meet then please"),
+    ("Note that the room moved, thanks.", "the room moved, thanks."),
+    ("Actually, note that the room moved.", "the room moved."),
+    ("Um, note that Room 4B is booked", "Room 4B is booked"),
+    ("Uh, actually, note the venue changed", "the venue changed"),
+    ("  note  that\tDr. O'Neil said 3:30  ", "Dr. O'Neil said 3:30"),
+    ("note that\nthe 1st floor is shut", "the 1st floor is shut"),
+    ("Note that José’s café moved to 9 a.m.", "José’s café moved to 9 a.m."),
+    ("note\u2014that the room moved", "the room moved"),
+    ("note the long-term plan changed", "the long-term plan changed"),
+])
+def test_a_note_keeps_the_words_as_said(projects, said, want):
+    """Ruling 14: what is written into the task is the text after the note's lead as given (capitals, apostrophes, digits,
+    punctuation, the trailing words `normalise` drops, a final full stop); the matching still reads the normalised words."""
+    r = mi(said, assist(projects))
+    assert r.what == "note" and r.said == want, (said, r)
+    assert r.rest == M.normalise(want) or r.rest == M.normalise(want + " x")[:-2], r
+
+
+def test_a_long_note_is_kept_whole(projects):
+    body = ("The quarterly report needs the new figures. " * 8)[:300]
+    r = mi("note that " + body, assist(projects))
+    assert r.said == body.strip() and len(r.said) == 300 and len(r.rest) <= 300
+    for st in (assist(projects), review(task_opts(), assist_ok=True, projects=projects)):
+        for w in ("done", "what's overdue", "where were we", "pin that", "the second one", "later friday"):
+            got = mi(w, st)
+            assert not isinstance(got, M.Ask) or got.said is None, w
+
+
+def test_for_a_project_is_a_view_of_its_own(projects):
+    """Design §5.8: "for <project>" is a pick of the project view (the short form of ask 3, "for the DiCE Lab"), not a
+    narrowing of the list just heard: it is taken with or without a working list, in Assist mode and in Review mode with
+    assist_ok alike; a Review-only session leaves it to the model, as today."""
+    want = M.Ask("view", "view", view="project", shape="pick", project="DiCE Lab", words="for the dice lab")
+    for st in (assist(projects), assist(projects, lst=None), assist(projects, focus=None, lst=None),
+               review(task_opts(), assist_ok=True, projects=projects), review(None, "none", assist_ok=True, projects=projects)):
+        assert mi("for the DiCE Lab", st) == want
+    assert mi("for the DiCE Lab", review(task_opts(), projects=projects)) is None
+
+
+def test_small_edges(projects):
+    st = assist(projects)
+    assert mi("no", assist(projects, question="choice")) == M.Ask("answer", "no", words="no")
+    assert mi("leave it", assist(projects, question="day")) == M.Ask("answer", "no", words="leave it")
+    assert mi("number 0", st) is None and mi("the zeroth one", st) is None and mi("number zero", st) is None
+    # a mode ask is a whole command, so the courtesy rule takes a courtesy word off it, as it does for today's commands
+    assert mi("ok back to review", st) == M.Ask("mode", "review", words="ok back to review")
+    assert mi("thanks, back to review", st).kind == "mode"
+    at_now = datetime(2026, 11, 18, 10, 0)
+    assert M.match_in("remind me today at 10 am", st, today=TODAY, now=at_now) is None          # exactly now: not ahead
+    assert M.match_in("remind me today at 10:01 am", st, today=TODAY, now=at_now).at == "2026-11-18T10:01"
+    assert mi("I've got 010 minutes", st) is None and mi("I've got 10 minutes", st).minutes == 10
+
+
 def test_actually_is_taken_off_for_the_assistant_only(projects):
     assert M.LEAD == ("okay so", "ok so", "can you", "could you", "would you", "um", "uh", "er", "erm", "hmm", "oh", "so", "hey",
                       "please", "just")
@@ -493,6 +561,38 @@ def test_the_list_is_the_working_one_never_a_pending_one(tmp_path, cfg):
     assert st.list is None and mi("the second one", st) is None
 
 
+def test_state_of_reports_whether_the_focus_was_heard(tmp_path, cfg):
+    """Through the real focus: a task focused by name is not heard until its line is; a new list pending is the focus
+    (its first item, not heard) while the list is still the working one; once its first page is heard it is the list."""
+    path = tmp_path / "h.db"
+    init_db(connect(path))
+    sid = _assist_session(path, cfg, 5)
+    c = connect(path)
+    ro = _ro(path)
+    got = _inw(c, F.open_one, cfg, D, sid, 4, how="named", by="aloud")
+    st = ST.state_of(ro, cfg, D, sid)
+    assert st.focus == {"kind": "task", "open": True, "heard": False} and st.list["n"] == 5
+    assert CF.needs_ask("pin", F.current(ro, cfg, D, sid)["how"], st.focus["heard"], False) == "unheard"
+    assert _inw(c, F.heard, sid, got["token"]) is True
+    assert ST.state_of(ro, cfg, D, sid).focus == {"kind": "task", "open": True, "heard": True}
+    for i in range(6, 9):
+        mk(c, i, name=f"Task number {i}")
+    new = _inw(c, F.begin_list, cfg, D, sid, {"view": "overdue", "keys": ["t:6", "t:7", "t:8"], "tray_rev": tray.rev(c)}, by="aloud")
+    st = ST.state_of(ro, cfg, D, sid)
+    assert F.current(ro, cfg, D, sid)["key"] == "t:6"
+    assert st.focus == {"kind": "task", "open": True, "heard": False}
+    assert st.list == {"n": 5, "read": 3, "page_left": True, "view": "due", "takes_window": True}      # still the working one
+    assert _inw(c, F.heard, sid, new["token"], keys=["t:6", "t:7", "t:8"]) is True
+    st = ST.state_of(ro, cfg, D, sid)
+    assert st.focus["heard"] is True
+    assert st.list == {"n": 3, "read": 3, "page_left": False, "view": "overdue", "takes_window": False}
+    _inw(c, S._end, sid, "stopped")
+    st = ST.state_of(ro, cfg, D, sid)
+    assert (st.mode, st.assist_ok, st.focus, st.list) == ("review", False, None, None)
+    for w in ("done", "the second one", "what's overdue", "where were we", "for the DiCE Lab"):
+        assert not isinstance(mi(w, st), M.Ask), w
+
+
 def test_state_of_never_raises(tmp_path, cfg):
     path = tmp_path / "e.db"
     init_db(connect(path))
@@ -555,11 +655,13 @@ def test_every_row_is_normalised_and_matches_itself(projects):
             assert M.normalise(t) == t, p
             got = mi(t, assist(projects, lst=lst))
             assert got is not None and (got.kind, got.what) == (kind, what), (p, got)
+            assert (got.said is not None) == (what == "note"), (p, got)
     for p, (view, shape) in M.VIEW_ASKS.items():
         t = _fill(p)
         assert M.normalise(t) == t, p
         got = mi(t, assist(projects))
         assert got is not None and (got.kind, got.view, got.shape) == ("view", view, shape), (p, got)
+        assert got.said is None, p
     for w, c in M.CHOICE_ANSWERS.items():
         assert M.normalise(w) == w and mi(w, assist(projects, question="choice")).kind == "answer", w
 
