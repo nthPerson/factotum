@@ -607,8 +607,9 @@ def new_field_problems(snap: dict, shape: str) -> list[str]:
 # registered): taken out of today's list once each before it is compared; one that today's list lacks is stale and fails.
 LISTENERS_SINCE = {
     "document:keydown": "Task 6 (the brief): a second capture keydown, beside the unchanged line of 8fb301c, that sends a key to "
-                        "aloudKeyElsewhere only off Review and only for a session holding a page token; on Review it does nothing, "
-                        "which the differential holds (and the drift 'the second keydown acts on Review' shows it would see)."}
+                        "aloudKeyElsewhere only off Review and only for a session in Assist mode (Ruling 11); on Review, and for a "
+                        "session in Review mode anywhere, it does nothing, which the differential holds (and the drift 'the second "
+                        "keydown acts for a Review-mode token session' shows it would see)."}
 
 
 def _start_bodies(snap: dict, today: bool) -> tuple[dict, list[str]]:
