@@ -75,7 +75,7 @@
   // The assistant, stage 2B: `pageToken` the token the start answered when the assistant is on (a string, else null; kept here
   // and nowhere else, never shown), `mode` the session's ('review' or 'assist'), `startOpts` what the start was asked for
   // ({mode, tab?, task_id?}: Resume opens a session the server ended with the same). All let go by aloudEnd.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null, focus: null, revs: null, remote: null, followT: null, nowReq: null, nowGen: 0, focusReq: null, tags: null, heardSeq: 0, saidFocusRev: null, again: null, walk: null, strip: null, walkReq: null, stripReq: null, walkRev: null, stripRev: null, listAt: 0, playing: null, cards: null, cardsReq: null, cardsRev: null, cardSaid: null, cardBusy: null };
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null, focus: null, revs: null, remote: null, followT: null, nowReq: null, nowGen: 0, focusReq: null, tags: null, heardSeq: 0, saidFocusRev: null, again: null, walk: null, strip: null, walkReq: null, stripReq: null, walkRev: null, stripRev: null, listAt: 0, playing: null, cards: null, cardsReq: null, cardsRev: null, cardSaid: null, cardBusy: null, lookups: null, lookupReq: null, gapT: null, findingSaying: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -125,6 +125,10 @@
   // Waiting block, Today's "From the assistant", a card's page at /c/<id>), as the page draws them.
   const ALOUD_STEP = { going: 'Going through {title}: {n} of {total}', next: 'Next', back: 'Back', keepGoing: 'Keep going', end: 'End of the list', pause: 'Looked at {n} in {title}' };
   const ALOUD_CARD = { title: 'Waiting', today: 'From the assistant · {n}', create: 'Create', edit: 'Edit', discard: 'Discard', undo: 'Undo', justRead: 'just read', made: 'Created Task-{id}', discarded: 'Discarded', back: 'Back', stale: 'That card changed: look again.', gone: 'This card is not waiting any more.', loading: 'Loading the card…', name: 'Name', due: 'Due', project: 'Project', noProject: 'No project', page: 'A card from the assistant', backWait: 'Back to waiting' };
+  // Stage 4 (Task 5): every word the page adds for web lookups and findings (the stack's Waiting block, Today, a card's page,
+  // the opened task), Settings → Sources, Log → What left and Usage's line; and whose word let a row of What left go.
+  const LOOKUP_WORD = { looking: 'Looking up', asking: 'Look this up?', edit: 'Edit question', send: 'Look up', cancel: 'Stop', failed: 'Did not finish', note: 'Add as note', noteFocus: 'Add to the focus', keep: 'Keep', discard: 'Discard', reading: 'Reading {label}…', whatLeft: 'What left', noSources: 'No sources are declared in the config file.', justRead: 'just read', kept: 'Kept', unsure: 'not sure', disagree: 'other sites disagree', nothing: 'The lookup found nothing it could say.', usage: 'Web lookups: {s} searches, {f} pages read.', fee: "A search's fee may not be in this figure.", lookup: 'Web lookup', source: 'Read from your source', empty: 'Nothing left this machine in the last {n} days.', loading: 'Loading what left…', sent: 'sent', notSent: 'not sent', unknown: 'not known yet', moved: 'That lookup changed: look again.' };
+  const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -149,12 +153,13 @@
                   step: {},      // an Add a step line's text by task id (stage 6)
                   searchQ: '', askSearch: '',      // the Search tab's box and its question to Claude (2026-11-18)
                   sg: {}, askSg: '', askSgFor: null,      // a Review suggestion card's draft by evidence id, and the question on that card (2026-11-18)
-                  aloudType: '' };      // Review aloud's typed answer (#aloud-type, outside #panel: the bar never redraws it; task 10)
+                  aloudType: '',      // Review aloud's typed answer (#aloud-type, outside #panel: the bar never redraws it; task 10)
+                  lookupEd: {} };      // stage 4: a lookup's question as edited, by lookup id (the stack's box, outside #panel)
   let asking = null;        // {id, name} of the task whose outcome the toast asks (ripples (stage 5): the outcome question)
   try { draft.cmd = sessionStorage.getItem('factotum.cmd') || ''; sessionStorage.removeItem('factotum.cmd'); } catch (_) {}   // kept by reloadKeepingDraft
   const TOUCH = () => window.matchMedia('(hover: none)').matches;
   let logView = 'all', logQuiet = false, logLimit = 60, logOpen = new Set(), usageDays = 7;
-  try { const v = localStorage.getItem('factotum.logview'); if (['timeline', 'changes', 'runs', 'all', 'usage'].includes(v)) logView = v; logQuiet = localStorage.getItem('factotum.logquiet') === '1';
+  try { const v = localStorage.getItem('factotum.logview'); if (['timeline', 'changes', 'runs', 'all', 'usage', 'left'].includes(v)) logView = v; logQuiet = localStorage.getItem('factotum.logquiet') === '1';
     if (localStorage.getItem('factotum.usagedays') === '30') usageDays = 30; } catch (_) {}
   let linkView = 'all';     // Today's and Timeline's All / Linked / Ready now (links (stage 4b): filters and the Linked view)
   try { const v = localStorage.getItem('factotum.linkview'); if (['all', 'linked', 'ready'].includes(v)) linkView = v; } catch (_) {}
@@ -1848,6 +1853,7 @@
   function swapDetail(id) {
     document.querySelectorAll(`#panel [data-dlinks="${id}"]`).forEach(el => { el.innerHTML = detailAsyncHtml(id); wireDetail(el); });
     document.querySelectorAll(`#panel [data-dhist="${id}"]`).forEach(el => { el.innerHTML = historyHtml(id); wireDetail(el); });
+    document.querySelectorAll(`#panel [data-dfind="${id}"]`).forEach(el => { el.innerHTML = taskFindingsHtml(id); wireCards(el); });      // stage 4: the task's findings
     const t = byId(id);
     if (t) document.querySelectorAll(`#panel [data-lbs="${id}"]`).forEach(el => { el.innerHTML = linkChipsHtml(view(t)); wireBadges(el); });
   }
@@ -2098,7 +2104,7 @@
   // fill when the task's own payload arrives (detailCache). An open task's left column starts with its editor (stage 6).
   function detailsHtml(x) {
     const edit = isOpenRow(x.id) && !editorsDrawn.has(x.id);      // the one copy of a row listed twice that edits (and links by hand)
-    return `<div class="dgrid"><div class="dcol">${edit ? editorHtml(x) : whereHtml(x)}<div data-dlinks="${x.id}">${detailAsyncHtml(x.id)}</div>${edit ? linkByHandHtml(x) : ''}${factsHtml(x)}</div>
+    return `<div class="dgrid"><div class="dcol">${edit ? editorHtml(x) : whereHtml(x)}<div data-dlinks="${x.id}">${detailAsyncHtml(x.id)}</div><div data-dfind="${x.id}">${taskFindingsHtml(x.id)}</div>${edit ? linkByHandHtml(x) : ''}${factsHtml(x)}</div>
         <div class="dcol" data-dhist="${x.id}">${historyHtml(x.id)}</div></div>${x.status !== 'open' ? '' : actionsHtml(x, edit)}${taskPlaceHtml(x.id)}`;
   }
   function factsHtml(x) {
@@ -2159,7 +2165,7 @@
     const pagebar = closed || !phone ? '' : `<div class="pagebar">${later}<button data-page="done">Done</button><button data-page="later" aria-expanded="${ui.pageLater}">Later</button><button data-page="more" aria-expanded="${ui.pageMore}">More</button></div>`;
     return `<div class="taskpage${pagebar ? ' barred' : ''}" data-id="${id}">${bar}<h2>${esc(x.name)}</h2><div class="meta">${chipsHtml(x)}</div>
       ${closed ? `<div class="closedline"><p>This task is ${esc(srv.status)}.</p>${reopen}</div>` : ''}
-      <div class="details"><div class="dgrid"><div class="dcol">${isOpenRow(id) ? editorHtml(x) : whereHtml(x)}<div data-dlinks="${id}">${detailAsyncHtml(id)}</div>${isOpenRow(id) ? linkByHandHtml(x) : ''}${factsHtml(x)}</div>
+      <div class="details"><div class="dgrid"><div class="dcol">${isOpenRow(id) ? editorHtml(x) : whereHtml(x)}<div data-dlinks="${id}">${detailAsyncHtml(id)}</div><div data-dfind="${id}">${taskFindingsHtml(id)}</div>${isOpenRow(id) ? linkByHandHtml(x) : ''}${factsHtml(x)}</div>
         <div class="dcol" data-dhist="${id}">${historyHtml(id)}</div></div>${acts}${taskPlaceHtml(id)}</div>${pagebar}</div>`;
   }
   // A Later on the page's pinned bar: the task leaves the lists until the day, like the Review card's Later.
@@ -2214,8 +2220,31 @@
     const back = root.querySelector('#card-back'); if (back) back.onclick = () => history.back();
     root.querySelectorAll('[data-card-ed]').forEach(el => { const f = () => { const id = ui.card; if (id === null) return; draft.cardEd[id] = Object.assign({}, draft.cardEd[id], { [el.dataset.cardEd]: el.value }); }; el.oninput = f; el.onchange = f; });
   }
-  // A load reads the cards again (with the assistant on; the controller asks nothing otherwise).
-  function cardsReload() { aloudCardsGet(); }
+  // A load reads the cards again (with the assistant on; the controller asks nothing otherwise), and an opened task's findings.
+  function cardsReload() { aloudCardsGet(); taskFindings.clear(); }
+  // Stage 4: the findings of an opened task (a desktop row opened, the task page), never on Review: GET /api/cards?state=waiting
+  // &task_id=<id> once per task (cleared by a load), drawn as the stack draws them, from the controller's own list when it has
+  // the card (so a decision there takes it away at once). Only with the assistant on. The one place outside the controller
+  // that reads its cards for a task (declared in tests/aloud_frozen.py's OUTSIDE_SINCE).
+  const taskFindings = new Map();      // task id → card ids ([] none), or 'busy' while read
+  function taskFindingsHtml(id) {
+    if (!(aloud.info && aloud.info.assist) || ui.tab === 'review' || !Number.isInteger(id)) return '';
+    const have = taskFindings.get(id);
+    if (have === undefined) { taskFindingsGet(id); return ''; }
+    if (!Array.isArray(have) || !have.length) return '';
+    const own = Array.isArray(aloud.cards) ? aloud.cards : null;
+    const list = have.map(c => own ? own.find(o => o.id === c.id) : c).filter(c => c && c.kind === 'finding');
+    return list.length ? `<section class="dsec dfind"><h4>${esc(LOOKUP_WORD.lookup)}</h4><div class="acards">${list.map(c => findingCardHtml(c, aloud.cardSaid, LOOKUP_WORD, null)).join('')}</div></section>` : '';
+  }
+  async function taskFindingsGet(id) {
+    taskFindings.set(id, 'busy');
+    let r = null;
+    try { r = await api('/api/cards?state=waiting&task_id=' + encodeURIComponent(id)); } catch (_) { r = null; }
+    if (taskFindings.get(id) !== 'busy') return;
+    taskFindings.set(id, (r && Array.isArray(r.cards) ? r.cards : []).filter(c => c && c.kind === 'finding' && Number.isInteger(c.id)));
+    if (!taskFindings.get(id).length) return;
+    typingNow() && document.querySelector(`#panel [data-dfind="${id}"]`) ? swapDetail(id) : render();
+  }
   function closeTask() { ui.page = null; render(); window.scrollTo(0, ui.pageScroll); }
   // The task page's pinned bar sits above the tray when the tray shows (like the bulk bar on a desktop).
   function placePageBar() {
@@ -3050,6 +3079,7 @@
     aloud.focus = null; aloud.revs = null; aloud.remote = null; aloud.tags = null; aloud.saidFocusRev = null;
     aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's
     aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;      // the holding place's: read again where they are drawn
+    clearTimeout(aloud.gapT); aloud.gapT = null; aloud.lookups = null; aloud.lookupReq = null; aloud.findingSaying = null;      // stage 4's: the session's lookups and its gap
     aloud.pageToken = null; aloud.mode = 'review'; aloud.startOpts = null;
     for (const p of aloud.blobs.values()) p.then(u => URL.revokeObjectURL(u), () => {});
     aloud.blobs.clear();
@@ -3436,6 +3466,7 @@
     clearTimeout(aloud.idle); aloud.idle = null;
     aloud.queue = []; aloud.last = ''; aloud.lead = null; aloud.then = 'listen'; aloud.hold = false; aloud.fetching = 0; aloud.question = null; aloud.state = 'paused';
     aloudTagsDrop();
+    if (aloud.findingSaying !== null || aloud.gapT !== null) { clearTimeout(aloud.gapT); aloud.gapT = null; aloud.findingSaying = null; }      // stage 4: right after Resume is a gap again
     aloudRelease();
     clearTimeout(aloud.hideT);
     aloud.hideT = setTimeout(() => {
@@ -3514,6 +3545,7 @@
     aloud.nowGen++;      // newer than any look of the follow on its way
     if (Object.prototype.hasOwnProperty.call(r, 'focus')) aloud.focus = r.focus && typeof r.focus === 'object' ? Object.assign({}, r.focus, { heard: !!r.focus.heard }) : null;
     if (r.revs && typeof r.revs === 'object') { aloud.revs = Object.assign({}, r.revs); if (r.revs.focus != null) aloud.saidFocusRev = r.revs.focus; aloudStackRevs(r.revs); }
+    if (r.lookup && typeof r.lookup === 'object') aloudLookupSeen(r.lookup);      // stage 4: the session's newest lookup (absent: none)
     return false;
   }
   // Back to review, held here: the Review tab, where the item is read (Planner's call 5).
@@ -3664,20 +3696,23 @@
     const k = aloudTagSig(tag);
     if (aloud.queue.some(q => { const t = aloudTagOf(q); return !!t && aloudTagSig(t) === k; })) return;
     if (aloud.tags) delete aloud.tags.began[k];
-    aloudHeard(tag);
+    aloudHeard(tag, false);
   }
   // A reading cut by a press: one the server counts reports what had begun as heard (Planner's call 27); any other cut, nothing.
   function aloudTagCut(counted) {
+    aloudFindingCut();      // stage 4: a finding said at a gap and cut by any press is said, not heard ({cut: true})
     const t = aloud.tags; if (!t) return;
     const began = t.began; t.began = {};
-    if (counted) for (const k of Object.keys(began)) aloudHeard(began[k]);
+    if (counted) for (const k of Object.keys(began)) aloudHeard(began[k], true);
     else aloudUnplayed();
   }
   // The queue let go (a pause, a failure, a stall, a new reading): what had begun is not heard.
-  function aloudTagsDrop() { if (aloud.tags) aloud.tags.began = {}; aloudUnplayed(); }
+  function aloudTagsDrop() { aloudFindingCut(); if (aloud.tags) aloud.tags.began = {}; aloudUnplayed(); }
   // POST heard, only from the page that holds the session (its page token), once per tag; {focus: true} marks the focus line
   // heard; a 409 means the session is not this page's any more.
-  function aloudHeard(tag) {
+  // Stage 4: `cut` (a press or a pause cut it, else false) rides with a FINDING's report only (aloudFindingOf): cut, it is said
+  // and not heard (Planner's call 12); a task card's report is stage 3's body, unchanged.
+  function aloudHeard(tag, cut) {
     const s = aloud.session;
     if (!tag || !s || aloud.pageToken === null || aloudMode() !== 'assist') return;
     if (!aloud.tags) aloud.tags = { began: {}, sent: [] };
@@ -3685,7 +3720,9 @@
     if (aloud.tags.sent.includes(k)) return;
     aloud.tags.sent = aloud.tags.sent.concat([k]).slice(-24);
     if (tag.card != null) {      // a card's sentence: its own route, never a focus or a list
-      api(`/api/cards/${tag.card}/heard`, { method: 'POST', body: JSON.stringify({ session_id: s.id, page_token: aloud.pageToken }) })
+      const finding = aloudFindingOf(tag.card), fs = aloud.findingSaying;
+      if (fs && typeof fs === 'object' && fs.id === tag.card) aloud.findingSaying = { id: tag.card, ended: true };      // this gap is used
+      api(`/api/cards/${tag.card}/heard`, { method: 'POST', body: JSON.stringify({ session_id: s.id, page_token: aloud.pageToken, ...(finding ? { cut: !!cut } : {}) }) })
         .catch(e => { if (aloud.session === s && e && e.status === 409) aloudLost((e.body || {}).live, (e.body || {}).why); });
       return;
     }
@@ -3829,6 +3866,7 @@
       if (!live || live.id !== mine.id) { aloudLost(live, 'elsewhere'); return; }
       if (aloudMode() !== 'assist') return;
       aloudStackRevs(n.revs);
+      if (n.lookup && typeof n.lookup === 'object') aloudLookupSeen(n.lookup);      // stage 4: a lookup another turn or the worker moved
       const rev = n.revs && n.revs.focus, f = n.focus;
       if (aloud.question && f && aloud.focus && Number.isInteger(f.id) && f.id !== aloud.focus.task_id) { aloud.question = null; aloudBar(); }      // a question about a task no longer in focus
       if (rev == null || rev === aloud.saidFocusRev) return;
@@ -3918,12 +3956,15 @@
   function aloudStackDraw() {
     const el = document.getElementById('assist'); if (!el) return;
     afterPress('assist', () => {
-      const html = aloudStack();
-      if (el.aloudHtml !== html) { el.innerHTML = html; el.aloudHtml = html; }
+      const html = aloudStack(), a = document.activeElement;
+      const typing = !!(a && a.dataset && a.dataset.lookupQ != null && typeof el.contains === 'function' && el.contains(a));      // stage 4: a lookup's box being typed in is never redrawn
+      if (el.aloudHtml !== html && !typing) { el.innerHTML = html; el.aloudHtml = html; }
       if (el.hidden !== !html) el.hidden = !html;
       const w = aloudShownList(), lk = html && w.list ? (w.pending ? 'p' : 'w') + w.list.id : '';
       if (lk !== (el.aloudList || '')) { el.aloudList = lk; if (lk) aloud.listAt = performance.now(); }
       if (!el.onclick) el.onclick = aloudStackClick;
+      if (!el.oninput) el.oninput = aloudStackInput;      // stage 4: an edited lookup question, kept in draft as typed
+      aloudLookupBoxes(el);
       if (document.body) document.body.classList.toggle('assist-on', !!html);
     });
   }
@@ -3938,6 +3979,8 @@
     if (th) { if (e.preventDefault) e.preventDefault(); chat.current = +th.dataset.thread; chat.threads = null; go('chat'); return; }
     const cb = t.closest('[data-card-act]');
     if (cb) { aloudCardTap(cb); return; }
+    const lb2 = t.closest('[data-lookup-act]');
+    if (lb2) { aloudLookupTap(lb2); return; }
     const fb = t.closest('[data-fold]');
     if (fb) { let phone = false; try { phone = PHONE(); } catch (_) {} const k = fb.dataset.fold; setFold(k, !folded(k, k === 'assist:talk' && phone)); aloudStackDraw(); }
   }
@@ -4097,11 +4140,14 @@
     return Array.isArray(aloud.cards) ? aloud.cards : null;
   }
   // The stack's third block, Waiting: every card that waits, the one just said marked; folded under 'assist:waiting'.
+  // Stage 4: the session's lookups (asking, looking, failed) and the findings there too, after the task cards; never on the
+  // Review tab (the findings and lookups are left out there, the task cards stay as stage 3 drew them).
   function aloudWaitingHtml() {
-    const cards = Array.isArray(aloud.cards) ? aloud.cards : [];
-    if (!cards.length) return '';
+    const all = Array.isArray(aloud.cards) ? aloud.cards : [], onReview = aloudWhere().tab === 'review';
+    const cards = all.filter(c => c.kind !== 'finding'), n = cards.length + (onReview ? 0 : all.length - cards.length + aloudLookupsShown().length);
+    if (!n) return '';
     const shut = folded('assist:waiting', false);
-    return `<div class="ablock${shut ? ' folded' : ''}"><h3 class="ahead"><button class="afold" data-fold="assist:waiting" aria-expanded="${!shut}">${esc(ALOUD_CARD.title)} · ${esc(cards.length)}</button></h3>${shut ? '' : cardsListHtml(cards, aloud.cardSaid, ALOUD_CARD)}</div>`;
+    return `<div class="ablock${shut ? ' folded' : ''}"><h3 class="ahead"><button class="afold" data-fold="assist:waiting" aria-expanded="${!shut}">${esc(ALOUD_CARD.title)} · ${esc(n)}</button></h3>${shut ? '' : cardsListHtml(cards, aloud.cardSaid, ALOUD_CARD)}` + (shut || onReview ? '' : aloudOutsideHtml()) + '</div>';
   }
   // A card's button tapped (the stack, Today, a card's page): Create (with the page's edited fields), Discard, or Edit (the
   // card's page, /c/<id>). The decision's promise: true when it landed.
@@ -4109,7 +4155,9 @@
     const d = (b && b.dataset) || {}, id = +d.card, act = d.cardAct;
     if (!Number.isInteger(id) || id < 1) return Promise.resolve(false);
     if (act === 'edit') { openCard(id); return Promise.resolve(false); }
-    return act === 'accept' || act === 'discard' ? aloudCardAct(id, act, act === 'accept' ? draft : null) : Promise.resolve(false);
+    const rev = d.rev != null && /^\d+$/.test(String(d.rev)) ? +d.rev : undefined;      // stage 4: a finding's buttons carry the rev drawn
+    if (act === 'note' || act === 'note-focus') return aloudFindingNote(id, act === 'note' ? 'asked' : 'task', act === 'note' ? null : +d.task, rev);
+    return act === 'accept' || act === 'discard' ? aloudCardAct(id, act, act === 'accept' ? draft : null, rev) : Promise.resolve(false);
   }
   // Accept or discard a waiting card (POST /api/cards/{id}/accept | discard) with the rev drawn, an accept with the fields the
   // owner edited only; or take a decision back (undo, with the rev the decision answered). One at a time (aloud.cardBusy): a
@@ -4135,13 +4183,218 @@
     if (aloud.cardBusy === tok) aloud.cardBusy = null;
     const after = r && r.card && Number.isInteger(r.card.rev) ? r.card.rev : null;
     const offer = act !== 'undo' && after !== null ? { buttons: [{ text: ALOUD_CARD.undo, run: () => aloudCardUndo(id, after) }] } : undefined;
-    toast(act === 'accept' ? ALOUD_CARD.made.replace('{id}', () => String(r && r.task_id)) : act === 'discard' ? ALOUD_CARD.discarded : ALOUD_CARD.backWait, false, offer);
+    const kept = !!(r && r.status === 'kept');      // stage 4: accept on a finding keeps it, no task made
+    toast(kept ? LOOKUP_WORD.kept : act === 'accept' ? ALOUD_CARD.made.replace('{id}', () => String(r && r.task_id)) : act === 'discard' ? ALOUD_CARD.discarded : ALOUD_CARD.backWait, false, offer);
     aloudCardsGet();
-    if (act !== 'discard') load();
+    if (act !== 'discard' && !kept) load();
     return true;
   }
   // Undo in the toast after a decision: the card waits again (POST /api/cards/{id}/undo with the rev the decision answered).
   function aloudCardUndo(id, rev) { return aloudCardAct(id, 'undo', null, rev); }
+  // ---------- the assistant, stage 4: lookups, findings said at a gap (Task 5) ----------
+  // A lookup is learned from an answer's `lookup` ({id, state}: a say, a reply's final, a look of the follow) and then read
+  // with GET /api/lookups/{id}?after=<state> (the server's long poll), one at a time; its card is drawn in the stack's Waiting
+  // block until it is done (its finding then waits there as a card). A finding is said only at a gap of THIS page's session
+  // in Assist mode: nothing playing, nothing asked, no turn or reply on its way, the page shown, not paused; heard is reported
+  // at its last clip's end ({cut: false}), said when a press or a pause cut it ({cut: true}). `aloud.lookups` is {list, said}.
+  // A gap: the session held here in Assist mode, its owner's turn, nothing playing, asked or on its way, the page shown.
+  // `mine`: the gap's own finding read is on its way (aloud.findingSaying.asking) and does not count against it.
+  function aloudGap(mine) {
+    const fs = aloud.findingSaying;
+    if (!aloud.session || !aloudElsewhere() || (fs !== null && !(mine && fs && typeof fs === 'object' && fs.asking))) return false;
+    if (aloud.state !== 'listening' && aloud.state !== 'waiting') return false;
+    if (aloud.question || aloud.turn || aloud.sayReq || aloud.claude || aloud.queue.length || aloud.hold) return false;
+    return !document.hidden;
+  }
+  // A finding may wait to be said: a lookup of this session came back with a card not said here yet, at most two a session.
+  function aloudFindingDue() {
+    const L = aloud.lookups;
+    if (!L || typeof L !== 'object' || !Array.isArray(L.list) || L.said >= 2) return false;
+    return L.list.some(l => l.state === 'done' && Number.isInteger(l.card_id) && !l.spoken);
+  }
+  // A gap moment (the owner's turn begins: a reply's end with nothing asked, between two items of a walk, right after Resume):
+  // the gap is looked at once the turn has settled (a timer of 0), only when a finding may wait (no timer otherwise).
+  function aloudGapSoon() {
+    if (!aloudElsewhere() || !aloudFindingDue() || aloud.gapT !== null) return;
+    aloud.gapT = setTimeout(() => { aloud.gapT = null; aloudFindingNow(false); }, 0);
+  }
+  // The finding said: at once (`atOnce`, its lookup came back within seconds of the yes) when this is a gap, else only from a
+  // gap moment. GET /api/cards/next (the oldest finding of the session not said yet; reads only), its clips played as a
+  // reply, each tagged {card: id}; one finding per gap; the gap looked at again when the read comes back.
+  async function aloudFindingNow(atOnce) {
+    const s = aloud.session, L = aloud.lookups;
+    if (!s || !aloudGap() || !aloudFindingDue()) return false;
+    const claim = { id: null, asking: true, atOnce: !!atOnce }; aloud.findingSaying = claim;
+    let r = null;
+    try { r = await api('/api/cards/next?session_id=' + encodeURIComponent(s.id)); } catch (_) { r = null; }
+    if (aloud.session !== s || aloud.findingSaying !== claim || aloud.lookups !== L) return false;
+    aloud.findingSaying = null;
+    const card = r && r.card && Number.isInteger(r.card.id) ? r.card : null, clips = r && Array.isArray(r.clips) ? r.clips.filter(c => c && c.card === (card && card.id)) : [];
+    if (!card || !clips.length) { for (const l of L.list) if (l.state === 'done') l.spoken = true; return false; }      // nothing waits: none is said again
+    for (const l of L.list) if (l.card_id === card.id) l.spoken = true;
+    if (!aloudGap()) return false;      // the gap went while it was read: the next gap moment says it
+    L.said += 1;
+    aloudReply(clips);
+    aloud.findingSaying = { id: card.id, ended: false };
+    aloudCardsGet();
+    return true;
+  }
+  // A card of the holding place is a finding (a heard report then carries `cut`): the one said at the gap, a card read as one,
+  // or a lookup's card.
+  function aloudFindingOf(id) {
+    const fs = aloud.findingSaying;
+    if (fs && typeof fs === 'object' && fs.id === id) return true;
+    if (Array.isArray(aloud.cards) && aloud.cards.some(c => c && c.id === id && c.kind === 'finding')) return true;
+    const L = aloud.lookups;
+    return !!(L && typeof L === 'object' && Array.isArray(L.list) && L.list.some(l => l.card_id === id));
+  }
+  // A finding said at a gap and cut before its last clip ended (any press, a pause, a new reading): reported said, not heard.
+  function aloudFindingCut() {
+    const fs = aloud.findingSaying;
+    if (!fs || typeof fs !== 'object' || !Number.isInteger(fs.id) || fs.ended) return;
+    aloud.findingSaying = { id: fs.id, ended: true };
+    aloudHeard({ token: 'card:' + fs.id, keys: [], card: fs.id }, true);
+  }
+  // An answer named the session's newest lookup: read again when it is new or its state moved (never a second poll for it).
+  function aloudLookupSeen(l) {
+    if (!l || !Number.isInteger(l.id) || l.id < 1 || !aloud.session || !aloudElsewhere()) return;
+    const L = aloud.lookups, have = L && typeof L === 'object' && Array.isArray(L.list) ? L.list.find(x => x.id === l.id) : null;
+    if (have && have.state === l.state) return;
+    if (aloud.lookupReq && aloud.lookupReq.id === l.id) return;
+    aloudLookupPoll(l.id);
+  }
+  // GET /api/lookups/{id}?after=<the state known> (the server answers when it moved, or after ten seconds): one outstanding
+  // (aloud.lookupReq); an older or another lookup's answer, or one after the session ended, is dropped; it ends on done, failed,
+  // declined, lapsed or lost (done with a card: the cards read again, and the finding said at once when the lookup says so).
+  async function aloudLookupPoll(id) {
+    const s = aloud.session;
+    if (!s || !Number.isInteger(id) || id < 1) return;
+    if (!aloud.lookups || typeof aloud.lookups !== 'object' || !Array.isArray(aloud.lookups.list)) aloud.lookups = { list: [], said: 0 };
+    const L = aloud.lookups, have = L.list.find(x => x.id === id);
+    const req = { id }; aloud.lookupReq = req;
+    let r;
+    try { r = await api(`/api/lookups/${id}` + (have && typeof have.state === 'string' ? '?after=' + encodeURIComponent(have.state) : '')); }
+    catch (e) {
+      if (aloud.lookupReq !== req) return;
+      aloud.lookupReq = null;
+      if (aloud.session === s && aloud.lookups === L && e && e.status === 404) { L.list = L.list.filter(x => x.id !== id); aloudStackDraw(); }
+      return;
+    }
+    if (aloud.lookupReq !== req || aloud.session !== s || aloud.lookups !== L) return;
+    aloud.lookupReq = null;
+    if (!r || typeof r !== 'object' || r.id !== id || typeof r.state !== 'string') return;
+    const was = L.list.find(x => x.id === id), spoken = !!(was && was.spoken);
+    L.list = L.list.filter(x => x.id !== id).concat([Object.assign({}, r, { spoken })]).slice(-3);
+    aloudStackDraw();
+    if (['done', 'failed', 'declined', 'lapsed', 'lost'].includes(r.state)) {
+      if (r.state === 'done' && Number.isInteger(r.card_id)) { aloudCardsGet(); if (r.at_once) aloudFindingNow(true); }
+      return;
+    }
+    aloudLookupPoll(id);
+  }
+  // The lookups the stack draws as cards: asking, queued or running, or one that failed or was lost (its sentence said why).
+  function aloudLookupsShown() {
+    const L = aloud.lookups;
+    if (!L || typeof L !== 'object' || !Array.isArray(L.list)) return [];
+    return L.list.filter(l => ['asking', 'queued', 'running', 'failed', 'lost'].includes(l.state));
+  }
+  // The lookups' cards and the findings, after the task cards in the Waiting block (aloudWaitingHtml); every string through esc.
+  function aloudOutsideHtml() {
+    const holder = !!aloud.session && aloudAssistOk(), ed = draft.lookupEd || {}, f = aloud.focus, fid = f && Number.isInteger(f.task_id) ? f.task_id : null;
+    const ls = aloudLookupsShown().map(l => lookupCardHtml(l, holder, holder && Object.prototype.hasOwnProperty.call(ed, String(l.id)), LOOKUP_WORD)).join('');
+    const finds = (Array.isArray(aloud.cards) ? aloud.cards : []).filter(c => c.kind === 'finding').map(c => findingCardHtml(c, aloud.cardSaid, LOOKUP_WORD, fid)).join('');
+    return ls || finds ? '<div class="acards aoutside">' + ls + finds + '</div>' : '';
+  }
+  // A lookup's button in the stack: Edit question (the holding page only), Look up (the edited question), Stop.
+  function aloudLookupTap(b) {
+    const d = (b && b.dataset) || {}, id = +d.lookup;
+    if (!Number.isInteger(id) || id < 1) return;
+    if (d.lookupAct === 'edit') aloudLookupEdit(id);
+    else if (d.lookupAct === 'send') aloudLookupSend(id);
+    else if (d.lookupAct === 'stop') aloudLookupStop(id);
+  }
+  // Edit question: the box opens with the question as asked, only on the page that holds the session (its token).
+  function aloudLookupEdit(id) {
+    if (!aloud.session || !aloudAssistOk() || !aloudElsewhere()) return;
+    const l = aloudLookupsShown().find(x => x.id === id);
+    if (!l || l.state !== 'asking') return;
+    if (!draft.lookupEd) draft.lookupEd = {};
+    draft.lookupEd[String(id)] = String(l.question || '');
+    aloudStackDraw();
+  }
+  // Look up: POST /api/lookups/{id}/edit {session_id, page_token} for the row's own token, then /confirm {token, question}
+  // with the question as edited (checked again by the server). A 409 reads the lookup again (it moved, lapsed, or another page
+  // holds the session); a 400 says the server's words and keeps the box. One send at a time (aloud.lookupReq is the poll's).
+  async function aloudLookupSend(id) {
+    const s = aloud.session, ed = draft.lookupEd || {}, k = String(id);
+    if (!s || !aloudAssistOk() || !aloudElsewhere() || !Object.prototype.hasOwnProperty.call(ed, k) || ed['#busy'] === k) return false;
+    const question = String(ed[k] || '').trim();
+    if (!question) return false;
+    ed['#busy'] = k;
+    let r;
+    try {
+      const t = await api(`/api/lookups/${id}/edit`, { method: 'POST', body: JSON.stringify({ session_id: s.id, page_token: aloud.pageToken }) });
+      if (aloud.session !== s) return false;
+      r = await api(`/api/lookups/${id}/confirm`, { method: 'POST', body: JSON.stringify({ token: String((t && t.token) || ''), question }) });
+    } catch (e) {
+      if (ed['#busy'] === k) delete ed['#busy'];
+      if (aloud.session !== s || (e && e.message === 'signed out')) return false;
+      const b = (e && e.body) || {};
+      if (e && e.status === 400) { aloudNote(String(b.detail || ALOUD_REACH.tap)); return false; }
+      if (e && e.status === 409) { delete ed[k]; aloudNote(String(b.detail || LOOKUP_WORD.moved)); aloudLookupPoll(id); aloudStackDraw(); return false; }
+      aloudNote(ALOUD_REACH.tap);
+      return false;
+    }
+    if (ed['#busy'] === k) delete ed['#busy'];
+    delete ed[k];
+    if (aloud.session !== s) return false;
+    if (r && r.lookup && typeof r.lookup === 'object') aloudLookupSeen(r.lookup); else aloudLookupPoll(id);
+    aloudStackDraw();
+    return true;
+  }
+  // Stop: POST /api/lookups/{id}/cancel (a reader killed, a queued one failed); the lookup read again.
+  async function aloudLookupStop(id) {
+    const s = aloud.session;
+    if (!s || !aloudAssistOk() || !aloudElsewhere()) return;
+    try { await api(`/api/lookups/${id}/cancel`, { method: 'POST', body: '{}' }); } catch (_) {}
+    if (aloud.session === s) aloudLookupPoll(id);
+  }
+  // A finding added to a task as a note by a tap (POST /api/cards/{id}/note {rev, target, task_id?}: a press): `asked` the
+  // lookup's task, `task` the task named (the focus, or the opened task). The server's sentence said on the bar or in a toast;
+  // the tray read (the note is staged there under <task>:note-f<card>). A refusal (409, 404) says why and reads the cards.
+  async function aloudFindingNote(id, target, taskId, rev) {
+    if (aloud.cardBusy || (target === 'task' && !(Number.isInteger(taskId) && taskId > 0))) return false;
+    if (rev == null) { const c = (Array.isArray(aloud.cards) ? aloud.cards : []).find(x => x.id === id); if (!c) return false; rev = c.rev; }
+    if (!Number.isInteger(rev)) return false;
+    const tok = { id }; aloud.cardBusy = tok;
+    let r;
+    try { r = await api(`/api/cards/${id}/note`, { method: 'POST', body: JSON.stringify(Object.assign({ rev, target }, target === 'task' ? { task_id: taskId } : {})) }); }
+    catch (e) {
+      if (aloud.cardBusy === tok) aloud.cardBusy = null;
+      if (e && e.message === 'signed out') return false;
+      const b = (e && e.body) || {};
+      toast(e && (e.status === 409 || e.status === 404) ? String(b.detail || ALOUD_CARD.stale) : ALOUD_REACH.tap);
+      aloudCardsGet();
+      return false;
+    }
+    if (aloud.cardBusy === tok) aloud.cardBusy = null;
+    const said = r && Array.isArray(r.say) && r.say.length ? String(r.say[0]) : '';
+    if (said) toast(said);
+    if (r && r.status === 'staged') trayPoll();
+    return !!(r && r.status === 'staged');
+  }
+  // What is typed in a lookup's box, kept in draft as typed (the stack never draws the value: aloudLookupBoxes puts it back).
+  function aloudStackInput(e) {
+    const t = e && e.target, k = t && t.dataset ? t.dataset.lookupQ : null;
+    if (k == null) return;
+    if (!draft.lookupEd) draft.lookupEd = {};
+    if (Object.prototype.hasOwnProperty.call(draft.lookupEd, String(k))) draft.lookupEd[String(k)] = String(t.value || '').slice(0, 200);
+  }
+  // The lookup boxes drawn: their text put back from draft, never into the one being typed in.
+  function aloudLookupBoxes(el) {
+    if (!el || typeof el.querySelectorAll !== 'function' || !draft.lookupEd) return;
+    el.querySelectorAll('[data-lookup-q]').forEach(b => { const v = draft.lookupEd[String(b.dataset.lookupQ)]; if (v != null && document.activeElement !== b && b.value !== v) b.value = v; });
+  }
   // The stack's markup, pure and outside the controller: each helper is handed the data and its words (ALOUD_ROW, ALOUD_FACT,
   // ALOUD_STRIP) and draws every string of the server's or of others' as text (esc). Nothing is sorted, filtered or counted.
   // The numbered rows, in the server's order with the server's numbers: each a button the settle guard holds ([data-press]).
@@ -4183,7 +4436,8 @@
     return `<li class="ax">${x.heard ? `<div class="aheard"><b>${esc(words.heard)}</b> ${esc(x.heard)}</div>` : ''}`
       + `${said ? `<div class="asaid"${x.others ? ' data-others="said"' : ''}><b>${esc(words.said)}</b> ${esc(said)}</div>` : ''}`
       + `${quiet.length ? `<div class="anotsaid"><span class="alabel">${esc(words.notSaid)}</span> ${esc(quiet.join(' '))}</div>` : ''}`
-      + `${chips || staged ? `<div class="achips">${chips}${staged}</div>` : ''}</li>`;
+      + `${chips || staged ? `<div class="achips">${chips}${staged}</div>` : ''}`
+      + `${x.reading ? `<div class="areading">${esc(LOOKUP_WORD.reading.replace('{label}', () => String(x.reading)))}</div>` : ''}</li>`;
   }
   // The holding place's cards, pure and outside the controller (as the stack's helpers): each is handed the cards and its words
   // (ALOUD_CARD). A card's title and body are the model's words, so every string is drawn as text (esc) and the title inside
@@ -4194,6 +4448,7 @@
   }
   // One card: its title, its day and project, Create and Discard (presses the server counts: data-press) and Edit.
   function cardHtml(c, said, words) {
+    if (c.kind === 'finding') return findingCardHtml(c, said, LOOKUP_WORD, null);      // stage 4: a finding is drawn as one, never with Create
     const b = c.body && typeof c.body === 'object' ? c.body : {}, facts = [b.due, b.project].filter(x => x != null && x !== '').map(String);
     const btn = (act, label, cls, press) => `<button class="btn small${cls}" data-card-act="${act}" data-card="${esc(c.id)}"${press ? ' data-press' : ''}>${esc(label)}</button>`;
     return `<div class="acard" data-card-id="${esc(c.id)}"><div class="actitle" data-others="title">“${esc(c.title)}”${c.id === said ? ` <span class="chip ajust">${esc(words.justRead)}</span>` : ''}</div>`
@@ -4213,6 +4468,7 @@
     if (cards === null) return `<div class="taskpage cardpage">${bar}<div class="empty">${esc(words.loading)}</div></div>`;
     const c = (Array.isArray(cards) ? cards : []).find(x => x.id === id);
     if (!c) return `<div class="taskpage cardpage">${bar}<div class="empty">${esc(words.gone)}</div></div>`;
+    if (c.kind === 'finding') return '<div class="taskpage cardpage" data-card-id="' + esc(c.id) + '">' + bar + findingCardHtml(c, null, LOOKUP_WORD, null) + '</div>';      // stage 4
     const b = c.body && typeof c.body === 'object' ? c.body : {}, e = ed && typeof ed === 'object' ? ed : {};
     const val = k => (Object.prototype.hasOwnProperty.call(e, k) ? e[k] : b[k]) == null ? '' : String(Object.prototype.hasOwnProperty.call(e, k) ? e[k] : b[k]);
     const ps = (Array.isArray(projects) ? projects : []).map(String); if (val('project') && !ps.includes(val('project'))) ps.push(val('project'));
@@ -4232,6 +4488,44 @@
       out[k] = now === '' ? null : now;
     }
     return out;
+  }
+  // Stage 4 (Task 5): a finding's card and a lookup's card, pure and outside the controller (as the cards' helpers): each is
+  // handed its data and its words (LOOKUP_WORD). A question, a claim, a host, a path and a title are the model's or a web
+  // page's words: every string drawn as text (esc), a claim and a title inside “…” marked as others' (data-others); a page's
+  // address is shown as text, never as a link; nothing of a card is said here.
+  // A finding: the question, each finding (its claim, where it came from and when, not sure, others disagree), Add as note
+  // (the lookup's task), Add to the focus (`focusId`, when a task is in focus), Keep and Discard (presses: data-press).
+  function findingCardHtml(c, said, words, focusId) {
+    const b = c.body && typeof c.body === 'object' ? c.body : {}, fs = Array.isArray(b.findings) ? b.findings.filter(f => f && typeof f === 'object') : [];
+    const btn = (act, label, cls, extra) => `<button class="btn small${cls}" data-card-act="${act}" data-card="${esc(c.id)}" data-rev="${esc(c.rev)}"${extra} data-press>${esc(label)}</button>`;
+    const one = f => {
+      const src = [String(f.host == null ? '' : f.host) + String(f.path == null ? '' : f.path), f.date == null ? '' : String(f.date)].filter(Boolean).join(' · ');
+      const tags = [f.confidence === 'low' ? words.unsure : '', f.disagree === true ? words.disagree : ''].filter(Boolean).join(' · ');
+      return `<li class="afind"><span class="aclaim" data-others="claim">“${esc(f.claim)}”</span>${src ? ` <span class="asrc" data-others="source">${esc(src)}</span>` : ''}${tags ? ` <span class="aunsure">${esc(tags)}</span>` : ''}</li>`;
+    };
+    const focus = Number.isInteger(focusId) && focusId > 0 ? btn('note-focus', words.noteFocus, '', ` data-task="${esc(focusId)}"`) : '';
+    const note = fs.length ? btn('note', words.note, ' primary', '') + focus : '';
+    return `<div class="acard afinding" data-card-id="${esc(c.id)}"><div class="actitle" data-others="title">“${esc(c.title)}”${c.id === said ? ` <span class="chip ajust">${esc(words.justRead)}</span>` : ''}</div>`
+      + (fs.length ? `<ul class="afinds">${fs.map(one).join('')}</ul>` : `<div class="acfacts">${esc(words.nothing)}</div>`)
+      + `<div class="acbtns">${note}${btn('accept', words.keep, '', '')}${btn('discard', words.discard, '', '')}</div></div>`;
+  }
+  // A lookup's card: asking (the question, Edit question on the holding page; editing: its box and Look up), looking (Stop on
+  // the holding page), or failed (Did not finish, and the server's sentence why). '' for any other state.
+  function lookupCardHtml(l, holder, editing, words) {
+    const others = Array.isArray(l.from_others) && l.from_others.length ? ' data-others="question"' : '';
+    const q = `<div class="alq"${others}>“${esc(l.question)}”</div>`, id = esc(l.id);
+    const btn = (act, label, cls) => `<button class="btn small${cls}" data-lookup-act="${act}" data-lookup="${id}"${act === 'send' ? ' data-press' : ''}>${esc(label)}</button>`;
+    const card = (cls, state, body) => `<div class="acard alookup ${cls}" data-lookup-id="${id}"><div class="acstate">${esc(state)}</div>${body}</div>`;
+    if (l.state === 'asking') {
+      if (holder && editing) return card('asking', words.asking, `<textarea class="alqbox" id="lookup-q-${id}" data-lookup-q="${id}" maxlength="200" rows="2" aria-label="${esc(words.edit)}"></textarea><div class="acbtns">${btn('send', words.send, ' primary')}</div>`);
+      return card('asking', words.asking, q + (holder ? `<div class="acbtns">${btn('edit', words.edit, '')}</div>` : ''));
+    }
+    if (l.state === 'queued' || l.state === 'running') return card('looking', words.looking, q + (holder ? `<div class="acbtns">${btn('stop', words.cancel, '')}</div>` : ''));
+    if (l.state === 'failed' || l.state === 'lost') {
+      const why = Array.isArray(l.said) && l.said.length ? String(l.said[0]) : '';
+      return card('failed', words.failed, q + (why ? `<div class="acfacts">${esc(why)}</div>` : ''));
+    }
+    return '';
   }
   // ---------- Review aloud listening (design §6.1, 7.1; stage 3) ----------
   // Half-duplex, as the owner chose: the detector runs only while listening (or asking), never while a clip plays, and starts
@@ -4522,6 +4816,7 @@
   // from a mere draw: the start draws a moment of `waiting` before the reading, and the sentence was gone before anyone saw it.
   function aloudListen(now) {
     if (!ALOUD_LIVE.includes(aloud.state)) return;
+    aloudGapSoon();      // stage 4: the owner's turn begins, a gap moment where a finding that waits may be said (Assist mode only)
     if (aloud.note) aloud.noteSeen = true;
     if (aloud.mic !== 'open' || !aloud.vad) { aloud.state = 'waiting'; aloudIdle(); aloudBar(); return; }
     aloud.state = aloud.question && aloud.question.kind !== 'day' && aloud.question.kind !== 'choice' ? 'asking' : 'listening';      // "Which day?" is answered by a day, a choice by its words
@@ -4624,6 +4919,7 @@
   // and clears one it holds that the page is not showing.
   async function aloudSend(body, asked) {
     const s = aloud.session; if (!s) return null;
+    if (aloud.findingSaying !== null) { aloudFindingCut(); aloud.findingSaying = null; }      // stage 4: his turn (a finding still being said is cut); the next gap may say one again
     if (body.answer == null && aloud.question && aloud.question.seq != null) body = Object.assign({}, body, { showing: aloud.question.seq });
     const released = aloud.released;      // A8: a reply this page let go rides on the next say of the session, whatever its kind
     if (released != null) body = Object.assign({}, body, { released });
@@ -5720,7 +6016,7 @@
   // drafts, rejections, and a reply box that continues the same thread. One turn runs at a time on the page.
   // A text box whose text lives in `draft`: render() and swapPlace() put its focus and caret back. The second
   // form is the editor's fields and a step's line (`ed-name-12`, `step-line-12`).
-  function isDraftBox(id) { return DRAFT_BOXES.includes(id) || /^(ed-(name|context|who|why)|sg-(name|context|who)|step-line)-\d+$/.test(id || ''); }
+  function isDraftBox(id) { return DRAFT_BOXES.includes(id) || /^(ed-(name|context|who|why)|sg-(name|context|who)|step-line|lookup-q)-\d+$/.test(id || ''); }
   let refocusing = false;      // focus is being put back after a redraw: the phone's keyboard handling leaves the scroll alone
   function heldDraftBox(root) {
     const a = document.activeElement;
@@ -6318,7 +6614,10 @@
     // what + and — mean, said once for a phone, where there are no titles to hover
     const legend = feats.some(f => Number(f.untracked) || Number(f.unknown_cost)) ? '<p class="hint ulegend">+ some of these runs recorded no tokens or no cost; — none of them recorded tokens.</p>' : '';
     const note = `<p class="hint unote">What these runs would cost at API prices. On a subscription it is not a bill, and Claude does not report how much of the plan's limit a run used.${inside ? ` Tokens are recorded from ${esc(usageDay(cs))}; earlier runs show only the cost logged at the time.` : ''}</p>`;
-    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${legend}${usageSessionsHtml(u)}${note}</div>`;      // the legend is the feature table's (B8)
+    // Stage 4: the web lookups' searches and pages read, and that a search's own fee may not be inside the figure.
+    const web = feats.find(f => f && f.note === 'search_fee_unknown');
+    const webLine = web ? '<p class="hint ulookups">' + esc(LOOKUP_WORD.usage.replace('{s}', () => String(Number(web.searches) || 0)).replace('{f}', () => String(Number(web.fetches) || 0))) + ' ' + esc(LOOKUP_WORD.fee) + '</p>' : '';
+    return `<div class="uview"><div class="uhead">${line}${sw}</div>${strip}${table}${legend}${webLine}${usageSessionsHtml(u)}${note}</div>`;      // the legend is the feature table's (B8)
   }
   // The Usage view in the Log: the summary for the chosen window, asked for when missing, stale or for another window.
   function usageBody() {
@@ -6329,14 +6628,41 @@
     return `<div class="uview"><div class="uhead">${usageSwitchHtml(usageDays)}</div>${err || '<div class="empty">Loading usage…</div>'}</div>`;
   }
   function renderLog() {
-    if (!logData) { loadLog(); return '<div class="empty">Loading log…</div>'; }
-    const views = [['timeline', 'Timeline', ''], ['changes', 'Changes', logData.batches.length], ['runs', 'Runs', shownRuns().length], ['all', 'All', ''], ['usage', 'Usage', '']];
+    if (!logData) { loadLog(); egressData = null; egressErr = ''; return '<div class="empty">Loading log…</div>'; }
+    const views = [['timeline', 'Timeline', ''], ['changes', 'Changes', logData.batches.length], ['runs', 'Runs', shownRuns().length], ['all', 'All', ''], ['usage', 'Usage', ''], ['left', LOOKUP_WORD.whatLeft, '']];
     const bar = `<div class="logbar"><div class="seg" role="tablist" aria-label="Log view">${views.map(([k, l, n]) => `<button role="tab" data-logview="${k}" aria-selected="${logView === k}">${l}${n !== '' ? `<span class="n">${n}</span>` : ''}</button>`).join('')}</div>
-      ${logView === 'changes' || logView === 'usage' ? '' : `<label class="quiet" title="The Notion mirror, the sweeps, reminders and the review nudge when they cost nothing and did not fail"><input type="checkbox" id="log-quiet" ${logQuiet ? 'checked' : ''}> Hide routine runs</label>`}</div>`;
-    const more = logView !== 'usage' && logData.more && (logData.more.batches || logData.more.runs) && logLimit < 200 ? `<p class="logmore"><button class="btn small" id="log-more">Show older</button></p>` : '';
-    const body = logView === 'timeline' ? timelineHtml() : logView === 'changes' ? changesHtml() : logView === 'runs' ? runsHtml() : logView === 'usage' ? usageBody()
+      ${logView === 'changes' || logView === 'usage' || logView === 'left' ? '' : `<label class="quiet" title="The Notion mirror, the sweeps, reminders and the review nudge when they cost nothing and did not fail"><input type="checkbox" id="log-quiet" ${logQuiet ? 'checked' : ''}> Hide routine runs</label>`}</div>`;
+    const more = logView !== 'usage' && logView !== 'left' && logData.more && (logData.more.batches || logData.more.runs) && logLimit < 200 ? `<p class="logmore"><button class="btn small" id="log-more">Show older</button></p>` : '';
+    const body = logView === 'timeline' ? timelineHtml() : logView === 'changes' ? changesHtml() : logView === 'runs' ? runsHtml() : logView === 'usage' ? usageBody() : logView === 'left' ? whatLeftBody()
       : `<h3>Changes</h3>${changesHtml()}<h3>Runs · automations and Claude</h3>${runsHtml()}`;
     return `<div class="log ${logView}">${bar}${body}${more}</div>`;
+  }
+  // Stage 4 (Task 5): Log → What left, the sixth view: what left this machine (GET /api/egress?days=7, newest first, at most
+  // 500 rows): when, what kind, where to, what was sent (others' words, drawn as text), on whose word, and whether it went.
+  let egressData = null, egressErr = '', egressLoading = false;
+  async function loadEgress() {
+    egressLoading = true;
+    try { egressData = await api('/api/egress?days=7'); egressErr = ''; } catch (e) { egressErr = String((e && (e.detail || e.message)) || 'unknown'); }
+    egressLoading = false;
+    if (ui.tab === 'log' && logView === 'left' && !typingNow()) render();
+  }
+  function whatLeftBody() {
+    if (!egressData && !egressLoading && !egressErr) loadEgress();
+    if (egressErr) return `<div class="note">${esc(egressErr)}</div>`;
+    if (!egressData) return `<div class="empty">${esc(LOOKUP_WORD.loading)}</div>`;
+    return whatLeftHtml(Array.isArray(egressData.rows) ? egressData.rows : [], LOOKUP_WORD, LOOKUP_SAY, 7);
+  }
+  // The rows, pure: every string through esc; `what` (a question, a call's arguments) as others' words; nothing a link.
+  function whatLeftHtml(rows, words, say, days) {
+    if (!rows.length) return `<div class="empty">${esc(words.empty.replace('{n}', () => String(days)))}</div>`;
+    const when = iso => { const d = new Date(iso || ''); return isNaN(d) ? String(iso || '') : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+    const row = r => {
+      const ok = r.ok === 1 || r.ok === true ? words.sent : r.ok === 0 || r.ok === false ? words.notSent : words.unknown;
+      const kind = r.kind === 'lookup' ? words.lookup : r.kind === 'source_call' ? words.source : String(r.kind || '');
+      const who = Object.prototype.hasOwnProperty.call(say, r.confirmed_by) ? say[r.confirmed_by] : String(r.confirmed_by || '');
+      return `<tr><td>${esc(when(r.at))}</td><td>${esc(kind)}</td><td>${esc(r.dest)}</td><td class="ewhat" data-others="what">${esc(r.what)}</td><td>${esc(who)}</td><td class="${r.ok === 0 || r.ok === false ? 'bad' : ''}">${esc(ok)}</td></tr>`;
+    };
+    return `<div class="scroll"><table class="utable eleft"><thead><tr><th>When</th><th>Kind</th><th>To</th><th>What was sent</th><th>On whose word</th><th>Went</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
   }
   let rippleInfo = null;    // GET /api/ripple, fetched with the settings (Settings → Claude says when ripples wait)
   async function loadSettings() { [settings, connectors, rippleInfo] = await Promise.all([api('/api/settings'), api('/api/connectors').catch(() => null), api('/api/ripple').catch(() => null), aloudInfo()]); render(); }
@@ -6410,6 +6736,7 @@
       ${settings.claude_unavailable && (e['claude.ripple.enabled'] || e['claude.filing.enabled']) ? `<p class="hint warn">Ripples and filing wait: ${settings.claude_unavailable === 'missing' ? 'the claude program is not installed on this machine (or claude.binary does not point at it).' : 'Claude is not signed in on this machine (run claude once in a terminal and sign in).'}</p>` : ''}
       ${rippleInfo && rippleInfo.waiting_for_scheduler ? `<p class="hint warn">${rippleInfo.pending.length} ${rippleInfo.pending.length === 1 ? 'ripple' : 'ripples'} waiting: this instance runs no scheduler, so they run when the service does.</p>` : ''}
       ${f('claude.budgets_usd.chat_turn', 'Chat turn budget', 'Dollars a single chat turn may spend before Claude stops.', '$ ' + num('claude.budgets_usd.chat_turn', 0.05, 5) )}
+      ${sourcesSettingsHtml(settings, srcProblem)}
       <h3>Connections</h3>
       ${f('server.oauth.enabled', 'claude.ai / Claude Desktop connector', `Factotum is the OAuth server behind <code>${esc(connectors ? connectors.url : '')}</code>: add that URL as a custom connector and approve it once on the consent page (docs/SETUP.md §16). What a connector may do with tasks is the next setting.`, bool('server.oauth.enabled'))}
       ${f('server.mcp_writes', 'What Claude may do with tasks', 'For the connector and the skills in Claude Code. Stage: changes wait in the tray for your Apply. Apply: they are written at once, each call one batch you can undo in the Log.', `<select id="s-server.mcp_writes" data-key="server.mcp_writes"><option value="stage" ${e['server.mcp_writes'] === 'apply' ? '' : 'selected'}>Stage for my Apply</option><option value="apply" ${e['server.mcp_writes'] === 'apply' ? 'selected' : ''}>Apply directly</option></select>`)}
@@ -6417,6 +6744,59 @@
       ${connectors && connectors.connectors.length ? `<table class="conns"><tr class="hd"><td class="code">connector</td><td class="code">registered</td><td class="code">last used</td><td class="code">live tokens</td><td></td></tr>${connectors.connectors.map(c => `<tr class="${c.revoked_at ? 'muted' : ''}"><td>${esc(c.name || c.client_id)}</td><td data-l="registered">${esc((c.created_at || '').slice(0, 10))}</td><td data-l="last used">${esc((c.last_used_at || '—').slice(0, 16).replace('T', ' '))}</td><td data-l="live tokens">${c.revoked_at ? 'revoked ' + esc(c.revoked_at.slice(0, 10)) : c.tokens}</td><td>${c.revoked_at ? '' : `<button class="btn small" data-conn-revoke="${esc(c.client_id)}">Revoke</button>`}</td></tr>`).join('')}</table>` : '<p class="hint">No connector has registered yet.</p>'}
       <p style="margin-top:16px" class="hint">Every control saves when it changes. <button class="btn small" id="settings-save">Save now</button> <span id="settings-state"></span></p>
     </div>`;
+  }
+  // Stage 4 (Task 5): Settings → Web lookups and your sources. The two web switches (Read whole pages under Web lookups), one
+  // lookup's budget and the reader's model (Settings keys, saved by the page's saver, one changed control at a time); then each
+  // source the config file declares (GET /api/settings' `assistant_sources`, drawn as the server gives it: never a value of
+  // the page's own), with its on switch, the read tools source-check found ticked or not (a tool not found yet cannot be
+  // ticked), its cap in characters (1,000 to 20,000) and the server's sentence when it cannot be on. A source's controls save
+  // `assistant.allowed` whole through sourcesSave; a refusal's sentence (400) is shown here (`problem`).
+  let srcProblem = '';
+  function sourcesSettingsHtml(st, problem) {
+    const e = (st && st.effective) || {}, list = Array.isArray(st && st.assistant_sources) ? st.assistant_sources : [];
+    const allowed = e['assistant.allowed'] && typeof e['assistant.allowed'] === 'object' ? e['assistant.allowed'] : {};
+    const f = (key, label, sub, control) => `<div class="field"><label for="s-${key}">${label}<span class="sub">${sub}</span></label><div>${control}</div></div>`;
+    const bool = key => `<label class="sw"><input type="checkbox" id="s-${key}" data-key="${key}" ${e[key] ? 'checked' : ''}><span>On</span></label>`;
+    const num = (key, min, max) => `<input type="number" id="s-${key}" data-key="${key}" value="${e[key] == null ? '' : esc(e[key])}" min="${min}" max="${max}" step="0.05">`;
+    const models = ['sonnet', 'haiku', 'opus'], cur = e['claude.lookup.model'] || 'sonnet';
+    if (!models.includes(String(cur))) models.unshift(String(cur));
+    const src = x => {
+      const a = allowed[x.id] && typeof allowed[x.id] === 'object' ? allowed[x.id] : {}, id = esc(x.id), found = Array.isArray(x.found) ? x.found : [];
+      const ticked = Array.isArray(a.tools) ? a.tools : [], cap = Number.isInteger(a.cap) ? a.cap : 4000;
+      const tools = (Array.isArray(x.read_tools) ? x.read_tools : []).map(t => {
+        const has = found.includes(t);
+        return `<label class="srctool${has ? '' : ' muted'}"><input type="checkbox" data-src="${id}" data-src-tool="${esc(t)}"${ticked.includes(t) && has ? ' checked' : ''}${has ? '' : ' disabled'}> ${esc(t)}</label>`;
+      }).join(' ');
+      return `<div class="srcrow" data-src-row="${id}"><div class="srchead"><b>${esc(x.label)}</b> <span class="code">${esc(x.host)}</span>`
+        + ` <label class="sw"><input type="checkbox" data-src="${id}" data-src-on ${a.enabled ? 'checked' : ''}><span>On</span></label></div>`
+        + `<div class="srctools">${tools || ''}</div>`
+        + `<div class="srccap"><label>Cap <input type="number" data-src="${id}" data-src-cap min="1000" max="20000" step="500" value="${esc(cap)}"> characters a read</label></div>`
+        + (x.problem ? `<p class="hint warn">${esc(x.problem)}</p>` : '') + '</div>';
+    };
+    return `<h3>Web lookups and your sources</h3>`
+      + f('assistant.web.enabled', 'Web lookups', 'Talk may look a question up on the web: it asks you first, unless the question is in your own words, and sends only the question. One small Claude run with web search; each lookup is in Log → What left and its cost in Log → Usage.', bool('assistant.web.enabled'))
+      + `<div class="subfield">` + f('assistant.web.fetch', 'Read whole pages', 'Beside the search, the lookup may open the pages it found (public addresses only). Off: search results only.', bool('assistant.web.fetch')) + `</div>`
+      + f('claude.budgets_usd.lookup', 'Lookup budget and model', 'The most one lookup may spend, and the model that reads.', '$ ' + num('claude.budgets_usd.lookup', 0.05, 2) + ' a lookup · ' + `<select id="s-claude.lookup.model" data-key="claude.lookup.model" aria-label="Lookup model">${models.map(m => `<option value="${esc(m)}" ${String(cur) === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>`)
+      + `<div class="sources"><div class="lbl">Your sources (read only)</div>${list.length ? list.map(src).join('') : `<p class="hint">${esc(LOOKUP_WORD.noSources)}</p>`}${problem ? `<p class="hint warn" id="src-problem" role="status">${esc(problem)}</p>` : ''}</div>`;
+  }
+  // A source's control changed: `assistant.allowed` built again from what this source's controls show (the others as they
+  // were) and saved alone (PUT /api/settings); a refusal's sentence stays under the sources until the next save.
+  function sourcesAllowedFrom(root, st, sid) {
+    const e = (st && st.effective) || {}, was = e['assistant.allowed'] && typeof e['assistant.allowed'] === 'object' ? e['assistant.allowed'] : {};
+    const next = JSON.parse(JSON.stringify(was)), q = sel => [...root.querySelectorAll(sel)].filter(el => el.dataset.src === sid);
+    const on = q('[data-src-on]')[0], cap = q('[data-src-cap]')[0];
+    next[sid] = { enabled: !!(on && on.checked), tools: q('[data-src-tool]').filter(el => el.checked).map(el => el.dataset.srcTool), cap: cap ? Number(cap.value) : 4000 };
+    return next;
+  }
+  async function sourcesSave(next) {
+    try {
+      settings = await api('/api/settings', { method: 'PUT', body: JSON.stringify({ values: { 'assistant.allowed': next } }) });
+      srcProblem = '';
+      toast('Settings saved');
+    } catch (e) {
+      srcProblem = e && e.status === 400 ? String(e.detail || e.message) : 'Save failed: ' + String((e && e.message) || 'unknown');
+    }
+    if (ui.tab === 'settings') { const held = heldSettingsBox(); render(); restoreSettingsBox(held); }
   }
   // The tray bar's count, with "not saved yet" when a change did not reach the server, and Apply held while an old
   // tray waits to be handed over. Changed only when its text changes (it sits inside the bar's button).
@@ -7652,6 +8032,8 @@
       // This device's two Review aloud switches: browser storage, never settingsDirty (aloudDeviceHtml).
       panel.querySelectorAll('[data-aloud-dev]').forEach(el => el.addEventListener('change', () => aloudDeviceSet(el.dataset.aloudDev, el.checked)));
     }
+    // Stage 4: a source's controls (Settings → Web lookups and your sources) save assistant.allowed whole, alone.
+    if (ui.tab === 'settings') panel.querySelectorAll('[data-src]').forEach(el => el.addEventListener('change', () => sourcesSave(sourcesAllowedFrom(panel, settings, el.dataset.src))));
     const accAdd = document.getElementById('acc-add'); if (accAdd) accAdd.onclick = () => { settings.accounts.push({ address: '', display: '', roles: ['monitor'], enabled: true }); render(); };
     wireRail();
   }

@@ -605,6 +605,11 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .logbar .seg .n, .linkbar .seg .n { font-family: var(--mono); font-size: 11px; margin-left: 6px; color: var(--muted); }
 .logbar .quiet { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .logbar .quiet input { accent-color: var(--accent); }
+/* Stage 4: six views (What left the sixth); on a phone two rows of three, each button a full tap target, never wider than the screen */
+@media (max-width: 700px) {
+  .logbar .seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .logbar .seg button { min-height: 44px; padding: 6px 4px; overflow: hidden; text-overflow: ellipsis; }
+}
 /* All / Linked / Ready now (app.js linkBarHtml): the Log's segmented look; on a phone three full-width buttons. */
 .linkbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .linkbar .lhint { margin-left: auto; font-size: 12px; color: var(--muted); }
@@ -1384,3 +1389,30 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .cardpage .cardedit input, .cardpage .cardedit select { width: 100%; }
 .cardpage h2 { overflow-wrap: anywhere; }
 @media (max-width: 700px) { .aloud .astep .ab, .aloud .astep .btn, .acbtns .btn { min-height: 44px; } }
+/* The assistant, stage 4: lookups and findings (the stack's Waiting block, Today, /c/<id>, an opened task), the strip's
+   "Reading …", Settings → Web lookups and your sources, Log → What left, Usage's web line */
+.aoutside { margin-top: 6px; }
+.acard.alookup .acstate, .acard .acstate { color: var(--muted); font-size: 12px; text-transform: none; margin-bottom: 2px; }
+.acard.alookup.failed .acstate { color: var(--warn); }
+.acard .alq { overflow-wrap: anywhere; }
+.acard .alqbox { width: 100%; box-sizing: border-box; font: inherit; margin-top: 4px; resize: vertical; }
+.acard .afinds { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.acard .afind { overflow-wrap: anywhere; }
+.acard .afind .asrc { color: var(--muted); font-size: 12px; word-break: break-all; }
+.acard .afind .aunsure { color: var(--warn); font-size: 12px; }
+.dfind .acards { margin-top: 4px; }
+.astrip .areading { color: var(--muted); font-size: 12px; font-style: italic; }
+.settings .subfield { margin-left: 18px; }
+.settings .sources { margin: 6px 0 12px; }
+.settings .sources .lbl { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+.settings .srcrow { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.settings .srchead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings .srchead .code { overflow-wrap: anywhere; }
+.settings .srctools { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0; font-size: 13px; }
+.settings .srctool { display: inline-flex; align-items: center; gap: 6px; }
+.settings .srctool.muted { color: var(--muted); }
+.settings .srccap input { width: 90px; }
+.eleft td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.eleft .ewhat { max-width: 420px; }
+.eleft td.bad { color: var(--crit); }
+.uview .ulookups { margin-top: 6px; }

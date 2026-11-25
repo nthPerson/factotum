@@ -115,6 +115,7 @@ MINIMA: dict[str, float] = {
     "sources.slack.sweep_minutes": 5, "sinks.notion_tasks_mirror.sweep_minutes": 2,
     "claude.summary.auto_minutes": 1, "claude.ripple.delay_seconds": 10, "claude.ripple.hourly_cap": 1,
     "claude.budgets_usd.ripple": 0.05, "claude.budgets_usd.chat_turn": 0.05,
+    "claude.budgets_usd.lookup": 0.05,   # stage 4 (Task 5): the page's control, Settings → Web lookups and your sources
 }
 
 
@@ -123,7 +124,7 @@ MINIMA: dict[str, float] = {
 # full model id the config names stays allowed, as one model name (MODEL_RE: it becomes a `--model` argument).
 CHOICES: dict[str, tuple[str, ...]] = {"notify.provider": ("ntfy", "app", "both"), "server.mcp_writes": ("stage", "apply")}
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")
-FREE_MODELS = ("claude.ripple.model", "claude.aloud.model")
+FREE_MODELS = ("claude.ripple.model", "claude.aloud.model", "claude.lookup.model")
 VOICE_RE = re.compile(r"[a-z]{1,3}_[a-z0-9]{1,30}")
 
 

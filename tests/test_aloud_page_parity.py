@@ -568,11 +568,14 @@ GLUE_CHANGES: dict[tuple[str, str, str], str] = {
 GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] = {
     ("renderSettings", "return `<div class=\"settings\">"): (
         (("${f('speech.voice', 'Reading voice',", "${f('assistant.enabled', 'Talk on every tab (the assistant)', 'Talk, in the header of Today, Timeline, Projects, Search and Review (on a phone also in a task page\\'s top row), starts the voice there: ask what is overdue or what is most important, go through a list, and change a task by voice or by typing. It uses Review aloud\\'s voice and listening, and its sentences go to Claude only with the switch above on: about a cent a sentence at API prices once warm, seven cents for a session\\'s first, never more than $1.00 a session (Log → Usage). Every change is staged; only you apply. Off: no Talk, and Review aloud is as it was.', bool('assistant.enabled'))}" + " ${f('speech.voice', 'Reading voice',"),
-         ("${aloudFieldHtml()}", "${aloudFieldHtml()} ${aloudAssistFieldHtml()}")),
+         ("${aloudFieldHtml()}", "${aloudFieldHtml()} ${aloudAssistFieldHtml()}"),
+         # stage 4, Task 5: Settings → Web lookups and your sources (sourcesSettingsHtml, pure, outside the controller) before Connections
+         ("<h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>")),
         "Task 9: 8fb301c's Settings markup, replaced by the one below",
         "Task 9 (the brief): the assistant's switch after the sentences' (its hint states the measured costs; the sentences' own hint "
         "stays 8fb301c's, which tests/test_aloud_page.py pins), and the link to Talk's field checklist (aloudAssistFieldHtml, a pure "
-        "controller function no Review aloud script reaches) after Review aloud's; no script renders Settings"),
+        "controller function no Review aloud script reaches) after Review aloud's; no script renders Settings. Stage 4, Task 5: "
+        "the web lookups' and his sources' section (sourcesSettingsHtml, which names no part of the controller) before Connections"),
     ("saveSettings", "try { const kept = settings.accounts;"): (
         (("snap.has('claude.aloud.model')) aloudInfo()", "snap.has('claude.aloud.model') || snap.has('assistant.enabled')) aloudInfo()"),),
         "Task 9: 8fb301c's save, which reads GET /api/aloud again only for Review aloud's keys",
@@ -778,6 +781,11 @@ DRIFTS = [
     ("aloudEnd forgets cardsRev", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsReq = null; aloud.cardSaid = null; aloud.cardBusy = null;", ["whole_session/switch_off"]),
     ("aloudEnd forgets cardSaid", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardBusy = null;", ["whole_session/switch_off"]),
     ("aloudEnd forgets cardBusy", "controller", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;", "aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null;", ["whole_session/switch_off"]),
+    # stage 4, Task 5: the session's lookups, the one poll, the gap moment's timer and the finding said at a gap are let go too
+    ("aloudEnd forgets gapT", "controller", "clearTimeout(aloud.gapT); aloud.gapT = null; aloud.lookups = null;", "clearTimeout(aloud.gapT); aloud.lookups = null;", ["whole_session/switch_off"]),
+    ("aloudEnd forgets lookups", "controller", "aloud.gapT = null; aloud.lookups = null; aloud.lookupReq = null;", "aloud.gapT = null; aloud.lookupReq = null;", ["whole_session/switch_off"]),
+    ("aloudEnd forgets lookupReq", "controller", "aloud.lookups = null; aloud.lookupReq = null; aloud.findingSaying = null;      // stage 4's", "aloud.lookups = null; aloud.findingSaying = null;      // stage 4's", ["whole_session/switch_off"]),
+    ("aloudEnd forgets findingSaying", "controller", "aloud.lookupReq = null; aloud.findingSaying = null;      // stage 4's", "aloud.lookupReq = null;      // stage 4's", ["whole_session/switch_off"]),
 ]
 
 # Rewrites that change nothing the page does: each must produce NO difference in the run named (so the classification is
@@ -1114,7 +1122,10 @@ TOKEN_USERS = {"aloudOpen": {"write", "null-test"}, "aloudEnd": {"write"}, "alou
                "aloudHeard": {"null-test", "sent:/api/assistant/heard", "sent:/api/cards/{}/heard"},
                "aloudFocusPost": {"null-test", "sent:/api/assistant/focus"},
                # stage 3, Task 5: a move of the stepped list, from the bar or the earbuds, sends it so the line comes back here
-               "aloudStepMove": {"sent:/api/assistant/walk/{}/move"}}
+               "aloudStepMove": {"sent:/api/assistant/walk/{}/move"},
+               # stage 4, Task 5: an edited lookup question's own token is minted only for the page that holds the session
+               # (POST /api/lookups/{id}/edit); the confirm that follows carries that row token, never the page token
+               "aloudLookupSend": {"sent:/api/lookups/{}/edit"}}
 DRAWN_READERS = {"aloudFrontKey", "aloudAnswer", "aloudClaudeEnd", "aloudPassKey", "aloudReadFront"}
 # The functions that read `ui.tab` / `ui.page`, each exactly those two: aloudSurface (where the bar is drawn) and, since Task 6,
 # aloudWhere (where the page is, for Talk's start, the follow and aloudOnReview, which every other function asks).
@@ -1166,7 +1177,8 @@ def test_the_page_token_lives_only_in_memory():
     say (written, compared with null; from Task 6 sent as `page_token` in the body of POST /api/assistant/focus or heard);
     `aloud` is never aliased; outside the controller only its declaration names it. `page_token` is read in aloudOpen only."""
     assert _token_problems(JS) == []
-    assert {n for n in functions_of(today_controller()) if "page_token" in _fn(n)} == {"aloudOpen", "aloudHeard", "aloudFocusPost", "aloudStepMove"}
+    assert {n for n in functions_of(today_controller()) if "page_token" in _fn(n)} == {"aloudOpen", "aloudHeard", "aloudFocusPost", "aloudStepMove",
+                                                                               "aloudLookupSend"}      # stage 4, Task 5 (TOKEN_USERS)
     assert re.search(r"\n  const aloud = \{.*, pageToken: null, mode: 'review', startOpts: null, focus: null, .*\};", JS)
 
 
