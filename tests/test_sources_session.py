@@ -229,3 +229,19 @@ def test_a_settings_change_takes_effect_at_the_next_session(app_client, monkeypa
         finally:
             ctx.conn.close()
             end_claude(second)
+
+
+def test_a_source_tool_with_no_claude_turn_open_sends_nothing(live, db, tmp_path):
+    """Mutant I: a `src_*` call when no Claude turn is open (the turn ended, or a press passed it) is refused as moved on: no
+    egress row, nothing reaches the source."""
+    fake, scfg = live
+    s = Sess(db, scfg)
+    claude(s)
+    ctx = ctx_of(s, tmp_path)
+    end_claude(s)
+    try:
+        err, res, _ = call(ctx, "src_context_search", {"query": "budget"})
+        assert err and res == M.ASSISTANT_SAID["moved_on"]
+    finally:
+        ctx.conn.close()
+    assert egress_rows(db) == [] and tools_calls(fake) == []

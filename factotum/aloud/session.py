@@ -123,18 +123,23 @@ def live(conn: sqlite3.Connection) -> dict | None:
     return {"id": row["id"], "device": row["device"], "started_at": row["started_at"]}
 
 
-def _end(conn: sqlite3.Connection, session_id: int, why: str, *, walks_open=None) -> bool:
+def _end(conn: sqlite3.Connection, session_id: int, why: str, *, walks_open=None, assist_ok=None) -> bool:
     """End the open row `session_id` with `why` inside the caller's write; True when it was open. When the row's
     `walks_open` is 1 (Assist mode made walks), its walks end `session_ended` in the same transaction (`_end_walks`, in a
     savepoint: a failure there never keeps the session from ending); a row with `walks_open` 0 calls no function of `walk`. `walks_open`: the value from a row the caller read inside this
-    write (start's), so a Review-only end runs exactly today's statements; None reads it."""
+    write (start's), so a Review-only end runs exactly today's statements; None reads it. A session that may leave Review
+    (`assist_ok` 1, read with `walks_open` when either is None) has its web lookup still asking for a yes lapsed with it
+    (stage 4): his yes can no longer come, so nothing is left waiting ten minutes on an ended session."""
     cur = conn.execute(f"UPDATE aloud_sessions SET ended_at = ?, end_why = ?, {CLAUDE_COLS} WHERE id = ? AND ended_at IS NULL",
                        (now_iso(), why, session_id))
     ended = cur.rowcount == 1
     if ended:
-        if walks_open is None:
-            r = conn.execute("SELECT walks_open FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
-            walks_open = r[0] if r else 0
+        if walks_open is None or assist_ok is None:
+            r = conn.execute("SELECT walks_open, assist_ok FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+            walks_open, assist_ok = (r[0], r[1]) if r else (0, 0)
+        if assist_ok:
+            conn.execute("UPDATE lookups SET state = 'lapsed', ended_at = ? WHERE session_id = ? AND state = 'asking'",
+                         (now_iso(), session_id))
         if walks_open:
             _end_walks(conn, session_id)
     return ended
@@ -174,9 +179,9 @@ def start(conn: sqlite3.Connection, device: str | None, *, mode: str | None = No
     old = _open_row(conn)
     if old is not None:
         if _stale(old):
-            _end(conn, old["id"], "idle", walks_open=old.get("walks_open"))
+            _end(conn, old["id"], "idle", walks_open=old.get("walks_open"), assist_ok=old.get("assist_ok"))
         else:
-            _end(conn, old["id"], "taken_over", walks_open=old.get("walks_open"))
+            _end(conn, old["id"], "taken_over", walks_open=old.get("walks_open"), assist_ok=old.get("assist_ok"))
             took = {"id": old["id"], "device": old["device"]}
     conn.execute("DELETE FROM settings WHERE key = ?", (CONFIRM_KEY,))      # no question of the new session names an old token
     p = review_pass.live(conn)

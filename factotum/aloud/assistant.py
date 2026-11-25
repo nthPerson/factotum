@@ -1618,7 +1618,7 @@ class Assistant:
                 c = cardsmod.get(conn, int(d["card"][2:]))
                 if c is None or c.get("session_id") != t.sid or c.get("turn_seq") != t.seq:
                     return
-                text, others = assist.card_words(c, "carded"), True
+                text, others, tag = assist.card_words(c, "carded"), True, {"card": c["id"]}    # the page reports it heard
             if not text:
                 return
             if others:

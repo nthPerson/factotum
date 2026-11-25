@@ -150,7 +150,7 @@ def test_a_press_or_ten_minutes_drop_the_question_and_a_stolen_token_sends_nothi
     with pytest.raises(outside.Stale):                          # the token is bound to its lookup's question
         c = s.c()
         try:
-            outside.confirm(c, lookup_id=lid - 1, how="tap", token=tok)
+            outside.confirm(c, s.cfg, lookup_id=lid - 1, how="tap", token=tok)
         finally:
             c.rollback()
             c.close()
@@ -161,7 +161,7 @@ def test_a_press_or_ten_minutes_drop_the_question_and_a_stolen_token_sends_nothi
     with pytest.raises(outside.Stale):
         c = s.c()
         try:
-            outside.confirm(c, lookup_id=lid, how="said", token=tok)
+            outside.confirm(c, s.cfg, lookup_id=lid, how="said", token=tok)
         finally:
             c.rollback()
             c.close()
@@ -185,24 +185,59 @@ def test_the_token_is_the_question_asked_and_no_other(s, tmp_path):
     for lid, t in ((a, "not-the-token"), (b, tok)):
         begin_write(c)
         with pytest.raises(outside.Stale) as e:
-            outside.confirm(c, lookup_id=lid, how="said", token=t)
+            outside.confirm(c, s.cfg, lookup_id=lid, how="said", token=t)
         assert e.value.why == "stale"
         c.rollback()
     begin_write(c)
-    assert outside.confirm(c, lookup_id=a, how="said", token=tok)["status"] == "sent"
+    assert outside.confirm(c, s.cfg, lookup_id=a, how="said", token=tok)["status"] == "sent"
     c.commit()
     begin_write(c)
     with pytest.raises(outside.Stale):
-        outside.confirm(c, lookup_id=a, how="said", token=tok)          # once
+        outside.confirm(c, s.cfg, lookup_id=a, how="said", token=tok)          # once
     c.rollback()
     c.close()
     assert lookup(s, a)["state"] == "queued" and lookup(s, b)["state"] == "asking"
 
 
+def _surfaces(s, db, cfg, tmp_path):
+    """One Context per surface that has tools, made one at a time so each is live while its tools are called: the aloud mode
+    in Assist mode (the asking session, a Claude turn open), then in Review mode (a session of its own, which ends the first),
+    the connector (apply mode, so every tool it can ever have), the skill server, and a chat turn."""
+    claude(s)
+    yield ctx_of(s, tmp_path / "a")
+    rv = Sess(db, cfg, mode="review", review=False)
+    claude(rv)
+    yield ctx_of(rv, tmp_path / "r")
+    for source in ("connector", "skill"):
+        yield M.Context(connect(db), cfg, run_dir=tmp_path / source, writer=lambda: connect(db), apply_writes=True, source=source)
+    yield M.Context(connect(db), cfg, run_dir=tmp_path / "chat", source="skill")
+
+
 def test_no_tool_on_any_surface_can_confirm_a_lookup(s, db, wcfg, tmp_path, monkeypatch):
+    """B11: no tool on any surface confirms a lookup, edits its question or answers it for him. Before EVERY tool call the
+    standing question is put back exactly as it was asked (the lookup asking, its question on the session row, its single-use
+    token under CONFIRM_KEY), so a tool that would take the stolen token finds it valid; after every call nothing may have left
+    or been answered. And no module reaches `confirm`, `edit_token` or `decline` but their two callers, however it names them
+    (an attribute, an imported name or its alias, a module alias, `getattr`)."""
     seq, _, res = ask(s, tmp_path, "please find it", "registration deadline for the winter school")
     lid = int(res["lookup"][2:])
     stolen = confirm_row(s)["token"]
+    token_row = s.read(lambda c: c.execute("SELECT value_json FROM settings WHERE key = ?", (S.CONFIRM_KEY,)).fetchone()[0])
+    question = s.row()["question_json"]
+    assert question and json.loads(question)["token"] == stolen
+
+    def restore():
+        c = s.c()
+        begin_write(c)
+        c.execute("UPDATE lookups SET state = 'asking', ended_at = NULL, confirmed_by = NULL, confirmed_at = NULL, error = NULL, "
+                  "card_token_hash = NULL WHERE id = ?", (lid,))
+        c.execute("INSERT INTO settings (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                  (S.CONFIRM_KEY, token_row))
+        c.execute("UPDATE aloud_sessions SET question_json = ? WHERE id = ?", (question, s.sid))
+        c.commit()
+        c.close()
+        assert confirm_row(s)["token"] == stolen and lookup(s, lid)["state"] == "asking"     # the token is valid for this call
+
     hits = []
     for name in ("confirm", "edit_token", "decline"):
         real = getattr(outside, name)
@@ -210,21 +245,43 @@ def test_no_tool_on_any_surface_can_confirm_a_lookup(s, db, wcfg, tmp_path, monk
     crafted = {"token": stolen, "confirm": stolen, "lookup": lid, "lookup_id": lid, "question": "registration deadline for the winter school",
                "about": "none", "ref": f"l:{lid}", "how": "tap", "answer": "yes", "card": f"c:{lid}"}
     import lookup_helpers as SURF
-    for ctx in SURF.contexts(s, db, wcfg, tmp_path):
+    called = 0
+    for ctx in _surfaces(s, db, wcfg, tmp_path):
         names = [t["name"] for t in M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
         assert names, ctx.source
         for n in names:
             if n.startswith(SURF.NETWORK):
                 continue                                         # their fn is the network's; the scan below covers every caller
+            restore()
             try:
                 call(ctx, n, dict(crafted))
             except Exception:                                    # noqa: BLE001: a refusal of any shape is fine
                 pass
+            called += 1
+            left = [(r["id"], r["state"]) for r in lookups(s) if r["state"] not in ("asking", "lapsed") or r["card_token_hash"]]
+            assert left == [] and egress_rows(s) == [], (ctx.source, n, left)
         ctx.conn.close()
-    assert lookup(s, lid)["state"] == "asking" and egress_rows(s) == [] and "confirm" not in hits and "edit_token" not in hits
+    assert called > 40 and "confirm" not in hits and "edit_token" not in hits and "decline" not in hits
     assert SURF.callers("confirm") == {("aloud/assist.py", "_answer"), ("api.py", "lookup_confirm")}
     assert SURF.callers("edit_token") == {("api.py", "lookup_edit")}
     assert SURF.callers("decline") == {("aloud/assist.py", "_answer")}
+
+
+def test_the_caller_scan_follows_every_way_of_naming_the_yes(tmp_path):
+    """The scan above is not fooled by an imported name, an alias, a module alias or `getattr` (mutant 13)."""
+    import lookup_helpers as SURF
+    planted = {
+        "a.py": "from .outside import confirm as _c\n\ndef peek(w):\n    _c(w)\n",
+        "b.py": "import factotum.outside as o\n\ndef peek(w):\n    o.confirm(w)\n",
+        "c.py": "from factotum import outside as o\n\ndef peek(w):\n    return getattr(o, 'con' + 'firm')\n",
+        "d.py": "from . import outside\n\ndef peek(w):\n    f = outside.confirm\n    return f\n",
+        "e.py": "from .outside import confirm\n",
+    }
+    for name, text in planted.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    got = SURF.callers("confirm", root=tmp_path)
+    assert {f for f, _ in got} == set(planted), got
+    assert SURF.callers("edit_token", root=tmp_path) == {("c.py", "peek")}      # getattr on the module can reach any of them
 
 
 def test_one_lookup_per_turn_and_the_lookups_task_is_the_focus(s, tmp_path):
@@ -506,4 +563,130 @@ def test_the_finding_cards_body_is_its_allowlist(s, wcfg):
     assert c.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == 0
     back = cards.undo_decision(c, cid, rev=cards.get(c, cid)["rev"])
     assert back["status"] == "undone" and cards.get(c, cid)["state"] == "waiting"
+    c.close()
+
+
+# --- the fix round of Tasks 3 and 4: the switches are read at the moment something would leave (H1) ---------------------
+
+def _untick(s, *keys):
+    """He unticks a switch in Settings: the override row the page writes (the session's own config still says on)."""
+    c = s.c()
+    begin_write(c)
+    for k in keys:
+        set_setting(c, k, False)
+    c.commit()
+    c.close()
+
+
+def _nothing_left(s, lk, reader, lid):
+    lk.wake()
+    assert wait_state(s.db, lid, ("failed", "done", "declined", "lapsed"), timeout=5) == "failed"
+    time.sleep(0.3)
+    assert reader.starts == [] and egress_rows(s) == [] and count(s, "cards") == 0 and lk.running() == []
+
+
+@pytest.mark.parametrize("by", ["voice", "tap"])
+def test_web_switched_off_after_the_ask_a_yes_sends_nothing(s, tmp_path, by):
+    """H1: he unticks Web lookups (and Read whole pages) while a lookup waits for his yes; his clear spoken yes or his tap on the
+    bar's Yes then sends nothing: Factotum says lookups are off, the lookup fails `off`, the question and its token go, and the
+    worker starts no reader and writes no egress row."""
+    seq, _, res = ask(s, tmp_path, "please find the deadline", "registration deadline for the winter school")
+    lid = int(res["lookup"][2:])
+    _untick(s, "assistant.web.enabled", "assistant.web.fetch")
+    if by == "voice":
+        out = s.say("yes", by="voice", lp=-0.2, showing=seq)
+    else:
+        out = s.say(None, by="tap", answer="yes", question_seq=seq)
+    assert out.reply == [outside.SAID["off"]]
+    r = lookup(s, lid)
+    assert (r["state"], r["error"], r["confirmed_by"]) == ("failed", "off", None)
+    assert s.row()["question_json"] is None and confirm_row(s) is None
+    assert s.read(outside.public, lid)["said"] == [outside.SAID["off"]]
+    lk, reader = worker(s, {"events": good_events()}, tmp_path)
+    _nothing_left(s, lk, reader, lid)
+
+
+def test_an_own_words_lookup_queued_then_switched_off_never_starts(s, tmp_path):
+    """H1: a lookup in his own words is queued; he unticks Web lookups before the worker takes it: it fails `off`, no reader
+    starts and no egress row is written."""
+    _, _, res = ask(s, tmp_path, "look up " + Q, Q)
+    lid = int(res["lookup"][2:])
+    assert lookup(s, lid)["state"] == "queued"
+    _untick(s, "assistant.web.enabled")
+    lk, reader = worker(s, {"events": good_events()}, tmp_path)
+    _nothing_left(s, lk, reader, lid)
+    assert lookup(s, lid)["error"] == "off"
+
+
+def test_read_whole_pages_switched_off_after_the_queue_takes_webfetch_away(s, tmp_path):
+    """H1: asked while Read whole pages was on (the row's fetch 1), unticked before the worker took it: the reader runs with
+    WebSearch alone and the egress row says web search only."""
+    _, _, res = ask(s, tmp_path, "look up " + Q, Q)
+    lid = int(res["lookup"][2:])
+    assert lookup(s, lid)["fetch"] == 1
+    _untick(s, "assistant.web.fetch")
+    lk, reader = worker(s, {"events": good_events()}, tmp_path)
+    lk.wake()
+    wait_state(s.db, lid, ("done", "failed"))
+    assert len(reader.starts) == 1 and not any("WebFetch" in a for a in reader.starts[0]["argv"])
+    e = egress_rows(s)
+    assert len(e) == 1 and e[0]["dest"] == "web search"
+
+
+def test_request_reads_the_switch_fresh(s, tmp_path):
+    """`request` already refused with the switch off in the config; it reads the Settings row too, at the ask."""
+    _untick(s, "assistant.web.enabled")
+    c = s.c()
+    begin_write(c)
+    got = outside.request(c, s.cfg, D, session_id=s.sid, seq=s.seq, question=Q, about="none")
+    c.rollback()
+    c.close()
+    assert got == {"status": "refused", "reason": "off", "say": [outside.SAID["off"]]} and lookups(s) == []
+
+
+def test_a_failing_count_frees_the_readers_slot(s, tmp_path, monkeypatch):
+    """A count that cannot be read never keeps a reader's slot taken: the lookup is still recorded and the slot is free."""
+    _, _, res = ask(s, tmp_path, "look up " + Q, Q)
+    lid = int(res["lookup"][2:])
+
+    def broken(*a, **k):
+        raise RuntimeError("a count that cannot be read")
+    monkeypatch.setattr(outside, "counts", broken)
+    lk, reader = worker(s, {"events": good_events()}, tmp_path)
+    lk.wake()
+    assert wait_state(s.db, lid, ("done", "failed")) == "done"
+    end = time.monotonic() + 5
+    while lk.running() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert lk.running() == [] and (lookup(s, lid)["searches"], lookup(s, lid)["fetches"]) == (0, 0)
+
+
+def test_a_session_that_ends_lapses_its_asking_lookup(s, tmp_path):
+    """An asking lookup does not outlive its session: the end lapses it, and a yes can no longer send it."""
+    _, _, res = ask(s, tmp_path, "please find the deadline", "registration deadline for the winter school")
+    lid = int(res["lookup"][2:])
+    c = s.c()
+    assert S.stop(c, s.sid, "stopped") is True
+    c.commit()
+    c.close()
+    r = lookup(s, lid)
+    assert r["state"] == "lapsed" and r["ended_at"]
+    lk, reader = worker(s, {"events": good_events()}, tmp_path)
+    lk.wake()
+    time.sleep(0.3)
+    assert reader.starts == [] and egress_rows(s) == []
+
+
+def test_a_new_asking_lookup_lapses_the_older_one(s, tmp_path):
+    """Mutant D: a second question asked of him in a later turn lapses the first, which can then be neither edited nor sent."""
+    _, _, res = ask(s, tmp_path, "please find the deadline", "registration deadline for the winter school")
+    first = int(res["lookup"][2:])
+    _, _, res2 = ask(s, tmp_path, "and another thing", "visa rules for the winter school")
+    second = int(res2["lookup"][2:])
+    assert (lookup(s, first)["state"], lookup(s, second)["state"]) == ("lapsed", "asking")
+    c = s.c()
+    begin_write(c)
+    with pytest.raises(outside.Stale):
+        outside.edit_token(c, lookup_id=first)
+    c.rollback()
     c.close()

@@ -795,7 +795,7 @@ def test_the_allowed_choices_are_the_ones_the_page_offers():
     # every select is held: the ripple model and Review aloud's sentence model by its pattern (C.FREE_MODELS), the reading
     # voice by VOICE_RE (its choices come from the worker)
     assert selects == set(C.CHOICES) | set(C.FREE_MODELS) | {"speech.voice"}
-    assert set(C.FREE_MODELS) == {"claude.ripple.model", "claude.aloud.model"}
+    assert set(C.FREE_MODELS) == {"claude.ripple.model", "claude.aloud.model", "claude.lookup.model"}
     for key, allowed in C.CHOICES.items():
         line = next(l for l in body.splitlines() if f'data-key="{key}"' in l)
         offered = set(re.findall(r"\['([a-z]+)', '[^']*'\]", line)) | set(re.findall(r'<option value="([a-z]+)"', line))

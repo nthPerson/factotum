@@ -727,9 +727,12 @@ def _answer(T: _T, q: dict | None, m, norm: str, low: float) -> None:
                     outside.decline(w, lookup_id=q["lookup"])
                     out.reply = [outside.SAID["declined"]]
                 else:
-                    got = outside.confirm(w, lookup_id=q["lookup"], how="tap" if T.by == "tap" else "said", token=q["token"])
+                    got = outside.confirm(w, T.cfg, lookup_id=q["lookup"], how="tap" if T.by == "tap" else "said", token=q["token"])
                     out.reply = got["say"]
-                    out.others = True                          # the question may hold others' words, said quoted
+                    if got["status"] == "refused":
+                        out.set("answered", "off")             # switched off since the ask: nothing sent, the question gone
+                    else:
+                        out.others = True                      # the question may hold others' words, said quoted
         except outside.Stale:
             out.set("dropped", "lapsed")
             out.reply = [SAID["lapsed"]]
@@ -1514,6 +1517,18 @@ def _key(sid: int, seq: int) -> str:
     return f"voice-{int(sid)}-{int(seq)}"
 
 
+def _whole_name(t: dict | None) -> str:
+    """A task just added, its WHOLE name as stored (his dictation), for "Added. …" and "Taken back. … is not added.": never
+    `spoken.short`'s cut at a comma, a clause word or eight words, which said "for sorting out that first one" for a task named
+    "for sorting out that first one, you word it"; no address (`spoken._scrub`), a colon, semicolon or dash said as a comma
+    and its commas kept as commas (`spoken._pauses`: a pause, never a cut), no closing full stop; a name that is only a
+    number "the task 2"; "a task with no name" when nothing is left."""
+    n = spoken._pauses(spoken._scrub((t or {}).get("name"), refs="drop")).rstrip(". ")
+    if not n:
+        return spoken.T["v_unnamed"]
+    return spoken.T["v_task_named"].format(name=n) if spoken._NUMBER_ONLY.fullmatch(n) else n
+
+
 def _card_name(title) -> str:
     """A card's title (the model's words) as it is said inside “…”: on one line, its own quotation marks taken out, no
     forbidden word (`spoken._quoted`); "a task with no name" when nothing is left."""
@@ -1522,10 +1537,10 @@ def _card_name(title) -> str:
 
 def added_words(conn, cfg: dict, today: date, task_id: int, *, quoted: bool = False) -> str:
     """"Added. {name}{fact}. Say undo to take it back." for a task just made, read from the database: its name (the owner's
-    dictation, as the view words say a name; `quoted`, an accepted card's title, the model's words: inside “…”), its day
+    dictation, whole as stored: `_whole_name`; `quoted`, an accepted card's title, the model's words: inside “…”), its day
     (", due Friday") and its reminder (", with a reminder tomorrow at 7 PM"), so a day or a time he said is said back."""
     t = get_task(conn, task_id) or {}
-    name = f"“{_card_name(t.get('name'))}”" if quoted else _name(t)
+    name = f"“{_card_name(t.get('name'))}”" if quoted else _whole_name(t)
     fact = ""
     d = definitions.due_day(t.get("due"), cfg)
     if d is not None:
@@ -1584,7 +1599,7 @@ def after_add(writer, cfg: dict, today: date, sid: int, seq: int, presses: int, 
         moved = False
         if r is not None:
             if not res.get("already") and type(res.get("batch_id")) is int:
-                _act(w, sid, {"kind": "batch", "batch_id": res["batch_id"], "task_id": tid, "name": _name(get_task(w, tid)), "seq": seq})
+                _act(w, sid, {"kind": "batch", "batch_id": res["batch_id"], "task_id": tid, "name": _whole_name(get_task(w, tid)), "seq": seq})
             if r[2] is None and r[0] == presses and r[1] == seq:
                 o = focus.open_one(w, cfg, today, sid, tid, how="added", by="aloud")
                 moved = o["status"] == "ok"
@@ -1687,6 +1702,7 @@ def _card(T: _T, m, loose: bool) -> None:
                 c = cards.get(w, c["id"])
             if c["heard_at"] is None:
                 out.set("matched", "card_again")
+                said_card(w, T.sid, T.seq, c["id"], said.get("say") or "carded")     # said again this turn: its clips are tagged
                 out.reply = outside.say_card(w, T.cfg, c, hint=False) if c["kind"] == "finding" else [card_words(c, said.get("say"))]
                 return
             name = f"“{_card_name(c['title'])}”"
@@ -1855,7 +1871,8 @@ def model_add(ctx, args: dict) -> dict:
     a session for Review only or in Review mode, a second add in one Claude turn. Inside one write behind the aloud guard,
     under `by_hand._ADD_LOCK`: when EVERY word it passed is a run of what the owner said in that turn (`capture.dictated`
     on `aloud_turns.heard` of the open turn, read inside the write), the task is made at once as the fast path makes it,
-    named by HIS run (never the model's string), then `after_add`; otherwise it is a card (`cards.make`, kind task, made by
+    named by HIS run (never the model's string), then `after_add`; otherwise (a word he did not say, or his negation right before
+    the name's run: `capture.negated_before`) it is a card (`cards.make`, kind task, made by
     the assistant, its body only these four words' reading) and the card just said. Never an evidence row. Answers
     {status: made | card, ref: "t:<id>" | None, card: "c:<id>" (a card), reminder: set | none | passed | unread, say}; the
     guard is `_model_write`'s. The server says "Added." or "I've put that on a card." the moment the answer is read, and nothing of the model's after it."""
@@ -1911,7 +1928,8 @@ def model_add(ctx, args: dict) -> dict:
             h = w.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (sid, seq)).fetchone()
             heard = h[0] if h is not None else None
             name = capture.dictated(name_w, heard)
-            if name is not None and all(capture.dictated(v, heard) is not None for v in given.values()):
+            if name is not None and not capture.negated_before(name_w, heard) and \
+                    all(capture.dictated(v, heard) is not None for v in given.values()):
                 fields = {"name": name, **({"due": due.isoformat()} if due else {}), **({"project": project} if project else {})}
                 res = by_hand.add(w, cfg, fields=fields, key=_key(sid, seq), today=today,
                                   reminders=[{"fire_at": fire}] if fire else None, cause={"by": "said", "session": sid})

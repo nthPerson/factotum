@@ -230,7 +230,7 @@ CREATE TABLE IF NOT EXISTS cards (                 -- the holding place (the ass
   task_id INTEGER,                                 -- the task it is about, if any
   lookup_id INTEGER,                               -- stage 4
   title TEXT NOT NULL,                             -- at most 80 characters; others' words when `others` is 1
-  body_json TEXT,                                  -- a task card: its draft, as chat.clean_draft keeps it
+  body_json TEXT,                                  -- a task card: its draft, as the allowlist cards.allowed keeps it
   others INTEGER NOT NULL DEFAULT 1,               -- 1: the title and body are a model's or a stranger's words (data, never said as Factotum's)
   said_at TEXT, heard_at TEXT,
   decided_at TEXT, decided_by TEXT, decided_how TEXT,   -- decided_how: tap | said | expired

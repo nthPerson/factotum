@@ -247,3 +247,54 @@ def test_a_note_writes_no_evidence_row(s, tmp_path):
         end_claude(s)
     assert count(s, "evidence") == 0
 
+
+
+# --- the fix round of Tasks 3 and 4: the survivors' tests -----------------------------------------------------------------
+
+def test_the_models_note_asks_unless_the_task_was_read_out(s, tmp_path):
+    """Mutant E (Review Focus 4): the MODEL's `finding_note` is not his word. On the focus not yet heard it stages nothing:
+    the task's line and the note question; on the lookup's task when the card was said but its announcement not heard to the
+    end, the same."""
+    focus_on(s, A_ID)
+    cid = make_finding(s, task_id=A_ID)
+    heard(s, cid)                                        # said at a gap and heard
+    focus_on(s, B_ID, heard_=False)                      # the focus moved to B, its line not heard
+    claude(s, by="voice")                                # a voice turn marks nothing heard (a typed one would)
+    ctx = ctx_of(s, tmp_path)
+    try:
+        err, res, _ = call(ctx, "finding_note", {"card": f"c:{cid}", "target": "focus"})
+        assert not err and res == {"status": "asking", "card": f"c:{cid}", "task": f"t:{B_ID}", "say": M.ASSISTANT_SAID["asking"]}
+        q = s.question()
+        assert (q["kind"], q["card"], q["task"], q["target"]) == ("note", cid, B_ID, "focus") and rows(s) == {}
+    finally:
+        ctx.conn.close()
+        end_claude(s)
+    c = s.c()                                            # the card named last, its announcement not heard to its end
+    c.execute("UPDATE cards SET heard_at = NULL WHERE id = ?", (cid,))
+    c.execute("UPDATE aloud_sessions SET card_said_json = ? WHERE id = ?", (json.dumps({"id": cid, "kind": "finding", "heard": False}), s.sid))
+    c.commit()
+    c.close()
+    claude(s, by="voice")
+    ctx = ctx_of(s, tmp_path / "2")
+    try:
+        err, res, _ = call(ctx, "finding_note", {"card": f"c:{cid}", "target": "asked"})
+        assert not err and res["status"] == "asking" and res["task"] == f"t:{A_ID}" and rows(s) == {}
+    finally:
+        ctx.conn.close()
+        end_claude(s)
+
+
+def test_a_note_yes_on_a_task_closed_meanwhile_stages_nothing(s):
+    """Mutant F: he is asked to add the finding to a task, the task is closed before his yes: the yes is refused in words and
+    nothing is staged."""
+    focus_on(s, A_ID)
+    cid = make_finding(s, task_id=A_ID)
+    heard(s, cid, cut=True)
+    q = voice(s, "add that to the task").question
+    assert q["kind"] == "note" and rows(s) == {}
+    c = s.c()
+    c.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (A_ID,))
+    c.commit()
+    c.close()
+    out = voice(s, "yes", showing=q["seq"])
+    assert out.reply == [outside.SAID["note_closed"]] and rows(s) == {}

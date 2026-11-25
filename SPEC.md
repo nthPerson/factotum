@@ -186,7 +186,8 @@ walks(id, kind, session_id, parent_id,           -- the assistant, stage 1 (2026
                                                   --   kind: `review` (stage 1), `list` or `one` (stage 2A, 2026-11-23: a session's own, below); session_id: NULL for a
                                                   --   walk every device shares (Review), else the aloud session that owns it; parent_id: the list a walk of one
                                                   --   was made from by a place ("the second one" while a newer list is pending), else NULL; nothing of it is copied
-     view_json, stepping, cursor_rev,             -- the view that made a list (stage 2); 1 once a list steps on as Review does (stage 3; 0 and unread in stage 1);
+     view_json, stepping, cursor_rev,             -- the view that made a list (stage 2); 1 once a `list` steps on as Review does (stage 3, 2026-11-24: `walk.step`,
+                                                  --   "step through them"; read only through the kind's `steps_when`, never on Review's walk or a `one`; 0 and unread in stage 1);
                                                   --   +1 in the same UPDATE as `rev` whenever a write changes the stored state or the item in front (written from
                                                   --   stage 1, read by stage 2's focus token; a carried pass starts at 0, a new walk's first write makes it 1)
      day, started_at, started_by,                 -- the day it began (a day-bound kind, Review: the walk of another day is over and the next begin ends it `another_day`)
@@ -227,8 +228,11 @@ aloud_sessions(id, started_at, device, pass_id,   -- Review aloud (2026-11-21, `
      focus_heard, focus_how,                      -- the focus token whose line was heard on the listening page; how the focus came (`focus.HOWS`: view, opened,
                                                   --   tap, named, model, added, choice)
      misses, thread_id,                           -- Assist mode's missed turns in a row (the ladder; any match clears it); the session thread (`chat_threads`, origin assistant)
-     last_act_json, card_said_json,               -- the newest staging write of Assist mode's fast path {seq, rev, keys, task_id, name, what, walk_id, key} (what "undo" takes back);
-                                                  --   card_said_json: NULL until stage 3
+     last_act_json, card_said_json,               -- the session's newest act, what "undo" takes back, by its `kind` (stage 3, 2026-11-24): absent, a tray write of the
+                                                  --   fast path {seq, rev, keys, task_id, name, what, walk_id, key}; `batch`, a task added by voice {batch_id, task_id,
+                                                  --   name, seq}; `card`, a card accepted or discarded by voice {card_id, rev, decision, name, seq}; each with `presses`, the session's
+                                                  --   count when it was recorded (a press since makes "undo" the tap's). card_said_json (stage 3): the card just said
+                                                  --   {id, seq, say}, while it waits; cleared by any counted press and by any turn that neither said nor decided a card
      page_token_hash,                             -- SHA-256 of the page token a start with a mode handed its page, once; only that page reports a line heard
      walks_open,                                  -- 1 once the session owns walks; 0 again when `focus.end_walks` ended them (a Review-only session never reaches 1)
      claude_focus, claude_viewed)                 -- the open Claude turn's focus token in Assist mode (`claude_front` keeps the key); the Claude turn seq that
@@ -250,7 +254,39 @@ assistant_seen(session_id, task_id, how, at,      -- stage 2A: every task id the
 assistant_read(id, session_id, seq, kind,         -- stage 2A: text others wrote that a tool handed the model: kind mail|slack|discord|recording|calendar|task|view,
      label, ref, at)                              --   a label in Python's words, a ref (what was read, at most 200 characters), the Claude turn's seq; one row per
                                                   --   (seq, kind, label, ref); index `idx_assistant_read_session`; pruned with the session's other records (below)
+cards(id, kind, state, made_at, made_by,         -- the assistant, stage 3 (2026-11-24, `factotum/cards.py`): the holding place, what the assistant composed that is not
+                                                  --   yet a task; an ADDITION to SCHEMA (user_version stays 3, no backup; the build before never reads it); never `evidence`.
+                                                  --   kind: task (stages 4 and 5 add finding and prompt); state: waiting|accepted|discarded, an accepted card whose batch
+                                                  --   was undone READS waiting (derived by `cards.get`, the column untouched); made_by: assistant|said|reader
+     session_id, turn_seq, task_id, lookup_id,    -- the voice session and turn that made it; the task it is about (no stage-3 card sets one); stage 4's lookup
+     title, body_json, others,                    -- one line, at most 80 characters; a task card's body, the allowlist `cards.BODY_KEYS` (name = the title, a
+                                                  --   YYYY-MM-DD due, a configured project, at most one bare reminder ahead); others 1: title and body are a model's or
+                                                  --   a stranger's words, drawn and said as data
+     said_at, heard_at,                           -- said by the voice; heard on the page holding the session (only through its tagged clips) or typed
+     decided_at, decided_by, decided_how,         -- decided_how: tap|said|expired
+     batch_id, rev)                               -- the accept's batch; compare-and-set for accept, discard and their undo. Index idx_cards_state (state, kind)
 ```
+
+**The holding place** (the assistant, stage 3, 2026-11-24; `factotum/cards.py`). A card is something the assistant composed
+that the owner has not taken yet: in stage 3 only a TASK card, the model's `add_task` (§8.8) when its words are not all the
+owner's. It is made waiting (`cards.make`, inside the caller's write; `kind`, `title`, `body`, `made_by`, `cfg` required) and
+its body is cut to the allowlist whatever the caller passed (`cards.allowed`: the name is the title, always; a real
+`YYYY-MM-DD` day; a project only when configured; at most ONE bare `fire_at` strictly after the owner's now and within a year,
+no label, no repeat; nothing else: no counterpart, waiting_on, context, effort, links or source fields). Accepting it
+(`cards.accept`, how tap or said, compare-and-set on `rev`) is ONE `ui` batch, cause `{card, applied_by, session}`: a `create`
+keyed `card:<id>`, Source "Assistant", its fields the stored body checked against the allowlist AGAIN at the accept's now (a
+reminder whose time has passed is dropped and the answer carries `reminder_not_set`, said "The reminder was not set."), with
+the owner's own `draft` (the page's Edit) through `chat.clean_draft`; after History's undo of that batch the card reads
+waiting again and a second accept reopens the dropped task. Discarding writes the card only. Either can be taken back once
+(`cards.undo_decision`, rev + 1 on both paths; an accepted card's task changed since the accept is not dropped: the routes
+and the voice answer `changed`, "Undo it in its History."). A waiting card expires after 30 days (`decided_by` "expiry") and a
+decided one is deleted after `assistant.cards.keep_days` (file only, 90 in the three YAML files; not a Settings key), by the
+nightly expire job (`Scheduler._prune_cards`, a savepoint of its own, committed before `lifecycle.expire` reads; a failure, a
+lock held elsewhere included, is one stderr line and costs only that prune; the Log says "assistant cards expired N, pruned M"
+when either is above 0). Cards are never Review's: no card reaches the Review queue, its count or the icon's number; they are
+shown on the stack's Waiting block, on Today under "From the assistant" and at `/c/<id>` (§9), and read by "what's waiting"
+(§5). Measured on a copy of the live data (2026-11-24): the table's first start adds `cards` and `idx_cards_state` and changes
+nothing else, and the first night's cards step expires 0 and deletes 0.
 
 **Pruning a session's records** (the assistant, stage 2B, 2026-11-24; Ruling 4, Planner's call 11; `report.prune_assistant`,
 `walk.prune_ended`, `Scheduler._prune_assistant`). The nightly expire job deletes, for every voice session that ENDED more than
@@ -826,15 +862,93 @@ missing answers None, never a guess:
 | compound change | "drop / pin / unpin / keep the <nth> (one)", "mark the <nth> (one) done" | the working list |
 | view | "what's most important", "what should I work on" (a pick); "top overdue", "read me the top overdue item" (a pick); "anything overdue", "what's overdue", "what's pinned", "who am I waiting on", "who's waiting on me", "how many open tasks (do I have)", "what's due / what's on (for) <window>", "due in <window>", "<project> tasks", "go through the <project> ones" (lists); "I've got / I have <minutes>" (a pick); "for <project>" (a pick, Assist mode only) | nothing |
 
+Stage 3 (2026-11-24) adds three kinds and two asks: the full order in Assist mode is answer, **card**, session, mode,
+reference, change, **walk**, view, **capture** (`match.ASSIST_KINDS`). In Review mode with `assist_ok` Review's table still
+answers first, then the session and mode asks, the views and, last, a capture (Planner's call 11: a capture leaves Review, as
+a view does); never a card, reference, change or walk row. Neither a card nor a capture row is ever taken loosely; a walk row
+may be (it only moves).
+
+| Kind | Said | Needs |
+|---|---|---|
+| card | "accept", "discard" | the card just said (`card_said_json`) while it waits; else "No card was just read. Say what's waiting." |
+| session | "what's waiting", "what is waiting" | nothing |
+| reference | "step through them", "go through them", "let's step through them", "let's go through them" (`Ask("ref", "step")`) | the working list; else "There is no list to go through yet. Ask for one first." |
+| walk | "next", "skip", "keep" (next), "back", "keep going" (continue) (`match.WALKS`) | the working list STEPPING; before it steps "next" / "skip" / "keep" are "the next one", "back" is "the one before", "keep going" is "We're not going through a list. Say step through them." |
+| capture | "add a task to …", "add a task …", "new task …", "remind me to …" (`match.CAPTURES` = `capture.LEADS`), the rest dictation | nothing; a bare lead is "What's the task? Say add a task, then its name." |
+
+*Stepping through a list* (`walk.step`, `focus.step_list`, `focus.walk_move`, `assist._walk`, `_step`; design §9.4; Planner's
+calls 1 to 9). A list is not stepped until he asks. "Step through them" (or the model's `assistant_view` with `step: true`)
+sets the working list stepping (`walks.stepping` 1, `looked` 0, `lap` 0) and brings its FIRST undecided task in front, whatever
+was in focus: "{N} to go through." and that task's line ("One to go through." for one). Then, as on Review's pass: "next",
+"skip" and, outside Review, "keep" move on and change nothing (a "keep" outside Review stages nothing and stamps nothing:
+no `last_reviewed_at`, no offered stamp; `walk_items.passes` counts it); "back" goes to the one before ("That's the first one."
+at the first); a DECISION on the undecided item in front (done, drop, later with a day) moves on, and the server says the next
+line after its read-back; pin, unpin, a date change, a reminder, a note or a project stays on the item. The
+list's checkpoint is Review's "Items per sitting" (`review_pass._cap`): after that many arrivals "That makes {N}. Say keep
+going to go on.", and "keep going" (or the bar's button) goes on. The tasks passed with "next" come round once the end is
+reached ("Back to the ones you skipped."); at the end "That's the end of the list." and, with something staged, "Say apply to
+apply them." with the tray read back. Every move is made from the list's OWN cursor read inside the guarded write and under
+the focus token the turn opened with: a stale place or a press drops the turn (`moved`, `pressed`); a task tapped or opened
+between leaves the stepping as it was, and the next "next" goes on from the list. Nothing of Review changes: Review's kind
+has `steps=True` and never a `steps_when` (the per-row hook only a `list` has), and `walk.step` refuses Review's walk and a
+`one` with a ValueError before any write (`tests/test_walk_step.py::test_reviews_kind_never_reads_the_stepping_hook`,
+`test_step_refuses_reviews_walk`; the golden and said recordings unedited).
+
+*`quick`* (`views.VIEWS["quick"]`, stage 3): a pick WITHIN the working list (`within_ids`, read from the session row, never the
+model's), by size then importance (XS, S, M, L by the configured minutes), the unsized left out and counted ("N have no size
+yet."; "None of these has a size yet."); with no working list "There is no list to pick from yet. Ask for one first.". It is
+the model's (`assistant_view`), with no fast-path row yet (carried to stage 4); `python -m factotum view quick` answers one
+line, `view: no_list (…)`, exit 2 (a terminal has no list).
+
+*Adding by voice, and cards* (`factotum/aloud/capture.py`, `assist._capture`, `assist.model_add`, `cards.py`; design §9.4;
+Planner's calls 10 to 18). **His own dictation makes a task at once.** A capture row's text after the lead (`Ask.said`, as
+given) is read by `capture.parse` (pure): a trailing day only after "by" or "on" or standing bare, never a day before today (it
+stays in the name), "at <time>" at the end (with no day the next such time ahead; a bare hour 1 to 11 the next of h:00 and
+h+12:00; with a day the clock's own reading on that day), the rest is the name exactly as said (at most 200 characters, "That
+name is too long. Say it shorter."). The task is made by `by_hand.add` (Source Manual, key `voice-<session>-<seq>`, so a retry
+is the same task) with its reminder in ONE `ui` batch, cause `{by: "said", session}`, under `by_hand._ADD_LOCK` taken BEFORE
+the write (an `RLock` since stage 3, so the guarded write inside it can take it again); a second short write on its own
+connection (`assist.after_add`) records the act for "undo" and, only if no press came since and the turn is still the newest,
+brings the new task into focus (how `added`; a typed turn's focus counts as heard, a voice one's does not, so a spoken change
+on it is asked first). Said: "Added. {name}{fact}. Say undo to take it back." (`{fact}` ", due tomorrow", ", with a reminder
+…"), then "No time was said, so there is no reminder." for a "remind me to" with no time, or "That time has passed, so there
+is no reminder.". "Undo" then drops it ("Taken back. {name} is not added.").
+
+**Words the model composed become a card.** The model's `add_task` (four WORD arguments, §8.8) makes the task at once only when
+EVERY word it passed is a run of what the owner said in that turn (`capture.dictated` on the open turn's heard text, read inside
+the write; it returns HIS run, his capitals, never the model's string, and the name is that run); otherwise it makes a task
+card (`cards.make`, made_by assistant, its body only those words' reading: a day `capture` reads, a time that can be kept, a
+configured project) and never an `evidence` row. The server says "I've put that on a card. “{name}”. Say accept to add it."
+(the title in quotes, marked as others' words), and nothing of the model's after it. The card sentences have no colon, so a
+listener hears only full stops and commas.
+
+**Cards by voice.** "What's waiting" reads the oldest unheard waiting card, else the oldest: "A card is waiting. “{name}”. Say
+accept to add it, or discard." then "One more is waiting." / "{N} more are waiting.", or "Nothing is waiting.". "Accept" and
+"discard" act only on the card JUST said and only once it was HEARD: the page holding the session reports a card heard only
+for a card this session's clips said (`{card: id}`, §9); a typed turn marks it heard at once; a spoken "accept" before heard
+says the card again (re-stamping it under its own turn) and changes nothing. Accept said: "Added. “{name}”{fact}. Say undo to
+take it back." (the title quoted, as the model's words; then "The reminder was not set." when its reminder could not be kept); discard: "Discarded. Say undo to bring it back."; a card decided
+meanwhile: "That card is not waiting any more.". Any counted press clears the card just said.
+
+*Undo, by kind* (`assist._undo`, `_undo_act`, Planner's call 20). "Undo" takes back exactly ONE act, the session's newest
+(`last_act_json`'s `kind`): a tray write of the fast path (stage 2's rule, unchanged); an add (`batch`: `batches.undo`, "Taken
+back. {name} is not added."); a card decision (`card`: `cards.undo_decision`, "The card is back." for a discard, "Taken back.
+{name} is not added." for an accept). Never a task changed since: when a later batch, not undone, wrote a field of the added
+task (`assist.changed_since`; `batches.undo` would drop a renamed task otherwise) it says "That task changed since, so it was not
+taken back. Undo it on the screen."; a press counted since the act, a batch undone already in History or a card moved on is
+"Nothing to undo here. An Apply is undone with Undo on the screen.". A tray act after the add replaces the record, so "undo"
+takes back that row only.
+
 A note's text is `Ask.said`: the words after the lead exactly as given (capitals, digits, punctuation kept; only outer
 whitespace trimmed), never `rest`, which is only what the row matched (Ruling 14); a note whose words cannot be lined up is
 asked again ("I didn't get the note's words. Say note, then the words."), and one over `mcp_server.NOTE_MAX` is refused ("That
 note is too long. Say it shorter."). A typed "note: …" or "note that: …" is a note in Assist mode only. One EAR_LEAD word may be
 taken off the front, as today (`loose`), for a session, mode or view ask, a reference, or a change with no slot (a close so
-heard is asked first); never for an answer or a change with a day, a time, a project, a note or a place. Asks of later stages
-get a sentence of their own (`assist.LATER_ASKS`, `ADD_LEADS`): "step through them" ("I can't step through a list yet. Say the
-second one, or more."), "what's waiting", "send it" ("Sending needs a tap on the screen."), next, skip, back, "keep going" and
-a bare "keep" outside Review, "accept" and "discard", "add a task …". Two things are left as they were on purpose: "Mm" is
+heard is asked first); never for an answer or a change with a day, a time, a project, a note or a place. Since stage 3
+(2026-11-24) the only ask of a later stage left with a sentence of its own (`assist.LATER_ASKS`) is "send it" ("Sending needs a
+tap on the screen."); "accept" and "discard" with no card just said answer "No card was just read. Say what's waiting."
+(`assist.NO_CARD`); `ADD_LEADS` is gone. Stepping, adding and cards are below ("Stepping through a list", "Adding by voice,
+and cards"). Two things are left as they were on purpose: "Mm" is
 answered as not understood (Ruling 11: adding it to `BACKCHANNEL` would change what Review aloud answers), and "I meant Friday
 week" goes to the model (Ruling 10: `dates.resolve_spoken`, Review's reader of a spoken Later, does not read "<weekday> week").
 
@@ -1094,6 +1208,10 @@ words (`past_only`) prints them too. `python -m factotum view sizes` prints how 
 configured sizes, any other size found, then none) and, on the same line, how many of them came from each source. Both read
 only, like `effective`, `links-check` and `aloud-report`: the database is opened `query_only` and never made, never migrated
 (no database: one stderr line, exit 2; a database this code has not migrated yet: it says so and exits 1). No Claude run.
+`view quick` (stage 3) picks within a list a voice session heard, which a terminal has none of: it prints one line, `view: no_list
+(quick picks within the list a voice session heard; a terminal has none)`, and exits 2, with `--say` and `--json` too. The
+message for a file older than this code names at most its first five missing items (`__main__._not_migrated`, `missing[:5]`;
+stage 3 lists `cards` first, and the fifth keeps `aloud_sessions.mode` named for a file of before stage 2A).
 
 **`assistant`** (the assistant, stage 2A, 2026-11-23; `__main__._assistant_cmd`, design §5.7, the owner's D7). `python -m factotum
 assistant WORDS [WORDS …] [--db PATH] [--task ID] [--sentences] [--ceiling USD] [--json]` drives one voice session in Assist mode
@@ -1119,7 +1237,11 @@ database, unreadable) is left byte for byte as it was, with no `-wal` / `-shm`; 
 path (a hard link, a symbolic link, `..`) is that file (`os.path.samefile`); a turn in flight at a SIGTERM or SIGHUP still writes
 its `runs` row (`aloud-turn`, cost NULL, `killed: ended`; the command waits up to `ASSISTANT_END_WAIT_S`, 10 s, for its thread);
 "the session was closed" is printed only after the stop committed, and a stop that fails exits non-zero; the signal handlers are
-ignored during the cleanup and restored at its end.
+ignored during the cleanup and restored at its end. Since stage 3 (2026-11-24) the typed turns step through a list ("step
+through them", "next", "back", "keep going") and add a task ("add a task to …": the task is made at once, a `ui` batch with
+cause `{by: "said", session}`, and "undo" drops it), free, exactly as the say route takes them; a file of before stage 3 is
+refused as older ("it has no cards"), so a copy of the live data is first given the table by `FACTOTUM_DB=<copy> python -m
+factotum init-db` from the new checkout.
 
 ## 7. Outputs (each with an `enabled` flag)
 
@@ -1579,6 +1701,30 @@ and review_only mode." (the two lines contradicted each other in Assist mode; bo
 `tests/test_aloud_assistant.py`'s `REQUIRED` and `tests/test_assist_assistant.py`'s `NEW_RULES` pin them). What the model does
 with them is the subject of the stage's one paid check, the lead's (SETUP §18, "This release: the assistant's page"); the
 server's checks stand behind them as before (after a view nothing more of the model's is said, whatever it writes).
+
+*Stage 3's two changes to the model* (2026-11-24; plan `docs/superpowers/plans/2026-11-24-assistant-stage-3.md` Tasks 3 and 4).
+(1) **Stepping**: `assistant_view` takes `step` (a bool; anything else is `not_a_view`): with `true` the list is made and stepped
+in the same guarded write and the answer gains `stepping: true, left`; the server then says ONE sentence, "{N} to go through."
+and the first task's line, tagged with the list, and nothing of the model's after it. `quick` is one of its views (within the
+working list, read from the session row). `walk_move` takes `next` and `back` in Assist mode only while the working list steps
+and only `from` the open turn's focus key (else `{moved: false, status: "moved"}`, nothing moved; not stepping is the told
+sentence `not_stepping`); its answer is `ok` with the new `ref`, `checkpoint`, `end` or `first`, and the SERVER says the line,
+the pause or the end at the turn's end. A `focus_decide` that moves the stepping list on answers `advanced: true, next` and the
+new `ref`, and the server says the next line. (2) **`add_task`**, the 31st and last tool (`skill_only`, `assistant_only`, a
+write): `name_words` (1 to 200 characters) and optional `day_words`, `time_words`, `project_words` (each at most 80), the
+owner's WORDS and nothing else (any other key, an address, a web address, a run of five digits, a day it cannot read: refused,
+nothing written); one per Claude turn; refused in a Review-only session and in Review mode ("In Review the owner adds a task
+himself by saying add a task, then its name."). It makes the task at once only when every word is a run of what he said that
+turn (`capture.dictated`), named by HIS run, else a card (§4 "The holding place", §5); it answers `{status: made | card, ref,
+card, reminder: set | none | passed | unread}` with a told sentence (`mcp_server.ASSISTANT_SAID` `made` / `carded`: "… Say
+nothing more this turn."), and the server says "Added. …" or the quoted card at once (the card's clips tagged `{card: id}`),
+then "That time has passed, so there is no reminder." / "That time could not be read, so there is no reminder.". Nothing of
+the model's is said after an add. The prompt gains two lines, after the view rule, word for word: "To go through a list with
+the owner call `assistant_view` with `step: true`; Factotum says the count and the first task, and the owner moves on himself."
+and "To add a task call `add_task` with the owner's own words for its name and its day; Factotum makes it or puts it on a card
+and says which; never say yourself that it was added." Whether the model reads lines 15 and 44 of the prompt as forbidding
+`add_task`, and what the two lines do in use, is the stage's one paid check (SETUP §18, "This release: stepping and adding by
+voice").
 
 A sentence in Assist mode is handed off by `assist.hand_off`, which opens the Claude turn with the token the line was said under
 as its focus (`open_claude(…, focus=token)`; Ruling 8); `Assistant.begin(token=)` passes the turn before any process starts or
@@ -2299,10 +2445,12 @@ Review-only session reads nothing new for it (`tests/test_assist_page_api.py`).
 | `/api/tray/apply`, `/api/review/decide` (when it staged or took back something), `/api/review/pass/{pass_id}/move` (when it moved), `/api/review/pass/{pass_id}/group` | Review aloud, stage 3 |
 | `/api/tray/ops` (only when its write changed the tray: an identical replay, the page's resend after a lost answer, is none), `/api/add`, `/api/batches/apply`, `/api/batches/{batch_id}/undo`, `/api/chat/create`, `/api/review/suggestions/{evidence_id}/create`, `/api/review/suggestions/{evidence_id}/open`, `/api/proposals/{pid}/apply`, `/api/proposals/{pid}/dismiss` | stage 2A |
 | `/api/assistant/focus` (only when the focus moved), `/api/assistant/review` | stage 2A, new routes |
+| `/api/assistant/walk/{walk_id}/move`, `/api/assistant/walk/{walk_id}/decide` (counted in the route's own write), `/api/cards/{card_id}/accept` and `/api/cards/{card_id}/undo` (counted FIRST, in a short write of their own: `cards.accept` and `undo_decision` commit inside), `/api/cards/{card_id}/discard` (in its own write) | stage 3, new routes |
 
 Not presses: `/api/commands` (parses, writes nothing), `/api/summary/refresh`, `/api/review/finish` and `/api/review/pass` (a
 begin; Planner's call 25), `/api/tray/carry`, the voice's own `/api/aloud/start`, `stop`, `speak`, `said`, `say` and `sample`,
-`/api/assistant/heard` (it is what lets a spoken change act), the three `/api/push/*` routes, `PUT /api/settings`,
+`/api/assistant/heard` (it is what lets a spoken change act), `/api/cards/{card_id}/heard` (stage 3: it is what lets a spoken
+accept or discard act, never a decision itself), the three `/api/push/*` routes, `PUT /api/settings`,
 `DELETE /api/chat/threads/{thread_id}`, `/api/chat/turn`, `/api/chat/drafts/open`, `/api/connectors/arm` and
 `/api/connectors/{client_id:path}/revoke`. The two routes that move the focus or switch the mode also drop the open Claude turn at
 once (`Assistant.drop`, on a thread, outside every lock); after any other press the turn's writes are already refused and its
@@ -2330,9 +2478,18 @@ when nothing is live; `focus` and `review` refuse a Review-only session with 409
 | `POST /api/assistant/focus` | `session_id`, `task_id`, `by` (`row`: a tap, how `tap`; `open`: an opened task, how `opened`; `list` with `n`: the n-th row of the list he heard, `focus.goto`), optional `page_token` | a press, in the same write, only when the focus moved. To the page holding the session: `{status, focus, clips}`, the line's clips tagged `{focus: token}`; to any other page: `{status, remote: true, focus: {id, name, n, said_here}}`. `status` none / closed / merged (with `into`): nothing written, no press. 409 `moved` when the list's n-th row is not `task_id` any more; 400 for a bad `by` |
 | `POST /api/assistant/heard` | `session_id`, `page_token`, `token` (the clip's tag), `keys` (a list page's rows, at most 50) | `{heard, focus, keys, why}`: only keys the server said on a page under that token count, and the focus counts as heard only when its line was said under it; `why` `moved` (a token not current), `not_said` (never said here). Not a press. 409 `not_holder` from a page that does not hold the session |
 | `POST /api/assistant/review` | `session_id` | back to Review (`focus.to_review`), a counted press; `{mode: "review", key, clips}`: the item in front's clips |
-| `GET /api/assistant/now` | | `{live: {id, device, mode}, revs: {strip, walk, focus, cards: 0}, claude: {seq} \| null, focus: {id, name, n, said_here} \| null}`: what a following page polls; `revs` are hashes; never a token |
+| `GET /api/assistant/now` | | `{live: {id, device, mode}, revs: {strip, walk, focus, cards}, claude: {seq} \| null, focus: {id, name, n, said_here} \| null, card: {id} \| null}`: what a following page polls; `revs` are hashes (`cards` 0 with no card at all, since stage 3 a hash that moves on any card made, decided, undone, History's undo of its batch included, or newly said); `card` (stage 3) the card just said while it waits; never a token |
 | `GET /api/assistant/strip` | | the live session's last four exchanges (`convo.strip`), `rejected` always a list and a Claude turn's unsaid sentences under `not_said`, `from_others`; since 2B `thread_id` (the live session's own thread, origin `assistant` only, null before its first recorded turn) |
-| `GET /api/assistant/walk` | | `{session_id, id, rev, kind, title, cursor_n, working, pending, front_options, from_others}`: the CURRENT walk's `id`, `rev`, `kind` and `title` (a list's view name, or `one`) at the top level with `cursor_n` the focus's number (all null in Review mode or with no walk open); `working` and `pending` each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged, changed}]}` (`changed` since 2B: `walk.snapshot`'s "changed since the list began by something not this session's doing") or null (only these two carry rows); `front_options` (`session_walks.OFFERS` as they apply to the focus now); `from_others` `["names"]` when either carries rows (task names may be others' text: draw them as data), else `[]`; an ENDED walk is never served |
+| `GET /api/assistant/walk` | | `{session_id, id, rev, kind, title, cursor_n, working, pending, front_options, from_others}`: the CURRENT walk's `id`, `rev`, `kind` and `title` (a list's view name, or `one`) at the top level with `cursor_n` the focus's number (all null in Review mode or with no walk open); `working` and `pending` each `{id, kind, rev, title, rows: [{n, task_id, key, name, fact, state, read, staged, changed}]}` (`changed` since 2B: `walk.snapshot`'s "changed since the list began by something not this session's doing") or null (only these two carry rows); `front_options` (`session_walks.OFFERS` as they apply to the focus now); `from_others` `["names"]` when either carries rows (task names may be others' text: draw them as data), else `[]`; an ENDED walk is never served. Since stage 3 also `stepping` (bool), `state` (item \| checkpoint \| end) and `counts` `{total, left, looked, cap}` of the WORKING list (null with no live working list; a fresh stepped list reads `looked` 1) |
+| `POST /api/assistant/walk/{walk_id}/move` (stage 3) | `session_id`, `to` (next \| back \| continue \| first \| end), `from` (next and back: the key the page drew in focus), optional `page_token` | a press, under `commit_lock` in the route's write; the open Claude turn dropped after the commit. To the holder `{status: ok \| checkpoint \| end, focus, clips}` (the line's clips tagged `{focus: token}`, the pause and the end untagged); to any other page `{status, remote: true, focus}`. 409 `{detail, why}`: `not_live` (with `ended`), `not_session_walk`, `moved` (the cursor is not `from`), `not_stepping`, `first`, `review_only`; 400 for a bad `to` |
+| `POST /api/assistant/walk/{walk_id}/decide` (stage 3) | `session_id`, `key` (`t:<id>` of the walk), `option` (one of `session_walks.OFFERS`), `args` (later: `{until}`), optional `page_token` | a press; `{keys, removed, advanced, focus, clips \| remote, tray}`, the new line's clips only when the stepping list moved on. 409 not_live / not_session_walk / moved; 400 with `session_walks.WORDS`'s sentence for an option refused |
+| `GET /api/cards` (stage 3) | `?state=waiting` (anything else 400), `&task_id=` | `{cards: [{id, kind, state, title, body, made_at, rev, said, just_said}], from_others: ["title", "body"]}`, oldest first; reads only, on a `query_only` connection; `just_said` is the live session's card just said |
+| `GET /api/cards/next` (stage 3) | `?session_id=` | `{card: {id, title} \| null, say, clips, from_others}`: what "what's waiting" would say, as one string and its clips; reads only and marks nothing (no stage-3 page plays it); 400 a bad id, 409 a session not live |
+| `POST /api/cards/{card_id}/accept` (stage 3) | `rev`, optional `draft` (the owner's edit, through `chat.clean_draft`), `device` | `{status: made \| reopened \| already, task_id, batch_id, card, reminder_not_set, from_others}`; 409 `stale` / `not_waiting`, 404 `gone`, 400 a draft refused |
+| `POST /api/cards/{card_id}/discard` (stage 3) | `rev`, `device` | `{card, from_others}`; 409 stale / not_waiting; 404 gone |
+| `POST /api/cards/{card_id}/undo` (stage 3) | `rev` | `{status: undone \| kept, card, undone_batch, from_others}`; 409 `stale`, `nothing_to_undo` or `changed` (an accepted card's task changed since the accept: nothing dropped, "Undo it in its History."); 404 gone |
+| `POST /api/cards/{card_id}/heard` (stage 3) | `session_id`, `page_token` | `{heard, why}`: marks the card heard only from the page holding the session AND only for a card this session's page was sent in clips tagged `{card: id}` (kept in memory beside the said tokens, the newest 64 cards, forgotten at a start and a stop); 409 `not_holder`, or `not_said` ("That card was not said to this page."); a card said here that waits no more: 200 `{heard: false, why: "not_waiting"}`. Not a press |
+| `GET /c/{card_id}` (stage 3) | | the page shell, as `/t/{id}`: a card's own page |
 
 The three GETs read only, each on a connection of its own (`query_only`), take no lock and build no Review View. A row's `staged`
 on the strip is the fast path's change only (a Claude turn shows False even when it staged): what a turn of the model staged is
@@ -2394,7 +2551,7 @@ a voice session; what it may do off Review is decided by the session's MODE, nev
 - *Keys.* Off Review in Assist mode a second capture listener (`aloudKeyElsewhere`, beside 8fb301c's line kept byte for byte)
   stops the voice on the keys that act on the focused row (`ALOUD_OFF_KEYS`: d, x, s, t, l, e). In earbud mode the media keys act
   on every tab for an Assist session: play, pause and stop as in Review; Previous says the focus's line again; Next does nothing
-  (stepping is stage 3's, Planner's call 19).
+  (Planner's call 19), except while the working list steps (stage 3, below).
 - *Following and the remote bar* (Planner's call 21). A visible, signed-in page with the assistant on reads `GET
   /api/assistant/now` every 3 s while a session is live (held here in Assist mode, or elsewhere) and every 15 s with none
   (`ALOUD_FOLLOW`); never for a Review-only session, nor for a Review-mode session held here on the Review tab (Review's own
@@ -2415,7 +2572,7 @@ a voice session; what it may do off Review is decided by the session's MODE, nev
   said under "written, not said", a fast-path change as "staged · see the tray", Task-N badges that open the task and bring it
   into focus) with the link "The whole session in Chat". The strip has no Take back of its own (Planner's call 9): the tray lists
   the model's rows, marked "from Claude", with theirs. Walk and strip are read again when an answer's `revs` say they changed;
-  an older answer is dropped. The third block (Waiting) is stage 3's. Every word of others or of the model is drawn as plain text
+  an older answer is dropped. The third block, **Waiting**, is stage 3's (below). Every word of others or of the model is drawn as plain text
   through `esc` (never `md()`), by six pure helpers outside the controller (`stackListHtml`, `stackRowHtml`, `stackFact`,
   `stackStripHead`, `stackStripHtml`, `stackExchangeHtml`) that are handed their data and their words (`ALOUD_ROW`,
   `ALOUD_FACT`, `ALOUD_STRIP`).
@@ -2439,6 +2596,39 @@ a voice session; what it may do off Review is decided by the session's MODE, nev
   code outside it in `tests/js/aloud_outside_8fb301c.js`) and `tests/test_aloud_page_parity.py` runs every Review aloud script on it
   and on today's page in two shapes (the switch off, and a session holding a page token in Review mode): the two must be equal on
   the Review tab, and off it but for what its tables declare (CLAUDE.md "Conventions").
+
+**Stepping and cards on the page** (the assistant, stage 3, 2026-11-24; plan Task 5; `web/app.js`, `app.css`). All of it is for an
+Assist-mode session held here, or with the assistant on; with `assistant.enabled` off nothing of it is drawn or asked, and a
+Review-mode session's bar has no step line.
+
+- *The step line.* While the working list steps (`GET /api/assistant/walk`'s `stepping`), the bar shows under the focus line
+  "Going through {title}: {n} of {total}" (`ALOUD_STEP`; `{n}` the focus's own number), "Looked at {n} in {title}" with
+  **Keep going** at the pause, "End of the list" at the end, and **Back** / **Next** (`data-aloud="step-back|step-next|step-continue"`,
+  `data-press`). Each posts `POST /api/assistant/walk/{working id}/move` naming the key drawn in focus as `from`, with the page
+  token (`aloudStepMove`), one in flight; a reading it cuts counts as a press; a 409 moved / first / not_stepping /
+  not_session_walk / review_only is drawn as the server's `detail` and the walk read again, any other 409 is a lost session. In
+  earbud mode Next is next (or Keep going at the pause) and Previous is back while the list steps (Planner's call 8; the open
+  default told at the deploy), else 2B's keys.
+- *Cards.* The page reads `GET /api/cards?state=waiting` only with the assistant on (`aloudCardsGet`; an older answer dropped, a
+  failure `[]`, a 404 from an older server too), again when `revs.cards` moves. They are drawn by pure helpers outside the
+  controller (`cardsListHtml`, `cardHtml`, `cardsTodayHtml`, `cardPageHtml`, `cardDraftOf`), every title and body as text (`esc`,
+  `data-others="title"`): the stack's third block, **Waiting · n** (fold `assist:waiting`), on Today a section **From the
+  assistant · n** after the summary (folded by default, its own fold handler), and a card's own page at `/c/<id>` (`parseAddress`,
+  `openCard`, `ui.card`; Back returns; with the assistant off it says "This card is not waiting any more."). Each card shows its
+  title in quotes, its day and project, and **Create** (accept), **Edit** (opens `/c/<id>` with Name, Due and Project; Create
+  there sends only the edited fields as `draft`) and **Discard**, each with the card's `rev`, one act in flight
+  (`aloud.cardBusy`); Create and Discard carry `data-press` (both are counted routes; Edit is not). A success is a toast with
+  Undo (`POST /api/cards/{id}/undo` with the rev after; "Back to waiting"), and a `load()` but for a discard; a 409 or 404 is a
+  toast in the server's words and the cards read again. Cards are never drawn on Review.
+- *A card heard.* A clip tagged `{card: id}` is reported by the page holding the session (`aloudHeard`, `POST
+  /api/cards/{id}/heard` with the page token) when the card's last tagged clip ended, or a press the server certainly counts cut
+  it; that is what lets a spoken "accept" act. After a voice add or accept (`turn.what` added or accept) the page loads, so the
+  new task's row exists and the focus line names it.
+- *The net.* The frozen Review aloud controller's differential holds: five new controller fields (`cards`, `cardsReq`,
+  `cardsRev`, `cardSaid`, `cardBusy`, each at rest in every Review aloud script and cleared by `aloudEnd`, each with a drift),
+  three new glue functions in `OUTSIDE_SINCE` (`cardsSection`, `wireCards`, `cardsReload`) and the page token's two new users in
+  `TOKEN_USERS` (`aloudStepMove` to the move route, `aloudHeard` to the card's heard route; the token scan reads a template
+  literal whose quasis are exactly `/api/assistant/walk/{}/move` or `/api/cards/{}/heard` as that path).
 
 ## 10. Reminders and push
 
@@ -2620,7 +2810,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | mail-triage (§8.5) | $0.40 | ≈ $0.14 per batch of 15 messages (measured 2026-11-05); runs only when there is new mail, at most every `sources.mail.suggest.minutes` |
 | ripple (§8.6) | $0.30 | one light run per group of changes, no tools; measured cost: about $0.03 a run (one real run on 2026-11-11: Sonnet, no tools, a 4.5 KB prompt, 9 s, three linked tasks; preflight ruling P11) |
 | filing (§8.7) | $0.10 | one no-tools run per task added by hand, only with `claude.filing.enabled` on. Measured 2026-11-11 on a copy of the real database: Sonnet by default (`claude.models.filing: sonnet` in the example and the starter), about $0.04 a task; Haiku is cheaper (about $0.003) and found no link, so `filing: haiku` gets a project and an effort but rarely a link or a twin (SETUP §21). The link detectors and the link sweep are free (no Claude run) |
-| aloud-turn (§8.8) | $1.00 a session | one kept-open Sonnet process per Review aloud session, one row per sentence; about 5 cents for a session's first sentence, half a cent to 2 cents after (measured 2026-11-21, API prices); only when the owner speaks or types a sentence |
+| aloud-turn (§8.8) | $1.00 a session | one kept-open Sonnet process per Review aloud session, one row per sentence; about 5 cents for a session's first sentence, half a cent to 2 cents after (measured 2026-11-21, API prices); only when the owner speaks or types a sentence. Stepping, "what's waiting", accept, discard, undo and a dictated "add a task …" are the fast path and free; the model's `add_task` and `step` are within its turns (stage 3's paid check, SETUP §18 "This release: stepping and adding by voice": five such turns cost $0.14 in all, one to three cents each after a session's first) |
 | chat-turn / search / draft | $0.60 | on demand |
 | sweeps, UI, reminders, brief | $0 | $0 |
 
@@ -2890,7 +3080,7 @@ started; a missing or empty value on either side is refused too) in its environm
 way into the mode: no `/mcp` request, no token and no argument can ask for it, and it is never combined with `FACTOTUM_RUN_DIR` (that would be a chat
 turn's child with no writer). In it the server's source is `assistant`, its driver `aloud`, and it serves only `ASSISTANT_TOOLS` (30 tools since
 stage 2A, below; 28 before it: the reads, the review tools except `review_start` and `review_apply`, and `review_edit`; a tool joins the list on
-purpose, and one that writes outside the tray or sends is also in `runner.DISALLOWED_KEPT`). It never writes directly: everything is staged in the tray, origin `assistant`. The open Claude turn
+purpose, and one that writes outside the tray or sends is also in `runner.DISALLOWED_KEPT`; 31 since stage 3, with `add_task` last). It never writes directly: everything is staged in the tray, origin `assistant`, but for `add_task` (stage 3), which makes a task from the owner's own words or a card, never anything else (§8.8). The open Claude turn
 lives on the session row (`claude_seq`, `claude_presses`, `claude_front`); at every write the server reads it again (`session.assistant_guard`), so a
 press, a newer turn or a session that ended makes the write refused, and nothing of a turn is held in that process or passed to it. `focus_decide`,
 `focus_edit` and `focus_undo` (their names since stage 2A) act only on the item in front of the open turn (for a decision, also a member of the group in front): `ref` is required and
@@ -2909,32 +3099,35 @@ its limit is refused, never cut, and a refusal never repeats the value; it never
 the skill do not have it. The assistant's tool descriptions (`ALOUD_DESC`) are its own and say what the server does; the connector's and the skill's are the
 shared ones, unchanged.
 
-**The aloud mode's 30 tools, and the record of what each returned** (the assistant, stage 2A, 2026-11-23; design §5.6, §5.7, W4,
-W10, W11; `mcp_server.ASSISTANT_TOOLS`, `ALOUD_NAMES`, `ALOUD_RECORDS`). The list, in its listed order:
+**The aloud mode's 31 tools, and the record of what each returned** (the assistant, stage 2A, 2026-11-23, 30 tools; `add_task`
+the 31st since stage 3, 2026-11-24; design §5.6, §5.7, W4, W10, W11; `mcp_server.ASSISTANT_TOOLS`, `ALOUD_NAMES`,
+`ALOUD_RECORDS`). The list, in its listed order:
 
 | Tools | Stage 2A |
 |---|---|
 | `tasks_query`, `tasks_search`, `task_get`, `task_neighbours`, `waiting_tasks`, `twin_candidates`, `goal_tree`, `reminders_list`, `mail_search`, `mail_thread`, `mail_message`, `calendar_events`, `plaud_search`, `plaud_summary`, `slack_channels`, `slack_history`, `slack_thread`, `slack_search`, `discord_channels`, `discord_threads`, `discord_messages`, `discord_search` | unchanged (22 reads) |
 | `focus_more` (was `review_more`), `assistant_status` (was `review_status`), `walk_move` (was `review_next`), `focus_decide` (was `review_decide`), `focus_undo` (was `review_undo`), `focus_edit` (was `review_edit`) | renamed for the aloud mode only (Planner's call 10): the first five are assistant-only names over the shared tools' functions and schemas (a tool name in a description said in the new name, `aloud_words`); `focus_edit` was only ever the assistant's. The connector and the skill keep `review_*` (their listings are byte-equal to the build before) and are refused these names |
 | `assistant_view`, `assistant_focus` | new, the aloud mode's only |
+| `add_task` | stage 3: the aloud mode's only, Assist mode only; its `Record` names the made task's id (kind task, "a task added"), others' words never (a card's title is said by the server, marked) |
 
 In Review mode the six focus tools are the old ones, answer for answer (the said recording and a differential with the wrapper on
 and off). In Assist mode (the session row's `mode`, read at the call) they act on the OPEN TURN's focus (`claude_focus`): a
 change only on a heard focus and never in the turn that brought it into focus (W11); `focus_decide` takes done, drop, later
 with a day, pin, unpin and keep (the take-back of a close), staged through `walk.decide` with origin `assistant`, a close on a
-focus that came by a name, by the model or by a choice asked first; `walk_move` takes only `to` a task of the working list
-(next and back are stage 3's); `focus_more` the focus or a task of the working list; `assistant_status` what is staged and how
+focus that came by a name, by the model or by a choice asked first; `walk_move` takes `to` a task of the working list, and since
+stage 3 `next` and `back` while the working list steps, only from the open turn's focus (§8.8); `focus_more` the focus or a task of the working list; `assistant_status` what is staged and how
 the list stands (`list: true`: its tasks); `focus_edit` the editor's keys and, here only, `waiting_on` by name (Ruling 19). The
 model's rows keep origin `assistant` and are noted as the walk's own doing (`walk.note_own` at the end of `review_mcp.edit`'s
 Assist branch); they never go through `assist._stage`, whose rows are the owner's word (`said`).
 
-`assistant_view` takes a view's name (`views.NAMES` but Review's `review` and stage 3's `quick`) and the owner's words
+`assistant_view` takes a view's name (`views.NAMES` but Review's `review`; `quick` since stage 3, within the working list) and the owner's words
 (`project`, `window`, `person`, `q`, each at most 80 characters, or `minutes`, a whole number from 1 to 480), never an id (a
 word holding `t:N`, `Task-N`, `task N` or `#N` is refused, W10); one per Claude turn (`claude_viewed`); refused in a session
 started for Review only; in a Review-mode session that may leave Review it switches it to Assist mode, as the fast path's views
 do (Ruling 20). It makes the list (`views.run` with the tray laid over, `focus.begin_list`) and the SERVER says it; the answer is
 `listed` (`count`, `left_out` counted by reason, at most 20 `refs` with their names, `understood`), `none` (no list made), or
-`refused` with its `problem` (and two `candidates` for a project or a person heard two ways). `step` is refused until stage 3.
+`refused` with its `problem` (and two `candidates` for a project or a person heard two ways). `step: true` (stage 3) makes the
+list and steps it in the same write (§8.8); a `step` that is not a bool is `not_a_view`.
 `assistant_focus` takes one or two refs, each `t:<id>` exactly as the server gave it in this session: one becomes a walk of
 one with how `model`, and the server says its line; two are the owner's choice, asked by the server. Neither ever takes a
 task number.

@@ -1003,7 +1003,8 @@ What you will notice (each line checked against the code of this release):
    mode is not moved by the desk. The Review tab draws no remote bar, and Review aloud started there takes a session held on another
    device over, an Assist session included, with no line saying so (Ruling 12).
 7. **Earbuds.** In earbud mode the media keys act on every tab for a session in Assist mode: play, pause and stop as on Review;
-   Previous says the focus's line again; Next does nothing until stage 3 (stepping through a list).
+   Previous says the focus's line again; Next does nothing until stage 3 (stepping through a list; since stage 3 Next and Previous
+   step while a list steps, "This release: stepping and adding by voice").
 8. **Settings → Review and lifecycle** gains the switch "Talk on every tab (the assistant)" with the measured costs on its hint
    (unticking it removes Talk; a live session runs on until you stop it) and the link "What to try with Talk on the phone"
    (`/static/assist-field.html`, items A1 to A12, the same as §23). The hint of "Answer sentences with Claude" is unchanged.
@@ -1176,6 +1177,210 @@ whole-stage review's check 1c the same)). What you would see:
 - no Talk, no Settings switch, no stack; Review aloud exactly as before;
 - nothing is pruned any more under the old code, and rows pruned before the rollback do not come back;
 - `factotum effective` reads the same, key for key (nothing in this release changes a key or its default).
+
+**This release: stepping and adding by voice (the assistant, stage 3, 2026-11-24; plan `docs/superpowers/plans/2026-11-24-assistant-stage-3.md`).**
+The voice steps through any list, adds a task, keeps what Claude worded itself as a card, reads "what's waiting" and takes back
+its last act (SPEC §5 "Stepping through a list", "Adding by voice, and cards", "Undo, by kind"; §4 "The holding place"; §9
+"Stepping and cards on the page"). The deployed commit is `a0ac031` (stage 2B). ONE new table, `cards` (with its index), is
+ADDED by the first start: no migration, `user_version` stays 3, no backup, nothing else in the database changes, and the old
+code never reads it. No new Settings key (one file-only key, `assistant.cards.keep_days`, 90, already in the three YAML files),
+no change to `skills/`, nothing to install. The page reloads (`app.js` and `app.css` change the build stamp), and a live voice
+session ends at the restart, as at every restart.
+
+What you will notice (each line checked against the code of this release):
+
+1. **Step through a list.** After any list ("what's overdue", "go through the <project> ones"), or when you ask Claude to go
+   through your tasks, say "step through them": "N to go through." and the first task's line. Then "next" (or "skip"), "back",
+   and after your "Items per sitting" a pause, "That makes N. Say keep going to go on."; "keep going" goes on. The tasks you
+   skipped come round once the end is reached ("Back to the ones you skipped."); at the end "That's the end of the list." and,
+   with something staged, "Say apply to apply them." with the tray read back. A decision (done, drop, later) moves on; a date
+   change, a reminder, a note, pin or a project stays on the task.
+2. **"keep" outside Review moves on and changes nothing**: no tray row, nothing marked reviewed, no task stamped. On Review
+   "keep" is Review's Keep, as always.
+3. **The bar while stepping**: under the focus line, "Going through overdue: 3 of 12" with Back and Next, "Looked at 15 in
+   overdue" with Keep going at the pause, "End of the list" at the end. In earbud mode Next and Previous step while a list steps
+   (Previous goes back one task: a default you can ask to turn); otherwise the keys are as in 2B.
+4. **"Add a task to …", "new task …", "remind me to … at seven"** make the task at once from your own words (Source Manual,
+   with its day and its reminder: "Added. buy stamps, due tomorrow, with a reminder … Say undo to take it back."), bring it into
+   focus, and "undo" takes it away ("Taken back. … is not added."). Said during Review aloud, "add a task …" leaves Review for
+   Assist mode, as a list question does (a default you can ask to turn).
+5. **A task Claude worded itself waits as a card**: "I've put that on a card. “…”. Say accept to add it." It is shown in the
+   stack's Waiting block, on Today in a folded "From the assistant" section, and on its own page `/c/<id>` (Create, Edit,
+   Discard, and Undo in the toast); never on Review. "What's waiting" reads the cards one at a time; "accept" and "discard" act
+   only on the card just read, and only once you heard it; "undo" puts the card back. A card never carries anything but its
+   title, a day, a configured project and at most one reminder. A waiting card is discarded after 30 days, a decided one deleted
+   after 90 (`assistant.cards.keep_days`).
+6. **"Undo" takes back one thing, the newest**: the last staging, the last add or the last card decision; never a task changed
+   since ("That task changed since, so it was not taken back. Undo it on the screen."); after a tap, "Nothing to undo here.".
+7. **`python -m factotum view quick`** answers `view: no_list (…)` and exits 2 (it picks within a list a voice session heard);
+   Claude can use `quick` in a session ("which of these is quickest").
+8. **What costs money.** Stepping, adding by your own words, "what's waiting", accept, discard and undo are the fast path and
+   free. Claude's own `add_task` and `step` ride in its turns (§18 "The paid check" below: five model turns cost $0.14
+   in all at API prices, one to three cents each after a session's first).
+
+**The rehearsal (2026-11-24, on backup-API copies of the live data; free, no `claude` run; AFTER = `git archive a51d590`, BEFORE =
+`git archive a0ac031`, each served `--no-scheduler` with `PATH=/usr/bin:/bin` and your config, sentences switched off on every
+copy and confirmed by `GET /api/aloud`).**
+
+- *The start (the deploy in small).* AFTER on a fresh copy of the live data started, bound and served with no traceback;
+  `PRAGMA user_version` 3 before and after; no file appeared beside the copy (no `backups/` folder); the table `cards` and its
+  index `idx_cards_state` were there, `cards` empty; `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`
+  (`assist` true), `/api/assistant/now`, `/api/cards`, `/api/chat/threads` and `/api/lists` answered 200. The positive sign:
+  `/api/cards` answers 200 with `{"cards":[],"from_others":["title","body"]}`; `a0ac031` answers 404. On another copy the start's
+  `init_db` added exactly `cards` (and its index) and changed no other table's row count.
+- *The back-out.* On that same copy, after AFTER had served a typed Assist session there ("what's overdue", "step through them",
+  "next", "add a task to water the plants tomorrow": a `ui` batch with cause `{by: said, session}` and the task, Source Manual) and a
+  card made through `cards.make` with a title of the rehearsal's own and accepted by `POST /api/cards/1/accept` (a `ui` batch with
+  cause `{card: 1, applied_by: tap, session}`, the task Source Assistant), BEFORE started and served: 13 GET routes 200 and a
+  Review aloud session (start, a typed turn, stop) 200, no traceback, `user_version` 3. What the old page then shows that is odd:
+  the added task and the card's task are ordinary open tasks (Source Manual and Source "Assistant"); the `cards` rows are simply
+  unread (`/api/cards` 404, a `/c/<id>` link 404, no Waiting block, no "From the assistant"); History's Undo of the card's batch
+  on the old build drops its task (`{"undone": true}`) and leaves the card's row as it was, so after a roll forward that card reads
+  waiting again (the state is derived from the undone batch) and can be accepted once more; the old build's "step through them",
+  "next", "back" and "add a task …" answer with 2B's "I can't … yet" sentences.
+- *The window* (BEFORE's Python serving AFTER's `factotum/web/`, on its own copy, 390×844): all eight tabs load; Review aloud starts,
+  a typed "keep" is answered, a question, No, Pause, Stop: no error. The one error is the page's own read of `/api/cards`, which the
+  old server answers 404 (Chromium logs "Failed to load resource … 404" once a load); the page takes it as no cards and draws none.
+  Talk with "what's overdue" reads the list and draws the focus line and the stack (2B's server answers `mode`); "step through them"
+  is answered "I can't step through a list yet. …", "next" / "back" "I can't move through a list that way yet. …", "add a task to
+  water the plants tomorrow" "I can't add a task by voice yet. Add it on the screen." and "undo" "Nothing to undo here. …": nothing
+  written, no step line, no error; Stop ends it cleanly.
+- *`effective`* (AFTER and BEFORE, each with your config, on an untouched copy): the two builds print the same 56 lines, byte for
+  byte, and the same under `--as-before`; `effective` against `--as-before` differs in the same four lines as at 2B's deploy, all your
+  config's and Settings' unset defaults, true now and false as before 2026-11-10: `claude.ripple.enabled`, `claude.filing.enabled`,
+  `review.aloud.sentences` and `assistant.enabled`. Nothing new in this release (`assistant.cards.keep_days` is file-only and not a
+  switch).
+- *The first night on your data* (a copy: the start's `init_db`, then the nightly cards step exactly as `Scheduler._expire` calls it,
+  `_prune_cards` with your config's `assistant.cards.keep_days`, then committed): expired 0, pruned 0; `user_version` 3 and every
+  table's row count unchanged by the step.
+- *A terminal session* (`python -m factotum assistant --db <copy> --json` with "what's overdue", "step through them", "next", "back",
+  "keep going", "add a task to water the plants tomorrow", "undo", free; the copy given `cards` first by `FACTOTUM_DB=<copy> python -m
+  factotum init-db`, since the command refuses a file of before stage 3, "it has no cards"): 1 the overdue list (four, with the soft
+  dates' count), focus `t:37`; 2 "Four to go through." and the first task's line; 3 "next": the second task's line, focus `t:467`;
+  4 "back": the first again; 5 "keep going" (no pause yet): the line in focus said again; 6 "Added. water the plants, due tomorrow.
+  Say undo to take it back.", focus the new task 499, one `ui` batch 152 with cause `{"by": "said", "session": 3}`; 7 "Taken back.
+  water the plants is not added.": batch 152 undone, task 499 dropped. The stepped list's `walk_items.passes`: 1 on the task passed
+  with "next", 0 on the others; no task stamped (the count and newest `last_offered_at` as before), the tray empty.
+- *Review aloud unchanged.* The bar's markup (`#aloud`'s outerHTML) at 390×844 on BEFORE and AFTER, each on its own copy with the
+  assistant on, at Reading, after a typed "keep", at a question ("apply": Yes or no?), after "No" (Listening…), Paused and after
+  Stop: byte-for-byte equal at every state (not even a masked difference), no console error on either.
+- *The soak* (`tools/aloud_soak.py --copy-of <copy> --sentences 5 --dry-sentences`, on AFTER with `--app-root` its archive, twenty
+  minutes, free; another agent's whole-suite run was on the machine for part of it): 50 of 50 checks passed: Start, Pause, Hidden,
+  Lost, Silence, Stop; the five sentences each sent with an item in front and answered without Claude; 62 of 67 turns matched or
+  answered; no stuck state; timers 2 → 2; the page's own listeners 55 → 55; Chromium's listeners outside `#panel` 99 → 92, on nodes
+  no longer in the page 29 → 29; the heap +5.4 %; the voice worker the same process (+6.9 %), the ear worker the same process
+  (1497 → 1498 MB); no `aloud-turn` row; a clean shutdown (13 processes recorded, none alive, the port free).
+- *A restart in the middle* (`tools/aloud_restart.py --copy-of <copy>` on AFTER, stand-in Claude, free): every check passed in both
+  rounds (SIGTERM: the server ended in 10.2 s; SIGKILL): nothing of the first server alive 10 s after it, the bar said "Review aloud
+  stopped. Tap to start again." within 6 s (0.8 s and 2.4 s), the tray and the pass rows as recorded, the session's `end_why`
+  `restart`, Start again read an item; 16 processes recorded, none left, the port free.
+- *The look* (AFTER, assistant on, sentences off, two cards made with `cards.make`, one titled `<img src=x onerror=alert(1)> …`;
+  1280×900 and 390×844, every screenshot opened): Today's "From the assistant · 2", folded then open, both titles drawn as text in
+  quotes; "what's overdue", "step through them": the bar's "Going through overdue: 1 of 4" with Back and Next (on the phone a row of
+  its own above the focus line, 44 px buttons), the stack's List, Conversation and Waiting · 2; Next and Back moved the focus line
+  and the number (2 of 4, 1 of 4); pressing Next on, the list came round past its end and paused at the checkpoint, "Looked at 15 in
+  overdue" with Keep going; the desk's Edit opened `/c/1` (Name, Due, Project, Create, Discard) beside the stack; Create there made
+  Task-499 ("Created Task-499 · Undo", Waiting · 1) and Undo put the card back ("Back to waiting", Waiting · 2); on the phone
+  `/c/1` from the address drew the card's page and Back returned to Today; Discard there: "Discarded · Undo", Waiting · 1; a typed
+  "add a task to water the plants": "Added. water the plants. Say undo to take it back." with the focus line "▸ 1 · water the
+  plants"; Review aloud's bar on the Review tab at both sizes as before, no step line, no stack. No page error, no console error,
+  no 4xx / 5xx, no dialog, no `<img>` drawn, no sideways scroll (1280 / 390).
+- *Timing* (medians in ms, two rounds each, BEFORE → AFTER, workers warm, your data): 20 `GET /api/assistant/now` 2.5 / 3.0 → 3.1 /
+  2.9; 30 typed Review aloud turns ("repeat", every one matched, each session started with `mode: "review"` as the page does)
+  50.4 / 47.8 → 43.2 / 49.8, within the bound (BEFORE × 1.25 + 5 ms = 68.0 / 64.8); 20 `GET /api/chat/threads` 2.6 / 2.5 → 2.7 /
+  2.6; 20 `GET /api/cards` on AFTER 2.6 / 2.6.
+
+**The paid check** (the lead's, plan Task 6 Step 5; ceiling $0.30; 2026-11-24, on a backup-API copy given this stage's table by
+`init-db` on the COPY, the code at `a51d590`): `python -m factotum assistant --db <copy> --sentences --json`, three short runs,
+five turns of which reached the model: $0.1384 at API prices in all (`runs`: 0.0733 for the first session's first turn, then
+0.0072, 0.0199 and 0.0078; 0.0301 for the third run's one turn; sonnet). What it showed: (1) stepping asked in free words (after a
+typed "what's overdue", "could you walk me through them one at a time") goes through `assistant_view` with `step`, the server says
+"Four to go through." and the first task's line, the model writes nothing after it, and "next" is then the fast path; (2) an add
+in your own words through the model ("please put a task on my list to water the plants") is made at once, "Added. water the
+plants. Say undo to take it back.": one `ui` batch, cause `{by: said}`, Source Manual; (3) "don't pay the invoice, make that a
+task" made a task named "don't pay the invoice" (the negation kept), and "undo" said "Taken back. … is not added." with the batch
+undone and the task dropped; (4) an add the model words itself ("can you write up a follow-up task for that first one in your own
+words") is a card, never a task and never an `evidence` row: "I've put that on a card. “…”. Say accept to add it." with the
+model's wording inside the quote marks, "what's waiting" says the card, a typed "accept" makes the task (Source Assistant, one
+batch) and "undo" takes it back; (5) the prompt's lines 15 and 44 did not stop `add_task`; (6) a vague ask ("a task about
+following up with whoever that one is waiting on") made the model look the task up and answer in four sentences that it waits on
+no one, with no card: reasonable. Two things it found: a fast-path add's name with a comma in it was SAID cut at the comma (the
+task itself had the whole name; fixed in the fix pass below), and "add a task … you word it" is read by the fast path as your
+dictation, so the task is named with those words (say "undo", then ask without the lead "add a task").
+
+**After the fix pass:** the whole-stage review (one reviewer, 2026-11-24, on `a51d590` against `a0ac031`) found NO hold and gave
+DEPLOY GO (its own checks of the start, the back-out, the window, `effective` and the nightly step agree with the rehearsal above;
+Review aloud's bar and its say answers equal to the deployed build in twelve states at both sizes; twelve mutants, nine caught,
+one equivalent, two small test gaps carried). The fix pass is two commits. `f8666ca`: the bar's stepping line follows the walk
+(after "Keep going" the bar kept "Looked at N in …" and the button while the next task was already being read; a tap on it was
+harmless); a negation word of yours right before the run of words the model hands to `add_task` ("don't" before "pay the
+invoice": don't, not, never, no, cannot, can't, won't, shouldn't, mustn't) makes a card instead of a task made at once, so "pay
+the invoice" is never added behind a sentence that said not to; and "Added. …" and "Taken back. … is not added." say the new
+task's whole name (its commas kept as pauses, a colon or dash said as a comma), not the short form cut at the first comma. `ca30cf4`
+brings one schema comment true. The whole suite on `ca30cf4`: 5171 passed, 2 skipped (`-n 8`, 6 min 10 s). Tell yourself at the
+deploy, beside the list above: saying "add a task …" or "remind me to …" during Review aloud leaves Review for Assist mode ("back
+to review" returns); the earbuds' Previous while stepping goes back one task; a quiet spoken "accept" is not asked first (a card
+must have been heard to its end before "accept" acts at all); and until an open page reloads itself on the new build's stamp, a
+spoken "accept" on that old page says the card again instead of adding it.
+
+**The deploy, step by step** (2B's procedure; `REV` is the reviewed commit of this stage, its full SHA, never the branch name;
+`DB=/home/robert/factotum/data/factotum.db`).
+
+1. **The main checkout is clean and at the deployed commit, and `REV` follows it:** `git -C /home/robert/factotum status
+   --porcelain` prints nothing; `git -C /home/robert/factotum rev-parse --short HEAD` prints `a0ac031`;
+   `git -C /home/robert/factotum merge-base --is-ancestor HEAD REV && echo ff` prints `ff`.
+2. **Idle.** `ps -eo pid,args | grep '[c]laude -p'` prints nothing (a `claude -p --input-format stream-json` child with
+   `FACTOTUM_ALOUD=1` is a voice session's; end that session first); `systemctl status factotum --no-pager` shows the main PID with
+   no child but a speech worker in its last idle minutes; `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"live":null'` prints
+   `"live":null`; the tray is empty or you accept what it holds (a restart keeps it): `curl -s http://127.0.0.1:8750/api/tray`.
+3. **Your own backup through the backup API** (the source opened read-only):
+   `cd /home/robert/factotum && umask 077 && /home/robert/factotum/.venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-assistant-stage3-$(date -u +%Y%m%dT%H%M%SZ).db`,
+   and check that it opens at version 3 (the same one-line check as 2A's step 3 prints `3`).
+4. **Write down the restart count:** `systemctl show -p NRestarts --value factotum`. No migration: the table is added by
+   `init_db`, which a Chat turn, a new Claude Code session or a voice sentence's `python -m factotum mcp` also runs from the code on
+   disk, so after the merge any of them may add `cards` under the old service. That is harmless (rehearsed: the old code serves a
+   file that holds `cards` and never reads it); still, start no voice session until step 7.
+5. **The merge and the restart on ONE guarded line:**
+   `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum merge --ff-only REV && kill "$pid"`.
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. Between a merge and the restart the OLD
+   Python serves the NEW page ("The window" below), so keep them together.
+6. For about 10 s (`RestartSec=10`) the service is down. If the OLD PID still shows after 10 s, `kill -INT <the old PID>`.
+7. **How success is seen** (nothing writes a journal line or a backup):
+   - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same PID
+     again 20 s later.
+   - **The new code is the one serving:** `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750/api/cards` prints `200`
+     (`a0ac031` answers `404`), and `curl -s http://127.0.0.1:8750/api/cards` prints `{"cards":[],"from_others":["title","body"]}`.
+   - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+   - No new file in `data/backups/` but your own; `PRAGMA user_version` is still `3`, and the table is there:
+     `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from cards').fetchone()[0])"`
+     prints `3 0`.
+   - `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/assistant/now`, `/api/cards`,
+     `/api/chat/threads` and `/api/lists` answer `200` to `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>`
+     (all GETs; none writes).
+   - An open page shows "Update ready" (or reloads on return); after the reload Talk stands in the header of Today, and "From the
+     assistant" appears on Today only once a card exists.
+8. **No Claude Code session needs a restart**, nothing to upload. Send yourself the field items (§23 "Stepping and adding on the
+   phone", A13 to A17), the two defaults to confirm (a capture during Review aloud leaves Review; the earbuds' Previous while
+   stepping goes back) and the three open questions (CLAUDE.md "Known open points after stage 2B", unchanged).
+
+**The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `a0ac031`'s Python with
+this release's `factotum/web/`): everything of Review aloud and of 2B's Talk works; the new page reads `/api/cards`, gets 404
+(one console line a load) and draws no cards; stepping and adding by voice are answered with the old "I can't … yet" sentences and
+write nothing. Tap no Talk until step 7.
+
+**Back out** if the first start fails or something is wrong after it: step 1's `git status --porcelain` again (it must print
+nothing), then
+`pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum reset --hard a0ac031 && kill "$pid"`
+(if the service is not running, the reset alone). No restore.
+
+**A rollback** is the previous commit (`a0ac031`) and a restart, as above, and needs no restore: the old code runs on a file that
+holds `cards` and never reads it (rehearsed: the back-out above). What you would see:
+- tasks added by voice and tasks made from cards stay ordinary tasks (Source Manual, Source "Assistant"), undoable in History;
+- the cards themselves are unread: no Waiting block, no "From the assistant", a `/c/<id>` link answers 404; nothing prunes them;
+- History's Undo of a card's accept, made under the old code, drops its task and leaves the card's row; after a roll forward that
+  card reads waiting again and can be accepted once more;
+- "step through them", "next", "back", "add a task …" and "what's waiting" get 2B's "I can't … yet" answers again;
+- `factotum effective` reads the same, key for key.
 
 ## 19. Notifications from the app
 
@@ -1752,6 +1957,22 @@ checklist is the next subsection.
 **A11. The microphone permission across a reload.** *Do:* Start Talk on the phone, reload the app (or close and open it), then tap Take over, or Talk. *Should be:* The session is taken over and listens again. *If not:* Settings, Review and lifecycle, shows the microphone line: note what it says. *Note:* Whether the phone asked for the microphone again after the reload.
 
 **A12. “Mm” between answers.** *Do:* During a session say “mm” or “hmm” between answers, a few times. *Should be:* Today it is answered “I heard …, which isn’t an answer here”, on purpose. *If not:* Note anything else that happened. *Note:* How often it came up in one session: a candidate change for stage 3.
+
+### Stepping and adding on the phone (the assistant, stage 3; still part of §23)
+
+Stage 3 lets the voice step through any list and add a task. These five items follow A1 to A12; they are here only, not yet on
+`/static/assist-field.html` (that page and the list above are pinned to A1 to A12 by `tests/test_assist_field.py`; carrying them
+there is a change of that test, on purpose, for a later stage).
+
+**A13. Step through a list by voice.** *Do:* In Talk say “what’s overdue”, then “step through them”, then “next”, “back”, and “next” until the pause; then “keep going”. *Should be:* “N to go through.” and the first task’s line; each “next” reads the next task and the bar says “Going through overdue: n of N”; “back” reads the one before (“That’s the first one.” at the first); after your “Items per sitting” the voice says “That makes N. Say keep going to go on.” and the bar shows Keep going. *If not:* Note the words heard (the bar shows them) and what the bar’s line said. *Note:* Whether the number on the bar matched the task read.
+
+**A14. “keep” outside Review stamps nothing.** *Do:* While stepping, say “keep” on one task, then “done” on the next and “yes” if asked, then “move it to friday” on the one after. *Should be:* “keep” moves on and stages nothing (the tray does not change); “done” is staged and moves on to the next line; “move it to friday” is staged and stays on that task. *If not:* Note what reached the tray and which task was in focus after each. *Note:* Whether anything looked “reviewed” that you only skipped.
+
+**A15. Add a task, then undo.** *Do:* Say “add a task to buy stamps tomorrow at nine”, then “undo”. Then say “remind me to call the garage”. *Should be:* “Added. buy stamps, due tomorrow, with a reminder … Say undo to take it back.”; the task is on Today at once (Source Manual) and in focus; “undo” says “Taken back. … is not added.” and the task is gone. “remind me to call the garage” adds it and says “No time was said, so there is no reminder.” *If not:* Note the words heard and what History shows. *Note:* Whether the name was written exactly as you said it.
+
+**A16. A card, “what’s waiting”, accept.** *Do:* With sentences on, ask Claude to add a task in your own looser words (“could you add something about the last mail”), then say “what’s waiting”, listen to the card to the end, and say “accept”. *Should be:* A task Claude worded itself is not made: it waits as a card (“I’ve put that on a card. …”), in the bar’s stack under Waiting and on Today under “From the assistant”, never on Review. “what’s waiting” reads it; “accept” after hearing it makes the task (“Added. …”), and “undo” puts the card back. *If not:* Note what was said and whether the card was accepted before you heard it. *Note:* Whether the card’s title read as Claude’s words, not yours.
+
+**A17. The earbuds while stepping.** *Do:* In earbud mode, step through a list and press Next, then Previous, on the earbuds; at the pause press Next again. *Should be:* Next reads the next task, Previous the one before; at the pause Next goes on (Keep going). Outside a stepped list Next does nothing, as in A7. *If not:* Note which key did what. *Note:* Whether Previous going back (not saying the line again) is what you want while stepping: it is a default you can turn.
 
 ### On the phone (Review aloud, stage 5; still part of §23)
 

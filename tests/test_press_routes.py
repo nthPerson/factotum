@@ -183,6 +183,7 @@ def _bodies(client, c, sid):
         lid = c.execute("INSERT INTO lookups (session_id, asked_at, question, qnorm, own_words, state, fetch, card_token_hash) "
                         "VALUES (?, ?, 'winter school deadline', 'winter school deadline', 0, 'asking', 1, ?)",
                         (sid, now_iso(), outside._sha("row-token"))).lastrowid
+        set_setting(c, "assistant.web.enabled", True)          # the fix round: the switch is read at the yes, so it is on here
         c.commit()
         return ("POST", f"/api/lookups/{lid}/confirm", {"token": "row-token", "question": "winter school deadline"}, (200,))
 

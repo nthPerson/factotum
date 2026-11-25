@@ -133,6 +133,15 @@ body.forEach((s, i) => {
             && bp && bp.type === 'Property' && bp.key.name === 'body' && bo && bo.type === 'ObjectExpression'
             && call && call.type === 'CallExpression' && call.callee.name === 'api' && call.arguments[0] && call.arguments[0].type === 'Literal'
             && /^\/api\/assistant\/(focus|heard)$/.test(call.arguments[0].value)) how = 'sent:' + call.arguments[0].value;
+        // stage 3: a route whose path names an id, as a template literal (each interpolation read as {}): only these two; stage 4
+        // (Task 5) a third, the edited lookup question's token (POST /api/lookups/{id}/edit), from the holding page only
+        else if (q && q.type === 'Property' && q.value === n && o && o.type === 'ObjectExpression' && st && st.type === 'CallExpression'
+            && st.callee.type === 'MemberExpression' && st.callee.object.name === 'JSON' && prop(st.callee) === 'stringify'
+            && bp && bp.type === 'Property' && bp.key.name === 'body' && bo && bo.type === 'ObjectExpression'
+            && call && call.type === 'CallExpression' && call.callee.name === 'api' && call.arguments[0] && call.arguments[0].type === 'TemplateLiteral') {
+          const tl = call.arguments[0].quasis.map(x => x.value.cooked).join('{}');
+          if (/^\/api\/(assistant\/walk\/\{\}\/move|cards\/\{\}\/heard|lookups\/\{\}\/edit)$/.test(tl)) how = 'sent:' + tl;
+        }
       }
       scan.token.push({ line: n.loc.start.line, how });
     }
@@ -214,6 +223,17 @@ OUTSIDE_SINCE: dict[str, tuple[str, str]] = {      # name → (kind, why); see o
     "taskOpened": ("whole", "Task 6: the one place an opened task reaches the voice (openPage, the chevron, a double-tap, e, a Top "
                             "tile's double-tap and Enter call it); 8fb301c had no such function, and opening a task never reached "
                             "the controller then. No Review aloud script opens a task, so the differential never calls it."),
+    "cardsSection": ("whole", "Stage 3, Task 5: Today's \"From the assistant\" and a card's page (/c/<id>) drawn from the controller's "
+                              "list of cards (aloudCardsFor, ALOUD_CARD); renderToday and render call it, neither of them names the "
+                              "controller. No Review aloud script draws Today or a card's page, so the differential never calls it."),
+    "wireCards": ("whole", "Stage 3, Task 5: the cards' buttons in the panel (Today, a card's page) reach aloudCardTap; wire calls it "
+                           "beside wireBadges. The harness's wire is wire's cut, which does not hold this call, so no script runs it."),
+    "cardsReload": ("whole", "Stage 3, Task 5: a load reads the cards again (aloudCardsGet, which asks nothing with the assistant off); "
+                             "load() calls it, which no script runs. Stage 4, Task 5: it also forgets the opened tasks' findings."),
+    "taskFindingsHtml": ("whole", "Stage 4, Task 5: an opened task's findings (a desktop row opened, the task page), read once per task and "
+                                  "drawn from the controller's own cards (aloud.cards, aloud.cardSaid) with the assistant on (aloud.info), "
+                                  "never on Review; detailsHtml, taskPageHtml and swapDetail call it, none of which names the controller. "
+                                  "No Review aloud script opens a task, so the differential never calls it."),
 }
 
 
@@ -567,7 +587,10 @@ def today_glue() -> str:
 
 # The fields today's `aloud` has that 8fb301c's has not, each with what it must be in every snapshot.
 NEW_FIELDS = ("pageToken", "mode", "startOpts", "focus", "revs", "remote", "followT", "nowReq", "nowGen", "focusReq", "tags", "heardSeq",
-              "saidFocusRev", "again", "walk", "strip", "walkReq", "stripReq", "walkRev", "stripRev", "listAt", "playing")
+              "saidFocusRev", "again", "walk", "strip", "walkReq", "stripReq", "walkRev", "stripRev", "listAt", "playing",
+              "cards", "cardsReq", "cardsRev", "cardSaid", "cardBusy",
+              # stage 4 (Task 5): the session's lookups, the one poll, the gap moment's timer, the finding said at a gap
+              "lookups", "lookupReq", "gapT", "findingSaying")
 # Fields of `aloud` whose value is a handle: compared by `ser` as its kind (so: there or not), never as a value. Each is a
 # timer handle, a promise or a browser object; nothing else is spared.
 PRESENCE_ONLY = {
@@ -576,6 +599,7 @@ PRESENCE_ONLY = {
     "letGoT": "earbud mode's let-go timer", "frameT": "earbud mode's no-frames check", "wake": "the wake lock object",
     "chain": "the clip prefetch chain (a promise)", "vadQ": "the detector's call queue (a promise)", "micP": "getUserMedia's promise",
     "script": "the detector script's promise", "ctx": "the AudioContext", "permStatus": "the permission status object",
+    "gapT": "stage 4's gap moment timer (aloudGapSoon)",
 }
 NOT_COMPARED: dict[str, str] = {}      # nothing of the snapshot is set aside
 
@@ -585,7 +609,13 @@ NOT_COMPARED: dict[str, str] = {}      # nothing of the snapshot is set aside
 REST = {"focus": None, "revs": None, "remote": None, "followT": None, "nowReq": None, "nowGen": 0, "focusReq": None, "tags": None,
         "heardSeq": 0, "saidFocusRev": None, "again": None,
         # Task 7's (the stack): read and drawn only in Assist mode, so at rest in every Review aloud script
-        "walk": None, "strip": None, "walkReq": None, "stripReq": None, "walkRev": None, "stripRev": None, "listAt": 0, "playing": None}
+        "walk": None, "strip": None, "walkReq": None, "stripReq": None, "walkRev": None, "stripRev": None, "listAt": 0, "playing": None,
+        # stage 3's (Task 5, the holding place's cards): read in Assist mode, and where Today or a card's page draws them (never in
+        # these scripts), so at rest in every Review aloud script
+        "cards": None, "cardsReq": None, "cardsRev": None, "cardSaid": None, "cardBusy": None,
+        # stage 4's (Task 5, lookups and findings): learned from an Assist-mode answer and said at an Assist-mode gap only, so at
+        # rest in every Review aloud script
+        "lookups": None, "lookupReq": None, "gapT": None, "findingSaying": None}
 
 
 def new_field_problems(snap: dict, shape: str) -> list[str]:

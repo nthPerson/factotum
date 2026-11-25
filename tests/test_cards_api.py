@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from test_assist_step import app_client  # noqa: F401 — the fixture by name
+from test_assist_api import client  # noqa: F401 — the fixture by name
 from test_assist_turn import D, NOW, Sess, _days, db, world  # noqa: F401 — fixtures by name
 
 from factotum import api, batches, cards, mcp_server as M
@@ -92,13 +93,15 @@ def test_discard_and_undo_routes(app_client):
 
 def test_heard_only_from_the_holding_page(app_client):
     s, client, ptok = app_client
-    cid = make_card(s, said=True)
+    _seq0(s)
+    cid = make_card(s)
+    _say_v(client, s, "what's waiting")                            # said to this page in a tagged clip
     other = make_card(s, title="Not said")
     p0 = presses(s)
     r = client.post(f"/api/cards/{cid}/heard", json={"session_id": s.sid, "page_token": "x" * 40})
     assert r.status_code == 409 and r.json()["why"] == "not_holder" and card(s, cid)["heard_at"] is None
     r = client.post(f"/api/cards/{other}/heard", json={"session_id": s.sid, "page_token": ptok})
-    assert r.json() == {"heard": False, "why": "not_said"} and card(s, other)["heard_at"] is None
+    assert r.status_code == 409 and r.json()["why"] == "not_said" and card(s, other)["heard_at"] is None
     r = client.post(f"/api/cards/{cid}/heard", json={"session_id": s.sid, "page_token": ptok})
     assert r.status_code == 200 and r.json() == {"heard": True, "why": None} and card(s, cid)["heard_at"] is not None
     assert presses(s) == p0                                      # not a press
@@ -226,3 +229,160 @@ def test_the_undo_route_keeps_a_task_changed_since_the_accept(app_client):
     c.close()
     r = client.post(f"/api/cards/{cid}/undo", json={"rev": acc["card"]["rev"]})
     assert r.status_code == 200 and r.json()["status"] == "undone" and card(s, cid)["state"] == "waiting"
+
+
+# --- the card tag (the page's heard report of a card said by voice) --------------------------------------------------------
+
+CARD_TAGGED = {"id", "part", "text", "card"}
+
+
+def _say_v(client, s, words):
+    """A spoken turn through the say route (the ear stood in): nothing is counted heard by it."""
+    s.seq += 1
+    cur = s.cur()
+    client.app.state.ear = _Ear(words)
+    return client.post("/api/aloud/say", json={"session_id": s.sid, "seq": s.seq, "front": cur["token"] if cur else "none", "pcm": _pcm()})
+
+
+def _seq0(s):
+    s.seq = s.read(lambda c: c.execute("SELECT turn_seq FROM aloud_sessions WHERE id = ?", (s.sid,)).fetchone()[0])
+
+
+def test_whats_waiting_tags_the_cards_clips_and_heard_lets_accept_act(app_client):
+    s, client, ptok = app_client
+    _seq0(s)
+    a = make_card(s, title="Book the van")
+    make_card(s, title="Order the cake")
+    r = _say_v(client, s, "what's waiting")
+    assert r.status_code == 200, r.text
+    clips = r.json()["reply"]
+    assert card(s, a)["heard_at"] is None
+    said = cards_words(s, a, "waiting")
+    mine = [x for x in clips if x["text"] in said]
+    assert mine and all(x.get("card") == a for x in mine)
+    assert all("card" not in x for x in clips if x not in mine) and any(x not in mine for x in clips)      # "One more is waiting."
+    assert all(set(x) <= CARD_TAGGED for x in mine)
+    assert _say_v(client, s, "accept").json()["reply"][0]["text"] == "A card is waiting."     # not heard yet: said again
+    assert card(s, a)["state"] == "waiting"
+    r = client.post(f"/api/cards/{a}/heard", json={"session_id": s.sid, "page_token": ptok})
+    assert r.status_code == 200 and r.json() == {"heard": True, "why": None} and card(s, a)["heard_at"] is not None
+    r = _say_v(client, s, "accept")
+    assert r.json()["turn"]["what"] == "accept" and card(s, a)["state"] == "accepted"
+    assert not any("card" in x for x in r.json()["reply"])                  # the read-back says no card
+
+
+def test_a_card_not_said_to_this_session_cannot_be_heard(app_client):
+    s, client, ptok = app_client
+    a = make_card(s, said=True)                                  # on the session row, but never said in a clip here
+    r = client.post(f"/api/cards/{a}/heard", json={"session_id": s.sid, "page_token": ptok})
+    assert r.status_code == 409 and r.json()["why"] == "not_said" and card(s, a)["heard_at"] is None
+
+
+def test_a_spoken_accept_before_heard_says_the_card_again_tagged(app_client):
+    s, client, ptok = app_client
+    _seq0(s)
+    a = make_card(s, title="Book the van")
+    _say_v(client, s, "what's waiting")
+    r = _say_v(client, s, "accept")
+    assert r.status_code == 200, r.text
+    clips = r.json()["reply"]
+    assert clips and all(x.get("card") == a for x in clips) and card(s, a)["state"] == "waiting"
+
+
+def cards_words(s, cid, say):
+    from factotum.aloud import assist as A, clips as K
+    return {t for _, t in K.reply_parts([A.card_words(card(s, cid), say)])}
+
+
+def _pcm(n=3200):
+    import base64
+    return base64.b64encode(bytes(n)).decode("ascii")
+
+
+class _Ear:
+    """The listening model, stood in: every clip is heard as `words`, clearly."""
+    last_error = None
+
+    def __init__(self, words):
+        self.words = words
+
+    def hear(self, pcm):
+        from factotum.speech import Heard
+        return Heard(self.words, -0.2, 600, 120)
+
+    def touch(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+def test_the_models_card_is_tagged_on_the_reply_and_heard_lets_accept_act(client, tmp_path):
+    """Through the reply route: the stand-in model calls add_task with words he did not say; the card's sentence comes tagged
+    {card: id} (no other sentence is), the holding page reports it heard, and a spoken "accept" then makes the task."""
+    from test_assist_page_api import _assistant, _done, _end, _tool
+    from test_assist_api import _say, _start
+    fake = _assistant(client, [])
+    try:
+        a = _start(client, mode="assist").json()
+        sid, ptok = a["session"]["id"], a["page_token"]
+        args = {"name_words": "Order new toner"}
+        fake.turns = [[{"tool": "add_task", "input": args, "run": lambda: _tool(client, tmp_path, sid, "add_task", args)},
+                       {"delta": "I added it."}, {"result": {}}]]
+        out = _say(client, sid, 1, "none", text="we are out of toner so sort that out for me").json()
+        rep = _done(client, sid, out["claude"]["seq"])
+        cid = int(json.loads(client.get("/api/cards").text)["cards"][0]["id"])
+        assert [x.get("card") for x in rep["sentences"]] == [cid]
+        assert rep["sentences"][0]["text"] == "I've put that on a card. “Order new toner”. Say accept to add it."
+        r = client.post(f"/api/cards/{cid}/heard", json={"session_id": sid, "page_token": ptok})
+        assert r.status_code == 200 and r.json()["heard"] is True
+        client.app.state.ear = _Ear("accept")
+        cur = client.get("/api/assistant/now").json()
+        tok = (_cur_token(client, sid) or "none")
+        r = client.post("/api/aloud/say", json={"session_id": sid, "seq": 2, "front": tok, "pcm": _pcm()})
+        assert r.status_code == 200 and r.json()["turn"]["what"] == "accept", r.text
+        assert cards.get(client.app.state.conn, cid)["state"] == "accepted" and cur["card"] == {"id": cid}
+    finally:
+        _end(client, fake)
+
+
+def test_a_card_sentence_not_said_is_not_tagged_and_cannot_be_heard(client, tmp_path):
+    """A press while the model's turn runs: the turn is passed, the card's sentence is never said, so no clip is tagged and the
+    page cannot report it heard (409 not_said)."""
+    from test_assist_page_api import _assistant, _done, _end, _tool
+    from test_assist_api import _say, _start
+    fake = _assistant(client, [])
+    try:
+        a = _start(client, mode="assist").json()
+        sid, ptok = a["session"]["id"], a["page_token"]
+        args = {"name_words": "Order new toner"}
+
+        def add_then_tap():
+            got = _tool(client, tmp_path, sid, "add_task", args)
+            c = connect(client.db)
+            begin_write(c)
+            from factotum.aloud import session as S
+            S.pressed(c)
+            c.commit()
+            c.close()
+            return got
+        fake.turns = [[{"tool": "add_task", "input": args, "run": add_then_tap}, {"result": {}}]]
+        out = _say(client, sid, 1, "none", text="we are out of toner so sort that out for me").json()
+        rep = _done(client, sid, out["claude"]["seq"])
+        assert not any("card" in x for x in rep["sentences"])
+        cid = int(json.loads(client.get("/api/cards").text)["cards"][0]["id"])
+        r = client.post(f"/api/cards/{cid}/heard", json={"session_id": sid, "page_token": ptok})
+        assert r.status_code == 409 and r.json()["why"] == "not_said"
+        assert cards.get(client.app.state.conn, cid)["heard_at"] is None
+    finally:
+        _end(client, fake)
+
+
+def _cur_token(client, sid):
+    from factotum.aloud import focus as F
+    c = connect(client.db)
+    try:
+        cur = F.current(c, client.app.state.cfg, D, sid)
+        return cur["token"] if cur else None
+    finally:
+        c.close()
