@@ -254,9 +254,12 @@ assistant_seen(session_id, task_id, how, at,      -- stage 2A: every task id the
 assistant_read(id, session_id, seq, kind,         -- stage 2A: text others wrote that a tool handed the model: kind mail|slack|discord|recording|calendar|task|view,
      label, ref, at)                              --   a label in Python's words, a ref (what was read, at most 200 characters), the Claude turn's seq; one row per
                                                   --   (seq, kind, label, ref); index `idx_assistant_read_session`; pruned with the session's other records (below)
+     runs_json                                    -- stage 5, an ADDED column (`db.MIGRATIONS`): the first 16 hex of the SHA-256 of every 8-word run of the text read,
+                                                  --   after `match.normalise`, at most 4,000 a row; how a prompt's copied lines are flagged without keeping the text twice
 cards(id, kind, state, made_at, made_by,         -- the assistant, stage 3 (2026-11-24, `factotum/cards.py`): the holding place, what the assistant composed that is not
                                                   --   yet a task; an ADDITION to SCHEMA (user_version stays 3, no backup; the build before never reads it); never `evidence`.
-                                                  --   kind: task | finding (stage 4; prompt is stage 5's); state: waiting|accepted|discarded, an accepted card whose batch
+                                                  --   kind: task | finding (stage 4) | prompt (stage 5: body exactly {handoff: <id>}, made_by assistant,
+                                                  --   never expired, Accept keeps it and never sends); state: waiting|accepted|discarded, an accepted card whose batch
                                                   --   was undone READS waiting (derived by `cards.get`, the column untouched); made_by: assistant|said|reader
      session_id, turn_seq, task_id, lookup_id,    -- the voice session and turn that made it; the task it is about (no stage-3 card sets one); stage 4's lookup
      title, body_json, others,                    -- one line, at most 80 characters; a task card's body, the allowlist `cards.BODY_KEYS` (name = the title, a
@@ -275,10 +278,32 @@ lookups(id, session_id, turn_seq, asked_at,      -- the assistant, stage 4 (2026
      card_id, card_token_hash)                    -- the finding card; the SHA-256 of the row's own token for a question edited on the card. Indexes
                                                   --   idx_lookups_state, idx_lookups_session
 egress(id, at, kind, dest, what,                 -- stage 4 (`factotum/egress.py`): what left the machine, written BEFORE it is sent; never a secret. kind
-     confirmed_by, session_id, ref, ok)           --   lookup|source_call (handoff is stage 5's); dest "web search", "web search and pages" or "<label> (<host>)";
-                                                  --   what the question or a call's stripped arguments, one line, at most 300 characters; confirmed_by
-                                                  --   own_words|said|tap|own_source|page_tap; ref `l:<lookup id>` or the tool's name; ok NULL until known, then 1 or 0.
-                                                  --   Index idx_egress_at. Both tables are pruned after a year (below)
+     confirmed_by, session_id, ref, ok)           --   lookup|source_call|handoff (stage 5); dest "web search", "web search and pages", "<label> (<host>)" or
+                                                  --   "<machine>, <folder> folder"; what the question, a call's stripped arguments, or "h<id>, prompt <first 12 hex of
+                                                  --   its SHA-256>" (never the prompt's text), one line, at most 300 characters; confirmed_by
+                                                  --   own_words|said|tap|own_source|page_tap; ref `l:<lookup id>`, the tool's name or `h:<hand-off id>`; ok NULL until
+                                                  --   known, then 1 or 0. Index idx_egress_at. Both tables are pruned after a year (below)
+handoffs(id, card_id, task_id, aloud_session,    -- the assistant, stage 5 (2026-11-24, `factotum/handoff.py`): one prompt for Claude Code and, once sent, its run on
+     created_at, updated_at,                      --   one of the owner's machines; an ADDITION to SCHEMA (user_version stays 3, no backup; the build before never reads
+                                                  --   it). card_id its prompt card; task_id the focus's task or NULL (a prompt needs no task, Ruling 8); updated_at
+                                                  --   changes on EVERY write, the poll's compare-and-set
+     fields_json, prompt, prompt_sha256,          -- the model's five fields with the build's inputs (the task snapshot, his own or not, the quotes, the fence's name);
+     prompt_edited,                               --   the prompt AS IT WILL BE SENT and its SHA-256 (the stored prompt is the truth: never rebuilt at the send);
+                                                  --   prompt_edited 1 once he typed his own text (no model revise after it)
+     read_json, copied_lines_json,                -- the mark (what the session had read, counted by kind) and the flagged lines (copied 8-word runs)
+     repo, folder_key, may_run_on_json, machine,  -- the folder's repository, its key on the chosen machine, the machines that may take it, the one confirmed
+     where_, may, budget_usd REAL, hours REAL,    -- worktree|branch|main; plan|edits|act; NULL budget = no dollar cap; hours, always
+     state, sent_at, sent_from, copied_at,        -- draft|starting|running|stalled|finished|failed|stopped|lost|discarded (`handoff.STATES`); sent_from the page's
+                                                  --   device label, at most 40 characters
+     claude_session_id, worktree, branch,         -- the uuid Factotum chose (`claude --resume <it>` continues the session there); what the wrapper made
+     last_event_at, checked_at, check_failures,   -- the poll's record; five failed polls in a row end the run `lost` (Ruling 5)
+     result_subtype, result_text, cost_usd REAL,  -- the session's report (at most 4,000 characters, control characters and terminal escapes out: others' words)
+     denials, remote_main_moved, run_id,          -- permission denials; 1 when the default branch moved during the run; its `runs` row
+     evidence_id, error)                          -- its `handoff_finished` row; a fixed key (`handoff.ERRORS`: auth time_limit gone not_started reboot
+                                                  --   no_result error unreachable unknown identity). Indexes idx_handoffs_state, idx_handoffs_task
+handoff_tokens(token_hash PRIMARY KEY,           -- stage 5: the sheet's single-use token, only its SHA-256 kept; bound (`handoff_brief.binding`) to the prompt,
+     handoff_id, binding, by, made_at, used_at)   --   the machine, the folder, where, may, budget, hours and the mark; by is `tap` and nothing accepts another value;
+                                                  --   five minutes (60 s of clock slack the other way); a newer confirm, a PUT, a revise or a discard drops the others
 ```
 
 **The holding place** (the assistant, stage 3, 2026-11-24; `factotum/cards.py`). A card is something the assistant composed
@@ -321,6 +346,37 @@ deletes `egress` rows and `lookups` rows (never an asking, queued or running one
 failure is one stderr line, "what left the machine was not pruned", and costs only that prune; the Log says "what left the machine
 pruned N" when it deleted any). Measured on a copy of the live data (2026-11-24): the first start adds `lookups`, `egress` and their
 three indexes and changes nothing else (`user_version` 3, no backup), and the first night's step deletes nothing.
+
+**Hand-offs to Claude Code: the prompt card, the run and what comes back** (the assistant, stage 5, 2026-11-24; `factotum/handoff.py`,
+`handoff_machines.py`, `handoff_brief.py`, `cards.py`, `tools/factotum-handoff`; design §9.6, §5.14). A hand-off is a `handoffs` row
+and a waiting card of kind `prompt` whose body is only `{handoff: <id>}` (`cards.prompt_body`; `cards.make` refuses a prompt card not
+made by `assistant` or with no hand-off id). The model's `handoff_draft` (§8.8) makes both inside its turn's guarded write and sends
+nothing; the prompt is built in Python from a fixed template (`prompts/handoff-brief.md`: Goal, Why, Where, Steps, Limits, Done when,
+Report back) with others' words only inside ONE fenced data section at its end, whose name is random per draft (`QUOTED h<id> <8
+hex>`, every copy of it removed from what is quoted, every quoted line behind "| "): a quoted finding card, an evidence row the
+session read, a task of another's source, and a Manual task's own notes ("Task-N's name and notes, the owner's own task"; its name and
+due under Why with "Its notes are quoted below.", because notes now hold findings, ripples and the model's applied edits: Ruling 3).
+The card is drawn wherever the holding place is drawn but never on Review (§9). A prompt card never expires (stage 3's thirty days
+pass it over), Accept KEEPS it and never sends, Discard sets the hand-off `discarded` in the same write while it is a draft (a sent
+one answers 409 `sent`, "That prompt was sent, so its card stays."), and Undo of a discard makes it a draft again. A pruned card
+leaves its `handoffs` row: the row is the record, read by its card id (`handoff.of_card`, `GET /api/cards/{id}/handoff`, Ruling 8).
+Only the owner's tap sends (§9 "The send"): `confirm` mints the token, `take` uses it inside ONE write that also marks the row
+`starting`, accepts the card (`decided_how` tap) and writes the `egress` row (kind `handoff`, `confirmed_by` page_tap) BEFORE the
+wrapper is called; `handoff.start` is that call and its one caller is the send route (an AST walk pins it). A start the wrapper
+refuses (busy, a dirty folder, `wrong_branch`) is `failed` / `not_started` ("It did not start. Nothing ran."), egress `ok` 0, no `runs`
+and no `evidence` row, and it USES THE CARD UP (Ruling 4): the card says "It cannot be sent again. Ask for a new draft to send it, or
+copy it." and offers Copy; a start that timed out or answered something unreadable stays `starting` with `error` unreachable (it may
+have run), its egress row's `ok` NULL until the poll first sees the run (1) or the wrapper says it never started (0); one the wrapper
+still does not know two minutes after the send ends `lost` / `unreachable` ("Factotum lost track of the session on {machine}."), never
+"Nothing ran". The scheduler's poll (§10) follows each live row; an end writes ONE `runs` row (kind `handoff`, `claude` 1, the
+result's cost at API prices and usage, the session id; `claude` 0 for a start that never ran) and, when the hand-off has a task, ONE
+`evidence` row (kind `handoff_finished`, account `handoff`, ref `h:<id>`, label Python's: "The Claude Code session on {machine}
+finished" and its kin, plus ", and the default branch moved during this run" when the wrapper saw it move; excerpt the cleaned
+report). It writes NO batch, no tray row and no `changes` row, and closes nothing: only his decision on Review judges that row
+(`reviewed`, "hand-off report seen"). Five failed polls in a row end a run `lost` (Ruling 5); Stop still reaches a `lost` /
+`unreachable` row (`handoff.stoppable`), but a lost run's report is not collected. Removing the `handoff` block or a machine from the
+file loses track of that machine's live runs after five polls. Measured on a copy of the live data (2026-11-24): the first start adds
+`handoffs`, `handoff_tokens`, their two indexes and `assistant_read.runs_json`, and changes no row (`user_version` 3, no backup).
 
 **Pruning a session's records** (the assistant, stage 2B, 2026-11-24; Ruling 4, Planner's call 11; `report.prune_assistant`,
 `walk.prune_ended`, `Scheduler._prune_assistant`). The nightly expire job deletes, for every voice session that ENDED more than
@@ -1026,6 +1082,41 @@ decided when the session's Claude process starts (a tick reaches the next sessio
 fast-path row. Each call is recorded in `egress` (`confirmed_by` own_source) before it is sent, at most 40 a session, its answer cut
 to the source's cap and handed to the model as data naming no task; the strip shows "Reading {label}…".
 
+*A prompt for Claude Code, by voice* (stage 5, 2026-11-24; `handoff.py`, `mcp_server.HANDOFF_TOOLS`, `assistant._after_handoff`,
+`assist.SEND_RE`). "Write a prompt for Claude Code to …" in an Assist-mode session reaches the model (no fast-path row), which calls
+`handoff_draft` (§8.8). Factotum then says only its own sentence, read from the ROW and the config: "I drafted a prompt for
+{machine}. It is on the screen to send." (one machine can take it: its config name), "I drafted a prompt for {repo}. Pick the
+machine on the screen to send it." (several), or "I drafted a prompt. It is on the screen to copy." (none); then the goal inside
+“…” ONLY when it is his own run of words from that turn (`handoff.goal_span`, stage 2A's `owners_span` rule), and "It was drafted
+after reading {mark}." when the session had read others' text (counted kinds in Python's words, "two mails and one web finding",
+never a name). The model's own words after a draft, a revise, `which_folder` or `off` are not said. A folder the config cannot
+decide is asked: "Which folder, {folders}?" (no question is stored; the model drafts again with `folder`). "Send it" (and its forms,
+a whole utterance only, typed or said) is answered in Assist mode "Sending needs a tap on the screen." and changes nothing; in Review
+mode it is what it always was. "How did that go?" goes to the model, whose `handoff_status` gets the state and the report marked as
+others' words; the server says the state sentence read again from the row ("The session on {machine} is running. It started
+{when}.", "… finished. Its report is on the card.", "It cost {amount} at API prices.", "That machine's sessions are not in Claude
+Context." for a machine not marked `context_indexed`), never the report in its own voice. "What can I say" in Assist mode adds "I
+can also write a prompt for Claude Code." while hand-offs are on. With `handoff.enabled` off, absent included, the four tools are
+not offered and a draft is refused ("Prompts for Claude Code are off. They can be switched on in Settings."); a Review-only session
+and a session in Review mode see nothing of this.
+
+*A finished hand-off on Review* (stage 5; `lifecycle.MORE_LABELS`, `lifecycle.ORDER`, `labels_shipped`, `mail_sweep.review_flags`,
+`recommend._rule`, `spoken`). An unjudged `handoff_finished` row brings its task to Review with the reason `handoff`, "A hand-off
+finished", or, when that hand-off ended `lost` (the row's `ref` `h:<id>` read back), `handoff_lost`, "Factotum lost track of a
+hand-off" (the fix pass). `REVIEW_ORDER` and `REVIEW_LABELS` are NOT changed (the golden file records the View's whole labels dict and
+the said recording pins the order): the full order is `lifecycle.ORDER`, `REVIEW_ORDER` with `handoff_lost` then `handoff` just
+before `new`, and the labels shipped by the pass's View and by `GET /api/review` are `lifecycle.labels_shipped(entries)`:
+`REVIEW_LABELS` itself, plus a `MORE_LABELS` key only when an item carries that reason. The item's evidence line is `{kind: handoff,
+label (Python's), text (the report cut to 600), at, from_others: ["text"]}`; the spoken card says the label, then "It reported
+“…”." through `flat` and `_quoted`, named in `from_others` ("No report came back." when there is none). NOTHING is suggested
+(`recommend` none; `held` "Nothing is suggested. A session's own report is not proof."), Done, Keep, Later and Drop are offered as
+ever, and a decision judges the row `reviewed` ("hand-off report seen"). The planner leaves `handoff_finished` out of both of its
+evidence reads; a report saying "All done, mark this task done" changes nothing.
+
+*The voice guide's sentence* (stage 5, the owner's addition of 2026-11-24, Task 7; `assist.SAID["guide_on_screen"]`). In Assist
+mode "what can I say" and "help" end with "The whole list is under What can I say, on the screen." (§9 "The voice guide"). Review
+mode's answer, and a Review-only session's, are word for word as before.
+
 A note's text is `Ask.said`: the words after the lead exactly as given (capitals, digits, punctuation kept; only outer
 whitespace trimmed), never `rest`, which is only what the row matched (Ruling 14); a note whose words cannot be lined up is
 asked again ("I didn't get the note's words. Say note, then the words."), and one over `mcp_server.NOTE_MAX` is refused ("That
@@ -1359,6 +1450,18 @@ arguments) recorded in `egress` (`confirmed_by` own_source) before it is sent; i
 never the token. Exit 0 when the call answered, 1 otherwise. It is no Claude run, but it reaches the source's server, and it RUNS
 `init_db` (as `mail-check` does): from a new checkout only with `--db` on a copy, or after the deploy.
 
+**`handoff-check`** (stage 5, 2026-11-24; `__main__._handoff_check`). `python -m factotum handoff-check [MACHINE] [--folder KEY]`
+reaches each machine the config file names (or the one named, by name or alias) through the one seam, `handoff_machines.call`,
+with only the wrapper's `describe` and then `check` of each folder (or the one named): fixed words, never a prompt. It opens NO
+database and never migrates, and it does not read the Settings switch (the file's machines are what is checked: `handoff.enabled`
+forced on for this process only). One line per machine, "<name> (<route>): ready, Claude Code <version>" (with a login warning
+when there is one) or "not ready. <why>", then one line per folder: "ready (where …; at most <mode>; budget up to $N, a cap
+required | no cap allowed too; up to N hours)" or "not ready. <why>" (not a checkout, origin not the pinned URL, `.claude/worktrees/`
+not ignored, not clean for branch or main, a wrapper whose `remote` for that key is not the config's `repo`, …). It does not compare
+the card's defaults with those limits: a folder whose wrapper allows at most `plan` reads ready while Factotum's default `may` is
+`act`, and such a card is refused at Send to… ("Those settings cannot be sent.", rehearsed). Exit 0 when every line is ready, 1 when
+one is not, 2 for a machine or folder the config does not name. It is the paid check P1's tool (SETUP §18 and "Hand-off machines").
+
 ## 7. Outputs (each with an `enabled` flag)
 
 - **Notion notes** (`sinks.notion_notes`): one page per recording in the Plaud notes database
@@ -1390,6 +1493,23 @@ never the token. Exit 0 when the call answered, 1 otherwise. It is no Claude run
   their Later rows (the design names only the three urgent groups; planner's call 9). The subject counts only the rows
   listed. With no Later row in those groups the brief is what it was.
 - **ntfy** (§10).
+- **A prompt for Claude Code on one of his machines** (the assistant, stage 5, 2026-11-24; `handoff_brief.brief`,
+  `prompts/handoff-brief.md`, `handoff_machines.call`, `tools/factotum-handoff`; OFF unless `handoff.enabled` is ticked). The brief
+  is built in Python, never by the model: the template's sections (Goal, Why, Where with "First run `git remote get-url origin`. If
+  its answer does not contain "{repo}", change nothing and report "wrong repository"", Steps, Limits with "Nobody is at the
+  keyboard.", Done when, Report back) take the model's five fields only (`goal`, `steps`, `done_when`, `look_first`, `quote`, each
+  checked by `handoff_brief.check_fields`: over its limit or shaped like a heading, a rule, a quote or the fence it is REFUSED, never
+  cut or mended), and the Limits lines come from the card's settings. Others' words go only into the data section (§4 "Hand-offs to
+  Claude Code"); Python fetches what is quoted by ref and only what the session's record shows was read. The prompt reaches a
+  machine ONLY on stdin of the wrapper's `start` (at most 65,536 bytes of UTF-8, no NUL), never in an argument, a file name or an
+  environment variable; the SSH command line and its environment are fixed (`handoff_machines.argv`, `env_for`: `PATH`, `HOME`,
+  `LANG`, `LC_ALL`, `USER`, locally also `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; nothing of `.env`). On the machine the
+  wrapper makes the worktree (or the branch) from the folder's LOCAL DEFAULT BRANCH (Ruling 1, never HEAD), runs `claude -p
+  --session-id <uuid> --output-format stream-json --verbose --permission-prompts none --permission-mode auto|acceptEdits|plan`
+  (`act`, `edits`, `plan`) with the push deny rules, `--max-budget-usd` when capped and the folder's allow list in `act` only,
+  under a detached supervisor in its own `systemd-run --user` unit (`RuntimeMaxSec`, `KillMode=control-group`), and stops it at its
+  time limit or on Stop with SIGINT, SIGTERM 60 s later, SIGKILL 30 s after that. It is HIS own Claude Code session there: it
+  loads his settings, never `--bare` or `--setting-sources`.
 
 ## 8. Claude runs
 
@@ -1866,6 +1986,29 @@ mode only; their answers are data."; after the pin pair, "Where this prompt says
 review_only mode, and in assist mode when you have no `lookup_request` tool: when you have it, look something up with it and his own
 words."; and line 8's last sentence is now "`card` is the card Factotum just said, or null.". Whether the model calls
 `lookup_request` in his words instead of refusing, and `finding_note` with the card, is paid check P2's (SETUP §18).
+
+*Stage 5's four tools* (2026-11-24; plan `docs/superpowers/plans/2026-11-24-assistant-stage-5.md` Task 4; `mcp_server.HANDOFF_TOOLS`,
+each `skill_only` and `assistant_only`, in `ASSIST_ONLY`, each with its `Record`; `handoff_status`'s carries others' text, kind
+`handoff`, label "a hand-off's report"). They are offered, after
+`OUTSIDE_TOOLS`, only to a session that may leave Review while `handoff.enabled` is on (decided at the process's start, as stage 4's;
+37 tools with web lookups and hand-offs on, stage 3's 31 for a Review-only session whatever is ticked), and each answers
+`outside_review` in Review mode. (1) **`handoff_folders`**: the config's folder keys, for a draft's `folder`; nothing is written. (2)
+**`handoff_draft {goal, steps, done_when?, look_first?, quote?, task?, folder?}`**: `handoff.draft` in the turn's guarded write: one
+prompt card a turn (`one_per_turn`), `task` only "focus" (the focus's task, read by the server, heard first) or absent, `folder` a
+configured key, `quote` only refs this session read (`c:`, `e:`, `t:`, else `not_read`); ANY other key (a machine, a mode, a budget,
+a `context`, a `prompt`) is refused, never dropped. It answers `{status: drafted, card, handoff, say}`, `which_folder`, or `refused`
+with its key; the server then says `handoff.drafted_words` (§5 "A prompt for Claude Code, by voice") and nothing of the model's. (3)
+**`handoff_revise {card, …fields, steps_add?}`**: a prompt card THIS session drafted, still a draft and never edited by him
+(`edited`); the prompt is built again and every unused token dropped; said "I changed the prompt on the screen.". (4)
+**`handoff_status {card?}`**: the card's hand-off, else this session's newest sent, else the newest sent: state, machine, folder, cost,
+session id, `context_indexed`, and the report under `{text, data}` with `from_others` (`OTHERS_TOOLS`); the server says the state
+words from the row. No tool, on any surface (the session's process, the connector, the skill server, a chat turn), reaches
+`confirm`, `take`, `start` or the send route, and no word does (`tests/test_handoff_surfaces.py`). `_record` writes `runs_json`
+(§4) for every others'-text read, which flags a step that repeats eight words of it ("repeats words it read" on the card; it marks,
+never refuses). The prompt gains one line: "To write a prompt for Claude Code call `handoff_draft` with the goal, the steps and how to
+know it is done, in the owner's words where he gave them; ask him for done-when or the folder when you cannot tell; Factotum says
+what it drafted; nothing you say sends it, and only his tap on the screen does." Whether the model calls `handoff_draft` from that
+line and keeps to its fields is paid check P2's (SETUP §18, "This release: hand-off to Claude Code, and the voice guide").
 
 A sentence in Assist mode is handed off by `assist.hand_off`, which opens the Claude turn with the token the line was said under
 as its focus (`open_claude(…, focus=token)`; Ruling 8); `Assistant.begin(token=)` passes the turn before any process starts or
@@ -2867,6 +3010,89 @@ section, which show whatever exists.
   token's new user `aloudLookupSend` (the token scan reads `/api/lookups/{}/edit`), and one more exact `GLUE_EDITS` edit of
   `renderSettings` for the sources section. Review aloud's bar was rehearsed byte-equal to stage 3's at both sizes (SETUP §18).
 
+**The routes of stage 5** (the assistant, stage 5, 2026-11-24; `factotum/api.py`; JSON, every POST and PUT with `Content-Type:
+application/json`; none answers 401, 403 or a redirect). Reads, each on a connection of its own, never a machine: `GET
+/api/handoffs/{id}` (`handoff.public`: the card's fields, the prompt AS IT WILL BE SENT with its `prompt_sha256`, the model's fields,
+the mark, the flagged lines, the settings, the machines with their cached readiness, state, `sent_from`, worktree, branch,
+`claude_session_id`, cost, error, the report, `said` in the server's words, `from_others: ["prompt", "fields", "report"]`; never a
+token, a binding, a host or a key path; 404 `gone`); `GET /api/cards/{card_id}/handoff` (the same fields by the prompt card's id, so a
+sent card's page reaches its run from any tab or device; 404 "That prompt is gone." for no such card, a card that is not a prompt or
+an id out of range; Ruling 8, the fix pass); `GET /api/handoff/live` (`handoff.live_list`: the newest 20 hand-offs live or lost track
+of, each `{id, card_id, state, error, machine, folder, task: {id, name} | null, title, sent_at, said}`, `from_others: ["title"]`);
+`GET /api/handoff/machines` (`{machines: [{name, route, folders, context_indexed, problem, ready}], enabled}`, readiness as cached for
+two minutes, `[]` and `enabled: false` when off). Writes: `PUT /api/handoffs/{id}` `{expect_sha256, prompt?, settings?}` (his text,
+then `prompt_edited` 1; or the card's where, may, budget and hours, which rebuild a text that is not his; 409 `stale` when the prompt
+moved since the hash he began from, `not_draft`, `off`; a press); `POST /api/handoffs/{id}/confirm` `{machine, where, may,
+budget_usd, hours, prompt_sha256}` (the row's state and hash checked FIRST, then a FRESH readiness check of that machine with no lock
+held, then one write: `{token, words, expires_at, machine, folder}`; settings must EQUAL the card's (they change only through the
+PUT); 409 `off`, `not_ready` with the machine's sentence, `stale`, `not_draft`; 400 `machine`, `settings`, `where`, `may`, `budget`,
+`uncapped`, `hours`, `limits`, said "Those settings cannot be sent."; a press); `POST /api/handoffs/{id}/send` `{token, device?}` (the
+send's one write, then `handoff.start` with nothing held, then a short write of what it answered: `{state: running | starting |
+failed, error, handoff}`, a second send `{already: state}`; 409 `off`, `stale`, `token`, `lapsed`, `not_draft`; a press); `POST
+…/copy` (`copied_at`; not a press), `POST …/stop` (read, commit, the wrapper's `stop` with the switch forced on, one short write;
+`{stopping, why}`; works with hand-offs off and on a `lost` / `unreachable` row; 409 `not_live`; not a press), `POST
+/api/handoff/machines/{name}/check` (a fresh check; not a press). With `handoff.enabled` off every write but Stop answers 409 `off`
+("Hand-offs are off. …") and no machine is reached. `GET /api/review`'s `labels` gain `handoff` (or `handoff_lost`) only with such an
+item, `GET /api/tasks/{id}` gains `handoffs: [{id, state, machine, card_id, sent_at, ended}]`, `GET /api/settings` gains `handoff:
+{enabled_problem, machines}`. Every new write route is in `PRESS_ROUTES` or `NOT_PRESS` (`tests/test_handoff_send.py::test_every_new_route_is_classified`).
+
+**A prompt for Claude Code on the page** (the assistant, stage 5, 2026-11-24; plan Task 5 and the fix pass; `web/app.js`, `app.css`;
+none of it names the voice controller but one filter). The prompt card is drawn compact on the stack's Waiting block and on Today
+under "From the assistant" (its state, the goal in “…” as the model's words, the task, the repository and folder, the mark, the
+flagged-line sentence, the server's state sentence, the prompt folded, the machine picker and the settings in words; Copy, Edit (to
+its page) and Discard) and in full on its own page `/c/<id>` (also the steps and done-when, "repeats words it read" on a flagged
+line, look-first paths as code, the prompt in an editable box, Where, May, Budget and Time limit offering only what the picked
+machine's last check allows; Copy and **Send to…**). Send to… is ONLY on the full card (the fix pass: the compact card drew neither
+the steps nor the prompt). Never on the Review tab. Every word of a prompt, a field, a title, a report and `sent_from` is drawn as
+text through `esc()`, never a link.
+- *Copy* writes the clipboard first, inside the tap, then `POST copy`.
+- *An edit* is PUT before anything is confirmed, against the hash the typing began from; the answer must hold exactly the text he
+  read, or the card is drawn again ("The prompt changed. Read it again, then tap Send to… again."). A text typed before a model's
+  revise is refused once (409 `stale`, the server's sentence) and then put against the new prompt on the next Send to…, his text
+  kept (the fix pass).
+- *The send.* Send to… posts `confirm` with the hash DRAWN (`data-sha`) and the settings exactly as held; while that check runs it
+  reads "Checking the machine…", disabled. The sheet (`#ho-sheet`; a centred dialog, on a phone a bottom sheet with 44 px buttons)
+  shows the server's sentence, "Send to {machine}, {folder} folder, in a new worktree, acting without asking, capped at $5.00, 4
+  hours?", the mark, and for his own text "This is your own text, so its Limits lines stay as you wrote them.", with Send and Cancel.
+  ONLY a pointer's click on the sheet's Send sends, and only when its pointerdown landed on it at least 600 ms after the sheet was
+  drawn (`HOFF_SETTLE_MS`; the fix pass: on a phone the sheet's Send sits where Send to… was, and a second tap sent unread); any
+  other press or any key shuts the sheet and sends nothing; a timer or a poll only reads. The send posts `{token, device}` once,
+  the toast says the server's first state sentence with Open, and the card becomes the sent card.
+- *The sent card*: its state words, "Sent from {device}", the worktree and branch, `claude --resume <id>` as code ("Continue it
+  yourself"), the report in “…” once it ended, the cost "at API prices", Copy, and Stop while starting, running or stalled, or `lost`
+  with `unreachable`. A refused start: "It did not start. Nothing ran." and "It cannot be sent again. Ask for a new draft to send it,
+  or copy it." with Copy only (Ruling 4). Every card's page reads its hand-off by the card's id when opened (`openCard`,
+  `handoffCardRead`), so a sent card's page draws its run in any tab or device; this tab's `ui.cardHo` (sessionStorage) is only a
+  shortcut until that read answers, and a 404 removes it. A live hand-off is read again every 20 s.
+- *Today* lists the hand-offs live or lost track of under "From the assistant" as "Sent to Claude Code · N", each with its title in
+  “…”, its state, machine and task, and Open (its card's page), read when Today draws at most every 30 s (`HOFF_LIVE_MS`) and at once
+  after a send or a Stop. An opened task lists its hand-offs under "Prompts for Claude Code" with Open (not on Review).
+- *Review* draws the reason's label and the evidence line (Python's label, then the report in “…” as text); no suggested answer.
+- *Settings → Hand-off* (between the sources and Connections): the switch "Hand-off to Claude Code" (`handoff.enabled`, saved
+  alone), "No machine is set up in the config file." when none is, each machine read only (route, folders, readiness as last
+  checked, a warning, its problem as a sentence) and Check now ("Checking…" while it runs).
+- *The net*: the one controller edit is `aloudWaitingHtml`'s filter (no prompt card on Review); the Settings line is one more exact
+  `GLUE_EDITS` edit; the stack reaches the card only through the pure `cardHtml`. `tests/test_handoff_page.py` runs it in node.
+
+**The voice guide: "What can I say?"** (the owner's addition of 2026-11-24, approved in his words; plan Task 7; `factotum/aloud/guide.py`,
+`GET /api/voice/guide`, `web/app.js` `voiceGuide*`, `index.html` `#voice-help`, `#voice-guide`). A control "What can I say?" stands in the
+header beside Talk on every tab, Review included, and as a link in Settings → Review after the two field checklists; it shows when
+Review aloud or the assistant is enabled (`review.aloud.enabled` or `assistant.enabled`; the latter is on when absent, so it shows on a
+fresh install too). It is NOT inside the voice bar (Ruling 6: Review aloud's bar is held byte-equal to the deployed one). It opens an
+OVERLAY over the page at `/help/voice` (also `/help`, in `api.SHORTCUT_PATHS`, and a straight load opens it over Today with `/`
+beneath), never a navigation, so a live voice session goes on while he reads (Ruling 7); Close, Esc, Back or a tap outside shuts it.
+The guide's own window-capture listener stops a press inside the guide or on its links before the page's capture listeners, so
+opening it does not hush a reading (a tap in it also does not put off the idle pause), and while it is open a trusted key outside a
+text box acts on nothing beneath. Its content is the server's: `GET /api/voice/guide` reads only, on a `query_only` connection of
+its own, never under `commit_lock`, with no session needed and no press counted, built by `guide.reference(cfg, mode=, on=)`: "How
+it works" (Start, Answer, Nothing is final until you apply), then the groups (On Review while an item is read, Asking for a list,
+Going through a list, Changing the task in focus, Adding a task, Cards that wait, Looking things up, Your sources, A prompt for
+Claude Code, The session, In your own words), the live session's mode's group first (Review's with no session), each phrase with what
+it does and "Answered at once" or "Claude answers", and each switched-off feature listed with where to turn it on ("Switched off.").
+Every phrase is run through the real matcher in its named state (`guide.state_for`, `match.match_in`), and a phrase from a matcher
+table is read from the table by key, never retyped; every matcher command is listed or left out on purpose with a reason
+(`guide.NOT_LISTED`). Every string is drawn through `esc`; on a phone it is full screen with a 72×44 Close.
+
 ## 10. Reminders and push
 
 - The public ntfy.sh server caps delay at 3 days and 250 messages/day, so **the service owns the
@@ -2992,6 +3218,22 @@ pair, the devices, the payload and sending; `factotum/web/sw.js` is the worker.
   provider; the devices without their keys), `POST /api/push/subscribe`, `/unsubscribe` (by
   endpoint or id), `/test`. A refusal is a 400, 404 or 409, never a 401 or 403.
 
+**Following a hand-off** (the assistant, stage 5, 2026-11-24; `Scheduler._handoffs`, `handoff.poll`, `apply_status`). The last step
+of every tick: every `handoff.poll_seconds` (60, file only, 10 to 3600; kept in memory by the monotonic clock, so the first tick
+after a start polls), WHATEVER `handoff.enabled` says (a hand-off already running is followed and can be stopped when the switch is
+off; only `status` is ever called then). The tick's own connection is committed first; `handoff.poll` opens its own, reads the live
+rows (starting, running, stalled), and for each asks the wrapper's `status` with nothing held (one bounded wait,
+`handoff.check_timeout_s`, 8 s, per machine; a machine that does not answer is not asked again in that pass), then applies the answer
+in one short write, compare-and-set on the row's state and `updated_at` (two polls racing write one end). States are Python's: alive
+with an event within `stall_minutes` (20) is running, without one `stalled` (never stopped for it); `ended` by done with a
+`success` result is `finished`, by stop `stopped`, anything else `failed` with its key (a dead login `auth`, the time limit,
+`gone`, `not_started`, `reboot`, `no_result`, `error`); an `ended` answer while the process still lives is running; an identity the
+wrapper cannot prove is left as it is (`error` identity, never ended); a hid the wrapper does not know two minutes after the send is
+`lost` / `not_started` or, for a start whose answer was never read, `lost` / `unreachable`; no answer, an unreadable one or a machine
+gone from the config counts a failed poll (`error` unreachable or unknown) and five in a row end it `lost` (Ruling 5; a lost row is
+not polled again). Nothing ever ends `finished` on silence. A failure of the step is one `runs` row `handoff-poll` (ok 0, the
+exception's type and message) and the tick goes on. The wait is synchronous inside the tick (carried: a thread of its own).
+
 ## 11. Deployment
 
 See `docs/SETUP.md` (WSL2 systemd, Plaud CLI, Mailbird check, ntfy, Notion integration, Google
@@ -3049,6 +3291,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | filing (§8.7) | $0.10 | one no-tools run per task added by hand, only with `claude.filing.enabled` on. Measured 2026-11-11 on a copy of the real database: Sonnet by default (`claude.models.filing: sonnet` in the example and the starter), about $0.04 a task; Haiku is cheaper (about $0.003) and found no link, so `filing: haiku` gets a project and an effort but rarely a link or a twin (SETUP §21). The link detectors and the link sweep are free (no Claude run) |
 | aloud-turn (§8.8) | $1.00 a session | one kept-open Sonnet process per Review aloud session, one row per sentence; about 5 cents for a session's first sentence, half a cent to 2 cents after (measured 2026-11-21, API prices); only when the owner speaks or types a sentence. Stepping, "what's waiting", accept, discard, undo and a dictated "add a task …" are the fast path and free; the model's `add_task` and `step` are within its turns (stage 3's paid check, SETUP §18 "This release: stepping and adding by voice": five such turns cost $0.14 in all, one to three cents each after a session's first) |
 | lookup (§8.9) | $0.15 a lookup, $2.00 a day | one reader run (Sonnet, WebSearch and, with "Read whole pages", WebFetch) per web lookup the owner said or said yes to, only while "Web lookups" is ticked (off when absent); at most 20 sent an hour and `assistant.lookups.daily_usd` a day (file only), two at once; not counted in the aloud-turn session budget (the terminal's `--ceiling` counts it); its own `runs` row; Log → Usage says a search's own fee may not be in the reported figure. A run that ended with no reported cost (timed out, killed, stopped) counts the lookup budget against the day's bound and the terminal's ceiling (`outside.counted_usd`), never shown as a cost. Measured (paid check P2, SETUP §18): $0.019 to $0.036 a lookup, 7 to 12 seconds, beside a model turn of one to eight cents that asks for it |
+| handoff (stage 5) | the card's own cap, or none where the machine's file allows it | one Claude Code session on one of the owner's machines per prompt he SENT with a tap (hand-offs off when absent); its dollar cap is the card's (the folder's `budget_usd`, $5.00 in the example, never above the wrapper file's `max_budget_usd`; "No dollar cap" only where that file says `uncapped`) and the CLI's own estimate; its time limit (`hours`, 4 by default) always applies; at most the file's `max_running` (2) at once per machine; no daily cap on sends (each needs his tap and the sheet). Not a runner run: no line in `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`, not counted against any Factotum ceiling. Its `runs` row (kind `handoff`, written when it ends) carries the result's cost at API prices; Log → Usage "Hand-offs to Claude Code". Drafting is one model turn inside the session's $1.00. Measured: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: hand-off to Claude Code, and the voice guide", P2 and P4) |
 | chat-turn / search / draft | $0.60 | on demand |
 | sweeps, UI, reminders, brief | $0 | $0 |
 
@@ -3069,6 +3312,18 @@ stage 4 measured (SETUP §18, $0.52 in all): P1, the fetch hook runs under the i
 the two web tools, no servers and no skills; P2, a lookup costs two to four cents and takes about ten seconds, and before the fix
 pass two of four answers were lost to a claim over the limit and an unparsed reply; P3, one model turn reading his Claude Context
 server cost eight cents, the call itself nothing.
+
+**Hand-offs to Claude Code** (the assistant, stage 5, 2026-11-24). A hand-off is the one thing of this product that RUNS something on
+the owner's machines, so it waits for his tick (`handoff.enabled`, off when absent; in neither `PAID_SWITCHES` nor `ON_WHEN_NEW`, so
+`effective --as-before` shows no change) and for one tap per prompt on a sheet that names the machine, the folder, where it works,
+what it may do, the cap and the hours. What a session there may do is decided by THAT machine's own file (`tools/factotum-handoff`'s
+`~/.config/factotum-handoff/config.json`), never by Factotum: a folder not listed, a mode above its `most`, a budget or a time above
+its limits is refused by the wrapper, and Factotum's confirm checks the same limits against a fresh `describe` first. In `act` mode
+the session IS the owner on that machine: it can run any command as his user, the push deny rules are a first line only, and the one
+hard stop against a push to a default branch is branch protection on the remote (SETUP "Hand-off machines"); a separate operating-
+system user for hand-offs would be the only real boundary, and is not built. What it costs is the session's own: its cap and the
+CLI's estimate, at API prices, on a subscription not a bill; its report is others' words, never acts and suggests nothing on
+Review. What the paid checks of stage 5 measured: TO BE FILLED IN BY THE LEAD (SETUP §18, P0 to P4).
 
 **What a run records, and the Usage view** (2026-11-20). Every row of `runs` that a Claude process wrote
 keeps what Claude reported: the model, the input, output, cache-read and cache-write tokens, the turns, the
@@ -3351,7 +3606,8 @@ shared ones, unchanged.
 
 **The aloud mode's 31 tools, and the record of what each returned** (the assistant, stage 2A, 2026-11-23, 30 tools; `add_task`
 the 31st since stage 3, 2026-11-24; since stage 4, 2026-11-24, `lookup_request` and `finding_note` beside them, 33, and the
-`src_*` tools of his ticked sources, for a session that may leave Review only, decided at its process's start by
+`src_*` tools of his ticked sources; since stage 5, 2026-11-24, the four hand-off tools, 37 with web lookups and hand-offs on (35
+with hand-offs alone), and the `src_*` beside; all of it for a session that may leave Review only, decided at its process's start by
 `mcp_server.aloud_names`; design §5.6, §5.7, W4, W10, W11; `mcp_server.ASSISTANT_TOOLS`, `ALOUD_NAMES`,
 `ALOUD_RECORDS`). The list, in its listed order:
 
@@ -3363,6 +3619,7 @@ the 31st since stage 3, 2026-11-24; since stage 4, 2026-11-24, `lookup_request` 
 | `add_task` | stage 3: the aloud mode's only, Assist mode only; its `Record` names the made task's id (kind task, "a task added"), others' words never (a card's title is said by the server, marked) |
 | `lookup_request`, `finding_note` | stage 4: offered only to a session that may leave Review, while "Web lookups" is on (`OUTSIDE_TOOLS`; 33 tools then); Assist mode only, `outside_review` in Review mode; Records: a web lookup (no ids), and a finding's note (the note's task, others' words) |
 | `src_<id>_<tool>` | stage 4: each read tool of a source the owner declared, checked with `source-check` and ticked, offered to a session that may leave Review from the stored listing at the process's start; Assist mode only, with a Claude turn open; Record: no ids, others' words, kind source with its label |
+| `handoff_folders`, `handoff_draft`, `handoff_revise`, `handoff_status` | stage 5: offered only to a session that may leave Review, while `handoff.enabled` is on (`HANDOFF_TOOLS`, after `OUTSIDE_TOOLS`); Assist mode only, `outside_review` in Review mode; none reaches the confirm, the token or the send; Records: a prompt drafted and a prompt revised (no ids), the folders (none), and a hand-off's report (`handoff_status`: others' words, kind `handoff`) (§8.8 "Stage 5's four tools") |
 
 In Review mode the six focus tools are the old ones, answer for answer (the said recording and a differential with the wrapper on
 and off). In Assist mode (the session row's `mode`, read at the call) they act on the OPEN TURN's focus (`claude_focus`): a

@@ -215,7 +215,28 @@ the token in `.env`, listed by `source-check`, ticked in Settings) are offered t
 tables `lookups` and `egress` (no migration, `user_version` 3), pruned after a year; on the page the stack's lookups and findings,
 Today's "From the assistant", `/c/<id>`, an opened task's Web lookup section, Settings → "Web lookups and your sources", Log → What
 left and Usage's web line; `lookup-check`, `source-check`, `assistant --lookups`. Its paid checks P1 to P3 are the lead's (SETUP
-§18 "This release: web lookups, findings and your own sources"). Open: below, "Known open points after stage 4". Stage 5 not built.
+§18 "This release: web lookups, findings and your own sources"). Open: below, "Known open points after stage 4". Stage 5 of the
+assistant (2026-11-24, plan `docs/superpowers/plans/2026-11-24-assistant-stage-5.md`, built on the branch `assistant-s5` under the
+lean regime, with stage 4 as deployed merged in at cd5280c; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-5/progress.md`):
+the hand-off to Claude Code. In an Assist-mode session "write a prompt for Claude Code to …" makes the model's `handoff_draft`
+draft a PROMPT CARD (`factotum/handoff.py`, the brief built in Python by `factotum/handoff_brief.py` from `prompts/handoff-brief.md`,
+others' words only in one fenced data section, the read mark and the copied-line flag from Python's own records) and send nothing;
+he edits it, copies it, or sends it with Send to… and a tap on a sheet that names the machine, the folder, where, what it may do,
+the cap and the hours (a single-use token bound to all of it, the `egress` row before the start); Factotum reaches a machine
+through ONE function (`factotum/handoff_machines.py` `call`) and runs there only `tools/factotum-handoff` (the wrapper: five verbs,
+the prompt on stdin, every limit from that machine's own JSON file, a detached supervisor in its own `systemd-run --user` unit,
+over SSH behind a forced command on a restricted key); the scheduler follows each live run (`Scheduler._handoffs`); an end writes one
+`runs` row and, with a task, one `handoff_finished` evidence row that brings the task to Review as "A hand-off finished" (or
+"Factotum lost track of a hand-off"), the report shown and said as others' words, nothing suggested, nothing closed, no batch;
+"how did that go?" gets the state; Settings → Hand-off (`handoff.enabled`, OFF when absent) and `handoff-check`; the additive tables
+`handoffs`, `handoff_tokens` and `assistant_read.runs_json` (no migration, `user_version` 3). Then the voice guide the owner asked
+for and approved (Task 7): "What can I say?" beside Talk and in Settings → Review opens an overlay at `/help/voice` with a how-to and a
+spoken command reference the server builds from the matcher's own tables (`factotum/aloud/guide.py`, `GET /api/voice/guide`), and
+Assist mode's "what can I say" ends "The whole list is under What can I say, on the screen.". Then the whole-stage review's fix pass
+(b90106d, a471f58): the sheet's Send only on a pointerdown on it 600 ms after it was drawn, Send to… busy while its check runs and
+only on the full card, a sent card's run read by its card id and Today's "Sent to Claude Code · N", and its cheap fixes. Its paid
+checks P0 to P4 are the lead's, on the owner's machines once he has set them up (SETUP §18 "This release: hand-off to Claude Code,
+and the voice guide", "Hand-off machines"). Open: below, "Known open points after stage 5".
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -367,6 +388,15 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the routes of stage 4 | SPEC §9 "The routes of stage 4" | `api.py` (`GET /api/lookups/{id}` (`LOOKUP_WAIT_S`), `/edit`, `/confirm`, `/cancel`, `POST /api/cards/{id}/note` (`CardNoteBody`), `GET /api/cards/next`, `POST /api/cards/{id}/heard`'s `cut`, `_card_clips`, `_tag_reply`, `_card_said_here`, `GET /api/settings`' `assistant_sources`, `PUT /api/settings` → `sources.allowed_problem`, `GET /api/egress`, `app.state.lookups`, `outside.lost_at_start` at the start, the shutdown's `stop`, `PRESS_ROUTES` / `NOT_PRESS` entries), `tests/test_lookup_routes.py`, `tests/test_finding_tag_routes.py`, `tests/test_press_routes.py` |
 | the page's lookups and findings: the gap, a finding heard or cut, the lookup card, the opened task's findings, Settings → sources, Log → What left, Usage's web line | SPEC §9 "Web lookups and findings on the page" | `web/app.js` (`aloud.lookups` / `lookupReq` / `gapT` / `findingSaying`, `LOOKUP_WORD`, `LOOKUP_SAY`, `aloudGap`, `aloudFindingDue`, `aloudGapSoon`, `aloudFindingNow`, `aloudFindingOf`, `aloudFindingCut`, `aloudLookupSeen`, `aloudLookupPoll`, `aloudLookupsShown`, `aloudOutsideHtml`, `aloudLookupTap`, `aloudLookupEdit`, `aloudLookupSend`, `aloudLookupStop`, `aloudFindingNote`, `aloudStackInput`, `aloudLookupBoxes`, `aloudHeard(tag, cut)`; the pure `findingCardHtml`, `lookupCardHtml`, `whatLeftHtml`, `sourcesSettingsHtml`; the glue `taskFindingsHtml`, `taskFindingsGet`, `taskFindings`, `sourcesAllowedFrom`, `sourcesSave`, `srcProblem`, `loadEgress`, `whatLeftBody`, `[data-dfind]`, `draft.lookupEd`, `isDraftBox`'s `lookup-q-<id>`), `app.css`, `config.MINIMA["claude.budgets_usd.lookup"]`, `FREE_MODELS`, `tests/aloud_frozen.py` (`NEW_FIELDS`, `REST`, `PRESENCE_ONLY`, `OUTSIDE_SINCE`), `tests/test_aloud_page_parity.py` (`GLUE_EDITS`, `TOKEN_USERS`, `DRIFTS`), `tests/test_outside_page.py` |
 | `lookup-check`, `source-check`, `assistant --lookups` | SPEC §6; SETUP §18, §25 | `__main__.py` (`_lookup_check`, `LOOKUP_CHECK_MAX_USD`, `LOOKUP_CHECK_QUESTION`, `_source_check`, `_LOOKUP_KW`, `_lookup_cfg`, `_wait_lookup`, `_lookups_spent`, `ASSISTANT_LOOKUP_WAIT_S`), `tests/test_lookup_tool.py`, `tests/test_source_check.py` |
+| the wrapper: the one program Factotum runs on a machine, its five verbs, its file, the run's start, supervisor, time limit, Stop, identity | SPEC §7 "A prompt for Claude Code on one of his machines"; SETUP "Hand-off machines" | `tools/factotum-handoff` (`main`, `do_describe`, `do_check`, `do_start`, `do_status`, `do_stop`, `do_supervise`, `load_config`, `trusted_place`, `state_ok`, `_trusted_program`, `clean_env`, `git_cmd`, `git_env`, `config_danger`, `command_for`, `deny_rules`, `launch`, `unit_max_s`, `test_route`, `ladder`, `identity`, `session_identity`, `run_state`, `live_runs`, `ls_remote`), `tools/factotum-handoff.example.json`, `tests/fake_handoff_claude.py`, `tests/test_handoff_wrapper.py` (its `World`) |
+| machines and the one function that reaches them: the config's machines, the argv, the environment, readiness, a status cleaned | SPEC §4 "Hand-offs to Claude Code", §7 | `factotum/handoff_machines.py` (`call`, `RUN`, `MachineError`, `machines`, `machine`, `folders`, `folder_for`, `folder_on`, `may_run_on`, `argv`, `env_for`, `ENV_KEEP`, `ENV_LOCAL`, `PATTERNS`, `HOST_RE`, `budget_token`, `hours_token`, `ready`, `_ready`, `forget`, `READY_CACHE_S`, `clean_status`, `clean_text`, `_ANSI`, `WORDS`), `tests/conftest.py` (`_no_real_machine`, `FakeMachine`, `fake_machine`), `tests/test_handoff_machines.py` |
+| the brief: the template, the five fields, the fence, the mark, the copied lines, the binding, the sheet's sentence, `within` | SPEC §7, §8.8 "Stage 5's four tools" | `factotum/handoff_brief.py` (`TEMPLATE`, `FIELDS`, `LIMITS`, `check_fields`, `_SHAPED`, `boundary`, `data_section`, `brief`, `mark`, `KIND_WORDS`, `runs`, `copied`, `binding`, `confirm_words`, `within`, `WORDS`), `prompts/handoff-brief.md`, `mcp_server._record` (`runs_json`), `aloud/focus.read(…, runs=)`, `tests/test_handoff_brief.py` |
+| drafting, the prompt card, the gate and the send | SPEC §4, §5 "A prompt for Claude Code, by voice", §8.8, §9 "The routes of stage 5" | `factotum/handoff.py` (`draft`, `revise`, `goal_span`, `drafted_words`, `_quotes`, `QUOTE_LABELS`, `edit`, `confirm`, `take`, `start`, `started`, `copy`, `stop`, `stoppable`, `discard_draft`, `undiscard`, `of_card`, `live_list`, `LIVE_SHOWN`, `public`, `state_words`, `status_for`, `TOKEN_S`, `REFUSALS`, `Refused`, `Stale`, `SAID`), `cards.py` (`KINDS` `prompt`, `prompt_body`), `mcp_server.py` (`HANDOFF_TOOLS`, `handoff_folders`, `handoff_draft`, `handoff_revise`, `handoff_status`, `aloud_names`), `aloud/assistant.py` (`_after_handoff`, `OTHERS_TOOLS`), `aloud/assist.py` (`SEND_RE`, `SAID["send_tap"]`, `can_do_more`), `prompts/assistant.md` (the hand-off line), `tests/test_handoff_draft.py`, `tests/test_handoff_send.py`, `tests/test_handoff_surfaces.py`, `tests/test_handoff_fixpass.py` |
+| following a run, its end, the poll | SPEC §10 "Following a hand-off" | `factotum/handoff.py` (`poll`, `apply_status`, `end`, `_ended`, `_reaching`, `clean_report`, `STATES`, `LIVE`, `ENDS`, `ERRORS`, `LOST_AFTER_FAILURES`, `NOT_STARTED_AFTER`, `poll_seconds`, `stall_minutes`, `RUN_KIND`, `EVIDENCE_KIND`), `scheduler.py` (`_handoffs`), `usage.FEATURES["handoff"]`, `db.SCHEMA` (`handoffs`, `handoff_tokens`), `db.MIGRATIONS` (`assistant_read.runs_json`), `tests/test_handoff_tracking.py`, `tests/test_handoff_schema.py` |
+| a finished hand-off on Review: the reasons `handoff` and `handoff_lost`, the labels shipped, no suggestion, the spoken card | SPEC §5 "A finished hand-off on Review" | `lifecycle.py` (`MORE_LABELS`, `ORDER`, `label`, `labels_shipped`), `mail_sweep.review_flags`, `review_queue.py` (`_rank`, `evidence_lines`, `HANDOFF_TEXT_CAP`), `review_pass.py` (`_line`, the View's labels), `review_decide.LABELS["handoff_seen"]`, `recommend.TEXTS["handoff_held"]`, `spoken.TEMPLATES` (`r_handoff`, `r_handoff_lost`, `handoff_said`, `handoff_none`, `q_handoff`), `planner.py` (the two kind lists), `api.py` (`GET /api/review`'s labels), `tests/test_handoff_review.py` |
+| the page's prompt card, the sheet, the sent card, Today's live list, Settings → Hand-off | SPEC §9 "A prompt for Claude Code on the page" | `web/app.js` (`HANDOFF_WORD`, `HANDOFF_STATE`, `HANDOFF_WHERE`, `HANDOFF_MAY`, `HOFF_SETTLE_MS`, `HOFF_LIVE_MS`, `hoff`, `hoffMore`, `handoffOf`, `handoffGet`, `handoffTake`, `handoffKeepCard`, `handoffCardRead`, `handoffWatch`, `promptCardFor`, `promptHandoffHtml`, `promptCardHtml`, `promptPageHtml`, `handoffSend`, `handoffBusyDraw`, `handoffFailed`, `handoffSheetHtml`, `handoffSheetDraw`, `handoffSheetSend`, `handoffClick`, `handoffDismiss`, `handoffKey`, `handoffCopy`, `handoffStop`, `handoffLiveOf`, `handoffLiveGet`, `handoffLiveHtml`, `handoffSettingsHtml`, `handoffCheck`, `taskHandoffsHtml`, `draft.handoff` / `hoBase` / `hoSet`, `ui.cardHo`, `openCard`, `aloudWaitingHtml`'s prompt filter), `api.py` (`/api/handoffs/*`, `/api/cards/{card_id}/handoff`, `/api/handoff/live`, `/api/handoff/machines*`, `HANDOFF_WHY`, `_handoff_settings`), `app.css` (`.aprompt`, `.hosheet`, `.evho`; Today's list is a `section.group.holive`), `tests/test_handoff_page.py` |
+| `python -m factotum handoff-check` | SPEC §6 "`handoff-check`", SETUP "Hand-off machines" | `__main__.py` (`_handoff_check`), `tests/test_handoff_send.py::test_handoff_check_prints_one_line_each` |
+| the voice guide: the reference, its entries read from the matcher's tables, the route, the overlay | SPEC §9 "The voice guide", §5 "The voice guide's sentence"; SETUP §23 | `factotum/aloud/guide.py` (`GROUPS`, `WORDS`, `Entry`, `ENTRIES`, `build_entries`, `_take`, `_PREFER`, `ModelEntry`, `MODEL_ENTRIES`, `NOT_LISTED`, `state_for`, `example_project`, `show`, `reference`), `api.py` (`voice_guide`, `GET /api/voice/guide`, `/help/voice`, `SHORTCUT_PATHS`' `help`), `aloud/assist.py` (`SAID["guide_on_screen"]`), `web/app.js` (`GUIDE_WORD`, `vguide`, `voiceGuideHtml`, `voiceGuideDraw`, `voiceGuideOpen`, `voiceGuideClose`, `voiceGuideShown`, `voiceGuideControl`, `voiceGuideLinkHtml`, `voiceGuideClick`, `voiceGuideCapture` (the window-capture listener), `parseAddress`' `help`), `index.html` (`#voice-help`, `#voice-guide`), `app.css` (`.vhelp`, `.vguide`), `tests/test_voice_guide.py`, `tests/test_voice_guide_page.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -437,6 +467,11 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
 .venv/bin/python -m factotum source-check ID [--db PATH]   # one of your sources (assistant.sources.<ID>): its read tools found, missing or refused
                                                    # (writes), stored for the next session, and one call recorded in egress; free (no Claude run), but it reaches
                                                    # your source's server and it RUNS init_db (migrates): from a new checkout only with --db on a copy, or after the deploy
+# the assistant, stage 5: hand-offs to Claude Code (SETUP §18 "This release: hand-off to Claude Code, and the voice guide", "Hand-off machines")
+.venv/bin/python -m factotum handoff-check [MACHINE] [--folder KEY]   # each machine the config FILE names (the Settings switch is not read): the
+                                                   # wrapper's `describe`, then `check` of each folder, one line each ("ready (where …; at most act; budget up to $5.00,
+                                                   # a cap required; up to 4 hours)" or "not ready. <why>"); free, no prompt, no Claude run; opens NO database, never
+                                                   # migrates; it does not compare the card's defaults with those limits (the confirm does). Exit 0 all ready, 1 not, 2 unknown name
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -814,7 +849,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   switch that did not exist before 2026-11-10 stays out of it and gets its own default test.
 - **A filing run is dequeued before it runs** (2026-11-11): a failed one is logged and not retried; `file-task` runs
   it again by hand.
-- **Every subcommand but `effective`, `links-check`, `aloud-report`, `view`, `assistant` and `lookup-check` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22; `assistant` 2026-11-23, which opens the file read and write but never runs `init_db` and refuses a file this code has not migrated, `__main__._not_migrated`; `lookup-check` 2026-11-24, which opens no database; `source-check` 2026-11-24 DOES migrate, as `mail-check` does): never run one from a new checkout against the live database while the old service is up (SETUP §18).
+- **Every subcommand but `effective`, `links-check`, `aloud-report`, `view`, `assistant`, `lookup-check` and `handoff-check` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22; `assistant` 2026-11-23, which opens the file read and write but never runs `init_db` and refuses a file this code has not migrated, `__main__._not_migrated`; `lookup-check` 2026-11-24, which opens no database; `handoff-check` 2026-11-24 (stage 5), which opens no database either; `source-check` 2026-11-24 DOES migrate, as `mail-check` does): never run one from a new checkout against the live database while the old service is up (SETUP §18).
 - **A run kind's budget, timeout and model default to `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`** (2026-11-11), the example's values (a test pins them): a new run kind needs a line in all three and in the example.
 - **Where Claude cannot run, ripples and filing wait quietly** (2026-11-11; on by default, so a new person's machine
   may have no `claude` program or no login): `runner.unavailable` tells those two causes from a run's own failure;
@@ -1738,8 +1773,9 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `Scheduler._prune_cards` runs in a savepoint whose failure costs only itself
   (`tests/test_cards_api.py::test_next_reads_only`, `tests/test_holding_cards.py::test_keep_days_in_the_three_files`,
   `test_a_locked_database_costs_the_cards_prune_only`).
-- **`__main__._not_migrated` names the first SEVEN missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
-  `missing[:7]`): `cards`, `lookups` and `egress` are now listed first, and with fewer the message for a file of before stage 2A lost
+- **`__main__._not_migrated` names the first NINE missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
+  `missing[:7]`; stage 5's call 16, `missing[:9]`, `tests/test_handoff_schema.py::test_not_migrated_names_nine_and_still_reaches_the_mode_column`):
+  `cards`, `lookups`, `egress`, `handoffs`, `handoff_tokens` and `assistant_read.runs_json` are now listed first, and with fewer the message for a file of before stage 2A lost
   `aloud_sessions.mode`, which the unedited `tests/test_assist_schema.py::test_the_read_only_commands_say_a_bb3ab54_file_is_older` pins
   (`tests/test_outside_schema.py::test_not_migrated_still_names_the_mode_column`). Change the number for a new table; stage 4 also
   widened the two stage-3 pins of the exact table set and its message in `tests/test_holding_cards.py` by the new tables (the lead
@@ -2009,6 +2045,168 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   nothing for a failed lookup (its card shows it); a finding is not said while he is speaking (`aloudGap`).
   Open defaults for the OWNER, told at the deploy: the web switches off until he ticks them (Ruling 1; the design said on); "Read
   whole pages" a second tick; a source's tick reaching only the next session.
+- **The wrapper is five verbs and its own file; Factotum decides nothing on the machine** (2026-11-24, stage 5; `tools/factotum-handoff`,
+  `tests/test_handoff_wrapper.py::test_the_wrapper_refuses_everything_outside_its_five_verbs_and_its_file`): `describe`, `check <folder>`,
+  `start <hid> <folder> <where> <may> <budget|none> <hours> <uuid>`, `status <hid>`, `stop <hid>`, every token whole against its
+  pattern (`handoff_machines.PATTERNS` are the wrapper's own, read by `test_the_patterns_are_the_wrappers`), from `SSH_ORIGINAL_COMMAND`
+  over SSH and argv locally; anything else is one line on stderr and exit 2, nothing written. `supervise` is not a verb (refused
+  under SSH). Every limit (folders, where, `most`, budget, `uncapped`, hours, `max_running`) is THAT machine's
+  `~/.config/factotum-handoff/config.json` (0600 in a 0700 folder, the wrapper, its folder and the programs it names writable by the
+  owner alone, or it refuses, never tightens); a folder not listed is refused. Every run starts from the folder's LOCAL DEFAULT BRANCH
+  (Ruling 1; `test_every_run_starts_from_the_local_default_branch`), never HEAD, and a `branch` run is refused `wrong_branch` off it.
+  `detach: setsid` is the suite's route only (`test_route: true` AND `FACTOTUM_HANDOFF_TEST_ROUTE=1`, which Factotum's environment
+  never carries: `env_for` drops it); a real machine runs each session in a `systemd-run --user` unit with `RuntimeMaxSec` and
+  `KillMode=control-group`. A run is known by identity (boot id and start ticks), never a bare pid; one whose identity cannot be read
+  holds its slot and Stop kills nothing. Its own git runs through `git_cmd` only, with the repository's dangerous config refused
+  (`config_danger`, again before each state-changing command): a new git verb in the wrapper re-runs the planted-config table.
+- **The prompt travels on stdin only** (2026-11-24; `handoff_machines.call`, the wrapper's `read_prompt`;
+  `tests/test_handoff_machines.py::test_call_builds_only_validated_tokens_and_puts_the_prompt_on_stdin`,
+  `tests/test_handoff_wrapper.py::test_the_prompt_comes_from_stdin_only_and_is_bounded`): at most 65,536 bytes of UTF-8, no NUL; never in
+  argv, a file name or an environment variable; the wrapper writes it 0600 and hands it to `claude -p` on stdin.
+- **`handoff_machines.call` is the ONE function that reaches a machine, and `RUN` is the suite's guard** (2026-11-24; `argv`, `env_for`,
+  `tests/conftest.py::_no_real_machine`, `tests/test_handoff_schema.py::test_the_suite_cannot_reach_a_machine`): both routes (ssh and
+  the local wrapper) go through `handoff_machines.RUN`, which the suite replaces with one that raises; a test that needs a machine uses
+  the `fake_machine` fixture (`answer(verb, value)`, `calls`). The SSH argv and the environment are fixed (`ssh -T -i <key> -o
+  IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes …  -o ControlPath=none [-l user] -- <host>
+  <verb> <args>`; `PATH`, `HOME`, `LANG`, `LC_ALL`, `USER`, locally also `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`): nothing of
+  `.env` reaches a machine. A mutation sweep must never disable the guard in a way that lets the real seam run (Task 3's sweep once ran
+  `ssh` against the fixture's `.invalid` host). No machine name, host, user, wrapper path, folder key or repository appears in
+  `factotum/`, `tools/` or `tests/` but the fixture YAML (`test_no_machine_or_host_name_in_code`).
+- **`handoff.start` has ONE caller, the send route, and only the page's tap gets there** (2026-11-24, plan's Global Constraints;
+  `tests/test_handoff_surfaces.py::test_the_source_has_one_send_and_no_surface_names_it`,
+  `::test_no_tool_on_any_surface_and_no_word_can_send_a_handoff`): `POST /api/handoffs/{id}/confirm` mints the token after the row's
+  state and hash and a FRESH readiness check, `POST …/send` takes it (`handoff.take`) inside one write that also writes the `egress`
+  row, then calls `handoff.start` with nothing held. No tool on any surface, no chat turn and no spoken word reaches `confirm`, `take`
+  or `start`; "send it" is answered "Sending needs a tap on the screen." and changes nothing.
+- **The token is bound to everything the sheet named, and its `by` is `tap`** (2026-11-24; `handoff_brief.binding`, `handoff.confirm`,
+  `take`; `tests/test_handoff_send.py::test_the_send_starts_exactly_what_the_sheet_named`, `::test_a_card_changed_after_confirm_is_not_sent`,
+  `::test_a_token_is_single_use_tap_only_and_lapses`, `::test_a_token_dated_in_the_future_is_lapsed_at_the_send`): the prompt (as
+  stored: the stored prompt and its SHA-256 are the truth, never rebuilt at the send), the machine, the folder, where, may, budget,
+  hours and the mark; `secrets.token_urlsafe(32)`, only its SHA-256 stored, compared with `hmac.compare_digest`, single use, five
+  minutes (60 s of slack the other way); a newer confirm, a PUT, a revise or a discard drops the others. Settings change only through
+  the PUT: a confirm whose settings are not the card's is `stale`. A spoken send (Later) would come with `by` `said`, refused today.
+- **The `egress` row is written before the wrapper is called; no lock is held across a machine** (2026-11-24; `handoff.take`, `start`,
+  `stop`, `poll`, `api.handoff_send`; `tests/test_handoff_send.py::test_no_lock_is_held_across_the_machine`,
+  `tests/test_handoff_tracking.py::test_poll_holds_no_lock_across_the_machine`): the send writes and commits, lets go of `commit_lock`,
+  calls the wrapper, then writes what it answered; confirm's readiness check, Stop, Check now and the poll's `status` the same. A
+  write to a LIVE row must change `updated_at`, or the poll's compare-and-set does not see it.
+- **Others' words only inside the fence** (2026-11-24, Ruling 3; `handoff_brief.data_section`, `boundary`, `handoff._quotes`;
+  `tests/test_handoff_brief.py::test_others_words_appear_only_inside_the_fenced_data_section`,
+  `::test_his_own_tasks_notes_are_fenced_and_cannot_close_the_fence`): a quoted finding, an evidence row, another's task and a Manual
+  task's own notes go only inside `---- QUOTED h<id> <8 hex> ----`, every line behind "| ", every copy of the fence's name removed
+  first; the fence name is random per draft. The model's goal, steps and done_when are REFUSED when over a limit or shaped like a
+  heading, a rule, a quote or the fence (`check_fields`, `_SHAPED`), never cut or mended; `quote` takes only refs the session read.
+- **The mark counts kinds; the copied-line flag compares hashes** (2026-11-24, Planner's calls 6 and 7; `handoff_brief.mark`, `copied`,
+  `mcp_server._record`'s `runs_json`; `tests/test_handoff_brief.py::test_the_mark_counts_kinds_and_names_nobody`,
+  `::test_copied_flags_an_eight_word_run_and_nothing_shorter`): "Drafted after reading two mails and one web finding", never a sender's
+  name (a display name is a stranger's text said in the server's voice); a step that repeats an 8-word run of what the session read is
+  marked "repeats words it read", never refused; no stranger's text is stored twice (16-hex hashes, at most 4,000 a row).
+- **What Factotum says after a draft is its own, from the row** (2026-11-24; `handoff.drafted_words`, `goal_span`,
+  `assistant._after_handoff`; `tests/test_handoff_draft.py::test_the_drafted_sentence_never_says_a_models_or_a_strangers_words`): the
+  machine's or the repository's name from the config, the goal inside “…” only as HIS run of words of that turn, the mark; the model's
+  words after `handoff_draft`, `handoff_revise`, `which_folder` or `off` are released unsaid.
+- **`REVIEW_LABELS` and `REVIEW_ORDER` are unchanged; the new reasons live in `MORE_LABELS` and `ORDER`** (2026-11-24, the plan's Global
+  Constraints; `lifecycle.MORE_LABELS`, `ORDER`, `label`, `labels_shipped`;
+  `tests/test_handoff_review.py::test_the_shipped_labels_gain_handoff_only_when_an_item_has_it`,
+  `::test_review_answers_are_unchanged_with_the_new_reason`, `tests/test_handoff_fixpass.py::test_a_lost_handoff_has_its_own_label_on_review`):
+  the golden file records the View's WHOLE labels dict and `tests/test_review_said.py:200` pins `REVIEW_ORDER`, so a new reason is a
+  `MORE_LABELS` key shipped only when an item carries it (the pass's View and `GET /api/review` both ship `labels_shipped(entries)`,
+  which is `REVIEW_LABELS` itself otherwise) and a rank in `ORDER` (`handoff_lost` then `handoff`, just before `new`); every ranker reads
+  `ORDER`. A new reason of a later stage goes the same way, or it is a deliberate re-recording.
+- **A finished hand-off writes no batch and closes nothing; nothing is suggested on it** (2026-11-24, Q5; `handoff.end`,
+  `recommend._rule`, `planner.py`'s two kind lists; `tests/test_handoff_review.py::test_a_finished_handoff_brings_its_task_to_review_and_writes_no_batch`,
+  `::test_no_answer_is_suggested_for_a_handoff_item`, `::test_a_report_saying_all_done_changes_nothing_and_suggests_nothing`,
+  `::test_the_planner_never_sees_a_handoff_row`): one `runs` row, one `handoff_finished` evidence row (with a task), no batch, tray or
+  `changes` row; `recommend` none and `held` "Nothing is suggested. A session's own report is not proof."; the planner leaves the kind
+  out of both its evidence reads (an older build's planner does NOT: SETUP §18's back-out judges those rows first). The report is
+  others' words everywhere: `esc()` inside “…” on the page, `flat` / `_quoted` and `from_others` in speech, `{text, data}` to the model
+  (`task_get` marks it too), terminal escapes taken out before control characters (`handoff_machines.clean_text`).
+- **`handoff.enabled` is OFF when absent, in neither `PAID_SWITCHES` nor `ON_WHEN_NEW`, and the text "true" is off** (2026-11-24, call 1;
+  `config.DEFAULTS`, `handoff_machines.enabled` (`is True`); `tests/test_handoff_schema.py::test_the_new_keys_and_their_defaults`,
+  `tests/test_handoff_machines.py::test_off_reaches_nothing`): off, the four tools are not offered, every hand-off write but Stop
+  answers 409 `off` and no readiness check runs; a hand-off already running is still polled (`handoff._reaching` forces the switch on
+  for `status` and `stop` only) and Stop still works. The file-only keys (`ssh_key`, `known_hosts`, `check_timeout_s`, `poll_seconds`,
+  `stall_minutes`, `machines`) keep their literals in code and the three YAML files; a machine's `route` is required (no default).
+- **A refused start uses the card up; a timed-out start is not "Nothing ran"** (2026-11-24, Ruling 4 and the 3+4 review's HOLD 1;
+  `handoff.started`, `apply_status`; `tests/test_handoff_send.py::test_a_failed_start_is_failed_and_its_egress_row_says_so`,
+  `tests/test_handoff_tracking.py::test_an_unread_start_that_stays_unknown_is_lost_track_of_never_nothing_ran`): exit 2 from `start`
+  (busy, dirty, `wrong_branch`) is `failed` / `not_started`, egress `ok` 0, no runs or evidence row, and the single-send gate is not
+  reopened: the card offers Copy and says to ask for a new draft. A start that timed out stays `starting` (it may have run), egress `ok`
+  NULL until the poll settles it; still unknown after two minutes it is `lost` / `unreachable`, and Stop reaches it (`stoppable`).
+- **Five failed polls end a run `lost`, and a lost row is not polled again** (2026-11-24, Ruling 5; `handoff.LOST_AFTER_FAILURES`;
+  `tests/test_handoff_tracking.py::test_a_bad_answer_or_another_machine_never_ends_a_run_as_finished`): Stop still reaches it; its report
+  is not collected (slow re-polling is carried). Removing the `handoff` block or a machine from the file loses track of its live runs.
+- **A hand-off is read by its card's id, and a prompt needs no task** (2026-11-24, Ruling 8 and the review's S3; `handoff.of_card`,
+  `GET /api/cards/{card_id}/handoff`, `GET /api/handoff/live`, `openCard`'s `handoffCardRead`;
+  `tests/test_handoff_fixpass.py::test_a_prompt_cards_handoff_is_read_by_the_card_id`,
+  `tests/test_handoff_page.py::test_a_sent_card_is_reached_from_any_tab_and_the_live_ones_are_listed`): every card's page asks the
+  server; `ui.cardHo` (this tab's sessionStorage) is only a shortcut until the answer, and a 404 removes it. Today lists the live and
+  lost-track hand-offs; the stack's Waiting block does not (it is the frozen controller's).
+- **Only a pointer's click on the sheet's Send sends, 600 ms after the sheet was drawn; Send to… is only on the full card** (2026-11-24,
+  the review's S1 and S4; `HOFF_SETTLE_MS`, `hoffMore.sheetAt` / `sheetDown`, `handoffClick`, `handoffDismiss`, `handoffBusyDraw`,
+  `promptCardHtml`'s `canSend && o.full`; `tests/test_handoff_page.py::test_a_second_tap_on_send_to_never_sends_through_the_sheet`,
+  `::test_the_compact_card_offers_no_send`, `::test_send_needs_confirm_then_a_tap_on_the_sheet`): the click counts only when its
+  pointerdown landed on the sheet's Send since the draw and at least 600 ms after it, with `isTrusted` and a click count; any other
+  press or any key shuts the sheet (a keyboard can never send); a timer or a poll only reads; Send to… is disabled and reads "Checking
+  the machine…" while its confirm runs. The hash sent is the one DRAWN (`data-sha`); an edit is PUT first and its answer must be the
+  text he read. A prompt card is never drawn on Review (`aloudWaitingHtml`'s filter, the one controller edit), and the hand-off's
+  page code names nothing else of the controller.
+- **A new voice command needs its guide entry or its `NOT_LISTED` line** (2026-11-24, Task 7; `aloud/guide.py`;
+  `tests/test_voice_guide.py::test_every_command_the_matcher_knows_is_listed_or_left_out_on_purpose`,
+  `::test_every_listed_phrase_is_taken_by_the_real_matcher`, `::test_a_phrase_from_a_table_is_the_tables_own_text`): every key of
+  `COMMANDS`, `SESSION_ASKS`, `MODE_ASKS`, `WALKS`, `CARDS` and `CAPTURES` (and the pattern tables' forms) is in `ENTRIES` or in
+  `NOT_LISTED` (keyed `"<TABLE>:<key>"`, with the reason); every listed phrase is run through the real `match.match_in` in its named
+  state (`state_for`) and must be taken as its entry says; a phrase that comes from a matcher table is read from the table BY KEY
+  (`build_entries`, `_take`, `_PREFER`), never retyped, so a renamed command cannot leave a stale line on the screen.
+- **The guide's page code never reads `aloud.`, and it catches its own presses first** (2026-11-24, Rulings 6 and 7; `voiceGuideCapture`
+  on `window` in the capture phase; `tests/test_voice_guide_page.py::test_the_guide_never_touches_the_voice_controller`): a pointerdown on
+  `#voice-guide` or on `a[data-vguide]` is stopped before the document's capture listeners (`aloudPress` would hush a reading, the page's
+  `pressing` flag, `handoffDismiss`), and while it is open a trusted key outside a text box acts on nothing beneath (a dispatched
+  earbud key is not trusted and goes on). The control stands in the header and in Settings, never inside `#aloud` (Review aloud's bar
+  is held byte-equal; a button there would be a deliberate change with a new frozen recording); the Settings link is one declared
+  `GLUE_EDITS` edit; `/help` is in `api.SHORTCUT_PATHS` and `/help/voice` has its own route. `GET /api/voice/guide` reads only, on its
+  own `query_only` connection, and counts no press.
+- **Known open points after stage 5** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-5/progress.md` and its
+  reports, to be kept under `.superpowers/kept/assistant/stage5/` after the deploy; the rehearsal, the soak and the places for the paid
+  checks are SETUP §18 "This release: hand-off to Claude Code, and the voice guide"). STILL TO RUN, the lead's paid and live checks on
+  the owner's real machines once he has set them up, in the review's order: (1) P0 (free): `loginctl show-user <user> -p Linger` says
+  yes on the Factotum host (else a local run dies at the service's restart); (2) P1 (free, every machine): `handoff-check` through the
+  real key; a raw `ssh -i <key> <host>` with no command, with `supervise 1`, with a quote, a slash or a newline, with `-t` and with
+  `-L`, each refused with exit 2 and nothing started; `/proc/sys/kernel/random/boot_id` and `/proc/<pid>/stat` readable;
+  `/usr/bin/python3` 3.8 or later; the sheet's sentence names the config's machine and folder; `claude auth status` gives
+  `loggedIn`, `authMethod` and `loginExpiresAt` in a form the wrapper reads; (3) P2 (at most $0.60): Copy on the phone; a plan-mode Send
+  to an SSH machine's scratch repository (`start` returns at once, the run outlives the SSH session, `claude --resume <uuid>` equal to
+  the init's session id, the egress row `ok` 1, what a plan run's result holds and the state Factotum gives it); on the phone a
+  double tap on Send to… does NOT send and the compact card has no Send; a send to the host's scratch repository (the worktree from
+  the local default branch holding the unpushed commit, `git push` denied and `remote_main_moved` 0, the end, Review's "A hand-off
+  finished" with the report and no suggested answer, no batch, the Usage row); a run cut by a two-minute limit (SIGINT then a result,
+  the worktree keeps its commits; or the cap's overshoot and subtype if the cap fires first); Stop on a live run, and `systemctl --user
+  stop` after the supervisor is killed -9 (no orphan; `RuntimeMaxSec` on the unit); a start cut by the network ends lost /
+  unreachable, never "Nothing ran", and Stop reaches it; `acceptEdits` on branch / main cannot write `.claude/settings*.json` or
+  `.git/config`; whether `last_event_at` really advances during a long quiet tool call; (4) P3 (free): Claude Context finds the session
+  by its id for a machine marked `context_indexed`; (5) P4 (at most $0.10, after the deploy): a live local hand-off survives the
+  service's restart and is followed to its end, its card reached from a second device. From the voice guide's review, carried: the
+  header control's tap target is about 25 px high on a phone (Close is 44 px); the control shows on a fresh install with Review aloud
+  off, since `assistant.enabled` is on when absent (the guide then says where to turn things on). Carried from the reviews: W1, a
+  `systemd-run` that times out but whose unit starts anyway is reported as a refusal ("It did not start. Nothing ran.") while its
+  supervisor may run on (exit 1 and keep the folder would fix it); a lost row is not polled again (Ruling 5; poll slowly); the poll's
+  one bounded wait per silent machine blocks the tick (a thread of its own); in `act` mode the session IS the owner on that machine,
+  and only a separate operating-system user for hand-offs would be a real boundary (only branch protection stops a push; an act
+  session can commit on the local default branch); submodules are empty in a hand-off's worktree; the prompt's folder line against
+  the server's `which_folder`, and the prompt's line 54 not naming a hand-off's report; a $0.00-rounding budget refused only by the
+  wrapper; the AST surface test's variable-verb gap; a hand-off read kept after the switch is saved; "assumed" with no sentence when
+  done-when is empty; a hand-off whose card was pruned; `handoff-check` reads a folder ready whose wrapper allows less than the
+  card's default (the confirm refuses it: "Those settings cannot be sent.", rehearsed); in the minute between the merge and the restart
+  a tap on Settings → Hand-off's switch is refused by the old server and `/help/voice` loaded straight answers 404 there. Later (the
+  plan's list): a spoken send through the fast path as his own word (the token's `by` and binding are in place); a mail or Slack
+  message quoted by re-reading it live; a cloud routine as a pool member; Remote Control on a `copy` machine; machines added from
+  Settings; a per-folder "no time limit"; stage 4's carried list unchanged (2B's list: the identical re-stage keeping origin
+  `assistant`, the matcher's tuning list, Review aloud's two faults, F9 and the display name exempting a one-word `names_task`, a parity
+  tool for version-3 copies, `walks` of kind `review` not pruned; a fast-path row for `quick`; capture that files a goal by a staged
+  `part_of`; walking cards one at a time; DNS rebinding between `public_url`'s lookup and WebFetch's own; a third party's source and a
+  skill as a source; source tools in Chat and the connector; a lookup offered on the opened task with no session live). The owner's
+  three questions of stage 2A stay his, unchanged (above, under 2B). Open defaults for the OWNER, told at the deploy: hand-offs off
+  until he ticks them (call 1); Drop stays on a finished hand-off's Review item, never suggested (call 13).
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.

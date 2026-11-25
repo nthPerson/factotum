@@ -1625,6 +1625,228 @@ holds `lookups` and `egress` (and finding cards) and never reads them (rehearsed
   not rehearsed under the old code: apply or take it back before a rollback;
 - `factotum effective` prints the old 56 lines.
 
+**This release: hand-off to Claude Code, and the voice guide (the assistant, stage 5, 2026-11-24; plan `docs/superpowers/plans/2026-11-24-assistant-stage-5.md`).**
+In an Assist-mode session the voice can draft a prompt for Claude Code as a card, and you send it with one tap to one of your
+machines, where it runs as your own Claude Code session within that machine's limits; when it ends its task comes to Review with what
+the session reported (SPEC §4 "Hand-offs to Claude Code", §5 "A prompt for Claude Code, by voice", "A finished hand-off on Review", §7,
+§8.8 "Stage 5's four tools", §9 "The routes of stage 5", "A prompt for Claude Code on the page", §10 "Following a hand-off"). And a
+"What can I say?" guide (§23 "The voice guide"; SPEC §9 "The voice guide"). The deployed commit is `cdec2be` (stage 4). TWO new
+tables, `handoffs` and `handoff_tokens` (with two indexes), and one new column, `assistant_read.runs_json`, are ADDED by the first
+start: no migration, `user_version` stays 3, no backup, nothing else in the database changes, and the old code never reads them. One
+new Settings key, `handoff.enabled` (OFF when absent); file-only `handoff.ssh_key` (none), `known_hosts`, `check_timeout_s` (8),
+`poll_seconds` (60), `stall_minutes` (20) and `machines` (none), already in the three YAML files. Nothing to install for the deploy
+itself: the machines come later, one at a time (§26). The page reloads (`app.js`, `app.css`, `index.html` change the build stamp), and
+a live voice session ends at the restart, as at every restart.
+
+What you will notice (each line checked against the code of this release):
+
+1. **Nothing of hand-offs, until you set up a machine and tick "Hand-off to Claude Code"** in Settings → Hand-off. The switch is off
+   when absent (a default you can ask to turn); Settings → Hand-off says "No machine is set up in the config file." until your config
+   has a `handoff` block, and a machine appears there only once its block, its wrapper and (over SSH) its key line exist (§26).
+2. **"What can I say?"** at the top of every tab (beside Talk) and in Settings → Review opens the guide over the page; a reading goes
+   on under it (§23 "The voice guide"). In Talk, "what can I say" now ends "The whole list is under What can I say, on the screen.";
+   Review aloud's answer is unchanged.
+3. **"Write a prompt for Claude Code to …"** in Talk drafts a card and sends NOTHING: "I drafted a prompt for {machine}. It is on
+   the screen to send." (or "Pick the machine on the screen", or "… to copy." when no machine can take it), the goal in quotes only
+   when those were your words, "It was drafted after reading two mails and one web finding." when the session had read others' text.
+   The card waits on the stack, on Today under "From the assistant" and on its own page `/c/<id>`; never on Review. "Send it" by voice
+   never sends: "Sending needs a tap on the screen."
+4. **On the card's page** you read the goal, the steps, done when, the repository and folder and the whole prompt as it will be sent;
+   you may edit it (your text is then yours: Claude cannot revise it), choose the machine and, within what that machine allows,
+   where it works, what it may do, the dollar cap and the time limit; Copy copies it.
+5. **Send to…** checks the machine ("Checking the machine…"), then shows a sheet naming the machine, the folder, where it works, what
+   it may do, the cap and the hours; ONLY a tap on the sheet's Send sends, and not in its first 0.6 s (a double tap sends nothing). Send
+   to… is on the card's own page only. If the machine refuses to start (busy, a folder not clean), the card is used up: "It cannot be
+   sent again. Ask for a new draft to send it, or copy it."
+6. **While it runs**: the card shows its state, "Sent from {device}", the worktree, `claude --resume <id>` to continue it yourself,
+   and Stop; Today lists it under "Sent to Claude Code · N" with Open, from any device; Stop works on a running session and on one
+   Factotum lost track of. A session stops at its time limit (four hours by default) or its cap. "How did that go?" gets the state in
+   Factotum's words.
+7. **When it ends**, its task comes to Review as "A hand-off finished" (or "Factotum lost track of a hand-off") with the session's
+   report in quotes as its words, NOTHING suggested and nothing closed; Done, Keep, Later and Drop as ever. Log → Usage gains
+   "Hand-offs to Claude Code" (cost at API prices, on a subscription not a bill); Log → What left lists every send ("a tap on the
+   page"), never the prompt's text.
+8. **What costs money**: drafting is one model turn of the session's; a sent session costs what it spends, within its card's cap (or
+   none where the machine's file allows "No dollar cap") and its time limit. Measured: "The paid checks" below.
+9. **Review aloud is unchanged** (rehearsed below: the bar byte-equal at six states and both sizes; the tests that hold Review to its
+   recordings green, unedited).
+
+**The rehearsal (2026-11-24, on backup-API copies of the live data; free, no `claude` run, no `ssh`; AFTER = `git archive a471f58`,
+BEFORE = `git archive cdec2be`, each served with an environment built from nothing and `PATH=/usr/bin:/bin`; ONE fake machine: `route:
+local`, the real wrapper installed as §26 says in a temporary home, its `claude` the test suite's stand-in
+(`tests/fake_handoff_claude.py`), served through a small harness that lets only that wrapper run, as the suite's own local-route test
+does; a starter-based config holding only the `handoff` block wherever a hand-off was exercised; your config only for `effective`).**
+
+- *The start (the deploy in small).* AFTER on a fresh copy (the starter config, `--no-scheduler`) started, bound and served with no
+  traceback; `PRAGMA user_version` 3 before and after; no file appeared beside the copy; `handoffs` (38 columns), `handoff_tokens`,
+  `idx_handoffs_state`, `idx_handoffs_task` and `assistant_read.runs_json` were there, and NO table's row count changed;
+  `/`, `/api/tasks`, `/api/lists`, `/api/review`, `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/settings`,
+  `/api/cards`, `/api/aloud`, `/api/usage`, `/api/log`, `/api/egress`, `/api/assistant/now`, `/api/handoff/machines`,
+  `/api/handoff/live`, `/api/voice/guide`, `/help`, `/help/voice`, `/c/1`, `/settings` and `/review` answered 200 (`/api/handoffs/1`
+  and `/api/cards/1/handoff` 404: none). Hand-offs off when absent: `GET /api/handoff/machines` `{"machines":[],"enabled":false}`.
+  The positive sign: `/api/handoff/live` answers 200 with `{"handoffs":[],"from_others":["title"]}`; `cdec2be` answers 404
+  (checked on both builds, as are `/api/voice/guide` and `/api/handoffs/1`).
+- *`effective`* (AFTER and BEFORE, each with your config, on an untouched copy, which it did not migrate): the 61 lines the old
+  build prints are byte for byte the same, and AFTER adds one, `handoff.enabled false default`; the same under `--as-before`;
+  `effective` against `--as-before` differs in the same four lines as before (`claude.ripple.enabled`, `claude.filing.enabled`,
+  `review.aloud.sentences`, `assistant.enabled`), so nothing of this release turns on by itself.
+- *`handoff-check`* (the fake machine, the starter-based config, no database file: none was made): "fakebench (local): ready, Claude
+  Code 2.1.0 (fake)" and "scratch: ready (where worktree; at most act; budget up to $5.00, a cap required; up to 4.0 hours)", exit 0;
+  `--folder nope` "has no folder nope", an unknown machine "no machine of that name in the config file". With the machine's file
+  lowered to `most: plan` it still prints ready (it does not compare the card's defaults; the confirm does: below).
+- *The hand-off on the page* (AFTER on a copy with its SCHEDULER ON, port 8751: the starter-based config with every sweep, mail,
+  mirror, planner and summary switch off and ntfy off, the copy's Settings overrides of inputs, outputs and the planner removed
+  first, `effective` read to confirm it, and no `claude` on the PATH; seven prompt cards drafted through the product's own
+  `handoff.draft`, five on open tasks, two with none; the poll every 10 s). At 1280×900 and again at 390×844, each on its own card: the
+  full card ("Prompt for Claude Code · not sent", the goal, the task, the repository and folder, the steps, done when, "That prompt has
+  not been sent.", Copy and Send to…); Copy put exactly the prompt on the clipboard and stamped it copied; an edit typed in the box;
+  Send to…, the sheet ("Send to fakebench, scratch folder, in a new worktree, acting without asking, capped at $0.50, 1 hour? This is
+  your own text, so its Limits lines stay as you wrote them."), its Send tapped 0.9 s after it was drawn: ONE start; the card
+  "running · edited by you", "The session on fakebench is running. It started …", Copy and Stop; the prompt sent was the edited text
+  byte for byte (what the stand-in `claude` read on its stdin); the poll followed it to `finished` (the report, "It cost $0.01 at API
+  prices.", "That machine's sessions are not in Claude Context."). Review: the task's item "A hand-off finished", its evidence line
+  "The Claude Code session on fakebench finished · “…the report…”", "Nothing is suggested. A session's own report is not proof.".
+  Log → Usage: "Hand-offs to Claude Code" with its runs; Log → What left: "handoff · fakebench, scratch folder · h1, prompt <12 hex> ·
+  a tap on the page · sent". A second card (no task) sent with a long run: running; the same card opened in a FRESH browser (empty
+  session storage) drew the running card with Stop, not "not waiting any more"; Today showed "Sent to Claude Code · 1 “…” · running ·
+  fakebench · Open"; Stop: "Stopping the session.", then `stopped` ("The session on fakebench was stopped."). A third card with the
+  machine's file lowered to `most: plan` (the card's default `may` is act): Send to… asked one fresh check and was refused, "Those
+  settings cannot be sent.", no sheet, no start, the card still a draft. At 390×844 a double tap on Send to… placed where the sheet's
+  Send appears (mouse 150 ms and 400 ms apart, touch 200 ms apart): 0 starts each. On the copy afterwards: 4 hand-offs ended (2
+  finished, 2 stopped), 4 `runs` rows of kind `handoff`, 4 egress rows (`page_tap`, ok 1), 2 unjudged `handoff_finished` rows (the two
+  with a task), the four sent cards accepted by tap, and NO batch, change or closed task (counts equal to the copy before). No page
+  error, no sideways scroll; the only 4xx were the two refused confirms (400). Screenshots in the scratch folder.
+- *The voice guide on the page* (the same server): "What can I say?" in the header on Today and on Review at both sizes (31 px tall at
+  1280, 25 px at 390); a tap opened the guide at `/help/voice` over the page asking only `GET /api/voice/guide`; Esc closed it back to
+  the tab. Groups in order: with no session and with a Review-mode session, "On Review, while an item is read" first; with an
+  Assist-mode session "Asking for a list" first. Looking things up and Your sources were marked "Switched off." (web lookups off, no
+  source), hand-offs not (on). No page error, no sideways scroll.
+- *The back-out* (B1 rehearsed both ways, on copies of that copy after AFTER had used it: two unjudged `handoff_finished` rows).
+  WITHOUT the step: `cdec2be`'s planner bundle (read only, no Claude run) carries both rows and the report's text as candidates, and
+  `cdec2be`'s `planner.apply` given a reply "done on that task, citing that row" APPLIED it: the task closed (its batch is undoable,
+  but it is the very thing a session's own report must never do). WITH the step (the one line in "Back out" below, 2 rows judged):
+  the bundle carries none, and the same reply is rejected "cites evidence that does not exist or was already judged", the task open.
+  `cdec2be` then served both copies: every GET above 200 but `/api/handoff/live`, `/api/voice/guide` and `/api/handoffs/1` (404); the
+  task's Review item shows only its old reason (the old build knows no hand-off); no traceback.
+- *The window* (BEFORE's Python serving AFTER's `factotum/web/`): all eight tabs load at both sizes with no page error; Today asks
+  `GET /api/handoff/live` and gets 404 (one console line, nothing drawn for it); `/help/voice` loaded straight answers 404 from the
+  old server. Tap nothing new until step 7.
+- *An old page on the new server* (AFTER's Python serving `cdec2be`'s `factotum/web/`, on the copy holding the hand-offs): all eight
+  tabs load at both sizes, no error, no 4xx; `/c/1` draws stage 4's plain card page.
+- *Review aloud unchanged.* The bar's markup (`#aloud`'s outerHTML) on BEFORE and AFTER, each on its own copy (the suite's fixture
+  config with this release's fake `handoff` block switched ON, sentences off on both copies and confirmed by `GET /api/aloud`), at
+  Reading, after a typed "keep", at a question ("apply": "Yes or no?"), after "No" (Listening…), Paused and after Stop, at 390×844 and
+  at 1280×900: byte for byte equal at every state and both sizes, no console error on either.
+- *Timing* (medians in ms, two rounds each, BEFORE → AFTER, your data, the same config): 20 `GET /api/assistant/now` 1.9 / 2.6 → 3.4
+  / 2.5; 30 typed Review aloud turns ("repeat", every one matched, `mode: "review"`) 29.3 / 24.3 → 28.5 / 24.1; 20 `GET /api/cards`
+  1.5 / 1.5 → 1.8 / 1.7; 20 `GET /api/chat/threads` 1.7 / 2.5 → 2.1 / 2.6. The start's answer has the same keys on both builds.
+- *The soak* (`tools/aloud_soak.py --copy-of <copy> --sentences 0`, free, twenty minutes, on AFTER with `--app-root` its archive and
+  the fixture config with the fake machine's `handoff` block switched ON, on a copy holding one prompt card waiting): **41 of 41
+  checks passed**, result PASS: Start, Pause, Hidden, Lost, Silence, Stop; 66 of 66 turns matched or answered; no stuck state; timers
+  2 → 2; the page's own listeners 63 → 63 (stage 4's 55: this release's page adds its listeners at load); Chromium's listeners outside
+  `#panel` 110 → 99, on nodes no longer in the page 32 → 32; the heap +6.0 %; the voice worker the same process (+4.2 %), the ear
+  worker the same process (1497 → 1498 MB); no finding; no `runs` row; a clean shutdown (13 processes recorded, none alive, the port
+  free); the one console line ("Failed to load resource") the same as stage 4's. Run once (it passed).
+- *The tests that hold Review* (`tests/test_review_said.py`, `tests/test_review_walk_parity.py` with `FACTOTUM_PARITY_SEEDS=30`,
+  `tests/test_aloud_page_parity.py`, `tests/test_runner_kept.py`, `tests/test_golden_rerecording.py`; the recordings, the frozen pass,
+  the frozen page, `tests/test_runner_kept.py` and `tests/test_golden_rerecording.py` unedited since `cdec2be`, the parity file's
+  declared tables grown by this stage's page and guide as SPEC §9 says): 274 passed.
+
+**The paid checks** (the lead's, plan Task 6 Step 5, on your machines once you have set them up as §26 says; the ceiling $0.70 in all,
+at API prices, on a subscription not a bill; every paid run under its card's own cap): TO BE FILLED IN BY THE LEAD.
+- *P0* (free; the Factotum host): `loginctl show-user <user> -p Linger` and `systemctl --user is-system-running`: TO BE FILLED IN BY
+  THE LEAD.
+- *P1* (free; every machine): `handoff-check <machine> --folder scratch` with describe's version, folders, limits, `claude --version`,
+  `authMethod` and `loginExpiresAt`; then by hand with the restricted key a bare `ssh`, `ls`, `describe extra`, `check ../etc`,
+  `supervise 1`, a folder not listed, a mode above the file's most, `-t` and `-L 9999:localhost:22`, each refused, nothing started:
+  TO BE FILLED IN BY THE LEAD.
+- *P2* (at most $0.60): (a) a drafted card through `python -m factotum assistant --db <copy> --sentences`, Copy on the phone, the text
+  edited to a fixed test brief; (b) Send to the Factotum host's scratch folder (the egress row before the start, the init's session id
+  equal to the card's, the worktree from the local default branch holding the unpushed commit, the push denied and
+  `remote_main_moved` 0, the end, Review's item with no suggested answer, no batch, the Usage row); (c) a plan-mode Send to an SSH
+  machine (`start` returns at once and the run outlives the SSH session; what a plan run's result holds and its state); (d) a run cut
+  by a two-minute limit (the SIGINT's result, the worktree keeping its commits; or the cap's overshoot and subtype if it fires first):
+  TO BE FILLED IN BY THE LEAD.
+- *P3* (free): Claude Context finds the session by its id within five minutes of (b)'s end: TO BE FILLED IN BY THE LEAD.
+- *P4* (at most $0.10, after the deploy): a live hand-off with no task to the Factotum host's scratch folder survives the service's
+  restart (ended by PID) and is followed to its end: TO BE FILLED IN BY THE LEAD.
+
+**After the deploy: TO BE FILLED IN BY THE LEAD** (P4's result, and anything the deploy showed).
+
+**The deploy, step by step** (stage 4's procedure; `REV` is the reviewed commit of this stage, its full SHA, never the branch name;
+`DB=/home/robert/factotum/data/factotum.db`).
+
+1. **The main checkout is clean and at the deployed commit, and `REV` follows it:** `git -C /home/robert/factotum status
+   --porcelain` prints nothing; `git -C /home/robert/factotum rev-parse --short HEAD` prints `cdec2be`;
+   `git -C /home/robert/factotum merge-base --is-ancestor HEAD REV && echo ff` prints `ff`.
+2. **Idle.** `ps -eo pid,args | grep '[c]laude -p'` prints nothing (a `claude -p --input-format stream-json` child with
+   `FACTOTUM_ALOUD=1` is a voice session's; end that session first; a web lookup's reader is a `claude -p` with WebSearch: wait for
+   it); `systemctl status factotum --no-pager` shows the main PID with no child but a speech worker in its last idle minutes;
+   `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"live":null'` prints `"live":null`; the tray is empty or you accept what it
+   holds (a restart keeps it): `curl -s http://127.0.0.1:8750/api/tray`.
+3. **Your own backup through the backup API** (the source opened read-only):
+   `cd /home/robert/factotum && umask 077 && /home/robert/factotum/.venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-assistant-stage5-$(date -u +%Y%m%dT%H%M%SZ).db`,
+   and check that it opens at version 3 (the same one-line check as 2A's step 3 prints `3`).
+4. **Write down the restart count:** `systemctl show -p NRestarts --value factotum`. No migration: the two tables and the column are
+   added by `init_db`, which a Chat turn, a new Claude Code session or a voice sentence's `python -m factotum mcp` also runs from the
+   code on disk, so after the merge any of them may add them under the old service. That is harmless (rehearsed: the old code serves
+   a file that holds them and never reads them); still, start no voice session until step 7. `handoff-check` opens no database, but
+   it reaches your machines: leave it until a machine is set up.
+5. **The merge and the restart on ONE guarded line:**
+   `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum merge --ff-only REV && kill "$pid"`.
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. Between a merge and the restart the OLD
+   Python serves the NEW page ("The window" below), so keep them together.
+6. For about 10 s (`RestartSec=10`) the service is down. If the OLD PID still shows after 10 s, `kill -INT <the old PID>`.
+7. **How success is seen** (nothing writes a journal line or a backup):
+   - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same PID
+     again 20 s later.
+   - **The new code is the one serving:** `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750/api/handoff/live` prints
+     `200` (`cdec2be` answers `404`; rehearsed on both builds), and `curl -s http://127.0.0.1:8750/api/handoff/live` prints
+     `{"handoffs":[],"from_others":["title"]}`.
+   - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+   - No new file in `data/backups/` but your own; `PRAGMA user_version` is still `3`, and the tables are there:
+     `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from handoffs').fetchone()[0], c.execute('select count(*) from handoff_tokens').fetchone()[0])"`
+     prints `3 0 0`.
+   - `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/assistant/now`, `/api/cards`, `/api/lists`,
+     `/api/egress`, `/api/settings`, `/api/handoff/machines` and `/api/voice/guide` answer `200` to `curl -s -o /dev/null -w
+     '%{http_code}\n' http://127.0.0.1:8750<route>` (all GETs; none writes, none reaches a machine).
+   - `/home/robert/factotum/.venv/bin/python -m factotum effective handoff.enabled` prints `false` with the origin `default`: nothing
+     is drafted or sent until you tick it.
+   - An open page shows "Update ready" (or reloads on return); after the reload the header has "What can I say?" beside Talk, and
+     Settings has "Hand-off" ("No machine is set up in the config file.") before Connections.
+8. **No Claude Code session needs a restart**, nothing to upload. Then, when you want hand-offs, set up a machine (§26, a scratch
+   repository first), add its `handoff` block, restart, run `handoff-check`, and tick "Hand-off to Claude Code". Send yourself the
+   field items (§23 "Hand-offs and the voice guide on the phone", A22 to A26), the open defaults to confirm (hand-offs off until
+   ticked; Drop offered on a finished hand-off, never suggested) and the three open questions (CLAUDE.md "Known open points after
+   stage 2B", unchanged).
+
+**The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `cdec2be`'s Python with
+this release's `factotum/web/`): every tab loads and Review aloud and Talk work as before. Today asks for the live hand-offs and gets
+404 (one console line, nothing drawn); "What can I say?" opens a guide the old server cannot fill, and `/help/voice` loaded straight
+answers 404; Settings → Hand-off draws "No machine is set up in the config file." and a tick on its switch is refused by the old
+server. Tap nothing new until step 7.
+
+**Back out** if the first start fails or something is wrong after it. FIRST, with the service STOPPED, judge every hand-off report
+Review has not judged: an older build's morning planner treats an unjudged `handoff_finished` row as proof and can APPLY a Done from a
+session's own report (rehearsed above: it closed the task). From the main checkout:
+`sudo systemctl stop factotum` (stopped, systemd does not start it again; ending the main PID is not enough, since `Restart=always`
+brings it back in 10 s), then
+`cd /home/robert/factotum && .venv/bin/python -c "import sqlite3, datetime; c = sqlite3.connect('data/factotum.db'); n = c.execute(\"UPDATE evidence SET judged_at = ?, verdict = 'reviewed' WHERE kind = 'handoff_finished' AND judged_at IS NULL\", (datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),)).rowcount; c.commit(); print(n, 'hand-off reports judged')"`
+(it prints how many; `reviewed` is the verdict your own decision on Review writes). A hand-off still running is then stopped on its
+machine by hand (`/usr/bin/python3 -I ~/.local/bin/factotum-handoff stop <N>` there, N its hand-off number, or `systemctl --user stop
+factotum-handoff-h<N>`): the old build never polls or stops it. Then step 1's `git status --porcelain` again (it must print nothing),
+`git -C /home/robert/factotum reset --hard cdec2be`, and `sudo systemctl start factotum`. No restore.
+
+**A rollback** is the previous commit (`cdec2be`), the judging step above and a restart, and needs no restore: the old code runs on a
+file that holds `handoffs`, `handoff_tokens`, prompt cards and `assistant_read.runs_json` and never reads them (rehearsed: the
+back-out above). What you would see:
+- the hand-offs are unread: no prompt card's hand-off, no "Sent to Claude Code", no "Prompts for Claude Code" on a task (stage 4's
+  `/api/cards` lists task and finding cards only); a session still running on a machine is neither followed nor stopped;
+- Review shows such a task only for its other reasons (the old build knows no hand-off reason); Log → Usage names the hand-off runs by
+  their raw kind, `handoff`;
+- `handoff.enabled` is no longer a Settings key (a value you saved stays in the `settings` table, unread); "What can I say?" is gone;
+- `factotum effective` prints the old 61 lines.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device
@@ -2232,6 +2454,36 @@ lookups" (and "Read whole pages") in Settings → "Web lookups and your sources"
 
 **A21. Claude Context by voice.** *Do:* Once Claude Context is checked and ticked (§25), start a NEW Talk session and ask “what did I work out in Claude about the simulator last week”. *Should be:* The strip shows “Reading Claude Context…”, Claude answers from what it read in a sentence or two, and Log → What left shows one row, “Read from your source”, to “Claude Context (…)”, on “your own source”. Nothing is staged. *If not:* Note whether the source was ticked before the session started (a tick reaches the next session) and what What left shows. *Note:* Whether the answer was what you would have found yourself, and how long it took.
 
+### The voice guide (the assistant, stage 5; still part of §23)
+
+**"What can I say?"** stands in the header beside Talk on every tab (on a phone in its top row) and as a link in Settings → Review,
+under the two field checklists, whenever Review aloud or Talk is switched on. A tap opens the guide OVER the page, at `/help/voice`
+(also `/help`, which you can bookmark); it is not a new page, so a voice session that is reading or listening goes on underneath, and
+Close, Esc, Back or a tap outside shuts it. It shows how a session works (start, answer, nothing is final until you apply), then
+every phrase the voice knows, grouped by what you are doing, the group of the mode you are in first (Review's while an item is read,
+Talk's otherwise), each with what it does and whether it is answered at once or by Claude. A feature that is switched off is still
+listed, marked "Switched off.", with where to turn it on (web lookups, your sources, hand-offs, sentences). The list is built by the
+server from the voice's own word tables, so it cannot fall behind them. In Talk, "what can I say" now ends "The whole list is under
+What can I say, on the screen."; in Review aloud it is word for word as before.
+
+### Hand-offs and the voice guide on the phone (the assistant, stage 5; still part of §23)
+
+Stage 5 lets Talk draft a prompt for Claude Code that you send to one of your machines with a tap, and adds the guide above. These
+five items follow A18 to A21 and, like them, are here only (not on `/static/assist-field.html`, which `tests/test_assist_field.py`
+pins to A1 to A12). Before A22 to A25: at least one machine set up (§26 "Hand-off machines"; a scratch repository first), its
+`handoff` block in your config, a restart, `python -m factotum handoff-check` ready, "Hand-off to Claude Code" ticked in Settings →
+Hand-off, and "Answer sentences with Claude" on.
+
+**A22. A prompt drafted, then copied.** *Do:* In Talk, with a task in focus, say “write a prompt for Claude Code to add a NOTES file to the scratch repository”. Open the card (Today under “From the assistant”, or Edit on the stack), read it, then tap Copy and paste it into a note. *Should be:* “I drafted a prompt for {machine}. It is on the screen to send.” (or “… Pick the machine on the screen …”, or “… to copy.”), and, when you said the goal in those words, the goal in quotes; NOTHING is sent (Log → What left has no new row). The card’s page shows the goal, the steps, done when, the repository and folder, and the prompt as it will be sent; the pasted text is that prompt exactly. Saying “send it” answers “Sending needs a tap on the screen.” *If not:* Note what was said, what the card shows and whether anything appeared in What left. *Note:* Whether the steps were what you meant, and whether a line was marked “repeats words it read”.
+
+**A23. Send through the sheet, and a double tap that sends nothing.** *Do:* On another prompt card’s page, tap Send to… twice quickly, as if the first tap had not taken; then read the sheet, wait a second, and tap its Send once. *Should be:* The double tap opens the sheet and sends nothing (Send to… reads “Checking the machine…” while it checks; the sheet’s Send takes no tap in its first 0.6 s); the sheet names the machine, the folder, where it works, what it may do, the cap and the hours; one deliberate tap sends: the card says the session is running, “Sent from {device}”, the worktree, `claude --resume …`, and Stop; What left has one row “a tap on the page”. *If not:* Note how many sessions started (Log → What left) and what the sheet said. *Note:* Whether the sheet was easy to read and reach on the phone.
+
+**A24. From another device, and Stop.** *Do:* On the desk, open Today: find “Sent to Claude Code · 1” and tap Open on the running one; tap Stop there. *Should be:* The card’s page draws the running session (state, Stop, `claude --resume`), not “not waiting any more”, though it was sent from the phone; Stop says “Stopping the session.” and soon the card reads “The session on {machine} was stopped.” *If not:* Note what the card showed and whether the session kept running on the machine. *Note:* How long Stop took to show.
+
+**A25. “How did that go?”, and Review.** *Do:* After a hand-off with a task finished, say “how did that go?” in Talk; then open Review and find that task. *Should be:* The voice says the state in Factotum’s words (“The session on {machine} finished. Its report is on the card.”, the cost “at API prices”), never the session’s report as its own; Review shows the task as “A hand-off finished”, the session’s report in quotes as its words, “No suggested answer · Nothing is suggested. A session’s own report is not proof.”, and Done, Keep, Later and Drop, none pre-selected. Nothing closed the task by itself. *If not:* Note what was said and what Review offered. *Note:* Whether the report was enough to decide.
+
+**A26. The voice guide during a reading.** *Do:* Start Review aloud; while it reads an item, tap “What can I say?” at the top; scroll the guide; close it with Back. Then in Settings → Review, open it from the link. *Should be:* The guide opens over the page and the voice goes on reading; Review’s group comes first; switched-off features are marked with where to turn them on; Back closes it and you are where you were, the session still live. *If not:* Note whether the voice stopped or the session paused, and anything you could not reach. *Note:* Whether the link at the top is easy to hit with a thumb (it is about 25 px tall), and whether a phrase you use is missing.
+
 ### On the phone (Review aloud, stage 5; still part of §23)
 
 Stage 5 was built on a machine with no phone. It made what could be made and measured there, added two switches that are off, and wrote
@@ -2490,3 +2742,159 @@ assistant:
   treated as data (it never names a task and never becomes a change by itself); the strip shows "Reading Claude Context…"; "what can
   I say" adds "I can also read Claude Context.".
 - **To revoke:** revoke the token at your server (it is used for nothing else), or untick the source, or remove its entry and restart.
+
+## 26. Hand-off machines (the assistant, stage 5)
+
+A hand-off sends a prompt you confirmed to Claude Code on one of your machines (SPEC §4 "Hand-offs to Claude Code", §9 "A prompt for
+Claude Code on the page"). Factotum runs exactly one program there, `tools/factotum-handoff` (the wrapper), and that machine's own
+file decides what a hand-off may do. Set up one machine at a time, and a SCRATCH repository first (a throwaway repository with a local
+bare repository as its `origin`, never a real one), before you list a real folder. Every name below is a placeholder: yours go in your
+own files only.
+
+**First, what the `act` mode means.** A session in `act` mode IS you on that machine: it can run any command as your user. It can
+rewrite this wrapper and its file, your `~/.ssh/authorized_keys`, `~/.claude` and your shell's start-up files, and plant something
+that runs later; after one `act` run the wrapper guarantees nothing on that machine any more. Its deny rules against a push are a
+first line only (a push written another way steps round them); the wrapper DETECTS a push to the default branch (it reads that
+branch's head at the URL pinned in its file before and after the run, and the card says "the default branch moved") but cannot
+prevent one, and a push that is put back before the run ends is not seen. The one hard stop is **branch protection on the remote**
+(on GitHub a ruleset or a protected branch refusing direct and forced pushes): set it for every folder that allows `act` or `branch`.
+The only real boundary would be a separate operating-system user for hand-offs, which is not built. Use `plan` (reads and proposes,
+changes nothing) or `edits` (edits files, runs nothing else) wherever you do not want that risk; a folder's `most` caps it. On
+`branch` or `main` (the session works in your own checkout) treat `edits` as close to `act` until the paid check shows that
+`acceptEdits` cannot write `.claude/settings*.json` or `.git/config` there. The repository's own committed `.claude/settings.json`,
+`.mcp.json` and `CLAUDE.md` shape every hand-off there, `plan` included (their hooks run), and a hand-off loads your own Claude Code
+settings as your sessions do.
+
+**On each machine:**
+
+1. **The wrapper.** Copy `tools/factotum-handoff` to `~/.local/bin/factotum-handoff`. The file and `~/.local/bin` must be yours and
+   writable by you alone (`chmod 755` both): the wrapper refuses to run otherwise. It needs Python 3.8 or later at `/usr/bin/python3`,
+   git, and `systemd-run` with a user manager.
+2. **Its file.** Copy `tools/factotum-handoff.example.json` to `~/.config/factotum-handoff/config.json`, then `chmod 700
+   ~/.config/factotum-handoff` and `chmod 600 ~/.config/factotum-handoff/config.json` (a looser file, folder or state folder is
+   refused and never tightened by the wrapper). Fill it in:
+   - `claude`: the output of `command -v claude`. It is often a link: the wrapper resolves it, and the folder it points into (for
+     example `~/.local/share/claude/versions/`) must be writable by you alone too. `git` (`/usr/bin/git`), `systemd_run`
+     (`/usr/bin/systemd-run`), `systemctl` (`/usr/bin/systemctl`): each must exist and neither it nor its folder be writable by anyone
+     but you or root.
+   - `detach`: `systemd` (the default and the only route on a real machine: each run is its own `systemd-run --user` unit with
+     `RuntimeMaxSec` and `KillMode=control-group`, so it ends at its limit even if its supervisor dies). Never `setsid`, never
+     `test_route`: those are the test suite's.
+   - `env`: at least `PATH` with the folder `claude` and `node` live in (an SSH login's own `PATH` is minimal). It may not name a
+     loader, interpreter or shell start-up variable (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_*`, `NPM_CONFIG_*`, `PERL*`, `RUBY*`,
+     `JAVA_TOOL*`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `IFS`, `PROMPT_COMMAND`), a `GIT_*` or `SSH_*` one, `ANTHROPIC_*`, `CLAUDE_*`, `AWS_*`,
+     `GH_*`, `GITHUB_*`, or a token, secret, password, credential or key: each is refused.
+   - One entry under `folders` per folder a hand-off may work in, its key the one Factotum's config names (`folders: - key:`):
+     `path`; `remote`, which must be EXACTLY the `repo` Factotum's config gives that folder (Factotum checks it: a folder whose wrapper
+     names another repository is not ready, "The machine's own file says it holds another repository."); `remote_url`, exactly what
+     `git remote get-url origin` prints there (pinned: `check` and `start` refuse anything else, and the default branch is read at this
+     URL, never at `origin`, which a session can rewrite); `default_branch`; `where` (`worktree`, and `branch` or `main` only if you want
+     them; `main` only for a folder you want pushed directly); `most` (`plan`, `edits` or `act`; absent means `plan`);
+     `max_budget_usd`; `uncapped` (true only where a run may have no dollar cap; the time limit stays); `max_hours`; and `allow` (a
+     command allow list, passed only to an `act` run; below `act` it is unused and `describe` and `check` say so).
+   - The scratch repository's example, with placeholders:
+
+     ```json
+     {
+       "claude": "/home/YOUR_USER/.local/bin/claude",
+       "git": "/usr/bin/git",
+       "systemd_run": "/usr/bin/systemd-run",
+       "systemctl": "/usr/bin/systemctl",
+       "max_running": 2,
+       "detach": "systemd",
+       "max_hours": 4,
+       "env": {"PATH": "/home/YOUR_USER/.local/bin:/usr/local/bin:/usr/bin:/bin"},
+       "folders": {
+         "scratch": {
+           "path": "/home/YOUR_USER/src/scratch",
+           "remote": "example-org/scratch",
+           "remote_url": "/home/YOUR_USER/src/scratch-origin.git",
+           "default_branch": "main",
+           "where": ["worktree"],
+           "most": "act",
+           "max_budget_usd": 1.00,
+           "uncapped": false,
+           "max_hours": 1
+         }
+       }
+     }
+     ```
+
+   - The repository must ignore `.claude/worktrees/` (a committed `.gitignore` line) for `worktree` runs, and its own git config may
+     not name a filter, diff or merge driver, an include, a config hook (`hook.*`), `core.worktree` or a URL rewrite (refused
+     `git_config`; Git LFS installed with `--local` is such a filter). Submodules are NOT checked out in a hand-off's worktree.
+   - Every run starts from the folder's LOCAL default branch (its unpushed commits included), never from wherever your checkout is. A
+     `branch` run leaves your checkout on `factotum/h<N>`; the next `branch` or `main` run in that folder is refused (`wrong_branch`)
+     until you switch back. `worktree` runs are not affected. Runs use umask 077.
+3. **Linger.** `loginctl show-user YOUR_USER -p Linger`; if it says `no`, run `sudo loginctl enable-linger YOUR_USER` once, so your
+   user manager runs with nobody logged in (else a run dies with your last login, and a local one at the Factotum service's restart).
+4. **Claude Code signed in** there (`claude`, then `/login`) with a login good for more than a day: a hand-off cannot sign in, and a
+   machine whose login has expired is not ready.
+5. **Try it by hand:** `/usr/bin/python3 -I ~/.local/bin/factotum-handoff describe` and `… check scratch`: each prints one JSON line
+   (the folder `ok`), and anything else prints one line on stderr and exits 2.
+
+**On the Factotum host, once:**
+
+6. **The key** (only for SSH machines): `ssh-keygen -t ed25519 -N "" -C factotum-handoff -f ~/.ssh/factotum_handoff`. It is used for
+   nothing else.
+7. **On each SSH machine, the ONE line** in `~/.ssh/authorized_keys` (the public half is `~/.ssh/factotum_handoff.pub` on the
+   Factotum host):
+
+   ```
+   from="<the Factotum host's address as that machine sees it>",command="/usr/bin/python3 -I /home/<user>/.local/bin/factotum-handoff",restrict ssh-ed25519 <the public key> factotum-handoff
+   ```
+
+   `from=` makes the key work only from the Factotum host; `restrict` turns off the terminal, forwarding and the agent; the forced
+   command means the key can run nothing but the wrapper. (sshd's usual `AcceptEnv LANG LC_*` lets the key's holder set the locale
+   variables of a run: harmless, but not "nothing inherited".)
+8. **`known_hosts`:** connect once by hand with your own login (`ssh <alias> true`), compare the host key's fingerprint with the one
+   the machine itself prints (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there), and keep it in `~/.ssh/known_hosts` (or the
+   file `handoff.known_hosts` names): Factotum connects with `StrictHostKeyChecking=yes`, `BatchMode=yes`, no agent, no forwarding,
+   no terminal and `ControlPath=none`. A machine is named by its `~/.ssh/config` alias, so keep that alias free of a `ProxyCommand`
+   or `Match exec` you would not want run for it.
+9. **The `handoff` block in your `config/factotum.yaml`** (the example's block, `config/factotum.example.yaml`, documents every key;
+   placeholders here):
+
+   ```yaml
+   handoff:
+     enabled: false              # the switch is in Settings → Hand-off; only the boolean true is on
+     ssh_key: ~/.ssh/factotum_handoff
+     known_hosts: ~/.ssh/known_hosts
+     machines:
+       - name: desk              # what you call it ("send it to the desk")
+         route: local            # REQUIRED: local | ssh | copy
+         wrapper: ~/.local/bin/factotum-handoff
+         pool: true
+         context_indexed: true   # its sessions reach your Claude Context
+         folders:
+           - key: scratch        # the key in that machine's own file
+             repo: example-org/scratch   # the SAME as that file's "remote" for the key
+             projects: []
+             where: worktree
+             may: plan
+             budget_usd: 0.50
+             hours: 0.25
+       - name: laptop
+         route: ssh
+         host: laptop            # an ssh-config alias
+         folders:
+           - key: scratch
+             repo: example-org/scratch
+             where: worktree
+             may: plan
+             budget_usd: 0.50
+             hours: 0.25
+   ```
+
+   Each folder's `may`, `budget_usd` and `hours` are the card's defaults and must fit that machine's file: a card whose default asks
+   more than the file allows is refused at Send to… ("Those settings cannot be sent."), and `handoff-check` does not warn about it.
+10. **Restart** the service (§18's restart rule: no `claude -p` child running), then `.venv/bin/python -m factotum handoff-check`: one
+    line per machine ("<name> (local): ready, Claude Code <version>") and one per folder ("scratch: ready (where worktree; at most act;
+    budget up to $1.00, a cap required; up to 1.0 hours)"); exit 0 when all are ready. It sends no prompt and opens no database.
+11. **Tick "Hand-off to Claude Code"** in Settings → Hand-off; each machine is listed there read only, with Check now. A machine
+    appears there only once its `handoff` block, its wrapper and (for SSH) its key line are in place.
+
+**To stop using a machine:** untick the switch (a hand-off already running is still followed and Stop still works), remove its line
+from `authorized_keys`, and remove it from the `handoff` block (its runs still live are then lost track of after five minutes: stop
+them first). Hand-offs leave their worktrees `.claude/worktrees/factotum-h<N>` and branches `worktree-factotum-h<N>` (or
+`factotum/h<N>`) behind on purpose: remove them with `git worktree remove` and `git branch -D` when you are done with them.
