@@ -1975,7 +1975,16 @@ at API prices, on a subscription not a bill; every paid run under its card's own
 - *P4* (at most $0.10, after the deploy): a live local hand-off approved on the phone survives the service's restart and is followed to
   its end, its card reached from a second device: TO BE FILLED IN BY THE LEAD.
 
-**After the deploy: TO BE FILLED IN BY THE LEAD** (P4's result, and anything the deploy showed).
+**After the deploy** (2026-11-25, 15:24 PST): deployed as `d936861` by the one guarded line, after a backup through the backup API
+(`data/backups/factotum-before-handoff-approval-20261125T232353Z.db`: version 3, integrity ok). The main checkout held only two
+untracked files of another piece of work, which a fast-forward does not touch. Before it: no Claude run in flight, no live voice session,
+no hand-off live, and the new code read against the owner's own config (counts only: no `handoff` block there yet, so no machine and no
+folder). After it: a new main PID, `NRestarts` one higher, `active`, the same PID 20 s later; `GET /api/passkeys` 200 with
+`{"passkeys":[],"rp_id":null}`; the twelve GET routes of step 7 all 200; "Application startup complete" and no `Traceback` in the
+journal; `PRAGMA user_version` 3 with `passkeys` and `handoff_requests` there and empty, the task count as before, integrity ok; no
+backup file but the lead's own; `effective` showing `handoff.folders` and `handoff.machines_off` as `[]` and `handoff.enabled` false,
+all with the origin `default`. Not done yet: every check on a real machine (P0 to P4 above), which wait for the owner's machine steps
+(§26), and so P4's result.
 
 **The deploy, step by step** (stage 5's procedure; `REV` is the reviewed commit of this release, its full SHA, never the branch name;
 `CHECKOUT` is the main checkout the service runs from, `DB=$CHECKOUT/data/factotum.db`).
