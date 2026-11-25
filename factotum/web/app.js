@@ -129,6 +129,16 @@
   // the opened task), Settings → Sources, Log → What left and Usage's line; and whose word let a row of What left go.
   const LOOKUP_WORD = { looking: 'Looking up', asking: 'Look this up?', edit: 'Edit question', send: 'Look up', cancel: 'Stop', failed: 'Did not finish', note: 'Add as note', noteFocus: 'Add to the focus', keep: 'Keep', discard: 'Discard', reading: 'Reading {label}…', whatLeft: 'What left', noSources: 'No sources are declared in the config file.', justRead: 'just read', kept: 'Kept', unsure: 'not sure', disagree: 'other sites disagree', nothing: 'The lookup found nothing it could say.', usage: 'Web lookups: {s} searches, {f} pages read.', fee: "A search's fee may not be in this figure.", lookup: 'Web lookup', source: 'Read from your source', empty: 'Nothing left this machine in the last {n} days.', loading: 'Loading what left…', sent: 'sent', notSent: 'not sent', unknown: 'not known yet', moved: 'That lookup changed: look again.' };
   const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
+  // Stage 5 (Task 5): every word the page adds for a prompt for Claude Code (its card in the stack's Waiting block, Today and a
+  // card's page; the sheet; Settings → Hand-off; an opened task's hand-offs), a hand-off's states, and the settings' choices.
+  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card and confirm it on a sheet: nothing leaves this machine without your tap on Send there. The machines and folders are in the config file.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you' };
+  const HANDOFF_STATE = { draft: 'not sent', starting: 'starting', running: 'running', stalled: 'quiet for a while', finished: 'finished', failed: 'stopped with an error', stopped: 'stopped', lost: 'lost track', discarded: 'discarded' };
+  const HANDOFF_WHERE = { worktree: 'in a new worktree', branch: 'on a new branch', main: 'on the main branch' };
+  const HANDOFF_MAY = { plan: 'planning only', edits: 'editing files', act: 'acting without asking' };
+  // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
+  // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
+  // the watch's timer (a live hand-off read again, never sent).
+  const hoff = { cache: new Map(), req: new Map(), sheet: null, busy: null, checks: {}, watchT: null };
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -188,6 +198,9 @@
              rvEdit: false,                      // Review: the card's editor is open (kept in this browser; 2026-11-18)
              sgLinkFor: null, sgLinkHit: null,   // the suggestion card whose Link a task is open, and the task its picker found
              searchFilters: false };             // a phone's Search filters are unfolded
+  // Stage 5: which hand-off each prompt card holds, kept for this tab, so a sent card's page (/c/<id>: not waiting any more) still
+  // draws after a reload (handoffKeepCard writes it).
+  try { const k = JSON.parse(sessionStorage.getItem('factotum.cardHo') || '{}'); ui.cardHo = k && typeof k === 'object' && !Array.isArray(k) ? k : {}; } catch (_) { ui.cardHo = {}; }
   try { ui.tab = parseAddress().tab; } catch (_) {}
   try { const r = localStorage.getItem('factotum.rail'); if (r === '0' || r === '1') ui.railOpen = r === '1'; } catch (_) {}
   try { ui.rvEdit = localStorage.getItem('factotum.rvedit') === '1'; } catch (_) {}
@@ -1723,7 +1736,7 @@
   function detailAsyncHtml(id) {
     const d = detailCache.get(id);
     if (!d || d.missing || d.failed) return '';
-    return rewrittenHtml(d) + linkedListHtml(d) + nearbyHtml(d);
+    return rewrittenHtml(d) + linkedListHtml(d) + nearbyHtml(d) + taskHandoffsHtml(d);
   }
   // When the text was last rewritten by a run another task set off. An undone rewrite is not the text any more.
   function rewrittenHtml(d) {
@@ -2205,6 +2218,8 @@
   // Today's "From the assistant" (where === 'today') or a card's page ('page'): the controller's list, read when none was.
   function cardsSection(where) {
     const cards = aloudCardsFor();
+    const ho = ui.cardHo ? ui.cardHo[ui.card] : undefined;      // stage 5: a prompt card sent from here is not waiting any more
+    if (where === 'page' && Number.isInteger(ho) && !(Array.isArray(cards) && cards.some(c => c.id === ui.card))) return promptPageHtml(ui.card, ho, null, ALOUD_CARD);
     if (where === 'page') return cardPageHtml(ui.card, cards, data.projects, draft.cardEd[ui.card], ALOUD_CARD);
     return cardsTodayHtml(cards, aloud.cardSaid, folded('today:cards', true), ALOUD_CARD);
   }
@@ -2838,6 +2853,7 @@
     if (!ls.length) return '';
     const when = l => evWhen(l.at) ? ` · <span class="evt">${esc(evWhen(l.at))}</span>` : '';
     return `<div class="evl">${ls.map(l => {
+      if (l.kind === 'handoff') return `<div class="evho"><span class="evk" aria-label="Claude Code">›_</span> ${esc(l.label)}${l.text ? ` · <span data-others="text">“${esc(l.text)}”</span>` : ''}${when(l)}</div>`;      // stage 5: Python's label, then the session's report as text
       if (l.kind === 'mail') return `<div><span class="evk" aria-label="Mail">✉</span> ${l.maybe ? 'may be from ' : ''}<b>${esc(l.who)}</b>${l.reply ? ' replied' : ''}${l.subject ? ` · “${esc(l.subject)}”` : ''}${when(l)}</div>`;
       if (l.label != null) return `<div><span class="evk" aria-label="Slack">#</span> ${esc(l.label)}${when(l)}</div>`;
       return `<div><span class="evk" aria-label="Slack">#</span> ${esc(l.where)} · <b>${esc(l.who)}</b>: ${esc(l.text)}${when(l)}</div>`;
@@ -4144,7 +4160,7 @@
   // Review tab (the findings and lookups are left out there, the task cards stay as stage 3 drew them).
   function aloudWaitingHtml() {
     const all = Array.isArray(aloud.cards) ? aloud.cards : [], onReview = aloudWhere().tab === 'review';
-    const cards = all.filter(c => c.kind !== 'finding'), n = cards.length + (onReview ? 0 : all.length - cards.length + aloudLookupsShown().length);
+    const cards = all.filter(c => c.kind !== 'finding' && !(onReview && c.kind === 'prompt')), n = cards.length + (onReview ? 0 : all.length - cards.length + aloudLookupsShown().length);
     if (!n) return '';
     const shut = folded('assist:waiting', false);
     return `<div class="ablock${shut ? ' folded' : ''}"><h3 class="ahead"><button class="afold" data-fold="assist:waiting" aria-expanded="${!shut}">${esc(ALOUD_CARD.title)} · ${esc(n)}</button></h3>${shut ? '' : cardsListHtml(cards, aloud.cardSaid, ALOUD_CARD)}` + (shut || onReview ? '' : aloudOutsideHtml()) + '</div>';
@@ -4449,6 +4465,7 @@
   // One card: its title, its day and project, Create and Discard (presses the server counts: data-press) and Edit.
   function cardHtml(c, said, words) {
     if (c.kind === 'finding') return findingCardHtml(c, said, LOOKUP_WORD, null);      // stage 4: a finding is drawn as one, never with Create
+    if (c.kind === 'prompt') return promptCardFor(c, false);      // stage 5: a prompt for Claude Code, compact (its page holds the box)
     const b = c.body && typeof c.body === 'object' ? c.body : {}, facts = [b.due, b.project].filter(x => x != null && x !== '').map(String);
     const btn = (act, label, cls, press) => `<button class="btn small${cls}" data-card-act="${act}" data-card="${esc(c.id)}"${press ? ' data-press' : ''}>${esc(label)}</button>`;
     return `<div class="acard" data-card-id="${esc(c.id)}"><div class="actitle" data-others="title">“${esc(c.title)}”${c.id === said ? ` <span class="chip ajust">${esc(words.justRead)}</span>` : ''}</div>`
@@ -4469,6 +4486,7 @@
     const c = (Array.isArray(cards) ? cards : []).find(x => x.id === id);
     if (!c) return `<div class="taskpage cardpage">${bar}<div class="empty">${esc(words.gone)}</div></div>`;
     if (c.kind === 'finding') return '<div class="taskpage cardpage" data-card-id="' + esc(c.id) + '">' + bar + findingCardHtml(c, null, LOOKUP_WORD, null) + '</div>';      // stage 4
+    if (c.kind === 'prompt') return promptPageHtml(c.id, c.body && c.body.handoff, c, words);      // stage 5: the prompt's own page
     const b = c.body && typeof c.body === 'object' ? c.body : {}, e = ed && typeof ed === 'object' ? ed : {};
     const val = k => (Object.prototype.hasOwnProperty.call(e, k) ? e[k] : b[k]) == null ? '' : String(Object.prototype.hasOwnProperty.call(e, k) ? e[k] : b[k]);
     const ps = (Array.isArray(projects) ? projects : []).map(String); if (val('project') && !ps.includes(val('project'))) ps.push(val('project'));
@@ -4526,6 +4544,370 @@
       return card('failed', words.failed, q + (why ? `<div class="acfacts">${esc(why)}</div>` : ''));
     }
     return '';
+  }
+  // ---------- the assistant, stage 5: a prompt for Claude Code (Task 5) ----------
+  // A prompt card (a card of kind `prompt`, body {handoff: id}) draws its hand-off as GET /api/handoffs/{id} gives it: the prompt
+  // exactly as it would be sent and its SHA-256, the model's fields, the mark, the machines, the settings, the state. Every
+  // string of the model's or of a session's (the prompt, the goal, the steps, the report, sent_from, the worktree, the branch,
+  // the repository) is drawn as text through esc, never md(), never a link. NOTHING sends but a tap on the sheet's Send: the
+  // card's Send to… puts an edit first (PUT, with the hash the edit began from), then asks for the sheet (POST confirm, the
+  // settings exactly as the card holds them and the hash of the text drawn); the sheet's Send posts its token once. None of
+  // this names the controller: the stack draws a prompt card through cardHtml, and one document listener takes the clicks.
+  // The hand-off read for a prompt card, or null while it is read (read again when its card's rev moved).
+  function handoffOf(hid, rev) {
+    if (!Number.isInteger(hid) || hid < 1) return null;
+    const got = hoff.cache.get(hid);
+    if ((!got || (rev != null && got.rev !== rev)) && !hoff.req.has(hid)) handoffGet(hid, rev);
+    return got ? got.h : null;
+  }
+  // GET /api/handoffs/{id}: one read per hand-off on its way; an answer overtaken by a newer one (a later read, a PUT's or a
+  // send's answer, taken meanwhile) is dropped; a 404 is kept as gone.
+  async function handoffGet(hid, rev) {
+    const req = { rev }; hoff.req.set(hid, req);
+    let h = null, gone = false;
+    try { h = await api('/api/handoffs/' + hid); } catch (e) { gone = !!(e && e.status === 404); }
+    if (hoff.req.get(hid) !== req) return;
+    hoff.req.delete(hid);
+    if (h && h.id === hid) handoffTake(h, rev);
+    else if (gone) handoffTake({ id: hid, gone: true }, rev);
+  }
+  // An answer about a hand-off taken in: kept (with the card's rev it was read for), a read still on its way dropped as older,
+  // the card's page told which hand-off its card holds (ui.cardHo: a sent card leaves the waiting list), drawn when it changed.
+  function handoffTake(h, rev) {
+    const was = hoff.cache.get(h.id);
+    hoff.req.delete(h.id);
+    hoff.cache.set(h.id, { h, rev: rev !== undefined ? rev : was ? was.rev : undefined });
+    if (Number.isInteger(h.card_id)) handoffKeepCard(h.card_id, h.id);
+    if (!was || JSON.stringify(was.h) !== JSON.stringify(h)) handoffRedraw();
+    handoffWatch();
+  }
+  // A prompt card's hand-off remembered for its page (ui.cardHo, this tab's session storage; the newest hundred).
+  function handoffKeepCard(cardId, hid) {
+    if (!ui.cardHo || typeof ui.cardHo !== 'object') ui.cardHo = {};
+    if (ui.cardHo[cardId] === hid) return;
+    ui.cardHo[cardId] = hid;
+    const keys = Object.keys(ui.cardHo); if (keys.length > 100) delete ui.cardHo[keys[0]];
+    try { sessionStorage.setItem('factotum.cardHo', JSON.stringify(ui.cardHo)); } catch (_) {}
+  }
+  // The panel and the stack drawn again (after the press under way; not while something else is typed).
+  function handoffRedraw() { afterPress('handoff', () => { if (!typingNow()) render(); }); }
+  // While a hand-off the page holds is live it is read again every HANDOFF_WATCH_MS: reads only, a poll's answer never sends.
+  function handoffWatch() {
+    if (hoff.watchT !== null) return;
+    const live = [...hoff.cache.values()].filter(x => x.h && ['starting', 'running', 'stalled'].includes(x.h.state)).map(x => x.h.id);
+    if (!live.length) return;
+    hoff.watchT = setTimeout(() => { hoff.watchT = null; live.forEach(id => { if (!hoff.req.has(id)) handoffGet(id); }); }, 20000);
+  }
+  // What the card's controls hold: the machine picked ('' is Anywhere) and the settings, the card's own unless changed here.
+  function handoffWant(h) {
+    const s = ((draft.hoSet || {})[h.id]) || {}, own = h.settings || {};
+    const out = { machine: typeof s.machine === 'string' ? s.machine : (typeof h.machine === 'string' ? h.machine : '') };
+    for (const k of ['where', 'may', 'budget_usd', 'hours']) out[k] = Object.prototype.hasOwnProperty.call(s, k) ? s[k] : own[k];
+    return out;
+  }
+  // Why a machine the card may run on cannot take it now (its problem, not usable, its last check not ready), or null.
+  function handoffNotNow(m, words) {
+    if (!m || !m.usable || m.problem) return String((m && m.problem) || words.cannot);
+    if (m.ready && !m.ready.ok) return String(m.ready.why || words.cannot);
+    return null;
+  }
+  // The machine a pick names ('' is Anywhere: the first ready one in the card's order, else the first not refused, whose fresh
+  // check at the confirmation decides); null when none can take it.
+  function handoffPick(h, pick, words) {
+    const ms = Array.isArray(h.machines) ? h.machines : [], can = m => handoffNotNow(m, words) === null;
+    if (pick) { const m = ms.find(x => x.name === pick); return m && can(m) ? m : null; }
+    return ms.find(m => can(m) && m.ready && m.ready.ok) || ms.find(can) || null;
+  }
+  // The choices the settings' controls offer: what the picked machine's wrapper allows for the folder (its last check's limits:
+  // no `main` unless listed, may up to its most, a dollar cap up to its top and "No dollar cap" only where uncapped, hours up to
+  // its longest), else the card's own value alone. A value the card holds that is not allowed stays, shown and not choosable.
+  function handoffChoices(lim, cur, words) {
+    const L = lim && typeof lim === 'object' ? lim : null, o = (v, label, ok) => ({ v: v == null ? 'none' : String(v), label, ok });
+    const money = n => '$' + Number(n).toFixed(2), hrs = n => String(n) + ' ' + words.hours;
+    const nums = (base, top, curN) => [...new Set(base.concat([top], typeof curN === 'number' ? [curN] : []))].filter(n => typeof n === 'number' && n > 0 && n <= top).sort((a, b) => a - b);
+    const keep = (list, v, label) => list.some(x => x.v === (v == null ? 'none' : String(v))) ? list : list.concat([o(v, label, false)]);
+    const where = L ? ['worktree', 'branch', 'main'].filter(x => (Array.isArray(L.where) ? L.where : []).includes(x)).map(x => o(x, HANDOFF_WHERE[x], true)) : [];
+    const mays = ['plan', 'edits', 'act'], may = L ? mays.slice(0, mays.indexOf(L.most) + 1).map(x => o(x, HANDOFF_MAY[x], true)) : [];
+    const budget = L ? (L.uncapped === true ? [o(null, words.uncapped, true)] : []).concat(nums([1, 2, 5, 10, 20, 50], Number(L.max_budget_usd) || 0, cur.budget_usd).map(n => o(n, money(n), true))) : [];
+    const hours = L ? nums([0.5, 1, 2, 4, 8, 12, 24], Number(L.max_hours) || 0, cur.hours).map(n => o(n, hrs(n), true)) : [];
+    return { where: keep(where, cur.where, HANDOFF_WHERE[cur.where] || String(cur.where)), may: keep(may, cur.may, HANDOFF_MAY[cur.may] || String(cur.may)),
+      budget_usd: keep(budget, cur.budget_usd, cur.budget_usd == null ? words.uncapped : money(cur.budget_usd)), hours: keep(hours, cur.hours, hrs(cur.hours)) };
+  }
+  // A prompt card wherever it is drawn (the stack's Waiting block and Today: compact; a card's page: `full`), from its card.
+  function promptCardFor(card, full) {
+    const hid = card && card.body && Number.isInteger(card.body.handoff) ? card.body.handoff : null;
+    return promptHandoffHtml(hid, card, full);
+  }
+  // The card's markup from the hand-off held (loading or gone said so), with this page's choices and typed text.
+  function promptHandoffHtml(hid, card, full) {
+    const h = Number.isInteger(hid) ? handoffOf(hid, card ? card.rev : undefined) : { gone: true }, w = HANDOFF_WORD;
+    if (!h || h.gone) return `<div class="acard aprompt"><div class="acstate">${esc(w.title)}</div><div class="acfacts">${esc(h ? w.gone : w.loading)}</div></div>`;
+    handoffWatch();
+    const want = handoffWant(h), pick = handoffPick(h, want.machine, w), lim = pick && pick.ready ? pick.ready.limits : null;
+    const machines = (Array.isArray(h.machines) ? h.machines : []).map(m => ({ name: String(m.name), why: handoffNotNow(m, w), checked: !!m.ready }));
+    const typed = (draft.handoff || {})[h.id];
+    return promptCardHtml(h, { card, full: !!full, text: typeof typed === 'string' ? typed : String(h.prompt || ''), want, machines,
+      choices: handoffChoices(lim, want, w), words: w, states: HANDOFF_STATE, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY });
+  }
+  // The prompt card, pure: handed the hand-off and everything else (`o`); every string of the server's, the model's or a
+  // session's drawn as text (esc). Draft: the goal and steps as the model's (data-others), lines that repeat what the session
+  // read marked, the mark, the prompt (a box on the card's page, kept in draft.handoff as typed), the machine picked (each greyed
+  // with its why when it cannot take it now; Anywhere first) and, on the card's page, the four settings; Copy, Send to… (with the
+  // hash of the text drawn), Edit (compact) and Discard (a waiting card). After a send: the state in the server's words, Stop
+  // while it runs (or Factotum lost track of a start), where it ran, `claude --resume <session id>` as text, the report in “…”.
+  // A start refused by the machine used the card up: Copy and one line that a new draft is needed, never Send again.
+  function promptCardHtml(h, o) {
+    const w = o.words, id = esc(h.id), card = o.card, f = h.fields && typeof h.fields === 'object' ? h.fields : {};
+    const isDraft = h.state === 'draft', canSend = isDraft && h.enabled !== false;
+    const flags = new Set((Array.isArray(h.copied) ? h.copied : []).filter(c => c && typeof c === 'object').map(c => String(c.field) + ':' + String(c.line)));
+    const flag = k => flags.has(k) ? ` <span class="hoflag">${esc(w.flagged)}</span>` : '';
+    const said = Array.isArray(h.said) ? h.said.map(String).join(' ') : '';
+    const goal = card && card.title != null ? card.title : f.goal;
+    const task = h.task && Number.isInteger(h.task.id) ? `<div class="acfacts hotask">${esc(w.task)} <a class="lb" href="/t/${esc(h.task.id)}">Task-${esc(h.task.id)}</a> ${esc(h.task.name)}</div>` : '';
+    const where = [h.repo ? w.repo + ' ' + h.repo : '', h.folder ? w.folder.replace('{folder}', () => String(h.folder)) : ''].filter(Boolean).join(' · ');
+    let body = `<div class="acstate">${esc(w.title)} · ${esc(o.states[h.state] || h.state)}${h.prompt_edited ? ' · ' + esc(w.edited) : ''}</div>`
+      + `<div class="actitle${flags.has('goal:1') ? ' flagged' : ''}" data-others="title">“${esc(goal)}”${flag('goal:1')}</div>` + task
+      + (where ? `<div class="acfacts" data-others="repo">${esc(where)}</div>` : '');
+    if (o.full) {
+      const steps = Array.isArray(f.steps) ? f.steps : [], look = Array.isArray(f.look_first) ? f.look_first : [];
+      body += `<div class="hofields" data-others="fields"><div class="holbl">${esc(w.steps)}</div><ol class="hosteps">${steps.map((s, i) => `<li${flags.has('steps:' + (i + 1)) ? ' class="flagged"' : ''}>${esc(s)}${flag('steps:' + (i + 1))}</li>`).join('')}</ol>`
+        + `<div class="hodone${flags.has('done_when:1') ? ' flagged' : ''}"><span class="holbl">${esc(w.doneWhen)}</span> ${f.done_when ? esc(f.done_when) + flag('done_when:1') : `<span class="muted">${esc(w.assumed)}</span>`}</div>`
+        + (look.length ? `<div class="holook"><span class="holbl">${esc(w.lookFirst)}</span> ${look.map(p => `<code>${esc(p)}</code>`).join(' ')}</div>` : '') + '</div>';
+    }
+    if (h.mark) body += `<div class="acfacts homark">${esc(w.marked.replace('{mark}', () => String(h.mark)))}</div>`;
+    if (flags.size) body += `<div class="acfacts hoflagline">${esc(w.copiedLine)}</div>`;
+    if (said) body += `<div class="acfacts hosaid" role="status">${esc(said)}</div>`;
+    if (isDraft && o.full) body += `<label class="holbl" for="ho-${id}">${esc(w.prompt)}</label><textarea id="ho-${id}" class="hoprompt" data-ho-text="${id}" data-sha="${esc(h.prompt_sha256)}" rows="14" spellcheck="false">${esc(o.text)}</textarea>`;
+    else body += `<details class="hopre"><summary>${esc(w.prompt)}</summary><pre class="hoprompt" data-others="prompt">${esc(isDraft ? o.text : h.prompt)}</pre></details>`;
+    if (canSend) {
+      const sel = (key, label, opts, cur) => `<label class="hoctl"><span class="holbl">${esc(label)}</span><select data-ho-set="${esc(key)}" data-ho-id="${id}">${opts.map(x => `<option value="${esc(x.v)}"${x.v === cur ? ' selected' : ''}${x.ok ? '' : ' disabled'}>${esc(x.label)}</option>`).join('')}</select></label>`;
+      const ms = [{ v: '', label: w.anywhere, ok: true }].concat(o.machines.map(m => ({ v: m.name, label: m.why !== null ? m.name + ' · ' + m.why : m.checked ? m.name + ' · ' + w.ready : m.name + ' · ' + w.notChecked, ok: m.why === null })));
+      const cur = k => o.want[k] == null ? 'none' : String(o.want[k]);
+      body += `<div class="hoset">${sel('machine', w.machine, ms, o.want.machine || '')}`
+        + (o.full ? sel('where', w.where, o.choices.where, cur('where')) + sel('may', w.may, o.choices.may, cur('may')) + sel('budget_usd', w.budget, o.choices.budget_usd, cur('budget_usd')) + sel('hours', w.time, o.choices.hours, cur('hours'))
+          : `<span class="acfacts">${esc([o.wheres[o.want.where] || o.want.where, o.mays[o.want.may] || o.want.may, o.want.budget_usd == null ? w.uncapped : '$' + Number(o.want.budget_usd).toFixed(2), String(o.want.hours) + ' ' + w.hours].join(' · '))}</span>`) + '</div>';
+    } else if (isDraft) body += `<div class="acfacts hint warn">${esc(w.off)}</div>`;
+    if (!isDraft && h.state !== 'discarded') {
+      const ran = [h.sent_from ? w.sentFrom.replace('{device}', () => String(h.sent_from)) : '', h.worktree || '', h.branch || ''].filter(Boolean).join(' · ');
+      if (ran) body += `<div class="acfacts" data-others="ran">${esc(ran)}</div>`;
+      if (h.claude_session_id) body += `<div class="horesume"><span class="holbl">${esc(w.resume)}</span> <code>${esc('claude --resume ' + h.claude_session_id)}</code></div>`;
+      if (h.state === 'failed' && h.error === 'not_started') body += `<div class="acfacts hint warn">${esc(w.newDraft)}</div>`;
+      if (h.report) body += `<div class="horeport"><div class="holbl">${esc(w.report)}</div><div class="hoq" data-others="report">“${esc(h.report)}”</div></div>`;
+    }
+    const btn = (act, label, cls, extra) => `<button class="btn small${cls}" data-ho-act="${act}" data-ho-id="${id}"${extra}>${esc(label)}</button>`;
+    const live = ['starting', 'running', 'stalled'].includes(h.state) || (h.state === 'lost' && h.error === 'unreachable');
+    const waiting = !!card && card.state === 'waiting' && isDraft;
+    const cardBtn = (act, label, press) => `<button class="btn small" data-card-act="${act}" data-card="${esc(card.id)}" data-rev="${esc(card.rev)}"${press ? ' data-press' : ''}>${esc(label)}</button>`;
+    body += '<div class="acbtns">' + (h.state !== 'discarded' && h.prompt ? btn('copy', w.copy, '', '') : '')
+      + (canSend ? btn('send', w.sendTo, ' primary', ` data-sha="${esc(h.prompt_sha256)}" data-press`) : '')
+      + (live ? btn('stop', w.stop, '', '') : '') + (waiting && !o.full ? cardBtn('edit', w.edit, false) : '') + (waiting ? cardBtn('discard', w.discard, true) : '') + '</div>';
+    return `<div class="acard aprompt${o.full ? ' full' : ''}" data-card-id="${card ? esc(card.id) : ''}" data-ho="${id}">${body}</div>`;
+  }
+  // A prompt card's page (/c/<id>): Back and the full card; `hid` from the card, or from ui.cardHo once the card was sent.
+  function promptPageHtml(cardId, hid, card, cw) {
+    const bar = `<div class="pbar"><button class="btn" id="card-back">‹ ${esc(cw.back)}</button><span class="code">${esc(HANDOFF_WORD.title)}</span></div>`;
+    return `<div class="taskpage cardpage" data-card-id="${esc(cardId)}">${bar}${promptHandoffHtml(Number.isInteger(hid) ? hid : null, card, true)}</div>`;
+  }
+  // Send to… on a card: the shown text's hash must be the hand-off held (else it is drawn again and nothing is asked); an
+  // edit is put first (PUT {expect_sha256: the hash the typing began from, prompt?, settings?}) and the answer must hold the text
+  // he read (a settings change rebuilds a text that is not his: drawn again, asked again); then POST confirm with the settings
+  // exactly as the hand-off holds them and its hash, and the sheet with the server's words. A refusal says the server's words;
+  // a 409 or 404 reads the card again. Nothing here sends: only the sheet's Send does.
+  async function handoffSend(id, shown) {
+    if (hoff.busy) return false;
+    const got = hoff.cache.get(id), h = got && got.h, w = HANDOFF_WORD;
+    if (!h || h.gone || h.state !== 'draft') return false;
+    if (shown !== h.prompt_sha256) { toast(w.reread); handoffRedraw(); return false; }
+    const want = handoffWant(h), typed = (draft.handoff || {})[id], edited = typeof typed === 'string' && typed !== h.prompt;
+    const own = h.settings || {}, setChanged = ['where', 'may', 'budget_usd', 'hours'].some(k => want[k] !== own[k]);
+    const m = handoffPick(h, want.machine, w);
+    if (!m) { toast(w.noMachine); return false; }
+    const tok = { id }; hoff.busy = tok;
+    try {
+      let cur = h;
+      if (edited || setChanged) {
+        const body = { expect_sha256: edited && typeof (draft.hoBase || {})[id] === 'string' ? draft.hoBase[id] : h.prompt_sha256 };
+        if (edited) body.prompt = typed;
+        if (setChanged) body.settings = { where: want.where, may: want.may, budget_usd: want.budget_usd, hours: want.hours };
+        const r = await api('/api/handoffs/' + id, { method: 'PUT', body: JSON.stringify(body) });
+        cur = r && r.handoff && r.handoff.id === id ? r.handoff : null;
+        if (!cur) { toast(w.reach); return false; }
+        if (edited) { delete draft.handoff[id]; if (draft.hoBase) delete draft.hoBase[id]; }
+        if (draft.hoSet && draft.hoSet[id]) draft.hoSet[id] = { machine: want.machine };
+        handoffTake(cur);
+        if (cur.prompt !== (edited ? typed : h.prompt)) { toast(w.reread); return false; }
+      }
+      const s = cur.settings || {};
+      const r = await api(`/api/handoffs/${id}/confirm`, { method: 'POST', body: JSON.stringify({ machine: m.name, where: s.where, may: s.may, budget_usd: s.budget_usd, hours: s.hours, prompt_sha256: cur.prompt_sha256 }) });
+      if (!r || typeof r.token !== 'string' || !r.token) { toast(w.reach); return false; }
+      hoff.sheet = { id, token: r.token, words: String(r.words || ''), machine: r.machine, folder: r.folder, own: !!cur.prompt_edited };
+      handoffSheetDraw();
+      return true;
+    } catch (e) { handoffFailed(e, id); return false; }
+    finally { if (hoff.busy === tok) hoff.busy = null; }
+  }
+  // A refused or failed call about a hand-off: the server's words (a 409 or 404 then reads the card again: it moved, lapsed,
+  // was sent or discarded), else that Factotum could not be reached.
+  function handoffFailed(e, id) {
+    if (e && e.message === 'signed out') return;
+    const why = String((e && (e.detail || (e.body && e.body.detail))) || '');
+    if (e && (e.status === 409 || e.status === 404)) { toast(why || HANDOFF_WORD.reread); handoffGet(id); return; }
+    toast(e && e.status === 400 && why ? why : HANDOFF_WORD.reach);
+  }
+  // The sheet, pure: the server's confirmation words (machine, folder, where, may, budget, time, the mark), the line that his
+  // own text keeps its Limits lines, Send and Cancel. Any other press or any key dismisses it (handoffDismiss, handoffKey).
+  function handoffSheetHtml(c, w) {
+    return `<div class="hosheet-box" role="dialog" aria-modal="true" aria-labelledby="ho-sheet-words"><p id="ho-sheet-words" class="howords">${esc(c.words)}</p>`
+      + (c.own ? `<p class="hint">${esc(w.yours)}</p>` : '')
+      + `<div class="acbtns"><button class="btn primary" data-ho-sheet="send" data-press>${esc(w.send)}</button><button class="btn" data-ho-sheet="cancel">${esc(w.cancel)}</button></div></div>`;
+  }
+  // The sheet drawn (made once, on the body, above everything) or hidden.
+  function handoffSheetDraw() {
+    let el = document.getElementById('ho-sheet');
+    if (!hoff.sheet) { if (el) { el.hidden = true; el.innerHTML = ''; } return; }
+    if (!el) { el = document.createElement('div'); el.id = 'ho-sheet'; el.className = 'hosheet'; document.body.appendChild(el); }
+    el.innerHTML = handoffSheetHtml(hoff.sheet, HANDOFF_WORD); el.hidden = false;
+  }
+  // Cancel, Esc, any other press: the sheet goes and its token is never sent (it lapses on the server).
+  function handoffSheetClose() { if (!hoff.sheet) return; hoff.sheet = null; handoffSheetDraw(); }
+  // The sheet's Send, tapped (a pointer's click: handoffClick): the token posted once (POST send {token, device}); the sheet
+  // goes at the tap, so a second tap finds none. The answer's state in the server's words, with Open to the card's page; the
+  // cards read again (the card was accepted). A refusal says the server's words and reads the card again.
+  async function handoffSheetSend() {
+    const s = hoff.sheet;
+    if (!s || hoff.busy) return false;
+    hoff.sheet = null; handoffSheetDraw();
+    const tok = { id: s.id }; hoff.busy = tok;
+    let r;
+    try { r = await api(`/api/handoffs/${s.id}/send`, { method: 'POST', body: JSON.stringify({ token: s.token, device: deviceLabel() }) }); }
+    catch (e) { if (hoff.busy === tok) hoff.busy = null; handoffFailed(e, s.id); return false; }
+    if (hoff.busy === tok) hoff.busy = null;
+    const h = r && r.handoff && r.handoff.id === s.id ? r.handoff : null;
+    if (h) handoffTake(h);
+    const said = h && Array.isArray(h.said) && h.said.length ? String(h.said[0]) : String(HANDOFF_STATE[r && r.state] || '');
+    const cid = h && Number.isInteger(h.card_id) ? h.card_id : null;
+    toast(said, false, cid !== null && ui.card !== cid ? { buttons: [{ text: HANDOFF_WORD.open, run: () => handoffOpen(cid, s.id) }] } : undefined);
+    cardsReload();
+    return true;
+  }
+  // Copy: the text the card shows (his edit when he typed one) written to the clipboard first thing in the tap, before anything
+  // is awaited (a browser refuses a write after one), then POST copy (copied_at only).
+  function handoffCopy(id) {
+    const got = hoff.cache.get(id), h = got && got.h;
+    if (!h || h.gone) return false;
+    const typed = (draft.handoff || {})[id], text = h.state === 'draft' && typeof typed === 'string' ? typed : String(h.prompt || '');
+    let p = null;
+    try { p = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' ? navigator.clipboard.writeText(text) : null; } catch (_) { p = null; }
+    if (!p) { toast(HANDOFF_WORD.copyFailed); return false; }
+    Promise.resolve(p).then(() => toast(HANDOFF_WORD.copied), () => toast(HANDOFF_WORD.copyFailed));
+    api(`/api/handoffs/${id}/copy`, { method: 'POST', body: '{}' }).then(r => { if (r && r.handoff && r.handoff.id === id) handoffTake(r.handoff); }, () => {});
+    return true;
+  }
+  // Stop a session that runs (or one Factotum lost track of): POST stop; what the machine said in the page's words.
+  async function handoffStop(id) {
+    let r;
+    try { r = await api(`/api/handoffs/${id}/stop`, { method: 'POST', body: '{}' }); } catch (e) { handoffFailed(e, id); return false; }
+    if (r && r.handoff && r.handoff.id === id) handoffTake(r.handoff);
+    toast(r && r.stopping ? HANDOFF_WORD.stopping : HANDOFF_WORD.stopNone);
+    return true;
+  }
+  // A card's page for a hand-off (an opened task's line, Open after a send): off Review, the card's page with its hand-off known.
+  function handoffOpen(cardId, hid) {
+    if (!Number.isInteger(cardId) || cardId < 1) return;
+    if (Number.isInteger(hid) && hid > 0) handoffKeepCard(cardId, hid);
+    if (ui.tab === 'review') ui.tab = 'today';
+    openCard(cardId);
+  }
+  // Every click the hand-off's controls take, wherever they are drawn (the stack, Today, a card's page, the sheet, Settings, an
+  // opened task): the sheet's Send only from a pointer (a click with a count: never a key, never a script), its Cancel; Copy,
+  // Send to…, Stop; Check now; a task's hand-off opened.
+  function handoffClick(e) {
+    const t = e && e.target; if (!t || typeof t.closest !== 'function') return;
+    const s = t.closest('[data-ho-sheet]');
+    if (s) { if (s.dataset.hoSheet === 'send') { if (e.isTrusted !== false && e.detail >= 1) handoffSheetSend(); } else handoffSheetClose(); return; }
+    const b = t.closest('[data-ho-act]');
+    if (b) {
+      const id = +b.dataset.hoId, act = b.dataset.hoAct;
+      if (!Number.isInteger(id) || id < 1) return;
+      if (act === 'copy') handoffCopy(id); else if (act === 'send') handoffSend(id, String(b.dataset.sha || '')); else if (act === 'stop') handoffStop(id);
+      return;
+    }
+    const c = t.closest('[data-ho-check]');
+    if (c) { handoffCheck(String(c.dataset.hoCheck || '')); return; }
+    const op = t.closest('[data-ho-open]');
+    if (op) { if (e.preventDefault) e.preventDefault(); handoffOpen(+op.dataset.hoOpen, +op.dataset.hoId); }
+  }
+  // What is typed in a prompt's box (draft.handoff, with the hash the typing began from) and a setting chosen (draft.hoSet;
+  // the card drawn again, since the machine picked decides the choices).
+  function handoffInput(e) {
+    const t = e && e.target; if (!t || !t.dataset) return;
+    if (t.dataset.hoText != null) {
+      const id = +t.dataset.hoText; if (!Number.isInteger(id)) return;
+      if (!draft.handoff) draft.handoff = {};
+      if (!draft.hoBase) draft.hoBase = {};
+      if (typeof draft.handoff[id] !== 'string') draft.hoBase[id] = String(t.dataset.sha || '');
+      draft.handoff[id] = String(t.value == null ? '' : t.value);
+      return;
+    }
+    if (t.dataset.hoSet != null && e.type === 'change') {
+      const id = +t.dataset.hoId, k = t.dataset.hoSet, v = String(t.value == null ? '' : t.value);
+      if (!Number.isInteger(id) || !['machine', 'where', 'may', 'budget_usd', 'hours'].includes(k)) return;
+      if (!draft.hoSet) draft.hoSet = {};
+      const s = Object.assign({}, draft.hoSet[id]);
+      s[k] = k === 'machine' || k === 'where' || k === 'may' ? v : k === 'budget_usd' && v === 'none' ? null : Number(v);
+      draft.hoSet[id] = s;
+      handoffRedraw();
+    }
+  }
+  // A press anywhere but the sheet's Send dismisses the sheet (capture, before the press acts).
+  function handoffDismiss(e) {
+    if (!hoff.sheet) return;
+    const t = e && e.target;
+    if (t && typeof t.closest === 'function' && t.closest('[data-ho-sheet="send"]')) return;
+    handoffSheetClose();
+  }
+  // Any key while the sheet is open dismisses it: a key never sends.
+  function handoffKey() { handoffSheetClose(); }
+  // Settings → Hand-off, pure: the switch (handoff.enabled, saved alone by the page's saver), the server's sentence when it
+  // cannot be on, and every machine the config file names, read only: its route and folders, its readiness as last checked
+  // (and as Check now found it: `checks`), its problem, Check now.
+  function handoffSettingsHtml(st, checks, w) {
+    const e = (st && st.effective) || {}, ho = (st && st.handoff) || {}, ms = Array.isArray(ho.machines) ? ho.machines : [];
+    const one = m => {
+      const c = checks && checks[m.name], r = c && c.ready ? c.ready : m.ready, folders = c && c.folders && typeof c.folders === 'object' ? c.folders : {};
+      const state = c && c.error ? c.error : m.problem ? m.problem : r ? (r.ok ? w.ready : String(r.why || w.cannot)) : w.notChecked;
+      const fl = Object.entries(folders).map(([k, v]) => `<li>${esc(w.folder.replace('{folder}', () => k))} · ${esc(v && v.ok ? w.ready : String((v && v.why) || w.cannot))}</li>`).join('');
+      return `<div class="horow" data-ho-machine="${esc(m.name)}"><div class="srchead"><b>${esc(m.name)}</b> <span class="code">${esc(m.route)}</span> <span class="code">${esc((Array.isArray(m.folders) ? m.folders : []).join(', '))}</span></div>`
+        + `<div class="hint${r && r.ok && !(c && c.error) && !m.problem ? '' : ' warn'}">${esc(state)}${r && r.warn ? ' · ' + esc(r.warn) : ''}</div>${fl ? `<ul class="hofolders">${fl}</ul>` : ''}`
+        + `<button class="btn small" data-ho-check="${esc(m.name)}">${esc(c && c.busy ? w.checking : w.check)}</button></div>`;
+    };
+    return `<h3>${esc(w.settings)}</h3>`
+      + `<div class="field"><label for="s-handoff.enabled">${esc(w.switchLabel)}<span class="sub">${esc(w.switchSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-handoff.enabled" data-key="handoff.enabled" ${e['handoff.enabled'] === true ? 'checked' : ''}><span>On</span></label>${ho.enabled_problem ? `<div class="hint warn">${esc(ho.enabled_problem)}</div>` : ''}</div></div>`
+      + `<div class="sources homachines"><div class="lbl">${esc(w.machines)}</div>${ms.length ? ms.map(one).join('') : `<p class="hint">${esc(w.noMachines)}</p>`}</div>`;
+  }
+  // Check now: a fresh readiness check of one machine (POST, not a press, it sends nothing); what it found, or the server's
+  // sentence, shown under the machine until the next check.
+  async function handoffCheck(name) {
+    if (!name || (hoff.checks[name] && hoff.checks[name].busy)) return;
+    hoff.checks[name] = { busy: true };
+    handoffRedraw();
+    let r = null, err = '';
+    try { r = await api('/api/handoff/machines/' + encodeURIComponent(name) + '/check', { method: 'POST', body: '{}' }); }
+    catch (e) { if (e && e.message === 'signed out') return; err = String((e && (e.detail || (e.body && e.body.detail))) || HANDOFF_WORD.reach); }
+    hoff.checks[name] = err ? { error: err } : { ready: r && r.ready ? r.ready : null, folders: r && r.folders ? r.folders : null };
+    handoffRedraw();
+  }
+  // An opened task's hand-offs (from GET /api/tasks/{id}: {id, state, machine, card_id, sent_at, ended}), never on Review: each
+  // its state, its machine, when it was sent, and its card's page when the card is still kept.
+  function taskHandoffsHtml(d) {
+    const list = d && Array.isArray(d.handoffs) ? d.handoffs.filter(x => x && Number.isInteger(x.id)) : [];
+    if (!list.length || ui.tab === 'review') return '';
+    const row = x => {
+      const facts = [HANDOFF_STATE[x.state] || String(x.state || ''), x.machine ? String(x.machine) : '', x.sent_at ? monDay(x.sent_at) : ''].filter(Boolean).join(' · ');
+      const open = Number.isInteger(x.card_id) ? ` <a href="/c/${esc(x.card_id)}" data-ho-open="${esc(x.card_id)}" data-ho-id="${esc(x.id)}">${esc(HANDOFF_WORD.open)}</a>` : '';
+      return `<div class="horow"><span>${esc(facts)}</span>${open}</div>`;
+    };
+    return `<section class="dsec dhand"><h4>${esc(HANDOFF_WORD.list)}</h4>${list.map(row).join('')}</section>`;
   }
   // ---------- Review aloud listening (design §6.1, 7.1; stage 3) ----------
   // Half-duplex, as the owner chose: the detector runs only while listening (or asking), never while a clip plays, and starts
@@ -6016,7 +6398,7 @@
   // drafts, rejections, and a reply box that continues the same thread. One turn runs at a time on the page.
   // A text box whose text lives in `draft`: render() and swapPlace() put its focus and caret back. The second
   // form is the editor's fields and a step's line (`ed-name-12`, `step-line-12`).
-  function isDraftBox(id) { return DRAFT_BOXES.includes(id) || /^(ed-(name|context|who|why)|sg-(name|context|who)|step-line|lookup-q)-\d+$/.test(id || ''); }
+  function isDraftBox(id) { return DRAFT_BOXES.includes(id) || /^(ed-(name|context|who|why)|sg-(name|context|who)|step-line|lookup-q|ho)-\d+$/.test(id || ''); }
   let refocusing = false;      // focus is being put back after a redraw: the phone's keyboard handling leaves the scroll alone
   function heldDraftBox(root) {
     const a = document.activeElement;
@@ -6737,6 +7119,7 @@
       ${rippleInfo && rippleInfo.waiting_for_scheduler ? `<p class="hint warn">${rippleInfo.pending.length} ${rippleInfo.pending.length === 1 ? 'ripple' : 'ripples'} waiting: this instance runs no scheduler, so they run when the service does.</p>` : ''}
       ${f('claude.budgets_usd.chat_turn', 'Chat turn budget', 'Dollars a single chat turn may spend before Claude stops.', '$ ' + num('claude.budgets_usd.chat_turn', 0.05, 5) )}
       ${sourcesSettingsHtml(settings, srcProblem)}
+      ${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)}
       <h3>Connections</h3>
       ${f('server.oauth.enabled', 'claude.ai / Claude Desktop connector', `Factotum is the OAuth server behind <code>${esc(connectors ? connectors.url : '')}</code>: add that URL as a custom connector and approve it once on the consent page (docs/SETUP.md §16). What a connector may do with tasks is the next setting.`, bool('server.oauth.enabled'))}
       ${f('server.mcp_writes', 'What Claude may do with tasks', 'For the connector and the skills in Claude Code. Stage: changes wait in the tray for your Apply. Apply: they are written at once, each call one batch you can undo in the Log.', `<select id="s-server.mcp_writes" data-key="server.mcp_writes"><option value="stage" ${e['server.mcp_writes'] === 'apply' ? '' : 'selected'}>Stage for my Apply</option><option value="apply" ${e['server.mcp_writes'] === 'apply' ? 'selected' : ''}>Apply directly</option></select>`)}
@@ -8163,6 +8546,13 @@
     }
   }
 
+  // Stage 5 (Task 5): the hand-off's controls wherever they are drawn take their clicks, typing and choices here; any press but
+  // the sheet's Send, and any key, dismiss an open sheet before anything else acts (capture).
+  document.addEventListener('click', handoffClick);
+  document.addEventListener('input', handoffInput);
+  document.addEventListener('change', handoffInput);
+  document.addEventListener('pointerdown', handoffDismiss, true);
+  document.addEventListener('keydown', handoffKey, true);
   document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; go(b.dataset.tab); });
   window.addEventListener('popstate', applyAddress);
   document.addEventListener('keydown', e => {

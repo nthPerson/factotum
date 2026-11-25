@@ -570,12 +570,16 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
         (("${f('speech.voice', 'Reading voice',", "${f('assistant.enabled', 'Talk on every tab (the assistant)', 'Talk, in the header of Today, Timeline, Projects, Search and Review (on a phone also in a task page\\'s top row), starts the voice there: ask what is overdue or what is most important, go through a list, and change a task by voice or by typing. It uses Review aloud\\'s voice and listening, and its sentences go to Claude only with the switch above on: about a cent a sentence at API prices once warm, seven cents for a session\\'s first, never more than $1.00 a session (Log → Usage). Every change is staged; only you apply. Off: no Talk, and Review aloud is as it was.', bool('assistant.enabled'))}" + " ${f('speech.voice', 'Reading voice',"),
          ("${aloudFieldHtml()}", "${aloudFieldHtml()} ${aloudAssistFieldHtml()}"),
          # stage 4, Task 5: Settings → Web lookups and your sources (sourcesSettingsHtml, pure, outside the controller) before Connections
-         ("<h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>")),
+         ("<h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>"),
+         # stage 5, Task 5: Settings → Hand-off (handoffSettingsHtml, pure, outside the controller) between the sources and Connections
+         ("${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} ${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} <h3>Connections</h3>")),
         "Task 9: 8fb301c's Settings markup, replaced by the one below",
         "Task 9 (the brief): the assistant's switch after the sentences' (its hint states the measured costs; the sentences' own hint "
         "stays 8fb301c's, which tests/test_aloud_page.py pins), and the link to Talk's field checklist (aloudAssistFieldHtml, a pure "
         "controller function no Review aloud script reaches) after Review aloud's; no script renders Settings. Stage 4, Task 5: "
-        "the web lookups' and his sources' section (sourcesSettingsHtml, which names no part of the controller) before Connections"),
+        "the web lookups' and his sources' section (sourcesSettingsHtml, which names no part of the controller) before Connections. "
+        "Stage 5, Task 5: Settings → Hand-off (handoffSettingsHtml: the handoff.enabled switch saved alone by the page's saver, the "
+        "machines read only with Check now), which names no part of the controller, after the sources' section"),
     ("saveSettings", "try { const kept = settings.accounts;"): (
         (("snap.has('claude.aloud.model')) aloudInfo()", "snap.has('claude.aloud.model') || snap.has('assistant.enabled')) aloudInfo()"),),
         "Task 9: 8fb301c's save, which reads GET /api/aloud again only for Review aloud's keys",

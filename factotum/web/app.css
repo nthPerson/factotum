@@ -1416,3 +1416,42 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .eleft .ewhat { max-width: 420px; }
 .eleft td.bad { color: var(--crit); }
 .uview .ulookups { margin-top: 6px; }
+/* The assistant, stage 5: a prompt for Claude Code (its card in the stack's Waiting block, Today and /c/<id>), the sheet that
+   sends it, an opened task's hand-offs, Review's line for a finished hand-off, Settings → Hand-off */
+.acard.aprompt .actitle.flagged, .acard.aprompt .flagged { background: var(--warn-soft); border-radius: 4px; }
+.acard.aprompt .hoflag { color: var(--warn); font-size: 12px; white-space: nowrap; }
+.acard.aprompt .hoflagline { color: var(--warn); }
+.acard.aprompt .hotask .lb { margin-right: 4px; }
+.acard.aprompt .holbl { color: var(--muted); font-size: 12px; margin-right: 4px; }
+.acard.aprompt .hofields { margin: 6px 0; overflow-wrap: anywhere; }
+.acard.aprompt .hosteps { margin: 2px 0 4px; padding-left: 20px; display: flex; flex-direction: column; gap: 2px; }
+.acard.aprompt .holook code, .acard.aprompt .horesume code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; word-break: break-all; }
+.acard.aprompt .hoprompt { display: block; width: 100%; box-sizing: border-box; font-family: var(--mono); font-size: 12px; line-height: 1.45; margin: 4px 0 6px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22em; overflow: auto; }
+.acard.aprompt textarea.hoprompt { resize: vertical; min-height: 12em; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); }
+.acard.aprompt pre.hoprompt { background: var(--surface-2); border-radius: 6px; padding: 8px; }
+.acard.aprompt .hopre summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 4px; }
+.acard.aprompt .hoset { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: end; margin: 6px 0; }
+.acard.aprompt .hoctl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.acard.aprompt .hoctl select { font: inherit; font-size: 13px; max-width: 100%; }
+.acard.aprompt .horesume { margin: 4px 0; }
+.acard.aprompt .horeport { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--line); }
+.acard.aprompt .horeport .hoq { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cardpage .acard.aprompt.full { margin-top: 8px; }
+.hosheet { position: fixed; inset: 0; z-index: 12; display: grid; place-items: center; background: rgba(10, 18, 22, .45); padding: 16px; }
+.hosheet[hidden] { display: none; }
+.hosheet-box { background: var(--surface); color: var(--fg); border-radius: 12px; padding: 16px 18px; width: min(520px, 100%); box-sizing: border-box; box-shadow: 0 12px 40px rgba(0,0,0,.3); }
+.hosheet-box .howords { font-size: 15px; line-height: 1.45; margin: 0 0 10px; overflow-wrap: anywhere; }
+.hosheet-box .acbtns { display: flex; gap: 8px; justify-content: flex-end; }
+.dhand .horow, .settings .horow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; overflow-wrap: anywhere; }
+.settings .horow { flex-direction: column; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+.settings .hofolders { margin: 2px 0 4px; padding-left: 18px; font-size: 13px; }
+.card .evl .evho { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .hosheet { place-items: end stretch; padding: 0; }
+  .hosheet-box { width: 100%; border-radius: 12px 12px 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .hosheet-box .acbtns .btn { flex: 1; min-height: 44px; }
+  .acard.aprompt .hoset { flex-direction: column; align-items: stretch; }
+  .acard.aprompt .hoctl select { min-height: 44px; }
+  .settings .horow .btn, .dhand .horow a { min-height: 44px; display: inline-flex; align-items: center; }
+}
