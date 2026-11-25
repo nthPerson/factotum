@@ -183,7 +183,9 @@ def test_review_answers_are_unchanged_with_the_new_reason(tmp_path):
     if shutil.which("git") is None:
         pytest.skip("no git")
     never = ["tests/frozen", "tests/golden", "tests/review_parity.py", "tests/review_said.py", "tests/test_review_walk_parity.py",
-             "tests/test_review_said.py", "tests/js", "tests/test_runner_kept.py", "tests/test_aloud_page.py", "factotum/aloud/turns.py", "factotum/web"]
+             "tests/test_review_said.py", "tests/js", "tests/test_runner_kept.py", "tests/test_aloud_page.py", "factotum/aloud/turns.py"]
+    # factotum/web is not in the list since stage 4's page was merged in (4e26240) and stage 5's Task 5 draws the hand-off there:
+    # the page's Review and Review aloud are held by tests/test_aloud_page_parity.py's differential and tests/test_review_page.py.
     r = subprocess.run(["git", "diff", BASE, "--stat", "--", *never], cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0:
         pytest.skip(f"{BASE} is not in this repository")
