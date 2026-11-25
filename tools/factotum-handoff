@@ -26,7 +26,7 @@ list, the model and the prompt's SHA-256, with a fresh 32-byte nonce): see `chal
 waits `approve.wait_s` (600 s by default), at most four wait at once, the fifth assertion that does not verify drops it,
 an approval is used once, and a number (`hid`) is given once, ever: a request with a number seen before is `seen`.
 
-Every token is matched whole against its own pattern, and stdin is one JSON object of at most 200,000 bytes, read whole
+Every token is matched whole against its own pattern, and stdin is one JSON object of at most 450,000 bytes, read whole
 and checked key by key; a malformed command, a bad file or stdin that is not the expected object is one line on stderr
 and exit 2, with nothing written and nothing started. Every refusal decided after that is an answer, exit 0, {ok: false,
 why} (approve's also says `touched`: false when it was decided before the first change to the checkout, true after it).
@@ -114,7 +114,7 @@ WHERES = ("worktree", "branch", "main")
 MAYS = ("plan", "edits", "act")                                  # in rising order
 MODES = {"plan": "plan", "edits": "acceptEdits", "act": "auto"}
 PROMPT_MAX = 65536
-REQUEST_MAX = 200_000            # the whole stdin object of check, request or approve
+REQUEST_MAX = 450_000            # the whole stdin object: a 65,536-byte prompt escaped as \u00XX is about 393,000
 PATH_MAX = 1024                  # a request's path, in bytes of UTF-8
 ALLOW_MAX = 64
 PENDING_MAX = 4                  # requests waiting for an approval at once
@@ -1011,8 +1011,12 @@ def check_of(obj: dict) -> dict:
     return {"path": path_of(obj["path"])}
 
 
-def _number(v, hi: float) -> float:
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= hi:
+def _number(v, lo: float, hi: float) -> float:
+    """A budget or a number of hours: a number of at most two decimals (so what is signed is what `%.2f` passes on), in
+    lo..hi."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        refuse("stdin")
+    if v != round(v, 2):
         refuse("stdin")
     return float(v)
 
@@ -1052,12 +1056,16 @@ def request_of(obj: dict, hid: str) -> dict:
         if (not isinstance(a, str) or not 0 < len(a) <= 200 or a.startswith("-")
                 or any(ord(c) < 32 or ord(c) == 127 for c in a)):
             refuse("stdin")
+        try:
+            a.encode("utf-8")                                  # a lone surrogate would only fail at the launch
+        except UnicodeEncodeError:
+            refuse("stdin")
     model = obj["model"]
     if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_RE, model)):
         refuse("stdin")
     return {"hid": hid, "path": path_of(obj["path"]), "default_branch": obj["default_branch"], "where": obj["where"],
-            "may": obj["may"], "budget": None if obj["budget"] is None else _number(obj["budget"], 9999.99),
-            "hours": _number(obj["hours"], 99), "uuid": obj["uuid"], "allow": list(allow), "model": model,
+            "may": obj["may"], "budget": None if obj["budget"] is None else _number(obj["budget"], 0.01, 9999.99),
+            "hours": _number(obj["hours"], 0.01, 99), "uuid": obj["uuid"], "allow": list(allow), "model": model,
             "prompt": prompt_of(obj["prompt"])}
 
 
@@ -1114,11 +1122,14 @@ def do_describe(cfg, env) -> dict:
 
 def do_check(cfg, env, q) -> dict:
     """What any path is: its real path, whether it is a checkout of his that a request could name, its origin's URL, the
-    default branch the checkout knows and whether it is clean. Starts nothing, writes nothing."""
+    default branch the checkout knows, whether it is clean and whether its .claude/worktrees/ is ignored (a worktree
+    run's own test). Never refuses for dirty or not ignored: `request` decides. Starts nothing, writes nothing."""
     root, why, url = checkout_at(cfg, env, q["path"])
-    out = {"ok": False, "why": why, "clean": None, "path": root, "remote_url": url, "default_branch": None, "warn": None}
+    out = {"ok": False, "why": why, "clean": None, "ignored": None, "path": root, "remote_url": url, "default_branch": None,
+           "warn": None}
     if why is None:
-        out.update(ok=True, clean=clean(cfg, env, root), default_branch=default_branch_of(cfg, env, root))
+        out.update(ok=True, clean=clean(cfg, env, root), ignored=ignored(cfg, env, root),
+                   default_branch=default_branch_of(cfg, env, root))
     return out
 
 
@@ -1190,7 +1201,28 @@ def pending_dir(cfg: dict, hid: str) -> str:
     return os.path.join(cfg["state_dir"], "pending", "h" + hid)
 
 
+def private_dir(p: str) -> bool:
+    """Whether a folder of the store is there: True for a private folder of this user's (0700, not a link), False when
+    nothing is there; anything else refuses ("config"), never tightened. Every folder of the store is opened after it."""
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        refuse("config")
+    if not stat.S_ISDIR(st.st_mode) or not _mine(st, private=True):
+        refuse("config")
+    return True
+
+
+def has_pending(cfg: dict, hid: str) -> bool:
+    """Whether a request is pending (lapsed or not) for this hid: pending/ and pending/h<hid> both checked."""
+    return private_dir(os.path.join(cfg["state_dir"], "pending")) and private_dir(pending_dir(cfg, hid))
+
+
 def pending_of(cfg: dict, hid: str):
+    if not has_pending(cfg, hid):
+        return None
     rec = read_json(os.path.join(pending_dir(cfg, hid), "request.json"))
     return rec if rec is not None and rec.get("hid") == hid else None
 
@@ -1222,6 +1254,13 @@ def sweep_pending(cfg: dict) -> int:
     left = 0
     for n in os.listdir(base)[:1000]:
         p = os.path.join(base, n)
+        if os.path.islink(p) or not os.path.isdir(p):          # nothing the store wrote: removed, never followed
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+            continue
+        private_dir(p)
         rec = read_json(os.path.join(p, "request.json"))
         if rec is None or lapsed(rec):
             drop_pending(p)
@@ -1248,6 +1287,8 @@ def _seen_path(cfg: dict, root: str) -> str:
 
 
 def remembered(cfg: dict, root: str):
+    if not private_dir(os.path.join(cfg["state_dir"], "seen")):
+        return None
     rec = read_json(_seen_path(cfg, root))
     return rec.get("remote_url") if rec and rec.get("path") == root and isinstance(rec.get("remote_url"), str) else None
 
@@ -1401,14 +1442,24 @@ def _approve(cfg, env, hid: str, assertion: dict, st: dict) -> dict:
             else:
                 write_json(os.path.join(p, "request.json"), rec)
             refuse("not_approved")
+        # what was signed is what the store holds: the challenge worked out again from the stored nonce and values, so a
+        # store changed on disk since the request can never launch what nobody signed
+        s = rec.get("summary") if isinstance(rec.get("summary"), dict) else {}
+        uuid = rec.get("uuid")
+        nonce = unb64u(rec.get("nonce"), 64)
+        try:
+            again = challenge_of(nonce, dict(s, hid=hid, uuid=uuid)) if nonce and len(nonce) == 32 else None
+        except (KeyError, TypeError, ValueError):
+            again = None
+        if again is None or not hmac.compare_digest(again, challenge):
+            drop_pending(p)
+            refuse("unknown")
         try:
             with open(os.path.join(p, "prompt"), "rb") as fh:
                 prompt = fh.read(PROMPT_MAX + 1)
         except OSError:
             prompt = None
         drop_pending(p)                                    # single use, whatever the second look finds
-        s = rec.get("summary") if isinstance(rec.get("summary"), dict) else {}
-        uuid = rec.get("uuid")
         if (prompt is None or len(prompt) > PROMPT_MAX or hashlib.sha256(prompt).hexdigest() != s.get("prompt_sha256")
                 or not isinstance(uuid, str) or not re.fullmatch(PATTERNS["uuid"], uuid)):
             refuse("changed")
@@ -1774,9 +1825,9 @@ def do_stop(cfg, env, a) -> dict:
     signalled; on the suite's route, SIGKILL to the run's group only while `session_identity` holds. A session whose
     identity cannot be established gets nothing: {"stopping": false, "why": "identity"}. A request still pending (lapsed
     or not) is dropped: {"stopped": true}; its number stays used."""
-    if os.path.lexists(pending_dir(cfg, a["hid"])):
+    if has_pending(cfg, a["hid"]):
         with Locked(cfg):
-            if os.path.lexists(pending_dir(cfg, a["hid"])):
+            if has_pending(cfg, a["hid"]):
                 drop_pending(pending_dir(cfg, a["hid"]))
                 return {"stopped": True}
     d = run_dir(cfg, a["hid"])

@@ -345,14 +345,14 @@ def test_the_wrapper_refuses_everything_outside_its_six_verbs_and_its_file(w):
 def test_a_malformed_request_assertion_or_check_is_exit_2_and_writes_nothing(w):
     q = w.req(7)
     good = json.dumps(q)
-    raw = [b"", b"{", b"[]", b"null", b"\"x\"", b"\xff\xfe", b" " * 200_001,
+    raw = [b"", b"{", b"[]", b"null", b"\"x\"", b"\xff\xfe", b" " * 450_001,
            good.replace('"hid": 7', '"hid": 7, "hid": 7').encode(),
            good.replace('"budget": 0.5', '"budget": NaN').encode(),
            good.replace('"hours": 10', '"hours": Infinity').encode()]
     for data in raw:
         r = w.run("request", "7", stdin=data)
         assert refused(r) in ("stdin", "too_long"), data[:40]
-    assert refused(w.run("request", "7", stdin=b" " * 200_001)) == "too_long"
+    assert refused(w.run("request", "7", stdin=b" " * 450_001)) == "too_long"
     bad = [{k: v for k, v in q.items() if k != "prompt"}, dict(q, extra=1), dict(q, hid=8), dict(q, hid=True),
            dict(q, hid="07"), dict(q, hid=7.0), dict(q, path="home/src/app"), dict(q, path=str(w.repo) + "\nx"),
            dict(q, path="/" + "a" * 1024), dict(q, path=None), dict(q, path="/x\x7f"),
@@ -362,7 +362,11 @@ def test_a_malformed_request_assertion_or_check_is_exit_2_and_writes_nothing(w):
            dict(q, uuid="x"), dict(q, allow="Read"), dict(q, allow=["-x"]), dict(q, allow=["Read"] * 65),
            dict(q, allow=["a" * 201]), dict(q, allow=[""]), dict(q, allow=["Bash(x)\n"]), dict(q, allow=[1]),
            dict(q, model="--bare"), dict(q, model=5), dict(q, default_branch="-x"), dict(q, default_branch="a..b"),
-           dict(q, default_branch=None), dict(q, prompt=5), dict(q, prompt=None)]
+           dict(q, default_branch=None), dict(q, prompt=5), dict(q, prompt=None),
+           dict(q, budget=0.004), dict(q, budget=1.005), dict(q, budget=0.001), dict(q, budget=0.009),
+           dict(q, hours=0.001), dict(q, hours=1.005), dict(q, hours=-1),
+           dict(q, allow=["Bash(x \ud800)"]), dict(q, allow=["Read", "\udfff"])]
+    assert 200_000 < W.REQUEST_MAX == 450_000
     for b in bad:
         r = w.run("request", "7", stdin=json.dumps(b).encode())
         assert refused(r) == "stdin", b
@@ -378,6 +382,95 @@ def test_a_malformed_request_assertion_or_check_is_exit_2_and_writes_nothing(w):
     for b in ({}, {"path": "relative"}, {"path": str(w.repo), "more": 1}, {"path": 5}, []):
         assert refused(w.run("check", stdin=json.dumps(b).encode())) == "stdin", b
     assert not w.state.exists() and w.runs() == []
+
+
+def test_the_signed_budget_and_hours_are_what_runs(w):
+    """A budget or hours of more than two decimals would be signed as one number and passed on as another ("%.2f"):
+    refused before anything is written. Two decimals or fewer are taken and run as signed."""
+    for over in ({"budget": 0.004}, {"budget": 1.005}, {"budget": 0}, {"hours": 0.001}, {"hours": 0}):
+        r, _ = w.request(7, **over)
+        assert refused(r) == "stdin", over
+    assert not w.state.exists()
+    for hid, (budget, hours, cap) in enumerate(((2.5, 2.5, "2.50"), (5, 1, "5.00"), (0.01, 0.01, "0.01")), start=7):
+        r, q = w.request(hid, budget=budget, hours=hours, script={"sleep": 0.1})
+        s = answer(r)["summary"]
+        assert (s["budget"], s["hours"]) == (float(budget), float(hours))
+        assert answer(w.approve(hid, challenge(r)))["started"] is True
+        argv = w.run_of(q["uuid"])["argv"]
+        assert argv[argv.index("--max-budget-usd") + 1] == cap
+        assert json.loads((w.state / str(hid) / "job.json").read_text())["hours"] == float(hours)
+        w.ended(hid)
+
+
+def test_a_prompt_of_the_largest_escaped_form_fits(w):
+    """65,536 bytes of U+0001 escape to six bytes each in JSON (about 393,000 bytes in all): the request is taken, and
+    one byte more of prompt is still too long."""
+    r, q = w.request(7, prompt="\x01" * W.PROMPT_MAX)
+    assert len(json.dumps(q).encode()) > 393_000
+    assert answer(r)["summary"]["prompt_sha256"] == __import__("hashlib").sha256(b"\x01" * W.PROMPT_MAX).hexdigest()
+    assert (w.state / "pending" / "h7" / "prompt").read_bytes() == b"\x01" * W.PROMPT_MAX
+    r, _ = w.request(8, prompt="\x01" * (W.PROMPT_MAX + 1))
+    assert refused(r) == "too_long"
+
+
+def test_a_store_edited_on_disk_after_the_request_is_never_launched(w):
+    """The challenge is worked out again at the approval from the stored nonce and values: a pending request whose stored
+    summary was changed (plan made act) is dropped as unknown, with a valid signature over the original."""
+    r, q = w.request(7, may="plan", allow=["Bash(rm *)"])
+    ch = challenge(r)
+    f = w.state / "pending" / "h7" / "request.json"
+    rec = json.loads(f.read_text())
+    rec["summary"]["may"] = "act"
+    f.write_text(json.dumps(rec))
+    assert why(w.approve(7, ch), touched=False) == "unknown"
+    assert not (w.state / "pending" / "h7").exists() and not (w.state / "7").exists() and w.runs() == []
+    r, q = w.request(8)
+    ch = challenge(r)
+    f = w.state / "pending" / "h8" / "request.json"
+    rec = json.loads(f.read_text())
+    rec["uuid"] = uid()                                          # the session uuid is signed too
+    f.write_text(json.dumps(rec))
+    assert why(w.approve(8, ch), touched=False) == "unknown"
+    r, q = w.request(9)
+    ch = challenge(r)
+    f = w.state / "pending" / "h9" / "request.json"
+    rec = json.loads(f.read_text())
+    rec["nonce"] = b64u(os.urandom(32))
+    f.write_text(json.dumps(rec))
+    assert why(w.approve(9, ch), touched=False) == "unknown"
+    assert w.runs() == [] and not (w.repo / ".claude").exists()
+
+
+def test_every_folder_of_the_store_is_checked_where_it_is_opened(w):
+    r, _ = w.request(7)
+    ch = challenge(r)
+    pend = w.state / "pending"
+    pend.chmod(0o755)
+    assert refused(w.approve(7, ch)) == "config"
+    assert refused(w.run("status", "7")) == "config"
+    assert refused(w.run("stop", "7")) == "config"
+    assert refused(w.request(8)[0]) == "config"
+    assert stat.S_IMODE(pend.stat().st_mode) == 0o755                     # refused, never tightened
+    pend.chmod(0o700)
+    (pend / "h7").chmod(0o755)
+    assert refused(w.approve(7, ch)) == "config"
+    assert refused(w.run("status", "7")) == "config"
+    (pend / "h7").chmod(0o700)
+    moved = w.tmp / "moved-h7"
+    (pend / "h7").rename(moved)
+    (pend / "h7").symlink_to(moved)                                       # a link where the request's folder was
+    assert refused(w.approve(7, ch)) == "config"
+    assert refused(w.run("stop", "7")) == "config"
+    assert (moved / "request.json").exists()                              # never followed, never emptied
+    (pend / "h7").unlink()
+    moved.rename(pend / "h7")
+    seen = w.state / "seen"
+    seen.mkdir(mode=0o700)
+    seen.chmod(0o755)
+    assert refused(w.request(9)[0]) == "config"
+    seen.chmod(0o700)
+    assert answer(w.approve(7, ch))["started"] is True
+    w.ended(7)
 
 
 def test_a_file_with_folders_is_refused(w):
@@ -1118,7 +1211,7 @@ def test_stop_drops_a_pending_request(w):
 
 def test_check_reads_any_checkout_and_writes_nothing(w):
     real = os.path.realpath(w.repo)
-    assert w.check() == {"ok": True, "why": None, "clean": True, "path": real, "remote_url": str(w.origin),
+    assert w.check() == {"ok": True, "why": None, "clean": True, "ignored": True, "path": real, "remote_url": str(w.origin),
                          "default_branch": "main", "warn": None}
     link = w.tmp / "link"
     link.symlink_to(w.repo)
@@ -1133,16 +1226,21 @@ def test_check_reads_any_checkout_and_writes_nothing(w):
     out = w.check(w.solo)
     assert out["ok"] is True and out["clean"] is False and out["remote_url"] == str(w.tmp / "solo-origin.git")
     nowhere = w.home / "nowhere"
-    assert w.check(nowhere) == {"ok": False, "why": "missing", "clean": None, "path": None, "remote_url": None,
-                                "default_branch": None, "warn": None}
-    assert w.check(w.home / "src") == {"ok": False, "why": "not_a_checkout", "clean": None, "path": str(w.home / "src"),
-                                       "remote_url": None, "default_branch": None, "warn": None}
+    assert w.check(nowhere) == {"ok": False, "why": "missing", "clean": None, "ignored": None, "path": None,
+                                "remote_url": None, "default_branch": None, "warn": None}
+    assert w.check(w.home / "src") == {"ok": False, "why": "not_a_checkout", "clean": None, "ignored": None,
+                                       "path": str(w.home / "src"), "remote_url": None, "default_branch": None, "warn": None}
     assert w.check(w.repo / "README")["why"] == "missing"
     sh("git", "config", "filter.x.smudge", "touch /tmp/never", cwd=w.solo)
     assert w.check(w.solo)["why"] == "git_config"
     sh("git", "config", "--unset", "filter.x.smudge", cwd=w.solo)
     sh("git", "remote", "remove", "origin", cwd=w.solo)
-    assert w.check(w.solo)["why"] == "remote"
+    assert w.check(w.solo)["why"] == "remote" and w.check(w.solo)["ignored"] is None
+    # not ignored is said, never refused: request decides that for a worktree run
+    (w.repo / ".gitignore").write_text("")
+    sh("git", "commit", "-q", "-am", "unignore", cwd=w.repo)
+    out = w.check()
+    assert out["ok"] is True and out["ignored"] is False and out["clean"] is True
     assert not w.state.exists()
 
 
