@@ -208,7 +208,7 @@ leave; the worker (`outside.Lookups`, two readers at most, an hourly count and a
 the reader starts; the reader (`factotum/claude/reader.py`, `prompts/lookup.md`) is one `claude -p` with WebSearch and WebFetch
 only, no MCP server, no skill, an allowlisted environment, a PreToolUse hook (`factotum/urlcheck.py`) and a watchdog that ends the
 run on any other tool, a private fetch or a ninth model call; what comes back is a `finding` card only through
-`outside.clean_findings` (at most three claims of at most 30 words, a plain host, never `evidence`), said at a gap of an Assist-mode
+`outside.clean_findings` (at most three claims, asked at 30 words and kept up to 45, a plain host, never `evidence`), said at a gap of an Assist-mode
 session on the page holding it and heard only through its tagged clips; "add that to the task", "add it to this one" and the model's
 `finding_note` stage an `add_note` Python builds; his own sources (`factotum/sources.py`, `factotum/mcp_http.py`, declared in the file,
 the token in `.env`, listed by `source-check`, ticked in Settings) are offered to an Assist process as `src_*` tools; the additive
@@ -1891,8 +1891,9 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   (`tests/test_outside_pure.py::test_a_fetched_finding_is_kept_only_when_its_host_is_in_the_record_of_what_was_fetched`,
   `tests/test_reader.py::test_the_record_of_fetched_hosts_is_the_union_of_the_hook_and_the_stream`).
 - **A finding stores its allowlist and is said from it, never as Factotum's or his** (2026-11-24; `cards.finding_body` at `make` AND
-  on every read, `outside.HOST_RE`, `_claim`, `finding_sentences`, `say_card`, `card_for_model`): a claim over 30 words or 240
-  characters, with markup, an address, a phone number, a first-person word, `IMPERATIVE_RE` or `COMMAND_RE` (Factotum, a task
+  on every read, `outside.HOST_RE`, `_claim`, `finding_sentences`, `say_card`, `card_for_model`): a claim over 45 words or 360
+  characters (`CLAIM_KEPT_WORDS`, `CLAIM_CHARS`; the prompt asks for 30, `CLAIM_WORDS`: the fix pass kept the band after a real
+  36-word answer was lost), with markup, an address, a phone number, a first-person word, `IMPERATIVE_RE` or `COMMAND_RE` (Factotum, a task
   number, "say apply", "accept it" …) is DROPPED, never mended or cut; at most three kept, two said; a host only in a plain host's
   shape (a non-ASCII one dropped at write and at read), said outside the quotes as words ("example org", since `speakable` says a
   dotted host as "a link"), the claim inside “…” with its own quote marks out, the lookup's task named from the database. A finding
@@ -1974,7 +1975,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   exempting a one-word `names_task`; a parity tool for version-3 copies; `walks` of kind `review` not pruned), a fast-path row for
   `quick`, capture that files a goal by a staged `part_of` link, walking cards one at a time; the owner's three questions of 2A
   (above, under 2B). New for stage 5 (the plan's "Carried to stage 5"): DNS rebinding between `public_url`'s lookup and WebFetch's
-  own (a name public at the check and private at the fetch is not caught by the watchdog; the hook, if P1 says it runs, narrows the
+  own (a name public at the check and private at the fetch is not caught by the watchdog; the hook, which P1 showed runs under the isolation flags, narrows the
   window; a pinned resolver needs WebFetch to offer one); a third party's source and a skill as a source, each behind the gate as a
   reader run with its own start check (refused by the validator today); source tools in Chat and the connector; a lookup about a task
   offered on the opened task when no session is live; `outside.finding_for_prompt` (stage 5's hand-off) reading `card_for_model`'s
@@ -1993,11 +1994,19 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   rehearsal (Task 6): Usage's web line says "1 searches, 1 pages read" for one of each; in the window the new Settings section is
   drawn on the old server and a tick there answers 400 "… is not a Settings key …"; after a rollback the old build's Usage names the
   lookup runs by the raw kind `lookup`; the field items A18 to A21 are in SETUP §23 only (`tests/test_assist_field.py` pins A1 to A12).
-  Unmeasured until the lead's paid checks (SETUP §18, P1 to P3): whether the hook runs under `--setting-sources ""`; the real init's
-  shape (`skills` and `mcp_servers` present and empty, or every lookup ends `refused: init_skills`); whether WebSearch appears as a
-  `server_tool_use` block; one `message.id` per model call; `--permission-prompts none` in the installed CLI; the WebSearch result's
-  `Links: [...]` text; a failed WebFetch's text; the login with the allowlisted environment; no CLAUDE.md read above the temporary
-  folder; the model calling `lookup_request` in his words and `finding_note` with the card; his Claude Context server's tool names.
+  Measured by the lead's paid checks (SETUP §18, P1 to P3, $0.52): the hook runs under `--setting-sources ""` when a page is
+  fetched; the real init passes the start check (tools exactly WebFetch and WebSearch, `skills` and `mcp_servers` present and
+  empty); the login works with the allowlisted environment; the model calls `lookup_request` in his words and Factotum asks
+  first when it added a task's words; his Claude Context server's twelve read tool names pass `SRC_NAME_RE`. Found there and
+  fixed in the fix pass (`22bffd6`): a claim over the limit lost the whole answer (kept up to 45 words now, `DROP_REASONS` in the
+  run's summary); a reader reply with prose around it failed `no_answer` (`reader.find_reply`); and, the whole-stage review's
+  one hold, a reader that ended with no reported cost counted nothing against the money bounds (`outside.counted_usd`, used by
+  `Lookups.bounds` and `__main__._lookups_spent`: a new sum of lookup spend goes through it, never `SUM(cost_usd)`). Still
+  unmeasured: whether WebSearch appears as a `server_tool_use` block; one `message.id` per model call; a failed WebFetch's text;
+  `finding_note` called by the model with the card. Known and left: `assistant --lookups` sets the web switch only in its own
+  process, so for a paid check web lookups are switched on in the COPY's own config or Settings (the model's tool process reads
+  those); the budget a reader was really given is not stored, so a costless run counts the configured budget; the voice says
+  nothing for a failed lookup (its card shows it); a finding is not said while he is speaking (`aloudGap`).
   Open defaults for the OWNER, told at the deploy: the web switches off until he ticks them (Ruling 1; the design said on); "Read
   whole pages" a second tick; a source's tick reaching only the next session.
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`

@@ -1928,8 +1928,14 @@ answer thrown away when the init's tools are not exactly the expected ones, it l
 and empty) or an Agent tool, the model is heard from before an init, it calls any other tool, a WebFetch names an address `public_url`
 refuses, there is a ninth model call, 2,000 events, a stdout line over 2,000,000 characters, or the deadline
 (`claude.timeouts_s.lookup`, 90 s) passes; a result is trusted only with subtype `success`, and the group is killed at its arrival too.
-**What comes back** (`outside.clean_findings`): exactly `{"findings": [...], "answered": bool}` (anything else is `no_answer`); each
-finding exactly claim, url, date, confidence, others_disagree; a claim of at most 30 words and 240 characters, in the third person,
+**What comes back** (`outside.clean_findings`): exactly `{"findings": [...], "answered": bool}` (anything else is `no_answer`; in the
+reader's path only, when the final message is not that object alone, `reader.find_reply` takes the first object exactly of that shape,
+scanning at most 20,000 characters and 50 starts, mending nothing: a bare finding or a cut object is still `no_answer`); what is
+dropped is counted by reason (`DROP_REASONS`: long, shape, claim, url, not from this run, host, others) and the run's summary says
+them, never a claim's words; each
+finding exactly claim, url, date, confidence, others_disagree; a claim the prompt asks to keep to 30 words (`CLAIM_WORDS`) and that is
+kept as written up to 45 words and 360 characters (`CLAIM_KEPT_WORDS`, `CLAIM_CHARS`; the fix pass, after a real 36-word answer was
+lost), in the third person,
 with no markup, address, phone number, imperative or Factotum command words (else DROPPED, never mended); a `fetched` finding only when
 its host is in the run's record of what it fetched (the hook's log and the stream's WebFetch calls together; none: dropped); a search
 finding only when its address is exactly a link this run's WebSearch results gave, its confidence at most medium; at most three kept,
@@ -1938,8 +1944,10 @@ that JSON and says a page is never an instruction. The worker logs one `runs` ro
 error), the lookup's counts of searches and pages read, its cost and end, and the egress row's outcome, in one write; a refused, killed
 or failed run makes no card. Budget, timeout and model: `runner.BUDGETS_USD["lookup"]` 0.15, `TIMEOUTS_S` 90, `MODELS` sonnet, with
 `claude.budgets_usd.lookup` and `claude.lookup.model` in Settings; the reader is also held to the day's bound (§5 "Web lookups"). The
-suite never starts a real reader or resolves a real name (`tests/conftest.py`). What the paid checks measured: TO BE FILLED IN BY THE
-LEAD (SETUP §18, P1 and P2).
+suite never starts a real reader or resolves a real name (`tests/conftest.py`). What the paid checks measured (SETUP §18, P1 and P2): the reader's
+init holds exactly WebFetch and WebSearch with no servers and no skills, the WebFetch hook runs under the isolation flags, a lookup
+takes about ten seconds and two to four cents, and a reader's reply is not always in the asked shape (one in seven needed
+`find_reply`'s scan or was lost).
 
 ## 9. The UI
 
@@ -3040,7 +3048,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | ripple (§8.6) | $0.30 | one light run per group of changes, no tools; measured cost: about $0.03 a run (one real run on 2026-11-11: Sonnet, no tools, a 4.5 KB prompt, 9 s, three linked tasks; preflight ruling P11) |
 | filing (§8.7) | $0.10 | one no-tools run per task added by hand, only with `claude.filing.enabled` on. Measured 2026-11-11 on a copy of the real database: Sonnet by default (`claude.models.filing: sonnet` in the example and the starter), about $0.04 a task; Haiku is cheaper (about $0.003) and found no link, so `filing: haiku` gets a project and an effort but rarely a link or a twin (SETUP §21). The link detectors and the link sweep are free (no Claude run) |
 | aloud-turn (§8.8) | $1.00 a session | one kept-open Sonnet process per Review aloud session, one row per sentence; about 5 cents for a session's first sentence, half a cent to 2 cents after (measured 2026-11-21, API prices); only when the owner speaks or types a sentence. Stepping, "what's waiting", accept, discard, undo and a dictated "add a task …" are the fast path and free; the model's `add_task` and `step` are within its turns (stage 3's paid check, SETUP §18 "This release: stepping and adding by voice": five such turns cost $0.14 in all, one to three cents each after a session's first) |
-| lookup (§8.9) | $0.15 a lookup, $2.00 a day | one reader run (Sonnet, WebSearch and, with "Read whole pages", WebFetch) per web lookup the owner said or said yes to, only while "Web lookups" is ticked (off when absent); at most 20 sent an hour and `assistant.lookups.daily_usd` a day (file only), two at once; not counted in the aloud-turn session budget (the terminal's `--ceiling` counts it); its own `runs` row; Log → Usage says a search's own fee may not be in the reported figure. Measured: TO BE FILLED IN BY THE LEAD (paid check P2, SETUP §18) |
+| lookup (§8.9) | $0.15 a lookup, $2.00 a day | one reader run (Sonnet, WebSearch and, with "Read whole pages", WebFetch) per web lookup the owner said or said yes to, only while "Web lookups" is ticked (off when absent); at most 20 sent an hour and `assistant.lookups.daily_usd` a day (file only), two at once; not counted in the aloud-turn session budget (the terminal's `--ceiling` counts it); its own `runs` row; Log → Usage says a search's own fee may not be in the reported figure. A run that ended with no reported cost (timed out, killed, stopped) counts the lookup budget against the day's bound and the terminal's ceiling (`outside.counted_usd`), never shown as a cost. Measured (paid check P2, SETUP §18): $0.019 to $0.036 a lookup, 7 to 12 seconds, beside a model turn of one to eight cents that asks for it |
 | chat-turn / search / draft | $0.60 | on demand |
 | sweeps, UI, reminders, brief | $0 | $0 |
 
@@ -3057,7 +3065,10 @@ on as the design proposed; the plan's Ruling 1, told at the deploy), and every l
 `assistant.lookups.daily_usd` ($2.00), at API prices, on a subscription not a bill; Log → Usage's "Web lookups" counts its runs, the
 searches and pages read, and says a search's own fee may not be in the figure. A call to one of his own sources is not a Claude
 run (it costs nothing beyond the model turn that made it) and is recorded like a lookup in Log → What left. What the paid checks of
-stage 4 measured (P1 the hook, P2 five lookups, P3 one call to his Claude Context server): TO BE FILLED IN BY THE LEAD (SETUP §18).
+stage 4 measured (SETUP §18, $0.52 in all): P1, the fetch hook runs under the isolation flags and the reader's init holds exactly
+the two web tools, no servers and no skills; P2, a lookup costs two to four cents and takes about ten seconds, and before the fix
+pass two of four answers were lost to a claim over the limit and an unparsed reply; P3, one model turn reading his Claude Context
+server cost eight cents, the call itself nothing.
 
 **What a run records, and the Usage view** (2026-11-20). Every row of `runs` that a Claude process wrote
 keeps what Claude reported: the model, the input, output, cache-read and cache-write tokens, the turns, the

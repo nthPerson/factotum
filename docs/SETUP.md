@@ -1506,20 +1506,58 @@ suite's fixture with one placeholder source wherever a lookup or a source was ex
   `tests/test_aloud_page_parity.py`, `tests/test_runner_kept.py`; the recordings, the frozen pass and the frozen page unedited since
   stage 3, the parity file's declared tables grown by this stage's page as SPEC §9 says): 270 passed.
 
-**The paid checks: TO BE FILLED IN BY THE LEAD** (plan Task 6 Step 5; all costs at API prices, on a subscription not a bill).
-- *P1, the hook under the isolation flags* (ceiling $0.05; `python -m factotum lookup-check`): TO BE FILLED IN BY THE LEAD (the
-  init's tools exactly WebFetch and WebSearch, no servers, no skills, no Agent tool; "hook ran: yes|no"; if no, the watchdog alone
-  stands and SPEC §8.9 and CLAUDE.md say so).
-- *P2, five real lookups on a copy* (ceiling $0.50, `python -m factotum assistant --db <copy> --sentences --lookups --ceiling 0.50
-  --json`): TO BE FILLED IN BY THE LEAD (per lookup: own words or asked, state, searches, fetches, seconds, cost from `runs`, the
-  findings kept and dropped and why, the sentences said, the egress row; that the fifth asked first; that no `evidence` row was
-  written; "add that to the task" and the tray row's text; the total).
-- *P3, one real Claude Context call* (free, not a Claude run; then one model turn, ceiling $0.10): TO BE FILLED IN BY THE LEAD
-  (`source-check context --db <copy>`: every read tool found, the writing tools not declared and refused by the server for this token,
-  one call answered; the model turn's `src_context_*` call, its egress row `own_source`, its `assistant_read` row, the reply marked as
-  data, the wait).
+**The paid checks** (the lead's, plan Task 6 Step 5; 2026-11-24, the code at `576dee4` as a `git archive`, a backup-API copy given
+this stage's tables by `init-db` on the COPY, a scratch copy of the fixture config, and a made-up task so that none of your task
+names reached a search engine; $0.52 in all at API prices, on a subscription not a bill, each check under its ceiling).
+- *P1, the hook under the isolation flags* ($0.0488, two reader runs through `python -m factotum lookup-check`): the init's tools
+  are exactly WebFetch and WebSearch, no servers, no skills. A run that only searched printed "hook ran: no" (nothing was fetched,
+  so there was nothing for it to judge); a run that fetched a page printed "hook ran: yes": THE HOOK RUNS under `--setting-sources
+  ""`, so a private or odd address is refused before the fetch and not only by the watchdog. A question that holds a web address is
+  refused before anything runs (`not_sendable`).
+- *P2, five real lookups on a copy* ($0.3922: $0.3251 in the copy's `runs` and $0.0671 for two diagnostic reader runs; `python -m
+  factotum assistant --db <copy> --sentences --lookups --json`). FIRST, a fault of the check tool: `--lookups` sets the web switch
+  only in the command's own process, while the model's tool process reads the config and Settings, saw web lookups off and did not
+  offer `lookup_request`, so the model said "I can't search the web from here" four times ($0.0715 spent learning it): for this
+  check switch "Web lookups" on in the COPY's own config (`assistant.web: { enabled: true, fetch: true }`) or Settings. With that,
+  each "look up …" in your own words went through the model's `lookup_request` and was said back at once ("Looking up “…”."):
+  `own_words` 1, confirmed by `own_words`, an egress row written BEFORE the run and settled after. (1) An opening time: 2 pages
+  read, one finding kept (fetched, high), said "Your lookup is back. One site, <the host in words>, says “…”. Say add that to the
+  task, accept, or discard.", 7 s, $0.0191. (2) A filing deadline: one search, and the ANSWER WAS LOST: the reader's correct claim
+  had 36 words and a claim over 30 words was dropped whole ("The lookup found nothing it could say."), 9 s, $0.0339. (3) A height
+  and a year: the reader's final message could not be parsed ("final message has no JSON object"), the lookup failed `no_answer`
+  ("The lookup didn't come back with anything I can say."), 12 s, $0.0357; the same question run again parsed and kept one finding,
+  so one reader reply in seven was unusable as written. (4) Refused `over_cap` by the check's own ceiling: nothing started, no
+  egress row, and the terminal printed nothing for it. (5) With a task in focus the model added the task's words, so Factotum ASKED
+  FIRST ("Look this up on the web? “…”. Yes or no."); a typed "yes" sent it; the reader said the question was not answered (the
+  dates were not published) and its one finding was dropped: "Your lookup about <the task> is back. The lookup found nothing it
+  could say.", $0.0292. Free, afterwards: "what's waiting" read the first finding back, "add it to this one" said "Note staged on
+  <the task>. Looked up today, from <the host in words>.", "undo" said "Taken back for <the task>: a note added." No `evidence` row
+  was written by any lookup.
+- *P3, one real call to your Claude Context server* (free; then one model turn, $0.0791). Before it, the server got its read-only
+  program token (below, §25). `source-check context --db <copy>`: 12 tools listed, every declared read tool `found`, one call
+  answered, recorded in What left as `own_source`; with the token the server lists only its read tools and refuses a writing one
+  ("Forbidden: this program may not call this tool"). The model turn ("which projects did I work on in Claude most recently")
+  called `src_context_list_projects`: an egress row `source_call` / `own_source` / ok, an `assistant_read` row (kind `source`),
+  two sentences said.
 
-**After the fix pass: TO BE FILLED IN BY THE LEAD** (the whole-stage review's findings and the fix commit, as for stage 3).
+**After the fix pass:** the whole-stage review (one reviewer, 2026-11-24, on `576dee4` against `d6c5e05`) held the deploy on ONE
+item and passed everything else (Review aloud's bar and its say answers byte-equal to the deployed build in thirteen states at both
+sizes; "look up the weather" typed in Review mode answered as before; a Review session asks none of the new routes; with every
+switch absent nothing leaves the machine and no reader starts; the start, the back-out, the window and an old page on the new
+server; twelve mutants, six caught, six missing page tests carried). The hold: a reader that timed out or was killed wrote its
+`runs` row with no cost, so it counted nothing against the day's bound (`assistant.lookups.daily_usd`) or the terminal's
+`--ceiling`. The fix pass is one commit, `22bffd6`: such a run now counts the lookup budget it could have spent
+(`outside.counted_usd`; the figure is for the bounds only and is never shown as a cost), and a lookup budget of zero is over the cap
+instead of falling back to $0.15; a claim of up to 45 words and 360 characters is KEPT as written while the reader is still asked
+for 30 (the lost answer of P2), and the lookup's line in Log says why findings were dropped ("0 kept, 1 dropped (long)"; reasons
+only, never a claim's words); a reader's reply with prose or another object around it is still read (the first object exactly of
+the reply's shape, bounded; nothing is mended); no finding starts being said while you are speaking; a question is said with `&quot;`
+read as its character; the terminal command prints a lookup the worker ended before it looked. The whole suite on `22bffd6`: 5443
+passed, 2 skipped (`-n 8`). Not run again after the fix: a paid lookup (the two faults are held by tests built from the real
+replies). Tell yourself at the deploy, beside the list above: web lookups stay OFF until you tick "Web lookups" (and "Read whole
+pages") in Settings; of four real lookups one answered well and three said "nothing it could say" before the fix pass, so expect
+some lookups to come back empty and look at Log for why; a failed lookup is shown on its card and is not spoken; and your Claude
+Context server is reached over your tailnet, not its public address (§25).
 
 **The deploy, step by step** (stage 3's procedure; `REV` is the reviewed commit of this stage, its full SHA, never the branch name;
 `DB=/home/robert/factotum/data/factotum.db`).
@@ -2429,6 +2467,14 @@ assistant:
   not offered yet."); a source not your own ("Sources not your own are not offered yet."); an address that is not https, or http
   other than to this machine ("A source's address must be https, or http on this machine."). `auth: none` is accepted (no token):
   use it only for a source on this machine or behind your own network.
+- **Reaching your own server.** Factotum calls the address from this machine, so it must answer HERE. A server published only
+  through an edge that admits one caller (a Cloudflare rule that lets in Claude's servers alone answers 403 to everything else,
+  this machine included) is not reachable by its public address. Give it a private one instead: on the server's machine,
+  `sudo tailscale serve --bg --https=<port> --set-path /mcp http://127.0.0.1:<the server's port>/mcp` serves only that path,
+  with a real certificate, inside your tailnet (`url: "https://<machine>.<your-tailnet>.ts.net:<port>/mcp"`; undo with
+  `tailscale serve --https=<port> off`); or keep an SSH tunnel on this machine and use `http://127.0.0.1:<port>/mcp`. For Claude
+  Context, the read-only token is a program token: `claude-context program-token factotum` on the server prints it once with the
+  `[programs.factotum]` section for the server's `config.toml` (its hash only); remove the section and restart to revoke it.
 - **Restart** the service after editing the file or `.env` (the token is read from the service's environment).
 - **Check it:** `.venv/bin/python -m factotum source-check context`, after the deploy (it runs `init_db`, so never from a new checkout
   against the live database while the old service runs; before the deploy use `--db <a backup-API copy>`). It lists the tools the
