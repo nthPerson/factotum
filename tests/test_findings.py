@@ -271,16 +271,19 @@ def _ticked(cfg, db, monkeypatch):
 
 def test_what_can_you_do_names_web_and_the_sources_that_are_on(db, cfg, wcfg, monkeypatch):
     off = Sess(db, cfg)
-    base = off.say("what can you do").reply
+    said = off.say("what can you do").reply
+    # stage 5, Task 7: Assist mode's answer ends with A.SAID["guide_on_screen"] (the voice guide on the screen); the rest is as before
+    assert said[-1] == A.SAID["guide_on_screen"]
+    base = said[:-1]
     assert len(base) == 1 and base[0].startswith("You can say")
     on = copy.deepcopy(wcfg)
     _ticked(on, db, monkeypatch)
     s = Sess(db, on)
     got = s.say("what can I say").reply
-    assert got == base + ["I can also look things up on the web.", "I can also read Claude Context."]
+    assert got == base + ["I can also look things up on the web.", "I can also read Claude Context.", A.SAID["guide_on_screen"]]
     assert all(RM.speakable(x) == x and not spoken.FORBIDDEN.search(x) for x in got)
     monkeypatch.delenv("CONTEXT_SOURCE_TOKEN")                    # its token gone: the source is not on, nor named
-    assert Sess(db, on).say("what can I say").reply == base + ["I can also look things up on the web."]
+    assert Sess(db, on).say("what can I say").reply == base + ["I can also look things up on the web.", A.SAID["guide_on_screen"]]
     assert sources.on(on) == {}
 
 

@@ -572,14 +572,18 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
          # stage 4, Task 5: Settings → Web lookups and your sources (sourcesSettingsHtml, pure, outside the controller) before Connections
          ("<h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>"),
          # stage 5, Task 5: Settings → Hand-off (handoffSettingsHtml, pure, outside the controller) between the sources and Connections
-         ("${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} ${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} <h3>Connections</h3>")),
+         ("${sourcesSettingsHtml(settings, srcProblem)} <h3>Connections</h3>", "${sourcesSettingsHtml(settings, srcProblem)} ${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} <h3>Connections</h3>"),
+         # stage 5, Task 7: the voice guide's link (voiceGuideLinkHtml, pure, outside the controller) after the two field checklists
+         ("${aloudFieldHtml()} ${aloudAssistFieldHtml()}", "${aloudFieldHtml()} ${aloudAssistFieldHtml()} ${voiceGuideLinkHtml(GUIDE_WORD)}")),
         "Task 9: 8fb301c's Settings markup, replaced by the one below",
         "Task 9 (the brief): the assistant's switch after the sentences' (its hint states the measured costs; the sentences' own hint "
         "stays 8fb301c's, which tests/test_aloud_page.py pins), and the link to Talk's field checklist (aloudAssistFieldHtml, a pure "
         "controller function no Review aloud script reaches) after Review aloud's; no script renders Settings. Stage 4, Task 5: "
         "the web lookups' and his sources' section (sourcesSettingsHtml, which names no part of the controller) before Connections. "
         "Stage 5, Task 5: Settings → Hand-off (handoffSettingsHtml: the handoff.enabled switch saved alone by the page's saver, the "
-        "machines read only with Check now), which names no part of the controller, after the sources' section"),
+        "machines read only with Check now), which names no part of the controller, after the sources' section. Stage 5, Task 7: "
+        "Settings → Review's link to the voice guide (voiceGuideLinkHtml: a link to /help/voice, which names no part of the "
+        "controller and opens an overlay that never reads or calls it), after Talk's field checklist"),
     ("saveSettings", "try { const kept = settings.accounts;"): (
         (("snap.has('claude.aloud.model')) aloudInfo()", "snap.has('claude.aloud.model') || snap.has('assistant.enabled')) aloudInfo()"),),
         "Task 9: 8fb301c's save, which reads GET /api/aloud again only for Review aloud's keys",

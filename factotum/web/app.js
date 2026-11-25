@@ -139,6 +139,10 @@
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
   // the watch's timer (a live hand-off read again, never sent).
   const hoff = { cache: new Map(), req: new Map(), sheet: null, busy: null, checks: {}, watchT: null };
+  // Stage 5 (Task 7): every word the voice guide's overlay adds (What can I say?); the guide's own words are the server's.
+  const GUIDE_WORD = { open: 'What can I say?', title: 'Talking to Factotum', close: 'Close', howto: 'How it works', say: 'Say', does: 'What happens', fast: 'Answered at once', model: 'Claude answers', off: 'Switched off', loading: 'Loading…', failed: 'Could not load the guide.', settings: 'The voice commands', settingsSub: 'A how-to and every command you can say, with what is switched off and where to turn it on.' };
+  // The guide over the page: open, the newest GET's number (an older answer is dropped), its answer, a failed one.
+  const vguide = { open: false, req: 0, data: null, failed: false };
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -295,6 +299,7 @@
     const c = /^\/c\/(\d+)$/.exec(p);
     if (c) return { tab: 'today', task: null, card: +c[1], legacy: false };      // a card's page (stage 3 of the assistant): not a tab
     if (p === '/new') return { tab: 'today', task: null, legacy: false, add: true };
+    if (p === '/help' || p === '/help/voice') return { tab: 'today', task: null, legacy: false, help: true };      // the voice guide, over the page
     if (p === '/') { const h = location.hash.replace('#', ''); return TABS.includes(h) ? { tab: h, task: null, legacy: true } : { tab: 'today', task: null, legacy: false }; }
     const name = p.slice(1);
     return { tab: TABS.includes(name) ? name : 'today', task: null, legacy: false };
@@ -316,6 +321,13 @@
   // Back lands on Today instead of leaving the app.
   function applyAddress(ev) {
     const a = parseAddress();
+    // The voice guide (/help/voice, /help): an overlay over the tab drawn; opened straight, over Today with / beneath it, so
+    // Back and Close land on Today. Back from it closes it and leaves the page beneath as it was.
+    if (a.help) {
+      if (!ev && !(history.state && history.state.guide)) { setAddress('/', true); history.pushState({ guide: true }, '', '/help/voice'); }
+      voiceGuideOpen(false); return;
+    }
+    if (vguide.open) voiceGuideClose(true);
     if (a.card != null) {      // a card's page on either device, with / beneath it when opened straight at /c/<id>
       if (!ev && !(history.state && history.state.page)) { setAddress('/', true); setAddress('/c/' + a.card); }
       openCard(a.card, false); return;
@@ -337,6 +349,86 @@
     setAddress(addressOf(a.tab), true);      // a legacy /#<tab> or /today becomes the tab's path; otherwise nothing
     if (ui.page !== null) { closeTask(); return; }      // Back from the task page
     render();
+  }
+
+  // ---------- the voice guide (stage 5 of the assistant, Task 7) ----------
+  // What can I say?: the server's how-to and command reference (GET /api/voice/guide) drawn over the page in #voice-guide,
+  // outside #panel and the voice's bar, so a live voice session goes on while it is read (Ruling 7). Nothing here names the
+  // voice's controller: the mode comes in the server's answer. The markup is pure: handed its data and its words, every
+  // string through esc() (a project's name and a source's label are the owner's config text).
+  function voiceGuideHtml(g, words) {
+    const w = words || {}, list = v => Array.isArray(v) ? v : [];
+    const head = `<div class="vgback" data-vg="close"></div><div class="vgbox" role="dialog" aria-modal="true" aria-labelledby="vg-title"><div class="vghead"><h2 id="vg-title">${esc(w.title)}</h2><button class="btn vgclose" data-vg="close">${esc(w.close)}</button></div><div class="vgbody">`;
+    const tail = '</div></div>';
+    if (g === false) return head + `<p class="vgnote" role="status">${esc(w.failed)}</p>` + tail;
+    if (!g || typeof g !== 'object') return head + `<p class="vgnote" role="status">${esc(w.loading)}</p>` + tail;
+    const howto = list(g.howto).map(h => `<div class="vghow"><h4>${esc(h && h.title)}</h4><ol>${list(h && h.steps).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>`).join('');
+    const row = e => {
+      const off = e && e.off, model = e && e.via === 'model';
+      return `<tr class="${off ? 'off' : ''}"><td class="vgsay">“${esc(e && e.say)}”</td><td><span class="vgdoes">${esc(e && e.does)}</span> <span class="vgvia${model ? ' model' : ''}">${esc(model ? w.model : w.fast)}</span>${off ? `<div class="vgoff"><b>${esc(w.off)}.</b> ${esc(off)}</div>` : ''}</td></tr>`;
+    };
+    const groups = list(g.groups).map(gr => `<section class="vggroup" data-vg-group="${esc(gr && gr.key)}"><h3>${esc(gr && gr.title)}</h3><p class="hint">${esc(gr && gr.when)}</p>`
+      + `<table class="vgtab"><thead><tr><th>${esc(w.say)}</th><th>${esc(w.does)}</th></tr></thead><tbody>${list(gr && gr.entries).map(row).join('')}</tbody></table></section>`).join('');
+    return head + `<section class="vghowto"><h3>${esc(w.howto)}</h3>${howto}</section>${groups}<p class="hint vgcosts">${esc(g.costs)}</p>` + tail;
+  }
+  // The guide drawn, or emptied and hidden; the page under it is never redrawn by it.
+  function voiceGuideDraw() {
+    const el = document.getElementById('voice-guide'); if (!el) return;
+    el.hidden = !vguide.open;
+    el.innerHTML = vguide.open ? voiceGuideHtml(vguide.failed ? false : vguide.data, GUIDE_WORD) : '';
+    if (document.body && document.body.classList) document.body.classList.toggle('vguide-on', vguide.open);
+  }
+  // Open: one GET per open (an answer to an older open is dropped), /help/voice while open (`push`: a tap; the address
+  // already is it when Back, Forward or a straight load opened it). It never unloads or redraws the page under it.
+  function voiceGuideOpen(push) {
+    if (push && location.pathname !== '/help/voice') history.pushState({ guide: true }, '', '/help/voice');
+    const n = ++vguide.req;
+    vguide.open = true; vguide.data = null; vguide.failed = false;
+    voiceGuideDraw();
+    const b = document.querySelector ? document.querySelector('#voice-guide .vgclose') : null; if (b && b.focus) b.focus();
+    return api('/api/voice/guide').then(g => { if (n === vguide.req && vguide.open) { vguide.data = g; voiceGuideDraw(); } },
+      () => { if (n === vguide.req && vguide.open) { vguide.failed = true; voiceGuideDraw(); } });
+  }
+  // Close (Close, Esc, a tap outside: back off /help/voice; `fromHistory`: the browser's Back already left it).
+  function voiceGuideClose(fromHistory) {
+    if (!vguide.open) return;
+    vguide.open = false; vguide.req++; vguide.data = null; vguide.failed = false;
+    voiceGuideDraw();
+    if (!fromHistory && /^\/help(\/voice)?$/.test(location.pathname)) history.back();
+  }
+  // The header's control, shown only with Review aloud or the assistant switched on, read from the settings the page holds
+  // (loaded once after the first load: no request of its own).
+  function voiceGuideShown(st) {
+    const e = st && st.effective;
+    return !!(e && (e['review.aloud.enabled'] === true || e['assistant.enabled'] === true));
+  }
+  function voiceGuideControl() {
+    const a = document.getElementById('voice-help'); if (a) a.hidden = !voiceGuideShown(settings);
+  }
+  // Settings → Review, beside the field checklists: the same guide, by its address.
+  function voiceGuideLinkHtml(words) {
+    const w = words || {};
+    return `<div class="field"><label>${esc(w.settings)}<span class="sub">${esc(w.settingsSub)}</span></label><div><a id="voice-guide-link" href="/help/voice" data-vguide>${esc(w.open)}</a></div></div>`;
+  }
+  // A tap on a link to the guide opens it over the page (a modified click is the browser's); Close and the backdrop close it.
+  function voiceGuideClick(e) {
+    const t = e && e.target;
+    const a = t && t.closest ? t.closest('a[data-vguide]') : null;
+    if (a) { if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return; e.preventDefault(); voiceGuideOpen(true); return; }
+    if (t && t.closest && t.closest('#voice-guide [data-vg="close"]')) { e.preventDefault(); voiceGuideClose(false); }
+  }
+  // At the window, before the document's own capture listeners: a press on the guide or on a link to it is the guide's
+  // alone (no press on a page control, so a reading voice goes on); while it is open Esc closes it and no other key a person
+  // types reaches the page under it (a box keeps its keys; a key the page itself dispatches, an earbud's, is not stopped).
+  function voiceGuideCapture(e) {
+    const t = e && e.target;
+    if (e.type === 'keydown') {
+      if (!vguide.open || !e.isTrusted) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); voiceGuideClose(false); return; }
+      if (t && t.closest && t.closest('input, select, textarea, [contenteditable]')) return;
+      e.stopPropagation(); return;
+    }
+    if (t && t.closest && (t.closest('#voice-guide') || t.closest('a[data-vguide]'))) e.stopPropagation();
   }
 
   // ---------- notifications (stage 2) ----------
@@ -1927,6 +2019,7 @@
     aloudBar();
     wire();
     ensureDetails();
+    voiceGuideControl();      // the header's What can I say? (stage 5, Task 7)
   }
   // On a phone one thing sits at the bottom (stage 6): the tray, the short bar, the task page's bar, Review's
   // decisions, or else, on a list tab, the round New task button.
@@ -7088,6 +7181,7 @@
       ${aloudDeviceHtml()}
       ${aloudFieldHtml()}
       ${aloudAssistFieldHtml()}
+      ${voiceGuideLinkHtml(GUIDE_WORD)}
       ${f('links.suggestions_per_review', 'Suggested links', 'At most this many suggested links a day, in Review and as dashed badges; the rest wait for another day. 0 shows none (what was suggested for a task you just added still shows as chips on it).', num('links.suggestions_per_review', 0, 20) + ' a day')}
       <h3>Notifications</h3>
       ${f('notify.provider', 'Send reminders to', 'Reminders and the evening review nudge go here. ntfy needs its app and a topic; The app needs notifications turned on below, on each device.', `<select id="s-notify.provider" data-key="notify.provider">${[['ntfy', 'ntfy'], ['app', 'The app'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${e['notify.provider'] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
@@ -8555,6 +8649,10 @@
   document.addEventListener('keydown', handoffKey, true);
   document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; go(b.dataset.tab); });
   window.addEventListener('popstate', applyAddress);
+  // The voice guide (stage 5, Task 7): its links and buttons; at the window, its presses and, while open, the keys.
+  document.addEventListener('click', voiceGuideClick);
+  window.addEventListener('pointerdown', voiceGuideCapture, true);
+  window.addEventListener('keydown', voiceGuideCapture, true);
   document.addEventListener('keydown', e => {
     if (!document.getElementById('signedout').hidden) return;      // signed out: no key acts on the app behind the screen
     if (e.key === 'Escape') {   // Esc: deselect everything; in Chat the selection is what a prompt carries, so it only closes the task picker

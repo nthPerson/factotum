@@ -1455,3 +1455,41 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   .acard.aprompt .hoctl select { min-height: 44px; }
   .settings .horow .btn, .dhand .horow a { min-height: 44px; display: inline-flex; align-items: center; }
 }
+
+/* The voice guide (stage 5 of the assistant, Task 7): What can I say?, an overlay over the page, never a page of its own, so a
+   live voice session goes on under it. Its control sits in the header beside Talk; on a phone the guide takes the whole screen. */
+.vhelp { white-space: nowrap; font-size: 13px; color: var(--accent); text-decoration: none; padding: 6px 8px; border-radius: 6px; }
+.vhelp:hover { text-decoration: underline; }
+.vhelp[hidden] { display: none; }
+.vguide { position: fixed; inset: 0; z-index: 15; display: grid; place-items: center; padding: 24px 16px; }
+.vguide[hidden] { display: none; }
+.vguide .vgback { position: absolute; inset: 0; background: rgba(10, 18, 22, .45); }
+.vguide .vgbox { position: relative; width: min(780px, 100%); max-height: calc(100dvh - 48px); display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+.vguide .vghead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.vguide .vghead h2 { margin: 0; font-size: 17px; }
+.vguide .vgbody { overflow-y: auto; overscroll-behavior: contain; padding: 2px 16px 16px; }
+.vguide h3 { font-size: 14px; margin: 18px 0 2px; }
+.vguide h4 { font-size: 13px; margin: 10px 0 2px; }
+.vguide .vghow ol { margin: 0 0 4px 18px; padding: 0; }
+.vguide .vgnote { margin: 16px 0; color: var(--muted); }
+.vguide .vgtab { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13px; }
+.vguide .vgtab th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+.vguide .vgtab td { vertical-align: top; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+.vguide .vgsay { font-family: 'IBM Plex Mono', ui-monospace, monospace; width: 42%; }
+.vguide .vgvia { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.vguide .vgvia.model { border-color: var(--accent); color: var(--accent); }
+.vguide tr.off .vgsay, .vguide tr.off .vgdoes { color: var(--muted); }
+.vguide .vgoff { color: var(--warn); font-size: 12px; margin-top: 2px; }
+.vguide .vgcosts { margin-top: 16px; }
+body.vguide-on { overflow: hidden; }
+@media (max-width: 700px) {
+  .vguide { padding: 0; place-items: stretch; }
+  .vguide .vgbox { width: 100%; height: 100dvh; max-height: none; border-radius: 0; border: 0; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .vguide .vgclose { min-height: 44px; min-width: 72px; }
+  .vguide .vgtab thead { display: none; }
+  .vguide .vgtab tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .vguide .vgtab td { display: block; border: 0; padding: 0; width: auto; }
+  .vguide .vgsay { margin-bottom: 2px; }
+  .vhelp { padding: 4px 6px; font-size: 12px; }
+}

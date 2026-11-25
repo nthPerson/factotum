@@ -32,6 +32,7 @@
       <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
     </nav>
     <span class="talkslot" id="aloud-talk"></span>
+    <a class="vhelp" id="voice-help" href="/help/voice" data-vguide hidden>What can I say?</a>
     <div class="spacer"></div>
     <button class="btn small update" id="update" hidden title="A newer version of Factotum is on the server">Update ready</button>
     <div class="remind" id="remind"></div>
@@ -53,6 +54,8 @@
     <div class="tray-panel" id="tray-panel" hidden></div>
   </div>
   <div class="toast" id="toast"></div>
+  <!-- The voice guide (app.js voiceGuideDraw): What can I say?, over the page, outside #panel and the voice's bar, so a live session goes on. -->
+  <div class="vguide" id="voice-guide" hidden></div>
   <!-- On a phone: the round New task button and its sheet (stage 6, frames 8 and 11); app.js draws the sheet. -->
   <button class="fab" id="fab-new" aria-label="New task"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg></button>
   <div class="sheet-back" id="sheet-back" hidden></div>

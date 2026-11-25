@@ -63,14 +63,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from .claude import runner as claude_runner
 from . import handoff, handoff_machines
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
-from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
+from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
 PAGE_TABS = ("today", "timeline", "projects", "review", "search", "chat", "log", "settings")
 # Page addresses that are not tabs: /new opens Today with New task (the app's long-press shortcut, stage 8).
-SHORTCUT_PATHS = ("new",)
+SHORTCUT_PATHS = ("new", "help")        # /help (and /help/voice, its own route) opens the voice guide over Today (stage 5, Task 7)
 STAMPED = ("index.html", "app.js", "app.css", "manifest.webmanifest")
 VOICES_UNLISTED = "The reading voices could not be listed from the model's voices file."
 CLIP_WAIT_S = 30.0                       # GET /api/aloud/audio/{id} waits this long for a clip being made
@@ -1606,6 +1606,32 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 "listen": lwhy is None, "listen_why": lwhy, "ear_error": e.last_error if e is not None else None,
                 "sentences": C.value(ecfg, "review.aloud.sentences") is True, "sentences_why": _sentences_why(),
                 "tune": aloud_tune.page(ecfg), "assist": assist_on and why is None, "assist_why": ASSIST_OFF if not assist_on else why}
+
+    @app.get("/api/voice/guide")
+    def voice_guide():
+        """The voice guide (stage 5, Task 7): `aloud.guide.reference` for the effective config, with the live session's
+        mode ("review" for a session in Review mode or started Review-only, "assist" for one in Assist mode, else null)
+        and which voice features are switched on. Reads only, on a `query_only` connection of its own, never under
+        commit_lock: no press, no stamp, no row; answers with no live session too."""
+        ecfg = eff_cfg()
+        c = _read_conn()
+        try:
+            live = aloud_session.live(c)
+            mode = None
+            if live is not None:
+                r = c.execute("SELECT mode, assist_ok FROM aloud_sessions WHERE id = ?", (live["id"],)).fetchone()
+                mode = "assist" if r is not None and r[0] == "assist" and r[1] else "review"
+            try:
+                from . import sources as voice_sources
+                labels = sorted({e["label"] for e in voice_sources._offered(c, ecfg).values()})
+            except Exception:                            # noqa: BLE001: no sources named is no sources, never no guide
+                labels = []
+        finally:
+            c.close()
+        on = {"review_aloud": C.value(ecfg, "review.aloud.enabled") is True, "listen": C.value(ecfg, "review.aloud.listen") is True,
+              "assist": C.value(ecfg, "assistant.enabled") is True, "sentences": C.value(ecfg, "review.aloud.sentences") is True,
+              "web": C.value(ecfg, "assistant.web.enabled") is True, "sources": labels, "handoff": C.value(ecfg, "handoff.enabled") is True}
+        return aloud_guide.reference(ecfg, mode=mode, on=on)
 
     def _sentences_why() -> str | None:
         cause = claude_runner.unavailable_today(conn, date.today())       # the day Settings reads it for
@@ -3972,6 +3998,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         app.add_api_route(f"/{_tab}", index, methods=["GET"], include_in_schema=False)
     app.add_api_route("/t/{task_id:int}", lambda task_id: index(), methods=["GET"], include_in_schema=False)
     app.add_api_route("/c/{card_id:int}", lambda card_id: index(), methods=["GET"], include_in_schema=False)    # a card (stage 3)
+    app.add_api_route("/help/voice", index, methods=["GET"], include_in_schema=False)    # the voice guide (stage 5, Task 7)
 
     # The notifications-only service worker, at the root so its scope is the whole app; read from disk
     # per request and never cached unchecked, so a new version is active at once. Not in STAMPED: a

@@ -93,6 +93,8 @@ SAID = {
     # stage 4 (the plan's can_do_more, appended to "what can I say" in Assist mode; each only when it is on)
     "can_do_web": "I can also look things up on the web.",
     "can_do_read": "I can also read {name}.",
+    # stage 5, Task 7: the last sentence of Assist mode's answer to "what can I say" (Review mode's answer is unchanged)
+    "guide_on_screen": "The whole list is under What can I say, on the screen.",
     # stepping through a list (stage 3, design §5.5's Walk rows; Planner's calls 4 to 7)
     "step_start": "{N} to go through.",
     "step_start_1": "One to go through.",
@@ -829,7 +831,7 @@ def _session(T: _T, m, loose: bool) -> None:
                 out.reply.append(SAID["where_last"].format(what=la["what"], name=la["name"]))
     elif m.what == "help":
         st = mstate.state_of(T.reader, T.cfg, T.today, T.sid)
-        out.reply = [can_say(_examples_state(st))] + can_do_more(T.reader, T.cfg)
+        out.reply = [can_say(_examples_state(st))] + can_do_more(T.reader, T.cfg) + [SAID["guide_on_screen"]]
     elif m.what == "waiting":
         _waiting(T)
     else:
