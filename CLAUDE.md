@@ -197,7 +197,25 @@ migration) he accepts or discards by voice or on the page (the stack's Waiting b
 heard only through its tagged clips (`{card: id}`); "what's waiting"; "undo" by the kind of the newest act (a tray write, an add,
 a card decision), never a task changed since; the card routes and the walk routes; the nightly cards prune
 (`assistant.cards.keep_days`, file only); `view quick` from a terminal (exit 2). Its one paid check is the lead's (SETUP §18).
-Open: below, "Known open points after stage 3". Stages 4 and 5 not built.
+Open: below, "Known open points after stage 3". Stage 4 of the assistant (2026-11-24, plan
+`docs/superpowers/plans/2026-11-24-assistant-stage-4.md`, built on the branch `assistant-s4a` under the lean regime, with stage 3 as
+deployed merged in at c9ca953; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-4/progress.md`): web lookups, findings and the
+owner's own read-only sources in an Assist-mode session. A lookup is asked only by the model's `lookup_request` (no fast-path row) and
+leaves at once only when every word of the question is his own from that turn's heard text (`outside.own_words`), else it is asked
+first (a stored question of kind `lookup`, its single-use token bound to the question's hash; a yes by voice, a tap, or a question he
+edited on the card); `assistant.web.enabled` and `.fetch` are OFF when absent (Ruling 1) and read at the moment something would
+leave; the worker (`outside.Lookups`, two readers at most, an hourly count and a daily dollar bound) writes the `egress` row before
+the reader starts; the reader (`factotum/claude/reader.py`, `prompts/lookup.md`) is one `claude -p` with WebSearch and WebFetch
+only, no MCP server, no skill, an allowlisted environment, a PreToolUse hook (`factotum/urlcheck.py`) and a watchdog that ends the
+run on any other tool, a private fetch or a ninth model call; what comes back is a `finding` card only through
+`outside.clean_findings` (at most three claims of at most 30 words, a plain host, never `evidence`), said at a gap of an Assist-mode
+session on the page holding it and heard only through its tagged clips; "add that to the task", "add it to this one" and the model's
+`finding_note` stage an `add_note` Python builds; his own sources (`factotum/sources.py`, `factotum/mcp_http.py`, declared in the file,
+the token in `.env`, listed by `source-check`, ticked in Settings) are offered to an Assist process as `src_*` tools; the additive
+tables `lookups` and `egress` (no migration, `user_version` 3), pruned after a year; on the page the stack's lookups and findings,
+Today's "From the assistant", `/c/<id>`, an opened task's Web lookup section, Settings → "Web lookups and your sources", Log → What
+left and Usage's web line; `lookup-check`, `source-check`, `assistant --lookups`. Its paid checks P1 to P3 are the lead's (SETUP
+§18 "This release: web lookups, findings and your own sources"). Open: below, "Known open points after stage 4". Stage 5 not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -340,6 +358,15 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the card routes, the card tag, `/c/<id>`, `revs.cards` | SPEC §9 "The routes of Assist mode" | `api.py` (`/api/cards`, `/api/cards/next`, `/api/cards/{id}/accept` / `discard` / `undo` / `heard`, `CardBody`, `CardRevBody`, `CardHeardBody`, `_note_card`, `_tag_reply`, `_tag_focus`, `_cards_rev`, `assistant_now`'s `card`, `/c/{card_id:int}`), `tests/test_cards_api.py` |
 | the walk routes | SPEC §9 "The routes of Assist mode" | `api.py` (`/api/assistant/walk/{walk_id}/move`, `/decide`, `AssistMoveBody`, `AssistDecideBody`, `GET /api/assistant/walk`'s `stepping` / `state` / `counts`), `tests/test_assist_step.py` |
 | the page's step line, the earbuds while stepping, the Waiting block, Today's cards, a card's page, a card heard | SPEC §9 "Stepping and cards on the page" | `web/app.js` (`ALOUD_STEP`, `ALOUD_CARD`, `aloudStepTo`, `aloudStepHtml`, `aloudStepClick`, `aloudStepMove`, `aloudMediaAction`, `aloudCardsGet`, `aloudCardsTake`, `aloudCardsFor`, `aloudWaitingHtml`, `aloudCardTap`, `aloudCardAct`, `aloudCardUndo`, `aloudTagOf`'s `card`, `aloudHeard`; the pure `cardsListHtml`, `cardHtml`, `cardsTodayHtml`, `cardPageHtml`, `cardDraftOf`; the glue `cardsSection`, `wireCards`, `cardsReload`; `openCard`, `ui.card`, `draft.cardEd`, `parseAddress`'s `/c/<id>`), `app.css` (`.astep`, `.acards`, `.acard`, `.acbtns`, `.cardsgroup`, `.cardpage`), `tests/aloud_frozen.py` (`NEW_FIELDS`, `OUTSIDE_SINCE`), `tests/test_aloud_page_parity.py` (`TOKEN_USERS`, `DRIFTS`), `tests/test_assist_cards_page.py` |
+| the reader run: its command line, environment, hook, start check, watchdog, folder, result | SPEC §8.9; design §5.11, §6.1 B3, B5 | `factotum/claude/reader.py` (`TOOLS`, `MAX_TURNS`, `ENV_KEYS`, `POPEN`, `tools_for`, `command`, `env`, `hook_settings`, `hook_lines`, `run`, `ReaderResult` (`stream_hosts`, `hook_hosts`, `fetched_hosts`), `stream_hosts`, `MAX_EVENTS`, `LINE_MAX`, `WORK`), `factotum/urlcheck.py` (`public_url`, `hook_main`, `RESOLVE`, `RESOLVE_TIMEOUT_S`), `outside.reader_check` (`_ReaderCheck`), `prompts/lookup.md`, `outside.prompt` / `FETCH_LINE`, `tests/fake_reader.py`, `tests/test_reader.py`, `conftest._no_real_reader` / `_no_real_resolve` |
+| the gate: what may leave and on whose say, own words, the lookup question, his yes, the switches read now, the worker and its bounds | SPEC §4 "Findings in the holding place, lookups and what left the machine", §5 "Web lookups"; design §5.11, §6.1 B4, §6.4 | `factotum/outside.py` (`check_question`, `qnorm`, `own_words`, `OWN_MARKS`, `switches`, `_off`, `request`, `confirm`, `decline`, `edit_token`, `lapse`, `lost_at_start`, `public`, `newest`, `error_of`, `Stale`, `Lookups` (`wake`, `cancel`, `stop`, `running`, `bounds`, `_take`, `_run`), `MAX_RUNNING`, `ASK_S`, `REUSE_S`, `LOOKUP_MIN_USD`, `HOURLY_CAP`, `DAILY_USD`, `STATES`, `ERRORS`, `REFUSALS`, `FAILED_SAID`, `SAID`), `aloud/assist.py` (`_answer`'s lookup branch, `_lookup_of`), `aloud/state.py` (`QUESTION_KINDS` `lookup`), `match.ASSIST_YES_NO`, `session._end` (lapses an asking lookup), `tests/test_lookups.py`, `tests/lookup_helpers.py` (`callers`) |
+| what comes back: the findings, what the voice says of them, the finding card, a note from a finding | SPEC §4 "Findings in the holding place, lookups and what left the machine", §5 "Findings, said and kept" | `outside.py` (`clean_findings`, `sources_of`, `counts`, `_claim`, `HOST_RE`, `IMPERATIVE_RE`, `COMMAND_RE`, `MAX_FINDINGS`, `SAID_FINDINGS`, `CLAIM_WORDS`, `finding_sentences`, `say_host`, `note_text`, `finding`, `say_card`, `card_for_model`, `MODEL_FIELDS`, `note_key`, `note_words`, `stage_note`, `note_yes`, `NOTE_TARGETS`, `NOTE_ORIGINS`), `cards.py` (`KINDS`, `FINDING_KEYS`, `FINDING_FIELDS`, `finding_body`, `next_finding`, `said_finding`, `last_finding`, `heard`), `match.FINDING_ROWS`, `Ask.target`, `state.MatchState.finding`, `aloud/assist.py` (`_note`, `_note_answer`, `_note_act`, `_note_of`, `_finding_just`, `_card`, `_waiting`, `can_do_more`, SAID `can_do_web` / `can_do_read`), `tests/test_outside_pure.py`, `tests/test_findings.py`, `tests/test_finding_note.py` |
+| the model's gate tools and his sources' tools, the allowlist decided at the process's start | SPEC §8.8 "Stage 4's changes to the model", §15 "The aloud mode's 31 tools" | `mcp_server.py` (`lookup_request`, `finding_note`, `_NOTE_DESC`, `OUTSIDE_TOOLS`, `ASSIST_ONLY`, `aloud_names`, `_offered`, `SRC_NAME_RE`, `_src_tools`, `_src_dispatch`, `_src_call`, `ALOUD_RECORDS`' three new records, `ASSISTANT_SAID` `lookup_sent` … `source_failed`), `aloud/assistant.py` (`_start`'s `--allowedTools`, `_after_lookup`, `_after_note`, `OTHERS_TOOLS`, `others_tool`, `_card_out`, `on_lookup`), `aloud/focus.py` (`READ_KINDS` `source`, `finding`), `aloud/convo.py` (`strip`'s `reading`), `prompts/assistant.md` (the four stage-4 lines and line 8), `tests/test_lookup_tool.py`, `tests/test_sources_session.py` |
+| his own sources: declared in the file, ticked in Settings, listed by `source-check`, called; the HTTP client | SPEC §6 "`source-check`"; SETUP §25 | `factotum/sources.py` (`WORDS`, `declared`, `declared_problem`, `allowed_problem`, `on`, `listing`, `assistant_names`, `call`, `check`, `_writes`, `SESSION_CALLS`, `CAP_MIN` / `CAP_MAX`, `DEFAULT_CAP`, `ARGS_MAX_BYTES`, `SCRUBBED`, `ID_RE`, `NAME_RE`), `factotum/mcp_http.py` (`url_problem`, `Client`, `SourceError`, `WHYS`, `MAX_REPLY_BYTES`, `TRANSPORT`, `LOOPBACK`), `__main__._source_check`, `tests/fake_mcp_server.py`, `tests/test_sources.py`, `tests/test_mcp_http.py`, `tests/test_source_check.py`, `conftest._no_real_source` |
+| what left the machine: the `egress` rows, the nightly prune | SPEC §4 "Findings in the holding place, lookups and what left the machine" | `factotum/egress.py` (`KINDS`, `CONFIRMED`, `write`, `done`, `rows`, `calls_this_session`, `prune`, `prune_lookups`, `KEEP_DAYS`, `ROWS_MAX`, `LIVE_LOOKUPS`), `db.SCHEMA` (`lookups`, `egress`), `scheduler._prune_outside`, `tests/test_outside_schema.py` |
+| the routes of stage 4 | SPEC §9 "The routes of stage 4" | `api.py` (`GET /api/lookups/{id}` (`LOOKUP_WAIT_S`), `/edit`, `/confirm`, `/cancel`, `POST /api/cards/{id}/note` (`CardNoteBody`), `GET /api/cards/next`, `POST /api/cards/{id}/heard`'s `cut`, `_card_clips`, `_tag_reply`, `_card_said_here`, `GET /api/settings`' `assistant_sources`, `PUT /api/settings` → `sources.allowed_problem`, `GET /api/egress`, `app.state.lookups`, `outside.lost_at_start` at the start, the shutdown's `stop`, `PRESS_ROUTES` / `NOT_PRESS` entries), `tests/test_lookup_routes.py`, `tests/test_finding_tag_routes.py`, `tests/test_press_routes.py` |
+| the page's lookups and findings: the gap, a finding heard or cut, the lookup card, the opened task's findings, Settings → sources, Log → What left, Usage's web line | SPEC §9 "Web lookups and findings on the page" | `web/app.js` (`aloud.lookups` / `lookupReq` / `gapT` / `findingSaying`, `LOOKUP_WORD`, `LOOKUP_SAY`, `aloudGap`, `aloudFindingDue`, `aloudGapSoon`, `aloudFindingNow`, `aloudFindingOf`, `aloudFindingCut`, `aloudLookupSeen`, `aloudLookupPoll`, `aloudLookupsShown`, `aloudOutsideHtml`, `aloudLookupTap`, `aloudLookupEdit`, `aloudLookupSend`, `aloudLookupStop`, `aloudFindingNote`, `aloudStackInput`, `aloudLookupBoxes`, `aloudHeard(tag, cut)`; the pure `findingCardHtml`, `lookupCardHtml`, `whatLeftHtml`, `sourcesSettingsHtml`; the glue `taskFindingsHtml`, `taskFindingsGet`, `taskFindings`, `sourcesAllowedFrom`, `sourcesSave`, `srcProblem`, `loadEgress`, `whatLeftBody`, `[data-dfind]`, `draft.lookupEd`, `isDraftBox`'s `lookup-q-<id>`), `app.css`, `config.MINIMA["claude.budgets_usd.lookup"]`, `FREE_MODELS`, `tests/aloud_frozen.py` (`NEW_FIELDS`, `REST`, `PRESENCE_ONLY`, `OUTSIDE_SINCE`), `tests/test_aloud_page_parity.py` (`GLUE_EDITS`, `TOKEN_USERS`, `DRIFTS`), `tests/test_outside_page.py` |
+| `lookup-check`, `source-check`, `assistant --lookups` | SPEC §6; SETUP §18, §25 | `__main__.py` (`_lookup_check`, `LOOKUP_CHECK_MAX_USD`, `LOOKUP_CHECK_QUESTION`, `_source_check`, `_LOOKUP_KW`, `_lookup_cfg`, `_wait_lookup`, `_lookups_spent`, `ASSISTANT_LOOKUP_WAIT_S`), `tests/test_lookup_tool.py`, `tests/test_source_check.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -397,7 +424,19 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
                                                    # Since stage 3 the WORDS step through a list ("step through them", "next", "back", "keep going") and add a task
                                                    # ("add a task to …": made at once, a `ui` batch; "undo" drops it), free; a copy of before stage 3 is refused ("it has no cards")
 FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy for the command above, from the new checkout, the copy ONLY (never the live
-                                                   # file while the old service runs); on a version-3 copy it only adds stage 2A's columns and tables and stage 3's `cards`, no backup
+                                                   # file while the old service runs); on a version-3 copy it only adds stage 2A's columns and tables, stage 3's `cards`
+                                                   # and stage 4's `lookups` and `egress`, no backup
+# the assistant, stage 4: web lookups and his own sources (SETUP §18 "This release: web lookups, findings and your own sources", §25 "Your own sources")
+.venv/bin/python -m factotum assistant WORDS … --db COPY --lookups [--sentences] [--ceiling USD]   # web lookups on for this run only, with a worker of
+                                                   # its own; a lookup is asked only by the model, so it needs --sentences, and each is a PAID reader run (at most the
+                                                   # lookup budget, within --ceiling, which counts lookups too); its finding's sentences printed when it is back; never
+                                                   # migrates; a copy of before stage 4 is refused ("it has no lookups, egress") until `init-db` on the copy
+.venv/bin/python -m factotum lookup-check [--question TEXT] [--budget USD] [--search-only]   # ONE real reader run (a paid Claude run, at most $0.05 at
+                                                   # API prices), no database opened, never migrates: the init's tools, servers and skills, "hook ran: yes|no", each call
+                                                   # and its host, `end: ok` or the exact error, the findings kept and dropped, the cost
+.venv/bin/python -m factotum source-check ID [--db PATH]   # one of your sources (assistant.sources.<ID>): its read tools found, missing or refused
+                                                   # (writes), stored for the next session, and one call recorded in egress; free (no Claude run), but it reaches
+                                                   # your source's server and it RUNS init_db (migrates): from a new checkout only with --db on a copy, or after the deploy
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -775,7 +814,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   switch that did not exist before 2026-11-10 stays out of it and gets its own default test.
 - **A filing run is dequeued before it runs** (2026-11-11): a failed one is logged and not retried; `file-task` runs
   it again by hand.
-- **Every subcommand but `effective`, `links-check`, `aloud-report`, `view` and `assistant` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22; `assistant` 2026-11-23, which opens the file read and write but never runs `init_db` and refuses a file this code has not migrated, `__main__._not_migrated`): never run one from a new checkout against the live database while the old service is up (SETUP §18).
+- **Every subcommand but `effective`, `links-check`, `aloud-report`, `view`, `assistant` and `lookup-check` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22; `assistant` 2026-11-23, which opens the file read and write but never runs `init_db` and refuses a file this code has not migrated, `__main__._not_migrated`; `lookup-check` 2026-11-24, which opens no database; `source-check` 2026-11-24 DOES migrate, as `mail-check` does): never run one from a new checkout against the live database while the old service is up (SETUP §18).
 - **A run kind's budget, timeout and model default to `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`** (2026-11-11), the example's values (a test pins them): a new run kind needs a line in all three and in the example.
 - **Where Claude cannot run, ripples and filing wait quietly** (2026-11-11; on by default, so a new person's machine
   may have no `claude` program or no login): `runner.unavailable` tells those two causes from a run's own failure;
@@ -1699,10 +1738,12 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `Scheduler._prune_cards` runs in a savepoint whose failure costs only itself
   (`tests/test_cards_api.py::test_next_reads_only`, `tests/test_holding_cards.py::test_keep_days_in_the_three_files`,
   `test_a_locked_database_costs_the_cards_prune_only`).
-- **`__main__._not_migrated` names the first FIVE missing items** (2026-11-24, Ruling 1 of stage 3; `missing[:5]`): `cards` is now
-  listed first, and with four the message for a file of before stage 2A lost `aloud_sessions.mode`, which the unedited
-  `tests/test_assist_schema.py::test_the_read_only_commands_say_a_bb3ab54_file_is_older` pins. An existing test is never edited to fit
-  a new table: change the number (`tests/test_holding_cards.py::test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3`).
+- **`__main__._not_migrated` names the first SEVEN missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
+  `missing[:7]`): `cards`, `lookups` and `egress` are now listed first, and with fewer the message for a file of before stage 2A lost
+  `aloud_sessions.mode`, which the unedited `tests/test_assist_schema.py::test_the_read_only_commands_say_a_bb3ab54_file_is_older` pins
+  (`tests/test_outside_schema.py::test_not_migrated_still_names_the_mode_column`). Change the number for a new table; stage 4 also
+  widened the two stage-3 pins of the exact table set and its message in `tests/test_holding_cards.py` by the new tables (the lead
+  accepted it as the same kind of edit as `test_assist_schema.py:294`), removing nothing.
 - **Never put a comment inside a continued line** (2026-11-24; twice in stage 3): a `#` comment inserted in the middle of a
   backslash-continued `assert` or a parametrize list silently removed test cases with no failure
   (`tests/test_session_walks.py`'s registration test lost two assertions; `tests/test_mcp_assist.py::test_a_view_call_with_ids_changes_nothing`
@@ -1786,6 +1827,179 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   on the opened task by its `task_id`, walking cards one at a time; a fast-path row for `quick`; capture that files a goal by a
   staged `part_of` link; `card_words`, `_waiting` and `_card` read kind `task` only. The three questions that are the OWNER's are
   2B's, above, unchanged by this stage.
+- **Nothing leaves the machine but a question the owner said or said yes to** (2026-11-24, stage 4; design §6.1 B4, §6.4 L3;
+  `outside.request`, `own_words`, `check_question`): a lookup goes at once (`confirmed_by` `own_words`) only when `own_words` finds
+  EVERY word of the cleaned question in `aloud_turns.heard` of the turn that asked, read inside the write, never the model's account
+  of what he said; the whole question is compared by its own tokeniser, and any character that is not an ASCII letter, digit, space
+  or one of `OWN_MARKS`, a length over 200 or a domain-like word makes it not his own, so it is asked first. Never read it through
+  `match.normalise` (the review's hold H1: that deletes non-Latin characters, so a phone number in Arabic-Indic digits counted as his).
+  `check_question` refuses a question with an address, a handle, five digits in a run, a long token, a secret's prefix, a control or
+  format character or a non-ASCII digit, before anything is stored (`tests/test_outside_pure.py::test_own_words_reads_only_the_heard_text`,
+  `test_own_words_refuses_words_the_comparison_cannot_see`, `test_own_words_compares_the_whole_question_property`,
+  `test_check_question_refuses_every_listed_form`; `tests/test_lookups.py::test_his_own_words_go_at_once_said_and_logged`,
+  `test_a_question_with_a_word_he_did_not_say_asks_and_sends_nothing`).
+- **No tool reaches `outside.confirm`, `edit_token` or `decline`; a model can never confirm a lookup** (2026-11-24; `outside.confirm`'s two
+  callers, `aloud.assist._answer` and `POST /api/lookups/{id}/confirm`): the yes is the session question's single-use token (under
+  `session.CONFIRM_KEY`, bound to the lookup and the SHA-256 of the STORED question, ten minutes, taken once) or, for a question he
+  edited on the card, the row's own token minted by `/edit` only for the page holding the session and compared in constant time. A
+  new caller is a hole: `tests/lookup_helpers.callers` follows every way a module can name the three (attribute, alias, `from …
+  import`, `getattr`, `vars`, `__dict__`) and the any-surface test puts the stolen question back before every tool call of every
+  surface (`tests/test_lookups.py::test_no_tool_on_any_surface_can_confirm_a_lookup`, `test_the_caller_scan_follows_every_way_of_naming_the_yes`,
+  `test_the_token_is_the_question_asked_and_no_other`; `tests/test_lookup_routes.py::test_edit_and_confirm_only_from_the_holding_page`).
+- **The web switches are OFF when absent and read at the moment something would leave** (2026-11-24, Ruling 1 of stage 4 and the
+  fix round's H1; `outside.switches`, `_off`, `Lookups._take`): `assistant.web.enabled` and `assistant.web.fetch` default False (the
+  design said on; one line each in `DEFAULTS` / `ON_WHEN_NEW` turns it, told at the deploy), in neither `PAID_SWITCHES` nor
+  `ON_WHEN_NEW`. `switches` reads the config with the Settings rows fresh on the WRITING connection at the ask, at every yes (voice,
+  tap, the edited confirm route) and at the worker's take, where `fetch` is the row's AND today's switch: an untick after the ask or
+  the queue fails the lookup `off` with no reader and no egress row, and takes WebFetch away from a queued one. Never decide from
+  what was stored at the ask (`tests/test_lookups.py::test_web_switched_off_after_the_ask_a_yes_sends_nothing`,
+  `test_an_own_words_lookup_queued_then_switched_off_never_starts`, `test_read_whole_pages_switched_off_after_the_queue_takes_webfetch_away`,
+  `test_request_reads_the_switch_fresh`; `tests/test_lookup_routes.py::test_the_edited_yes_after_web_lookups_were_switched_off_sends_nothing`;
+  `tests/test_outside_schema.py::test_the_new_keys_and_their_defaults`).
+- **The `egress` row is written before anything leaves, and a failed write sends nothing** (2026-11-24; `egress.write`, `Lookups._take`,
+  `sources.call`): a lookup's row goes in the same write that marks it running, committed BEFORE `reader.run` (a failed write fails the
+  lookup `refused`, no reader); a source call's session count and row are one `BEGIN IMMEDIATE`, committed before the request
+  (`not_recorded` otherwise); `ok` stays NULL until known, and a start marks a lookup's row with no outcome `ok` 0
+  (`outside.lost_at_start`). `what` is the question or the call's stripped arguments on one line, at most 300 characters; never a
+  token, never a result (`tests/test_lookups.py::test_the_egress_row_is_written_before_the_reader_and_a_failed_write_starts_nothing`,
+  `tests/test_sources.py::test_a_call_writes_its_egress_row_before_the_request`, `test_egress_write_records_what_left_on_one_line_and_never_commits`,
+  `tests/test_lookups.py::test_a_start_marks_unfinished_lookups_lost`).
+- **The reader is its own loop with one command line, an allowlisted environment and a start check that fails closed** (2026-11-24;
+  `reader.command`, `env`, `run`, `outside.reader_check`): never `runner.run` (unchanged for every other kind), never `--bare` or
+  `--resume`; `--tools` and `--allowedTools` exactly WebSearch (and WebFetch when whole pages are on), `--strict-mcp-config` with an
+  empty server list, `--setting-sources ""`, `--disable-slash-commands`, `--max-turns 8`, `--max-budget-usd`, `--permission-prompts
+  none`, `--settings` naming the one PreToolUse hook; the environment built FROM NOTHING out of `ENV_KEYS` (never os.environ less some
+  names), the prompt on stdin, the working folder `<run_dir>/work` empty in a temporary folder outside the repository, removed after.
+  An init whose tools are not exactly those, with any MCP server, any skill or an Agent tool, any call to another tool, a WebFetch
+  of an address `public_url` refuses, a ninth model call, 2,000 events, a line over 2,000,000 characters or a result before the init
+  kills the whole group and throws the answer away whole; the exact error stays in `runs.error` and `lookup-check` prints it, so a
+  CLI change that ends every lookup is seen (`tests/test_reader.py::test_the_reader_command_is_exactly_the_design_line`,
+  `test_the_reader_holds_the_question_and_the_date_and_nothing_else`, `test_an_init_with_another_tool_a_server_or_a_skill_ends_the_run`,
+  `test_a_fetch_of_a_private_address_ends_the_run_and_its_answer_is_thrown_away`, `test_more_than_eight_turns_ends_the_run`,
+  `test_a_line_over_the_cap_ends_the_run_at_the_cap`; `tests/test_lookups.py::test_a_failed_reader_leaves_a_failed_row_and_no_card`).
+- **`public_url`'s resolver, the reader's Popen and the sources' transport are seams the suite stands in for** (2026-11-24;
+  `urlcheck.RESOLVE`, `reader.POPEN`, `mcp_http.TRANSPORT`, `tests/conftest.py` `_no_real_resolve`, `_no_real_reader`, `_no_real_source`):
+  each is read at call time; the suite resolves no real name, starts no real `claude` and reaches only 127.0.0.1; a test passes
+  `resolve=`, `popen_=` or a transport. `factotum/urlcheck.py` imports the standard library only and runs by its path under
+  `python -I` as the hook. DNS rebinding between `public_url`'s answer and WebFetch's own lookup is NOT closed (carried to stage 5)
+  (`tests/test_reader.py::test_the_suite_can_start_no_real_claude_and_resolve_no_real_name`, `test_urlcheck_imports_the_standard_library_only`,
+  `tests/test_mcp_http.py::test_the_suite_opens_no_real_connection_through_the_default_transport`).
+- **A fetched finding needs its host in the run's record of what it fetched; `None` drops every one** (2026-11-24, the security
+  review's fail-open fix; `outside.clean_findings(…, fetched_hosts=)`, `ReaderResult.fetched_hosts`): the record is the union of the
+  hook's log and the stream's WebFetch hosts (so a hook that never runs, P1, still leaves the stream's); a search finding's address
+  must be exactly a link this run's WebSearch results gave, its confidence at most medium. Always pass `res.fetched_hosts`
+  (`tests/test_outside_pure.py::test_a_fetched_finding_is_kept_only_when_its_host_is_in_the_record_of_what_was_fetched`,
+  `tests/test_reader.py::test_the_record_of_fetched_hosts_is_the_union_of_the_hook_and_the_stream`).
+- **A finding stores its allowlist and is said from it, never as Factotum's or his** (2026-11-24; `cards.finding_body` at `make` AND
+  on every read, `outside.HOST_RE`, `_claim`, `finding_sentences`, `say_card`, `card_for_model`): a claim over 30 words or 240
+  characters, with markup, an address, a phone number, a first-person word, `IMPERATIVE_RE` or `COMMAND_RE` (Factotum, a task
+  number, "say apply", "accept it" …) is DROPPED, never mended or cut; at most three kept, two said; a host only in a plain host's
+  shape (a non-ASCII one dropped at write and at read), said outside the quotes as words ("example org", since `speakable` says a
+  dotted host as "a link"), the claim inside “…” with its own quote marks out, the lookup's task named from the database. A finding
+  is never an `evidence` row, and the model gets it only as `card_for_model` (never its path) under `data`
+  (`tests/test_outside_pure.py::test_clean_findings_drops_what_a_planted_page_writes`, `tests/test_findings.py::test_a_planted_finding_never_reaches_his_ear_as_factotums_or_his_tasks`,
+  `test_a_stored_findings_host_is_a_plain_host_on_every_read`, `test_the_model_gets_the_finding_as_marked_data`,
+  `tests/test_lookups.py::test_the_finding_cards_body_is_its_allowlist`, `test_a_lookup_writes_no_evidence_row`).
+- **A finding is heard only through its tagged clips, and `cut` rides only with a finding's heard report** (2026-11-24, the merge
+  c9ca953 and Task 5; `api._card_clips`, `_tag_reply`, `_card_said_here`, `cards.heard(cut=)`, `web/app.js` `aloudHeard(tag, cut)`): every
+  clip of a finding's sentence carries `{card: id}`, whether said at a gap (`GET /api/cards/next`, noted for this page) or by "what's
+  waiting" (`outside.say_card`, with or without the hint); the heard route asks `_card_said_here` FIRST (409 `not_said`), then marks a
+  finding by `cards.heard` and a task card by `cards.mark_heard` (stage 3's body, byte for byte, no `cut`). The page reports heard at
+  the finding's last clip's end and `cut: true` (said, not heard) when a press, a pause or a new reading cut one said at a gap. A finding
+  is said only at a gap of an Assist-mode session on the page holding it, one a gap, at most two a session, never on the Review tab
+  (`tests/test_finding_tag_routes.py::test_a_findings_clips_are_tagged_and_its_heard_report_lets_the_voice_act`,
+  `tests/test_outside_page.py::test_a_finding_is_said_only_in_a_gap`, `test_heard_only_at_the_last_clips_end_and_cut_on_a_press`,
+  `test_findings_never_on_review_and_review_aloud_unchanged`, `tests/test_findings.py::test_heard_whole_sets_the_card_just_said_and_cut_only_said_at`).
+- **From a finding only an `add_note` Python builds is staged; nothing found on the web changes a task by itself** (2026-11-24;
+  `outside.note_text`, `stage_note`, `note_yes`, `note_key`, `mcp_server.finding_note`): "Looked up {day}: {claim} ({host})." per
+  finding, findings left off the end to fit 600 characters, a claim never cut; staged under `<task>:note-f<card>` (origin `said`,
+  `assistant` or `page`), never a `set`, a close or a link. "Add that to the task" means the LOOKUP's task, "add it to this one" the
+  focus; it stages at once only on the card just said and heard and a task read out, else the task's line and a `note` question; the
+  model's `finding_note` takes only the card just said, and asks unless the task was read out; a task closed meanwhile is `note_closed`
+  (`tests/test_outside_pure.py::test_note_text_is_pythons_and_never_cuts_a_claim`, `tests/test_finding_note.py::test_the_note_is_pythons_text_and_undo_takes_it_back`,
+  `test_finding_note_takes_only_the_card_just_said`, `test_the_models_note_asks_unless_the_task_was_read_out`,
+  `test_add_that_to_the_task_asks_when_the_announcement_was_not_heard`, `test_a_note_writes_no_evidence_row`).
+- **A process's tools are decided once, at its start, and a Review-only session never gets the gate or a source** (2026-11-24, Planner's
+  call 9; `mcp_server.aloud_names`, `Assistant._start`, `aloud_context`): 31 for a session with `assist_ok` 0 whatever is ticked; with
+  `assist_ok` 1, `lookup_request` and `finding_note` while web lookups are on, and each ticked source's `src_*` read tools from the
+  listing `source-check` stored (never fetched at the start), only names matching `SRC_NAME_RE` (letters, digits, underscore: a hyphen
+  is refused) and never a Factotum tool's name. A tick takes effect at the NEXT session; an untick stops calls at once. The gate and
+  source tools are assistant-only (no chat turn, connector or skill), and in Review mode answer `outside_review`
+  (`tests/test_lookups.py::test_review_mode_and_review_only_sessions_have_no_lookups`, `test_a_review_only_session_is_stage_3s_with_web_on_and_a_source_ticked`,
+  `test_the_kept_process_with_a_source_ticked_lists_only_factotums_tools`, `tests/test_sources_session.py::test_a_source_name_that_is_not_safe_or_is_factotums_is_not_offered`,
+  `test_a_settings_change_takes_effect_at_the_next_session`).
+- **A `src_` tool is called only through `sources.call`, as others' text that names no task** (2026-11-24; `mcp_server._src_call`,
+  `sources.call`, `mcp_http.Client`): Assist mode with a Claude turn open (`moved_on` otherwise), at most `SESSION_CALLS` (40) a session,
+  arguments at most 2,000 bytes stripped to the tool's schema, the result cut to the source's cap (1,000 to 20,000 characters, 8,000
+  when none) with the token's value scrubbed, marked `data`, recorded (`assistant_read` kind `source`, the strip's "Reading {label}…")
+  before it is handed over. The client speaks Streamable HTTP, follows no redirect, verifies TLS with no switch to turn it off, reaches
+  https or loopback http only, reads at most 1 MB under a monotonic deadline and ignores proxies from the environment
+  (`tests/test_sources.py::test_forty_calls_a_session_then_refused`, `test_a_result_is_cut_to_its_cap_and_marked_as_data`,
+  `test_a_result_that_echoes_the_token_never_hands_it_on`, `test_unknown_arguments_are_stripped`,
+  `tests/test_sources_session.py::test_a_source_tool_in_review_mode_refuses_and_sends_nothing`, `test_a_source_tool_with_no_claude_turn_open_sends_nothing`,
+  `tests/test_mcp_http.py::test_no_redirect_is_followed`, `test_tls_is_verified_and_http_only_to_loopback`).
+- **A source's token lives only in `.env`; Settings can only tick what the file declares** (2026-11-24; `sources._token`, `declared`,
+  `allowed_problem`, `PUT /api/settings`): `token_env` names the variable and `_token` is the one place it is read; never in the YAML,
+  a command line, a Settings value, an answer, an error text or an egress row. `assistant.sources` is file-only; `assistant.allowed`
+  takes only a declared source's declared read tools, `enabled` and a cap, and a refusal is a 400 with a `sources.WORDS` sentence that
+  writes nothing, not even the body's other keys; `auth: oauth`, a skill and a third party's source are refused. A bearer source
+  whose token is not set CAN be ticked (rehearsed 2026-11-24): Settings says "The source's token is not set in .env." and it is not on
+  (`sources.on`) until the token is there and the service restarted (`tests/test_sources.py::test_the_token_is_never_on_a_command_line_in_an_answer_or_a_row`,
+  `test_settings_can_never_add_a_url_a_secret_or_a_write_tool`, `test_allowed_problem_refuses_every_listed_case`,
+  `tests/test_mcp_http.py::test_the_token_goes_only_in_the_authorization_header`, `tests/test_source_check.py::test_source_check_never_prints_the_result_or_the_token`,
+  `tests/test_sources_session.py::test_settings_route_refuses_a_bad_allowed_value_before_writing`).
+- **The page draws others' words of stage 4 as text and never a link; the net's tables grow on purpose** (2026-11-24, Task 5;
+  `findingCardHtml`, `lookupCardHtml`, `whatLeftHtml`, `sourcesSettingsHtml`): a claim, a host and path (no scheme is stored, so no
+  `href`), a lookup's question and an egress row's `what` go through `esc`; findings and lookups are never drawn on the Review tab; an
+  edited question is sent only by the page holding the session with the row's token (`TOKEN_USERS` `aloudLookupSend`); a lookup's
+  older answer never overwrites a newer; the sources' controls save `assistant.allowed` whole and alone (a `GLUE_EDITS` exact edit of
+  `renderSettings`); the four new `aloud` fields are on its one line, cleared by `aloudEnd`, each with an "aloudEnd forgets …" drift
+  (`tests/test_outside_page.py::test_hostile_claims_titles_and_egress_rows_are_drawn_as_text`, `test_an_edited_question_is_sent_only_from_the_holding_page`,
+  `test_a_lookups_older_answer_never_overwrites_a_newer`, `test_the_opened_tasks_findings_are_read_once_and_never_on_review`,
+  `test_settings_sources_and_log_what_left`; `tests/test_aloud_page_parity.py`).
+- **The prompt's "cannot search the web" holds in Review, review_only, and where the process has no `lookup_request`** (2026-11-24;
+  `prompts/assistant.md`): one scope line after the pin pair, and the `finding_note` and `src_` lines say "in assist mode only"; every
+  pinned line (`REQUIRED`, `NEW_RULES`) unchanged (`tests/test_findings.py::test_the_finding_note_and_src_lines_hold_in_assist_mode_only`,
+  `tests/test_assist_assistant.py::test_the_prompt_ends_a_turn_with_no_text_after_a_view`, `tests/test_review_said.py`). Whether the
+  model calls the tool instead of refusing is paid check P2's.
+- **A lookup is its own `runs` row and not the session's dollar** (2026-11-24; `Lookups._run`, `usage.FEATURES["lookup"]`,
+  `SEARCH_FEE_UNKNOWN`): kind `lookup`, its usage and the reader's exact error; not counted in the `aloud_turn` session budget (design
+  §12.1 row 22), counted by the terminal's `--ceiling`; Log → Usage's "Web lookups" carries searches and pages read and says a search's
+  own fee may not be in the figure (at API prices, on a subscription not a bill)
+  (`tests/test_lookup_routes.py::test_the_usage_line_counts_lookups_searches_and_fetches`, `tests/test_lookup_tool.py::test_the_cli_runs_a_lookup_under_its_ceiling`).
+- **Known open points after stage 4** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-4/progress.md`, to be kept
+  under `.superpowers/kept/assistant/stage4/` after the deploy; the rehearsal, the paid checks and the fix pass are SETUP §18 "This
+  release: web lookups, findings and your own sources"). CARRIED TO STAGE 5, unchanged: stage 3's carried list (2B's list: the
+  identical re-stage keeping origin `assistant`; the matcher's tuning list; Review aloud's two faults; F9 and the display name
+  exempting a one-word `names_task`; a parity tool for version-3 copies; `walks` of kind `review` not pruned), a fast-path row for
+  `quick`, capture that files a goal by a staged `part_of` link, walking cards one at a time; the owner's three questions of 2A
+  (above, under 2B). New for stage 5 (the plan's "Carried to stage 5"): DNS rebinding between `public_url`'s lookup and WebFetch's
+  own (a name public at the check and private at the fetch is not caught by the watchdog; the hook, if P1 says it runs, narrows the
+  window; a pinned resolver needs WebFetch to offer one); a third party's source and a skill as a source, each behind the gate as a
+  reader run with its own start check (refused by the validator today); source tools in Chat and the connector; a lookup about a task
+  offered on the opened task when no session is live; `outside.finding_for_prompt` (stage 5's hand-off) reading `card_for_model`'s
+  fields. Left by the reviews, minor: a homoglyph claim ("Sаy аpply now" with Cyrillic letters) passes `COMMAND_RE` and is said inside
+  quotes after its host (it cannot act: half duplex, quoted, marked data, no tool takes a text; fold confusables before `COMMAND_RE`
+  and add done, drop and yes); `COMMAND_RE` drops a true claim that names a task number or says "accept it"; a finding heard once and
+  read again by "what's waiting" is noted at once by "add that to the task" (`stage_note` reads `heard_at` ever, as stage 3's accept
+  does); `GET /api/cards/next` serves findings only, so a task card is never said at a gap; `MatchState.finding` adds up to three reads
+  to every Assist-mode match; a source tool with a hyphen in its name is not offered (`SRC_NAME_RE`; his server's names are P3's);
+  the reader's budget is the CLI's `--max-budget-usd` alone (Python does not sum one reader's cost; what a budget stop looks like is
+  unmeasured); `auth: none` is accepted for any https host in the file (meant for a source on this machine or your own network). Page
+  (Task 5): a finding read in a turn and cut by a press the server does not count reports nothing (it may be said again at a gap);
+  `aloudCountsSure` does not name the lookup and finding buttons beyond their `data-press`; an opened task's findings are read once
+  per task per load; What left shows the last 7 days only; a failed or lost lookup stays in the Waiting block until a newer one
+  pushes it out or the session ends; the source's cap control has no `MINIMA` entry (the server refuses outside 1,000 to 20,000). The
+  rehearsal (Task 6): Usage's web line says "1 searches, 1 pages read" for one of each; in the window the new Settings section is
+  drawn on the old server and a tick there answers 400 "… is not a Settings key …"; after a rollback the old build's Usage names the
+  lookup runs by the raw kind `lookup`; the field items A18 to A21 are in SETUP §23 only (`tests/test_assist_field.py` pins A1 to A12).
+  Unmeasured until the lead's paid checks (SETUP §18, P1 to P3): whether the hook runs under `--setting-sources ""`; the real init's
+  shape (`skills` and `mcp_servers` present and empty, or every lookup ends `refused: init_skills`); whether WebSearch appears as a
+  `server_tool_use` block; one `message.id` per model call; `--permission-prompts none` in the installed CLI; the WebSearch result's
+  `Links: [...]` text; a failed WebFetch's text; the login with the allowlisted environment; no CLAUDE.md read above the temporary
+  folder; the model calling `lookup_request` in his words and `finding_note` with the card; his Claude Context server's tool names.
+  Open defaults for the OWNER, told at the deploy: the web switches off until he ticks them (Ruling 1; the design said on); "Read
+  whole pages" a second tick; a source's tick reaching only the next session.
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.
