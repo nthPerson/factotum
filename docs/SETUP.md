@@ -1382,6 +1382,249 @@ holds `cards` and never reads it (rehearsed: the back-out above). What you would
 - "step through them", "next", "back", "add a task …" and "what's waiting" get 2B's "I can't … yet" answers again;
 - `factotum effective` reads the same, key for key.
 
+**This release: web lookups, findings and your own sources (the assistant, stage 4, 2026-11-24; plan `docs/superpowers/plans/2026-11-24-assistant-stage-4.md`).**
+In an Assist-mode session the voice can look a question up on the web, say what it found as a finding with the site it came from,
+add that to a task as a note when you ask, and read your own read-only sources such as Claude Context (SPEC §5 "Web lookups",
+"Findings, said and kept", "His own sources in a session"; §8.9 the reader run; §9 "The routes of stage 4", "Web lookups and findings
+on the page"). The deployed commit is `d6c5e05` (stage 3). TWO new tables, `lookups` and `egress` (with three indexes), are ADDED by
+the first start: no migration, `user_version` stays 3, no backup, nothing else in the database changes, and the old code never reads
+them. Five new Settings keys, all at their defaults until you change them: `assistant.web.enabled` and `assistant.web.fetch` (both
+OFF when absent), `claude.budgets_usd.lookup` (0.15), `claude.lookup.model` (sonnet) and `assistant.allowed` (no source ticked);
+file-only `assistant.lookups.hourly_cap` (20) and `daily_usd` (2.00), already in the three YAML files; an optional
+`assistant.sources.<id>` in your config with its token in `.env` (§25). No change to `skills/`, nothing to install. The page reloads
+(`app.js` and `app.css` change the build stamp), and a live voice session ends at the restart, as at every restart.
+
+What you will notice (each line checked against the code of this release):
+
+1. **Nothing, until you tick "Web lookups"** in Settings → "Web lookups and your sources" (and, under it, "Read whole pages" if a
+   lookup may open the pages it found; off, it reads search results only). Both are off when absent: this is a default you can
+   ask to turn (the design proposed on). Unticking stops even a lookup already asked or queued.
+2. **"Look up …" in Talk, in your own words, goes at once** and is said back: "Looking up “when does the library open on
+   Sunday”.". A question with any word you did not say in that sentence (Claude added a task's name, a date it worked out) is asked
+   first: "Look this up on the web? “…”. Yes or no." A plain yes heard clearly, a typed yes or a tap on Yes sends it; "no" says "Not
+   looked up."; on the stack its card has Edit question and Look up. Only the question leaves the machine, nothing else of yours. A
+   lookup is asked through Claude, so it needs "Answer sentences with Claude" on; with sentences off "look up …" is not understood.
+3. **The answer comes back as a card, a finding**, said at once when quick (within about 8 s of your yes) and otherwise at your
+   next pause: "Your lookup about {task} is back. One site, example org, says “…”." (the site said as words, the claim in quotes,
+   "though it isn't sure" for a low confidence, "Other sites disagree." when they do), at most two findings said and "And {n}
+   more on the screen."; the first time a session "Say add that to the task, accept, or discard.". It waits on the stack, on Today
+   under "From the assistant", on its own page `/c/<id>` and in the task's "Web lookup" section; never on Review. Addresses are
+   shown as text, never as links.
+4. **"Add that to the task"** stages a note on the task the lookup was about, "add it to this one" on the task in focus ("Note
+   staged on {task}. Looked up today, from {site}."), at once only when you heard the finding and the task's line; otherwise it reads
+   the task and asks. The note is Factotum's text ("Looked up {day}: {claim} ({site}).") and waits in the tray for Apply; "undo"
+   takes it back. "Accept" keeps the finding ("Kept. …"), "discard" drops it. Nothing found on the web ever closes, moves or
+   changes a task by itself.
+5. **Your own sources** (Claude Context first) are read directly once declared, checked and ticked (§25): "what did I note about
+   X" lets Claude read them in Assist mode; the strip shows "Reading Claude Context…"; what it read is treated as data.
+6. **Log → What left** (a sixth view, two rows of three buttons on a phone) lists every request that left the machine for you in the
+   last 7 days: when, "Web lookup" or "Read from your source", to where, what was sent, on whose word ("your own words", "your
+   spoken yes", "your tap", "your own source"), and whether it went ("sent", or "not sent" in red). **Log → Usage** adds "Web lookups: N searches, M pages read. A search's fee may not be in this
+   figure." under the table.
+7. **"What can I say"** in Talk adds "I can also look things up on the web." while lookups are on, and "I can also read {source}."
+8. **What costs money**: each lookup is one small Claude run (at most $0.15, at most $2.00 a day and 20 an hour, at API prices, on a
+   subscription not a bill); a read of your own source costs nothing beyond Claude's turn. Measured: "The paid checks" below.
+9. **Review aloud is unchanged** (rehearsed below: the bar byte-equal at six states and both sizes; the tests that hold Review to
+   its recordings green, unedited).
+
+**The rehearsal (2026-11-24, on backup-API copies of the live data; free, no `claude` run; AFTER = `git archive 576dee4`, BEFORE =
+`git archive d6c5e05`, each served `--no-scheduler` with an environment built from nothing and `PATH=/usr/bin:/bin`; your config
+where web lookups stay off, sentences switched off on every copy and confirmed by `GET /api/aloud`; a scratch config made from the
+suite's fixture with one placeholder source wherever a lookup or a source was exercised, its `claude` program not on that PATH).**
+
+- *The start (the deploy in small).* AFTER on a fresh copy started, bound and served with no traceback; `PRAGMA user_version` 3
+  before and after; no file appeared beside the copy (no `backups/` folder); `lookups`, `egress`, `idx_lookups_state`,
+  `idx_lookups_session` and `idx_egress_at` were there, both tables empty, and no other table's row count changed (the one changed
+  `settings` row was the rehearsal's own switching off of sentences); `/api/review/count`, `/api/review/pass/now`, `/api/tray`,
+  `/api/aloud`, `/api/assistant/now`, `/api/cards`, `/api/chat/threads`, `/api/lists`, `/api/egress`, `/api/settings` and
+  `/api/usage` answered 200; Settings' effective values showed web lookups and whole pages off, no source ticked, $0.15 and sonnet.
+  The positive sign: `/api/egress` answers 200 with `{"rows":[],"from_others":["what"]}`; `d6c5e05` answers 404.
+- *Lookups on a copy, with the product's own functions* (the model's `lookup_request` calls `outside.request`; the scratch config):
+  two questions in your own words, each "Looking up “…”." and queued; the worker with the REAL reader start and no `claude` on the
+  PATH: the lookup `failed` with `no_claude`, its egress row "web search and pages", `own_words`, `l:1`, `ok` 0, said "I can't reach
+  Claude to look that up.", one `runs` row of kind `lookup` keeping the exact error ("claude binary not found …"); the worker with the
+  suite's stand-in reader (one fetch, one answer; no network): `done`, a finding card waiting (`made_by` reader), its egress row `ok`
+  1, a `runs` row with the stand-in's figure.
+- *The back-out.* On that copy (a failed and a done lookup, two egress rows, a waiting finding), BEFORE started and served: every GET
+  above 200 but `/api/egress` 404; `/api/cards` `{"cards":[],"from_others":["title","body"]}` (stage 3 reads task cards only, so the
+  finding is not shown); `/c/1` answers the page; a Review aloud session started with `mode: "review"`, a typed "repeat" and Stop,
+  all 200; all eight tabs load at 1280×900 and 390×844 with no page error, no console error and no 4xx / 5xx; no traceback.
+- *The window* (BEFORE's Python serving AFTER's `factotum/web/`, his config): all eight tabs load at both sizes, no error. Settings
+  draws the new "Web lookups and your sources" section with both switches unticked and "No sources are declared in the config
+  file."; a tick there answers 400 "assistant.web.enabled is not a Settings key; edit … instead" and changes nothing. Log → What
+  left asks `GET /api/egress`, gets 404, shows "Not Found" and Chromium logs one console line. No lookup can be asked (the old server
+  has no tool). Tap nothing new until step 7.
+- *An old page on the new server* (AFTER's Python serving `d6c5e05`'s `factotum/web/`): all eight tabs load at both sizes, no error.
+- *`effective`* (AFTER and BEFORE, each with your config, on an untouched copy): the 56 lines the old build prints are byte for byte
+  the same, and AFTER adds five, each at its code default: `assistant.web.enabled` false, `assistant.web.fetch` false,
+  `claude.budgets_usd.lookup` 0.15, `claude.lookup.model` "sonnet", `assistant.allowed` {}; the same under `--as-before`; `effective`
+  against `--as-before` differs in the same four lines as at stage 3's deploy (`claude.ripple.enabled`, `claude.filing.enabled`,
+  `review.aloud.sentences`, `assistant.enabled`), so nothing of this release turns on by itself.
+- *The first night on your data* (a copy: the start's `init_db`, then the nightly cards step and the new outside step exactly as
+  `Scheduler._expire` calls them, committed): `init_db` added `lookups` and `egress` and changed no row; the cards step expired 0
+  and deleted 0, the outside step deleted 0; `user_version` 3 and every table's row count unchanged by the steps.
+- *Settings → Sources with a placeholder source* (the scratch config): declared with `auth: oauth`, Settings shows "That source
+  needs a sign-in step, which Factotum does not offer. Give it a read-only token instead." under it and a tick answers 400 with that
+  sentence, nothing written; declared with `auth: bearer` and its token not set, Settings shows "The source's token is not set in
+  .env."; a tick is stored (200) but the source is not on and offers no tool until the token is in the service's environment; a tool
+  the file does not declare answers 400 "That tool is not one of the source's read tools."; ticking "Web lookups" turns it on and
+  leaves "Read whole pages" off.
+- *A terminal session* (`python -m factotum assistant --db <copy> --lookups`, the scratch config, no `claude` on the PATH): on a copy
+  of the live file it is refused first ("this database is older than this code (it has no lookups, egress) …", exit 2) until
+  `FACTOTUM_DB=<copy> python -m factotum init-db`; then "look up when the conference registration closes" is "I heard “look up when
+  the conference registration closes”, which isn't an answer here." (a lookup is only the model's to ask), and "what can I say" adds
+  "I can also look things up on the web."; with `--sentences` the same line is "I can't reach Claude right now."; no `lookups` or
+  `egress` row either way.
+- *Review aloud unchanged.* The bar's markup (`#aloud`'s outerHTML) on BEFORE and AFTER, each on its own copy with your config, at
+  Reading, after a typed "keep", at a question ("apply": "Yes or no?"), after "No" (Listening…), Paused and after Stop, at 390×844
+  and at 1280×900: byte for byte equal at every state and both sizes, no console error on either. The four files that hold Review
+  to its recordings and its frozen page (`tests/test_review_said.py`, `tests/test_review_walk_parity.py` with 30 seeds,
+  `tests/test_aloud_page_parity.py`, `tests/test_runner_kept.py`), unedited: see "The soak and the tests" below.
+- *The look* (AFTER, the scratch config, web lookups on, a placeholder source ticked, the two lookups above; 1280×900 and 390×844):
+  Today's "From the assistant · 1" with the finding (the question in quotes, the claim in quotes, `example.org/register · 2027-01-12`
+  as text, Add as note, Keep, Discard); its page `/c/1` ("A card from the assistant"); Log → What left with both rows (your own
+  words; sent, and not sent in red; on a phone each row stacked); Log → Usage's web line; Talk's stack "Waiting · 1" with the finding;
+  Settings' section with both sources' sentences; Review with no finding and no lookup anywhere. No link, no image, no page error,
+  no console error, no 4xx / 5xx, no dialog, no sideways scroll (1280 / 390).
+- *Timing* (medians in ms, two rounds each, BEFORE → AFTER, your data): 20 `GET /api/assistant/now` 1.6 / 2.3 → 2.2 / 2.8; 30 typed
+  Review aloud turns ("repeat", every one matched, `mode: "review"`) 48.7 / 49.1 → 47.3 / 53.3, within the bound (BEFORE × 1.25 + 5
+  ms = 65.9 / 66.4); 20 `GET /api/cards` 1.5 / 1.5 → 1.7 / 1.8; 20 `GET /api/chat/threads` 1.6 / 2.4 → 2.0 / 2.3; 20 `GET /api/egress`
+  on AFTER 1.5 / 1.5.
+- *The soak* (`tools/aloud_soak.py --copy-of <copy> --sentences 0`, free, twenty minutes, on AFTER with `--app-root` its archive and
+  the scratch config, on a copy where "Web lookups" and "Read whole pages" were ticked and the placeholder source ticked through
+  Settings with its token set): **41 of 41 checks passed**: Start, Pause, Hidden, Lost, Silence, Stop; 66 of 66 turns matched or
+  answered; no stuck state; timers 2 → 2; the page's own listeners 55 → 55; Chromium's listeners outside `#panel` 101 → 91, on
+  nodes no longer in the page 32 → 32; the heap +5.9 %; the voice worker the same process (+6.8 %), the ear worker the same process
+  (1497 → 1498 MB); no finding; no `runs` row; a clean shutdown (13 processes recorded, none alive, the port free). Stage 3's soak had
+  50 checks because it was run with `--sentences 5 --dry-sentences` (nine sentence checks); this one was free with no sentences, as
+  the plan asked. Nothing else differed.
+- *A restart in the middle* (`tools/aloud_restart.py --copy-of <copy>` on AFTER, the scratch config, stand-in Claude, free): every
+  check passed in both rounds (33 of 33; SIGTERM: the server ended in 10.1 s; SIGKILL), nothing of the first server alive 10 s after
+  it, the bar said "Review aloud stopped. Tap to start again." within 6 s (2.1 s and 0.3 s), the tray and the pass rows as recorded,
+  the session's `end_why` `restart`, Start again read an item; 16 processes recorded, none left, the port free.
+- *The tests that hold Review* (`tests/test_review_said.py`, `tests/test_review_walk_parity.py` with `FACTOTUM_PARITY_SEEDS=30`,
+  `tests/test_aloud_page_parity.py`, `tests/test_runner_kept.py`; the recordings, the frozen pass and the frozen page unedited since
+  stage 3, the parity file's declared tables grown by this stage's page as SPEC §9 says): 270 passed.
+
+**The paid checks** (the lead's, plan Task 6 Step 5; 2026-11-24, the code at `576dee4` as a `git archive`, a backup-API copy given
+this stage's tables by `init-db` on the COPY, a scratch copy of the fixture config, and a made-up task so that none of your task
+names reached a search engine; $0.52 in all at API prices, on a subscription not a bill, each check under its ceiling).
+- *P1, the hook under the isolation flags* ($0.0488, two reader runs through `python -m factotum lookup-check`): the init's tools
+  are exactly WebFetch and WebSearch, no servers, no skills. A run that only searched printed "hook ran: no" (nothing was fetched,
+  so there was nothing for it to judge); a run that fetched a page printed "hook ran: yes": THE HOOK RUNS under `--setting-sources
+  ""`, so a private or odd address is refused before the fetch and not only by the watchdog. A question that holds a web address is
+  refused before anything runs (`not_sendable`).
+- *P2, five real lookups on a copy* ($0.3922: $0.3251 in the copy's `runs` and $0.0671 for two diagnostic reader runs; `python -m
+  factotum assistant --db <copy> --sentences --lookups --json`). FIRST, a fault of the check tool: `--lookups` sets the web switch
+  only in the command's own process, while the model's tool process reads the config and Settings, saw web lookups off and did not
+  offer `lookup_request`, so the model said "I can't search the web from here" four times ($0.0715 spent learning it): for this
+  check switch "Web lookups" on in the COPY's own config (`assistant.web: { enabled: true, fetch: true }`) or Settings. With that,
+  each "look up …" in your own words went through the model's `lookup_request` and was said back at once ("Looking up “…”."):
+  `own_words` 1, confirmed by `own_words`, an egress row written BEFORE the run and settled after. (1) An opening time: 2 pages
+  read, one finding kept (fetched, high), said "Your lookup is back. One site, <the host in words>, says “…”. Say add that to the
+  task, accept, or discard.", 7 s, $0.0191. (2) A filing deadline: one search, and the ANSWER WAS LOST: the reader's correct claim
+  had 36 words and a claim over 30 words was dropped whole ("The lookup found nothing it could say."), 9 s, $0.0339. (3) A height
+  and a year: the reader's final message could not be parsed ("final message has no JSON object"), the lookup failed `no_answer`
+  ("The lookup didn't come back with anything I can say."), 12 s, $0.0357; the same question run again parsed and kept one finding,
+  so one reader reply in seven was unusable as written. (4) Refused `over_cap` by the check's own ceiling: nothing started, no
+  egress row, and the terminal printed nothing for it. (5) With a task in focus the model added the task's words, so Factotum ASKED
+  FIRST ("Look this up on the web? “…”. Yes or no."); a typed "yes" sent it; the reader said the question was not answered (the
+  dates were not published) and its one finding was dropped: "Your lookup about <the task> is back. The lookup found nothing it
+  could say.", $0.0292. Free, afterwards: "what's waiting" read the first finding back, "add it to this one" said "Note staged on
+  <the task>. Looked up today, from <the host in words>.", "undo" said "Taken back for <the task>: a note added." No `evidence` row
+  was written by any lookup.
+- *P3, one real call to your Claude Context server* (free; then one model turn, $0.0791). Before it, the server got its read-only
+  program token (below, §25). `source-check context --db <copy>`: 12 tools listed, every declared read tool `found`, one call
+  answered, recorded in What left as `own_source`; with the token the server lists only its read tools and refuses a writing one
+  ("Forbidden: this program may not call this tool"). The model turn ("which projects did I work on in Claude most recently")
+  called `src_context_list_projects`: an egress row `source_call` / `own_source` / ok, an `assistant_read` row (kind `source`),
+  two sentences said.
+
+**After the fix pass:** the whole-stage review (one reviewer, 2026-11-24, on `576dee4` against `d6c5e05`) held the deploy on ONE
+item and passed everything else (Review aloud's bar and its say answers byte-equal to the deployed build in thirteen states at both
+sizes; "look up the weather" typed in Review mode answered as before; a Review session asks none of the new routes; with every
+switch absent nothing leaves the machine and no reader starts; the start, the back-out, the window and an old page on the new
+server; twelve mutants, six caught, six missing page tests carried). The hold: a reader that timed out or was killed wrote its
+`runs` row with no cost, so it counted nothing against the day's bound (`assistant.lookups.daily_usd`) or the terminal's
+`--ceiling`. The fix pass is one commit, `22bffd6`: such a run now counts the lookup budget it could have spent
+(`outside.counted_usd`; the figure is for the bounds only and is never shown as a cost), and a lookup budget of zero is over the cap
+instead of falling back to $0.15; a claim of up to 45 words and 360 characters is KEPT as written while the reader is still asked
+for 30 (the lost answer of P2), and the lookup's line in Log says why findings were dropped ("0 kept, 1 dropped (long)"; reasons
+only, never a claim's words); a reader's reply with prose or another object around it is still read (the first object exactly of
+the reply's shape, bounded; nothing is mended); no finding starts being said while you are speaking; a question is said with `&quot;`
+read as its character; the terminal command prints a lookup the worker ended before it looked. The whole suite on `22bffd6`: 5443
+passed, 2 skipped (`-n 8`). Not run again after the fix: a paid lookup (the two faults are held by tests built from the real
+replies). Tell yourself at the deploy, beside the list above: web lookups stay OFF until you tick "Web lookups" (and "Read whole
+pages") in Settings; of four real lookups one answered well and three said "nothing it could say" before the fix pass, so expect
+some lookups to come back empty and look at Log for why; a failed lookup is shown on its card and is not spoken; and your Claude
+Context server is reached over your tailnet, not its public address (§25).
+
+**The deploy, step by step** (stage 3's procedure; `REV` is the reviewed commit of this stage, its full SHA, never the branch name;
+`DB=/home/robert/factotum/data/factotum.db`).
+
+1. **The main checkout is clean and at the deployed commit, and `REV` follows it:** `git -C /home/robert/factotum status
+   --porcelain` prints nothing; `git -C /home/robert/factotum rev-parse --short HEAD` prints `d6c5e05`;
+   `git -C /home/robert/factotum merge-base --is-ancestor HEAD REV && echo ff` prints `ff`.
+2. **Idle.** `ps -eo pid,args | grep '[c]laude -p'` prints nothing (a `claude -p --input-format stream-json` child with
+   `FACTOTUM_ALOUD=1` is a voice session's; end that session first); `systemctl status factotum --no-pager` shows the main PID with
+   no child but a speech worker in its last idle minutes; `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"live":null'` prints
+   `"live":null`; the tray is empty or you accept what it holds (a restart keeps it): `curl -s http://127.0.0.1:8750/api/tray`.
+3. **Your own backup through the backup API** (the source opened read-only):
+   `cd /home/robert/factotum && umask 077 && /home/robert/factotum/.venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-assistant-stage4-$(date -u +%Y%m%dT%H%M%SZ).db`,
+   and check that it opens at version 3 (the same one-line check as 2A's step 3 prints `3`).
+4. **Write down the restart count:** `systemctl show -p NRestarts --value factotum`. No migration: the two tables are added by
+   `init_db`, which a Chat turn, a new Claude Code session or a voice sentence's `python -m factotum mcp` also runs from the code on
+   disk, so after the merge any of them may add `lookups` and `egress` under the old service. That is harmless (rehearsed: the old
+   code serves a file that holds them and never reads them); still, start no voice session until step 7. Do not run `source-check`
+   before step 7 either: it runs `init_db` too, and reaches your source's server.
+5. **The merge and the restart on ONE guarded line:**
+   `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum merge --ff-only REV && kill "$pid"`.
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. Between a merge and the restart the OLD
+   Python serves the NEW page ("The window" below), so keep them together.
+6. For about 10 s (`RestartSec=10`) the service is down. If the OLD PID still shows after 10 s, `kill -INT <the old PID>`.
+7. **How success is seen** (nothing writes a journal line or a backup):
+   - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same PID
+     again 20 s later.
+   - **The new code is the one serving:** `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750/api/egress` prints `200`
+     (`d6c5e05` answers `404`; rehearsed on both builds), and `curl -s http://127.0.0.1:8750/api/egress` prints
+     `{"rows":[],"from_others":["what"]}`.
+   - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+   - No new file in `data/backups/` but your own; `PRAGMA user_version` is still `3`, and the tables are there:
+     `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from lookups').fetchone()[0], c.execute('select count(*) from egress').fetchone()[0])"`
+     prints `3 0 0`.
+   - `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/assistant/now`, `/api/cards`,
+     `/api/chat/threads`, `/api/lists`, `/api/egress` and `/api/settings` answer `200` to `curl -s -o /dev/null -w '%{http_code}\n'
+     http://127.0.0.1:8750<route>` (all GETs; none writes).
+   - `/home/robert/factotum/.venv/bin/python -m factotum effective assistant.web.enabled assistant.web.fetch` prints both `false`
+     with the origin `default`: nothing leaves until you tick them.
+   - An open page shows "Update ready" (or reloads on return); after the reload Settings has "Web lookups and your sources" before
+     Connections, and the Log a sixth view, What left.
+8. **No Claude Code session needs a restart**, nothing to upload. Then, if you want web lookups, tick "Web lookups" (and "Read whole
+   pages") in Settings; for Claude Context follow §25. Send yourself the field items (§23 "Web lookups and your sources on the phone",
+   A18 to A21), the open defaults to confirm (web lookups off until ticked; "Read whole pages" a second tick; a source's tick reaching
+   the next session) and the three open questions (CLAUDE.md "Known open points after stage 2B", unchanged).
+
+**The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `d6c5e05`'s Python with
+this release's `factotum/web/`): every tab loads and Review aloud and stage 3's Talk work as before. Settings draws the new section
+with both switches off and no sources; a tick there is refused ("… is not a Settings key …") and changes nothing. Log → What left
+shows "Not Found" (one console line). Nothing can be looked up (the old server has no such tool). Tick nothing new until step 7.
+
+**Back out** if the first start fails or something is wrong after it: step 1's `git status --porcelain` again (it must print
+nothing), then
+`pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C /home/robert/factotum reset --hard d6c5e05 && kill "$pid"`
+(if the service is not running, the reset alone). No restore.
+
+**A rollback** is the previous commit (`d6c5e05`) and a restart, as above, and needs no restore: the old code runs on a file that
+holds `lookups` and `egress` (and finding cards) and never reads them (rehearsed: the back-out above). What you would see:
+- the lookups, what left the machine and the findings are unread: no finding on the stack, on Today or on a task; Log → What left
+  is gone (`/api/egress` 404); nothing prunes them;
+- Log → Usage names the lookup runs by their raw kind, `lookup`, instead of "Web lookups";
+- the five new Settings keys are no longer Settings keys (a value you saved stays in the `settings` table, unread) and "look up …"
+  goes back to "You cannot … search the web" from Claude;
+- a note from a finding already applied stays an ordinary note on its task, undoable in History; one still staged in the tray was
+  not rehearsed under the old code: apply or take it back before a rollback;
+- `factotum effective` prints the old 56 lines.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device
@@ -1974,6 +2217,21 @@ there is a change of that test, on purpose, for a later stage).
 
 **A17. The earbuds while stepping.** *Do:* In earbud mode, step through a list and press Next, then Previous, on the earbuds; at the pause press Next again. *Should be:* Next reads the next task, Previous the one before; at the pause Next goes on (Keep going). Outside a stepped list Next does nothing, as in A7. *If not:* Note which key did what. *Note:* Whether Previous going back (not saying the line again) is what you want while stepping: it is a default you can turn.
 
+### Web lookups and your sources on the phone (the assistant, stage 4; still part of §23)
+
+Stage 4 lets the voice look things up on the web and read your own sources. These four items follow A13 to A17; like those, they
+are here only, not on `/static/assist-field.html` (that page and the list "Assist mode on the phone" are pinned to A1 to A12 by
+`tests/test_assist_field.py`; carrying them there is a change of that test, on purpose, for a later stage). Before them, tick "Web
+lookups" (and "Read whole pages") in Settings → "Web lookups and your sources", and keep "Answer sentences with Claude" on.
+
+**A18. A lookup in your own words.** *Do:* In Talk say “look up when the city library opens on Sunday”, then wait without touching the screen. *Should be:* “Looking up “when the city library opens on Sunday”.” at once, nothing asked; within about a minute, at your next pause (or at once when it is quick), “Your lookup is back. One site, …, says “…”.” with the site said as words, and the finding on the stack under Waiting with its address as text. Log → What left shows the question, “your own words” and “sent”. *If not:* Note what was said, whether it asked first, and what What left shows. *Note:* How long it took, and whether the site’s name read naturally.
+
+**A19. A lookup that asks first.** *Do:* With a task in focus, say “look up when this one’s registration closes”, then answer “yes”. Then ask for another lookup in other words and answer “no”. *Should be:* Claude adds the task’s words, so the voice asks “Look this up on the web? “…”. Yes or no.” and the stack shows the question with Edit question and Look up; “yes” says “Looking up …”; “no” says “Not looked up.” and nothing appears in What left for it. *If not:* Note the question as it was said and whether anything left without your yes (What left). *Note:* Whether the asked question was the one you meant.
+
+**A20. “Add that to the task”.** *Do:* After a finding about a task was said to the end, say “add that to the task”; then say “undo”. Then, on another finding, say “accept”. *Should be:* “Note staged on {task}. Looked up today, from {site}.” and a note row in the tray (“Looked up {day}: … ({site}).”), not applied; “undo” takes the row back; “accept” says “Kept. Say undo to take it back.” and the finding leaves Waiting. Nothing was closed, moved or changed on the task. *If not:* Note what reached the tray and which task it named. *Note:* Whether you heard the finding before the note was staged, or it asked first.
+
+**A21. Claude Context by voice.** *Do:* Once Claude Context is checked and ticked (§25), start a NEW Talk session and ask “what did I work out in Claude about the simulator last week”. *Should be:* The strip shows “Reading Claude Context…”, Claude answers from what it read in a sentence or two, and Log → What left shows one row, “Read from your source”, to “Claude Context (…)”, on “your own source”. Nothing is staged. *If not:* Note whether the source was ticked before the session started (a tick reaches the next session) and what What left shows. *Note:* Whether the answer was what you would have found yourself, and how long it took.
+
 ### On the phone (Review aloud, stage 5; still part of §23)
 
 Stage 5 was built on a machine with no phone. It made what could be made and measured there, added two switches that are off, and wrote
@@ -2172,3 +2430,63 @@ reads nothing.
 
 **After the deploy**, upload `skills/factotum-planner` again in claude.ai / Claude Desktop (§14): its `tasks_query` has new
 arguments (`offered`, `window`, `fits_minutes`) and its rows say `why` and `left_out`.
+
+## 25. Your own sources (the assistant, stage 4)
+
+The assistant can read a source of your own directly in an Assist-mode session (SPEC §5 "His own sources in a session"): today one
+kind, a remote MCP server over HTTP that you run, with a read-only token, such as your Claude Context server. Nothing of a source is
+offered until you declare it in the config file, put its token in `.env`, restart, check it with `source-check` and tick it in
+Settings. Every read is recorded in Log → What left before it is sent.
+
+**Declare it in `config/factotum.yaml`** (file only: Settings can tick a declared source's tools, never add a source, an address or
+a token), under `assistant.sources`, as the example shows with placeholders:
+
+```yaml
+assistant:
+  sources:
+    context:                                   # the id: lower case, letters, digits, underscore; its tools become src_context_<tool>
+      label: "Claude Context"                  # what the strip and the voice call it
+      kind: mcp_http                           # the only kind built
+      url: "https://YOUR-CONTEXT-SERVER.example/mcp"   # https to a DNS name, or http only to this machine (127.0.0.1, localhost, ::1)
+      auth: bearer                             # a read-only token issued for Factotum alone
+      token_env: CONTEXT_SOURCE_TOKEN          # the NAME of the variable in .env, never the token
+      trust: own                               # your own server
+      read_tools: [search, read_session, read_message, project_brief, recent_activity]   # the only tools that may ever be offered
+      timeout_s: 20                            # seconds for one request, 1 to 60
+      check_tool: ""                           # the tool source-check calls once with no arguments; empty: the first that needs none
+```
+
+- **The token goes in `.env` only**, as `CONTEXT_SOURCE_TOKEN=<the token>` (the name `token_env` gives), never in the YAML, on a
+  command line or in a Settings value. Factotum sends it only in the request's Authorization header to that address, never follows a
+  redirect, verifies the server's certificate (there is no switch to turn that off) and scrubs the token's value out of anything the
+  server echoes back. On your server, make the token read-only and for this one program, so its writing tools (for Claude Context:
+  `save_memory`, `archive_memory`, `log_note`) are refused for it at the server, and keep those names out of `read_tools`.
+- **What is refused, with the sentence Settings and `source-check` show:** `auth: oauth` ("That source needs a sign-in step, which
+  Factotum does not offer. Give it a read-only token instead."): a sign-in in a browser cannot be done by a background service, and
+  a token for one program is easier to keep read-only and to revoke alone; a `kind` other than `mcp_http` ("Sources of that kind are
+  not offered yet."); a source not your own ("Sources not your own are not offered yet."); an address that is not https, or http
+  other than to this machine ("A source's address must be https, or http on this machine."). `auth: none` is accepted (no token):
+  use it only for a source on this machine or behind your own network.
+- **Reaching your own server.** Factotum calls the address from this machine, so it must answer HERE. A server published only
+  through an edge that admits one caller (a Cloudflare rule that lets in Claude's servers alone answers 403 to everything else,
+  this machine included) is not reachable by its public address. Give it a private one instead: on the server's machine,
+  `sudo tailscale serve --bg --https=<port> --set-path /mcp http://127.0.0.1:<the server's port>/mcp` serves only that path,
+  with a real certificate, inside your tailnet (`url: "https://<machine>.<your-tailnet>.ts.net:<port>/mcp"`; undo with
+  `tailscale serve --https=<port> off`); or keep an SSH tunnel on this machine and use `http://127.0.0.1:<port>/mcp`. For Claude
+  Context, the read-only token is a program token: `claude-context program-token factotum` on the server prints it once with the
+  `[programs.factotum]` section for the server's `config.toml` (its hash only); remove the section and restart to revoke it.
+- **Restart** the service after editing the file or `.env` (the token is read from the service's environment).
+- **Check it:** `.venv/bin/python -m factotum source-check context`, after the deploy (it runs `init_db`, so never from a new checkout
+  against the live database while the old service runs; before the deploy use `--db <a backup-API copy>`). It lists the tools the
+  server offers, says for each declared read tool `found`, `missing` or `refused: writes` (a tool whose annotations say it writes;
+  a tool with no annotations is offered and printed "annotations: none"), stores that listing for the next session, and makes ONE
+  call (recorded in What left) whose answer's length it prints; never the answer, never the token. Exit 0 when the call answered.
+  A tool name with anything but letters, digits and underscores (a hyphen) is not offered to the assistant.
+- **Tick it** in Settings → "Web lookups and your sources": the source's On switch, the read tools `source-check` found (the others
+  are greyed), and its cap (1,000 to 20,000 characters a read; 8,000 when none is set). The tick reaches the NEXT Talk session (a
+  session's tools are fixed when its Claude process starts); unticking stops reads at once. A source whose token is not set can be
+  ticked but stays off, with "The source's token is not set in .env." under it.
+- **In use:** only in Assist mode, only by Claude in a turn you started, at most 40 reads a session, each answer cut to the cap and
+  treated as data (it never names a task and never becomes a change by itself); the strip shows "Reading Claude Context…"; "what can
+  I say" adds "I can also read Claude Context.".
+- **To revoke:** revoke the token at your server (it is used for nothing else), or untick the source, or remove its entry and restart.

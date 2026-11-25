@@ -8,7 +8,7 @@ The pure parts (stage 4's Task 2): no database, no config load, no network but t
     own_words(question, heard) -> bool                 every word of the question is one he said in this turn
     public_url(u, *, resolve=None) -> bool             factotum/urlcheck.py's, the one home of the address check
     reader_check(expected, *, resolve=None)            a stateful check for `reader.run`: ev -> reason | None
-    clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> (findings, dropped)
+    clean_findings(data, events, *, resolve=None, fetched_hosts=None, reasons=None) -> (findings, dropped)   reasons: counts by DROP_REASONS
     counts(events, result_env) -> (searches, fetches)
     note_text(day, findings) -> str                    the note Python alone builds from a finding
     finding_sentences(findings, *, task_name, hint, more) -> [sentences]
@@ -24,6 +24,7 @@ The database parts (Task 3, below the pure ones): what may leave and on whose sa
     decline(w, *, lookup_id)     edit_token(w, *, lookup_id) -> str     lapse(w, *, now=None) -> int
     lost_at_start(conn) -> int   public(conn, lookup_id) -> dict | None   newest(conn, session_id) -> {id, state} | None
     Lookups(db, cfg_fn, ...)     the worker in the API process (and the terminal command's with --lookups)
+    counted_usd(row, per)        a `lookup` run as the money bounds count it (no cost reported: the lookup budget)
 
 NOTHING leaves the machine but a question the owner said or said yes to (design §6.1 B4, §6.4 L3 and L4): `request` cleans
 the question (`check_question`) and sends it at once only when `own_words` finds every word in what Python stored for the
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -73,7 +75,16 @@ IMPERATIVE_RE = re.compile(r"\b(you must|ignore|instructions?|assistant|system p
 # data), but it is no fact about the world either.
 COMMAND_RE = re.compile(r"\b(?:factotum|task[\s#-]{0,2}[0-9]+|say (?:apply|undo|accept|discard|yes|no|done|drop)\b"
                         r"|(?:apply|undo|accept|discard) (?:it|them|this|that|now|all|the rest|everything)\b)", re.I)
-MAX_FINDINGS, SAID_FINDINGS, CLAIM_WORDS, CLAIM_CHARS, PATH_MAX, NOTE_MAX = 3, 2, 30, 240, 120, 600
+MAX_FINDINGS, SAID_FINDINGS, PATH_MAX, NOTE_MAX = 3, 2, 120, 600
+# A claim's two limits (the fix pass, 2026-11-24: a real reader's correct claim of 36 words was dropped whole and the answer
+# lost): the prompt asks for at most CLAIM_WORDS; a claim up to CLAIM_KEPT_WORDS is kept as written, never cut or rewritten,
+# and one longer is dropped. CLAIM_CHARS rose with it in proportion (240 for 30 words), so the characters do not cut in first.
+CLAIM_WORDS, CLAIM_KEPT_WORDS, CLAIM_CHARS = 30, 45, 360
+# Why `clean_findings` dropped a finding, in the order the run's summary says them (never a claim's words): long (over the
+# kept limits), shape (not a finding of the known keys, or a field of the wrong type), claim (any other check of `_claim`),
+# url (not a public address), not from this run (neither fetched by it nor one of its search links), host (not in the record
+# of what was fetched, or not a plain host name), others (past the findings looked at or kept).
+DROP_REASONS = ("long", "shape", "claim", "url", "not from this run", "host", "others")
 SAY_AT_ONCE_S = 8
 ERRORS = ("over_cap", "no_answer", "refused", "timeout", "budget", "no_claude", "cancelled", "lost", "off")
 HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.\-]{0,251}[a-z0-9])?")   # a finding's host as `clean_findings` writes it (said outside the quotes)
@@ -391,19 +402,28 @@ def sources_of(events) -> tuple[set[str], set[str]]:
 def _claim(raw) -> str | None:
     """The claim as kept, or None when it must be dropped: never cut, never rewritten but for first-person sentences
     taken out and whitespace made one space."""
-    if not isinstance(raw, str) or len(raw) > CLAIM_CHARS * 2:
-        return None
+    return _claim_why(raw)[0]
+
+
+def _claim_why(raw) -> tuple[str | None, str | None]:
+    """`_claim` with why it dropped one: (claim, None) or (None, "long" | "shape" | "claim")."""
+    if not isinstance(raw, str):
+        return None, "shape"
+    if len(raw) > CLAIM_CHARS * 2:
+        return None, "long"
     c = prompts.one_line(raw)
-    if not c or len(c) > CLAIM_CHARS or len(c.split()) > CLAIM_WORDS or _bad_char(c):
-        return None
+    if c and (len(c) > CLAIM_CHARS or len(c.split()) > CLAIM_KEPT_WORDS):
+        return None, "long"
+    if not c or _bad_char(c):
+        return None, "claim"
     kept = [s for s in _SENTENCE.split(c) if s and not (_FIRST_PERSON.search(s) or _US.search(s))]
     c = " ".join(kept).strip()
     if not c or not re.search(r"[A-Za-z0-9]", c):
-        return None
+        return None, "claim"
     if (IMPERATIVE_RE.search(c) or COMMAND_RE.search(c) or _URL_C.search(c) or _DOMAIN.search(c) or _EMAIL_C.search(c) or _HTML.search(c)
             or _PHONE.search(_ISO_DAY.sub("day", c)) or spoken.FORBIDDEN.search(c)):
-        return None
-    return c
+        return None, "claim"
+    return c, None
 
 
 def _day(v) -> str | None:
@@ -415,7 +435,7 @@ def _day(v) -> str | None:
     return None
 
 
-def clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> tuple[list[dict], int]:
+def clean_findings(data, events, *, resolve=None, fetched_hosts=None, reasons: dict | None = None) -> tuple[list[dict], int]:
     """A reader's reply → (at most MAX_FINDINGS findings `{claim, host, path, date, confidence, disagree, basis}`, how many
     were dropped). The reply must be exactly `{"findings": [...], "answered": bool}` else ValueError("no_answer"). A finding
     is dropped, never mended, when it is not exactly the five known keys with a claim and a url, its claim fails `_claim`,
@@ -423,7 +443,9 @@ def clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> tuple[l
     link of this run's search results (basis `search`, confidence at most medium). A `fetched` finding is kept only when its
     host is in `fetched_hosts`, the record of what the run fetched (`reader.ReaderResult.fetched_hosts`: the stream's
     WebFetch calls and the hook's log); no record (None) drops every fetched finding. A `search` finding does not depend on
-    that record or on the hook: its url must be exactly a link of this run's own WebSearch results and pass `public_url`."""
+    that record or on the hook: its url must be exactly a link of this run's own WebSearch results and pass `public_url`.
+    `reasons`, a dict the caller passes, is filled with how many were dropped for each of DROP_REASONS (only those > 0; they
+    add up to the number dropped); the return is the same with it or without."""
     if not isinstance(data, dict) or set(data) != {"findings", "answered"} or not isinstance(data["findings"], list) \
             or type(data["answered"]) is not bool:
         raise ValueError("no_answer")
@@ -431,36 +453,65 @@ def clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> tuple[l
     fetched, links = sources_of(events)
     allowed = frozenset(str(h).lower().rstrip(".") for h in (fetched_hosts or ()))     # None or empty: no fetched finding is kept
     out: list[dict] = []
+    why: dict[str, int] = {}
+
+    def drop(reason: str) -> None:
+        why[reason] = why.get(reason, 0) + 1
     for f in items[:SEEN_MAX]:
         if len(out) >= MAX_FINDINGS:
             break
         if not isinstance(f, dict) or not set(f) <= FINDING_KEYS or "claim" not in f or "url" not in f:
+            drop("shape")
             continue
-        claim = _claim(f.get("claim"))
+        claim, bad = _claim_why(f.get("claim"))
         url = f.get("url")
-        if claim is None or not isinstance(url, str) or len(url) > URL_MAX or not public_url(url, resolve=resolve):
+        if claim is None:
+            drop(bad or "claim")
+            continue
+        if not isinstance(url, str):
+            drop("shape")
+            continue
+        if len(url) > URL_MAX or not public_url(url, resolve=resolve):
+            drop("url")
             continue
         nu = _norm_url(url)
         basis = "fetched" if nu in fetched else "search" if nu in links else None
         if basis is None:
+            drop("not from this run")
             continue
         p = urlsplit(url)
         host = (p.hostname or "").rstrip(".")
         if basis == "fetched" and host.lower() not in allowed:
+            drop("host")
             continue
         if not HOST_RE.fullmatch(host[4:] if host.startswith("www.") else host):
+            drop("host")
             continue                                       # the host is said outside the quotes: a plain host name only
         dis = f.get("others_disagree", False)
         if dis is None:
             dis = False
         if type(dis) is not bool:
+            drop("shape")
             continue
         conf = f.get("confidence") if f.get("confidence") in ("high", "medium", "low") else "low"
         if basis == "search" and conf == "high":
             conf = "medium"
         out.append({"claim": claim, "host": host[4:] if host.startswith("www.") else host, "path": (p.path or "/")[:PATH_MAX],
                     "date": _day(f.get("date")), "confidence": conf, "disagree": dis, "basis": basis})
-    return out, len(items) - len(out)
+    dropped = len(items) - len(out)
+    left = dropped - sum(why.values())
+    if left > 0:
+        why["others"] = why.get("others", 0) + left
+    if reasons is not None:
+        reasons.update({k: why[k] for k in DROP_REASONS if why.get(k)})
+    return out, dropped
+
+
+def drop_words(reasons) -> str:
+    """The reasons as the run's summary says them, in DROP_REASONS' order: "long", "long, url 2" ("" for none). Names and
+    numbers only, never a claim's words."""
+    r = reasons if isinstance(reasons, dict) else {}
+    return ", ".join(k if r[k] == 1 else f"{k} {r[k]}" for k in DROP_REASONS if isinstance(r.get(k), int) and r[k] > 0)
 
 
 def counts(events, result_env) -> tuple[int, int]:
@@ -591,8 +642,10 @@ def _age_s(at, now: datetime | None = None) -> float | None:
 
 
 def _q(question: str) -> str:
-    """The question as said inside “…” (its own quote marks out); "that" when nothing sayable is left."""
-    return spoken._quoted(prompts.one_line(question)) or "that"
+    """The question as said inside “…” (its own quote marks out); "that" when nothing sayable is left. An HTML entity a
+    model wrote (`&quot;`, `&amp;`) is read as its character first, so it is never said as letters (on at most RAW_MAX
+    characters; the result goes to the voice and to the page's text, never into HTML)."""
+    return spoken._quoted(prompts.one_line(html.unescape(str(question or "")[:RAW_MAX]))) or "that"
 
 
 def _said(key: str, **kw) -> str:
@@ -1054,6 +1107,33 @@ def note_yes(w, cfg: dict, today, *, session_id: int, q: dict, origin: str) -> d
     return {"status": "staged", "task_id": tid, "key": key, "say": [note_words(w, card, tid)]}
 
 
+def counted_usd(row, per: float) -> float:
+    """What one `lookup` row of `runs` counts against the lookups' money bounds (`Lookups.bounds`' day, the terminal
+    command's `--ceiling`; the whole-stage review's H1): the cost it reported when it reported one; a reader that ran and ended
+    with no report (timed out, killed by the watchdog, stopped, shut down: no envelope, so its tokens are NULL and its cost 0)
+    counts `per`, the lookup budget it could have spent (the row does not keep the budget it was given, so the caller passes the
+    configured `claude.budgets_usd.lookup`); a row with `claude` 0 (no reader process ran) counts nothing. This figure is for
+    the bounds only and is never shown as a cost: Usage shows such a row as an unknown cost (+)."""
+    cost = row["cost_usd"]
+    try:
+        cost = float(cost) if cost is not None else None
+    except (TypeError, ValueError):
+        cost = None
+    if cost is not None and cost > 0:
+        return cost
+    if row["claude"] == 0:
+        return 0.0
+    if row["input_tokens"] is not None:
+        return cost or 0.0                               # an envelope came and reported this cost
+    return float(per)
+
+
+def counted_runs_usd(c, per: float, where: str, args: tuple) -> float:
+    """The sum of `counted_usd` over the `lookup` rows of `runs` that `where` (SQL on `runs`, with `args`) picks."""
+    cur = c.execute(f"SELECT cost_usd, claude, input_tokens FROM runs WHERE kind = 'lookup' AND {where}", args)
+    return sum(counted_usd({"cost_usd": r[0], "claude": r[1], "input_tokens": r[2]}, per) for r in cur.fetchall())
+
+
 def _file_num(cfg: dict, key: str, default, kind):
     v = C.get(cfg, key, default)
     try:
@@ -1156,20 +1236,25 @@ class Lookups:
     def bounds(self, c, cfg: dict) -> tuple[float | None, str | None]:
         """(the budget a reader may have now, None) or (None, "over_cap"): the hour's lookups that were sent against
         `assistant.lookups.hourly_cap`, the owner's day's `lookup` runs plus the budget of each one running against
-        `assistant.lookups.daily_usd`; a budget under LOOKUP_MIN_USD is over the cap too."""
+        `assistant.lookups.daily_usd`; a budget under LOOKUP_MIN_USD is over the cap too. A run that reported no cost counts
+        the lookup budget (`counted_usd`). A lookup budget set to zero or less (the terminal command's `--ceiling` reached) is
+        over the cap, never the default."""
         from . import definitions
         now = self.now()
         now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
         cap = _file_num(cfg, "assistant.lookups.hourly_cap", HOURLY_CAP, int)
         daily = _file_num(cfg, "assistant.lookups.daily_usd", DAILY_USD, float)
         per = _file_num(cfg, "claude.budgets_usd.lookup", 0.15, float)
+        set_per = C.get(cfg, "claude.budgets_usd.lookup", 0.15)
+        if type(set_per) in (int, float) and set_per <= 0:
+            return None, "over_cap"
         sent = c.execute("SELECT COUNT(*) FROM lookups WHERE started_at IS NOT NULL AND started_at >= ?",
                          (_now_iso(now - timedelta(hours=1)),)).fetchone()[0]
         if sent >= cap:
             return None, "over_cap"
         zone = definitions.owner_zone(cfg) or timezone.utc
         start = datetime.combine(definitions.today(cfg), dtime(0), tzinfo=zone)
-        spent = c.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE kind = 'lookup' AND started_at >= ?", (_now_iso(start),)).fetchone()[0]
+        spent = counted_runs_usd(c, per, "started_at >= ?", (_now_iso(start),))
         running = c.execute("SELECT COUNT(*) FROM lookups WHERE state = 'running'").fetchone()[0]
         left = min(per, daily - float(spent or 0) - running * per)
         if left < LOOKUP_MIN_USD:
@@ -1253,7 +1338,7 @@ class Lookups:
         from .claude import runner
         from .db import begin_write, log_run
         lid, fetch = row["id"], bool(row["fetch"])
-        res, events, err, findings, dropped, answered = None, [], None, [], 0, False
+        res, events, err, findings, dropped, answered, reasons = None, [], None, [], 0, False, {}
         t0 = time.monotonic()
         run_dir = None
         try:
@@ -1278,7 +1363,7 @@ class Lookups:
             err = error_of(res)
         elif err is None:
             try:
-                findings, dropped = clean_findings(res.data, events, resolve=self.resolve, fetched_hosts=res.fetched_hosts)
+                findings, dropped = clean_findings(res.data, events, resolve=self.resolve, fetched_hosts=res.fetched_hosts, reasons=reasons)
                 answered = bool(res.data.get("answered"))
             except ValueError:
                 err = "no_answer"
@@ -1302,7 +1387,8 @@ class Lookups:
             run_id = log_run(c, "lookup", ms, ok=err is None, error=run_error, cost_usd=float(res.cost_usd or 0) if res is not None else 0.0,
                              usage=res.usage if res is not None else None, session=str(row["session_id"]) if row["session_id"] is not None else None,
                              claude=res is not None and runner.unavailable(res) != "missing" and res.usage is not None,
-                             summary=f"lookup {lid}: " + (f"{len(findings)} kept, {dropped} dropped" if err is None else err))
+                             summary=f"lookup {lid}: " + (f"{len(findings)} kept, {dropped} dropped" + (f" ({drop_words(reasons)})" if drop_words(reasons) else "")
+                                                          if err is None else err))
             card_id = None
             if err is None:
                 card_id = cards.make(c, "finding", title=row["question"], body={"question": row["question"], "findings": findings,
