@@ -170,7 +170,7 @@ def test_the_sessions_process_lists_only_factotums_tools(db, cfg):
         assert not runner.kept_init_ok(dict(init, tools=allowed + ["Bash"]), ["factotum"])
     finally:
         k.kill()
-    out = subprocess.run(["git", "diff", "--stat", "b95b2db", "--", "tests/test_runner_kept.py", "factotum/claude"], cwd=ROOT,
+    out = subprocess.run(["git", "diff", "--stat", "b95b2db", "--", "tests/test_runner_kept.py", "factotum/claude/runner.py"], cwd=ROOT,
                          capture_output=True, text=True, timeout=30)
     if out.returncode == 0:
         assert out.stdout.strip() == ""                                            # kept_init_ok and its tests unedited

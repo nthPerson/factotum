@@ -355,11 +355,13 @@ hoCheck = () => fail(409, 'Hand-offs are off. They can be switched on in Setting
 click({ closest: s => s === '[data-ho-check]' ? { dataset: { hoCheck: 'shelf' } } : null }); await settle();
 out.refused = handoffSettingsHtml(ST, hoff.checks, HANDOFF_WORD);
 out.off = handoffSettingsHtml({ effective: { 'handoff.enabled': false }, handoff: { enabled_problem: 'No folder is set up for a prompt yet.', machines: [] } }, {}, HANDOFF_WORD);
+out.busy = handoffSettingsHtml(ST, { desk: { busy: true } }, HANDOFF_WORD);
 out.calls = calls.filter(c => /handoff/.test(c.path)).length;
 """)
     h = r["html"]
     assert '<input type="checkbox" id="s-handoff.enabled" data-key="handoff.enabled" checked>' in h and "Hand-off to Claude Code" in h
     assert h.count('data-ho-check="') == 2 and "not checked yet" in h and "shelf is for copying only." in h and "<h3>Hand-off</h3>" in h
+    assert ">Checking…</button>" in r["busy"] and "undefined" not in r["busy"]      # a check under way names itself (the label was empty)
     assert r["posts"] == [["/api/handoff/machines/desk/check", {}]]
     assert "The app folder on desk is not ready. It has changes that are not committed." in r["checked"]
     assert "Hand-offs are off. They can be switched on in Settings." in r["refused"]
