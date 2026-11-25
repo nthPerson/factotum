@@ -1215,7 +1215,8 @@ What you will notice (each line checked against the code of this release):
 7. **`python -m factotum view quick`** answers `view: no_list (…)` and exits 2 (it picks within a list a voice session heard);
    Claude can use `quick` in a session ("which of these is quickest").
 8. **What costs money.** Stepping, adding by your own words, "what's waiting", accept, discard and undo are the fast path and
-   free. Claude's own `add_task` and `step` ride in its turns (§18 "The paid check" below: TO BE FILLED IN BY THE LEAD).
+   free. Claude's own `add_task` and `step` ride in its turns (§18 "The paid check" below: five model turns cost $0.14
+   in all at API prices, one to three cents each after a session's first).
 
 **The rehearsal (2026-11-24, on backup-API copies of the live data; free, no `claude` run; AFTER = `git archive a51d590`, BEFORE =
 `git archive a0ac031`, each served `--no-scheduler` with `PATH=/usr/bin:/bin` and your config, sentences switched off on every
@@ -1289,14 +1290,38 @@ copy and confirmed by `GET /api/aloud`).**
   50.4 / 47.8 → 43.2 / 49.8, within the bound (BEFORE × 1.25 + 5 ms = 68.0 / 64.8); 20 `GET /api/chat/threads` 2.6 / 2.5 → 2.7 /
   2.6; 20 `GET /api/cards` on AFTER 2.6 / 2.6.
 
-**The paid check: TO BE FILLED IN BY THE LEAD** (plan Task 6 Step 5; ceiling $0.30; `python -m factotum assistant --db <copy>
---sentences --ceiling 0.30 --json` with "let's step through my tasks and clean them up", "next", "move it to friday", "keep",
-"which of these is quickest", "could you add a task to call the dentist on thursday", "add a task about whatever the last mail
-asked of me", "what's waiting", "accept", "undo"; per turn the path, the tool calls, the cost from `runs`, `claude_ms`, `first_ms`;
-that the model wrote nothing after a list or an add; that the second add became a card with no `evidence` row; "don't pay Bob";
-whether lines 15 and 44 of the prompt read as forbidding `add_task`; the total).
+**The paid check** (the lead's, plan Task 6 Step 5; ceiling $0.30; 2026-11-24, on a backup-API copy given this stage's table by
+`init-db` on the COPY, the code at `a51d590`): `python -m factotum assistant --db <copy> --sentences --json`, three short runs,
+five turns of which reached the model: $0.1384 at API prices in all (`runs`: 0.0733 for the first session's first turn, then
+0.0072, 0.0199 and 0.0078; 0.0301 for the third run's one turn; sonnet). What it showed: (1) stepping asked in free words (after a
+typed "what's overdue", "could you walk me through them one at a time") goes through `assistant_view` with `step`, the server says
+"Four to go through." and the first task's line, the model writes nothing after it, and "next" is then the fast path; (2) an add
+in your own words through the model ("please put a task on my list to water the plants") is made at once, "Added. water the
+plants. Say undo to take it back.": one `ui` batch, cause `{by: said}`, Source Manual; (3) "don't pay the invoice, make that a
+task" made a task named "don't pay the invoice" (the negation kept), and "undo" said "Taken back. … is not added." with the batch
+undone and the task dropped; (4) an add the model words itself ("can you write up a follow-up task for that first one in your own
+words") is a card, never a task and never an `evidence` row: "I've put that on a card. “…”. Say accept to add it." with the
+model's wording inside the quote marks, "what's waiting" says the card, a typed "accept" makes the task (Source Assistant, one
+batch) and "undo" takes it back; (5) the prompt's lines 15 and 44 did not stop `add_task`; (6) a vague ask ("a task about
+following up with whoever that one is waiting on") made the model look the task up and answer in four sentences that it waits on
+no one, with no card: reasonable. Two things it found: a fast-path add's name with a comma in it was SAID cut at the comma (the
+task itself had the whole name; fixed in the fix pass below), and "add a task … you word it" is read by the fast path as your
+dictation, so the task is named with those words (say "undo", then ask without the lead "add a task").
 
-**After the fix pass: TO BE FILLED IN BY THE LEAD** (the whole-stage review's findings and the fix commit, as for 2B).
+**After the fix pass:** the whole-stage review (one reviewer, 2026-11-24, on `a51d590` against `a0ac031`) found NO hold and gave
+DEPLOY GO (its own checks of the start, the back-out, the window, `effective` and the nightly step agree with the rehearsal above;
+Review aloud's bar and its say answers equal to the deployed build in twelve states at both sizes; twelve mutants, nine caught,
+one equivalent, two small test gaps carried). The fix pass is two commits. `f8666ca`: the bar's stepping line follows the walk
+(after "Keep going" the bar kept "Looked at N in …" and the button while the next task was already being read; a tap on it was
+harmless); a negation word of yours right before the run of words the model hands to `add_task` ("don't" before "pay the
+invoice": don't, not, never, no, cannot, can't, won't, shouldn't, mustn't) makes a card instead of a task made at once, so "pay
+the invoice" is never added behind a sentence that said not to; and "Added. …" and "Taken back. … is not added." say the new
+task's whole name (its commas kept as pauses, a colon or dash said as a comma), not the short form cut at the first comma. `ca30cf4`
+brings one schema comment true. The whole suite on `ca30cf4`: 5171 passed, 2 skipped (`-n 8`, 6 min 10 s). Tell yourself at the
+deploy, beside the list above: saying "add a task …" or "remind me to …" during Review aloud leaves Review for Assist mode ("back
+to review" returns); the earbuds' Previous while stepping goes back one task; a quiet spoken "accept" is not asked first (a card
+must have been heard to its end before "accept" acts at all); and until an open page reloads itself on the new build's stamp, a
+spoken "accept" on that old page says the card again instead of adding it.
 
 **The deploy, step by step** (2B's procedure; `REV` is the reviewed commit of this stage, its full SHA, never the branch name;
 `DB=/home/robert/factotum/data/factotum.db`).

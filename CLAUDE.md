@@ -1644,7 +1644,11 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `add_task` makes a task only when EVERY word argument is a run of what he said in that turn, and the name is the SLICE of his
   heard text `capture.dictated` returns (his capitals), never the model's string; homoglyphs, reordered words, a list's task name, an
   unsaid day, time or project all become a card. A card is never an `evidence` row and never on Review. A new path that creates a
-  task for the voice goes through one of these two, never `batches.apply` with the model's words
+  task for the voice goes through one of these two, never `batches.apply` with the model's words. A run of his words that follows a
+  negation word of his (`capture.negated_before`, `NEGATIONS`: "don't" before "pay the invoice") is a card too (the fix pass,
+  2026-11-24: the model's sub-run made a task named "pay the invoice" at once), while a run that itself begins with the negation
+  is his own name and is made; and what is SAID of a new task is its whole stored name (`assist._whole_name`), never
+  `spoken.short`, which cuts at the first comma after three words
   (`tests/test_assist_add.py::test_the_model_cannot_make_a_task_from_words_he_did_not_say`,
   `test_a_composed_add_is_a_card_and_writes_no_evidence`, `tests/test_capture.py::test_dictated_returns_his_own_run`,
   `tests/test_mcp_assist.py`'s no-create test, which allows `by_hand.add` and `batches.apply` for `add_task` only).
@@ -1769,12 +1773,11 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   saying "Staged …" (`pin:nothing`). Of this stage, still open: `cards.accept` leaves `batch_id` NULL between its two commits (a
   crash there leaves an accepted card no undo can find); a reopen after History's undo does not bring the card's reminder back (it
   answers `reminder_not_set`); a quiet spoken "accept" is not asked first (it needs a question kind of its own, bound to the card's
-  id and rev; `turns.py` is never edited); "don't pay Bob" makes a task named "pay Bob" (a sub-run drops his negation; he hears the
-  name and can undo); a title's own colon and dash are said as written; after a tap, "undo" says "Nothing to undo here. An Apply is
+  id and rev; `turns.py` is never edited); a card title's own colon and dash are said as written (a voice add's "Added. …" says them as a
+  comma since the fix pass, `assist._whole_name`); after a tap, "undo" says "Nothing to undo here. An Apply is
   undone with Undo on the screen." even when no Apply is meant, and "accept" with nothing just read says "No card was just read.";
-  "No time was said" is not said for an unread time on the fast path; the prompt's lines 15 and 44 may read as forbidding `add_task`
-  (the paid check watches it); the `cards` table's schema comment still says the body is kept "as chat.clean_draft keeps it" (it is
-  the allowlist since fix round 1); the stage's field items A13 to A17 are in SETUP §23 only, in a subsection of their own, because
+  "No time was said" is not said for an unread time on the fast path; "add a task … you word it" is read by the fast path as his
+  dictation (the paid check, SETUP §18; the prompt's lines 15 and 44 did not stop `add_task` there); the stage's field items A13 to A17 are in SETUP §23 only, in a subsection of their own, because
   `tests/test_assist_field.py` pins the page and the section to A1 to A12 (adding them to `factotum/web/assist-field.html` needs that
   test's `ORDER` widened, on purpose). Page (Task 5): Edit opens `/c/<id>` on every device (no editor inside the stack); not looked
   at: the checkpoint's Keep going pressed on a phone, 861 to 1279 px, dark mode, a real iPhone; 2B's page items (a) Chat keeping a
