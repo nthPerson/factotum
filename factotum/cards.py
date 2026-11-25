@@ -184,7 +184,7 @@ def finding_body(body) -> dict:
     kept, bad = [], 0
     for f in (b.get("findings") if isinstance(b.get("findings"), list) else [])[:outside.SEEN_MAX]:
         ok = (isinstance(f, dict) and set(f) == set(FINDING_FIELDS) and isinstance(f["claim"], str) and 0 < len(f["claim"]) <= outside.CLAIM_CHARS
-              and isinstance(f["host"], str) and 0 < len(f["host"]) <= 253 and isinstance(f["path"], str) and len(f["path"]) <= outside.PATH_MAX
+              and isinstance(f["host"], str) and len(f["host"]) <= 253 and outside.HOST_RE.fullmatch(f["host"]) is not None and isinstance(f["path"], str) and len(f["path"]) <= outside.PATH_MAX
               and (f["date"] is None or (isinstance(f["date"], str) and outside._day(f["date"]) == f["date"]))
               and f["confidence"] in ("high", "medium", "low") and type(f["disagree"]) is bool and f["basis"] in ("fetched", "search"))
         if ok and len(kept) < outside.MAX_FINDINGS:

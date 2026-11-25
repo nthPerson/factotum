@@ -129,38 +129,42 @@ NETWORK = ("mail_", "slack_", "discord_", "plaud_", "calendar_")     # tools who
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def contexts(s, db, cfg, tmp_path):
-    """One Context per surface that has tools: the aloud mode in Assist mode and in Review mode (each with a Claude turn
-    open), the connector (apply mode, so every tool it can ever have), the skill server, and a chat turn."""
-    from test_assist_turn import Sess
-    from factotum import mcp_server as M
-    out = []
-    claude(s)
-    out.append(ctx_of(s, tmp_path / "a"))
-    rv = Sess(db, cfg, mode="review", review=False)
-    claude(rv)
-    out.append(ctx_of(rv, tmp_path / "r"))
-    for source, apply_ in (("connector", True), ("skill", True)):
-        out.append(M.Context(connect(db), cfg, run_dir=tmp_path / source, writer=lambda: connect(db), apply_writes=apply_, source=source))
-    out.append(M.Context(connect(db), cfg, run_dir=tmp_path / "chat", source="skill"))
-    return out
-
-
-def callers(fn: str) -> set[tuple[str, str]]:
-    """(file under factotum/, enclosing function) of every call of `outside.<fn>` (or a bare `<fn>` inside outside.py)."""
+def callers(fn: str, root: Path | None = None) -> set[tuple[str, str]]:
+    """(file under factotum/ (or `root`), enclosing function) of every way a module reaches `outside.<fn>`: a call or a
+    reference through the module (`outside.<fn>`, an alias from `from . import outside as o` or `import factotum.outside as o`),
+    an import of the name itself (`from .outside import <fn>`, with or without `as`) and every use of that name, a `getattr`,
+    `vars` or `__dict__` on the module (it can reach any of them), or a bare `<fn>` inside outside.py."""
+    base = root or (ROOT / "factotum")
     found = set()
-    for p in sorted((ROOT / "factotum").rglob("*.py")):
+    for p in sorted(Path(base).rglob("*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"))
-        rel = str(p.relative_to(ROOT / "factotum"))
+        rel = str(p.relative_to(base))
+        mods, names = {"outside"}, set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                m = node.module or ""
+                if m.split(".")[-1] == "outside":
+                    names |= {a.asname or a.name for a in node.names if a.name == fn}
+                else:
+                    mods |= {a.asname or a.name for a in node.names if a.name == "outside"}
+            elif isinstance(node, ast.Import):
+                mods |= {a.asname for a in node.names if a.name.split(".")[-1] == "outside" and a.asname}
+
+        def is_mod(v) -> bool:
+            return (isinstance(v, ast.Name) and v.id in mods) or (isinstance(v, ast.Attribute) and v.attr == "outside")
 
         def walk(node, where):
             for ch in ast.iter_child_nodes(node):
                 w = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
-                if isinstance(ch, ast.Call):
-                    f = ch.func
-                    if (isinstance(f, ast.Attribute) and f.attr == fn and isinstance(f.value, ast.Name) and f.value.id == "outside") \
-                            or (rel == "outside.py" and isinstance(f, ast.Name) and f.id == fn):
-                        found.add((rel, where))
+                hit = (isinstance(ch, ast.Attribute) and ch.attr == fn and is_mod(ch.value)) \
+                    or (isinstance(ch, ast.Name) and ch.id in names) \
+                    or (isinstance(ch, ast.ImportFrom) and (ch.module or "").split(".")[-1] == "outside" and any(a.name == fn for a in ch.names)) \
+                    or (isinstance(ch, ast.Call) and isinstance(ch.func, ast.Name) and ch.func.id in ("getattr", "vars")
+                        and ch.args and is_mod(ch.args[0])) \
+                    or (isinstance(ch, ast.Attribute) and ch.attr == "__dict__" and is_mod(ch.value)) \
+                    or (rel == "outside.py" and isinstance(ch, ast.Call) and isinstance(ch.func, ast.Name) and ch.func.id == fn)
+                if hit:
+                    found.add((rel, w))
                 walk(ch, w)
         walk(tree, "<module>")
     return found

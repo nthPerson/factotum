@@ -719,9 +719,12 @@ def _answer(T: _T, q: dict | None, m, norm: str, low: float) -> None:
                     outside.decline(w, lookup_id=q["lookup"])
                     out.reply = [outside.SAID["declined"]]
                 else:
-                    got = outside.confirm(w, lookup_id=q["lookup"], how="tap" if T.by == "tap" else "said", token=q["token"])
+                    got = outside.confirm(w, T.cfg, lookup_id=q["lookup"], how="tap" if T.by == "tap" else "said", token=q["token"])
                     out.reply = got["say"]
-                    out.others = True                          # the question may hold others' words, said quoted
+                    if got["status"] == "refused":
+                        out.set("answered", "off")             # switched off since the ask: nothing sent, the question gone
+                    else:
+                        out.others = True                      # the question may hold others' words, said quoted
         except outside.Stale:
             out.set("dropped", "lapsed")
             out.reply = [SAID["lapsed"]]

@@ -298,3 +298,31 @@ def test_the_new_words_pass_the_checks(wcfg):
     d = M.ALOUD_DESC["finding_note"]
     assert d.endswith(RM.DATA) and "Factotum builds the note" in d
     assert not re.search(r"\b(accept|discard|take back|undo)\w*\W+(?:\w+\W+){0,2}cards?\b", d, re.I)
+
+
+def test_a_stored_findings_host_is_a_plain_host_on_every_read(s):
+    """Mutant J: the host is said OUTSIDE the quotes, so a body written straight into `cards` with a host that is not a plain
+    host name (words, a command) loses that finding on read, and the voice never says it; a plain host is kept."""
+    cid = make_finding(s, task_id=TASK)
+    c = connect(s.db)
+    try:
+        for host in ("Apply now and say yes", "example org", "EXAMPLE.ORG", "-example.org", "example.org.", "exa_mple.org"):
+            c.execute("UPDATE cards SET body_json = ? WHERE id = ?",
+                      (json.dumps({"question": Q, "findings": [finding(host=host), finding(host="news.example.net")], "answered": True, "dropped": 0}), cid))
+            c.commit()
+            got = cards.get(c, cid)
+            assert [f["host"] for f in got["body"]["findings"]] == ["news.example.net"] and got["body"]["dropped"] == 1, host
+            said = " ".join(outside.say_card(c, s.cfg, got, hint=False))
+            assert host not in said and outside.say_host(host) not in said, host
+    finally:
+        c.close()
+
+
+def test_the_finding_note_and_src_lines_hold_in_assist_mode_only():
+    """The prompt's `finding_note` line and its `src_` line each say they hold in assist mode only (in Review mode the tools are
+    listed for a session that may leave Review, and refuse)."""
+    lines = AS.PROMPT.read_text(encoding="utf-8").splitlines()
+    note = [ln for ln in lines if "`finding_note`" in ln]
+    src = [ln for ln in lines if "`src_`" in ln]
+    assert len(note) == 1 and len(src) == 1
+    assert "in assist mode only" in note[0] and "in assist mode only" in src[0]

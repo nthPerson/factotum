@@ -130,6 +130,40 @@ def test_edit_and_confirm_only_from_the_holding_page(client):
     assert len(e) == 1 and e[0]["confirmed_by"] == "tap" and e[0]["what"] == "deadline for the winter school 2027" and e[0]["ok"] == 1
 
 
+def test_the_edited_yes_after_web_lookups_were_switched_off_sends_nothing(client):
+    """H1: he edits the question on the card, then unticks Web lookups before his tap: the confirm route refuses with the
+    words that lookups are off (409, why off), the lookup fails `off`, and no reader starts, no egress row is written."""
+    sid, tok = _start(client)
+    lid = _asking(client, sid)
+    t = client.post(f"/api/lookups/{lid}/edit", json={"session_id": sid, "page_token": tok}).json()["token"]
+    assert client.put("/api/settings", json={"values": {"assistant.web.enabled": False}}).status_code == 200
+    r = client.post(f"/api/lookups/{lid}/confirm", json={"token": t, "question": "deadline for the winter school 2027"})
+    assert r.status_code == 409 and r.json() == {"detail": outside.SAID["off"], "why": "off"}
+    row = _row(client, lid)
+    assert (row["state"], row["error"], row["card_token_hash"]) == ("failed", "off", None)
+    time.sleep(0.3)
+    c = connect(client.db)
+    try:
+        assert c.execute("SELECT COUNT(*) FROM egress").fetchone()[0] == 0
+    finally:
+        c.close()
+    assert client.reader.starts == []
+
+
+def test_the_edit_route_refuses_a_lookup_of_another_session(client):
+    """Mutant B: a lookup asked in an earlier session (still asking) is not the live session's: its holder gets no token."""
+    sid, _ = _start(client)
+    lid = _asking(client, sid)
+    sid2, tok2 = _start(client)                                  # a new session takes over (the first one's lookup lapses)
+    assert sid2 != sid and _row(client, lid)["state"] == "lapsed"
+    c = connect(client.db)
+    c.execute("UPDATE lookups SET state = 'asking', ended_at = NULL WHERE id = ?", (lid,))       # as if it still waited
+    c.commit()
+    c.close()
+    r = client.post(f"/api/lookups/{lid}/edit", json={"session_id": sid2, "page_token": tok2})
+    assert r.status_code == 409 and r.json()["why"] == "not_asking" and _row(client, lid)["card_token_hash"] is None
+
+
 def test_cancel_stops_the_reader(client, tmp_path):
     pidfile = tmp_path / "grandchild.pid"
     client.reader.script = {"mode": "hang", "grandchild": str(pidfile)}

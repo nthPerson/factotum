@@ -2598,7 +2598,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             try:
                 begin_write(conn)
                 _pressed()
-                outside.confirm(conn, lookup_id=lookup_id, how="tap", token=body.token, question=body.question)
+                got = outside.confirm(conn, cfg, lookup_id=lookup_id, how="tap", token=body.token, question=body.question)
                 conn.commit()
             except outside.Stale as e:
                 conn.rollback()
@@ -2610,6 +2610,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
+        if got["status"] == "refused":                  # Web lookups switched off since the ask: nothing sent, the lookup failed `off`
+            return JSONResponse({"detail": got["say"][0], "why": "off"}, status_code=409)
         _lookups_wake()
         c = _read_conn()
         try:

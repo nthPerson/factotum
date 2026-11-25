@@ -76,6 +76,7 @@ COMMAND_RE = re.compile(r"\b(?:factotum|task[\s#-]{0,2}[0-9]+|say (?:apply|undo|
 MAX_FINDINGS, SAID_FINDINGS, CLAIM_WORDS, CLAIM_CHARS, PATH_MAX, NOTE_MAX = 3, 2, 30, 240, 120, 600
 SAY_AT_ONCE_S = 8
 ERRORS = ("over_cap", "no_answer", "refused", "timeout", "budget", "no_claude", "cancelled", "lost", "off")
+HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.\-]{0,251}[a-z0-9])?")   # a finding's host as `clean_findings` writes it (said outside the quotes)
 
 # Every fixed sentence of a lookup (Global Constraints, colon-free; the forbidden-words test reads them).
 SAID = {
@@ -447,6 +448,8 @@ def clean_findings(data, events, *, resolve=None, fetched_hosts=None) -> tuple[l
         host = (p.hostname or "").rstrip(".")
         if basis == "fetched" and host.lower() not in allowed:
             continue
+        if not HOST_RE.fullmatch(host[4:] if host.startswith("www.") else host):
+            continue                                       # the host is said outside the quotes: a plain host name only
         dis = f.get("others_disagree", False)
         if dis is None:
             dis = False
@@ -651,6 +654,25 @@ def _say_time(cfg: dict, at: str) -> str:
     return dates.say_time(t.hour, t.minute)
 
 
+def switches(w, cfg: dict) -> tuple[bool, bool]:
+    """(web lookups on, whole pages on) as they stand NOW: `cfg` with the Settings overrides read fresh on `w` (inside the
+    caller's write, so what he unticked a moment ago counts), each read with `C.value`. Read at the moment something would
+    leave (the yes, the worker's take), never taken from what was stored when the lookup was asked."""
+    from .db import get_settings
+    eff = C.effective(cfg if isinstance(cfg, dict) else {}, get_settings(w))
+    on = C.value(eff, "assistant.web.enabled") is True
+    return on, on and C.value(eff, "assistant.web.fetch") is True
+
+
+def _off(w, lookup_id: int) -> dict:
+    """The yes came after Web lookups was switched off: nothing is sent; the lookup fails `off`, its question and token
+    go (inside the caller's write)."""
+    w.execute("UPDATE lookups SET state = 'failed', error = 'off', ended_at = ?, card_token_hash = NULL WHERE id = ? AND state = 'asking'",
+              (_now_iso(), lookup_id))
+    _drop_lookup_question(w, lookup_id)
+    return {"status": "refused", "reason": "off", "lookup": lookup_id, "say": [_said("off")]}
+
+
 def request(w, cfg: dict, today, *, session_id: int, seq: int, question, about: str) -> dict:
     """The model's `lookup_request`, inside the turn's guarded write (the caller's; begun here when none is open; no commit).
     {status: sent | asking | refused | again, lookup?, reason? (refused: off, outside_review, one_per_turn, not_sendable,
@@ -668,7 +690,8 @@ def request(w, cfg: dict, today, *, session_id: int, seq: int, question, about: 
     if about not in ABOUT:
         raise ValueError("about is focus or none")
     begin_write(w)
-    if C.value(cfg, "assistant.web.enabled") is not True:
+    on, fetch_on = switches(w, cfg)
+    if not on:
         return _refused("off", [_said("off")])
     r = w.execute("SELECT mode, assist_ok, ended_at FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
     if r is None or r[2] is not None or r[0] != "assist" or not r[1]:
@@ -686,7 +709,7 @@ def request(w, cfg: dict, today, *, session_id: int, seq: int, question, about: 
     task_id = focus.task_id(w, cfg, today, session_id) if about == "focus" else None
     h = w.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
     own = own_words(cleaned, h[0] if h is not None else None)
-    fetch = 1 if C.value(cfg, "assistant.web.fetch") is True else 0
+    fetch = 1 if fetch_on else 0
     at = _now_iso()
     if own:
         lid = w.execute("INSERT INTO lookups (session_id, turn_seq, asked_at, question, qnorm, task_id, own_words, state, confirmed_by, "
@@ -703,14 +726,16 @@ def request(w, cfg: dict, today, *, session_id: int, seq: int, question, about: 
     return {"status": "asking", "lookup": lid, "say": [ask]}
 
 
-def confirm(w, *, lookup_id: int, how: str, token, question=None) -> dict:
+def confirm(w, cfg: dict, *, lookup_id: int, how: str, token, question=None) -> dict:
     """His yes to a lookup asked of him (`how` said or tap), inside the caller's write (begun here when none is open; no
     commit). With no `question`: `token` must be the session question's (`review_mcp._confirm_take` under
     `session.CONFIRM_KEY`, bound to this lookup and its question's SHA-256; taken once). With `question` (edited on the card):
     `token` must be the row's own (`edit_token`: its SHA-256 on the row, compared in constant time, taken once) and the
     text passes `check_question` again (ValueError with its reason when it does not), counting as his own. Then state queued,
     confirmed_by, confirmed_at. Stale("not_asking") for a lookup not asking or asked ASK_S or more ago, Stale("stale") for a
-    token that is not the one. Only two callers: `aloud.assist._answer` and the page's confirm route."""
+    token that is not the one. Web lookups switched off since the ask (`switches`, read now on `w`): nothing is sent, the
+    lookup fails `off` and its question goes, {status: refused, reason: off, lookup, say: [SAID off]}. Only two callers:
+    `aloud.assist._answer` and the page's confirm route."""
     from . import review_mcp
     from .aloud import session as S
     from .db import begin_write
@@ -723,6 +748,8 @@ def confirm(w, *, lookup_id: int, how: str, token, question=None) -> dict:
     age = _age_s(r["asked_at"])
     if age is None or not -review_mcp.CLOCK_SLACK_S <= age < ASK_S:
         raise Stale("not_asking")
+    if not switches(w, cfg)[0]:
+        return _off(w, lookup_id)
     if question is None:
         if not review_mcp._confirm_take(w, token, "lookup", store=S.CONFIRM_KEY, lookup=lookup_id, sha=_sha(r["question"])):
             raise Stale("stale")
@@ -1166,11 +1193,16 @@ class Lookups:
         from . import egress
         from .db import begin_write
         cfg = self.cfg_fn()
+        on, fetch_now = switches(c, cfg)                # read now: an untick after the ask or the queue is his say
+        if not on:
+            self._fail(c, row["id"], "off")
+            return
         budget, why = self.bounds(c, cfg)
         if why is not None:
             self._fail(c, row["id"], why)
             return
-        fetch = bool(row["fetch"])
+        fetch = bool(row["fetch"]) and fetch_now
+        row = dict(row, fetch=1 if fetch else 0)        # what the reader may do is what leaves now, never more than asked
         try:
             begin_write(c)
             if c.execute("UPDATE lookups SET state = 'running', started_at = ? WHERE id = ? AND state = 'queued'",
@@ -1250,8 +1282,19 @@ class Lookups:
                 answered = bool(res.data.get("answered"))
             except ValueError:
                 err = "no_answer"
-        searches, fetches = counts(events, res.envelope if res is not None else None)
-        c = self._conn()
+        try:
+            searches, fetches = counts(events, res.envelope if res is not None else None)
+        except Exception as e:                           # noqa: BLE001: a count that cannot be read is 0, never a slot kept
+            print(f"factotum: lookup {lid}'s counts could not be read: {type(e).__name__}", file=sys.stderr)
+            searches, fetches = 0, 0
+        try:
+            c = self._conn()
+        except Exception as e:                           # noqa: BLE001
+            print(f"factotum: lookup {lid} could not be recorded: {type(e).__name__}", file=sys.stderr)
+            with self._cv:
+                self._running.pop(lid, None)
+                self._cv.notify_all()
+            return
         try:
             begin_write(c)
             ms = int(res.duration_ms) if res is not None and res.duration_ms else int((time.monotonic() - t0) * 1000)
