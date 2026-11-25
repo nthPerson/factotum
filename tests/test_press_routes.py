@@ -196,6 +196,46 @@ def _bodies(client, c, sid):
                          made_by="reader", cfg=client.app.state.cfg, task_id=2)
         c.commit()
         return ("POST", f"/api/cards/{cid}/note", {"rev": 1, "target": "asked"}, (200,))
+
+    def a_handoff():
+        # stage 5 (Task 4): a drafted hand-off as `handoff.draft` leaves one, hand-offs on, the machine the conftest's fake
+        import conftest
+        from factotum import config as C, handoff as H, handoff_machines as HM
+        from factotum.db import get_settings
+        assert client.put("/api/settings", json={"values": {"handoff.enabled": True}}).status_code == 200
+        ecfg = C.effective(client.app.state.cfg, get_settings(c))
+        m = next(x for x in HM.machines(ecfg) if x["route"] == "local")
+        key, repo = m["folders"][0]["key"], m["folders"][0]["repo"]
+        fm = conftest.FakeMachine()
+        HM.RUN = fm                                        # put back by the conftest's own monkeypatch at teardown
+        fm.answer("describe", {"claude": {"logged_in": True, "login_expires_at": "2099-01-01T00:00:00Z"}, "folders": {key: {
+            "where": ["worktree"], "most": "act", "max_budget_usd": 5.0, "uncapped": False, "max_hours": 4}}})
+        fm.answer("check", {"ok": True})
+        fm.answer("start", {"started": True, "worktree": None, "branch": "worktree-factotum-h1"})
+        begin_write(c)
+        hid = c.execute("INSERT INTO handoffs (created_at, updated_at, fields_json, prompt, prompt_sha256, repo, folder_key, may_run_on_json, "
+                        "where_, may, budget_usd, hours, read_json, state) VALUES (?, ?, '{}', 'Do the thing.', ?, ?, ?, ?, 'worktree', 'act', "
+                        "5.0, 4, '{}', 'draft')", (now_iso(), now_iso(), H._sha("Do the thing."), repo, key, json.dumps([m["name"]]))).lastrowid
+        c.commit()
+        return hid, m["name"], ecfg
+
+    def handoff_put():
+        hid, _, _ = a_handoff()
+        return ("PUT", f"/api/handoffs/{hid}", {"expect_sha256": H_sha("Do the thing."), "prompt": "Do the other thing."}, (200,))
+
+    def handoff_confirm():
+        hid, name, _ = a_handoff()
+        return ("POST", f"/api/handoffs/{hid}/confirm", {"machine": name, "where": "worktree", "may": "act", "budget_usd": 5.0, "hours": 4,
+                                                        "prompt_sha256": H_sha("Do the thing.")}, (200,))
+
+    def handoff_send():
+        from factotum import handoff as H, handoff_machines as HM
+        hid, name, ecfg = a_handoff()
+        begin_write(c)
+        tok = H.confirm(c, ecfg, hid, machine=name, where="worktree", may="act", budget_usd=5.0, hours=4, prompt_sha256=H_sha("Do the thing."),
+                        ready=HM.ready(ecfg, name, H.get(c, hid)["folder_key"], fresh=True))["token"]
+        c.commit()
+        return ("POST", f"/api/handoffs/{hid}/send", {"token": tok}, (200,))
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
                                                                                 "fields": {"name": "Send it"}, "label": "Rename"}}]}, (200,)),
@@ -221,7 +261,15 @@ def _bodies(client, c, sid):
         ("POST", "/api/cards/{card_id}/undo"): card_undo,
         ("POST", "/api/lookups/{lookup_id}/confirm"): lookup_confirm,
         ("POST", "/api/cards/{card_id}/note"): finding_note,
+        ("PUT", "/api/handoffs/{hid}"): handoff_put,
+        ("POST", "/api/handoffs/{hid}/confirm"): handoff_confirm,
+        ("POST", "/api/handoffs/{hid}/send"): handoff_send,
     }
+
+
+def H_sha(text):
+    from factotum import handoff as H
+    return H._sha(text)
 
 
 def _asked(c, sid, seq):

@@ -29,6 +29,7 @@ route checks first) a session that does not exist, has ended, or started Review 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import date
 
@@ -402,7 +403,9 @@ def after_apply(conn: sqlite3.Connection, decided, batch_id, *, cfg: dict, today
 # `mcp_server`'s wrapper writes these after every tool an aloud session's Claude process calls and before the model sees
 # the result, in one short write of its own; `assistant_focus` takes only an id this table holds for the session.
 
-READ_KINDS = ("mail", "slack", "discord", "recording", "calendar", "task", "view", "source", "finding")   # assistant_read.kind (source, finding: stage 4)
+READ_KINDS = ("mail", "slack", "discord", "recording", "calendar", "task", "view", "source", "finding", "handoff")   # assistant_read.kind
+                                     # (source, finding: stage 4; handoff, a hand-off's report: stage 5)
+RUNS_CAP = 4000                      # handoff_brief.RUNS_PER_ROW: the run hashes one read keeps
 SEEN_CAP = 200                       # the most task ids one tool result records (the first ones, in the result's order)
 HOW_CAP = 60                         # assistant_seen.how: "tool:<name>"
 LABEL_CAP = 120
@@ -426,11 +429,12 @@ def seen(w: sqlite3.Connection, session_id: int, ids, *, how: str) -> None:
               "ON CONFLICT (session_id, task_id) DO NOTHING", (session_id, how[:HOW_CAP], now_iso(), json.dumps(keep)))
 
 
-def read(w: sqlite3.Connection, session_id: int, seq, *, kind: str, label: str, ref: str | None) -> None:
+def read(w: sqlite3.Connection, session_id: int, seq, *, kind: str, label: str, ref: str | None, runs=None) -> None:
     """Text others wrote that a tool handed the session's model (`assistant_read`): one row, a kind (READ_KINDS), a label in
-    Python's words and a ref (what was read, at most REF_CAP characters), for the Claude turn `seq` (None: none open). The
-    same (seq, kind, label, ref) read twice in a turn is one row. Inside the caller's write; no commit. ValueError for a
-    kind not in READ_KINDS or a label that is not text."""
+    Python's words and a ref (what was read, at most REF_CAP characters), for the Claude turn `seq` (None: none open), and
+    (stage 5) `runs`, the hashes of the text's eight-word runs (`handoff_brief.runs`: never the text itself), at most
+    RUNS_CAP, for a hand-off's copied-line flag. The same (seq, kind, label, ref) read twice in a turn is one row. Inside the
+    caller's write; no commit. ValueError for a kind not in READ_KINDS or a label that is not text."""
     _in_write(w)
     if type(session_id) is not int:
         raise ValueError("a session id is a whole number")
@@ -444,8 +448,9 @@ def read(w: sqlite3.Connection, session_id: int, seq, *, kind: str, label: str, 
     if w.execute("SELECT 1 FROM assistant_read WHERE session_id = ? AND seq IS ? AND kind = ? AND label = ? AND ref IS ? LIMIT 1",
                  (session_id, seq, kind, label, ref)).fetchone():
         return
-    w.execute("INSERT INTO assistant_read (session_id, seq, kind, label, ref, at) VALUES (?, ?, ?, ?, ?, ?)",
-              (session_id, seq, kind, label, ref, now_iso()))
+    hashes = [h for h in (runs or ()) if isinstance(h, str) and re.fullmatch(r"[0-9a-f]{16}", h)][:RUNS_CAP]
+    w.execute("INSERT INTO assistant_read (session_id, seq, kind, label, ref, at, runs_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+              (session_id, seq, kind, label, ref, now_iso(), json.dumps(hashes) if hashes else None))
 
 
 def seen_of(conn: sqlite3.Connection, session_id: int, ids) -> set[int]:

@@ -1237,9 +1237,10 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
                                                "Where this prompt says you cannot search the web"))]    # stage 4 (Task 4): its three lines
     card8 = ("and `walk` is where he is in it. `card` is the card Factotum just said, or null.",       # stage 4 (Task 4): line 8's last
              "and `walk` is where he is in it. `card` is always null for now.")                       # sentence, no longer true
+    ho = [ln for ln in lines if ln.startswith("To write a prompt for Claude Code call `handoff_draft`")]     # stage 5 (Task 4): its one line
     lines_ = [ln.replace(*card8) for ln in lines]
-    assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4)] == old and len(step) == 1 and len(add) == 1
-    assert len(look) == 1 and len(s4) == 3 and len(lines) == len(old) + 8
+    assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4, *ho)] == old and len(step) == 1 and len(add) == 1
+    assert len(look) == 1 and len(s4) == 3 and len(ho) == 1 and len(lines) == len(old) + 9
     _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg, keys=("candidates",))
     assert NO_TEXT_AFTER_VIEW in A.head(cfg).splitlines()
     import inspect                                                    # the statuses and the key it names are the tool's own

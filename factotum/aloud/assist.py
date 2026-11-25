@@ -609,13 +609,21 @@ def _probe(st, words: str, today: date, now) -> str | None:
     return None
 
 
-LATER_ASKS = {"send_tap": ("send it",)}                                       # §5.5's row of stage 5
+LATER_ASKS: dict = {}                                                       # stage 5 built §5.5's last row (sending): none left
 NO_CARD = tuple(matcher.CARDS)                                               # a Card row with no card just said (stage 3)
+# "Send it" by voice or typed NEVER sends (design §6.1 B11, §6.4 L5): Assist mode's fixed reply says where to tap. A whole
+# utterance only: "send", then it / that / this / the prompt / the prompt for claude code, then at most "to" and up to four
+# words (a machine's name as said: never read, never acted on).
+SEND_RE = re.compile(r"(?:(?:ok|okay|now|please|go ahead and|just) )?send (?:it|that|this|the prompt|the prompt for claude code|"
+                     r"that prompt|this prompt|it off|it over)(?: (?:to|on) [a-z0-9]+(?: [a-z0-9]+){0,3})?(?: now| please)?")
 
 
 def _later_ask(norm: str) -> str | None:
-    """An ask the design builds in a later stage (§5.5's row of stage 5: sending), and a Card row ("accept", "discard")
-    with no card just said: the key of its own sentence in SAID, or None. Neither a miss nor a match for the ladder."""
+    """Assist mode's own fixed replies that are neither a miss nor a match for the ladder: "send it" (and its forms, SEND_RE:
+    `send_tap`, "Sending needs a tap on the screen.", whatever is on the screen, and nothing is sent), and a Card row
+    ("accept", "discard") with no card just said; the key of its sentence in SAID, or None."""
+    if SEND_RE.fullmatch(norm):
+        return "send_tap"
     for key, ws in LATER_ASKS.items():
         if norm in ws:
             return key
@@ -1791,11 +1799,15 @@ def _note_answer(T: _T, q: dict, m, norm: str, low: float) -> None:
 
 def can_do_more(conn, cfg: dict) -> list[str]:
     """What "what can I say" adds in Assist mode (stage 4): "I can also look things up on the web." while web lookups are on,
-    and "I can also read {labels}." naming each of his sources whose tools are offered now (`sources`), each only when on."""
+    "I can also write a prompt for Claude Code." while hand-offs are on (stage 5), and "I can also read {labels}." naming each
+    of his sources whose tools are offered now (`sources`), each only when on."""
     from .. import sources
+    from .. import handoff
     out = []
     if C.value(cfg, "assistant.web.enabled") is True:
         out.append(SAID["can_do_web"])
+    if C.value(cfg, "handoff.enabled") is True:          # stage 5: a prompt for Claude Code (only his tap sends it)
+        out.append(handoff.SAID["can_do"])
     try:
         labels = sorted({e["label"] for e in sources._offered(conn, cfg).values()})
     except Exception:                                    # noqa: BLE001: no sources named, never no answer

@@ -26,6 +26,8 @@
                                         # --sentences; --lookups: web lookups on for this run, with a worker of its own (each a paid reader run)
     python -m factotum lookup-check [--question TEXT] [--budget USD] [--search-only]   # one reader run (a real Claude run, at most $0.05),
                                         # no database: its start check, whether the hook ran, each tool call, the findings kept, the cost
+    python -m factotum handoff-check [MACHINE] [--folder KEY]   # each machine's wrapper: describe, then check each folder, one line each;
+                                        # never a database, never a prompt; exit 0 ready, 1 not ready, 2 refused (no such machine or folder)
 """
 from __future__ import annotations
 
@@ -620,6 +622,58 @@ def _effective(keys: list[str], as_before: bool) -> int:
     return 0
 
 
+def _handoff_check(a) -> int:
+    """`handoff-check [MACHINE] [--folder KEY]`: the configured machines (or the one named) through the ONE seam, `describe`
+    then `check` of each folder (or the one named), one line each. No database is opened and no prompt is sent: only the
+    check's fixed words reach a machine, so the switch in Settings is not read (the file's machines are what is checked).
+    Exit 0 when every line is ready, 1 when one is not, 2 for a machine or folder the config does not name."""
+    from . import handoff_machines as HM
+    cfg = C.load()
+    h = cfg.get("handoff") if isinstance(cfg.get("handoff"), dict) else {}
+    reach = {**cfg, "handoff": {**h, "enabled": True}}
+    ms = HM.machines(reach)
+    if a.machine is not None:
+        m = HM.machine(reach, a.machine)
+        if m is None:
+            print("handoff-check: no machine of that name in the config file", file=sys.stderr)
+            return 2
+        ms = [m]
+    if not ms:
+        print("handoff-check: the config file names no machine (handoff.machines)", file=sys.stderr)
+        return 2
+    bad = False
+    for m in ms:
+        keys = [f["key"] for f in m["folders"]]
+        if a.folder is not None:
+            if a.folder not in keys:
+                print(f"handoff-check: {m['name']} has no folder {a.folder}", file=sys.stderr)
+                return 2
+            keys = [a.folder]
+        r = HM.ready(reach, m["name"], a.folder, fresh=True)
+        c = r.get("claude") or {}
+        head = f"{m['name']} ({m['route'] or 'no route'}): " + ("ready" if r.get("ok") else "not ready")
+        if c.get("version"):
+            head += f", Claude Code {c['version']}"
+        if r.get("warn"):
+            head += f". {r['warn']}"
+        if not r.get("ok") and not r.get("folders"):
+            bad = True
+            print(head + f". {r.get('why') or ''}".rstrip())
+            continue
+        print(head)
+        for k in keys:
+            f = (r.get("folders") or {}).get(k) or {"ok": False, "why": HM.WORDS["folder"].format(folder=k, machine=m["name"], why=HM.WORDS["f_unknown"])}
+            lim = f.get("limits") or {}
+            if f.get("ok"):
+                cap = "no cap allowed too" if lim.get("uncapped") else "a cap required"
+                print(f"  {k}: ready (where {', '.join(lim.get('where') or [])}; at most {lim.get('most')}; budget up to "
+                      f"${float(lim.get('max_budget_usd') or 0):.2f}, {cap}; up to {lim.get('max_hours')} hours)")
+            else:
+                bad = True
+                print(f"  {k}: not ready. {f.get('why') or ''}".rstrip())
+    return 1 if bad else 0
+
+
 def _source_check(a) -> int:
     """`source-check ID`: `sources.check` and one line per declared read tool. Runs `init_db` (a database it stores the listing in
     is migrated, as `mail-check`'s is). Exit 0 when the check call answered, 1 otherwise, 2 for an undeclared or refused source.
@@ -906,6 +960,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--question", default=LOOKUP_CHECK_QUESTION)
     p.add_argument("--budget", type=float, default=LOOKUP_CHECK_MAX_USD, help=f"at most {LOOKUP_CHECK_MAX_USD:.2f}")
     p.add_argument("--search-only", action="store_true", help="WebSearch alone (no pages fetched; the hook then never runs)")
+    p = sub.add_parser("handoff-check", help="each configured machine's wrapper: describe, then check each folder, one line each; no database, no prompt")
+    p.add_argument("machine", nargs="?")
+    p.add_argument("--folder")
     p = sub.add_parser("source-check", help="one of your own sources: its tool listing (found, missing, refused: writes), stored for the assistant, and one call; never prints the result or the token")
     p.add_argument("id")
     p.add_argument("--db", help="the database to store the listing in (default: FACTOTUM_DB); it is migrated like every command's")
@@ -929,6 +986,8 @@ def main(argv: list[str] | None = None) -> int:
         return _assistant_cmd(a)
     if a.cmd == "source-check":
         return _source_check(a)
+    if a.cmd == "handoff-check":
+        return _handoff_check(a)
     if a.cmd == "lookup-check":
         return _lookup_check(a)
 

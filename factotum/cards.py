@@ -11,7 +11,10 @@ Accept is ONE batch through `batches.apply`: a `create` keyed `card:<id>` (Sourc
 session}). History's undo of that batch drops the task, and the card then reads `waiting` again (derived, never written:
 Planner's call 16); accepting it again reopens the dropped task in one batch, as Create on a Review suggestion card does
 (`review_cards.card_changes`). Accept, discard and their undo are compare-and-set on `rev`. Waiting cards expire after
-EXPIRE_DAYS; decided cards are pruned after the file-only `assistant.cards.keep_days` (`prune`, the nightly expire job)."""
+EXPIRE_DAYS; decided cards are pruned after the file-only `assistant.cards.keep_days` (`prune`, the nightly expire job).
+
+A `prompt` card (stage 5) holds only its hand-off's id (`prompt_body`); it never expires; accepting it keeps it and never sends
+(only the owner's tap on Send does, `api.handoff_send`); discarding it discards its hand-off while that is a draft."""
 from __future__ import annotations
 
 import contextlib
@@ -22,7 +25,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import batches, config as C
 from .db import begin_write, now_iso
 
-KINDS = ("task", "finding")                         # a finding: what a web lookup came back with (stage 4); prompt (stage 5) joins later
+KINDS = ("task", "finding", "prompt")               # a finding: what a web lookup came back with (stage 4); a prompt: a hand-off's draft (stage 5)
 STATES = ("waiting", "accepted", "discarded")
 HOWS = ("tap", "said", "expired")                   # decided_how; a person decides by tap or said, the nightly job by expired
 MADE_BY = ("assistant", "said", "reader")
@@ -39,6 +42,7 @@ WORDS = {
     "not_waiting": "That card was already decided.",
     "nothing_to_undo": "That card has nothing to take back.",
     "reminder_not_set": "The reminder was not set.",
+    "sent": "That prompt was sent, so its card stays.",
 }
 
 
@@ -57,7 +61,12 @@ class Stale(Exception):
         self.why = why
 
 
-_UNDONE = "c.batch_id IN (SELECT id FROM batches WHERE undone_at IS NOT NULL)"
+# A task card's batch: the one its accept stored, else (the accept's batch committed and the process ended before the card's
+# second write stored its id: stage 3's carried crash window) the newest batch made since that accept whose cause names the
+# card. Derived on every read, so the window is closed without writing anything.
+_BATCH = ("COALESCE(c.batch_id, CASE WHEN c.kind = 'task' AND c.state = 'accepted' THEN (SELECT MAX(b2.id) FROM batches b2 "
+          "WHERE b2.created_at >= c.decided_at AND json_valid(b2.cause_json) AND json_extract(b2.cause_json, '$.card') = c.id) END)")
+_UNDONE = f"{_BATCH} IN (SELECT id FROM batches WHERE undone_at IS NOT NULL)"
 _WAITING = f"(c.state = 'waiting' OR (c.state = 'accepted' AND {_UNDONE}))"
 
 
@@ -68,6 +77,9 @@ def _iso(dt: datetime) -> str:
 def _out(cur, r) -> dict:
     d = dict(zip([x[0] for x in cur.description], r))
     undone = d.pop("_undone", None)
+    found = d.pop("_batch", None)
+    if d.get("batch_id") is None and found is not None:
+        d["batch_id"] = found                       # the accept's batch, found by its cause (the crash window, above)
     if d["state"] == "accepted" and undone:
         d["state"] = "waiting"                      # its batch was undone (History, or the card's own undo): it waits again
     try:
@@ -77,6 +89,8 @@ def _out(cur, r) -> dict:
     d["body"] = body if isinstance(body, dict) else {}
     if d.get("kind") == "finding":
         d["body"] = finding_body(d["body"])           # what another writer left in the row is cut back on every read
+    elif d.get("kind") == "prompt":
+        d["body"] = prompt_body(d["body"])
     d["from_others"] = ["title", "body"] if d.get("others") else []
     return d
 
@@ -86,7 +100,8 @@ def get(conn, card_id: int) -> dict | None:
     there is none. `from_others` names the fields that are others' words. Reads only."""
     if type(card_id) is not int:
         return None
-    cur = conn.execute("SELECT c.*, b.undone_at AS _undone FROM cards c LEFT JOIN batches b ON b.id = c.batch_id WHERE c.id = ?", (card_id,))
+    cur = conn.execute(f"SELECT c.*, {_BATCH} AS _batch, b.undone_at AS _undone FROM cards c LEFT JOIN batches b ON b.id = {_BATCH} WHERE c.id = ?",
+                       (card_id,))
     r = cur.fetchone()
     return _out(cur, r) if r is not None else None
 
@@ -96,7 +111,7 @@ def waiting(conn, *, kinds=("task",), task_id=None, limit: int = 50) -> list[dic
     kinds = [k for k in kinds if k in KINDS]
     if not kinds:
         return []
-    sql = (f"SELECT c.*, b.undone_at AS _undone FROM cards c LEFT JOIN batches b ON b.id = c.batch_id "
+    sql = (f"SELECT c.*, {_BATCH} AS _batch, b.undone_at AS _undone FROM cards c LEFT JOIN batches b ON b.id = {_BATCH} "
            f"WHERE {_WAITING} AND c.kind IN ({','.join('?' * len(kinds))})")
     args: list = list(kinds)
     if task_id is not None:
@@ -196,6 +211,12 @@ def finding_body(body) -> dict:
             "dropped": (d if type(d) is int and 0 <= d <= 10_000 else 0) + bad}
 
 
+def prompt_body(body) -> dict:
+    """A prompt card's body on its allowlist (stage 5): {handoff: the hand-off's id} and nothing else; anything else is {}."""
+    h = body.get("handoff") if isinstance(body, dict) else None
+    return {"handoff": h} if type(h) is int and 0 < h < 2 ** 63 else {}
+
+
 def make(w, kind: str, *, title: str, body: dict, made_by: str, cfg: dict, session_id=None, turn_seq=None, task_id=None,
          others: bool = True, now=None, lookup_id=None) -> int:
     """A waiting card; its id. `title`: one line, at most TITLE_MAX characters (cut). `body`: a task's, reduced to the
@@ -212,7 +233,12 @@ def make(w, kind: str, *, title: str, body: dict, made_by: str, cfg: dict, sessi
         raise ValueError("a card needs a title")
     if not isinstance(body, dict):
         raise ValueError("a card's body must be an object")
-    kept = finding_body(body) if kind == "finding" else allowed(cfg, t, body, _owner_now(cfg, now))[0]
+    if kind == "prompt":
+        kept = prompt_body(body)
+        if not kept or made_by != "assistant":
+            raise ValueError("a prompt card is the assistant's and holds its hand-off's id")
+    else:
+        kept = finding_body(body) if kind == "finding" else allowed(cfg, t, body, _owner_now(cfg, now))[0]
     for name, v in (("session_id", session_id), ("turn_seq", turn_seq), ("task_id", task_id), ("lookup_id", lookup_id)):
         _id_or_none(name, v)
     begin_write(w)
@@ -277,7 +303,8 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
                 raise Stale("stale")
             if card["state"] != "waiting":
                 raise Stale("not_waiting")
-            if card["kind"] == "finding":           # kept: nothing is made from a finding (Planner's call 16)
+            if card["kind"] in ("finding", "prompt"):     # kept: nothing is made from a finding (Planner's call 16), and a prompt's
+                                                          # accept never sends it (stage 5: only his tap on Send does)
                 n = conn.execute("UPDATE cards SET state = 'accepted', decided_at = ?, decided_by = ?, decided_how = ?, batch_id = NULL, "
                                  "rev = rev + 1 WHERE id = ? AND rev = ?", (now_iso(), device, how, card_id, rev)).rowcount
                 if n != 1:
@@ -327,7 +354,8 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
 
 def discard(w, card_id, *, how: str, rev: int, device=None) -> dict:
     """Discard a waiting card: state discarded, rev + 1. Inside the caller's write (begun here if none is open); no commit.
-    Raises NoCard, Stale ("stale", "not_waiting"). The card as it now reads."""
+    Raises NoCard, Stale ("stale", "not_waiting"; "sent" for a prompt card whose hand-off is no longer a draft: its hand-off is
+    discarded in this same write otherwise). The card as it now reads."""
     if how not in ("tap", "said"):
         raise ValueError("how must be tap or said")
     begin_write(w)
@@ -338,6 +366,12 @@ def discard(w, card_id, *, how: str, rev: int, device=None) -> dict:
         raise Stale("stale")
     if card["state"] != "waiting":
         raise Stale("not_waiting")
+    if card["kind"] == "prompt":                    # its hand-off discarded in this same write, only while a draft (else "sent")
+        from . import handoff
+        try:
+            handoff.discard_draft(w, card["body"].get("handoff"))
+        except handoff.Stale:
+            raise Stale("sent") from None
     w.execute("UPDATE cards SET state = 'discarded', decided_at = ?, decided_by = ?, decided_how = ?, rev = rev + 1 WHERE id = ? AND rev = ?",
               (now_iso(), device, how, card_id, rev))
     return get(w, card_id)
@@ -359,7 +393,13 @@ def undo_decision(conn, card_id, *, rev: int) -> dict:
             conn.execute("UPDATE cards SET rev = rev + 1 WHERE id = ? AND rev = ?", (card_id, rev))
             res = batches.undo(conn, card["batch_id"])         # commits the rev with it, or rolls both back
             return {"status": "undone" if res["undone"] else "kept", "card": get(conn, card_id), "undo": res}
-        if card["state"] == "discarded" or (card["kind"] == "finding" and card["state"] == "accepted"):   # a kept finding waits again
+        if card["kind"] == "prompt":                # stage 5: a discard taken back makes its hand-off a draft again; a sent one stays sent
+            from . import handoff
+            h = handoff.get(conn, card["body"].get("handoff"))
+            if h is None or h["state"] not in ("draft", "discarded"):
+                raise Stale("sent")
+            handoff.undiscard(conn, h["id"])
+        if card["state"] == "discarded" or (card["kind"] in ("finding", "prompt") and card["state"] == "accepted"):   # a kept card waits again
             conn.execute("UPDATE cards SET state = 'waiting', decided_at = NULL, decided_by = NULL, decided_how = NULL, rev = rev + 1 "
                          "WHERE id = ? AND rev = ?", (card_id, rev))
             conn.commit()
@@ -477,6 +517,6 @@ def prune(conn, *, now=None, keep: int) -> dict:
     pruned = conn.execute("DELETE FROM cards WHERE decided_at < ? AND (state = 'discarded' OR (state = 'accepted' AND (batch_id IS NULL "
                           "OR batch_id NOT IN (SELECT id FROM batches WHERE undone_at IS NOT NULL))))", (old,)).rowcount
     expired = conn.execute("UPDATE cards SET state = 'discarded', decided_at = ?, decided_by = 'expiry', decided_how = 'expired', rev = rev + 1 "
-                           "WHERE made_at < ? AND (state = 'waiting' OR (state = 'accepted' AND batch_id IN "
+                           "WHERE kind != 'prompt' AND made_at < ? AND (state = 'waiting' OR (state = 'accepted' AND batch_id IN "
                            "(SELECT id FROM batches WHERE undone_at IS NOT NULL AND undone_at < ?)))", (stamp, cut, cut)).rowcount
     return {"expired": expired, "pruned": pruned}

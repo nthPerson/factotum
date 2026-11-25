@@ -1,6 +1,8 @@
-"""A hand-off to Claude Code after it was sent (the assistant, stage 5): its row, its states, and the scheduler's poll.
+"""A hand-off to Claude Code (the assistant, stage 5): drafting it, the send, its row, its states, and the scheduler's poll.
 
-A hand-off is one row of `handoffs`. Drafting and the send are Task 4's; this module only follows a sent one. The
+A hand-off is one row of `handoffs`. Drafting writes a draft row and a `prompt` card and sends nothing; the ONE send is
+the page's tap (`api.handoff_send`: `take` in one write with the egress row, then `start`, outside every lock, then
+`started`). The rest of this module follows a sent one. The
 scheduler pulls each live hand-off's `status` from its machine through the ONE seam (`handoff_machines.call`), never
 under a lock or inside a transaction (commit, call, write: as the mail sweep does with Mailbird), and turns the
 wrapper's answer into Python's state in one short write. What a session reports is text a stranger wrote: it is cut,
@@ -20,10 +22,15 @@ Stop), lost (the wrapper never knew it two minutes after the send: it did not st
 row got no answer), discarded (a draft thrown away). The time limit is the wrapper's: Factotum only reports."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import re
+import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import config as C, db as DB, handoff_machines as HM
+from . import cards, config as C, db as DB, egress, handoff_brief as HB, handoff_machines as HM
 from .claude import runner
 
 STATES = ("draft", "starting", "running", "stalled", "finished", "failed", "stopped", "lost", "discarded")
@@ -55,6 +62,17 @@ SAID = {
     "ev_lost": "Factotum lost track of the Claude Code session on {machine}",
     "ev_moved": ", and the default branch moved during this run",
     "moved": "The default branch moved during this run.",
+    # Task 4: drafting and the send (said by the server; the goal only when it is the owner's own words of that turn)
+    "drafted_send": "I drafted a prompt for {machine}. It is on the screen to send.",
+    "drafted_pick": "I drafted a prompt for {repo}. Pick the machine on the screen to send it.",
+    "drafted_copy": "I drafted a prompt. It is on the screen to copy.",
+    "goal": "“{goal}”.",
+    "marked": "It was drafted after reading {mark}.",
+    "which_folder": "Which folder, {folders}?",
+    "revised": "I changed the prompt on the screen.",
+    "can_do": "I can also write a prompt for Claude Code.",
+    "no_folder": "No folder is set up for a prompt yet.",
+    "off": "Prompts for Claude Code are off. They can be switched on in Settings.",
 }
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]|\x1b\][^\x07\x1b]{0,400}(?:\x07|\x1b\\)?|\x1b[@-_]")
@@ -265,3 +283,740 @@ def poll(db_path: str, cfg: dict, *, now: datetime | None = None) -> int:
     finally:
         conn.close()
     return changed
+
+
+# --- drafting, the prompt card, the send (Task 4) -----------------------------------------------------------------------
+# A model DRAFTS (`draft`, `revise`: a draft row and a `prompt` card, nothing sent); the owner reads the card, may edit it
+# (`edit`), Copy it (`copy`) or send it: `confirm` (the page's sheet, after a fresh readiness check outside every lock)
+# makes a single-use token bound to everything the sheet names; `take` (the send route's one write) checks the token, its
+# binding against the card AS IT IS NOW, marks the row starting and writes the egress row, all committed BEFORE the machine
+# is reached; `start` (outside every lock) is the ONE call that sends a prompt, and its one caller is `api.handoff_send`;
+# `started` records the answer. No tool on any surface reaches `confirm`, `take` or `start`.
+
+TOKEN_S = 300                                     # a confirmation's token is good for five minutes
+CLOCK_SLACK_S = 60                                # review_mcp.CLOCK_SLACK_S: a stamp slightly in the future still counts
+DEVICE_MAX = 40
+SENT_STATES = LIVE + ENDS                         # a second send answers the state the first left
+MODEL_FIELDS = HB.FIELDS                          # goal, steps, done_when, look_first, quote: all a model may give
+OWN_SOURCES = ("Manual",)                         # mcp_server.OWN_SOURCES: a task's source that is the owner's own words
+REFUSALS = ("off", "outside_review", "one_per_turn", "not_read", "task", "no_focus", "folder", "no_folder", "not_this_card",
+            "sent", "edited", "too_long", "fields", "unknown_key", "goal", "steps", "step", "done_when", "look_first", "path",
+            "quote")
+QUOTE_LABELS = {"c": "A web finding the session read", "e": "Something Factotum read about Task-{task}",
+                "t": "Task-{task}, written by someone else"}
+
+
+class Refused(Exception):
+    """What the owner's sheet asked for cannot be sent: `why` is off, machine (not one this card may run on, or not usable),
+    not_ready (its fresh check failed: `words` say why), by (not a tap), or a `handoff_brief.within` key (where, may,
+    budget, uncapped, hours, limits, settings)."""
+
+    def __init__(self, why: str, words: str | None = None):
+        super().__init__(words or why)
+        self.why, self.words = why, words
+
+
+class Stale(Exception):
+    """The card is not as the caller saw it: `why` is gone, not_draft, stale (the prompt, its settings or its binding
+    changed), token (no such unused tap token), lapsed (older than TOKEN_S), not_live (Stop of a hand-off not running)."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _now(now=None) -> datetime:
+    return now if isinstance(now, datetime) else datetime.now(timezone.utc)
+
+
+def _refused(why: str, say: list | None = None) -> dict:
+    return {"status": "refused", "reason": why, "say": list(say or [])}
+
+
+def _jl(v, default):
+    try:
+        x = json.loads(v) if isinstance(v, str) and v else default
+    except ValueError:
+        return default
+    return x if isinstance(x, type(default)) else default
+
+
+def _inputs(row: dict) -> dict:
+    """What the prompt was built from (fields_json): the model's fields, the task snapshot, whether its text is the owner's,
+    the quoted items Python fetched, the fence's name and the folder key."""
+    d = _jl(row.get("fields_json"), {})
+    return {"fields": d.get("fields") if isinstance(d.get("fields"), dict) else {}, "task": d.get("task") if isinstance(d.get("task"), dict) else None,
+            "own": d.get("own") is True, "quotes": [q for q in d.get("quotes") or [] if isinstance(q, dict)],
+            "boundary": d.get("boundary") if isinstance(d.get("boundary"), str) else None}
+
+
+def settings_of(row: dict) -> dict:
+    return {"where": row.get("where_"), "may": row.get("may"), "budget_usd": row.get("budget_usd"), "hours": row.get("hours")}
+
+
+def mark_words(row: dict) -> str:
+    m = _jl(row.get("read_json"), {})
+    return m.get("words") if isinstance(m.get("words"), str) else ""
+
+
+def _session_ok(w, session_id) -> bool:
+    r = w.execute("SELECT mode, assist_ok, ended_at FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone() \
+        if type(session_id) is int else None
+    return r is not None and r[2] is None and r[0] == "assist" and bool(r[1])
+
+
+def _model_fields(fields) -> dict | None:
+    """The model's fields as given (a copy), or None when they are not an object. Nothing is dropped: a key the model may not
+    give (a machine, a mode, a budget, text of others) is refused by `handoff_brief.check_fields` (unknown_key)."""
+    if not isinstance(fields, dict):
+        return None
+    out = {k: v for k, v in fields.items() if v is not None}
+    for k in ("look_first", "quote"):
+        if k in out and out[k] == []:
+            out.pop(k)
+    return out
+
+
+def _read_refs(w, session_id: int, upto: int) -> tuple[set, set]:
+    """(the refs of what the session's tools handed the model, up to turn `upto`; the task ids it was handed)."""
+    refs = {r[0] for r in w.execute("SELECT ref FROM assistant_read WHERE session_id = ? AND (seq IS NULL OR seq <= ?) AND ref IS NOT NULL",
+                                    (session_id, upto))}
+    seen = {r[0] for r in w.execute("SELECT task_id FROM assistant_seen WHERE session_id = ?", (session_id,))}
+    return refs, seen
+
+
+def _quotes(w, session_id: int, seq: int, refs: list) -> tuple[list, str | None]:
+    """The quoted items for the data section, FETCHED BY PYTHON from what Factotum stores, each only when the session read
+    it (Planner's call 5): `c:<id>` a finding card the session's tools handed the model or the session said to it (its fixed
+    fields, `outside.card_for_model`); `e:<id>` an evidence row of a task a tool handed in full (`task_get`) or named by its
+    own ref (its label and excerpt); `t:<id>` a task the server handed the model (its name and text). Anything else is
+    not_read. Labels are Python's words; the text is others' and goes only inside the fence."""
+    from . import outside
+    got, (read, seen) = [], _read_refs(w, session_id, seq)
+    for ref in refs or []:
+        kind, n = ref[0], int(ref[2:])
+        if kind == "c":
+            c = cards.get(w, n)
+            mine = c is not None and c["kind"] == "finding" and (ref in read or (c.get("session_id") == session_id and c.get("said_at")))
+            f = outside.card_for_model(w, n) if mine else None
+            if f is None:
+                return [], "not_read"
+            text = "\n".join(f"{x['claim']} ({x['host']}{', ' + x['date'] if x.get('date') else ''})" for x in f["findings"])
+            got.append({"label": QUOTE_LABELS["c"], "text": text or "-"})
+        elif kind == "e":
+            e = w.execute("SELECT id, task_id, label, excerpt FROM evidence WHERE id = ?", (n,)).fetchone()
+            if e is None or not (ref in read or (e[1] is not None and f"t:{e[1]}" in read)):
+                return [], "not_read"
+            got.append({"label": QUOTE_LABELS["e"].format(task=e[1]), "text": "\n".join(x for x in (e[2], e[3]) if isinstance(x, str) and x)})
+        else:
+            t = DB.get_task(w, n)
+            if t is None or n not in seen:
+                return [], "not_read"
+            got.append({"label": QUOTE_LABELS["t"].format(task=n),
+                        "text": "\n".join(x for x in (t.get("name"), t.get("context")) if isinstance(x, str) and x)})
+    return got, None
+
+
+def _seen_runs(w, session_id: int, upto: int) -> set:
+    """Every run hash the session's read record keeps (`assistant_read.runs_json`, Planner's call 6), up to turn `upto`."""
+    out: set = set()
+    for (v,) in w.execute("SELECT runs_json FROM assistant_read WHERE session_id = ? AND (seq IS NULL OR seq <= ?) AND runs_json IS NOT NULL",
+                          (session_id, upto)):
+        out.update(h for h in _jl(v, []) if isinstance(h, str))
+    return out
+
+
+def _usable(cfg: dict, names) -> list:
+    """The machines of `names` that can be sent to (a route of local or ssh, no problem in the config), in order."""
+    out = []
+    for n in names or []:
+        m = HM.machine(cfg, n)
+        if m is not None and not m["problem"] and m["route"] in ("local", "ssh"):
+            out.append(m["name"])
+    return out
+
+
+def _spoken_repo(repo) -> str:
+    """A repository as said: its last part ("example-org/app" is "app")."""
+    return str(repo or "").rstrip("/").rsplit("/", 1)[-1].replace("-", " ").replace("_", " ").strip() or "it"
+
+
+def goal_span(goal, heard) -> str | None:
+    """The goal as the OWNER said it this turn, or None (the plan's call 8; the rule of `assistant.owners_span`): the model's
+    goal, a final full stop, question or exclamation mark aside, must equal its own `match.normalise`d form when case folded
+    and its spaces joined, and be found as one run of his words; what is returned is HIS run, never the model's text."""
+    from .aloud import match
+    if not isinstance(goal, str) or not isinstance(heard, str) or len(goal) > HB.LIMITS["goal"]:
+        return None
+    g = goal.strip().rstrip(".!?").strip()
+    ng = match.normalise(g)
+    if not ng or " ".join(g.casefold().split()) != ng:
+        return None
+    wq, ww = ng.split(), match.normalise(heard).split()
+    for i in range(len(ww) - len(wq) + 1):
+        if ww[i:i + len(wq)] == wq:
+            return " ".join(ww[i:i + len(wq)])
+    return None
+
+
+def drafted_words(conn, cfg: dict, row: dict, heard: str | None) -> list:
+    """What the server says for a draft, from the DATABASE: which machine (the config's name), else the repository and the
+    picker, else Copy; the goal inside “…” only when it is his own words of that turn (`goal_span` over `heard`, the turn's
+    stored text); the mark of what the session had read (counted kinds, Python's words)."""
+    from .review_mcp import speakable
+    use = _usable(cfg, _jl(row.get("may_run_on_json"), []))
+    if len(use) == 1:
+        out = [SAID["drafted_send"].format(machine=use[0])]
+    elif use:
+        out = [SAID["drafted_pick"].format(repo=_spoken_repo(row.get("repo")))]
+    else:
+        out = [SAID["drafted_copy"]]
+    span = goal_span(_inputs(row)["fields"].get("goal"), heard)
+    if span:
+        out.append(SAID["goal"].format(goal=span))
+    mw = mark_words(row)
+    if mw:
+        out.append(SAID["marked"].format(mark=mw))
+    return [speakable(x) for x in out]
+
+
+def _which_folder(keys: list) -> str:
+    ks = [k for k in keys][:8]
+    return SAID["which_folder"].format(folders=ks[0] if len(ks) == 1 else ", ".join(ks[:-1]) + " or " + ks[-1])
+
+
+def _build(w, cfg: dict, hid: int, *, fields, task, own, quotes, boundary, repo, settings, session_id, seq) -> dict:
+    """The prompt and what is marked beside it: {prompt, prompt_sha256, read_json, copied_lines_json}. ValueError (a
+    check_fields key, too_long) from the brief."""
+    from .aloud import session as S
+    prompt = HB.brief(hid=hid, fields=fields, task=task, own=own, folder={"repo": repo}, settings=settings, quotes=quotes,
+                      boundary=boundary)
+    mk = HB.mark(S.read_record(w, session_id, upto=seq)) if type(session_id) is int else {"counts": {}, "words": ""}
+    cp = HB.copied(fields, _seen_runs(w, session_id, seq)) if type(session_id) is int else []
+    return {"prompt": prompt, "prompt_sha256": _sha(prompt), "read_json": json.dumps(mk), "copied_lines_json": json.dumps(cp)}
+
+
+def _task_snapshot(t: dict | None) -> dict | None:
+    if t is None:
+        return None
+    return {"id": t["id"], "name": t.get("name") or "", "context": t.get("context") or "", "due": t.get("due") or ""}
+
+
+def draft(w, cfg: dict, today, *, session_id: int, seq: int, fields, folder: str | None = None, task: str | None = None,
+          heard: str = "", now=None) -> dict:
+    """The model's `handoff_draft`, inside the turn's guarded write (begun here when none is open; no commit). Refused
+    (nothing written): off, outside_review (Review mode, a Review-only or ended session), one_per_turn (a prompt card of
+    this turn exists), a `check_fields` key, task (not focus), no_focus, not_read (a quote ref the session did not read),
+    folder (a key not offered), no_folder. `task` "focus": the focus's task, read here. The folder: the task's project's
+    (`folder_for`), else `folder` (a key of the config, checked), else {status: which_folder, folders, say}. Then ONE draft
+    row (its prompt built by `handoff_brief.brief` from the fields, the task, the items Python fetched, the folder's
+    defaults), the mark and the copied-line flags, and ONE prompt card. {status: drafted, card: "c:<id>", handoff: "h:<id>",
+    say}. Nothing is sent, and no token exists."""
+    from .aloud import focus
+    DB.begin_write(w)
+    if not HM.enabled(cfg):
+        return _refused("off", [SAID["off"]])
+    if not _session_ok(w, session_id):
+        return _refused("outside_review")
+    if w.execute("SELECT 1 FROM cards WHERE kind = 'prompt' AND session_id = ? AND turn_seq = ? LIMIT 1", (session_id, seq)).fetchone():
+        return _refused("one_per_turn")
+    f = _model_fields(fields)
+    bad = HB.check_fields(f)
+    if bad:
+        return _refused(bad)
+    t = None
+    if task is not None:
+        if task != "focus":
+            return _refused("task")
+        tid = focus.task_id(w, cfg, today, session_id)
+        t = DB.get_task(w, tid) if tid is not None else None
+        if t is None:
+            return _refused("no_focus")
+    quotes, why = _quotes(w, session_id, seq, f.get("quote") or [])
+    if why:
+        return _refused(why)
+    every = list(dict.fromkeys(x["key"] for x in HM.folders(cfg)))
+    if not every:
+        return _refused("no_folder", [SAID["no_folder"]])
+    byp = HM.folder_for(cfg, t.get("project")) if t else []
+    chosen = byp[0] if len(byp) == 1 else None
+    if chosen is None and folder is not None:
+        if not isinstance(folder, str) or folder not in (byp or every):
+            return _refused("folder")
+        chosen = folder
+    if chosen is None:
+        keys = byp or every
+        if len(keys) == 1:
+            chosen = keys[0]
+        else:
+            return {"status": "which_folder", "folders": keys, "say": [_which_folder(keys)]}
+    entry = next(x for x in HM.folders(cfg) if x["key"] == chosen)
+    settings = {"where": entry["where"], "may": entry["may"], "budget_usd": entry["budget_usd"], "hours": entry["hours"]}
+    at = _iso(_now(now))
+    hid = int(w.execute("INSERT INTO handoffs (task_id, aloud_session, created_at, updated_at, fields_json, prompt, prompt_sha256, state) "
+                        "VALUES (?, ?, ?, ?, '{}', '', '', 'draft')", (t["id"] if t else None, session_id, at, at)).lastrowid)
+    own = bool(t) and (t.get("source") or "") in OWN_SOURCES
+    snap, bnd = _task_snapshot(t), HB.boundary(hid)
+    try:
+        built = _build(w, cfg, hid, fields=f, task=snap, own=own, quotes=quotes, boundary=bnd, repo=entry["repo"], settings=settings,
+                       session_id=session_id, seq=seq)
+    except ValueError as e:
+        w.execute("DELETE FROM handoffs WHERE id = ?", (hid,))
+        return _refused(str(e) if str(e) in REFUSALS else "fields")
+    cid = cards.make(w, "prompt", title=f["goal"], body={"handoff": hid}, made_by="assistant", cfg=cfg, session_id=session_id,
+                     turn_seq=seq, task_id=t["id"] if t else None, others=True)
+    w.execute("UPDATE handoffs SET card_id = ?, fields_json = ?, prompt = ?, prompt_sha256 = ?, read_json = ?, copied_lines_json = ?, "
+              "repo = ?, folder_key = ?, may_run_on_json = ?, where_ = ?, may = ?, budget_usd = ?, hours = ? WHERE id = ?",
+              (cid, json.dumps({"fields": f, "task": snap, "own": own, "quotes": quotes, "boundary": bnd}), built["prompt"],
+               built["prompt_sha256"], built["read_json"], built["copied_lines_json"], entry["repo"], chosen,
+               json.dumps(HM.may_run_on(cfg, entry["machine"], chosen)), settings["where"], settings["may"], settings["budget_usd"],
+               settings["hours"], hid))
+    return {"status": "drafted", "card": f"c:{cid}", "handoff": f"h:{hid}", "say": drafted_words(w, cfg, get(w, hid), heard)}
+
+
+def _drop_tokens(w, hid: int) -> None:
+    w.execute("DELETE FROM handoff_tokens WHERE handoff_id = ? AND used_at IS NULL", (hid,))
+
+
+def of_card(conn, card_id: int) -> dict | None:
+    """The hand-off a prompt card holds (its body's `handoff`), or None."""
+    c = cards.get(conn, card_id)
+    h = c["body"].get("handoff") if c is not None and c["kind"] == "prompt" else None
+    return get(conn, h) if type(h) is int else None
+
+
+def revise(w, cfg: dict, *, session_id: int, seq: int, card: str, fields, heard: str = "", now=None) -> dict:
+    """The model's `handoff_revise`, inside the turn's guarded write: only a prompt card this session drafted, still a draft,
+    and never once the owner edited its text by hand (`edited`). The given fields replace the stored ones (`steps_add`
+    appends steps), checked as a draft's are, the prompt built again with the card's settings, the mark and the flags read
+    again, every unused token dropped. {status: revised, card, handoff, say: [revised]}."""
+    DB.begin_write(w)
+    if not HM.enabled(cfg):
+        return _refused("off", [SAID["off"]])
+    if not _session_ok(w, session_id):
+        return _refused("outside_review")
+    if not isinstance(card, str) or not re.fullmatch(r"c:[1-9][0-9]{0,17}", card):
+        return _refused("not_this_card")
+    c = cards.get(w, int(card[2:]))
+    row = of_card(w, int(card[2:]))
+    if c is None or row is None or c.get("session_id") != session_id:
+        return _refused("not_this_card")
+    if row["state"] != "draft":
+        return _refused("sent")
+    if row["prompt_edited"]:
+        return _refused("edited")
+    if not isinstance(fields, dict):
+        return _refused("fields")
+    inp = _inputs(row)
+    f = dict(inp["fields"])
+    add = fields.get("steps_add")
+    for k, v in fields.items():
+        if k == "steps_add":
+            continue
+        if k not in MODEL_FIELDS:
+            return _refused("unknown_key")
+        f[k] = v
+    if add is not None:
+        if not isinstance(add, list):
+            return _refused("steps")
+        f["steps"] = list(f.get("steps") or []) + list(add)
+    f = _model_fields(f)
+    bad = HB.check_fields(f)
+    if bad:
+        return _refused(bad)
+    quotes = inp["quotes"]
+    if "quote" in fields:
+        quotes, why = _quotes(w, session_id, seq, f.get("quote") or [])
+        if why:
+            return _refused(why)
+    try:
+        built = _build(w, cfg, row["id"], fields=f, task=inp["task"], own=inp["own"], quotes=quotes, boundary=inp["boundary"],
+                       repo=row["repo"], settings=settings_of(row), session_id=session_id, seq=seq)
+    except ValueError as e:
+        return _refused(str(e) if str(e) in REFUSALS else "fields")
+    at = _iso(_now(now))
+    w.execute("UPDATE handoffs SET fields_json = ?, prompt = ?, prompt_sha256 = ?, read_json = ?, copied_lines_json = ?, updated_at = ? WHERE id = ?",
+              (json.dumps({"fields": f, "task": inp["task"], "own": inp["own"], "quotes": quotes, "boundary": inp["boundary"]}),
+               built["prompt"], built["prompt_sha256"], built["read_json"], built["copied_lines_json"], at, row["id"]))
+    w.execute("UPDATE cards SET title = ?, rev = rev + 1 WHERE id = ?", (" ".join(f["goal"].split())[:cards.TITLE_MAX].rstrip(), c["id"]))
+    _drop_tokens(w, row["id"])
+    return {"status": "revised", "card": card, "handoff": f"h:{row['id']}", "say": [SAID["revised"]]}
+
+
+def _clean_settings(settings) -> dict:
+    """A card's settings as the brief reads them, or ValueError("settings")."""
+    s = settings if isinstance(settings, dict) else None
+    if s is None or set(s) - {"where", "may", "budget_usd", "hours"}:
+        raise ValueError("settings")
+    return HB._settings(s)
+
+
+def _same_settings(a: dict, b: dict) -> bool:
+    def norm(x):
+        return (x.get("where"), x.get("may"), None if x.get("budget_usd") is None else round(float(x["budget_usd"]), 2),
+                round(float(x.get("hours") or 0), 2))
+    try:
+        return norm(a) == norm(b)
+    except (TypeError, ValueError):
+        return False
+
+
+def edit(w, cfg: dict, hid: int, *, expect_sha256: str, prompt: str | None = None, settings: dict | None = None, now=None) -> dict:
+    """The owner's edit of a draft (PUT): his own text (`prompt`: at most the wrapper's bytes, no NUL; `prompt_edited` from
+    then on, so no model revises it again) and / or the card's settings (where, may, budget_usd or None, hours: checked here,
+    and against the machine's own limits at the confirmation); with the text not his, a settings change builds the prompt
+    again so the card shows what would be sent. Compare-and-set on the prompt's SHA-256 (`expect_sha256`): Stale("stale")
+    when it moved, Stale("not_draft") once sent or discarded. Every unused token of the hand-off is dropped. Inside the
+    caller's write; no commit. ValueError(prompt | settings)."""
+    DB.begin_write(w)
+    row = get(w, hid)
+    if row is None:
+        raise Stale("gone")
+    if row["state"] != "draft":
+        raise Stale("not_draft")
+    if not isinstance(expect_sha256, str) or not hmac.compare_digest(expect_sha256, row["prompt_sha256"]):
+        raise Stale("stale")
+    up: dict = {}
+    s = settings_of(row)
+    if settings is not None:
+        s = _clean_settings(settings)
+        up.update(where_=s["where"], may=s["may"], budget_usd=s["budget_usd"], hours=s["hours"])
+    if prompt is not None:
+        if not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt or len(prompt.encode("utf-8")) > HB.PROMPT_MAX:
+            raise ValueError("prompt")
+        up.update(prompt=prompt, prompt_sha256=_sha(prompt), prompt_edited=1)
+    elif settings is not None and not row["prompt_edited"]:
+        inp = _inputs(row)
+        try:
+            text = HB.brief(hid=hid, fields=inp["fields"], task=inp["task"], own=inp["own"], folder={"repo": row["repo"]}, settings=s,
+                            quotes=inp["quotes"], boundary=inp["boundary"])
+        except ValueError:
+            raise ValueError("settings") from None
+        up.update(prompt=text, prompt_sha256=_sha(text))
+    if not up:
+        return {"prompt_sha256": row["prompt_sha256"], "changed": False}
+    up["updated_at"] = _iso(_now(now))
+    _update(w, hid, up)
+    _drop_tokens(w, hid)
+    return {"prompt_sha256": up.get("prompt_sha256", row["prompt_sha256"]), "changed": True}
+
+
+def confirm(w, cfg: dict, hid: int, *, machine, where, may, budget_usd, hours, prompt_sha256, ready: dict, now=None) -> dict:
+    """The page's sheet, after the route's FRESH readiness check (`ready`, made outside every lock): a draft only; hand-offs
+    on; the prompt the sheet showed (`prompt_sha256`) and the settings it named equal the card's now (else Stale stale);
+    the machine one this card may run on (`may_run_on_json`, holding the repo in the config now) and usable; ready, and
+    the settings within that machine's own limits for the folder (`handoff_brief.within`). Then the machine and its folder
+    key on the row, every older unused token deleted, and ONE token made, `by` tap, its SHA-256 stored with the binding
+    (`handoff_brief.binding`: the prompt, the machine, the folder, where, may, budget, hours, the mark). {token (handed
+    out once, never stored), words (the sheet's sentence and the mark), expires_at, machine, folder}. Inside the caller's
+    write; no commit."""
+    DB.begin_write(w)
+    if not HM.enabled(cfg):
+        raise Refused("off", HM.WORDS["off"])
+    row = get(w, hid)
+    if row is None:
+        raise Stale("gone")
+    if row["state"] != "draft":
+        raise Stale("not_draft")
+    if not isinstance(prompt_sha256, str) or not hmac.compare_digest(prompt_sha256, row["prompt_sha256"]) or _sha(row["prompt"]) != row["prompt_sha256"]:
+        raise Stale("stale")
+    try:
+        s = _clean_settings({"where": where, "may": may, "budget_usd": budget_usd, "hours": hours})
+    except ValueError:
+        raise Refused("settings") from None
+    if not _same_settings(s, settings_of(row)):
+        raise Stale("stale")
+    m = HM.machine(cfg, machine) if isinstance(machine, str) else None
+    if m is None or m["name"] not in _jl(row.get("may_run_on_json"), []) or m["problem"] or m["route"] not in ("local", "ssh"):
+        raise Refused("machine")
+    fkey = HM.folder_on(cfg, m["name"], row["repo"])
+    if fkey is None:
+        raise Refused("machine")
+    r = ready if isinstance(ready, dict) else {}
+    if r.get("ok") is not True or not (r.get("folders") or {}).get(fkey, {}).get("ok"):
+        raise Refused("not_ready", r.get("why") if isinstance(r.get("why"), str) else None)
+    why = HB.within(s, (r["folders"][fkey] or {}).get("limits"))
+    if why:
+        raise Refused(why)
+    t = _now(now)
+    token = secrets.token_urlsafe(32)
+    bound = HB.binding(prompt=row["prompt"], machine=m["name"], folder=fkey, where=s["where"], may=s["may"], budget_usd=s["budget_usd"],
+                       hours=s["hours"], mark_words=mark_words(row))
+    _drop_tokens(w, hid)
+    w.execute("INSERT INTO handoff_tokens (token_hash, handoff_id, binding, by, made_at) VALUES (?, ?, ?, 'tap', ?)",
+              (_sha(token), hid, bound, _iso(t)))
+    _update(w, hid, {"machine": m["name"], "folder_key": fkey, "updated_at": _iso(t)})
+    words = HB.confirm_words(machine=m["name"], folder=fkey, where=s["where"], may=s["may"], budget_usd=s["budget_usd"], hours=s["hours"],
+                             mark_words=mark_words(row))
+    return {"token": token, "words": words, "expires_at": _iso(t + timedelta(seconds=TOKEN_S)), "machine": m["name"], "folder": fkey}
+
+
+def take(w, hid: int, token, *, by: str, device: str | None, cfg: dict, now=None) -> dict:
+    """The send's one write (the send route's, under its lock; no commit here): `by` must be "tap" (Refused by); a hand-off
+    already sent answers {already: its state} and nothing else happens (one card is at most one session); a draft only; the
+    token's SHA-256 unused, `by` tap, made at most TOKEN_S ago (Stale token, lapsed); the stored prompt's hash its own and
+    the binding of the card AS IT IS NOW equal to the token's (Stale stale); hand-offs on and the machine usable (Refused).
+    Then the row `starting` (sent_at, sent_from, the session id Factotum chose), the token used and every other dropped,
+    the prompt card accepted by tap, and the egress row written (kind handoff, `page_tap`, `h:<id>`, the prompt's hash and
+    never its text). {row, egress}."""
+    DB.begin_write(w)
+    if by != "tap":
+        raise Refused("by")
+    row = get(w, hid)
+    if row is None:
+        raise Stale("gone")
+    if row["state"] in SENT_STATES:
+        return {"already": row["state"]}
+    if row["state"] != "draft":
+        raise Stale("not_draft")
+    if not HM.enabled(cfg):
+        raise Refused("off", HM.WORDS["off"])
+    if not isinstance(token, str) or not token or len(token) > 200:
+        raise Stale("token")
+    tk = w.execute("SELECT * FROM handoff_tokens WHERE token_hash = ? AND handoff_id = ?", (_sha(token), hid)).fetchone()
+    if tk is None or tk["used_at"] is not None or tk["by"] != "tap":
+        raise Stale("token")
+    t = _now(now)
+    made = _when(tk["made_at"])
+    age = (t - made).total_seconds() if made else None
+    if age is None or not -CLOCK_SLACK_S <= age <= TOKEN_S:
+        raise Stale("lapsed")
+    if _sha(row["prompt"]) != row["prompt_sha256"]:
+        raise Stale("stale")
+    try:
+        now_bound = HB.binding(prompt=row["prompt"], machine=row["machine"] or "", folder=row["folder_key"] or "", where=row["where_"],
+                               may=row["may"], budget_usd=row["budget_usd"], hours=row["hours"], mark_words=mark_words(row))
+    except ValueError:
+        raise Stale("stale") from None
+    if not hmac.compare_digest(now_bound, tk["binding"]):
+        raise Stale("stale")
+    m = HM.machine(cfg, row["machine"])
+    if m is None or m["problem"] or m["route"] not in ("local", "ssh") or HM.folder_on(cfg, m["name"], row["repo"]) != row["folder_key"]:
+        raise Refused("machine")
+    at = _iso(t)
+    dev = " ".join(device.split())[:DEVICE_MAX] if isinstance(device, str) and device.strip() else None
+    n = w.execute("UPDATE handoffs SET state = 'starting', sent_at = ?, sent_from = ?, claude_session_id = ?, updated_at = ? "
+                  "WHERE id = ? AND state = 'draft'", (at, dev, str(uuid.uuid4()), at, hid)).rowcount
+    if n != 1:
+        raise Stale("not_draft")
+    w.execute("UPDATE handoff_tokens SET used_at = ? WHERE token_hash = ?", (at, tk["token_hash"]))
+    _drop_tokens(w, hid)
+    if row.get("card_id") is not None:
+        w.execute("UPDATE cards SET state = 'accepted', decided_at = ?, decided_by = ?, decided_how = 'tap', rev = rev + 1 "
+                  "WHERE id = ? AND state = 'waiting'", (DB.now_iso(), dev, row["card_id"]))
+    eid = egress.write(w, kind="handoff", dest=f"{row['machine']}, {row['folder_key']} folder",
+                       what=f"h{hid}, prompt {row['prompt_sha256'][:12]}", confirmed_by="page_tap",
+                       session_id=row.get("aloud_session"), ref=f"h:{hid}")
+    return {"row": get(w, hid), "egress": eid}
+
+
+def start(cfg: dict, row: dict) -> dict:
+    """THE one call that sends a prompt to a machine: the wrapper's `start` with the row's hid, folder, where, may, budget,
+    hours and the session id Factotum chose, the prompt on stdin only (`handoff_machines.call`). OUTSIDE every lock and with
+    no transaction open; its one caller is `api.handoff_send`, after `take` committed the egress row. Raises MachineError."""
+    args = [str(row["id"]), row["folder_key"], row["where_"], row["may"], HM.budget_token(row["budget_usd"]), HM.hours_token(row["hours"]),
+            row["claude_session_id"]]
+    return HM.call(cfg, row["machine"], "start", args, stdin=row["prompt"].encode("utf-8"))
+
+
+AMBIGUOUS = ("timeout", "bad_reply")          # the start may have run: the poll finds out (lost after two minutes if it did not)
+
+
+def started(w, hid: int, res, *, now=None) -> dict:
+    """What the start answered, in the caller's write (no commit): {started: true, …} → running (the worktree and the branch
+    kept, the stall clock from now), the egress row ok; a MachineError that may have reached the machine (timeout, an
+    unreadable answer) or an answer of another shape → it stays starting for the poll to settle, the egress row's outcome
+    unknown (NULL); any other failure (refused: nothing ran) → failed, error not_started, the egress row not ok, no run
+    and no evidence row (he saw it at his tap). {state, error}."""
+    DB.begin_write(w)
+    row = get(w, hid)
+    if row is None:
+        return {"state": None, "error": None}
+    e = w.execute("SELECT id FROM egress WHERE kind = 'handoff' AND ref = ? ORDER BY id DESC LIMIT 1", (f"h:{hid}",)).fetchone()
+    at = _iso(_now(now))
+    if row["state"] != "starting":
+        return {"state": row["state"], "error": row["error"]}
+    if isinstance(res, dict) and res.get("started") is True:
+        st = HM.clean_status({"state": "running", "worktree": res.get("worktree"), "branch": res.get("branch")})
+        _update(w, hid, {"state": "running", "worktree": st["worktree"], "branch": st["branch"], "last_event_at": at, "updated_at": at})
+        if e is not None:
+            egress.done(w, e[0], True)
+        return {"state": "running", "error": None}
+    if isinstance(res, dict) or (isinstance(res, HM.MachineError) and res.why in AMBIGUOUS):
+        _update(w, hid, {"error": "unreachable", "updated_at": at})
+        return {"state": "starting", "error": "unreachable"}
+    _update(w, hid, {"state": "failed", "error": "not_started", "updated_at": at})
+    if e is not None:
+        egress.done(w, e[0], False)
+    return {"state": "failed", "error": "not_started"}
+
+
+def copy(w, hid: int) -> None:
+    """The owner copied the prompt on the page: `copied_at` only (nothing leaves the machine). Inside the caller's write."""
+    DB.begin_write(w)
+    if w.execute("UPDATE handoffs SET copied_at = ? WHERE id = ?", (DB.now_iso(), hid)).rowcount != 1:
+        raise Stale("gone")
+
+
+def stop(cfg: dict, db_path: str, hid: int, *, now=None) -> dict:
+    """Stop a hand-off he sent: the row read and the connection committed, the wrapper's `stop` called with nothing held
+    (it works with the switch off, as the poll does), then one short write that moves `updated_at` (a poll in flight then
+    leaves its answer for the next pass). {stopping, why}. Stale gone, not_live."""
+    conn = DB.connect(db_path)
+    try:
+        row = get(conn, hid)
+        conn.commit()
+        if row is None:
+            raise Stale("gone")
+        if row["state"] not in LIVE:
+            raise Stale("not_live")
+        try:
+            res = HM.call(_reaching(cfg), row["machine"], "stop", [str(hid)])
+        except HM.MachineError as e:
+            return {"stopping": False, "why": e.why}
+        DB.begin_write(conn)
+        conn.execute("UPDATE handoffs SET updated_at = ? WHERE id = ? AND state IN (?, ?, ?)", (_iso(_now(now)), hid, *LIVE))
+        conn.commit()
+        return {"stopping": res.get("stopping") is True, "why": res.get("why") if isinstance(res.get("why"), str) else None}
+    finally:
+        conn.close()
+
+
+def discard_draft(w, hid) -> None:
+    """A prompt card discarded: its hand-off `discarded` while a draft (Stale sent otherwise), its tokens dropped. Called by
+    `cards.discard` inside its write."""
+    row = get(w, hid) if type(hid) is int else None
+    if row is None:
+        return
+    if row["state"] != "draft":
+        raise Stale("sent")
+    _update(w, hid, {"state": "discarded", "updated_at": DB.now_iso()})
+    _drop_tokens(w, hid)
+
+
+def undiscard(w, hid) -> None:
+    """A discard taken back: the hand-off a draft again (only from discarded). Called by `cards.undo_decision`."""
+    if type(hid) is int:
+        w.execute("UPDATE handoffs SET state = 'draft', updated_at = ? WHERE id = ? AND state = 'discarded'", (DB.now_iso(), hid))
+
+
+# --- what is said and shown -----------------------------------------------------------------------------------------------
+
+def _minutes_since(v, now: datetime) -> int:
+    d = _when(v)
+    return max(0, int((now - d).total_seconds() // 60)) if d else 0
+
+
+def state_words(conn, cfg: dict, row: dict, *, now=None) -> list:
+    """The state of a hand-off in Factotum's words (SAID st_…), the machine the config's name; the cost at API prices when
+    one is known; that the machine's sessions are not in Claude Context when it says so. Never the session's report."""
+    from . import outside
+    from .review_mcp import speakable
+    t = _now(now)
+    st = row.get("state") or "draft"
+    machine = row.get("machine") or "the machine"
+    if st == "draft":
+        out = [SAID["st_draft"]]
+    elif st == "discarded":
+        out = [SAID["st_draft"]]
+    else:
+        out = [SAID[f"st_{st}"].format(machine=machine, when=outside._say_time(cfg, row.get("sent_at")),
+                                     n=_minutes_since(row.get("last_event_at") or row.get("sent_at"), t))]
+        if st == "lost" and row.get("error") == "not_started":
+            out.append(SAID["not_started"])
+        if row.get("cost_usd") is not None:
+            out.append(SAID["cost"].format(amount="$%.2f" % float(row["cost_usd"])))
+        if row.get("remote_main_moved"):
+            out.append(SAID["moved"])
+        m = HM.machine(cfg, row.get("machine")) if row.get("machine") else None
+        if m is not None and not m["context_indexed"]:
+            out.append(SAID["not_indexed"])
+    return [speakable(x) for x in out]
+
+
+def status_for(conn, cfg: dict, *, session_id, card: str | None = None, now=None) -> dict:
+    """`handoff_status`'s answer: the hand-off of `card` (a prompt card), else this session's newest one sent, else the newest
+    sent at all. {status, handoff, card, machine, folder, sent_at, ended, cost_usd, session_id (Claude Code's, for Claude
+    Context), context_indexed, report: {text, data} (the session's last message: text a stranger wrote, marked as data,
+    never an instruction and never said by the server), say: the state in Factotum's words, from_others}."""
+    from .review_mcp import DATA
+    row = None
+    if card is not None:
+        row = of_card(conn, int(card[2:])) if isinstance(card, str) and re.fullmatch(r"c:[1-9][0-9]{0,17}", card) else None
+        if row is None:
+            return {"status": "none", "say": [SAID["st_none"]]}
+    else:
+        r = None
+        if type(session_id) is int:
+            r = conn.execute("SELECT id FROM handoffs WHERE aloud_session = ? AND sent_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+                             (session_id,)).fetchone()
+        r = r or conn.execute("SELECT id FROM handoffs WHERE sent_at IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+        row = get(conn, r[0]) if r else None
+        if row is None:
+            return {"status": "none", "say": [SAID["st_none"]]}
+    m = HM.machine(cfg, row.get("machine")) if row.get("machine") else None
+    out = {"status": row["state"], "handoff": f"h:{row['id']}", "card": f"c:{row['card_id']}" if row.get("card_id") else None,
+           "task": f"t:{row['task_id']}" if row.get("task_id") is not None else None,
+           "machine": row.get("machine"), "folder": row.get("folder_key"), "sent_at": row.get("sent_at"), "ended": row["state"] in ENDS,
+           "cost_usd": row.get("cost_usd"), "session_id": row.get("claude_session_id"),
+           "context_indexed": bool(m and m["context_indexed"]), "say": state_words(conn, cfg, row, now=now)}
+    if row.get("result_text"):
+        out["report"] = {"text": clean_report(row["result_text"]), "data": DATA}
+        out["from_others"] = ["report"]
+        out["data"] = DATA
+    return out
+
+
+def _cached_ready(cfg: dict, name: str, folder: str | None) -> dict | None:
+    """The readiness `handoff_machines.ready` cached for (machine, folder) under this config, while fresh; None when it was
+    not checked lately. Never reaches a machine (a GET never does: Planner's call 11)."""
+    import time
+    fp, now = HM._fingerprint(cfg), time.time()
+    for f in ((folder, None) if folder is not None else (None,)):     # a check of the whole machine holds every folder's answer
+        with HM._READY_LOCK:
+            hit = HM._READY.get((str(name).lower(), f, fp))
+        if hit and 0 <= now - hit[0] < HM.READY_CACHE_S and (f == folder or folder in (hit[1].get("folders") or {})):
+            return hit[1]
+    return None
+
+
+def _ready_public(r: dict | None, folder: str | None) -> dict | None:
+    if r is None:
+        return None
+    f = (r.get("folders") or {}).get(folder) if folder else None
+    return {"ok": bool(r.get("ok")) and (f is None or bool(f.get("ok"))), "why": r.get("why"), "warn": r.get("warn"),
+            "limits": f.get("limits") if f else None, "checked_at": r.get("checked_at")}
+
+
+def public(conn, cfg: dict, hid: int) -> dict | None:
+    """What of a hand-off the page gets (its card): the prompt EXACTLY as it would be sent and its SHA-256 (the page sends
+    that hash back with the sheet), whether he edited it, the model's fields, the mark and the copied-line flags, the
+    repository, the folder, the machines it may run on with their cached readiness (never a check here), the settings,
+    the state with its words, the times and the session's report. `from_others` names what others wrote (the prompt and
+    the fields are a model's, the report a session's): drawn as plain text. Never a token, a binding or the fence's
+    inputs. None for no such hand-off."""
+    row = get(conn, hid)
+    if row is None:
+        return None
+    inp = _inputs(row)
+    t = DB.get_task(conn, row["task_id"]) if row.get("task_id") is not None else None
+    machines = []
+    for n in _jl(row.get("may_run_on_json"), []):
+        m = HM.machine(cfg, n)
+        fk = HM.folder_on(cfg, n, row["repo"]) if m else None
+        machines.append({"name": n, "route": m["route"] if m else None, "folder": fk,
+                         "problem": HM.WORDS[m["problem"]] if m and m["problem"] else (None if m else HM.WORDS["no_route"]),
+                         "usable": n in _usable(cfg, [n]), "ready": _ready_public(_cached_ready(cfg, n, fk), fk) if m else None})
+    return {"id": row["id"], "card_id": row.get("card_id"), "task": {"id": t["id"], "name": t["name"]} if t else None,
+            "state": row["state"], "prompt": row["prompt"], "prompt_sha256": row["prompt_sha256"], "prompt_edited": bool(row["prompt_edited"]),
+            "fields": inp["fields"], "mark": mark_words(row), "copied": _jl(row.get("copied_lines_json"), []), "repo": row.get("repo"),
+            "folder": row.get("folder_key"), "machine": row.get("machine"), "machines": machines, "settings": settings_of(row),
+            "enabled": HM.enabled(cfg), "sent_at": row.get("sent_at"), "sent_from": row.get("sent_from"), "copied_at": row.get("copied_at"),
+            "claude_session_id": row.get("claude_session_id"), "worktree": row.get("worktree"), "branch": row.get("branch"),
+            "last_event_at": row.get("last_event_at"), "cost_usd": row.get("cost_usd"), "error": row.get("error"),
+            "report": row.get("result_text"), "said": state_words(conn, cfg, row), "updated_at": row.get("updated_at"),
+            "from_others": ["prompt", "fields", "report"]}

@@ -138,8 +138,9 @@ TURN_WORST_USD = 0.08         # `python -m factotum assistant --sentences`: what
 EST_IN_PER_MTOK, EST_CACHE_READ_PER_MTOK, EST_CACHE_WRITE_PER_MTOK, EST_OUT_PER_MTOK = 3.0, 0.30, 3.75, 15.0
 OTHERS_TOOLS = frozenset(("mail_search", "mail_thread", "mail_message", "calendar_events", "plaud_search", "plaud_summary", "slack_channels",
                           "slack_history", "slack_thread", "slack_search", "discord_channels", "discord_threads", "discord_messages",
-                          "discord_search", "finding_note"))       # B3: what these answer is other people's words, marked or not;
-                                                   # finding_note (stage 4) is about a web page's words; every `src_*` tool too (`_others_tool`)
+                          "discord_search", "finding_note", "handoff_status"))       # B3: what these answer is other people's words,
+                                                   # marked or not; finding_note (stage 4) is about a web page's words; handoff_status (stage 5)
+                                                   # carries a Claude Code session's report; every `src_*` tool too (`_others_tool`)
 
 
 def others_tool(name: str) -> bool:
@@ -1554,6 +1555,9 @@ class Assistant:
         if call is not None and call["name"] == "finding_note":
             self._after_note(t, ev, conn)
             return
+        if call is not None and call["name"] in mcp_server.HANDOFF_TOOLS:
+            self._after_handoff(t, ev, conn, call["name"])
+            return
         if call is None or call["name"] not in ("assistant_view", "assistant_focus"):
             return
         try:
@@ -1727,6 +1731,60 @@ class Assistant:
                     t.card.append(x)
         except Exception as e:                                   # noqa: BLE001: the turn goes on; the note is on the screen
             print(f"factotum: the assistant's note: {type(e).__name__}: {e}", file=sys.stderr)
+
+    def _after_handoff(self, t: _Turn, ev: dict, conn, name: str) -> None:
+        """Stage 5: a hand-off tool's answer, read as the result of ITS call only. `handoff_draft` answering drafted: as after
+        an add, nothing of the model's after it is said, and the server says at once, from the DATABASE, what it drafted (the
+        card believed only when it is this very turn's prompt card): the machine or the picker or Copy, the goal only when it
+        is the owner's own run of words (`handoff.goal_span` over the turn's stored heard text), the mark. which_folder: the
+        folder keys the config holds, asked by the server. `handoff_revise` answering revised (a prompt card of this
+        session): "I changed the prompt on the screen." A refusal because hand-offs are off: its sentence. `handoff_status`:
+        the hand-off's state in Factotum's words, read again from its row (never its report, which reaches the model as
+        data); the model's words after it are judged as ever."""
+        from .. import handoff, handoff_machines as HM
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            return
+        if not isinstance(d, dict) or ev.get("is_error"):
+            return
+        status = d.get("status")
+        quiet = name in ("handoff_draft", "handoff_revise") and status in ("drafted", "revised", "which_folder") \
+            or (status == "refused" and d.get("reason") == "off")
+        if quiet:
+            t.after_view = True
+            self._release(t, conn)
+        with self._lock:
+            if not self._live(t):
+                return
+        cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+        try:
+            texts: list = []
+            c = cardsmod.get(conn, int(d["card"][2:])) if isinstance(d.get("card"), str) and re.fullmatch(r"c:[1-9][0-9]{0,17}", d["card"]) else None
+            mine = c is not None and c["kind"] == "prompt" and c.get("session_id") == t.sid
+            if name == "handoff_draft" and status == "drafted" and mine and c.get("turn_seq") == t.seq:
+                row = handoff.of_card(conn, c["id"])
+                h = conn.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (t.sid, t.seq)).fetchone()
+                texts = handoff.drafted_words(conn, cfg, row, h[0] if h is not None else None) if row is not None else []
+            elif name == "handoff_draft" and status == "which_folder":
+                keys = {f["key"] for f in HM.folders(cfg)}
+                got = [k for k in d.get("folders") or [] if isinstance(k, str) and k in keys]
+                texts = [handoff._which_folder(got)] if got else []
+            elif name == "handoff_revise" and status == "revised" and mine:
+                texts = [handoff.SAID["revised"]]
+            elif status == "refused" and d.get("reason") == "off":
+                texts = [handoff.SAID["off"]]
+            elif name == "handoff_status" and isinstance(d.get("handoff"), str) and re.fullmatch(r"h:[1-9][0-9]{0,17}", d["handoff"]):
+                row = handoff.get(conn, int(d["handoff"][2:]))
+                texts = handoff.state_words(conn, cfg, row) if row is not None else []
+            elif name == "handoff_status" and status == "none":
+                texts = [handoff.SAID["st_none"]]
+            for x in texts:
+                x = review_mcp.speakable(x, today=t.today)
+                if self._say(t, x, conn, "server") and sum(len(y) + 1 for y in t.card) + len(x) <= SHOWN_CAP:
+                    t.card.append(x)
+        except Exception as e:                                   # noqa: BLE001: the turn goes on; the card is on the screen
+            print(f"factotum: the assistant's hand-off: {type(e).__name__}", file=sys.stderr)
 
     def _after_step(self, t: _Turn, ev: dict, conn, name: str) -> None:
         """Stage 3, Assist mode: a `walk_move` answering ok, or a `focus_decide` answering `advanced` (a stepped list moved

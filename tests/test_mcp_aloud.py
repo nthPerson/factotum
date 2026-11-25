@@ -158,7 +158,10 @@ def test_the_assistant_said_sentences():
                                      "note_staged", "note_refused", "not_this_card", "source_cap", "source_failed",
                                      "no_focus", "front_assist", "not_decision", "not_on_list", "not_open", "gone", "merged",
                                      "place_closed", "undone", "nothing_undone", "focused", "listed", "list_left", "not_recorded",
-                                     "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here"}
+                                     "no_record", "no_review", "review_ended", "done_unrecorded", "already_focus", "cant_here",
+                                     # the assistant, stage 5 (Task 4): the hand-off tools' answers
+                                     "handoff_drafted", "handoff_refused", "handoffs_off", "handoff_folder", "handoff_status",
+                                     "handoff_none", "handoff_revised"}
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "
@@ -788,7 +791,7 @@ def test_every_aloud_tool_records_what_it_returned(a, tmp_path, monkeypatch):
     seq, _, _ = claude(a)
     ctx = ctx_of(a, tmp_path)
     names = listed(ctx)
-    assert names == list(M.ASSISTANT_TOOLS) and set(M.ALOUD_RECORDS) == set(names) | set(M.OUTSIDE_TOOLS)   # every tool listed has its
+    assert names == list(M.ASSISTANT_TOOLS) and set(M.ALOUD_RECORDS) == set(names) | set(M.OUTSIDE_TOOLS) | set(M.HANDOFF_TOOLS)   # every tool listed has its
     # record, and so has each gate tool (stage 4) a process is given only when `aloud_names` names it (web lookups are off here)
     for name, res in FAKES.items():
         monkeypatch.setitem(next(t for t in M.TOOLS if t["name"] == name), "fn", lambda ctx, args, _r=res: json.loads(json.dumps(_r)))

@@ -61,6 +61,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
+from . import handoff, handoff_machines
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
@@ -129,6 +130,9 @@ PRESS_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/cards/{card_id}/undo"),                       # stage 3: a card's decision taken back by a tap (counted first)
     ("POST", "/api/lookups/{lookup_id}/confirm"),                # stage 4: his yes to a question he edited on the card (inside its write)
     ("POST", "/api/cards/{card_id}/note"),                       # stage 4: a finding added to a task as a note by a tap (counted first)
+    ("PUT", "/api/handoffs/{hid}"),                              # stage 5: his edit of a prompt card (counted inside its write)
+    ("POST", "/api/handoffs/{hid}/confirm"),                     # stage 5: his sheet's confirmation (counted inside its write)
+    ("POST", "/api/handoffs/{hid}/send"),                        # stage 5: his tap on Send (counted in the take, before the machine)
 )
 NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/commands"): "It parses a typed line into changes and writes nothing; what it parsed is staged by /api/tray/ops, which counts.",
@@ -155,6 +159,9 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/connectors/{client_id:path}/revoke"): "Settings → Connections; nothing about a task.",
     ("POST", "/api/lookups/{lookup_id}/edit"): "It hands the holding page the token an edited question is sent with; it sends and changes nothing.",
     ("POST", "/api/lookups/{lookup_id}/cancel"): "It stops a reader he asked for; no task, no item.",
+    ("POST", "/api/handoffs/{hid}/copy"): "It records that the prompt was copied; nothing leaves and no task changes.",
+    ("POST", "/api/handoffs/{hid}/stop"): "It stops a session he sent; no task or item changes.",
+    ("POST", "/api/handoff/machines/{name}/check"): "It reads a machine's readiness; nothing is sent there but the check's fixed words.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -391,6 +398,26 @@ class CardNoteBody(BaseModel):
     rev: int                             # the finding card's revision the page drew (409 stale)
     target: str                          # asked (the lookup's task) or task (`task_id`: the focus or the opened task)
     task_id: int | None = None
+
+
+class HandoffEditBody(BaseModel):
+    expect_sha256: str = Field(max_length=64)            # the prompt's hash as the card showed it
+    prompt: str | None = Field(default=None, max_length=70000)
+    settings: dict | None = None                          # {where, may, budget_usd (null: no cap), hours}
+
+
+class HandoffConfirmBody(BaseModel):
+    machine: str = Field(max_length=40)
+    where: str = Field(max_length=12)
+    may: str = Field(max_length=12)
+    budget_usd: Any = None                                # null: no cap; checked by the server (a bool is no amount)
+    hours: Any = None
+    prompt_sha256: str = Field(max_length=64)             # the prompt's hash the sheet showed
+
+
+class HandoffSendBody(BaseModel):
+    token: str = Field(max_length=200)                    # what the confirmation handed this page, once
+    device: str | None = Field(default=None, max_length=200)
 
 
 class LookupEditBody(BaseModel):
@@ -821,6 +848,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if (fc := filing.chips(conn, {task_id}).get(task_id)):
             t["filing"] = fc
         t["nearby"] = relations.nearby(conn, task_id)
+        t["handoffs"] = handoff.for_task(conn, task_id)          # stage 5: its prompts for Claude Code, newest first
         t["history"] = history(task_id, before, limit)
         # The value before this request (the page marks what changed since), then the stamp that
         # clears the task's "changed" marker: opening a task is looking at its neighbours.
@@ -963,7 +991,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         # `suggestions`: planner creates with no task (an announcement, a hunch), Slack mentions naming no
         # task, mail and ripple creates: cards with Create / Dismiss (review_cards).
         return {"today": today.isoformat(), "last_review_at": st.get("state.last_review_at"),
-                "cap": review_pass._cap(ecfg), "total": len(q["tasks"]), "labels": lifecycle.REVIEW_LABELS,
+                "cap": review_pass._cap(ecfg), "total": len(q["tasks"]), "labels": lifecycle.labels_shipped(q["tasks"] + q["cards"]),
                 "items": q["tasks"], "suggestions": q["cards"]}
 
     @app.post("/api/review/suggestions/{evidence_id}/create")
@@ -2633,6 +2661,198 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return JSONResponse({"detail": "That lookup is gone.", "why": "gone"}, status_code=404)
         return {"state": p["state"]}
 
+    # ---- a prompt for Claude Code (the assistant, stage 5, design §5.14, §6.1 B11, §6.4 L5; Planner's calls 1, 9 to 11, 14) ----
+    # A prompt reaches a machine ONLY through POST /api/handoffs/{id}/send: `handoff.take` in one write under commit_lock
+    # (the token, its binding to the card as it is now, the egress row), committed; then `handoff.start` with no lock held
+    # and no transaction open (`handoff.start`'s one caller); then `handoff.started` in a short write. No tool on any surface
+    # reaches confirm or send, and no word does. With hand-offs off every route but the GETs and Stop answers 409 `off`.
+    # The prompt, the fields and the report are others' words (`from_others`): the page draws them as plain text.
+    HANDOFF_OFF = handoff_machines.WORDS["off"]
+    HANDOFF_WHY = {"gone": "That prompt is gone.", "not_draft": "That prompt was sent or discarded already.",
+                   "stale": "That prompt changed since it was shown, so nothing was sent.",
+                   "token": "That confirmation is not good, so nothing was sent.", "lapsed": "That confirmation lapsed, so nothing was sent.",
+                   "not_live": "That session is not running.", "sent": "That prompt was sent, so its card stays."}
+
+    def _ho_public(hid: int) -> dict | None:
+        c = _read_conn()
+        try:
+            return handoff.public(c, eff_cfg(), hid)
+        finally:
+            c.close()
+
+    def _ho_stale(e) -> JSONResponse:
+        return JSONResponse({"detail": HANDOFF_WHY.get(e.why, HANDOFF_WHY["stale"]), "why": e.why}, status_code=404 if e.why == "gone" else 409)
+
+    def _ho_refused(e) -> JSONResponse:
+        code = 409 if e.why in ("off", "not_ready") else 400
+        words = e.words or (HANDOFF_OFF if e.why == "off" else "Those settings cannot be sent.")
+        return JSONResponse({"detail": words, "why": e.why}, status_code=code)
+
+    def _ho_off() -> JSONResponse | None:
+        if handoff_machines.enabled(eff_cfg()):
+            return None
+        return JSONResponse({"detail": HANDOFF_OFF, "why": "off"}, status_code=409)
+
+    @app.get("/api/handoffs/{hid}")
+    def handoff_get(hid: int):
+        """A prompt card's hand-off as `handoff.public` shows it: the prompt EXACTLY as it would be sent and its SHA-256, the
+        settings, the machines it may run on with their cached readiness (no check here), the state and its words, the
+        report. Reads only; 404 {why: gone}."""
+        p = _ho_public(hid)
+        if p is None:
+            return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
+        return p
+
+    @app.put("/api/handoffs/{hid}")
+    def handoff_put(hid: int, body: HandoffEditBody):
+        """His edit of a draft (`handoff.edit`): his own text, and / or the settings (the prompt built again when the text is
+        not his). Compare-and-set on the prompt's SHA-256; every unused token dropped. A press, counted inside the write.
+        {handoff}; 409 {why: stale | not_draft | off}; 404 gone; 400 {why: prompt | settings}."""
+        off = _ho_off()
+        if off is not None:
+            return off
+        with commit_lock:
+            try:
+                begin_write(conn)
+                _pressed()
+                handoff.edit(conn, eff_cfg(), hid, expect_sha256=body.expect_sha256, prompt=body.prompt, settings=body.settings)
+                conn.commit()
+            except handoff.Stale as e:
+                conn.rollback()
+                return _ho_stale(e)
+            except ValueError as e:
+                conn.rollback()
+                why = str(e) if str(e) in ("prompt", "settings") else "settings"
+                return JSONResponse({"detail": "That prompt or those settings cannot be kept.", "why": why}, status_code=400)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"handoff": _ho_public(hid)}
+
+    @app.post("/api/handoffs/{hid}/confirm")
+    def handoff_confirm(hid: int, body: HandoffConfirmBody):
+        """The page's sheet (Planner's call 11): a FRESH readiness check of the machine named, made outside every lock, then
+        `handoff.confirm` in one write (a press, counted there): {token (this page's, once), words, expires_at, machine,
+        folder}. 409 {why: off | not_ready | stale | not_draft}; 404 gone; 400 {why: machine | settings | where | may |
+        budget | uncapped | hours | limits}. Nothing is sent."""
+        off = _ho_off()
+        if off is not None:
+            return off
+        ecfg = eff_cfg()
+        row = None
+        c = _read_conn()
+        try:
+            row = handoff.get(c, hid)
+        finally:
+            c.close()
+        if row is None:
+            return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
+        m = handoff_machines.machine(ecfg, body.machine)
+        fkey = handoff_machines.folder_on(ecfg, m["name"], row["repo"]) if m is not None and row.get("repo") else None
+        ready = handoff_machines.ready(ecfg, m["name"], fkey, fresh=True) if fkey is not None else None    # network: no lock held
+        with commit_lock:
+            try:
+                begin_write(conn)
+                _pressed()
+                out = handoff.confirm(conn, ecfg, hid, machine=body.machine, where=body.where, may=body.may, budget_usd=body.budget_usd,
+                                      hours=body.hours, prompt_sha256=body.prompt_sha256, ready=ready or {})
+                conn.commit()
+            except handoff.Stale as e:
+                conn.rollback()
+                return _ho_stale(e)
+            except handoff.Refused as e:
+                conn.rollback()
+                return _ho_refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return out
+
+    @app.post("/api/handoffs/{hid}/send")
+    def handoff_send(hid: int, body: HandoffSendBody):
+        """THE one route that sends a prompt (design §6.4 L5): `handoff.take` in one write under commit_lock (his press
+        counted there, the token single-use and bound to the card as it is now, the row `starting`, the egress row), COMMITTED;
+        then `handoff.start` with nothing held (the machine may take seconds); then `handoff.started` in a short write. A
+        second send (a double tap, a retried request) answers {already: state} and starts nothing. {state, handoff}; 409
+        {why: off | stale | token | lapsed | not_draft}; 404 gone; 400 {why: machine}."""
+        ecfg = eff_cfg()
+        with commit_lock:
+            try:
+                begin_write(conn)
+                _pressed()
+                got = handoff.take(conn, hid, body.token, by="tap", device=_device(body.device), cfg=ecfg)
+                conn.commit()
+            except handoff.Stale as e:
+                conn.rollback()
+                return _ho_stale(e)
+            except handoff.Refused as e:
+                conn.rollback()
+                return _ho_refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        if "already" in got:
+            return {"already": got["already"], "state": got["already"], "handoff": _ho_public(hid)}
+        try:
+            res = handoff.start(ecfg, got["row"])                 # outside every lock, no transaction open: the machine is reached
+        except Exception as e:                                    # noqa: BLE001: what the machine said is recorded, never raised
+            res = e
+        with commit_lock:
+            try:
+                out = handoff.started(conn, hid, res)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return {"state": out["state"], "error": out["error"], "handoff": _ho_public(hid)}
+
+    @app.post("/api/handoffs/{hid}/copy")
+    def handoff_copy(hid: int):
+        """He copied the prompt: `copied_at` only (nothing leaves the machine, no task changes). Not a press. {handoff}."""
+        off = _ho_off()
+        if off is not None:
+            return off
+        with commit_lock:
+            try:
+                handoff.copy(conn, hid)
+                conn.commit()
+            except handoff.Stale as e:
+                conn.rollback()
+                return _ho_stale(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"handoff": _ho_public(hid)}
+
+    @app.post("/api/handoffs/{hid}/stop")
+    def handoff_stop(hid: int):
+        """Stop a session he sent (`handoff.stop`: read, commit, the machine's stop with nothing held, one short write); it
+        works with hand-offs off, as the poll does. Not a press. {stopping, why, handoff}; 409 {why: not_live}; 404 gone."""
+        try:
+            out = handoff.stop(eff_cfg(), db_file, hid)
+        except handoff.Stale as e:
+            return _ho_stale(e)
+        return dict(out, handoff=_ho_public(hid))
+
+    @app.get("/api/handoff/machines")
+    def handoff_machines_list():
+        """Every configured machine with its cached readiness (Settings → Hand-off, the sheet's picker). Reads only."""
+        return {"machines": _handoff_machines(eff_cfg()), "enabled": handoff_machines.enabled(eff_cfg())}
+
+    @app.post("/api/handoff/machines/{name}/check")
+    def handoff_machine_check(name: str):
+        """Check now: a fresh readiness check of one machine (its describe, then a check of each folder), no lock held. Not a
+        press. {name, ready}; 404 for a machine the config does not name; 409 off."""
+        off = _ho_off()
+        if off is not None:
+            return off
+        ecfg = eff_cfg()
+        m = handoff_machines.machine(ecfg, name)
+        if m is None:
+            return JSONResponse({"detail": handoff_machines.WORDS["no_route"], "why": "gone"}, status_code=404)
+        r = handoff_machines.ready(ecfg, m["name"], fresh=True)
+        return {"name": m["name"], "ready": handoff._ready_public(r, None), "folders": r.get("folders")}
+
     @app.post("/api/cards/{card_id}/heard")
     def card_heard(card_id: int, body: CardHeardBody):
         """The page that holds the session heard a card's sentence to its end (or a press cut it short): the card the session
@@ -2978,7 +3198,26 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             "claude_unavailable": claude_runner.unavailable_today(conn, date.today()),
             # stage 4: his own sources as the file declares them (Settings → Sources; `sources` above is the inputs' switches)
             "assistant_sources": _assistant_sources(ecfg),
+            # stage 5: Settings → Hand-off (read only: machines live in the file); readiness only as cached, never checked here
+            "handoff": _handoff_settings(ecfg),
         }
+
+    def _handoff_settings(ecfg: dict) -> dict:
+        """{enabled_problem: the sentence why the switch cannot be on, or null; machines: GET /api/handoff/machines' rows}."""
+        ms = _handoff_machines(ecfg)
+        return {"enabled_problem": None if ms else handoff.SAID["no_folder"], "machines": ms}
+
+    def _handoff_machines(ecfg: dict) -> list[dict]:
+        """Every configured machine: {name, route, folders: [keys], context_indexed, problem: its sentence or null, ready: the
+        cached readiness or null (never a check here)}."""
+        out = []
+        for m in handoff_machines.machines(ecfg):
+            r = handoff._cached_ready(ecfg, m["name"], None)
+            out.append({"name": m["name"], "route": m["route"], "folders": [f["key"] for f in m["folders"]],
+                        "context_indexed": m["context_indexed"],
+                        "problem": handoff_machines.WORDS[m["problem"]] if m["problem"] else None,
+                        "ready": handoff._ready_public(r, None)})
+        return out
 
     def _assistant_sources(ecfg: dict) -> list[dict]:
         """Each source the file declares, as Settings → Sources draws it (stage 4): {id, label, kind, trust, auth, host,
@@ -3700,6 +3939,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     app.mount("/static", NoCacheStatic(directory=str(WEB)), name="static")
     app.state.conn = conn
+    app.state.commit_lock = commit_lock        # read by a test that checks no lock is held while a machine is reached (stage 5)
     app.state.voice = None                       # the reading voice (speech.Voice), made on first need; tests put their own
     app.state.clips = None                       # Review aloud's clips (aloud.clips.Clips), made on first need
     app.state.ear = None                         # the listening model (speech.Ear), made on first need; tests put their own
