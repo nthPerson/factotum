@@ -65,7 +65,9 @@ def machine_ok(fm, cfg, start=None, **kw):
 
 
 def approve(client, hid):
-    return client.post(f"/api/handoffs/{hid}/approve", json=ASSERTION)
+    """Approve as the page sends it: the assertion and the request it was made for (the fix pass: the route claims that one)."""
+    rid = client.get(f"/api/handoffs/{hid}").json()["request_id"]
+    return client.post(f"/api/handoffs/{hid}/approve", json=dict(ASSERTION, request_id=rid))
 
 
 def drafted(s, cfg, fields=None):

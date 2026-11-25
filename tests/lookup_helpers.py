@@ -129,40 +129,41 @@ NETWORK = ("mail_", "slack_", "discord_", "plaud_", "calendar_")     # tools who
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def callers(fn: str, root: Path | None = None) -> set[tuple[str, str]]:
-    """(file under factotum/ (or `root`), enclosing function) of every way a module reaches `outside.<fn>`: a call or a
-    reference through the module (`outside.<fn>`, an alias from `from . import outside as o` or `import factotum.outside as o`),
-    an import of the name itself (`from .outside import <fn>`, with or without `as`) and every use of that name, a `getattr`,
-    `vars` or `__dict__` on the module (it can reach any of them), or a bare `<fn>` inside outside.py."""
+def callers(fn: str, root: Path | None = None, module: str = "outside") -> set[tuple[str, str]]:
+    """(file under factotum/ (or `root`), enclosing function) of every way a module reaches `<module>.<fn>` (`outside` unless
+    named; the hand-off's send uses it for `handoff`): a call or a reference through the module (`<module>.<fn>`, an alias
+    from `from . import <module> as o` or `import factotum.<module> as o`), an import of the name itself (`from .<module>
+    import <fn>`, with or without `as`) and every use of that name, a `getattr`, `vars` or `__dict__` on the module (it can
+    reach any of them), or a bare `<fn>` inside <module>.py."""
     base = root or (ROOT / "factotum")
     found = set()
     for p in sorted(Path(base).rglob("*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"))
         rel = str(p.relative_to(base))
-        mods, names = {"outside"}, set()
+        mods, names = {module}, set()
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 m = node.module or ""
-                if m.split(".")[-1] == "outside":
+                if m.split(".")[-1] == module:
                     names |= {a.asname or a.name for a in node.names if a.name == fn}
                 else:
-                    mods |= {a.asname or a.name for a in node.names if a.name == "outside"}
+                    mods |= {a.asname or a.name for a in node.names if a.name == module}
             elif isinstance(node, ast.Import):
-                mods |= {a.asname for a in node.names if a.name.split(".")[-1] == "outside" and a.asname}
+                mods |= {a.asname for a in node.names if a.name.split(".")[-1] == module and a.asname}
 
         def is_mod(v) -> bool:
-            return (isinstance(v, ast.Name) and v.id in mods) or (isinstance(v, ast.Attribute) and v.attr == "outside")
+            return (isinstance(v, ast.Name) and v.id in mods) or (isinstance(v, ast.Attribute) and v.attr == module)
 
         def walk(node, where):
             for ch in ast.iter_child_nodes(node):
                 w = ch.name if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) else where
                 hit = (isinstance(ch, ast.Attribute) and ch.attr == fn and is_mod(ch.value)) \
                     or (isinstance(ch, ast.Name) and ch.id in names) \
-                    or (isinstance(ch, ast.ImportFrom) and (ch.module or "").split(".")[-1] == "outside" and any(a.name == fn for a in ch.names)) \
+                    or (isinstance(ch, ast.ImportFrom) and (ch.module or "").split(".")[-1] == module and any(a.name == fn for a in ch.names)) \
                     or (isinstance(ch, ast.Call) and isinstance(ch.func, ast.Name) and ch.func.id in ("getattr", "vars")
                         and ch.args and is_mod(ch.args[0])) \
                     or (isinstance(ch, ast.Attribute) and ch.attr == "__dict__" and is_mod(ch.value)) \
-                    or (rel == "outside.py" and isinstance(ch, ast.Call) and isinstance(ch.func, ast.Name) and ch.func.id == fn)
+                    or (rel == f"{module}.py" and isinstance(ch, ast.Call) and isinstance(ch.func, ast.Name) and ch.func.id == fn)
                 if hit:
                     found.add((rel, w))
                 walk(ch, w)

@@ -131,7 +131,7 @@
   const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
   // Stage 5 (Task 5): every word the page adds for a prompt for Claude Code (its card in the stack's Waiting block, Today and a
   // card's page; the sheet; Settings → Hand-off; an opened task's hand-offs), a hand-off's states, and the settings' choices.
-  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', checking: 'Checking…', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card, confirm it on a sheet and approve it with your passkey: nothing runs anywhere without your tap on Approve and Face ID. The machines are in the config file; their folders are added here.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you', awaiting: 'Waiting for your approval', approve: 'Approve', refuse: 'Refuse', notApproved: 'Not approved. Nothing ran.', checkingPath: 'Checking the path…', approveHead: 'What the machine would run', apPath: 'Path', apRemote: 'Remote', remoteWas: 'Its remote changed. It was {was}.', apBranch: 'Default branch', apAllow: 'Commands it may run without asking', apModel: 'Model', apPrompt: 'The whole prompt', until: 'Approve by {time}, or it lapses.', asking: 'Asking the machine…', noIdHere: 'Approve on a device with your passkey.', otherAddress: 'This machine expects another address.', faceCancelled: 'Face ID was cancelled.', noKeyHere: 'This device has no passkey this machine accepts.', otherPrompt: 'The machine holds another prompt than this card, so it cannot be approved. Refuse it.', lapsedHere: 'The time to approve it has passed. Nothing ran.', approving: 'Approving…', notAccepted: 'The machine did not take that approval. Nothing ran. You can try again.', openToApprove: 'Open the card to approve it.', isOff: 'switched off here', accepts: 'Accepts {labels}.', acceptsNone: 'Accepts no passkey yet.', mostLine: 'At most {may} · {where} · {cap} · up to {hours} hours.', capTop: 'a cap up to {n}', capOrNone: 'a cap up to {n} or none', noFolders: 'No folder yet.', addFolder: 'Add a folder', pathOn: 'Path on {machine}', checkPath: 'Check', add: 'Add', save: 'Save', remove: 'Remove', more: 'More', projects: 'Projects (a comma between)', onlyHere: 'Only on this machine', defaultBranch: 'Default branch', allowBox: 'Commands it may run without asking, one a line', modelBox: 'Model (empty for the default)', capBox: 'Cap in dollars (empty for none)', hoursBox: 'Hours', clean: 'clean', notClean: 'has changes that are not committed', checkFirst: 'Check the path first.', folderSaved: 'Folder added.', folderChanged: 'Folder saved.', folderRemoved: 'Folder removed.', removeAsk: 'Remove the {folder} folder from Settings? Nothing on the machine changes.', passkeys: 'Passkeys', pkSub: 'A passkey on a device approves hand-offs with Face ID. A machine trusts only the keys in its own file: paste the block below into each machine\'s file, once per device.', pkNone: 'No passkey is stored yet.', pkLabel: 'Name for this device', pkAdd: 'Add this device', pkAdding: 'Waiting for Face ID…', pkLoading: 'Reading the passkeys…', pkCannot: 'This browser cannot add a passkey here.', pkStored: 'This device\'s passkey is stored already.', pkName: 'Name this device first, in 1 to 40 characters.', pkAdded: 'Passkey added. Paste the block into each machine\'s file.', pkBlock: 'The approve block for a machine\'s file', pkRemoveAsk: 'Remove this passkey from Factotum? A machine still trusts it until it is removed from that machine\'s file.', pkRemoved: 'Passkey removed from Factotum.', on: 'On', allowNone: 'none', branchIs: 'default branch {branch}' };
+  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', checking: 'Checking…', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card, confirm it on a sheet and approve it with your passkey: nothing runs anywhere without your tap on Approve and Face ID. The machines are in the config file; their folders are added here.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you', awaiting: 'Waiting for your approval', approve: 'Approve', refuse: 'Refuse', notApproved: 'Not approved. Nothing ran.', checkingPath: 'Checking the path…', approveHead: 'What the machine would run', apPath: 'Path', apRemote: 'Remote', remoteWas: 'Its remote changed. It was {was}.', apBranch: 'Default branch', apAllow: 'Commands it may run without asking', apModel: 'Model', apPrompt: 'The whole prompt', until: 'Approve by {time}, or it lapses.', asking: 'Asking the machine…', noIdHere: 'Approve on a device with your passkey.', otherAddress: 'This machine expects another address.', faceCancelled: 'Face ID was cancelled.', noKeyHere: 'This device has no passkey this machine accepts.', otherPrompt: 'The machine holds another prompt than this card, so it cannot be approved. Refuse it.', lapsedHere: 'The time to approve it has passed. Nothing ran.', approving: 'Approving…', notAccepted: 'The machine did not take that approval. Nothing ran. You can try again.', openToApprove: 'Open the card to approve it.', isOff: 'switched off here', accepts: 'Accepts {labels}.', acceptsNone: 'Accepts no passkey yet.', mostLine: 'At most {may} · {where} · {cap} · up to {hours} hours.', capTop: 'a cap up to {n}', capOrNone: 'a cap up to {n} or none', noFolders: 'No folder yet.', addFolder: 'Add a folder', pathOn: 'Path on {machine}', checkPath: 'Check', add: 'Add', save: 'Save', remove: 'Remove', more: 'More', projects: 'Projects (a comma between)', onlyHere: 'Only on this machine', defaultBranch: 'Default branch', allowBox: 'Commands it may run without asking, one a line', modelBox: 'Model (empty for the default)', capBox: 'Cap in dollars (empty for none)', hoursBox: 'Hours', clean: 'clean', notClean: 'has changes that are not committed', checkFirst: 'Check the path first.', folderSaved: 'Folder added.', folderChanged: 'Folder saved.', folderRemoved: 'Folder removed.', removeAsk: 'Remove the {folder} folder from Settings? Nothing on the machine changes.', passkeys: 'Passkeys', pkSub: 'A passkey on a device approves hand-offs with Face ID. A machine trusts only the keys in its own file: paste the block below into each machine\'s file, once per device.', pkNone: 'No passkey is stored yet.', pkLabel: 'Name for this device', pkAdd: 'Add this device', pkAdding: 'Waiting for Face ID…', pkLoading: 'Reading the passkeys…', pkCannot: 'This browser cannot add a passkey here.', pkStored: 'This device\'s passkey is stored already.', pkName: 'Name this device first, in 1 to 40 characters.', pkAdded: 'Passkey added. Paste the block into each machine\'s file.', pkBlock: 'The approve block for a machine\'s file', pkRemoveAsk: 'Remove this passkey from Factotum? A machine still trusts it until it is removed from that machine\'s file.', pkRemoved: 'Passkey removed from Factotum.', on: 'On', allowNone: 'none', branchIs: 'default branch {branch}', incomplete: 'The machine\'s answer is incomplete.', orphansHead: 'Folders of a machine the file no longer names' };
   const HANDOFF_STATE = { draft: 'not sent', awaiting: 'waiting for your approval', starting: 'starting', running: 'running', stalled: 'quiet for a while', finished: 'finished', failed: 'stopped with an error', stopped: 'stopped', lost: 'lost track', discarded: 'discarded' };
   const HANDOFF_WHERE = { worktree: 'in a new worktree', branch: 'on a new branch', main: 'on the main branch' };
   const HANDOFF_MAY = { plan: 'planning only', edits: 'editing files', act: 'acting without asking' };
@@ -4704,7 +4704,13 @@
     if (hoff.watchT !== null) return;
     const live = [...hoff.cache.values()].filter(x => x.h && ['awaiting', 'starting', 'running', 'stalled'].includes(x.h.state)).map(x => x.h.id);
     if (!live.length) return;
-    hoff.watchT = setTimeout(() => { hoff.watchT = null; live.forEach(id => { if (!hoff.req.has(id)) handoffGet(id); }); }, 20000);
+    hoff.watchT = setTimeout(() => { hoff.watchT = null; live.forEach(id => { if (!hoff.req.has(id)) handoffGet(id); }); }, handoffWatchMs([...hoff.cache.values()].map(x => x.h), Date.now()));
+  }
+  // How soon the watch reads again, pure: every 15 s while an awaiting hand-off is past its time on this page's clock (the page
+  // says so with Refuse only) until the server's lapse makes it a draft, else every 20 s.
+  function handoffWatchMs(hs, now) {
+    const past = (hs || []).some(h => h && h.state === 'awaiting' && h.approval && Number.isFinite(Date.parse(String(h.approval.expires_at || ''))) && now > Date.parse(String(h.approval.expires_at)));
+    return past ? 15000 : 20000;
   }
   // What the card's controls hold: the machine picked ('' is Anywhere) and the settings, the card's own unless changed here.
   function handoffWant(h) {
@@ -5019,7 +5025,7 @@
     const make = !!(window.PublicKeyCredential && cred && typeof cred.create === 'function');
     return `<h3>${esc(w.settings)}</h3>`
       + `<div class="field"><label for="s-handoff.enabled">${esc(w.switchLabel)}<span class="sub">${esc(w.switchSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-handoff.enabled" data-key="handoff.enabled" ${e['handoff.enabled'] === true ? 'checked' : ''}><span>On</span></label>${ho.enabled_problem ? `<div class="hint warn">${esc(ho.enabled_problem)}</div>` : ''}</div></div>`
-      + machinesSettingsHtml({ machines: Array.isArray(ho.machines) ? ho.machines : [], checks: checks || {}, form: draft.hoFolder || null, words: w, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY })
+      + machinesSettingsHtml({ machines: Array.isArray(ho.machines) ? ho.machines : [], orphans: Array.isArray(ho.orphans) ? ho.orphans : [], checks: checks || {}, form: draft.hoFolder || null, words: w, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY })
       + passkeysSettingsHtml({ keys: passkeysOf(), label: draft.hoPkLabel || '', host: location.hostname, origin: location.origin, make, busy: hoffMore.pkBusy, line: hoffMore.pkLine, words: w });
   }
   // Check now: a fresh readiness check of one machine (POST, not a press, it sends nothing); what it found, or the server's
@@ -5118,10 +5124,18 @@
     const exp = Date.parse(String(a.expires_at || ''));
     if (Number.isFinite(exp) && o.now > exp + 5000) return w.lapsedHere;
     const sm = a.summary && typeof a.summary === 'object' ? a.summary : {};
-    if (sm.prompt_sha256 && h.prompt_sha256 && sm.prompt_sha256 !== h.prompt_sha256) return w.otherPrompt;
+    if (!handoffSummaryWhole(sm) || typeof h.prompt_sha256 !== 'string') return w.incomplete;
+    if (sm.prompt_sha256 !== h.prompt_sha256) return w.otherPrompt;
     if (a.rp_id && a.rp_id !== o.host) return w.otherAddress;
     if (!o.canAsk || !Array.isArray(a.ids) || !a.ids.some(x => unb64u(x))) return w.noIdHere;
     return null;
+  }
+  // Whether the machine's summary holds everything Approve signs for, pure: the path, the remote, the default branch, where and
+  // may of their sets, the hours a number and the prompt's hash; anything missing or of another type offers Refuse only.
+  function handoffSummaryWhole(sm) {
+    const str = v => typeof v === 'string' && v !== '';
+    return !!sm && str(sm.path) && str(sm.remote_url) && str(sm.default_branch) && ['worktree', 'branch', 'main'].includes(sm.where)
+      && ['plan', 'edits', 'act'].includes(sm.may) && typeof sm.hours === 'number' && Number.isFinite(sm.hours) && str(sm.prompt_sha256);
   }
   // The approval on an awaiting prompt card, pure (o: {full, words, wheres, mays, host, canAsk, now, line, busy, until}). On a
   // compact card one line and Open (Approve is only on the card's own page). On the card's page what the MACHINE says it would
@@ -5140,12 +5154,14 @@
       const cap = sm.budget == null ? w.uncapped : '$' + Number(sm.budget).toFixed(2);
       const facts = [[w.machine, h.machine], [w.apPath, sm.path], [w.apRemote, sm.remote_url], [w.apBranch, sm.default_branch], [w.where, o.wheres[sm.where] || sm.where],
         [w.may, o.mays[sm.may] || sm.may], [w.budget, cap], [w.time, sm.hours == null ? '' : String(sm.hours) + ' ' + w.hours], [w.apModel, sm.model]];
-      rows = facts.filter(f => f[1] != null && f[1] !== '').map(f => `<div class="hofact"><span class="holbl">${esc(f[0])}</span> <span class="hoval">${esc(f[1])}</span></div>`).join('');
-      if (sm.remote_was) rows += `<div class="acfacts hint warn">${esc(w.remoteWas.replace('{was}', () => String(sm.remote_was)))}</div>`;
+      const exact = new Set([w.apPath, w.apRemote]);
+      rows = facts.filter(f => f[1] != null && f[1] !== '').map(f => `<div class="hofact"><span class="holbl">${esc(f[0])}</span> <span class="hoval${exact.has(f[0]) ? ' hoexact' : ''}">${esc(f[1])}</span></div>`).join('');
+      if (sm.remote_was) rows += `<div class="acfacts hint warn hoexact">${esc(w.remoteWas.replace('{was}', () => String(sm.remote_was)))}</div>`;
       if (sm.may === 'act') {
-        const list = (Array.isArray(sm.allow) ? sm.allow : []).map(x => `<li><code>${esc(x)}</code></li>`).join('');
+        const list = (Array.isArray(sm.allow) ? sm.allow : []).map(x => `<li><code class="hoexact">${esc(x)}</code></li>`).join('');
         rows += `<div class="hofact"><span class="holbl">${esc(w.apAllow)}</span><ul class="hoallow">${list || `<li>${esc(w.allowNone)}</li>`}</ul></div>`;
       }
+      if (typeof h.mark === 'string' && h.mark) rows += `<div class="acfacts hint homark">${esc(w.marked.replace('{mark}', () => h.mark))}</div>`;
       rows += `<div class="holbl">${esc(w.apPrompt)}</div><pre class="hoprompt" data-others="prompt">${esc(h.prompt)}</pre>`;
     }
     const btn = (act, label, cls, extra) => `<button class="btn${cls}" data-ho-act="${act}" data-ho-id="${id}" data-press${extra}>${esc(label)}</button>`;
@@ -5196,7 +5212,8 @@
   async function handoffApprovePost(hid, c) {
     const w = HANDOFF_WORD, r0 = c && c.response;
     if (!r0 || !c.rawId || !r0.authenticatorData || !r0.clientDataJSON || !r0.signature) { hoffMore.apLine[hid] = w.noKeyHere; return false; }
-    const body = { id: b64u(c.rawId), authenticator_data: b64u(r0.authenticatorData), client_data_json: b64u(r0.clientDataJSON), signature: b64u(r0.signature) };
+    const got = hoff.cache.get(hid), rid = got && got.h ? got.h.request_id : null;
+    const body = { request_id: rid, id: b64u(c.rawId), authenticator_data: b64u(r0.authenticatorData), client_data_json: b64u(r0.clientDataJSON), signature: b64u(r0.signature) };
     let r;
     try { r = await api(`/api/handoffs/${hid}/approve`, { method: 'POST', body: JSON.stringify(body) }); }
     catch (e) { hoffMore.approving = null; handoffFailed(e, hid); return false; }
@@ -5357,7 +5374,10 @@
         + (adding ? folderFormHtml(form, m, d) : '') + `<div class="acbtns">${adding ? '' : `<button class="btn small" data-ho-fadd="${esc(name)}">${esc(w.addFolder)}</button> `}`
         + `<button class="btn small" data-ho-check="${esc(name)}">${esc(c && c.busy ? w.checking : w.check)}</button></div></div>`;
     };
-    return `<div class="sources homachines"><div class="lbl">${esc(w.machines)}</div>${ms.length ? ms.map(one).join('') : `<p class="hint">${esc(w.noMachines)}</p>`}</div>`;
+    const os = (Array.isArray(d.orphans) ? d.orphans : []).filter(f => f && typeof f === 'object' && typeof f.key === 'string' && typeof f.machine === 'string');
+    const orphans = os.length ? `<div class="horow hoorphans"><div class="lbl">${esc(w.orphansHead)}</div><ul class="hofolders">${os.map(f => `<li class="hofolder"><div><b>${esc(f.key)}</b> <span class="code">${esc(f.machine)}</span> <span class="code hoexact">${esc(f.path)}</span></div>`
+      + `<div class="acbtns"><button class="btn small" data-ho-fdel data-ho-m="${esc(f.machine)}" data-ho-k="${esc(f.key)}">${esc(w.remove)}</button></div></li>`).join('')}</ul></div>` : '';
+    return `<div class="sources homachines"><div class="lbl">${esc(w.machines)}</div>${ms.length ? ms.map(one).join('') : `<p class="hint">${esc(w.noMachines)}</p>`}${orphans}</div>`;
   }
   // The form of one folder, pure: to add one, its path on that machine with Check (what the machine read shown: the repository,
   // the default branch, clean or not, the remote as text) and Add once the check of that very path succeeded; to change one, its
@@ -5390,8 +5410,9 @@
       + `${f.line ? `<div class="hint warn" role="status">${esc(f.line)}</div>` : ''}<div class="acbtns">${save}<button class="btn small" data-ho-fcancel>${esc(w.cancel)}</button></div></div>`;
   }
   // The machines as a route answered them, into the settings the page holds, and drawn again.
-  function handoffMachinesTake(list) {
+  function handoffMachinesTake(list, orphans) {
     if (Array.isArray(list) && settings && settings.handoff) settings.handoff.machines = list;
+    if (Array.isArray(orphans) && settings && settings.handoff) settings.handoff.orphans = orphans;
     handoffRedraw();
   }
   // A machine's switch (POST /api/handoff/machines/{name}/enabled {on}: only that); a refusal says the server's words.
@@ -5463,14 +5484,14 @@
     try { r = await api('/api/handoff/machines/' + encodeURIComponent(name) + '/folders/' + encodeURIComponent(key), { method: 'DELETE' }); }
     catch (e) { if (e && e.message === 'signed out') return false; toast(String((e && (e.detail || (e.body && e.body.detail))) || w.reach)); return false; }
     toast(w.folderRemoved);
-    handoffMachinesTake(r && r.machines);
+    handoffMachinesTake(r && r.machines, r && r.orphans);
     return true;
   }
   // The machines read again (GET /api/handoff/machines, reads only), after Check now filled the cache its rows are drawn from.
   async function handoffMachinesGet() {
     let r = null;
     try { r = await api('/api/handoff/machines'); } catch (_) { return; }
-    if (r && Array.isArray(r.machines)) handoffMachinesTake(r.machines);
+    if (r && Array.isArray(r.machines)) handoffMachinesTake(r.machines, r.orphans);
   }
   // A click on Settings' hand-off controls (handoffClick hands it on): the folder forms, a passkey added, removed or its block
   // copied. True when it was one of them.

@@ -2768,7 +2768,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                    "token": "That confirmation is not good, so nothing was sent.", "lapsed": "That confirmation lapsed, so nothing was sent.",
                    "not_live": "That session is not running.", "sent": "That prompt was sent, so its card stays.",
                    "not_awaiting": "That prompt is not waiting for an approval.", "busy": "An approval of that prompt is already on its way.",
-                   "no_request": "That request has not reached the machine yet."}
+                   "no_request": "That request has not reached the machine yet.",
+                   "folder_changed": "That folder changed in Settings. Nothing ran."}
 
     def _ho_public(hid: int) -> dict | None:
         c = _read_conn()
@@ -2966,47 +2967,75 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.post("/api/handoffs/{hid}/approve")
     def handoff_approve(hid: int, body: dict):
-        """His approval (hand-off approval §7): the page's WebAuthn assertion {id, authenticator_data, client_data_json,
-        signature}, each base64url of at most 2,048 characters, passed to the machine's `approve` with nothing held
-        (`handoff.approve`'s one caller); the MACHINE verifies it against a key in its own file and only then starts the run;
-        `handoff.approved` records what it did. His press is counted first. An `awaiting` hand-off only: anything else
-        answers {already: state}; one approve or refuse at a time (409 busy). {state, error, words, handoff}: running; still
-        awaiting (not_approved: he may try again); a draft again (nothing was touched there: the reason); failed (the launch
-        had begun); starting (the answer was lost: the poll settles it). 409 {why: off | busy | no_request | machine_off};
-        404 gone; 400 {why: assertion}."""
+        """His approval (hand-off approval §7): {request_id (the request the page's approval was made for), id,
+        authenticator_data, client_data_json, signature (the WebAuthn assertion, each base64url of at most 2,048
+        characters)}. One approve or refuse of a hand-off at a time (409 busy). Inside that: his press counted first; Settings
+        read again (a machine switched off, or the folder the request was confirmed against gone or changed: the request is
+        dropped there with a stop and the card is a draft again, 409 {why: machine_off | folder_changed}); then the row CLAIMED
+        in one short write (`handoff.claim`: `awaiting` that very request → `starting`), committed, so a Refuse or a lapse can
+        no longer meet it; only then the assertion passed to the machine's `approve` with nothing held (`handoff.approve`'s
+        one caller; the MACHINE verifies it against a key in its own file); then `handoff.approved` records what it did. A
+        row not awaiting answers {already: state} and reaches no machine. {state, error, words, handoff}: running; awaiting
+        again (not_approved: he may try again); a draft again (the reason); failed (the launch had begun); starting (the
+        answer was lost, or its write failed: the poll settles it). 409 {why: off | busy | stale | no_request | machine_off |
+        folder_changed}; 404 gone; 400 {why: assertion}."""
         off = _ho_off()
         if off is not None:
             return off
-        assertion = handoff.clean_assertion(body)
-        if assertion is None:
+        rid = body.get("request_id") if isinstance(body, dict) else None
+        assertion = handoff.clean_assertion({k: v for k, v in body.items() if k != "request_id"}) if isinstance(body, dict) else None
+        if assertion is None or type(rid) is not int or not 0 < rid < 2 ** 31:
             return JSONResponse({"detail": "That approval is not one the machine can read, so nothing was sent.", "why": "assertion"},
                                 status_code=400)
         ecfg = eff_cfg()
-        c = _read_conn()
-        try:
-            row = handoff.get(c, hid)
-        finally:
-            c.close()
-        if row is None:
-            return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
-        if row["state"] != "awaiting":
-            return {"already": row["state"], "state": row["state"], "handoff": _ho_public(hid)}
-        if handoff.approval_public(row) is None:
-            return JSONResponse({"detail": HANDOFF_WHY["no_request"], "why": "no_request"}, status_code=409)
         with handoff.held(hid) as mine:
             if not mine:
                 return JSONResponse({"detail": HANDOFF_WHY["busy"], "why": "busy"}, status_code=409)
+            c = _read_conn()
+            try:
+                row = handoff.get(c, hid)
+            finally:
+                c.close()
+            if row is None:
+                return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
+            if row["state"] != "awaiting":
+                return {"already": row["state"], "state": row["state"], "handoff": _ho_public(hid)}
             _press_first()
+            why = handoff.changed_since(ecfg, row) if row.get("request_id") == rid else None
+            if why is not None:                                   # Settings changed under the request: dropped, never approved
+                handoff.forget_request(ecfg, row)
+                with commit_lock:
+                    try:
+                        handoff.withdraw(conn, hid, rid, why)
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                words = handoff_machines.WORDS["machine_off"].format(machine=row.get("machine") or "That machine") \
+                    if why == "machine_off" else handoff.SAID["folder_changed"]
+                return JSONResponse({"detail": words, "why": why, "state": "draft", "handoff": _ho_public(hid)}, status_code=409)
+            with commit_lock:
+                try:
+                    got = handoff.claim(conn, hid, rid)
+                    conn.commit()
+                except handoff.Stale as e:
+                    conn.rollback()
+                    return _ho_stale(e)
+                except Exception:
+                    conn.rollback()
+                    raise
+            if "already" in got:
+                return {"already": got["already"], "state": got["already"], "handoff": _ho_public(hid)}
             try:
                 res = handoff.approve(ecfg, row, assertion)       # outside every lock: the machine verifies and starts
             except Exception as e:                                # noqa: BLE001: what the machine said is recorded, never raised
                 res = e
             with commit_lock:
                 try:
-                    out = handoff.approved(conn, hid, res, credential_id=assertion["id"], request_id=row.get("request_id"))
+                    out = handoff.approved(conn, hid, res, credential_id=assertion["id"], request_id=rid)
                     conn.commit()
                 except Exception:
-                    conn.rollback()
+                    conn.rollback()                               # the row stays `starting`: the poll finds the run
                     raise
             if out["stop"]:
                 handoff.forget_request(ecfg, row)                 # a machine switched off: its request dropped, nothing held
@@ -3020,7 +3049,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def handoff_refuse(hid: int):
         """His refusal: `handoff.refuse` (the request's `stop` with nothing held, then the card a draft again with "Not
         approved. Nothing ran."). Works with hand-offs off (as Stop). His press is counted first. {state, error, words,
-        handoff}; 409 {why: not_awaiting | busy}; 404 gone."""
+        handoff}; 409 {why: not_awaiting | busy (an approve in flight, or the row `starting`)}; 404 gone."""
         with handoff.held(hid) as mine:
             if not mine:
                 return JSONResponse({"detail": HANDOFF_WHY["busy"], "why": "busy"}, status_code=409)
@@ -3031,6 +3060,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 c.close()
             if row is None:
                 return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
+            if row["state"] == "starting":                        # an approval of it is on its way to the machine
+                return _ho_stale(handoff.Stale("busy"))
             if row["state"] != "awaiting":
                 return _ho_stale(handoff.Stale("not_awaiting"))
             _press_first()
@@ -3107,10 +3138,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         v = C.value(eff_cfg(), "handoff.folders")
         return [dict(x) for x in v if isinstance(x, dict)] if isinstance(v, list) else []
 
-    def _save_folders(value: list):
-        """The whole folders value checked (`folders_problem`) and written under commit_lock; a 400 with the sentence, and
-        nothing written, when it cannot be kept."""
-        why = handoff_machines.folders_problem(eff_cfg(), value)
+    def _save_folders(value: list, i: int):
+        """The folders value written under commit_lock once the entry the route touched (`value[i]`) is one `folder_entry`
+        keeps and no other entry of its machine holds its key (`entry_problem`); the other entries are kept as they are (an
+        orphan of a machine the file no longer names stays, unoffered, until removed). A 400 with the sentence, and nothing
+        written, when it cannot be kept."""
+        why = handoff_machines.entry_problem(eff_cfg(), value, i)
         if why:
             return JSONResponse({"detail": handoff_machines.WORDS[why], "why": why}, status_code=400)
         set_setting(conn, "handoff.folders", value)
@@ -3124,9 +3157,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     @app.get("/api/handoff/machines")
     def handoff_machines_list():
         """Every configured machine with its cached readiness (Settings → Hand-off, the sheet's picker): {machines: [{name,
-        route, off, ready, limits, approvers, folders, file_folders, context_indexed, problem}], enabled}. Reads only; no
-        machine is reached."""
-        return {"machines": _handoff_machines(eff_cfg()), "enabled": handoff_machines.enabled(eff_cfg())}
+        route, off, ready, limits, approvers, folders, file_folders, context_indexed, problem}], orphans: [{machine, key,
+        path}] (stored folders of a machine the file no longer names: never offered, listed for Remove), enabled}. Reads
+        only; no machine is reached."""
+        return {"machines": _handoff_machines(eff_cfg()), "orphans": handoff_machines.orphans(eff_cfg()),
+                "enabled": handoff_machines.enabled(eff_cfg())}
 
     @app.post("/api/handoff/machines/{name}/enabled")
     def handoff_machine_enabled(name: str, body: dict):
@@ -3214,7 +3249,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 entry = {k: v for k, v in body.items() if k != "path"}
                 entry.update(machine=m["name"], key=handoff_machines.new_key(ecfg, m["name"], ch["repo"]), path=ch["path"] or path,
                              repo=ch["repo"], default_branch=ch["default_branch"])
-                bad = _save_folders(_folders_now() + [entry])
+                value = _folders_now() + [entry]
+                bad = _save_folders(value, len(value) - 1)
                 if bad is not None:
                     conn.rollback()
                     return bad
@@ -3246,7 +3282,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                     conn.rollback()
                     return JSONResponse({"detail": FOLDER_WHY["gone"], "why": "gone"}, status_code=404)
                 value[i] = dict(value[i], **body)
-                bad = _save_folders(value)
+                bad = _save_folders(value, i)
                 if bad is not None:
                     conn.rollback()
                     return bad
@@ -3258,16 +3294,20 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.delete("/api/handoff/machines/{name}/folders/{key}")
     def handoff_folder_remove(name: str, key: str):
-        """Remove a folder from Settings (nothing on the machine changes). {machines}; 404 for no such folder."""
-        ecfg = eff_cfg()
-        m, err = _machine_or_404(ecfg, name)
-        if err is not None:
-            return err
+        """Remove a folder from Settings (nothing on the machine changes), also one of a machine the file no longer names
+        (an orphan: matched by its stored machine text, case-blind). {machines, orphans}; 404 for no such folder."""
+        def holds(x) -> bool:
+            if x.get("key") != key:
+                return False
+            m = handoff_machines.machine(eff_cfg(), name)
+            if m is not None:
+                return (handoff_machines.machine(eff_cfg(), x.get("machine")) or {}).get("name") == m["name"]
+            return isinstance(x.get("machine"), str) and x["machine"].strip().lower() == name.strip().lower() \
+                and handoff_machines.is_orphan(eff_cfg(), x)
         with commit_lock:
             try:
                 value = _folders_now()
-                keep = [x for x in value if not (x.get("key") == key
-                                                 and (handoff_machines.machine(eff_cfg(), x.get("machine")) or {}).get("name") == m["name"])]
+                keep = [x for x in value if not holds(x)]
                 if len(keep) == len(value):
                     conn.rollback()
                     return JSONResponse({"detail": FOLDER_WHY["gone"], "why": "gone"}, status_code=404)
@@ -3276,7 +3316,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"machines": _handoff_machines(eff_cfg())}
+        return {"machines": _handoff_machines(eff_cfg()), "orphans": handoff_machines.orphans(eff_cfg())}
 
     @app.get("/api/passkeys")
     def passkeys_list():
@@ -3686,7 +3726,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def _handoff_settings(ecfg: dict) -> dict:
         """{enabled_problem: the sentence why the switch cannot be on, or null; machines: GET /api/handoff/machines' rows}."""
         ms = _handoff_machines(ecfg)
-        return {"enabled_problem": None if ms else handoff.SAID["no_folder"], "machines": ms}
+        return {"enabled_problem": None if ms else handoff.SAID["no_folder"], "machines": ms, "orphans": handoff_machines.orphans(ecfg)}
 
     def _handoff_machines(ecfg: dict) -> list[dict]:
         """Every configured machine: {name, route, off (switched off in Settings), ready (the cached readiness or null: never

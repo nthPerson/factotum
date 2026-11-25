@@ -162,6 +162,44 @@ def test_the_source_has_one_send_and_no_surface_names_it():
     assert src.count("RUN(") == 1                                                # the one seam
 
 
+SEND_FNS = {"confirm": {("api.py", "handoff_confirm")}, "take": {("api.py", "handoff_send")},
+            "request": {("api.py", "handoff_send")}, "approve": {("api.py", "handoff_approve")},
+            "refuse": {("api.py", "handoff_refuse")}}
+
+
+def test_every_way_of_naming_the_send_reaches_only_its_route():
+    """FIX 6 of the whole-stage review: the scan that follows every way a module can name a function (attribute access through
+    any alias, `from … import … as`, `getattr`, `vars`, `__dict__`; `tests/lookup_helpers.callers`, now generic over the
+    module) finds `handoff.confirm`, `take`, `request`, `approve` and `refuse` reached from their one route each and nowhere
+    else under factotum/."""
+    from lookup_helpers import callers
+    for fn, want in SEND_FNS.items():
+        assert callers(fn, module="handoff") == want, fn
+
+
+def test_the_send_scan_follows_every_way_of_naming_a_function(tmp_path):
+    """The scan above is not fooled by an imported name, an alias, a module alias, `getattr`, `vars` or `__dict__`."""
+    from lookup_helpers import callers
+    for fn in SEND_FNS:
+        d = tmp_path / fn
+        d.mkdir()
+        planted = {
+            "a.py": f"from .handoff import {fn} as go\n\ndef peek(w):\n    go(w)\n",
+            "b.py": f"import factotum.handoff as h\n\ndef peek(w):\n    h.{fn}(w)\n",
+            "c.py": "from factotum import handoff as h\n\ndef peek(w):\n    return getattr(h, 'ap' + 'prove')\n",
+            "d.py": f"from . import handoff\n\ndef peek(w):\n    f = handoff.{fn}\n    return f\n",
+            "e.py": f"from .handoff import {fn}\n",
+            "f.py": "from . import handoff\n\ndef peek(w):\n    return vars(handoff)\n",
+            "g.py": "from . import handoff as x\n\ndef peek(w):\n    return x.__dict__\n",
+        }
+        for name, text in planted.items():
+            (d / name).write_text(text, encoding="utf-8")
+        got = callers(fn, root=d, module="handoff")
+        assert {f for f, _ in got} == set(planted), (fn, got)
+        (d / "ok.py").write_text("from . import handoff_machines\n\ndef peek(w):\n    handoff_machines.call(w)\n", encoding="utf-8")
+        assert "ok.py" not in {f for f, _ in callers(fn, root=d, module="handoff")}
+
+
 WRAPPER_SRC = (ROOT / "tools" / "factotum-handoff").read_text(encoding="utf-8")
 WRITERS = ("open", "write_text", "write_bytes", "mkdir", "makedirs", "chmod", "replace", "rename", "unlink", "touch", "symlink_to",
            "copyfile", "copy", "copy2", "move")
@@ -180,6 +218,9 @@ def test_no_code_of_factotums_writes_a_machines_file_and_its_verbs_are_the_wrapp
     for p, tree in _modules():
         rel = str(p.relative_to(ROOT))
         docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}   # docstrings
+        for n in ast.walk(tree):                         # and the sentences a person reads (WORDS: "Open ~/.config/… there")
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "WORDS" for t in n.targets):
+                docs |= {id(x) for x in ast.walk(n.value) if isinstance(x, ast.Constant)}
         for n in ast.walk(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and (
                     "factotum-handoff/" in n.value or ".config/factotum-handoff" in n.value or n.value == ".config"):

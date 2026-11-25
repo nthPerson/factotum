@@ -242,18 +242,24 @@ def _bodies(client, c, sid):
     def an_awaiting():
         # hand-off approval: a request the machine answered with a challenge, waiting for his approval
         import uuid as uuidlib
-        hid, name, _ = a_handoff()
+        from factotum import handoff_machines as HM
+        hid, name, ecfg = a_handoff()
+        f = next(x for x in HM.machines(ecfg) if x["name"] == name)["folders"][0]     # what the confirm put on the row
         begin_write(c)
         rid = c.execute("INSERT INTO handoff_requests (handoff_id, uuid, made_at) VALUES (?, ?, ?)", (hid, str(uuidlib.uuid4()), now_iso())).lastrowid
-        c.execute("UPDATE handoffs SET state = 'awaiting', machine = ?, request_id = ?, sent_at = ?, approve_json = ? WHERE id = ?",
+        c.execute("UPDATE handoffs SET state = 'awaiting', machine = ?, request_id = ?, sent_at = ?, approve_json = ?, path = ?, default_branch = ?, "
+                  "allow_json = ?, model = ? WHERE id = ?",
                   (name, rid, now_iso(), json.dumps({"challenge": "Y2hhbGxlbmdl", "expires_at": "2099-01-01T00:00:00+00:00", "summary": {},
-                                                     "ids": [], "rp_id": None, "labels": {}}), hid))
+                                                     "ids": [], "rp_id": None, "labels": {}}), f["path"], f["default_branch"],
+                   json.dumps(list(f["allow"])), f["model"], hid))
         c.commit()
         return hid
 
     def handoff_approve():
-        return ("POST", f"/api/handoffs/{an_awaiting()}/approve", {"id": "dGVzdC1rZXk", "authenticator_data": "YQ", "client_data_json": "Yg",
-                                                                   "signature": "Yw"}, (200,))
+        hid = an_awaiting()
+        rid = c.execute("SELECT request_id FROM handoffs WHERE id = ?", (hid,)).fetchone()[0]
+        return ("POST", f"/api/handoffs/{hid}/approve", {"id": "dGVzdC1rZXk", "authenticator_data": "YQ", "client_data_json": "Yg",
+                                                         "signature": "Yw", "request_id": rid}, (200,))
 
     def handoff_refuse():
         return ("POST", f"/api/handoffs/{an_awaiting()}/refuse", {}, (200,))

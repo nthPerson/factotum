@@ -207,7 +207,7 @@ def v2_check(repo, *, path="/home/you/src/checkout", ok=True, why=None, clean=Tr
 class FakeMachine:
     """A scripted machine for the hand-off tests, standing in for `handoff_machines.RUN` (the stage 5 seam). `answer(verb, value)`
     sets what every later call of that verb gets: a dict or a list (sent as its JSON on stdout, exit 0), bytes (sent as they are),
-    ("exit", n) (that exit code, nothing on stdout), an exception instance (raised, as subprocess.TimeoutExpired would be), or a
+    ("exit", n) (that exit code, nothing on stdout; ("exit", n, stderr) with that stderr), an exception instance (raised, as subprocess.TimeoutExpired would be), or a
     callable(cmd, kw) returning one of those. `status` with no answer set is {"state": "unknown"}. `calls` records each call:
     {cmd, verb, args, input, env, timeout, json}: `json` is the object a version 2 verb took on stdin (check, request,
     approve), else None. `v2_describe` and `v2_check` above build the version 2 answers."""
@@ -238,8 +238,8 @@ class FakeMachine:
             v = v(cmd, {"input": input, "env": env, "timeout": timeout})
         if isinstance(v, BaseException):
             raise v
-        if isinstance(v, tuple) and len(v) == 2 and v[0] == "exit":
-            return subprocess.CompletedProcess(cmd, v[1], b"", b"")
+        if isinstance(v, tuple) and len(v) in (2, 3) and v[0] == "exit":
+            return subprocess.CompletedProcess(cmd, v[1], b"", v[2] if len(v) == 3 else b"")
         out = v if isinstance(v, bytes) else json.dumps(v).encode()
         return subprocess.CompletedProcess(cmd, 0, out, b"")
 

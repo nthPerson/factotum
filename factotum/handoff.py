@@ -53,7 +53,8 @@ ACCOUNT = "handoff"                               # evidence.account of the row 
 # Why a hand-off failed, was lost or was not reached, or why a request came back a draft: a fixed key in `handoffs.error`,
 # never a machine's own words (a machine's refusal is a key of handoff_machines.REQUEST_WHY, else bad_reply).
 ERRORS = ("auth", "time_limit", "gone", "not_started", "reboot", "no_result", "error", "unreachable", "unknown", "identity",
-          "lapsed", "bad_reply", "refused", "off", "machine_off", "no_route", "no_key", "copy_only") + tuple(HM.REQUEST_WHY)
+          "lapsed", "bad_reply", "refused", "off", "machine_off", "no_route", "no_key", "copy_only", "folder_changed") \
+    + tuple(HM.REQUEST_WHY)
 
 SAID = {
     "st_draft": "That prompt has not been sent.", "st_starting": "The session on {machine} is starting.",
@@ -66,6 +67,7 @@ SAID = {
     "st_awaiting": "Waiting for your approval.", "not_approved": "Not approved. Nothing ran.",
     "not_sent": "It was not sent. Nothing ran.",
     "req_lost": "{machine} did not answer clearly, so the request was dropped. Nothing ran.",
+    "folder_changed": "That folder changed in Settings. Nothing ran.",
     "not_indexed": "That machine's sessions are not in Claude Context.",
     "ev_finished": "The Claude Code session on {machine} finished",
     "ev_failed": "The Claude Code session on {machine} stopped with an error",
@@ -189,7 +191,11 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
     # unreadable reply: the run may have launched there), "identity" when the wrapper knew the hid. Only a row with no
     # marker ends `not_started` ("Nothing ran."); one with a marker ends `lost` / `unreachable`.
     reached = starting and row.get("error") in ("unreachable", "identity")
-    failed = st is None or (st.get("state") == "unknown" and st.get("why") != "identity" and not starting)
+    if starting and st is not None and st.get("state") == "pending" and row.get("request_id") is not None:
+        # the machine still holds the request: the claimed approval never took effect there. Not lost: awaiting again while
+        # its time has not passed, else a draft "Not approved. Nothing ran." (the poll sends a best-effort stop)
+        return _back_to_waiting(w, row, None, _iso(now), now)
+    failed = st is None or (st.get("state") in ("unknown", "pending") and st.get("why") != "identity" and not starting)
     if failed:
         n = int(row.get("check_failures") or 0) + 1
         up.update(check_failures=n, error=row.get("error") if starting else "unreachable" if st is None else "unknown")
@@ -223,6 +229,8 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
     if new != state:
         up["state"] = new
     _update(w, hid, up)
+    if starting and new != "starting" and not failed and st.get("state") in ("running", "ended"):
+        _use_card(w, row)                                         # the run showed up: the card is used up
     if starting and not failed and st.get("state") in ("running", "ended"):
         e = w.execute("SELECT id FROM egress WHERE kind = 'handoff' AND ref = ? AND ok IS NULL ORDER BY id DESC LIMIT 1",
                       (f"h:{hid}",)).fetchone()
@@ -320,9 +328,15 @@ def poll(db_path: str, cfg: dict, *, now: datetime | None = None) -> int:
                 if cur is None or cur["state"] != row["state"] or cur["updated_at"] != row["updated_at"]:
                     conn.rollback()                               # changed meanwhile (a Stop, another poll): the next pass reads it
                     continue
-                if apply_status(conn, cfg, dict(cur), st, now=t) != row["state"]:
+                if is_held(row["id"]):
+                    conn.rollback()                               # an approve or a refuse of it is on its way: the next pass reads it
+                    continue
+                new = apply_status(conn, cfg, dict(cur), st, now=t)
+                if new != row["state"]:
                     changed += 1
                 conn.commit()
+                if row["state"] == "starting" and new == "draft":
+                    forget_request(cfg, dict(cur))                # its request may still wait there: dropped, nothing held
             except Exception:
                 conn.rollback()
                 raise
@@ -975,8 +989,9 @@ def _egress_of(w, hid: int):
 
 
 def _line(v, cap: int):
-    """A value a machine wrote, on one line: terminal escapes and control characters out (`handoff_machines.clean_text`), or
-    None when it is not text."""
+    """A short value a machine wrote that is not signed character by character for him to read (the default branch, the
+    model): on one line, terminal escapes and control characters out (`handoff_machines.clean_text`), or None when it is not
+    text."""
     if not isinstance(v, str):
         return None
     return " ".join(HM.clean_text(v, cap).split()) or None
@@ -986,18 +1001,32 @@ def _amount(v, top: float):
     return v if not isinstance(v, bool) and isinstance(v, (int, float)) and v == v and 0 <= v <= top else None
 
 
-def clean_summary(sm) -> dict:
-    """What the machine says it would run (its `request` answer's summary), as Factotum keeps and shows it: others' text,
-    each value on one line with terminal escapes and control characters out, bounded, any other key dropped. The page
-    draws THIS, never Factotum's own idea of the folder; it is never a link."""
-    s = sm if isinstance(sm, dict) else {}
-    allow = s.get("allow") if isinstance(s.get("allow"), list) else []
-    return {"path": _line(s.get("path"), 1024), "remote_url": _line(s.get("remote_url"), 500), "remote_was": _line(s.get("remote_was"), 500),
-            "default_branch": _line(s.get("default_branch"), 100), "where": s.get("where") if s.get("where") in HB.WHERES else None,
-            "may": s.get("may") if s.get("may") in HB.MAYS else None, "budget": _amount(s.get("budget"), 9999.99),
-            "hours": _amount(s.get("hours"), 99.99), "allow": [x for x in (_line(a, 200) for a in allow[:64]) if x],
-            "model": _line(s.get("model"), 64),
-            "prompt_sha256": s["prompt_sha256"] if isinstance(s.get("prompt_sha256"), str) and _HEX64.fullmatch(s["prompt_sha256"]) else None}
+def _exact(v, cap: int) -> bool:
+    """A value he signs as shown (a path, a remote, an allow entry): text of at most `cap` characters with no control
+    character, no line or paragraph separator; kept character for character, never mended."""
+    return isinstance(v, str) and len(v) <= cap and not any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f or c in "\u2028\u2029" for c in v)
+
+
+def clean_summary(sm) -> dict | None:
+    """What the machine says it would run (its `request` answer's summary), as Factotum keeps and shows it, or None when it
+    cannot be shown as it is: the path, the remote, the earlier remote and each allow entry are kept CHARACTER FOR CHARACTER
+    (two spaces stay two), and a summary whose path or remote is not text, or where one of them, the earlier remote or an
+    allow entry holds a control character, is refused whole (the wrapper refuses those in a path and an allow entry
+    itself); the default branch and the model on one line, where and may of their sets, the amounts numbers, the prompt's
+    hash hex, any other key dropped. Others' text: the page draws THIS, never Factotum's own idea of the folder, never a
+    link."""
+    if not isinstance(sm, dict):
+        return None
+    allow = sm.get("allow") if sm.get("allow") is not None else []
+    was = sm.get("remote_was")
+    if not _exact(sm.get("path"), 1024) or not _exact(sm.get("remote_url"), 500) or not (was is None or _exact(was, 500)) \
+            or not isinstance(allow, list) or len(allow) > 64 or not all(_exact(a, 200) for a in allow):
+        return None
+    return {"path": sm["path"], "remote_url": sm["remote_url"], "remote_was": was,
+            "default_branch": _line(sm.get("default_branch"), 100), "where": sm.get("where") if sm.get("where") in HB.WHERES else None,
+            "may": sm.get("may") if sm.get("may") in HB.MAYS else None, "budget": _amount(sm.get("budget"), 9999.99),
+            "hours": _amount(sm.get("hours"), 99.99), "allow": list(allow), "model": _line(sm.get("model"), 64),
+            "prompt_sha256": sm["prompt_sha256"] if isinstance(sm.get("prompt_sha256"), str) and _HEX64.fullmatch(sm["prompt_sha256"]) else None}
 
 
 def _confirmed_ready(cfg, name, folder) -> dict | None:
@@ -1022,8 +1051,8 @@ def _approval_of(w, cfg, row: dict, res: dict) -> dict | None:
     (the machine's own first), for who approved."""
     from . import passkeys
     ch, exp = res.get("challenge"), res.get("expires_at")
-    if not isinstance(ch, str) or not re.fullmatch(B64U_RE, ch) or not isinstance(exp, str) or _when(exp) is None \
-            or not isinstance(res.get("summary"), dict):
+    summary = clean_summary(res.get("summary"))
+    if not isinstance(ch, str) or not re.fullmatch(B64U_RE, ch) or not isinstance(exp, str) or _when(exp) is None or summary is None:
         return None
     hit = _confirmed_ready(cfg, row.get("machine"), row.get("folder_key"))
     approvers = hit.get("approvers") if isinstance(hit, dict) and isinstance(hit.get("approvers"), list) else None
@@ -1036,7 +1065,7 @@ def _approval_of(w, cfg, row: dict, res: dict) -> dict | None:
         ids = [p["credential_id"] for p in mine if p["credential_id"] in theirs]
         labels.update({i: lab for i, lab in theirs.items() if lab})          # the machine's own name for a key it trusts first
     rp = hit.get("rp_id") if isinstance(hit, dict) and isinstance(hit.get("rp_id"), str) else None
-    return {"challenge": ch, "expires_at": _iso(_when(exp)), "summary": clean_summary(res["summary"]), "ids": ids, "rp_id": rp,
+    return {"challenge": ch, "expires_at": _iso(_when(exp)), "summary": summary, "ids": ids, "rp_id": rp,
             "labels": labels}
 
 
@@ -1135,24 +1164,91 @@ def _use_card(w, row: dict) -> None:
                   "WHERE id = ? AND state = 'waiting'", (DB.now_iso(), row.get("sent_from"), row["card_id"]))
 
 
+def claim(w, hid: int, request_id, *, now=None) -> dict:
+    """The approve route's claim, in ONE short write before the machine is reached (the caller commits): the row moves from
+    `awaiting` to `starting` only while it is awaiting THAT request (`request_id`, the one the page's approval names) and the
+    machine's challenge is recorded; `error` is the marker `unreachable` (the approval may reach the machine from now on) and
+    `sent_at` the claim's time. {claimed: true}; {already: <state>} for a row that is not awaiting (a draft after a Refuse
+    or a lapse, starting, running, an end): no machine may then be called. Stale gone, stale (awaiting another request),
+    no_request (awaiting, the machine's answer not recorded yet)."""
+    DB.begin_write(w)
+    at = _iso(_now(now))
+    n = w.execute("UPDATE handoffs SET state = 'starting', error = 'unreachable', sent_at = ?, updated_at = ? WHERE id = ? AND "
+                  "state = 'awaiting' AND request_id = ? AND approve_json IS NOT NULL", (at, at, hid, request_id)).rowcount
+    if n == 1:
+        return {"claimed": True}
+    row = get(w, hid)
+    if row is None:
+        raise Stale("gone")
+    if row["state"] != "awaiting":
+        return {"already": row["state"]}
+    if row.get("request_id") != request_id:
+        raise Stale("stale")
+    raise Stale("no_request")
+
+
+def withdraw(w, hid: int, request_id, why: str, *, now=None) -> bool:
+    """A request that must not be approved any more (its machine switched off, its folder changed or gone in Settings): the
+    card a draft again with `why`, only while it is awaiting that request (the caller has sent the machine a stop and
+    commits). Whether it was written."""
+    DB.begin_write(w)
+    row = get(w, hid)
+    if row is None or row["state"] != "awaiting" or row.get("request_id") != request_id:
+        return False
+    _back_to_draft(w, row, why, _iso(_now(now)), outcome=why)
+    return True
+
+
+def changed_since(cfg: dict, row: dict) -> str | None:
+    """Why an awaiting request may no longer be approved, from Settings now, or None: `machine_off` (its machine switched
+    off), `folder_changed` (the folder it was confirmed against is gone from that machine, or its path, default branch,
+    allow list or model is not what the request carries)."""
+    m = HM.machine(cfg, row.get("machine")) if isinstance(row.get("machine"), str) else None
+    if m is not None and m["off"]:
+        return "machine_off"
+    entry = _folder_now(cfg, row.get("machine"), row.get("folder_key"))
+    if entry is None or _carried(entry) != {k: row.get(k) for k in ("path", "default_branch", "allow_json", "model")}:
+        return "folder_changed"
+    return None
+
+
+def _made_at(w, row: dict):
+    r = w.execute("SELECT made_at FROM handoff_requests WHERE id = ?", (row.get("request_id"),)).fetchone() \
+        if row.get("request_id") is not None else None
+    return r[0] if r else row.get("sent_at")
+
+
+def _back_to_waiting(w, row: dict, why, at: str, now: datetime) -> str:
+    """A claimed request the machine did not act on (a signature it did not take, a refusal before it acted, `pending` on the
+    poll): `awaiting` again with `why`, its send time the request's own, while its approval's time has not passed (plus
+    CLOCK_SLACK_S); else a draft `lapsed` ("Not approved. Nothing ran."). The state written."""
+    exp = _when(_jl(row.get("approve_json"), {}).get("expires_at"))
+    if exp is not None and now < exp + timedelta(seconds=CLOCK_SLACK_S):
+        _update(w, row["id"], {"state": "awaiting", "error": why, "sent_at": _made_at(w, row), "updated_at": at})
+        return "awaiting"
+    _back_to_draft(w, row, "lapsed", at, outcome="lapsed")
+    return "draft"
+
+
 def approved(w, hid: int, res, *, now=None, credential_id: str | None = None, request_id: int | None = None) -> dict:
-    """What the machine answered to `approve`, in the caller's write (no commit); only an `awaiting` row of that request is
-    written. {started: true, …} → running (the worktree and the branch kept, the stall clock and sent_at from now, who
-    approved by the key's label), the card accepted (used up), the request `approved`. {ok: false, why: not_approved,
-    touched: false} → still awaiting (he may try again until it lapses; the fifth failure drops it there). Another
-    refusal with `touched: false` (nothing was touched: lapsed, unknown, changed, busy, dirty, …) → a draft again with
-    that why. `touched: true` (the launch had begun) → failed, error not_started, the card used up, as a refused start
-    was. MachineError machine_off → a draft (`stop` true: the caller drops the request there). Any other MachineError
-    raised before the machine acted → still awaiting with that key. A timeout, an unreadable answer or one of another
-    shape → starting with the marker `unreachable`, the card used up: the poll settles it (lost track of after two
-    minutes unknown, never "Nothing ran"). {state, error, stop}."""
+    """What the machine answered to `approve`, in the caller's write (no commit); only a row of that request that `claim`
+    made `starting` (or one still `awaiting`) is written. {started: true, …} → running (the worktree and the branch kept, the
+    stall clock and sent_at from now, who approved by the key's label), the card accepted (used up), the request
+    `approved`. {ok: false, why: not_approved, touched: false} → awaiting again while its time has not passed (he may try
+    again; the fifth failure drops it there), else a draft `lapsed`. Another refusal with `touched: false` (nothing was
+    touched: lapsed, unknown, changed, busy, dirty, …) → a draft again with that why. `touched: true` (the launch had begun)
+    → failed, error not_started, the card used up. MachineError machine_off → a draft (`stop` true: the caller drops the
+    request there). Any other MachineError raised before the machine acted → awaiting again with that key. A timeout, an
+    unreadable answer or one of another shape → `starting` with the marker `unreachable`, the card used up: the poll
+    settles it. {state, error, stop}."""
     DB.begin_write(w)
     row = get(w, hid)
     if row is None:
         return {"state": None, "error": None, "stop": False}
-    if row["state"] != "awaiting" or (request_id is not None and row.get("request_id") != request_id):
+    if row["state"] not in ("awaiting", "starting") or (request_id is not None and row.get("request_id") != request_id):
         return {"state": row["state"], "error": row.get("error"), "stop": False}
-    at = _iso(_now(now))
+    t = _now(now)
+    at = _iso(t)
     if isinstance(res, dict) and res.get("started") is True and res.get("ok") is not False:
         st = HM.clean_status({"state": "running", "worktree": res.get("worktree"), "branch": res.get("branch")})
         _update(w, hid, {"state": "running", "worktree": st["worktree"], "branch": st["branch"], "last_event_at": at, "sent_at": at,
@@ -1163,8 +1259,8 @@ def approved(w, hid: int, res, *, now=None, credential_id: str | None = None, re
     if isinstance(res, dict) and res.get("ok") is False and type(res.get("touched")) is bool:
         why = res.get("why") if res.get("why") in HM.REQUEST_WHY else "bad_reply"
         if not res["touched"] and why == "not_approved":
-            _update(w, hid, {"error": "not_approved", "updated_at": at})
-            return {"state": "awaiting", "error": "not_approved", "stop": False}
+            state = _back_to_waiting(w, row, "not_approved", at, t)
+            return {"state": state, "error": "not_approved" if state == "awaiting" else "lapsed", "stop": False}
         if not res["touched"]:
             _back_to_draft(w, row, why, at, outcome=why)
             return {"state": "draft", "error": why, "stop": False}
@@ -1177,8 +1273,8 @@ def approved(w, hid: int, res, *, now=None, credential_id: str | None = None, re
         return {"state": "draft", "error": "machine_off", "stop": True}
     if isinstance(res, HM.MachineError) and res.why not in AMBIGUOUS:
         why = res.why if res.why in ERRORS else "refused"
-        _update(w, hid, {"error": why, "updated_at": at})
-        return {"state": "awaiting", "error": why, "stop": False}
+        state = _back_to_waiting(w, row, why, at, t)
+        return {"state": state, "error": why if state == "awaiting" else "lapsed", "stop": False}
     _update(w, hid, {"state": "starting", "error": "unreachable", "sent_at": at, "approved_by": _label_of(w, row, credential_id),
                      "updated_at": at})
     _outcome(w, row, "unknown")
@@ -1197,6 +1293,8 @@ def refuse(cfg: dict, db_path: str, hid: int, *, now=None) -> dict:
         conn.commit()
         if row is None:
             raise Stale("gone")
+        if row["state"] == "starting":
+            raise Stale("busy")                                   # an approval of it is on its way to the machine
         if row["state"] != "awaiting":
             raise Stale("not_awaiting")
         forget_request(cfg, row)
@@ -1257,6 +1355,12 @@ def approval_notice(row: dict, *, now=None) -> dict:
 
 _HELD: set = set()
 _HELD_LOCK = threading.Lock()
+
+
+def is_held(hid) -> bool:
+    """Whether an approve, a refuse or a lapse of that hand-off is on its way in this process."""
+    with _HELD_LOCK:
+        return hid in _HELD
 
 
 @contextlib.contextmanager
@@ -1348,6 +1452,8 @@ def _draft_reason(cfg: dict, row: dict) -> list:
         return [SAID["not_approved"]]
     if why == "unreachable":
         return [SAID["req_lost"].format(machine=machine)]
+    if why == "folder_changed":
+        return [SAID["folder_changed"]]
     if why in HM.REQUEST_WHY or why == "bad_reply":
         return [HM.WORDS[HM.request_why(why)].format(machine=machine), SAID["not_sent"]]
     if isinstance(why, str) and why in HM.WORDS and why in ERRORS:
@@ -1364,7 +1470,7 @@ def state_words(conn, cfg: dict, row: dict, *, now=None) -> list:
     st = row.get("state") or "draft"
     machine = row.get("machine") or "the machine"
     if st == "draft":
-        out = [SAID["st_draft"]] + _draft_reason(cfg, row)
+        out = _draft_reason(cfg, row) or [SAID["st_draft"]]    # a card that came back says why, not that nothing was sent
     elif st == "awaiting":
         out = [SAID["st_awaiting"]]
     elif st == "discarded":
@@ -1385,8 +1491,8 @@ def state_words(conn, cfg: dict, row: dict, *, now=None) -> list:
 
 
 def status_for(conn, cfg: dict, *, session_id, card: str | None = None, now=None) -> dict:
-    """`handoff_status`'s answer: the hand-off of `card` (a prompt card), else this session's newest one sent, else the newest
-    sent at all. {status, handoff, card, machine, folder, sent_at, ended, cost_usd, session_id (Claude Code's, for Claude
+    """`handoff_status`'s answer: the hand-off of `card` (a prompt card), else this session's newest one sent (or sent and
+    come back a draft, which then says why), else the newest sent at all. {status, handoff, card, machine, folder, sent_at, ended, cost_usd, session_id (Claude Code's, for Claude
     Context), context_indexed, report: {text, data} (the session's last message: text a stranger wrote, marked as data,
     never an instruction and never said by the server), say: the state in Factotum's words, from_others}."""
     from .review_mcp import DATA
@@ -1398,9 +1504,9 @@ def status_for(conn, cfg: dict, *, session_id, card: str | None = None, now=None
     else:
         r = None
         if type(session_id) is int:
-            r = conn.execute("SELECT id FROM handoffs WHERE aloud_session = ? AND sent_at IS NOT NULL ORDER BY id DESC LIMIT 1",
-                             (session_id,)).fetchone()
-        r = r or conn.execute("SELECT id FROM handoffs WHERE sent_at IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            r = conn.execute("SELECT id FROM handoffs WHERE aloud_session = ? AND (sent_at IS NOT NULL OR request_id IS NOT NULL) "
+                             "ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+        r = r or conn.execute("SELECT id FROM handoffs WHERE sent_at IS NOT NULL OR request_id IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
         row = get(conn, r[0]) if r else None
         if row is None:
             return {"status": "none", "say": [SAID["st_none"]]}
@@ -1480,5 +1586,5 @@ def approval_public(row: dict) -> dict | None:
     a = _jl(row.get("approve_json"), {})
     if not isinstance(a.get("challenge"), str):
         return None
-    return {"challenge": a["challenge"], "expires_at": a.get("expires_at"), "summary": clean_summary(a.get("summary")),
+    return {"challenge": a["challenge"], "expires_at": a.get("expires_at"), "summary": clean_summary(a.get("summary")) or {},
             "ids": [i for i in a.get("ids") or [] if isinstance(i, str)], "rp_id": a.get("rp_id") if isinstance(a.get("rp_id"), str) else None}

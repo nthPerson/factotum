@@ -11,6 +11,7 @@ imported, never edited), the hand-off's functions beside it, and the hand-off ro
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -28,7 +29,7 @@ HO = ("handoffOf", "handoffGet", "handoffTake", "handoffKeepCard", "handoffRedra
       "handoffRefuse", "handoffApproveDown", "passkeysOf", "passkeysGet", "passkeyAdd", "passkeyPost", "passkeyFailed", "passkeyRemove",
       "passkeyBlockText", "passkeyCopy", "passkeysSettingsHtml", "machinesSettingsHtml", "folderFormHtml", "handoffMachinesTake",
       "handoffMachineOn", "handoffFolderOpen", "handoffFolderCheck", "handoffFolderSave", "handoffFolderRemove", "handoffSettingsClick",
-      "handoffApprovalOf", "handoffMachinesGet")
+      "handoffApprovalOf", "handoffMachinesGet", "handoffWatchMs", "handoffSummaryWhole")
 REVIEW = ("evidenceLinesHtml", "reasonText", "recHtml")
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
 
@@ -586,7 +587,8 @@ out.order = ops.slice(o0); out.post = hoCalls(/\/approve$/); out.after = promptC
     assert r["sync"] == ["credentials.get"] and r["fetchedBefore"] == 0
     assert r["get"] == {"challenge": [0, 1, 2, 3, 4], "rpId": "factotum.invalid", "ids": [["public-key", [1, 2, 3]]], "uv": "required"}
     assert r["order"][:2] == ["credentials.get", "/api/handoffs/3/approve"]
-    assert r["post"] == [["/api/handoffs/3/approve", {"id": "AQID", "authenticator_data": "BAU", "client_data_json": "e30", "signature": "BgcI"}]]
+    assert r["post"] == [["/api/handoffs/3/approve", {"request_id": 7, "id": "AQID", "authenticator_data": "BAU", "client_data_json": "e30",
+                                                       "signature": "BgcI"}]]
     assert 'data-ho-act="stop"' in r["after"] and 'data-ho-act="approve"' not in r["after"] and "running" in r["toast"]
 
 
@@ -650,7 +652,8 @@ handoffTake(HA({ approval: AP({ summary: Object.assign({}, AP().summary, { may: 
     assert "claude --resume" not in h      # the request's uuid is no session to continue while it waits
     # every interpolation of the approval's markup is escaped, or a condition, or markup built of escaped pieces
     safe = {"id", "open", "list || `<li>${esc(w.allowNone)}</li>`", "cls", "act", "extra", "a ? `<div class=\"hohead\">${esc(w.approveHead)}</div>` : ''", "rows",
-            "line ? `<div class=\"acfacts hoapline${why ? ' warn' : ''}\" role=\"status\">${esc(line)}</div>` : ''", "why ? ' warn' : ''", "btns"}
+            "line ? `<div class=\"acfacts hoapline${why ? ' warn' : ''}\" role=\"status\">${esc(line)}</div>` : ''", "why ? ' warn' : ''", "btns",
+            "exact.has(f[0]) ? ' hoexact' : ''"}
     loose = [x for x in _interpolations(_fn("handoffApprovalHtml")) if not x.startswith("esc(") and x not in safe]
     assert loose == []
 
@@ -842,6 +845,9 @@ out.html = shown();
     assert "<img" not in h and "&lt;img src=x onerror=alert(1)&gt;" in h and '" $&amp;' not in h
     assert not re.search(r'href="', h)
     # every interpolation of Settings' new markup is escaped, or a condition, a fixed piece or markup built of escaped pieces
+    # the fix pass: the orphans' list (a folder of a machine the file no longer names) is markup whose every value is esc()'d
+    orphan_list = {x for x in _interpolations(_fn("machinesSettingsHtml")) if x.startswith("os.map(f =>")}
+    assert len(orphan_list) == 1 and all(y.startswith("esc(") for y in re.findall(r"\$\{([^}]*)\}", next(iter(orphan_list))))
     safe = {"keys.map(k => `<li><b>${esc(k.label)}</b> <span class=\"hint\">${esc(String(k.added_at || '').slice(0, 10))}</span> <button class=\"btn small\" data-ho-pkdel=\"${esc(k.id)}\">${esc(w.remove)}</button></li>`).join('')",
             "off ? ' disabled' : ''", "list", "add", "line ? `<p class=\"hint hopkline\" role=\"status\">${esc(line)}</p>` : ''", "block",
             "good ? '' : ' warn'", "r && r.warn ? ' · ' + esc(r.warn) : ''", "ck.ok ? '' : ' warn'", "ready", "m.off ? '' : 'checked'", "lines.join('')", "fl",
@@ -854,9 +860,77 @@ out.html = shown();
             "box('budget', 'hof-budget', w.capBox, ' inputmode=\"decimal\"')", "box('hours', 'hof-hours', w.hoursBox, ' inputmode=\"decimal\"')",
             "box('projects', 'hof-projects', w.projects, '')", "f.only_here ? 'checked' : ''", "f.more ? 'true' : 'false'", "more",
             "f.line ? `<div class=\"hint warn\" role=\"status\">${esc(f.line)}</div>` : ''", "save",
-            "e['handoff.enabled'] === true ? 'checked' : ''", "ho.enabled_problem ? `<div class=\"hint warn\">${esc(ho.enabled_problem)}</div>` : ''"}
+            "e['handoff.enabled'] === true ? 'checked' : ''", "ho.enabled_problem ? `<div class=\"hint warn\">${esc(ho.enabled_problem)}</div>` : ''",
+            "orphans"} | orphan_list
     loose = [x for n in ("passkeysSettingsHtml", "machinesSettingsHtml", "folderFormHtml", "handoffSettingsHtml") for x in _interpolations(_fn(n))
              if not x.startswith("esc(") and x not in safe]
     assert loose == []
     # a field key interpolated in the form is one of the fixed names the form passes, never a value
     assert set(re.findall(r"(?:sel|box)\('(\w+)'", _fn("folderFormHtml"))) == {"path", "where", "may", "budget", "hours", "projects", "model", "default_branch"}
+
+
+# --- the fix pass of the whole-stage review ---------------------------------------------------------------------------------
+
+def test_an_incomplete_summary_offers_refuse_only():
+    """FIX 4: Approve is offered only when the machine's summary holds the path, the remote, the default branch, where, may,
+    the hours and the prompt's hash, each of its type, and the hash is the card's; else "The machine's answer is incomplete."
+    with Refuse only."""
+    r = _run(r"""
+const draw = sm => { handoffTake(HA({ approval: AP({ summary: sm }) }), 1); return promptCardFor(PCARD(), true); };
+const base = AP().summary;
+out.whole = draw(base);
+out.missing = {};
+for (const k of ['path', 'remote_url', 'default_branch', 'where', 'may', 'hours', 'prompt_sha256']) {
+  const sm = Object.assign({}, base); delete sm[k]; out.missing[k] = draw(sm);
+}
+out.typed = { hours: draw(Object.assign({}, base, { hours: '4' })), where: draw(Object.assign({}, base, { where: 'anywhere' })),
+  path: draw(Object.assign({}, base, { path: 7 })), empty: draw({}) };
+""")
+    assert 'data-ho-act="approve"' in r["whole"] and "incomplete" not in r["whole"]
+    for k, html in list(r["missing"].items()) + list(r["typed"].items()):
+        assert "The machine&#39;s answer is incomplete." in html or "The machine's answer is incomplete." in html, k
+        assert 'data-ho-act="approve"' not in html and 'data-ho-act="refuse"' in html, k
+
+
+def test_the_path_is_drawn_as_it_is_and_the_read_mark_is_in_the_block():
+    """FIX 4: a path, a remote and an allow entry are drawn in an element that keeps white space (two spaces stay two), and
+    the read mark (Factotum's own words) is in the approval block."""
+    r = _run(r"""
+const sm = Object.assign({}, AP().summary, { path: '/home/u/a  b', remote_url: 'git@example.org:o/two  spaces.git', allow: ['npm  test'] });
+handoffTake(HA({ mark: 'two mails', approval: AP({ summary: sm }) }), 1); out.html = promptCardFor(PCARD(), true);
+""")
+    h = r["html"]
+    block = h[h.index('class="hoapprove"'):]
+    assert '<span class="hoval hoexact">/home/u/a  b</span>' in block and "two  spaces.git</span>" in block
+    assert '<code class="hoexact">npm  test</code>' in block
+    assert "Drafted after reading two mails." in block
+    css = (Path(__file__).resolve().parent.parent / "factotum" / "web" / "app.css").read_text()
+    assert re.search(r"\.hoexact\s*\{\s*white-space:\s*pre-wrap;", css)
+
+
+def test_a_request_past_its_time_is_read_again_every_15_seconds():
+    """7c: between the request's expiry and the server's lapse the block says the time has passed (Refuse only) and the page
+    reads the hand-off again every 15 s until it is a draft; otherwise every 20 s."""
+    r = _run(r"""
+const now = Date.now();
+out.past = handoffWatchMs([HA({ approval: AP({ expires_at: new Date(now - 1000).toISOString() }) })], now);
+out.live = handoffWatchMs([HA()], now);
+out.running = handoffWatchMs([H({ state: 'running' })], now);
+""")
+    assert (r["past"], r["live"], r["running"]) == (15000, 20000, 20000)
+    assert "handoffWatchMs(" in _fn("handoffWatch")
+
+
+def test_orphaned_folders_are_listed_with_remove():
+    """FIX 5: the folders of a machine the file no longer names are listed under their own heading, as text, each with
+    Remove, which sends DELETE with the stored machine text."""
+    r = _run(SETTINGS_PRE + r"""
+settings.handoff.orphans = [{ machine: 'gone<b>box', key: 'old', path: '/home/u/old  one' }];
+out.html = shown();
+confirmAnswer = true; click(at('[data-ho-fdel]', { hoM: 'gone<b>box', hoK: 'old' })); await settle();
+out.dels = calls.filter(c => /\/folders\/old$/.test(c.path)).map(c => c.path);
+""")
+    h = r["html"]
+    assert "Folders of a machine the file no longer names" in h and "gone&lt;b&gt;box" in h and "gone<b>box" not in h
+    assert 'data-ho-fdel data-ho-m="gone&lt;b&gt;box" data-ho-k="old"' in h and "/home/u/old  one" in h
+    assert r["dels"] == ["/api/handoff/machines/gone%3Cb%3Ebox/folders/old"]

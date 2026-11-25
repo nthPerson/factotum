@@ -88,7 +88,7 @@ HOURS_DEFAULT = 4
 LOGIN_SOON = timedelta(days=1)
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "USER")
 ENV_LOCAL = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
-STATES = ("running", "ended", "unknown")
+STATES = ("running", "ended", "unknown", "pending")          # pending: the request waits there, not approved
 ENDED_BY = ("done", "time_limit", "stop", "gone", "not_started", "reboot")
 WHYS = ("identity",)                                # a state "unknown" for a run the wrapper knows: identity not established
 SUPERVISOR = ("alive", "ended", "starting", "gone")
@@ -166,6 +166,9 @@ WORDS = {
     "r_changed": "Something in the folder on {machine} changed since the request.",
     "r_worktree": "{machine} could not make the run's worktree.",
     "r_launch": "{machine} began to start the run and stopped.",
+    # the file's place said without its leading dot (speakable joins " ." to the word before): ~/.config/factotum-handoff/config.json
+    "file_refused": "That machine's own file was refused. Open factotum-handoff/config.json in the hidden config folder of your home "
+                    "folder there: a file that still lists folders, or one others can write, is refused.",
 }
 
 # Every `why` the version 2 wrapper answers to check, request or approve (its REQUEST_WHYS, UNTOUCHED and TOUCHED), each to
@@ -189,11 +192,33 @@ RUN = subprocess.run                                # read at call time; the sui
 
 
 class MachineError(RuntimeError):
-    """off | no_route | no_key | timeout | refused | bad_reply | copy_only | machine_off"""
+    """off | no_route | no_key | timeout | refused | bad_reply | copy_only | machine_off. `key`: for a `refused` the wrapper
+    answered with exit 2, the one refusal key it wrote on stderr when that is exactly one of REFUSE_KEYS, else None (its
+    stderr is never repeated)."""
 
-    def __init__(self, why: str):
+    def __init__(self, why: str, key: str | None = None):
         super().__init__(why)
         self.why = why
+        self.key = key
+
+
+# Every key the wrapper writes on stderr as "factotum-handoff: refused: <key>" before exit 2 (its `refuse(...)` calls and the
+# checkout's own refusals; tests/test_handoff_machines.py reads them from the wrapper's source). `config`: its own file.
+REFUSE_KEYS = ("arguments", "busy", "changed", "claimed", "command", "config", "detach", "dirty", "empty", "git_config", "lapsed",
+               "limits", "no_approver", "no_default_branch", "no_job", "not_approved", "not_ignored", "not_text", "path", "seen",
+               "stdin", "too_long", "unknown", "verb", "worktree", "wrong_branch", "missing", "not_yours", "not_a_checkout",
+               "remote")
+STDERR_READ = 64                                    # bytes of a refusal's stderr read, at most
+
+
+def refusal_key(stderr) -> str | None:
+    """The refusal key of a wrapper's exit 2, from at most STDERR_READ bytes of its stderr: only "factotum-handoff: refused:
+    <key>" with a key of REFUSE_KEYS, exactly; anything else is None."""
+    if not isinstance(stderr, (bytes, bytearray)):
+        return None
+    m = re.fullmatch(rb"factotum-handoff: refused: ([a-z_]{1,24})\n?", bytes(stderr[:STDERR_READ]))
+    k = m.group(1).decode("ascii") if m else None
+    return k if k in REFUSE_KEYS else None
 
 
 # --- the config file --------------------------------------------------------------------------------------------------
@@ -281,8 +306,7 @@ def _entry(raw, ms: list):
     """(the cleaned entry, None) or (None, the WORDS key of why not): one handoff.folders entry against the machines `ms`."""
     if not isinstance(raw, dict):
         return None, "folder_bad"
-    name = raw.get("machine")
-    m = next((x for x in ms if isinstance(name, str) and x["name"].lower() == name.strip().lower()), None)
+    m = _find(ms, raw.get("machine"))
     if m is None:
         return None, "folder_machine"
     key = raw.get("key")
@@ -354,6 +378,44 @@ def folders_problem(cfg: dict, value) -> str | None:
             return "folder_twice"
         seen.add(k)
     return None
+
+
+def entry_problem(cfg: dict, value, i: int) -> str | None:
+    """Why the folders value `value` cannot be saved through a folder route that touched its entry `i` (a WORDS key), or None:
+    a list of at most FOLDERS_MAX entries whose entry `i` `folder_entry` keeps and whose key no OTHER entry of that machine
+    holds. The other entries are not checked: an entry of a machine the file no longer names (an orphan) is kept as it is,
+    never offered, and comes back when the machine does; the generic PUT /api/settings still checks the whole value
+    (`folders_problem`)."""
+    if not isinstance(value, list):
+        return "folders_list"
+    if len(value) > FOLDERS_MAX:
+        return "folders_many"
+    ms = _machine_list(cfg)
+    e, why = _entry(value[i], ms)
+    if why:
+        return why
+    for j, raw in enumerate(value):
+        if j != i and isinstance(raw, dict) and raw.get("key") == e["key"]:
+            m = _find(ms, raw.get("machine"))
+            if m is not None and m["name"] == e["machine"]:
+                return "folder_twice"
+    return None
+
+
+def is_orphan(cfg: dict, raw) -> bool:
+    """Whether a stored folders entry names a machine the config file does not have (by name or alias)."""
+    return isinstance(raw, dict) and _find(_machine_list(cfg), raw.get("machine")) is None
+
+
+def orphans(cfg: dict) -> list:
+    """The stored folder entries of machines the file no longer names, as Settings lists them for Remove: [{machine, key,
+    path}], each the stored text when it is plain (else "")."""
+    raw = C.value(cfg, "handoff.folders") if isinstance(cfg, dict) else []
+    out = []
+    for x in (raw if isinstance(raw, list) else [])[:FOLDERS_MAX]:
+        if is_orphan(cfg, x):
+            out.append({k: (x.get(k) if isinstance(x.get(k), str) and _plain(x.get(k), 1024) else "") for k in ("machine", "key", "path")})
+    return out
 
 
 def machines_off_problem(cfg: dict, value) -> str | None:
@@ -459,9 +521,10 @@ def folder_for(cfg: dict, project) -> list:
 
 
 def folder_on(cfg: dict, machine_name: str, repo: str):
+    """The key of that machine's folder holding `repo`, compared as readiness compares (case-blind, a trailing ".git" off)."""
     m = machine(cfg, machine_name)
     for f in (m["folders"] if m else []):
-        if f["repo"] == repo:
+        if _same_repo(f["repo"], repo):
             return f["key"]
     return None
 
@@ -478,7 +541,7 @@ def may_run_on(cfg: dict, machine_name: str, folder_key: str) -> list:
     if entry["only_here"]:
         return [own["name"]]
     return [m["name"] for m in ms
-            if m["name"] == own["name"] or (m["pool"] and any(f["repo"] == entry["repo"] for f in m["folders"]))]
+            if m["name"] == own["name"] or (m["pool"] and any(_same_repo(f["repo"], entry["repo"]) for f in m["folders"]))]
 
 
 def repo_of(url) -> str | None:
@@ -664,7 +727,7 @@ def call(cfg: dict, machine_name: str, verb: str, args=(), *, stdin: bytes | dic
     except OSError:
         raise MachineError("bad_reply") from None
     if r.returncode == 2:
-        raise MachineError("refused")
+        raise MachineError("refused", refusal_key(r.stderr))
     out = r.stdout if isinstance(r.stdout, bytes) else b""
     if r.returncode != 0 or len(out) > OUT_MAX:
         raise MachineError("bad_reply")
@@ -923,7 +986,7 @@ def _ready(cfg, name, folder, t) -> dict:
         try:
             d = call(cfg, shown, "describe")
         except MachineError as e:
-            out["why"] = _said(e.why, shown, cfg)
+            out["why"] = WORDS["file_refused"] if e.key == "config" else _said(e.why, shown, cfg)
             return out
         v = d.get("version")
         out["version"] = v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z.]{1,10}", v) else None

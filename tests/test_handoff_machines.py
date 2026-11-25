@@ -63,6 +63,7 @@ class Recorder:
     def __init__(self, answers=None):
         self.calls = []
         self.answers = answers or {}
+        self.stderr = b""                                   # what a refusal (exit 2) writes there
 
     def __call__(self, argv, **kw):
         self.calls.append((argv, kw))
@@ -76,7 +77,7 @@ class Recorder:
             rc, out = a
         else:
             rc, out = 0, json.dumps(a).encode()
-        return subprocess.CompletedProcess(argv, rc, out, b"")
+        return subprocess.CompletedProcess(argv, rc, out, self.stderr if rc == 2 else b"")
 
 
 @pytest.fixture
@@ -496,3 +497,42 @@ def test_the_patterns_are_the_wrappers():
     assert tuple(found["MAYS"]) == H.MAYS and tuple(found["WHERES"]) == H.WHERES
     assert found["VERSION"] == H.VERSION and found["REQUEST_MAX"] == H.REQUEST_MAX and found["MODEL_RE"] == H.MODEL_RE
     assert found["BRANCH_RE"] == H.BRANCH_RE and found["PATH_MAX"] == H.FOLDER_PATH_MAX
+
+
+# --- the fix pass of the whole-stage review, FIX 3: an old machine file says so -------------------------------------------
+
+def _refusal_literals() -> set:
+    """Every key the wrapper's source refuses with: its `refuse("<key>")` calls and the checkout's own refusals."""
+    tree = ast.parse(WRAPPER_SRC)
+    keys = {n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and n.func.id == "refuse" and n.args and isinstance(n.args[0], ast.Constant)}
+    co = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "checkout_at")
+    keys |= {e.value for r in ast.walk(co) if isinstance(r, ast.Return) and isinstance(r.value, ast.Tuple)
+             for e in r.value.elts[1:2] if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+    return keys
+
+
+def test_the_refusal_keys_are_the_wrappers():
+    assert set(H.REFUSE_KEYS) == _refusal_literals() and "config" in H.REFUSE_KEYS
+    assert "factotum-handoff: refused: %s\\n" in WRAPPER_SRC                             # the one line the key is read from
+
+
+def test_an_old_machine_file_says_so_and_garbage_says_nothing_more(rec):
+    cfg = cfg_of(LOCAL)
+    rec.answers["describe"] = (2, b"")
+    rec.stderr = b"factotum-handoff: refused: config\n"
+    with pytest.raises(H.MachineError) as e:
+        H.call(cfg, "here", "describe")
+    assert (e.value.why, e.value.key) == ("refused", "config")
+    r = H.ready(cfg, "here", fresh=True)
+    assert r["ok"] is False and r["why"] == H.WORDS["file_refused"]
+    assert "factotum-handoff/config.json in the hidden config folder of your home folder" in r["why"] and "folders" in r["why"]
+    for junk in (b"Traceback: secret /home/someone\n", b"factotum-handoff: refused: config and more\n", b"factotum-handoff: refused: nosuch\n",
+                 b"factotum-handoff: refused: " + b"x" * 100, b"\xff\xfe"):
+        rec.stderr = junk
+        with pytest.raises(H.MachineError) as e:
+            H.call(cfg, "here", "describe")
+        assert e.value.key is None, junk
+        r = H.ready(cfg, "here", fresh=True)
+        assert r["why"] == H.WORDS["refused"].format(machine="here") and b"secret" not in r["why"].encode(), junk
+    assert H.refusal_key(b"factotum-handoff: refused: busy") == "busy" and H.refusal_key(None) is None
