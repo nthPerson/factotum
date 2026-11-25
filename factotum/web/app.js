@@ -4197,13 +4197,14 @@
   // block until it is done (its finding then waits there as a card). A finding is said only at a gap of THIS page's session
   // in Assist mode: nothing playing, nothing asked, no turn or reply on its way, the page shown, not paused; heard is reported
   // at its last clip's end ({cut: false}), said when a press or a pause cut it ({cut: true}). `aloud.lookups` is {list, said}.
-  // A gap: the session held here in Assist mode, its owner's turn, nothing playing, asked or on its way, the page shown.
+  // A gap: the session held here in Assist mode, its owner's turn, nothing playing, asked or on its way, he is not speaking
+  // (no utterance under way: `speech` frames counted or its start seen, `uttFront`), the page shown.
   // `mine`: the gap's own finding read is on its way (aloud.findingSaying.asking) and does not count against it.
   function aloudGap(mine) {
     const fs = aloud.findingSaying;
     if (!aloud.session || !aloudElsewhere() || (fs !== null && !(mine && fs && typeof fs === 'object' && fs.asking))) return false;
     if (aloud.state !== 'listening' && aloud.state !== 'waiting') return false;
-    if (aloud.question || aloud.turn || aloud.sayReq || aloud.claude || aloud.queue.length || aloud.hold) return false;
+    if (aloud.question || aloud.turn || aloud.sayReq || aloud.claude || aloud.queue.length || aloud.hold || aloud.speech > 0 || aloud.uttFront !== null) return false;
     return !document.hidden;
   }
   // A finding may wait to be said: a lookup of this session came back with a card not said here yet, at most two a session.

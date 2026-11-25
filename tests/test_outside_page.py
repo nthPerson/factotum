@@ -321,3 +321,34 @@ def test_the_outside_words_pass_the_forbidden_words_check():
         assert f" {k}: '" in say, k
     css = (__import__("pathlib").Path(__file__).resolve().parent.parent / "factotum" / "web" / "app.css").read_text(encoding="utf-8")
     assert ".alookup" in css and ".afind" in css and ".srcrow" in css and ".eleft" in css
+
+
+# --- the fix pass (2026-11-24) ---------------------------------------------------------------------------------------------
+
+def test_no_finding_starts_while_he_is_speaking():
+    """F-PAGE-1 of the whole-stage review: an utterance under way (the detector counted speech, or its start was seen) is no
+    gap, so a finding that came back at once never starts over his sentence; once it is over, the gap is there again."""
+    r = _run(r"""
+await talk(); await sleep(ALOUD_EAR.echoTailMs + 40);
+await lookupBack(3);
+const n0 = nexts();
+aloud.speech = 2; out.speech = aloudGap(); aloudFindingNow(true); await settle(); out.speechNext = nexts() - n0; aloud.speech = 0;
+aloud.uttFront = 't:4'; out.front = aloudGap(); aloudFindingNow(true); await settle(); out.frontNext = nexts() - n0; aloud.uttFront = null;
+out.quiet = aloudGap(); aloudFindingNow(true); await settle(); out.quietNext = nexts() - n0;
+""")
+    assert (r["speech"], r["speechNext"], r["front"], r["frontNext"]) == (False, 0, False, 0)
+    assert r["quiet"] is True and r["quietNext"] == 1
+
+
+def test_a_finding_read_in_a_turn_and_cut_by_a_counted_press_is_said_not_heard():
+    """PM6 of the whole-stage review (Planner's call 12): a finding read as a turn's reply ("what's waiting") and cut by a press
+    the server counts reports `cut: true`, or "add that to the task" would stage at once on a finding he did not hear."""
+    r = _run(r"""
+await talk(); await sleep(ALOUD_EAR.echoTailMs + 40);
+sayAnswer = assistSay({ reply: [{ id: 'w1', part: 'reply', text: 'Your lookup is back.', card: 9 }, { id: 'w2', part: 'reply', text: 'One site says it.', card: 9 }] });
+await utter(); await settle(); await sleep(RV_SETTLE_MS + 30);
+aloud.cards = [FINDING(9)];
+aloudPress({ type: 'pointerdown', target: node(['button', '[data-press]']) }); await settle();
+out.heard = cardHeards();
+""")
+    assert r["heard"] == [["/api/cards/9/heard", {"session_id": 7, "page_token": "pt-1", "cut": True}]]

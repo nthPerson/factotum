@@ -238,7 +238,7 @@ def _capped_assistant(db: str, run_cfg: dict, ceiling: float):
         capped: float | None = None
 
         def _over(self, conn, session_id) -> bool:
-            spent = self._spent(conn, session_id) + _lookups_spent(conn, session_id)
+            spent = self._spent(conn, session_id) + _lookups_spent(conn, session_id, float(C.value(run_cfg, "claude.budgets_usd.lookup")))
             if spent + A.TURN_WORST_USD > ceiling + 1e-9:
                 self.capped = spent
                 return True
@@ -262,16 +262,20 @@ def _capped_assistant(db: str, run_cfg: dict, ceiling: float):
     return Capped(db, lambda: run_cfg, lambda: None, lambda: str(C.value(run_cfg, "speech.voice")), **_ASSISTANT_KW)
 
 
-def _lookups_spent(conn, session_id) -> float:
-    """What the session's web lookups cost (`runs` of kind lookup), beside its model turns, for `--ceiling`."""
-    r = conn.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE kind = 'lookup' AND session = ?", (str(session_id),)).fetchone()
-    return float(r[0] or 0)
+def _lookups_spent(conn, session_id, per: float | None = None) -> float:
+    """What the session's web lookups cost (`runs` of kind lookup), beside its model turns, for `--ceiling`: each as
+    `outside.counted_usd` counts it, so a reader that timed out or was killed with no cost reported counts `per`, the lookup
+    budget (the configured `claude.budgets_usd.lookup`; the code's default when not given)."""
+    from . import outside
+    from .claude import runner
+    return float(outside.counted_runs_usd(conn, runner.BUDGETS_USD["lookup"] if per is None else float(per), "session = ?", (str(session_id),)))
 
 
 def _lookup_cfg(run_cfg: dict, db: str, sid_box: dict, ceiling: float | None):
     """The lookup worker's config for `assistant --lookups`: the run's own, its lookup budget min(the lookup budget, the
     ceiling less what the session spent: model turns as their budget counts them, a turn still running as TURN_WORST_USD, and
-    lookups) when there is a ceiling. Under LOOKUP_MIN_USD left the worker fails the lookup `over_cap`."""
+    lookups, a lookup that reported no cost at the lookup budget) when there is a ceiling. Under LOOKUP_MIN_USD left (0 when
+    the ceiling is reached) the worker fails the lookup `over_cap`."""
     import copy
     from .aloud import assistant as A
 
@@ -285,7 +289,7 @@ def _lookup_cfg(run_cfg: dict, db: str, sid_box: dict, ceiling: float | None):
             cur = k.execute("SELECT cost_usd, claude, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, error, duration_ms "
                             "FROM runs WHERE kind = ? AND session = ?", (A.LOG_KIND, str(sid)))
             cols = [d[0] for d in cur.description]
-            spent = sum(A.counted_usd(dict(zip(cols, r))) for r in cur.fetchall()) + _lookups_spent(k, sid)
+            spent = sum(A.counted_usd(dict(zip(cols, r))) for r in cur.fetchall()) + _lookups_spent(k, sid, float(C.value(c, "claude.budgets_usd.lookup")))
             open_turn = k.execute("SELECT claude_seq FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
             if open_turn is not None and open_turn[0] is not None:
                 spent += A.TURN_WORST_USD                # a model turn still running: its cost is not in `runs` yet
@@ -371,15 +375,18 @@ def _lookup_check(a) -> int:
                 print(f"call: {b.get('name')}" + (f" {sorted(host)[0]}" if host else ""))
     print(f"end: {'ok' if res.ok else res.error}")
     if res.ok:
+        reasons: dict = {}
         try:
-            found, dropped = outside.clean_findings(res.data, events, resolve=_LOOKUP_KW.get("resolve"), fetched_hosts=res.fetched_hosts)
+            found, dropped = outside.clean_findings(res.data, events, resolve=_LOOKUP_KW.get("resolve"), fetched_hosts=res.fetched_hosts,
+                                                    reasons=reasons)
         except ValueError:
             found, dropped = [], None
             print("findings: the answer was not in the expected shape (no_answer)")
         for f in found:
             print(f"finding: {f['host']} ({f['basis']}, {f['confidence']}): {f['claim']}")
         if dropped is not None:
-            print(f"findings kept {len(found)}, dropped {dropped}")
+            why = outside.drop_words(reasons)
+            print(f"findings kept {len(found)}, dropped {dropped}" + (f" ({why})" if why else ""))
     print(f"cost: ${float(res.cost_usd or 0):.4f} at API prices")
     return 0 if res.ok else 1
 
@@ -542,7 +549,8 @@ def _assistant_run(a, box: dict) -> int:
                 if to.turn.get("what") == "lookup":
                     lk.wake()
                 nl = outside.newest(conn, sid)
-                if nl is not None and nl["state"] in ("queued", "running") and nl["id"] not in hinted.setdefault("waited", set()):
+                # a lookup the worker ended before this look (refused over_cap at once, or back already) is said too (Q4)
+                if nl is not None and nl["state"] in ("queued", "running", "done", "failed") and nl["id"] not in hinted.setdefault("waited", set()):
                     hinted["waited"].add(nl["id"])
                     lk.wake()
                     _wait_lookup(conn, run_cfg, sid, nl["id"], said, hinted)

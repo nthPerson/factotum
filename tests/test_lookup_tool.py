@@ -131,3 +131,75 @@ def test_lookup_check_prints_whether_the_hook_ran(monkeypatch, capsys):
     assert MAIN.main(["lookup-check", "--question", "see https://example.org"]) == 2
     assert FR.SEEN is not None
     assert outside.SAID["looking"].format(q="x") == "Looking up “x”."
+
+
+# --- the fix pass (2026-11-24) ---------------------------------------------------------------------------------------------
+
+def test_the_ceiling_counts_a_lookup_that_reported_no_cost_at_its_budget(inproc):
+    """H1 for `assistant --ceiling`: two readers that timed out (no envelope, cost 0) count 0.15 each, so a ceiling of 0.30
+    leaves the worker nothing and the third lookup is refused; a run that reported a cost counts that cost only."""
+    p = inproc
+    c = connect(p)
+    for _ in range(2):
+        c.execute("INSERT INTO runs (kind, started_at, duration_ms, ok, error, cost_usd, claude, session) "
+                  "VALUES ('lookup', '2026-11-19T08:00:00+00:00', 90000, 0, 'timeout after 90s', 0.0, 1, '1')")
+    c.commit()
+    run_cfg = MAIN.C.effective(MAIN.C.load(), {"assistant.web.enabled": True})
+    assert MAIN._lookups_spent(c, 1, 0.15) == pytest.approx(0.30)
+    cfg = MAIN._lookup_cfg(run_cfg, str(p), {"sid": 1}, 0.30)()
+    assert MAIN.C.value(cfg, "claude.budgets_usd.lookup") == 0.0
+    assert outside.Lookups(str(p), lambda: cfg).bounds(c, cfg) == (None, "over_cap")
+    c.execute("UPDATE runs SET cost_usd = 0.02, input_tokens = 10 WHERE kind = 'lookup'")       # each reported its cost
+    c.commit()
+    assert MAIN._lookups_spent(c, 1, 0.15) == pytest.approx(0.04)
+    cfg = MAIN._lookup_cfg(run_cfg, str(p), {"sid": 1}, 0.30)()
+    assert MAIN.C.value(cfg, "claude.budgets_usd.lookup") == 0.15
+    c.close()
+
+
+def test_the_cli_says_a_lookup_refused_over_the_ceiling(inproc, monkeypatch, capsys, tmp_path):
+    """Q4: a lookup the worker refuses at once (the ceiling leaves less than a lookup) failed before the command looked, so
+    nothing was printed; it is said now, in the failed lookup's own sentence, and no reader started."""
+    p = inproc
+    c = connect(p)
+    c.execute("INSERT INTO settings (key, value_json) VALUES ('assistant.web.fetch', 'true')")
+    c.execute("INSERT INTO runs (kind, started_at, duration_ms, ok, cost_usd, claude, session) VALUES ('aloud-turn', '2026-11-19T08:00:00+00:00', 900, 1, 0.22, 1, '1')")
+    c.commit()
+    c.close()
+
+    def tool():
+        k = connect(p)
+        nonce = k.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = 1").fetchone()[0]
+        k.close()
+        ctx = M.aloud_context(connect(p), MAIN.C.effective(MAIN.C.load(), {"assistant.web.enabled": True, "assistant.web.fetch": True}), 1, db=str(p),
+                              run_dir=tmp_path / "mcp", nonce=nonce)
+        try:
+            r = M.dispatch(ctx, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "lookup_request", "arguments": {"question": Q, "about": "none"}}})["result"]
+            return r["content"][0]["text"], r["isError"]
+        finally:
+            ctx.conn.close()
+    fake = FakeClaude([[{"tool": "lookup_request", "input": {}, "run": tool}, {"result": {"total": 0.05}}]])
+    reader = Reader({"events": good_events()})
+    monkeypatch.setattr(MAIN, "_ASSISTANT_KW", {"popen_": fake, "killpg_": fake.killpg})
+    monkeypatch.setattr(MAIN, "_LOOKUP_KW", {"popen_": reader, "resolve": pub})
+    rc = MAIN.main(["assistant", "--db", str(p), "--sentences", "--lookups", "--ceiling", "0.30", "please look up " + Q])
+    out = capsys.readouterr()
+    lines = out.out.splitlines()
+    assert rc == 0, out.err
+    assert f"Looking up “{Q}”." in lines and outside.SAID["over_cap"] in lines, lines
+    assert reader.starts == []
+    k = connect(p)
+    assert tuple(k.execute("SELECT state, error FROM lookups").fetchone()) == ("failed", "over_cap")
+    k.close()
+
+
+def test_lookup_check_says_why_findings_were_dropped(monkeypatch, capsys):
+    long46 = "The " + " ".join(["deadline"] * 44) + " closes."
+    answer = {"findings": [{"claim": long46, "url": "https://example.org/register", "date": None, "confidence": "high",
+                            "others_disagree": False}], "answered": True}
+    monkeypatch.setattr(MAIN, "_LOOKUP_KW", {"popen_": _hooked({"events": good_events(answer)}, "allow example.org"), "resolve": pub})
+    rc = MAIN.main(["lookup-check", "--budget", "0.05"])
+    out = capsys.readouterr().out.splitlines()
+    assert rc == 0 and "findings kept 0, dropped 1 (long)" in out, out
+    assert not any("deadline deadline" in x for x in out)

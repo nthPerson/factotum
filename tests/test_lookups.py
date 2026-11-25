@@ -690,3 +690,58 @@ def test_a_new_asking_lookup_lapses_the_older_one(s, tmp_path):
         outside.edit_token(c, lookup_id=first)
     c.rollback()
     c.close()
+
+
+# --- the fix pass (2026-11-24) ---------------------------------------------------------------------------------------------
+# H1 (the whole-stage review's hold): a reader that times out or is killed reports no cost, and it counted nothing against the
+# day's bound. It now counts at the lookup's budget; a run that reported a cost counts that cost only.
+
+def test_a_timed_out_reader_counts_its_budget_against_the_daily_bound(s, tmp_path):
+    C.set_(s.cfg, "assistant.lookups.daily_usd", 0.30)
+    C.set_(s.cfg, "claude.timeouts_s.lookup", 1)
+    lk, reader = worker(s, {"mode": "hang"}, tmp_path)
+    for _ in range(2):
+        lid = queue(s.db, session_id=s.sid)
+        lk.wake()
+        assert wait_state(s.db, lid, ("done", "failed")) == "failed" and lookup(s, lid)["error"] == "timeout"
+    run = s.read(lambda x: dict(x.execute("SELECT * FROM runs WHERE kind = 'lookup' ORDER BY id DESC LIMIT 1").fetchone()))
+    assert (run["cost_usd"], run["claude"], run["input_tokens"]) == (0.0, 1, None)         # nothing reported, as the review found
+    c = s.c()
+    assert lk.bounds(c, s.cfg) == (None, "over_cap")                                         # 2 x 0.15 counted against 0.30
+    c.close()
+    lid = queue(s.db, session_id=s.sid)
+    lk.wake()
+    assert wait_state(s.db, lid, ("done", "failed")) == "failed" and lookup(s, lid)["error"] == "over_cap"
+    assert len(reader.starts) == 2
+
+
+def test_a_lookup_that_reported_its_cost_counts_that_cost_only(s, tmp_path):
+    C.set_(s.cfg, "assistant.lookups.daily_usd", 0.10)
+    lk, _ = worker(s, lambda n: {"events": good_events()} if n == 0 else
+                   {"events": [FR.result(json.dumps(ANSWER), subtype="error_max_budget_usd")]}, tmp_path)
+    for want in ("done", "failed"):
+        lid = queue(s.db, session_id=s.sid)
+        lk.wake()
+        assert wait_state(s.db, lid, ("done", "failed")) == want
+    c = s.c()
+    assert lk.bounds(c, s.cfg) == (0.06, None)                       # 0.10 less 0.02 and 0.02: neither counted at 0.15
+    c.close()
+
+
+def test_the_run_says_why_findings_were_dropped(s, tmp_path):
+    """The paid check's lost answer (Q1): a claim of 36 words is kept now; one of 46 is dropped and the Log says why, never
+    the claim's words."""
+    long36 = "The " + " ".join(["deadline"] * 34) + " closes."
+    long46 = "The " + " ".join(["deadline"] * 44) + " closes."
+    lk, _ = worker(s, lambda n: {"events": good_events({"findings": [dict(ANSWER["findings"][0], claim=long46 if n else long36)],
+                                                        "answered": True})}, tmp_path)
+    got = []
+    for _ in range(2):
+        lid = queue(s.db, session_id=s.sid)
+        lk.wake()
+        assert wait_state(s.db, lid, ("done", "failed")) == "done"
+        r = lookup(s, lid)
+        run = s.read(lambda x: dict(x.execute("SELECT summary FROM runs WHERE id = ?", (r["run_id"],)).fetchone()))
+        got.append((run["summary"], s.read(cards.get, r["card_id"])["body"]["findings"]))
+    assert got[0][0].endswith(": 1 kept, 0 dropped") and got[0][1][0]["claim"] == long36
+    assert got[1][0] == f"lookup {lid}: 0 kept, 1 dropped (long)" and got[1][1] == []

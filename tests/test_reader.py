@@ -389,3 +389,45 @@ def test_a_line_over_the_cap_ends_the_run_at_the_cap(tmp_path):
     res, events, _ = go(tmp_path, {"events": [{"big": 50_000_000}] + happy_events()})
     assert res.error == "refused: line" and res.data is None and time.monotonic() - t0 < 15
     assert R.LINE_MAX <= 4_000_000
+
+
+# --- the fix pass (2026-11-24): the reader's final message, found when prose or another object surrounds it ----------------
+# One of seven real reader runs ended "final message has no JSON object" although its text held the findings (the lead's paid
+# check, Q2). In the reader's path only, the final message is scanned (bounded) for the FIRST object that is exactly the reply.
+
+REPLY = json.loads(ANSWER)
+
+
+def test_the_reply_is_found_in_prose_or_beside_another_object(tmp_path):
+    for text in ("Here is what I found:\n" + ANSWER + "\nI hope that helps.",
+                 'First a note {"claim": "x", "url": "https://example.org/hours"} and then the answer ' + ANSWER + " done.",
+                 "Braces {like these} and {\"half\": } in the prose, then " + ANSWER + " and {more}.",
+                 '{"findings": "not a list", "answered": true} then ' + ANSWER):
+        assert R.find_reply(text) == REPLY, text[:40]
+        res, _, _ = go(tmp_path, {"events": [FR.tool_use("WebFetch", {"url": "https://example.org/hours", "prompt": "hours"}, "t1"),
+                                             FR.tool_result("t1", "Open at ten."), FR.result(text)]})
+        assert res.ok and res.data == REPLY and res.error is None and res.cost_usd == 0.02, res.error
+
+
+def test_nothing_is_mended_and_a_bare_finding_is_not_a_reply(tmp_path):
+    bare = json.dumps(REPLY["findings"][0])
+    truncated = "Here it is: " + ANSWER[:-20]
+    for text in (bare, "prose " + bare + " prose", truncated, "no braces at all", "",
+                 '{"findings": [], "answered": "yes"}', '{"findings": [], "answered": true, "extra": 1}'):
+        assert R.find_reply(text) is None, text[:40]
+    res, _, _ = go(tmp_path, {"events": [FR.result(truncated)]})
+    assert not res.ok and res.data is None and res.error.startswith("final message has no JSON object")
+    res, events, _ = go(tmp_path, {"events": [FR.result("prose " + bare + " prose")]})
+    with pytest.raises(ValueError, match="no_answer"):                 # the plain extraction's dict is still not an answer
+        outside.clean_findings(res.data, events)
+    assert R.find_reply(ANSWER) == REPLY and R.find_reply('{"findings": [], "answered": false}') == {"findings": [], "answered": False}
+
+
+def test_a_hostile_final_message_is_scanned_in_bounded_time():
+    for text in ("{" * 200_000, '{"a":' * 50_000, "{ x " * 50_000, "[" * 100_000 + "{", ('{"findings": [' * 3000) + "]",
+                 "{}" * 100_000 + ANSWER):
+        t0 = time.monotonic()
+        got = R.find_reply(text)
+        assert time.monotonic() - t0 < 1.0, text[:12]
+        assert got is None, text[:12]                                   # past the bounds nothing is found, never an error
+    assert len(ANSWER) < R.REPLY_SCAN_CHARS and R.REPLY_SCAN_TRIES >= 10

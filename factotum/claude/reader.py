@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from .. import config as C
@@ -52,6 +52,9 @@ KILL_WAIT_S = 2
 JOIN_S = 1
 _MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}")
 URLCHECK = C.ROOT / "factotum" / "urlcheck.py"
+REPLY_SCAN_CHARS = 20_000            # what `find_reply` reads of a final message
+REPLY_SCAN_TRIES = 50                # the `{` it tries to decode an object from
+_NO_JSON = "final message has no JSON object"
 
 
 @dataclass
@@ -137,6 +140,33 @@ def hook_lines(run_dir) -> list[tuple[str, str]] | None:
     return out
 
 
+def is_reply(v) -> bool:
+    """Exactly the reader's reply shape: {"findings": [...], "answered": true | false}, no other key."""
+    return isinstance(v, dict) and set(v) == {"findings", "answered"} and isinstance(v["findings"], list) and type(v["answered"]) is bool
+
+
+def find_reply(text) -> dict | None:
+    """The FIRST object in a final message that is exactly the reply (`is_reply`), or None (the fix pass, 2026-11-24: one real
+    reader run in seven ended "final message has no JSON object" while its text held the findings, beside prose or another
+    object). `json.JSONDecoder().raw_decode` from each "{" in turn, on at most REPLY_SCAN_CHARS of the text and at most
+    REPLY_SCAN_TRIES starts: nothing is mended (a cut or wrong object is skipped), and a bare finding object is no reply."""
+    if not isinstance(text, str):
+        return None
+    t = text[:REPLY_SCAN_CHARS]
+    dec = json.JSONDecoder()
+    at, tries = t.find("{"), 0
+    while at != -1 and tries < REPLY_SCAN_TRIES:
+        tries += 1
+        try:
+            v, _ = dec.raw_decode(t, at)
+        except (ValueError, RecursionError):
+            v = None
+        if is_reply(v):
+            return v
+        at = t.find("{", at + 1)
+    return None
+
+
 def _refused(reason: str, final: dict | None, ms: int, model: str) -> RunResult:
     return RunResult(False, None, "", _num((final or {}).get("total_cost_usd")), ms, error=f"refused: {reason}",
                      envelope=final, usage=usage_of(final, model))
@@ -156,7 +186,11 @@ def _judge(final: dict, stderr: str, model: str, ms: int) -> RunResult:
             err = ("auth: " if auth else "claude: ") + (text[-300:] or sub or "error")
         return RunResult(False, None, text, _num(final.get("total_cost_usd")), ms, error=err, auth_failed=auth, envelope=final,
                          session_id=final.get("session_id"), usage=usage_of(final, model))
-    return _finish(final, 0, stderr, model)
+    res = _finish(final, 0, stderr, model)
+    if (res.ok and is_reply(res.data)) or not (res.ok or (res.error or "").startswith(_NO_JSON)):
+        return res
+    found = find_reply(res.result_text)       # the reader's path only: runner.extract_json stays as every other run kind has it
+    return replace(res, ok=True, data=found, error=None) if found is not None else res
 
 
 def run(cfg: dict, question_prompt: str, *, run_dir, model, budget_usd, fetch: bool, timeout_s, check, popen_=None,
