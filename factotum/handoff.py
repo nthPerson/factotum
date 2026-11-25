@@ -193,7 +193,13 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
     reached = starting and row.get("error") in ("unreachable", "identity")
     if starting and st is not None and st.get("state") == "pending" and row.get("request_id") is not None:
         # the machine still holds the request: the claimed approval never took effect there. Not lost: awaiting again while
-        # its time has not passed, else a draft "Not approved. Nothing ran." (the poll sends a best-effort stop)
+        # its time has not passed, else a draft "Not approved. Nothing ran." (the poll sends a best-effort stop). Believed only
+        # once the claim is NOT_STARTED_AFTER old: just after it the wrapper may still be inside its lock, about to drop the
+        # pending request and launch; until then the row stays `starting` and nothing is counted.
+        claimed = _when(row.get("sent_at")) or _when(row.get("updated_at")) or now
+        if now - claimed < NOT_STARTED_AFTER:
+            _update(w, hid, {"checked_at": at, "updated_at": at})
+            return state
         return _back_to_waiting(w, row, None, _iso(now), now)
     failed = st is None or (st.get("state") in ("unknown", "pending") and st.get("why") != "identity" and not starting)
     if failed:
@@ -229,8 +235,8 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
     if new != state:
         up["state"] = new
     _update(w, hid, up)
-    if starting and new != "starting" and not failed and st.get("state") in ("running", "ended"):
-        _use_card(w, row)                                         # the run showed up: the card is used up
+    if starting and new != "starting" and (new == "lost" or (not failed and st.get("state") in ("running", "ended"))):
+        _use_card(w, row)                                         # the run showed up, or may have run (lost): the card is used up
     if starting and not failed and st.get("state") in ("running", "ended"):
         e = w.execute("SELECT id FROM egress WHERE kind = 'handoff' AND ref = ? AND ok IS NULL ORDER BY id DESC LIMIT 1",
                       (f"h:{hid}",)).fetchone()
@@ -973,7 +979,7 @@ def _back_to_draft(w, row: dict, why: str, at: str, *, outcome: str) -> None:
     """A request that will never run: the card a draft again with its reason (the next send is a new request with a new
     number and uuid), the request's outcome recorded. The card stays waiting."""
     w.execute("UPDATE handoffs SET state = 'draft', error = ?, sent_at = NULL, sent_from = NULL, claude_session_id = NULL, "
-              "approve_json = NULL, updated_at = ? WHERE id = ?", (why, at, row["id"]))
+              "approve_json = NULL, approved_by = NULL, updated_at = ? WHERE id = ?", (why, at, row["id"]))
     if row.get("request_id") is not None:
         w.execute("UPDATE handoff_requests SET outcome = ? WHERE id = ? AND outcome IS NULL", (outcome, row["request_id"]))
 
@@ -1224,7 +1230,7 @@ def _back_to_waiting(w, row: dict, why, at: str, now: datetime) -> str:
     CLOCK_SLACK_S); else a draft `lapsed` ("Not approved. Nothing ran."). The state written."""
     exp = _when(_jl(row.get("approve_json"), {}).get("expires_at"))
     if exp is not None and now < exp + timedelta(seconds=CLOCK_SLACK_S):
-        _update(w, row["id"], {"state": "awaiting", "error": why, "sent_at": _made_at(w, row), "updated_at": at})
+        _update(w, row["id"], {"state": "awaiting", "error": why, "sent_at": _made_at(w, row), "approved_by": None, "updated_at": at})
         return "awaiting"
     _back_to_draft(w, row, "lapsed", at, outcome="lapsed")
     return "draft"
@@ -1239,8 +1245,9 @@ def approved(w, hid: int, res, *, now=None, credential_id: str | None = None, re
     touched: lapsed, unknown, changed, busy, dirty, …) → a draft again with that why. `touched: true` (the launch had begun)
     → failed, error not_started, the card used up. MachineError machine_off → a draft (`stop` true: the caller drops the
     request there). Any other MachineError raised before the machine acted → awaiting again with that key. A timeout, an
-    unreadable answer or one of another shape → `starting` with the marker `unreachable`, the card used up: the poll
-    settles it. {state, error, stop}."""
+    unreadable answer or one of another shape → `starting` with the marker `unreachable`, the card NOT used up: the poll
+    settles it (the run found running, ended or lost uses it up; the request still pending there puts the row back to
+    awaiting or a draft, the card still waiting). {state, error, stop}."""
     DB.begin_write(w)
     row = get(w, hid)
     if row is None:
@@ -1277,8 +1284,7 @@ def approved(w, hid: int, res, *, now=None, credential_id: str | None = None, re
         return {"state": state, "error": why if state == "awaiting" else "lapsed", "stop": False}
     _update(w, hid, {"state": "starting", "error": "unreachable", "sent_at": at, "approved_by": _label_of(w, row, credential_id),
                      "updated_at": at})
-    _outcome(w, row, "unknown")
-    _use_card(w, row)
+    _outcome(w, row, "unknown")                           # the card is NOT used up yet: only once the run is known (the poll)
     return {"state": "starting", "error": "unreachable", "stop": False}
 
 

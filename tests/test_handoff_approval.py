@@ -184,13 +184,14 @@ def test_a_lost_approve_answer_is_starting_for_the_poll(ho, cfg):
     fm.answer("approve", subprocess.TimeoutExpired("x", 1))
     r = approve(client, hid)
     assert (r.json()["state"], r.json()["error"]) == ("starting", "unreachable")
-    assert s.read(cards.get, cid)["state"] == "accepted" and requests_of(s)[0]["outcome"] == "unknown"
+    assert s.read(cards.get, cid)["state"] == "waiting" and requests_of(s)[0]["outcome"] == "unknown"     # not used up until known
     at = datetime.fromisoformat(row(s, hid)["sent_at"])
     fm.answer("status", {"state": "unknown"})                                          # the wrapper knows nothing of it
     H.poll(s.db, hcfg(cfg), now=at + timedelta(minutes=1))
     assert row(s, hid)["state"] == "starting"
     H.poll(s.db, hcfg(cfg), now=at + timedelta(minutes=2))
     assert (row(s, hid)["state"], row(s, hid)["error"]) == ("lost", "unreachable")    # lost track of, never "Nothing ran"
+    assert s.read(cards.get, cid)["state"] == "accepted"                                # it may have run: the card is used up now
     assert [x["args"] for x in fm.calls if x["verb"] == "status"][-1] == [str(row(s, hid)["request_id"])]
 
 
@@ -410,9 +411,19 @@ def test_a_starting_row_the_machine_still_holds_pending_waits_again(ho, cfg):
     exp = datetime.fromisoformat(json.loads(row(s, hid)["approve_json"])["expires_at"])
     fm.answer("approve", subprocess.TimeoutExpired("x", 1))
     assert approve(client, hid).json()["state"] == "starting"
+    claimed = datetime.fromisoformat(row(s, hid)["sent_at"])
+
+    def back():                                           # the card waits again, as a draft or an awaiting card does
+        rw = row(s, hid)
+        assert rw["approved_by"] is None and s.read(cards.get, cid)["state"] == "waiting"
+        assert cid in [c["id"] for c in s.read(lambda c: cards.waiting(c, kinds=("prompt",)))]
+        return rw
+    assert row(s, hid)["approved_by"] == "Test phone" and s.read(cards.get, cid)["state"] == "waiting"
     fm.answer("status", {"state": "pending", "expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ")})
-    assert H.poll(s.db, hcfg(cfg), now=exp - timedelta(minutes=5)) == 1
-    rw = row(s, hid)
+    # the follow-up of the re-review: `pending` just after the claim is not believed (the wrapper may still be launching)
+    assert H.poll(s.db, hcfg(cfg), now=claimed + H.NOT_STARTED_AFTER - timedelta(seconds=1)) == 0 and row(s, hid)["state"] == "starting"
+    assert H.poll(s.db, hcfg(cfg), now=claimed + H.NOT_STARTED_AFTER) == 1
+    rw = back()
     assert (rw["state"], rw["error"], rw["sent_at"]) == ("awaiting", None, made)
     assert client.get(f"/api/handoffs/{hid}").json()["approval"] is not None
     fm.answer("approve", subprocess.TimeoutExpired("x", 1))
@@ -420,7 +431,7 @@ def test_a_starting_row_the_machine_still_holds_pending_waits_again(ho, cfg):
     fm.answer("stop", {"stopped": True})
     n = len([x for x in fm.calls if x["verb"] == "stop"])
     assert H.poll(s.db, hcfg(cfg), now=exp + timedelta(seconds=H.CLOCK_SLACK_S + 1)) == 1
-    rw = row(s, hid)
+    rw = back()
     assert (rw["state"], rw["error"]) == ("draft", "lapsed") and H.state_words(None, hcfg(cfg), rw) == ["Not approved. Nothing ran."]
     assert len([x for x in fm.calls if x["verb"] == "stop"]) == n + 1
 
@@ -460,6 +471,87 @@ def test_an_orphaned_folder_entry_never_jams_settings(ho, cfg):
     m = next(x for x in client.get("/api/handoff/machines").json()["machines"] if x["name"] == name)
     assert [f["key"] for f in m["folders"]] == [key] and client.get("/api/handoff/machines").json()["orphans"] == []
     assert client.put(f"/api/handoff/machines/{name}/folders/{key}", json={"hours": 3}).status_code == 200
+
+
+def test_the_folder_routes(ho, cfg):
+    s, client, fm = ho
+    name, key = local(cfg)
+    fm.answer("check", conftest.v2_check("example-org/another-repo", path="/home/you/work/another-repo", default_branch="trunk"))
+    r = client.post(f"/api/handoff/machines/{name}/folders/check", json={"path": "/home/you/work/another-repo/"})
+    assert r.status_code == 200 and (r.json()["repo"], r.json()["default_branch"], r.json()["key"]) == ("example-org/another-repo", "trunk", "another-repo")
+    assert fm.calls[-1]["json"] == {"path": "/home/you/work/another-repo/"}
+    before = list(C.get(cfg, "handoff.folders"))
+    r = client.post(f"/api/handoff/machines/{name}/folders", json={"path": "/home/you/work/another-repo/", "may": "plan", "hours": 2})
+    assert r.status_code == 200, r.text
+    f = r.json()["folder"]
+    assert (f["machine"], f["key"], f["path"], f["repo"], f["default_branch"], f["may"], f["hours"]) == \
+        (name, "another-repo", "/home/you/work/another-repo", "example-org/another-repo", "trunk", "plan", 2)
+    saved = s.read(get_settings)["handoff.folders"]
+    assert saved[:len(before)] == before and len(saved) == len(before) + 1
+    m = next(x for x in client.get("/api/handoff/machines").json()["machines"] if x["name"] == name)
+    assert set(m) >= {"name", "route", "off", "ready", "limits", "approvers", "folders", "file_folders"}
+    assert [x["key"] for x in m["folders"]] == [key, "another-repo"]
+    r = client.post(f"/api/handoff/machines/{name}/folders", json={"path": "/home/you/work/another-repo"})       # the same repo again
+    assert r.status_code == 200 and r.json()["folder"]["key"] == "another-repo-2"
+    for body, why in (({"path": "/x", "repo": "a/b"}, "fields"), ({"path": "/x", "default_branch": "main"}, "fields"),
+                      ({"path": "relative"}, "path"), ({"may": "plan"}, "fields")):
+        assert client.post(f"/api/handoff/machines/{name}/folders", json=body).json()["why"] == why, body
+    n = len(s.read(get_settings)["handoff.folders"])
+    fm.answer("check", conftest.v2_check("x", ok=False, why="not_a_checkout"))
+    r = client.post(f"/api/handoff/machines/{name}/folders", json={"path": "/home/you/notes"})
+    assert r.status_code == 400 and r.json()["why"] == "not_a_checkout" and r.json()["detail"] == HM.WORDS["r_not_a_checkout"].format(machine=name)
+    fm.answer("check", dict(conftest.v2_check("example-org/nob"), default_branch=None))
+    r = client.post(f"/api/handoff/machines/{name}/folders", json={"path": "/home/you/nob"})
+    assert r.status_code == 400 and r.json()["why"] == "no_default_branch"
+    assert len(s.read(get_settings)["handoff.folders"]) == n                            # nothing saved
+    assert client.post("/api/handoff/machines/nowhere/folders", json={"path": "/x"}).status_code == 404
+    r = client.put(f"/api/handoff/machines/{name}/folders/another-repo", json={"may": "edits", "default_branch": "release/2", "allow": ["Read"]})
+    assert r.status_code == 200 and (r.json()["folder"]["may"], r.json()["folder"]["default_branch"], r.json()["folder"]["allow"]) == ("edits", "release/2", ["Read"])
+    for body in ({"path": "/elsewhere"}, {"repo": "a/b"}, {"key": "x"}, {"machine": name}):
+        assert client.put(f"/api/handoff/machines/{name}/folders/another-repo", json=body).status_code == 400, body
+    for body in ({"default_branch": "-x"}, {"default_branch": "a..b"}, {"hours": 2.001}, {"may": "everything"}, {"allow": ["-rf"]}):
+        r = client.put(f"/api/handoff/machines/{name}/folders/another-repo", json=body)
+        assert r.status_code == 400 and r.json()["detail"] in HM.WORDS.values(), body
+    assert client.put(f"/api/handoff/machines/{name}/folders/nope", json={"may": "plan"}).status_code == 404
+    assert client.request("DELETE", f"/api/handoff/machines/{name}/folders/another-repo-2", json={}).status_code == 200
+    assert client.request("DELETE", f"/api/handoff/machines/{name}/folders/another-repo-2", json={}).status_code == 404
+    assert [x["key"] for x in s.read(get_settings)["handoff.folders"] if x["machine"] == name] == [key, "another-repo"]
+    r = client.put("/api/settings", json={"values": {"handoff.folders": [{"machine": "nowhere"}], "handoff.enabled": False}})
+    assert r.status_code == 400 and r.json()["detail"] == HM.WORDS["folder_machine"]
+    assert s.read(get_settings)["handoff.enabled"] is True                              # nothing written, not even the other key
+    r = client.put("/api/settings", json={"values": {"handoff.machines_off": ["nowhere"]}})
+    assert r.status_code == 400 and r.json()["detail"] == HM.WORDS["off_unknown"]
+    assert client.post(f"/api/handoff/machines/{name}/enabled", json={"on": "no"}).status_code == 400
+    assert client.post("/api/handoff/machines/nowhere/enabled", json={"on": False}).status_code == 404
+    assert "start" not in [x["verb"] for x in fm.calls]
+
+
+def test_the_passkey_routes(ho, cfg):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    s, client, fm = ho
+    pub = ec.generate_private_key(ec.SECP256R1()).public_key()
+    spki = base64.urlsafe_b64encode(pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode().rstrip("=")
+    assert client.get("/api/passkeys").json() == {"passkeys": [], "rp_id": None}
+    r = client.post("/api/passkeys", json={"credential_id": conftest.TEST_APPROVER["id"], "spki": spki, "label": "  My  phone "})
+    assert r.status_code == 200, r.text
+    pk = r.json()["passkey"]
+    assert pk["label"] == "My phone" and len(base64.urlsafe_b64decode(pk["public"] + "==")) == 65
+    assert [x["id"] for x in client.get("/api/passkeys").json()["passkeys"]] == [pk["id"]]
+    ed = base64.urlsafe_b64encode(b"\x30" * 44).decode().rstrip("=")
+    for body, why in (({"credential_id": conftest.TEST_APPROVER["id"], "spki": spki, "label": "Again"}, "taken"),
+                      ({"credential_id": "short", "spki": spki, "label": "x"}, "credential_id"),
+                      ({"credential_id": "Y3JlZGVudGlhbC1pZC0y", "spki": ed, "label": "x"}, "key"),
+                      ({"credential_id": "Y3JlZGVudGlhbC1pZC0y", "spki": "not base64!", "label": "x"}, "key"),
+                      ({"credential_id": "Y3JlZGVudGlhbC1pZC0y", "spki": spki, "label": ""}, "label"),
+                      ({"credential_id": "Y3JlZGVudGlhbC1pZC0y", "spki": spki, "label": "x", "public": "y"}, "key")):
+        r = client.post("/api/passkeys", json=body)
+        assert r.status_code == 400 and r.json()["why"] == why, (body, r.text)
+    hid, _, _ = sent(client, cfg, s)
+    assert client.get(f"/api/handoffs/{hid}").json()["approval"]["ids"] == [conftest.TEST_APPROVER["id"]]   # both know it
+    assert client.request("DELETE", f"/api/passkeys/{pk['id']}", json={}).status_code == 200
+    assert client.request("DELETE", f"/api/passkeys/{pk['id']}", json={}).status_code == 404
+    assert client.get("/api/passkeys").json()["passkeys"] == []
 
 
 def test_a_drafts_repository_is_compared_case_blind_at_confirm(ho, cfg):
