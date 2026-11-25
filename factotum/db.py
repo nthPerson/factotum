@@ -292,6 +292,21 @@ CREATE TABLE IF NOT EXISTS handoff_tokens (        -- the confirmation a send ta
   token_hash TEXT PRIMARY KEY, handoff_id INTEGER NOT NULL, binding TEXT NOT NULL, by TEXT NOT NULL,
   made_at TEXT NOT NULL, used_at TEXT
 );
+CREATE TABLE IF NOT EXISTS passkeys (              -- the owner's passkeys, for the page to ask for and to show (hand-off approval; passkeys.py).
+  id INTEGER PRIMARY KEY,                          -- NOT what a machine trusts: a machine checks the keys in its own file
+  credential_id TEXT UNIQUE NOT NULL,              -- base64url, as the browser gives it
+  public TEXT NOT NULL,                            -- the 65-byte P-256 point, base64url (the form a machine's file takes)
+  label TEXT NOT NULL,
+  added_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handoff_requests (      -- one request to a machine (hand-off approval): its id is the <hid> the machine is given,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,            -- never reused (AUTOINCREMENT), so a card sent again is a new number
+  handoff_id INTEGER NOT NULL,
+  uuid TEXT NOT NULL,                              -- the session uuid drawn for this request
+  made_at TEXT NOT NULL,
+  outcome TEXT                                     -- how it ended, a fixed key; NULL while it waits
+);
+CREATE INDEX IF NOT EXISTS idx_handoff_requests_handoff ON handoff_requests(handoff_id);
 """
 
 TASK_FIELDS = [
@@ -362,6 +377,10 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                     "claude_viewed": "INTEGER"},  # the Claude turn seq that called assistant_view
               "walks": {"own_json": "TEXT"},      # the assistant, stage 2: a session walk's record of its own doing (nullable)
               "assistant_read": {"runs_json": "TEXT"},   # stage 5: the hashed 8-word runs of what a tool returned (the copied-line flag)
+              # hand-off approval (additive, nullable): what a request carries and what came back; request_id the newest request
+              "handoffs": {"path": "TEXT", "default_branch": "TEXT", "allow_json": "TEXT", "model": "TEXT", "request_id": "INTEGER",
+                           "approve_json": "TEXT",      # the machine's answer to `request`: {challenge, expires_at, summary}
+                           "approved_by": "TEXT"},      # the label of the key that approved
               "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
                               "said_others": "INTEGER",
                               "presses": "INTEGER"}}     # presses: the session's presses when a Claude turn opened

@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import conftest
 from test_assist_step import app_client  # noqa: F401 — the fixture by name
 from test_assist_turn import D, NOW, Sess, _days, db, world  # noqa: F401 — fixtures by name
 
@@ -35,17 +36,15 @@ def local(cfg):
 
 
 def describe(cfg, *, most="act", max_budget=5.0, uncapped=False, max_hours=4, logged_in=True, where=("worktree",)):
-    _, key = local(cfg)
-    repo = next(x for x in HM.machines(hcfg(cfg)) if x["route"] == "local")["folders"][0]["repo"]      # the fix pass's W2: the same repository
-    return {"version": "1", "warnings": [], "max_running": 2, "detach": "setsid",
-            "folders": {key: {"where": list(where), "most": most, "max_budget_usd": max_budget, "uncapped": uncapped,
-                              "max_hours": max_hours, "remote": repo}},
-            "claude": {"version": "2.1.0", "auth_method": "claude.ai", "login_expires_at": "2099-01-01T00:00:00Z", "logged_in": logged_in}}
+    """A version 2 wrapper's describe (hand-off approval): the machine's own limits and one passkey it trusts."""
+    return conftest.v2_describe(most=most, max_budget=max_budget, uncapped=uncapped, max_hours=max_hours, logged_in=logged_in,
+                                where=where)
 
 
 def machine_ok(fm, cfg, start=None, **kw):
+    repo = next(x for x in HM.machines(hcfg(cfg)) if x["route"] == "local")["folders"][0]["repo"]      # the fix pass's W2: the same repository
     fm.answer("describe", describe(cfg, **kw))
-    fm.answer("check", {"ok": True, "why": None, "clean": True, "warn": None})
+    fm.answer("check", conftest.v2_check(repo))
     fm.answer("start", start if start is not None else {"started": True, "worktree": "/w/.claude/worktrees/factotum-h1",
                                                         "branch": "worktree-factotum-h1"})
 
@@ -385,8 +384,12 @@ def test_get_review_and_a_task_show_their_handoffs(ho, cfg):
 
 
 def test_handoff_check_prints_one_line_each(cfg, fake_machine, monkeypatch, capsys, tmp_path):
+    """Hand-off approval: each machine's wrapper version, the passkeys it trusts by label and its limits, then each folder of
+    handoff.folders, read from the database opened read only (never migrated); with no database the machines only."""
+    import sqlite3
     import yaml
     from factotum import __main__ as MAIN
+    from factotum.db import init_db, set_setting
     p = tmp_path / "h.yaml"
     p.write_text(yaml.safe_dump({k: v for k, v in cfg.items() if not k.startswith("_")}))
     monkeypatch.setenv("FACTOTUM_CONFIG", str(p))
@@ -395,11 +398,38 @@ def test_handoff_check_prints_one_line_each(cfg, fake_machine, monkeypatch, caps
     name, key = local(cfg)
     assert MAIN.main(["handoff-check", name]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith(f"{name} (local): ready, Claude Code 2.1.0") and out[1].startswith(f"  {key}: ready (where worktree; at most act")
+    assert out[0].startswith("handoff-check: no database at ") and "only the machines are checked" in out[0]
+    assert out[1] == f"{name} (local): ready, wrapper version 2, Claude Code 2.1.0" and out[2] == "  approved by: Test phone"
+    assert out[3] == "  limits: where worktree; at most act; budget up to $5.00, a cap required; up to 4 hours" and len(out) == 4
+    assert not (tmp_path / "never.db").exists() and [x["verb"] for x in fake_machine.calls] == ["describe"]
+    assert MAIN.main(["handoff-check", name, "--folder", key]) == 2                  # no database: no folder to check
+    capsys.readouterr()
+    db = tmp_path / "f.db"                                                             # a database: the folders are Settings'
+    c = connect(db)
+    init_db(c)
+    set_setting(c, "handoff.folders", C.get(cfg, "handoff.folders"))
+    c.commit()
+    c.execute("DROP TABLE passkeys")                                                  # an older file: never migrated by the check
+    c.commit()
+    c.close()
+    monkeypatch.setenv("FACTOTUM_DB", str(db))
+    fake_machine.calls.clear()
+    assert MAIN.main(["handoff-check", name]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == f"{name} (local): ready, wrapper version 2, Claude Code 2.1.0" and out[3] == f"  {key}: ready"
+    assert [x["verb"] for x in fake_machine.calls] == ["describe", "check"]
+    path = next(f["path"] for f in C.get(cfg, "handoff.folders") if f["machine"] == name)
+    assert fake_machine.calls[-1]["json"] == {"path": path}
     assert MAIN.main(["handoff-check"]) == 1                                         # the ssh machine has no key: not ready
     assert "No key is set for hand-offs." in capsys.readouterr().out
     assert MAIN.main(["handoff-check", "nowhere"]) == 2 and MAIN.main(["handoff-check", name, "--folder", "nope"]) == 2
-    assert not (tmp_path / "never.db").exists() and [x["verb"] for x in fake_machine.calls] == ["describe", "check", "describe", "check"]
+    c = sqlite3.connect(db)
+    assert "passkeys" not in {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    c.close()
+    fake_machine.answer("describe", dict(describe(cfg), version="1"))
+    HM.forget()
+    assert MAIN.main(["handoff-check", name]) == 1
+    assert "This machine's wrapper is older. Install the new one." in capsys.readouterr().out
 
 
 # --- the fix round of Tasks 3-4: the send gate's checks (HOLD 3) and confirm before the machine ------------------------------
@@ -427,11 +457,9 @@ def test_a_folder_moved_in_the_config_after_confirm_is_refused_at_the_send(ho, c
     hid, _ = drafted(s, cfg)
     tok = sheet(client, cfg, hid).json()["token"]
     name, key = local(cfg)
-    for m in cfg["handoff"]["machines"]:                                                 # the app's own config: the repo's folder renamed
-        if m["name"] == name:
-            for f in m["folders"]:
-                if f["key"] == key:
-                    f["key"] = "movedfold"
+    for f in cfg["handoff"]["folders"]:                                                  # the app's own config: the repo's folder renamed
+        if f["machine"] == name and f["key"] == key:                                    # (hand-off approval: folders are the Settings key's)
+            f["key"] = "movedfold"
     r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})
     assert r.status_code == 400 and r.json()["why"] == "machine"
     assert starts(fm) == [] and row(s, hid)["state"] == "draft" and egress_rows(s) == []

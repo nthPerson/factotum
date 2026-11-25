@@ -300,30 +300,16 @@ handoff:                        # stage 5. A prompt for Claude Code, drafted in 
       wrapper: ~/.local/bin/factotum-handoff   # local only
       pool: true                # "anywhere" may pick it
       context_indexed: true     # its sessions reach your Claude Context
-      folders:
-        - key: app              # the key in that machine's own wrapper file (the path lives there, not here)
-          repo: example-org/app
-          projects: []          # projects whose tasks hand off to this folder
-          only_here: false      # true: this folder runs only on this machine
-          where: worktree       # worktree | branch | main (as that machine's file allows)
-          may: act              # act | edits | plan
-          budget_usd: 5.00      # the card's default dollar cap; null = no cap (the time limit stays)
-          hours: 4              # the card's default time limit, up to the machine's longest
-          look_first: []
     - name: laptop
       aliases: []
       route: ssh
       host: laptop              # an ssh-config alias
       pool: true
       context_indexed: false
-      folders:
-        - key: app
-          repo: example-org/app
-          projects: []
-          where: worktree
-          may: plan
-          budget_usd: 5.00
-          hours: 4
+                                # a machine's own `folders` here are no longer read: folders are added in Settings
+  folders: []                   # Settings → Hand-off manages this list (add a folder, change one, remove one); each entry names its machine,
+                                # the checkout's path there, the repository, its default branch and the card's defaults (where, may, budget_usd, hours)
+  machines_off: []              # Settings → Hand-off: the names of machines switched off (not offered, not checked; a run there is still followed)
 
 speech:                         # Review aloud's speech environment: a separate Python with the speech models, set up by hand (docs/SETUP.md §23)
   voice: af_heart               # Settings → Review and lifecycle. The reading voice (a Kokoro voice name)

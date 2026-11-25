@@ -93,6 +93,8 @@ handoff:                       # a prompt for Claude Code on one of your machine
   poll_seconds: 60
   stall_minutes: 20
   machines: []
+  folders: []                   # Settings → Hand-off manages this list
+  machines_off: []              # Settings → Hand-off: the machines switched off
 
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en, clip_format: wav, keep_warm_s: 900 }   # Review aloud (docs/SETUP.md §23)
 

@@ -183,12 +183,34 @@ def task(**kw):
     return base
 
 
+TEST_APPROVER = {"id": "dGVzdC1wYXNza2V5LWNyZWRlbnRpYWwtaWQ", "label": "Test phone"}    # made up for the suite: no one's key
+
+
+def v2_describe(*, most="act", where=("worktree", "branch", "main"), max_budget=10.0, uncapped=False, max_hours=4,
+                logged_in=True, approvers=(TEST_APPROVER,), version="2", claude_version="2.1.0") -> dict:
+    """A version 2 wrapper's `describe` (tools/factotum-handoff do_describe): this machine's limits and the passkeys it trusts."""
+    return {"version": version, "limits": {"most": most, "where": list(where), "max_budget_usd": max_budget, "uncapped": uncapped,
+                                           "max_hours": max_hours},
+            "max_running": 2, "detach": "setsid", "approvers": [dict(a) for a in approvers], "rp_id": "factotum.invalid",
+            "wait_s": 600, "warnings": [],
+            "claude": {"version": claude_version, "auth_method": "claude.ai", "login_expires_at": "2099-01-01T00:00:00Z",
+                       "logged_in": logged_in}}
+
+
+def v2_check(repo, *, path="/home/you/src/checkout", ok=True, why=None, clean=True, ignored=True, default_branch="main") -> dict:
+    """A version 2 wrapper's `check` of a checkout whose origin holds `repo` (do_check's shape)."""
+    return {"ok": ok, "why": why, "clean": clean if ok else None, "ignored": ignored if ok else None, "path": path,
+            "remote_url": f"https://git.example.invalid/{repo}.git" if ok else None, "default_branch": default_branch if ok else None,
+            "warn": None}
+
+
 class FakeMachine:
     """A scripted machine for the hand-off tests, standing in for `handoff_machines.RUN` (the stage 5 seam). `answer(verb, value)`
     sets what every later call of that verb gets: a dict or a list (sent as its JSON on stdout, exit 0), bytes (sent as they are),
     ("exit", n) (that exit code, nothing on stdout), an exception instance (raised, as subprocess.TimeoutExpired would be), or a
     callable(cmd, kw) returning one of those. `status` with no answer set is {"state": "unknown"}. `calls` records each call:
-    {cmd, verb, args, input, env, timeout}."""
+    {cmd, verb, args, input, env, timeout, json}: `json` is the object a version 2 verb took on stdin (check, request,
+    approve), else None. `v2_describe` and `v2_check` above build the version 2 answers."""
 
     def __init__(self):
         self.calls: list[dict] = []
@@ -203,7 +225,14 @@ class FakeMachine:
         cmd = list(cmd)
         i = cmd.index("--") + 2 if "--" in cmd else 3
         verb, args = cmd[i], cmd[i + 1:]
-        self.calls.append({"cmd": cmd, "verb": verb, "args": args, "input": input, "env": dict(env or {}), "timeout": timeout})
+        obj = None
+        if verb in ("check", "request", "approve") and isinstance(input, bytes) and input:
+            try:
+                obj = json.loads(input.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                obj = None
+        self.calls.append({"cmd": cmd, "verb": verb, "args": args, "input": input, "env": dict(env or {}), "timeout": timeout,
+                           "json": obj})
         v = self._answers.get(verb, {"state": "unknown"} if verb == "status" else {})
         if callable(v):
             v = v(cmd, {"input": input, "env": env, "timeout": timeout})

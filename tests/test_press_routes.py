@@ -209,9 +209,8 @@ def _bodies(client, c, sid):
         key, repo = m["folders"][0]["key"], m["folders"][0]["repo"]
         fm = conftest.FakeMachine()
         HM.RUN = fm                                        # put back by the conftest's own monkeypatch at teardown
-        fm.answer("describe", {"claude": {"logged_in": True, "login_expires_at": "2099-01-01T00:00:00Z"}, "folders": {key: {
-            "where": ["worktree"], "most": "act", "max_budget_usd": 5.0, "uncapped": False, "max_hours": 4}}})
-        fm.answer("check", {"ok": True})
+        fm.answer("describe", conftest.v2_describe(where=("worktree",), max_budget=5.0))    # a version 2 wrapper (hand-off approval)
+        fm.answer("check", conftest.v2_check(repo))
         fm.answer("start", {"started": True, "worktree": None, "branch": "worktree-factotum-h1"})
         begin_write(c)
         hid = c.execute("INSERT INTO handoffs (created_at, updated_at, fields_json, prompt, prompt_sha256, repo, folder_key, may_run_on_json, "

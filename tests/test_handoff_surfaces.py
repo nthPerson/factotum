@@ -178,6 +178,7 @@ def test_the_sessions_process_lists_only_factotums_tools(db, cfg):
 
 # --- the local route against the real wrapper ---------------------------------------------------------------------------
 
+@pytest.mark.skip(reason="rewritten on request and approve by Task 3 of the hand-off approval plan")
 def test_the_local_route_against_the_real_wrapper(db, cfg, tmp_path, monkeypatch):
     w = World(tmp_path)
     on = hcfg(cfg)

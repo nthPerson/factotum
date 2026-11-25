@@ -11,7 +11,7 @@ import pytest
 from test_assist_step import app_client  # noqa: F401 — the fixture by name
 from test_assist_turn import D, NOW, Sess, _days, db, world  # noqa: F401 — fixtures by name
 from test_handoff_draft import FIELDS as DFIELDS, draft_call, rows, s, hc  # noqa: F401 — fixtures by name
-from test_handoff_machines import DESCRIBE, LOCAL, cfg_of, rec  # noqa: F401 — the fixture by name
+from test_handoff_machines import LOCAL, cfg_of, check_of, rec  # noqa: F401 — the fixture by name
 from test_handoff_review import DAY, _finished, _item
 from test_handoff_send import drafted, ho, sheet  # noqa: F401 — the fixture by name
 from stage4_helpers import mk
@@ -100,16 +100,15 @@ def test_a_report_keeps_no_terminal_escape():
 
 
 def test_a_folder_whose_wrapper_names_another_repository_is_not_ready(rec):
+    """Hand-off approval: the version 2 wrapper's `check` names the checkout's origin; a folder whose origin is not the
+    repository saved for it is not ready (W2 kept), the same repository written otherwise is."""
     cfg = cfg_of(LOCAL)
-    other = json.loads(json.dumps(DESCRIBE))
-    other["folders"]["app"]["remote"] = "example-org/elsewhere"
-    rec.answers["describe"] = other
+    rec.answers["check"] = check_of("example-org/elsewhere")
     r = HM.ready(cfg, "here", "app", fresh=True)
     assert r["ok"] is False and r["folders"]["app"]["ok"] is False
     assert r["why"] == HM.WORDS["folder"].format(folder="app", machine="here", why=HM.WORDS["f_other_repo"])
     assert r["folders"]["app"]["limits"] is not None
-    other["folders"]["app"]["remote"] = "Example-Org/App"                        # the same repository, written otherwise
-    rec.answers["describe"] = other
+    rec.answers["check"] = check_of("Example-Org/App")                         # the same repository, written otherwise
     assert HM.ready(cfg, "here", "app", fresh=True)["ok"] is True
     for bad in ("blocked", "dependency"):
         assert bad not in HM.WORDS["f_other_repo"].lower()

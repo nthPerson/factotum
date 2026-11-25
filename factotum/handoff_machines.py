@@ -1,20 +1,29 @@
 """The owner's machines for a hand-off to Claude Code, and the ONE function that reaches one (the assistant, stage 5).
 
 Machines live in the config file only (`handoff.machines`, file-only, person-specific: never in code). A machine has a
-`route` that must be written (`local`, `ssh` or `copy`; there is no default route), and folders that name a key of the
-machine's own wrapper file. On the machine, `tools/factotum-handoff` decides what runs; Factotum's copy of the folder
-defaults is for the picker only.
+`route` that must be written (`local`, `ssh` or `copy`; there is no default route). Since hand-off approval the FOLDERS are
+a Settings value (`handoff.folders`, each entry naming its machine, its absolute path and the card's defaults, cleaned by
+`folder_entry`), and the machines switched off another (`handoff.machines_off`); a machine entry's own `folders` in the
+file is no longer read (`file_folders` says it has some). On the machine, `tools/factotum-handoff` (version 2) decides what
+runs and starts nothing without a passkey's signature over the exact request.
 
-    machines(cfg) -> [machine]                 every configured machine, each with `problem` (a WORDS key) or None
-    folders(cfg) -> [folder]                   every folder of every machine, with its machine's name
+    machines(cfg) -> [machine]                 every configured machine, each with `problem` (a WORDS key) or None, `off`,
+                                               `file_folders` and its `folders` from handoff.folders
+    folder_entry(raw, cfg) -> dict | None      one handoff.folders entry, cleaned to its fields, or None
+    folders_problem(cfg, value) / machines_off_problem(cfg, value) -> WORDS key | None   for the Settings routes
+    new_key(cfg, machine, repo) -> str         a folder key made from the repository's name, unique on that machine
+    folders(cfg) -> [folder]                   every folder of every machine that is not off
     folder_for(cfg, project) -> [key]          the folder keys whose `projects` name this project
     folder_on(cfg, machine, repo) -> key|None  the key that holds `repo` on that machine
     may_run_on(cfg, machine, folder) -> [name] only_here: that machine; else every pool machine holding the repo, and it
     argv(cfg, machine, verb, args) -> [str]    the command line, from validated pieces only (no shell ever reads it)
     env_for(machine) -> dict                   the allowlisted environment, nothing else of the Factotum process
     call(cfg, machine, verb, args, stdin=)     THE one function that reaches a machine, through RUN
+    check_path(cfg, machine, path) -> dict     the wrapper's `check` of any path, cleaned (raises MachineError)
     clean_status(raw) -> dict                  the wrapper's `status`, bounded and in a fixed shape
-    ready(cfg, machine, folder) -> dict        describe, then check; cached READY_CACHE_S; never raises
+    ready(cfg, machine, folder) -> dict        describe (version 2, its limits and approvers), then check of each folder;
+                                               cached READY_CACHE_S; never raises
+    REQUEST_WHY, request_why(why) -> key       a refusal key of the wrapper's to the WORDS key of its sentence
 
 Readiness is network: it never runs under a lock or inside a GET (the caller's rule). The tests replace RUN; Task 3's
 guard in tests/conftest.py makes the real one raise in the suite."""
@@ -34,9 +43,24 @@ from . import config as C
 ROUTES = ("local", "ssh", "copy")
 WHERES = ("worktree", "branch", "main")
 MAYS = ("plan", "edits", "act")                     # in rising order
-VERBS = ("describe", "check", "start", "status", "stop")
-ARGS = {"describe": (), "check": ("folder",), "start": ("hid", "folder", "where", "may", "budget", "hours", "uuid"),
-        "status": ("hid",), "stop": ("hid",)}
+VERSION = "2"                                       # the wrapper's version this code speaks; another is `old_wrapper`
+# The wrapper's six verbs, then `start`, which version 2 no longer has: kept callable here only until the send moves to
+# request and approve (removed by Task 3 of the hand-off approval plan).
+VERBS = ("describe", "check", "request", "approve", "status", "stop", "start")
+ARGS = {"describe": (), "check": (), "request": ("hid",), "approve": ("hid",), "status": ("hid",), "stop": ("hid",),
+        "start": ("hid", "folder", "where", "may", "budget", "hours", "uuid")}     # start: removed by Task 3
+STDIN_VERBS = ("check", "request", "approve")       # one JSON object on stdin, built by `call`
+REACH_WHEN_OFF = ("status", "stop")                 # an off machine's live run is still followed and can be stopped
+REQUEST_MAX = 450_000                               # the wrapper's REQUEST_MAX: the whole stdin object, in bytes
+FOLDER_PATH_MAX = 1024                              # the wrapper's PATH_MAX, in bytes of UTF-8
+ALLOW_MAX = 32                                      # a folder's command allow list: entries, each at most ALLOW_ITEM_MAX
+ALLOW_ITEM_MAX = 200
+FOLDERS_MAX = 64
+PROJECTS_MAX = 32
+APPROVERS_MAX = 8
+BRANCH_RE = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"     # the wrapper's own
+B64U_RE = r"[A-Za-z0-9_-]{1,1400}"
+RP_RE = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
 PATTERNS = {                                        # the wrapper's own (tools/factotum-handoff PATTERNS)
     "hid": r"[1-9][0-9]{0,8}",
     "folder": r"[a-z0-9][a-z0-9_-]{0,31}",
@@ -88,19 +112,86 @@ WORDS = {
     # why a folder is not ready, after "The {folder} folder on {machine} is not ready."
     "f_missing": "It is not there.",
     "f_not_a_checkout": "It is not a git checkout.",
-    "f_remote": "Its origin is another repository.",
+    "f_remote": "It has no origin the machine can use.",
     "f_not_ignored": "Git does not ignore its worktrees folder.",
     "f_dirty": "It has changes that are not committed.",
-    "f_unlisted": "The machine's own file does not list it.",
+    "f_unlisted": "Settings has no such folder on that machine.",
     "f_unknown": "The machine did not say why.",
-    "f_other_repo": "The machine's own file says it holds another repository.",
+    "f_other_repo": "Its origin is not the repository saved for it.",
+    "f_not_yours": "It belongs to another user there.",
+    "f_git_config": "Its git settings could run a program, so the machine will not use it.",
+    # hand-off approval
+    "old_wrapper": "This machine's wrapper is older. Install the new one.",
+    "no_approver": "{machine} trusts no passkey yet. Add the approve block from Settings to its own file.",
+    "machine_off": "{machine} is switched off in Settings.",
+    "file_folders": "Folders in the file are no longer read. Add them in Settings.",
+    # why a folders value or a machines-off value cannot be saved (folders_problem, machines_off_problem)
+    "folders_list": "The folders must be a list.",
+    "folders_many": "That is more folders than Factotum keeps.",
+    "folder_bad": "A folder must be a set of named values.",
+    "folder_machine": "A folder names a machine the config file does not have.",
+    "folder_key": "A folder's name must be a short word of small letters, digits and dashes.",
+    "folder_path": "A folder's path must be a whole path from the top, with no control characters.",
+    "folder_repo": "A folder's repository name is missing or has spaces or control characters.",
+    "folder_branch": "A folder's default branch is missing or is not a branch name.",
+    "folder_where": "A folder's place to run must be a worktree, a branch or main.",
+    "folder_may": "What a folder's run may do must be plan, edits or act.",
+    "folder_budget": "A folder's budget must be a number of dollars with at most two decimals, or none.",
+    "folder_hours": "A folder's time limit must be a number of hours with at most two decimals.",
+    "folder_look": "A folder's files to look at first must be paths inside it.",
+    "folder_projects": "A folder's projects must be a list of names.",
+    "folder_only_here": "Whether a folder runs only on its machine must be true or false.",
+    "folder_allow": "A folder's allowed commands must be at most 32, each at most 200 characters, none starting with a dash.",
+    "folder_model": "A folder's model must be one model name.",
+    "folder_twice": "Two folders on one machine have the same name.",
+    "off_list": "The machines switched off must be a list of names.",
+    "off_unknown": "A machine switched off is not in the config file.",
+    # what a machine answered to check, request or approve (REQUEST_WHY): fixed sentences, never a machine's own words
+    "r_seen": "{machine} has seen that request number before. Send it again for a new one.",
+    "r_no_approver": "{machine} trusts no passkey yet, so it cannot approve a run.",
+    "r_limits": "That is more than {machine} allows. Its own file sets the limits.",
+    "r_missing": "The folder is not there on {machine}.",
+    "r_not_yours": "The folder on {machine} belongs to another user.",
+    "r_git_config": "The folder's git settings on {machine} could run a program, so it will not use them.",
+    "r_not_a_checkout": "The folder on {machine} is not the top of a git checkout.",
+    "r_remote": "The folder on {machine} has no origin it can use.",
+    "r_no_default_branch": "The folder on {machine} has no local copy of its default branch.",
+    "r_path": "The place for this run in the folder on {machine} is taken or not a plain folder.",
+    "r_not_ignored": "Git does not ignore the worktrees folder of that checkout on {machine}.",
+    "r_dirty": "The folder on {machine} has changes that are not committed.",
+    "r_wrong_branch": "The folder on {machine} is not on its default branch.",
+    "r_busy": "{machine} is running as many hand-offs as it allows.",
+    "r_detach": "{machine} could not start the run in a unit of its own.",
+    "r_lapsed": "The request on {machine} waited too long and lapsed.",
+    "r_unknown": "{machine} holds no such request.",
+    "r_not_approved": "{machine} did not accept that approval.",
+    "r_changed": "Something in the folder on {machine} changed since the request.",
+    "r_worktree": "{machine} could not make the run's worktree.",
+    "r_launch": "{machine} began to start the run and stopped.",
 }
+
+# Every `why` the version 2 wrapper answers to check, request or approve (its REQUEST_WHYS, UNTOUCHED and TOUCHED), each to
+# the WORDS key of its sentence: a refusal is a key matched against this table, never a machine's own words. A key not in
+# it reads as bad_reply (request_why).
+REQUEST_WHY = {k: "r_" + k for k in (
+    "seen", "no_approver", "limits", "missing", "not_yours", "git_config", "not_a_checkout", "remote", "no_default_branch",
+    "path", "not_ignored", "dirty", "wrong_branch", "busy", "detach", "lapsed", "unknown", "not_approved", "changed",
+    "worktree", "launch")}
+# What a folder's `check` says is wrong, after "The {folder} folder on {machine} is not ready."
+CHECK_WHY = {"missing": "f_missing", "not_yours": "f_not_yours", "git_config": "f_git_config", "not_a_checkout": "f_not_a_checkout",
+             "remote": "f_remote"}
+
+
+def request_why(why) -> str:
+    """The WORDS key for a refusal key a machine answered; anything not in REQUEST_WHY is bad_reply."""
+    return REQUEST_WHY.get(why, "bad_reply") if isinstance(why, str) else "bad_reply"
+
 
 RUN = subprocess.run                                # read at call time; the suite's guard replaces it
 
 
 class MachineError(RuntimeError):
-    """off | no_route | no_key | timeout | refused | bad_reply | copy_only"""
+    """off | no_route | no_key | timeout | refused | bad_reply | copy_only | machine_off"""
 
     def __init__(self, why: str):
         super().__init__(why)
@@ -142,41 +233,155 @@ def _look(v) -> list | None:
     return list(v)
 
 
-def _folder(raw, machine: str):
-    """One folder entry, cleaned, or None when it cannot be offered (a key, a repo or a value outside its set)."""
+def _two_decimals(v, lo: float, hi: float):
+    """A number of dollars or hours as the wrapper takes it: in lo..hi with at most two decimals, else None."""
+    f = _num(v, 0, hi)
+    if f is None or f < lo or round(f, 2) != f:
+        return None
+    return f
+
+
+def _plain(s, cap: int) -> bool:
+    return isinstance(s, str) and 0 < len(s) <= cap and not any(ord(c) < 32 or 127 <= ord(c) < 160 or c in "  " for c in s)
+
+
+def _path_ok(v) -> bool:
+    """A folder's path as the wrapper takes it (its `path_of`): absolute, at most FOLDER_PATH_MAX bytes of UTF-8, no control
+    character."""
+    if not isinstance(v, str) or not v.startswith("/") or not _plain(v, FOLDER_PATH_MAX):
+        return False
+    try:
+        return len(v.encode("utf-8")) <= FOLDER_PATH_MAX
+    except UnicodeEncodeError:
+        return False
+
+
+def _allow(v) -> list | None:
+    """The command allow list as the wrapper takes it, bounded tighter: at most ALLOW_MAX entries of 1..ALLOW_ITEM_MAX
+    characters, none starting with a dash, no control character, encodable."""
+    if not isinstance(v, list) or len(v) > ALLOW_MAX:
+        return None
+    for a in v:
+        if not _plain(a, ALLOW_ITEM_MAX) or a.startswith("-"):
+            return None
+        try:
+            a.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+    return list(v)
+
+
+def _repo_ok(repo) -> bool:
+    return isinstance(repo, str) and 0 < len(repo) <= 200 and not any(ord(c) < 33 or ord(c) == 127 for c in repo)
+
+
+FOLDER_FIELDS = ("machine", "key", "path", "repo", "default_branch", "projects", "only_here", "where", "may", "budget_usd", "hours",
+                 "look_first", "allow", "model")
+
+
+def _entry(raw, ms: list):
+    """(the cleaned entry, None) or (None, the WORDS key of why not): one handoff.folders entry against the machines `ms`."""
     if not isinstance(raw, dict):
-        return None
-    key, repo = raw.get("key"), raw.get("repo")
+        return None, "folder_bad"
+    name = raw.get("machine")
+    m = next((x for x in ms if isinstance(name, str) and x["name"].lower() == name.strip().lower()), None)
+    if m is None:
+        return None, "folder_machine"
+    key = raw.get("key")
     if not isinstance(key, str) or not re.fullmatch(PATTERNS["folder"], key):
-        return None
-    if not isinstance(repo, str) or not repo or len(repo) > 200 or any(ord(c) < 33 or ord(c) == 127 for c in repo):
-        return None
+        return None, "folder_key"
+    if not _path_ok(raw.get("path")):
+        return None, "folder_path"
+    if not _repo_ok(raw.get("repo")):
+        return None, "folder_repo"
+    db = raw.get("default_branch")
+    if not isinstance(db, str) or not re.fullmatch(BRANCH_RE, db) or ".." in db:
+        return None, "folder_branch"
     where, may = raw.get("where", "worktree"), raw.get("may", "act")
-    if where not in WHERES or may not in MAYS:
-        return None
+    if where not in WHERES:
+        return None, "folder_where"
+    if may not in MAYS:
+        return None, "folder_may"
     budget = raw.get("budget_usd", BUDGET_DEFAULT)
     if budget is not None:
-        budget = _num(budget, 0, 9999.99)
+        budget = _two_decimals(budget, 0.01, 9999.99)
         if budget is None:
-            return None
-    hours = _num(raw.get("hours", HOURS_DEFAULT), 0, 99)
+            return None, "folder_budget"
+    hours = _two_decimals(raw.get("hours", HOURS_DEFAULT), 0.01, 99)
+    if hours is None:
+        return None, "folder_hours"
     look = _look(raw.get("look_first", []))
+    if look is None:
+        return None, "folder_look"
     projects = raw.get("projects", [])
-    if hours is None or look is None or not isinstance(projects, list) or any(not isinstance(p, str) for p in projects):
-        return None
+    if not isinstance(projects, list) or len(projects) > PROJECTS_MAX or any(not _plain(p, 80) for p in projects):
+        return None, "folder_projects"
     only = raw.get("only_here", False)
     if type(only) is not bool:
+        return None, "folder_only_here"
+    allow = _allow(raw.get("allow", []))
+    if allow is None:
+        return None, "folder_allow"
+    model = raw.get("model")
+    if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_RE, model)):
+        return None, "folder_model"
+    return {"machine": m["name"], "key": key, "path": raw["path"], "repo": raw["repo"], "default_branch": db,
+            "projects": list(projects), "only_here": only, "where": where, "may": may, "budget_usd": budget, "hours": hours,
+            "look_first": look, "allow": allow, "model": model}, None
+
+
+def folder_entry(raw, cfg: dict) -> dict | None:
+    """One handoff.folders entry, cleaned to exactly FOLDER_FIELDS (the defaults of an absent where, may, budget, hours,
+    projects, only_here, look_first, allow and model filled in; the machine's own name), or None when it cannot be offered:
+    a machine the file does not have, a key that is not the wrapper's folder pattern, a path that is not absolute, over
+    FOLDER_PATH_MAX bytes or with a control character, a value outside its set, an allow list or a model the wrapper
+    would refuse."""
+    return _entry(raw, _machine_list(cfg))[0]
+
+
+def folders_problem(cfg: dict, value) -> str | None:
+    """Why `value` cannot be saved as handoff.folders (a WORDS key), or None: a list of at most FOLDERS_MAX entries, each one
+    `folder_entry` keeps, and no two with one key on one machine."""
+    if not isinstance(value, list):
+        return "folders_list"
+    if len(value) > FOLDERS_MAX:
+        return "folders_many"
+    ms, seen = _machine_list(cfg), set()
+    for raw in value:
+        e, why = _entry(raw, ms)
+        if why:
+            return why
+        k = (e["machine"].lower(), e["key"])
+        if k in seen:
+            return "folder_twice"
+        seen.add(k)
+    return None
+
+
+def machines_off_problem(cfg: dict, value) -> str | None:
+    """Why `value` cannot be saved as handoff.machines_off (a WORDS key), or None: a list of names (or aliases) of machines
+    the config file has."""
+    if not isinstance(value, list) or len(value) > 32 or any(not isinstance(n, str) for n in value):
+        return "off_list"
+    for n in value:
+        if _find(_machine_list(cfg), n) is None:
+            return "off_unknown"
+    return None
+
+
+def _find(ms: list, name):
+    if not isinstance(name, str):
         return None
-    return {"key": key, "repo": repo, "machine": machine, "projects": list(projects), "only_here": only, "where": where,
-            "may": may, "budget_usd": budget, "hours": hours, "look_first": look}
+    n = name.strip().lower()
+    for m in ms:
+        if m["name"].lower() == n or n in (a.lower() for a in m["aliases"]):
+            return m
+    return None
 
 
-def machines(cfg: dict) -> list:
-    """`handoff.machines` in config order, each {name, aliases, route, host, wrapper, pool, context_indexed, folders,
-    problem}: `problem` is a WORDS key (no_route: no route, an unknown one, an ssh machine with no usable host, a local one
-    with no usable wrapper path; no_key: an ssh machine and no usable `handoff.ssh_key`) or None. An entry with no usable
-    name, or a name already taken, is left out."""
-    raw = C.get(cfg, "handoff.machines", []) or []
+def _machine_list(cfg: dict) -> list:
+    """The file's machines without their folders (see `machines`)."""
+    raw = C.get(cfg, "handoff.machines", []) or [] if isinstance(cfg, dict) else []
     if not isinstance(raw, list):
         return []
     out, names = [], set()
@@ -205,30 +410,43 @@ def machines(cfg: dict) -> list:
             problem = "no_key"
         elif route == "local" and wrapper is None:
             problem = "no_route"
-        fs = [f for f in (_folder(x, name) for x in (m.get("folders") or [] if isinstance(m.get("folders"), list) else []))
-              if f is not None]
         out.append({"name": name, "aliases": aliases, "route": route, "host": host if route == "ssh" else "",
                     "user": user if route == "ssh" else None,
                     "wrapper": wrapper if route == "local" else None, "pool": m.get("pool") is True,
-                    "context_indexed": m.get("context_indexed") is True, "folders": fs, "problem": problem})
+                    "context_indexed": m.get("context_indexed") is True,
+                    "file_folders": isinstance(m.get("folders"), list) and bool(m.get("folders")), "problem": problem})
     return out
+
+
+def machines(cfg: dict) -> list:
+    """`handoff.machines` in config order, each {name, aliases, route, host, user, wrapper, pool, context_indexed,
+    file_folders, off, folders, problem}: `problem` is a WORDS key (no_route: no route, an unknown one, an ssh machine with
+    no usable host, a local one with no usable wrapper path; no_key: an ssh machine and no usable `handoff.ssh_key`) or
+    None; `off` whether handoff.machines_off names it; `folders` its entries of handoff.folders as `folder_entry` cleans
+    them (an entry it refuses, or a second one with a key the machine has already, is left out); `file_folders` whether the
+    file's entry still has folders of its own, which are not read. An entry with no usable name, or a name already taken,
+    is left out."""
+    ms = _machine_list(cfg)
+    off_raw = C.value(cfg, "handoff.machines_off") if isinstance(cfg, dict) else []
+    off = {m["name"] for m in (_find(ms, n) for n in (off_raw if isinstance(off_raw, list) else [])) if m is not None}
+    raw = C.value(cfg, "handoff.folders") if isinstance(cfg, dict) else []
+    by: dict = {m["name"]: [] for m in ms}
+    for x in (raw[:FOLDERS_MAX] if isinstance(raw, list) else []):
+        e, _ = _entry(x, ms)
+        if e is not None and all(f["key"] != e["key"] for f in by[e["machine"]]):
+            by[e["machine"]].append(e)
+    return [{**m, "off": m["name"] in off, "folders": by[m["name"]]} for m in ms]
 
 
 def machine(cfg: dict, name: str):
     """The machine called `name` (or one of its aliases), case-blind, or None."""
-    if not isinstance(name, str):
-        return None
-    n = name.strip().lower()
-    for m in machines(cfg):
-        if m["name"].lower() == n or n in (a.lower() for a in m["aliases"]):
-            return m
-    return None
+    return _find(machines(cfg), name)
 
 
 def folders(cfg: dict) -> list:
-    """{key, repo, machine, projects, only_here, where, may, budget_usd, hours, look_first} for every folder of every
-    machine, in config order."""
-    return [f for m in machines(cfg) for f in m["folders"]]
+    """Every folder entry (FOLDER_FIELDS) of every machine that is not switched off, in the order of handoff.folders by
+    machine: an off machine offers no folder for a draft."""
+    return [f for m in machines(cfg) if not m["off"] for f in m["folders"]]
 
 
 def folder_for(cfg: dict, project) -> list:
@@ -252,9 +470,10 @@ def folder_on(cfg: dict, machine_name: str, repo: str):
 
 def may_run_on(cfg: dict, machine_name: str, folder_key: str) -> list:
     """Where a hand-off for that folder entry may run: only that machine when it is `only_here`; otherwise every pool
-    machine whose folders hold the same repo, and the entry's own machine, in config order."""
-    ms = machines(cfg)
-    own = machine(cfg, machine_name)
+    machine whose folders hold the same repo, and the entry's own machine, in config order. A machine switched off is
+    never among them."""
+    ms = [m for m in machines(cfg) if not m["off"]]
+    own = _find(ms, machine_name)
     entry = next((f for f in (own["folders"] if own else []) if f["key"] == folder_key), None)
     if entry is None:
         return []
@@ -262,6 +481,58 @@ def may_run_on(cfg: dict, machine_name: str, folder_key: str) -> list:
         return [own["name"]]
     return [m["name"] for m in ms
             if m["name"] == own["name"] or (m["pool"] and any(f["repo"] == entry["repo"] for f in m["folders"]))]
+
+
+def repo_of(url) -> str | None:
+    """`owner/name` read from an origin URL (https://host/owner/name.git, ssh://host/owner/name, user@host:owner/name.git),
+    else the last part of it (a path on a disk), or None; the result holds no space or control character."""
+    if not isinstance(url, str) or not url.strip() or len(url) > 500:
+        return None
+    u = url.strip().rstrip("/")
+    hosted = False
+    m = re.fullmatch(r"([A-Za-z][A-Za-z0-9+.-]{0,20})://[^/]*(/.*)?", u)
+    if m:
+        u, hosted = (m.group(2) or ""), m.group(1).lower() != "file"
+    elif re.fullmatch(r"[^/:]{1,200}:[^/].*", u):          # scp-like: user@host:owner/name
+        u, hosted = u.split(":", 1)[1], True
+    parts = [p for p in u.split("/") if p]
+    if not parts:
+        return None
+    if parts[-1].endswith(".git"):
+        parts[-1] = parts[-1][:-4]
+    parts = [p for p in parts if p]
+    if not parts:
+        return None
+    out = "/".join(parts[-2:]) if hosted and len(parts) >= 2 else parts[-1]
+    return out if _repo_ok(out) else None
+
+
+def _same_repo(a, b) -> bool:
+    def norm(s):
+        s = s.strip().lower().rstrip("/")
+        return s[:-4] if s.endswith(".git") else s
+    return isinstance(a, str) and isinstance(b, str) and norm(a) == norm(b)
+
+
+def new_key(cfg: dict, machine_name: str, repo) -> str:
+    """A folder key made from the repository's name (its last part, small letters, digits and dashes), unique among that
+    machine's entries in handoff.folders: `app`, then `app-2`, `app-3`. `folder` when the name leaves nothing."""
+    last = (repo or "").strip().rstrip("/").split("/")[-1] if isinstance(repo, str) else ""
+    last = last[:-4] if last.lower().endswith(".git") else last
+    base = re.sub(r"-{2,}", "-", re.sub(r"[^a-z0-9_-]", "-", last.lower())).strip("-_")[:32] or "folder"
+    m = _find(_machine_list(cfg), machine_name)
+    raw = C.value(cfg, "handoff.folders") if isinstance(cfg, dict) else []
+    taken = {x.get("key") for x in (raw if isinstance(raw, list) else [])
+             if isinstance(x, dict) and m is not None and isinstance(x.get("machine"), str)
+             and _find([m], x["machine"]) is not None}
+    if base not in taken:
+        return base
+    n = 2
+    while True:
+        k = f"{base[:32 - len(str(n)) - 1]}-{n}"
+        if k not in taken:
+            return k
+        n += 1
 
 
 # --- the command line and the environment -----------------------------------------------------------------------------
@@ -284,7 +555,10 @@ def _checked(verb, args) -> list:
     return args
 
 
-def _usable(cfg: dict, name: str) -> dict:
+def _usable(cfg: dict, name: str, verb: str) -> dict:
+    """The machine when this verb may reach it: hand-offs on, the machine in the file with no problem and not copy-only;
+    a machine switched off in Settings takes only `status` and `stop` (a run already there is still followed and can be
+    stopped), every other verb is MachineError("machine_off")."""
     if not enabled(cfg):
         raise MachineError("off")
     m = machine(cfg, name)
@@ -294,6 +568,8 @@ def _usable(cfg: dict, name: str) -> dict:
         raise MachineError(m["problem"])
     if m["route"] == "copy":
         raise MachineError("copy_only")
+    if m["off"] and verb not in REACH_WHEN_OFF:
+        raise MachineError("machine_off")
     return m
 
 
@@ -301,7 +577,7 @@ def argv(cfg: dict, machine_name: str, verb: str, args) -> list:
     """The command line for one verb on one machine, from validated pieces only: the host, the key and known_hosts from
     the config; every option fixed here, never one taken from a task, a prompt or a model."""
     args = _checked(verb, args)
-    m = _usable(cfg, machine_name)
+    m = _usable(cfg, machine_name, verb)
     if m["route"] == "local":
         return [LOCAL_PYTHON, "-I", m["wrapper"], verb, *args]
     key = _home_path(C.get(cfg, "handoff.ssh_key"))
@@ -344,13 +620,38 @@ def hours_token(hours) -> str:
     return ("%.2f" % v).rstrip("0").rstrip(".")
 
 
-def call(cfg: dict, machine_name: str, verb: str, args=(), *, stdin: bytes | None = None, timeout: float | None = None) -> dict:
-    """THE one function that reaches a machine. Every check is made before RUN: hand-offs on, the machine usable, the
-    verb one of five, every argument its pattern, stdin only for start (UTF-8, no NUL, at most PROMPT_MAX bytes). RUN gets
-    the argv list (never a shell), the prompt as `input`, the allowlisted environment and a timeout. The answer is one
-    JSON object from stdout of at most OUT_MAX bytes; exit 2 is MachineError("refused")."""
+def stdin_of(value) -> bytes:
+    """The JSON object a verb takes on stdin, as bytes: a dict is written with ensure_ascii=False (a prompt's own characters,
+    not six-byte escapes), bytes must already be one JSON object; either way UTF-8, at most REQUEST_MAX bytes, else
+    MachineError("refused") before anything runs."""
+    if isinstance(value, dict):
+        try:
+            b = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError, UnicodeEncodeError):
+            raise MachineError("refused") from None
+    elif isinstance(value, bytes):
+        b = value
+        try:
+            if not isinstance(json.loads(b.decode("utf-8")), dict):
+                raise MachineError("refused")
+        except (ValueError, UnicodeDecodeError):
+            raise MachineError("refused") from None
+    else:
+        raise MachineError("refused")
+    if not b or len(b) > REQUEST_MAX or b"\0" in b:
+        raise MachineError("refused")
+    return b
+
+
+def call(cfg: dict, machine_name: str, verb: str, args=(), *, stdin: bytes | dict | None = None, timeout: float | None = None) -> dict:
+    """THE one function that reaches a machine. Every check is made before RUN: hand-offs on, the machine usable (an off
+    machine takes status and stop only), the verb one of VERBS, every argument its pattern, stdin REQUIRED for check,
+    request and approve (one JSON object, `stdin_of`: a dict is written here with ensure_ascii=False; at most REQUEST_MAX
+    bytes) and for start (the prompt: UTF-8, no NUL, at most PROMPT_MAX bytes; start is removed by Task 3), and refused
+    for every other verb. RUN gets the argv list (never a shell), stdin as `input`, the allowlisted environment and a
+    timeout. The answer is one JSON object from stdout of at most OUT_MAX bytes; exit 2 is MachineError("refused")."""
     args = _checked(verb, args)
-    m = _usable(cfg, machine_name)
+    m = _usable(cfg, machine_name, verb)
     if verb == "start":
         if not isinstance(stdin, bytes) or not stdin or len(stdin) > PROMPT_MAX or b"\0" in stdin:
             raise MachineError("refused")
@@ -358,11 +659,13 @@ def call(cfg: dict, machine_name: str, verb: str, args=(), *, stdin: bytes | Non
             stdin.decode("utf-8")
         except UnicodeDecodeError:
             raise MachineError("refused") from None
+    elif verb in STDIN_VERBS:
+        stdin = stdin_of(stdin)
     elif stdin is not None:
         raise MachineError("refused")
     cmd = argv(cfg, m["name"], verb, args)
-    t = timeout if isinstance(timeout, (int, float)) and 0 < timeout <= 600 else \
-        (max(START_TIMEOUT_S, timeout_s(cfg)) if verb == "start" else timeout_s(cfg))
+    t = timeout if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < timeout <= 600 else \
+        (max(START_TIMEOUT_S, timeout_s(cfg)) if verb in ("start", "request", "approve") else timeout_s(cfg))
     try:
         r = RUN(cmd, input=stdin if stdin is not None else b"", capture_output=True, env=env_for(m), timeout=t,
                 shell=False, check=False)
@@ -498,8 +801,12 @@ def _limits(v):
 
 
 def ready(cfg: dict, machine_name: str, folder: str | None = None, *, fresh: bool = False, now: float | None = None) -> dict:
-    """{ok, why, folders: {key: {ok, why, limits}}, claude: {version, auth_method, login_expires_at}, warn, checked_at} for
-    one machine (and only `folder` when given): the wrapper's describe, then check for each folder. Cached READY_CACHE_S
+    """{ok, why, version, limits, approvers: [{id, label}], rp_id, folders: {key: {ok, why, limits, clean, ignored,
+    remote_url, default_branch, repo}}, claude: {version, auth_method, login_expires_at}, warn, file_folders, checked_at}
+    for one machine (and only `folder` when given): the wrapper's describe, then check of each of its folders in
+    handoff.folders. Not ok when the machine is off, its wrapper is not version 2 (`old_wrapper`), it trusts no passkey
+    (`no_approver`), its Claude Code is not signed in, or (for `folder`) that folder is not ready. `limits` are the
+    machine's own (its file's `limits` and `max_hours`), repeated under each folder for the sheet. Cached READY_CACHE_S
     unless `fresh`. Never raises: a failure is ok False with its sentence."""
     t = time.time() if now is None else now
     ckey = (str(machine_name).lower(), folder, _fingerprint(cfg))
@@ -521,10 +828,77 @@ def _fingerprint(cfg) -> str:
         return "?"
 
 
+def _approvers(v) -> list:
+    """The passkeys a machine's `describe` names: each {id, label}, the id base64url, the label plain and short; at most
+    APPROVERS_MAX; anything else left out."""
+    out = []
+    for a in (v if isinstance(v, list) else [])[:APPROVERS_MAX]:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str) or not re.fullmatch(B64U_RE, a["id"]):
+            continue
+        label = " ".join(a["label"].split())[:40] if isinstance(a.get("label"), str) else ""
+        out.append({"id": a["id"], "label": label if _plain(label, 40) else ""})
+    return out
+
+
+def _check_said(why: str, folder: str, name: str) -> str:
+    return WORDS["folder"].format(folder=folder, machine=name, why=WORDS[why])
+
+
+def check_path(cfg: dict, machine_name: str, path: str) -> dict:
+    """The wrapper's `check` of any path on that machine (stdin {path}; it starts and writes nothing), cleaned:
+    {ok, why, said, clean, ignored, path, remote_url, default_branch, repo}. `why` is the wrapper's key when it is one of
+    REQUEST_WHY (else bad_reply), `said` its sentence (None when ok); `clean` and `ignored` are booleans or None (the
+    wrapper never refuses for either: whether they matter depends on where the run is to happen); `path` the real path the
+    machine read, `remote_url` its origin as the machine read it (others' text: shown, never followed), `default_branch` a
+    branch name or None, `repo` `repo_of(remote_url)`. A path that is not absolute, too long or with a control character is
+    MachineError("refused") before the machine is reached; the machine's own failures raise MachineError too."""
+    if not _path_ok(path):
+        raise MachineError("refused")
+    shown = (machine(cfg, machine_name) or {}).get("name") or str(machine_name)
+    r = call(cfg, machine_name, "check", stdin={"path": path})
+    ok = r.get("ok") is True
+    why = None if ok else (r.get("why") if r.get("why") in REQUEST_WHY else "bad_reply")
+    real = r.get("path") if _path_ok(r.get("path")) else None
+    url = r.get("remote_url") if isinstance(r.get("remote_url"), str) and _plain(r["remote_url"], 500) else None
+    db = r.get("default_branch") if isinstance(r.get("default_branch"), str) and re.fullmatch(BRANCH_RE, r["default_branch"]) \
+        and ".." not in r["default_branch"] else None
+    return {"ok": ok, "why": why, "said": None if ok else _said(request_why(why), shown, cfg),
+            "clean": r["clean"] if type(r.get("clean")) is bool else None,
+            "ignored": r["ignored"] if type(r.get("ignored")) is bool else None,
+            "path": real, "remote_url": url, "default_branch": db, "repo": repo_of(url)}
+
+
+def _folder_ready(cfg, shown: str, f: dict, lim: dict) -> dict:
+    """One folder of handoff.folders through the wrapper's `check`, judged here: the wrapper's own refusal; for a worktree
+    run (the folder's default `where`) a worktrees folder git does not ignore, for a branch or main run a checkout that is
+    not clean; an origin that is not the repository saved for the folder."""
+    k = f["key"]
+    out = {"ok": False, "why": None, "limits": lim, "clean": None, "ignored": None, "remote_url": None,
+           "default_branch": None, "repo": None}
+    try:
+        ch = check_path(cfg, shown, f["path"])
+    except MachineError as e:
+        out["why"] = _said(e.why, shown, cfg)
+        return out
+    out.update({x: ch[x] for x in ("clean", "ignored", "remote_url", "default_branch", "repo")})
+    if not ch["ok"]:
+        out["why"] = _check_said(CHECK_WHY.get(ch["why"], "f_unknown"), k, shown)
+    elif f["where"] == "worktree" and ch["ignored"] is not True:
+        out["why"] = _check_said("f_not_ignored", k, shown)
+    elif f["where"] in ("branch", "main") and ch["clean"] is not True:
+        out["why"] = _check_said("f_dirty", k, shown)
+    elif ch["repo"] is None or not _same_repo(ch["repo"], f["repo"]):
+        out["why"] = _check_said("f_other_repo", k, shown)
+    else:
+        out["ok"] = True
+    return out
+
+
 def _ready(cfg, name, folder, t) -> dict:
     stamp = datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out = {"ok": False, "why": None, "folders": {}, "claude": {"version": None, "auth_method": None, "login_expires_at": None},
-           "warn": None, "checked_at": stamp}
+           "warn": None, "checked_at": stamp, "version": None, "limits": None, "approvers": [], "rp_id": None,
+           "file_folders": None}
     shown = name if isinstance(name, str) else "That machine"
     try:
         if not enabled(cfg):
@@ -535,16 +909,26 @@ def _ready(cfg, name, folder, t) -> dict:
             out["why"] = WORDS["no_route"]
             return out
         shown = m["name"]
+        if m["file_folders"]:
+            out["file_folders"] = WORDS["file_folders"]
         if m["problem"]:
             out["why"] = _said(m["problem"], shown, cfg)
             return out
         if m["route"] == "copy":
             out["why"] = _said("copy_only", shown, cfg)
             return out
+        if m["off"]:
+            out["why"] = _said("machine_off", shown, cfg)
+            return out
         try:
             d = call(cfg, shown, "describe")
         except MachineError as e:
             out["why"] = _said(e.why, shown, cfg)
+            return out
+        v = d.get("version")
+        out["version"] = v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z.]{1,10}", v) else None
+        if v != VERSION:
+            out["why"] = _said("old_wrapper", shown, cfg)
             return out
         c = d.get("claude") if isinstance(d.get("claude"), dict) else {}
         version = c.get("version") if isinstance(c.get("version"), str) and re.fullmatch(r"[A-Za-z0-9 ._()+-]{1,80}", c["version"]) else None
@@ -552,6 +936,16 @@ def _ready(cfg, name, folder, t) -> dict:
         exp = _expiry(c.get("login_expires_at"))
         out["claude"] = {"version": version, "auth_method": method,
                          "login_expires_at": exp.strftime("%Y-%m-%dT%H:%M:%SZ") if exp else None}
+        out["approvers"] = _approvers(d.get("approvers"))
+        out["rp_id"] = d["rp_id"] if isinstance(d.get("rp_id"), str) and len(d["rp_id"]) <= 253 and re.fullmatch(RP_RE, d["rp_id"]) else None
+        lim = _limits(d.get("limits"))
+        if lim is None:
+            out["why"] = _said("bad_reply", shown, cfg)
+            return out
+        out["limits"] = lim
+        if not out["approvers"]:
+            out["why"] = _said("no_approver", shown, cfg)
+            return out
         when = datetime.fromtimestamp(t, timezone.utc)
         if c.get("logged_in") is not True or (exp is not None and exp <= when):
             out["why"] = _said("not_signed_in", shown, cfg)
@@ -560,31 +954,8 @@ def _ready(cfg, name, folder, t) -> dict:
             out["warn"] = _said("login_unknown", shown, cfg)
         elif exp - when < LOGIN_SOON:
             out["warn"] = _said("login_soon", shown, cfg)
-        theirs = d.get("folders") if isinstance(d.get("folders"), dict) else {}
-        mine = [f for f in m["folders"] if folder is None or f["key"] == folder]
-        for f in mine:
-            k = f["key"]
-            lim = _limits(theirs.get(k))
-            if lim is None:
-                out["folders"][k] = {"ok": False, "why": WORDS["folder"].format(folder=k, machine=shown, why=WORDS["f_unlisted"]),
-                                     "limits": None}
-                continue
-            remote = (theirs.get(k) or {}).get("remote")
-            if isinstance(remote, str) and remote.strip().lower() != f["repo"].strip().lower():      # the key holds another repository there
-                out["folders"][k] = {"ok": False, "why": WORDS["folder"].format(folder=k, machine=shown, why=WORDS["f_other_repo"]),
-                                     "limits": lim}
-                continue
-            try:
-                ch = call(cfg, shown, "check", [k])
-            except MachineError as e:
-                out["folders"][k] = {"ok": False, "why": _said(e.why, shown, cfg), "limits": lim}
-                continue
-            if ch.get("ok") is True:
-                out["folders"][k] = {"ok": True, "why": None, "limits": lim}
-            else:
-                w = ch.get("why")
-                said = WORDS.get("f_" + w) if isinstance(w, str) and ("f_" + w) in WORDS else WORDS["f_unknown"]
-                out["folders"][k] = {"ok": False, "why": WORDS["folder"].format(folder=k, machine=shown, why=said), "limits": lim}
+        for f in [f for f in m["folders"] if folder is None or f["key"] == folder]:
+            out["folders"][f["key"]] = _folder_ready(cfg, shown, f, dict(lim))
         if folder is not None and not (out["folders"].get(folder) or {}).get("ok"):
             out["why"] = (out["folders"].get(folder) or {}).get("why") or WORDS["folder"].format(
                 folder=folder, machine=shown, why=WORDS["f_unlisted"])

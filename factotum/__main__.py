@@ -26,8 +26,9 @@
                                         # --sentences; --lookups: web lookups on for this run, with a worker of its own (each a paid reader run)
     python -m factotum lookup-check [--question TEXT] [--budget USD] [--search-only]   # one reader run (a real Claude run, at most $0.05),
                                         # no database: its start check, whether the hook ran, each tool call, the findings kept, the cost
-    python -m factotum handoff-check [MACHINE] [--folder KEY]   # each machine's wrapper: describe, then check each folder, one line each;
-                                        # never a database, never a prompt; exit 0 ready, 1 not ready, 2 refused (no such machine or folder)
+    python -m factotum handoff-check [MACHINE] [--folder KEY]   # each machine's wrapper: describe (version, passkeys, limits), then check
+                                        # each folder Settings holds, one line each; the database read only (mode=ro), never migrated, never a
+                                        # prompt; exit 0 ready, 1 not ready, 2 refused (no such machine or folder)
 """
 from __future__ import annotations
 
@@ -66,7 +67,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:9])}" if missing else None   # nine: a bb3ab54 file's seven tables, then chat_messages.about and aloud_sessions.mode
+    return f"it has no {', '.join(missing[:11])}" if missing else None   # eleven: a bb3ab54 file's nine tables, then chat_messages.about and aloud_sessions.mode
 
 
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
@@ -630,15 +631,46 @@ def _effective(keys: list[str], as_before: bool) -> int:
     return 0
 
 
+HANDOFF_SETTINGS = ("handoff.folders", "handoff.machines_off")
+
+
+def _handoff_settings(path) -> dict | None:
+    """The two hand-off Settings rows of the database at `path`, read through a `mode=ro` connection (never `init_db`, never
+    a migration, nothing written); None when there is no database file there or it cannot be read."""
+    import sqlite3
+    if not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        rows = conn.execute("SELECT key, value_json FROM settings WHERE key IN (?, ?)", HANDOFF_SETTINGS).fetchall()
+        return {k: json.loads(v) for k, v in rows}
+    except (sqlite3.Error, ValueError):
+        return None
+    finally:
+        conn.close()
+
+
 def _handoff_check(a) -> int:
-    """`handoff-check [MACHINE] [--folder KEY]`: the configured machines (or the one named) through the ONE seam, `describe`
-    then `check` of each folder (or the one named), one line each. No database is opened and no prompt is sent: only the
-    check's fixed words reach a machine, so the switch in Settings is not read (the file's machines are what is checked).
-    Exit 0 when every line is ready, 1 when one is not, 2 for a machine or folder the config does not name."""
+    """`handoff-check [MACHINE] [--folder KEY]`: the configured machines (or the one named) through the ONE seam: `describe`
+    (the wrapper's version, the passkeys it trusts by label, its limits), then `check` of each folder of handoff.folders on
+    it (or the one named), one line each. The folders are the Settings value: the database is read through a `mode=ro`
+    connection, never migrated; with no database file only the machines are checked and one line says so. No prompt is
+    sent, and the switches in Settings are not obeyed: every machine the file names is checked, one switched off too (its
+    line says so). Exit 0 when every line is ready, 1 when one is not, 2 for a machine or folder that is not there."""
     from . import handoff_machines as HM
     cfg = C.load()
+    path = C.db_path()
+    saved = _handoff_settings(path)
     h = cfg.get("handoff") if isinstance(cfg.get("handoff"), dict) else {}
-    reach = {**cfg, "handoff": {**h, "enabled": True}}
+    reach = {**cfg, "handoff": {**h, "enabled": True, "folders": [], "machines_off": []}}
+    if saved is not None:
+        reach = C.effective(cfg, {k: v for k, v in saved.items() if k == "handoff.folders"})
+        reach["handoff"] = {**reach["handoff"], "enabled": True, "machines_off": []}
+    off_names = (saved or {}).get("handoff.machines_off", C.get(cfg, "handoff.machines_off", []))
+    off = {m["name"] for m in HM.machines({**cfg, "handoff": {**h, "machines_off": off_names}}) if m["off"]}
     ms = HM.machines(reach)
     if a.machine is not None:
         m = HM.machine(reach, a.machine)
@@ -649,9 +681,14 @@ def _handoff_check(a) -> int:
     if not ms:
         print("handoff-check: the config file names no machine (handoff.machines)", file=sys.stderr)
         return 2
+    if saved is None:
+        if a.folder is not None:
+            print(f"handoff-check: no database at {path}, so no folder can be read", file=sys.stderr)
+            return 2
+        print(f"handoff-check: no database at {path}; folders live in Settings, so only the machines are checked")
     bad = False
     for m in ms:
-        keys = [f["key"] for f in m["folders"]]
+        keys = [f["key"] for f in m["folders"]] if saved is not None else []
         if a.folder is not None:
             if a.folder not in keys:
                 print(f"handoff-check: {m['name']} has no folder {a.folder}", file=sys.stderr)
@@ -660,22 +697,31 @@ def _handoff_check(a) -> int:
         r = HM.ready(reach, m["name"], a.folder, fresh=True)
         c = r.get("claude") or {}
         head = f"{m['name']} ({m['route'] or 'no route'}): " + ("ready" if r.get("ok") else "not ready")
+        if r.get("version"):
+            head += f", wrapper version {r['version']}"
         if c.get("version"):
             head += f", Claude Code {c['version']}"
+        if m["name"] in off:
+            head += ". " + HM.WORDS["machine_off"].format(machine=m["name"])
         if r.get("warn"):
             head += f". {r['warn']}"
+        if r.get("file_folders"):
+            head += f". {r['file_folders']}"
         if not r.get("ok") and not r.get("folders"):
             bad = True
             print(head + f". {r.get('why') or ''}".rstrip())
             continue
         print(head)
+        lim = r.get("limits") or {}
+        labels = [x.get("label") or "(no label)" for x in r.get("approvers") or []]
+        print(f"  approved by: {', '.join(labels) if labels else 'no passkey'}")
+        cap = "no cap allowed too" if lim.get("uncapped") else "a cap required"
+        print(f"  limits: where {', '.join(lim.get('where') or [])}; at most {lim.get('most')}; budget up to "
+              f"${float(lim.get('max_budget_usd') or 0):.2f}, {cap}; up to {float(lim.get('max_hours') or 0):g} hours")
         for k in keys:
             f = (r.get("folders") or {}).get(k) or {"ok": False, "why": HM.WORDS["folder"].format(folder=k, machine=m["name"], why=HM.WORDS["f_unknown"])}
-            lim = f.get("limits") or {}
             if f.get("ok"):
-                cap = "no cap allowed too" if lim.get("uncapped") else "a cap required"
-                print(f"  {k}: ready (where {', '.join(lim.get('where') or [])}; at most {lim.get('most')}; budget up to "
-                      f"${float(lim.get('max_budget_usd') or 0):.2f}, {cap}; up to {lim.get('max_hours')} hours)")
+                print(f"  {k}: ready")
             else:
                 bad = True
                 print(f"  {k}: not ready. {f.get('why') or ''}".rstrip())
@@ -968,7 +1014,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--question", default=LOOKUP_CHECK_QUESTION)
     p.add_argument("--budget", type=float, default=LOOKUP_CHECK_MAX_USD, help=f"at most {LOOKUP_CHECK_MAX_USD:.2f}")
     p.add_argument("--search-only", action="store_true", help="WebSearch alone (no pages fetched; the hook then never runs)")
-    p = sub.add_parser("handoff-check", help="each configured machine's wrapper: describe, then check each folder, one line each; no database, no prompt")
+    p = sub.add_parser("handoff-check", help="each configured machine's wrapper: describe, then check each folder Settings holds, one line each; "
+                       "the database read only, never migrated; no prompt")
     p.add_argument("machine", nargs="?")
     p.add_argument("--folder")
     p = sub.add_parser("source-check", help="one of your own sources: its tool listing (found, missing, refused: writes), stored for the assistant, and one call; never prints the result or the token")

@@ -201,9 +201,8 @@ def test_the_drafted_sentence_never_says_a_models_or_a_strangers_words(aw_of, ad
 def test_folder_by_project_else_argument_else_asked(s, tmp_path):
     name, key = local(s.cfg)
     two = copy.deepcopy(s.cfg)
-    for m in two["handoff"]["machines"]:
-        if m["name"] == name:
-            m["folders"].append({"key": "otherfold", "repo": "someorg/otherrepo", "where": "worktree", "may": "plan"})
+    two["handoff"]["folders"].append({"machine": name, "key": "otherfold", "path": "/home/you/src/otherrepo", "repo": "someorg/otherrepo",
+                                      "default_branch": "main", "where": "worktree", "may": "plan"})   # hand-off approval: folders are Settings'
     s.cfg = two
     _, err, res = draft_call(s, tmp_path, FIELDS)
     assert res["status"] == "which_folder" and res["folders"] == [key, "otherfold"] and res["say"] == M.ASSISTANT_SAID["handoff_folder"]

@@ -308,27 +308,33 @@ handoff:                        # stage 5: off as when absent; the tests switch 
       wrapper: /nonexistent/quillowbench/factotum-handoff
       pool: true
       context_indexed: true
-      folders:
-        - key: lumenfold
-          repo: fixtureorg/lumenrepo
-          projects: [Side project]
-          where: worktree
-          may: act
-          budget_usd: 5.00
-          hours: 4
     - name: tarnwhistle
       route: ssh
       host: tarnwhistle.invalid
       user: tarnuser
       pool: true
       context_indexed: false
-      folders:
-        - key: lumenfold
-          repo: fixtureorg/lumenrepo
-          where: worktree
-          may: plan
-          budget_usd: null
-          hours: 2
+  folders:                      # the Settings key's file default (hand-off approval): the folders a hand-off may run in, each on its machine
+    - machine: quillowbench
+      key: lumenfold
+      path: /home/you/src/lumenrepo
+      repo: fixtureorg/lumenrepo
+      default_branch: main
+      projects: [Side project]
+      where: worktree
+      may: act
+      budget_usd: 5.00
+      hours: 4
+    - machine: tarnwhistle
+      key: lumenfold
+      path: /home/you/src/lumenrepo
+      repo: fixtureorg/lumenrepo
+      default_branch: main
+      where: worktree
+      may: plan
+      budget_usd: null
+      hours: 2
+  machines_off: []              # the Settings key's file default: the machines switched off
 
 speech: { voice: af_heart, home: "", python: "", models: "", device: auto, cpu_threads: 6, idle_s: 300, ear_model: large-v3-turbo, ear_cpu_model: small.en, clip_format: wav, keep_warm_s: 900 }
 

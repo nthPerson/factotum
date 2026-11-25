@@ -1,9 +1,13 @@
-"""factotum/handoff_machines.py (the assistant, stage 5, Task 2): machines from the config file only, and the ONE function
-that reaches a machine. RUN is replaced by a recorder in every test here: nothing runs `ssh` or the wrapper. The machine
-names, hosts and paths below are made up for these tests and are no one's."""
+"""factotum/handoff_machines.py (the assistant, stage 5, Task 2; hand-off approval, Task 2): machines from the config file,
+folders from the Settings value `handoff.folders`, and the ONE function that reaches a machine, speaking the version 2
+wrapper. RUN is replaced by a recorder in every test here: nothing runs `ssh` or the wrapper. The machine names, hosts and
+paths below are made up for these tests and are no one's."""
+import ast
 import json
 import os
+import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -11,31 +15,48 @@ from factotum import handoff_machines as H
 
 KEY = "/srv/keys/handoff_test_key"
 KNOWN = "/srv/keys/known_hosts_test"
+WRAPPER_SRC = (Path(__file__).resolve().parent.parent / "tools" / "factotum-handoff").read_text()
 
 
-def cfg_of(*machines, enabled=True, **handoff):
-    h = {"enabled": enabled, "ssh_key": KEY, "known_hosts": KNOWN, "check_timeout_s": 8, "machines": list(machines)}
-    h.update(handoff)
-    return {"handoff": h}
-
-
-def folder(key="app", repo="example-org/app", **kw):
-    f = {"key": key, "repo": repo}
+def folder(machine, key="app", repo="example-org/app", path=None, **kw):
+    f = {"machine": machine, "key": key, "path": path or f"/srv/test/{machine}/{key}", "repo": repo, "default_branch": "main"}
     f.update(kw)
     return f
 
 
-SSH = {"name": "boxa", "route": "ssh", "host": "boxa.invalid", "user": "someone", "pool": True, "folders": [folder()]}
-LOCAL = {"name": "here", "route": "local", "wrapper": "/opt/test/factotum-handoff", "folders": [folder(), folder("site", "example-org/site")]}
-COPY = {"name": "paper", "route": "copy", "folders": [folder()]}
+SSH = {"name": "boxa", "route": "ssh", "host": "boxa.invalid", "user": "someone", "pool": True}
+LOCAL = {"name": "here", "route": "local", "wrapper": "/opt/test/factotum-handoff"}
+COPY = {"name": "paper", "route": "copy"}
+FOLDERS = [folder("boxa"), folder("here"), folder("here", "site", "example-org/site"), folder("paper")]
 
-DESCRIBE = {"version": "1", "folders": {"app": {"where": ["worktree", "branch"], "most": "act", "max_budget_usd": 5.0,
-                                                "uncapped": True, "max_hours": 4.0, "remote": "example-org/app"},
-                                        "site": {"where": ["worktree"], "most": "plan", "max_budget_usd": 2.0,
-                                                 "uncapped": False, "max_hours": 2.0, "remote": "example-org/site"}},
-            "max_running": 2, "detach": "systemd",
+
+def cfg_of(*machines, enabled=True, folders=None, **handoff):
+    names = {m.get("name") for m in machines if isinstance(m, dict)}
+    fs = [f for f in FOLDERS if f["machine"] in names] if folders is None else folders
+    h = {"enabled": enabled, "ssh_key": KEY, "known_hosts": KNOWN, "check_timeout_s": 8, "machines": list(machines), "folders": fs}
+    h.update(handoff)
+    return {"handoff": h}
+
+
+APPROVER = {"id": "dGVzdC1rZXktb25lLWlk", "label": "Test phone"}
+DESCRIBE = {"version": "2", "limits": {"where": ["worktree", "branch"], "most": "act", "max_budget_usd": 5.0, "uncapped": True,
+                                       "max_hours": 4.0},
+            "max_running": 2, "detach": "systemd", "approvers": [APPROVER], "rp_id": "factotum.invalid", "wait_s": 600,
+            "warnings": [],
             "claude": {"version": "2.1.400 (Claude Code)", "auth_method": "claude.ai",
                        "login_expires_at": "2099-01-01T00:00:00Z", "logged_in": True}}
+
+
+def check_of(repo=None, **kw):
+    """A version 2 `check` answer, as a callable: the origin holds `repo`, or the repository the folder at that path holds."""
+    def answer(argv, kw2):
+        path = json.loads(kw2["input"].decode())["path"]
+        r = repo or next((f["repo"] for f in FOLDERS if f["path"] == path), "example-org/app")
+        out = {"ok": True, "why": None, "clean": True, "ignored": True, "path": path,
+               "remote_url": f"git@git.example.invalid:{r}.git", "default_branch": "main", "warn": None}
+        out.update(kw)
+        return out
+    return answer
 
 
 class Recorder:
@@ -47,6 +68,8 @@ class Recorder:
         self.calls.append((argv, kw))
         verb = next((v for v in H.VERBS if v in argv[-8:]), None)
         a = self.answers.get(verb, {"ok": True, "why": None})
+        if callable(a) and not isinstance(a, BaseException):
+            a = a(argv, kw)
         if isinstance(a, BaseException):
             raise a
         if isinstance(a, tuple):
@@ -58,7 +81,7 @@ class Recorder:
 
 @pytest.fixture
 def rec(monkeypatch):
-    r = Recorder({"describe": DESCRIBE, "check": {"ok": True, "why": None, "clean": True, "warn": None},
+    r = Recorder({"describe": DESCRIBE, "check": check_of(),
                   "start": {"started": True, "worktree": "/x", "branch": "worktree-factotum-h7"}, "status": {"state": "unknown"}})
     monkeypatch.setattr(H, "RUN", r)
     H.forget()
@@ -90,16 +113,52 @@ def test_call_builds_only_validated_tokens_and_puts_the_prompt_on_stdin(rec):
     for args in ((cfg2, "evil", "describe", []), (cfg, "boxa", "check", ["a b"]), (cfg, "boxa", "status", ["1;ls"]),
                  (cfg, "boxa", "supervise", ["7"]), (cfg, "boxa", "check", ["../x"]), (cfg, "boxa", "status", [7]),
                  (cfg, "boxa", "describe", ["extra"]), (cfg, "boxa", "status", ["7", "8"]), (cfg, "boxa", "check", ["-o"]),
+                 (cfg, "boxa", "request", ["0"]), (cfg, "boxa", "approve", ["7", "8"]),
                  (cfg, "boxa", "start", ["7", "app", "worktree", "act", "0.50", "4", UUID.upper()])):
         with pytest.raises(H.MachineError):
-            H.call(*args, stdin=b"x" if args[2] == "start" else None)
+            H.call(*args, stdin=b"x" if args[2] == "start" else ({"path": "/x"} if args[2] in H.STDIN_VERBS else None))
     for stdin in (None, b"", b"x" * (H.PROMPT_MAX + 1), b"a\0b", b"\xff\xfe", "text"):
         with pytest.raises(H.MachineError):
             H.call(cfg, "boxa", "start", ["7", "app", "worktree", "act", "0.50", "4", UUID], stdin=stdin)
     with pytest.raises(H.MachineError):
-        H.call(cfg, "boxa", "status", ["7"], stdin=b"x")                 # stdin only for start
+        H.call(cfg, "boxa", "status", ["7"], stdin=b"x")                 # no stdin for status
     assert len(rec.calls) == n
     assert H.call(cfg, "boxa", "start", ["7", "app", "worktree", "act", "none", "4", UUID], stdin=b"x" * H.PROMPT_MAX)
+
+
+def test_call_puts_json_on_stdin_for_three_verbs_only(rec):
+    cfg = cfg_of(SSH, LOCAL)
+    rec.answers["request"] = {"ok": True, "challenge": "abc", "expires_at": "2099-01-01T00:00:00Z", "summary": {}}
+    rec.answers["approve"] = {"ok": True, "started": True}
+    req = {"hid": 7, "path": "/srv/test/here/app", "prompt": "Café — naïve ✓"}
+    H.call(cfg, "here", "request", ["7"], stdin=req)
+    argv, kw = rec.calls[-1]
+    assert argv == [H.LOCAL_PYTHON, "-I", "/opt/test/factotum-handoff", "request", "7"]
+    assert json.loads(kw["input"].decode("utf-8")) == req
+    assert "Café".encode() in kw["input"] and b"\\u00e9" not in kw["input"]            # ensure_ascii=False: the prompt's own characters
+    assert kw["timeout"] >= H.START_TIMEOUT_S
+    H.call(cfg, "boxa", "approve", ["7"], stdin=b'{"id": "x"}')
+    argv, kw = rec.calls[-1]
+    assert argv[-3:] == ["boxa.invalid", "approve", "7"] and kw["input"] == b'{"id": "x"}'
+    H.call(cfg, "here", "check", stdin={"path": "/srv/test/here/app"})
+    argv, kw = rec.calls[-1]
+    assert argv[-1] == "check" and json.loads(kw["input"]) == {"path": "/srv/test/here/app"}
+    n = len(rec.calls)
+    big = {"prompt": "x" * (H.REQUEST_MAX - len('{"prompt":""}'))}
+    assert len(json.dumps(big, separators=(",", ":")).encode()) == H.REQUEST_MAX
+    H.call(cfg, "here", "request", ["8"], stdin=big)                               # exactly REQUEST_MAX bytes passes
+    assert len(rec.calls) == n + 1
+    n += 1
+    for verb, args in (("check", []), ("request", ["7"]), ("approve", ["7"])):
+        for stdin in (None, b"", b"[1, 2]", b"not json", b"\xff", "text", {"p": "\ud800"}, {"n": float("nan")},
+                      {"prompt": "x" * H.REQUEST_MAX}, {"prompt": "é" * (H.REQUEST_MAX // 2)}, b'{"a": "\\u0000"}' + b" " * H.REQUEST_MAX):
+            with pytest.raises(H.MachineError) as e:
+                H.call(cfg, "here", verb, args, stdin=stdin)
+            assert e.value.why == "refused", (verb, stdin)
+    for verb, args in (("describe", []), ("status", ["7"]), ("stop", ["7"])):
+        with pytest.raises(H.MachineError):
+            H.call(cfg, "here", verb, args, stdin={"path": "/x"})
+    assert len(rec.calls) == n
 
 
 def test_the_argv_never_takes_an_option_from_outside_the_config(rec):
@@ -153,6 +212,7 @@ def test_machines_refuse_what_is_not_written(rec):
     assert ms["boxa"]["problem"] is None and ms["paper"]["problem"] is None and ms["here"]["problem"] is None
     assert ms["bare"]["pool"] is False and ms["bare"]["context_indexed"] is False and ms["here"]["pool"] is False
     assert ms["boxa"]["pool"] is True
+    assert all(m["off"] is False and m["file_folders"] is False for m in ms.values())
     with pytest.raises(H.MachineError) as e:
         H.call(cfg_of(COPY), "paper", "describe")
     assert e.value.why == "copy_only"
@@ -168,32 +228,31 @@ def test_machines_refuse_what_is_not_written(rec):
     assert e.value.why == "no_route"
     assert H.machines({}) == [] and H.machines({"handoff": {"machines": "desk"}}) == []
     assert rec.calls == []
-    # folders: a value outside its set is not offered, the defaults are the design's
-    m = H.machines(cfg_of(dict(SSH, folders=[folder(), folder("b", where="everywhere"), folder("c", may="root"),
-                                              folder("d", budget_usd=-1), folder("e", look_first=["../x"]), folder("Bad"),
-                                              folder("g", budget_usd=None), folder("h", hours=0)])))[0]
+    # folders: an entry folder_entry refuses is not offered, the defaults are the design's
+    m = H.machines(cfg_of(SSH, folders=[folder("boxa"), folder("boxa", "b", where="everywhere"), folder("boxa", "c", may="root"),
+                                        folder("boxa", "d", budget_usd=-1), folder("boxa", "e", look_first=["../x"]),
+                                        folder("boxa", "Bad"), folder("boxa", "g", budget_usd=None), folder("boxa", "h", hours=0),
+                                        folder("boxa", "app", repo="example-org/again")]))[0]
     keys = [f["key"] for f in m["folders"]]
-    assert keys == ["app", "g"]
+    assert keys == ["app", "g"]                                         # the second `app` on boxa is left out
     app = m["folders"][0]
-    assert (app["where"], app["may"], app["budget_usd"], app["hours"], app["only_here"], app["look_first"], app["projects"]) == \
-        ("worktree", "act", 5.0, 4.0, False, [], [])
+    assert (app["where"], app["may"], app["budget_usd"], app["hours"], app["only_here"], app["look_first"], app["projects"],
+            app["allow"], app["model"]) == ("worktree", "act", 5.0, 4.0, False, [], [], [], None)
     assert m["folders"][1]["budget_usd"] is None
 
 
 def test_may_run_on_follows_only_here_and_the_pool(rec):
-    a = dict(SSH, name="a", pool=True, folders=[folder()])
-    b = dict(SSH, name="b", pool=False, folders=[folder("app2", "example-org/app")])
-    c = dict(SSH, name="c", pool=True, folders=[folder("other", "example-org/app")])
-    d = dict(SSH, name="d", pool=True, folders=[folder("x", "example-org/other")])
-    e = dict(SSH, name="e", pool=True, folders=[folder("solo", "example-org/app", only_here=True)])
-    cfg = cfg_of(a, b, c, d, e)
+    a, b, c, d, e = (dict(SSH, name=n, pool=p) for n, p in (("a", True), ("b", False), ("c", True), ("d", True), ("e", True)))
+    fs = [folder("a"), folder("b", "app2"), folder("c", "other"), folder("d", "x", "example-org/other"),
+          folder("e", "solo", only_here=True)]
+    cfg = cfg_of(a, b, c, d, e, folders=fs)
     assert H.may_run_on(cfg, "a", "app") == ["a", "c", "e"]
     assert H.may_run_on(cfg, "b", "app2") == ["a", "b", "c", "e"]
     assert H.may_run_on(cfg, "e", "solo") == ["e"]
     assert H.may_run_on(cfg, "d", "x") == ["d"]
     assert H.may_run_on(cfg, "a", "nope") == [] and H.may_run_on(cfg, "zz", "app") == []
     assert H.folder_on(cfg, "c", "example-org/app") == "other" and H.folder_on(cfg, "d", "example-org/app") is None
-    cfg2 = cfg_of(dict(a, folders=[folder(projects=["Side project"])]), dict(c, folders=[folder("site", "o/s", projects=["side PROJECT", "X"])]))
+    cfg2 = cfg_of(a, c, folders=[folder("a", projects=["Side project"]), folder("c", "site", "o/s", projects=["side PROJECT", "X"])])
     assert H.folder_for(cfg2, "Side Project") == ["app", "site"] and H.folder_for(cfg2, None) == [] and H.folder_for(cfg2, "Y") == []
 
 
@@ -279,14 +338,14 @@ def test_ready_never_raises_and_caches(rec):
     assert r["ok"] is True and r["warn"] == "Claude Code on boxa needs signing in again within a day."
     r = answer(describe=dict(DESCRIBE, claude=dict(DESCRIBE["claude"], login_expires_at="1970-01-01T00:00:00Z")))
     assert r["ok"] is False and r["why"] == "Claude Code is not signed in on boxa."
-    r = answer(describe=DESCRIBE, check={"ok": False, "why": "dirty"})
-    assert r["ok"] is True and r["folders"]["app"] == {"ok": False, "limits": r["folders"]["app"]["limits"],
-                                                        "why": "The app folder on boxa is not ready. It has changes that are not committed."}
+    r = answer(describe=DESCRIBE, check={"ok": False, "why": "not_a_checkout", "clean": None, "ignored": None})
+    assert r["ok"] is True and r["folders"]["app"] == dict(r["folders"]["app"], ok=False,
+                                                            why="The app folder on boxa is not ready. It is not a git checkout.")
     H.forget()
     r = H.ready(cfg, "boxa", "app", now=t)
-    assert r["ok"] is False and r["why"] == "The app folder on boxa is not ready. It has changes that are not committed."
-    r = answer(describe=dict(DESCRIBE, folders={}), check={"ok": True})
-    assert r["folders"]["app"]["ok"] is False and "does not list it" in r["folders"]["app"]["why"]
+    assert r["ok"] is False and r["why"] == "The app folder on boxa is not ready. It is not a git checkout."
+    r = answer(describe=dict(DESCRIBE, limits="x"), check=check_of())
+    assert r["ok"] is False and r["why"] == "boxa gave an answer Factotum cannot read."
     r = answer(describe=dict(DESCRIBE, claude="x", folders=[1]))
     assert r["ok"] is False
     H.forget()
@@ -296,6 +355,107 @@ def test_ready_never_raises_and_caches(rec):
     assert H.ready(cfg_of(SSH), "nobody")["ok"] is False
     assert H.ready({"handoff": {"machines": "junk", "enabled": True}}, "x")["ok"] is False
     assert H.ready(None, "boxa")["ok"] is False
+
+
+def test_a_folder_is_judged_by_where_its_run_goes(rec):
+    """The wrapper's check never refuses for dirty or not ignored (it does not know `where`): readiness does."""
+    cfg = cfg_of(SSH, folders=[folder("boxa"), folder("boxa", "br", where="branch"), folder("boxa", "mn", where="main")])
+    rec.answers["check"] = check_of("example-org/app", clean=False, ignored=True)
+    r = H.ready(cfg, "boxa", fresh=True)
+    assert r["folders"]["app"]["ok"] is True                              # a worktree run does not need a clean checkout
+    for k in ("br", "mn"):
+        assert r["folders"][k]["why"] == f"The {k} folder on boxa is not ready. It has changes that are not committed."
+        assert r["folders"][k]["clean"] is False and r["folders"][k]["limits"] == r["limits"]
+    rec.answers["check"] = check_of("example-org/app", clean=True, ignored=False)
+    r = H.ready(cfg, "boxa", fresh=True)
+    assert r["folders"]["br"]["ok"] is True and r["folders"]["mn"]["ok"] is True
+    assert r["folders"]["app"]["why"] == "The app folder on boxa is not ready. Git does not ignore its worktrees folder."
+    sent = [json.loads(kw["input"]) for argv, kw in rec.calls if argv[-1] == "check"]
+    assert sent[-3:] == [{"path": "/srv/test/boxa/app"}, {"path": "/srv/test/boxa/br"}, {"path": "/srv/test/boxa/mn"}]
+
+
+def test_a_version_1_wrapper_is_named(rec):
+    cfg = cfg_of(SSH)
+    for v in ("1", None, 2, "3"):
+        H.forget()
+        d = dict(DESCRIBE, version=v) if v is not None else {k: x for k, x in DESCRIBE.items() if k != "version"}
+        rec.answers["describe"] = d
+        r = H.ready(cfg, "boxa", fresh=True)
+        assert r["ok"] is False and r["why"] == H.WORDS["old_wrapper"] and r["folders"] == {}, v
+    assert [argv[-1] for argv, _ in rec.calls].count("check") == 0                   # nothing more is asked of an old wrapper
+
+
+def test_ready_reads_the_machines_own_limits_and_its_approvers(rec):
+    cfg = cfg_of(LOCAL)
+    two = [APPROVER, {"id": "c2Vjb25kLWtleQ", "label": "Laptop\nkey"}, {"id": "bad id!", "label": "x"}, {"label": "no id"}]
+    rec.answers["describe"] = dict(DESCRIBE, approvers=two, limits={"most": "edits", "where": ["worktree"], "max_budget_usd": 2.5,
+                                                                     "uncapped": False, "max_hours": 2})
+    r = H.ready(cfg, "here", fresh=True)
+    assert r["ok"] is True and r["version"] == "2" and r["rp_id"] == "factotum.invalid"
+    assert r["approvers"] == [APPROVER, {"id": "c2Vjb25kLWtleQ", "label": "Laptop key"}]
+    lim = {"where": ["worktree"], "most": "edits", "max_budget_usd": 2.5, "uncapped": False, "max_hours": 2.0}
+    assert r["limits"] == lim
+    assert set(r["folders"]) == {"app", "site"} and all(f["limits"] == lim for f in r["folders"].values())
+    assert r["folders"]["site"]["repo"] == "example-org/site" and r["folders"]["site"]["ok"] is True
+    r1 = H.ready(cfg, "here", "site", fresh=True)
+    assert r1["ok"] is True and set(r1["folders"]) == {"site"}
+    r2 = H.ready(cfg, "here", "nope", fresh=True)
+    assert r2["ok"] is False and r2["why"] == "The nope folder on here is not ready. Settings has no such folder on that machine."
+
+
+def test_a_machine_with_no_approver_is_not_ready(rec):
+    cfg = cfg_of(SSH)
+    for approvers in ([], None, [{"id": "", "label": "x"}], "x"):
+        H.forget()
+        rec.answers["describe"] = dict(DESCRIBE, approvers=approvers)
+        r = H.ready(cfg, "boxa", fresh=True)
+        assert r["ok"] is False and r["why"] == "boxa trusts no passkey yet. Add the approve block from Settings to its own file."
+        assert r["folders"] == {} and r["limits"]["most"] == "act"
+
+
+def test_every_refusal_key_has_a_sentence():
+    from factotum import spoken
+    tree = ast.parse(WRAPPER_SRC)
+    found = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ("REQUEST_WHYS", "UNTOUCHED", "TOUCHED"):
+            found[node.targets[0].id] = set(ast.literal_eval(node.value))
+    assert set(found) == {"REQUEST_WHYS", "UNTOUCHED", "TOUCHED"}
+    whys = found["REQUEST_WHYS"] | found["UNTOUCHED"] | found["TOUCHED"]
+    keys = set(re.findall(r'return root, "([a-z_]+)", None|return None, "([a-z_]+)", None', WRAPPER_SRC.split("def checkout_at", 1)[1].split("\ndef ", 1)[0]))
+    whys |= {a or b for a, b in keys}                                                # check's own refusals (checkout_at)
+    assert set(H.REQUEST_WHY) == whys
+    for k, w in H.REQUEST_WHY.items():
+        said = H.WORDS[w].format(machine="boxa")
+        assert H.request_why(k) == w and not spoken.FORBIDDEN.search(said) and "/" not in said and "~" not in said, k
+        assert said.endswith(".") and "{" not in said, k
+    for odd in ("pwned", None, 3, "stdin", "", "r_seen"):
+        assert H.request_why(odd) == "bad_reply"
+    for k, v in H.WORDS.items():
+        assert not spoken.FORBIDDEN.search(v), k
+    assert set(H.CHECK_WHY) <= set(H.REQUEST_WHY) and all(v in H.WORDS for v in H.CHECK_WHY.values())
+
+
+def test_check_path_cleans_what_the_machine_said(rec):
+    cfg = cfg_of(LOCAL)
+    rec.answers["check"] = {"ok": True, "why": None, "clean": "yes", "ignored": True, "path": "/real/app\x1b", "remote_url": "https://h.invalid/o/r.git\n",
+                            "default_branch": "-x", "warn": "drop", "extra": 1}
+    c = H.check_path(cfg, "here", "/srv/test/here/app")
+    assert c == {"ok": True, "why": None, "said": None, "clean": None, "ignored": True, "path": None, "remote_url": None,
+                 "default_branch": None, "repo": None}
+    rec.answers["check"] = {"ok": False, "why": "not_yours", "path": "/home/other/app"}
+    c = H.check_path(cfg, "here", "/srv/test/here/app")
+    assert (c["ok"], c["why"], c["said"], c["path"]) == (False, "not_yours", "The folder on here belongs to another user.", "/home/other/app")
+    rec.answers["check"] = {"ok": False, "why": "the machine's own words"}
+    c = H.check_path(cfg, "here", "/srv/test/here/app")
+    assert c["why"] == "bad_reply" and c["said"] == "here gave an answer Factotum cannot read."
+    rec.answers["check"] = check_of("example-org/app")
+    assert H.check_path(cfg, "here", "/srv/test/here/app")["repo"] == "example-org/app"
+    n = len(rec.calls)
+    for bad in ("relative/path", "", "/a\nb", "/" + "x" * 1024, None, 7):
+        with pytest.raises(H.MachineError):
+            H.check_path(cfg, "here", bad)
+    assert len(rec.calls) == n
 
 
 def test_off_reaches_nothing(rec):
@@ -317,19 +477,21 @@ def test_the_tokens_the_wrapper_takes():
     for bad in (0, 100, True, "4"):
         with pytest.raises(H.MachineError):
             H.hours_token(bad)
-    import re
     assert re.fullmatch(H.PATTERNS["budget"], H.budget_token(9999.99)) and re.fullmatch(H.PATTERNS["hours"], H.hours_token(99.99))
 
 
 def test_the_patterns_are_the_wrappers():
-    import ast
-    from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "tools" / "factotum-handoff").read_text()
-    tree = ast.parse(src)
+    tree = ast.parse(WRAPPER_SRC)
     found = {}
     for node in tree.body:
-        if isinstance(node, ast.Assign) and node.targets[0].id in ("PATTERNS", "VERBS", "ARGS", "MAYS", "WHERES"):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in (
+                "PATTERNS", "VERBS", "ARGS", "MAYS", "WHERES", "VERSION", "REQUEST_MAX", "MODEL_RE", "BRANCH_RE", "PATH_MAX"):
             found[node.targets[0].id] = ast.literal_eval(node.value)
-    assert found["PATTERNS"] == H.PATTERNS and tuple(found["VERBS"]) == H.VERBS and found["ARGS"] == H.ARGS
+    assert found["PATTERNS"] == H.PATTERNS
+    # Factotum keeps the old `start` callable until the send moves to request and approve (Task 3 of the hand-off approval
+    # plan removes it): exactly that one verb more, everything else the wrapper's six verbs and their arguments.
+    assert tuple(found["VERBS"]) == tuple(v for v in H.VERBS if v != "start") and set(H.VERBS) - set(found["VERBS"]) == {"start"}
+    assert found["ARGS"] == {k: v for k, v in H.ARGS.items() if k != "start"}
     assert tuple(found["MAYS"]) == H.MAYS and tuple(found["WHERES"]) == H.WHERES
-
+    assert found["VERSION"] == H.VERSION and found["REQUEST_MAX"] == H.REQUEST_MAX and found["MODEL_RE"] == H.MODEL_RE
+    assert found["BRANCH_RE"] == H.BRANCH_RE and found["PATH_MAX"] == H.FOLDER_PATH_MAX
