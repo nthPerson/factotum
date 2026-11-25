@@ -21,13 +21,14 @@ from test_assist_cards_page import CARD_HELPERS, CARDS, GLUE, PRE
 HO = ("handoffOf", "handoffGet", "handoffTake", "handoffKeepCard", "handoffRedraw", "handoffWatch", "handoffWant", "handoffNotNow", "handoffPick",
       "handoffChoices", "promptCardFor", "promptHandoffHtml", "promptCardHtml", "promptPageHtml", "handoffSend", "handoffFailed",
       "handoffSheetHtml", "handoffSheetDraw", "handoffSheetClose", "handoffSheetSend", "handoffCopy", "handoffStop", "handoffOpen",
-      "handoffClick", "handoffInput", "handoffDismiss", "handoffKey", "handoffSettingsHtml", "handoffCheck", "taskHandoffsHtml")
+      "handoffClick", "handoffInput", "handoffDismiss", "handoffKey", "handoffSettingsHtml", "handoffCheck", "taskHandoffsHtml",
+      "handoffBusyDraw", "handoffCardRead", "handoffLiveOf", "handoffLiveGet", "handoffLiveHtml")
 REVIEW = ("evidenceLinesHtml", "reasonText", "recHtml")
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
 
 
 def _consts():
-    keep = ("  const HANDOFF_", "  const hoff = ", "  const LOOKUP_WORD = ", "  const LOOKUP_SAY = ")
+    keep = ("  const HANDOFF_", "  const hoff = ", "  const hoffMore = ", "  const HOFF_", "  const LOOKUP_WORD = ", "  const LOOKUP_SAY = ")
     return "\n".join(x for x in JS.splitlines() if x.startswith(keep))
 
 
@@ -66,9 +67,15 @@ let hoSend = (id, body) => ({ state: 'running', error: null, handoff: H({ state:
 let hoCopy = id => ({ handoff: H({ copied_at: 'now' }) });
 let hoStop = id => ({ stopping: true, why: null, handoff: H({ state: 'running' }) });
 let hoCheck = name => ({ name, ready: { ok: true, why: null, warn: null, limits: null, checked_at: 'now' }, folders: { app: { ok: false, why: 'The app folder on desk is not ready. It has changes that are not committed.', limits: null } } });
+let hoByCard = id => fail(404, 'That prompt is gone.');
+let hoLive = () => ({ handoffs: [], from_others: ['title'] });
+// The page's clock moved on by hand (the sheet's Send takes a pointerdown at least HOFF_SETTLE_MS after the sheet was drawn).
+let hoSkew = 0; { const rn = performance.now.bind(performance); performance.now = () => rn() + hoSkew; }
 const aH = answer;
 answer = (path, body) => {
-  let m = /^\/api\/handoffs\/(\d+)$/.exec(path); if (m) return body ? hoPut(+m[1], body) : hoGet(+m[1]);
+  let m = /^\/api\/cards\/(\d+)\/handoff$/.exec(path); if (m) return hoByCard(+m[1]);
+  if (path === '/api/handoff/live') return hoLive();
+  m = /^\/api\/handoffs\/(\d+)$/.exec(path); if (m) return body ? hoPut(+m[1], body) : hoGet(+m[1]);
   m = /^\/api\/handoffs\/(\d+)\/(confirm|send|copy|stop)$/.exec(path);
   if (m) return { confirm: hoConfirm, send: hoSend, copy: hoCopy, stop: hoStop }[m[2]](+m[1], body);
   m = /^\/api\/handoff\/machines\/([^/]+)\/check$/.exec(path); if (m) return hoCheck(decodeURIComponent(m[1]));
@@ -99,7 +106,7 @@ def _run(body, extra=()):
 
 def test_send_needs_confirm_then_a_tap_on_the_sheet():
     r = _run(r"""
-const html = await drawn(false);
+const html = await drawn(true);
 out.html = html;
 const sheetUp = async () => { click(hoBtn('send', 3, 'sha-1')); await settle(); return !!hoff.sheet; };
 out.up = await sheetUp(); out.confirm = confirms(); out.sheet = sheetEl.innerHTML; out.hidden = sheetEl.hidden; out.sendsAtSheet = sends().length;
@@ -110,7 +117,7 @@ await sheetUp(); handoffDismiss({ target: node(['button']) }); await settle(); o
 await sheetUp(); click(sheetBtn('send'), 0); await settle(); out.keyClick = { open: !!hoff.sheet, sends: sends().length };
 handoffClick({ target: sheetBtn('send'), detail: 1, isTrusted: false }); await settle(); out.script = sends().length;
 fireTimers(); await settle(); out.timers = sends().length;
-handoffDismiss({ target: sheetBtn('send') }); out.stays = !!hoff.sheet;
+hoSkew += 700; handoffDismiss({ target: sheetBtn('send') }); out.stays = !!hoff.sheet;
 click(sheetBtn('send')); click(sheetBtn('send')); await settle();
 out.sent = sends(); out.after = { open: !!hoff.sheet, hidden: sheetEl.hidden, toast: toasts.slice(-1)[0], cards: cardGets() };
 for (let i = 0; i < 3; i++) { fireTimers(); await settle(); }
@@ -154,7 +161,7 @@ out.c409 = { toast: toasts.slice(-1)[0], reads: hoCalls(/^\/api\/handoffs\/3$/).
 // the send refused (409 lapsed): read again too
 hoConfirm = (id, body) => ({ token: 'tok-2', words: 'Send?', machine: body.machine, folder: 'app' }); hoSend = () => fail(409, 'That confirmation lapsed, so nothing was sent.');
 click(hoBtn('send', 3, 'sha-1')); await settle(); const g1 = hoCalls(/^\/api\/handoffs\/3$/).length;
-click(sheetBtn('send')); await settle();
+hoSkew += 700; handoffDismiss({ target: sheetBtn('send') }); click(sheetBtn('send')); await settle();
 out.s409 = { toast: toasts.slice(-1)[0], reads: hoCalls(/^\/api\/handoffs\/3$/).length - g1 };
 // a text drawn from an older read than the one held: nothing is confirmed
 handoffTake(H({ prompt: 'Revised by the model.', prompt_sha256: 'sha-9' }), 2); const c2 = confirms().length;
@@ -283,7 +290,7 @@ out.settings = handoffSettingsHtml({ effective: { 'handoff.enabled': true }, han
         assert not re.search(r'href="(?!/t/\d+"|/c/\d+")', html), k
     for k in ("full", "sent", "review"):
         assert "&lt;button data-ho-act=&quot;send&quot;" in r[k], k
-    assert r["full"].count('data-ho-act="send"') == 1 and r["compact"].count('data-ho-act="send"') == 1 and 'data-ho-act="send"' not in r["sent"]
+    assert r["full"].count('data-ho-act="send"') == 1 and r["compact"].count('data-ho-act="send"') == 0 and 'data-ho-act="send"' not in r["sent"]
     assert 'data-others="title"' in r["full"] and 'data-others="fields"' in r["full"] and 'data-others="report"' in r["sent"]
     assert "<code>claude --resume &lt;img" in r["sent"]
     assert 'data-others="text"' in r["review"] and "“&lt;img" in r["review"]
@@ -291,7 +298,7 @@ out.settings = handoffSettingsHtml({ effective: { 'handoff.enabled': true }, han
     safe = {"id", "body", "bar", "sel('machine', w.machine, ms, o.want.machine || '')", "flag('goal:1')", "task", "o.full ? ' full' : ''", "card ? esc(card.id) : ''", "extra", "cls", "act",
             "fl", "press ? ' data-press' : ''", "flags.has('goal:1') ? ' flagged' : ''", "open",
             "promptHandoffHtml(Number.isInteger(hid) ? hid : null, card, true)", "opts.map(x => `<option value=\"${esc(x.v)}\"${x.v === cur ? ' selected' : ''}${x.ok ? '' : ' disabled'}>${esc(x.label)}</option>`).join('')",
-            "x.v === cur ? ' selected' : ''", "x.ok ? '' : ' disabled'", "steps.map((s, i) => `<li${flags.has('steps:' + (i + 1)) ? ' class=\"flagged\"' : ''}>${esc(s)}${flag('steps:' + (i + 1))}</li>`).join('')",
+            "x.v === cur ? ' selected' : ''", "x.ok ? '' : ' disabled'", "o.busy ? ' disabled aria-busy=\"true\"' : ''", "steps.map((s, i) => `<li${flags.has('steps:' + (i + 1)) ? ' class=\"flagged\"' : ''}>${esc(s)}${flag('steps:' + (i + 1))}</li>`).join('')",
             "flags.has('steps:' + (i + 1)) ? ' class=\"flagged\"' : ''", "flag('steps:' + (i + 1))", "flags.has('done_when:1') ? ' flagged' : ''",
             "f.done_when ? esc(f.done_when) + flag('done_when:1') : `<span class=\"muted\">${esc(w.assumed)}</span>`",
             "look.map(p => `<code>${esc(p)}</code>`).join(' ')", "ms.length ? ms.map(one).join('') : `<p class=\"hint\">${esc(w.noMachines)}</p>`",
@@ -384,3 +391,127 @@ def test_the_handoff_words_pass_the_forbidden_words_check():
     assert re.search(r"\(ed-\(name\|context\|who\|why\)\|sg-\(name\|context\|who\)\|step-line\|lookup-q\|ho\)-\\d\+\$", JS)      # isDraftBox: ho-<id>
     css = (__import__("pathlib").Path(__file__).resolve().parent.parent / "factotum" / "web" / "app.css").read_text(encoding="utf-8")
     assert ".aprompt" in css and ".hosheet" in css and ".horeport" in css and ".hoflag" in css
+
+
+# ---------- the fix pass of the whole-stage review (S1, S2, S3, S4) ----------
+
+def test_a_second_tap_on_send_to_never_sends_through_the_sheet():
+    """S1: on a phone the sheet's Send sits where Send to… was, so a second tap of Send to… lands on it. The sheet's Send acts
+    only for a click whose pointerdown landed on it at least HOFF_SETTLE_MS after the sheet was drawn; Send to… is busy and
+    inert from its tap until the sheet is up (or the confirmation failed), and two taps on it post one confirmation."""
+    r = _run(r"""
+await drawn(true);
+const up = async () => { handoffSheetClose(); click(hoBtn('send', 3, 'sha-1')); await settle(); return !!hoff.sheet; };
+for (const gap of [150, 400]) {
+  out['up' + gap] = await up();
+  hoSkew += gap; handoffDismiss({ target: sheetBtn('send') }); click(sheetBtn('send')); await settle();
+  out['tap' + gap] = { sends: sends().length, open: !!hoff.sheet };
+}
+// a pointerdown elsewhere, then a click on Send: the sheet shut and nothing sent; a click with no pointerdown on Send: nothing
+await up(); hoSkew += 700; handoffDismiss({ target: node(['button']) }); click(sheetBtn('send')); await settle();
+out.elsewhere = { sends: sends().length, open: !!hoff.sheet };
+await up(); hoSkew += 700; click(sheetBtn('send')); await settle(); out.noDown = { sends: sends().length, open: !!hoff.sheet };
+// a key on the focused Send after the delay: shuts the sheet, never sends (Enter from another control neither)
+handoffKey({ key: 'Enter' }); click(sheetBtn('send'), 0); await settle(); out.key = { sends: sends().length, open: !!hoff.sheet };
+// one deliberate tap 700 ms after the sheet was drawn: one send
+await up(); hoSkew += 700; handoffDismiss({ target: sheetBtn('send') }); click(sheetBtn('send')); await settle();
+out.deliberate = { sends: sends().length, open: !!hoff.sheet };
+// Send to… tapped twice while the confirmation is on its way: one confirmation, the button busy and inert meanwhile
+handoffTake(H(), 1); hoff.sheet = null;
+const btnEl = { dataset: { hoAct: 'send', hoId: '3' }, disabled: false, textContent: 'Send to…', attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+document.querySelectorAll = sel => sel === '[data-ho-act="send"]' ? [btnEl] : [];
+hoConfirm = () => later('/confirm');
+const c0 = confirms().length;
+click(hoBtn('send', 3, 'sha-1')); click(hoBtn('send', 3, 'sha-1')); await settle();
+out.busy = { confirms: confirms().length - c0, disabled: btnEl.disabled, text: btnEl.textContent, aria: btnEl.attrs['aria-busy'], html: promptCardFor(PCARD(), true) };
+pending['/confirm'][0]({ token: 'tok-9', words: 'Send?', machine: 'desk', folder: 'app' }); await settle();
+out.after = { sheet: !!hoff.sheet, disabled: btnEl.disabled, text: btnEl.textContent, html: promptCardFor(PCARD(), true) };
+// a confirmation that failed gives the button back too
+handoffSheetClose(); hoConfirm = () => fail(409, 'That prompt changed since it was shown, so nothing was sent.');
+click(hoBtn('send', 3, 'sha-1')); await settle(); out.failed = { disabled: btnEl.disabled, text: btnEl.textContent };
+""")
+    for gap in (150, 400):
+        assert r[f"up{gap}"] is True and r[f"tap{gap}"] == {"sends": 0, "open": True}, gap
+    assert r["elsewhere"] == {"sends": 0, "open": False}
+    assert r["noDown"] == {"sends": 0, "open": True}
+    assert r["key"] == {"sends": 0, "open": False}
+    assert r["deliberate"] == {"sends": 1, "open": False}
+    b = r["busy"]
+    assert b["confirms"] == 1 and b["disabled"] is True and b["text"] == "Checking the machine…" and b["aria"] == "true"
+    assert 'data-ho-act="send"' in b["html"] and 'disabled aria-busy="true"' in b["html"] and "Checking the machine…" in b["html"]
+    a = r["after"]
+    assert a["sheet"] is True and a["disabled"] is False and a["text"] == "Send to…" and "disabled aria-busy" not in a["html"]
+    assert r["failed"] == {"disabled": False, "text": "Send to…"}
+    assert "const HOFF_SETTLE_MS = 600" in JS
+
+
+def test_the_compact_card_offers_no_send():
+    """S4: Send to… only on the card's own page, where the goal, the steps, done-when and the whole prompt are drawn; the
+    compact card (Today, the stack) offers Copy, Edit and Discard."""
+    r = _run(r"""
+out.compact = await drawn(false); out.full = promptCardFor(PCARD(), true);
+""")
+    c = r["compact"]
+    assert 'data-ho-act="send"' not in c and "Send to…" not in c
+    assert 'data-ho-act="copy"' in c and 'data-card-act="edit"' in c and 'data-card-act="discard"' in c
+    assert 'data-ho-act="send"' in r["full"] and 'class="hosteps"' in r["full"]
+
+
+def test_a_typed_edit_behind_a_models_revise_can_be_sent_after_one_refusal():
+    """S2: his text typed before a model's revise is refused once (409 stale), the server's sentence said once, the card read
+    again; his text is kept and compared with the fresh read, so the next Send to… puts it against the new hash."""
+    r = _run(r"""
+await drawn(true);
+handoffInput({ type: 'input', target: { dataset: { hoText: '3', sha: 'sha-1' }, value: 'My own prompt.' } });
+let revised = false;
+hoPut = (id, body) => { if (body.expect_sha256 !== 'sha-3') { const e = new Error('409'); e.status = 409; e.detail = 'That prompt changed since it was shown, so nothing was sent.'; e.body = { detail: e.detail, why: 'stale' }; throw e; }
+  return { handoff: H({ prompt: body.prompt, prompt_sha256: 'sha-4', prompt_edited: true }) }; };
+hoGet = id => H({ prompt: 'Revised by the model.', prompt_sha256: 'sha-3' });
+const t0 = toasts.length;
+click(hoBtn('send', 3, 'sha-1')); await settle();
+out.first = { toasts: toasts.slice(t0), typed: draft.handoff[3], base: draft.hoBase[3], held: hoff.cache.get(3).h.prompt_sha256 };
+const p0 = hoCalls(/^\/api\/handoffs\/3$/).length;
+click(hoBtn('send', 3, 'sha-3')); await settle();
+out.second = { puts: calls.filter(c => c.path === '/api/handoffs/3' && c.body).slice(-1).map(c => c.body), sheet: !!hoff.sheet, confirms: confirms().slice(-1) };
+""")
+    f = r["first"]
+    assert f["toasts"] == ["That prompt changed since it was shown, so nothing was sent."]
+    assert f["typed"] == "My own prompt." and f["held"] == "sha-3" and f["base"] == "sha-3"
+    s = r["second"]
+    assert s["puts"] == [{"expect_sha256": "sha-3", "prompt": "My own prompt."}] and s["sheet"] is True
+    assert s["confirms"][0][1]["prompt_sha256"] == "sha-4"
+
+
+def test_a_sent_card_is_reached_from_any_tab_and_the_live_ones_are_listed():
+    """S3: /c/<id> of a prompt card that waits no more reads its hand-off by the card's id (GET /api/cards/{id}/handoff), so a
+    second tab or device with nothing in its session storage draws the running hand-off with Stop; a 404 there wins over the
+    tab's own memory. Today lists the hand-offs live or lost track of, with or without a task, each with Open; nothing when
+    there is none; every word drawn as text."""
+    r = _run(r"""
+ui.cardHo = {}; hoff.cache.clear(); aloud.info = Object.assign({}, INFO_A); aloud.cards = [];
+hoByCard = id => id === 21 ? H({ state: 'running', said: ['The session on desk is running.'], machine: 'desk', claude_session_id: 'uuid-1', task: null }) : fail(404, 'That prompt is gone.');
+ui.card = 21; out.before = cardsSection('page'); handoffCardRead(21); await settle(); out.page = cardsSection('page');
+out.reads = hoCalls(/^\/api\/cards\/21\/handoff$/).length; out.kept = ui.cardHo[21];
+ui.cardHo[22] = 3; ui.card = 22; handoffCardRead(22); await settle(); out.gone = cardsSection('page'); out.dropped = ui.cardHo[22] === undefined;
+out.liveNone = handoffLiveHtml(handoffLiveOf(), HANDOFF_WORD); await settle(); out.liveEmpty = handoffLiveHtml(handoffLiveOf(), HANDOFF_WORD);
+const B = %s;
+hoLive = () => ({ handoffs: [{ id: 3, card_id: 21, state: 'running', error: null, machine: B, folder: 'app', task: null, title: B, sent_at: 'x', said: [B] },
+  { id: 4, card_id: 30, state: 'lost', error: 'unreachable', machine: 'desk', folder: 'app', task: { id: 9, name: B }, title: 'Fix it', sent_at: 'x', said: [] }], from_others: ['title'] });
+hoSkew += 31000; handoffLiveOf(); await settle(); out.live = handoffLiveHtml(handoffLiveOf(), HANDOFF_WORD);
+out.liveReads = calls.filter(c => c.path === '/api/handoff/live').length;
+""" % json.dumps(BAD))
+    assert "This card is not waiting any more." in r["before"] and "aprompt" not in r["before"]
+    assert "handoffCardRead(id);" in _fn("openCard")      # every card's page opened reads it, an address included
+    p = r["page"]
+    assert "aprompt full" in p and 'data-ho-act="stop"' in p and "<code>claude --resume uuid-1</code>" in p and 'data-ho-act="send"' not in p
+    assert r["reads"] == 1 and r["kept"] == 3
+    assert "This card is not waiting any more." in r["gone"] and "aprompt" not in r["gone"] and r["dropped"] is True
+    assert r["liveNone"] == "" and r["liveEmpty"] == ""
+    live = r["live"]
+    assert "Sent to Claude Code · 2" in live and live.count('data-ho-live="') == 2
+    assert 'href="/c/21" data-ho-open="21" data-ho-id="3"' in live and 'href="/c/30"' in live and "lost track" in live and "Task-9" in live
+    assert "<img" not in live and "&lt;img src=x onerror=alert(1)&gt;" in live and '" $&amp;' not in live
+    assert r["liveReads"] == 2
+    assert "handoffLiveHtml(handoffLiveOf(), HANDOFF_WORD)" in _fn("renderToday")
+    loose = [x for x in _interpolations(_fn("handoffLiveHtml")) if not x.startswith("esc(")]
+    assert loose == ["x.title ? `<span data-others=\"title\">“${esc(x.title)}”</span> · ` : ''", "open", "xs.map(row).join('')"]

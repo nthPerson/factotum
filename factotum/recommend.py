@@ -184,7 +184,7 @@ def _rule(entry: dict, today: date, names: dict, cfg: dict | None = None) -> tup
     t = entry["task"] or {}
     own = t.get("id")
     reasons = list(entry.get("reasons") or [])
-    if "handoff" in reasons:                                       # stage 5 (Q5): a session's report is not proof; Done is offered, never suggested
+    if "handoff" in reasons or "handoff_lost" in reasons:                                       # stage 5 (Q5): a session's report is not proof; Done is offered, never suggested
         return None, TEXTS["handoff_held"]
     sugg = list(entry.get("link_suggestions") or [])
     if any(s.get("kind") == "same_as" for s in sugg):              # rule 2: a merge is always asked

@@ -316,7 +316,7 @@ REFUSALS = ("off", "outside_review", "one_per_turn", "not_read", "task", "no_foc
             "sent", "edited", "too_long", "fields", "unknown_key", "goal", "steps", "step", "done_when", "look_first", "path",
             "quote")
 QUOTE_LABELS = {"c": "A web finding the session read", "e": "Something Factotum read about Task-{task}",
-                "t": "Task-{task}, written by someone else"}
+                "t": "Task-{task}, written by someone else", "own": "Task-{task}'s name and notes, the owner's own task"}
 
 
 class Refused(Exception):
@@ -429,7 +429,7 @@ def _quotes(w, session_id: int, seq: int, refs: list) -> tuple[list, str | None]
             t = DB.get_task(w, n)
             if t is None or n not in seen:
                 return [], "not_read"
-            got.append({"label": QUOTE_LABELS["t"].format(task=n),
+            got.append({"label": QUOTE_LABELS["own" if (t.get("source") or "") in OWN_SOURCES else "t"].format(task=n),
                         "text": "\n".join(x for x in (t.get("name"), t.get("context")) if isinstance(x, str) and x)})
     return got, None
 
@@ -600,6 +600,27 @@ def of_card(conn, card_id: int) -> dict | None:
     c = cards.get(conn, card_id)
     h = c["body"].get("handoff") if c is not None and c["kind"] == "prompt" else None
     return get(conn, h) if type(h) is int else None
+
+
+LIVE_SHOWN = 20                                   # the newest hand-offs live or lost track of that a page lists
+
+
+def live_list(conn, cfg: dict) -> list[dict]:
+    """The hand-offs a page lists whether or not they have a task (the fix pass of the whole-stage review, S3): live
+    (starting, running, stalled) or lost track of (`lost` / `unreachable`, which Stop still reaches: `stoppable`), newest
+    first, at most LIVE_SHOWN. Each {id, card_id, state, error, machine, folder, task: {id, name} | None, title (its prompt
+    card's title: a model's words), sent_at, said}: never the prompt, a token or a path. Reads only."""
+    out = []
+    for r in conn.execute("SELECT * FROM handoffs WHERE state IN (?, ?, ?) OR (state = 'lost' AND error = 'unreachable') "
+                          "ORDER BY id DESC LIMIT ?", (*LIVE, LIVE_SHOWN)).fetchall():
+        row = dict(r)
+        t = DB.get_task(conn, row["task_id"]) if row.get("task_id") is not None else None
+        c = cards.get(conn, row["card_id"]) if type(row.get("card_id")) is int else None
+        out.append({"id": row["id"], "card_id": row.get("card_id"), "state": row["state"], "error": row.get("error"),
+                    "machine": row.get("machine"), "folder": row.get("folder_key"),
+                    "task": {"id": t["id"], "name": t["name"]} if t else None, "title": c["title"] if c else None,
+                    "sent_at": row.get("sent_at"), "said": state_words(conn, cfg, row)})
+    return out
 
 
 def revise(w, cfg: dict, *, session_id: int, seq: int, card: str, fields, heard: str = "", now=None) -> dict:

@@ -2786,6 +2786,33 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
         return p
 
+    @app.get("/api/cards/{card_id}/handoff")
+    def card_handoff(card_id: int):
+        """The hand-off a prompt card holds, by the card's id, as GET /api/handoffs/{id} gives it: so a card's page (/c/<id>)
+        draws a sent card's hand-off (its state, Stop, the report) on any tab or device. Reads only, on a connection of its
+        own; 404 {why: gone} for no such card, a card that is not a prompt or one whose hand-off is gone."""
+        p = None
+        if 0 < card_id < 2 ** 63:
+            c = _read_conn()
+            try:
+                row = handoff.of_card(c, card_id)
+                p = handoff.public(c, eff_cfg(), row["id"]) if row is not None else None
+            finally:
+                c.close()
+        if p is None:
+            return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
+        return p
+
+    @app.get("/api/handoff/live")
+    def handoff_live():
+        """The hand-offs that are live or lost track of, with or without a task (`handoff.live_list`): Today lists them with
+        Open (their card's page). {handoffs, from_others: ["title"]}. Reads only, on a connection of its own."""
+        c = _read_conn()
+        try:
+            return {"handoffs": handoff.live_list(c, eff_cfg()), "from_others": ["title"]}
+        finally:
+            c.close()
+
     @app.put("/api/handoffs/{hid}")
     def handoff_put(hid: int, body: HandoffEditBody):
         """His edit of a draft (`handoff.edit`): his own text, and / or the settings (the prompt built again when the text is

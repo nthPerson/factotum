@@ -86,7 +86,7 @@ TEMPLATES = {
     "r_fading": "it has been quiet and will fade", "r_last_call": "its firm date passed", "r_back": "it was mentioned again after it faded",
     "r_other": "something on it changed", "r_none": "it was asked about",
     # stage 5: a hand-off to Claude Code ended. The head is Python's own label from the evidence row; the report is others' words
-    "r_handoff": "a hand-off to Claude Code finished", "handoff_head": "A hand-off to Claude Code finished",
+    "r_handoff": "a hand-off to Claude Code finished", "r_handoff_lost": "Factotum lost track of a hand-off to Claude Code", "handoff_head": "A hand-off to Claude Code finished",
     "handoff_said": "It reported “{text}”.", "handoff_none": "No report came back.", "q_handoff": "Done, keep, or later?",
     "link_step_of": "It is a step of {other}.", "link_has_step": "{other} is a step of it.", "link_waits": "It waits on {other}.",
     "link_frees": "{other} waits on it.", "no_links": "It has no links.",
@@ -703,7 +703,7 @@ def _task_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
         out.append(T["lapses"])
     elif primary == "back":
         out.append(f"{T['back_head']}: {nd}.")
-    elif primary == "handoff":
+    elif primary in ("handoff", "handoff_lost"):
         out.append(f"{_handoff_label(hands)}: {nd}.")
         out.append(_handoff_report(hands, today))
         done_hand = True
@@ -876,7 +876,7 @@ def _question(ve: dict, today: date, names: dict) -> str:
     primary = it.get("primary")
     return T.get({"fading": "q_fading", "slipped": "q_slipped", "snooze_over": "q_snooze", "last_call": "q_last_call",
                   "thread_updated": "q_mail", "mentioned": "q_mail", "planner": "q_mail", "ripple": "q_mail", "blocker_gone": "q_gone",
-                  "steps_done": "q_steps", "new": "q_new", "handoff": "q_handoff"}.get(primary, "q_task"))
+                  "steps_done": "q_steps", "new": "q_new", "handoff": "q_handoff", "handoff_lost": "q_handoff"}.get(primary, "q_task"))
 
 
 def _at(value, today: date, tz=None) -> str:

@@ -374,7 +374,7 @@ def sweep(conn: sqlite3.Connection, cfg: dict, client, now_local: datetime) -> s
 def review_flags(conn: sqlite3.Connection) -> dict[int, dict]:
     """What the sweeps and the planner want Review to say, keyed by task id."""
     out: dict[int, dict] = {}
-    for e in rows(conn, "SELECT task_id, kind, label, account FROM evidence WHERE judged_at IS NULL AND task_id IS NOT NULL"):
+    for e in rows(conn, "SELECT task_id, kind, label, account, ref FROM evidence WHERE judged_at IS NULL AND task_id IS NOT NULL"):
         if e["kind"] in ("thread_updated", "reply_from_waiting", "maybe_reply_from_waiting"):
             out.setdefault(int(e["task_id"]), {})["thread_updated"] = True
         elif e["kind"] == "slack_mention":
@@ -382,7 +382,9 @@ def review_flags(conn: sqlite3.Connection) -> dict[int, dict]:
         elif e["kind"] == "proposal":
             out.setdefault(int(e["task_id"]), {})["ripple" if e["account"] == "ripple" else "planner"] = e["label"]
         elif e["kind"] == "handoff_finished":              # a hand-off to Claude Code ended (stage 5): Review's reason `handoff`
-            out.setdefault(int(e["task_id"]), {})["handoff"] = True
+            ref = e["ref"] if isinstance(e["ref"], str) and re.fullmatch(r"h:[1-9][0-9]{0,17}", e["ref"]) else None
+            st = conn.execute("SELECT state FROM handoffs WHERE id = ?", (int(ref[2:]),)).fetchone() if ref else None
+            out.setdefault(int(e["task_id"]), {})["handoff"] = "lost" if st and st[0] == "lost" else True      # lost: `handoff_lost`
     return out
 
 

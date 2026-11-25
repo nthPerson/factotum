@@ -184,7 +184,7 @@ def test_the_local_route_against_the_real_wrapper(db, cfg, tmp_path, monkeypatch
     m = next(x for x in on["handoff"]["machines"] if x["route"] == "local")
     key = m["folders"][0]["key"]
     m["wrapper"] = str(w.wrapper)
-    w.config(folders={key: {"path": str(w.repo), "remote": "origin.git", "remote_url": str(w.origin), "default_branch": "main",
+    w.config(folders={key: {"path": str(w.repo), "remote": m["folders"][0]["repo"], "remote_url": str(w.origin), "default_branch": "main",      # the fix pass's W2: the config's repo
                             "where": ["worktree"], "most": "act", "max_budget_usd": 5.0, "uncapped": False, "max_hours": 10}})
     real = subprocess.run
 

@@ -34,8 +34,8 @@ REVIEW_LABELS = {
 # frozen pass ships REVIEW_LABELS as the View's `labels` and tests/test_review_said.py holds REVIEW_ORDER to the reasons it
 # recorded. ORDER is Review's whole order, every reason ranked by it; a reason here is shipped in `labels` only when an item
 # carries it (labels_shipped), so a world without one answers exactly as before.
-MORE_LABELS = {"handoff": "A hand-off finished"}
-ORDER = REVIEW_ORDER[:REVIEW_ORDER.index("new")] + ["handoff"] + REVIEW_ORDER[REVIEW_ORDER.index("new"):]
+MORE_LABELS = {"handoff": "A hand-off finished", "handoff_lost": "Factotum lost track of a hand-off"}
+ORDER = REVIEW_ORDER[:REVIEW_ORDER.index("new")] + ["handoff_lost", "handoff"] + REVIEW_ORDER[REVIEW_ORDER.index("new"):]
 
 
 def label(reason) -> str:
@@ -133,7 +133,7 @@ def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | No
     if flags.get("ripple"):
         out.append("ripple")
     if flags.get("handoff"):                              # a hand-off to Claude Code ended; answered by a decision, which judges its row
-        out.append("handoff")
+        out.append("handoff_lost" if flags.get("handoff") == "lost" else "handoff")
     rel = task.get("rel") or {}
     freed_at = parse_date(rel.get("freed_at"))
     closed = rel.get("waits_on_closed") or []

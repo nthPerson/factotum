@@ -131,10 +131,18 @@
   const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
   // Stage 5 (Task 5): every word the page adds for a prompt for Claude Code (its card in the stack's Waiting block, Today and a
   // card's page; the sheet; Settings → Hand-off; an opened task's hand-offs), a hand-off's states, and the settings' choices.
-  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card and confirm it on a sheet: nothing leaves this machine without your tap on Send there. The machines and folders are in the config file.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you' };
+  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card and confirm it on a sheet: nothing leaves this machine without your tap on Send there. The machines and folders are in the config file.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you' };
   const HANDOFF_STATE = { draft: 'not sent', starting: 'starting', running: 'running', stalled: 'quiet for a while', finished: 'finished', failed: 'stopped with an error', stopped: 'stopped', lost: 'lost track', discarded: 'discarded' };
   const HANDOFF_WHERE = { worktree: 'in a new worktree', branch: 'on a new branch', main: 'on the main branch' };
   const HANDOFF_MAY = { plan: 'planning only', edits: 'editing files', act: 'acting without asking' };
+  // The fix pass of the whole-stage review (beside `hoff`, below): the live and lost-track hand-offs Today lists (GET /api/handoff/live: null until read),
+  // when they were read and the read on its way; when the sheet was drawn and whether a pointerdown landed on its Send since;
+  // the cards whose typed text is compared with the next fresh read (a 409 stale answered a PUT of his text).
+  const hoffMore = { live: null, liveAt: -Infinity, liveReq: null, sheetAt: 0, sheetDown: false, rebase: new Set() };
+  // The sheet's Send acts only for a pointerdown on it at least this long after the sheet was drawn: a second tap on Send to…
+  // (on a phone the sheet's Send sits where Send to… was) lands too early and sends nothing. The live list is read again
+  // at most this often while Today is drawn.
+  const HOFF_SETTLE_MS = 600, HOFF_LIVE_MS = 30000;
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
   // the watch's timer (a live hand-off read again, never sent).
@@ -2305,6 +2313,7 @@
   function openCard(id, push = true) {
     if (ui.page === null && ui.card === null) ui.pageScroll = window.scrollY;
     ui.card = id; ui.page = null;
+    handoffCardRead(id);      // stage 5: a prompt card's hand-off read by the card's id, on any tab or device
     if (push) setAddress('/c/' + id);
     render(); window.scrollTo(0, 0);
   }
@@ -2482,7 +2491,7 @@
     const { groups } = todayGroups();      // snoozed rows are not in these groups but are open: Timeline lists them
     const lists = effectiveLinkView() === 'linked' ? linkedHtml() : groups.map(group).join('') +
       (!openOnes().length ? noTasksHtml() : groups.some(g => g.rows.length) ? '' : todayEmptyHtml());
-    return summaryHtml() + cardsSection('today') + composer() + todayPlaceHtml() + linkBarHtml() + lists + legendHtml(effectiveLinkView() === 'linked' ? null : groups) +
+    return summaryHtml() + cardsSection('today') + handoffLiveHtml(handoffLiveOf(), HANDOFF_WORD) + composer() + todayPlaceHtml() + linkBarHtml() + lists + legendHtml(effectiveLinkView() === 'linked' ? null : groups) +
       `<div class="note">Soft dates that slipped, new items, and fading backlog are not here. They wait in <b>Review</b> so this screen stays short.</div>`;
   }
   // Today with no rows. Under Ready now the waiting tasks it hides may be due this week: say so, not "nothing is due".
@@ -4671,6 +4680,7 @@
     const was = hoff.cache.get(h.id);
     hoff.req.delete(h.id);
     hoff.cache.set(h.id, { h, rev: rev !== undefined ? rev : was ? was.rev : undefined });
+    if (hoffMore.rebase.has(h.id) && h.state === 'draft' && typeof (draft.handoff || {})[h.id] === 'string' && draft.hoBase) { draft.hoBase[h.id] = String(h.prompt_sha256 || ''); hoffMore.rebase.delete(h.id); }
     if (Number.isInteger(h.card_id)) handoffKeepCard(h.card_id, h.id);
     if (!was || JSON.stringify(was.h) !== JSON.stringify(h)) handoffRedraw();
     handoffWatch();
@@ -4741,7 +4751,7 @@
     const machines = (Array.isArray(h.machines) ? h.machines : []).map(m => ({ name: String(m.name), why: handoffNotNow(m, w), checked: !!m.ready }));
     const typed = (draft.handoff || {})[h.id];
     return promptCardHtml(h, { card, full: !!full, text: typeof typed === 'string' ? typed : String(h.prompt || ''), want, machines,
-      choices: handoffChoices(lim, want, w), words: w, states: HANDOFF_STATE, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY });
+      choices: handoffChoices(lim, want, w), words: w, states: HANDOFF_STATE, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY, busy: !!hoff.busy && hoff.busy.id === h.id });
   }
   // The prompt card, pure: handed the hand-off and everything else (`o`); every string of the server's, the model's or a
   // session's drawn as text (esc). Draft: the goal and steps as the model's (data-others), lines that repeat what the session
@@ -4793,7 +4803,7 @@
     const waiting = !!card && card.state === 'waiting' && isDraft;
     const cardBtn = (act, label, press) => `<button class="btn small" data-card-act="${act}" data-card="${esc(card.id)}" data-rev="${esc(card.rev)}"${press ? ' data-press' : ''}>${esc(label)}</button>`;
     body += '<div class="acbtns">' + (h.state !== 'discarded' && h.prompt ? btn('copy', w.copy, '', '') : '')
-      + (canSend ? btn('send', w.sendTo, ' primary', ` data-sha="${esc(h.prompt_sha256)}" data-press`) : '')
+      + (canSend && o.full ? btn('send', o.busy ? w.sendBusy : w.sendTo, ' primary', ` data-sha="${esc(h.prompt_sha256)}" data-press${o.busy ? ' disabled aria-busy="true"' : ''}`) : '')
       + (live ? btn('stop', w.stop, '', '') : '') + (waiting && !o.full ? cardBtn('edit', w.edit, false) : '') + (waiting ? cardBtn('discard', w.discard, true) : '') + '</div>';
     return `<div class="acard aprompt${o.full ? ' full' : ''}" data-card-id="${card ? esc(card.id) : ''}" data-ho="${id}">${body}</div>`;
   }
@@ -4816,7 +4826,7 @@
     const own = h.settings || {}, setChanged = ['where', 'may', 'budget_usd', 'hours'].some(k => want[k] !== own[k]);
     const m = handoffPick(h, want.machine, w);
     if (!m) { toast(w.noMachine); return false; }
-    const tok = { id }; hoff.busy = tok;
+    const tok = { id }; hoff.busy = tok; handoffBusyDraw();
     try {
       let cur = h;
       if (edited || setChanged) {
@@ -4837,8 +4847,21 @@
       hoff.sheet = { id, token: r.token, words: String(r.words || ''), machine: r.machine, folder: r.folder, own: !!cur.prompt_edited };
       handoffSheetDraw();
       return true;
-    } catch (e) { handoffFailed(e, id); return false; }
-    finally { if (hoff.busy === tok) hoff.busy = null; }
+    } catch (e) {
+      if (e && e.status === 409 && (e.body || {}).why === 'stale' && typeof (draft.handoff || {})[id] === 'string') hoffMore.rebase.add(id);      // S2: his text kept, compared with the fresh read
+      handoffFailed(e, id); return false;
+    }
+    finally { if (hoff.busy === tok) { hoff.busy = null; handoffBusyDraw(); } }
+  }
+  // Send to… drawn busy and inert while its confirmation is on its way (the button disabled in place at the tap, since a
+  // redraw may wait for the press to end; promptCardHtml draws it so too), and as before once the sheet is up or it failed.
+  function handoffBusyDraw() {
+    const b = hoff.busy, all = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('[data-ho-act="send"]') : [];
+    for (const el of all) {
+      const on = !!b && String(b.id) === String(el.dataset && el.dataset.hoId);
+      el.disabled = on; el.textContent = on ? HANDOFF_WORD.sendBusy : HANDOFF_WORD.sendTo;
+      if (typeof el.setAttribute === 'function') el.setAttribute('aria-busy', on ? 'true' : 'false');
+    }
   }
   // A refused or failed call about a hand-off: the server's words (a 409 or 404 then reads the card again: it moved, lapsed,
   // was sent or discarded), else that Factotum could not be reached.
@@ -4861,6 +4884,7 @@
     if (!hoff.sheet) { if (el) { el.hidden = true; el.innerHTML = ''; } return; }
     if (!el) { el = document.createElement('div'); el.id = 'ho-sheet'; el.className = 'hosheet'; document.body.appendChild(el); }
     el.innerHTML = handoffSheetHtml(hoff.sheet, HANDOFF_WORD); el.hidden = false;
+    hoffMore.sheetAt = performance.now(); hoffMore.sheetDown = false;
   }
   // Cancel, Esc, any other press: the sheet goes and its token is never sent (it lapses on the server).
   function handoffSheetClose() { if (!hoff.sheet) return; hoff.sheet = null; handoffSheetDraw(); }
@@ -4881,6 +4905,7 @@
     const said = h && Array.isArray(h.said) && h.said.length ? String(h.said[0]) : String(HANDOFF_STATE[r && r.state] || '');
     const cid = h && Number.isInteger(h.card_id) ? h.card_id : null;
     toast(said, false, cid !== null && ui.card !== cid ? { buttons: [{ text: HANDOFF_WORD.open, run: () => handoffOpen(cid, s.id) }] } : undefined);
+    hoffMore.liveAt = -Infinity;
     cardsReload();
     return true;
   }
@@ -4902,6 +4927,7 @@
     let r;
     try { r = await api(`/api/handoffs/${id}/stop`, { method: 'POST', body: '{}' }); } catch (e) { handoffFailed(e, id); return false; }
     if (r && r.handoff && r.handoff.id === id) handoffTake(r.handoff);
+    hoffMore.liveAt = -Infinity;
     toast(r && r.stopping ? HANDOFF_WORD.stopping : HANDOFF_WORD.stopNone);
     return true;
   }
@@ -4918,7 +4944,12 @@
   function handoffClick(e) {
     const t = e && e.target; if (!t || typeof t.closest !== 'function') return;
     const s = t.closest('[data-ho-sheet]');
-    if (s) { if (s.dataset.hoSheet === 'send') { if (e.isTrusted !== false && e.detail >= 1) handoffSheetSend(); } else handoffSheetClose(); return; }
+    if (s) {
+      if (s.dataset.hoSheet !== 'send') { handoffSheetClose(); return; }
+      const down = hoffMore.sheetDown; hoffMore.sheetDown = false;
+      if (e.isTrusted !== false && e.detail >= 1 && down && performance.now() - hoffMore.sheetAt >= HOFF_SETTLE_MS) handoffSheetSend();
+      return;
+    }
     const b = t.closest('[data-ho-act]');
     if (b) {
       const id = +b.dataset.hoId, act = b.dataset.hoAct;
@@ -4957,7 +4988,7 @@
   function handoffDismiss(e) {
     if (!hoff.sheet) return;
     const t = e && e.target;
-    if (t && typeof t.closest === 'function' && t.closest('[data-ho-sheet="send"]')) return;
+    if (t && typeof t.closest === 'function' && t.closest('[data-ho-sheet="send"]')) { hoffMore.sheetDown = performance.now() - hoffMore.sheetAt >= HOFF_SETTLE_MS; return; }
     handoffSheetClose();
   }
   // Any key while the sheet is open dismisses it: a key never sends.
@@ -5002,6 +5033,48 @@
       return `<div class="horow"><span>${esc(facts)}</span>${open}</div>`;
     };
     return `<section class="dsec dhand"><h4>${esc(HANDOFF_WORD.list)}</h4>${list.map(row).join('')}</section>`;
+  }
+  // A card's page opened (openCard, on any tab or device, an address included): the hand-off its card holds read by the card's
+  // id (GET /api/cards/{id}/handoff), taken in and written to ui.cardHo, which cardsSection reads; a 404 (not a prompt card,
+  // or its hand-off gone) takes the card out of ui.cardHo. So ui.cardHo, this tab's memory, is a shortcut until the answer
+  // and never wins over it. Reads only; a failed read leaves it as it was.
+  async function handoffCardRead(cardId) {
+    if (!Number.isInteger(cardId) || cardId < 1) return;
+    let h = null, none = false;
+    try { h = await api('/api/cards/' + cardId + '/handoff'); } catch (e) { none = !!(e && e.status === 404); }
+    if (h && Number.isInteger(h.id) && h.id > 0 && h.card_id === cardId) { handoffTake(h); handoffRedraw(); return; }
+    if (!none || !ui.cardHo || ui.cardHo[cardId] === undefined) return;
+    delete ui.cardHo[cardId];
+    try { sessionStorage.setItem('factotum.cardHo', JSON.stringify(ui.cardHo)); } catch (_) {}
+    handoffRedraw();
+  }
+  // The hand-offs live or lost track of (with or without a task), read for Today when never read or read HOFF_LIVE_MS ago
+  // (sooner after a send or a stop): reads only. Null until the first answer.
+  function handoffLiveOf() {
+    if (!hoffMore.liveReq && performance.now() - hoffMore.liveAt >= HOFF_LIVE_MS) handoffLiveGet();
+    return hoffMore.live;
+  }
+  async function handoffLiveGet() {
+    const req = {}; hoffMore.liveReq = req;
+    let r = null;
+    try { r = await api('/api/handoff/live'); } catch (_) { r = null; }
+    if (hoffMore.liveReq !== req) return;
+    hoffMore.liveReq = null; hoffMore.liveAt = performance.now();
+    const list = r && Array.isArray(r.handoffs) ? r.handoffs.filter(x => x && Number.isInteger(x.id)) : hoffMore.live;
+    if (JSON.stringify(list) === JSON.stringify(hoffMore.live)) return;
+    hoffMore.live = list; handoffRedraw();
+  }
+  // Today's list of them, pure: nothing when there is none; each its title (the model's words) in “…”, its state, machine and
+  // task, and Open (its card's page, where Stop and the report are). Every string drawn as text.
+  function handoffLiveHtml(list, w) {
+    const xs = Array.isArray(list) ? list.filter(x => x && Number.isInteger(x.id)) : [];
+    if (!xs.length) return '';
+    const row = x => {
+      const facts = [HANDOFF_STATE[x.state] || String(x.state || ''), x.machine ? String(x.machine) : '', x.task && Number.isInteger(x.task.id) ? 'Task-' + x.task.id + ' ' + String(x.task.name || '') : ''].filter(Boolean).join(' · ');
+      const open = Number.isInteger(x.card_id) ? ` <a href="/c/${esc(x.card_id)}" data-ho-open="${esc(x.card_id)}" data-ho-id="${esc(x.id)}">${esc(w.open)}</a>` : '';
+      return `<div class="horow" data-ho-live="${esc(x.id)}">${x.title ? `<span data-others="title">“${esc(x.title)}”</span> · ` : ''}<span class="acfacts">${esc(facts)}</span>${open}</div>`;
+    };
+    return `<section class="group holive"><h3>${esc(w.live.replace('{n}', () => String(xs.length)))}</h3>${xs.map(row).join('')}</section>`;
   }
   // ---------- Review aloud listening (design §6.1, 7.1; stage 3) ----------
   // Half-duplex, as the owner chose: the detector runs only while listening (or asking), never while a clip plays, and starts

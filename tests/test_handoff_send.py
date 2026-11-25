@@ -36,9 +36,10 @@ def local(cfg):
 
 def describe(cfg, *, most="act", max_budget=5.0, uncapped=False, max_hours=4, logged_in=True, where=("worktree",)):
     _, key = local(cfg)
+    repo = next(x for x in HM.machines(hcfg(cfg)) if x["route"] == "local")["folders"][0]["repo"]      # the fix pass's W2: the same repository
     return {"version": "1", "warnings": [], "max_running": 2, "detach": "setsid",
             "folders": {key: {"where": list(where), "most": most, "max_budget_usd": max_budget, "uncapped": uncapped,
-                              "max_hours": max_hours, "remote": "x"}},
+                              "max_hours": max_hours, "remote": repo}},
             "claude": {"version": "2.1.0", "auth_method": "claude.ai", "login_expires_at": "2099-01-01T00:00:00Z", "logged_in": logged_in}}
 
 

@@ -93,6 +93,7 @@ WORDS = {
     "f_dirty": "It has changes that are not committed.",
     "f_unlisted": "The machine's own file does not list it.",
     "f_unknown": "The machine did not say why.",
+    "f_other_repo": "The machine's own file says it holds another repository.",
 }
 
 RUN = subprocess.run                                # read at call time; the suite's guard replaces it
@@ -389,11 +390,17 @@ _CONTROL = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f  ]")
 _ISO = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:?[0-9]{2})?"
 
 
+# A terminal escape sequence (CSI, OSC, a two-character escape), bounded: taken out BEFORE the control characters, or the
+# escape character alone would go and "[31m" stay behind (handoff._ANSI is the same pattern).
+_ANSI = re.compile(r"\x1b\[[0-9;?]{0,32}[ -/]{0,4}[@-~]|\x1b\][^\x07\x1b]{0,400}(?:\x07|\x1b\\)?|\x1b[ -/]{1,2}[0-~]|\x1b[@-_]")
+
+
 def clean_text(s, cap: int = TEXT_MAX) -> str:
-    """Text a session wrote: control characters out (a line break kept), at most `cap` characters."""
+    """Text a session wrote: terminal escape sequences out, then control characters (a line break kept), at most `cap`
+    characters."""
     if not isinstance(s, str):
         return ""
-    return _CONTROL.sub("", s[: cap * 2].replace("\r\n", "\n"))[:cap]
+    return _CONTROL.sub("", _ANSI.sub("", s[: cap * 2]).replace("\r\n", "\n"))[:cap]
 
 
 def _count(v, hi: int = 10 ** 12):
@@ -561,6 +568,11 @@ def _ready(cfg, name, folder, t) -> dict:
             if lim is None:
                 out["folders"][k] = {"ok": False, "why": WORDS["folder"].format(folder=k, machine=shown, why=WORDS["f_unlisted"]),
                                      "limits": None}
+                continue
+            remote = (theirs.get(k) or {}).get("remote")
+            if isinstance(remote, str) and remote.strip().lower() != f["repo"].strip().lower():      # the key holds another repository there
+                out["folders"][k] = {"ok": False, "why": WORDS["folder"].format(folder=k, machine=shown, why=WORDS["f_other_repo"]),
+                                     "limits": lim}
                 continue
             try:
                 ch = call(cfg, shown, "check", [k])
