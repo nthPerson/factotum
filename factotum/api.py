@@ -1420,6 +1420,26 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             if session_id is None or app.state.aloud_said.get("sid") == session_id:
                 app.state.aloud_said = {}
 
+    def _note_card(session_id: int, card_id) -> None:
+        """A card's sentence was said to this session's page in clips tagged {card: id} (stage 3): what `POST /api/cards/{id}/heard`
+        is judged by, as `_said_under` judges /api/assistant/heard. The newest SAID_TOKENS_KEPT cards of the live session."""
+        if type(card_id) is not int:
+            return
+        with aloud_lock:
+            st = app.state.aloud_said
+            if st.get("sid") != session_id:
+                st = app.state.aloud_said = {"sid": session_id, "tokens": collections.OrderedDict()}
+            cs = st.setdefault("cards", collections.OrderedDict())
+            cs[card_id] = True
+            cs.move_to_end(card_id)
+            while len(cs) > SAID_TOKENS_KEPT:
+                cs.popitem(last=False)
+
+    def _card_said_here(session_id: int, card_id: int) -> bool:
+        with aloud_lock:
+            st = app.state.aloud_said
+            return st.get("sid") == session_id and card_id in (st.get("cards") or {})
+
     def _said_under(session_id: int, token) -> dict | None:
         with aloud_lock:
             st = app.state.aloud_said
@@ -1501,13 +1521,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return 0
         return _h([tuple(r), (row or {}).get("card_said_json")])
 
-    def _card_just(row: dict | None) -> int | None:
-        """The id of the card the session said last (`card_said_json`), or None."""
+    def _card_said_rec(row: dict | None) -> dict | None:
+        """The session's `card_said_json` ({id, seq, say}), or None."""
         try:
             v = json.loads((row or {}).get("card_said_json") or "null")
         except ValueError:
             return None
-        return v["id"] if isinstance(v, dict) and type(v.get("id")) is int else None
+        return v if isinstance(v, dict) and type(v.get("id")) is int else None
+
+    def _card_just(row: dict | None) -> int | None:
+        """The id of the card the session said last (`card_said_json`), or None."""
+        v = _card_said_rec(row)
+        return v["id"] if v else None
 
     def _walk_head(row: dict, cur: dict | None) -> dict | None:
         """The say answer's `walk`: the current walk's id and kind, the focus's place, the working and pending lists' ids
@@ -1900,6 +1925,31 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             c.close()
 
     def _tag_reply(session_id: int, ecfg: dict, today, to, clips: list[dict], extra: dict) -> list[dict]:
+        """`_tag_focus` (a list page, a focus line, an added task), then the clips of a card's sentence said THIS turn (the
+        session's `card_said_json` names this seq: "what's waiting", a card said again before it was heard) each {card: id} in
+        place of any other tag, the card noted as said to this page (`_note_card`); a turn that said no card tags none."""
+        clips = _tag_focus(session_id, ecfg, today, to, clips, extra)
+        said = _card_said_rec(extra["row"])
+        if not said or said.get("seq") != to.turn.get("seq"):
+            return clips
+        c = _read_conn()
+        try:
+            card = cards.get(c, said["id"])
+            if card is None or card["state"] != "waiting":
+                return clips
+            if card["kind"] == "finding":          # stage 4: a finding's sentences are outside.say_card's, with the hint or without
+                words = outside.say_card(c, ecfg, card, hint=True) + outside.say_card(c, ecfg, card, hint=False)
+            else:
+                words = [aloud_assist.card_words(card, said.get("say"))]
+        finally:
+            c.close()
+        mine = {t for _, t in aloud_clips.reply_parts(words)}
+        out = [{"id": x["id"], "part": x["part"], "text": x["text"], "card": card["id"]} if x["text"] in mine else x for x in clips]
+        if any("card" in x for x in out):
+            _note_card(session_id, card["id"])
+        return out
+
+    def _tag_focus(session_id: int, ecfg: dict, today, to, clips: list[dict], extra: dict) -> list[dict]:
         """An Assist-mode reply's clips tagged for the page's heard report: a list page said this turn (`to.list`: the reply
         IS that page) each {row, list}; else the clips of a reply text that says the focus task's line, {focus: token}. The
         tokens noted as said to this session's page. Nothing in Review mode."""
@@ -2126,9 +2176,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         out = []
         for x in w["sentences"]:                     # the assistant's tags (Assist mode: a list page, a focus line) passed on untouched
             one = {"id": x.get("id"), "part": "reply", "text": x.get("text")}
-            for k in ("list", "focus"):
+            for k in ("list", "focus", "card"):
                 if k in x:
                     one[k] = x[k]
+            if type(x.get("card")) is int:
+                _note_card(sid, x["card"])                   # a card's sentence the assistant said (add_task answering card)
             if isinstance(x.get("list"), dict):
                 _note_said(sid, x["list"].get("token"), keys=x["list"].get("keys_said") or ())
             if aloud_assist.is_token(x.get("focus")):
@@ -2348,6 +2400,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     # from the page that holds the session (409 as /api/assistant/heard). No tool on any surface reaches these.
     CARD_FROM_OTHERS = ["title", "body"]
     CARD_CHANGED = "That task was changed since it was added, so it was not taken back. Undo it in its History."
+    CARD_NOT_SAID = "That card was not said to this page."
 
     def _card_public(card: dict | None, just: int | None = None) -> dict | None:
         """What of a card leaves the server: {id, kind, state, title, body, made_at, rev, said, just_said}."""
@@ -2390,11 +2443,13 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         finally:
             c.close()
 
-    def _card_clips(clips: list[dict], card_id: int) -> list[dict]:
+    def _card_clips(clips: list[dict], card_id: int, session_id: int | None = None) -> list[dict]:
         """THE one place a finding said at a gap tags its clips: every clip `{card: id}` and no other tag, the shape stage 3's
         card tag gives a card said in a turn (the page reports `POST /api/cards/{card}/heard` when the last tagged clip ended,
-        or a counted press cut it). Stage 3's server fix (`_note_card`) reconciles here: note the card as said to the holding
-        page in this helper."""
+        or a counted press cut it). With clips to send, the card is noted as said to this session's page (`_note_card`), which
+        is what the heard route is judged by (`_card_said_here`)."""
+        if clips and session_id is not None:
+            _note_card(session_id, int(card_id))
         return [{"id": x["id"], "part": x["part"], "text": x["text"], "card": int(card_id)} for x in clips]
 
     @app.get("/api/cards/next")
@@ -2423,7 +2478,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         finally:
             c.close()
         pairs = aloud_clips.reply_parts(say)
-        clips = _card_clips(_clip_list(pairs, _voice_name(ecfg)), first["id"]) if pairs else []
+        clips = _card_clips(_clip_list(pairs, _voice_name(ecfg)), first["id"], sid) if pairs else []
         return {"card": {"id": first["id"], "title": first["title"], "task": {"id": t[0], "name": t[1]} if t is not None else None},
                 "say": " ".join(say), "clips": clips, "from_others": ["title", "say"]}
 
@@ -2637,10 +2692,11 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.post("/api/cards/{card_id}/heard")
     def card_heard(card_id: int, body: CardHeardBody):
-        """The page that holds the session heard a card's sentence to its end (or a press cut it short): the card the session
-        said last (`card_said_json`) is marked heard (`cards.mark_heard`), so "accept" and "discard" by voice may act on it.
-        {heard, why}: `why` not_said for a card the session did not say last (nothing marked). Not a press. 409 for a session
-        that is not live, and for a page that does not hold it (`not_holder`): nothing marked."""
+        """The page that holds the session heard a card's sentence to its end (or a press cut it short): the card, said to this
+        page in clips tagged {card: id} (`_note_card`), is marked heard (`cards.mark_heard`), so "accept" and "discard" by voice
+        may act on it. {heard, why}: heard False for a card that waits no more. Not a press. 409 for a session that is not
+        live, for a page that does not hold it (`not_holder`) and for a card no clip of this session said (`not_said`):
+        nothing marked."""
         sid = body.session_id
         with commit_lock:
             try:
@@ -2648,11 +2704,13 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 row = _row_of(conn, sid)
                 if not _holds(row, body.page_token):
                     raise _Refuse(NOT_HOLDER, "not_holder")
+                if not _card_said_here(sid, card_id):
+                    raise _Refuse(CARD_NOT_SAID, "not_said")
                 card = cards.get(conn, card_id)
                 if card is not None and card["kind"] == "finding":     # stage 4: said at a gap; cut: said, not heard (call 12)
                     did = cards.heard(conn, card_id, session_id=sid, cut=body.cut)
                 else:
-                    did = _card_just(row) == card_id and cards.mark_heard(conn, card_id)
+                    did = cards.mark_heard(conn, card_id)
                 conn.commit()
             except aloud_session.NotLive as nl:
                 conn.rollback()
@@ -2663,7 +2721,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"heard": bool(did), "why": None if did else "not_said"}
+        return {"heard": bool(did), "why": None if did else "not_waiting"}
 
     @app.get("/api/assistant/strip")
     def assistant_strip():

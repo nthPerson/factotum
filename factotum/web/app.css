@@ -1369,3 +1369,18 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 }
 .taskpage .pbar .talkslot.pslot { display: none; }      /* a desktop's task page keeps Talk in the header */
 @media (max-width: 700px) { .taskpage .pbar .talkslot.pslot:not(:empty) { display: flex; } }
+/* The assistant, stage 3: the bar's line while a list steps; the holding place's cards (the stack's Waiting block, Today, /c/<id>) */
+.aloud .astep { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-basis: 100%; margin-top: 4px; font-size: 13px; }
+.aloud .astep .asteps { color: var(--muted); }
+.aloud .astep .astepb { display: inline-flex; gap: 6px; margin-left: auto; }
+.acards { display: flex; flex-direction: column; gap: 6px; }
+.acard { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
+.acard .actitle { font-weight: 600; overflow-wrap: anywhere; }
+.acard .acfacts { color: var(--muted); font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+.acard .ajust { margin-left: 4px; }
+.acbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cardsgroup .acards { margin: 6px 0 10px; }
+.cardpage .cardedit { display: grid; gap: 10px; margin: 12px 0; max-width: 520px; }
+.cardpage .cardedit input, .cardpage .cardedit select { width: 100%; }
+.cardpage h2 { overflow-wrap: anywhere; }
+@media (max-width: 700px) { .aloud .astep .ab, .aloud .astep .btn, .acbtns .btn { min-height: 44px; } }

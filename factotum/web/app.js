@@ -75,7 +75,7 @@
   // The assistant, stage 2B: `pageToken` the token the start answered when the assistant is on (a string, else null; kept here
   // and nowhere else, never shown), `mode` the session's ('review' or 'assist'), `startOpts` what the start was asked for
   // ({mode, tab?, task_id?}: Resume opens a session the server ended with the same). All let go by aloudEnd.
-  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null, focus: null, revs: null, remote: null, followT: null, nowReq: null, nowGen: 0, focusReq: null, tags: null, heardSeq: 0, saidFocusRev: null, again: null, walk: null, strip: null, walkReq: null, stripReq: null, walkRev: null, stripRev: null, listAt: 0, playing: null };
+  const aloud = { state: 'off', session: null, info: null, key: null, queue: [], seq: 0, saidKey: null, blobs: new Map(), lost: '', last: '', idle: null, wake: null, ahead: null, chain: Promise.resolve(), voices: null, sampleSeq: -1, sampleMsg: '', startTok: 0, mic: '', micP: null, micTok: 0, stream: null, ctx: null, vad: null, vadQ: Promise.resolve(), ears: false, earT: null, listenTok: 0, turn: 0, turnSeq: 0, heard: '', note: '', noteSeen: false, question: null, lead: null, then: 'listen', fetching: 0, speech: 0, quiet: 0, frames: 0, uttFront: null, discard: false, ending: false, script: null, hold: false, keyRead: null, hideT: null, sayT: null, sayReq: null, typeOpen: false, typed: false, noteFull: null, endAt: null, tail: '', uttAt: null, muteT: null, replyReq: null, replyT: null, claude: null, claudeT: null, endSaid: null, released: null, waitHint: false, placeAfter: null, earbud: false, stype: false, keys: false, reopening: null, perm: null, permStatus: null, stallT: null, stallPos: 0, stallLoose: false, stallReplayed: false, letGoing: false, letGoT: null, earWait: false, frameT: null, pageToken: null, mode: 'review', startOpts: null, focus: null, revs: null, remote: null, followT: null, nowReq: null, nowGen: 0, focusReq: null, tags: null, heardSeq: 0, saidFocusRev: null, again: null, walk: null, strip: null, walkReq: null, stripReq: null, walkRev: null, stripRev: null, listAt: 0, playing: null, cards: null, cardsReq: null, cardsRev: null, cardSaid: null, cardBusy: null };
   const ALOUD_IDLE_MS = 120000;      // waiting this long with no press and no new item pauses, and says so once
   const ALOUD_BLOBS = 12;            // clips kept as blob URLs
   // A press that stops the reading: a control (never the bar's own), or one of Review's keys on no text box.
@@ -121,6 +121,10 @@
   const ALOUD_ROW = { closed: 'closed since', changed: 'changed since', gone: 'gone', read: 'read', decided: 'staged' };
   const ALOUD_FACT = { overdue: 'overdue', slipped: 'date passed', today: 'today', tomorrow: 'tomorrow' };
   const ALOUD_STRIP = { title: 'Conversation', notSaid: 'written, not said', staged: 'staged · see the tray', heard: 'You', said: 'Factotum', thread: 'The whole session in Chat', list: 'List' };
+  // Stage 3 (Task 5): the bar's line while the working list steps, and every word of the holding place's cards (the stack's
+  // Waiting block, Today's "From the assistant", a card's page at /c/<id>), as the page draws them.
+  const ALOUD_STEP = { going: 'Going through {title}: {n} of {total}', next: 'Next', back: 'Back', keepGoing: 'Keep going', end: 'End of the list', pause: 'Looked at {n} in {title}' };
+  const ALOUD_CARD = { title: 'Waiting', today: 'From the assistant · {n}', create: 'Create', edit: 'Edit', discard: 'Discard', undo: 'Undo', justRead: 'just read', made: 'Created Task-{id}', discarded: 'Discarded', back: 'Back', stale: 'That card changed: look again.', gone: 'This card is not waiting any more.', loading: 'Loading the card…', name: 'Name', due: 'Due', project: 'Project', noProject: 'No project', page: 'A card from the assistant', backWait: 'Back to waiting' };
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -140,6 +144,7 @@
   const draft = { cmd: '', ask: '', askFor: null, pick: '', outcome: '', askToday: '', askTask: '', askTaskFor: null,
                   newLine: '', newName: '',      // the New task line; the phone sheet's "What needs doing" (stage 6)
                   findQ: '', picks: {},      // Find any task's box; the shared task picker's boxes by slot (stage 6)
+                  cardEd: {},      // a card's page (/c/<id>): the fields typed, by card id (stage 3 of the assistant)
                   edit: {},      // the editor's typed text by task id: {name?, context?, who?} until it is staged (stage 6)
                   step: {},      // an Add a step line's text by task id (stage 6)
                   searchQ: '', askSearch: '',      // the Search tab's box and its question to Claude (2026-11-18)
@@ -165,6 +170,7 @@
   let ui = { tab: 'today', focus: null, focusAt: null, sel: new Set(), open: new Set(), laterOpen: false, datePick: false, trayOpen: false, trayOff: new Set(), rvNotes: {}, rvList: false, rvMemberLater: null, remOpen: null, dueOpen: null, sinceOpen: null,
              railOpen: !window.matchMedia('(max-width: 860px)').matches, chatDrawer: false,
              page: null, pageScroll: 0, pageMore: false, pageLater: false,      // the task page: its id, the list's scroll, a phone's More and Later open
+             card: null,           // a card's page (/c/<id>, stage 3 of the assistant): the card's id
              bulkMore: false,      // the phone's short bar shows its second line (back to false when nothing is selected)
              askTask: null,        // the opened task whose conversation shows (stage 6; one at a time)
              newOpen: false,       // the New task line is open (stage 6; a desktop's list tabs)
@@ -268,6 +274,8 @@
     const p = location.pathname;
     const t = /^\/t\/(\d+)$/.exec(p);
     if (t) return { tab: 'today', task: +t[1], legacy: false };
+    const c = /^\/c\/(\d+)$/.exec(p);
+    if (c) return { tab: 'today', task: null, card: +c[1], legacy: false };      // a card's page (stage 3 of the assistant): not a tab
     if (p === '/new') return { tab: 'today', task: null, legacy: false, add: true };
     if (p === '/') { const h = location.hash.replace('#', ''); return TABS.includes(h) ? { tab: h, task: null, legacy: true } : { tab: 'today', task: null, legacy: false }; }
     const name = p.slice(1);
@@ -279,10 +287,10 @@
   // "‹ Task-<from>"); kept in the entry, so it survives a reload.
   function setAddress(path, replace, from = null) {
     if (location.pathname + location.hash === path) return;
-    const state = /^\/t\//.test(path) ? { page: true, from } : null;
+    const state = /^\/[tc]\//.test(path) ? { page: true, from } : null;
     if (replace) history.replaceState(state, '', path); else history.pushState(state, '', path);
   }
-  function go(tab) { ui.tab = tab; ui.laterOpen = false; ui.page = null; setAddress(addressOf(tab)); render(); }      // a tab covers a desktop's task page
+  function go(tab) { ui.tab = tab; ui.laterOpen = false; ui.page = null; ui.card = null; setAddress(addressOf(tab)); render(); }      // a tab covers a desktop's task page
   // Once after the first load (no event), and on every popstate (with it). On a desktop a task address
   // opens the task's row where a list shows it and leaves that tab's address in place of /t/<id>; a task
   // no list shows (closed, merged, missing) opens as the task page and keeps /t/<id>. On a phone it
@@ -290,6 +298,11 @@
   // Back lands on Today instead of leaving the app.
   function applyAddress(ev) {
     const a = parseAddress();
+    if (a.card != null) {      // a card's page on either device, with / beneath it when opened straight at /c/<id>
+      if (!ev && !(history.state && history.state.page)) { setAddress('/', true); setAddress('/c/' + a.card); }
+      openCard(a.card, false); return;
+    }
+    if (ui.card !== null) { ui.card = null; if (a.task === null && !a.add) { ui.tab = a.tab; setAddress(addressOf(a.tab), true); render(); window.scrollTo(0, ui.pageScroll); return; } }      // Back from a card's page
     if (a.task !== null && PHONE()) {
       if (!ev && !(history.state && history.state.page)) { setAddress('/', true); setAddress('/t/' + a.task); }
       openTask(a.task, false); return;
@@ -525,6 +538,7 @@
     try { summary = await api('/api/summary'); } catch (_) { summary = null; }
     if (!tray.booted) await trayBoot(); else if (tray.carryFailed) await carryOldTray({ quiet: true });      // the tray on the server; an old tray not handed over yet is tried again
     await loadCount();
+    cardsReload();      // the holding place's cards, with the assistant on
     document.getElementById('today-label').textContent = '· ' + TODAY().toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
     render();        // what is being typed survives it (the drafts)
     watchSummary();
@@ -1859,7 +1873,7 @@
 
   // ---------- rendering ----------
   function render() {
-    document.body.classList.toggle('page-on', ui.page !== null);      // before measuring: the page hides the bar on a phone
+    document.body.classList.toggle('page-on', ui.page !== null || ui.card !== null);      // before measuring: the page hides the bar on a phone
     const bar = document.querySelector('header.bar'); if (bar) document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
     renderRail();
     const p = document.getElementById('panel');
@@ -1874,7 +1888,7 @@
     else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');
     // Off Settings: a sample still playing stops, and the voices are asked again the next time it opens.
     if (ui.tab !== 'settings') { aloudSampleStop(); aloud.voices = null; aloud.sampleMsg = ''; }
-    p.innerHTML = ui.page !== null ? taskPageHtml() : starterHtml() + pendingHtml() + fns[ui.tab]();
+    p.innerHTML = ui.card !== null ? cardsSection('page') : ui.page !== null ? taskPageHtml() : starterHtml() + pendingHtml() + fns[ui.tab]();
     // The focus mark on the copy j / k reached, not on every copy of a task drawn twice
     const rowsNow = [...p.querySelectorAll('.row')];
     if (ui.focusAt != null && rowsNow[ui.focusAt] && +rowsNow[ui.focusAt].dataset.id === ui.focus) rowsNow.forEach((r, n) => { if (n !== ui.focusAt) r.classList.remove('focus'); });
@@ -2173,6 +2187,35 @@
   // A task was opened (its page, its row opened in place, a Top tile's double-tap, e): the voice brings it into focus when a
   // session that may (aloudFocusOpen) is live here or elsewhere. The one place an opened task reaches the voice.
   function taskOpened(id) { aloudFocusOpen(id); }
+  // The holding place's cards outside the controller (stage 3): a card's page, /c/<id>, drawn into #panel as the task page is
+  // (ui.card; Back returns), the Today section and the page's buttons. The three functions below are the only places outside
+  // the controller that reach it for cards (declared in tests/aloud_frozen.py's OUTSIDE_SINCE).
+  function openCard(id, push = true) {
+    if (ui.page === null && ui.card === null) ui.pageScroll = window.scrollY;
+    ui.card = id; ui.page = null;
+    if (push) setAddress('/c/' + id);
+    render(); window.scrollTo(0, 0);
+  }
+  // Today's "From the assistant" (where === 'today') or a card's page ('page'): the controller's list, read when none was.
+  function cardsSection(where) {
+    const cards = aloudCardsFor();
+    if (where === 'page') return cardPageHtml(ui.card, cards, data.projects, draft.cardEd[ui.card], ALOUD_CARD);
+    return cardsTodayHtml(cards, aloud.cardSaid, folded('today:cards', true), ALOUD_CARD);
+  }
+  // The cards' buttons in the panel (Today, a card's page): Create (with the page's edited fields), Discard, Edit; the fold;
+  // Back; the editor's fields kept in draft.cardEd as typed. After a decision on its own page the page closes.
+  function wireCards(root) {
+    root.querySelectorAll('[data-card-act]').forEach(b => b.onclick = () => {
+      const id = +b.dataset.card, onPage = ui.card === id;
+      const card = (Array.isArray(aloud.cards) ? aloud.cards : []).find(c => c.id === id);
+      aloudCardTap(b, onPage ? cardDraftOf(card, draft.cardEd[id]) : null).then(ok => { if (ok && onPage && ui.card === id) { delete draft.cardEd[id]; history.back(); } });
+    });
+    root.querySelectorAll('[data-cards-fold]').forEach(b => b.onclick = () => { setFold('today:cards', !folded('today:cards', true)); render(); });
+    const back = root.querySelector('#card-back'); if (back) back.onclick = () => history.back();
+    root.querySelectorAll('[data-card-ed]').forEach(el => { const f = () => { const id = ui.card; if (id === null) return; draft.cardEd[id] = Object.assign({}, draft.cardEd[id], { [el.dataset.cardEd]: el.value }); }; el.oninput = f; el.onchange = f; });
+  }
+  // A load reads the cards again (with the assistant on; the controller asks nothing otherwise).
+  function cardsReload() { aloudCardsGet(); }
   function closeTask() { ui.page = null; render(); window.scrollTo(0, ui.pageScroll); }
   // The task page's pinned bar sits above the tray when the tray shows (like the bulk bar on a desktop).
   function placePageBar() {
@@ -2302,7 +2345,7 @@
     const { groups } = todayGroups();      // snoozed rows are not in these groups but are open: Timeline lists them
     const lists = effectiveLinkView() === 'linked' ? linkedHtml() : groups.map(group).join('') +
       (!openOnes().length ? noTasksHtml() : groups.some(g => g.rows.length) ? '' : todayEmptyHtml());
-    return summaryHtml() + composer() + todayPlaceHtml() + linkBarHtml() + lists + legendHtml(effectiveLinkView() === 'linked' ? null : groups) +
+    return summaryHtml() + cardsSection('today') + composer() + todayPlaceHtml() + linkBarHtml() + lists + legendHtml(effectiveLinkView() === 'linked' ? null : groups) +
       `<div class="note">Soft dates that slipped, new items, and fading backlog are not here. They wait in <b>Review</b> so this screen stays short.</div>`;
   }
   // Today with no rows. Under Ready now the waiting tasks it hides may be due this week: say so, not "nothing is due".
@@ -3006,6 +3049,7 @@
     clearTimeout(aloud.followT); aloud.followT = null; aloud.nowReq = null; aloud.nowGen = 0; aloud.focusReq = null; aloud.heardSeq = 0;
     aloud.focus = null; aloud.revs = null; aloud.remote = null; aloud.tags = null; aloud.saidFocusRev = null;
     aloud.walk = null; aloud.strip = null; aloud.walkReq = null; aloud.stripReq = null; aloud.walkRev = null; aloud.stripRev = null; aloud.listAt = 0; aloud.playing = null;      // the stack's
+    aloud.cards = null; aloud.cardsReq = null; aloud.cardsRev = null; aloud.cardSaid = null; aloud.cardBusy = null;      // the holding place's: read again where they are drawn
     aloud.pageToken = null; aloud.mode = 'review'; aloud.startOpts = null;
     for (const p of aloud.blobs.values()) p.then(u => URL.revokeObjectURL(u), () => {});
     aloud.blobs.clear();
@@ -3594,9 +3638,11 @@
     const f = aloud.focus;
     if (f && Number.isInteger(f.task_id)) openTask(f.task_id);
   }
-  // The clips the server tagged for a heard report: {focus: token} (a focus line) or {list: {token, keys_said}} (a list page).
+  // The clips the server tagged for a heard report: {focus: token} (a focus line), {list: {token, keys_said}} (a list page) or,
+  // stage 3, {card: id} (a card's sentence: reported to POST /api/cards/{id}/heard).
   function aloudTagOf(c) {
     if (!c || typeof c !== 'object') return null;
+    if (Number.isInteger(c.card) && c.card > 0) return { token: 'card:' + c.card, keys: [], card: c.card };
     if (typeof c.focus === 'string' && c.focus) return { token: c.focus, keys: [] };
     const l = c.list;
     if (l && typeof l === 'object' && typeof l.token === 'string' && l.token) return { token: l.token, keys: Array.isArray(l.keys_said) ? l.keys_said.filter(k => typeof k === 'string').slice(0, 50) : [], walk: Number.isInteger(l.walk_id) ? l.walk_id : null };
@@ -3638,6 +3684,11 @@
     const k = aloudTagSig(tag);
     if (aloud.tags.sent.includes(k)) return;
     aloud.tags.sent = aloud.tags.sent.concat([k]).slice(-24);
+    if (tag.card != null) {      // a card's sentence: its own route, never a focus or a list
+      api(`/api/cards/${tag.card}/heard`, { method: 'POST', body: JSON.stringify({ session_id: s.id, page_token: aloud.pageToken }) })
+        .catch(e => { if (aloud.session === s && e && e.status === 409) aloudLost((e.body || {}).live, (e.body || {}).why); });
+      return;
+    }
     ++aloud.heardSeq;
     api('/api/assistant/heard', { method: 'POST', body: JSON.stringify({ session_id: s.id, page_token: aloud.pageToken, token: tag.token, keys: tag.keys }) })
       .then(r => { if (aloud.session === s && r && r.heard && tag.walk != null) aloudWalkGet(); if (aloud.session !== s || !r || !r.focus || !aloud.focus || aloud.focus.token !== tag.token || aloud.focus.heard) return; aloud.focus = Object.assign({}, aloud.focus, { heard: true }); aloudBar(); })
@@ -3853,7 +3904,7 @@
       const shut = folded('assist:talk', phone);
       out += `<div class="ablock${shut ? ' folded' : ''}">${stackStripHead(st, shut, ALOUD_STRIP)}${shut ? '' : stackStripHtml(st, ALOUD_STRIP)}</div>`;
     }
-    return out;
+    return out + aloudWaitingHtml();
   }
   // The list drawn: the pending one while its first page plays (aloud.playing), else the working one; {list, pending}.
   function aloudShownList() {
@@ -3885,6 +3936,8 @@
     if (lb) { if (e.preventDefault) e.preventDefault(); const id = +String(lb.getAttribute('href') || '').split('/').pop(); if (Number.isInteger(id) && id > 0) { openTask(id); aloudFocusOpen(id); } return; }
     const th = t.closest('[data-thread]');
     if (th) { if (e.preventDefault) e.preventDefault(); chat.current = +th.dataset.thread; chat.threads = null; go('chat'); return; }
+    const cb = t.closest('[data-card-act]');
+    if (cb) { aloudCardTap(cb); return; }
     const fb = t.closest('[data-fold]');
     if (fb) { let phone = false; try { phone = PHONE(); } catch (_) {} const k = fb.dataset.fold; setFold(k, !folded(k, k === 'assist:talk' && phone)); aloudStackDraw(); }
   }
@@ -3910,6 +3963,7 @@
     if (!revs || typeof revs !== 'object' || !aloud.session || !aloudAssistOk() || aloudMode() !== 'assist') return;
     if (revs.walk != null && revs.walk !== aloud.walkRev) { aloud.walkRev = revs.walk; aloudWalkGet(); }
     if (revs.strip != null && revs.strip !== aloud.stripRev) { aloud.stripRev = revs.strip; aloudStripGet(); }
+    if (revs.cards != null && revs.cards !== aloud.cardsRev) { aloud.cardsRev = revs.cards; if (revs.cards === 0) aloudCardsTake([]); else aloudCardsGet(); }      // 0: no card at all, nothing to read
   }
   // GET /api/assistant/walk, known by aloud.walkReq: an answer a newer request superseded, or one after the session ended or
   // changed, touches nothing; 409 (nothing live) is no list. A list read out and heard here stops being "playing".
@@ -3923,9 +3977,12 @@
     if (aloud.walkReq !== req) return;
     aloud.walkReq = null;
     if (aloud.session !== s || !r || typeof r !== 'object' || r.session_id !== s.id) return;
+    const stepWas = aloudStepHtml();
     aloud.walk = r;
     if (aloud.playing != null && !(r.pending && r.pending.id === aloud.playing)) aloud.playing = null;
     aloudStackDraw();
+    // The bar's stepping line follows the walk read here (Keep going gone once the list goes on): the bar redrawn when it changed.
+    if (aloudStepHtml() !== stepWas) aloudBar();
   }
   // GET /api/assistant/strip, known by aloud.stripReq, as aloudWalkGet.
   async function aloudStripGet() {
@@ -3941,6 +3998,150 @@
     aloud.strip = r;
     aloudStackDraw();
   }
+  // ---------- the assistant, stage 3: stepping on the bar, the holding place's cards (Task 5) ----------
+  // While the working list steps (GET /api/assistant/walk's `stepping`), the move a press asks for, else null: Next and Back
+  // only while the focus is the list's own item (the move names that item, as drawn); at the pause Next is Keep going; none
+  // at the end, in Review mode, or with no list.
+  function aloudStepTo(want) {
+    const w = aloud.walk;
+    if (!aloudElsewhere() || !w || typeof w !== 'object' || !w.stepping || !w.working || typeof w.working !== 'object') return null;
+    if (w.state === 'checkpoint') return want === 'next' || want === 'continue' ? 'continue' : null;
+    if (w.state !== 'item' || (want !== 'next' && want !== 'back')) return null;
+    const f = aloud.focus;
+    return f && f.walk_id === w.working.id && typeof f.key === 'string' && f.key ? want : null;
+  }
+  // The bar's line while the working list steps: where the voice is in it, Next and Back while its item is in focus, Keep
+  // going at the pause, the end said; '' otherwise. Every word as text.
+  function aloudStepHtml() {
+    const w = aloud.walk;
+    if (!aloudElsewhere() || !w || typeof w !== 'object' || !w.stepping || !w.working || typeof w.working !== 'object') return '';
+    if (w.state === 'end') return `<div class="astep"><span class="asteps">${esc(ALOUD_STEP.end)}</span></div>`;
+    const c = w.counts && typeof w.counts === 'object' ? w.counts : {}, here = aloudStepTo('next') === 'next';
+    const f = aloud.focus, n = here ? (Number.isInteger(f.n) ? f.n : w.cursor_n) : null, title = String(w.working.title || '').replace(/_/g, ' ');
+    const line = w.state === 'checkpoint' ? ALOUD_STEP.pause.replace('{n}', () => String(c.looked == null ? '…' : c.looked)).replace('{title}', () => title) : ALOUD_STEP.going.replace('{title}', () => title).replace('{n}', () => (n == null ? '…' : String(n))).replace('{total}', () => (c.total == null ? '…' : String(c.total)));
+    const b = (k, words) => `<button class="btn small" data-aloud="${k}" data-press>${esc(words)}</button>`;
+    const btns = w.state === 'checkpoint' ? b('step-continue', ALOUD_STEP.keepGoing) : here ? b('step-back', ALOUD_STEP.back) + b('step-next', ALOUD_STEP.next) : '';
+    return `<div class="astep"><span class="asteps">${esc(line)}</span>${btns ? `<span class="astepb">${btns}</span>` : ''}</div>`;
+  }
+  // A click on the stepping line (#aloud-row's own handler, set in Assist mode): Next, Back, Keep going.
+  function aloudStepClick(e) {
+    const t = e && e.target, b = t && t.closest ? t.closest('[data-aloud^="step-"]') : null;
+    if (!b) return;
+    const to = aloudStepTo(String((b.dataset || {}).aloud || '').slice(5));
+    if (to) aloudStepMove(to);
+  }
+  // POST /api/assistant/walk/{the working list}/move {session_id, to, from: the item drawn in focus, page_token}: one move on
+  // its way at a time (aloud.focusReq); the answer's focus taken and its line played as aloudFocusPost plays an open's; a 409
+  // (moved, first, not stepping…) says the server's words and reads the walk again, nothing moved; a session that is not this
+  // page's any more is lost. The tap is a press the server counts: a line it cuts is heard (aloudTagCut).
+  async function aloudStepMove(to) {
+    const s = aloud.session, w = aloud.walk;
+    if (!s || !(ALOUD_LIVE.includes(aloud.state) || aloud.state === 'paused') || aloudStepTo(to) !== to || (aloud.focusReq && aloud.focusReq.step)) return;
+    const from = to === 'next' || to === 'back' ? aloud.focus.key : undefined;
+    const req = { step: to }; aloud.focusReq = req;
+    if (aloud.claude) { aloudReplyGo(); aloud.turn = 0; }
+    if (aloud.state === 'hearing' || aloud.state === 'thinking') { aloud.turn = 0; aloudLetGo(); }
+    if (aloud.state === 'speaking') { aloudTagCut(true); aloudHush(); }
+    let r;
+    try { r = await api(`/api/assistant/walk/${w.working.id}/move`, { method: 'POST', body: JSON.stringify({ session_id: s.id, to, from, page_token: aloud.pageToken }) }); }
+    catch (e) {
+      if (aloud.focusReq !== req) return;
+      aloud.focusReq = null;
+      if (aloud.session !== s || (e && e.message === 'signed out')) return;
+      const b = (e && e.body) || {};
+      if (e && e.status === 409 && ['moved', 'first', 'not_stepping', 'not_session_walk', 'review_only'].includes(b.why)) { aloudNote(String(b.detail || ALOUD_ASSIST.why.moved)); aloudWalkGet(); return; }
+      if (e && e.status === 409) { aloudLost(b.live, b.why); return; }
+      aloudNote(ALOUD_REACH.tap);
+      return;
+    }
+    if (aloud.focusReq !== req) return;
+    aloud.focusReq = null;
+    if (aloud.session !== s) return;
+    aloud.nowGen++;
+    aloudModeFrom({ mode: 'assist', focus: r && r.focus && typeof r.focus === 'object' ? r.focus : null });
+    aloudWalkGet();
+    aloud.question = null;
+    if (aloud.state === 'paused') { aloudBar(); return; }
+    const clips = r && Array.isArray(r.clips) ? r.clips : [];
+    if (clips.length) aloudReply(clips); else aloudHush();
+  }
+  // GET /api/cards?state=waiting (the holding place), known by aloud.cardsReq: an answer a newer request superseded touches
+  // nothing; only with the assistant on (GET /api/aloud's `assist`); a failure is no card. Read on load, when the cards'
+  // revision moved (aloudStackRevs), after a decision, and where they are drawn when none were read.
+  async function aloudCardsGet() {
+    if (!(aloud.info && aloud.info.assist)) return;
+    const req = {}; aloud.cardsReq = req;
+    let r = null;
+    try { r = await api('/api/cards?state=waiting'); } catch (_) { r = null; }
+    if (aloud.cardsReq !== req) return;
+    aloud.cardsReq = null;
+    aloudCardsTake(r && Array.isArray(r.cards) ? r.cards : []);
+  }
+  // The cards taken in (a read, or none when the revision says there is no card): kept with the card just said, and drawn
+  // where they show (the stack; Today or a card's page through a render, not while something is typed) when they changed.
+  function aloudCardsTake(list) {
+    const cards = list.filter(c => c && typeof c === 'object' && Number.isInteger(c.id) && c.id > 0);
+    const j = cards.find(c => c.just_said === true), said = j ? j.id : null;
+    const same = Array.isArray(aloud.cards) && JSON.stringify(aloud.cards) === JSON.stringify(cards) && aloud.cardSaid === said;
+    aloud.cards = cards; aloud.cardSaid = said;
+    if (same) return;
+    afterPress('cards', () => { if (!typingNow()) render(); else aloudStackDraw(); });
+  }
+  // The cards Today and a card's page draw: [] with the assistant off (nothing read), null until GET /api/aloud and then the
+  // first read have answered (the read asked here when none was).
+  function aloudCardsFor() {
+    const i = aloud.info;
+    if (!i || i.assist === undefined) return null;      // GET /api/aloud not answered yet
+    if (!i.assist) return [];
+    if (aloud.cards === null && !aloud.cardsReq) aloudCardsGet();
+    return Array.isArray(aloud.cards) ? aloud.cards : null;
+  }
+  // The stack's third block, Waiting: every card that waits, the one just said marked; folded under 'assist:waiting'.
+  function aloudWaitingHtml() {
+    const cards = Array.isArray(aloud.cards) ? aloud.cards : [];
+    if (!cards.length) return '';
+    const shut = folded('assist:waiting', false);
+    return `<div class="ablock${shut ? ' folded' : ''}"><h3 class="ahead"><button class="afold" data-fold="assist:waiting" aria-expanded="${!shut}">${esc(ALOUD_CARD.title)} · ${esc(cards.length)}</button></h3>${shut ? '' : cardsListHtml(cards, aloud.cardSaid, ALOUD_CARD)}</div>`;
+  }
+  // A card's button tapped (the stack, Today, a card's page): Create (with the page's edited fields), Discard, or Edit (the
+  // card's page, /c/<id>). The decision's promise: true when it landed.
+  function aloudCardTap(b, draft) {
+    const d = (b && b.dataset) || {}, id = +d.card, act = d.cardAct;
+    if (!Number.isInteger(id) || id < 1) return Promise.resolve(false);
+    if (act === 'edit') { openCard(id); return Promise.resolve(false); }
+    return act === 'accept' || act === 'discard' ? aloudCardAct(id, act, act === 'accept' ? draft : null) : Promise.resolve(false);
+  }
+  // Accept or discard a waiting card (POST /api/cards/{id}/accept | discard) with the rev drawn, an accept with the fields the
+  // owner edited only; or take a decision back (undo, with the rev the decision answered). One at a time (aloud.cardBusy): a
+  // second tap while one is on its way sends nothing. A refusal (409 stale, not_waiting, changed; 404 gone) is said in the
+  // server's words and the cards are read again; after a decision the toast offers Undo. A made or dropped task reaches the
+  // lists through load(). True when it landed.
+  async function aloudCardAct(id, act, draft, rev) {
+    if (aloud.cardBusy || !['accept', 'discard', 'undo'].includes(act)) return false;
+    if (rev == null) { const c = (Array.isArray(aloud.cards) ? aloud.cards : []).find(x => x.id === id); if (!c) return false; rev = c.rev; }
+    if (!Number.isInteger(rev)) return false;
+    const tok = { id }; aloud.cardBusy = tok;
+    const body = act === 'undo' ? { rev } : Object.assign({ rev, device: deviceLabel() }, act === 'accept' && draft && typeof draft === 'object' && Object.keys(draft).length ? { draft } : {});
+    let r;
+    try { r = await api(`/api/cards/${id}/${act}`, { method: 'POST', body: JSON.stringify(body) }); }
+    catch (e) {
+      if (aloud.cardBusy === tok) aloud.cardBusy = null;
+      if (e && e.message === 'signed out') return false;
+      const b = (e && e.body) || {};
+      toast(e && (e.status === 409 || e.status === 404) ? String(b.detail || ALOUD_CARD.stale) : ALOUD_REACH.tap);
+      aloudCardsGet();
+      return false;
+    }
+    if (aloud.cardBusy === tok) aloud.cardBusy = null;
+    const after = r && r.card && Number.isInteger(r.card.rev) ? r.card.rev : null;
+    const offer = act !== 'undo' && after !== null ? { buttons: [{ text: ALOUD_CARD.undo, run: () => aloudCardUndo(id, after) }] } : undefined;
+    toast(act === 'accept' ? ALOUD_CARD.made.replace('{id}', () => String(r && r.task_id)) : act === 'discard' ? ALOUD_CARD.discarded : ALOUD_CARD.backWait, false, offer);
+    aloudCardsGet();
+    if (act !== 'discard') load();
+    return true;
+  }
+  // Undo in the toast after a decision: the card waits again (POST /api/cards/{id}/undo with the rev the decision answered).
+  function aloudCardUndo(id, rev) { return aloudCardAct(id, 'undo', null, rev); }
   // The stack's markup, pure and outside the controller: each helper is handed the data and its words (ALOUD_ROW, ALOUD_FACT,
   // ALOUD_STRIP) and draws every string of the server's or of others' as text (esc). Nothing is sorted, filtered or counted.
   // The numbered rows, in the server's order with the server's numbers: each a button the settle guard holds ([data-press]).
@@ -3983,6 +4184,54 @@
       + `${said ? `<div class="asaid"${x.others ? ' data-others="said"' : ''}><b>${esc(words.said)}</b> ${esc(said)}</div>` : ''}`
       + `${quiet.length ? `<div class="anotsaid"><span class="alabel">${esc(words.notSaid)}</span> ${esc(quiet.join(' '))}</div>` : ''}`
       + `${chips || staged ? `<div class="achips">${chips}${staged}</div>` : ''}</li>`;
+  }
+  // The holding place's cards, pure and outside the controller (as the stack's helpers): each is handed the cards and its words
+  // (ALOUD_CARD). A card's title and body are the model's words, so every string is drawn as text (esc) and the title inside
+  // “…”, marked as others' words (data-others).
+  // The cards in the server's order (oldest first), the one just said marked.
+  function cardsListHtml(cards, said, words) {
+    return `<div class="acards">${cards.map(c => cardHtml(c, said, words)).join('')}</div>`;
+  }
+  // One card: its title, its day and project, Create and Discard (presses the server counts: data-press) and Edit.
+  function cardHtml(c, said, words) {
+    const b = c.body && typeof c.body === 'object' ? c.body : {}, facts = [b.due, b.project].filter(x => x != null && x !== '').map(String);
+    const btn = (act, label, cls, press) => `<button class="btn small${cls}" data-card-act="${act}" data-card="${esc(c.id)}"${press ? ' data-press' : ''}>${esc(label)}</button>`;
+    return `<div class="acard" data-card-id="${esc(c.id)}"><div class="actitle" data-others="title">“${esc(c.title)}”${c.id === said ? ` <span class="chip ajust">${esc(words.justRead)}</span>` : ''}</div>`
+      + `${facts.length ? `<div class="acfacts" data-others="body">${esc(facts.join(' · '))}</div>` : ''}`
+      + `<div class="acbtns">${btn('accept', words.create, ' primary', true)}${btn('edit', words.edit, '', false)}${btn('discard', words.discard, '', true)}</div></div>`;
+  }
+  // Today's section, folded until opened (its own fold key and handler: the panel's generic one assumes an open default):
+  // "From the assistant · N"; nothing at all with no card.
+  function cardsTodayHtml(cards, said, shut, words) {
+    if (!Array.isArray(cards) || !cards.length) return '';
+    return `<section class="group cardsgroup${shut ? ' folded' : ''}"><h3><button class="fold" data-cards-fold aria-expanded="${!shut}">${esc(words.today.replace('{n}', () => String(cards.length)))}</button></h3>${shut ? '' : cardsListHtml(cards, said, words)}</section>`;
+  }
+  // A card's page (/c/<id>): Back, the card's title, its editor (name, due, project from the page's projects; the values typed
+  // kept in `ed`), Create and Discard; a card that is not waiting (decided, gone, unknown) says so; null cards: still loading.
+  function cardPageHtml(id, cards, projects, ed, words) {
+    const bar = `<div class="pbar"><button class="btn" id="card-back">‹ ${esc(words.back)}</button><span class="code">${esc(words.page)}</span></div>`;
+    if (cards === null) return `<div class="taskpage cardpage">${bar}<div class="empty">${esc(words.loading)}</div></div>`;
+    const c = (Array.isArray(cards) ? cards : []).find(x => x.id === id);
+    if (!c) return `<div class="taskpage cardpage">${bar}<div class="empty">${esc(words.gone)}</div></div>`;
+    const b = c.body && typeof c.body === 'object' ? c.body : {}, e = ed && typeof ed === 'object' ? ed : {};
+    const val = k => (Object.prototype.hasOwnProperty.call(e, k) ? e[k] : b[k]) == null ? '' : String(Object.prototype.hasOwnProperty.call(e, k) ? e[k] : b[k]);
+    const ps = (Array.isArray(projects) ? projects : []).map(String); if (val('project') && !ps.includes(val('project'))) ps.push(val('project'));
+    const opts = `<option value="">${esc(words.noProject)}</option>` + ps.map(p => `<option value="${esc(p)}"${p === val('project') ? ' selected' : ''}>${esc(p)}</option>`).join('');
+    return `<div class="taskpage cardpage" data-card-id="${esc(c.id)}">${bar}<h2 data-others="title">“${esc(c.title)}”</h2>`
+      + `<div class="cardedit"><label class="sfield">${esc(words.name)}<input type="text" maxlength="80" data-card-ed="name" value="${esc(val('name') || c.title)}"></label>`
+      + `<label class="sfield">${esc(words.due)}<input type="date" data-card-ed="due" value="${esc(val('due').slice(0, 10))}"></label>`
+      + `<label class="sfield">${esc(words.project)}<select data-card-ed="project">${opts}</select></label></div>`
+      + `<div class="acbtns"><button class="btn primary" data-card-act="accept" data-card="${esc(c.id)}" data-press>${esc(words.create)}</button><button class="btn" data-card-act="discard" data-card="${esc(c.id)}" data-press>${esc(words.discard)}</button></div></div>`;
+  }
+  // The fields of a card's page that differ from the card's own (what an accept's draft carries: the edited fields only).
+  function cardDraftOf(card, ed) {
+    const b = card && card.body && typeof card.body === 'object' ? card.body : {}, out = {};
+    for (const [k, v] of Object.entries(ed && typeof ed === 'object' ? ed : {})) {
+      const was = k === 'name' ? (b.name == null ? card.title : b.name) : b[k], now = v == null ? '' : String(v);
+      if (!['name', 'due', 'project'].includes(k) || now === String(was == null ? '' : was) || (k === 'name' && !now.trim())) continue;
+      out[k] = now === '' ? null : now;
+    }
+    return out;
   }
   // ---------- Review aloud listening (design §6.1, 7.1; stage 3) ----------
   // Half-duplex, as the owner chose: the detector runs only while listening (or asking), never while a clip plays, and starts
@@ -4233,7 +4482,9 @@
     }
     const st = aloud.state;
     if (st === 'off' || st === 'starting') return;
-    if (aloudMode() === 'assist' && (action === 'nexttrack' || action === 'previoustrack')) {      // stepping is stage 3's: Next does nothing
+    if (aloudMode() === 'assist' && (action === 'nexttrack' || action === 'previoustrack')) {      // off stepping Next does nothing (2B's call 19)
+      const to = aloudStepTo(action === 'nexttrack' ? 'next' : 'back');
+      if (to) { aloudStepMove(to); return; }      // while the list steps: Next moves on, Previous goes back one (Planner's call 8)
       if (action === 'previoustrack' && !aloud.hold && !aloud.claude && (st === 'waiting' || st === 'listening' || st === 'asking')) aloudSpeakFocus();
       return;
     }
@@ -4425,6 +4676,7 @@
     if (r.claude && r.claude.seq != null && aloud.state === 'hearing') return aloudThink(r, req);
     aloud.turn = 0;
     const t = r.turn || {}, how = t.how, live = aloud.state === 'hearing';
+    if (aloudMode() === 'assist' && (t.what === 'added' || t.what === 'accept')) load();      // stage 3: a task added by voice joins the lists (the focus line names it)
     // A spoken, typed or tapped Apply: read in as the page's own, and its Undo offered as after the page's own Apply (task 10).
     if (r.applied && r.applied.batch_id != null) { lastBatch = r.applied.batch_id; rp.lastApply = r.applied.batch_id; const b = r.applied.batch_id; afterSpokenApply().then(() => toast('Applied', true, { batch: b })); }
     // Back to review with a changed tray: the Review tab first, under the hold, since the tray's answer may render and render
@@ -4769,7 +5021,7 @@
       + `<button class="ayes" data-aloud="yes" aria-describedby="aloud-q"${off}>Yes</button><button class="ano" data-aloud="no" aria-describedby="aloud-q"${off}>No</button></span>` : '') + `</div>` : '';
     const word = ALOUD_WORD[st === 'speaking' && aloud.claude ? 'answering' : aloudShown()] || '';      // B9: Claude's reply is Answering, the item's own reading Reading
     const full = note && aloud.noteFull && aloud.noteFull[0] === note && aloud.noteFull[1] !== note ? aloud.noteFull[1] : '';      // a reply of several sentences
-    return `<span class="adot" aria-hidden="true"></span><b class="aword" role="status">${word}</b>${note ? `<span class="atext anote" role="status"${full ? ` title="${esc(full)}"` : ''}>${esc(text)}</span>` : `<span class="atext" aria-hidden="true">${esc(text)}</span>`}<span class="abtns">${buttons}</span>${ask}${aloudFocusHtml()}`;
+    return `<span class="adot" aria-hidden="true"></span><b class="aword" role="status">${word}</b>${note ? `<span class="atext anote" role="status"${full ? ` title="${esc(full)}"` : ''}>${esc(text)}</span>` : `<span class="atext" aria-hidden="true">${esc(text)}</span>`}<span class="abtns">${buttons}</span>${ask}${aloudFocusHtml()}${aloudStepHtml()}`;
   }
   // While Claude works on a sentence: the tool at work (the server's friendly name), then what was heard (escaped by the bar).
   // On a phone, where the line shows a dozen characters, what was heard comes first (B9).
@@ -4790,6 +5042,7 @@
     const remote = aloud.state === 'off' && !aloud.lost && !!aloud.remote && !aloud.remote.closed;      // the remote bar, on every tab
     const html = aloudSurface() || remote || (aloud.state === 'off' && aloud.again && aloud.lost) ? aloudBarHtml() : '';
     if (row.aloudHtml !== html) { row.innerHTML = html; row.aloudHtml = html; }
+    if (aloudElsewhere() && !row.onclick) row.onclick = aloudStepClick;      // the stepping line's Next, Back and Keep going (Assist mode only)
     el.hidden = !html;
     el.className = 'aloud ' + (aloud.state === 'off' ? (remote ? 'st-remote' : 'st-lost') : 'st-' + aloudShown()) + (aloud.claude && aloud.state !== 'off' ? ' claude' : '');      // claude: the reply's row keeps its height (P5)
     const form = document.getElementById('aloud-typed'), box = document.getElementById('aloud-type');
@@ -7217,6 +7470,7 @@
     placePageBar();
     wireBadges(panel);
     wireFilingChips(panel);
+    wireCards(panel);
     panel.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => act(+b.dataset.id, b.dataset.act)));
     wireDueChips(panel);
     panel.querySelectorAll('[data-bulk]').forEach(b => b.addEventListener('click', () => {

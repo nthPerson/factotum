@@ -185,8 +185,19 @@ reply's extras, the strip's `thread_id`, the walk rows' `changed`, `GET /api/cha
 Done / Snooze counting a press, the eager drop, the nightly pruning of a session's records, "It was needed by" for a past day,
 two prompt lines); the frozen aloud controller and its differential (`tests/js/aloud_8fb301c.js`, `tests/aloud_frozen.py`,
 `tests/test_aloud_page_parity.py`); the keepers stopped by `tests/conftest.py`; the soak tool's three faults fixed; the terminal
-command's carried fixes; the page tests' programs on node's stdin (Ruling 13). Open: below, "Known open points". Stages 3 to 5
-not built (stage 3's plan, `docs/superpowers/plans/2026-11-24-assistant-stage-3.md`, is written).
+command's carried fixes; the page tests' programs on node's stdin (Ruling 13). Stage 3 of the assistant (2026-11-24, plan
+`docs/superpowers/plans/2026-11-24-assistant-stage-3.md`, built on the branch `assistant-s3` under the lean regime; the ledger
+`.superpowers/sdd/2026-11-24-assistant-stage-3/progress.md`): stepping through any list by voice ("step through them", then next,
+skip, keep, back, keep going; `Kind.steps_when` and `walk.step`, the list's checkpoint Review's "Items per sitting", the Walk rows,
+the bar's step line and the earbuds; the view `quick` within the working list; the model's `assistant_view` with `step` and
+`walk_move` next / back); adding a task by voice: his own dictation ("add a task …", "new task …", "remind me to …") made at once
+as one undoable batch (`factotum/aloud/capture.py`, `by_hand.add`'s `reminders=` and `cause=`), or, when the model composed the
+words (`add_task`, the 31st aloud tool), a CARD in the new holding place (`factotum/cards.py`, the additive table `cards`, no
+migration) he accepts or discards by voice or on the page (the stack's Waiting block, Today's "From the assistant", `/c/<id>`),
+heard only through its tagged clips (`{card: id}`); "what's waiting"; "undo" by the kind of the newest act (a tray write, an add,
+a card decision), never a task changed since; the card routes and the walk routes; the nightly cards prune
+(`assistant.cards.keep_days`, file only); `view quick` from a terminal (exit 2). Its one paid check is the lead's (SETUP §18).
+Open: below, "Known open points after stage 3". Stages 4 and 5 not built.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -309,7 +320,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the fast path: the state an utterance is matched in, the stage-2 rows, what asks first | SPEC §5 "Assist mode"; design §5.5, §6.3 | `factotum/aloud/state.py` (`MatchState`, `state_of`, `projects_of`, `QUESTION_KINDS`), `aloud/match.py` (`match_in`, `Ask`, `Ask.said`, `ASSIST_LEAD`, `ASSIST_KINDS`, `YES_NO_QUESTIONS`, `CHOICE_ANSWERS`, `SESSION_ASKS`, `MODE_ASKS`, `REFERENCES`, `CHANGES`, `VIEW_ASKS`, `MAX_ASK_MINUTES`, `project_key`, `_said_after`), `factotum/aloud/confirm.py` (`needs_ask`, `CLOSES`, `OTHERS`, `CHANGES`, `ASKED_HOWS`), `tests/test_assist_match.py`, `tests/test_catalogue.py` |
 | one turn in either mode, the Assist-mode turn: views, places, changes, keep, undo, the ladder, the spoken Apply, back to review | SPEC §5 "Assist mode"; design §5.7-§5.9 | `factotum/aloud/core.py` (`turn`, `TurnOut`, `_left_over`, `_other_modes_front`, `_record_review`, `_review_sentence`, `_assist_sentence`), `factotum/aloud/assist.py` (`take`, `review_row`, `hand_off`, `context` (`apply_as`, `APPLY_AS`), `SAID`, `EXAMPLES`, `can_say`, `LATER_ASKS`, `ADD_LEADS`, `ask_choice`, `choice`, `_missed`, `_undo`, `_stage`, `_change`, `_compound`, `_view`, `_page`, `_ref`, `LADDER`, `is_token`), `review_mcp.apply` (`_apply_as`), `views.say_task` / `say_page`, `tests/test_assist_turn.py`, `tests/test_assist_words.py` |
 | the session thread: what a turn records, the strip, `not_said` | SPEC §4 (`chat_messages`), §5 "Assist mode"; design §5.7 | `factotum/aloud/convo.py` (`thread_of`, `record`, `strip`, `ORIGIN`, `VIA`, `NOT_SAID_MAX`), `chat.py` (`SESSION_ORIGIN`, `threads(sessions=)`, `rejected_of`), `api.py` (`/api/chat/turn` and `DELETE /api/chat/threads/{id}` refusing a session thread), `tests/test_assist_turn.py`, `tests/test_assist_api.py` |
-| the model's Assist tools and the recording wrapper: `assistant_view`, `assistant_focus`, the six focus tools in Assist mode, seen and read | SPEC §15 "The aloud mode's 30 tools"; design §5.6, W4, W10, W11 | `factotum/mcp_server.py` (`assistant_view`, `assistant_focus`, `ASSIST_VIEWS`, `VIEW_WORDS`, `REF_RE`, `_ID_IN_WORDS`, `_assist_focus_tool`, `_assist_row`, `_assist_decide`, `_assist_undo`, `_assist_move`, `_focus_of`, `ALOUD_RECORDS`, `Record`, `_record`, `_held`, `_landed`, `_aloud_call`, `OWN_SOURCES`, `RESULT_CAP`), `review_mcp.py` (`_focus_entry`, `_status_assist`, `_who`, `_beside`), `focus.seen` / `read` / `seen_of`, `session.read_record`, `tests/test_mcp_assist.py`, `tests/test_mcp_aloud.py` |
+| the model's Assist tools and the recording wrapper: `assistant_view`, `assistant_focus`, the six focus tools in Assist mode, seen and read | SPEC §15 "The aloud mode's 31 tools"; design §5.6, W4, W10, W11 | `factotum/mcp_server.py` (`assistant_view`, `assistant_focus`, `ASSIST_VIEWS`, `VIEW_WORDS`, `REF_RE`, `_ID_IN_WORDS`, `_assist_focus_tool`, `_assist_row`, `_assist_decide`, `_assist_undo`, `_assist_move`, `_focus_of`, `ALOUD_RECORDS`, `Record`, `_record`, `_held`, `_landed`, `_aloud_call`, `OWN_SOURCES`, `RESULT_CAP`), `review_mcp.py` (`_focus_entry`, `_status_assist`, `_who`, `_beside`), `focus.seen` / `read` / `seen_of`, `session.read_record`, `tests/test_mcp_assist.py`, `tests/test_mcp_aloud.py` |
 | the assistant's one prompt, the message's keys and its three `mode` values, what the server says after a view or a focus, `names_task`, `owners_span`, the twins | SPEC §8.8 "In Assist mode"; design §5.6, §14.2 | `prompts/assistant.md`, `factotum/aloud/assistant.py` (`PROMPT`, `message`, `_assist_message`, `_list_out`, `_focus_out`, `_walk_out`, `message_ids`, `mode_of`, `names_task`, `common_words`, `CALENDAR_WORDS`, `owners_span`, `owners_words`, `_q_of`, `_with_q`, `_model_sentence`, `_viewed`, `_release`, `_quiet`, `SAID` (`no_claude_assist`, `spent_assist`, `more_assist`), `TURN_WORST_USD`), `tests/test_assist_assistant.py` |
 | presses, the page token, the `/api/assistant/*` routes and the aloud routes' new fields, `assistant.enabled` | SPEC §9 "Presses, and the routes of Assist mode" | `factotum/api.py` (`PRESS_ROUTES`, `NOT_PRESS`, `_press_first`, `_pressed`, `_drop_claude`, `_holds`, `_token_hash`, `_said_under`, `_note_said`, `_forget_said`, `SAID_TOKENS_KEPT`, `_focus_clips`, `_focus_public`, `_revs`, `_walk_head`, `_walk_rows`, `/api/assistant/focus` / `heard` / `review` / `now` / `strip` / `walk`, `AssistFocusBody`, `AssistHeardBody`, `ASSIST_OFF`, `REVIEW_ONLY`, `NOT_HOLDER`), `config.py` (`assistant.enabled` in `SETTINGS_KEYS`, `DEFAULTS`, `ON_WHEN_NEW`), `tests/test_press_routes.py`, `tests/test_assist_api.py` |
 | `python -m factotum assistant …` | SPEC §6 "`assistant`", SETUP §23 "The assistant from a terminal" | `__main__.py` (`_assistant_cmd`, `_capped_assistant`, `_CeilingReached`, `_Terminated`, `_on_terminate`, `ASSISTANT_CEILING_MAX`, `ASSISTANT_REPLY_WAIT_S`, `_ASSISTANT_KW`), `tests/test_assist_cli.py` |
@@ -322,6 +333,13 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | pruning a session's records | SPEC §4 "Pruning a session's records" | `factotum/aloud/report.py` (`prune_assistant`, `ASSISTANT_PRUNED`, `SESSION_WALKS`, `keep_days`), `walk.prune_ended`, `scheduler.py` (`_expire`, `_prune_assistant`), `tests/test_assist_prune.py` |
 | the frozen aloud controller and Review's page parity | SPEC §9 "Assist mode on the page" (its last item) | `tests/js/aloud_8fb301c.js`, `tests/js/aloud_outside_8fb301c.js` (never edited), `tests/aloud_frozen.py` (`cut_controller`, `cut_outside`, `OUTSIDE`, `OUTSIDE_SINCE`, `glue_statements`, `glue_problems`, `NEW_FIELDS`, `REST`, `LISTENERS_SINCE`, `run_batch`, `trace`, `diff_traces`), `tests/test_aloud_page_parity.py` (`SCRIPTS`, `SHAPES`, `TOKEN_OFF_REVIEW_CHANGES`, `GLUE_CHANGES`, `GLUE_EDITS`, `DRIFTS`, `EQUIVALENT`, `TOKEN_USERS`, `TAB_READERS`, `DRAWN_READERS`, `COMPUTED_ALOUD_OK`) |
 | the keepers a test begins, stopped | plan 2B Task 1 | `tests/conftest.py` (`_stop_keepers`, `KEEPERS`), `tests/test_keepers.py` |
+| stepping a session's list: the per-row hook, `walk.step`, the moves while stepping, the checkpoint, `quick` | SPEC §5 "Stepping through a list", "`quick`"; design `docs/superpowers/specs/2026-11-22-assistant-design.md` §9.4 | `factotum/walk.py` (`Kind.steps_when`, `step`, `decide`'s advance rule), `factotum/session_walks.py` (`LIST`'s `moves` / `steps_when` / `cap`, `STEP_MOVES`, `_stepping`), `views.py` (`VIEWS["quick"]`, `run`'s `within_ids`, `no_list`), `spoken.TEMPLATES` (`v_h_quick`, `v_none_quick`, `v_no_list_quick`), `__main__._view` (`view quick`), `tests/test_walk_step.py`, `tests/test_views.py` |
+| stepping by voice and by the model: the Walk rows, "step through them", moves from the list's own cursor, what is said | SPEC §5 "Stepping through a list", §8.8 "Stage 3's two changes" | `aloud/match.py` (`WALKS`, `_walk_ask`, the `step` references), `aloud/state.py` (`MatchState.stepping`), `aloud/focus.py` (`STEP_MOVES`, `stepping_list`, `step_list`, `walk_move`, `_where`), `aloud/assist.py` (`_walk`, `_step`, `_where_words`, `_end_words`, `_T.write(idle_ok=)`, SAID `step_start` … `at_first`), `mcp_server.py` (`assistant_view` `step`, `_working_open_ids`, `_assist_step`, `_step_answer`), `aloud/assistant.py` (`_step_start`, `_after_step`, `_step_words`, `_Turn.step_said`), `tests/test_assist_step.py` |
+| the holding place: a card's allowlist, accept, discard, undo, expiry and prune | SPEC §4 "The holding place" | `factotum/cards.py` (`KINDS`, `BODY_KEYS`, `allowed`, `make`, `get`, `waiting`, `accept`, `discard`, `undo_decision`, `mark_said`, `mark_heard`, `last_named`, `keep_days`, `prune`, `WORDS`, `NoCard`, `Stale`), `db.SCHEMA` (`cards`, `idx_cards_state`), `scheduler._prune_cards`, the three YAML files (`assistant.cards.keep_days`), `tests/test_holding_cards.py` |
+| adding by voice: the capture reader, the dictated run, the add and its second write, the model's `add_task`, cards by voice, "what's waiting", undo by kind | SPEC §5 "Adding by voice, and cards", "Undo, by kind"; §8.8 | `factotum/aloud/capture.py` (`LEADS`, `NAME_MAX`, `parse`, `dictated`, `fields_of`), `by_hand.add` (`reminders=`, `cause=`, `_ADD_LOCK` an `RLock`), `aloud/match.py` (`CAPTURES`, `CARDS`, `SESSION_ASKS["waiting"]`), `aloud/state.py` (`MatchState.card`), `aloud/assist.py` (`_capture`, `after_add`, `_card`, `_waiting`, `_undo`, `_undo_act`, `_act`, `changed_since`, `card_changed`, `added_words`, `card_words`, `said_card`, `model_add`, `_model_write`, `ADD_ARGS`, `NO_CARD`, `LATER_ASKS`), `mcp_server.py` (`add_task`, its `Record`, `ASSISTANT_SAID` `made` … `one_add`), `aloud/assistant.py` (`_after_add`, `_card_out`), `session.pressed` (clears `card_said_json`), `prompts/assistant.md` (the two stage-3 lines), `tests/test_capture.py`, `tests/test_by_hand_voice.py`, `tests/test_assist_add.py` |
+| the card routes, the card tag, `/c/<id>`, `revs.cards` | SPEC §9 "The routes of Assist mode" | `api.py` (`/api/cards`, `/api/cards/next`, `/api/cards/{id}/accept` / `discard` / `undo` / `heard`, `CardBody`, `CardRevBody`, `CardHeardBody`, `_note_card`, `_tag_reply`, `_tag_focus`, `_cards_rev`, `assistant_now`'s `card`, `/c/{card_id:int}`), `tests/test_cards_api.py` |
+| the walk routes | SPEC §9 "The routes of Assist mode" | `api.py` (`/api/assistant/walk/{walk_id}/move`, `/decide`, `AssistMoveBody`, `AssistDecideBody`, `GET /api/assistant/walk`'s `stepping` / `state` / `counts`), `tests/test_assist_step.py` |
+| the page's step line, the earbuds while stepping, the Waiting block, Today's cards, a card's page, a card heard | SPEC §9 "Stepping and cards on the page" | `web/app.js` (`ALOUD_STEP`, `ALOUD_CARD`, `aloudStepTo`, `aloudStepHtml`, `aloudStepClick`, `aloudStepMove`, `aloudMediaAction`, `aloudCardsGet`, `aloudCardsTake`, `aloudCardsFor`, `aloudWaitingHtml`, `aloudCardTap`, `aloudCardAct`, `aloudCardUndo`, `aloudTagOf`'s `card`, `aloudHeard`; the pure `cardsListHtml`, `cardHtml`, `cardsTodayHtml`, `cardPageHtml`, `cardDraftOf`; the glue `cardsSection`, `wireCards`, `cardsReload`; `openCard`, `ui.card`, `draft.cardEd`, `parseAddress`'s `/c/<id>`), `app.css` (`.astep`, `.acards`, `.acard`, `.acbtns`, `.cardsgroup`, `.cardpage`), `tests/aloud_frozen.py` (`NEW_FIELDS`, `OUTSIDE_SINCE`), `tests/test_aloud_page_parity.py` (`TOKEN_USERS`, `DRIFTS`), `tests/test_assist_cards_page.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -359,7 +377,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python -m factotum add "text" [--dry-run]       # a task by hand from one line, as New task (#project ~effort ! a date, after N, under N); --dry-run prints how it would be filed
 .venv/bin/python -m factotum find "words or 412"          # any task, open or closed, by number or words
 .venv/bin/python -m factotum search "words" [--fuzzy] [--status open done] [--project NAME] [--date-field due|created|closed|changed --from D --to D] [--only hard linked …]   # the Search tab's search; reads only
-.venv/bin/python -m factotum view NAME [--window W] [--project P] [--person P] [--minutes N] [--q WORDS] [--say | --json]   # a named view (most_important, due, fits, …) on the database with the tray laid over, each task's spoken line, or what would be said (--say); read-only, never migrates; no Claude run
+.venv/bin/python -m factotum view NAME [--window W] [--project P] [--person P] [--minutes N] [--q WORDS] [--say | --json]   # a named view (most_important, due, fits, …) on the database with the tray laid over, each task's spoken line, or what would be said (--say); read-only, never migrates; no Claude run; `view quick` (stage 3) picks within a voice session's list, so from a terminal it prints `view: no_list (…)` and exits 2
 .venv/bin/python -m factotum view sizes                 # open tasks by effort size and source: how many carry a size before trying "I've got ten minutes"; read-only, never migrates
 .venv/bin/python -m factotum file-task ID [--dry-run]    # one filing run for a task (a real run, ~$0.04 on sonnet, the default; measured 2026-11-11); --dry-run writes nothing
 .venv/bin/python -m factotum speech-check                # Review aloud's speech environment: starts a worker of its own for each model, reads one sentence and listens to it and to a second of silence (six lines; exits 1 when the ear hears nothing in the voice's clip or words in the silence); free, not a Claude run (SETUP §23)
@@ -375,9 +393,11 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 .venv/bin/python -m factotum assistant WORDS [WORDS …] --db COPY [--task ID] [--sentences] [--ceiling USD] [--json]   # free unless --sentences (each
                                                    # model turn a paid `aloud-turn` run; refused before it is sent when the session's counted spend + $0.08 would pass
                                                    # --ceiling, default $0.30, at most $1.00); never migrates, never makes a database; for a check only with --db on a
-                                                   # backup-API COPY (it stages, and applies on "apply" + "yes"); without --db, or naming the live file, refused beside a live session
+                                                   # backup-API COPY (it stages, and applies on "apply" + "yes"); without --db, or naming the live file, refused beside a live session.
+                                                   # Since stage 3 the WORDS step through a list ("step through them", "next", "back", "keep going") and add a task
+                                                   # ("add a task to …": made at once, a `ui` batch; "undo" drops it), free; a copy of before stage 3 is refused ("it has no cards")
 FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy for the command above, from the new checkout, the copy ONLY (never the live
-                                                   # file while the old service runs); on a version-3 copy it only adds stage 2A's columns and tables, no backup
+                                                   # file while the old service runs); on a version-3 copy it only adds stage 2A's columns and tables and stage 3's `cards`, no backup
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -1523,7 +1543,7 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   (Ruling 10); "Mm" is answered as not understood, because adding it to `match.BACKCHANNEL` changes what Review aloud answers (Ruling 11);
   "seen" includes an id the model asked for by number (Ruling 18, above); the model's `assistant_view` switching a Review-mode session
   that may leave Review to Assist mode is intended, as the fast path's views do (Ruling 20); Assist mode's `walk_move` takes only `to`
-  (next and back are stage 3's) and `assistant_focus` marks every focus `model` (Planner's calls 20, 21); a strip row's `staged` is the
+  (next and back are stage 3's, built 2026-11-24: only while the working list steps) and `assistant_focus` marks every focus `model` (Planner's calls 20, 21); a strip row's `staged` is the
   fast path's change only, so a page's Take back keys off the tray (rows of origin `assistant` above the turn's revision), never off it.
 - **The MODE decides what a voice session may do off Review, never the page token** (2026-11-24, Ruling 11 of stage 2B;
   `web/app.js` `render`'s end and pause statement, `aloudSurface`, `aloudElsewhere`, `aloudFocusOpen`, `aloudFollowWant`, the second
@@ -1602,6 +1622,96 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **Whether a whole-suite run is on is ONE look, never a wait loop** (2026-11-24): `ps -eo pid,args | grep -E "[p]ython3? .*/pytest .* -n 8"`,
   read by eye. A `while … grep pytest …; do sleep …; done` whose own command line names pytest (it runs the suite after the wait)
   finds itself every time and never ends.
+- **Stepping is a per-row hook Review's kind never has** (2026-11-24, stage 3; `walk.Kind.steps_when`, `walk.decide`'s advance rule,
+  `walk.step`, `session_walks.LIST`): a `list` steps only once its row says `stepping` (`steps_when` reads the row taken inside the
+  write); Review's kind has `steps=True` and `steps_when` None, so `decide`'s `or` short-circuits before the hook is read, and
+  `walk.step` refuses Review's walk and a `one` with a ValueError BEFORE any `BEGIN` (no transaction left open). A list's `next`,
+  `back`, `first` and `continue` exist only while it steps, its checkpoint is `review_pass._cap` looked up when called, and a
+  decision (done, drop, later) on the undecided item in front moves on while pin and an edit stay. Never give Review's kind a
+  `steps_when`, never let a stepping move write outside `_Write.save` (`cursor_rev`)
+  (`tests/test_walk_step.py::test_reviews_kind_never_reads_the_stepping_hook`, `test_step_refuses_reviews_walk`,
+  `tests/test_session_walks.py`'s registration test pins the list's cap).
+- **The Walk rows move the STEPPING working list from its own cursor, and "keep" outside Review stamps nothing** (2026-11-24;
+  `match.WALKS`, `assist._walk`, `focus.walk_move`): tried in Assist mode only, after references and changes, never in Review mode
+  whatever Review's table answered; each move reads the list's cursor inside the guarded write under the focus token the turn
+  opened with (a stale place or a press drops it; a task tapped between leaves the stepping), and a token-less turn passes only while
+  nothing is in front (`_T.write(idle_ok=True)`: the checkpoint, the end). "keep" there is next: no tray row, no
+  `last_reviewed_at`, no offered stamp (`tests/test_assist_step.py::test_keep_outside_review_stamps_nothing`,
+  `test_next_from_a_stale_place_moves_nothing`, `test_a_tapped_task_between_keeps_the_stepping`,
+  `test_review_mode_never_tries_a_walk_row_whatever_reviews_table_answers`; `tests/test_walk_step.py::test_stepping_stamps_no_task`).
+- **A task is made at once only from the owner's own heard words; everything else is a card** (2026-11-24, Planner's calls 10 to 13;
+  `capture.dictated`, `assist.model_add`, `cards.make`): the fast path's capture reads his dictation (`Ask.said`); the model's
+  `add_task` makes a task only when EVERY word argument is a run of what he said in that turn, and the name is the SLICE of his
+  heard text `capture.dictated` returns (his capitals), never the model's string; homoglyphs, reordered words, a list's task name, an
+  unsaid day, time or project all become a card. A card is never an `evidence` row and never on Review. A new path that creates a
+  task for the voice goes through one of these two, never `batches.apply` with the model's words. A run of his words that follows a
+  negation word of his (`capture.negated_before`, `NEGATIONS`: "don't" before "pay the invoice") is a card too (the fix pass,
+  2026-11-24: the model's sub-run made a task named "pay the invoice" at once), while a run that itself begins with the negation
+  is his own name and is made; and what is SAID of a new task is its whole stored name (`assist._whole_name`), never
+  `spoken.short`, which cuts at the first comma after three words
+  (`tests/test_assist_add.py::test_the_model_cannot_make_a_task_from_words_he_did_not_say`,
+  `test_a_composed_add_is_a_card_and_writes_no_evidence`, `tests/test_capture.py::test_dictated_returns_his_own_run`,
+  `tests/test_mcp_assist.py`'s no-create test, which allows `by_hand.add` and `batches.apply` for `add_task` only).
+- **A task card's body is an ALLOWLIST, enforced by `cards.make` and checked again at accept** (2026-11-24, the review's HOLD on
+  Task 2; `cards.allowed`, `BODY_KEYS`): name = the title always, a real `YYYY-MM-DD` day, a configured project, at most one bare
+  `fire_at` strictly after the owner's now and within a year; whatever else a caller passes is dropped, and `accept` re-reads the
+  stored body through the same check at its own `now` (a row other code wrote, a reminder now past: `reminder_not_set`). Never widen
+  it for a convenience: "accept" makes a task he only heard the title of
+  (`tests/test_holding_cards.py::test_a_hostile_card_makes_only_what_it_said`, `test_a_body_with_unknown_keys_keeps_the_allowlist_only`,
+  `test_an_accept_after_historys_undo_reopens_with_the_allowlisted_fields_only`).
+- **A card is heard only through the holding page's report for a card this session's clips said** (2026-11-24, the tag fix
+  a51d590; `api._tag_reply`, `_note_card`, `POST /api/cards/{id}/heard`, `assist.said_card`): every clip of a card's sentence carries
+  `{card: id}` and no other tag; the server remembers which cards it sent the holder's page; the heard route answers 409
+  `not_said` for any other card and `not_holder` for another page; a typed turn marks the card heard in its own write. A spoken
+  "accept" or "discard" before heard says the card again and changes nothing. A new place that says a card says it through
+  `said_card` (fast path) or with `tag={"card": id}` (model path) and `card_words`
+  (`tests/test_cards_api.py::test_a_card_not_said_to_this_session_cannot_be_heard`,
+  `test_whats_waiting_tags_the_cards_clips_and_heard_lets_accept_act`, `test_a_card_sentence_not_said_is_not_tagged_and_cannot_be_heard`;
+  `tests/test_assist_add.py::test_accept_before_the_card_was_heard_reads_it_again`).
+- **"Undo" takes back ONE act, the newest, by its kind, and never a task changed since** (2026-11-24, Planner's call 20;
+  `aloud_sessions.last_act_json` kinds: absent = a fast-path tray write, `batch` = an add, `card` = a card decision; `assist._undo`,
+  `_undo_act`, `changed_since`, `card_changed`): each act stores the session's `presses`, so a tap since makes "undo" the tap's
+  ("Nothing to undo here …"); `batches.undo` of a create drops the task whatever it holds, so the voice and `POST
+  /api/cards/{id}/undo` check `changed_since` first (a later batch, not undone, wrote a field of the task) and keep it, said "Undo
+  it on the screen" / 409 `changed` (`tests/test_assist_add.py::test_undo_takes_back_only_the_sessions_newest_act`,
+  `test_undo_after_an_undone_rename_takes_the_add_back`, `tests/test_cards_api.py::test_the_undo_route_keeps_a_task_changed_since_the_accept`).
+- **A voice add is two transactions, under `by_hand._ADD_LOCK` taken BEFORE the write** (2026-11-24, Planner's call 18;
+  `by_hand.add`, `assist.after_add`): `_ADD_LOCK` is an `RLock` since stage 3 because the guarded write inside it may take it again;
+  the add commits its `ui` batch (cause `{by: "said", session}`, key `voice-<session>-<seq>`), then a second short write on a
+  connection of its own records the act and brings the task into focus only if the turn is still the newest and no press came since
+  (a press between leaves the task made and the focus where the tap put it). The lock order stays `turn_lock`, `chat._CREATE_LOCK`,
+  `by_hand._ADD_LOCK`, `commit_lock` (`tests/test_by_hand_voice.py::test_the_add_lock_is_reentrant`,
+  `tests/test_assist_add.py::test_a_press_between_the_add_and_its_focus_leaves_the_focus`).
+- **An accepted card whose batch was undone READS waiting; the column is not rewritten** (2026-11-24; `cards.get` joins `batches`
+  for `undone_at`): History's Undo of an accept puts the card back without touching `cards`, a second accept reopens the dropped task,
+  and the old build (which never reads `cards`) can undo the batch on its own. Read a card's state through `cards.get` /
+  `cards.waiting`, never the raw column (`tests/test_holding_cards.py::test_accept_is_one_batch_and_undo_puts_the_card_back`,
+  `test_an_accepted_card_is_never_pruned_while_it_waits_again`).
+- **The capture and card sentences carry no colon, and a card's title is said inside “…” as others' words** (2026-11-24;
+  `assist.SAID`, `cards.WORDS`, `card_words`, `_card_name`): a listener hears only full stops and commas; the title is the model's or a
+  stranger's, so it is quoted, its own quote marks taken out, and marked `others`; a new sentence joins the tables the forbidden-word
+  tests read (`tests/test_assist_add.py::test_a_cards_name_is_quoted_and_marked_others`,
+  `tests/test_holding_cards.py::test_the_card_words_pass_the_checks`, `tests/test_assist_step.py::test_the_walk_words_pass_the_checks`,
+  `tests/test_stage4_agent.py`'s central check, which now reads `cards.WORDS` and `assist.SAID`).
+- **The holding place reads only where it says so, and keeps its own clock** (2026-11-24): `GET /api/cards` and `GET
+  /api/cards/next` read on a `query_only` connection and mark nothing (`next` is for stage 4's gap; no stage-3 page plays it);
+  `assistant.cards.keep_days` is file-only (90 in the three YAML files, no `SETTINGS_KEYS` / `DEFAULTS` entry), and the nightly
+  `Scheduler._prune_cards` runs in a savepoint whose failure costs only itself
+  (`tests/test_cards_api.py::test_next_reads_only`, `tests/test_holding_cards.py::test_keep_days_in_the_three_files`,
+  `test_a_locked_database_costs_the_cards_prune_only`).
+- **`__main__._not_migrated` names the first FIVE missing items** (2026-11-24, Ruling 1 of stage 3; `missing[:5]`): `cards` is now
+  listed first, and with four the message for a file of before stage 2A lost `aloud_sessions.mode`, which the unedited
+  `tests/test_assist_schema.py::test_the_read_only_commands_say_a_bb3ab54_file_is_older` pins. An existing test is never edited to fit
+  a new table: change the number (`tests/test_holding_cards.py::test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3`).
+- **Never put a comment inside a continued line** (2026-11-24; twice in stage 3): a `#` comment inserted in the middle of a
+  backslash-continued `assert` or a parametrize list silently removed test cases with no failure
+  (`tests/test_session_walks.py`'s registration test lost two assertions; `tests/test_mcp_assist.py::test_a_view_call_with_ids_changes_nothing`
+  lost three of its 26 cases). A comment goes on a line of its own, above; after any edit near one, count what the test collects.
+- **Two open defaults of stage 3, built and told at the deploy, not ruled by the owner** (2026-11-24, the plan's "Open with the
+  owner"): "add a task …" said during Review aloud LEAVES Review for Assist mode, as a view does (Planner's call 11;
+  `tests/test_assist_add.py::test_capture_in_review_mode_leaves_review`); the earbuds' Previous while a list steps goes back one
+  task (Planner's call 8; `tests/test_assist_cards_page.py::test_earbuds_step_while_stepping`). Either is one line to turn the other way
+  if he asks.
 - **Known open points after stage 2B** (2026-11-24; the ledger `.superpowers/sdd/2026-11-23-assistant-stage-2b/progress.md`, to be
   kept under `.superpowers/kept/assistant/stage2b/` after the deploy). Of stage 2A's list "For plan 2B": DONE: the keepers stopped
   from `tests/conftest.py` (`_stop_keepers`) and the ear-touch test counting the request's own touches (Ruling 29); a `mode` on every
@@ -1652,6 +1762,30 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   all, SETUP §18 "The paid checks"): never write that the paid soak passed; it reported FAIL on a listener check since shown to be
   the tool's fault and fixed (the check compares the figure outside `#panel`). Stage 2B's rehearsal: SETUP §18 "This release: the
   assistant's page".
+- **Known open points after stage 3** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-3/progress.md`, to be
+  kept under `.superpowers/kept/assistant/stage3/` after the deploy; the whole-stage review and the lead's paid check are SETUP §18
+  "This release: stepping and adding by voice"). CARRIED TO STAGE 4, unchanged from 2B's list: a row the owner re-stages with
+  exactly the model's value keeps origin `assistant`; the matcher's tuning list ("note that one is wrong", "remind me at nine" with
+  no day in a change, "I've got an hour", "5 mins", "for the the grant", "Mm", "I meant Friday week"); Review aloud's two faults as
+  deployed (a long "tell me more" losing "And more on the screen.", the ending's reply against its clip); F9 and a stranger's display
+  name exempting a one-word name from `names_task`; a parity tool for version-3 copies; walks of kind `review` not pruned; and from
+  2B's review, a session thread missing from the newest ten drawn with a composer (the server refuses), "pin it" on a pinned task
+  saying "Staged …" (`pin:nothing`). Of this stage, still open: `cards.accept` leaves `batch_id` NULL between its two commits (a
+  crash there leaves an accepted card no undo can find); a reopen after History's undo does not bring the card's reminder back (it
+  answers `reminder_not_set`); a quiet spoken "accept" is not asked first (it needs a question kind of its own, bound to the card's
+  id and rev; `turns.py` is never edited); a card title's own colon and dash are said as written (a voice add's "Added. …" says them as a
+  comma since the fix pass, `assist._whole_name`); after a tap, "undo" says "Nothing to undo here. An Apply is
+  undone with Undo on the screen." even when no Apply is meant, and "accept" with nothing just read says "No card was just read.";
+  "No time was said" is not said for an unread time on the fast path; "add a task … you word it" is read by the fast path as his
+  dictation (the paid check, SETUP §18; the prompt's lines 15 and 44 did not stop `add_task` there); the stage's field items A13 to A17 are in SETUP §23 only, in a subsection of their own, because
+  `tests/test_assist_field.py` pins the page and the section to A1 to A12 (adding them to `factotum/web/assist-field.html` needs that
+  test's `ORDER` widened, on purpose). Page (Task 5): Edit opens `/c/<id>` on every device (no editor inside the stack); not looked
+  at: the checkpoint's Keep going pressed on a phone, 861 to 1279 px, dark mode, a real iPhone; 2B's page items (a) Chat keeping a
+  thread's origin beyond ten, (b) the first follow look at load and (d) a line on Review naming a session held elsewhere, not taken.
+  For stage 4 (the plan's "Carried to stage 4"): cards of kind `finding` and `prompt`, `GET /api/cards/next` played at a gap, a card
+  on the opened task by its `task_id`, walking cards one at a time; a fast-path row for `quick`; capture that files a goal by a
+  staged `part_of` link; `card_words`, `_waiting` and `_card` read kind `task` only. The three questions that are the OWNER's are
+  2B's, above, unchanged by this stage.
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.
