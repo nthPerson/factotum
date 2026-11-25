@@ -1447,6 +1447,40 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .settings .horow { flex-direction: column; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
 .settings .hofolders { margin: 2px 0 4px; padding-left: 18px; font-size: 13px; }
 .card .evl .evho { overflow-wrap: anywhere; }
+/* Hand-off approval (2026-11-25): what the machine would run and Approve / Refuse on a prompt card's page; Settings' machines,
+   their folders and the passkeys. Everything a machine wrote wraps: a path or a remote never widens the page. */
+.acard.aprompt .hoapprove { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.acard.aprompt .hohead { font-weight: 600; margin-bottom: 4px; }
+.acard.aprompt .hofact { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; font-size: 13px; margin: 1px 0; }
+.acard.aprompt .hoval, .acard.aprompt .hofact { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+.acard.aprompt .hoallow { margin: 2px 0 4px; padding-left: 18px; width: 100%; }
+.acard.aprompt .hoallow code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; word-break: break-all; }
+.acard.aprompt .hoapprove pre.hoprompt { background: var(--surface); }
+.acard.aprompt .hoapprove .acbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.acard.aprompt .hoapline { margin-top: 4px; }
+.acard.aprompt .hoapline.warn { color: var(--warn); }
+.settings .hofolders .hofolder { margin-bottom: 8px; overflow-wrap: anywhere; }
+.settings .hofolders .code { overflow-wrap: anywhere; word-break: break-all; }
+.settings .horow .acbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.settings .homachines .horow .hint, .settings .hoform .hint { margin: 1px 0; }
+.settings .hoform { border-top: 1px dashed var(--line); margin: 6px 0; padding-top: 6px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; box-sizing: border-box; }
+.settings .hoform .hoset, .settings .hoform .hopath, .settings .hopkadd { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: end; width: 100%; }
+.settings .hoform .hoctl, .settings .hopkadd .hoctl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings .hoform .hopath .hoctl, .settings .hoform .hoallowbox { flex: 1 1 260px; width: 100%; }
+.settings .hoform input[type=text], .settings .hoform textarea, .settings .hopkadd input[type=text] { box-sizing: border-box; width: 100%; max-width: 100%; font: inherit; }
+.settings .hoform textarea { font-family: var(--mono); font-size: 12px; }
+.settings .hoform .hogot { overflow-wrap: anywhere; word-break: break-all; }
+.settings .hoform .hoonly { align-self: center; }
+.settings pre.hoblock { font-family: var(--mono); font-size: 12px; background: var(--surface-2); border-radius: 6px; padding: 8px; margin: 4px 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; max-height: 20em; overflow: auto; max-width: 100%; box-sizing: border-box; }
+.settings .hokeys { padding-left: 18px; margin: 4px 0; }
+.settings .hokeys li { margin-bottom: 4px; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .acard.aprompt .hoapprove .acbtns .btn { flex: 1; min-height: 44px; }
+  .settings .hoform .btn, .settings .hopkadd .btn, .settings .hokeys .btn, .settings .hofolders .btn { min-height: 44px; }
+  .settings .hoform input[type=text], .settings .hoform select, .settings .hopkadd input[type=text] { min-height: 44px; }
+  .settings .hoform .hoctl, .settings .hopkadd .hoctl { width: 100%; }
+}
 @media (max-width: 700px) {
   .hosheet { place-items: end stretch; padding: 0; }
   .hosheet-box { width: 100%; border-radius: 12px 12px 0 0; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }

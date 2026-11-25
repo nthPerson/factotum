@@ -22,7 +22,13 @@ HO = ("handoffOf", "handoffGet", "handoffTake", "handoffKeepCard", "handoffRedra
       "handoffChoices", "promptCardFor", "promptHandoffHtml", "promptCardHtml", "promptPageHtml", "handoffSend", "handoffFailed",
       "handoffSheetHtml", "handoffSheetDraw", "handoffSheetClose", "handoffSheetSend", "handoffCopy", "handoffStop", "handoffOpen",
       "handoffClick", "handoffInput", "handoffDismiss", "handoffKey", "handoffSettingsHtml", "handoffCheck", "taskHandoffsHtml",
-      "handoffBusyDraw", "handoffCardRead", "handoffLiveOf", "handoffLiveGet", "handoffLiveHtml")
+      "handoffBusyDraw", "handoffCardRead", "handoffLiveOf", "handoffLiveGet", "handoffLiveHtml",
+      # hand-off approval (2026-11-25): the approval on a prompt card, the passkeys, Settings' machines and folders
+      "b64u", "unb64u", "handoffApprovalWhy", "handoffApprovalHtml", "handoffApprove", "handoffApprovePost", "handoffPasskeyFailed",
+      "handoffRefuse", "handoffApproveDown", "passkeysOf", "passkeysGet", "passkeyAdd", "passkeyPost", "passkeyFailed", "passkeyRemove",
+      "passkeyBlockText", "passkeyCopy", "passkeysSettingsHtml", "machinesSettingsHtml", "folderFormHtml", "handoffMachinesTake",
+      "handoffMachineOn", "handoffFolderOpen", "handoffFolderCheck", "handoffFolderSave", "handoffFolderRemove", "handoffSettingsClick",
+      "handoffApprovalOf", "handoffMachinesGet")
 REVIEW = ("evidenceLinesHtml", "reasonText", "recHtml")
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
 
@@ -46,6 +52,16 @@ navigator.clipboard = { writeText(t) { ops.push('clipboard'); clips.push(t); ret
 const monDay = iso => String(iso || '').slice(0, 10);
 const evWhen = iso => '';
 const taskFindings = new Map();
+// Hand-off approval (2026-11-25): the page's own address, the settings it holds, a confirm() answered by script, and WebAuthn
+// faked (each call recorded in `ops` first, so a test sees what the tap did before anything else).
+const location = { hostname: 'factotum.invalid', origin: 'https://factotum.invalid', pathname: '/' };
+let settings = null; let confirmAnswer = true; const asked = []; const confirm = q => { asked.push(q); return confirmAnswer; };
+window.PublicKeyCredential = function () {};
+const credCalls = []; let credGet = () => new Promise(() => {}), credCreate = () => new Promise(() => {});
+navigator.credentials = { get(o) { ops.push('credentials.get'); credCalls.push(['get', o]); return credGet(o); },
+  create(o) { ops.push('credentials.create'); credCalls.push(['create', o]); return credCreate(o); } };
+const buf = a => Uint8Array.from(a).buffer;
+const domErr = name => Object.assign(new Error(name), { name });
 """
 
 HOFF = r"""
@@ -69,6 +85,28 @@ let hoStop = id => ({ stopping: true, why: null, handoff: H({ state: 'running' }
 let hoCheck = name => ({ name, ready: { ok: true, why: null, warn: null, limits: null, checked_at: 'now' }, folders: { app: { ok: false, why: 'The app folder on desk is not ready. It has changes that are not committed.', limits: null } } });
 let hoByCard = id => fail(404, 'That prompt is gone.');
 let hoLive = () => ({ handoffs: [], from_others: ['title'] });
+// The approval a machine answered (its challenge, the ids both sides know, what it says it would run) and its routes.
+const AP = (extra) => Object.assign({ challenge: 'AAECAwQ', expires_at: new Date(Date.now() + 600000).toISOString(), ids: ['AQID'], rp_id: 'factotum.invalid',
+  summary: { path: '/home/u/src/app', remote_url: 'git@example.org:example-org/app.git', remote_was: null, default_branch: 'main', where: 'worktree', may: 'act',
+    budget: 5, hours: 4, allow: ['npm test'], model: null, prompt_sha256: 'sha-1' } }, extra || {});
+const HA = (extra) => H(Object.assign({ state: 'awaiting', approval: AP(), said: ['Waiting for your approval.'], machine: 'desk', sent_at: 'x', sent_from: 'Phone',
+  claude_session_id: 'uuid-req', request_id: 7, path: '/home/u/src/app', default_branch: 'main', allow: ['npm test'], model: null }, extra || {}));
+const CRED = { rawId: buf([1, 2, 3]), response: { authenticatorData: buf([4, 5]), clientDataJSON: buf([123, 125]), signature: buf([6, 7, 8]) } };
+let hoApprove = (id, body) => ({ state: 'running', error: null, words: ['The session on desk is running.'], handoff: H({ state: 'running', said: ['The session on desk is running. It started now.'], machine: 'desk', claude_session_id: 'uuid-req', sent_from: 'Phone' }) });
+let hoRefuse = id => ({ state: 'draft', error: 'not_approved', words: ['Not approved. Nothing ran.'], handoff: H({ error: 'not_approved', said: ['That prompt has not been sent.', 'Not approved. Nothing ran.'] }) });
+let pkList = () => ({ passkeys: [{ id: 1, credential_id: 'AQID', public: 'BAUG', label: 'Laptop', added_at: '2026-11-25T10:00:00Z' }], rp_id: null });
+let pkAdd = body => ({ passkey: { id: 2, credential_id: body.credential_id, public: 'BwgJ', label: body.label, added_at: '2026-11-25T11:00:00Z' } });
+let pkDel = id => ({ removed: true });
+const FOLDER = (extra) => Object.assign({ machine: 'desk', key: 'app', path: '/home/u/src/app', repo: 'example-org/app', default_branch: 'main', projects: [], only_here: false,
+  where: 'worktree', may: 'plan', budget_usd: 5, hours: 4, look_first: [], allow: [], model: null }, extra || {});
+const MROW = (extra) => Object.assign({ name: 'desk', route: 'ssh', off: false, ready: { ok: true, why: null, warn: null, limits: null, checked_at: 'x' }, limits: LIMITS,
+  approvers: [{ id: 'AQID', label: 'Laptop' }], folders: [FOLDER()], file_folders: null, context_indexed: false, problem: null }, extra || {});
+let mList = () => ({ machines: [MROW()], enabled: true });
+let mOn = (name, body) => ({ machines: [MROW({ off: !body.on })] });
+let fCheck = (name, body) => ({ ok: true, why: null, said: null, clean: true, ignored: true, path: body.path, remote_url: 'git@example.org:example-org/other.git', default_branch: 'main', repo: 'example-org/other', key: 'other' });
+let fAdd = (name, body) => ({ folder: FOLDER({ key: 'other', path: body.path, repo: 'example-org/other' }), machines: [MROW({ folders: [FOLDER(), FOLDER({ key: 'other', path: body.path, repo: 'example-org/other' })] })] });
+let fEdit = (name, key, body) => ({ folder: FOLDER(body), machines: [MROW({ folders: [FOLDER(body)] })] });
+let fDel = (name, key) => ({ machines: [MROW({ folders: [] })] });
 // The page's clock moved on by hand (the sheet's Send takes a pointerdown at least HOFF_SETTLE_MS after the sheet was drawn).
 let hoSkew = 0; { const rn = performance.now.bind(performance); performance.now = () => rn() + hoSkew; }
 const aH = answer;
@@ -76,9 +114,16 @@ answer = (path, body) => {
   let m = /^\/api\/cards\/(\d+)\/handoff$/.exec(path); if (m) return hoByCard(+m[1]);
   if (path === '/api/handoff/live') return hoLive();
   m = /^\/api\/handoffs\/(\d+)$/.exec(path); if (m) return body ? hoPut(+m[1], body) : hoGet(+m[1]);
-  m = /^\/api\/handoffs\/(\d+)\/(confirm|send|copy|stop)$/.exec(path);
-  if (m) return { confirm: hoConfirm, send: hoSend, copy: hoCopy, stop: hoStop }[m[2]](+m[1], body);
+  m = /^\/api\/handoffs\/(\d+)\/(confirm|send|copy|stop|approve|refuse)$/.exec(path);
+  if (m) return { confirm: hoConfirm, send: hoSend, copy: hoCopy, stop: hoStop, approve: hoApprove, refuse: hoRefuse }[m[2]](+m[1], body);
   m = /^\/api\/handoff\/machines\/([^/]+)\/check$/.exec(path); if (m) return hoCheck(decodeURIComponent(m[1]));
+  if (path === '/api/handoff/machines') return mList();
+  m = /^\/api\/handoff\/machines\/([^/]+)\/enabled$/.exec(path); if (m) return mOn(decodeURIComponent(m[1]), body);
+  m = /^\/api\/handoff\/machines\/([^/]+)\/folders\/check$/.exec(path); if (m) return fCheck(decodeURIComponent(m[1]), body);
+  m = /^\/api\/handoff\/machines\/([^/]+)\/folders$/.exec(path); if (m) return fAdd(decodeURIComponent(m[1]), body);
+  m = /^\/api\/handoff\/machines\/([^/]+)\/folders\/([^/]+)$/.exec(path); if (m) return body ? fEdit(decodeURIComponent(m[1]), m[2], body) : fDel(decodeURIComponent(m[1]), m[2]);
+  if (path === '/api/passkeys') return body ? pkAdd(body) : pkList();
+  m = /^\/api\/passkeys\/(\d+)$/.exec(path); if (m) return pkDel(+m[1]);
   return aH(path, body);
 };
 const hoCalls = re => calls.filter(c => re.test(c.path)).map(c => [c.path, c.body]);
@@ -345,9 +390,10 @@ ui.tab = 'review'; out.review = aloudStack(); out.task = taskHandoffsHtml({ hand
 
 def test_settings_hand_off():
     r = _run(r"""
+// hand-off approval: a machine's folders are whole entries of handoff.folders now (the shape GET /api/handoff/machines gives)
 const ST = { effective: { 'handoff.enabled': true }, handoff: { enabled_problem: null, machines: [
-  { name: 'desk', route: 'ssh', folders: ['app'], context_indexed: true, problem: null, ready: null },
-  { name: 'shelf', route: 'copy', folders: ['app'], context_indexed: false, problem: 'shelf is for copying only.', ready: null }] } };
+  MROW({ name: 'desk', ready: null, limits: null, approvers: [], context_indexed: true }),
+  MROW({ name: 'shelf', route: 'copy', folders: [], problem: 'shelf is for copying only.', ready: null, limits: null, approvers: [] })] } };
 out.html = handoffSettingsHtml(ST, hoff.checks, HANDOFF_WORD);
 click({ closest: s => s === '[data-ho-check]' ? { dataset: { hoCheck: 'desk' } } : null }); await settle();
 out.posts = hoCalls(/\/check$/); out.checked = handoffSettingsHtml(ST, hoff.checks, HANDOFF_WORD);
@@ -366,7 +412,7 @@ out.calls = calls.filter(c => /handoff/.test(c.path)).length;
     assert "The app folder on desk is not ready. It has changes that are not committed." in r["checked"]
     assert "Hand-offs are off. They can be switched on in Settings." in r["refused"]
     assert 'data-key="handoff.enabled" >' in r["off"] and "No folder is set up for a prompt yet." in r["off"] and "No machine is set up" in r["off"]
-    assert r["calls"] == 2      # drawing reads nothing and checks nothing; only Check now reaches a machine
+    assert r["calls"] == 3      # drawing reads nothing and checks nothing; only Check now reaches a machine (then the rows read again)
     # the switch is saved alone by the page's own saver (every [data-key] control saves only its key), and Settings draws it
     assert "panel.querySelectorAll('[data-key]').forEach(el => el.addEventListener('change'" in JS and "settingsDirty.set(el.dataset.key, v)" in JS
     assert "${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)}" in _fn("renderSettings")
@@ -517,3 +563,300 @@ out.liveReads = calls.filter(c => c.path === '/api/handoff/live').length;
     assert "handoffLiveHtml(handoffLiveOf(), HANDOFF_WORD)" in _fn("renderToday")
     loose = [x for x in _interpolations(_fn("handoffLiveHtml")) if not x.startswith("esc(")]
     assert loose == ["x.title ? `<span data-others=\"title\">“${esc(x.title)}”</span> · ` : ''", "open", "xs.map(row).join('')"]
+
+
+# ---------- hand-off approval (2026-11-25): Approve and Refuse on the card's own page, the passkey asked first ----------
+
+def test_approve_asks_the_passkey_first_then_posts():
+    """The tap's first call is navigator.credentials.get, from the approval already in memory (the stored challenge decoded,
+    this page's host as the relying party, the ids both sides know, user verification required); nothing is fetched before
+    it; then POST approve with the four fields in base64url, and the card runs."""
+    r = _run(r"""
+handoffTake(HA(), 1); out.html = promptCardFor(PCARD(), true);
+hoSkew += 700; credGet = o => Promise.resolve(CRED);
+const o0 = ops.length, c0 = calls.length;
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3));
+out.sync = ops.slice(o0); out.fetchedBefore = calls.length - c0;
+await settle();
+const o = credCalls[0][1].publicKey;
+out.get = { challenge: Array.from(new Uint8Array(o.challenge)), rpId: o.rpId, ids: o.allowCredentials.map(c => [c.type, Array.from(new Uint8Array(c.id))]), uv: o.userVerification };
+out.order = ops.slice(o0); out.post = hoCalls(/\/approve$/); out.after = promptCardFor(PCARD(), true); out.toast = toasts.slice(-1)[0];
+""")
+    assert 'data-ho-act="approve"' in r["html"] and 'data-ho-act="refuse"' in r["html"] and "Waiting for your approval" in r["html"]
+    assert r["sync"] == ["credentials.get"] and r["fetchedBefore"] == 0
+    assert r["get"] == {"challenge": [0, 1, 2, 3, 4], "rpId": "factotum.invalid", "ids": [["public-key", [1, 2, 3]]], "uv": "required"}
+    assert r["order"][:2] == ["credentials.get", "/api/handoffs/3/approve"]
+    assert r["post"] == [["/api/handoffs/3/approve", {"id": "AQID", "authenticator_data": "BAU", "client_data_json": "e30", "signature": "BgcI"}]]
+    assert 'data-ho-act="stop"' in r["after"] and 'data-ho-act="approve"' not in r["after"] and "running" in r["toast"]
+
+
+def test_approve_keeps_the_sheets_settle_rule():
+    """Approve acts only for a click whose pointerdown landed on it HOFF_SETTLE_MS after the block was first drawn (the tap that
+    pressed the sheet's Send never presses Approve drawn under the same finger); a key, a script and a redraw change nothing."""
+    r = _run(r"""
+handoffTake(HA(), 1); promptCardFor(PCARD(), true); credGet = o => Promise.resolve(CRED);
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out.early = credCalls.length;
+hoSkew += 300; promptCardFor(PCARD(), true); hoSkew += 400;
+click(hoBtn('approve', 3)); await settle(); out.noDown = credCalls.length;
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3), 0); await settle(); out.key = credCalls.length;
+handoffDismiss({ target: hoBtn('approve', 3) }); handoffClick({ target: hoBtn('approve', 3), detail: 1, isTrusted: false }); await settle(); out.script = credCalls.length;
+handoffDismiss({ target: node(['button']) }); click(hoBtn('approve', 3)); await settle(); out.elsewhere = credCalls.length;
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out.ok = credCalls.length;
+""")
+    assert (r["early"], r["noDown"], r["key"], r["script"], r["elsewhere"], r["ok"]) == (0, 0, 0, 0, 0, 1)
+
+
+def test_a_cancelled_face_id_leaves_the_card_waiting():
+    r = _run(r"""
+handoffTake(HA(), 1); promptCardFor(PCARD(), true); hoSkew += 700;
+const t0 = toasts.length;
+credGet = () => Promise.reject(domErr('NotAllowedError'));
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle();
+out.cancelled = { posts: hoCalls(/\/approve$/).length, html: promptCardFor(PCARD(), true), toasts: toasts.slice(t0) };
+credGet = () => Promise.reject(domErr('AbortError'));
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out.abort = promptCardFor(PCARD(), true);
+for (const n of ['InvalidStateError', 'SecurityError']) {
+  credGet = () => Promise.reject(domErr(n));
+  handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out[n] = promptCardFor(PCARD(), true);
+}
+out.posts = hoCalls(/\/approve$/).length; out.toasts = toasts.slice(t0); out.state = hoff.cache.get(3).h.state;
+// the machine did not take the signature: still waiting, Approve offered again, the line says so
+credGet = () => Promise.resolve(CRED); hoApprove = () => ({ state: 'awaiting', error: 'not_approved', words: ['Waiting for your approval.'], handoff: HA({ error: 'not_approved' }) });
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out.refusedSig = promptCardFor(PCARD(), true);
+""")
+    c = r["cancelled"]
+    assert c["posts"] == 0 and c["toasts"] == [] and "Face ID was cancelled." in c["html"] and 'data-ho-act="approve"' in c["html"]
+    assert "Face ID was cancelled." in r["abort"]
+    for n in ("InvalidStateError", "SecurityError"):
+        assert "This device has no passkey this machine accepts." in r[n] and 'data-ho-act="approve"' in r[n], n
+    assert r["posts"] == 0 and r["toasts"] == [] and r["state"] == "awaiting"
+    assert "The machine did not take that approval." in r["refusedSig"] and 'data-ho-act="approve"' in r["refusedSig"]
+
+
+def test_the_approval_draws_the_machines_summary_as_text():
+    r = _run(r"""
+const B = %s, FAKE = B + ' [x](javascript:alert(1)) <a href="javascript:alert(1)">y</a> https://evil.example/x';
+handoffTake(HA({ prompt: FAKE, mark: B, machine: B, approval: AP({ summary: { path: B, remote_url: 'javascript:alert(1)//' + B, remote_was: B, default_branch: B, where: 'worktree',
+  may: 'act', budget: null, hours: 4, allow: [B, FAKE], model: B, prompt_sha256: 'sha-1' } }) }), 1);
+out.html = promptCardFor(PCARD(), true);
+handoffTake(HA({ approval: AP({ summary: Object.assign({}, AP().summary, { may: 'plan', remote_was: null }) }) }), 1); out.plan = promptCardFor(PCARD(), true);
+""" % json.dumps(BAD))
+    h = r["html"]
+    assert "<img" not in h and "&lt;img src=x onerror=alert(1)&gt;" in h and '" $&amp;' not in h and "&lt;a href=&quot;javascript:" in h
+    assert not re.search(r'href="(?!/t/\d+"|/c/\d+")', h)
+    assert "Its remote changed. It was &lt;img" in h and "No dollar cap" in h and h.count('class="hoallow"') == 1
+    assert "javascript:alert(1)//&lt;img" in h and 'data-others="approval"' in h
+    assert "Its remote changed" not in r["plan"] and 'class="hoallow"' not in r["plan"]      # the allow list only when it may act
+    assert "claude --resume" not in h      # the request's uuid is no session to continue while it waits
+    # every interpolation of the approval's markup is escaped, or a condition, or markup built of escaped pieces
+    safe = {"id", "open", "list || `<li>${esc(w.allowNone)}</li>`", "cls", "act", "extra", "a ? `<div class=\"hohead\">${esc(w.approveHead)}</div>` : ''", "rows",
+            "line ? `<div class=\"acfacts hoapline${why ? ' warn' : ''}\" role=\"status\">${esc(line)}</div>` : ''", "why ? ' warn' : ''", "btns"}
+    loose = [x for x in _interpolations(_fn("handoffApprovalHtml")) if not x.startswith("esc(") and x not in safe]
+    assert loose == []
+
+
+def test_approve_is_only_on_the_cards_own_page_and_never_on_review():
+    r = _run(r"""
+handoffTake(HA(), 1);
+out.compact = promptCardFor(PCARD(), false); out.full = promptCardFor(PCARD(), true);
+await talk(); aloud.cards = [PCARD()];
+ui.tab = 'review'; out.review = aloudStack();
+""")
+    assert 'data-ho-act="approve"' not in r["compact"] and "Open the card to approve it." in r["compact"] and 'href="/c/21" data-ho-open="21"' in r["compact"]
+    assert 'data-ho-act="approve"' in r["full"]
+    assert "aprompt" not in r["review"] and "approve" not in r["review"]
+    for name in ("renderReview", "reviewShown", "navHtml", "taskItemHtml", "cardItemHtml", "listHtml", "rvEditHtml", "reviewSubHtml"):
+        for word in ("handoffApprovalHtml", "handoffApprove", "handoffRefuse", "passkey"):
+            assert word not in _fn(name), (name, word)
+    ctl = _controller()
+    for word in ("handoffApprov", "handoffRefuse", "passkey", "navigator.credentials"):
+        assert word not in ctl, word
+    for name in ("handoffApprovalHtml", "handoffApprove", "handoffApprovePost", "handoffRefuse", "passkeyAdd", "passkeysSettingsHtml", "machinesSettingsHtml"):
+        assert "aloud" not in _fn(name), name
+
+
+def test_no_passkey_on_this_device_offers_refuse_only():
+    r = _run(r"""
+const draw = extra => { handoffTake(HA(extra), 1); return promptCardFor(PCARD(), true); };
+out.noIds = draw({ approval: AP({ ids: [] }) });
+out.other = draw({ approval: AP({ rp_id: 'other.example.org' }) });
+out.lapsed = draw({ approval: AP({ expires_at: new Date(Date.now() - 60000).toISOString() }) });
+out.prompt = draw({ approval: AP({ summary: Object.assign({}, AP().summary, { prompt_sha256: 'sha-other' }) }) });
+out.asking = draw({ approval: null });
+delete window.PublicKeyCredential; out.noApi = draw({});
+hoSkew += 700;
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out.gets = credCalls.length;
+click(hoBtn('refuse', 3)); await settle(); out.refuse = hoCalls(/\/refuse$/);
+""")
+    for k, line in (("noIds", "Approve on a device with your passkey."), ("other", "This machine expects another address."),
+                    ("lapsed", "The time to approve it has passed. Nothing ran."), ("prompt", "The machine holds another prompt than this card"),
+                    ("asking", "Asking the machine…"), ("noApi", "Approve on a device with your passkey.")):
+        assert line in r[k] and 'data-ho-act="approve"' not in r[k] and 'data-ho-act="refuse"' in r[k], k
+    assert r["gets"] == 0 and r["refuse"] == [["/api/handoffs/3/refuse", {}]]
+
+
+def test_send_then_the_approval_block_then_running():
+    r = _run(r"""
+await drawn(true);
+hoSend = (id, body) => ({ state: 'awaiting', error: null, words: ['Waiting for your approval.'], push: { sent: 1, devices: 1 }, handoff: HA() });
+click(hoBtn('send', 3, 'sha-1')); await settle();
+hoSkew += 700; handoffDismiss({ target: sheetBtn('send') }); click(sheetBtn('send')); await settle();
+out.sent = sends().length; out.toast = toasts.slice(-1)[0];
+out.block = promptCardFor(PCARD(), true);
+credGet = o => Promise.resolve(CRED);
+// the same finger, at once: nothing; a deliberate tap 700 ms later: the passkey, then the run
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle(); out.early = credCalls.length;
+hoSkew += 700; handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle();
+out.gets = credCalls.length; out.posts = hoCalls(/\/approve$/).length; out.running = promptCardFor(PCARD(), true);
+""")
+    assert r["sent"] == 1 and r["toast"] == "Waiting for your approval."
+    b = r["block"]
+    assert 'data-ho-act="approve"' in b and "/home/u/src/app" in b and "git@example.org:example-org/app.git" in b and "npm test" in b
+    assert "What the machine would run" in b and 'data-ho-act="send"' not in b
+    assert r["early"] == 0 and r["gets"] == 1 and r["posts"] == 1
+    assert 'data-ho-act="stop"' in r["running"] and 'data-ho-act="approve"' not in r["running"] and "claude --resume uuid-req" in r["running"]
+
+
+def test_not_approved_returns_the_draft_with_send_to_again():
+    r = _run(r"""
+handoffTake(HA(), 1); promptCardFor(PCARD(), true); hoSkew += 700;
+click(hoBtn('refuse', 3)); await settle();
+out.posts = hoCalls(/\/refuse$/); out.toast = toasts.slice(-1)[0]; out.html = promptCardFor(PCARD(), true);
+// an approval the machine answered with a lapse: a draft again too
+handoffTake(HA(), 1); credGet = () => Promise.resolve(CRED);
+hoApprove = () => ({ state: 'draft', error: 'lapsed', words: ['Not approved. Nothing ran.'], handoff: H({ error: 'lapsed', said: ['That prompt has not been sent.', 'Not approved. Nothing ran.'] }) });
+handoffDismiss({ target: hoBtn('approve', 3) }); click(hoBtn('approve', 3)); await settle();
+out.lapsed = promptCardFor(PCARD(), true); out.lapsedToast = toasts.slice(-1)[0];
+// a refusal answered 409 (it was approved elsewhere meanwhile): the server's words and the card read again
+handoffTake(HA(), 1); hoRefuse = () => fail(409, 'That prompt is not waiting for an approval.'); const g0 = hoCalls(/^\/api\/handoffs\/3$/).length;
+click(hoBtn('refuse', 3)); await settle(); out.r409 = { toast: toasts.slice(-1)[0], reads: hoCalls(/^\/api\/handoffs\/3$/).length - g0 };
+""")
+    assert r["posts"] == [["/api/handoffs/3/refuse", {}]] and r["toast"] == "Not approved. Nothing ran."
+    for k in ("html", "lapsed"):
+        assert 'data-ho-act="send"' in r[k] and "Not approved. Nothing ran." in r[k] and 'data-ho-act="approve"' not in r[k], k
+    assert r["lapsedToast"] == "Not approved. Nothing ran."
+    assert r["r409"] == {"toast": "That prompt is not waiting for an approval.", "reads": 1}
+
+
+def test_an_awaiting_handoff_is_watched_and_listed():
+    r = _run(r"""
+handoffTake(HA(), 1); const g0 = hoCalls(/^\/api\/handoffs\/3$/).length;
+fireTimers(); await settle(); out.reads = hoCalls(/^\/api\/handoffs\/3$/).length - g0;
+out.live = handoffLiveHtml([{ id: 3, card_id: 21, state: 'awaiting', machine: 'desk', task: null, title: 'Fix it' }], HANDOFF_WORD);
+""")
+    assert r["reads"] == 1 and "waiting for your approval" in r["live"]
+
+
+# ---------- Settings: the machines, their folders and switches ----------
+
+SETTINGS_PRE = r"""
+const ST = () => ({ effective: { 'handoff.enabled': true }, handoff: { enabled_problem: null, machines: [MROW(), MROW({ name: 'shelf', route: 'copy', off: true, ready: null, limits: null, approvers: [], folders: [], file_folders: 'Folders in the file are no longer read. Add them in Settings.' })] } });
+const at = (sel, ds, extra) => { const el = Object.assign({ dataset: ds }, extra || {}); return { closest: s => s === sel ? el : null }; };
+const shown = () => handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD);
+settings = ST(); draft.hoFolder = null; draft.hoPkLabel = '';
+"""
+
+
+def test_adding_a_folder_checks_then_saves():
+    r = _run(SETTINGS_PRE + r"""
+out.before = shown();
+click(at('[data-ho-fadd]', { hoFadd: 'desk' })); out.form = shown();
+handoffInput({ type: 'input', target: { dataset: { hof: 'path' }, value: '/home/u/src/other' } });
+click(at('[data-ho-fsave]', {})); await settle(); out.early = { adds: hoCalls(/\/folders$/).length, toast: toasts.slice(-1)[0] };
+click(at('[data-ho-fcheck]', {})); out.checking = shown(); await settle();
+out.checks = hoCalls(/\/folders\/check$/); out.checked = shown();
+handoffInput({ type: 'change', target: { dataset: { hof: 'may' }, value: 'edits' } });
+handoffInput({ type: 'input', target: { dataset: { hof: 'budget' }, value: '' } });
+handoffInput({ type: 'input', target: { dataset: { hof: 'projects' }, value: 'Thesis, Home' } });
+click(at('[data-ho-fmore]', {})); handoffInput({ type: 'input', target: { dataset: { hof: 'allow' }, value: 'npm test\n\n make lint ' } });
+handoffInput({ type: 'change', target: { dataset: { hof: 'only_here' }, checked: true, type: 'checkbox' } });
+click(at('[data-ho-fsave]', {})); await settle();
+out.adds = hoCalls(/\/folders$/); out.after = shown(); out.form2 = draft.hoFolder; out.toast = toasts.slice(-1)[0];
+// a path the machine refuses: its sentence, Add not offered
+draft.hoFolder = null; click(at('[data-ho-fadd]', { hoFadd: 'desk' }));
+handoffInput({ type: 'input', target: { dataset: { hof: 'path' }, value: '/tmp/x' } });
+fCheck = () => ({ ok: false, why: 'path', said: 'desk cannot use that path: it is not a git checkout.', clean: null, ignored: null, path: null, remote_url: null, default_branch: null, repo: null, key: null });
+click(at('[data-ho-fcheck]', {})); await settle(); out.refused = shown();
+""")
+    assert "/home/u/src/app" in r["before"] and 'data-ho-fadd="desk"' in r["before"] and "example-org/app" in r["before"]
+    f = r["form"]
+    assert 'id="hof-path"' in f and "Path on desk" in f and 'data-ho-fcheck' in f and 'id="hof-repo"' not in f
+    assert r["early"]["adds"] == 0 and r["early"]["toast"] == "Check the path first."
+    assert "Checking the path…" in r["checking"]
+    assert r["checks"] == [["/api/handoff/machines/desk/folders/check", {"path": "/home/u/src/other"}]]
+    assert "example-org/other" in r["checked"] and "main" in r["checked"] and "clean" in r["checked"]
+    assert r["adds"] == [["/api/handoff/machines/desk/folders", {"path": "/home/u/src/other", "where": "worktree", "may": "edits", "budget_usd": None, "hours": 4,
+                                                                   "projects": ["Thesis", "Home"], "only_here": True, "allow": ["npm test", "make lint"], "model": None}]]
+    assert r["form2"] is None and r["toast"] == "Folder added." and r["after"].count("data-ho-fedit") == 2
+    assert "it is not a git checkout." in r["refused"] and "data-ho-fsave" not in r["refused"] and 'id="hof-path"' in r["refused"]
+
+
+def test_editing_and_removing_a_folder():
+    r = _run(SETTINGS_PRE + r"""
+click(at('[data-ho-fedit]', { hoM: 'desk', hoK: 'app' })); out.form = shown();
+handoffInput({ type: 'input', target: { dataset: { hof: 'default_branch' }, value: 'trunk' } });
+handoffInput({ type: 'input', target: { dataset: { hof: 'hours' }, value: '2' } });
+click(at('[data-ho-fsave]', {})); await settle();
+out.edits = calls.filter(c => /\/folders\/app$/.test(c.path)).map(c => [c.path, c.body]); out.toast = toasts.slice(-1)[0];
+confirmAnswer = false; click(at('[data-ho-fdel]', { hoM: 'desk', hoK: 'app' })); await settle(); out.kept = calls.filter(c => /\/folders\/app$/.test(c.path) && !c.body).length;
+confirmAnswer = true; click(at('[data-ho-fdel]', { hoM: 'desk', hoK: 'app' })); await settle();
+out.dels = calls.filter(c => /\/folders\/app$/.test(c.path) && !c.body).length; out.after = shown(); out.asked = asked.slice(-1)[0];
+""")
+    f = r["form"]
+    assert 'id="hof-path"' not in f and 'id="hof-branch"' in f and 'value="main"' in f and "data-ho-fsave" in f and "Path on desk" not in f
+    assert r["edits"] == [["/api/handoff/machines/desk/folders/app", {"default_branch": "trunk", "where": "worktree", "may": "plan", "budget_usd": 5, "hours": 2,
+                                                                        "projects": [], "only_here": False, "allow": [], "model": None}]]
+    assert r["toast"] == "Folder saved."
+    assert r["kept"] == 0 and r["dels"] == 1 and "No folder yet." in r["after"] and "Nothing on the machine changes." in r["asked"]
+
+
+def test_a_machine_switch_posts_its_route_and_nothing_else():
+    r = _run(SETTINGS_PRE + r"""
+out.html = shown(); const c0 = calls.length;
+handoffInput({ type: 'change', target: { dataset: { hoOn: 'desk' }, checked: false } }); await settle();
+out.calls = calls.slice(c0).map(c => [c.path, c.body]); out.after = shown();
+""")
+    assert 'data-ho-on="desk" checked' in r["html"] and 'data-ho-on="shelf" >' in r["html"] and "data-key" not in r["html"].split("homachines")[1]
+    assert r["calls"] == [["/api/handoff/machines/desk/enabled", {"on": False}]]
+    assert 'data-ho-on="desk" >' in r["after"] and "switched off here" in r["after"]
+
+
+def test_the_old_file_line_is_drawn_when_the_file_still_lists_folders():
+    r = _run(SETTINGS_PRE + r"""
+out.html = shown();
+""")
+    h = r["html"]
+    assert "Folders in the file are no longer read. Add them in Settings." in h and h.count("Folders in the file are no longer read.") == 1
+    assert "Accepts Laptop." in h and "At most acting without asking" in h
+
+
+def test_settings_machines_and_folders_are_drawn_as_text():
+    r = _run(SETTINGS_PRE + r"""
+const B = %s;
+settings.handoff.machines = [MROW({ name: B, approvers: [{ id: 'x', label: B }], problem: B, file_folders: B, folders: [FOLDER({ key: B, path: B, repo: B, default_branch: B, allow: [B], model: B, projects: [B] })] })];
+click(at('[data-ho-fadd]', { hoFadd: B })); hoff.checks = {};
+draft.hoFolder.check = { path: B, res: { ok: true, path: B, remote_url: 'javascript:alert(1)' + B, default_branch: B, repo: B, clean: false } }; draft.hoFolder.path = B;
+out.html = shown();
+""" % json.dumps(BAD))
+    h = r["html"]
+    assert "<img" not in h and "&lt;img src=x onerror=alert(1)&gt;" in h and '" $&amp;' not in h
+    assert not re.search(r'href="', h)
+    # every interpolation of Settings' new markup is escaped, or a condition, a fixed piece or markup built of escaped pieces
+    safe = {"keys.map(k => `<li><b>${esc(k.label)}</b> <span class=\"hint\">${esc(String(k.added_at || '').slice(0, 10))}</span> <button class=\"btn small\" data-ho-pkdel=\"${esc(k.id)}\">${esc(w.remove)}</button></li>`).join('')",
+            "off ? ' disabled' : ''", "list", "add", "line ? `<p class=\"hint hopkline\" role=\"status\">${esc(line)}</p>` : ''", "block",
+            "good ? '' : ' warn'", "r && r.warn ? ' · ' + esc(r.warn) : ''", "ck.ok ? '' : ' warn'", "ready", "m.off ? '' : 'checked'", "lines.join('')", "fl",
+            "adding ? '' : `<button class=\"btn small\" data-ho-fadd=\"${esc(name)}\">${esc(w.addFolder)}</button> `",
+            "ms.length ? ms.map(one).join('') : `<p class=\"hint\">${esc(w.noMachines)}</p>`",
+            "k", "list.map(x => `<option value=\"${esc(x)}\"${x === f[k] ? ' selected' : ''}>${esc(words[x] || x)}</option>`).join('')", "x === f[k] ? ' selected' : ''",
+            "id", "extra", "box('path', 'hof-path', w.pathOn.replace('{machine}', () => name), '')", "ck && ck.busy ? ' disabled' : ''",
+            "res.remote_url ? `<div class=\"hint code hogot\">${esc(res.remote_url)}</div>` : ''", "box('model', 'hof-model', w.modelBox, ' maxlength=\"64\"')",
+            "f.busy ? ' disabled' : ''", "top", "sel('where', w.where, where, d.wheres)", "sel('may', w.may, may, d.mays)",
+            "box('budget', 'hof-budget', w.capBox, ' inputmode=\"decimal\"')", "box('hours', 'hof-hours', w.hoursBox, ' inputmode=\"decimal\"')",
+            "box('projects', 'hof-projects', w.projects, '')", "f.only_here ? 'checked' : ''", "f.more ? 'true' : 'false'", "more",
+            "f.line ? `<div class=\"hint warn\" role=\"status\">${esc(f.line)}</div>` : ''", "save",
+            "e['handoff.enabled'] === true ? 'checked' : ''", "ho.enabled_problem ? `<div class=\"hint warn\">${esc(ho.enabled_problem)}</div>` : ''"}
+    loose = [x for n in ("passkeysSettingsHtml", "machinesSettingsHtml", "folderFormHtml", "handoffSettingsHtml") for x in _interpolations(_fn(n))
+             if not x.startswith("esc(") and x not in safe]
+    assert loose == []
+    # a field key interpolated in the form is one of the fixed names the form passes, never a value
+    assert set(re.findall(r"(?:sel|box)\('(\w+)'", _fn("folderFormHtml"))) == {"path", "where", "may", "budget", "hours", "projects", "model", "default_branch"}
