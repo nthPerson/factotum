@@ -7,24 +7,38 @@ a forced command on a key that can do nothing else:
 
     command="/usr/bin/python3 -I /home/<user>/.local/bin/factotum-handoff",restrict ssh-ed25519 <key> factotum-handoff
 
-so the caller's wishes arrive ONLY as SSH_ORIGINAL_COMMAND (a verb and a few bounded tokens) and stdin (the prompt).
-Locally Factotum runs it with an argv list and stdin, never through a shell. It accepts exactly five verbs:
+so the caller's wishes arrive ONLY as SSH_ORIGINAL_COMMAND (a verb and at most one bounded token) and stdin (one JSON
+object). Locally Factotum runs it with an argv list and stdin, never through a shell. Version 2 accepts exactly six verbs:
 
-    describe                                                     its version, folders and limits, the claude login fields
-    check <folder>                                               {ok, why, clean}: a checkout, its origin, ignored, clean
-    start <hid> <folder> <where> <may> <budget|none> <hours> <uuid>   the prompt on stdin; returns at once
-    status <hid>                                                 that run's state and result, bounded
-    stop <hid>                                                   the time-limit ladder, now
+    describe          its version, this machine's limits, the passkeys it trusts (id and label), rp_id, the claude login
+    check             stdin {path}: {ok, why, clean, path, remote_url, default_branch, warn}; starts and writes nothing
+    request <hid>     stdin {hid, path, default_branch, where, may, budget, hours, uuid, allow, model, prompt}: every check
+                      a run needs, then a pending request and {ok, challenge, expires_at, summary}; starts NOTHING
+    approve <hid>     stdin {id, authenticator_data, client_data_json, signature} (base64url): the passkey's assertion
+                      over that challenge, verified against a key in this file; the ONLY verb that starts a run
+    status <hid>      that run's state and result, bounded; {state: "pending", expires_at} for a request not yet approved
+    stop <hid>        the time-limit ladder, now; a pending request is dropped
 
-Every token is matched whole against its own pattern; every limit is read from this machine's file and a request
-above it is refused; anything else is one line on stderr and exit 2, with nothing written and nothing started. Every
-answer is one JSON object on stdout. `supervise <hid>` is not a verb: it is how `start` launches the detached
-supervisor that owns the run (its time limit, Stop, the kill of its process group), never accepted under
-SSH_ORIGINAL_COMMAND, and it runs only a job `start` prepared, once.
+There is no folder list here and no trusted folder: any checkout of his can be named, and nothing runs without a
+signature by one of the passkeys in `approve.keys` over a challenge that covers everything the run will use (the real
+path, the origin URL the wrapper read itself, the default branch, where, may, budget, hours, the session uuid, the allow
+list, the model and the prompt's SHA-256, with a fresh 32-byte nonce): see `challenge_of` and `assertion_ok`. A request
+waits `approve.wait_s` (600 s by default), at most four wait at once, the fifth assertion that does not verify drops it,
+an approval is used once, and a number (`hid`) is given once, ever: a request with a number seen before is `seen`.
 
-What it writes: its state folder (default ~/.local/state/factotum-handoff, mode 0700, files 0600) and, for a run in a
-worktree, <folder>/.claude/worktrees/factotum-h<hid> on the branch worktree-factotum-h<hid> (for a run on a branch, the
-branch factotum/h<hid> in the folder's own checkout). It never deletes a worktree or a branch and never pushes.
+Every token is matched whole against its own pattern, and stdin is one JSON object of at most 200,000 bytes, read whole
+and checked key by key; a malformed command, a bad file or stdin that is not the expected object is one line on stderr
+and exit 2, with nothing written and nothing started. Every refusal decided after that is an answer, exit 0, {ok: false,
+why} (approve's also says `touched`: false when it was decided before the first change to the checkout, true after it).
+Every limit is this machine's `limits` (and `max_hours`), and a request above one is `limits`. Every answer is one JSON
+object on stdout. `supervise <hid>` is not a verb: it is how `approve` launches the detached supervisor that owns the run
+(its time limit, Stop, the kill of its process group), never accepted under SSH_ORIGINAL_COMMAND, and it runs only a job
+`approve` prepared, once.
+
+What it writes: its state folder (default ~/.local/state/factotum-handoff, mode 0700, files 0600: a folder per run, and
+`pending/`, `used/` and `seen/`, see "the pending store" below) and, for a run in a worktree,
+<checkout>/.claude/worktrees/factotum-h<hid> on the branch worktree-factotum-h<hid> (for a run on a branch, the branch
+factotum/h<hid> in the checkout itself). It never deletes a worktree or a branch and never pushes.
 
 What it trusts. Only files and programs nobody else can write: the wrapper and its folder, the file's folder (no group
 or other write), the file itself and the state folder (0600 / 0700, this user's), and `claude`, `git` and `systemd-run`
@@ -51,10 +65,11 @@ supervisor lives, and with the supervisor gone through `systemctl --user stop <i
 What it cannot do. In the `act` mode a session can run any command as the owner's user. The deny rules it passes
 against a push are a first line only (a push written another way, a script or an alias steps round them); the one hard
 stop against a push to the default branch is BRANCH PROTECTION on the remote, which the owner sets. The wrapper DETECTS:
-it reads the default branch's head at the remote URL pinned in its own file (`remote_url`, never the repository's
-`origin`, which a session can rewrite) before the session and after it, and `status` reports `default_moved`. A
-folder's command allow list is `act`-level: it is passed only to a run in the `act` mode (in `edits`, any allowed
-command that runs the repository's code would run what the session just wrote).
+it reads the default branch's head at the remote URL that was SIGNED (read from the checkout's `origin` at the request,
+checked unchanged at the approval, then kept in the job; never `origin` again, which a session can rewrite) before the
+session and after it, and `status` reports `default_moved`. A request's command allow list is `act`-level: it is passed
+only to a run in the `act` mode (in `edits`, any allowed command that runs the repository's code would run what the
+session just wrote).
 
 Its own git. Every git command it runs goes through one helper (`git_cmd`, `git_env`): an absolute git (`git` in the
 file, /usr/bin/git by default), no system or global config, no prompt, and `-c` overrides for every key it knows can run
@@ -66,7 +81,10 @@ into a submodule (`--ignore-submodules=all`, and the overrides), and none initia
 left empty. The remote's head is read outside every repository, by the pinned URL."""
 from __future__ import annotations
 
+import base64
 import fcntl
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -79,11 +97,10 @@ import sys
 import time
 from datetime import datetime, timezone
 
-VERSION = "1"
-VERBS = ("describe", "check", "start", "status", "stop")
-ARGS = {"describe": (), "check": ("folder",), "start": ("hid", "folder", "where", "may", "budget", "hours", "uuid"),
-        "status": ("hid",), "stop": ("hid",)}
-PATTERNS = {
+VERSION = "2"
+VERBS = ("describe", "check", "request", "approve", "status", "stop")
+ARGS = {"describe": (), "check": (), "request": ("hid",), "approve": ("hid",), "status": ("hid",), "stop": ("hid",)}
+PATTERNS = {                                                   # Factotum's copy reads these; keys are added, never removed
     "hid": r"[1-9][0-9]{0,8}",
     "folder": r"[a-z0-9][a-z0-9_-]{0,31}",
     "where": r"worktree|branch|main",
@@ -97,6 +114,24 @@ WHERES = ("worktree", "branch", "main")
 MAYS = ("plan", "edits", "act")                                  # in rising order
 MODES = {"plan": "plan", "edits": "acceptEdits", "act": "auto"}
 PROMPT_MAX = 65536
+REQUEST_MAX = 200_000            # the whole stdin object of check, request or approve
+PATH_MAX = 1024                  # a request's path, in bytes of UTF-8
+ALLOW_MAX = 64
+PENDING_MAX = 4                  # requests waiting for an approval at once
+FAILS_MAX = 5                    # the fifth assertion that does not verify drops its request
+WAIT_DEFAULT = 600               # approve.wait_s: how long a request waits for its approval
+WAIT_MIN = 60
+WAIT_MAX = 3600
+KEYS_MAX = 8
+ORIGINS_MAX = 4
+REQUEST_KEYS = ("hid", "path", "default_branch", "where", "may", "budget", "hours", "uuid", "allow", "model", "prompt")
+ASSERTION_KEYS = ("id", "authenticator_data", "client_data_json", "signature")
+REQUEST_WHYS = ("seen", "no_approver", "limits", "missing", "not_yours", "git_config", "not_a_checkout", "remote",
+                "no_default_branch", "path", "not_ignored", "dirty", "wrong_branch", "busy", "detach")
+UNTOUCHED = ("lapsed", "unknown", "not_approved", "changed", "busy", "dirty", "wrong_branch", "not_ignored", "path", "limits",
+             "missing", "not_a_checkout", "not_yours", "git_config", "remote", "no_default_branch", "no_approver", "seen",
+             "detach")
+TOUCHED = ("worktree", "detach", "launch")
 STDIN_WAIT_S = 30
 TEXT_MAX = 4000
 CONFIG_MAX = 256 * 1024
@@ -133,9 +168,13 @@ DEFAULTS = {"state_dir": STATE_DEFAULT, "max_running": 2, "detach": "systemd", "
             "grace_s": [60, 30], "env": {}, "git": "/usr/bin/git", "systemd_run": "/usr/bin/systemd-run",
             "systemctl": "/usr/bin/systemctl", "test_route": False}
 TOP_KEYS = ("claude", "git", "systemd_run", "systemctl", "state_dir", "max_running", "detach", "max_hours", "hour_s", "grace_s", "env",
-            "test_route", "folders")
-FOLDER_KEYS = ("path", "remote", "remote_url", "default_branch", "where", "most", "max_budget_usd", "uncapped", "max_hours", "allow",
-               "model")
+            "test_route", "approve", "limits")               # `folders` is gone: a file that still has it is refused
+APPROVE_KEYS = ("rp_id", "origins", "keys", "wait_s")
+KEY_KEYS = ("id", "public", "label")
+LIMIT_KEYS = ("most", "where", "max_budget_usd", "uncapped")
+LIMITS_DEFAULT = {"most": "act", "where": list(WHERES), "max_budget_usd": 10.0, "uncapped": False}
+HOST_RE = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+ORIGIN_RE = r"https://" + HOST_RE + r"(:[1-9][0-9]{0,4})?"
 BRANCH_RE = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}"
 MODEL_RE = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}"
 ENV_NAME_RE = r"[A-Z_][A-Z0-9_]{0,63}"
@@ -193,6 +232,168 @@ def parse(argv: list, env) -> tuple:
             refuse("arguments")
         out[name] = tok
     return verb, out
+
+
+# --- the approval: ECDSA P-256 and the WebAuthn assertion ----------------------------------------------------------------
+# Verification only: every value here is public (the key, the message, the signature), so no constant time is needed.
+
+P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+P256_A = P256_P - 3
+P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+P256_G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+          0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+CHALLENGE_LINE = b"factotum-handoff-approve-2\n"
+SIGNED = ("hid", "path", "remote_url", "default_branch", "where", "may", "budget", "hours", "uuid", "allow", "model",
+          "prompt_sha256")
+CLIENT_DATA_MAX = 4096
+B64U_RE = r"[A-Za-z0-9_-]*"
+
+
+def _on_curve(pt) -> bool:
+    x, y = pt
+    return 0 <= x < P256_P and 0 <= y < P256_P and (y * y - (x * x * x + P256_A * x + P256_B)) % P256_P == 0
+
+
+def _add(p1, p2):
+    """Affine addition on P-256; None is the point at infinity."""
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    (x1, y1), (x2, y2) = p1, p2
+    if x1 == x2:
+        if (y1 + y2) % P256_P == 0:
+            return None
+        lam = (3 * x1 * x1 + P256_A) * pow(2 * y1, -1, P256_P) % P256_P
+    else:
+        lam = (y2 - y1) * pow(x2 - x1, -1, P256_P) % P256_P
+    x3 = (lam * lam - x1 - x2) % P256_P
+    return x3, (lam * (x1 - x3) - y1) % P256_P
+
+
+def _twofold(u1: int, p1, u2: int, p2):
+    """u1·p1 + u2·p2 by one pass over the bits of both (Shamir's trick)."""
+    both = _add(p1, p2)
+    acc = None
+    for i in range(max(u1.bit_length(), u2.bit_length()) - 1, -1, -1):
+        acc = _add(acc, acc)
+        b1, b2 = (u1 >> i) & 1, (u2 >> i) & 1
+        if b1 and b2:
+            acc = _add(acc, both)
+        elif b1:
+            acc = _add(acc, p1)
+        elif b2:
+            acc = _add(acc, p2)
+    return acc
+
+
+def p256_point(public) -> tuple | None:
+    """The point of a 65-byte uncompressed P-256 key (0x04, x, y) when it is one on the curve, else None."""
+    if not isinstance(public, (bytes, bytearray)) or len(public) != 65 or public[0] != 4:
+        return None
+    pt = (int.from_bytes(public[1:33], "big"), int.from_bytes(public[33:], "big"))
+    return pt if _on_curve(pt) else None
+
+
+def p256_verify(public: bytes, digest: bytes, r: int, s: int) -> bool:
+    """ECDSA P-256: whether (r, s) signs the SHA-256 `digest` under the uncompressed key `public`. The key must be a point
+    on the curve (never the point at infinity), r and s each in 1..n-1."""
+    q = p256_point(public)
+    if q is None or not isinstance(digest, (bytes, bytearray)) or len(digest) != 32:
+        return False
+    if type(r) is not int or type(s) is not int or not (0 < r < P256_N and 0 < s < P256_N):
+        return False
+    e = int.from_bytes(digest, "big")
+    w = pow(s, -1, P256_N)
+    pt = _twofold(e * w % P256_N, P256_G, r * w % P256_N, q)
+    return pt is not None and pt[0] % P256_N == r
+
+
+def der_sig(sig: bytes):
+    """(r, s) from a strict DER ECDSA signature (a SEQUENCE of two minimal, non-negative INTEGERs, short-form lengths, at
+    most 72 bytes, nothing after it), else None."""
+    if not isinstance(sig, (bytes, bytearray)) or not 8 <= len(sig) <= 72 or sig[0] != 0x30 or sig[1] != len(sig) - 2:
+        return None
+    out, i = [], 2
+    for _ in range(2):
+        if i + 2 > len(sig) or sig[i] != 0x02:
+            return None
+        n = sig[i + 1]
+        if n == 0 or n > 33 or i + 2 + n > len(sig):
+            return None
+        v = sig[i + 2:i + 2 + n]
+        if v[0] & 0x80 or (v[0] == 0 and (n == 1 or not v[1] & 0x80)):
+            return None
+        out.append(int.from_bytes(v, "big"))
+        i += 2 + n
+    return (out[0], out[1]) if i == len(sig) else None
+
+
+def b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def unb64u(s, cap: int = 65536):
+    """The bytes of a base64url text with no padding, or None for anything else."""
+    if not isinstance(s, str) or len(s) > cap or len(s) % 4 == 1 or not re.fullmatch(B64U_RE, s):
+        return None
+    try:
+        return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    except (ValueError, TypeError):
+        return None
+
+
+def challenge_of(nonce: bytes, signed: dict) -> bytes:
+    """What the passkey signs: SHA-256 of the line CHALLENGE_LINE and the canonical JSON (sorted keys, no spaces, ASCII) of
+    the nonce and every value of SIGNED. Anything else in `signed` (remote_was) is not part of it."""
+    body = {k: signed[k] for k in SIGNED}
+    body["nonce"] = b64u(nonce)
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256(CHALLENGE_LINE + text.encode("ascii")).digest()
+
+
+def assertion_ok(approve_cfg: dict, challenge: bytes, assertion: dict):
+    """The label of the file's key that made this WebAuthn assertion over `challenge`, else None. The client data is
+    JSON of type webauthn.get naming exactly this challenge and one of the file's origins, never cross-origin; the
+    authenticator data starts with the SHA-256 of the file's rp_id and has the user-present and user-verified flags; the
+    signature is ES256 over the authenticator data and the SHA-256 of the client data. No sign counter is read."""
+    if not isinstance(assertion, dict) or not isinstance(approve_cfg, dict):
+        return None
+    cred = unb64u(assertion.get("id"), 1400)
+    ad = unb64u(assertion.get("authenticator_data"), 1400)
+    cdj = unb64u(assertion.get("client_data_json"), 4 * CLIENT_DATA_MAX)
+    der = unb64u(assertion.get("signature"), 200)
+    if not cred or ad is None or cdj is None or der is None:
+        return None
+    key = next((k for k in approve_cfg.get("keys") or () if unb64u(k.get("id"), 1400) == cred), None)
+    if key is None:
+        return None
+    if len(cdj) > CLIENT_DATA_MAX:
+        return None
+    try:
+        cd = json.loads(cdj.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(cd, dict) or cd.get("type") != "webauthn.get":
+        return None
+    got = cd.get("challenge")
+    if not isinstance(got, str) or not hmac.compare_digest(got.encode("ascii", "replace"), b64u(challenge).encode("ascii")):
+        return None
+    if not isinstance(cd.get("origin"), str) or cd["origin"] not in (approve_cfg.get("origins") or ()):
+        return None
+    if cd.get("crossOrigin", False) is not False:
+        return None
+    rp = approve_cfg.get("rp_id")
+    if len(ad) < 37 or not isinstance(rp, str) or ad[:32] != hashlib.sha256(rp.encode("ascii")).digest():
+        return None
+    if ad[32] & 0x05 != 0x05:                                    # user present (0x01) and user verified (0x04)
+        return None
+    rs = der_sig(der)
+    if rs is None:
+        return None
+    msg = hashlib.sha256(ad + hashlib.sha256(cdj).digest()).digest()
+    return key.get("label") if p256_verify(unb64u(key.get("public"), 200), msg, rs[0], rs[1]) else None
 
 
 # --- this machine's file ------------------------------------------------------------------------------------------------
@@ -270,10 +471,11 @@ def state_ok(sd: str) -> None:
         refuse("config")
 
 
-def load_config(home: str) -> dict:
+def load_config(home: str, env=None) -> dict:
     """The machine's file, every key checked; a missing, unreadable, malformed or unknown entry refuses ("config"), and so
-    does a file, a folder or a program others could write (`trusted_place`, `_trusted_program`, `state_ok`). Keys that
-    start with "_" are comments."""
+    does a file, a folder or a program others could write (`trusted_place`, `_trusted_program`, `state_ok`), and a file
+    that still names `folders` (version 1's). Keys that start with "_" are comments. A file with no `approve` loads:
+    describe and check answer, and every request is `no_approver`."""
     path = os.path.join(home, *CONFIG_PATH)
     trusted_place(os.path.dirname(path))
     try:
@@ -336,49 +538,63 @@ def load_config(home: str) -> dict:
             refuse("config")
         _text(v, 4096)
     cfg["env"] = dict(e)
-    fs = c.get("folders")
-    if not isinstance(fs, dict) or len(fs) > 64:
-        refuse("config")
-    cfg["folders"] = {}
-    for key, f in fs.items():
-        if not isinstance(key, str) or not re.fullmatch(PATTERNS["folder"], key) or not isinstance(f, dict):
-            refuse("config")
-        for k in f:
-            if not (isinstance(k, str) and (k in FOLDER_KEYS or k.startswith("_"))):
-                refuse("config")
-        p = _text(f.get("path"), 4096)
-        if not os.path.isabs(p):
-            refuse("config")
-        db = f.get("default_branch", "main")
-        if not isinstance(db, str) or not re.fullmatch(BRANCH_RE, db) or ".." in db:
-            refuse("config")
-        where = f.get("where", ["worktree"])
-        if not isinstance(where, list) or not where or any(w not in WHERES for w in where):
-            refuse("config")
-        most = f.get("most", "plan")
-        if most not in MAYS:
-            refuse("config")
-        uncapped = f.get("uncapped", False)
-        if type(uncapped) is not bool:
-            refuse("config")
-        allow = f.get("allow", [])
-        if not isinstance(allow, list) or len(allow) > 64:
-            refuse("config")
-        for a in allow:
-            if _text(a, 200).startswith("-"):
-                refuse("config")
-        url = _text(f.get("remote_url"), 500)
-        if url.startswith("-") or " " in url or "::" in url:
-            refuse("config")
-        model = f.get("model")
-        if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_RE, model)):
-            refuse("config")
-        cfg["folders"][key] = {
-            "path": os.path.normpath(p), "remote": _text(f.get("remote"), 200), "remote_url": url, "default_branch": db,
-            "where": list(dict.fromkeys(where)), "most": most,
-            "max_budget_usd": _num(f.get("max_budget_usd", 5.0), 0, 9999.99), "uncapped": uncapped,
-            "max_hours": min(_num(f.get("max_hours", cfg["max_hours"]), 0, 99), 99.0), "allow": list(allow), "model": model}
+    cfg["limits"] = _limits(c.get("limits", {}))
+    cfg["approve"] = _approve_block(c["approve"], test_route(cfg, env or {})) if "approve" in c else None
     return cfg
+
+
+def _keys_only(d, allowed: tuple) -> dict:
+    """A block of the file: an object whose keys are `allowed` (or comments, "_…"), the comments left out."""
+    if not isinstance(d, dict):
+        refuse("config")
+    for k in d:
+        if not (isinstance(k, str) and (k in allowed or k.startswith("_"))):
+            refuse("config")
+    return {k: v for k, v in d.items() if not k.startswith("_")}
+
+
+def _limits(raw) -> dict:
+    """The machine's `limits`: the most a request may ask for here. Absent, or a key absent, is LIMITS_DEFAULT's."""
+    d = dict(LIMITS_DEFAULT)
+    d.update(_keys_only(raw, LIMIT_KEYS))
+    if d["most"] not in MAYS or type(d["uncapped"]) is not bool:
+        refuse("config")
+    where = d["where"]
+    if not isinstance(where, list) or not where or any(w not in WHERES for w in where):
+        refuse("config")
+    return {"most": d["most"], "where": list(dict.fromkeys(where)), "max_budget_usd": _num(d["max_budget_usd"], 0, 9999.99),
+            "uncapped": d["uncapped"]}
+
+
+def _approve_block(raw, test: bool) -> dict:
+    """The machine's `approve`: the relying party's id, its exact https origins (1 to 4), the passkeys it trusts (1 to 8 of
+    {id, public, label}: `public` the 65-byte uncompressed P-256 point, base64url, on the curve) and how long a request
+    waits (60 to 3600 s, 600 by default; less only on the test suite's route, as `detach: setsid`)."""
+    d = _keys_only(raw, APPROVE_KEYS)
+    rp = d.get("rp_id")
+    if not isinstance(rp, str) or len(rp) > 253 or not re.fullmatch(HOST_RE, rp):
+        refuse("config")
+    origins = d.get("origins")
+    if not isinstance(origins, list) or not 1 <= len(origins) <= ORIGINS_MAX:
+        refuse("config")
+    for o in origins:
+        if not isinstance(o, str) or len(o) > 300 or not re.fullmatch(ORIGIN_RE, o):
+            refuse("config")
+    keys = d.get("keys")
+    if not isinstance(keys, list) or not 1 <= len(keys) <= KEYS_MAX:
+        refuse("config")
+    out, ids = [], set()
+    for k in keys:
+        k = _keys_only(k, KEY_KEYS)
+        cid = unb64u(k.get("id"), 1400)
+        if not cid or cid in ids or p256_point(unb64u(k.get("public"), 200)) is None:
+            refuse("config")
+        ids.add(cid)
+        out.append({"id": k["id"], "public": k["public"], "label": _text(k.get("label"), 40)})
+    wait = d.get("wait_s", WAIT_DEFAULT)
+    if type(wait) is not int or not (1 if test else WAIT_MIN) <= wait <= WAIT_MAX:
+        refuse("config")
+    return {"rp_id": rp, "origins": list(dict.fromkeys(origins)), "keys": out, "wait_s": wait}
 
 
 def clean_env(cfg: dict, env) -> dict:
@@ -429,12 +645,15 @@ def git(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S):
     return run_bounded(git_cmd(cfg, root, *args), env=git_env(cfg, env), timeout=timeout)
 
 
-def git_write(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S):
+def git_write(cfg, env, root: str, *args, timeout: float = GIT_WAIT_S, on_go=None):
     """A git command that changes state: the repository's config is checked again first, in this one place, so a key
     planted after the folder's first check refuses ("git_config") and nothing runs. `worktree add` and `switch -c`
-    check out no submodule (they are left empty: `submodule.recurse=false`), and no command here recurses into one."""
+    check out no submodule (they are left empty: `submodule.recurse=false`), and no command here recurses into one.
+    `on_go` is called once the check has passed, just before the command runs (approve's `touched`)."""
     if config_danger(cfg, env, root):
         refuse("git_config")
+    if on_go is not None:
+        on_go()
     return git(cfg, env, root, *args, timeout=timeout)
 
 
@@ -454,30 +673,57 @@ def config_danger(cfg, env, root: str) -> bool:
     return False
 
 
-# --- folders ----------------------------------------------------------------------------------------------------------
+# --- a checkout -------------------------------------------------------------------------------------------------------
 
-def folder_of(cfg: dict, key: str) -> dict:
-    f = cfg["folders"].get(key)
-    if f is None:
-        refuse("folder")
-    return f
+def url_ok(url) -> bool:
+    """An origin URL the wrapper will read the default branch's head at: one line, no control character, not an option,
+    no transport helper ("<helper>::<address>")."""
+    return (isinstance(url, str) and 0 < len(url) <= 500 and not url.startswith("-") and "::" not in url
+            and not any(ord(c) < 32 or ord(c) == 127 for c in url))
 
 
-def checkout_root(cfg, env, f: dict):
-    """The folder's real path when it is the top of a git checkout whose origin is exactly the pinned `remote_url`, else a
-    refusal key."""
-    root = os.path.realpath(f["path"])
-    if not os.path.isdir(root):
-        return None, "missing"
+def checkout_at(cfg, env, path: str):
+    """(real path, why, origin URL) of any path: the real path when it is a folder; why None when that folder is his, the
+    top of a git checkout whose config names no program the overrides cannot reach, with an `origin` the wrapper reads
+    itself; else the refusal key ("missing", "not_yours", "git_config", "not_a_checkout", "remote")."""
+    root = os.path.realpath(path)
+    try:
+        st = os.stat(root)
+    except OSError:
+        return None, "missing", None
+    if not stat.S_ISDIR(st.st_mode):
+        return None, "missing", None
+    if st.st_uid != os.getuid():
+        return root, "not_yours", None
     if config_danger(cfg, env, root):                       # first: reading config runs nothing, rev-parse may
-        return None, "git_config"
+        return root, "git_config", None
     rc, out = git(cfg, env, root, "rev-parse", "--show-toplevel")
     if rc != 0 or os.path.realpath(out.decode("utf-8", "replace").strip()) != root:
-        return None, "not_a_checkout"
+        return root, "not_a_checkout", None
     rc, out = git(cfg, env, root, "remote", "get-url", "origin")
-    if rc != 0 or out.decode("utf-8", "replace").strip() != f["remote_url"]:
-        return None, "remote"
-    return root, None
+    url = out.decode("utf-8", "replace").rstrip("\n") if rc == 0 else None
+    if not url_ok(url):
+        return root, "remote", None
+    return root, None, url
+
+
+def branch_ok(b) -> bool:
+    return isinstance(b, str) and bool(re.fullmatch(BRANCH_RE, b)) and ".." not in b
+
+
+def has_branch(cfg, env, root: str, branch: str) -> bool:
+    rc, _ = git(cfg, env, root, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)
+    return rc == 0
+
+
+def default_branch_of(cfg, env, root: str):
+    """origin/HEAD's branch when the checkout knows it, else the branch checked out, else None."""
+    rc, out = git(cfg, env, root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    ref = out.decode("utf-8", "replace").strip() if rc == 0 else ""
+    if ref.startswith("refs/remotes/origin/") and branch_ok(ref[len("refs/remotes/origin/"):]):
+        return ref[len("refs/remotes/origin/"):]
+    b = current_branch(cfg, env, root)
+    return b if branch_ok(b) else None
 
 
 def ignored(cfg, env, root: str) -> bool:
@@ -701,37 +947,130 @@ class Locked:
 
 # --- stdin ------------------------------------------------------------------------------------------------------------
 
-def read_prompt(fd: int = 0) -> bytes:
-    """At most PROMPT_MAX bytes of UTF-8 with no NUL, read within STDIN_WAIT_S; one byte more is "too_long"."""
+def read_object(fd: int = 0) -> dict:
+    """The one JSON object on stdin: at most REQUEST_MAX bytes of UTF-8 ("too_long" for one byte more), read within
+    STDIN_WAIT_S, no key twice, no NaN or Infinity; anything else is "stdin"."""
     buf = bytearray()
     end = time.monotonic() + STDIN_WAIT_S
     try:
-        while len(buf) <= PROMPT_MAX:
+        while len(buf) <= REQUEST_MAX:
             left = end - time.monotonic()
             if left <= 0:
                 refuse("stdin")
             r, _, _ = select.select([fd], [], [], left)
             if not r:
                 refuse("stdin")
-            chunk = os.read(fd, min(65536, PROMPT_MAX + 1 - len(buf)))
+            chunk = os.read(fd, min(65536, REQUEST_MAX + 1 - len(buf)))
             if not chunk:
                 break
             buf += chunk
     except OSError:
         refuse("stdin")
-    if len(buf) > PROMPT_MAX:
+    if len(buf) > REQUEST_MAX:
         refuse("too_long")
-    if not buf:
-        refuse("empty")
-    if b"\0" in buf:
-        refuse("not_text")
+
+    def pairs(items):
+        d = {}
+        for k, v in items:
+            if k in d:
+                refuse("stdin")
+            d[k] = v
+        return d
+
+    def constant(_):
+        refuse("stdin")
+
     try:
-        text = bytes(buf).decode("utf-8")
-    except UnicodeDecodeError:
+        obj = json.loads(bytes(buf).decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        refuse("stdin")
+    if not isinstance(obj, dict):
+        refuse("stdin")
+    return obj
+
+
+def _exactly(obj: dict, keys: tuple) -> None:
+    if set(obj) != set(keys):
+        refuse("stdin")
+
+
+def path_of(v) -> str:
+    """A path a caller sent: absolute, at most PATH_MAX bytes of UTF-8, no control character."""
+    if not isinstance(v, str) or not os.path.isabs(v) or any(ord(c) < 32 or ord(c) == 127 for c in v):
+        refuse("stdin")
+    try:
+        if len(v.encode("utf-8")) > PATH_MAX:
+            refuse("stdin")
+    except UnicodeEncodeError:
+        refuse("stdin")
+    return v
+
+
+def check_of(obj: dict) -> dict:
+    _exactly(obj, ("path",))
+    return {"path": path_of(obj["path"])}
+
+
+def _number(v, hi: float) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= hi:
+        refuse("stdin")
+    return float(v)
+
+
+def prompt_of(v) -> bytes:
+    """At most PROMPT_MAX bytes of UTF-8 with no NUL and not only white space."""
+    if not isinstance(v, str):
+        refuse("stdin")
+    try:
+        b = v.encode("utf-8")
+    except UnicodeEncodeError:
         refuse("not_text")
-    if not text.strip():
+    if len(b) > PROMPT_MAX:
+        refuse("too_long")
+    if b"\0" in b:
+        refuse("not_text")
+    if not v.strip():
         refuse("empty")
-    return bytes(buf)
+    return b
+
+
+def request_of(obj: dict, hid: str) -> dict:
+    """The request on stdin, every key there and checked, its hid the command's; else exit 2. A value within its shape but
+    above this machine's limits is not refused here: that is `limits`, an answer."""
+    _exactly(obj, REQUEST_KEYS)
+    h = obj["hid"]
+    if not ((type(h) is int and str(h) == hid) or (isinstance(h, str) and h == hid)):
+        refuse("stdin")
+    if obj["where"] not in WHERES or obj["may"] not in MAYS or not branch_ok(obj["default_branch"]):
+        refuse("stdin")
+    if not isinstance(obj["uuid"], str) or not re.fullmatch(PATTERNS["uuid"], obj["uuid"]):
+        refuse("stdin")
+    allow = obj["allow"]
+    if not isinstance(allow, list) or len(allow) > ALLOW_MAX:
+        refuse("stdin")
+    for a in allow:
+        if (not isinstance(a, str) or not 0 < len(a) <= 200 or a.startswith("-")
+                or any(ord(c) < 32 or ord(c) == 127 for c in a)):
+            refuse("stdin")
+    model = obj["model"]
+    if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_RE, model)):
+        refuse("stdin")
+    return {"hid": hid, "path": path_of(obj["path"]), "default_branch": obj["default_branch"], "where": obj["where"],
+            "may": obj["may"], "budget": None if obj["budget"] is None else _number(obj["budget"], 9999.99),
+            "hours": _number(obj["hours"], 99), "uuid": obj["uuid"], "allow": list(allow), "model": model,
+            "prompt": prompt_of(obj["prompt"])}
+
+
+def assertion_of(obj: dict) -> dict:
+    """The assertion on stdin: exactly its four keys, each base64url text with no padding, bounded; whether it verifies is
+    `approve`'s answer, never an exit."""
+    _exactly(obj, ASSERTION_KEYS)
+    caps = {"id": 1400, "authenticator_data": 1400, "client_data_json": 8 * CLIENT_DATA_MAX, "signature": 200}
+    for k, cap in caps.items():
+        v = obj[k]
+        if not isinstance(v, str) or not v or len(v) > cap or not re.fullmatch(B64U_RE, v):
+            refuse("stdin")
+    return dict(obj)
 
 
 # --- the verbs --------------------------------------------------------------------------------------------------------
@@ -763,33 +1102,24 @@ def claude_info(cfg: dict, env) -> dict:
     return info
 
 
-def allow_unused(f: dict) -> bool:
-    return bool(f["allow"]) and f["most"] != "act"
-
-
 def do_describe(cfg, env) -> dict:
-    return {"version": VERSION,
-            "warnings": ["folder %s: its allow list is used only in the act mode" % k
-                         for k, f in cfg["folders"].items() if allow_unused(f)],
-            "folders": {k: {"where": f["where"], "most": f["most"], "max_budget_usd": f["max_budget_usd"],
-                            "uncapped": f["uncapped"], "max_hours": f["max_hours"], "remote": f["remote"]}
-                        for k, f in cfg["folders"].items()},
-            "max_running": cfg["max_running"], "detach": cfg["detach"], "claude": claude_info(cfg, env)}
+    """Its version, this machine's limits, the passkeys it trusts (each one's id and label, never its key) and its
+    relying party, and the claude login fields."""
+    ap = cfg["approve"]
+    return {"version": VERSION, "limits": dict(cfg["limits"], max_hours=cfg["max_hours"]),
+            "max_running": cfg["max_running"], "detach": cfg["detach"], "claude": claude_info(cfg, env),
+            "approvers": [{"id": k["id"], "label": k["label"]} for k in ap["keys"]] if ap else [],
+            "rp_id": ap["rp_id"] if ap else None, "wait_s": ap["wait_s"] if ap else None, "warnings": []}
 
 
-def do_check(cfg, env, a) -> dict:
-    f = folder_of(cfg, a["folder"])
-    warn = "allow_unused_below_act" if allow_unused(f) else None
-    root, why = checkout_root(cfg, env, f)
-    if root is None:
-        return {"ok": False, "why": why, "clean": None, "warn": warn}
-    is_clean = clean(cfg, env, root)
-    if "worktree" in f["where"]:
-        if not ignored(cfg, env, root):
-            return {"ok": False, "why": "not_ignored", "clean": is_clean, "warn": warn}
-    elif not is_clean:
-        return {"ok": False, "why": "dirty", "clean": is_clean, "warn": warn}
-    return {"ok": True, "why": None, "clean": is_clean, "warn": warn}
+def do_check(cfg, env, q) -> dict:
+    """What any path is: its real path, whether it is a checkout of his that a request could name, its origin's URL, the
+    default branch the checkout knows and whether it is clean. Starts nothing, writes nothing."""
+    root, why, url = checkout_at(cfg, env, q["path"])
+    out = {"ok": False, "why": why, "clean": None, "path": root, "remote_url": url, "default_branch": None, "warn": None}
+    if why is None:
+        out.update(ok=True, clean=clean(cfg, env, root), default_branch=default_branch_of(cfg, env, root))
+    return out
 
 
 def deny_rules(where: str, db: str) -> list:
@@ -803,18 +1133,19 @@ def deny_rules(where: str, db: str) -> list:
     return out + ["Bash(git -c * push *)"]
 
 
-def command_for(cfg: dict, f: dict, where: str, may: str, cap, uuid: str) -> list:
-    """The hand-off's command line, from validated pieces and this machine's file only. The prompt is never in it."""
+def command_for(cfg: dict, r: dict, where: str, may: str, cap, uuid: str) -> list:
+    """The hand-off's command line, from the signed request's validated pieces (`allow`, `model`, `default_branch`) and
+    this machine's file. The allow list is act-level: passed only to a run in the act mode. The prompt is never in it."""
     cmd = [cfg["claude"], "-p", "--session-id", uuid, "--output-format", "stream-json", "--verbose",
            "--permission-prompts", "none", "--permission-mode", MODES[may]]
-    if may == "act" and f["allow"]:
-        cmd += ["--allowedTools", *f["allow"]]
+    if may == "act" and r["allow"]:
+        cmd += ["--allowedTools", *r["allow"]]
     if where in ("worktree", "branch"):
-        cmd += ["--disallowedTools", *deny_rules(where, f["default_branch"])]
+        cmd += ["--disallowedTools", *deny_rules(where, r["default_branch"])]
     if cap is not None:
         cmd += ["--max-budget-usd", "%.2f" % cap]
-    if f["model"]:
-        cmd += ["--model", f["model"]]
+    if r["model"]:
+        cmd += ["--model", r["model"]]
     return cmd
 
 
@@ -831,37 +1162,118 @@ def unit_max_s(cfg: dict, hours: float) -> int:
     return int(math.ceil(hours * cfg["hour_s"] + g[0] + g[1] + KILL_WAIT_S + 2 * GIT_WAIT_S + 60))
 
 
-def do_start(cfg, env, a) -> dict:
-    hid = a["hid"]
-    if cfg["detach"] == "setsid" and not test_route(cfg, env):
-        refuse("detach")
-    f = folder_of(cfg, a["folder"])
-    where, may = a["where"], a["may"]
-    if where not in f["where"] or MAYS.index(may) > MAYS.index(f["most"]):
-        refuse("limits")
-    if a["budget"] == "none":
-        if not f["uncapped"]:
-            refuse("limits")
-        cap = None
-    else:
-        cap = float(a["budget"])
-        if not 0 < cap <= f["max_budget_usd"]:
-            refuse("limits")
-    hours = float(a["hours"])
-    if not 0 < hours <= f["max_hours"]:
-        refuse("limits")
-    d = run_dir(cfg, hid)
-    if os.path.lexists(d):
+# --- the pending store: requests waiting for an approval, numbers given, remotes approved ------------------------------
+# Under the state folder, each 0700 with 0600 files:
+#   pending/h<hid>/request.json   the request as the wrapper read it (summary, uuid, nonce, challenge, expiry, failures)
+#   pending/h<hid>/prompt         its prompt, as sent
+#   used/h<hid>                   an empty marker: this number was given once (requested, then run, refused, lapsed or
+#                                 stopped) and is never taken again
+#   seen/<sha256 of a real path>.json   {path, remote_url}: the origin URL last approved there (`remote_was`)
+
+def sub_dir(cfg: dict, name: str) -> str:
+    """A folder of the state folder's, made 0700 when missing; one that is not a private folder of this user's refuses."""
+    sd = cfg["state_dir"]
+    os.makedirs(sd, mode=0o700, exist_ok=True)
+    state_ok(sd)
+    p = os.path.join(sd, name)
+    try:
+        os.mkdir(p, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(p)
+    if not stat.S_ISDIR(st.st_mode) or not _mine(st, private=True):
+        refuse("config")
+    return p
+
+
+def pending_dir(cfg: dict, hid: str) -> str:
+    return os.path.join(cfg["state_dir"], "pending", "h" + hid)
+
+
+def pending_of(cfg: dict, hid: str):
+    rec = read_json(os.path.join(pending_dir(cfg, hid), "request.json"))
+    return rec if rec is not None and rec.get("hid") == hid else None
+
+
+def lapsed(rec: dict) -> bool:
+    e = rec.get("expires")
+    return isinstance(e, bool) or not isinstance(e, (int, float)) or e <= time.time()
+
+
+def drop_pending(p: str) -> None:
+    try:
+        names = os.listdir(p)
+    except OSError:
+        return
+    for n in names:
+        try:
+            os.unlink(os.path.join(p, n))
+        except OSError:
+            pass
+    try:
+        os.rmdir(p)
+    except OSError:
+        pass
+
+
+def sweep_pending(cfg: dict) -> int:
+    """Lapsed or unreadable requests removed; how many still wait. Under the lock."""
+    base = sub_dir(cfg, "pending")
+    left = 0
+    for n in os.listdir(base)[:1000]:
+        p = os.path.join(base, n)
+        rec = read_json(os.path.join(p, "request.json"))
+        if rec is None or lapsed(rec):
+            drop_pending(p)
+        else:
+            left += 1
+    return left
+
+
+def take_number(cfg: dict, hid: str) -> None:
+    """The hid is given once: a run folder, a pending request or the marker of an earlier one is "seen"; else the marker
+    is made (O_EXCL), whatever becomes of this request."""
+    if os.path.lexists(run_dir(cfg, hid)) or os.path.lexists(pending_dir(cfg, hid)):
         refuse("seen")
-    prompt = read_prompt()
-    root, why = checkout_root(cfg, env, f)
-    if root is None:
-        refuse(why)
-    db = f["default_branch"]
-    base_ref = "refs/heads/" + db                       # every run starts from the local default branch, never HEAD
-    rc, _ = git(cfg, env, root, "rev-parse", "--verify", "--quiet", base_ref)
-    if rc != 0:
-        refuse("no_default_branch")
+    try:
+        fd = os.open(os.path.join(sub_dir(cfg, "used"), "h" + hid), os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                     getattr(os, "O_NOFOLLOW", 0), 0o600)
+        os.close(fd)
+    except FileExistsError:
+        refuse("seen")
+
+
+def _seen_path(cfg: dict, root: str) -> str:
+    return os.path.join(cfg["state_dir"], "seen", hashlib.sha256(root.encode("utf-8", "surrogateescape")).hexdigest() + ".json")
+
+
+def remembered(cfg: dict, root: str):
+    rec = read_json(_seen_path(cfg, root))
+    return rec.get("remote_url") if rec and rec.get("path") == root and isinstance(rec.get("remote_url"), str) else None
+
+
+def remember(cfg: dict, root: str, url: str) -> None:
+    sub_dir(cfg, "seen")
+    write_json(_seen_path(cfg, root), {"path": root, "remote_url": url})
+
+
+# --- request and approve ----------------------------------------------------------------------------------------------
+
+def within_limits(cfg: dict, q: dict) -> bool:
+    lim = cfg["limits"]
+    if q["where"] not in lim["where"] or MAYS.index(q["may"]) > MAYS.index(lim["most"]):
+        return False
+    if q["budget"] is None:
+        if not lim["uncapped"]:
+            return False
+    elif not 0 < q["budget"] <= lim["max_budget_usd"]:
+        return False
+    return 0 < q["hours"] <= cfg["max_hours"]
+
+
+def place_of(cfg, env, root: str, hid: str, where: str, db: str) -> tuple:
+    """(worktree, branch, cwd) a run would use, or the refusal: the worktree folder must be inside the checkout, free
+    and ignored; a branch or main run needs the checkout clean and on the default branch; a new branch must not exist."""
     if where == "worktree":
         base = os.path.join(root, ".claude", "worktrees")
         for p in (os.path.join(root, ".claude"), base):
@@ -870,58 +1282,198 @@ def do_start(cfg, env, a) -> dict:
         if os.path.realpath(base) != base:
             refuse("path")
         wt = os.path.join(base, "factotum-h" + hid)
-        if os.path.lexists(wt):
+        if os.path.lexists(wt) or has_branch(cfg, env, root, "worktree-factotum-h" + hid):
             refuse("path")
         if not ignored(cfg, env, root):
             refuse("not_ignored")
-        branch, cwd = "worktree-factotum-h" + hid, wt
-    else:
-        if not clean(cfg, env, root):
-            refuse("dirty")
-        if current_branch(cfg, env, root) != db:     # a branch or main run only from a checkout on the default branch
-            refuse("wrong_branch")
-        wt, cwd = None, root
-        branch = "factotum/h" + hid if where == "branch" else db
+        return wt, "worktree-factotum-h" + hid, wt
+    if not clean(cfg, env, root):
+        refuse("dirty")
+    if current_branch(cfg, env, root) != db:          # a branch or main run only from a checkout on the default branch
+        refuse("wrong_branch")
+    if where == "branch":
+        if has_branch(cfg, env, root, "factotum/h" + hid):
+            refuse("path")
+        return None, "factotum/h" + hid, root
+    return None, db, root
+
+
+def slots(cfg: dict, root: str, where: str) -> None:
+    """A free slot under max_running, and for a branch or main run no other branch or main run in that checkout."""
+    live = live_runs(cfg)
+    if len(live) >= cfg["max_running"]:
+        refuse("busy")
+    if where in ("branch", "main") and any(j.get("root") == root and j.get("where") in ("branch", "main") for j in live):
+        refuse("busy")
+
+
+def do_request(cfg, env, a, q) -> dict:
+    """Everything a run will use, checked as a start was checked, and nothing started: a pending request, a fresh nonce
+    and the challenge a passkey must sign. A refusal is an answer ({ok: false, why})."""
+    try:
+        return _request(cfg, env, a["hid"], q)
+    except Refused as r:
+        if r.key in REQUEST_WHYS:
+            return {"ok": False, "why": r.key}
+        raise
+
+
+def _request(cfg, env, hid: str, q: dict) -> dict:
+    if cfg["approve"] is None:
+        refuse("no_approver")
+    if cfg["detach"] == "setsid" and not test_route(cfg, env):
+        refuse("detach")
+    take_number(cfg, hid)
+    if not within_limits(cfg, q):
+        refuse("limits")
+    root, why, url = checkout_at(cfg, env, q["path"])
+    if why is not None:
+        refuse(why)
+    db = q["default_branch"]
+    if not has_branch(cfg, env, root, db):            # every run starts from the local default branch, never HEAD
+        refuse("no_default_branch")
+    place_of(cfg, env, root, hid, q["where"], db)
+    summary = {"path": root, "remote_url": url, "remote_was": None, "default_branch": db, "where": q["where"],
+               "may": q["may"], "budget": q["budget"], "hours": q["hours"], "allow": q["allow"], "model": q["model"],
+               "prompt_sha256": hashlib.sha256(q["prompt"]).hexdigest()}
     with Locked(cfg):
+        if sweep_pending(cfg) >= PENDING_MAX:
+            refuse("busy")
+        slots(cfg, root, q["where"])
+        was = remembered(cfg, root)
+        summary["remote_was"] = was if was is not None and was != url else None
+        nonce = os.urandom(32)
+        challenge = challenge_of(nonce, dict(summary, hid=hid, uuid=q["uuid"]))
+        expires = time.time() + cfg["approve"]["wait_s"]
+        expires_at = datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        p = pending_dir(cfg, hid)
+        os.mkdir(p, 0o700)
+        try:
+            pf = os.open(os.path.join(p, "prompt"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(pf, "wb") as fh:
+                fh.write(q["prompt"])
+            write_json(os.path.join(p, "request.json"), {
+                "hid": hid, "uuid": q["uuid"], "nonce": b64u(nonce), "challenge": b64u(challenge), "expires": expires,
+                "expires_at": expires_at, "fails": 0, "summary": summary, "created_at": now_iso()})
+        except Exception:
+            drop_pending(p)
+            raise
+    return {"ok": True, "challenge": b64u(challenge), "expires_at": expires_at, "summary": summary}
+
+
+def do_approve(cfg, env, a, assertion) -> dict:
+    """The only verb that starts a run: the pending request found and not lapsed, the assertion verified against a key in
+    this machine's file (`assertion_ok`), the request used up, a second look at what can have changed since, then the
+    launch exactly as version 1's start. A refusal says whether anything had been touched: everything up to the first
+    change to the checkout is `touched: false` (nothing ran), anything after it `touched: true` (a session may have
+    started)."""
+    st = {"touched": False}
+    try:
+        return _approve(cfg, env, a["hid"], assertion, st)
+    except Refused as r:
+        if r.key in UNTOUCHED or r.key in TOUCHED:
+            return {"ok": False, "why": r.key, "touched": st["touched"]}
+        if st["touched"]:
+            return {"ok": False, "why": "launch", "touched": True}
+        raise
+    except Exception:
+        if st["touched"]:
+            return {"ok": False, "why": "launch", "touched": True}
+        raise
+
+
+def _approve(cfg, env, hid: str, assertion: dict, st: dict) -> dict:
+    p = pending_dir(cfg, hid)
+    with Locked(cfg):
+        rec = pending_of(cfg, hid)
+        if rec is None:
+            refuse("unknown")
+        if lapsed(rec):
+            drop_pending(p)
+            refuse("lapsed")
+        challenge = unb64u(rec.get("challenge"), 64)
+        label = assertion_ok(cfg["approve"], challenge, assertion) if cfg["approve"] and challenge else None
+        if label is None:
+            fails = rec.get("fails") if type(rec.get("fails")) is int else 0
+            rec["fails"] = fails + 1
+            if rec["fails"] >= FAILS_MAX:
+                drop_pending(p)
+            else:
+                write_json(os.path.join(p, "request.json"), rec)
+            refuse("not_approved")
+        try:
+            with open(os.path.join(p, "prompt"), "rb") as fh:
+                prompt = fh.read(PROMPT_MAX + 1)
+        except OSError:
+            prompt = None
+        drop_pending(p)                                    # single use, whatever the second look finds
+        s = rec.get("summary") if isinstance(rec.get("summary"), dict) else {}
+        uuid = rec.get("uuid")
+        if (prompt is None or len(prompt) > PROMPT_MAX or hashlib.sha256(prompt).hexdigest() != s.get("prompt_sha256")
+                or not isinstance(uuid, str) or not re.fullmatch(PATTERNS["uuid"], uuid)):
+            refuse("changed")
+        # the second look: what can have changed since the request, decided before the first change to the checkout
+        if cfg["detach"] == "setsid" and not test_route(cfg, env):
+            refuse("detach")
+        root, db, where, may = s.get("path"), s.get("default_branch"), s.get("where"), s.get("may")
+        if not isinstance(root, str) or not branch_ok(db) or where not in WHERES or may not in MAYS:
+            refuse("changed")
+        q = {"where": where, "may": may, "budget": s.get("budget"), "hours": s.get("hours")}
+        if not within_limits(cfg, q):
+            refuse("limits")
+        got, why, url = checkout_at(cfg, env, root)
+        if why in ("missing", "not_yours", "git_config", "not_a_checkout"):
+            refuse(why)
+        if why is not None or got != root or url != s.get("remote_url") or not has_branch(cfg, env, root, db):
+            refuse("changed")
+        d = run_dir(cfg, hid)
         if os.path.lexists(d):
             refuse("seen")
-        live = live_runs(cfg)
-        if len(live) >= cfg["max_running"]:
-            refuse("busy")
-        if where in ("branch", "main") and any(j.get("folder") == a["folder"] and j.get("where") in ("branch", "main")
-                                                for j in live):
-            refuse("busy")
+        wt, branch, cwd = place_of(cfg, env, root, hid, where, db)
+        slots(cfg, root, where)
+        hours, cap = float(q["hours"]), (None if q["budget"] is None else float(q["budget"]))
+        base_ref = "refs/heads/" + db
+
+        def go():
+            st["touched"] = True
+
         os.mkdir(d, 0o700)
         try:
             pf = os.open(os.path.join(d, "prompt"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(pf, "wb") as fh:
                 fh.write(prompt)
             if where == "worktree":
-                rc, _ = git_write(cfg, env, root, "worktree", "add", "-b", branch, wt, base_ref)
+                rc, _ = git_write(cfg, env, root, "worktree", "add", "-b", branch, wt, base_ref, on_go=go)
                 if rc != 0:
                     refuse("worktree")
                 if os.path.realpath(wt) != wt:
                     refuse("path")
             elif where == "branch":
-                rc, _ = git_write(cfg, env, root, "switch", "-c", branch, base_ref)
+                rc, _ = git_write(cfg, env, root, "switch", "-c", branch, base_ref, on_go=go)
                 if rc != 0:
                     refuse("worktree")
-            job = {"version": VERSION, "hid": hid, "folder": a["folder"], "where": where, "may": may, "budget": a["budget"],
-                   "hours": hours, "deadline_s": hours * cfg["hour_s"], "grace_s": cfg["grace_s"], "root": root, "cwd": cwd,
-                   "worktree": wt, "branch": branch, "default_branch": db, "remote_url": f["remote_url"], "uuid": a["uuid"],
-                   "argv": command_for(cfg, f, where, may, cap, a["uuid"]), "env": clean_env(cfg, env),
-                   "unit": "factotum-handoff-h" + hid if cfg["detach"] == "systemd" else None,
-                   "created_at": now_iso()}
+            r = {"allow": s.get("allow") or [], "model": s.get("model"), "default_branch": db}
+            job = {"version": VERSION, "hid": hid, "where": where, "may": may,
+                   "budget": "none" if cap is None else "%.2f" % cap, "hours": hours, "deadline_s": hours * cfg["hour_s"],
+                   "grace_s": cfg["grace_s"], "root": root, "cwd": cwd, "worktree": wt, "branch": branch,
+                   "default_branch": db, "remote_url": url, "uuid": uuid, "approved_by": label,
+                   "argv": command_for(cfg, r, where, may, cap, uuid), "env": clean_env(cfg, env),
+                   "unit": "factotum-handoff-h" + hid if cfg["detach"] == "systemd" else None, "created_at": now_iso()}
             write_json(os.path.join(d, "job.json"), job)
+            go()
             launch(cfg, env, hid, d, hours)
         except Exception:
-            _drop_run_dir(d)
+            _drop_run_dir(d)                               # as a refused start: no folder left to hold a slot
             raise
-    return {"started": True, "worktree": wt, "branch": branch}
+        try:
+            remember(cfg, root, url)
+        except OSError:                                    # the run has started: a lost memory only loses `remote_was`
+            pass
+    return {"ok": True, "started": True, "worktree": wt, "branch": branch}
 
 
 def _drop_run_dir(d: str) -> None:
-    """A start refused after its folder was made leaves no trace of the hid (nothing was started)."""
+    """An approval refused after its run folder was made leaves no run folder (the number stays used: `used/h<hid>`)."""
     for n in ("prompt", "job.json", "job.json.tmp", "sup.log"):
         try:
             os.unlink(os.path.join(d, n))
@@ -1169,7 +1721,11 @@ def _head(v):
 
 def do_status(cfg, env, a) -> dict:
     """That run's own files and processes only; no git. `state` is never "ended" while `alive` is true (an `act` session
-    can forge `exit.json` while it runs: what is alive wins); `supervisor` says "gone" when the run outlived it."""
+    can forge `exit.json` while it runs: what is alive wins); `supervisor` says "gone" when the run outlived it. A request
+    not yet approved (and not lapsed) is {state: "pending", expires_at}."""
+    rec = pending_of(cfg, a["hid"])
+    if rec is not None and not lapsed(rec):
+        return {"state": "pending", "expires_at": rec.get("expires_at") if isinstance(rec.get("expires_at"), str) else None}
     d = run_dir(cfg, a["hid"])
     st, ended_by, job = run_state(d)
     if st == "unknown" and job is None:
@@ -1216,7 +1772,13 @@ def do_stop(cfg, env, a) -> dict:
     """The supervisor's ladder through its `stop` file while the supervisor lives. With the supervisor gone: under systemd,
     `systemctl --user stop` of the run's unit (the name recorded in run.json, made of validated pieces), never a pid
     signalled; on the suite's route, SIGKILL to the run's group only while `session_identity` holds. A session whose
-    identity cannot be established gets nothing: {"stopping": false, "why": "identity"}."""
+    identity cannot be established gets nothing: {"stopping": false, "why": "identity"}. A request still pending (lapsed
+    or not) is dropped: {"stopped": true}; its number stays used."""
+    if os.path.lexists(pending_dir(cfg, a["hid"])):
+        with Locked(cfg):
+            if os.path.lexists(pending_dir(cfg, a["hid"])):
+                drop_pending(pending_dir(cfg, a["hid"]))
+                return {"stopped": True}
     d = run_dir(cfg, a["hid"])
     st, why, job = run_state(d)
     if st == "unknown" and job is not None:
@@ -1242,12 +1804,20 @@ def main(argv: list, env) -> int:
     os.umask(0o077)
     try:
         verb, a = parse(argv, env)
-        cfg = load_config(home_dir(env))
+        cfg = load_config(home_dir(env), env)
         if verb == "supervise":
             do_supervise(cfg, env, a)
             return 0
-        out = {"describe": do_describe, "check": do_check, "start": do_start, "status": do_status,
-               "stop": do_stop}[verb](cfg, env, *([a] if verb != "describe" else []))
+        if verb == "describe":
+            out = do_describe(cfg, env)
+        elif verb == "check":
+            out = do_check(cfg, env, check_of(read_object()))
+        elif verb == "request":
+            out = do_request(cfg, env, a, request_of(read_object(), a["hid"]))
+        elif verb == "approve":
+            out = do_approve(cfg, env, a, assertion_of(read_object()))
+        else:
+            out = {"status": do_status, "stop": do_stop}[verb](cfg, env, a)
     except Refused as r:
         sys.stderr.write("factotum-handoff: refused: %s\n" % r.key)
         return 2

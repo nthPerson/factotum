@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to ~/.config/factotum-handoff/config.json on the machine and replace every placeholder. The file must be yours and 0600, its folder 0700, and the wrapper and its folder writable by you alone: the wrapper refuses to run otherwise. Keys that start with _ are comments. This file, not Factotum, decides what a hand-off may do here: a folder not listed is refused, and so is a where, a mode, a budget or a time above what it says. In the act mode a session can run any command as you: the wrapper DETECTS a push to the default branch (status says default_moved), it cannot prevent one. The one hard stop is branch protection on the remote, which you set there.",
+  "_comment": "Copy to ~/.config/factotum-handoff/config.json on the machine and replace every placeholder. The file must be yours and 0600, its folder 0700, and the wrapper and its folder writable by you alone: the wrapper refuses to run otherwise. Keys that start with _ are comments. This file, not Factotum, decides what a hand-off may do here: nothing runs without a signature by one of the passkeys under approve, and a where, a mode, a budget or a time above limits is refused. There is no folder list: you approve each run, and the approval names its folder. In the act mode a session can run any command as you: the wrapper DETECTS a push to the default branch (status says default_moved), it cannot prevent one. The one hard stop is branch protection on the remote, which you set there.",
   "claude": "/home/YOUR_USER/.local/bin/claude",
   "_claude": "The absolute path of claude on this machine (`command -v claude`).",
   "git": "/usr/bin/git",
@@ -18,32 +18,15 @@
     "PATH": "/home/YOUR_USER/.local/bin:/usr/local/bin:/usr/bin:/bin"
   },
   "_env": "Added to the few variables a run keeps (HOME, USER, PATH, LANG and the like). A name starting GIT_, SSH_, ANTHROPIC_, CLAUDE_, AWS_, GH_ or GITHUB_, or holding TOKEN, SECRET, PASSWORD, CREDENTIAL or _KEY, is refused.",
-  "folders": {
-    "app": {
-      "path": "/home/YOUR_USER/src/app",
-      "remote": "example-org/app",
-      "remote_url": "git@github.com:example-org/app.git",
-      "_remote_url": "Pinned here: the default branch's head is read at this URL before and after each run, never at the repository's own origin, which a session can rewrite.",
-      "default_branch": "main",
-      "_default_branch": "Every run starts from this branch as it is in your checkout (its unpushed commits included), never from wherever the checkout happens to be. A branch run leaves your checkout on factotum/h<N>; the next branch or main run there is refused until you are back on this branch.",
-      "where": ["worktree", "branch"],
-      "most": "act",
-      "max_budget_usd": 5.00,
-      "uncapped": false,
-      "max_hours": 4,
-      "allow": ["Bash(npm test *)", "Bash(npm run lint *)"],
-      "_allow": "A command allow list is act-level: it is passed only to a run in the act mode. In plan and edits it is not used (an allowed command that runs the repository's code would run what the session just wrote), and describe and check warn about it."
-    },
-    "site": {
-      "path": "/home/YOUR_USER/src/site",
-      "remote": "example-org/site",
-      "remote_url": "git@github.com:example-org/site.git",
-      "default_branch": "main",
-      "where": ["worktree", "main"],
-      "most": "edits",
-      "max_budget_usd": 2.00,
-      "uncapped": false,
-      "max_hours": 2
-    }
-  }
+  "approve": {
+    "rp_id": "factotum.example.com",
+    "origins": ["https://factotum.example.com"],
+    "keys": [
+      {"id": "YOUR_CREDENTIAL_ID", "public": "YOUR_PUBLIC_KEY", "label": "Phone"}
+    ],
+    "wait_s": 600
+  },
+  "_approve": "Copy this block from Factotum's Settings (Passkeys), which shows it with your own site and keys: rp_id is your Factotum site's host name, origins its exact https address (one to four), and each key a passkey's credential id and its 65-byte public point, both base64url, with a label (one to eight keys). A request waits wait_s seconds (60 to 3600) for your approval, then lapses. A lost phone: remove its key here, on every machine; removing it in Settings alone changes nothing a machine checks.",
+  "limits": {"most": "act", "where": ["worktree", "branch", "main"], "max_budget_usd": 10.00, "uncapped": false},
+  "_limits": "The most a request may ask for on this machine: the highest mode (plan, edits, act), where it may run, the largest budget, and whether a run with no budget cap is allowed. These are the values used when limits is left out; max_hours above is the longest run. A machine to be kept lower says so here."
 }
