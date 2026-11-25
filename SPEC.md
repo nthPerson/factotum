@@ -293,17 +293,35 @@ handoffs(id, card_id, task_id, aloud_session,    -- the assistant, stage 5 (2026
      read_json, copied_lines_json,                -- the mark (what the session had read, counted by kind) and the flagged lines (copied 8-word runs)
      repo, folder_key, may_run_on_json, machine,  -- the folder's repository, its key on the chosen machine, the machines that may take it, the one confirmed
      where_, may, budget_usd REAL, hours REAL,    -- worktree|branch|main; plan|edits|act; NULL budget = no dollar cap; hours, always
-     state, sent_at, sent_from, copied_at,        -- draft|starting|running|stalled|finished|failed|stopped|lost|discarded (`handoff.STATES`); sent_from the page's
-                                                  --   device label, at most 40 characters
+     state, sent_at, sent_from, copied_at,        -- draft|awaiting|starting|running|stalled|finished|failed|stopped|lost|discarded (`handoff.STATES`; awaiting
+                                                  --   since hand-off approval, 2026-11-25); sent_from the page's device label, at most 40 characters; sent_at the
+                                                  --   send while awaiting, the approval's claim from starting on, NULL on a draft that came back
      claude_session_id, worktree, branch,         -- the uuid Factotum chose (`claude --resume <it>` continues the session there); what the wrapper made
      last_event_at, checked_at, check_failures,   -- the poll's record; five failed polls in a row end the run `lost` (Ruling 5)
      result_subtype, result_text, cost_usd REAL,  -- the session's report (at most 4,000 characters, control characters and terminal escapes out: others' words)
      denials, remote_main_moved, run_id,          -- permission denials; 1 when the default branch moved during the run; its `runs` row
-     evidence_id, error)                          -- its `handoff_finished` row; a fixed key (`handoff.ERRORS`: auth time_limit gone not_started reboot
-                                                  --   no_result error unreachable unknown identity). Indexes idx_handoffs_state, idx_handoffs_task
+     evidence_id, error,                          -- its `handoff_finished` row; a fixed key (`handoff.ERRORS`: auth time_limit gone not_started reboot
+                                                  --   no_result error unreachable unknown identity; since hand-off approval also lapsed bad_reply refused off
+                                                  --   machine_off no_route no_key copy_only folder_changed and every key of `handoff_machines.REQUEST_WHY`, a
+                                                  --   machine's refusal; on a draft that came back it is WHY it came back). Indexes idx_handoffs_state,
+                                                  --   idx_handoffs_task
+     path, default_branch, allow_json, model,     -- hand-off approval (2026-11-25), seven ADDED columns, all nullable (`db.MIGRATIONS`): what a request carries of
+                                                  --   its folder, copied from `handoff.folders` at the confirm (the real path, the default branch, the command allow
+                                                  --   list as JSON, the model or NULL)
+     request_id, approve_json, approved_by)       --   its newest `handoff_requests` row (the number the machine knows it by); the machine's `request` answer as kept
+                                                  --   (`{challenge, expires_at, summary, ids, rp_id, labels}`, the summary cleaned by `handoff.clean_summary`); the
+                                                  --   label of the passkey that approved (the machine's name for it first)
 handoff_tokens(token_hash PRIMARY KEY,           -- stage 5: the sheet's single-use token, only its SHA-256 kept; bound (`handoff_brief.binding`) to the prompt,
-     handoff_id, binding, by, made_at, used_at)   --   the machine, the folder, where, may, budget, hours and the mark; by is `tap` and nothing accepts another value;
-                                                  --   five minutes (60 s of clock slack the other way); a newer confirm, a PUT, a revise or a discard drops the others
+     handoff_id, binding, by, made_at, used_at)   --   the machine, the folder, where, may, budget, hours and the mark, since hand-off approval also the path, the
+                                                  --   default branch, the allow list and the model; by is `tap` and nothing accepts another value; five minutes
+                                                  --   (60 s of clock slack the other way); a newer confirm, a PUT, a revise or a discard drops the others
+handoff_requests(id INTEGER PRIMARY KEY          -- hand-off approval (2026-11-25, an ADDITION to SCHEMA; `user_version` stays 3): one row per request a send makes;
+     AUTOINCREMENT, handoff_id, uuid, made_at,    --   its id is the `<hid>` the machine is given (never reused by a machine: the wrapper refuses a number it has
+     outcome)                                     --   seen), uuid the session uuid drawn for it, outcome NULL while open, then approved, refused, lapsed, unknown,
+                                                  --   unreachable or the machine's refusal key. Index idx_handoff_requests_handoff
+passkeys(id INTEGER PRIMARY KEY,                 -- hand-off approval (an ADDITION): the passkeys the page made, so it can name the credentials to ask for and show
+     credential_id UNIQUE, public, label,         --   the block to paste; `public` the 65-byte P-256 point, base64url; label 1 to 40 plain characters. It is NOT what
+     added_at)                                    --   a machine trusts (its own file is) and decides nothing: it picks the ids offered and the `approved_by` label
 ```
 
 **The holding place** (the assistant, stage 3, 2026-11-24; `factotum/cards.py`). A card is something the assistant composed
@@ -360,14 +378,18 @@ The card is drawn wherever the holding place is drawn but never on Review (§9).
 pass it over), Accept KEEPS it and never sends, Discard sets the hand-off `discarded` in the same write while it is a draft (a sent
 one answers 409 `sent`, "That prompt was sent, so its card stays."), and Undo of a discard makes it a draft again. A pruned card
 leaves its `handoffs` row: the row is the record, read by its card id (`handoff.of_card`, `GET /api/cards/{id}/handoff`, Ruling 8).
-Only the owner's tap sends (§9 "The send"): `confirm` mints the token, `take` uses it inside ONE write that also marks the row
-`starting`, accepts the card (`decided_how` tap) and writes the `egress` row (kind `handoff`, `confirmed_by` page_tap) BEFORE the
-wrapper is called; `handoff.start` is that call and its one caller is the send route (an AST walk pins it). A start the wrapper
-refuses (busy, a dirty folder, `wrong_branch`) is `failed` / `not_started` ("It did not start. Nothing ran."), egress `ok` 0, no `runs`
-and no `evidence` row, and it USES THE CARD UP (Ruling 4): the card says "It cannot be sent again. Ask for a new draft to send it, or
-copy it." and offers Copy; a start that timed out or answered something unreadable stays `starting` with `error` unreachable (it may
-have run), its egress row's `ok` NULL until the poll first sees the run (1) or the wrapper says it never started (0); one the wrapper
-still does not know two minutes after the send ends `lost` / `unreachable` ("Factotum lost track of the session on {machine}."), never
+Only the owner's tap sends, and since hand-off approval (2026-11-25, below) only his passkey starts: `confirm` mints the token,
+`take` uses it inside ONE write that also makes a new `handoff_requests` row, marks the row `awaiting` and writes the `egress` row
+(kind `handoff`, `confirmed_by` page_tap, what `h<id> request <n>, prompt <12 hex>`) BEFORE the wrapper is called; `handoff.request` is
+that call (the machine stores the request and starts NOTHING) and its one caller is the send route; `handoff.approve` passes his
+passkey's assertion on and its one caller is the approve route (an AST walk pins both, `tests/test_handoff_surfaces.py`). The card
+is used up (accepted, `decided_how` tap) only once a run is known: the approval's answer `started`, a refusal after the launch had
+begun, or the poll finding a claimed run running, ended or lost. A launch the wrapper refuses after it had begun (`touched`: the
+worktree, the detach, the launch) is `failed` / `not_started` ("It did not start. Nothing ran."), no `runs` and no `evidence` row, and
+it USES THE CARD UP (stage 5's Ruling 4, which now holds only there and for an approval whose answer was lost): the card says "It cannot
+be sent again. Ask for a new draft to send it, or copy it." and offers Copy. An approval that timed out or answered something
+unreadable leaves the row `starting` with `error` unreachable (it may have run) for the poll to settle (§10); one the wrapper still
+does not know two minutes after the claim ends `lost` / `unreachable` ("Factotum lost track of the session on {machine}."), never
 "Nothing ran". The scheduler's poll (§10) follows each live row; an end writes ONE `runs` row (kind `handoff`, `claude` 1, the
 result's cost at API prices and usage, the session id; `claude` 0 for a start that never ran) and, when the hand-off has a task, ONE
 `evidence` row (kind `handoff_finished`, account `handoff`, ref `h:<id>`, label Python's: "The Claude Code session on {machine}
@@ -377,6 +399,90 @@ report). It writes NO batch, no tray row and no `changes` row, and closes nothin
 `unreachable` row (`handoff.stoppable`), but a lost run's report is not collected. Removing the `handoff` block or a machine from the
 file loses track of that machine's live runs after five polls. Measured on a copy of the live data (2026-11-24): the first start adds
 `handoffs`, `handoff_tokens`, their two indexes and `assistant_read.runs_json`, and changes no row (`user_version` 3, no backup).
+
+**Hand-off approval: folders in Settings, every run approved with a passkey** (2026-11-25; design
+`docs/superpowers/specs/2026-11-25-handoff-approval-design.md`, plan `docs/superpowers/plans/2026-11-25-handoff-approval.md`;
+`factotum/handoff.py`, `handoff_machines.py`, `passkeys.py`, `tools/factotum-handoff` version 2). No run starts on any machine without
+a signature by one of the owner's passkeys (Face ID on his phone) over exactly that run, checked by the wrapper on that machine against
+a public key in THAT machine's own file; Factotum holds nothing that can make one. In exchange a machine's file lists no folders: any
+git checkout of his can be named, and the folders, a machine's on / off switch and the passkeys are managed in Settings alone.
+
+- *The machine's file* (`~/.config/factotum-handoff/config.json`; `tools/factotum-handoff.example.json`): as stage 5's (the programs,
+  `state_dir`, `max_running`, `detach`, `max_hours`, `hour_s`, `grace_s`, `env` and every permission rule), plus `approve` (`rp_id`, the
+  Factotum site's host; `origins`, one to four exact `https://` addresses; `keys`, one to eight `{id, public, label}`, each a passkey's
+  credential id and its 65-byte P-256 point, base64url; `wait_s`, 60 to 3600, 600 when absent) and the optional `limits` (`most`, `where`,
+  `max_budget_usd`, `uncapped`; absent means act, all three wheres, $10.00, a cap required). A file that still has `folders` is refused
+  (`config`, exit 2), so an old file is noticed; a file with no `approve` loads, and every request is then `no_approver`.
+- *Six verbs* (version "2"; `start` is gone, `supervise` stays not a verb). `describe` (no stdin): the version, `limits` with
+  `max_hours`, `max_running`, `detach`, the claude login fields, `approvers` (each key's id and label, never the key), `rp_id`, `wait_s`.
+  `check` (stdin `{path}`): `{ok, why, clean, ignored, path, remote_url, default_branch, warn}` for any path; it starts and writes
+  nothing. `request <hid>` (stdin `{hid, path, default_branch, where, may, budget, hours, uuid, allow, model, prompt}`): every check a run
+  needs (the real path a checkout he owns, its git config not dangerous, an `origin` whose URL the wrapper reads itself, the default
+  branch there, the machine's `limits`, a worktree's folder ignored or a branch / main checkout clean and on its default branch, an
+  approver in the file, a number never seen), then a pending request and `{ok, challenge, expires_at, summary}`; it starts NOTHING.
+  `approve <hid>` (stdin the WebAuthn assertion `{id, authenticator_data, client_data_json, signature}`): the ONLY verb that starts a
+  run. `status <hid>` adds `{state: "pending", expires_at}` for a request not yet approved. `stop <hid>` drops a pending request. Every
+  token is matched whole; stdin is ONE JSON object of at most 450,000 bytes (the prompt inside it at most 65,536 bytes of UTF-8, no
+  NUL), read whole and checked key by key; a malformed one is one stderr line and exit 2 with nothing written.
+- *The challenge*: SHA-256 of the line `factotum-handoff-approve-2` and the canonical JSON (sorted keys, no spaces, ASCII) of a fresh
+  32-byte nonce and everything the run will use: the hid, the REAL path, the origin URL the wrapper read, the default branch, where,
+  may, budget, hours, the session uuid, the allow list, the model and the prompt's SHA-256. The `summary` is those values as the
+  wrapper read them, plus `remote_was` when that path was last approved with another remote URL; the page draws THIS, never
+  Factotum's idea of the folder. At `approve` the wrapper checks the key is in its file, the client data (`webauthn.get`, exactly that
+  challenge, an origin of the file, not cross-origin), the authenticator data (the SHA-256 of the file's `rp_id`, user present AND
+  verified) and the ES256 signature (standard-library P-256, held to published test vectors); a failure is `not_approved` and the fifth
+  drops the request; success deletes the pending request first (single use), looks again at what may have changed in ten minutes
+  (`changed`, `busy`, `dirty`, `wrong_branch`, `not_ignored`, `path`), then launches exactly as stage 5's start did. At most four requests
+  wait on a machine; a number (`hid`) is given once, ever (`seen`): Factotum numbers every request (`handoff_requests`).
+- *States and what each machine answer does to the card* (`handoff.requested`, `claim`, `approved`, `refuse`, `lapse`,
+  `apply_status`). A send (`take`, committed, then `request` with nothing held) leaves the row `awaiting` and the card WAITING; the
+  machine's answer is stored in `approve_json` and a notification goes to every subscribed device (below). A `request` refused
+  (`{ok: false, why}`, a key of `handoff_machines.REQUEST_WHY`), or a MachineError raised before the machine acted, makes the card a
+  draft again with that reason (egress `ok` 0); one whose answer was lost or unreadable is a draft `unreachable` with a best-effort
+  `stop` of that number (egress unknown); a request never answered is a draft `unreachable` after 15 minutes (`REQUEST_STUCK`). Approve
+  (§9): the row is CLAIMED first, in one committed write, from `awaiting` that very request to `starting` (`error` the marker
+  unreachable, `sent_at` the claim's time), so a Refuse or a lapse can no longer meet it, and a Refuse that won the race means no
+  machine is called; then the assertion goes to the machine with nothing held. `{started}` is `running` and the card used up;
+  `not_approved` (untouched) is `awaiting` again with its request's own send time while its time has not passed (he may try again),
+  else a draft `lapsed`; another refusal before the first change ("nothing was touched") is a draft with that reason; a refusal after it
+  is `failed` / `not_started` and the card used up; a lost or unreadable answer leaves `starting` (the card NOT used up) for the poll.
+  Refuse (`handoff.refuse`): the machine's `stop` of that number with nothing held, then a draft "Not approved. Nothing ran."; a
+  `starting` row answers busy. A request past its time is lapsed by the poll (§10) to a draft "Not approved. Nothing ran." with no
+  machine call. A draft sent again is a NEW request: a new number, a new uuid, a new `egress` row. A card that came back says only why.
+- *Settings is the store.* `handoff.folders` (a Settings key, `[]` when absent, in `SETTINGS_KEYS`, `DEFAULTS`, the example, the starter
+  and the fixture; in neither `PAID_SWITCHES` nor `ON_WHEN_NEW`): the whole list, each entry exactly `{machine, key, path, repo,
+  default_branch, projects, only_here, where, may, budget_usd, hours, look_first, allow, model}` (`handoff_machines.folder_entry`). The
+  key is made from the repository's name, unique on its machine (`new_key`: `app`, `app-2`); `path`, `repo` and `default_branch` come
+  from the machine's `check` when the folder is added and are never typed (an edit takes the default branch but never the path, the
+  machine, the key or the repository: a new path is remove and add); `where`, `may`, `budget_usd` and `hours` are the card's DEFAULTS,
+  which the sheet may change up to the machine's `limits` (no ceiling per folder); `allow` and `model` are set only in the folder's form.
+  `handoff.machines_off` (a Settings key, `[]`): the names switched off; an off machine is offered for no draft, is not checked and takes
+  no request (every verb but `status` and `stop` is `machine_off`), while a run already there is still followed and can be stopped.
+  Both keys are checked on their own routes AND on `PUT /api/settings` (`folders_problem`, `machines_off_problem`: refused whole, 400,
+  nothing written, not even the body's other keys); the folder routes validate only the entry they touch (`entry_problem`), so an
+  entry of a machine the file no longer names (an orphan, `handoff_machines.orphans`) is kept as stored, never offered, listed for
+  Remove; putting the machine back brings it back. Machines stay in `config/factotum.yaml` (`handoff.machines`: name, aliases, route,
+  host, user, wrapper, pool, context_indexed); a machine's own `folders` key there is no longer read, and Settings and `handoff-check`
+  say "Folders in the file are no longer read. Add them in Settings.".
+- *Before the approval, Settings is read again.* A machine switched off, or the folder the request was confirmed against gone or
+  changed (its path, default branch, allow list or model no longer the row's: `handoff.changed_since`), drops the request there with a
+  `stop` and makes the card a draft ("That folder changed in Settings. Nothing ran.", `folder_changed`; or "{machine} is switched off
+  in Settings."). The confirm judges the CARD's own `where` against the machine's last check (a worktree run needs the worktrees folder
+  ignored, a branch or main run a clean checkout) and holds the sheet to the machine's `limits`; `take` refuses a send whose folder no
+  longer says what the row carries.
+- *Passkeys* (`factotum/passkeys.py`): the page makes one with `navigator.credentials.create` (ES256 only, user verification required,
+  no attestation, the site's host as the relying party) and posts the credential id, the public key's SubjectPublicKeyInfo and a label;
+  the server keeps the point only when it is on the P-256 curve. The stored passkey DECIDES NOTHING: it lets the page name the
+  credentials to ask for (those both Factotum and the machine's `describe` know, else every stored one) and show the `approve` block to
+  paste, and gives `approved_by` a label. Removing one in Settings changes nothing a machine checks.
+- *The notification* (`handoff.approval_notice`): when the machine answered a challenge, one push to every subscribed device whatever
+  `notify.provider` says, on a connection of its own outside every lock: the title "Approve a hand-off?", the body "{machine} ·
+  {repository} · {may}", the card's address `/c/<id>`, NO button (the approval needs the page), urgency high, the tag `ho-<request
+  number>` (short, as Apple's push service accepts: section 10 of the design), kept as long as the request waits (its seconds to the
+  expiry, at least 60, at most 3600). A failure is one `runs` row `handoff-push` and never the send's.
+- Measured on a copy of the live data (2026-11-25, SETUP §18 "This release: hand-off approval"): `init-db` adds `passkeys`,
+  `handoff_requests`, `idx_handoff_requests_handoff` and the seven `handoffs` columns and changes nothing else (`user_version` 3, no
+  backup, the row counts of tasks, batches, handoffs and cards unchanged).
 
 **Pruning a session's records** (the assistant, stage 2B, 2026-11-24; Ruling 4, Planner's call 11; `report.prune_assistant`,
 `walk.prune_ended`, `Scheduler._prune_assistant`). The nightly expire job deletes, for every voice session that ENDED more than
@@ -1095,7 +1201,11 @@ a whole utterance only, typed or said) is answered in Assist mode "Sending needs
 mode it is what it always was. "How did that go?" goes to the model, whose `handoff_status` gets the state and the report marked as
 others' words; the server says the state sentence read again from the row ("The session on {machine} is running. It started
 {when}.", "… finished. Its report is on the card.", "It cost {amount} at API prices.", "That machine's sessions are not in Claude
-Context." for a machine not marked `context_indexed`), never the report in its own voice. "What can I say" in Assist mode adds "I
+Context." for a machine not marked `context_indexed`), never the report in its own voice; since hand-off approval (2026-11-25) a sent
+card waiting for his passkey is "Waiting for your approval.", and one that came back a draft is found too (`status_for` reads a
+`request_id`) and says only why ("Not approved. Nothing ran.", "That folder changed in Settings. Nothing ran.", "{machine} did not
+answer clearly, so the request was dropped. Nothing ran.", or the machine's refusal in Factotum's words and "It was not sent. Nothing
+ran."). Nothing spoken approves, refuses or sends. "What can I say" in Assist mode adds "I
 can also write a prompt for Claude Code." while hand-offs are on. With `handoff.enabled` off, absent included, the four tools are
 not offered and a draft is refused ("Prompts for Claude Code are off. They can be switched on in Settings."); a Review-only session
 and a session in Review mode see nothing of this.
@@ -1450,17 +1560,25 @@ arguments) recorded in `egress` (`confirmed_by` own_source) before it is sent; i
 never the token. Exit 0 when the call answered, 1 otherwise. It is no Claude run, but it reaches the source's server, and it RUNS
 `init_db` (as `mail-check` does): from a new checkout only with `--db` on a copy, or after the deploy.
 
-**`handoff-check`** (stage 5, 2026-11-24; `__main__._handoff_check`). `python -m factotum handoff-check [MACHINE] [--folder KEY]`
-reaches each machine the config file names (or the one named, by name or alias) through the one seam, `handoff_machines.call`,
-with only the wrapper's `describe` and then `check` of each folder (or the one named): fixed words, never a prompt. It opens NO
-database and never migrates, and it does not read the Settings switch (the file's machines are what is checked: `handoff.enabled`
-forced on for this process only). One line per machine, "<name> (<route>): ready, Claude Code <version>" (with a login warning
-when there is one) or "not ready. <why>", then one line per folder: "ready (where …; at most <mode>; budget up to $N, a cap
-required | no cap allowed too; up to N hours)" or "not ready. <why>" (not a checkout, origin not the pinned URL, `.claude/worktrees/`
-not ignored, not clean for branch or main, a wrapper whose `remote` for that key is not the config's `repo`, …). It does not compare
-the card's defaults with those limits: a folder whose wrapper allows at most `plan` reads ready while Factotum's default `may` is
-`act`, and such a card is refused at Send to… ("Those settings cannot be sent.", rehearsed). Exit 0 when every line is ready, 1 when
-one is not, 2 for a machine or folder the config does not name. It is the paid check P1's tool (SETUP §18 and "Hand-off machines").
+**`handoff-check`** (stage 5, 2026-11-24, version 2 since hand-off approval, 2026-11-25; `__main__._handoff_check`). `python -m
+factotum handoff-check [MACHINE] [--folder KEY]` reaches each machine the config file names (or the one named, by name or alias)
+through the one seam, `handoff_machines.call`, with only the wrapper's `describe` and then `check` of each folder of `handoff.folders`
+on it (or the one named): fixed words, never a prompt, never a request. The folders are the Settings value, read from the database
+through a `mode=ro` connection (only the `handoff.folders` and `handoff.machines_off` rows); it NEVER migrates; with no database file it
+says "handoff-check: no database at <path>; folders live in Settings, so only the machines are checked" and checks the machines only
+(`--folder` then exits 2). It obeys neither Settings switch (`handoff.enabled` forced on for this process; a machine switched off is
+checked too and its line says "{machine} is switched off in Settings."). One head line per machine, "<name> (<route>): ready, wrapper
+version 2, Claude Code <version>" (with a login warning, and "Folders in the file are no longer read. Add them in Settings." when
+`config/factotum.yaml` still lists folders under it) or "not ready. <why>" (a version-1 wrapper: "This machine's wrapper is older.
+Install the new one."; a file the wrapper refuses, one that still lists folders included: "That machine's own file was refused. Open
+factotum-handoff/config.json in the hidden config folder of your home folder there: a file that still lists folders, or one others can
+write, is refused."; no key in its `approve`: "{machine} trusts no passkey yet. Add the approve block from Settings to its own file."),
+then "  approved by: <labels>", "  limits: where …; at most …; budget up to $N, a cap required | no cap allowed too; up to N hours" and
+"  <key>: ready" or "  <key>: not ready. <why>" for each folder (not a checkout, no usable origin, its origin not the repository saved
+for it, the worktrees folder not ignored for a worktree default, not clean for a branch or main default). It judges a folder by its
+DEFAULT `where` and does not compare the card's defaults with the machine's limits (the confirm does: "Those settings cannot be
+sent."). Exit 0 when every line is ready, 1 when one is not, 2 for a machine or folder the config does not name. It is the paid check
+P1's tool (SETUP §18 and §26 "Hand-off machines").
 
 ## 7. Outputs (each with an `enabled` flag)
 
@@ -1501,12 +1619,15 @@ one is not, 2 for a machine or folder the config does not name. It is the paid c
   checked by `handoff_brief.check_fields`: over its limit or shaped like a heading, a rule, a quote or the fence it is REFUSED, never
   cut or mended), and the Limits lines come from the card's settings. Others' words go only into the data section (§4 "Hand-offs to
   Claude Code"); Python fetches what is quoted by ref and only what the session's record shows was read. The prompt reaches a
-  machine ONLY on stdin of the wrapper's `start` (at most 65,536 bytes of UTF-8, no NUL), never in an argument, a file name or an
-  environment variable; the SSH command line and its environment are fixed (`handoff_machines.argv`, `env_for`: `PATH`, `HOME`,
-  `LANG`, `LC_ALL`, `USER`, locally also `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; nothing of `.env`). On the machine the
+  machine ONLY on stdin, inside the ONE JSON object of the wrapper's `request` (the prompt at most 65,536 bytes of UTF-8, no NUL; the
+  object at most 450,000 bytes, serialised with `ensure_ascii=False`; since hand-off approval, 2026-11-25: stage 5's `start` is gone),
+  never in an argument, a file name or an environment variable; `check` and `approve` take their JSON on stdin too and every other verb
+  none. The SSH command line and its environment are fixed (`handoff_machines.argv`, `env_for`: `PATH`, `HOME`,
+  `LANG`, `LC_ALL`, `USER`, locally also `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; nothing of `.env`). The run starts only at
+  `approve`, after the wrapper verified his passkey's signature over that request (§4 "Hand-off approval"). On the machine the
   wrapper makes the worktree (or the branch) from the folder's LOCAL DEFAULT BRANCH (Ruling 1, never HEAD), runs `claude -p
   --session-id <uuid> --output-format stream-json --verbose --permission-prompts none --permission-mode auto|acceptEdits|plan`
-  (`act`, `edits`, `plan`) with the push deny rules, `--max-budget-usd` when capped and the folder's allow list in `act` only,
+  (`act`, `edits`, `plan`) with the push deny rules, `--max-budget-usd` when capped and the request's allow list in `act` only,
   under a detached supervisor in its own `systemd-run --user` unit (`RuntimeMaxSec`, `KillMode=control-group`), and stops it at its
   time limit or on Stop with SIGINT, SIGTERM 60 s later, SIGKILL 30 s after that. It is HIS own Claude Code session there: it
   loads his settings, never `--bare` or `--setting-sources`.
@@ -2003,7 +2124,9 @@ with its key; the server then says `handoff.drafted_words` (§5 "A prompt for Cl
 **`handoff_status {card?}`**: the card's hand-off, else this session's newest sent, else the newest sent: state, machine, folder, cost,
 session id, `context_indexed`, and the report under `{text, data}` with `from_others` (`OTHERS_TOOLS`); the server says the state
 words from the row. No tool, on any surface (the session's process, the connector, the skill server, a chat turn), reaches
-`confirm`, `take`, `start` or the send route, and no word does (`tests/test_handoff_surfaces.py`). `_record` writes `runs_json`
+`confirm`, `take`, `request`, `approve`, `refuse` (stage 5's `start` until hand-off approval, 2026-11-25) or the send, approve and
+refuse routes, and no word does (`tests/test_handoff_surfaces.py`, which follows every way of naming them). `handoff_folders` reads
+the folder keys from `handoff.folders` (the Settings value), never a switched-off machine's. `_record` writes `runs_json`
 (§4) for every others'-text read, which flags a step that repeats eight words of it ("repeats words it read" on the card; it marks,
 never refuses). The prompt gains one line: "To write a prompt for Claude Code call `handoff_draft` with the goal, the steps and how to
 know it is done, in the owner's words where he gave them; ask him for done-when or the folder when you cannot tell; Factotum says
@@ -3014,21 +3137,52 @@ section, which show whatever exists.
 application/json`; none answers 401, 403 or a redirect). Reads, each on a connection of its own, never a machine: `GET
 /api/handoffs/{id}` (`handoff.public`: the card's fields, the prompt AS IT WILL BE SENT with its `prompt_sha256`, the model's fields,
 the mark, the flagged lines, the settings, the machines with their cached readiness, state, `sent_from`, worktree, branch,
-`claude_session_id`, cost, error, the report, `said` in the server's words, `from_others: ["prompt", "fields", "report"]`; never a
-token, a binding, a host or a key path; 404 `gone`); `GET /api/cards/{card_id}/handoff` (the same fields by the prompt card's id, so a
+`claude_session_id`, cost, error, the report, `said` in the server's words, since hand-off approval also `path`, `default_branch`,
+`allow`, `model`, `request_id`, `approved_by` and `approval` (null unless `awaiting` with the machine's answer recorded; then
+`{challenge, expires_at, summary, ids, rp_id}`: the machine's summary as `clean_summary` keeps it, `{}` when it no longer passes, the
+credential ids to ask for, the machine's `rp_id` or null), `from_others: ["prompt", "fields", "report", "approval"]`; never a token, a
+binding, a host or a key path; 404 `gone`); `GET /api/cards/{card_id}/handoff` (the same fields by the prompt card's id, so a
 sent card's page reaches its run from any tab or device; 404 "That prompt is gone." for no such card, a card that is not a prompt or
 an id out of range; Ruling 8, the fix pass); `GET /api/handoff/live` (`handoff.live_list`: the newest 20 hand-offs live or lost track
 of, each `{id, card_id, state, error, machine, folder, task: {id, name} | null, title, sent_at, said}`, `from_others: ["title"]`);
-`GET /api/handoff/machines` (`{machines: [{name, route, folders, context_indexed, problem, ready}], enabled}`, readiness as cached for
-two minutes, `[]` and `enabled: false` when off). Writes: `PUT /api/handoffs/{id}` `{expect_sha256, prompt?, settings?}` (his text,
+`GET /api/handoff/machines` (since hand-off approval `{machines: [{name, route, off, ready ({ok, why, warn, limits, checked_at} | null,
+as cached for two minutes), limits, approvers: [{id, label}], folders: [whole folder entries], file_folders (the sentence or null),
+context_indexed, problem}], orphans: [{machine, key, path}], enabled}`; reads only; Settings' `handoff` carries the same machines and
+orphans); `GET /api/passkeys` (`{passkeys: [{id, credential_id, public, label, added_at}], rp_id: null}`: the page knows its host;
+reads only). `GET /api/handoff/live` lists `awaiting` hand-offs too. Writes: `PUT /api/handoffs/{id}` `{expect_sha256, prompt?, settings?}` (his text,
 then `prompt_edited` 1; or the card's where, may, budget and hours, which rebuild a text that is not his; 409 `stale` when the prompt
 moved since the hash he began from, `not_draft`, `off`; a press); `POST /api/handoffs/{id}/confirm` `{machine, where, may,
 budget_usd, hours, prompt_sha256}` (the row's state and hash checked FIRST, then a FRESH readiness check of that machine with no lock
 held, then one write: `{token, words, expires_at, machine, folder}`; settings must EQUAL the card's (they change only through the
 PUT); 409 `off`, `not_ready` with the machine's sentence, `stale`, `not_draft`; 400 `machine`, `settings`, `where`, `may`, `budget`,
-`uncapped`, `hours`, `limits`, said "Those settings cannot be sent."; a press); `POST /api/handoffs/{id}/send` `{token, device?}` (the
-send's one write, then `handoff.start` with nothing held, then a short write of what it answered: `{state: running | starting |
-failed, error, handoff}`, a second send `{already: state}`; 409 `off`, `stale`, `token`, `lapsed`, `not_draft`; a press); `POST
+`uncapped`, `hours`, `limits`, said "Those settings cannot be sent."; since hand-off approval also 400 `machine` with "{machine} is
+switched off in Settings." and 409 `not_ready` when the card's own `where` does not fit the folder's last check; a press); `POST
+/api/handoffs/{id}/send` `{token, device?}` (the send's one write under `commit_lock`, committed: the token, a new request number, the
+row `awaiting`, the egress row; then `handoff.request` with nothing held; then a short write of what it answered; then, when the
+machine answered a challenge, the notification: `{state: awaiting | draft, error, words, push: {sent, devices} | {error: <type>} |
+null, handoff}`, a second send `{already, state, handoff}`; 409 `off`, `stale`, `token`, `lapsed`, `not_draft`, 404 `gone`, 400
+`machine`; a press). Hand-off approval's routes (2026-11-25): `POST /api/handoffs/{id}/approve` `{request_id, id, authenticator_data,
+client_data_json, signature}` (exactly those; the four assertion keys base64url of 1 to 2,048 characters, `request_id` the request the
+page's approval names; else 400 `assertion`; one approve or refuse of a hand-off at a time, 409 `busy`; inside that his press counted
+first, Settings read again (409 `machine_off` or `folder_changed` with `detail`, `state: "draft"` and the hand-off, the request dropped
+there), the claim committed (409 `stale` for another request, `no_request` while the machine's answer is not recorded; `{already,
+state, handoff}` for a row not awaiting, which reaches no machine), then `handoff.approve` with nothing held, then `handoff.approved`:
+`{state: running | awaiting | draft | failed | starting, error, words, handoff}`; 409 `off`; 404 `gone`; a press); `POST
+/api/handoffs/{id}/refuse` `{}` (his press first, the machine's `stop` with nothing held, the card a draft: `{state: "draft", error:
+"not_approved", words, handoff}`; 409 `not_awaiting`, or `busy` for an approve in flight or a `starting` row; 404 `gone`; works with
+hand-offs off; a press); `POST /api/handoff/machines/{name}/enabled` `{on}` (only that key, a boolean; `{machines}`; 400 `body` or a
+`machines_off_problem` sentence; 404); `POST /api/handoff/machines/{name}/folders/check` `{path}` (the machine's `check`, no lock held:
+`{ok, why, said, clean, ignored, path, remote_url, default_branch, repo, key}`; 400 `path`; 404; 409 off or the machine's own failure
+in its sentence); `POST /api/handoff/machines/{name}/folders` `{path, where?, may?, budget_usd?, hours?, projects?, only_here?,
+look_first?, allow?, model?}` (the `check` first, then the real path, repository and default branch from it and the key from
+`new_key`: `{folder, machines}`; 400 `fields`, `path`, the check's key, `no_default_branch`, `no_repo` or an `entry_problem` key, nothing
+saved); `PUT /api/handoff/machines/{name}/folders/{key}` (any of where, may, budget_usd, hours, projects, only_here, look_first, allow,
+model, default_branch; `{folder, machines}`; 400 `fields` or an `entry_problem` key; 404); `DELETE
+/api/handoff/machines/{name}/folders/{key}` (`{machines, orphans}`; also an orphan, its stored machine name matched case-blind; 404);
+`POST /api/passkeys` `{credential_id, spki, label}` (exactly those; `{passkey}`; 400 `credential_id`, `key`, `label`, `taken`); `DELETE
+/api/passkeys/{pid}` (`{removed: true}`; 404 `gone`). The approve and refuse routes are presses (each counted FIRST, before the
+machine); the machine switch, the folder routes and the passkey routes are in `NOT_PRESS`. `PUT /api/settings` refuses a bad
+`handoff.folders` or `handoff.machines_off` whole (400, its sentence, nothing written). `POST
 …/copy` (`copied_at`; not a press), `POST …/stop` (read, commit, the wrapper's `stop` with the switch forced on, one short write;
 `{stopping, why}`; works with hand-offs off and on a `lost` / `unreachable` row; 409 `not_live`; not a press), `POST
 /api/handoff/machines/{name}/check` (a fresh check; not a press). With `handoff.enabled` off every write but Stop answers 409 `off`
@@ -3057,20 +3211,58 @@ text through `esc()`, never a link.
   ONLY a pointer's click on the sheet's Send sends, and only when its pointerdown landed on it at least 600 ms after the sheet was
   drawn (`HOFF_SETTLE_MS`; the fix pass: on a phone the sheet's Send sits where Send to… was, and a second tap sent unread); any
   other press or any key shuts the sheet and sends nothing; a timer or a poll only reads. The send posts `{token, device}` once,
-  the toast says the server's first state sentence with Open, and the card becomes the sent card.
+  the toast says the server's first state sentence with Open ("Waiting for your approval." since hand-off approval), and the card
+  waits for his approval (below), or is a draft again with the reason the request came back.
+- *The approval* (hand-off approval, 2026-11-25; `web/app.js` outside the voice controller: `handoffApprovalHtml`, `handoffApprovalWhy`,
+  `handoffSummaryWhole`, `handoffApprovalOf`, `handoffApproveDown`, `handoffApprove`, `handoffApprovePost`, `handoffPasskeyFailed`,
+  `handoffRefuse`, `handoffWatchMs`, `b64u`, `unb64u`). An awaiting card reads "Waiting for your approval."; on the compact card "Open
+  the card to approve it." with Open; on its own page `/c/<id>` (which the notification opens, inside the installed app) the block
+  "What the machine would run" from the MACHINE's summary: the machine, the path, the remote and "Its remote changed. It was …" when it
+  did, the default branch, where, may, the cap, the hours, "Commands it may run without asking" (the allow list) only when may is act,
+  the model, the read mark, then "The whole prompt" in a scrolling box, "Approve by HH:MM, or it lapses.", **Approve** and **Refuse**.
+  Every value is drawn through `esc()`, never a link; the path, the remote, the earlier remote and the allow entries keep their spaces
+  (`.hoexact`). Approve asks this device's passkey FIRST in the tap (`navigator.credentials.get` from the approval in memory:
+  the challenge, `rpId` the page's host, `allowCredentials` the ids, `userVerification: "required"`; an `await` before it loses the
+  gesture on iOS), then posts the browser's answer with the request number; it counts only for a pointer's click whose pointerdown
+  landed on it at least 600 ms after the block was first drawn for that challenge (the sheet's settle rule; Refuse keeps the 600 ms
+  but needs no pointerdown). A cancelled or refused passkey prompt is a quiet line on the card ("Face ID was cancelled.", or "This
+  device has no passkey this machine accepts.") with Approve again, never a toast; a signature the machine did not take is "The
+  machine did not take that approval. Nothing ran. You can try again."; Refuse is "Not approved. Nothing ran." and the draft with Send
+  to… again. Approve is NOT offered (Refuse only, with the line why) while the machine has not answered ("Asking the machine…"), when
+  the summary is incomplete ("The machine's answer is incomplete.": no path, remote or default branch, a where or may not of its set,
+  hours not a number, or no prompt hash), when the machine holds another prompt than the card's, when `approval.rp_id` is not this
+  page's host ("This machine expects another address."), with no WebAuthn or no id both sides know ("Approve on a device with your
+  passkey."), and from five seconds after the expiry on the page's clock ("The time to approve it has passed. Nothing ran."), decided
+  when the card is drawn; a card past its time is read again every 15 s (else 20 s) until the server's lapse makes it a draft. Never on
+  the Review tab.
 - *The sent card*: its state words, "Sent from {device}", the worktree and branch, `claude --resume <id>` as code ("Continue it
   yourself"), the report in “…” once it ended, the cost "at API prices", Copy, and Stop while starting, running or stalled, or `lost`
-  with `unreachable`. A refused start: "It did not start. Nothing ran." and "It cannot be sent again. Ask for a new draft to send it,
-  or copy it." with Copy only (Ruling 4). Every card's page reads its hand-off by the card's id when opened (`openCard`,
+  with `unreachable`. A launch refused after it had begun: "It did not start. Nothing ran." and "It cannot be sent again. Ask for a
+  new draft to send it, or copy it." with Copy only (Ruling 4; a request the machine refused, his Refuse and a lapse leave a draft
+  that can be sent again). No `claude --resume` line while awaiting (the uuid is the request's). Every card's page reads its hand-off by the card's id when opened (`openCard`,
   `handoffCardRead`), so a sent card's page draws its run in any tab or device; this tab's `ui.cardHo` (sessionStorage) is only a
   shortcut until that read answers, and a 404 removes it. A live hand-off is read again every 20 s.
-- *Today* lists the hand-offs live or lost track of under "From the assistant" as "Sent to Claude Code · N", each with its title in
+- *Today* lists the hand-offs awaiting his approval (since hand-off approval), live or lost track of under "From the assistant" as
+  "Sent to Claude Code · N", each with its title in
   “…”, its state, machine and task, and Open (its card's page), read when Today draws at most every 30 s (`HOFF_LIVE_MS`) and at once
   after a send or a Stop. An opened task lists its hand-offs under "Prompts for Claude Code" with Open (not on Review).
 - *Review* draws the reason's label and the evidence line (Python's label, then the report in “…” as text); no suggested answer.
 - *Settings → Hand-off* (between the sources and Connections): the switch "Hand-off to Claude Code" (`handoff.enabled`, saved
-  alone), "No machine is set up in the config file." when none is, each machine read only (route, folders, readiness as last
-  checked, a warning, its problem as a sentence) and Check now ("Checking…" while it runs).
+  alone), "No machine is set up in the config file." when none is, then, since hand-off approval (`handoffSettingsHtml` composing the
+  pure `machinesSettingsHtml`, `folderFormHtml` and `passkeysSettingsHtml`; the glue `renderSettings` untouched): each machine with its
+  route, its own switch (`data-ho-on`, never a Settings `data-key`: it posts `…/enabled` and nothing else), its state (its problem,
+  "switched off here", ready, the why, or not checked yet), its limits ("At most … · … · a cap up to $X · up to N hours."), "Accepts
+  <labels>." from its `describe`, the old file's line when `config/factotum.yaml` still lists folders under it, its folders (key, path,
+  repository · branch · where · may · cap · hours, Check now's per-folder readiness, Edit, Remove), Add a folder and Check now. Adding:
+  a path box and Check, what the machine read (repository · default branch · clean or not, the remote as text), and Add only once the
+  check of that very path succeeded; editing: the default branch, never the path, repository, machine or key; then where and may within
+  the machine's limits, the cap, the hours, projects, "only on this machine", and under More the allow list (one a line) and a model.
+  "Folders of a machine the file no longer names" lists orphans with Remove. *Passkeys*: the stored keys with Remove (whose line says a
+  machine still trusts a key until it is removed from that machine's file), a name box and **Add this device** (disabled until the
+  stored ids are read, while making one, and where the browser cannot), "Passkey added.", and the block to paste, `"approve": {rp_id,
+  origins: [this page's origin], keys: [{id, public, label}], wait_s: 600}`, in a `pre` with Copy (the clipboard first in the tap). A
+  browser that cannot read the new key says "This browser cannot add a passkey here." and posts nothing. On a phone the approval's
+  buttons and Settings' controls are at least 44 px.
 - *The net*: the one controller edit is `aloudWaitingHtml`'s filter (no prompt card on Review); the Settings line is one more exact
   `GLUE_EDITS` edit; the stack reaches the card only through the pure `cardHtml`. `tests/test_handoff_page.py` runs it in node.
 
@@ -3234,6 +3426,16 @@ gone from the config counts a failed poll (`error` unreachable or unknown) and f
 not polled again). Nothing ever ends `finished` on silence. A failure of the step is one `runs` row `handoff-poll` (ok 0, the
 exception's type and message) and the tick goes on. The wait is synchronous inside the tick (carried: a thread of its own).
 
+*Since hand-off approval* (2026-11-25; `handoff.poll`, `lapse`, `apply_status`, `machine_hid`). A machine knows a hand-off by its newest
+request's number (`handoffs.request_id`; a row sent before this change by its own id), and `status` and Stop ask by that number. The
+poll first turns every `awaiting` row past its time into a draft, "Not approved. Nothing ran." (`lapsed`; the machine's expiry plus
+60 s of clock slack, the expiry read as at most 3600 s after the send; a row whose request's answer was never recorded is a draft
+`unreachable` after 15 minutes), with no machine call (the wrapper drops its own), and skips any row an approve or a refuse holds at
+that moment (`handoff.held`, `is_held`: one approve, refuse or lapse of a hand-off at a time in the service's process). A `starting`
+row (an approval claimed) that the machine still answers `pending` for is believed only once the claim is two minutes old: it goes
+back to `awaiting` (its request's own send time, `approved_by` cleared) while its time has not passed, else to a draft `lapsed` with a
+best-effort `stop`; its card was never used up. A `starting` row found running or ended, or ended `lost`, uses its card up.
+
 ## 11. Deployment
 
 See `docs/SETUP.md` (WSL2 systemd, Plaud CLI, Mailbird check, ntfy, Notion integration, Google
@@ -3291,7 +3493,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | filing (§8.7) | $0.10 | one no-tools run per task added by hand, only with `claude.filing.enabled` on. Measured 2026-11-11 on a copy of the real database: Sonnet by default (`claude.models.filing: sonnet` in the example and the starter), about $0.04 a task; Haiku is cheaper (about $0.003) and found no link, so `filing: haiku` gets a project and an effort but rarely a link or a twin (SETUP §21). The link detectors and the link sweep are free (no Claude run) |
 | aloud-turn (§8.8) | $1.00 a session | one kept-open Sonnet process per Review aloud session, one row per sentence; about 5 cents for a session's first sentence, half a cent to 2 cents after (measured 2026-11-21, API prices); only when the owner speaks or types a sentence. Stepping, "what's waiting", accept, discard, undo and a dictated "add a task …" are the fast path and free; the model's `add_task` and `step` are within its turns (stage 3's paid check, SETUP §18 "This release: stepping and adding by voice": five such turns cost $0.14 in all, one to three cents each after a session's first) |
 | lookup (§8.9) | $0.15 a lookup, $2.00 a day | one reader run (Sonnet, WebSearch and, with "Read whole pages", WebFetch) per web lookup the owner said or said yes to, only while "Web lookups" is ticked (off when absent); at most 20 sent an hour and `assistant.lookups.daily_usd` a day (file only), two at once; not counted in the aloud-turn session budget (the terminal's `--ceiling` counts it); its own `runs` row; Log → Usage says a search's own fee may not be in the reported figure. A run that ended with no reported cost (timed out, killed, stopped) counts the lookup budget against the day's bound and the terminal's ceiling (`outside.counted_usd`), never shown as a cost. Measured (paid check P2, SETUP §18): $0.019 to $0.036 a lookup, 7 to 12 seconds, beside a model turn of one to eight cents that asks for it |
-| handoff (stage 5) | the card's own cap, or none where the machine's file allows it | one Claude Code session on one of the owner's machines per prompt he SENT with a tap (hand-offs off when absent); its dollar cap is the card's (the folder's `budget_usd`, $5.00 in the example, never above the wrapper file's `max_budget_usd`; "No dollar cap" only where that file says `uncapped`) and the CLI's own estimate; its time limit (`hours`, 4 by default) always applies; at most the file's `max_running` (2) at once per machine; no daily cap on sends (each needs his tap and the sheet). Not a runner run: no line in `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`, not counted against any Factotum ceiling. Its `runs` row (kind `handoff`, written when it ends) carries the result's cost at API prices; Log → Usage "Hand-offs to Claude Code". Drafting is one model turn inside the session's $1.00. Measured: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: hand-off to Claude Code, and the voice guide", P2 and P4) |
+| handoff (stage 5) | the card's own cap, or none where the machine's file allows it | one Claude Code session on one of the owner's machines per prompt he SENT with a tap and APPROVED with his passkey (hand-offs off when absent); its dollar cap is the card's (the folder's `budget_usd` as its default, $5.00 when the folder is added, never above that machine's `limits.max_budget_usd`; "No dollar cap" only where that file's limits say `uncapped`), signed with the run and the CLI's own estimate; its time limit (`hours`, 4 by default) always applies; at most the file's `max_running` (2) at once per machine; no daily cap on sends (each needs his tap and the sheet). Not a runner run: no line in `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`, not counted against any Factotum ceiling. Its `runs` row (kind `handoff`, written when it ends) carries the result's cost at API prices; Log → Usage "Hand-offs to Claude Code". Drafting is one model turn inside the session's $1.00. Measured: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: hand-off approval", P2 and P4, on version 2) |
 | chat-turn / search / draft | $0.60 | on demand |
 | sweeps, UI, reminders, brief | $0 | $0 |
 
@@ -3315,15 +3517,26 @@ server cost eight cents, the call itself nothing.
 
 **Hand-offs to Claude Code** (the assistant, stage 5, 2026-11-24). A hand-off is the one thing of this product that RUNS something on
 the owner's machines, so it waits for his tick (`handoff.enabled`, off when absent; in neither `PAID_SWITCHES` nor `ON_WHEN_NEW`, so
-`effective --as-before` shows no change) and for one tap per prompt on a sheet that names the machine, the folder, where it works,
-what it may do, the cap and the hours. What a session there may do is decided by THAT machine's own file (`tools/factotum-handoff`'s
-`~/.config/factotum-handoff/config.json`), never by Factotum: a folder not listed, a mode above its `most`, a budget or a time above
-its limits is refused by the wrapper, and Factotum's confirm checks the same limits against a fresh `describe` first. In `act` mode
+`effective --as-before` shows no change), for one tap per prompt on a sheet that names the machine, the folder, where it works,
+what it may do, the cap and the hours, and since hand-off approval (2026-11-25, §4) for his passkey's signature over that very run,
+verified by the machine. What a session there may do is decided by THAT machine's own file (`tools/factotum-handoff`'s
+`~/.config/factotum-handoff/config.json`), never by Factotum: a request with no verified signature never starts, and a mode above its
+`limits.most`, a where it does not list, a budget or a time above its limits is refused by the wrapper; Factotum's confirm checks the
+same limits against a fresh `describe` first. What the approval protects (design §8): someone inside his browser session, inside the
+Factotum server or holding the hand-off SSH key cannot start a run on another machine, because they cannot make the signature. What it
+does NOT protect, said to the owner: a swapped request (the page that shows the request is Factotum's; a server already taken over could
+show one run and have him sign another, while he approves something real); enrolment (the key he pastes is the one the page showed; a
+server taken over at that moment could show its own); the Factotum host itself (the wrapper there runs as the same user as Factotum,
+which could rewrite its file); his ordinary SSH access from the Factotum host to his other machines; a passkey is not bound to one
+phone (an iPhone's lives in iCloud Keychain and is on his other Apple devices, each use still behind Face ID or Touch ID); `check` reads
+any path (whoever holds the hand-off key learns whether a path is a checkout and its remote's address); a lost phone (its key is
+removed from each machine's file; removing it in Settings alone changes nothing a machine checks). In `act` mode
 the session IS the owner on that machine: it can run any command as his user, the push deny rules are a first line only, and the one
 hard stop against a push to a default branch is branch protection on the remote (SETUP "Hand-off machines"); a separate operating-
 system user for hand-offs would be the only real boundary, and is not built. What it costs is the session's own: its cap and the
 CLI's estimate, at API prices, on a subscription not a bill; its report is others' words, never acts and suggests nothing on
-Review. What the paid checks of stage 5 measured: TO BE FILLED IN BY THE LEAD (SETUP §18, P0 to P4).
+Review. What the paid checks of stage 5 measured, now run against version 2: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release:
+hand-off approval", P0 to P4).
 
 **What a run records, and the Usage view** (2026-11-20). Every row of `runs` that a Claude process wrote
 keeps what Claude reported: the model, the input, output, cache-read and cache-write tokens, the turns, the

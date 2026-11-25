@@ -1847,6 +1847,227 @@ back-out above). What you would see:
 - `handoff.enabled` is no longer a Settings key (a value you saved stays in the `settings` table, unread); "What can I say?" is gone;
 - `factotum effective` prints the old 61 lines.
 
+**This release: hand-off approval (folders in Settings, every run approved with a passkey) (2026-11-25; design
+`docs/superpowers/specs/2026-11-25-handoff-approval-design.md`, plan `docs/superpowers/plans/2026-11-25-handoff-approval.md`, built on
+the branch `handoff-approval`).** A hand-off's folders, a machine's on / off switch and your passkeys move into Settings, and no run
+starts on any machine until you approve THAT run with a passkey (Face ID on your phone) whose signature the machine itself checks
+against a public key in its own file (SPEC §4 "Hand-off approval", §6 `handoff-check`, §7, §9 "The routes of stage 5" and "A prompt
+for Claude Code on the page", §10 "Following a hand-off", §13). The deployed commit is `492cf03` (stage 5 as deployed at `6cd94ac`,
+plus the design and the plan). TWO new tables, `passkeys` and `handoff_requests` (with one index), and seven new `handoffs` columns
+(`path`, `default_branch`, `allow_json`, `model`, `request_id`, `approve_json`, `approved_by`) are ADDED by the first start: no
+migration, `user_version` stays 3, no backup. Two new Settings keys, `handoff.folders` and `handoff.machines_off` (each `[]` when
+absent). The wrapper is version 2 (`tools/factotum-handoff`), and a machine still on version 1 is "not ready" until you install the new
+one and its new file (§26). The page reloads (`app.js`, `app.css`), and a live voice session ends at the restart, as at every restart.
+
+What you will notice (each line checked against the code of this release):
+
+1. **Nothing, until a machine is set up for version 2.** No machine runs a hand-off today; the switch "Hand-off to Claude Code" stays
+   as you left it (off when absent).
+2. **Settings → Hand-off** lists each machine with its own switch, its state, its limits and "Accepts <the passkeys it trusts>.", its
+   folders with Edit and Remove, Add a folder and Check now; and a **Passkeys** section with Add this device and the block to paste into
+   each machine's file. A folder is added there alone: type its path on that machine, Check (the machine reads the repository, the
+   default branch and whether it is clean), choose the card's defaults, Add. No file on any machine is edited for a folder, and no restart.
+3. **Folders listed in `config/factotum.yaml` under a machine are no longer read**: Settings and `handoff-check` say "Folders in the
+   file are no longer read. Add them in Settings.". Add them again in Settings.
+4. **Sending asks for your approval.** After the sheet's Send the card says "Waiting for your approval." and every device that gets
+   Factotum's notifications gets one, "Approve a hand-off?", "<machine> · <repository> · <what it may do>", with no button; a tap opens
+   the card. On the card's own page: "What the machine would run" (the machine, the real path, the remote, the default branch, where,
+   what it may do, the cap, the hours, the commands it may run when it may act, the model, the read mark) and the whole prompt, then
+   Approve and Refuse. Approve asks Face ID; the run starts. On the phone the whole send is Send to… → Send → Approve → Face ID.
+5. **Refuse, or no approval within ten minutes**: "Not approved. Nothing ran." and the card is a draft you can edit and send again (a
+   new request). A request the machine refuses (busy, not clean, above its limits) also leaves a draft, with the reason. Only a launch
+   that had begun, or an approval whose answer was lost, uses the card up as stage 5 did.
+6. **A lost phone**: remove its key from each machine's file. Removing it in Settings alone changes nothing a machine checks.
+7. **Review aloud and Talk are unchanged**; nothing spoken approves, refuses or sends.
+
+**The rehearsal (2026-11-25, on backup-API copies of the live data; free, no `claude`, no `ssh`; AFTER = this worktree at `a2e1c1e`,
+BEFORE = `git archive 492cf03`; ONE backup-API read of the live file opened `mode=ro`, then copies of that copy by the backup API, one
+kept untouched; the suite's fixture config (a scratch copy) and a scratch config made from it naming one local machine; every server
+with `PATH=/usr/bin:/bin` as its whole path and an environment built from nothing; the machine a test home holding the REAL version-2
+wrapper and its file, its `claude` the suite's stand-in `tests/fake_handoff_claude.py`, served through a small harness that gives the
+local wrapper the suite's test-route variable (as `tests/test_handoff_surfaces.py`'s local test does) and follows hand-offs every 3 s
+in place of the scheduler; the approval's notification recorded to a file in place of being sent, since the copy holds your push
+devices).**
+
+- *The whole suite* at `a2e1c1e`: 5756 passed, 2 skipped (6 min 33 s with `-n 8`).
+- *`effective`* (BEFORE and AFTER on the same copy): with the fixture config AFTER prints BEFORE's 62 lines byte for byte and adds two,
+  `handoff.folders` (the fixture's two folders, origin `file`) and `handoff.machines_off` (`[]`, `file`); with a config holding neither
+  key (the old starter) the two added lines are `handoff.folders [] default` and `handoff.machines_off [] default`. `--as-before` the
+  same two lines. Nothing else changes, so nothing of this release turns on by itself.
+- *`init-db`* (AFTER, `FACTOTUM_DB` the copy): "database ready"; it added `passkeys`, `handoff_requests`, `idx_handoff_requests_handoff`
+  and the seven `handoffs` columns, nothing else; `PRAGMA user_version` 3 before and after; no file in a `backups` folder beside the
+  copy; the row counts of `tasks` (497), `batches` (151), `handoffs` (0), `cards` (0), `evidence`, `egress`, `runs` and `settings`
+  unchanged.
+- *The start*: AFTER served the migrated copy over https on a scratch port; `/`, `/api/tasks`, `/api/lists`, `/api/review/count`,
+  `/api/review/pass/now`, `/api/tray`, `/api/settings`, `/api/cards`, `/api/aloud`, `/api/egress`, `/api/assistant/now`,
+  `/api/handoff/machines`, `/api/handoff/live`, `/api/passkeys`, `/api/voice/guide`, `/settings` and `/c/1` answered 200;
+  `/api/passkeys` `{"passkeys":[],"rp_id":null}`.
+- *A full hand-off in Chromium* with a CDP virtual authenticator (user verification on; https with a throwaway certificate, because a
+  machine's file names only https origins; the machine file's `rp_id` `localhost`, its origin that scratch address, `wait_s` 60), at
+  1280×900 and again at 390×844: Settings → Hand-off showed the machine "not checked yet", then **Add this device** made a passkey
+  ("Passkey added." and the `approve` block); its keys pasted into the machine's file as you will paste them; Check now: "ready · At most
+  acting without asking · in a new worktree, on a new branch, on the main branch · a cap up to $10.00 · up to 10 hours. Accepts Test
+  phone, Desk browser."; Add a folder: the path, Check ("origin · default branch main · clean" and the remote as text), may set to act,
+  an allow list under More, Add: listed with Edit and Remove. A prompt card drafted through the product's own `handoff.draft`: Send to…,
+  the sheet ("Send to benchbox, origin folder, in a new worktree, acting without asking, capped at $5.00, 4 hours?"), Send 0.8 s later:
+  the toast "Waiting for your approval.", the notification recorded once (`{"title": "Approve a hand-off?", "body": "benchbox · origin ·
+  act", "path": "/c/1", "tag": "ho-1", "actions": [], "urgency": "high", "ttl": 60}`), the approval block from the MACHINE's summary
+  (machine, path, remote, default branch, where, may, $5.00, 4 hours, the two allowed commands, the whole prompt, "Approve by …, or it
+  lapses."); Approve 0.8 s later: the authenticator signed, the wrapper verified it, running, then finished ("The session on benchbox
+  finished. Its report is on the card. It cost $0.01 at API prices."). The same with a task in focus: its Review item "A hand-off
+  finished", the evidence line "The Claude Code session on benchbox finished" with the report as its words, no suggested answer.
+  **Refuse**: the toast and the card "Not approved. Nothing ran.", Send to… again. **A machine's refusal** (the worktrees line taken out of
+  the test repository's `.gitignore` after the sheet's check and before Send): the card a draft, "Git does not ignore the worktrees
+  folder of that checkout on benchbox. It was not sent. Nothing ran." **A lapse**: no approval for 72 s, then the server's lapse at the
+  expiry plus 60 s: the card a draft, "Not approved. Nothing ran.". No page error, no 4xx or 5xx, no sideways scroll at either size; the
+  only console line Chromium's warning that the enrolment lists ES256 alone (the design). Seen there: at 72 s, past the expiry, the
+  still-open card went on offering Approve ("Approve by …") because the page decides "The time to approve it has passed." only when it
+  draws the card again and nothing had changed to redraw it; a tap then is answered by the machine (`lapsed`, a draft, "Nothing ran.").
+  Screenshots and logs in the scratch folder.
+- *`handoff-check`* (AFTER, the test home, `FACTOTUM_DB` the copy, read `mode=ro`): "benchbox (local): ready, wrapper version 2, Claude
+  Code 2.1.400 (Claude Code)", "approved by: Test phone, Desk browser, …", "limits: where worktree, branch, main; at most act; budget up to
+  $10.00, a cap required; up to 10 hours", "origin: ready", exit 0. With the machine's file given a `folders` key: "benchbox (local): not
+  ready. That machine's own file was refused. Open factotum-handoff/config.json in the hidden config folder of your home folder there: a
+  file that still lists folders, or one others can write, is refused.", exit 1 (Check now in Settings says the same). With the version-1
+  wrapper from `492cf03` and a version-1 file: "benchbox (local): not ready, wrapper version 1. This machine's wrapper is older. Install
+  the new one.", exit 1 (the version-1 wrapper with the version-2 file is the "file was refused" line, since it does not know
+  `approve`). With `folders` still under the machine in the config: "… ready, … (Claude Code). Folders in the file are no longer read.
+  Add them in Settings.". With no database file: "handoff-check: no database at …; folders live in Settings, so only the machines are
+  checked", exit 0, and no file made. `--folder nope`: "benchbox has no folder nope", exit 2.
+- *The back-out* (below; review FIX 7), on copies of the same migrated copy holding one hand-off `awaiting` and one `running` (a
+  stand-in session sleeping), each sent a second time so that its request number differs from its hand-off number. WITHOUT a
+  preparation BEFORE served it (`--no-scheduler`): every GET above 200 but `/api/passkeys` (404, unknown there) and, for the AWAITING
+  hand-off, `GET /api/handoffs/<it>` and `GET /api/cards/<its card>/handoff` 500 (`KeyError: 'st_awaiting'` in the old `state_words`);
+  its card's page drew "This card is not waiting any more."; Today listed the running one under "Sent to Claude Code · 1". BEFORE's
+  `tick` asks `status` by the HAND-OFF number, which the version-2 machine does not know as a run: each tick counted a failed poll, and the
+  fifth made the running hand-off `lost` / `unknown` while the session went on there (Stop is then not offered). WITH the preparation
+  in AFTER (Refuse on the awaiting card: "Not approved. Nothing ran."; Stop on the running one: `stopped` within a few seconds, the
+  stand-in gone), BEFORE answered 200 everywhere but `/api/passkeys`, drew the draft "That prompt has not been sent." and the stopped
+  card "The session on benchbox was stopped. It cost $0.01 at API prices.", and a tick changed neither row. The SQL preparation alone
+  (the statement under "Back out", on a copy with no server) made the awaiting row a draft; BEFORE then answered 200 for it and drew it
+  as a draft, but the running row was still lost track of tick by tick: Stop runs first. Three of those BEFORE ticks ran the fixture
+  config's mail sweep, which reached the local Mailbird port with no token and was refused (403); nothing was read.
+- *The window* (BEFORE's Python serving AFTER's `factotum/web/` on a copy): Today, Review, a sent card and a draft card load and draw;
+  Settings loads with one console line, `GET /api/passkeys` 404, and Add this device stays disabled; every new write answers 404 there
+  (`POST /api/handoffs/<n>/approve`, `/refuse`, `/api/passkeys`, `/api/handoff/machines/<name>/enabled`, and the folder routes by the same
+  code). Tap nothing in Settings → Hand-off and no prompt card until step 7.
+
+**The paid and live checks** (the lead's, on your machines once they are set up as §26 says, in this order; the ceiling $0.70 in all,
+at API prices, on a subscription not a bill; every paid run under its card's own cap): TO BE FILLED IN BY THE LEAD.
+- *P0* (free; the Factotum host): `loginctl show-user <user> -p Linger` says yes (else a local run dies at the service's restart):
+  TO BE FILLED IN BY THE LEAD.
+- *P1* (free; every machine): `handoff-check <machine>` through the real key (wrapper version 2, the approvers by label, the limits);
+  then by hand with the restricted key a bare `ssh` with no command, `supervise 1`, `start 1 …` (version 1's verb), a token with a quote,
+  a slash or a newline, `-t` and `-L 9999:localhost:22`, each refused with exit 2 and nothing started; a `request` sent by hand with no
+  approval then starts nothing (`status` says pending, `stop` drops it); `/proc/sys/kernel/random/boot_id` and `/proc/<pid>/stat`
+  readable; `/usr/bin/python3` 3.8 or later; `claude auth status` gives `loggedIn`, `authMethod` and `loginExpiresAt` in a form the
+  wrapper reads: TO BE FILLED IN BY THE LEAD.
+- *P2* (at most $0.60): a plan-mode run to an SSH machine's scratch repository approved ON THE PHONE from the notification (its tap
+  opens the card inside the installed app, Face ID, the approval verified by that machine, `approve` returns at once, the run outlives
+  the SSH session, `claude --resume <uuid>` equal to the init's session id, the egress row `ok` 1, what a plan run's result holds and the
+  state Factotum gives it); a Refuse ("Not approved. Nothing ran.", the request dropped there: `status` unknown); a lapse (no
+  approval within the machine's `wait_s`: a draft, and an Approve tapped after it answered `lapsed`); a run on the Factotum host's
+  scratch repository (the worktree from the local default branch holding an unpushed commit, `git push` denied and `remote_main_moved`
+  0, the end, Review's "A hand-off finished" with the report and no suggested answer, no batch, the Usage row); a run cut by a two-minute
+  limit; Stop on a live run; `acceptEdits` on branch / main unable to write `.claude/settings*.json` or `.git/config`: TO BE FILLED IN BY
+  THE LEAD.
+- *P3* (free): Claude Context finds a P2 session by its id for a machine marked `context_indexed`: TO BE FILLED IN BY THE LEAD.
+- *P4* (at most $0.10, after the deploy): a live local hand-off approved on the phone survives the service's restart and is followed to
+  its end, its card reached from a second device: TO BE FILLED IN BY THE LEAD.
+
+**After the deploy: TO BE FILLED IN BY THE LEAD** (P4's result, and anything the deploy showed).
+
+**The deploy, step by step** (stage 5's procedure; `REV` is the reviewed commit of this release, its full SHA, never the branch name;
+`CHECKOUT` is the main checkout the service runs from, `DB=$CHECKOUT/data/factotum.db`).
+
+1. **The main checkout is clean and at the deployed commit, and `REV` follows it:** `git -C "$CHECKOUT" status --porcelain` prints
+   nothing; `git -C "$CHECKOUT" rev-parse --short HEAD` prints `492cf03`; `git -C "$CHECKOUT" merge-base --is-ancestor HEAD REV && echo
+   ff` prints `ff`.
+2. **Idle.** `ps -eo pid,args | grep '[c]laude -p'` prints nothing (a `claude -p --input-format stream-json` child with
+   `FACTOTUM_ALOUD=1` is a voice session's: end that session first; a web lookup's reader: wait for it); `curl -s
+   http://127.0.0.1:8750/api/aloud | grep -o '"live":null'` prints `"live":null`; no hand-off is live: `curl -s
+   http://127.0.0.1:8750/api/handoff/live` prints `{"handoffs":[],"from_others":["title"]}` (the copy of 2026-11-25 held no hand-off at
+   all). A hand-off sent under stage 5 and still running is followed after the deploy by its own number, as before.
+3. **Your own backup through the backup API** (the source opened read-only):
+
+   ```bash
+   cd "$CHECKOUT" && umask 077 && .venv/bin/python -c "import sqlite3,sys; s=sqlite3.connect('file:data/factotum.db?mode=ro',uri=True); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" data/backups/factotum-before-handoff-approval-$(date -u +%Y%m%dT%H%M%SZ).db
+   ```
+
+   and check that it opens at version 3 (`PRAGMA user_version`).
+4. **Write down the restart count:** `systemctl show -p NRestarts --value factotum`. No migration: the two tables and the seven
+   columns are added by `init_db`, which a Chat turn, a new Claude Code session or a voice sentence's `python -m factotum mcp` also runs
+   from the code on disk, so after the merge any of them may add them under the old service; that is harmless (the old code never reads
+   them). `handoff-check` no longer opens the database for writing and never migrates, but it reaches your machines: leave it until a
+   machine is set up for version 2.
+5. **The merge and the restart on ONE guarded line:**
+
+   ```bash
+   pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C "$CHECKOUT" merge --ff-only REV && kill "$pid"
+   ```
+
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. Between a merge and the restart the OLD Python
+   serves the NEW page ("The window" below), so keep them together.
+6. For about 10 s (`RestartSec=10`) the service is down. If the OLD PID still shows after 10 s, `kill -INT <the old PID>`.
+7. **How success is seen** (nothing writes a journal line or a backup):
+   - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; the same PID again
+     20 s later.
+   - **The new code is the one serving:** `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750/api/passkeys` prints `200`
+     (`492cf03` answers `404`; rehearsed on both builds), and `curl -s http://127.0.0.1:8750/api/passkeys` prints
+     `{"passkeys":[],"rp_id":null}`.
+   - `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+   - No new file in `data/backups/` but your own; `PRAGMA user_version` is still `3`, and the tables are there:
+     `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from passkeys').fetchone()[0], c.execute('select count(*) from handoff_requests').fetchone()[0])"`
+     prints `3 0 0`.
+   - `/api/review/count`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/assistant/now`, `/api/cards`, `/api/lists`,
+     `/api/settings`, `/api/handoff/machines`, `/api/handoff/live` and `/api/voice/guide` answer `200` to `curl -s -o /dev/null -w
+     '%{http_code}\n' http://127.0.0.1:8750<route>` (all GETs; none writes, none reaches a machine).
+   - `.venv/bin/python -m factotum effective handoff.folders handoff.machines_off` prints `[]` for both with the origin `default`.
+   - An open page shows "Update ready" (or reloads on return); after the reload Settings → Hand-off has the Passkeys section.
+8. **Then, when you want hand-offs**: set up one machine for version 2 (§26, a scratch repository first): the new wrapper and its file,
+   your phone's passkey added in Settings → Passkeys and its block pasted into that file, the folder added in Settings,
+   `handoff-check`, and "Hand-off to Claude Code" ticked. Send yourself the field items (§23 "Hand-off approval on the phone", H1 to H6)
+   and the open points (CLAUDE.md "Known open points after hand-off approval").
+
+**The window** (between the merge and the restart the old Python serves the new page; rehearsed above): every tab loads and draws;
+Settings → Hand-off's passkeys read answers 404 (Add this device stays disabled), and the machine switch, the folder routes, Approve,
+Refuse and the passkey routes all answer 404 from the old server. Tap nothing in Settings → Hand-off and no prompt card until step 7.
+
+**Back out** if the first start fails or something is wrong after it. The old build cannot read a hand-off that is `awaiting` (its
+card's reads answer 500) and follows a running one by the wrong number (lost after five polls while the session goes on), and it cannot
+reach a version-2 machine: it speaks version 1 (`start`), which the new wrapper refuses. So, in this order:
+
+1. **While the NEW build still runs** (if it does): on each card waiting for your approval tap **Refuse** ("Not approved. Nothing
+   ran."), and **Stop** every hand-off that is starting, running or stalled; wait until Today's "Sent to Claude Code" lists none
+   (rehearsed: then the old build reads every hand-off and its tick changes none). If the new build cannot run, stop each live session
+   on its machine by hand with the version-2 wrapper, by its REQUEST number (`handoffs.request_id`, shown nowhere else):
+   `/usr/bin/python3 -I ~/.local/bin/factotum-handoff stop <request number>` there, or `systemctl --user stop
+   factotum-handoff-h<request number>`.
+2. **Stop the service** (`sudo systemctl stop factotum`; ending the main PID is not enough, since `Restart=always` brings it back in
+   10 s). If any hand-off is still `awaiting` (the new build never ran, or a request came in meanwhile), make it a draft on the STOPPED
+   database (tested on a copy: it prints how many; the old build then reads it as "That prompt has not been sent."; the request it held
+   on the machine lapses there by itself):
+
+   ```bash
+   cd "$CHECKOUT" && .venv/bin/python -c "import sqlite3, datetime; c = sqlite3.connect('data/factotum.db'); now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(); c.execute(\"UPDATE handoff_requests SET outcome = 'refused' WHERE outcome IS NULL AND id IN (SELECT request_id FROM handoffs WHERE state = 'awaiting')\"); n = c.execute(\"UPDATE handoffs SET state = 'draft', error = NULL, sent_at = NULL, sent_from = NULL, claude_session_id = NULL, approve_json = NULL, approved_by = NULL, updated_at = ? WHERE state = 'awaiting'\", (now,)).rowcount; c.commit(); print(n, 'awaiting hand-offs made drafts again')"
+   ```
+
+   Stage 5's step stays too: judge every `handoff_finished` row Review has not judged (§18 "This release: hand-off to Claude Code",
+   "Back out"), since the old planner reads an unjudged one as proof.
+3. **The code**: `git -C "$CHECKOUT" status --porcelain` again (it must print nothing), `git -C "$CHECKOUT" reset --hard 492cf03`, and
+   `sudo systemctl start factotum`. No restore: the old code runs on a file that holds `passkeys`, `handoff_requests` and the seven
+   columns and never reads them (rehearsed).
+4. **Each machine you set up for version 2** goes back to version 1 before the old build can use it: the version-1 wrapper
+   (`git -C "$CHECKOUT" show 492cf03:tools/factotum-handoff`, installed as §26 says) and its version-1 file with `folders` and no
+   `approve` (the new wrapper refuses `folders`, the old one refuses `approve`); and `config/factotum.yaml`'s machines get their
+   `folders` back (the old build reads only those). Version 1 numbers its runs by HAND-OFF number: a number a version-2 request already
+   used there is refused (`seen`, or `path` for a worktree it left), so move the version-2 state folder aside and remove the hand-offs'
+   worktrees and branches first (§26 "To stop using a machine").
+
+**What is lost in a back-out**: the folders and machine switches you set in Settings (kept in the `settings` table, unread), your
+stored passkeys (kept, unread; the machines' files are yours to change), and every approval; a hand-off still awaiting is a draft
+again, never run.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device
@@ -2484,6 +2705,26 @@ Hand-off, and "Answer sentences with Claude" on.
 
 **A26. The voice guide during a reading.** *Do:* Start Review aloud; while it reads an item, tap “What can I say?” at the top; scroll the guide; close it with Back. Then in Settings → Review, open it from the link. *Should be:* The guide opens over the page and the voice goes on reading; Review’s group comes first; switched-off features are marked with where to turn them on; Back closes it and you are where you were, the session still live. *If not:* Note whether the voice stopped or the session paused, and anything you could not reach. *Note:* Whether the link at the top is easy to hit with a thumb (it is about 25 px tall), and whether a phrase you use is missing.
 
+### Hand-off approval on the phone (2026-11-25; still part of §23)
+
+Since hand-off approval every send waits for your passkey, so A23 and A24 above now pass through an approval (after the sheet's Send:
+the card's approval block, Approve, Face ID). These six items are numbered H1 to H6 so that they meet neither the A list nor the
+numbered list of "On the phone" below, and like A18 to A26 they are here only. Before them: one machine set up for version 2 (§26), your
+phone's passkey added in Settings → Passkeys INSIDE THE INSTALLED APP and its block pasted into that machine's file, a scratch folder
+added in Settings, notifications from the app on for the phone (§19), and "Hand-off to Claude Code" ticked.
+
+**H1. The notification opens the card.** *Do:* On the desk, draft a prompt and send it (Send to…, the sheet's Send); then, with the phone locked, wait for the notification and tap it. *Should be:* One notification, “Approve a hand-off?”, “<machine> · <repository> · <what it may do>”, with no buttons; the tap opens the installed app on that card’s page (not a browser tab), which shows “Waiting for your approval.” and the approval block. *If not:* Note whether the notification came, what it said, and where the tap landed. *Note:* How long after the Send it arrived.
+
+**H2. The approval block is readable at the phone’s width.** *Do:* On that card’s page, scroll through “What the machine would run”. *Should be:* The machine, the full path and the remote wrapped onto several lines with nothing cut, the default branch, where, what it may do, the cap, the hours, the commands it may run (only when it may act), the whole prompt in its own scrolling box, “Approve by <time>, or it lapses.”, and Approve and Refuse large enough for a thumb; no sideways scroll; the same in dark mode if your phone uses it. *If not:* Note what was cut, hidden or hard to tap (a screenshot helps). *Note:* Whether you could tell what would run before approving.
+
+**H3. Approve with Face ID.** *Do:* Tap Approve once and look at the phone. *Should be:* Face ID is asked at once (no second tap); after it the card says the session is running, with Stop and `claude --resume …`; on the desk the same card shows running within about 20 seconds. Cancelling Face ID instead leaves a quiet line “Face ID was cancelled.” and Approve offered again, nothing sent. *If not:* Note what the card said and whether Face ID appeared. *Note:* Whether a tap that came too soon after the block appeared was ignored (it should be, for 0.6 s).
+
+**H4. Refuse.** *Do:* Send another card and, on its approval block, tap Refuse. *Should be:* “Not approved. Nothing ran.”, the card a draft again with Send to…; nothing ran on the machine. *If not:* Note what the card said and whether a session started there. *Note:* Whether Refuse felt too close to Approve.
+
+**H5. The lapse.** *Do:* Send a third card and do not approve it for longer than the machine’s wait (ten minutes by default); then open its card. *Should be:* From about the expiry the card says “The time to approve it has passed. Nothing ran.” with Refuse only (on a card that stayed open it may still show Approve until it is drawn again, and an Approve then is answered by the machine as lapsed); a minute after the expiry it is a draft, “Not approved. Nothing ran.”, which you can send again. *If not:* Note the times and what the card said. *Note:* Whether ten minutes is the right wait.
+
+**H6. Settings on the phone.** *Do:* In Settings → Hand-off, look at your machine (its switch, “Accepts …”), open Add a folder, type a path, Check, and Cancel; then look at Passkeys and tap Copy under the block. *Should be:* Everything fits the width, the controls are easy to tap, the machine names your phone among the keys it accepts, Check says what the machine read, and Copy puts the block on the clipboard. *If not:* Note what did not fit or work. *Note:* Whether switching a machine off and on felt safe from a stray tap.
+
 ### On the phone (Review aloud, stage 5; still part of §23)
 
 Stage 5 was built on a machine with no phone. It made what could be made and measured there, added two switches that are off, and wrote
@@ -2743,23 +2984,29 @@ assistant:
   I say" adds "I can also read Claude Context.".
 - **To revoke:** revoke the token at your server (it is used for nothing else), or untick the source, or remove its entry and restart.
 
-## 26. Hand-off machines (the assistant, stage 5)
+## 26. Hand-off machines (the assistant, stage 5; version 2 since hand-off approval, 2026-11-25)
 
-A hand-off sends a prompt you confirmed to Claude Code on one of your machines (SPEC §4 "Hand-offs to Claude Code", §9 "A prompt for
-Claude Code on the page"). Factotum runs exactly one program there, `tools/factotum-handoff` (the wrapper), and that machine's own
-file decides what a hand-off may do. Set up one machine at a time, and a SCRATCH repository first (a throwaway repository with a local
-bare repository as its `origin`, never a real one), before you list a real folder. Every name below is a placeholder: yours go in your
-own files only.
+A hand-off sends a prompt you confirmed to Claude Code on one of your machines (SPEC §4 "Hand-offs to Claude Code" and "Hand-off
+approval", §9 "A prompt for Claude Code on the page"). Factotum runs exactly one program there, `tools/factotum-handoff` (the wrapper,
+version 2), and NOTHING runs until you approve that very run with a passkey whose signature the wrapper checks against a public key in
+that machine's own file; the same file sets the most a run may ask for there. Folders are not listed on the machine: you add them in
+Settings → Hand-off, and any git checkout of yours can be one. Set up one machine at a time, and a SCRATCH repository first (a
+throwaway repository with a local bare repository as its `origin`, never a real one), before you add a real folder. Every name below
+is a placeholder: yours go in your own files only. A machine set up for stage 5 (version 1) needs the new wrapper AND a new file (its
+`folders` key removed, `approve` added): the new wrapper refuses a file that still lists folders, and Factotum says "This machine's
+wrapper is older. Install the new one." of a version-1 wrapper.
 
 **First, what the `act` mode means.** A session in `act` mode IS you on that machine: it can run any command as your user. It can
 rewrite this wrapper and its file, your `~/.ssh/authorized_keys`, `~/.claude` and your shell's start-up files, and plant something
 that runs later; after one `act` run the wrapper guarantees nothing on that machine any more. Its deny rules against a push are a
 first line only (a push written another way steps round them); the wrapper DETECTS a push to the default branch (it reads that
-branch's head at the URL pinned in its file before and after the run, and the card says "the default branch moved") but cannot
+branch's head at the remote URL you approved, before and after the run, and the card says "the default branch moved") but cannot
 prevent one, and a push that is put back before the run ends is not seen. The one hard stop is **branch protection on the remote**
-(on GitHub a ruleset or a protected branch refusing direct and forced pushes): set it for every folder that allows `act` or `branch`.
-The only real boundary would be a separate operating-system user for hand-offs, which is not built. Use `plan` (reads and proposes,
-changes nothing) or `edits` (edits files, runs nothing else) wherever you do not want that risk; a folder's `most` caps it. On
+(on GitHub a ruleset or a protected branch refusing direct and forced pushes): set it for every repository you send `act` or `branch`
+runs to. The only real boundary would be a separate operating-system user for hand-offs, which is not built. Your approval decides
+whether a run starts and with what; it does not contain what an `act` run then does. Use `plan` (reads and proposes, changes nothing)
+or `edits` (edits files, runs nothing else) wherever you do not want that risk; the machine file's `limits.most` caps it for every run
+there. On
 `branch` or `main` (the session works in your own checkout) treat `edits` as close to `act` until the paid check shows that
 `acceptEdits` cannot write `.claude/settings*.json` or `.git/config` there. The repository's own committed `.claude/settings.json`,
 `.mcp.json` and `CLAUDE.md` shape every hand-off there, `plan` included (their hooks run), and a hand-off loads your own Claude Code
@@ -2784,15 +3031,20 @@ settings as your sessions do.
      loader, interpreter or shell start-up variable (`LD_*`, `DYLD_*`, `PYTHON*`, `NODE_*`, `NPM_CONFIG_*`, `PERL*`, `RUBY*`,
      `JAVA_TOOL*`, `BASH_ENV`, `ENV`, `ZDOTDIR`, `IFS`, `PROMPT_COMMAND`), a `GIT_*` or `SSH_*` one, `ANTHROPIC_*`, `CLAUDE_*`, `AWS_*`,
      `GH_*`, `GITHUB_*`, or a token, secret, password, credential or key: each is refused.
-   - One entry under `folders` per folder a hand-off may work in, its key the one Factotum's config names (`folders: - key:`):
-     `path`; `remote`, which must be EXACTLY the `repo` Factotum's config gives that folder (Factotum checks it: a folder whose wrapper
-     names another repository is not ready, "The machine's own file says it holds another repository."); `remote_url`, exactly what
-     `git remote get-url origin` prints there (pinned: `check` and `start` refuse anything else, and the default branch is read at this
-     URL, never at `origin`, which a session can rewrite); `default_branch`; `where` (`worktree`, and `branch` or `main` only if you want
-     them; `main` only for a folder you want pushed directly); `most` (`plan`, `edits` or `act`; absent means `plan`);
-     `max_budget_usd`; `uncapped` (true only where a run may have no dollar cap; the time limit stays); `max_hours`; and `allow` (a
-     command allow list, passed only to an `act` run; below `act` it is unused and `describe` and `check` say so).
-   - The scratch repository's example, with placeholders:
+   - **No `folders`.** A file that still has the key is refused whole (`config`), so an old file is noticed; Factotum then says
+     "That machine's own file was refused. Open factotum-handoff/config.json in the hidden config folder of your home folder there: a
+     file that still lists folders, or one others can write, is refused.".
+   - **`approve`**, the passkeys this machine trusts. Do not type it: Settings → Passkeys shows it with your site and your keys, ready
+     to paste (Copy). `rp_id` is your Factotum site's host name, `origins` its exact `https://` address (one to four), `keys` one to
+     eight `{id, public, label}` (a passkey's credential id and its 65-byte public point, both base64url, and a name), `wait_s` how long a
+     request waits for your approval (60 to 3600 seconds, 600 by default). Paste it once per machine, and add each further device's key
+     to every machine's list. A file with no `approve` loads, but every request is refused (`no_approver`: Settings says "{machine}
+     trusts no passkey yet. Add the approve block from Settings to its own file."). Factotum never writes this file.
+   - **`limits`** (optional), the most any run may ask for on this machine: `most` (`plan`, `edits` or `act`), `where` (any of
+     `worktree`, `branch`, `main`), `max_budget_usd`, `uncapped` (true only where a run may have no dollar cap; the time limit stays).
+     Left out, they are act, all three, $10.00 and a cap required; `max_hours` stays the top-level key. A machine you want kept low says
+     so here, once: there is no ceiling per folder any more, and a folder's settings in Factotum are only a card's defaults.
+   - The scratch machine's example, with placeholders (`tools/factotum-handoff.example.json` has the same keys with comments):
 
      ```json
      {
@@ -2802,21 +3054,15 @@ settings as your sessions do.
        "systemctl": "/usr/bin/systemctl",
        "max_running": 2,
        "detach": "systemd",
-       "max_hours": 4,
+       "max_hours": 1,
        "env": {"PATH": "/home/YOUR_USER/.local/bin:/usr/local/bin:/usr/bin:/bin"},
-       "folders": {
-         "scratch": {
-           "path": "/home/YOUR_USER/src/scratch",
-           "remote": "example-org/scratch",
-           "remote_url": "/home/YOUR_USER/src/scratch-origin.git",
-           "default_branch": "main",
-           "where": ["worktree"],
-           "most": "act",
-           "max_budget_usd": 1.00,
-           "uncapped": false,
-           "max_hours": 1
-         }
-       }
+       "approve": {
+         "rp_id": "factotum.example.com",
+         "origins": ["https://factotum.example.com"],
+         "keys": [{"id": "YOUR_CREDENTIAL_ID", "public": "YOUR_PUBLIC_KEY", "label": "Phone"}],
+         "wait_s": 600
+       },
+       "limits": {"most": "plan", "where": ["worktree"], "max_budget_usd": 1.00, "uncapped": false}
      }
      ```
 
@@ -2830,8 +3076,11 @@ settings as your sessions do.
    user manager runs with nobody logged in (else a run dies with your last login, and a local one at the Factotum service's restart).
 4. **Claude Code signed in** there (`claude`, then `/login`) with a login good for more than a day: a hand-off cannot sign in, and a
    machine whose login has expired is not ready.
-5. **Try it by hand:** `/usr/bin/python3 -I ~/.local/bin/factotum-handoff describe` and `… check scratch`: each prints one JSON line
-   (the folder `ok`), and anything else prints one line on stderr and exits 2.
+5. **Try it by hand:** `/usr/bin/python3 -I ~/.local/bin/factotum-handoff describe` prints one JSON line (`"version":"2"`, the limits,
+   `approvers` by id and label); `check` takes its path on stdin, so `echo '{"path": "/home/YOUR_USER/src/scratch"}' | /usr/bin/python3
+   -I ~/.local/bin/factotum-handoff check` prints `{"ok": true, …, "clean": …, "ignored": true, "remote_url": …, "default_branch":
+   "main"}`; anything malformed prints one line on stderr and exits 2. No verb you can type starts a run: only `approve` with a valid
+   signature does.
 
 **On the Factotum host, once:**
 
@@ -2866,35 +3115,40 @@ settings as your sessions do.
          wrapper: ~/.local/bin/factotum-handoff
          pool: true
          context_indexed: true   # its sessions reach your Claude Context
-         folders:
-           - key: scratch        # the key in that machine's own file
-             repo: example-org/scratch   # the SAME as that file's "remote" for the key
-             projects: []
-             where: worktree
-             may: plan
-             budget_usd: 0.50
-             hours: 0.25
        - name: laptop
          route: ssh
          host: laptop            # an ssh-config alias
-         folders:
-           - key: scratch
-             repo: example-org/scratch
-             where: worktree
-             may: plan
-             budget_usd: 0.50
-             hours: 0.25
+       # folders: [] and machines_off: [] are Settings values now; leave them out here (Settings → Hand-off manages them)
    ```
 
-   Each folder's `may`, `budget_usd` and `hours` are the card's defaults and must fit that machine's file: a card whose default asks
-   more than the file allows is refused at Send to… ("Those settings cannot be sent."), and `handoff-check` does not warn about it.
+   A machine's `folders` here are no longer read (Settings and `handoff-check` say "Folders in the file are no longer read. Add them in
+   Settings."). Adding a machine is still this file and a restart; everything about its folders is Settings.
 10. **Restart** the service (§18's restart rule: no `claude -p` child running), then `.venv/bin/python -m factotum handoff-check`: one
-    line per machine ("<name> (local): ready, Claude Code <version>") and one per folder ("scratch: ready (where worktree; at most act;
-    budget up to $1.00, a cap required; up to 1.0 hours)"); exit 0 when all are ready. It sends no prompt and opens no database.
-11. **Tick "Hand-off to Claude Code"** in Settings → Hand-off; each machine is listed there read only, with Check now. A machine
-    appears there only once its `handoff` block, its wrapper and (for SSH) its key line are in place.
+    head line per machine ("<name> (local): ready, wrapper version 2, Claude Code <version>"), "approved by: <labels>", "limits: …", and
+    one line per folder of Settings on it ("scratch: ready" or "not ready. <why>"); exit 0 when all are ready. It sends no prompt, reads
+    the folders from the database read-only and never migrates; with no database it checks the machines only. Until you paste a key it
+    says "{machine} trusts no passkey yet. Add the approve block from Settings to its own file.".
+11. **Your phone's passkey, once per device** (inside the INSTALLED app on the phone: the passkey is made for the site you are on):
+    Settings → Hand-off → Passkeys, a name ("Phone"), **Add this device**, Face ID. Settings then shows the `approve` block with your
+    site and every stored key; tap Copy and paste it into each machine's file (step 2), replacing its `approve` block (keep it 0600).
+    Check now on that machine then says "Accepts Phone.". The passkey lives in your iCloud Keychain, so it is on your other Apple
+    devices too, each use behind Face ID or Touch ID there. What you paste is what the page showed you: paste it only from your own
+    signed-in page.
+12. **The folders, in Settings → Hand-off**: under the machine, Add a folder, the path on that machine (any checkout of yours, wherever
+    it lives), Check (the machine reads its repository, default branch and whether it is clean, and writes nothing), then the card's
+    defaults (where, what it may do, the cap, the hours, projects, "only on this machine", and under More the commands it may run and a
+    model), Add. Saved at once, no restart. Edit changes the defaults and the default branch; a new path is Remove and Add. A folder in
+    Settings is only a destination you can pick: nothing is approved by adding it. Each machine's own switch is there too (off: offered
+    for no draft and takes no request; a run already there is still followed and can be stopped).
+13. **Tick "Hand-off to Claude Code"** in Settings → Hand-off. Every send then shows "Waiting for your approval.", a notification goes to
+    every device that gets Factotum's notifications (§19), and you approve on the card's page with Face ID (Refuse, or ten minutes,
+    makes it a draft again).
 
-**To stop using a machine:** untick the switch (a hand-off already running is still followed and Stop still works), remove its line
-from `authorized_keys`, and remove it from the `handoff` block (its runs still live are then lost track of after five minutes: stop
-them first). Hand-offs leave their worktrees `.claude/worktrees/factotum-h<N>` and branches `worktree-factotum-h<N>` (or
-`factotum/h<N>`) behind on purpose: remove them with `git worktree remove` and `git branch -D` when you are done with them.
+**A lost phone:** remove its key from the `approve.keys` of EVERY machine's file (and remove the passkey in Settings, which alone
+changes nothing a machine checks). Until you do, the phone can approve whatever Factotum shows it, behind its Face ID.
+
+**To stop using a machine:** switch it off in Settings (a hand-off already running is still followed and Stop still works), remove its
+line from `authorized_keys`, and remove it from the `handoff` block (its runs still live are then lost track of after five polls: stop
+them first; its folders stay in Settings as "Folders of a machine the file no longer names", with Remove). Hand-offs leave their
+worktrees `.claude/worktrees/factotum-h<N>` and branches `worktree-factotum-h<N>` (or `factotum/h<N>`) behind on purpose, `<N>` the
+request number: remove them with `git worktree remove` and `git branch -D` when you are done with them.
