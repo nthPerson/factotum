@@ -82,7 +82,8 @@ class Recorder:
 @pytest.fixture
 def rec(monkeypatch):
     r = Recorder({"describe": DESCRIBE, "check": check_of(),
-                  "start": {"started": True, "worktree": "/x", "branch": "worktree-factotum-h7"}, "status": {"state": "unknown"}})
+                  "request": {"ok": True, "challenge": "abc", "expires_at": "2099-01-01T00:00:00Z", "summary": {}},
+                  "status": {"state": "unknown"}})
     monkeypatch.setattr(H, "RUN", r)
     H.forget()
     yield r
@@ -94,15 +95,17 @@ UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
 def test_call_builds_only_validated_tokens_and_puts_the_prompt_on_stdin(rec):
     cfg = cfg_of(SSH, LOCAL)
-    prompt = "PROMPTWORD do this; rm -rf ~ $(id)\nline two".encode()
-    out = H.call(cfg, "boxa", "start", ["7", "app", "worktree", "act", "0.50", "4", UUID], stdin=prompt)
-    assert out["started"] is True
+    prompt = "PROMPTWORD do this; rm -rf ~ $(id)\nline two"
+    req = {"hid": 7, "path": "/srv/test/app", "default_branch": "main", "where": "worktree", "may": "act", "budget": 0.5,
+           "hours": 4, "uuid": UUID, "allow": [], "model": None, "prompt": prompt}
+    out = H.call(cfg, "boxa", "request", ["7"], stdin=req)
+    assert out["ok"] is True
     argv, kw = rec.calls[-1]
     assert argv == ["ssh", "-T", "-i", KEY, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
                     "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={KNOWN}", "-o", "ConnectTimeout=8",
                     "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no", "-o", "ControlPath=none",
-                    "-l", "someone", "--", "boxa.invalid", "start", "7", "app", "worktree", "act", "0.50", "4", UUID]
-    assert kw["input"] == prompt and kw.get("shell") is False and kw["timeout"] > 0
+                    "-l", "someone", "--", "boxa.invalid", "request", "7"]
+    assert json.loads(kw["input"])["prompt"] == prompt and kw.get("shell") is False and kw["timeout"] > 0
     assert not any("PROMPTWORD" in a or "rm -rf" in a for a in argv)
     H.call(cfg, "here", "status", ["7"])
     argv, kw = rec.calls[-1]
@@ -114,16 +117,16 @@ def test_call_builds_only_validated_tokens_and_puts_the_prompt_on_stdin(rec):
                  (cfg, "boxa", "supervise", ["7"]), (cfg, "boxa", "check", ["../x"]), (cfg, "boxa", "status", [7]),
                  (cfg, "boxa", "describe", ["extra"]), (cfg, "boxa", "status", ["7", "8"]), (cfg, "boxa", "check", ["-o"]),
                  (cfg, "boxa", "request", ["0"]), (cfg, "boxa", "approve", ["7", "8"]),
-                 (cfg, "boxa", "start", ["7", "app", "worktree", "act", "0.50", "4", UUID.upper()])):
+                 (cfg, "boxa", "start", ["7", "app", "worktree", "act", "0.50", "4", UUID]),       # version 2 has no start
+                 (cfg, "boxa", "start", ["7"])):
         with pytest.raises(H.MachineError):
             H.call(*args, stdin=b"x" if args[2] == "start" else ({"path": "/x"} if args[2] in H.STDIN_VERBS else None))
-    for stdin in (None, b"", b"x" * (H.PROMPT_MAX + 1), b"a\0b", b"\xff\xfe", "text"):
+    for stdin in (None, b"", b"a\0b", b"\xff\xfe", "text", b"x"):
         with pytest.raises(H.MachineError):
-            H.call(cfg, "boxa", "start", ["7", "app", "worktree", "act", "0.50", "4", UUID], stdin=stdin)
+            H.call(cfg, "boxa", "request", ["7"], stdin=stdin)
     with pytest.raises(H.MachineError):
         H.call(cfg, "boxa", "status", ["7"], stdin=b"x")                 # no stdin for status
     assert len(rec.calls) == n
-    assert H.call(cfg, "boxa", "start", ["7", "app", "worktree", "act", "none", "4", UUID], stdin=b"x" * H.PROMPT_MAX)
 
 
 def test_call_puts_json_on_stdin_for_three_verbs_only(rec):
@@ -488,10 +491,8 @@ def test_the_patterns_are_the_wrappers():
                 "PATTERNS", "VERBS", "ARGS", "MAYS", "WHERES", "VERSION", "REQUEST_MAX", "MODEL_RE", "BRANCH_RE", "PATH_MAX"):
             found[node.targets[0].id] = ast.literal_eval(node.value)
     assert found["PATTERNS"] == H.PATTERNS
-    # Factotum keeps the old `start` callable until the send moves to request and approve (Task 3 of the hand-off approval
-    # plan removes it): exactly that one verb more, everything else the wrapper's six verbs and their arguments.
-    assert tuple(found["VERBS"]) == tuple(v for v in H.VERBS if v != "start") and set(H.VERBS) - set(found["VERBS"]) == {"start"}
-    assert found["ARGS"] == {k: v for k, v in H.ARGS.items() if k != "start"}
+    assert tuple(found["VERBS"]) == H.VERBS and "start" not in H.VERBS                # the wrapper's six verbs, exactly
+    assert found["ARGS"] == H.ARGS
     assert tuple(found["MAYS"]) == H.MAYS and tuple(found["WHERES"]) == H.WHERES
     assert found["VERSION"] == H.VERSION and found["REQUEST_MAX"] == H.REQUEST_MAX and found["MODEL_RE"] == H.MODEL_RE
     assert found["BRANCH_RE"] == H.BRANCH_RE and found["PATH_MAX"] == H.FOLDER_PATH_MAX

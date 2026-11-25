@@ -324,10 +324,13 @@ def _ok(c, eid):
 
 
 def _unread_start(c, hid):
-    """`started` as the send route calls it after a start the network cut (the run may have launched there)."""
-    out = H.started(c, hid, HM.MachineError("timeout"), now=T0)
+    """`approved` as the approve route calls it after an approval the network cut (hand-off approval: the run may have
+    launched there), from the `awaiting` row the send left."""
+    c.execute("UPDATE handoffs SET state = 'awaiting' WHERE id = ?", (hid,))
     c.commit()
-    assert out == {"state": "starting", "error": "unreachable"}
+    out = H.approved(c, hid, HM.MachineError("timeout"), now=T0)
+    c.commit()
+    assert out == {"state": "starting", "error": "unreachable", "stop": False}
 
 
 def test_an_unread_start_that_stays_unknown_is_lost_track_of_never_nothing_ran(world, fake_machine):

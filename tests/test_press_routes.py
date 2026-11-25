@@ -211,7 +211,9 @@ def _bodies(client, c, sid):
         HM.RUN = fm                                        # put back by the conftest's own monkeypatch at teardown
         fm.answer("describe", conftest.v2_describe(where=("worktree",), max_budget=5.0))    # a version 2 wrapper (hand-off approval)
         fm.answer("check", conftest.v2_check(repo))
-        fm.answer("start", {"started": True, "worktree": None, "branch": "worktree-factotum-h1"})
+        fm.answer("request", {"ok": True, "challenge": "Y2hhbGxlbmdl", "expires_at": "2099-01-01T00:00:00Z", "summary": {}})
+        fm.answer("approve", {"ok": True, "started": True, "worktree": None, "branch": "worktree-factotum-h1"})
+        fm.answer("stop", {"stopped": True})
         begin_write(c)
         hid = c.execute("INSERT INTO handoffs (created_at, updated_at, fields_json, prompt, prompt_sha256, repo, folder_key, may_run_on_json, "
                         "where_, may, budget_usd, hours, read_json, state) VALUES (?, ?, '{}', 'Do the thing.', ?, ?, ?, ?, 'worktree', 'act', "
@@ -236,6 +238,25 @@ def _bodies(client, c, sid):
                         ready=HM.ready(ecfg, name, H.get(c, hid)["folder_key"], fresh=True))["token"]
         c.commit()
         return ("POST", f"/api/handoffs/{hid}/send", {"token": tok}, (200,))
+
+    def an_awaiting():
+        # hand-off approval: a request the machine answered with a challenge, waiting for his approval
+        import uuid as uuidlib
+        hid, name, _ = a_handoff()
+        begin_write(c)
+        rid = c.execute("INSERT INTO handoff_requests (handoff_id, uuid, made_at) VALUES (?, ?, ?)", (hid, str(uuidlib.uuid4()), now_iso())).lastrowid
+        c.execute("UPDATE handoffs SET state = 'awaiting', machine = ?, request_id = ?, sent_at = ?, approve_json = ? WHERE id = ?",
+                  (name, rid, now_iso(), json.dumps({"challenge": "Y2hhbGxlbmdl", "expires_at": "2099-01-01T00:00:00+00:00", "summary": {},
+                                                     "ids": [], "rp_id": None, "labels": {}}), hid))
+        c.commit()
+        return hid
+
+    def handoff_approve():
+        return ("POST", f"/api/handoffs/{an_awaiting()}/approve", {"id": "dGVzdC1rZXk", "authenticator_data": "YQ", "client_data_json": "Yg",
+                                                                   "signature": "Yw"}, (200,))
+
+    def handoff_refuse():
+        return ("POST", f"/api/handoffs/{an_awaiting()}/refuse", {}, (200,))
     return {
         ("POST", "/api/tray/ops"): lambda: ("POST", "/api/tray/ops", {"ops": [{"put": "2:edit-name", "entry": {"task_id": 2, "op": "set",
                                                                                 "fields": {"name": "Send it"}, "label": "Rename"}}]}, (200,)),
@@ -264,6 +285,8 @@ def _bodies(client, c, sid):
         ("PUT", "/api/handoffs/{hid}"): handoff_put,
         ("POST", "/api/handoffs/{hid}/confirm"): handoff_confirm,
         ("POST", "/api/handoffs/{hid}/send"): handoff_send,
+        ("POST", "/api/handoffs/{hid}/approve"): handoff_approve,
+        ("POST", "/api/handoffs/{hid}/refuse"): handoff_refuse,
     }
 
 

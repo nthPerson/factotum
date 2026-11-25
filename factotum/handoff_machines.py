@@ -44,11 +44,9 @@ ROUTES = ("local", "ssh", "copy")
 WHERES = ("worktree", "branch", "main")
 MAYS = ("plan", "edits", "act")                     # in rising order
 VERSION = "2"                                       # the wrapper's version this code speaks; another is `old_wrapper`
-# The wrapper's six verbs, then `start`, which version 2 no longer has: kept callable here only until the send moves to
-# request and approve (removed by Task 3 of the hand-off approval plan).
-VERBS = ("describe", "check", "request", "approve", "status", "stop", "start")
-ARGS = {"describe": (), "check": (), "request": ("hid",), "approve": ("hid",), "status": ("hid",), "stop": ("hid",),
-        "start": ("hid", "folder", "where", "may", "budget", "hours", "uuid")}     # start: removed by Task 3
+# The wrapper's six verbs, exactly (version 2 has no `start`: a run starts only through request, then approve).
+VERBS = ("describe", "check", "request", "approve", "status", "stop")
+ARGS = {"describe": (), "check": (), "request": ("hid",), "approve": ("hid",), "status": ("hid",), "stop": ("hid",)}
 STDIN_VERBS = ("check", "request", "approve")       # one JSON object on stdin, built by `call`
 REACH_WHEN_OFF = ("status", "stop")                 # an off machine's live run is still followed and can be stopped
 REQUEST_MAX = 450_000                               # the wrapper's REQUEST_MAX: the whole stdin object, in bytes
@@ -81,7 +79,7 @@ READY_CACHE_S = 120
 OUT_MAX = 65536
 TEXT_MAX = 4000
 CHECK_TIMEOUT_S = 8                                 # handoff.check_timeout_s
-START_TIMEOUT_S = 60                                # a start makes a worktree and a unit: longer than a check
+START_TIMEOUT_S = 60                                # request and approve (a worktree and a unit): longer than a check
 KNOWN_HOSTS = "~/.ssh/known_hosts"                  # handoff.known_hosts
 WRAPPER = "~/.local/bin/factotum-handoff"           # a local machine's `wrapper`
 LOCAL_PYTHON = "/usr/bin/python3"                   # as the key's forced command runs it: -I, so ~/.local/bin is not on sys.path
@@ -647,25 +645,17 @@ def call(cfg: dict, machine_name: str, verb: str, args=(), *, stdin: bytes | dic
     """THE one function that reaches a machine. Every check is made before RUN: hand-offs on, the machine usable (an off
     machine takes status and stop only), the verb one of VERBS, every argument its pattern, stdin REQUIRED for check,
     request and approve (one JSON object, `stdin_of`: a dict is written here with ensure_ascii=False; at most REQUEST_MAX
-    bytes) and for start (the prompt: UTF-8, no NUL, at most PROMPT_MAX bytes; start is removed by Task 3), and refused
-    for every other verb. RUN gets the argv list (never a shell), stdin as `input`, the allowlisted environment and a
+    bytes), and refused for every other verb. RUN gets the argv list (never a shell), stdin as `input`, the allowlisted environment and a
     timeout. The answer is one JSON object from stdout of at most OUT_MAX bytes; exit 2 is MachineError("refused")."""
     args = _checked(verb, args)
     m = _usable(cfg, machine_name, verb)
-    if verb == "start":
-        if not isinstance(stdin, bytes) or not stdin or len(stdin) > PROMPT_MAX or b"\0" in stdin:
-            raise MachineError("refused")
-        try:
-            stdin.decode("utf-8")
-        except UnicodeDecodeError:
-            raise MachineError("refused") from None
-    elif verb in STDIN_VERBS:
+    if verb in STDIN_VERBS:
         stdin = stdin_of(stdin)
     elif stdin is not None:
         raise MachineError("refused")
     cmd = argv(cfg, m["name"], verb, args)
     t = timeout if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < timeout <= 600 else \
-        (max(START_TIMEOUT_S, timeout_s(cfg)) if verb in ("start", "request", "approve") else timeout_s(cfg))
+        (max(START_TIMEOUT_S, timeout_s(cfg)) if verb in ("request", "approve") else timeout_s(cfg))
     try:
         r = RUN(cmd, input=stdin if stdin is not None else b"", capture_output=True, env=env_for(m), timeout=t,
                 shell=False, check=False)
@@ -874,7 +864,7 @@ def _folder_ready(cfg, shown: str, f: dict, lim: dict) -> dict:
     not clean; an origin that is not the repository saved for the folder."""
     k = f["key"]
     out = {"ok": False, "why": None, "limits": lim, "clean": None, "ignored": None, "remote_url": None,
-           "default_branch": None, "repo": None}
+           "default_branch": None, "repo": None, "checked": False}
     try:
         ch = check_path(cfg, shown, f["path"])
     except MachineError as e:
@@ -883,15 +873,25 @@ def _folder_ready(cfg, shown: str, f: dict, lim: dict) -> dict:
     out.update({x: ch[x] for x in ("clean", "ignored", "remote_url", "default_branch", "repo")})
     if not ch["ok"]:
         out["why"] = _check_said(CHECK_WHY.get(ch["why"], "f_unknown"), k, shown)
-    elif f["where"] == "worktree" and ch["ignored"] is not True:
-        out["why"] = _check_said("f_not_ignored", k, shown)
-    elif f["where"] in ("branch", "main") and ch["clean"] is not True:
-        out["why"] = _check_said("f_dirty", k, shown)
     elif ch["repo"] is None or not _same_repo(ch["repo"], f["repo"]):
         out["why"] = _check_said("f_other_repo", k, shown)
     else:
-        out["ok"] = True
+        out["checked"] = True                           # the checkout itself is fine: where a run goes decides the rest
+        why = where_problem(out, f["where"])
+        out["why"] = _check_said(why, k, shown) if why else None
+        out["ok"] = why is None
     return out
+
+
+def where_problem(folder_ready: dict, where) -> str | None:
+    """Whether a checkout `ready` read can take a run that goes `where`: a worktree run needs git to ignore the worktrees
+    folder, a branch or main run a clean checkout. The WORDS key why not (f_not_ignored, f_dirty), or None. The confirm
+    judges the CARD's own `where` with it; readiness the folder's default."""
+    if where == "worktree":
+        return None if folder_ready.get("ignored") is True else "f_not_ignored"
+    if where in ("branch", "main"):
+        return None if folder_ready.get("clean") is True else "f_dirty"
+    return "f_unknown"
 
 
 def _ready(cfg, name, folder, t) -> dict:

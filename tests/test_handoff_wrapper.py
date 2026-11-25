@@ -1164,7 +1164,7 @@ def test_the_fifth_pending_request_is_busy_and_lapsed_ones_make_room(w):
     assert not (w.state / "pending" / "h11").exists()
     f = w.state / "pending" / "h8" / "request.json"
     rec = json.loads(f.read_text())
-    rec["expires"] = time.time() - 1
+    rec["expires"] = time.time() - 120                                  # well past: this machine's wall clock steps forward 12.8 s
     f.write_text(json.dumps(rec))
     assert answer(w.request(12)[0])
     assert not (w.state / "pending" / "h8").exists() and w.status(8) == {"state": "unknown"}

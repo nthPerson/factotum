@@ -345,19 +345,27 @@ def copied(fields: dict, seen) -> list:
     return out
 
 
-def _bound(*, prompt, machine, folder, where, may, budget_usd, hours, mark_words) -> dict:
+def _bound(*, prompt, machine, folder, where, may, budget_usd, hours, mark_words, path="", default_branch="", allow=(),
+           model=None) -> dict:
     if not isinstance(prompt, str) or not isinstance(machine, str) or not isinstance(folder, str):
+        raise ValueError("binding")
+    if not isinstance(path, str) or not isinstance(default_branch, str) or not isinstance(allow, (list, tuple)) \
+            or not all(isinstance(a, str) for a in allow) or not (model is None or isinstance(model, str)):
         raise ValueError("binding")
     s = _settings({"where": where, "may": may, "budget_usd": budget_usd, "hours": hours})
     return {"prompt": prompt, "machine": machine, "folder": folder, "where": s["where"], "may": s["may"],
             "budget_usd": None if s["budget_usd"] is None else _money(s["budget_usd"]), "hours": _hours(s["hours"]),
-            "mark": mark_words if isinstance(mark_words, str) else ""}
+            "mark": mark_words if isinstance(mark_words, str) else "", "path": path, "default_branch": default_branch,
+            "allow": list(allow), "model": model}
 
 
-def binding(*, prompt, machine, folder, where, may, budget_usd, hours, mark_words) -> str:
-    """SHA-256 of the canonical JSON of everything the confirmation sheet names: change any one and the token is no good."""
+def binding(*, prompt, machine, folder, where, may, budget_usd, hours, mark_words, path="", default_branch="", allow=(),
+            model=None) -> str:
+    """SHA-256 of the canonical JSON of everything the confirmation sheet names and the request will carry (hand-off
+    approval: the folder's path on its machine, its default branch, its command allow list and its model too): change any
+    one and the token is no good."""
     b = _bound(prompt=prompt, machine=machine, folder=folder, where=where, may=may, budget_usd=budget_usd, hours=hours,
-               mark_words=mark_words)
+               mark_words=mark_words, path=path, default_branch=default_branch, allow=allow, model=model)
     return hashlib.sha256(json.dumps(b, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 

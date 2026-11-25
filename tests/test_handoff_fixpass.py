@@ -13,7 +13,7 @@ from test_assist_turn import D, NOW, Sess, _days, db, world  # noqa: F401 — fi
 from test_handoff_draft import FIELDS as DFIELDS, draft_call, rows, s, hc  # noqa: F401 — fixtures by name
 from test_handoff_machines import LOCAL, cfg_of, check_of, rec  # noqa: F401 — the fixture by name
 from test_handoff_review import DAY, _finished, _item
-from test_handoff_send import drafted, ho, sheet  # noqa: F401 — the fixture by name
+from test_handoff_send import approve, drafted, ho, sheet  # noqa: F401 — the fixture by name
 from stage4_helpers import mk
 
 from factotum import cards, handoff as H, handoff_machines as HM, lifecycle, recommend, review_pass, spoken
@@ -31,6 +31,8 @@ def _sent(client, cfg, s):
     hid, cid = drafted(s, cfg)
     tok = sheet(client, cfg, hid).json()["token"]
     r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok, "device": "Desk"})
+    assert r.status_code == 200 and r.json()["state"] == "awaiting", r.text
+    r = approve(client, hid)                                                         # hand-off approval: his passkey starts it
     assert r.status_code == 200 and r.json()["state"] == "running", r.text
     return hid, cid, tok
 
@@ -41,7 +43,8 @@ def test_a_prompt_cards_handoff_is_read_by_the_card_id(ho, cfg):
     r = client.get(f"/api/cards/{cid}/handoff")
     assert r.status_code == 200 and r.json() == client.get(f"/api/handoffs/{hid}").json() and r.json()["state"] == "draft"
     tok = sheet(client, cfg, hid).json()["token"]
-    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok, "device": "Desk"}).json()["state"] == "running"
+    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok, "device": "Desk"}).json()["state"] == "awaiting"
+    assert approve(client, hid).json()["state"] == "running"
     before = _snapshot(s)
     r = client.get(f"/api/cards/{cid}/handoff")
     assert r.status_code == 200 and r.json()["id"] == hid and r.json()["card_id"] == cid and r.json()["state"] == "running"

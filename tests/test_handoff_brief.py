@@ -141,17 +141,20 @@ def test_copied_flags_an_eight_word_run_and_nothing_shorter():
 
 
 def test_the_binding_changes_with_every_bound_field():
+    """Hand-off approval: the path, the default branch, the allow list and the model a request carries are bound too."""
     base = dict(prompt="the prompt", machine="boxa", folder="app", where="worktree", may="act", budget_usd=5.0, hours=4,
-                mark_words="two mails")
+                mark_words="two mails", path="/home/you/src/app", default_branch="main", allow=["Bash(npm test *)"], model=None)
     h = B.binding(**base)
     assert h == B.binding(**base) and re.fullmatch(r"[0-9a-f]{64}", h)
     assert B.binding(**dict(base, budget_usd=5)) == h and B.binding(**dict(base, hours=4.0)) == h
     for k, v in (("prompt", "the prompt "), ("machine", "boxb"), ("folder", "site"), ("where", "branch"), ("may", "edits"),
-                 ("budget_usd", None), ("hours", 4.5), ("mark_words", "two mails and one web finding")):
+                 ("budget_usd", None), ("hours", 4.5), ("mark_words", "two mails and one web finding"),
+                 ("path", "/home/you/src/other"), ("default_branch", "trunk"), ("allow", []), ("model", "sonnet")):
         assert B.binding(**dict(base, **{k: v})) != h, k
     assert B.binding(**dict(base, budget_usd=5.01)) != h
-    with pytest.raises(ValueError):
-        B.binding(**dict(base, where="everywhere"))
+    for bad in ({"where": "everywhere"}, {"path": None}, {"allow": "Read"}, {"allow": [7]}, {"model": 7}):
+        with pytest.raises(ValueError):
+            B.binding(**dict(base, **bad))
 
 
 def test_the_confirmation_names_everything_bound():

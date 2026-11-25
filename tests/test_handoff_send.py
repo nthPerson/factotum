@@ -1,8 +1,9 @@
-"""The assistant, stage 5, Task 4: the send (design §5.14, §6.1 B11, §6.4 L5; Review Focus 1). A prompt reaches a machine ONLY
-on the owner's own tap of exactly what he read: the page's confirmation (a fresh readiness check, the settings within the
-machine's own limits) makes a single-use, five-minute, tap-only token bound to the card; the send takes it in ONE write that
-checks the binding against the card as it is now and writes the egress row, commits, and only then reaches the machine, with
-no lock held; a double tap is one session. The machine is the conftest's FakeMachine (`fake_machine`): nothing is reached."""
+"""The assistant, stage 5, Task 4: the send (design §5.14, §6.1 B11, §6.4 L5; Review Focus 1), as hand-off approval made it. A
+prompt reaches a machine ONLY on the owner's own tap of exactly what he read: the page's confirmation (a fresh readiness check,
+the settings within the machine's own limits) makes a single-use, five-minute, tap-only token bound to the card; the send takes
+it in ONE write that checks the binding against the card as it is now and writes the egress row, commits, and only then reaches
+the machine with a REQUEST, with no lock held; the machine starts nothing until his passkey's approval (`approve`); a double
+tap is one request. The machine is the conftest's FakeMachine (`fake_machine`): nothing is reached."""
 import copy
 import json
 import sqlite3
@@ -41,12 +42,30 @@ def describe(cfg, *, most="act", max_budget=5.0, uncapped=False, max_hours=4, lo
                                 where=where)
 
 
+def req_ok(q: dict) -> dict:
+    """A version 2 wrapper's answer to `request`: a challenge, ten minutes, and the summary of what it read."""
+    exp = (datetime.now(timezone.utc) + timedelta(seconds=600)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"ok": True, "challenge": "Y2hhbGxlbmdlLW9mLXRoZS10ZXN0", "expires_at": exp,
+            "summary": {"path": q.get("path"), "remote_url": "https://git.example.invalid/x.git", "remote_was": None,
+                        "default_branch": q.get("default_branch"), "where": q.get("where"), "may": q.get("may"), "budget": q.get("budget"),
+                        "hours": q.get("hours"), "allow": q.get("allow"), "model": q.get("model"), "prompt_sha256": "0" * 64}}
+
+
+STARTED = {"ok": True, "started": True, "worktree": "/w/.claude/worktrees/factotum-h1", "branch": "worktree-factotum-h1"}
+ASSERTION = {"id": conftest.TEST_APPROVER["id"], "authenticator_data": "YXV0aGVudGljYXRvcg", "client_data_json": "Y2xpZW50",
+             "signature": "c2lnbmF0dXJl"}                    # made up: the fake machine is the verifier here
+
+
 def machine_ok(fm, cfg, start=None, **kw):
     repo = next(x for x in HM.machines(hcfg(cfg)) if x["route"] == "local")["folders"][0]["repo"]      # the fix pass's W2: the same repository
     fm.answer("describe", describe(cfg, **kw))
     fm.answer("check", conftest.v2_check(repo))
-    fm.answer("start", start if start is not None else {"started": True, "worktree": "/w/.claude/worktrees/factotum-h1",
-                                                        "branch": "worktree-factotum-h1"})
+    fm.answer("request", lambda cmd, k: req_ok(json.loads(k["input"])))
+    fm.answer("approve", start if start is not None else STARTED)
+
+
+def approve(client, hid):
+    return client.post(f"/api/handoffs/{hid}/approve", json=ASSERTION)
 
 
 def drafted(s, cfg, fields=None):
@@ -82,7 +101,12 @@ def egress_rows(s):
 
 
 def starts(fm):
-    return [x for x in fm.calls if x["verb"] == "start"]
+    """What could start a run: request (the prompt leaves) and approve (the machine launches)."""
+    return [x for x in fm.calls if x["verb"] in ("request", "approve")]
+
+
+def requests(fm):
+    return [x for x in fm.calls if x["verb"] == "request"]
 
 
 @pytest.fixture
@@ -105,27 +129,34 @@ def test_the_send_starts_exactly_what_the_sheet_named(ho, cfg):
     assert s.read(lambda c: c.execute("SELECT token_hash FROM handoff_tokens").fetchone()[0]) != tok      # only its hash is stored
     seen = {}
 
-    def start(cmd, kw):
+    def request(cmd, kw):
         c = sqlite3.connect(s.db)
         seen["egress"] = c.execute("SELECT kind, dest, what, confirmed_by, ref, ok FROM egress").fetchall()
         seen["state"] = c.execute("SELECT state FROM handoffs WHERE id = ?", (hid,)).fetchone()[0]
         c.close()
-        return {"started": True, "worktree": "/w/x", "branch": "worktree-factotum-h1"}
-    fm.answer("start", start)
+        return req_ok(json.loads(kw["input"]))
+    fm.answer("request", request)
+    fm.answer("approve", dict(STARTED, worktree="/w/x"))
     before = row(s, hid)
     r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok, "device": "Desk"})
     assert r.status_code == 200, r.text
-    assert r.json()["state"] == "running"
+    assert r.json()["state"] == "awaiting"
     after = row(s, hid)
     call = starts(fm)
-    assert len(call) == 1
-    assert call[0]["args"] == [str(hid), key, "worktree", "act", "5.00", "4", after["claude_session_id"]]
-    assert call[0]["input"] == before["prompt"].encode("utf-8") == r.json()["handoff"]["prompt"].encode("utf-8")
+    assert [x["verb"] for x in call] == ["request"]                                    # nothing runs before his approval
+    rid = after["request_id"]
+    assert call[0]["args"] == [str(rid)] and call[0]["json"]["hid"] == rid and call[0]["json"]["uuid"] == after["claude_session_id"]
+    assert call[0]["json"]["prompt"] == before["prompt"] == r.json()["handoff"]["prompt"]
     assert all(before["prompt"] not in a for a in call[0]["cmd"])                        # the prompt on stdin only
     sha = before["prompt_sha256"]
-    assert seen["state"] == "starting" and seen["egress"] == [("handoff", f"{name}, {key} folder", f"h{hid}, prompt {sha[:12]}", "page_tap", f"h:{hid}", None)]
+    assert seen["state"] == "awaiting" and seen["egress"] == [("handoff", f"{name}, {key} folder", f"h{hid} request {rid}, prompt {sha[:12]}",
+                                                              "page_tap", f"h:{hid}", None)]
+    assert [e["ok"] for e in egress_rows(s)] == [1] and s.read(cards.get, cid)["state"] == "waiting"
+    r = approve(client, hid)
+    assert r.status_code == 200 and r.json()["state"] == "running", r.text
+    after = row(s, hid)
     assert (after["state"], after["sent_from"], after["worktree"], after["branch"]) == ("running", "Desk", "/w/x", "worktree-factotum-h1")
-    assert [e["ok"] for e in egress_rows(s)] == [1]
+    assert [x["verb"] for x in starts(fm)] == ["request", "approve"] and starts(fm)[1]["args"] == [str(rid)]
     c = s.read(cards.get, cid)
     assert (c["state"], c["decided_how"]) == ("accepted", "tap")
     assert s.read(lambda c: c.execute("SELECT COUNT(*) FROM handoff_tokens WHERE used_at IS NULL").fetchone()[0]) == 0
@@ -173,14 +204,14 @@ def test_a_token_is_single_use_tap_only_and_lapses(ho, cfg):
         H.take(c, hid, tok, by="tap", device=None, cfg=hcfg(cfg), now=made + timedelta(seconds=301))
     assert e.value.why == "lapsed"
     c.rollback()
-    assert H.take(c, hid, tok, by="tap", device=None, cfg=hcfg(cfg), now=made + timedelta(seconds=299))["row"]["state"] == "starting"
+    assert H.take(c, hid, tok, by="tap", device=None, cfg=hcfg(cfg), now=made + timedelta(seconds=299))["row"]["state"] == "awaiting"
     c.rollback()
     c.close()
     assert starts(fm) == [] and row(s, hid)["state"] == "draft"
     r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})
-    assert r.status_code == 200 and r.json()["state"] == "running"
+    assert r.status_code == 200 and r.json()["state"] == "awaiting"
     r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})                    # a replay answers the state; nothing more
-    assert r.status_code == 200 and r.json()["already"] == "running"
+    assert r.status_code == 200 and r.json()["already"] == "awaiting"
     assert len(starts(fm)) == 1 and len(egress_rows(s)) == 1
     r = sheet(client, cfg, hid)                                                          # a sent card is confirmed no more
     assert r.status_code == 409 and r.json()["why"] == "not_draft"
@@ -201,8 +232,8 @@ def test_a_double_send_is_one_session(ho, cfg):
 
     def slow(cmd, kw):
         time.sleep(0.3)
-        return {"started": True, "worktree": None, "branch": "worktree-factotum-h1"}
-    fm.answer("start", slow)
+        return req_ok(json.loads(kw["input"]))
+    fm.answer("request", slow)
     out = []
 
     def send():
@@ -276,28 +307,33 @@ def test_no_lock_is_held_across_the_machine(ho, cfg):
             seen["begin"] = False
         other.close()
         seen["lock_free"] = got[0]
-        return {"started": True, "worktree": None, "branch": "worktree-factotum-h1"}
-    fm.answer("start", start)
-    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "running"
+        return req_ok(json.loads(kw["input"]))
+    fm.answer("request", start)
+    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "awaiting"
     assert seen == {"begin": True, "lock_free": True}
 
 
-def test_a_failed_start_is_failed_and_its_egress_row_says_so(ho, cfg):
+def test_a_refused_request_is_a_draft_and_its_egress_row_says_so(ho, cfg):
+    """Hand-off approval §7, a change to stage 5's Ruling 4: a request starts nothing, so one the machine refuses leaves the
+    card a draft he can send again (its egress row not sent on); one whose answer was lost is a draft too, its egress row
+    unknown and the number dropped there with a stop. No runs row either way."""
     s, client, fm = ho
-    hid, _ = drafted(s, cfg)
+    hid, cid = drafted(s, cfg)
     tok = sheet(client, cfg, hid).json()["token"]
-    fm.answer("start", ("exit", 2))                                                     # the wrapper refused: nothing ran
+    fm.answer("request", ("exit", 2))                                                   # the wrapper refused the command: nothing stored
     r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})
-    assert r.status_code == 200 and (r.json()["state"], r.json()["error"]) == ("failed", "not_started")
-    assert [e["ok"] for e in egress_rows(s)] == [0] and row(s, hid)["state"] == "failed"
+    assert r.status_code == 200 and (r.json()["state"], r.json()["error"]) == ("draft", "refused")
+    assert [e["ok"] for e in egress_rows(s)] == [0] and row(s, hid)["state"] == "draft" and s.read(cards.get, cid)["state"] == "waiting"
     assert s.read(lambda c: c.execute("SELECT COUNT(*) FROM runs WHERE kind = 'handoff'").fetchone()[0]) == 0
     hid2, _ = drafted(s, cfg)
     tok = sheet(client, cfg, hid2).json()["token"]
     import subprocess
-    fm.answer("start", subprocess.TimeoutExpired("x", 1))                               # it may have started: the poll settles it
+    fm.answer("request", subprocess.TimeoutExpired("x", 1))                             # it may be stored there: dropped with a stop
     r = client.post(f"/api/handoffs/{hid2}/send", json={"token": tok})
-    assert r.json()["state"] == "starting" and row(s, hid2)["state"] == "starting"
+    assert (r.json()["state"], r.json()["error"]) == ("draft", "unreachable") and row(s, hid2)["state"] == "draft"
     assert [e["ok"] for e in egress_rows(s)] == [0, None]
+    rid = s.read(lambda c: c.execute("SELECT MAX(id) FROM handoff_requests").fetchone()[0])
+    assert [x["args"] for x in fm.calls if x["verb"] == "stop"] == [[str(rid)]]
 
 
 def test_copy_and_stop_and_discard(ho, cfg):
@@ -317,16 +353,18 @@ def test_copy_and_stop_and_discard(ho, cfg):
     r = client.post(f"/api/cards/{cid}/accept", json={"rev": 1})                        # accept keeps it and never sends
     assert r.status_code == 200 and r.json()["status"] == "kept" and row(s, hid)["state"] == "draft" and starts(fm) == []
     tok = sheet(client, cfg, hid).json()["token"]
-    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "running"
+    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "awaiting"
+    assert approve(client, hid).json()["state"] == "running"
     fm.answer("stop", {"stopping": True})
     r = client.post(f"/api/handoffs/{hid}/stop", json={})
     assert r.status_code == 200 and r.json()["stopping"] is True
-    assert [x["args"] for x in fm.calls if x["verb"] == "stop"] == [[str(hid)]]
+    assert [x["args"] for x in fm.calls if x["verb"] == "stop"] == [[str(row(s, hid)["request_id"])]]     # the machine knows the request
     r = client.post(f"/api/handoffs/{hid2}/stop", json={})
     assert r.status_code == 409 and r.json()["why"] == "not_live"
     hid3, cid3 = drafted(s, cfg)
     tok = sheet(client, cfg, hid3).json()["token"]
     client.post(f"/api/handoffs/{hid3}/send", json={"token": tok})
+    approve(client, hid3)
     rev = s.read(cards.get, cid3)["rev"]
     c = connect(s.db)                                                                    # a sent card waiting again cannot be discarded
     c.execute("UPDATE cards SET state = 'waiting' WHERE id = ?", (cid3,))
@@ -340,11 +378,17 @@ def test_every_new_route_is_classified(app_client):
     s, client, ptok = app_client
     routes = {(m, r.path) for r in client.app.routes for m in getattr(r, "methods", ()) or () if m in ("POST", "PUT", "DELETE")
               and r.path.startswith(("/api/handoffs", "/api/handoff/"))}
+    settings = {("POST", "/api/handoff/machines/{name}/enabled"), ("POST", "/api/handoff/machines/{name}/folders/check"),
+                ("POST", "/api/handoff/machines/{name}/folders"), ("PUT", "/api/handoff/machines/{name}/folders/{key}"),
+                ("DELETE", "/api/handoff/machines/{name}/folders/{key}")}
     assert routes == {("PUT", "/api/handoffs/{hid}"), ("POST", "/api/handoffs/{hid}/confirm"), ("POST", "/api/handoffs/{hid}/send"),
-                      ("POST", "/api/handoffs/{hid}/copy"), ("POST", "/api/handoffs/{hid}/stop"), ("POST", "/api/handoff/machines/{name}/check")}
+                      ("POST", "/api/handoffs/{hid}/approve"), ("POST", "/api/handoffs/{hid}/refuse"),
+                      ("POST", "/api/handoffs/{hid}/copy"), ("POST", "/api/handoffs/{hid}/stop"), ("POST", "/api/handoff/machines/{name}/check")} | settings
     press = set(api.PRESS_ROUTES)
-    assert {("PUT", "/api/handoffs/{hid}"), ("POST", "/api/handoffs/{hid}/confirm"), ("POST", "/api/handoffs/{hid}/send")} <= press
-    for k in (("POST", "/api/handoffs/{hid}/copy"), ("POST", "/api/handoffs/{hid}/stop"), ("POST", "/api/handoff/machines/{name}/check")):
+    assert {("PUT", "/api/handoffs/{hid}"), ("POST", "/api/handoffs/{hid}/confirm"), ("POST", "/api/handoffs/{hid}/send"),
+            ("POST", "/api/handoffs/{hid}/approve"), ("POST", "/api/handoffs/{hid}/refuse")} <= press
+    for k in {("POST", "/api/handoffs/{hid}/copy"), ("POST", "/api/handoffs/{hid}/stop"), ("POST", "/api/handoff/machines/{name}/check"),
+              ("POST", "/api/passkeys"), ("DELETE", "/api/passkeys/{pid}")} | settings:
         assert k in api.NOT_PRESS and k not in press
     for k, words in api.NOT_PRESS.items():
         assert words.endswith(".")
@@ -354,7 +398,8 @@ def test_the_gets_read_only_and_reach_no_machine(ho, cfg):
     s, client, fm = ho
     hid, _ = drafted(s, cfg)
     p = client.get(f"/api/handoffs/{hid}").json()
-    assert p["state"] == "draft" and "token" not in json.dumps(p) and p["from_others"] == ["prompt", "fields", "report"]
+    assert p["state"] == "draft" and "token" not in json.dumps(p) and p["from_others"] == ["prompt", "fields", "report", "approval"]
+    assert p["approval"] is None
     assert [m["ready"] for m in p["machines"]] == [None, None] and fm.calls == []     # never checked by a GET
     ms = client.get("/api/handoff/machines").json()["machines"]
     assert len(ms) == 2 and fm.calls == []
@@ -484,7 +529,7 @@ def test_confirm_reads_the_rows_state_and_hash_before_any_machine(ho, cfg):
     r = sheet(client, cfg, hid, prompt_sha256="é" * 32)
     assert r.status_code == 409 and r.json()["why"] == "stale" and fm.calls == []
     tok = sheet(client, cfg, hid).json()["token"]
-    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "running"
+    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "awaiting"
     before = len(fm.calls)
     r = sheet(client, cfg, hid)
     assert r.status_code == 409 and r.json()["why"] == "not_draft" and len(fm.calls) == before

@@ -1,8 +1,11 @@
 """A hand-off to Claude Code (the assistant, stage 5): drafting it, the send, its row, its states, and the scheduler's poll.
 
 A hand-off is one row of `handoffs`. Drafting writes a draft row and a `prompt` card and sends nothing; the ONE send is
-the page's tap (`api.handoff_send`: `take` in one write with the egress row, then `start`, outside every lock, then
-`started`). The rest of this module follows a sent one. The
+the page's tap (`api.handoff_send`: `take` in one write with the egress row and a new `handoff_requests` row, then
+`request`, outside every lock, then `requested`): the machine stores the request, starts nothing and answers a challenge;
+the row is `awaiting`. Only his passkey's signature over that challenge starts a run: the approve route passes the page's
+assertion on (`approve`, outside every lock, then `approved`). Refuse (`refuse`) and a lapse (`lapse`, from the poll)
+make the card a draft again. The rest of this module follows a sent one. The
 scheduler pulls each live hand-off's `status` from its machine through the ONE seam (`handoff_machines.call`), never
 under a lock or inside a transaction (commit, call, write: as the mail sweep does with Mailbird), and turns the
 wrapper's answer into Python's state in one short write. What a session reports is text a stranger wrote: it is cut,
@@ -16,24 +19,27 @@ here: nothing closes the task but the owner.
     apply_status(w, cfg, row, st, now=) -> str the state machine (plan, call 12), in the caller's write
     end(w, cfg, row, st, now=)                 what an end records: the result, a runs row, an evidence row
 
-The states (Python's): draft, starting, running, stalled (alive, no new event for `handoff.stall_minutes`; reported,
+The states (Python's): draft, awaiting (the machine holds the request; waiting for his approval), starting, running, stalled (alive, no new event for `handoff.stall_minutes`; reported,
 never killed), finished (ended by itself with a result of subtype success), failed (any other end), stopped (ended by
 Stop), lost (the wrapper never knew it two minutes after the send: it did not start; or LOST_AFTER_FAILURES polls in a
 row got no answer), discarded (a draft thrown away). The time limit is the wrapper's: Factotum only reports."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import re
 import secrets
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from . import cards, config as C, db as DB, egress, handoff_brief as HB, handoff_machines as HM
 from .claude import runner
 
-STATES = ("draft", "starting", "running", "stalled", "finished", "failed", "stopped", "lost", "discarded")
+STATES = ("draft", "awaiting", "starting", "running", "stalled", "finished", "failed", "stopped", "lost", "discarded")
+WAITING = ("awaiting",)                           # the machine holds the request; nothing runs until his passkey approves it
 LIVE = ("starting", "running", "stalled")
 ENDS = ("finished", "failed", "stopped", "lost")
 REPORT_MAX = 4000
@@ -44,8 +50,10 @@ STALL_MINUTES = 20                                # handoff.stall_minutes (file 
 RUN_KIND = "handoff"                              # runs.kind; not a runner kind (no budget, timeout or model there)
 EVIDENCE_KIND = "handoff_finished"
 ACCOUNT = "handoff"                               # evidence.account of the row an end writes
-# Why a hand-off failed, was lost or was not reached: a fixed key in `handoffs.error`, never a machine's own words.
-ERRORS = ("auth", "time_limit", "gone", "not_started", "reboot", "no_result", "error", "unreachable", "unknown", "identity")
+# Why a hand-off failed, was lost or was not reached, or why a request came back a draft: a fixed key in `handoffs.error`,
+# never a machine's own words (a machine's refusal is a key of handoff_machines.REQUEST_WHY, else bad_reply).
+ERRORS = ("auth", "time_limit", "gone", "not_started", "reboot", "no_result", "error", "unreachable", "unknown", "identity",
+          "lapsed", "bad_reply", "refused", "off", "machine_off", "no_route", "no_key", "copy_only") + tuple(HM.REQUEST_WHY)
 
 SAID = {
     "st_draft": "That prompt has not been sent.", "st_starting": "The session on {machine} is starting.",
@@ -55,6 +63,9 @@ SAID = {
     "st_failed": "The session on {machine} stopped with an error.",
     "st_stopped": "The session on {machine} was stopped.", "st_lost": "Factotum lost track of the session on {machine}.",
     "st_none": "No prompt has been sent yet.", "not_started": "It did not start. Nothing ran.", "cost": "It cost {amount} at API prices.",
+    "st_awaiting": "Waiting for your approval.", "not_approved": "Not approved. Nothing ran.",
+    "not_sent": "It was not sent. Nothing ran.",
+    "req_lost": "{machine} did not answer clearly, so the request was dropped. Nothing ran.",
     "not_indexed": "That machine's sessions are not in Claude Context.",
     "ev_finished": "The Claude Code session on {machine} finished",
     "ev_failed": "The Claude Code session on {machine} stopped with an error",
@@ -259,18 +270,40 @@ def _reaching(cfg: dict) -> dict:
     return {**cfg, "handoff": {**h, "enabled": True}}
 
 
+def machine_hid(row: dict) -> str:
+    """The number a machine knows a hand-off by: its newest request's id (`handoffs.request_id`), or, for a row sent before
+    hand-off approval, the hand-off's own id."""
+    return str(row.get("request_id") or row["id"])
+
+
 def poll(db_path: str, cfg: dict, *, now: datetime | None = None) -> int:
     """Every live hand-off once, oldest first: its status from its machine with no transaction open (the connection has
     committed before every call), then one short write that reads the row again and applies the answer only when the row
-    is as it was read. A machine that did not answer is not asked again in this pass. Returns how many hand-offs changed
+    is as it was read. A machine that did not answer is not asked again in this pass. Then every `awaiting` hand-off whose
+    approval is past its time (`lapse`; no machine is asked: the wrapper drops its own). Returns how many hand-offs changed
     state."""
     reach = _reaching(cfg)
     conn = DB.connect(db_path)
     changed = 0
     try:
         live = [dict(r) for r in conn.execute(f"SELECT * FROM handoffs WHERE state IN ({','.join('?' * len(LIVE))}) ORDER BY id", LIVE).fetchall()]
+        waiting = [r[0] for r in conn.execute("SELECT id FROM handoffs WHERE state = 'awaiting' ORDER BY id").fetchall()]
         conn.commit()
         silent: set[str] = set()
+        for hid in waiting:
+            t = now or datetime.now(timezone.utc)
+            with held(hid) as mine:                               # never while an approve or a refuse of it is on its way
+                if not mine:
+                    continue
+                DB.begin_write(conn)
+                try:
+                    cur = get(conn, hid)
+                    if cur is not None and lapse(conn, cur, now=t):
+                        changed += 1
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
         for row in live:
             t = now or datetime.now(timezone.utc)
             st = None
@@ -278,7 +311,7 @@ def poll(db_path: str, cfg: dict, *, now: datetime | None = None) -> int:
             if name and name.lower() not in silent:
                 conn.commit()                                     # never a lock or an open transaction across the machine
                 try:
-                    st = HM.clean_status(_raw_clean(HM.call(reach, name, "status", [str(row["id"])])))
+                    st = HM.clean_status(_raw_clean(HM.call(reach, name, "status", [machine_hid(row)])))
                 except HM.MachineError:
                     silent.add(name.lower())                      # not asked again this pass: one bounded wait per machine
             DB.begin_write(conn)
@@ -302,14 +335,16 @@ def poll(db_path: str, cfg: dict, *, now: datetime | None = None) -> int:
 # A model DRAFTS (`draft`, `revise`: a draft row and a `prompt` card, nothing sent); the owner reads the card, may edit it
 # (`edit`), Copy it (`copy`) or send it: `confirm` (the page's sheet, after a fresh readiness check outside every lock)
 # makes a single-use token bound to everything the sheet names; `take` (the send route's one write) checks the token, its
-# binding against the card AS IT IS NOW, marks the row starting and writes the egress row, all committed BEFORE the machine
-# is reached; `start` (outside every lock) is the ONE call that sends a prompt, and its one caller is `api.handoff_send`;
-# `started` records the answer. No tool on any surface reaches `confirm`, `take` or `start`.
+# binding against the card AS IT IS NOW, marks the row awaiting, makes a request number and writes the egress row, all
+# committed BEFORE the machine is reached; `request` (outside every lock) is the ONE call that sends a prompt, and its one
+# caller is `api.handoff_send`; `requested` records the answer (the challenge, or a draft again). `approve` (outside every
+# lock; one caller, `api.handoff_approve`) passes his passkey's assertion on; `approved` records what the machine did;
+# `refuse` drops the request. No tool on any surface reaches `confirm`, `take`, `request`, `approve` or `refuse`.
 
 TOKEN_S = 300                                     # a confirmation's token is good for five minutes
 CLOCK_SLACK_S = 60                                # review_mcp.CLOCK_SLACK_S: a stamp slightly in the future still counts
 DEVICE_MAX = 40
-SENT_STATES = LIVE + ENDS                         # a second send answers the state the first left
+SENT_STATES = WAITING + LIVE + ENDS               # a second send answers the state the first left
 MODEL_FIELDS = HB.FIELDS                          # goal, steps, done_when, look_first, quote: all a model may give
 OWN_SOURCES = ("Manual",)                         # mcp_server.OWN_SOURCES: a task's source that is the owner's own words
 REFUSALS = ("off", "outside_review", "one_per_turn", "not_read", "task", "no_focus", "folder", "no_folder", "not_this_card",
@@ -606,13 +641,13 @@ LIVE_SHOWN = 20                                   # the newest hand-offs live or
 
 
 def live_list(conn, cfg: dict) -> list[dict]:
-    """The hand-offs a page lists whether or not they have a task (the fix pass of the whole-stage review, S3): live
-    (starting, running, stalled) or lost track of (`lost` / `unreachable`, which Stop still reaches: `stoppable`), newest
+    """The hand-offs a page lists whether or not they have a task (the fix pass of the whole-stage review, S3): waiting for
+    his approval, live (starting, running, stalled) or lost track of (`lost` / `unreachable`, which Stop still reaches: `stoppable`), newest
     first, at most LIVE_SHOWN. Each {id, card_id, state, error, machine, folder, task: {id, name} | None, title (its prompt
     card's title: a model's words), sent_at, said}: never the prompt, a token or a path. Reads only."""
     out = []
-    for r in conn.execute("SELECT * FROM handoffs WHERE state IN (?, ?, ?) OR (state = 'lost' AND error = 'unreachable') "
-                          "ORDER BY id DESC LIMIT ?", (*LIVE, LIVE_SHOWN)).fetchall():
+    for r in conn.execute("SELECT * FROM handoffs WHERE state IN (?, ?, ?, ?) OR (state = 'lost' AND error = 'unreachable') "
+                          "ORDER BY id DESC LIMIT ?", (*WAITING, *LIVE, LIVE_SHOWN)).fetchall():
         row = dict(r)
         t = DB.get_task(conn, row["task_id"]) if row.get("task_id") is not None else None
         c = cards.get(conn, row["card_id"]) if type(row.get("card_id")) is int else None
@@ -739,15 +774,40 @@ def edit(w, cfg: dict, hid: int, *, expect_sha256: str, prompt: str | None = Non
     return {"prompt_sha256": up.get("prompt_sha256", row["prompt_sha256"]), "changed": True}
 
 
+def _folder_now(cfg: dict, machine_name, key) -> dict | None:
+    """The folder entry `key` on that machine as handoff.folders holds it now, or None."""
+    m = HM.machine(cfg, machine_name) if isinstance(machine_name, str) else None
+    return next((f for f in (m["folders"] if m else []) if f["key"] == key), None)
+
+
+def _carried(entry: dict) -> dict:
+    """What a request carries of its folder, as the row stores it: the path, the default branch, the command allow list
+    (JSON) and the model. Filled on the row at `confirm`; `take` refuses a send when the folder no longer says the same."""
+    return {"path": entry["path"], "default_branch": entry["default_branch"], "allow_json": json.dumps(list(entry.get("allow") or [])),
+            "model": entry.get("model")}
+
+
+def _row_binding(row: dict) -> str:
+    """The binding of the card AS IT IS NOW (ValueError when its settings are not sendable)."""
+    return HB.binding(prompt=row["prompt"], machine=row["machine"] or "", folder=row["folder_key"] or "", where=row["where_"],
+                      may=row["may"], budget_usd=row["budget_usd"], hours=row["hours"], mark_words=mark_words(row),
+                      path=row.get("path") or "", default_branch=row.get("default_branch") or "",
+                      allow=_jl(row.get("allow_json"), []), model=row.get("model"))
+
+
 def confirm(w, cfg: dict, hid: int, *, machine, where, may, budget_usd, hours, prompt_sha256, ready: dict, now=None) -> dict:
     """The page's sheet, after the route's FRESH readiness check (`ready`, made outside every lock): a draft only; hand-offs
     on; the prompt the sheet showed (`prompt_sha256`) and the settings it named equal the card's now (else Stale stale);
-    the machine one this card may run on (`may_run_on_json`, holding the repo in the config now) and usable; ready, and
-    the settings within that machine's own limits for the folder (`handoff_brief.within`). Then the machine and its folder
-    key on the row, every older unused token deleted, and ONE token made, `by` tap, its SHA-256 stored with the binding
-    (`handoff_brief.binding`: the prompt, the machine, the folder, where, may, budget, hours, the mark). {token (handed
-    out once, never stored), words (the sheet's sentence and the mark), expires_at, machine, folder}. Inside the caller's
-    write; no commit."""
+    the machine one this card may run on (`may_run_on_json`, holding the repo in Settings now), usable and not switched
+    off; its readiness read the folder's checkout (`checked`), and the card's OWN `where` fits it (a worktree run needs
+    the worktrees folder ignored, a branch or main run a clean checkout: `handoff_machines.where_problem`); the settings
+    within that machine's own limits (`handoff_brief.within`; a budget or hours under a cent's worth refused too, since
+    the wrapper takes at most two decimals and at least 0.01). Then the machine, its folder key and what a request
+    carries of the folder (path, default branch, allow list, model, from handoff.folders) on the row, every older unused
+    token deleted, and ONE token made, `by` tap, its SHA-256 stored with the binding (`handoff_brief.binding`: the prompt,
+    the machine, the folder, where, may, budget, hours, the mark, the path, the default branch, the allow list, the
+    model). {token (handed out once, never stored), words (the sheet's sentence and the mark), expires_at, machine,
+    folder}. Inside the caller's write; no commit."""
     DB.begin_write(w)
     if not HM.enabled(cfg):
         raise Refused("off", HM.WORDS["off"])
@@ -767,23 +827,35 @@ def confirm(w, cfg: dict, hid: int, *, machine, where, may, budget_usd, hours, p
     m = HM.machine(cfg, machine) if isinstance(machine, str) else None
     if m is None or m["name"] not in _jl(row.get("may_run_on_json"), []) or m["problem"] or m["route"] not in ("local", "ssh"):
         raise Refused("machine")
+    if m["off"]:
+        raise Refused("machine", HM.WORDS["machine_off"].format(machine=m["name"]))
     fkey = HM.folder_on(cfg, m["name"], row["repo"])
-    if fkey is None:
+    entry = _folder_now(cfg, m["name"], fkey) if fkey is not None else None
+    if entry is None:
         raise Refused("machine")
     r = ready if isinstance(ready, dict) else {}
-    if r.get("ok") is not True or not (r.get("folders") or {}).get(fkey, {}).get("ok"):
-        raise Refused("not_ready", r.get("why") if isinstance(r.get("why"), str) else None)
-    why = HB.within(s, (r["folders"][fkey] or {}).get("limits"))
+    fr = (r.get("folders") or {}).get(fkey)
+    if not isinstance(fr, dict) or fr.get("checked") is not True:
+        why = (fr or {}).get("why") if isinstance(fr, dict) else None
+        raise Refused("not_ready", why if isinstance(why, str) else r.get("why") if isinstance(r.get("why"), str) else None)
+    wp = HM.where_problem(fr, s["where"])
+    if wp:
+        raise Refused("not_ready", HM._check_said(wp, fkey, m["name"]))
+    why = HB.within(s, fr.get("limits"))
     if why:
         raise Refused(why)
+    if s["budget_usd"] is not None and round(float(s["budget_usd"]), 2) < 0.01:
+        raise Refused("budget")
+    if round(float(s["hours"]), 2) < 0.01:
+        raise Refused("hours")
     t = _now(now)
     token = secrets.token_urlsafe(32)
-    bound = HB.binding(prompt=row["prompt"], machine=m["name"], folder=fkey, where=s["where"], may=s["may"], budget_usd=s["budget_usd"],
-                       hours=s["hours"], mark_words=mark_words(row))
+    carried = _carried(entry)
+    _update(w, hid, {"machine": m["name"], "folder_key": fkey, **carried, "updated_at": _iso(t)})
+    bound = _row_binding(get(w, hid))
     _drop_tokens(w, hid)
     w.execute("INSERT INTO handoff_tokens (token_hash, handoff_id, binding, by, made_at) VALUES (?, ?, ?, 'tap', ?)",
               (_sha(token), hid, bound, _iso(t)))
-    _update(w, hid, {"machine": m["name"], "folder_key": fkey, "updated_at": _iso(t)})
     words = HB.confirm_words(machine=m["name"], folder=fkey, where=s["where"], may=s["may"], budget_usd=s["budget_usd"], hours=s["hours"],
                              mark_words=mark_words(row))
     return {"token": token, "words": words, "expires_at": _iso(t + timedelta(seconds=TOKEN_S)), "machine": m["name"], "folder": fkey}
@@ -791,12 +863,15 @@ def confirm(w, cfg: dict, hid: int, *, machine, where, may, budget_usd, hours, p
 
 def take(w, hid: int, token, *, by: str, device: str | None, cfg: dict, now=None) -> dict:
     """The send's one write (the send route's, under its lock; no commit here): `by` must be "tap" (Refused by); a hand-off
-    already sent answers {already: its state} and nothing else happens (one card is at most one session); a draft only; the
-    token's SHA-256 unused, `by` tap, made at most TOKEN_S ago (Stale token, lapsed); the stored prompt's hash its own and
-    the binding of the card AS IT IS NOW equal to the token's (Stale stale); hand-offs on and the machine usable (Refused).
-    Then the row `starting` (sent_at, sent_from, the session id Factotum chose), the token used and every other dropped,
-    the prompt card accepted by tap, and the egress row written (kind handoff, `page_tap`, `h:<id>`, the prompt's hash and
-    never its text). {row, egress}."""
+    already sent answers {already: its state} and nothing else happens (one card is at most one request at a time); a
+    draft only; the token's SHA-256 unused, `by` tap, made at most TOKEN_S ago (Stale token, lapsed); the stored prompt's
+    hash its own and the binding of the card AS IT IS NOW equal to the token's (Stale stale); hand-offs on and the machine
+    usable and on (Refused), its folder still the one confirmed and saying the same path, default branch, allow list and
+    model (Stale stale). Then ONE `handoff_requests` row (its id the number the machine is given, a fresh session uuid),
+    the row `awaiting` (sent_at, sent_from, request_id, claude_session_id the request's uuid, the last error cleared), the
+    token used and every other dropped, and the egress row written (kind handoff, `page_tap`, `h:<id>`, the request's
+    number and the prompt's hash, never its text). The card is NOT accepted: only an approval uses it up. {row, egress,
+    request}."""
     DB.begin_write(w)
     if by != "tap":
         raise Refused("by")
@@ -822,8 +897,7 @@ def take(w, hid: int, token, *, by: str, device: str | None, cfg: dict, now=None
     if _sha(row["prompt"]) != row["prompt_sha256"]:
         raise Stale("stale")
     try:
-        now_bound = HB.binding(prompt=row["prompt"], machine=row["machine"] or "", folder=row["folder_key"] or "", where=row["where_"],
-                               may=row["may"], budget_usd=row["budget_usd"], hours=row["hours"], mark_words=mark_words(row))
+        now_bound = _row_binding(row)
     except ValueError:
         raise Stale("stale") from None
     if not hmac.compare_digest(now_bound, tk["binding"]):
@@ -831,63 +905,374 @@ def take(w, hid: int, token, *, by: str, device: str | None, cfg: dict, now=None
     m = HM.machine(cfg, row["machine"])
     if m is None or m["problem"] or m["route"] not in ("local", "ssh") or HM.folder_on(cfg, m["name"], row["repo"]) != row["folder_key"]:
         raise Refused("machine")
+    if m["off"]:
+        raise Refused("machine", HM.WORDS["machine_off"].format(machine=m["name"]))
+    entry = _folder_now(cfg, m["name"], row["folder_key"])
+    if entry is None or _carried(entry) != {k: row.get(k) for k in ("path", "default_branch", "allow_json", "model")}:
+        raise Stale("stale")
     at = _iso(t)
     dev = " ".join(device.split())[:DEVICE_MAX] if isinstance(device, str) and device.strip() else None
-    n = w.execute("UPDATE handoffs SET state = 'starting', sent_at = ?, sent_from = ?, claude_session_id = ?, updated_at = ? "
-                  "WHERE id = ? AND state = 'draft'", (at, dev, str(uuid.uuid4()), at, hid)).rowcount
+    uid = str(uuid.uuid4())
+    rid = int(w.execute("INSERT INTO handoff_requests (handoff_id, uuid, made_at) VALUES (?, ?, ?)", (hid, uid, at)).lastrowid)
+    n = w.execute("UPDATE handoffs SET state = 'awaiting', sent_at = ?, sent_from = ?, claude_session_id = ?, request_id = ?, "
+                  "approve_json = NULL, approved_by = NULL, error = NULL, updated_at = ? WHERE id = ? AND state = 'draft'",
+                  (at, dev, uid, rid, at, hid)).rowcount
     if n != 1:
         raise Stale("not_draft")
     w.execute("UPDATE handoff_tokens SET used_at = ? WHERE token_hash = ?", (at, tk["token_hash"]))
     _drop_tokens(w, hid)
-    if row.get("card_id") is not None:
-        w.execute("UPDATE cards SET state = 'accepted', decided_at = ?, decided_by = ?, decided_how = 'tap', rev = rev + 1 "
-                  "WHERE id = ? AND state = 'waiting'", (DB.now_iso(), dev, row["card_id"]))
     eid = egress.write(w, kind="handoff", dest=f"{row['machine']}, {row['folder_key']} folder",
-                       what=f"h{hid}, prompt {row['prompt_sha256'][:12]}", confirmed_by="page_tap",
+                       what=f"h{hid} request {rid}, prompt {row['prompt_sha256'][:12]}", confirmed_by="page_tap",
                        session_id=row.get("aloud_session"), ref=f"h:{hid}")
-    return {"row": get(w, hid), "egress": eid}
+    return {"row": get(w, hid), "egress": eid, "request": rid}
 
 
-def start(cfg: dict, row: dict) -> dict:
-    """THE one call that sends a prompt to a machine: the wrapper's `start` with the row's hid, folder, where, may, budget,
-    hours and the session id Factotum chose, the prompt on stdin only (`handoff_machines.call`). OUTSIDE every lock and with
-    no transaction open; its one caller is `api.handoff_send`, after `take` committed the egress row. Raises MachineError."""
-    args = [str(row["id"]), row["folder_key"], row["where_"], row["may"], HM.budget_token(row["budget_usd"]), HM.hours_token(row["hours"]),
-            row["claude_session_id"]]
-    return HM.call(cfg, row["machine"], "start", args, stdin=row["prompt"].encode("utf-8"))
+def request_body(row: dict) -> dict:
+    """The request a machine is given (the wrapper's REQUEST_KEYS), built from the ROW only, the card as stored: the
+    request's number, the folder's path and default branch, where, may, the budget (a number of at most two decimals, or
+    None for no cap) and the hours, the request's session uuid, the allow list and the model, and the stored prompt."""
+    return {"hid": int(row["request_id"]), "path": row.get("path"), "default_branch": row.get("default_branch"),
+            "where": row["where_"], "may": row["may"],
+            "budget": None if row["budget_usd"] is None else round(float(row["budget_usd"]), 2),
+            "hours": round(float(row["hours"]), 2), "uuid": row["claude_session_id"],
+            "allow": [a for a in _jl(row.get("allow_json"), []) if isinstance(a, str)], "model": row.get("model"),
+            "prompt": row["prompt"]}
 
 
-AMBIGUOUS = ("timeout", "bad_reply")          # the start may have run: the poll finds out (lost / unreachable after two minutes
-                                              # unknown, never "Nothing ran"; its egress row ok when the run shows up)
+def request(cfg: dict, row: dict) -> dict:
+    """THE one call that sends a prompt to a machine: the wrapper's `request` with the request's number and the request
+    (`request_body`) as one JSON object on stdin (`handoff_machines.call`). The machine stores it and starts NOTHING; it
+    answers a challenge. OUTSIDE every lock and with no transaction open; its one caller is `api.handoff_send`, after
+    `take` committed the egress row. Raises MachineError."""
+    return HM.call(cfg, row["machine"], "request", [str(row["request_id"])], stdin=request_body(row))
 
 
-def started(w, hid: int, res, *, now=None) -> dict:
-    """What the start answered, in the caller's write (no commit): {started: true, …} → running (the worktree and the branch
-    kept, the stall clock from now), the egress row ok; a MachineError that may have reached the machine (timeout, an
-    unreadable answer) or an answer of another shape → it stays starting for the poll to settle, the egress row's outcome
-    unknown (NULL); any other failure (refused: nothing ran) → failed, error not_started, the egress row not ok, no run
-    and no evidence row (he saw it at his tap). {state, error}."""
+AMBIGUOUS = ("timeout", "bad_reply")          # the machine may have acted: a request may be stored (Factotum drops it with a
+                                              # stop), an approval may have launched (starting, for the poll to settle)
+REQUEST_STUCK = timedelta(minutes=15)         # an awaiting row whose request never got its answer recorded comes back a draft
+WAIT_MAX = timedelta(seconds=3600)            # the wrapper's longest approve.wait_s: an expiry past it is read as this
+B64U_RE = r"[A-Za-z0-9_-]{1,200}"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _back_to_draft(w, row: dict, why: str, at: str, *, outcome: str) -> None:
+    """A request that will never run: the card a draft again with its reason (the next send is a new request with a new
+    number and uuid), the request's outcome recorded. The card stays waiting."""
+    w.execute("UPDATE handoffs SET state = 'draft', error = ?, sent_at = NULL, sent_from = NULL, claude_session_id = NULL, "
+              "approve_json = NULL, updated_at = ? WHERE id = ?", (why, at, row["id"]))
+    if row.get("request_id") is not None:
+        w.execute("UPDATE handoff_requests SET outcome = ? WHERE id = ? AND outcome IS NULL", (outcome, row["request_id"]))
+
+
+def _outcome(w, row: dict, outcome: str) -> None:
+    if row.get("request_id") is not None:
+        w.execute("UPDATE handoff_requests SET outcome = ? WHERE id = ? AND outcome IS NULL", (outcome, row["request_id"]))
+
+
+def _egress_of(w, hid: int):
+    e = w.execute("SELECT id FROM egress WHERE kind = 'handoff' AND ref = ? ORDER BY id DESC LIMIT 1", (f"h:{hid}",)).fetchone()
+    return e[0] if e is not None else None
+
+
+def _line(v, cap: int):
+    """A value a machine wrote, on one line: terminal escapes and control characters out (`handoff_machines.clean_text`), or
+    None when it is not text."""
+    if not isinstance(v, str):
+        return None
+    return " ".join(HM.clean_text(v, cap).split()) or None
+
+
+def _amount(v, top: float):
+    return v if not isinstance(v, bool) and isinstance(v, (int, float)) and v == v and 0 <= v <= top else None
+
+
+def clean_summary(sm) -> dict:
+    """What the machine says it would run (its `request` answer's summary), as Factotum keeps and shows it: others' text,
+    each value on one line with terminal escapes and control characters out, bounded, any other key dropped. The page
+    draws THIS, never Factotum's own idea of the folder; it is never a link."""
+    s = sm if isinstance(sm, dict) else {}
+    allow = s.get("allow") if isinstance(s.get("allow"), list) else []
+    return {"path": _line(s.get("path"), 1024), "remote_url": _line(s.get("remote_url"), 500), "remote_was": _line(s.get("remote_was"), 500),
+            "default_branch": _line(s.get("default_branch"), 100), "where": s.get("where") if s.get("where") in HB.WHERES else None,
+            "may": s.get("may") if s.get("may") in HB.MAYS else None, "budget": _amount(s.get("budget"), 9999.99),
+            "hours": _amount(s.get("hours"), 99.99), "allow": [x for x in (_line(a, 200) for a in allow[:64]) if x],
+            "model": _line(s.get("model"), 64),
+            "prompt_sha256": s["prompt_sha256"] if isinstance(s.get("prompt_sha256"), str) and _HEX64.fullmatch(s["prompt_sha256"]) else None}
+
+
+def _confirmed_ready(cfg, name, folder) -> dict | None:
+    """The readiness the confirm made for (machine, folder), from handoff_machines' cache, whatever its age within a token's
+    life and a cache's (Ruling 3): never a machine call."""
+    import time
+    if not isinstance(cfg, dict) or not isinstance(name, str):
+        return None
+    fp, t = HM._fingerprint(cfg), time.time()
+    with HM._READY_LOCK:
+        hits = [HM._READY.get((name.lower(), f, fp)) for f in (folder, None)]
+    for hit in hits:                                          # a stamp slightly in the future still counts (the clock steps)
+        if hit and -CLOCK_SLACK_S <= t - hit[0] <= TOKEN_S + HM.READY_CACHE_S + CLOCK_SLACK_S:
+            return hit[1]
+    return None
+
+
+def _approval_of(w, cfg, row: dict, res: dict) -> dict | None:
+    """The machine's `request` answer as `approve_json` keeps it: {challenge, expires_at, summary, ids, rp_id, labels}, or
+    None when it is not of that shape. `ids` are the credential ids both his stored passkeys and that machine's approvers
+    hold (the confirm's readiness; with none cached, every stored passkey's); `labels` the label of each key either names
+    (the machine's own first), for who approved."""
+    from . import passkeys
+    ch, exp = res.get("challenge"), res.get("expires_at")
+    if not isinstance(ch, str) or not re.fullmatch(B64U_RE, ch) or not isinstance(exp, str) or _when(exp) is None \
+            or not isinstance(res.get("summary"), dict):
+        return None
+    hit = _confirmed_ready(cfg, row.get("machine"), row.get("folder_key"))
+    approvers = hit.get("approvers") if isinstance(hit, dict) and isinstance(hit.get("approvers"), list) else None
+    mine = passkeys.rows(w)
+    labels = {p["credential_id"]: p["label"] for p in mine}
+    if approvers is None:
+        ids = [p["credential_id"] for p in mine]
+    else:
+        theirs = {a["id"]: a.get("label") or "" for a in approvers if isinstance(a, dict) and isinstance(a.get("id"), str)}
+        ids = [p["credential_id"] for p in mine if p["credential_id"] in theirs]
+        labels.update({i: lab for i, lab in theirs.items() if lab})          # the machine's own name for a key it trusts first
+    rp = hit.get("rp_id") if isinstance(hit, dict) and isinstance(hit.get("rp_id"), str) else None
+    return {"challenge": ch, "expires_at": _iso(_when(exp)), "summary": clean_summary(res["summary"]), "ids": ids, "rp_id": rp,
+            "labels": labels}
+
+
+def requested(w, hid: int, res, *, now=None, cfg: dict | None = None, request_id: int | None = None) -> dict:
+    """What the machine answered to `request`, in the caller's write (no commit). Only an `awaiting` row of that request
+    whose answer is not recorded yet is written. {ok: true, challenge, expires_at, summary} → still awaiting, the answer in
+    `approve_json` (`_approval_of`, the summary cleaned as others' text), the egress row ok. {ok: false, why} → a draft
+    again with that why (a key of REQUEST_WHY, else bad_reply), the egress row not ok. A MachineError raised before the
+    machine acted (refused, off, machine_off, no_route, …) → a draft with that key, the egress row not ok. A timeout, an
+    unreadable answer or one of another shape (the request may be stored there) → a draft with `unreachable`, the egress
+    row's outcome unknown, and `stop` true: the caller sends a best-effort stop for that number. {state, error, stop}."""
     DB.begin_write(w)
     row = get(w, hid)
     if row is None:
-        return {"state": None, "error": None}
-    e = w.execute("SELECT id FROM egress WHERE kind = 'handoff' AND ref = ? ORDER BY id DESC LIMIT 1", (f"h:{hid}",)).fetchone()
+        return {"state": None, "error": None, "stop": False}
+    if row["state"] != "awaiting" or row.get("approve_json") or (request_id is not None and row.get("request_id") != request_id):
+        return {"state": row["state"], "error": row.get("error"), "stop": False}
+    e = _egress_of(w, hid)
     at = _iso(_now(now))
-    if row["state"] != "starting":
-        return {"state": row["state"], "error": row["error"]}
-    if isinstance(res, dict) and res.get("started") is True:
-        st = HM.clean_status({"state": "running", "worktree": res.get("worktree"), "branch": res.get("branch")})
-        _update(w, hid, {"state": "running", "worktree": st["worktree"], "branch": st["branch"], "last_event_at": at, "updated_at": at})
+    if isinstance(res, dict) and res.get("ok") is True:
+        appr = _approval_of(w, cfg, row, res)
+        if appr is not None:
+            _update(w, hid, {"approve_json": json.dumps(appr), "updated_at": at})
+            if e is not None:
+                egress.done(w, e, True)
+            return {"state": "awaiting", "error": None, "stop": False}
+    elif isinstance(res, dict) and res.get("ok") is False:
+        why = res.get("why") if res.get("why") in HM.REQUEST_WHY else "bad_reply"
+        _back_to_draft(w, row, why, at, outcome=why)
         if e is not None:
-            egress.done(w, e[0], True)
-        return {"state": "running", "error": None}
-    if isinstance(res, dict) or (isinstance(res, HM.MachineError) and res.why in AMBIGUOUS):
-        _update(w, hid, {"error": "unreachable", "updated_at": at})
-        return {"state": "starting", "error": "unreachable"}
-    _update(w, hid, {"state": "failed", "error": "not_started", "updated_at": at})
-    if e is not None:
-        egress.done(w, e[0], False)
-    return {"state": "failed", "error": "not_started"}
+            egress.done(w, e, False)
+        return {"state": "draft", "error": why, "stop": why == "bad_reply"}
+    elif isinstance(res, HM.MachineError) and res.why not in AMBIGUOUS:
+        why = res.why if res.why in ERRORS else "refused"
+        _back_to_draft(w, row, why, at, outcome=why)
+        if e is not None:
+            egress.done(w, e, False)
+        return {"state": "draft", "error": why, "stop": False}
+    _back_to_draft(w, row, "unreachable", at, outcome="unreachable")
+    return {"state": "draft", "error": "unreachable", "stop": True}
+
+
+def forget_request(cfg: dict, row: dict) -> bool:
+    """A best-effort `stop` of a request whose answer was lost (it may be stored there): with nothing held, whatever the
+    switches say (as Stop). Whether the machine answered."""
+    if not row.get("machine") or row.get("request_id") is None:
+        return False
+    try:
+        HM.call(_reaching(cfg), row["machine"], "stop", [str(row["request_id"])])
+        return True
+    except HM.MachineError:
+        return False
+
+
+ASSERTION_KEYS = ("id", "authenticator_data", "client_data_json", "signature")
+ASSERTION_MAX = 2048
+
+
+def clean_assertion(body) -> dict | None:
+    """The page's WebAuthn assertion exactly as the wrapper takes it: its four keys, each base64url text with no padding,
+    1 to ASSERTION_MAX characters; None for anything else (nothing is sent)."""
+    if not isinstance(body, dict) or set(body) != set(ASSERTION_KEYS):
+        return None
+    for k in ASSERTION_KEYS:
+        v = body[k]
+        if not isinstance(v, str) or not 0 < len(v) <= ASSERTION_MAX or not re.fullmatch(r"[A-Za-z0-9_-]+", v):
+            return None
+    return {k: body[k] for k in ASSERTION_KEYS}
+
+
+def approve(cfg: dict, row: dict, assertion: dict) -> dict:
+    """THE one call that can start a run: the wrapper's `approve` with the request's number and his passkey's assertion as
+    one JSON object on stdin. The machine verifies the signature against a key in its OWN file and only then launches;
+    Factotum holds nothing that could make one. OUTSIDE every lock; its one caller is `api.handoff_approve`. Raises
+    MachineError."""
+    a = clean_assertion(assertion)
+    if a is None:
+        raise HM.MachineError("refused")
+    return HM.call(cfg, row["machine"], "approve", [machine_hid(row)], stdin=a)
+
+
+def _label_of(w, row: dict, credential_id) -> str | None:
+    """The label of the key that approved: the machine's name for it, else his stored passkey's, else None."""
+    from . import passkeys
+    if not isinstance(credential_id, str):
+        return None
+    lab = (_jl(row.get("approve_json"), {}).get("labels") or {}).get(credential_id)
+    if isinstance(lab, str) and lab:
+        return lab[:40]
+    return next((p["label"] for p in passkeys.rows(w) if p["credential_id"] == credential_id), None)
+
+
+def _use_card(w, row: dict) -> None:
+    if row.get("card_id") is not None:
+        w.execute("UPDATE cards SET state = 'accepted', decided_at = ?, decided_by = ?, decided_how = 'tap', rev = rev + 1 "
+                  "WHERE id = ? AND state = 'waiting'", (DB.now_iso(), row.get("sent_from"), row["card_id"]))
+
+
+def approved(w, hid: int, res, *, now=None, credential_id: str | None = None, request_id: int | None = None) -> dict:
+    """What the machine answered to `approve`, in the caller's write (no commit); only an `awaiting` row of that request is
+    written. {started: true, …} → running (the worktree and the branch kept, the stall clock and sent_at from now, who
+    approved by the key's label), the card accepted (used up), the request `approved`. {ok: false, why: not_approved,
+    touched: false} → still awaiting (he may try again until it lapses; the fifth failure drops it there). Another
+    refusal with `touched: false` (nothing was touched: lapsed, unknown, changed, busy, dirty, …) → a draft again with
+    that why. `touched: true` (the launch had begun) → failed, error not_started, the card used up, as a refused start
+    was. MachineError machine_off → a draft (`stop` true: the caller drops the request there). Any other MachineError
+    raised before the machine acted → still awaiting with that key. A timeout, an unreadable answer or one of another
+    shape → starting with the marker `unreachable`, the card used up: the poll settles it (lost track of after two
+    minutes unknown, never "Nothing ran"). {state, error, stop}."""
+    DB.begin_write(w)
+    row = get(w, hid)
+    if row is None:
+        return {"state": None, "error": None, "stop": False}
+    if row["state"] != "awaiting" or (request_id is not None and row.get("request_id") != request_id):
+        return {"state": row["state"], "error": row.get("error"), "stop": False}
+    at = _iso(_now(now))
+    if isinstance(res, dict) and res.get("started") is True and res.get("ok") is not False:
+        st = HM.clean_status({"state": "running", "worktree": res.get("worktree"), "branch": res.get("branch")})
+        _update(w, hid, {"state": "running", "worktree": st["worktree"], "branch": st["branch"], "last_event_at": at, "sent_at": at,
+                         "approved_by": _label_of(w, row, credential_id), "error": None, "updated_at": at})
+        _outcome(w, row, "approved")
+        _use_card(w, row)
+        return {"state": "running", "error": None, "stop": False}
+    if isinstance(res, dict) and res.get("ok") is False and type(res.get("touched")) is bool:
+        why = res.get("why") if res.get("why") in HM.REQUEST_WHY else "bad_reply"
+        if not res["touched"] and why == "not_approved":
+            _update(w, hid, {"error": "not_approved", "updated_at": at})
+            return {"state": "awaiting", "error": "not_approved", "stop": False}
+        if not res["touched"]:
+            _back_to_draft(w, row, why, at, outcome=why)
+            return {"state": "draft", "error": why, "stop": False}
+        _update(w, hid, {"state": "failed", "error": "not_started", "updated_at": at})
+        _outcome(w, row, why)
+        _use_card(w, row)
+        return {"state": "failed", "error": "not_started", "stop": False}
+    if isinstance(res, HM.MachineError) and res.why == "machine_off":
+        _back_to_draft(w, row, "machine_off", at, outcome="machine_off")
+        return {"state": "draft", "error": "machine_off", "stop": True}
+    if isinstance(res, HM.MachineError) and res.why not in AMBIGUOUS:
+        why = res.why if res.why in ERRORS else "refused"
+        _update(w, hid, {"error": why, "updated_at": at})
+        return {"state": "awaiting", "error": why, "stop": False}
+    _update(w, hid, {"state": "starting", "error": "unreachable", "sent_at": at, "approved_by": _label_of(w, row, credential_id),
+                     "updated_at": at})
+    _outcome(w, row, "unknown")
+    _use_card(w, row)
+    return {"state": "starting", "error": "unreachable", "stop": False}
+
+
+def refuse(cfg: dict, db_path: str, hid: int, *, now=None) -> dict:
+    """He refused a request: an `awaiting` hand-off only (Stale not_awaiting; gone). The row read and the connection
+    committed, the machine's `stop` of that request number with nothing held (it drops the pending request; a machine
+    that does not answer lets it lapse there), then one short write: the card a draft again, `not_approved` ("Not
+    approved. Nothing ran."), the request `refused`, only while the row is still awaiting that request. {state, error}."""
+    conn = DB.connect(db_path)
+    try:
+        row = get(conn, hid)
+        conn.commit()
+        if row is None:
+            raise Stale("gone")
+        if row["state"] != "awaiting":
+            raise Stale("not_awaiting")
+        forget_request(cfg, row)
+        DB.begin_write(conn)
+        try:
+            cur = get(conn, hid)
+            if cur is not None and cur["state"] == "awaiting" and cur.get("request_id") == row.get("request_id"):
+                _back_to_draft(conn, cur, "not_approved", _iso(_now(now)), outcome="refused")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        cur = get(conn, hid)
+        conn.commit()
+        return {"state": cur["state"] if cur else None, "error": cur.get("error") if cur else None}
+    finally:
+        conn.close()
+
+
+def lapse(w, row: dict, *, now: datetime) -> bool:
+    """An `awaiting` hand-off whose approval did not come in time, in the caller's write (no commit): past the machine's
+    expiry (at most WAIT_MAX after the send) plus CLOCK_SLACK_S, a draft again with `lapsed` ("Not approved. Nothing ran.");
+    one whose request's answer was never recorded, REQUEST_STUCK after the send, a draft with `unreachable`. No machine
+    is asked: the wrapper drops its own. Whether it lapsed."""
+    if row.get("state") != "awaiting":
+        return False
+    sent = _when(row.get("sent_at")) or _when(row.get("updated_at")) or now
+    exp = _when(_jl(row.get("approve_json"), {}).get("expires_at"))
+    if exp is not None:
+        exp = min(exp, sent + WAIT_MAX)
+        if now < exp + timedelta(seconds=CLOCK_SLACK_S):
+            return False
+        why = "lapsed"
+    else:
+        if now - sent < REQUEST_STUCK:
+            return False
+        why = "unreachable"
+    _back_to_draft(w, row, why, _iso(now), outcome=why)
+    return True
+
+
+NOTICE_TITLE = "Approve a hand-off?"
+NOTICE_TTL_MIN, NOTICE_TTL_MAX, NOTICE_TTL = 60, 3600, 600
+
+
+def approval_notice(row: dict, *, now=None) -> dict:
+    """The notification that asks for an approval (`app_push` notice): a fixed title, the machine, the repository and what
+    it may do, the card's address, NO button (the approval needs the page), urgent, and kept by the push service as long as
+    the request waits (whole seconds to its expiry, at least NOTICE_TTL_MIN, at most NOTICE_TTL_MAX). The tag is short."""
+    from . import prompts
+    exp = _when(_jl(row.get("approve_json"), {}).get("expires_at"))
+    ttl = NOTICE_TTL if exp is None else max(NOTICE_TTL_MIN, min(NOTICE_TTL_MAX, int((exp - _now(now)).total_seconds())))
+    body = " · ".join(prompts.one_line(str(x or "")) for x in (row.get("machine"), row.get("repo"), row.get("may")))
+    path = f"/c/{row['card_id']}" if type(row.get("card_id")) is int else "/"
+    return {"title": NOTICE_TITLE, "body": body, "path": path, "tag": f"ho-{row.get('request_id') or row['id']}", "actions": [],
+            "urgency": "high", "ttl": ttl}
+
+
+_HELD: set = set()
+_HELD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def held(hid):
+    """One approve, refuse or lapse of a hand-off at a time in this process: yields True when this caller holds it, False
+    when another is on its way (the caller then does nothing)."""
+    with _HELD_LOCK:
+        mine = hid not in _HELD
+        if mine:
+            _HELD.add(hid)
+    try:
+        yield mine
+    finally:
+        if mine:
+            with _HELD_LOCK:
+                _HELD.discard(hid)
 
 
 def copy(w, hid: int) -> None:
@@ -917,7 +1302,7 @@ def stop(cfg: dict, db_path: str, hid: int, *, now=None) -> dict:
         if not stoppable(row):
             raise Stale("not_live")
         try:
-            res = HM.call(_reaching(cfg), row["machine"], "stop", [str(hid)])
+            res = HM.call(_reaching(cfg), row["machine"], "stop", [machine_hid(row)])
         except HM.MachineError as e:
             return {"stopping": False, "why": e.why}
         DB.begin_write(conn)
@@ -953,6 +1338,23 @@ def _minutes_since(v, now: datetime) -> int:
     return max(0, int((now - d).total_seconds() // 60)) if d else 0
 
 
+def _draft_reason(cfg: dict, row: dict) -> list:
+    """Why a card sent once is a draft again, in Factotum's words (never a machine's): not approved or lapsed; a request
+    whose answer was lost; a machine's refusal key (REQUEST_WHY) or a refusal before the machine was reached, each with
+    "It was not sent. Nothing ran."."""
+    why = row.get("error")
+    machine = row.get("machine") or "the machine"
+    if why in ("not_approved", "lapsed"):
+        return [SAID["not_approved"]]
+    if why == "unreachable":
+        return [SAID["req_lost"].format(machine=machine)]
+    if why in HM.REQUEST_WHY or why == "bad_reply":
+        return [HM.WORDS[HM.request_why(why)].format(machine=machine), SAID["not_sent"]]
+    if isinstance(why, str) and why in HM.WORDS and why in ERRORS:
+        return [HM._said(why, machine, cfg), SAID["not_sent"]]
+    return []
+
+
 def state_words(conn, cfg: dict, row: dict, *, now=None) -> list:
     """The state of a hand-off in Factotum's words (SAID st_…), the machine the config's name; the cost at API prices when
     one is known; that the machine's sessions are not in Claude Context when it says so. Never the session's report."""
@@ -962,7 +1364,9 @@ def state_words(conn, cfg: dict, row: dict, *, now=None) -> list:
     st = row.get("state") or "draft"
     machine = row.get("machine") or "the machine"
     if st == "draft":
-        out = [SAID["st_draft"]]
+        out = [SAID["st_draft"]] + _draft_reason(cfg, row)
+    elif st == "awaiting":
+        out = [SAID["st_awaiting"]]
     elif st == "discarded":
         out = [SAID["st_draft"]]
     else:
@@ -1061,4 +1465,20 @@ def public(conn, cfg: dict, hid: int) -> dict | None:
             "claude_session_id": row.get("claude_session_id"), "worktree": row.get("worktree"), "branch": row.get("branch"),
             "last_event_at": row.get("last_event_at"), "cost_usd": row.get("cost_usd"), "error": row.get("error"),
             "report": row.get("result_text"), "said": state_words(conn, cfg, row), "updated_at": row.get("updated_at"),
-            "from_others": ["prompt", "fields", "report"]}
+            "path": row.get("path"), "default_branch": row.get("default_branch"), "allow": _jl(row.get("allow_json"), []),
+            "model": row.get("model"), "request_id": row.get("request_id"), "approved_by": row.get("approved_by"),
+            "approval": approval_public(row),
+            "from_others": ["prompt", "fields", "report", "approval"]}
+
+
+def approval_public(row: dict) -> dict | None:
+    """What the page needs to ask for his approval while a hand-off is `awaiting` and the machine answered its request:
+    {challenge, expires_at, summary (what the machine says it would run, cleaned: others' text), ids (the credential ids
+    to ask for), rp_id (the machine's, from its readiness, or null)}; else None."""
+    if row.get("state") != "awaiting":
+        return None
+    a = _jl(row.get("approve_json"), {})
+    if not isinstance(a.get("challenge"), str):
+        return None
+    return {"challenge": a["challenge"], "expires_at": a.get("expires_at"), "summary": clean_summary(a.get("summary")),
+            "ids": [i for i in a.get("ids") or [] if isinstance(i, str)], "rp_id": a.get("rp_id") if isinstance(a.get("rp_id"), str) else None}
