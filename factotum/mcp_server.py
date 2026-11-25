@@ -490,7 +490,10 @@ def task_get(ctx: Context, args: dict) -> dict:
             except (json.JSONDecodeError, TypeError):
                 pass
             c[k] = _cut(c[k], 200) if isinstance(c[k], str) else c[k]
-    return {"task": t, "links": links, "linked": linked, "nearby": nearby, "evidence": evidence, "reminders": rems, "recent_changes": ch}
+    out = {"task": t, "links": links, "linked": linked, "nearby": nearby, "evidence": evidence, "reminders": rems, "recent_changes": ch}
+    if any(e["kind"] == "handoff_finished" for e in evidence):   # stage 5: a Claude Code session's report is others' words,
+        out["from_others"], out["data"] = ["evidence"], _rv.DATA  # whoever wrote the task (the fix round of Tasks 3-4)
+    return out
 
 
 def _ids_param(ids) -> str:

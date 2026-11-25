@@ -2747,6 +2747,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             c.close()
         if row is None:
             return JSONResponse({"detail": HANDOFF_WHY["gone"], "why": "gone"}, status_code=404)
+        if row["state"] != "draft":                               # the row's own state and the prompt's hash before any machine
+            return _ho_stale(handoff.Stale("not_draft"))         # is reached (`handoff.confirm` checks both again in its write)
+        if not hmac.compare_digest(body.prompt_sha256.encode("utf-8"), str(row["prompt_sha256"]).encode("utf-8")):
+            return _ho_stale(handoff.Stale("stale"))
         m = handoff_machines.machine(ecfg, body.machine)
         fkey = handoff_machines.folder_on(ecfg, m["name"], row["repo"]) if m is not None and row.get("repo") else None
         ready = handoff_machines.ready(ecfg, m["name"], fkey, fresh=True) if fkey is not None else None    # network: no lock held

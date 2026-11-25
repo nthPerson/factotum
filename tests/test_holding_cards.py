@@ -539,3 +539,37 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
         assert _not_migrated(c) == "it has no cards, lookups, egress, handoffs, handoff_tokens, assistant_read.runs_json"   # stage 4's and 5's after it
     finally:
         c.close()
+
+
+# --- the fix round of stage 5's Tasks 3-4: the review's surviving mutants M12 and M13 -----------------------------------------
+
+def test_an_already_accept_never_finds_an_older_undone_batch_of_its_card(conn, cfg):
+    """M12: the crash-window derivation looks only at batches made since THIS accept, so a re-accept that wrote no batch
+    (status already) does not find the first accept's undone batch and read as waiting again."""
+    cid = _make(conn, cfg)
+    r = cards.accept(conn, cfg, cid, how="tap", rev=1, today=TODAY, now=HERE)
+    assert batches.undo(conn, r["batch_id"])["undone"]
+    conn.execute("UPDATE batches SET created_at = ? WHERE id = ?", ((NOW - timedelta(days=1)).isoformat(), r["batch_id"]))
+    conn.commit()
+    batches.apply(conn, [{"op": "reopen", "task_id": r["task_id"]}], "ui", TODAY)         # reopened by other means
+    assert cards.get(conn, cid)["state"] == "waiting"
+    r2 = cards.accept(conn, cfg, cid, how="tap", rev=2, today=TODAY, now=HERE)
+    assert (r2["status"], r2["batch_id"]) == ("already", None)
+    card = cards.get(conn, cid)
+    assert (card["state"], card["batch_id"]) == ("accepted", None) and cards.waiting(conn) == []
+
+
+def test_a_prompt_card_never_expires(conn, cfg):
+    """M13: a waiting prompt card is the owner's draft of a send; the nightly pass expires every other kind after 30 days."""
+    begin_write(conn)
+    hid = conn.execute("INSERT INTO handoffs (created_at, updated_at, fields_json, prompt, prompt_sha256) VALUES (?, ?, '{}', 'p', 'x')",
+                       (NOW.isoformat(), NOW.isoformat())).lastrowid
+    pid = cards.make(conn, "prompt", title="A prompt", body={"handoff": hid}, made_by="assistant", cfg=cfg)
+    conn.commit()
+    tid = _make(conn, cfg, title="Old")
+    _aged(conn, pid, made=31)
+    _aged(conn, tid, made=31)
+    begin_write(conn)
+    assert cards.prune(conn, now=NOW, keep=cards.keep_days(cfg)) == {"expired": 1, "pruned": 0}
+    conn.commit()
+    assert cards.get(conn, pid)["state"] == "waiting" and cards.get(conn, tid)["state"] == "discarded"

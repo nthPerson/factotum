@@ -308,3 +308,93 @@ def test_every_said_sentence_passes_the_spoken_checks():
             filled = v.format(machine="the desk", when="an hour ago", n=20, amount="$0.42")
             assert review_mcp.speakable(filled) == filled, k
             assert ";" not in v and " - " not in v and "“" not in v, k
+
+
+# --- the fix round of Tasks 3-4, HOLD 1: a start whose answer was never read -----------------------------------------------
+
+def _egress(c, hid):
+    from factotum import egress
+    eid = egress.write(c, kind="handoff", dest="x", what=f"h{hid}", confirmed_by="page_tap", ref=f"h:{hid}")
+    c.commit()
+    return eid
+
+
+def _ok(c, eid):
+    return c.execute("SELECT ok FROM egress WHERE id = ?", (eid,)).fetchone()[0]
+
+
+def _unread_start(c, hid):
+    """`started` as the send route calls it after a start the network cut (the run may have launched there)."""
+    out = H.started(c, hid, HM.MachineError("timeout"), now=T0)
+    c.commit()
+    assert out == {"state": "starting", "error": "unreachable"}
+
+
+def test_an_unread_start_that_stays_unknown_is_lost_track_of_never_nothing_ran(world, fake_machine):
+    c, p, cfg = world["conn"], world["path"], world["cfg"]
+    hid = _sent(c)
+    eid = _egress(c, hid)
+    _unread_start(c, hid)
+    fake_machine.answer("status", {"state": "unknown"})
+    H.poll(p, cfg, now=T0 + timedelta(minutes=1))
+    assert (_row(c, hid)["state"], _row(c, hid)["error"]) == ("starting", "unreachable")       # the marker survives a poll
+    fake_machine.answer("status", subprocess.TimeoutExpired(["x"], 8))                          # a poll with no answer keeps it too
+    H.poll(p, cfg, now=T0 + timedelta(seconds=90))
+    assert (_row(c, hid)["state"], _row(c, hid)["error"]) == ("starting", "unreachable")
+    fake_machine.answer("status", {"state": "unknown"})
+    H.poll(p, cfg, now=T0 + timedelta(minutes=2))
+    r = _row(c, hid)
+    assert (r["state"], r["error"]) == ("lost", "unreachable")
+    words = H.state_words(c, cfg, r, now=T0 + timedelta(minutes=2))
+    assert H.SAID["not_started"] not in words and words[0] == H.SAID["st_lost"].format(machine=_machine())
+    run = dict(c.execute("SELECT * FROM runs WHERE id = ?", (r["run_id"],)).fetchone())
+    assert run["claude"] == 1                                                                    # it may have run
+    assert _ok(c, eid) is None                                                                   # nobody knows yet
+    # a start never reached (no marker) is still "Nothing ran", even after a poll with no answer
+    hid2 = _sent(c)
+    fake_machine.answer("status", subprocess.TimeoutExpired(["x"], 8))
+    H.poll(p, cfg, now=T0 + timedelta(minutes=1))
+    assert (_row(c, hid2)["state"], _row(c, hid2)["error"]) == ("starting", None)
+    fake_machine.answer("status", {"state": "unknown"})
+    H.poll(p, cfg, now=T0 + timedelta(minutes=3))
+    assert (_row(c, hid2)["state"], _row(c, hid2)["error"]) == ("lost", "not_started")
+    assert H.SAID["not_started"] in H.state_words(c, cfg, _row(c, hid2))
+
+
+def test_an_unread_start_seen_running_or_ended_settles_its_egress_row(world, fake_machine):
+    c, p, cfg = world["conn"], world["path"], world["cfg"]
+    hid = _sent(c)
+    eid = _egress(c, hid)
+    _unread_start(c, hid)
+    fake_machine.answer("status", _running(T0 + timedelta(minutes=1)))
+    assert H.poll(p, cfg, now=T0 + timedelta(minutes=1)) == 1
+    assert (_row(c, hid)["state"], _row(c, hid)["error"]) == ("running", None) and _ok(c, eid) == 1
+    hid2 = _sent(c)                                                                              # ended before the first poll saw it
+    eid2 = _egress(c, hid2)
+    _unread_start(c, hid2)
+    fake_machine.answer("status", _ended())
+    H.poll(p, cfg, now=T0 + timedelta(minutes=5))
+    assert _row(c, hid2)["state"] == "finished" and _ok(c, eid2) == 1
+    hid3 = _sent(c)                                                                              # the wrapper says it did not start
+    eid3 = _egress(c, hid3)
+    _unread_start(c, hid3)
+    fake_machine.answer("status", _ended(by="not_started", subtype="error_during_execution"))
+    H.poll(p, cfg, now=T0 + timedelta(minutes=5))
+    assert (_row(c, hid3)["state"], _row(c, hid3)["error"]) == ("failed", "not_started") and _ok(c, eid3) == 0
+    assert _ok(c, eid) == 1                                                                      # a settled row is never written again
+
+
+def test_stop_reaches_a_handoff_lost_track_of_and_no_other_ended_one(world, fake_machine):
+    c, p, cfg = world["conn"], world["path"], world["cfg"]
+    lost = _sent(c, state="lost", error="unreachable")
+    fake_machine.answer("stop", {"stopping": False, "why": "unknown"})
+    assert H.stop(cfg, p, lost, now=T0)["stopping"] is False
+    assert [x["args"] for x in fake_machine.calls if x["verb"] == "stop"] == [[str(lost)]]
+    for state, err in (("lost", "not_started"), ("lost", "unknown"), ("finished", None), ("failed", "not_started"), ("stopped", None)):
+        hid = _sent(c, state=state, error=err)
+        with pytest.raises(H.Stale) as e:
+            H.stop(cfg, p, hid, now=T0)
+        assert e.value.why == "not_live", (state, err)
+    assert len([x for x in fake_machine.calls if x["verb"] == "stop"]) == 1
+    assert H.stoppable({"state": "running"}) and H.stoppable({"state": "lost", "error": "unreachable"})
+    assert not H.stoppable({"state": "lost", "error": "not_started"})

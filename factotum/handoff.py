@@ -172,14 +172,22 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
     at = _iso(now)
     up: dict = {"checked_at": at, "updated_at": at}
     new = state
-    failed = st is None or (st.get("state") == "unknown" and st.get("why") != "identity" and state != "starting")
+    starting = state == "starting"
+    # A starting row's `error` is its marker until it leaves `starting` (fix round of Tasks 3-4, HOLD 1): None while nothing
+    # suggests the start reached the machine; "unreachable" when `started` never read the start's answer (a timeout, an
+    # unreadable reply: the run may have launched there), "identity" when the wrapper knew the hid. Only a row with no
+    # marker ends `not_started` ("Nothing ran."); one with a marker ends `lost` / `unreachable`.
+    reached = starting and row.get("error") in ("unreachable", "identity")
+    failed = st is None or (st.get("state") == "unknown" and st.get("why") != "identity" and not starting)
     if failed:
         n = int(row.get("check_failures") or 0) + 1
-        up.update(check_failures=n, error="unreachable" if st is None else "unknown")
+        up.update(check_failures=n, error=row.get("error") if starting else "unreachable" if st is None else "unknown")
         if n >= LOST_AFTER_FAILURES:
             new = "lost"
+            if starting:
+                up["error"] = "unreachable"
     else:
-        up.update(check_failures=0, error=None)
+        up.update(check_failures=0, error=row.get("error") if starting and st.get("state") == "unknown" else None)
         for col, key in (("claude_session_id", "session_id"), ("worktree", "worktree"), ("branch", "branch")):
             if st.get(key) and not row.get(col):
                 up[col] = st[key]
@@ -192,7 +200,7 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
         elif s == "unknown":                                      # starting, and the wrapper does not know it yet
             sent = _when(row.get("sent_at")) or _when(row.get("created_at")) or now
             if now - sent >= NOT_STARTED_AFTER:
-                new, up["error"] = "lost", "not_started"
+                new, up["error"] = "lost", "unreachable" if reached else "not_started"
         elif s == "running" or (s == "ended" and st.get("alive")):   # what is alive wins over what the files say
             if st.get("last_event_at"):
                 up["last_event_at"] = st["last_event_at"]
@@ -204,6 +212,11 @@ def apply_status(w, cfg: dict, row: dict, st: dict | None, *, now: datetime) -> 
     if new != state:
         up["state"] = new
     _update(w, hid, up)
+    if starting and not failed and st.get("state") in ("running", "ended"):
+        e = w.execute("SELECT id FROM egress WHERE kind = 'handoff' AND ref = ? AND ok IS NULL ORDER BY id DESC LIMIT 1",
+                      (f"h:{hid}",)).fetchone()
+        if e is not None:                                         # the start's answer was never read: the run itself answers it
+            egress.done(w, e[0], up.get("error") != "not_started")
     if new in ENDS:
         end(w, cfg, {**row, **up, "state": new}, st, now=now)
     return new
@@ -823,7 +836,8 @@ def start(cfg: dict, row: dict) -> dict:
     return HM.call(cfg, row["machine"], "start", args, stdin=row["prompt"].encode("utf-8"))
 
 
-AMBIGUOUS = ("timeout", "bad_reply")          # the start may have run: the poll finds out (lost after two minutes if it did not)
+AMBIGUOUS = ("timeout", "bad_reply")          # the start may have run: the poll finds out (lost / unreachable after two minutes
+                                              # unknown, never "Nothing ran"; its egress row ok when the run shows up)
 
 
 def started(w, hid: int, res, *, now=None) -> dict:
@@ -862,17 +876,24 @@ def copy(w, hid: int) -> None:
         raise Stale("gone")
 
 
+def stoppable(row: dict) -> bool:
+    """Whether Stop may act on a hand-off: a live one, or one lost track of (`lost` / `unreachable`)."""
+    return row.get("state") in LIVE or (row.get("state") == "lost" and row.get("error") == "unreachable")
+
+
 def stop(cfg: dict, db_path: str, hid: int, *, now=None) -> dict:
     """Stop a hand-off he sent: the row read and the connection committed, the wrapper's `stop` called with nothing held
     (it works with the switch off, as the poll does), then one short write that moves `updated_at` (a poll in flight then
-    leaves its answer for the next pass). {stopping, why}. Stale gone, not_live."""
+    leaves its answer for the next pass). A `lost` row whose error is `unreachable` may be stopped too (Factotum lost track:
+    the run may still go on there, and the wrapper answers an unknown id harmlessly); every other ended row is not_live.
+    {stopping, why}. Stale gone, not_live."""
     conn = DB.connect(db_path)
     try:
         row = get(conn, hid)
         conn.commit()
         if row is None:
             raise Stale("gone")
-        if row["state"] not in LIVE:
+        if not stoppable(row):
             raise Stale("not_live")
         try:
             res = HM.call(_reaching(cfg), row["machine"], "stop", [str(hid)])

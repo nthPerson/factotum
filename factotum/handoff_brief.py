@@ -13,9 +13,10 @@ no network, no clock but `boundary`'s random part.
     confirm_words(...) -> str            the sheet's sentence, naming everything the binding holds
     within(settings, limits) -> key | None   the card's settings against the wrapper's own limits (its `describe`)
 
-Others' words (a mail's, a finding's, the text of a task the owner did not write) appear only between the fence's two
-lines, each line of them behind "| ", with every occurrence of the boundary taken out of them first; the instructions part
-of the prompt is the same bytes whatever is quoted. The same inputs always give the same bytes."""
+Others' words (a mail's, a finding's, the text of a task the owner did not write, and the notes of one he did, which may
+hold a web finding or a model's words) appear only between the fence's two lines, each line of them behind "| ", with every
+occurrence of the boundary taken out of them first; the instructions part of the prompt is the same bytes whatever is
+quoted (an own task's name, due and whether it has notes aside). The same inputs always give the same bytes."""
 from __future__ import annotations
 
 import hashlib
@@ -64,6 +65,8 @@ WORDS = {
     "quoted_task": "Task-{id}. Its name and text are quoted below.",
     "own_task": "Task-{id}, {name}.",
     "own_task_due": "Task-{id}, {name}, due {due}.",
+    "own_notes": "Its notes are quoted below.",
+    "own_notes_label": "Task-{id}'s notes",
     "task_label": "The task's name and text, Task-{id}",
     "look_none": "nothing in particular.",
     "limit_where_worktree": "Work only in this worktree, and do not push.",
@@ -90,6 +93,7 @@ KIND_WORDS = {
     "task": ("task someone else wrote", "tasks someone else wrote"),
     "finding": ("web finding", "web findings"),
     "context": ("Claude Context read", "Claude Context reads"),
+    "handoff": ("Claude Code report", "Claude Code reports"),
     "view": ("task list", "task lists"),
     "other": ("other item", "other items"),
 }
@@ -221,8 +225,9 @@ def _owner_text(s) -> str:
 def brief(*, hid: int, fields: dict, task: dict | None, own: bool, folder: dict, settings: dict, quotes: list,
           boundary: str) -> str:
     """The prompt as it will be sent. `fields` are the model's (checked by check_fields, never cut); `task` is the row
-    ({id, name, context, due} or None); `own` says its source is the owner's own words, so its name and text go under Why,
-    else they are quoted in the data section; `folder` gives the repo; `settings` the where, may, budget and hours;
+    ({id, name, context, due} or None); `own` says its source is the owner's own words, so its name and due go under Why
+    and its text (its notes: add_note's web findings, a ripple's and a model's applied words land there too) is quoted in
+    the data section as "Task-N's notes", Why saying so (`owner_text`); else its name and text are both quoted there; `folder` gives the repo; `settings` the where, may, budget and hours;
     `quotes` the read items [{label, text}] Python fetched. ValueError("too_long") over PROMPT_MAX bytes."""
     if type(hid) is not int or hid < 1:
         raise ValueError("hid")
@@ -243,7 +248,10 @@ def brief(*, hid: int, fields: dict, task: dict | None, own: bool, folder: dict,
             name = prompts.one_line(task.get("name"))[:200]
             due = prompts.one_line(task.get("due"))[:40]
             task_line = (WORDS["own_task_due"] if due else WORDS["own_task"]).format(id=tid, name=name, due=due)
-            owner_text = _owner_text(task.get("context"))
+            notes = _owner_text(task.get("context"))
+            if notes:                # its text may hold a web finding's note, a ripple's or a model's words: quoted, never an instruction
+                owner_text = WORDS["own_notes"]
+                quoted.insert(0, {"label": WORDS["own_notes_label"].format(id=tid), "text": notes})
         else:
             task_line = WORDS["quoted_task"].format(id=tid)
             text = prompts.one_line(task.get("name"))

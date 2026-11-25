@@ -399,3 +399,63 @@ def test_handoff_check_prints_one_line_each(cfg, fake_machine, monkeypatch, caps
     assert "No key is set for hand-offs." in capsys.readouterr().out
     assert MAIN.main(["handoff-check", "nowhere"]) == 2 and MAIN.main(["handoff-check", name, "--folder", "nope"]) == 2
     assert not (tmp_path / "never.db").exists() and [x["verb"] for x in fake_machine.calls] == ["describe", "check", "describe", "check"]
+
+
+# --- the fix round of Tasks 3-4: the send gate's checks (HOLD 3) and confirm before the machine ------------------------------
+
+def test_a_token_dated_in_the_future_is_lapsed_at_the_send(ho, cfg):
+    s, client, fm = ho
+    hid, _ = drafted(s, cfg)
+    tok = sheet(client, cfg, hid).json()["token"]
+    c = connect(s.db)
+    made = datetime.fromisoformat(c.execute("SELECT made_at FROM handoff_tokens WHERE used_at IS NULL").fetchone()[0])
+    c.execute("UPDATE handoff_tokens SET made_at = ? WHERE used_at IS NULL", ((made + timedelta(minutes=10)).isoformat(),))
+    c.commit()
+    with pytest.raises(H.Stale) as e:                                                    # just past the clock's slack too
+        H.take(c, hid, tok, by="tap", device=None, cfg=hcfg(cfg), now=made + timedelta(minutes=10) - timedelta(seconds=H.CLOCK_SLACK_S + 1))
+    assert e.value.why == "lapsed"
+    c.rollback()
+    c.close()
+    r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})
+    assert r.status_code == 409 and r.json()["why"] == "lapsed"
+    assert starts(fm) == [] and row(s, hid)["state"] == "draft" and egress_rows(s) == []
+
+
+def test_a_folder_moved_in_the_config_after_confirm_is_refused_at_the_send(ho, cfg):
+    s, client, fm = ho
+    hid, _ = drafted(s, cfg)
+    tok = sheet(client, cfg, hid).json()["token"]
+    name, key = local(cfg)
+    for m in cfg["handoff"]["machines"]:                                                 # the app's own config: the repo's folder renamed
+        if m["name"] == name:
+            for f in m["folders"]:
+                if f["key"] == key:
+                    f["key"] = "movedfold"
+    r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})
+    assert r.status_code == 400 and r.json()["why"] == "machine"
+    assert starts(fm) == [] and row(s, hid)["state"] == "draft" and egress_rows(s) == []
+
+
+def test_hand_offs_switched_off_after_confirm_refuse_the_send(ho, cfg):
+    s, client, fm = ho
+    hid, _ = drafted(s, cfg)
+    tok = sheet(client, cfg, hid).json()["token"]
+    assert client.put("/api/settings", json={"values": {"handoff.enabled": False}}).status_code == 200
+    r = client.post(f"/api/handoffs/{hid}/send", json={"token": tok})
+    assert r.status_code == 409 and r.json()["why"] == "off"
+    assert starts(fm) == [] and row(s, hid)["state"] == "draft" and egress_rows(s) == []
+    assert s.read(lambda c: c.execute("SELECT COUNT(*) FROM handoff_tokens WHERE used_at IS NULL").fetchone()[0]) == 1
+
+
+def test_confirm_reads_the_rows_state_and_hash_before_any_machine(ho, cfg):
+    s, client, fm = ho
+    hid, _ = drafted(s, cfg)
+    r = sheet(client, cfg, hid, prompt_sha256="0" * 64)
+    assert r.status_code == 409 and r.json()["why"] == "stale" and fm.calls == []
+    r = sheet(client, cfg, hid, prompt_sha256="é" * 32)
+    assert r.status_code == 409 and r.json()["why"] == "stale" and fm.calls == []
+    tok = sheet(client, cfg, hid).json()["token"]
+    assert client.post(f"/api/handoffs/{hid}/send", json={"token": tok}).json()["state"] == "running"
+    before = len(fm.calls)
+    r = sheet(client, cfg, hid)
+    assert r.status_code == 409 and r.json()["why"] == "not_draft" and len(fm.calls) == before
