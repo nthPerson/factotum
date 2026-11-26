@@ -556,7 +556,10 @@ Factotum is its own OAuth server for `/mcp` (SPEC §15). Four steps, each once, 
 ## 17. Installing the app on a phone and a desktop
 
 - **iPhone:** Safari, Share, Add to Home Screen. It opens full-screen. For notifications from the
-  app, see §19.
+  app, see §19. For Talk and Review aloud's listening, Settings → Apps → Safari → Microphone must be
+  Ask or Allow: on Deny the installed app (and a Safari tab) refuses the microphone without asking,
+  and the page cannot tell why (learned 2026-11-26). An icon added from Edge is the same app on
+  Safari's engine and follows the same setting.
 - **Android:** Chrome, menu, Install app (not tested yet).
 - **Desktop Edge or Chrome:** the install icon in the address bar, or menu, Apps, Install.
 

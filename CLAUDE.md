@@ -2424,6 +2424,17 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **`nvidia-smi` lists no compute processes under WSL2** (2026-11-21, measured in stage 5): a "GPU empty" check proves nothing here; check a speech worker, a `claude` child or a leftover by PID (`ps`, `/proc/<pid>`).
 - **ntfy.sh caps delay at 3 days and 250 messages/day.** The service owns the reminder
   schedule and publishes at fire time; never hand ntfy a far-future delay.
+- **An iPhone whose Safari is set to deny the microphone refuses it without asking, in the Home Screen app
+  too** (2026-11-26): Settings → Apps → Safari → Microphone on Deny made Talk say "The microphone was refused"
+  with no prompt in a Safari tab and in the Home Screen app (installed from Safari or from Edge: both run on
+  Safari's WebKit under Safari's settings), while Edge's own tab asked and worked. Set to Allow, both worked
+  at once (confirmed by the first spoken turns from the phone in `aloud_turns`). The error is `NotAllowedError:
+  The request is not allowed by the user agent or the platform …` about a second after the tap. An iPhone's
+  Safari answers `permissions.query` with `prompt` WHATEVER that setting is, so `aloud.perm` is never `denied`
+  there, `ALOUD_PERM.denied` is never drawn on an iPhone, and "prompt" in a log proves nothing (it sent this
+  investigation after a WebKit fault for an hour). Not explained: after a restart of the phone one Talk opened
+  the microphone before the refusals came back. First check on an iPhone: that setting; then the throwaway
+  `/static/voice-test.html` (on mf-pc only, excluded from git, served from disk), which prints the exact error.
 
 ## Rules
 
