@@ -23,6 +23,7 @@ runs and starts nothing without a passkey's signature over the exact request.
     clean_status(raw) -> dict                  the wrapper's `status`, bounded and in a fixed shape
     ready(cfg, machine, folder) -> dict        describe (version 2, its limits and approvers), then check of each folder;
                                                cached READY_CACHE_S; never raises
+    last_ready(machine, folder) -> dict | None the newest answer, kept for display with its checked_at (never for a send)
     REQUEST_WHY, request_why(why) -> key       a refusal key of the wrapper's to the WORDS key of its sentence
 
 Readiness is network: it never runs under a lock or inside a GET (the caller's rule). The tests replace RUN; Task 3's
@@ -819,12 +820,37 @@ def clean_status(raw) -> dict:
 
 _READY: dict = {}
 _READY_LOCK = threading.Lock()
+_LAST: dict = {}        # (machine lowered, folder or None) -> (t, answer): the newest answer, for display only (last_ready)
 
 
 def forget() -> None:
-    """Drop every cached readiness (a test, or Check now on every machine)."""
+    """Drop every cached readiness and every answer kept for display (a test)."""
     with _READY_LOCK:
         _READY.clear()
+        _LAST.clear()
+
+
+def last_ready(machine_name, folder: str | None = None) -> dict | None:
+    """The newest answer `ready` gave about that machine (and `folder`) since this process started, whatever its age and
+    whatever the config was then: FOR DISPLAY ONLY (a card's "ready · checked 3 min ago", Settings' rows). Never what
+    allows a send: the confirm makes its own fresh check and the approval reads the fingerprinted cache. A check of the
+    whole machine covers `folder` when it checked that folder or when the machine itself was not ready. None when this
+    service never asked."""
+    if not isinstance(machine_name, str):
+        return None
+    name = machine_name.lower()
+    with _READY_LOCK:
+        hits = [(_LAST.get((name, f)), f) for f in ((folder, None) if folder is not None else (None,))]
+    best = None
+    for hit, f in hits:
+        if not hit:
+            continue
+        r = hit[1]
+        if f != folder and not (folder in (r.get("folders") or {}) or not r.get("ok")):
+            continue
+        if best is None or hit[0] > best[0]:
+            best = hit
+    return best[1] if best else None
 
 
 def _said(why: str, name: str, cfg: dict) -> str:
@@ -870,6 +896,7 @@ def ready(cfg: dict, machine_name: str, folder: str | None = None, *, fresh: boo
     res = _ready(cfg, machine_name, folder, t)
     with _READY_LOCK:
         _READY[ckey] = (t, res)
+        _LAST[(str(machine_name).lower(), folder)] = (t, res)
     return res
 
 

@@ -877,7 +877,7 @@ def confirm(w, cfg: dict, hid: int, *, machine, where, may, budget_usd, hours, p
     w.execute("INSERT INTO handoff_tokens (token_hash, handoff_id, binding, by, made_at) VALUES (?, ?, ?, 'tap', ?)",
               (_sha(token), hid, bound, _iso(t)))
     words = HB.confirm_words(machine=m["name"], folder=fkey, where=s["where"], may=s["may"], budget_usd=s["budget_usd"], hours=s["hours"],
-                             mark_words=mark_words(row))
+                             mark_words=mark_words(row), model=carried["model"])
     return {"token": token, "words": words, "expires_at": _iso(t + timedelta(seconds=TOKEN_S)), "machine": m["name"], "folder": fkey}
 
 
@@ -1530,24 +1530,35 @@ def status_for(conn, cfg: dict, *, session_id, card: str | None = None, now=None
 
 
 def _cached_ready(cfg: dict, name: str, folder: str | None) -> dict | None:
-    """The readiness `handoff_machines.ready` cached for (machine, folder) under this config, while fresh; None when it was
-    not checked lately. Never reaches a machine (a GET never does: Planner's call 11)."""
-    import time
-    fp, now = HM._fingerprint(cfg), time.time()
-    for f in ((folder, None) if folder is not None else (None,)):     # a check of the whole machine holds every folder's answer
-        with HM._READY_LOCK:
-            hit = HM._READY.get((str(name).lower(), f, fp))
-        if hit and 0 <= now - hit[0] < HM.READY_CACHE_S and (f == folder or folder in (hit[1].get("folders") or {})):
-            return hit[1]
-    return None
+    """The newest readiness `handoff_machines.ready` gave for (machine, folder), whatever its age (its `checked_at` says
+    when), for DISPLAY: a card's machines and Settings' rows. None when this service never asked. Never reaches a machine
+    (a GET never does: Planner's call 11) and never allows a send: the confirm checks afresh (`_confirmed_ready` reads the
+    fingerprinted cache). Before 2026-11-26 it was the fingerprinted cache within READY_CACHE_S, so an answer lapsed after
+    two minutes and a folder changed in Settings dropped every answer at once (the card then offered only its own values)."""
+    return HM.last_ready(name, folder)
 
 
 def _ready_public(r: dict | None, folder: str | None) -> dict | None:
+    """A readiness as the page gets it: {ok, why, warn, limits, checked_at}. For a folder its own answer (ok and why); the
+    limits the machine's own (the folder's copy, else the machine's when the check stopped before the folders)."""
     if r is None:
         return None
     f = (r.get("folders") or {}).get(folder) if folder else None
-    return {"ok": bool(r.get("ok")) and (f is None or bool(f.get("ok"))), "why": r.get("why"), "warn": r.get("warn"),
-            "limits": f.get("limits") if f else None, "checked_at": r.get("checked_at")}
+    why = r.get("why") or ((f or {}).get("why") if f and not f.get("ok") else None)
+    return {"ok": bool(r.get("ok")) and (f is None or bool(f.get("ok"))), "why": why, "warn": r.get("warn"),
+            "limits": (f.get("limits") if f else None) or r.get("limits"), "checked_at": r.get("checked_at")}
+
+
+def folders_ready(cfg: dict, name: str, keys) -> dict:
+    """{key: {ok, why, checked_at}} for each folder key of a machine that was ever checked (Settings' folder rows), from the
+    newest answer kept for display; a key never checked is left out."""
+    out = {}
+    for k in keys:
+        r = _cached_ready(cfg, name, k)
+        p = _ready_public(r, k)
+        if p is not None and (k in (r.get("folders") or {}) or not r.get("ok")):
+            out[k] = {"ok": p["ok"], "why": p["why"], "checked_at": p["checked_at"]}
+    return out
 
 
 def public(conn, cfg: dict, hid: int) -> dict | None:
@@ -1566,9 +1577,13 @@ def public(conn, cfg: dict, hid: int) -> dict | None:
     for n in _jl(row.get("may_run_on_json"), []):
         m = HM.machine(cfg, n)
         fk = HM.folder_on(cfg, n, row["repo"]) if m else None
-        machines.append({"name": n, "route": m["route"] if m else None, "folder": fk,
-                         "problem": HM.WORDS[m["problem"]] if m and m["problem"] else (None if m else HM.WORDS["no_route"]),
-                         "usable": n in _usable(cfg, [n]), "ready": _ready_public(_cached_ready(cfg, n, fk), fk) if m else None})
+        entry = _folder_now(cfg, n, fk) if fk is not None else None
+        problem = HM.WORDS[m["problem"]] if m and m["problem"] else (None if m else HM.WORDS["no_route"])
+        if m and not problem and m["off"]:                    # switched off in Settings: not offered, whatever it answered before
+            problem = HM.WORDS["machine_off"].format(machine=m["name"])
+        machines.append({"name": n, "route": m["route"] if m else None, "folder": fk, "problem": problem,
+                         "usable": n in _usable(cfg, [n]), "ready": _ready_public(_cached_ready(cfg, n, fk), fk) if m else None,
+                         "model": entry.get("model") if entry else None})
     return {"id": row["id"], "card_id": row.get("card_id"), "task": {"id": t["id"], "name": t["name"]} if t else None,
             "state": row["state"], "prompt": row["prompt"], "prompt_sha256": row["prompt_sha256"], "prompt_edited": bool(row["prompt_edited"]),
             "fields": inp["fields"], "mark": mark_words(row), "copied": _jl(row.get("copied_lines_json"), []), "repo": row.get("repo"),

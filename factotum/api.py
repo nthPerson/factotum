@@ -3729,10 +3729,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         return {"enabled_problem": None if ms else handoff.SAID["no_folder"], "machines": ms, "orphans": handoff_machines.orphans(ecfg)}
 
     def _handoff_machines(ecfg: dict) -> list[dict]:
-        """Every configured machine: {name, route, off (switched off in Settings), ready (the cached readiness or null: never
-        a check here), limits and approvers (the machine's own, from that cached readiness: its file's limits, and the
-        passkeys it trusts as {id, label}; null and [] when not checked lately), folders (its entries of handoff.folders,
-        each with its path, repository, default branch and the card's defaults), file_folders (the sentence when its entry
+        """Every configured machine: {name, route, off (switched off in Settings), ready (the newest readiness this service
+        was given, with its checked_at, kept for display whatever its age, or null when never asked: never a check here),
+        limits and approvers (the machine's own, from that readiness: its file's limits, and the passkeys it trusts as {id,
+        label}; null and [] when never checked), folders (its entries of handoff.folders, each with its path, repository,
+        default branch and the card's defaults), folders_ready ({key: {ok, why, checked_at}} for each folder ever checked;
+        2026-11-26), file_folders (the sentence when its entry
         in the file still has folders, which are not read; else null), context_indexed, problem (its sentence or null)}."""
         out = []
         for m in handoff_machines.machines(ecfg):
@@ -3740,6 +3742,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             out.append({"name": m["name"], "route": m["route"], "off": m["off"], "ready": handoff._ready_public(r, None),
                         "limits": (r or {}).get("limits"), "approvers": list((r or {}).get("approvers") or []),
                         "folders": [dict(f) for f in m["folders"]],
+                        "folders_ready": handoff.folders_ready(ecfg, m["name"], [f["key"] for f in m["folders"]]),
                         "file_folders": handoff_machines.WORDS["file_folders"] if m["file_folders"] else None,
                         "context_indexed": m["context_indexed"],
                         "problem": handoff_machines.WORDS[m["problem"]] if m["problem"] else None})

@@ -43,6 +43,7 @@ WHERES = ("worktree", "branch", "main")
 MAYS = ("plan", "edits", "act")
 QUOTE_RE = r"[cet]:[1-9][0-9]{0,9}"
 PATH_RE = r"[A-Za-z0-9._/-]{1,200}"
+MODEL_WORD_RE = r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}"      # handoff_machines.MODEL_RE (a test holds them equal): a model the sheet names
 
 WORDS = {
     "assumed_done": "Done when the steps are done and the tests pass.",
@@ -56,7 +57,9 @@ WORDS = {
     "may_plan": "planning only",
     "capped": "capped at ${n}",
     "uncapped": "with no dollar cap",
-    "confirm": "Send to {machine}, {folder} folder, {where}, {may}, {budget}, {time}?",
+    "confirm": "Send to {machine}, {folder} folder, {where}, {may}, {budget}, {time}, {model}?",
+    "model_default": "the machine's default model",
+    "model_named": "with the model {model}",
     "hour": "{n} hour",
     "hours": "{n} hours",
     "marked": "Drafted after reading {mark}.",
@@ -369,15 +372,18 @@ def binding(*, prompt, machine, folder, where, may, budget_usd, hours, mark_word
     return hashlib.sha256(json.dumps(b, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
 
 
-def confirm_words(*, machine, folder, where, may, budget_usd, hours, mark_words) -> str:
-    """"Send to desk, app folder, in a new worktree, acting without asking, capped at $5.00, 4 hours?" and, when the
-    session had read anything, "Drafted after reading two mails." The machine and folder names are the config's."""
+def confirm_words(*, machine, folder, where, may, budget_usd, hours, mark_words, model=None) -> str:
+    """"Send to desk, app folder, in a new worktree, acting without asking, capped at $5.00, 4 hours, the machine's default
+    model?" (or "with the model sonnet" when the folder names one) and, when the session had read anything, "Drafted after
+    reading two mails." The machine and folder names are the config's, the model the folder's in Settings (MODEL_RE)."""
     b = _bound(prompt="", machine=machine, folder=folder, where=where, may=may, budget_usd=budget_usd, hours=hours,
                mark_words=mark_words)
+    if model is not None and (not isinstance(model, str) or not re.fullmatch(MODEL_WORD_RE, model)):
+        raise ValueError("model")
     budget = WORDS["uncapped"] if b["budget_usd"] is None else WORDS["capped"].format(n=b["budget_usd"])
     s = WORDS["confirm"].format(machine=prompts.one_line(machine), folder=prompts.one_line(folder),
                                 where=WORDS["where_" + b["where"]], may=WORDS["may_" + b["may"]], budget=budget,
-                                time=_time(b["hours"]))
+                                time=_time(b["hours"]), model=WORDS["model_default"] if model is None else WORDS["model_named"].format(model=model))
     return s + (" " + WORDS["marked"].format(mark=b["mark"]) if b["mark"] else "")
 
 

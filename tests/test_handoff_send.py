@@ -127,7 +127,7 @@ def test_the_send_starts_exactly_what_the_sheet_named(ho, cfg):
     assert r.status_code == 200, r.text
     tok = r.json()["token"]
     name, key = local(cfg)
-    assert r.json()["words"].startswith(f"Send to {name}, {key} folder, in a new worktree, acting without asking, capped at $5.00, 4 hours?")
+    assert r.json()["words"].startswith(f"Send to {name}, {key} folder, in a new worktree, acting without asking, capped at $5.00, 4 hours, the machine's default model?")
     assert s.read(lambda c: c.execute("SELECT token_hash FROM handoff_tokens").fetchone()[0]) != tok      # only its hash is stored
     seen = {}
 

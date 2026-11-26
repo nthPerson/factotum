@@ -29,7 +29,10 @@ HO = ("handoffOf", "handoffGet", "handoffTake", "handoffKeepCard", "handoffRedra
       "handoffRefuse", "handoffApproveDown", "passkeysOf", "passkeysGet", "passkeyAdd", "passkeyPost", "passkeyFailed", "passkeyRemove",
       "passkeyBlockText", "passkeyCopy", "passkeysSettingsHtml", "machinesSettingsHtml", "folderFormHtml", "handoffMachinesTake",
       "handoffMachineOn", "handoffFolderOpen", "handoffFolderCheck", "handoffFolderSave", "handoffFolderRemove", "handoffSettingsClick",
-      "handoffApprovalOf", "handoffMachinesGet", "handoffWatchMs", "handoffSummaryWhole")
+      "handoffApprovalOf", "handoffMachinesGet", "handoffWatchMs", "handoffSummaryWhole",
+      # the fix round of 2026-11-26: readiness with its age, background checks, Pick it up
+      "handoffAgo", "handoffReadyWords", "handoffAutoCheck", "handoffCheckDraft", "handoffSettingsOpened", "handoffShellSafe",
+      "handoffPickUpLines", "handoffPickUpHtml", "handoffPickUpCopy")
 REVIEW = ("evidenceLinesHtml", "reasonText", "recHtml")
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
 
@@ -305,7 +308,8 @@ ui.card = 22; out.other = cardsSection('page');
         assert 'data-ho-act="stop"' not in s[k], k
     for k, html in s.items():
         assert 'data-ho-act="send"' not in html and 'data-card-act="discard"' not in html, k
-    assert "<code>claude --resume uuid-1</code>" in s["running"] and "Continue it yourself" in s["running"] and "Sent from Phone" in s["running"]
+    assert '<code class="hoexact">claude --resume uuid-1</code>' in s["running"] and "Continue it yourself" in s["running"] and "Sent from Phone" in s["running"]
+    assert "Pick it up on desk" in s["running"] and "Pick it up" not in s["refused"] and "Pick it up" not in s["discarded"]      # 2026-11-26
     assert 'data-others="report"' in s["finished"] and "“All done.\nTwo files changed.”" in s["finished"] and "What the session reported" in s["finished"]
     assert "It did not start. Nothing ran." in s["refused"] and "Ask for a new draft" in s["refused"] and 'data-ho-act="copy"' in s["refused"]
     assert "Ask for a new draft" not in s["failed"]
@@ -338,7 +342,7 @@ out.settings = handoffSettingsHtml({ effective: { 'handoff.enabled': true }, han
         assert "&lt;button data-ho-act=&quot;send&quot;" in r[k], k
     assert r["full"].count('data-ho-act="send"') == 1 and r["compact"].count('data-ho-act="send"') == 0 and 'data-ho-act="send"' not in r["sent"]
     assert 'data-others="title"' in r["full"] and 'data-others="fields"' in r["full"] and 'data-others="report"' in r["sent"]
-    assert "<code>claude --resume &lt;img" in r["sent"]
+    assert '<code class="hoexact">claude --resume &lt;img' in r["sent"] and "Type it by hand" in r["sent"] and "data-ho-pu=" not in r["sent"]
     assert 'data-others="text"' in r["review"] and "“&lt;img" in r["review"]
     # every interpolation of the new markup is escaped, or a condition or a fixed piece of markup
     safe = {"id", "body", "bar", "sel('machine', w.machine, ms, o.want.machine || '')", "flag('goal:1')", "task", "o.full ? ' full' : ''", "card ? esc(card.id) : ''", "extra", "cls", "act",
@@ -496,14 +500,35 @@ click(hoBtn('send', 3, 'sha-1')); await settle(); out.failed = { disabled: btnEl
 
 def test_the_compact_card_offers_no_send():
     """S4: Send to… only on the card's own page, where the goal, the steps, done-when and the whole prompt are drawn; the
-    compact card (Today, the stack) offers Copy, Edit and Discard."""
+    compact card (Today, the stack) offers Copy, Edit and Discard. 2026-11-26 (item 1): it also offers a "Send to…" that only
+    OPENS the card's own page (the same `data-card-act="edit"` Edit is: openCard and nothing else), and no machine drop-down
+    (it did nothing there); its one line of facts stays. The opener reaches neither confirm nor send, makes no token and
+    no PUT; the page it opens reads its card and asks the machine's readiness, exactly as Edit's page does (item 2)."""
     r = _run(r"""
 out.compact = await drawn(false); out.full = promptCardFor(PCARD(), true);
+// the opener and Edit, tapped as the stack's and Today's buttons are (aloudCardTap): the page opened, nothing fetched
+const cardTap = act => ({ dataset: { card: '21', cardAct: act, rev: '1' } });
+const c0 = calls.length; const opened = await aloudCardTap(cardTap('edit')); await settle();
+out.opener = { opened: cardsOpened.slice(), calls: calls.slice(c0).map(c => c.path), landed: opened };
+// the page it opens (the real openCard reads the card's hand-off): its own reads and the machines' readiness, never confirm
+hoByCard = id => H(); const c1 = calls.length; handoffCardRead(21); await settle(); for (let i = 0; i < 3; i++) { fireTimers(); await settle(); }
+out.page = calls.slice(c1).map(c => [c.path, c.body || null]);
+out.after = { sheet: !!hoff.sheet, confirms: confirms().length, sends: sends().length, puts: calls.filter(c => c.path === '/api/handoffs/3' && c.body).length };
 """)
     c = r["compact"]
-    assert 'data-ho-act="send"' not in c and "Send to…" not in c
-    assert 'data-ho-act="copy"' in c and 'data-card-act="edit"' in c and 'data-card-act="discard"' in c
-    assert 'data-ho-act="send"' in r["full"] and 'class="hosteps"' in r["full"]
+    assert 'data-ho-act="send"' not in c and "data-ho-set" not in c and "<select" not in c
+    assert '<button class="btn small primary" data-card-act="edit" data-ho-opener data-card="21" data-rev="1">Send to…</button>' in c
+    assert 'data-ho-act="copy"' in c and c.count('data-card-act="edit"') == 2 and 'data-card-act="discard"' in c
+    assert 'class="acfacts hofacts">in a new worktree · acting without asking · $5.00 · 4 hours · the machine&#39;s default model' in c \
+        or "class=\"acfacts hofacts\">in a new worktree · acting without asking · $5.00 · 4 hours · the machine's default model" in c
+    assert 'data-ho-act="send"' in r["full"] and 'class="hosteps"' in r["full"] and "data-ho-opener" not in r["full"]
+    assert r["opener"] == {"opened": [21], "calls": [], "landed": False}
+    paths = [x[0] for x in r["page"]]
+    assert paths[0] == "/api/cards/21/handoff" and "/api/handoff/machines/desk/check" in paths
+    assert not any(re.search(r"/confirm$|/send$|/approve$", x) for x in paths) and r["after"] == {"sheet": False, "confirms": 0, "sends": 0, "puts": 0}
+    # the button reaches openCard only, as Edit does; openCard reads the card's hand-off and draws, nothing else
+    assert "if (act === 'edit') { openCard(id); return Promise.resolve(false); }" in _fn("aloudCardTap")
+    assert "api(" not in _fn("openCard") and "handoffCardRead(id);" in _fn("openCard")
 
 
 def test_a_typed_edit_behind_a_models_revise_can_be_sent_after_one_refusal():
@@ -552,7 +577,7 @@ out.liveReads = calls.filter(c => c.path === '/api/handoff/live').length;
     assert "This card is not waiting any more." in r["before"] and "aprompt" not in r["before"]
     assert "handoffCardRead(id);" in _fn("openCard")      # every card's page opened reads it, an address included
     p = r["page"]
-    assert "aprompt full" in p and 'data-ho-act="stop"' in p and "<code>claude --resume uuid-1</code>" in p and 'data-ho-act="send"' not in p
+    assert "aprompt full" in p and 'data-ho-act="stop"' in p and "claude --resume uuid-1</code>" in p and 'data-ho-act="send"' not in p
     assert r["reads"] == 1 and r["kept"] == 3
     assert "This card is not waiting any more." in r["gone"] and "aprompt" not in r["gone"] and r["dropped"] is True
     assert r["liveNone"] == "" and r["liveEmpty"] == ""
@@ -853,9 +878,9 @@ out.html = shown();
             "good ? '' : ' warn'", "r && r.warn ? ' · ' + esc(r.warn) : ''", "ck.ok ? '' : ' warn'", "ready", "m.off ? '' : 'checked'", "lines.join('')", "fl",
             "adding ? '' : `<button class=\"btn small\" data-ho-fadd=\"${esc(name)}\">${esc(w.addFolder)}</button> `",
             "ms.length ? ms.map(one).join('') : `<p class=\"hint\">${esc(w.noMachines)}</p>`",
-            "k", "list.map(x => `<option value=\"${esc(x)}\"${x === f[k] ? ' selected' : ''}>${esc(words[x] || x)}</option>`).join('')", "x === f[k] ? ' selected' : ''",
+            "k", "list.map(x => `<option value=\"${esc(x)}\"${x === cur ? ' selected' : ''}>${esc(words[x] || x)}</option>`).join('')", "x === cur ? ' selected' : ''",
             "id", "extra", "box('path', 'hof-path', w.pathOn.replace('{machine}', () => name), '')", "ck && ck.busy ? ' disabled' : ''",
-            "res.remote_url ? `<div class=\"hint code hogot\">${esc(res.remote_url)}</div>` : ''", "box('model', 'hof-model', w.modelBox, ' maxlength=\"64\"')",
+            "res.remote_url ? `<div class=\"hint code hogot\">${esc(res.remote_url)}</div>` : ''", "models",
             "f.busy ? ' disabled' : ''", "top", "sel('where', w.where, where, d.wheres)", "sel('may', w.may, may, d.mays)",
             "box('budget', 'hof-budget', w.capBox, ' inputmode=\"decimal\"')", "box('hours', 'hof-hours', w.hoursBox, ' inputmode=\"decimal\"')",
             "box('projects', 'hof-projects', w.projects, '')", "f.only_here ? 'checked' : ''", "f.more ? 'true' : 'false'", "more",
@@ -866,7 +891,7 @@ out.html = shown();
              if not x.startswith("esc(") and x not in safe]
     assert loose == []
     # a field key interpolated in the form is one of the fixed names the form passes, never a value
-    assert set(re.findall(r"(?:sel|box)\('(\w+)'", _fn("folderFormHtml"))) == {"path", "where", "may", "budget", "hours", "projects", "model", "default_branch"}
+    assert set(re.findall(r"(?:sel|box)\('(\w+)'", _fn("folderFormHtml"))) == {"path", "where", "may", "budget", "hours", "projects", "model", "modelPick", "default_branch"}
 
 
 # --- the fix pass of the whole-stage review ---------------------------------------------------------------------------------
@@ -934,3 +959,189 @@ out.dels = calls.filter(c => /\/folders\/old$/.test(c.path)).map(c => c.path);
     assert "Folders of a machine the file no longer names" in h and "gone&lt;b&gt;box" in h and "gone<b>box" not in h
     assert 'data-ho-fdel data-ho-m="gone&lt;b&gt;box" data-ho-k="old"' in h and "/home/u/old  one" in h
     assert r["dels"] == ["/api/handoff/machines/gone%3Cb%3Ebox/folders/old"]
+
+
+# ---------- the fix round after the owner's first real hand-offs (2026-11-26) ----------
+
+def test_readiness_is_said_with_its_age_and_not_checked_only_when_never_asked():
+    """Item 2: a machine's last answer is drawn with its age ("ready · checked 3 min ago", or its not-ready sentence with
+    its age), on the card's machine picker and in Settings (the machine and each folder); "not checked yet" only when this
+    service never asked that machine."""
+    r = _run(r"""
+const now = Date.now(), ago = ms => new Date(now - ms).toISOString();
+out.words = { min: handoffReadyWords({ ok: true, checked_at: ago(180000) }, now, HANDOFF_WORD), why: handoffReadyWords({ ok: false, why: 'Claude Code is not signed in on desk.', checked_at: ago(7200000) }, now, HANDOFF_WORD),
+  now: handoffReadyWords({ ok: true, checked_at: ago(5000) }, now, HANDOFF_WORD), hour: handoffReadyWords({ ok: true, checked_at: ago(3700000) }, now, HANDOFF_WORD),
+  days: handoffReadyWords({ ok: true, checked_at: ago(3 * 86400000) }, now, HANDOFF_WORD), none: handoffReadyWords(null, now, HANDOFF_WORD), bad: handoffReadyWords({ ok: true, checked_at: 'x' }, now, HANDOFF_WORD) };
+handoffTake(H({ machines: [MLAP, MDESK({ ready: { ok: true, why: null, warn: null, limits: LIMITS, checked_at: ago(180000) } }), MSHELF] }), 1);
+out.card = promptCardFor(PCARD(), true);
+const ST = { effective: { 'handoff.enabled': true }, handoff: { enabled_problem: null, machines: [
+  MROW({ ready: { ok: true, why: null, warn: null, limits: LIMITS, checked_at: ago(180000) }, folders_ready: { app: { ok: false, why: 'The app folder on desk is not ready.', checked_at: ago(600000) } } }),
+  MROW({ name: 'spare', ready: null, limits: null, approvers: [], folders: [] })] } };
+out.settings = handoffSettingsHtml(ST, {}, HANDOFF_WORD);
+""")
+    w = r["words"]
+    assert w == {"min": "ready · checked 3 min ago", "why": "Claude Code is not signed in on desk. · checked 2 hours ago", "now": "ready · checked just now",
+                 "hour": "ready · checked 1 hour ago", "days": "ready · checked 3 days ago", "none": "not checked yet", "bad": "ready"}
+    assert '<option value="desk">desk · ready · checked 3 min ago</option>' in r["card"]
+    st = r["settings"]
+    assert "ready · checked 3 min ago" in st and "The app folder on desk is not ready. · checked 10 min ago" in st
+    assert st.count("not checked yet") == 1      # the spare machine only, never asked
+    assert "handoffReadyWords" in _fn("machinesSettingsHtml") and "notChecked" not in _fn("machinesSettingsHtml")
+
+
+def test_a_fresh_check_is_asked_in_the_background_on_opening_and_at_most_once_a_minute():
+    """Item 2: Settings → Hand-off opened and a draft card's own page opened each ask the Check now route for a fresh check of
+    its machines in the background, one request per machine, none while one is out, never more often than once a minute per
+    machine from this page, and draw again with the answer (the drafts on that machine read again). Today and a compact card
+    ask nothing; a machine switched off, with a problem or for copying only is not asked."""
+    r = _run(r"""
+settings = { effective: { 'handoff.enabled': true }, handoff: { enabled_problem: null, machines: [MROW(), MROW({ name: 'laptop', off: true }), MROW({ name: 'shelf', route: 'copy', problem: 'shelf is for copying only.' })] } };
+const checks = () => hoCalls(/\/check$/).map(c => c[0]);
+// Today and a compact card: no check
+await drawn(false); out.compact = checks().length;
+// Settings opened: drawn, then the check after the draw
+handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD); out.atDraw = checks().length;
+fireTimers(); await settle(); out.opened = checks();
+handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD); fireTimers(); await settle(); out.again = checks().length;      // still open: no second check
+hoffMore.setOpen = false; handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD); fireTimers(); await settle(); out.within = checks().length;      // left and opened within the minute
+hoSkew += 61000; hoffMore.setOpen = false; handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD); fireTimers(); await settle(); out.later = checks().length;
+// one at a time: a check on its way is not asked again
+hoCheck = () => later('/check'); hoSkew += 61000; handoffAutoCheck('desk'); handoffAutoCheck('desk'); await settle(); out.busy = checks().length;
+pending['/check'][0]({ name: 'desk', ready: { ok: true, why: null, warn: null, limits: LIMITS, checked_at: new Date().toISOString() }, folders: {} }); await settle();
+// the card's page opened: its machines asked, the draft read again with the answer
+hoCheck = name => ({ name, ready: { ok: true, why: null, warn: null, limits: LIMITS, checked_at: 'now' }, folders: {} });
+hoSkew += 61000; hoByCard = id => H(); const g0 = hoCalls(/^\/api\/handoffs\/3$/).length, k0 = checks().length;
+handoffCardRead(21); await settle(); await settle();
+out.page = checks().slice(k0); out.reread = hoCalls(/^\/api\/handoffs\/3$/).length - g0;
+// a sent card's page asks nothing
+hoSkew += 61000; hoByCard = id => H({ state: 'running' }); const k1 = checks().length; handoffCardRead(21); await settle(); out.sent = checks().length - k1;
+""")
+    assert r["compact"] == 0 and r["atDraw"] == 0
+    assert r["opened"] == ["/api/handoff/machines/desk/check"] and r["again"] == 1 and r["within"] == 1 and r["later"] == 2
+    assert r["busy"] == 3
+    assert r["page"] == ["/api/handoff/machines/laptop/check", "/api/handoff/machines/desk/check"] and r["reread"] >= 1
+    assert r["sent"] == 0
+    assert "const HOFF_SETTLE_MS = 600, HOFF_LIVE_MS = 30000, HOFF_CHECK_MS = 60000;" in JS
+    assert "hoffMore.setOpen = false" in _fn("render") and "handoffCheckDraft(h)" in _fn("handoffCardRead")
+
+
+def test_a_plan_draft_can_be_raised_to_act_when_the_machine_allows_it():
+    """Item 3: a draft made under a folder's old default (plan) offers on its full card everything the machine's last known
+    limits allow (act included), however old that answer; with no answer known yet the card says it is asking (or that it
+    is not known) instead of offering its own values in silence. Raising it puts the new settings first (PUT), then the
+    confirmation with them."""
+    r = _run(r"""
+const plan = { where: 'worktree', may: 'plan', budget_usd: 5, hours: 4 };
+const old = new Date(Date.now() - 3 * 86400000).toISOString();
+handoffTake(H({ settings: plan, machines: [MDESK({ ready: { ok: true, why: null, warn: null, limits: LIMITS, checked_at: old } })] }), 1);
+out.known = promptCardFor(PCARD(), true);
+handoffInput({ type: 'change', target: { dataset: { hoSet: 'may', hoId: '3' }, value: 'act' } });
+click(hoBtn('send', 3, 'sha-1')); await settle();      // the settings put first; the prompt rebuilt, so it is read again
+click(hoBtn('send', 3, 'sha-2')); await settle();
+out.sent = calls.filter(c => /^\/api\/handoffs\/3(\/confirm)?$/.test(c.path) && c.body).map(c => [c.path, c.body]);
+handoffSheetClose(); draft.hoSet = {};
+handoffTake(H({ settings: plan, machines: [MDESK({ ready: null })] }), 1);
+out.unknown = promptCardFor(PCARD(), true);
+hoff.checks.desk = { busy: true }; out.asking = promptCardFor(PCARD(), true);
+""")
+    sel = lambda html, key: re.search(r'<select data-ho-set="%s"[^>]*>(.*?)</select>' % key, html).group(1)
+    assert re.findall(r'value="(\w+)"', sel(r["known"], "may")) == ["plan", "edits", "act"] and 'value="plan" selected' in sel(r["known"], "may")
+    assert "holim" not in r["known"]
+    assert r["sent"][0][0] == "/api/handoffs/3" and r["sent"][0][1]["settings"]["may"] == "act"
+    assert r["sent"][1][0] == "/api/handoffs/3/confirm" and r["sent"][1][1]["may"] == "act"
+    assert re.findall(r'value="(\w+)"', sel(r["unknown"], "may")) == ["plan"]
+    assert "What desk allows is not known yet, so only the card&#39;s own settings are offered." in r["unknown"] \
+        or "What desk allows is not known yet, so only the card's own settings are offered." in r["unknown"]
+    assert "Asking desk what it allows…" in r["asking"]
+
+
+def test_pick_it_up_says_where_the_work_is_in_lines_to_copy():
+    """Item 5: a card that was sent says where the work is, built from the hand-off's own fields only: the branch and the
+    folder as they are on the machine, the line to continue the session there, the line to open that folder in VS Code (with
+    the sentence that the session is listed there, for a worktree run), and for a worktree or branch run that ended the lines
+    to see and land the work; each with Copy (the clipboard written first in the tap), on the full card and the compact one;
+    a value a shell would read specially is shown and its line offered without Copy. Never on a draft, an awaiting card or a
+    start that never happened."""
+    r = _run(r"""
+const RUN = extra => H(Object.assign({ state: 'running', machine: 'desk', path: '/home/u/src/app', default_branch: 'main', worktree: '/home/u/src/app/.claude/worktrees/factotum-h2',
+  branch: 'worktree-factotum-h2', claude_session_id: '0b1c2d3e-0000-4000-8000-000000000001', sent_from: 'Phone', model: null }, extra || {}));
+handoffTake(RUN(), 1); out.running = promptCardFor(PCARD({ state: 'accepted' }), true); out.compact = promptCardFor(PCARD({ state: 'accepted' }), false);
+out.lines = handoffPickUpLines(RUN({ state: 'finished' }), HANDOFF_WORD);
+out.branchRun = handoffPickUpLines(RUN({ state: 'stopped', settings: { where: 'branch', may: 'edits', budget_usd: 5, hours: 4 }, worktree: null, branch: 'factotum/h2' }), HANDOFF_WORD);
+out.mainRun = handoffPickUpLines(RUN({ state: 'finished', settings: { where: 'main', may: 'edits', budget_usd: 5, hours: 4 }, worktree: null, branch: null }), HANDOFF_WORD);
+out.none = ['draft', 'awaiting', 'discarded'].map(st => handoffPickUpLines(RUN({ state: st }), HANDOFF_WORD).length).concat([handoffPickUpLines(RUN({ state: 'failed', error: 'not_started' }), HANDOFF_WORD).length]);
+// Copy: the line itself, first in the tap
+handoffTake(RUN({ state: 'finished' }), 1); promptCardFor(PCARD({ state: 'accepted' }), true);
+const o0 = ops.length;
+click({ closest: s => s === '[data-ho-pu]' ? { dataset: { hoPu: '2', hoId: '3' } } : null }); out.copied = clips.slice(-1)[0]; out.order = ops.slice(o0);
+// a path a shell reads specially: shown, its lines without Copy, never copied
+const B = %s;
+handoffTake(RUN({ state: 'finished', path: '/home/u/my app $(rm -rf ~)', worktree: '/home/u/my app $(rm -rf ~)/.claude/worktrees/factotum-h2' }), 1);
+out.unsafe = promptCardFor(PCARD({ state: 'accepted' }), true); const k0 = clips.length;
+click({ closest: s => s === '[data-ho-pu]' ? { dataset: { hoPu: '1', hoId: '3' } } : null }); out.unsafeCopies = clips.length - k0;
+handoffTake(RUN({ machine: B, branch: B, path: B, worktree: B, default_branch: B, claude_session_id: B }), 1);
+out.hostile = promptCardFor(PCARD({ state: 'accepted' }), true);
+""" % json.dumps(BAD))
+    run = r["running"]
+    assert "Pick it up on desk" in run and "claude --resume" in run
+    assert '<code class="hoexact">worktree-factotum-h2</code>' in run and '<code class="hoexact">/home/u/src/app/.claude/worktrees/factotum-h2</code>' in run
+    assert "cd /home/u/src/app/.claude/worktrees/factotum-h2 &amp;&amp; claude --resume 0b1c2d3e-0000-4000-8000-000000000001" in run
+    assert "code /home/u/src/app/.claude/worktrees/factotum-h2" in run and "lists the session there, not at the repository" in run
+    assert "git -C" not in run and run.count("data-ho-pu=") == 4      # running: no log or merge yet
+    assert "Pick it up on desk" in r["compact"] and "claude --resume" in r["compact"]
+    texts = [x["text"] for x in r["lines"]]
+    assert texts[-2:] == ["git -C /home/u/src/app log --oneline main..worktree-factotum-h2", "git -C /home/u/src/app merge worktree-factotum-h2"]
+    assert all(x["safe"] for x in r["lines"])
+    b = [x["text"] for x in r["branchRun"]]
+    assert b[1] == "/home/u/src/app" and b[2].startswith("cd /home/u/src/app && claude --resume") and b[-1] == "git -C /home/u/src/app merge factotum/h2"
+    assert not any(x["note"] for x in r["branchRun"])
+    assert [x["text"] for x in r["mainRun"]][0] == "/home/u/src/app" and not any("git -C" in x["text"] for x in r["mainRun"])
+    assert r["none"] == [0, 0, 0, 0]
+    assert r["copied"] == "cd /home/u/src/app/.claude/worktrees/factotum-h2 && claude --resume 0b1c2d3e-0000-4000-8000-000000000001" and r["order"][0] == "clipboard"
+    u = r["unsafe"]
+    assert "my app $(rm -rf ~)" in u and "Type it by hand" in u and r["unsafeCopies"] == 0
+    assert u.count("data-ho-pu=") == 1      # the branch alone is safe to copy
+    h = r["hostile"]
+    assert "<img" not in h and "&lt;img src=x onerror=alert(1)&gt;" in h and not re.search(r'href="(?!/t/\d+"|/c/\d+")', h)
+    loose = [x for n in ("handoffPickUpHtml",) for x in _interpolations(_fn(n)) if not x.startswith("esc(")]
+    assert loose == ["lines.map(row).join('')"]
+    inner = re.findall(r"\$\{([^{}]*)\}", _fn("handoffPickUpHtml"))      # the row's own: every value through esc
+    assert inner and [x for x in inner if not x.startswith("esc(")] == ["lines.map(row).join('')"], inner
+    assert "md(" not in _fn("handoffPickUpHtml") and "href" not in _fn("handoffPickUpHtml")
+
+
+def test_the_model_is_shown_wherever_a_runs_settings_are():
+    """Item 6: the model a run will use on the compact card's facts, the full card (read only: the folder's), a sent card,
+    Settings' folder rows and the approval block ("the machine's default model" when the folder names none); in the folder
+    forms a picker above More (the machine's default, the three names, Another… with its box), the allow list under More."""
+    r = _run(SETTINGS_PRE + r"""
+handoffTake(H({ machines: [MDESK({ model: 'opus' })] }), 1);
+out.compact = promptCardFor(PCARD(), false); out.full = promptCardFor(PCARD(), true);
+handoffTake(H({ machines: [MDESK()] }), 1); out.fullDefault = promptCardFor(PCARD(), true);
+handoffTake(HA({ approval: AP({ summary: Object.assign({}, AP().summary, { model: null }) }) }), 1); out.approval = promptCardFor(PCARD(), true);
+settings.handoff.machines = [MROW({ folders: [FOLDER({ model: 'haiku' })] })];
+out.row = shown();
+click(at('[data-ho-fadd]', { hoFadd: 'desk' })); out.form = shown();
+handoffInput({ type: 'change', target: { dataset: { hof: 'modelPick' }, value: 'other' } }); out.other = shown();
+handoffInput({ type: 'input', target: { dataset: { hof: 'path' }, value: '/home/u/src/other' } });
+click(at('[data-ho-fcheck]', {})); await settle();
+handoffInput({ type: 'input', target: { dataset: { hof: 'model' }, value: 'claude-sonnet-9' } });
+click(at('[data-ho-fsave]', {})); await settle(); out.addOther = hoCalls(/\/folders$/).slice(-1)[0][1].model;
+click(at('[data-ho-fadd]', { hoFadd: 'desk' })); handoffInput({ type: 'input', target: { dataset: { hof: 'path' }, value: '/home/u/src/other' } });
+click(at('[data-ho-fcheck]', {})); await settle(); handoffInput({ type: 'change', target: { dataset: { hof: 'modelPick' }, value: 'opus' } });
+click(at('[data-ho-fsave]', {})); await settle(); out.addOpus = hoCalls(/\/folders$/).slice(-1)[0][1].model;
+settings.handoff.machines = [MROW({ folders: [FOLDER({ model: 'claude-x-1' })] })];
+click(at('[data-ho-fedit]', { hoM: 'desk', hoK: 'app' })); out.editOther = { pick: draft.hoFolder.modelPick, html: shown() };
+click(at('[data-ho-fsave]', {})); await settle(); out.editSaved = calls.filter(c => /\/folders\/app$/.test(c.path) && c.body).slice(-1)[0].body.model;
+""")
+    assert "4 hours · model opus" in r["compact"] and 'class="acfacts homodel"><span class="holbl">Model</span> opus' in r["full"]
+    assert "the machine&#39;s default model" in r["fullDefault"] or "the machine's default model" in r["fullDefault"]
+    assert "Model</span> <span class=\"hoval\">the machine" in r["approval"]
+    assert "4 hours · model haiku" in r["row"]
+    f = r["form"]
+    m = re.search(r'<select data-hof="modelPick">(.*?)</select>', f).group(1)
+    assert re.findall(r'value="([\w-]*)"', m) == ["", "sonnet", "haiku", "opus", "other"] and "The machine&#39;s default" in m or "The machine's default" in m
+    assert 'id="hof-model"' not in f and f.index('data-hof="modelPick"') < f.index("data-ho-fmore")
+    assert 'id="hof-model"' in r["other"]
+    assert r["addOther"] == "claude-sonnet-9" and r["addOpus"] == "opus"
+    assert r["editOther"]["pick"] == "other" and 'value="claude-x-1"' in r["editOther"]["html"] and r["editSaved"] == "claude-x-1"

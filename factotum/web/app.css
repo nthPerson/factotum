@@ -1435,6 +1435,13 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .acard.aprompt .hoctl { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .acard.aprompt .hoctl select { font: inherit; font-size: 13px; max-width: 100%; }
 .acard.aprompt .horesume { margin: 4px 0; }
+/* The fix round of 2026-11-26: the model on a draft, the line while the machine's limits are asked, Pick it up on a sent card
+   (each value as it is on the machine, wrapping, never widening the page; Copy beside it). */
+.acard.aprompt .homodel, .acard.aprompt .holim { margin: 2px 0; }
+.acard.aprompt .hopickup { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.acard.aprompt .hopu { margin: 3px 0; overflow-wrap: anywhere; }
+.acard.aprompt .hopu code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; word-break: break-all; }
+.acard.aprompt .hopu .btn { margin-left: 4px; }
 .acard.aprompt .horeport { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--line); }
 .acard.aprompt .horeport .hoq { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cardpage .acard.aprompt.full { margin-top: 8px; }
@@ -1488,6 +1495,7 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
   .hosheet-box .acbtns .btn { flex: 1; min-height: 44px; }
   .acard.aprompt .hoset { flex-direction: column; align-items: stretch; }
   .acard.aprompt .hoctl select { min-height: 44px; }
+  .acard.aprompt .hopu .btn, .acard.aprompt .acbtns [data-ho-opener] { min-height: 44px; }
   .settings .horow .btn, .dhand .horow a { min-height: 44px; display: inline-flex; align-items: center; }
 }
 

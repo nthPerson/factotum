@@ -131,7 +131,7 @@
   const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
   // Stage 5 (Task 5): every word the page adds for a prompt for Claude Code (its card in the stack's Waiting block, Today and a
   // card's page; the sheet; Settings → Hand-off; an opened task's hand-offs), a hand-off's states, and the settings' choices.
-  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', checking: 'Checking…', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card, confirm it on a sheet and approve it with your passkey: nothing runs anywhere without your tap on Approve and Face ID. The machines are in the config file; their folders are added here.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you', awaiting: 'Waiting for your approval', approve: 'Approve', refuse: 'Refuse', notApproved: 'Not approved. Nothing ran.', checkingPath: 'Checking the path…', approveHead: 'What the machine would run', apPath: 'Path', apRemote: 'Remote', remoteWas: 'Its remote changed. It was {was}.', apBranch: 'Default branch', apAllow: 'Commands it may run without asking', apModel: 'Model', apPrompt: 'The whole prompt', until: 'Approve by {time}, or it lapses.', asking: 'Asking the machine…', noIdHere: 'Approve on a device with your passkey.', otherAddress: 'This machine expects another address.', faceCancelled: 'Face ID was cancelled.', noKeyHere: 'This device has no passkey this machine accepts.', otherPrompt: 'The machine holds another prompt than this card, so it cannot be approved. Refuse it.', lapsedHere: 'The time to approve it has passed. Nothing ran.', approving: 'Approving…', notAccepted: 'The machine did not take that approval. Nothing ran. You can try again.', openToApprove: 'Open the card to approve it.', isOff: 'switched off here', accepts: 'Accepts {labels}.', acceptsNone: 'Accepts no passkey yet.', mostLine: 'At most {may} · {where} · {cap} · up to {hours} hours.', capTop: 'a cap up to {n}', capOrNone: 'a cap up to {n} or none', noFolders: 'No folder yet.', addFolder: 'Add a folder', pathOn: 'Path on {machine}', checkPath: 'Check', add: 'Add', save: 'Save', remove: 'Remove', more: 'More', projects: 'Projects (a comma between)', onlyHere: 'Only on this machine', defaultBranch: 'Default branch', allowBox: 'Commands it may run without asking, one a line', modelBox: 'Model (empty for the default)', capBox: 'Cap in dollars (empty for none)', hoursBox: 'Hours', clean: 'clean', notClean: 'has changes that are not committed', checkFirst: 'Check the path first.', folderSaved: 'Folder added.', folderChanged: 'Folder saved.', folderRemoved: 'Folder removed.', removeAsk: 'Remove the {folder} folder from Settings? Nothing on the machine changes.', passkeys: 'Passkeys', pkSub: 'A passkey on a device approves hand-offs with Face ID. A machine trusts only the keys in its own file: paste the block below into each machine\'s file, once per device.', pkNone: 'No passkey is stored yet.', pkLabel: 'Name for this device', pkAdd: 'Add this device', pkAdding: 'Waiting for Face ID…', pkLoading: 'Reading the passkeys…', pkCannot: 'This browser cannot add a passkey here.', pkStored: 'This device\'s passkey is stored already.', pkName: 'Name this device first, in 1 to 40 characters.', pkAdded: 'Passkey added. Paste the block into each machine\'s file.', pkBlock: 'The approve block for a machine\'s file', pkRemoveAsk: 'Remove this passkey from Factotum? A machine still trusts it until it is removed from that machine\'s file.', pkRemoved: 'Passkey removed from Factotum.', on: 'On', allowNone: 'none', branchIs: 'default branch {branch}', incomplete: 'The machine\'s answer is incomplete.', orphansHead: 'Folders of a machine the file no longer names' };
+  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', checking: 'Checking…', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card, confirm it on a sheet and approve it with your passkey: nothing runs anywhere without your tap on Approve and Face ID. The machines are in the config file; their folders are added here.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you', awaiting: 'Waiting for your approval', approve: 'Approve', refuse: 'Refuse', notApproved: 'Not approved. Nothing ran.', checkingPath: 'Checking the path…', approveHead: 'What the machine would run', apPath: 'Path', apRemote: 'Remote', remoteWas: 'Its remote changed. It was {was}.', apBranch: 'Default branch', apAllow: 'Commands it may run without asking', apModel: 'Model', apPrompt: 'The whole prompt', until: 'Approve by {time}, or it lapses.', asking: 'Asking the machine…', noIdHere: 'Approve on a device with your passkey.', otherAddress: 'This machine expects another address.', faceCancelled: 'Face ID was cancelled.', noKeyHere: 'This device has no passkey this machine accepts.', otherPrompt: 'The machine holds another prompt than this card, so it cannot be approved. Refuse it.', lapsedHere: 'The time to approve it has passed. Nothing ran.', approving: 'Approving…', notAccepted: 'The machine did not take that approval. Nothing ran. You can try again.', openToApprove: 'Open the card to approve it.', isOff: 'switched off here', accepts: 'Accepts {labels}.', acceptsNone: 'Accepts no passkey yet.', mostLine: 'At most {may} · {where} · {cap} · up to {hours} hours.', capTop: 'a cap up to {n}', capOrNone: 'a cap up to {n} or none', noFolders: 'No folder yet.', addFolder: 'Add a folder', pathOn: 'Path on {machine}', checkPath: 'Check', add: 'Add', save: 'Save', remove: 'Remove', more: 'More', projects: 'Projects (a comma between)', onlyHere: 'Only on this machine', defaultBranch: 'Default branch', allowBox: 'Commands it may run without asking, one a line', modelBox: 'Model (empty for the default)', capBox: 'Cap in dollars (empty for none)', hoursBox: 'Hours', clean: 'clean', notClean: 'has changes that are not committed', checkFirst: 'Check the path first.', folderSaved: 'Folder added.', folderChanged: 'Folder saved.', folderRemoved: 'Folder removed.', removeAsk: 'Remove the {folder} folder from Settings? Nothing on the machine changes.', passkeys: 'Passkeys', pkSub: 'A passkey on a device approves hand-offs with Face ID. A machine trusts only the keys in its own file: paste the block below into each machine\'s file, once per device.', pkNone: 'No passkey is stored yet.', pkLabel: 'Name for this device', pkAdd: 'Add this device', pkAdding: 'Waiting for Face ID…', pkLoading: 'Reading the passkeys…', pkCannot: 'This browser cannot add a passkey here.', pkStored: 'This device\'s passkey is stored already.', pkName: 'Name this device first, in 1 to 40 characters.', pkAdded: 'Passkey added. Paste the block into each machine\'s file.', pkBlock: 'The approve block for a machine\'s file', pkRemoveAsk: 'Remove this passkey from Factotum? A machine still trusts it until it is removed from that machine\'s file.', pkRemoved: 'Passkey removed from Factotum.', on: 'On', allowNone: 'none', branchIs: 'default branch {branch}', incomplete: 'The machine\'s answer is incomplete.', orphansHead: 'Folders of a machine the file no longer names', checkedAgo: 'checked {ago}', agoNow: 'just now', agoMin: '{n} min ago', agoHour: '1 hour ago', agoHours: '{n} hours ago', agoDays: '{n} days ago', limitsAsking: 'Asking {machine} what it allows…', limitsUnknown: 'What {machine} allows is not known yet, so only the card\'s own settings are offered.', modelDefault: 'the machine\'s default model', modelIs: 'model {model}', modelPick: 'Model', modelDefaultOpt: 'The machine\'s default', modelOther: 'Another…', modelOtherBox: 'Model name', pickUp: 'Pick it up on {machine}', puBranch: 'Branch', puFolder: 'Folder', puCode: 'Open that folder in VS Code', puCodeNote: 'Claude Code lists the session there, not at the repository\'s root.', puLog: 'See the work', puMerge: 'Land it on {branch}', puByHand: 'Type it by hand: it holds a character a shell reads specially.' };
   const HANDOFF_STATE = { draft: 'not sent', awaiting: 'waiting for your approval', starting: 'starting', running: 'running', stalled: 'quiet for a while', finished: 'finished', failed: 'stopped with an error', stopped: 'stopped', lost: 'lost track', discarded: 'discarded' };
   const HANDOFF_WHERE = { worktree: 'in a new worktree', branch: 'on a new branch', main: 'on the main branch' };
   const HANDOFF_MAY = { plan: 'planning only', edits: 'editing files', act: 'acting without asking' };
@@ -141,11 +141,16 @@
   // Hand-off approval (2026-11-25): the challenge each approval block was first drawn for and when (apSeen, apAt: Approve acts only for a
   // pointerdown on it HOFF_SETTLE_MS after that, apDown), the quiet line a cancelled passkey prompt left (apLine), the approval on its way;
   // the passkeys read for Settings (GET /api/passkeys: null until read; pkAt when a read failed), an enrolment on its way and its line.
-  const hoffMore = { live: null, liveAt: -Infinity, liveReq: null, sheetAt: 0, sheetDown: false, rebase: new Set(), apSeen: {}, apAt: {}, apDown: false, apLine: {}, approving: null, pk: null, pkReq: null, pkAt: -Infinity, pkBusy: false, pkLine: '' };
+  // The fix round of 2026-11-26: when this page last asked each machine for a fresh check in the background (checkAt), and whether
+  // Settings was drawn since it was last left (setOpen: a background check of its machines once per opening).
+  const hoffMore = { live: null, liveAt: -Infinity, liveReq: null, sheetAt: 0, sheetDown: false, rebase: new Set(), apSeen: {}, apAt: {}, apDown: false, apLine: {}, approving: null, pk: null, pkReq: null, pkAt: -Infinity, pkBusy: false, pkLine: '', checkAt: {}, setOpen: false };
   // The sheet's Send acts only for a pointerdown on it at least this long after the sheet was drawn: a second tap on Send to…
   // (on a phone the sheet's Send sits where Send to… was) lands too early and sends nothing. The live list is read again
-  // at most this often while Today is drawn.
-  const HOFF_SETTLE_MS = 600, HOFF_LIVE_MS = 30000;
+  // at most this often while Today is drawn. A machine is asked for a fresh check in the background at most once a minute.
+  const HOFF_SETTLE_MS = 600, HOFF_LIVE_MS = 30000, HOFF_CHECK_MS = 60000;
+  // A folder's model picker offers the machine's default, the three names Settings offers for a Claude run (rippleModels), and
+  // Another… (a name typed, MODEL_RE on the server).
+  const HOFF_MODELS = ['sonnet', 'haiku', 'opus'];
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
   // the watch's timer (a live hand-off read again, never sent).
@@ -2011,6 +2016,7 @@
     else if (ui.page !== null && aloudMode() !== 'assist') aloudPause('page');
     // Off Settings: a sample still playing stops, and the voices are asked again the next time it opens.
     if (ui.tab !== 'settings') { aloudSampleStop(); aloud.voices = null; aloud.sampleMsg = ''; }
+    if (ui.tab !== 'settings' || ui.page !== null || ui.card !== null) hoffMore.setOpen = false;      // 2026-11-26: Settings left, so its next opening checks the machines again
     p.innerHTML = ui.card !== null ? cardsSection('page') : ui.page !== null ? taskPageHtml() : starterHtml() + pendingHtml() + fns[ui.tab]();
     // The focus mark on the copy j / k reached, not on every copy of a task drawn twice
     const rowsNow = [...p.querySelectorAll('.row')];
@@ -4757,10 +4763,16 @@
     const h = Number.isInteger(hid) ? handoffOf(hid, card ? card.rev : undefined) : { gone: true }, w = HANDOFF_WORD;
     if (!h || h.gone) return `<div class="acard aprompt"><div class="acstate">${esc(w.title)}</div><div class="acfacts">${esc(h ? w.gone : w.loading)}</div></div>`;
     handoffWatch();
-    const want = handoffWant(h), pick = handoffPick(h, want.machine, w), lim = pick && pick.ready ? pick.ready.limits : null;
-    const machines = (Array.isArray(h.machines) ? h.machines : []).map(m => ({ name: String(m.name), why: handoffNotNow(m, w), checked: !!m.ready }));
-    const typed = (draft.handoff || {})[h.id];
-    return promptCardHtml(h, { card, full: !!full, text: typeof typed === 'string' ? typed : String(h.prompt || ''), want, machines,
+    const want = handoffWant(h), pick = handoffPick(h, want.machine, w), ms = Array.isArray(h.machines) ? h.machines : [], now = Date.now();
+    // the limits the machine's last answer gave (2026-11-26: whatever its age; the confirm checks afresh), else the first known
+    const from = pick && pick.ready && pick.ready.limits ? pick : ms.find(m => m.ready && m.ready.limits && (!want.machine || m.name === want.machine)) || pick;
+    const lim = from && from.ready ? from.ready.limits || null : null;
+    const machines = ms.map(m => { const why = handoffNotNow(m, w); return { name: String(m.name), why, checked: !!m.ready, label: !m.usable || m.problem ? why : handoffReadyWords(m.ready, now, w) }; });
+    const typed = (draft.handoff || {})[h.id], ask = from ? String(from.name) : String(want.machine || ((ms[0] || {}).name || ''));
+    const limLine = lim || h.state !== 'draft' || !ask ? '' : (hoff.checks[ask] && hoff.checks[ask].busy ? w.limitsAsking : w.limitsUnknown).replace('{machine}', () => ask);
+    const model = from ? from.model : pick ? pick.model : null;
+    return promptCardHtml(h, { card, full: !!full, text: typeof typed === 'string' ? typed : String(h.prompt || ''), want, machines, limLine,
+      model: typeof model === 'string' && model ? model : null, now,
       choices: handoffChoices(lim, want, w), words: w, states: HANDOFF_STATE, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY, busy: !!hoff.busy && hoff.busy.id === h.id,
       approval: h.state === 'awaiting' ? handoffApprovalOf(h, !!full) : null });
   }
@@ -4795,18 +4807,20 @@
     if (h.state === 'awaiting') body += handoffApprovalHtml(h, o.approval || { full: !!o.full, words: w, wheres: o.wheres, mays: o.mays, host: '', canAsk: false, now: 0, line: '', busy: false, until: '' });
     if (isDraft && o.full) body += `<label class="holbl" for="ho-${id}">${esc(w.prompt)}</label><textarea id="ho-${id}" class="hoprompt" data-ho-text="${id}" data-sha="${esc(h.prompt_sha256)}" rows="14" spellcheck="false">${esc(o.text)}</textarea>`;
     else if (!(h.state === 'awaiting' && o.full)) body += `<details class="hopre"><summary>${esc(w.prompt)}</summary><pre class="hoprompt" data-others="prompt">${esc(isDraft ? o.text : h.prompt)}</pre></details>`;
+    const modelWords = o.model ? w.modelIs.replace('{model}', () => o.model) : w.modelDefault;
     if (canSend) {
       const sel = (key, label, opts, cur) => `<label class="hoctl"><span class="holbl">${esc(label)}</span><select data-ho-set="${esc(key)}" data-ho-id="${id}">${opts.map(x => `<option value="${esc(x.v)}"${x.v === cur ? ' selected' : ''}${x.ok ? '' : ' disabled'}>${esc(x.label)}</option>`).join('')}</select></label>`;
-      const ms = [{ v: '', label: w.anywhere, ok: true }].concat(o.machines.map(m => ({ v: m.name, label: m.why !== null ? m.name + ' · ' + m.why : m.checked ? m.name + ' · ' + w.ready : m.name + ' · ' + w.notChecked, ok: m.why === null })));
+      const ms = [{ v: '', label: w.anywhere, ok: true }].concat(o.machines.map(m => ({ v: m.name, label: m.name + ' · ' + String(m.label || (m.why !== null ? m.why : m.checked ? w.ready : w.notChecked)), ok: m.why === null })));
       const cur = k => o.want[k] == null ? 'none' : String(o.want[k]);
-      body += `<div class="hoset">${sel('machine', w.machine, ms, o.want.machine || '')}`
-        + (o.full ? sel('where', w.where, o.choices.where, cur('where')) + sel('may', w.may, o.choices.may, cur('may')) + sel('budget_usd', w.budget, o.choices.budget_usd, cur('budget_usd')) + sel('hours', w.time, o.choices.hours, cur('hours'))
-          : `<span class="acfacts">${esc([o.wheres[o.want.where] || o.want.where, o.mays[o.want.may] || o.want.may, o.want.budget_usd == null ? w.uncapped : '$' + Number(o.want.budget_usd).toFixed(2), String(o.want.hours) + ' ' + w.hours].join(' · '))}</span>`) + '</div>';
+      const facts = [o.wheres[o.want.where] || o.want.where, o.mays[o.want.may] || o.want.may, o.want.budget_usd == null ? w.uncapped : '$' + Number(o.want.budget_usd).toFixed(2), String(o.want.hours) + ' ' + w.hours, modelWords].join(' · ');
+      body += o.full ? `<div class="hoset">${sel('machine', w.machine, ms, o.want.machine || '')}` + sel('where', w.where, o.choices.where, cur('where')) + sel('may', w.may, o.choices.may, cur('may')) + sel('budget_usd', w.budget, o.choices.budget_usd, cur('budget_usd')) + sel('hours', w.time, o.choices.hours, cur('hours')) + '</div>'
+          + `<div class="acfacts homodel"><span class="holbl">${esc(w.apModel)}</span> ${esc(o.model || w.modelDefault)}</div>` + (o.limLine ? `<div class="acfacts hint holim" role="status">${esc(o.limLine)}</div>` : '')
+        : `<div class="acfacts hofacts">${esc(facts)}</div>`;
     } else if (isDraft) body += `<div class="acfacts hint warn">${esc(w.off)}</div>`;
     if (!isDraft && h.state !== 'discarded') {
-      const ran = [h.sent_from ? w.sentFrom.replace('{device}', () => String(h.sent_from)) : '', h.worktree || '', h.branch || ''].filter(Boolean).join(' · ');
+      const ran = [h.sent_from ? w.sentFrom.replace('{device}', () => String(h.sent_from)) : '', h.model ? w.modelIs.replace('{model}', () => String(h.model)) : w.modelDefault].filter(Boolean).join(' · ');
       if (ran) body += `<div class="acfacts" data-others="ran">${esc(ran)}</div>`;
-      if (h.claude_session_id && h.state !== 'awaiting') body += `<div class="horesume"><span class="holbl">${esc(w.resume)}</span> <code>${esc('claude --resume ' + h.claude_session_id)}</code></div>`;
+      body += handoffPickUpHtml(h, w);
       if (h.state === 'failed' && h.error === 'not_started') body += `<div class="acfacts hint warn">${esc(w.newDraft)}</div>`;
       if (h.report) body += `<div class="horeport"><div class="holbl">${esc(w.report)}</div><div class="hoq" data-others="report">“${esc(h.report)}”</div></div>`;
     }
@@ -4816,6 +4830,7 @@
     const cardBtn = (act, label, press) => `<button class="btn small" data-card-act="${act}" data-card="${esc(card.id)}" data-rev="${esc(card.rev)}"${press ? ' data-press' : ''}>${esc(label)}</button>`;
     body += '<div class="acbtns">' + (h.state !== 'discarded' && h.prompt ? btn('copy', w.copy, '', '') : '')
       + (canSend && o.full ? btn('send', o.busy ? w.sendBusy : w.sendTo, ' primary', ` data-sha="${esc(h.prompt_sha256)}" data-press${o.busy ? ' disabled aria-busy="true"' : ''}`) : '')
+      + (canSend && waiting && !o.full ? `<button class="btn small primary" data-card-act="edit" data-ho-opener data-card="${esc(card.id)}" data-rev="${esc(card.rev)}">${esc(w.sendTo)}</button>` : '')
       + (live ? btn('stop', w.stop, '', '') : '') + (waiting && !o.full ? cardBtn('edit', w.edit, false) : '') + (waiting ? cardBtn('discard', w.discard, true) : '') + '</div>';
     return `<div class="acard aprompt${o.full ? ' full' : ''}" data-card-id="${card ? esc(card.id) : ''}" data-ho="${id}">${body}</div>`;
   }
@@ -4962,6 +4977,8 @@
       if (e.isTrusted !== false && e.detail >= 1 && down && performance.now() - hoffMore.sheetAt >= HOFF_SETTLE_MS) handoffSheetSend();
       return;
     }
+    const pu = t.closest('[data-ho-pu]');
+    if (pu) { handoffPickUpCopy(+pu.dataset.hoId, +pu.dataset.hoPu); return; }
     const b = t.closest('[data-ho-act]');
     if (b) {
       const id = +b.dataset.hoId, act = b.dataset.hoAct;
@@ -4991,8 +5008,9 @@
     }
     if (t.dataset.hof != null) {
       const f = draft.hoFolder, k = t.dataset.hof;
-      if (!f || !['path', 'default_branch', 'where', 'may', 'budget', 'hours', 'projects', 'only_here', 'allow', 'model'].includes(k)) return;
+      if (!f || !['path', 'default_branch', 'where', 'may', 'budget', 'hours', 'projects', 'only_here', 'allow', 'model', 'modelPick'].includes(k)) return;
       f[k] = t.type === 'checkbox' ? !!t.checked : String(t.value == null ? '' : t.value);
+      if (k === 'modelPick') handoffRedraw();      // Another… shows the model's box
       return;
     }
     if (t.dataset.hoPklabel != null) { draft.hoPkLabel = String(t.value == null ? '' : t.value); return; }
@@ -5019,27 +5037,31 @@
   function handoffKey() { handoffSheetClose(); }
   // Settings → Hand-off: the switch (handoff.enabled, saved alone by the page's saver) and the server's sentence when it cannot be
   // on; the machines the config file names, with their switches and the folders kept in Settings (machinesSettingsHtml); then
-  // the passkeys (passkeysSettingsHtml, read once with GET /api/passkeys). The two parts are pure; this reads what they draw.
+  // the passkeys (passkeysSettingsHtml, read once with GET /api/passkeys). The two parts are pure; this reads what they draw, and
+  // on Settings' opening (hoffMore.setOpen, cleared by render when Settings is left) asks its machines for a fresh check after the draw.
   function handoffSettingsHtml(st, checks, w) {
     const e = (st && st.effective) || {}, ho = (st && st.handoff) || {}, cred = navigator.credentials;
+    if (!hoffMore.setOpen) { hoffMore.setOpen = true; setTimeout(handoffSettingsOpened, 0); }      // 2026-11-26: drawn on Settings' opening, its machines checked afresh after the draw
     const make = !!(window.PublicKeyCredential && cred && typeof cred.create === 'function');
     return `<h3>${esc(w.settings)}</h3>`
       + `<div class="field"><label for="s-handoff.enabled">${esc(w.switchLabel)}<span class="sub">${esc(w.switchSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-handoff.enabled" data-key="handoff.enabled" ${e['handoff.enabled'] === true ? 'checked' : ''}><span>On</span></label>${ho.enabled_problem ? `<div class="hint warn">${esc(ho.enabled_problem)}</div>` : ''}</div></div>`
-      + machinesSettingsHtml({ machines: Array.isArray(ho.machines) ? ho.machines : [], orphans: Array.isArray(ho.orphans) ? ho.orphans : [], checks: checks || {}, form: draft.hoFolder || null, words: w, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY })
+      + machinesSettingsHtml({ machines: Array.isArray(ho.machines) ? ho.machines : [], orphans: Array.isArray(ho.orphans) ? ho.orphans : [], checks: checks || {}, form: draft.hoFolder || null, words: w, wheres: HANDOFF_WHERE, mays: HANDOFF_MAY, now: Date.now() })
       + passkeysSettingsHtml({ keys: passkeysOf(), label: draft.hoPkLabel || '', host: location.hostname, origin: location.origin, make, busy: hoffMore.pkBusy, line: hoffMore.pkLine, words: w });
   }
   // Check now: a fresh readiness check of one machine (POST, not a press, it sends nothing); what it found, or the server's
   // sentence, shown under the machine until the next check.
   async function handoffCheck(name) {
     if (!name || (hoff.checks[name] && hoff.checks[name].busy)) return;
-    hoff.checks[name] = { busy: true };
+    hoff.checks[name] = { busy: true }; hoffMore.checkAt[name] = performance.now();
     handoffRedraw();
     let r = null, err = '';
     try { r = await api('/api/handoff/machines/' + encodeURIComponent(name) + '/check', { method: 'POST', body: '{}' }); }
-    catch (e) { if (e && e.message === 'signed out') return; err = String((e && (e.detail || (e.body && e.body.detail))) || HANDOFF_WORD.reach); }
+    catch (e) { if (e && e.message === 'signed out') { delete hoff.checks[name]; return; } err = String((e && (e.detail || (e.body && e.body.detail))) || HANDOFF_WORD.reach); }
     hoff.checks[name] = err ? { error: err } : { ready: r && r.ready ? r.ready : null, folders: r && r.folders ? r.folders : null };
     handoffRedraw();
-    if (!err) handoffMachinesGet();
+    if (err) return;
+    handoffMachinesGet();
+    for (const [id, x] of hoff.cache) if (x.h && x.h.state === 'draft' && (x.h.machines || []).some(m => m && m.name === name) && !hoff.req.has(id)) handoffGet(id);      // 2026-11-26: the drafts on that machine read again, with its answer
   }
   // An opened task's hand-offs (from GET /api/tasks/{id}: {id, state, machine, card_id, sent_at, ended}), never on Review: each
   // its state, its machine, when it was sent, and its card's page when the card is still kept.
@@ -5061,7 +5083,7 @@
     if (!Number.isInteger(cardId) || cardId < 1) return;
     let h = null, none = false;
     try { h = await api('/api/cards/' + cardId + '/handoff'); } catch (e) { none = !!(e && e.status === 404); }
-    if (h && Number.isInteger(h.id) && h.id > 0 && h.card_id === cardId) { handoffTake(h); handoffRedraw(); return; }
+    if (h && Number.isInteger(h.id) && h.id > 0 && h.card_id === cardId) { handoffTake(h); handoffRedraw(); handoffCheckDraft(h); return; }
     if (!none || !ui.cardHo || ui.cardHo[cardId] === undefined) return;
     delete ui.cardHo[cardId];
     try { sessionStorage.setItem('factotum.cardHo', JSON.stringify(ui.cardHo)); } catch (_) {}
@@ -5094,6 +5116,92 @@
       return `<div class="horow" data-ho-live="${esc(x.id)}">${x.title ? `<span data-others="title">“${esc(x.title)}”</span> · ` : ''}<span class="acfacts">${esc(facts)}</span>${open}</div>`;
     };
     return `<section class="group holive"><h3>${esc(w.live.replace('{n}', () => String(xs.length)))}</h3>${xs.map(row).join('')}</section>`;
+  }
+  // ---------- the fix round after the first real hand-offs (2026-11-26): readiness with its age, background checks, Pick it up ----------
+  // Every function below lives outside the voice controller and reads none of it; every value a machine or a session gave is
+  // drawn through esc, never as a link, and nothing in it is run by Factotum.
+  // How long ago a readiness was checked, in words, pure: "just now", "3 min ago", "1 hour ago", "4 days ago"; '' when unknown.
+  function handoffAgo(iso, now, w) {
+    const t = Date.parse(String(iso || ''));
+    if (!Number.isFinite(t)) return '';
+    const s = Math.max(0, (now - t) / 1000);
+    if (s < 60) return w.agoNow;
+    if (s < 3600) return w.agoMin.replace('{n}', () => String(Math.floor(s / 60)));
+    if (s < 172800) { const n = Math.floor(s / 3600); return n === 1 ? w.agoHour : w.agoHours.replace('{n}', () => String(n)); }
+    return w.agoDays.replace('{n}', () => String(Math.floor(s / 86400)));
+  }
+  // A machine's last readiness as words, pure: "ready · checked 3 min ago", or its not-ready sentence with its age; "not
+  // checked yet" only when this service never asked that machine (no answer kept).
+  function handoffReadyWords(r, now, w) {
+    if (!r || typeof r !== 'object') return w.notChecked;
+    const ago = handoffAgo(r.checked_at, now, w), head = r.ok ? w.ready : String(r.why || w.cannot);
+    return ago ? head + ' · ' + w.checkedAgo.replace('{ago}', () => ago) : head;
+  }
+  // A machine asked for a fresh check in the background (Settings → Hand-off opened, a draft card's own page opened): the
+  // Check now route, one at a time per machine and at most once every HOFF_CHECK_MS per machine from this page. True when asked.
+  function handoffAutoCheck(name) {
+    if (!name || (hoff.checks[name] && hoff.checks[name].busy)) return false;
+    const at = hoffMore.checkAt[name];
+    if (typeof at === 'number' && performance.now() - at < HOFF_CHECK_MS) return false;
+    handoffCheck(name);
+    return true;
+  }
+  // A draft's machines that can take it asked for a fresh check (its card's own page opened), so its pickers offer what each
+  // machine allows now and its machines say how long ago they were checked.
+  function handoffCheckDraft(h) {
+    if (!h || h.state !== 'draft' || h.enabled === false) return;
+    (Array.isArray(h.machines) ? h.machines : []).forEach(m => { if (m && m.usable && !m.problem && typeof m.name === 'string') handoffAutoCheck(m.name); });
+  }
+  // Settings → Hand-off opened: each machine that is on and can be reached asked for a fresh check in the background.
+  function handoffSettingsOpened() {
+    const st = settings || {}, e = st.effective || {}, ms = st.handoff && Array.isArray(st.handoff.machines) ? st.handoff.machines : [];
+    if (e['handoff.enabled'] !== true) return;
+    ms.forEach(m => { if (m && !m.off && !m.problem && m.route !== 'copy' && typeof m.name === 'string') handoffAutoCheck(m.name); });
+  }
+  // Whether a value can go in a line he copies into a shell as it is, pure: letters, digits and / . _ @ + - only, not
+  // starting with a dash. Anything else is shown, and its line is offered without Copy (typed by hand).
+  function handoffShellSafe(v) { return typeof v === 'string' && v !== '' && /^[A-Za-z0-9/._@+-]+$/.test(v) && v[0] !== '-'; }
+  // "Pick it up" on a card that was sent, pure: from the hand-off's own public fields only (machine, path, worktree, branch,
+  // default_branch, claude_session_id, settings.where), the branch and the folder the session ran in (the worktree for a
+  // worktree run, the folder's path otherwise), the line that continues the session there, the line that opens that folder in
+  // VS Code, and for a worktree or branch run that ended the lines that show and land the work. Each {label, text, note, safe}.
+  function handoffPickUpLines(h, w) {
+    const st = h && h.state;
+    if (!['starting', 'running', 'stalled', 'finished', 'failed', 'stopped', 'lost'].includes(st) || (st === 'failed' && h.error === 'not_started')) return [];
+    const str = v => typeof v === 'string' && v !== '' ? v : null;
+    const where = (h.settings || {}).where, path = str(h.path), wt = str(h.worktree), branch = str(h.branch), sid = str(h.claude_session_id), db = str(h.default_branch);
+    const folder = where === 'worktree' ? (wt && wt[0] === '/' ? wt : wt && path ? path.replace(/\/+$/, '') + '/' + wt : null) : path;
+    const out = [];
+    if (branch) out.push({ label: w.puBranch, text: branch, vals: [branch] });
+    if (folder) out.push({ label: w.puFolder, text: folder, vals: [folder] });
+    if (sid) out.push({ label: w.resume, text: (folder ? 'cd ' + folder + ' && ' : '') + 'claude --resume ' + sid, vals: folder ? [folder, sid] : [sid] });
+    if (folder) out.push({ label: w.puCode, text: 'code ' + folder, vals: [folder], note: where === 'worktree' ? w.puCodeNote : '' });
+    if (['finished', 'failed', 'stopped', 'lost'].includes(st) && (where === 'worktree' || where === 'branch') && path && branch && db) {
+      out.push({ label: w.puLog, text: 'git -C ' + path + ' log --oneline ' + db + '..' + branch, vals: [path, db, branch] });
+      out.push({ label: w.puMerge.replace('{branch}', () => db), text: 'git -C ' + path + ' merge ' + branch, vals: [path, branch] });
+    }
+    return out.map(x => ({ label: x.label, text: x.text, note: x.note || '', safe: x.vals.every(handoffShellSafe) }));
+  }
+  // The block, pure: "Pick it up on {machine}", each line as text (esc, never a link) with Copy, or without Copy and a line
+  // to type it by hand when a value holds a character a shell reads specially. Nothing when the card was not sent.
+  function handoffPickUpHtml(h, w) {
+    const lines = handoffPickUpLines(h, w);
+    if (!lines.length) return '';
+    const row = (x, i) => `<div class="hopu"><span class="holbl">${esc(x.label)}</span> <code class="hoexact">${esc(x.text)}</code>`
+      + (x.safe ? ` <button class="btn small" data-ho-pu="${esc(i)}" data-ho-id="${esc(h.id)}">${esc(w.copy)}</button>` : `<div class="acfacts hint warn">${esc(w.puByHand)}</div>`)
+      + (x.note ? `<div class="acfacts hint">${esc(x.note)}</div>` : '') + '</div>';
+    return `<div class="hopickup" data-others="ran"><div class="holbl hohead">${esc(w.pickUp.replace('{machine}', () => String(h.machine || '')))}</div>${lines.map(row).join('')}</div>`;
+  }
+  // A Pick it up line's Copy: the line worked out again from the hand-off held (never read from the page), written to the
+  // clipboard first thing in the tap; a line holding an unsafe value is never copied.
+  function handoffPickUpCopy(id, i) {
+    const got = hoff.cache.get(id), h = got && got.h, x = h ? handoffPickUpLines(h, HANDOFF_WORD)[i] : null;
+    if (!x || !x.safe) return false;
+    let p = null;
+    try { p = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' ? navigator.clipboard.writeText(x.text) : null; } catch (_) { p = null; }
+    if (!p) { toast(HANDOFF_WORD.copyFailed); return false; }
+    Promise.resolve(p).then(() => toast(HANDOFF_WORD.copied), () => toast(HANDOFF_WORD.copyFailed));
+    return true;
   }
   // ---------- hand-off approval (2026-11-25): Approve and Refuse on a prompt card, the passkeys, Settings' machines and folders ----------
   // Every function below lives outside the voice controller, names nothing of it and reads no part of it. Everything a machine
@@ -5153,7 +5261,7 @@
     if (a) {
       const cap = sm.budget == null ? w.uncapped : '$' + Number(sm.budget).toFixed(2);
       const facts = [[w.machine, h.machine], [w.apPath, sm.path], [w.apRemote, sm.remote_url], [w.apBranch, sm.default_branch], [w.where, o.wheres[sm.where] || sm.where],
-        [w.may, o.mays[sm.may] || sm.may], [w.budget, cap], [w.time, sm.hours == null ? '' : String(sm.hours) + ' ' + w.hours], [w.apModel, sm.model]];
+        [w.may, o.mays[sm.may] || sm.may], [w.budget, cap], [w.time, sm.hours == null ? '' : String(sm.hours) + ' ' + w.hours], [w.apModel, sm.model || w.modelDefault]];
       const exact = new Set([w.apPath, w.apRemote]);
       rows = facts.filter(f => f[1] != null && f[1] !== '').map(f => `<div class="hofact"><span class="holbl">${esc(f[0])}</span> <span class="hoval${exact.has(f[0]) ? ' hoexact' : ''}">${esc(f[1])}</span></div>`).join('');
       if (sm.remote_was) rows += `<div class="acfacts hint warn hoexact">${esc(w.remoteWas.replace('{was}', () => String(sm.remote_was)))}</div>`;
@@ -5346,7 +5454,8 @@
     const w = d.words, ms = Array.isArray(d.machines) ? d.machines : [], checks = d.checks || {}, form = d.form;
     const one = m => {
       const name = String(m.name), c = checks[name], r = c && c.ready ? c.ready : m.ready, fr = c && c.folders && typeof c.folders === 'object' ? c.folders : {};
-      const state = c && c.error ? c.error : m.problem ? m.problem : m.off ? w.isOff : r ? (r.ok ? w.ready : String(r.why || w.cannot)) : w.notChecked;
+      const kept = m.folders_ready && typeof m.folders_ready === 'object' ? m.folders_ready : {}, now = typeof d.now === 'number' ? d.now : 0;
+      const state = c && c.error ? c.error : m.problem ? m.problem : m.off ? w.isOff : handoffReadyWords(r, now, w);
       const good = !(c && c.error) && !m.problem && !m.off && r && r.ok, L = m.limits && typeof m.limits === 'object' ? m.limits : null;
       const lines = [`<div class="hint${good ? '' : ' warn'}">${esc(state)}${r && r.warn ? ' · ' + esc(r.warn) : ''}</div>`];
       if (L) {
@@ -5361,8 +5470,10 @@
       if (m.file_folders) lines.push(`<div class="hint warn">${esc(m.file_folders)}</div>`);
       const folders = (Array.isArray(m.folders) ? m.folders : []).filter(f => f && typeof f === 'object' && typeof f.key === 'string');
       const fl = folders.map(f => {
-        const facts = [f.repo, f.default_branch, d.wheres[f.where] || f.where, d.mays[f.may] || f.may, f.budget_usd == null ? w.uncapped : '$' + Number(f.budget_usd).toFixed(2), String(f.hours) + ' ' + w.hours].filter(x => x != null && x !== '').join(' · ');
-        const ck = fr[f.key], ready = ck ? `<div class="hint${ck.ok ? '' : ' warn'}">${esc(ck.ok ? w.ready : String(ck.why || w.cannot))}</div>` : '';
+        const facts = [f.repo, f.default_branch, d.wheres[f.where] || f.where, d.mays[f.may] || f.may, f.budget_usd == null ? w.uncapped : '$' + Number(f.budget_usd).toFixed(2), String(f.hours) + ' ' + w.hours,
+          f.model ? w.modelIs.replace('{model}', () => String(f.model)) : w.modelDefault].filter(x => x != null && x !== '').join(' · ');
+        const ck = fr[f.key] ? Object.assign({ checked_at: r && r.checked_at }, fr[f.key]) : kept[f.key];
+        const ready = ck ? `<div class="hint${ck.ok ? '' : ' warn'}">${esc(handoffReadyWords(ck, now, w))}</div>` : '';
         const editing = form && form.machine === name && form.key === f.key;
         return `<li class="hofolder"><div><b>${esc(f.key)}</b> <span class="code">${esc(f.path)}</span></div><div class="hint">${esc(facts)}</div>${ready}`
           + (editing ? folderFormHtml(form, m, d) : `<div class="acbtns"><button class="btn small" data-ho-fedit data-ho-m="${esc(name)}" data-ho-k="${esc(f.key)}">${esc(w.edit)}</button> <button class="btn small" data-ho-fdel data-ho-m="${esc(name)}" data-ho-k="${esc(f.key)}">${esc(w.remove)}</button></div>`) + '</li>';
@@ -5389,7 +5500,7 @@
     const keep = (list, v) => list.includes(v) ? list : list.concat([v]);
     const mays = ['plan', 'edits', 'act'], where = keep(L && Array.isArray(L.where) && L.where.length ? L.where.filter(x => d.wheres[x]) : ['worktree', 'branch', 'main'], f.where);
     const may = keep(L ? mays.slice(0, mays.indexOf(L.most) + 1) : mays, f.may);
-    const sel = (k, label, list, words) => `<label class="hoctl"><span class="holbl">${esc(label)}</span><select data-hof="${k}">${list.map(x => `<option value="${esc(x)}"${x === f[k] ? ' selected' : ''}>${esc(words[x] || x)}</option>`).join('')}</select></label>`;
+    const sel = (k, label, list, words, cur = f[k]) => `<label class="hoctl"><span class="holbl">${esc(label)}</span><select data-hof="${k}">${list.map(x => `<option value="${esc(x)}"${x === cur ? ' selected' : ''}>${esc(words[x] || x)}</option>`).join('')}</select></label>`;
     const box = (k, id, label, extra) => `<label class="hoctl"><span class="holbl">${esc(label)}</span><input type="text" id="${id}" data-hof="${k}" value="${esc(f[k] == null ? '' : f[k])}" autocomplete="off" spellcheck="false"${extra}></label>`;
     let top = '';
     if (add) {
@@ -5402,9 +5513,13 @@
       } else if (res) top += `<div class="hint warn" role="status">${esc(String(res.said || w.cannot))}</div>`;
     } else top = box('default_branch', 'hof-branch', w.defaultBranch, ' maxlength="100"');
     const checked = add ? !!(f.check && f.check.path === f.path && f.check.res && f.check.res.ok) : true;
-    const more = f.more ? `<label class="hoctl hoallowbox"><span class="holbl">${esc(w.allowBox)}</span><textarea id="hof-allow" data-hof="allow" rows="4" spellcheck="false">${esc(f.allow || '')}</textarea></label>${box('model', 'hof-model', w.modelBox, ' maxlength="64"')}` : '';
+    const more = f.more ? `<label class="hoctl hoallowbox"><span class="holbl">${esc(w.allowBox)}</span><textarea id="hof-allow" data-hof="allow" rows="4" spellcheck="false">${esc(f.allow || '')}</textarea></label>` : '';
     const save = checked ? `<button class="btn small primary" data-ho-fsave${f.busy ? ' disabled' : ''}>${esc(add ? w.add : w.save)}</button> ` : '';
+    const pick = HOFF_MODELS.includes(f.modelPick) || f.modelPick === 'other' ? f.modelPick : '';
+    const models = sel('modelPick', w.modelPick, [''].concat(HOFF_MODELS, ['other']), Object.assign({ '': w.modelDefaultOpt, other: w.modelOther }, Object.fromEntries(HOFF_MODELS.map(x => [x, x]))), pick)
+      + (pick === 'other' ? box('model', 'hof-model', w.modelOtherBox, ' maxlength="64"') : '');
     return `<div class="hoform">${top}<div class="hoset">${sel('where', w.where, where, d.wheres)}${sel('may', w.may, may, d.mays)}${box('budget', 'hof-budget', w.capBox, ' inputmode="decimal"')}${box('hours', 'hof-hours', w.hoursBox, ' inputmode="decimal"')}</div>`
+      + `<div class="hoset">${models}</div>`
       + `<div class="hoset">${box('projects', 'hof-projects', w.projects, '')}<label class="sw hoonly"><input type="checkbox" data-hof="only_here" ${f.only_here ? 'checked' : ''}><span>${esc(w.onlyHere)}</span></label></div>`
       + `<button class="btn small" data-ho-fmore aria-expanded="${f.more ? 'true' : 'false'}">${esc(w.more)}</button>${more}`
       + `${f.line ? `<div class="hint warn" role="status">${esc(f.line)}</div>` : ''}<div class="acbtns">${save}<button class="btn small" data-ho-fcancel>${esc(w.cancel)}</button></div></div>`;
@@ -5429,13 +5544,13 @@
     const ms = settings && settings.handoff && Array.isArray(settings.handoff.machines) ? settings.handoff.machines : [];
     const m = ms.find(x => x && String(x.name) === name);
     if (!name) return;
-    if (key === null) { draft.hoFolder = { machine: name, key: null, path: '', where: 'worktree', may: 'plan', budget: '5', hours: '4', projects: '', only_here: false, allow: '', model: '', more: false, check: null, line: '', busy: false }; handoffRedraw(); return; }
+    if (key === null) { draft.hoFolder = { machine: name, key: null, path: '', where: 'worktree', may: 'plan', budget: '5', hours: '4', projects: '', only_here: false, allow: '', model: '', modelPick: '', more: false, check: null, line: '', busy: false }; handoffRedraw(); return; }
     const f = m && Array.isArray(m.folders) ? m.folders.find(x => x && x.key === key) : null;
     if (!f) return;
     const allow = Array.isArray(f.allow) ? f.allow.map(String) : [];
     draft.hoFolder = { machine: name, key, default_branch: String(f.default_branch || ''), where: f.where, may: f.may, budget: f.budget_usd == null ? '' : String(f.budget_usd),
       hours: String(f.hours), projects: (Array.isArray(f.projects) ? f.projects : []).join(', '), only_here: !!f.only_here, allow: allow.join('\n'), model: f.model ? String(f.model) : '',
-      more: !!(allow.length || f.model), check: null, line: '', busy: false };
+      modelPick: !f.model ? '' : HOFF_MODELS.includes(String(f.model)) ? String(f.model) : 'other', more: !!allow.length, check: null, line: '', busy: false };
     handoffRedraw();
   }
   // Check, in the add form: the machine's check of the path as typed (POST …/folders/check {path}; it writes and starts nothing).
@@ -5465,7 +5580,8 @@
       body.path = String(f.path).trim();
     } else body.default_branch = String(f.default_branch || '').trim();
     Object.assign(body, { where: f.where, may: f.may, budget_usd: num(f.budget), hours: num(f.hours), projects: String(f.projects || '').split(',').map(x => x.trim()).filter(Boolean),
-      only_here: !!f.only_here, allow: String(f.allow || '').split('\n').map(x => x.trim()).filter(Boolean), model: String(f.model || '').trim() || null });
+      only_here: !!f.only_here, allow: String(f.allow || '').split('\n').map(x => x.trim()).filter(Boolean),
+      model: f.modelPick === 'other' ? String(f.model || '').trim() || null : HOFF_MODELS.includes(f.modelPick) ? f.modelPick : null });
     const url = '/api/handoff/machines/' + encodeURIComponent(f.machine) + '/folders' + (f.key ? '/' + encodeURIComponent(f.key) : '');
     f.busy = true; f.line = ''; handoffRedraw();
     let r = null;
@@ -9154,7 +9270,10 @@
   document.addEventListener('change', handoffInput);
   document.addEventListener('pointerdown', handoffDismiss, true);
   document.addEventListener('keydown', handoffKey, true);
-  document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; go(b.dataset.tab); });
+  // A tab entered by a tap on the tab row shows its top (2026-11-26: the window's scroll carried over from the tab left, so Today
+  // came back drawn at its bottom after a long tab was scrolled). Scrolled after go() put the new address, so the browser keeps
+  // the place of the tab left for Back; Chat scrolls itself to its newest message.
+  document.getElementById('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; go(b.dataset.tab); if (b.dataset.tab !== 'chat') window.scrollTo(0, 0); });
   window.addEventListener('popstate', applyAddress);
   // The voice guide (stage 5, Task 7): its links and buttons; at the window, its presses and, while open, the keys.
   document.addEventListener('click', voiceGuideClick);

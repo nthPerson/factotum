@@ -159,11 +159,11 @@ def test_the_binding_changes_with_every_bound_field():
 
 def test_the_confirmation_names_everything_bound():
     s = B.confirm_words(machine="boxa", folder="app", where="worktree", may="act", budget_usd=5, hours=4, mark_words="two mails")
-    assert s == "Send to boxa, app folder, in a new worktree, acting without asking, capped at $5.00, 4 hours? Drafted after reading two mails."
+    assert s == "Send to boxa, app folder, in a new worktree, acting without asking, capped at $5.00, 4 hours, the machine's default model? Drafted after reading two mails."
     s = B.confirm_words(machine="boxa", folder="app", where="main", may="plan", budget_usd=None, hours=2.5, mark_words="")
-    assert s == "Send to boxa, app folder, on the main branch, pushing it, planning only, with no dollar cap, 2.5 hours?"
+    assert s == "Send to boxa, app folder, on the main branch, pushing it, planning only, with no dollar cap, 2.5 hours, the machine's default model?"
     s = B.confirm_words(machine="boxa", folder="app", where="branch", may="edits", budget_usd=1, hours=1, mark_words="")
-    assert s == "Send to boxa, app folder, on a new branch, editing files, capped at $1.00, 1 hour?"
+    assert s == "Send to boxa, app folder, on a new branch, editing files, capped at $1.00, 1 hour, the machine's default model?"
 
 
 def test_within_holds_the_card_to_the_wrappers_limits():

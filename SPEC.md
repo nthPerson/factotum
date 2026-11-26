@@ -3193,11 +3193,17 @@ item, `GET /api/tasks/{id}` gains `handoffs: [{id, state, machine, card_id, sent
 **A prompt for Claude Code on the page** (the assistant, stage 5, 2026-11-24; plan Task 5 and the fix pass; `web/app.js`, `app.css`;
 none of it names the voice controller but one filter). The prompt card is drawn compact on the stack's Waiting block and on Today
 under "From the assistant" (its state, the goal in “…” as the model's words, the task, the repository and folder, the mark, the
-flagged-line sentence, the server's state sentence, the prompt folded, the machine picker and the settings in words; Copy, Edit (to
-its page) and Discard) and in full on its own page `/c/<id>` (also the steps and done-when, "repeats words it read" on a flagged
-line, look-first paths as code, the prompt in an editable box, Where, May, Budget and Time limit offering only what the picked
-machine's last check allows; Copy and **Send to…**). Send to… is ONLY on the full card (the fix pass: the compact card drew neither
-the steps nor the prompt). Never on the Review tab. Every word of a prompt, a field, a title, a report and `sent_from` is drawn as
+flagged-line sentence, the server's state sentence, the prompt folded, the settings in words with the model ("model sonnet" or "the
+machine's default model"); Copy, a **Send to…** that only opens its page, Edit (to its page) and Discard; since 2026-11-26 no machine
+drop-down, which did nothing there) and in full on its own page `/c/<id>` (also the steps and done-when, "repeats words it read" on a
+flagged line, look-first paths as code, the prompt in an editable box, the machine picker with each machine's last readiness and its
+age ("benchbox · ready · checked 3 min ago"), Where, May, Budget and Time limit offering everything the picked machine's LAST KNOWN
+limits allow, however old that answer and whatever the folder's default says (2026-11-26: a draft made under a plan default could
+not be raised to act once the cached answer was gone), "Asking {machine} what it allows…" or "What {machine} allows is not known yet,
+so only the card's own settings are offered." when no answer is known, the model as a read-only line (the folder's); Copy and **Send
+to…**). The real Send to… (the confirmation and the sheet) is ONLY on the full card (the fix pass: the compact card drew neither the
+steps nor the prompt); the compact card's Send to… is the same `data-card-act="edit"` as Edit (`openCard`, no route, no machine, no
+token). Never on the Review tab. Every word of a prompt, a field, a title, a report and `sent_from` is drawn as
 text through `esc()`, never a link.
 - *Copy* writes the clipboard first, inside the tap, then `POST copy`.
 - *An edit* is PUT before anything is confirmed, against the hash the typing began from; the answer must hold exactly the text he
@@ -3207,7 +3213,8 @@ text through `esc()`, never a link.
 - *The send.* Send to… posts `confirm` with the hash DRAWN (`data-sha`) and the settings exactly as held; while that check runs it
   reads "Checking the machine…", disabled. The sheet (`#ho-sheet`; a centred dialog, on a phone a bottom sheet with 44 px buttons)
   shows the server's sentence, "Send to {machine}, {folder} folder, in a new worktree, acting without asking, capped at $5.00, 4
-  hours?", the mark, and for his own text "This is your own text, so its Limits lines stay as you wrote them.", with Send and Cancel.
+  hours, the machine's default model?" (or "with the model sonnet", the folder's; 2026-11-26), the mark, and for his own text
+  "This is your own text, so its Limits lines stay as you wrote them.", with Send and Cancel.
   ONLY a pointer's click on the sheet's Send sends, and only when its pointerdown landed on it at least 600 ms after the sheet was
   drawn (`HOFF_SETTLE_MS`; the fix pass: on a phone the sheet's Send sits where Send to… was, and a second tap sent unread); any
   other press or any key shuts the sheet and sends nothing; a timer or a poll only reads. The send posts `{token, device}` once,
@@ -3219,7 +3226,8 @@ text through `esc()`, never a link.
   the card to approve it." with Open; on its own page `/c/<id>` (which the notification opens, inside the installed app) the block
   "What the machine would run" from the MACHINE's summary: the machine, the path, the remote and "Its remote changed. It was …" when it
   did, the default branch, where, may, the cap, the hours, "Commands it may run without asking" (the allow list) only when may is act,
-  the model, the read mark, then "The whole prompt" in a scrolling box, "Approve by HH:MM, or it lapses.", **Approve** and **Refuse**.
+  the model ("the machine's default model" when the summary names none), the read mark, then "The whole prompt" in a scrolling
+  box, "Approve by HH:MM, or it lapses.", **Approve** and **Refuse**.
   Every value is drawn through `esc()`, never a link; the path, the remote, the earlier remote and the allow entries keep their spaces
   (`.hoexact`). Approve asks this device's passkey FIRST in the tap (`navigator.credentials.get` from the approval in memory:
   the challenge, `rpId` the page's host, `allowCredentials` the ids, `userVerification: "required"`; an `await` before it loses the
@@ -3235,9 +3243,18 @@ text through `esc()`, never a link.
   passkey."), and from five seconds after the expiry on the page's clock ("The time to approve it has passed. Nothing ran."), decided
   when the card is drawn; a card past its time is read again every 15 s (else 20 s) until the server's lapse makes it a draft. Never on
   the Review tab.
-- *The sent card*: its state words, "Sent from {device}", the worktree and branch, `claude --resume <id>` as code ("Continue it
-  yourself"), the report in “…” once it ended, the cost "at API prices", Copy, and Stop while starting, running or stalled, or `lost`
-  with `unreachable`. A launch refused after it had begun: "It did not start. Nothing ran." and "It cannot be sent again. Ask for a
+- *The sent card*: its state words, "Sent from {device}" and the model, then (2026-11-26, `handoffPickUpLines`, `handoffPickUpHtml`,
+  `handoffPickUpCopy`; on the full and the compact card, once it started: starting, running, stalled, finished, stopped, lost, or
+  failed after a start) **Pick it up on {machine}**, built from the hand-off's own fields only: the branch and the folder the session
+  ran in (the worktree for a worktree run, the folder's path for a branch or main run) as they are on the machine, "Continue it
+  yourself" `cd <folder> && claude --resume <session id>`, "Open that folder in VS Code" `code <folder>` (for a worktree run with
+  "Claude Code lists the session there, not at the repository's root."), and for a worktree or branch run that ended "See the work"
+  `git -C <path> log --oneline <default branch>..<branch>` and "Land it on <default branch>" `git -C <path> merge <branch>`. Each line
+  as text (`esc()`, never a link, nothing run by Factotum) with Copy (the line worked out again from the hand-off held and written to
+  the clipboard first in the tap); a line with a value holding anything but letters, digits and `/ . _ @ + -` (or starting with a
+  dash) is shown with "Type it by hand: it holds a character a shell reads specially." and no Copy. The hand-off number in the prompt
+  and the machine's request number in its names (`factotum-h<n>`) differ by design. Then the report in “…” once it ended, the
+  cost "at API prices", Copy, and Stop while starting, running or stalled, or `lost` with `unreachable`. A launch refused after it had begun: "It did not start. Nothing ran." and "It cannot be sent again. Ask for a
   new draft to send it, or copy it." with Copy only (Ruling 4; a request the machine refused, his Refuse and a lapse leave a draft
   that can be sent again). No `claude --resume` line while awaiting (the uuid is the request's). Every card's page reads its hand-off by the card's id when opened (`openCard`,
   `handoffCardRead`), so a sent card's page draws its run in any tab or device; this tab's `ui.cardHo` (sessionStorage) is only a
@@ -3251,12 +3268,19 @@ text through `esc()`, never a link.
   alone), "No machine is set up in the config file." when none is, then, since hand-off approval (`handoffSettingsHtml` composing the
   pure `machinesSettingsHtml`, `folderFormHtml` and `passkeysSettingsHtml`; the glue `renderSettings` untouched): each machine with its
   route, its own switch (`data-ho-on`, never a Settings `data-key`: it posts `…/enabled` and nothing else), its state (its problem,
-  "switched off here", ready, the why, or not checked yet), its limits ("At most … · … · a cap up to $X · up to N hours."), "Accepts
-  <labels>." from its `describe`, the old file's line when `config/factotum.yaml` still lists folders under it, its folders (key, path,
-  repository · branch · where · may · cap · hours, Check now's per-folder readiness, Edit, Remove), Add a folder and Check now. Adding:
-  a path box and Check, what the machine read (repository · default branch · clean or not, the remote as text), and Add only once the
+  "switched off here", "ready · checked 3 min ago" or the why with its age, or "not checked yet" only when this service never asked
+  it: 2026-11-26, the newest answer is kept for display for as long as the service runs, `handoff_machines.last_ready`), its
+  limits ("At most … · … · a cap up to $X · up to N hours."), "Accepts <labels>." from its `describe`, the old file's line when `config/factotum.yaml` still lists folders under it, its folders (key, path,
+  repository · branch · where · may · cap · hours · model, each folder's last readiness with its age, Edit, Remove), Add a folder and
+  Check now. Opening Settings (and opening a draft prompt card's own page) asks each machine that is on and reachable for a fresh check
+  in the background through Check now's route, one request per machine, none while one is out, at most once a minute per machine
+  from one page (`handoffAutoCheck`, `HOFF_CHECK_MS`), and draws again with the answer (the drafts on that machine read again);
+  opening Today or a compact card asks nothing. A display read never reaches a machine, and no kept answer allows a send: the
+  confirmation checks afresh. Adding: a path box and Check, what the machine read (repository · default branch · clean or not, the remote as text), and Add only once the
   check of that very path succeeded; editing: the default branch, never the path, repository, machine or key; then where and may within
-  the machine's limits, the cap, the hours, projects, "only on this machine", and under More the allow list (one a line) and a model.
+  the machine's limits, the cap, the hours, the model (2026-11-26: a picker above More, "The machine's default" storing none,
+  sonnet, haiku, opus, and "Another…" with a box for a name `MODEL_RE` takes), projects, "only on this machine", and under More the
+  allow list (one a line).
   "Folders of a machine the file no longer names" lists orphans with Remove. *Passkeys*: the stored keys with Remove (whose line says a
   machine still trusts a key until it is removed from that machine's file), a name box and **Add this device** (disabled until the
   stored ids are read, while making one, and where the browser cannot), "Passkey added.", and the block to paste, `"approve": {rp_id,
