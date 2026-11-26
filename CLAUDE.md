@@ -2409,6 +2409,18 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
 - **`nvidia-smi` lists no compute processes under WSL2** (2026-11-21, measured in stage 5): a "GPU empty" check proves nothing here; check a speech worker, a `claude` child or a leftover by PID (`ps`, `/proc/<pid>`).
 - **ntfy.sh caps delay at 3 days and 250 messages/day.** The service owns the reminder
   schedule and publishes at fire time; never hand ntfy a far-future delay.
+- **An iPhone can refuse the microphone without asking, and a restart of the phone clears it** (2026-11-26):
+  Talk said "The microphone was refused" with no prompt in a Safari tab and in the Home Screen app (installed
+  from Safari or from Edge; both run on Safari's WebKit), while Edge's own tab asked and worked. The throwaway
+  `/static/voice-test.html` (on mf-pc only, excluded from git, served from disk) showed `permission before
+  asking: prompt`, then `NotAllowedError: The request is not allowed by the user agent or the platform …` a
+  second after the tap, on Safari 27.2: the barest page fails too, so not Factotum's start sequence alone. An
+  iPhone's Safari answers `prompt` whatever its Microphone setting is, so that word rules a stored Deny neither
+  in nor out. A restart of the phone let the microphone open ONCE; the second Talk was refused again, in the
+  app and in Safari. OPEN: what a first session leaves behind (the message was not WebKit bug 319706's "No
+  AVAudioSessionCaptureDevice", whose state a kill of Safari is said to clear). No spoken turn from the phone
+  had reached the server by then (`aloud_turns` held none for any iPhone session). The bar's one sentence
+  covers every kind of refusal, so run the voice test and read its error before changing the page.
 
 ## Rules
 
