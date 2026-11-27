@@ -273,3 +273,24 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   Assist turn and `review_row` instead of `stats_plan`): an exception is one stderr line `factotum: stats by voice: <type>` and None, so the Assist turn
   goes to `_missed` and `review_row` returns None, leaving Review's own answer standing
   (`tests/test_stats_voice_fast.py::test_an_engine_fault_is_a_miss_never_a_failed_turn`, Review mode compared key for key with `turns.take` on a twin).
+
+**Stage 1t: the tag question by voice** (`tests/test_followups_tag_voice.py`)
+
+- **A kind's name is read last, after Review's table and the length reader, only from the item's own named options** (2026-11-27; `aloud/match.py`
+  `named_answer`, `NAMED_LEADS`, `FIXED`, `fixed_word`, `_kind_forms`; `::test_a_kind_is_taken_only_on_a_tag_question_and_only_from_his_list`,
+  `::test_every_shipped_kind_is_sayable_bare`): `match` tries it only when nothing else did and the state is an item; it reads only options with
+  `named is True` and id `kind:<key>`, one kind or none (two hits: None), and `_match` skips a named option so a kind named like a template word
+  is never taken by the table. A name that any of Review's tables takes (`FIXED`, computed once from every phrase table) is a kind only after
+  "it was", "no it was" or "not right it was" (`::test_a_fixed_word_kind_is_taken_only_after_it_was`). No statement, no config read.
+- **The first small rule is live** (2026-11-27; `match.SYNONYMS` `right`, `not_right`, `none`; `::test_todays_corpus_answers_as_before`): "yes" answers a
+  tag question's Right and "no" its Not right, a standing question first; every item of before answers as before (1f's collision sweep holds, its
+  `right`, `not_right` and `none` words removed from the set it compares). "No" at a kind question then asks which kind.
+- **The review tools carry a kind question's kinds in `kinds` only** (2026-11-27; `review_mcp.item_out`, `_choices`, `_which_kind`, `KINDS_SAID` 20;
+  `::test_the_review_tools_carry_kinds_only_on_a_kind_question`): never in `options` or the not-understood list; no schema, description or GUIDE
+  changes (the 1f hashes hold). A bare "not right" on a kind or nothing-fits question is refused with "Which kind was it? You can say …" (the filed
+  kind left out, at most `KINDS_SAID` named, then "or another kind of work") and stages nothing; nothing is stored as a question, so the next
+  utterance that names a kind decides it. A tag answer's words are read back only from a label equal to `followups.tag_stage`'s for one of the
+  item's own `answer_ids` (`_answer_of`, `_answer_words`); a kind is said "it was <his name>"; a Claude-staged correction's own tag row says nothing
+  (`_claude_words`).
+- **The voice guide's kind entry is his first kind** (2026-11-27; `aloud/guide.example_kind`, `tests/test_voice_guide.py::_run`): "it was <his first
+  kind>", left out when his list holds none. "What are the options" at a tag question is not built (its reply lists "right, not right, or not sure").

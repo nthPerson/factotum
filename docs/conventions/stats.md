@@ -300,3 +300,36 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `SIGNAL_WORDS`, `TAG_NONE`, `UNTAGGED`, `_signals_line`; the 15 `st_` keys): "Of the eleven finished tasks with a kind, most were …"; every figure a
   sentence says is a key the engine gave (R8). Tests: `tests/test_stats_tags_words.py::test_the_tag_splits_are_said_by_name`,
   `::test_nothing_tagged_still_says_tags_later`, `::test_the_new_words_pass_the_checks`.
+
+**Stage 1t: the tag question on Review**
+
+- **The rule reads only his answers and the derived state, never a model's words** (2026-11-27; `followups.doubt`, `trust`, `_tag_rows`; `tests/test_followups_tag.py::test_the_rule_reads_no_model_words`):
+  `asks_json` holds the list, the key and a code (`nothing_fits`, `unproven`, `weak`), never a name; a name comes from the effective lists
+  (`tags.lists`) when the entry is read. A list is asked about only while it is the model's (not his) and tagged against today's version of the
+  list; his live tag answers (`task_answers`, kind `tag`, the same live condition as `task_records.live`, Check tags' and Review's alike) count
+  per (list, key) only under today's version of the list, so a list that changed proves nothing. A kind is asked while it has under
+  `definitions.TAG_PROVEN` (5) counted answers (unproven), or once proven while under `TAG_RIGHT` (80 %) were right among the newest `TAG_NEWEST`
+  (20) (weak); a task whose kind is set empty is asked "nothing fits"; else the first signal in live order that is unproven or weak. Skills are never asked.
+  A proven kind is no longer asked, so a kind that quietly gets worse shows only in Check tags (OPEN_POINTS).
+- **Caps and eligibility** (2026-11-27; `followups._tag_rows`, `definitions.FOLLOWUPS_TAG_SHARE` 2 and `FOLLOWUPS_TAG_PER_WEEK` 6, the file-only keys
+  `review.followups.tag_share` and `.tag_per_week`; `::test_six_a_week_at_most`, `::test_two_a_day_on_review`): at most `tag_per_week` rows made in
+  the last seven owner days (today and the six before; a candidate the cap passed over is never asked), and on Review at most `tag_share` a day
+  counting today's live Review answers (`_answered_today`), so an Apply in the middle of a sitting cannot let a third in. A candidate is a task the
+  walk saw closed to `done` (reason `close`) or set by a `tagging` batch (reason `tagged`; the last event of a task wins), still done, not closed by
+  a merge or an undo, not a Canvas zero, closed within the keep days, with no live tag answer and no tag row ever. `tag_per_week` 0 gathers no
+  candidate and runs no tag read at all. The tag step's first read drops every candidate that is not done (arrival tagging touches open tasks)
+  before any other read (`::test_arrival_tagging_of_open_tasks_costs_the_job_no_tag_read`).
+- **With no tag row in the window every follow-up read makes exactly the statements it made before 1t** (2026-11-27; `followups._tag_ctx`, `waiting`,
+  `still_asked`; `::test_no_tag_row_costs_nothing_more`, which loads the module of the stage's base from git and compares the traced SQL): the
+  tag reads (`tags.lists`, `tags.state`, today's answers) happen only when a tag row is waiting. A tag row waits only while `_tag_now` holds: the list
+  is still the model's, tagged against today's version, and the asked key is still there and in the effective list.
+- **The record is the one Check tags writes, and Check tags leaves out a task Review asked** (2026-11-27; `followups.tag_stage`, `tag_asked`,
+  `tagging._check_pool`): Right, None of them (stored as `right`, `was = now = []`) and Not sure stage one `followup_answer` of kind `tag` with how
+  `review` and a detail `{list: {was, now}, versions}`; a kind named, or a signal said not right, adds a `tag` op under `<id>:tags:<list>` (a signal
+  list rebuilt from the live signals less the one, only keys still in the effective list). `tagging` reaches the followups table only through
+  `followups.tag_asked` (once any tag row was made for a task, answered or not, it is never in Check tags; a question that lapsed unanswered is then
+  checked by neither path). `followups.py` is the one Review-side importer of `tags` (reads only) and still names no tag table in SQL
+  (`tests/test_tags_review_guards.py::test_no_review_module_names_a_tag_table`). `trust` and `_answered_today` read `task_answers` in SQL with
+  `task_records.live`'s exact condition rather than through `task_records`; a later stage may move both.
+- **The Stats tab's follow-up figure counts tag answers, and `stats_days` gains a third key** (2026-11-27; `stats.py`, `stats_snapshot` from
+  `followups.KINDS`): the snapshot's `followups_waiting` carries `tag` for a row written by this build.

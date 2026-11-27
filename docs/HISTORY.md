@@ -364,5 +364,20 @@ Factotum, said one count of tagged tasks per list, refused a tap on a day the br
 sees: new tasks tagged by themselves, tags on every opened task he can correct and History undoes, Settings → Stats with the switch, suggestions, the
 backfill and Check tags, two new panels and three splits, and kinds, skills and signals by voice; the deploy, its window and its back-out are SETUP §18
 "This release: tags"; what is left open is "Known open points after task stats 1b". Still to come: 1t, 2, 3.
+Task stats, stage 1t, "the tag question on Review" (2026-11-27, plan `docs/superpowers/plans/2026-11-27-task-stats-stage-1t.md`, built on the branch
+`task-stats-1t`, commits 0e9931d to e276e82 and their fix rounds; the ledger and the task reports are under `.superpowers/sdd/2026-11-27-task-stats-stage-1t/`).
+A third kind of follow-up row, `tag`, made by the existing follow-up job by a free rule: for a finished task whose kind (or first signal) the model set
+and his own answers have not yet proven (under five counted answers) or show weak (under 80 % right in the newest twenty), or whose kind the model
+left empty; at most six made in seven owner days and two a day on Review. Task 1 built the record and the rule (0e9931d; its fix round efc3514 made
+the job pay for tag questions only when a finished candidate exists), Task 2 Review's own side: the decision rule, the tray, the pass (4ecda9f),
+Task 3 what he hears and says (e276e82), Task 4 the page (23e63e9), and Task 5 these documents. What changed from the plan while building: the
+tray checks every tag answer BY CONTENT at Apply and not by the rows' `decides` (87be7fd, the lead's ruling after Task 2 asked: a correction is written
+only beside the tag it names, Right or None of them only while no row under that key says otherwise, Not sure unchecked), the tray's delete of an
+answer's row takes the rule's tag row with it on the server, a correction over a pick replaces it (the newest word wins), a tag row also stops
+waiting when its list's version changed, the filed kind is left out of the chips and of "Which kind was it?", the spoken list of kinds is cut at
+twenty, and the page's toast says every skipped reason once. Nothing this stage adds runs Claude. What the owner
+sees: at the end of Review, after the time and drop questions, at most two a day "A question about a tag", answered by tap or voice, a kind named
+becoming his tag on that task and History undoing it; the deploy, its back-out (its first step is to apply or take back every staged tag answer)
+are SETUP §18 "This release: task stats, the tag question on Review"; what is left open is "Known open points after task stats 1t". Still to come: 2, 3.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.

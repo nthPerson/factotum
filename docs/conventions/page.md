@@ -169,3 +169,26 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   accept box's text is not counted by it (an app return or a new build's reload does not see it as typed; OPEN_POINTS). `STATS_PANELS` is held equal
   to `stats.PANELS` and `STATS_WORD.splits` to `stats.SPLITS` (`::test_the_page_panels_are_the_engines`), `TAG_WORD.counted` to `SIGNAL_WORDS`.
   A page test whose answer can pass 64 KB writes it with `fs.writeSync` (`tests/test_stats_page.py::_run`).
+
+**Stage 1t: the tag card** (`tests/test_followups_tag_page.py`)
+
+- **The tag card is the follow-up card's frame; the kinds appear on Review only as chips** (2026-11-27; `followTagHtml`, called from `followItemHtml`
+  for `it.followup === 'tag'`; `::test_the_tag_card_draws_each_question`): it says what Factotum filed the task as or marked it (the name through
+  `esc`, put in with a replacement FUNCTION so a "$&" in a name is drawn as written), or "Factotum found no kind for it."; no tag markup of the
+  opened task is drawn on it (`::test_a_tag_cards_task_details_hold_no_tags`). Took and dropped draw byte for byte as before.
+- **Not right on a kind of work is a page toggle and no press** (2026-11-27; `data-fkinds`, `followKindsToggle`, `followKindsOpen`, `ui.fKinds` keyed by
+  the item and `rp.drawnAt` like `data-ftask`; `::test_not_right_opens_the_kinds_and_a_chip_decides`, `::test_the_settle_guard_holds_the_chips_and_answers`):
+  it sends nothing, is not counted as a press for Review aloud (`aloudCounts` looks only at `[data-opt]`) and is not held by the settle guard. The
+  chips are the server's named options with the filed kind left out; on a nothing-fits question they show at once beside None of them (the server's own
+  label) and the card draws no Right and no Not right; on a signal question Not right is the answer (`data-opt="not_right"`), with no chips. A bare
+  `not_right` on a kind question is never sent (`followTagRun` returns).
+- **What the page draws at a press is `followups.tag_stage`'s rows exactly** (2026-11-27; `followTagProv`; `::test_what_a_press_draws_is_what_the_rule_stages`,
+  eleven pairs): a change to `tag_stage` changes `followTagProv` with it. Take back takes the answer's record and every staged row that decides it
+  (`takeBack`); a row the picker rewrote is left. The Apply toast says each skipped reason once, joined with " · ", in the server's words, and the page
+  keeps nothing of a left-out answer, because the Apply's tray is the mirror (`applyAll`, `::test_an_apply_that_leaves_a_tag_answer_out_says_why`).
+- **History, the Log and the tray say a tag answer in words** (2026-11-27; `fieldSaid`, `changeWords`, `TAG_ANSWER_WORD`; `::test_history_says_a_tag_answer_in_words`):
+  "the tag: right", "the tag: not right (was right)", "the tag: taken back", never "why it went"; Check tags' answers read the same. The words are
+  `FOLLOW_WORD` entries equal to the server's (`lifecycle.MORE_LABELS`, `review_pass.WORDS`, `followups.TAG_LABELS`;
+  `::test_the_words_pass_the_forbidden_lists_and_equal_the_servers`).
+- **A configured name put into a page sentence goes through `.replace('{x}', () => name)`**, never a string replacement (2026-11-27; `tagListSaid` fixed for
+  1b's same fault): `$&` in a name is read as a pattern otherwise.

@@ -1559,7 +1559,7 @@ in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
   and anything it cannot read are not taken and go on as before (to Claude when sentences are on). "Take it back" is Take back, as on every item. On a follow-up "next", "skip", "back", "repeat" and "that's all" stay the
   moves and commands, "yes" with no suggested answer says the choices, and "done", "keep", "later" and "tomorrow" are nothing. **The first
   small matcher rule** (`_match`, before the plain yes): an utterance that is a yes or a no word and that exactly ONE offered option names
-  among its synonyms is that option. It ships INERT (no synonym is a yes or a no word today) and 1t uses it. **No new word may change what any
+  among its synonyms is that option. It shipped INERT (no synonym was a yes or a no word) and is live since 1t ("The tag question on Review, stage 1t" below). **No new word may change what any
   item of before answers**: `tests/test_review_followups_voice.py::test_no_new_word_changes_an_item_of_before` compares every word set
   against the tables with the new keys removed. `turns.py` is not edited: any matched option goes to `review_mcp.decide`, which checks it
   against what the item offers. A sentence the tables do not take ("most of the afternoon") goes to Claude where sentences are on, which may
@@ -1574,6 +1574,45 @@ in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
   exactly as before: their worlds hold no `followups` row (only the scheduler's job and the toast's route write the table, and no recorded
   script runs either), and every new key ships only when an item carries it (`GET /api/review`'s `followups`, a label, the tray summary's
   `answer`). `tests/test_review_followups_guards.py` pins both halves.
+
+**The tag question on Review, stage 1t** (2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §4.8, §6.9, §20, §22; plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-1t.md`; `factotum/followups.py`, `review_decide.py`, `tray.py`, `review_pass.py`, `spoken.py`,
+`aloud/match.py`, `review_mcp.py`, `aloud/guide.py`, `web/app.js`). **No schema change, no new Settings key, no Claude run**: the `followups` rows
+of 1a gain a third kind `tag` (`followups.KINDS`, key `f:tag:<task id>`), `asks_json` and `task_answers.detail_json` exist since 1a, and the answer
+is the record Check tags already writes (a `followup_answer` of kind `tag`). Two file-only keys, `review.followups.tag_share` 2 and `tag_per_week` 6
+(`definitions.FOLLOWUPS_TAG_SHARE`, `FOLLOWUPS_TAG_PER_WEEK`, equal in the example, the starter and the fixture); `tag_per_week: 0` turns the stage off.
+- **The rule** (`followups.doubt`, `trust`; free, pure): a finished task (done, not closed by a merge or an undo, not a Canvas zero, closed within
+  the keep days, never answered on a tag, never asked) whose kind of work is the model's and tagged against today's version of the list is asked
+  when the kind is set empty ("nothing fits"), or when its one kind is unproven (under five of his counted answers) or weak (under 80 % right in
+  the newest twenty); else its first signal that is unproven or weak. His counted answers are his live tag answers (Check tags' and Review's), read
+  per list and key under today's version of the list. A list he set is never asked; skills never. The rule reads nothing a model wrote, and a
+  proven kind is not asked again on Review (Check tags is where it would show if it got worse). Candidates are the tasks the follow-up job's walk saw
+  closed or tagged; at most six rows are made in seven owner days, and on Review at most two a day, counting today's Review answers (so an Apply
+  in the middle of a sitting cannot let a third in). They are among the ten, after the time and drop questions, and wait 21 days like any row; a row
+  stops waiting when the list changed, the task was reopened or the asked key is gone. Check tags leaves out any task Review asked about.
+- **The answers** (`followups.answer_ids`, `tag_stage`): on a kind of work Right, Not right (which opens the kinds), Not sure and a kind named;
+  on "nothing fits" a kind named, None of them and Not sure; on a signal Right, Not right and Not sure. Right, None of them and Not sure stage the one
+  record (`right`, `right` with an empty kind, `unsure`); a kind named stages the record `not_right` with the kind it became and a `tag` op under
+  `<id>:tags:type`; a signal said not right stages the record and the signal list without it. "Not right" alone on a kind stages nothing. The two rows
+  of a correction both decide the item, are one batch at Apply and one Undo in History, and are checked BY CONTENT at Apply against the row the opened
+  task's picker shares under the same key (`tray._agrees`): a correction is written only beside the tag it names; Right or None of them only while no
+  row says otherwise; Not sure is unchecked; what is left out reads "Not written: the tag was changed on the task after your answer." and his own pick
+  applies. A kind he names is his on that task (the batch's source is Review, so a tagging run never overwrites it) and History undoes it. The tray's
+  delete of the answer's row takes the rule's tag row with it. A newer correction replaces an older pick at the same key.
+- **The card** (page, and the spoken card): "A question about a tag" with the project and "done <day>", then "Factotum filed it as <kind>.", "Factotum
+  marked it: <signal>." or "Factotum found no kind for it."; the page offers Right and Not right (a toggle that opens the kinds as chips, the filed kind
+  left out, and sends nothing), Not sure and Skip for now, and on "nothing fits" every kind as a chip and None of them. History, the Log and the tray
+  say "the tag: right", "the tag: it was <kind>", "the tag: not <signal>"; the reasons for a card are "too few of your answers about this tag to trust
+  it yet", "your answers show Factotum often gets this tag wrong" and "Factotum found no kind for it". The kinds are never read on the card.
+- **By voice** (`aloud/match.py`, `review_mcp.py`): "right", "yes", "not right", "no", "not sure", "none of them" and the name of a kind ("research",
+  "it was research", "no, it was research") answer a tag question; the first small matcher rule of 1f is live (a yes or a no word answers when exactly
+  one option holds it, a standing question first). A kind's name is read last, only from the item's own named options, one kind or none, and a name
+  Review's own tables take is a kind only after "it was". "Not right" at a kind question stages nothing and asks "Which kind was it? You can say …"
+  (the filed kind left out). The review tools carry the kinds in `kinds` on a kind question only; no tool schema changes. The voice guide gains three
+  entries (right, not right, "it was <his first kind>") and the review skill one paragraph (version 2026-11-27).
+- **Nothing recorded moves.** Review's recordings, the frozen pass, `turns.py`, the tools' schemas and `TYPED_STMTS` / `VOICE_STMTS` hold; a
+  database with no tag question answers every Review route and tool key for key as before, and with no tag row in the window the follow-up reads
+  make the statements they made before. Not built: "what are the options" at a tag question; see `docs/OPEN_POINTS.md`.
 
 **Task stats, stage 1s: the definitions and the engine** (2026-11-26; `factotum/definitions.py` "task stats, stage 1s", `factotum/stats.py`,
 `tests/test_stats_rules.py`, `tests/test_stats_engine.py`, `tests/stats_world.py`; design §4.1 to §4.7, §8). Every figure of the Stats tab is

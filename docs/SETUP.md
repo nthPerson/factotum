@@ -2776,6 +2776,67 @@ new build would read those rows as not live). A live session ends at the restart
 6. **Defaults you can change in a line**: the delay (15 minutes), the hourly cap (6), the batch (20), the day's failure breaker (3), the day's ceiling
    ($0.50), the arrival horizon (7 days), your own lists.
 
+**This release: task stats, the tag question on Review (stage 1t, 2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §4.8, §6.9, §20
+and §22, plan `docs/superpowers/plans/2026-11-27-task-stats-stage-1t.md`, built on the branch `task-stats-1t`).** After the time and drop questions, Review
+now also asks, for a finished task whose tag your own answers have not yet proven, "A question about a tag": what Factotum filed it as (a kind of work), what
+it marked (a signal) or that it found no kind for it. You answer Right, Not right (the kinds open as chips and you pick the one it was), Not sure, or by
+voice "right", "not right", "it was research"; a kind you name becomes your tag on that task, applies with your other answers and is undone in History.
+**There is no migration, no new table and no new Settings key**: `PRAGMA user_version` stays 3, `__main__._not_migrated` is unchanged, no backup is
+needed (the habit only). **Nothing paid runs**: the rule is free, and no Claude run is added. The page reloads (`app.js`, `app.css`) and a live voice
+session ends at the restart; the review skill's text changed (`skills/factotum-review/SKILL.md`, version 2026-11-27), so it is uploaded again if you
+use it on claude.ai. The tools' list for the connector is unchanged (no schema, description or guide moves).
+
+**Two file-only keys, no switch.** `review.followups.tag_share` (2: at most that many tag questions a day on Review, counting today's answers given on
+Review) and `review.followups.tag_per_week` (6: at most that many made in seven days); the example, the starter and the test fixture carry them, equal
+to the code's literal defaults (`definitions.FOLLOWUPS_TAG_SHARE`, `FOLLOWUPS_TAG_PER_WEEK`). The stage has no Settings control. **The one line that turns
+it off** is `review: { followups: { tag_per_week: 0 } }` in `config/factotum.yaml` and a restart: no tag question is made and the job reads no tag table
+(a question already made keeps waiting among the ten until you answer it or it is 21 days old). What a question reads: only your own tag answers (Review's and Check tags') and the tags' derived state, never a word a
+model wrote. A kind is asked until five of your answers are counted for it under today's list, then again only while fewer than 80 % of the newest twenty
+were right; Check tags leaves out any task Review asked about; a proven kind that quietly gets worse shows only in Check tags.
+
+**What is written, undone and checked at Apply.** An answer is the record Check tags already writes (a `followup_answer` of kind `tag`, how `review`); a
+kind you name or a signal you say is not right adds a `tag` row beside it, and the two are one change in one batch, undone together in History. At Apply
+each answer is checked against what the opened task's own Tags picker holds: a correction is written only beside the tag it names, Right or None of them
+only while nothing there says otherwise, and what is left out reads "Not written: the tag was changed on the task after your answer." (your own pick
+applies). The tray's × on the answer takes both rows.
+
+**The deploy** is the one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never the
+branch name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections
+since). No migration, so no stop-first rule. Before it: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look), no local hand-off
+live, a backup through the backup API into `data/backups/`. The window between the merge and the restart: the old Python serves the new page, which draws
+a tag question only when the server sends one, and the old server makes none, so nothing is written differently.
+
+**Back out** with ONE step FIRST: with the NEW build, apply or take back every staged tag answer and end the live pass ("Finish for now", or `POST
+/api/review/pass/<id>/move {"to": "end"}`). The build before reads a `tag` row as nothing (`waiting_all` reads took and dropped only), but a live pass with an
+`f:tag:` item in front answers 500 there (`parse_item_key` refuses it), and a staged tag answer's `tag` row would apply alone (its record row is left out
+as not asked) while the old page cannot take it back. THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it must print
+nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: the tag rows,
+the answers and the tags stay; History draws an applied tag answer as "why it went: not sure" in the old build, as Check tags' answers read there today.
+
+**After the deploy** (all GETs; nothing writes): a new PID, `NRestarts` one higher, `active`, the same PID 20 s later, "Application startup complete" and no
+`Traceback` in `journalctl -u factotum -n 30 --no-pager`; `PRAGMA user_version` is 3; `/api/review`, `/api/review/count`, `/api/review/pass/now` and `/api/tray`
+print `200`; within the next five minutes the Log's `followups` row (one look); a tag row only when a finished task qualifies.
+
+**What you will see and hear** (each line from the builders' reports and the code of this release):
+
+1. At the end of Review, after the time and drop questions, at most two a day: "A question about a tag from the <project> project: <name>, done <day>.
+   Factotum filed it as <kind>." (or "marked it: <signal>", or "found no kind for it"), at most six made a week, fewer as your answers prove the kinds you use.
+2. On the page: Right, Not right (a toggle that opens the kinds, the filed one left out; it sends nothing), Not sure, Skip for now; on "found no kind" every
+   kind as a chip and None of them; History says "the tag: right" or "the tag: it was <kind>" in words.
+3. By voice: "right", "yes", "not right", "no", "not sure", "none of them", "research", "it was research", "no, it was research"; "not right" at a kind
+   asks "Which kind was it? You can say …" and stages nothing. "What are the options" at a tag question is not understood (OPEN_POINTS).
+4. A name that Review's own words already take (a kind called "Later" or "Keep") is a kind only after "it was".
+5. Off: `review: { followups: { tag_per_week: 0 } }` and a restart.
+
+**The checks of this release.** LEAD: the suite's two whole runs (first run, second run on the final head, counts, protected files identical to main).
+LEAD: the rehearsal as seen (a backup-API copy, a server with `--no-scheduler --no-claude`, what a tag question did through the page and typed aloud).
+LEAD: the looks (Chromium at 1440 and 390 px, light and dark, what was seen and fixed).
+LEAD: the listening (what was heard on the phone or not rehearsed).
+LEAD: the paid check T7 if it was run (cost against its ceiling) or "not run".
+LEAD: the back-out as tried (the deployed build on a copy the new build had used, with a staged tag answer and the first step).
+LEAD: the deploy's time and commit (the reviewed commit's full SHA, the restart, the PID).
+LEAD: the after-checks as seen (the five lines above).
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

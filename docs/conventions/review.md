@@ -271,3 +271,37 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   (`tests/test_session_walks.py::test_the_sessions_walks_leave_out_one_anothers_own_doing`,
   `::test_note_own_records_rows_staged_outside_decide_without_a_move`, `::test_writing_the_own_record_alone_never_moves_the_focus_token`,
   `tests/test_assist_turn.py::test_a_spoken_edit_is_the_walks_own_doing`).
+
+**Stage 1t: the tag question** (`tests/test_review_followups_tag.py`)
+
+- **A tag question is a third kind of follow-up item** (2026-11-27; `followups.answer_ids`, `tag_stage`, `review_decide._tag_answer`,
+  `review_pass.options`; `::test_a_tag_question_is_an_item_with_its_answers`): it offers Right, Not right, Not sure and one named option per kind
+  (`kind:<key>`, kind `kind_f`, `named: True`, the label his configured name, set by Python from the entry's `kinds`), None of them on a
+  nothing-fits question (and no Right or Not right there), only Right, Not right and Not sure on a signal. A client's option id is taken only when
+  `followups.tag_stage` finds it among the entry's own `answer_ids`. The label "A question about a tag" is `lifecycle.ORDER`'s last entry.
+- **A correction is two tray rows that both decide one item** (2026-11-27; `tray._tag_answer`, `_tag_key`, `_with_partners`; `::test_a_kind_stages_the_record_and_the_tag`,
+  `::test_both_rows_go_in_one_batch_from_the_opened_tasks_apply`): the record under `f:tag:<id>` and a `tag` row under `<id>:tags:<list>`, the same
+  key the opened task's picker uses. An Apply of some keys takes the partner of either, so both are one batch and one History Undo. Take back
+  deletes every row that decides the item; a row the picker rewrote decides nothing and is left. A new correction over a pick already in the tray
+  replaces it: the newest word wins (the lead's ruling, 2026-11-27).
+- **Every tag answer is checked by content at Apply** (2026-11-27; `tray._agrees`, `_holds`, `changes_for(..., whole=)`, `TAG_CHANGED`;
+  `::test_a_correction_goes_only_with_the_tag_it_says`, `::test_right_or_none_beside_a_tag_that_says_otherwise_is_left_out`,
+  `::test_right_on_a_signal_goes_only_beside_a_list_that_keeps_it`): a correction is written only beside the row under its tag key that holds what it
+  says (the kind equal to `now`, the asked signal left out); Right or None of them only while no row under that key says otherwise (the kind equal
+  to what the answer says was right, the asked signal still there); Not sure is unchecked. A left-out answer reads `tray.TAG_CHANGED`
+  ("Not written: the tag was changed on the task after your answer.") and his pick applies as his own. A question that went (reopened, merged, list
+  his, version changed, three weeks) is `NOT_ASKED` for the record and for the rule's tag row (a row the picker rewrote applies as his pick;
+  `::test_a_question_gone_leaves_out_only_the_rules_rows`).
+- **The tray's delete of an `f:tag:` row takes the rows it decides with it, on the server** (2026-11-27; `tray.write`; `::test_a_tag_row_whose_answer_was_taken_out_alone_is_not_written`):
+  read from the `have` map the write already read, so a delete of any other key runs the statements it ran before. `tray.TAG_ALONE` ("Not
+  written: the answer this tag went with was taken out of the tray.") is the last defence for a row gone some other way. A picker-rewritten row is kept
+  (`::test_take_back_leaves_a_tag_the_picker_rewrote`).
+- **"Not right" on a kind stages nothing** (2026-11-27; `review_decide.NO_KIND` "say or pick the kind it was", 400 from the route): the page's Not
+  right on a kind is a toggle and no press (page.md), by voice it asks "Which kind was it?" (voice.md); on a signal question it is an answer. The
+  record is written with `how` `review`, so a spoken Apply (connector, skill, said) is also his own and a tagging run can no longer overwrite the list
+  (`definitions.owner_batch`). No outside path stages a tag answer: `POST /api/tray/ops` strips `decides`, `stage_changes` refuses both ops, chat
+  cannot name them (`::test_no_outside_path_stages_a_tag_answer`).
+- **A database with no tag question answers every Review route and tool as before** (2026-11-27; `::test_with_no_tag_question_review_answers_as_before`):
+  `/api/review`, the pass, `/count`, `tray.summary` and every option are equal before and after the model tags every task; every new branch runs
+  only for an `f:tag:` key or a tag answer's row. `followups.py`'s allowed names for the Review modules gained `answer_ids`, `tag_stage`, `TAG_LABELS`,
+  `KIND` and `TAG_LISTS` (`tests/test_followups.py::test_only_the_job_and_the_toast_route_write_the_table`).

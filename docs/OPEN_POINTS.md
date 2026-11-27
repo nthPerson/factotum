@@ -334,3 +334,20 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   73acfe5): a tap on a day the failure breaker had tripped (now 409 with the rest's line); the doubled `--split` choices (Task 3); `where.rows` in
   `STATS_LISTS`; the estimates (now T1's measured ones, the switch's sentence from the server); a tagging run overwriting a pick he applied meanwhile;
   arrival measured from `created_at` for a recording; one count of tagged tasks for every list. NEXT: 1t (the tag question), 2, 3.
+- **Known open points after task stats 1t** (2026-11-27; the ledger and the task reports under `.superpowers/sdd/2026-11-27-task-stats-stage-1t/`; SETUP §18
+  "This release: task stats, the tag question on Review"). TO KNOW: a signal correction stages the signal list rebuilt from the task's LIVE signals less
+  the one said not right (`followups.tag_stage`), so a signal he added on the opened task's picker (still in the tray) before answering is dropped from
+  the staged row (the newest word wins at the same key; a later stage could merge the picker's staged list); a PROVEN kind is no longer asked on Review, so a
+  kind that quietly gets worse shows only in Check tags; `tag_asked` keeps a task out of Check tags for good once any tag row was made for it, so a question
+  that lapsed unanswered after 21 days is checked by neither path; a tag row stops waiting when its list's version changed, so retiring a key or accepting a
+  kind clears the waiting tag questions of that list; `trust` and `_answered_today` read `task_answers` in SQL (with `task_records.live`'s condition) in
+  `followups.py` and not through `task_records` (a later move); every finished task costs the job about five reads once per run plus five per candidate
+  (none when `tag_per_week` is 0 or no finished candidate exists); the snapshot's `followups_waiting` carries a third key `tag` from this build on.
+  NOT BUILT: "what are the options" at a tag question (it is not understood; its reply lists right, not right and not sure); after a chip is pressed and the
+  card is brought back the chosen chip is not marked (the banner says the answer); a warning at the opened task's picker when a staged row there decides
+  an `f:tag:` item (picking there turns that answer's tag into his own pick), and a Take back offered on the answer's row in the tray (the tray's × now takes
+  both rows on the server). WORDS: "Say right?" before staging Right on a card not read out follows the template `q_tag` literally and reads a little
+  oddly; at most twenty kinds are named after "Which kind was it?", then "or another kind of work" (`KINDS_SAID`); `Entry.expect` of the guide's kind
+  entry names the shipped first kind, whatever his first kind is. TAP CAUSES: a tap on a chip within 400 ms of the toggle is not held by the settle guard
+  (only the item's draw is counted). The Apply toast now says two different skip reasons where it said the first only (every Apply). NOT REHEARSED, and why:
+  a real microphone and a real iPhone, as always; LEAD: what the rehearsal, the looks, the listening and the back-out left open. NEXT: 2, 3.
