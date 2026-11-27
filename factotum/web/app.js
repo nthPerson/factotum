@@ -170,8 +170,8 @@
   // row shown, `listAnswered` the rows already answered shown; `canvasDays` the span Settings → Stats' Canvas read asks for (a page variable,
   // never a Settings key: 100 days at first); `more` Follow-through's lesser facts unfolded (kept here: a redraw rebuilds the panel).
   const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false };
-  // Settings → Stats' tags section (stage 1b, Task 6): the way chosen per offer, the open accept box (its text is in `draft`), a refusal's words per place, the tap in flight, Check tags' cards and answers until saved, the last sitting's line, the poll's timer.
-  const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0 };
+  // Settings → Stats' tags section (stage 1b, Task 6): the way chosen per offer, the open accept box (its text is in `draft`), a refusal's words per place, the tap in flight, Check tags' cards and answers until saved, the last sitting's line, the poll's timer, the full view (GET /api/stats/tags) and its read.
+  const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0, view: null, readAt: 0, reading: false, readErr: '' };
   try { Object.assign(stv.p, statsClean(JSON.parse(localStorage.getItem('factotum.stats') || '{}'))); } catch (_) {}
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
@@ -2132,7 +2132,7 @@
     return `<section class="dsec"><h4>Where this stands</h4><p class="ctx">${x.context ? esc(x.context) : 'Nothing written yet.'}</p></section>`;
   }
   // ---------- tags (stage 1b): the opened task's kind of work, skills and signals, and a picker per list ----------
-  const TAG_WORD = { head: 'Tags', type: 'Kind of work', skill: 'Skills', signal: 'Signals', noneFits: 'None fits', notYet: 'Not tagged yet', fromRecord: 'from the record', byYou: 'set by you', earlier: 'tagged with an earlier version of your lists', noSkills: 'No skills in your list yet. Settings → Stats suggests some.', gone: 'no longer in your list', switch: 'Tag new tasks', switchSub: 'About fifteen minutes after a task arrives, one small Claude run with no tools gives it a kind of work, skills and signals from your lists, one recording, mail thread or course to a run. Nothing older is tagged until you ask below. You can correct any tag on the task, and History undoes a run. About 2 to 6 cents a run (an estimate); each run\'s cost is in the Log.', staged: { type: 'kind: {v}', skill: 'skills: {v}', signal: 'signals: {v}', none: 'none' }, history: 'tags: {v}', tagged: '{n} tasks tagged', seed: 'Suggest skills from your finished tasks, about ${lo} to ${hi}', backfill: 'Tag your {n} earlier tasks', oneOrigin: 'One recording, thread or course at a time', mixed: 'Mixed, twenty at a time, by project', mixedWarn: 'Mixed is cheaper. A planted instruction in one task\'s text could then steer the tags of the other tasks in its run, whoever they came from. Signals read by the model stay off your public page until you have checked a sample either way.', est: 'About {runs} runs, ${lo} to ${hi}, about {hours} hours under the hourly cap.', estOne: 'About 1 run, ${lo} to ${hi}, about {hours} hours under the hourly cap.', start: 'Start', running: 'Tagging your earlier tasks: {left} to go.', runningRetag: 'Tagging again ({list}): {left} to go.', runningSeed: 'Suggesting skills from your finished tasks: one run, when the scheduler next looks.', goesOn: 'It goes on by itself: about {runs} runs, about {hours} hours under the hourly cap.', stop: 'Stop', noScheduler: 'This instance runs no scheduler, so nothing here can start a run.', off: 'Tag new tasks is off, so new tasks wait untagged; what you ask for here still runs.', suggestions: 'Suggested for your lists', suggested: '{list}: suggested for {n} tasks from {o} places, in {projects}.', suggestedPlain: '{list}: suggested for {n} tasks from {o} places.', notShown: 'suggested from work you do not show', accept: 'Accept', dismiss: 'Dismiss', cancel: 'Cancel', acceptSay: 'Accepting adds this name to your list. Names in your lists can appear on your public page.', name: 'Name', description: 'What it means, for the tagging run', accepted: 'Added to your list: {n} tasks tagged.', older: '{n} tasks were tagged with an earlier version of your lists ({list}).', olderOne: '1 task was tagged with an earlier version of your lists ({list}).', retag: 'Tag them again', aside: 'Set aside after two failed runs', tryAgain: 'Try again', check: 'Check tags', checkSub: 'Forty tasks, about ten minutes. For each list, tap Right or pick what it should be. Your corrections apply as one change you can undo.', right: 'Right', fix: 'Pick what it should be', save: 'Save these answers', close: 'Close', checkDone: '{n} tasks checked, as one change you can undo in History.', checkNone: 'No task to check now.', lastCheck: 'Last checked {when}: kind of work right on {a} of {n}.', lists: { type: 'Kind of work', skill: 'Skill', signal: 'Signal' }, counted: { c_outside: 'Outside deadline', c_own: 'Your own commitment', c_waiting: 'Someone was waiting', c_step: 'A step toward a goal', c_by_hand: 'Captured by hand', c_delivered: 'Delivered', c_short: 'On short notice' } };
+  const TAG_WORD = { head: 'Tags', type: 'Kind of work', skill: 'Skills', signal: 'Signals', noneFits: 'None fits', notYet: 'Not tagged yet', fromRecord: 'from the record', byYou: 'set by you', earlier: 'tagged with an earlier version of your lists', noSkills: 'No skills in your list yet. Settings → Stats suggests some.', gone: 'no longer in your list', switch: 'Tag new tasks', switchSub: 'About fifteen minutes after a task arrives, one small Claude run with no tools gives it a kind of work, skills and signals from your lists, one recording, mail thread or course to a run. Nothing older is tagged until you ask below. You can correct any tag on the task, and History undoes a run. About 2 to 6 cents a run (an estimate); each run\'s cost is in the Log.', staged: { type: 'kind: {v}', skill: 'skills: {v}', signal: 'signals: {v}', none: 'none' }, history: 'tags: {v}', tagged: '{n} tasks tagged', seed: 'Suggest skills from your finished tasks, about ${lo} to ${hi}', backfill: 'Tag your {n} earlier tasks', oneOrigin: 'One recording, thread or course at a time', mixed: 'Mixed, twenty at a time, by project', mixedWarn: 'Mixed is cheaper. A planted instruction in one task\'s text could then steer the tags of the other tasks in its run, whoever they came from. Signals read by the model stay off your public page until you have checked a sample either way.', est: 'About {runs} runs, ${lo} to ${hi}, about {hours} hours under the hourly cap.', estOne: 'About 1 run, ${lo} to ${hi}, about {hours} hours under the hourly cap.', start: 'Start', running: 'Tagging your earlier tasks: {left} to go.', runningRetag: 'Tagging again ({list}): {left} to go.', runningSeed: 'Suggesting skills from your finished tasks: one run, when the scheduler next looks.', runningBare: 'Tagging your earlier tasks: it goes on by itself.', runningRetagBare: 'Tagging again ({list}): it goes on by itself.', suggestionsN: '{n} suggestions waiting', suggestionsOne: '1 suggestion waiting', asideN: '{n} tasks set aside', reading: 'Reading what tagging can offer…', readFailed: 'What tagging can offer could not be read: {why}', goesOn: 'It goes on by itself: about {runs} runs, about {hours} hours under the hourly cap.', stop: 'Stop', noScheduler: 'This instance runs no scheduler, so nothing here can start a run.', off: 'Tag new tasks is off, so new tasks wait untagged; what you ask for here still runs.', suggestions: 'Suggested for your lists', suggested: '{list}: suggested for {n} tasks from {o} places, in {projects}.', suggestedPlain: '{list}: suggested for {n} tasks from {o} places.', notShown: 'suggested from work you do not show', accept: 'Accept', dismiss: 'Dismiss', cancel: 'Cancel', acceptSay: 'Accepting adds this name to your list. Names in your lists can appear on your public page.', name: 'Name', description: 'What it means, for the tagging run', accepted: 'Added to your list: {n} tasks tagged.', older: '{n} tasks were tagged with an earlier version of your lists ({list}).', olderOne: '1 task was tagged with an earlier version of your lists ({list}).', retag: 'Tag them again', aside: 'Set aside after two failed runs', tryAgain: 'Try again', check: 'Check tags', checkSub: 'Forty tasks, about ten minutes. For each list, tap Right or pick what it should be. Your corrections apply as one change you can undo.', right: 'Right', fix: 'Pick what it should be', save: 'Save these answers', close: 'Close', checkDone: '{n} tasks checked, as one change you can undo in History.', checkNone: 'No task to check now.', lastCheck: 'Last checked {when}: kind of work right on {a} of {n}.', lists: { type: 'Kind of work', skill: 'Skill', signal: 'Signal' }, counted: { c_outside: 'Outside deadline', c_own: 'Your own commitment', c_waiting: 'Someone was waiting', c_step: 'A step toward a goal', c_by_hand: 'Captured by hand', c_delivered: 'Delivered', c_short: 'On short notice' } };
   const TAG_LISTS = ['type', 'skill', 'signal'];
   // The names the opened tasks' payloads carry, by list and key: a key with no known name is its own name.
   function tagNames() {
@@ -9165,8 +9165,10 @@
   // re-tag, the two ways as radios, one origin chosen until he picks); suggestion cards (the model's name through esc, Accept opening the box
   // with the name and an empty description); set-aside tasks with Try again; Check tags. A refusal's words stand under the control that met it.
   function tagsSettingsHtml(v, w, s) {
-    if (!v || typeof v !== 'object') return '';
     s = s || {};
+    if (s.view && typeof s.view === 'object') v = s.view;
+    if (!v || typeof v !== 'object') return '';
+    const full = v.full !== false;
     const msgs = s.msg || {}, busy = s.busy || '', can = v.scheduler !== false;
     const msg = k => (msgs[k] && msgs[k].t ? `<p class="hint${msgs[k].warn ? ' warn' : ''}" role="status" data-tg-msg="${esc(k)}">${esc(msgs[k].t)}</p>` : '');
     const listWord = l => (w.lists || {})[l] || String(l || '');
@@ -9180,12 +9182,25 @@
     if (v.enabled === false) out.push(`<p class="hint" data-tg-state="off">${esc(w.off)}</p>`);
     if (v.rest && typeof v.rest === 'object' && v.rest.line) out.push(`<p class="hint warn" data-tg-state="rest">${esc(v.rest.line)}</p>`);
     const req = v.request && typeof v.request === 'object' ? v.request : null;
+    const stopped = !req && v.stopped ? (typeof v.stopped === 'object' ? v.stopped.line : v.stopped) : '';
+    if (stopped) out.push(`<p class="hint warn" role="status" data-tg-stopped>${esc(stopped)}</p>`);
     if (req) {
-      const left = Number(req.left) || 0;
-      const line = req.kind === 'seed' ? w.runningSeed : req.kind === 'retag' ? statsFill(w.runningRetag, { list: listWord(req.list).toLowerCase(), left }) : statsFill(w.running, { left });
+      const left = Number(req.left) || 0, counted = req.left != null;
+      const line = req.kind === 'seed' ? w.runningSeed : req.kind === 'retag' ? statsFill(counted ? w.runningRetag : w.runningRetagBare, { list: listWord(req.list).toLowerCase(), left }) : counted ? statsFill(w.running, { left }) : w.runningBare;
       const on = req.kind !== 'seed' && left > 0 ? `<span class="sub">${esc(statsFill(w.goesOn, { runs: Number(req.runs_left) || 0, hours: req.hours_left == null ? 0 : req.hours_left }))}</span>` : '';
       out.push(`<div class="tgoffer tgrun" data-tg-request="${esc(req.kind)}"><p><b>${esc(line)}</b>${on}</p>${btn('stop', w.stop)}${msg('stop')}</div>`);
-    } else {
+    }
+    if (!full) {
+      if (msgs.stop && msgs.stop.t && !req) out.push(msg('stop'));
+      const ns = Number(v.suggestions_offered) || 0, na = Number(v.aside_count) || 0;
+      if (ns) out.push(`<p class="hint" data-tg-count="suggestions">${esc(statsFill(ns === 1 ? w.suggestionsOne : w.suggestionsN, { n: ns }))}</p>`);
+      if (na) out.push(`<p class="hint" data-tg-count="aside">${esc(tagsN(w.asideN, { n: na }))}</p>`);
+      out.push(s.readErr ? `<p class="hint warn" role="status" data-tg-read="failed">${esc(statsFill(w.readFailed, { why: s.readErr }))} <button class="btn small" data-tg="reread">${esc(w.tryAgain)}</button></p>`
+        : `<p class="hint" data-tg-read="reading">${esc(w.reading)}</p>`);
+      return `<div class="tgset" id="tg-set">${out.join('')}</div>`;
+    }
+    if (s.readErr) out.push(`<p class="hint warn" role="status" data-tg-read="failed">${esc(statsFill(w.readFailed, { why: s.readErr }))} <button class="btn small" data-tg="reread">${esc(w.tryAgain)}</button></p>`);
+    if (!req) {
       if (v.seed && Number(v.seed.finished) > 0) {
         const u = Array.isArray(v.seed.usd) ? v.seed.usd : [];
         out.push(`<div class="tgoffer" data-tg-offer="seed"><p>${esc(statsFill(w.seed, { lo: (Number(u[0]) || 0).toFixed(2), hi: (Number(u[1]) || 0).toFixed(2) }))}</p>${btn('seed', w.start, '', !can)}${msg('seed')}</div>`);
@@ -9224,7 +9239,7 @@
       const when = last ? statsDay(last.at, 'long') : '';
       out.push(`<div class="tgoffer" data-tg-offer="check"><p>${btn('check', w.check, '', !(Number(ck.unchecked) > 0))}</p><p class="hint">${esc(w.checkSub)}</p>`
         + (s.done ? `<p class="hint" role="status" data-tg-done>${esc(s.done)}</p>` : '')
-        + (last ? `<p class="hint" data-tg-last>${esc(statsFill(w.lastCheck, { when, a: Number(last.type_right) || 0, n: Number(last.n) || 0 }))}</p>` : '') + msg('check') + '</div>');
+        + (last ? `<p class="hint" data-tg-last>${esc(statsFill(w.lastCheck, { when, a: Number(last.type_right) || 0, n: Number(last.type_asked != null ? last.type_asked : last.n) || 0 }))}</p>` : '') + msg('check') + '</div>');
     }
     return out.length ? `<div class="tgset" id="tg-set">${out.join('')}</div>` : '';
   }
@@ -9257,11 +9272,39 @@
     return `<div class="tgcheck" id="tg-check"><p class="lbl">${esc(w.check)}</p><p class="hint">${esc(w.checkSub)}</p>${cards}`
       + `<p class="tgbtns"><button class="btn" data-tg="c-save"${judged && !busy ? '' : ' disabled'}>${esc(w.save)}</button> <button class="btn small" data-tg="c-close">${esc(w.close)}</button></p>${(s && s.msg && s.msg.check && s.msg.check.t) ? `<p class="hint warn" role="status" data-tg-msg="check">${esc(s.msg.check.t)}</p>` : ''}</div>`;
   }
-  // What the section draws besides the server's view: the page's choices and the accept box's text (from `draft`); while a request runs, the
-  // view is read again every 30 s (tagsPoll), started here so a request asked on another device is followed too.
+  // What the section draws besides GET /api/settings' cheap part `v`: the full view (`view`, GET /api/stats/tags), read when the section is
+  // drawn with none held or one older than 15 s (never again by itself after a failed read: Try again), the read's state, the page's choices
+  // and the accept box's text (from `draft`); while a request runs the view is read again every 30 s (tagsPoll), so a request asked on
+  // another device is followed too.
   function tagsState(v) {
-    if (v && v.request && !tgs.poll && typeof setTimeout === 'function') tgs.poll = setTimeout(tagsPoll, 30000);
-    return { way: tgs.way, box: tgs.box, name: draft.tagName, desc: draft.tagDesc, msg: tgs.msg, busy: tgs.busy, check: tgs.check, done: tgs.done };
+    if (v && typeof v === 'object' && !tgs.reading && !tgs.readErr && (!tgs.view || Date.now() - tgs.readAt > 15000)) tagsRead();
+    const shown = tgs.view || v;
+    if (shown && shown.request && !tgs.poll && typeof setTimeout === 'function') tgs.poll = setTimeout(tagsPoll, 30000);
+    return { way: tgs.way, box: tgs.box, name: draft.tagName, desc: draft.tagDesc, msg: tgs.msg, busy: tgs.busy, check: tgs.check, done: tgs.done,
+      view: tgs.view, reading: tgs.reading, readErr: tgs.readErr };
+  }
+  // The full view read (GET /api/stats/tags, `full: true`): held in tgs.view and drawn unless something is typed; a failure is kept as one
+  // line with Try again. One read at a time.
+  async function tagsRead() {
+    if (tgs.reading) return;
+    tgs.reading = true;
+    let v;
+    try { v = await api('/api/stats/tags'); }
+    catch (e) {
+      tgs.reading = false; tgs.readAt = Date.now();
+      if (e.message === 'signed out') return;
+      tgs.readErr = e.detail || e.message || 'no answer';
+      tagsDrawSoft();
+      return;
+    }
+    tgs.reading = false; tgs.readAt = Date.now(); tgs.readErr = '';
+    if (v && typeof v === 'object' && v.full === true) tgs.view = v;
+    tagsDrawSoft();
+  }
+  // Drawn after a read the owner did not tap for: never under something typed (then the poll goes on while a request runs).
+  function tagsDrawSoft() {
+    if (ui.tab === 'settings' && ui.page === null && !typingNow() && !tagsTyping()) render();
+    else if (tgs.view && tgs.view.request && !tgs.poll && typeof setTimeout === 'function') tgs.poll = setTimeout(tagsPoll, 30000);
   }
   // The accept box is open and drawn: a poll does not redraw under it (its text is in `draft`, so a redraw would lose nothing but the caret).
   function tagsTyping() { return tgs.box != null && !!document.getElementById('tg-name'); }
@@ -9271,12 +9314,7 @@
   function tagsPoll() {
     tgs.poll = 0;
     if (ui.tab !== 'settings' || !settings) return;
-    api('/api/stats/tags').then(v => {
-      if (!settings || !v || typeof v !== 'object') return;
-      settings.stats_tags = v;
-      if (ui.tab === 'settings' && ui.page === null && !typingNow() && !tagsTyping()) render();
-      else if (v.request && !tgs.poll) tgs.poll = setTimeout(tagsPoll, 30000);
-    }).catch(() => {});
+    tagsRead();
   }
   // One tap's POST (Content-Type: application/json, through api()): the view the answer carries replaces the one held; a refusal's words
   // (400, 409) are kept for the place `key` and drawn there. One tap at a time.
@@ -9293,7 +9331,10 @@
       return null;
     }
     tgs.busy = '';
-    if (r && r.stats_tags && typeof r.stats_tags === 'object' && settings) settings.stats_tags = r.stats_tags;
+    if (r && typeof r === 'object' && 'stats_tags' in r) {
+      if (r.stats_tags && typeof r.stats_tags === 'object' && r.stats_tags.full === true) { tgs.view = r.stats_tags; tgs.readAt = Date.now(); tgs.readErr = ''; }
+      else { tgs.readErr = ''; tagsRead(); }      // done, but the view could not be read with it: read it again
+    }
     return r;
   }
   // Tags changed under the page (an accept, Check tags' answers): the stats, the Log and the opened tasks read again when next drawn.
@@ -9303,8 +9344,9 @@
   function tagsSettingsClick(e) {
     const t = e && e.target, b = t && t.closest ? t.closest('[data-tg]') : null;
     if (!b || b.disabled) return false;
-    const act = b.dataset.tg, id = Number(b.dataset.tgId), list = b.dataset.tgList, v = (settings && settings.stats_tags) || {};
+    const act = b.dataset.tg, id = Number(b.dataset.tgId), list = b.dataset.tgList, v = tgs.view || (settings && settings.stats_tags) || {};
     if (act === 'open') { if (e.preventDefault) e.preventDefault(); if (Number.isInteger(id)) openPage(id); return true; }
+    if (act === 'reread') { tgs.readErr = ''; tagsRead(); tagsDraw(); return true; }
     if (act === 'seed' || act === 'backfill' || act === 'retag') {
       const key = act === 'retag' ? 'retag:' + list : act, mixed = tgs.way[key] === 'mixed';
       const body = act === 'seed' ? {} : act === 'backfill' ? { mixed } : { list, mixed };

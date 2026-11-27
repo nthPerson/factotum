@@ -156,6 +156,38 @@ out.off = statsSettingsHtml({ effective: { 'claude.tagging.enabled': false } }, 
     assert on.index('data-key="stats.time.ask"') < on.index('data-key="claude.tagging.enabled"') < on.index("st-canvas-days")
 
 
+def test_a_follow_up_cards_task_details_hold_no_tags():
+    """The follow-up card's "Show the task" (followTaskHtml, data-fdetail) draws the task read-only: no tag chips, pickers or counted
+    signals, on its first draw (detailAsyncHtml(id, true)) and when the details arrive again (swapDetail treats [data-fdetail] like
+    Review's editor)."""
+    if NODE is None:
+        pytest.skip("node is not installed")
+    extra = r"""
+const followTaskOpen = () => true, whereHtml = () => '', factsHtml = () => '', historyHtml = () => '', taskFindingsHtml = () => '';
+const wireDetail = () => {}, wireCards = () => {}, wireBadges = () => {}, byId = () => null, linkChipsHtml = () => '', view = t => t;
+"""
+    code = "\n".join(_const(c) for c in CONSTS + ("FOLLOW_WORD",)) + "\n" + "\n".join(_fn(f) for f in FUNCS + ("followTaskHtml", "swapDetail"))
+    body = r"""
+const out = {};
+const p = PAYLOAD({ type: { keys: ['writing'], set: true, by: 'model', earlier: false } });
+p.tags.counted = ['c_own', 'c_by_hand'];
+detailCache.set(5, p);
+out.first = followTaskHtml({ key: 'f:took:5', item: { about: { id: 5 } } });
+out.opened = detailAsyncHtml(5);
+const el = { innerHTML: '', closest: sel => (sel === '[data-rvedit], [data-fdetail]' ? {} : null) };
+document.querySelectorAll = sel => (sel === '#panel [data-dlinks="5"]' ? [el] : []);
+swapDetail(5);
+out.swapped = el.innerHTML;
+require('fs').writeSync(1, JSON.stringify(out) + '\n');
+"""
+    got = subprocess.run([NODE, "-"], input=HARNESS + extra + code + body, capture_output=True, text=True, timeout=30)
+    assert got.returncode == 0, got.stderr[-3000:]
+    r = json.loads(got.stdout.strip().splitlines()[-1])
+    assert 'data-fdetail="5"' in r["first"] and "data-tags" not in r["first"] and "data-tag-counted" not in r["first"]
+    assert "data-tags" not in r["swapped"] and "data-tag-" not in r["swapped"]
+    assert 'data-tags="5"' in r["opened"] and 'data-tag-counted="c_own"' in r["opened"]      # the same task opened elsewhere has them
+
+
 def test_a_staged_tag_applies_through_the_tray_as_the_owners(cfg, tmp_path):
     cfg["taxonomy"]["skills"] = [{"key": "python", "name": "Python", "description": "Python code."}]
     client = TestClient(create_app(cfg, db_path=str(tmp_path / "a.db")))

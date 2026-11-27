@@ -30,7 +30,7 @@ def _const(name):
 
 
 CONSTS = ("TAG_WORD", "TAG_LISTS", "tagSame", "STATS_WORD", "TIME_WORD", "stv", "tgs")
-FUNCS = ("tagsN", "tagsEst", "tagsSettingsHtml", "tagsCheckHtml", "tagsState", "tagsTyping", "tagsDraw", "tagsPoll", "tagsPost", "tagsChanged",
+FUNCS = ("tagsN", "tagsEst", "tagsSettingsHtml", "tagsCheckHtml", "tagsState", "tagsRead", "tagsDrawSoft", "tagsTyping", "tagsDraw", "tagsPoll", "tagsPost", "tagsChanged",
          "tagsSettingsClick", "tagsCheckOpen", "tagsCheckSave", "tagsSettingsInput", "statsFill", "statsDay", "statsSettingsHtml",
          "statsCanvasLine", "tagsHtml")
 
@@ -56,6 +56,8 @@ const refuse = (status, detail) => { const e = new Error(String(status)); e.stat
 // a tap on an element drawn with data-tg="act" (and its data-tg-* attributes), as the document listener gets it
 const tap = (act, more) => tagsSettingsClick({ target: { closest: sel => (sel === '[data-tg]' ? { disabled: false, dataset: Object.assign({ tg: act }, more || {}) } : null) }, preventDefault() {} });
 const S = () => tagsSettingsHtml(settings.stats_tags, TAG_WORD, tagsState(settings.stats_tags));
+// the full view held as GET /api/stats/tags gave it just now (so drawing reads nothing)
+const full = v => { tgs.view = v; tgs.readAt = Date.now(); tgs.readErr = ''; };
 """
 
 
@@ -79,8 +81,18 @@ def _words(name):
 
 @pytest.fixture
 def view(cfg, tmp_path):
-    """The real view (GET /api/stats/tags) on a scratch database: three untagged older tasks from two projects, one set aside, one
-    offered suggestion whose name is hostile text; a scheduler stand-in so the view says one runs."""
+    """The real full view (GET /api/stats/tags) on a scratch database: three untagged older tasks from two projects, one set aside,
+    one offered suggestion whose name is hostile text; a scheduler stand-in so the view says one runs."""
+    return _views(cfg, tmp_path)[0]
+
+
+@pytest.fixture
+def both(cfg, tmp_path):
+    """The same world's full view and GET /api/settings' cheap part of it."""
+    return _views(cfg, tmp_path)
+
+
+def _views(cfg, tmp_path):
     app = api.create_app(cfg, db_path=str(tmp_path / "a.db"))
     client, conn = TestClient(app), app.state.conn
     mk(conn, 1, created_at=OLD, name="Book the room", project="Field Study")
@@ -91,21 +103,23 @@ def view(cfg, tmp_path):
     offered(conn, name=BAD, refs=(1, 3))
     app.state.scheduler = SimpleNamespace(wake=lambda: None)
     v = client.get("/api/stats/tags").json()
-    assert v["scheduler"] is True and v["earlier"]["tasks"] >= 1 and v["suggestions"] and v["aside"]
-    return v
+    assert v["full"] is True and v["scheduler"] is True and v["earlier"]["tasks"] >= 1 and v["suggestions"] and v["aside"]
+    cheap = client.get("/api/settings").json()["stats_tags"]
+    assert cheap["full"] is False and "earlier" not in cheap and cheap["suggestions_offered"] == 1 and cheap["aside_count"] == 1
+    return v, cheap
 
 
 def test_the_section_in_each_state(view):
     req = {"kind": "backfill", "mixed": False, "list": None, "limit": None, "asked": "2026-11-27T10:08:34", "done": 0, "tagged": 0, "aside": 0,
            "left": 40, "runs_left": 12, "hours_left": 2.0, "resting": True}
     r = _run(r"""
-settings = { stats_tags: DATA.v };
+settings = { stats_tags: DATA.v }; full(DATA.v);
 out.ready = S();
-out.noSched = tagsSettingsHtml(Object.assign({}, DATA.v, { scheduler: false }), TAG_WORD, tagsState());
-out.off = tagsSettingsHtml(Object.assign({}, DATA.v, { enabled: false }), TAG_WORD, tagsState());
-out.running = tagsSettingsHtml(Object.assign({}, DATA.v, { request: DATA.req, rest: { why: 'failures', n: 3, line: 'Tagging rests until tomorrow: 3 runs failed today.' } }), TAG_WORD, tagsState());
-out.none = tagsSettingsHtml(null, TAG_WORD, tagsState());
-out.sparse = tagsSettingsHtml({ scheduler: true }, TAG_WORD, tagsState());
+out.noSched = tagsSettingsHtml(Object.assign({}, DATA.v, { scheduler: false }), TAG_WORD, {});
+out.off = tagsSettingsHtml(Object.assign({}, DATA.v, { enabled: false }), TAG_WORD, {});
+out.running = tagsSettingsHtml(Object.assign({}, DATA.v, { request: DATA.req, rest: { why: 'failures', n: 3, line: 'Tagging rests until tomorrow: 3 runs failed today.' } }), TAG_WORD, {});
+out.none = tagsSettingsHtml(null, TAG_WORD, {});
+out.sparse = tagsSettingsHtml({ scheduler: true }, TAG_WORD, {});
 out.est = tagsEst({ runs: 20, usd: [0.42, 0.63], hours: 3.3 }, TAG_WORD) + ' | ' + tagsEst({ runs: 1, usd: [0.02, 0.03], hours: 0.2 }, TAG_WORD);
 out.whole = statsSettingsHtml({ effective: { 'claude.tagging.enabled': true }, stats_tags: DATA.v }, TIME_WORD);
 """, {"v": view, "req": req})
@@ -146,10 +160,56 @@ out.whole = statsSettingsHtml({ effective: { 'claude.tagging.enabled': true }, s
     assert "Set aside after two failed runs" in h and "<img" not in h
 
 
+def test_settings_reads_the_full_view_and_draws_the_cheap_part_until_then(both):
+    full, cheap = both
+    stopped = "Stopped: its runs came to more than twice the estimate. Tap again to go on."
+    r = _run(r"""
+settings = { stats_tags: DATA.cheap };
+let release; answer = p => new Promise(res => { release = () => res(DATA.full); });
+out.before = S(); await settle();
+out.asked = calls.map(c => c[0]); out.reading = tgs.reading;
+release(); await settle();
+out.renders = renders; out.after = S(); out.asked2 = calls.length;
+// a failed read: one line and Try again, never an empty section
+tgs.view = null; tgs.readAt = 0; calls.length = 0;
+answer = () => refuse(500, undefined);
+S(); await settle();
+out.failed = S(); out.failedCalls = calls.length;
+answer = () => DATA.full; calls.length = 0;
+tap('reread'); await settle();
+out.again = S(); out.againCalls = calls.map(c => c[0]);
+// a write that answers stats_tags: null is done: the view is read again
+calls.length = 0;
+answer = p => (p.startsWith('/api/stats/tags/') ? { dismissed: 1, stats_tags: null } : DATA.full);
+tap('dismiss', { tgId: '1' }); await settle();
+out.nullCalls = calls.map(c => [c[0], c[2]]); out.nullMsg = tgs.msg['sug:1'] || null;
+// a request the server stopped: its sentence where the running request was, through esc
+full(Object.assign({}, DATA.full, { request: null, stopped: DATA.stopped }));
+out.stopped = S();
+out.cheapStopped = tagsSettingsHtml(Object.assign({}, DATA.cheap, { stopped: DATA.stopped + ' <b>' }), TAG_WORD, {});
+out.cheapRun = tagsSettingsHtml(Object.assign({}, DATA.cheap, { request: { kind: 'backfill', mixed: false, resting: false } }), TAG_WORD, {});
+""", {"full": full, "cheap": cheap, "stopped": stopped})
+    b = r["before"]
+    # before the full view answers: the counts as plain sentences, a reading line, never an offer, a card or Check tags
+    assert "1 suggestion waiting" in b and "1 task set aside" in b and 'data-tg-read="reading"' in b
+    assert "data-tg-offer" not in b and "data-tg-sug" not in b and "Start" not in b and "Check tags" not in b and "About " not in b
+    assert r["asked"] == ["/api/stats/tags"] and r["reading"] is True
+    a = r["after"]
+    assert r["renders"] >= 1 and 'data-tg-offer="backfill"' in a and "data-tg-sug=" in a and "data-tg-read" not in a and r["asked2"] == 1
+    assert 'data-tg-read="failed"' in r["failed"] and 'data-tg="reread">Try again</button>' in r["failed"] and r["failedCalls"] == 1
+    assert "data-tg-offer" not in r["failed"]
+    assert r["againCalls"] == ["/api/stats/tags"] and 'data-tg-offer="backfill"' in r["again"] and "data-tg-read" not in r["again"]
+    assert r["nullCalls"] == [["/api/stats/tags/suggestions/1/dismiss", "POST"], ["/api/stats/tags", "GET"]] and r["nullMsg"] is None
+    assert f"<p class=\"hint warn\" role=\"status\" data-tg-stopped>{stopped}</p>" in r["stopped"]
+    assert _esc(stopped + " <b>") in r["cheapStopped"] and "<b>" not in r["cheapStopped"]
+    cr = r["cheapRun"]
+    assert "Tagging your earlier tasks: it goes on by itself." in cr and 'data-tg="stop">Stop</button>' in cr and "to go" not in cr
+
+
 def test_a_suggestion_card_and_its_accept_box(view):
     sid = view["suggestions"][0]["id"]
     r = _run(r"""
-settings = { stats_tags: DATA.v };
+settings = { stats_tags: DATA.v }; full(DATA.v);
 const sid = DATA.v.suggestions[0].id;
 out.card = S();
 tap('accept', { tgId: String(sid) });
@@ -163,7 +223,7 @@ answer = (p) => ({ accepted: { id: sid, list: 'skill', key: 'survey_design', nam
 tagsSettingsInput({ type: 'input', target: { dataset: { tgText: 'name' }, value: 'Survey design' } });
 tap('accept-go', { tgId: String(sid) }); await settle();
 out.after = S(); out.toasts = toasts.slice(); out.cleared = [draft.tagName, draft.tagDesc, tgs.box];
-settings.stats_tags = DATA.v;
+full(DATA.v);
 answer = (p) => ({ dismissed: sid, stats_tags: Object.assign({}, DATA.v, { suggestions: [] }) });
 tap('dismiss', { tgId: String(sid) }); await settle();
 out.dismissed = S(); out.last = calls[calls.length - 1];
@@ -194,7 +254,7 @@ out.plain = tagsSettingsHtml(Object.assign({}, DATA.v, { suggestions: [Object.as
 
 def test_the_offers_post_and_a_409_is_shown_in_place(view):
     r = _run(r"""
-settings = { stats_tags: DATA.v };
+settings = { stats_tags: DATA.v }; full(DATA.v);
 tagsSettingsInput({ type: 'change', target: { dataset: { tgWay: 'backfill' }, value: 'mixed' } });
 answer = () => refuse(409, 'This instance runs no scheduler, so nothing here can start a run.');
 tap('backfill'); await settle();
@@ -229,7 +289,7 @@ def test_check_tags_posts_one_answer_set(view):
                                                                            "signal": {"keys": ["decided"], "owner": False, "asked": True}}}]}
     v = dict(view, lists=lists, check={"last": None, "unchecked": 2})
     r = _run(r"""
-settings = { stats_tags: DATA.v };
+settings = { stats_tags: DATA.v }; full(DATA.v);
 out.offer = S();
 answer = p => DATA.sample;
 tap('check'); await settle();
