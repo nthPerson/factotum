@@ -177,9 +177,16 @@ TEMPLATES = {
     "v_unnamed": "a task with no name", "v_task_named": "the task {name}",
     # --- task stats 1f: a follow-up question on Review (a finished or dropped task: how long it took, why it went); the
     # elapsed time is never said, and every answer's words are an `o_` template the matcher reads (`match.TEMPLATE_WORDS`)
-    "f_took": "A question about finished work: {name}, done {day}.", "f_took_bare": "A question about finished work: {name}.",
-    "f_dropped": "A question about a dropped task: {name}, dropped {day}.", "f_dropped_bare": "A question about a dropped task: {name}.",
-    "q_took": "About how much of your own time did it take? Under half an hour, about an hour, a few hours, about a day, a few days, or a week or more.",
+    # (2026-11-27, the owner's request: the project is said when the task has one, and the time question no longer reads
+    # its six answers, which are said when he asks for the options, `q_took_options`)
+    "f_took": "A question about finished work from the {project} project: {name}, done {day}.",
+    "f_took_bare": "A question about finished work from the {project} project: {name}.",
+    "f_dropped": "A question about a dropped task from the {project} project: {name}, dropped {day}.",
+    "f_dropped_bare": "A question about a dropped task from the {project} project: {name}.",
+    "f_took_plain": "A question about finished work: {name}, done {day}.", "f_took_plain_bare": "A question about finished work: {name}.",
+    "f_dropped_plain": "A question about a dropped task: {name}, dropped {day}.", "f_dropped_plain_bare": "A question about a dropped task: {name}.",
+    "q_took": "About how much of your own time did it take?",
+    "q_took_options": "Under half an hour, about an hour, a few hours, about a day, a few days, or a week or more.",
     "q_dropped": "Why did it go? Not needed any more, someone else did it, no time for it, decided against it, or it wasn't a real task.",
     "why_took": "It is here because you finished it, and Factotum asks how long some finished tasks took.",
     "why_dropped": "It is here because you dropped it, and Factotum asks why some dropped tasks went.",
@@ -979,14 +986,27 @@ def _fu_kind(ve: dict) -> str:
 
 
 def _followup_sentences(ve: dict, today: date, names: dict) -> list[str]:
-    """A follow-up question (task stats 1f): which question, the task's short name as every task's name is said, and the
-    day it was closed; never how long ago."""
+    """A follow-up question (task stats 1f): which question, the project it is from when it has one (2026-11-27,
+    `followup_project`), the task's short name as every task's name is said, and the day it was closed; never how long ago."""
     it = ve.get("item") or {}
     a = it.get("about") or {}
     k = _fu_kind(ve)
     name = short(a.get("name"), names=names, own=a.get("id")) or T["this_task"]
     day = dates.say_day(a.get("closed_on"), today, time=False) if a.get("closed_on") else ""
-    return [T[f"f_{k}"].format(name=name, day=day) if day else T[f"f_{k}_bare"].format(name=name)]
+    project = followup_project(a.get("project"))
+    key = f"f_{k}" if project else f"f_{k}_plain"
+    return [T[key].format(project=project, name=name, day=day) if day else T[f"{key}_bare"].format(project=project, name=name)]
+
+
+def followup_project(p) -> str:
+    """A follow-up's project as said after "from the" and before "project" (2026-11-27): the configured name made speakable
+    (`_project_words`, as every project is said), with a last word "project" left off so it is never "project project"; ""
+    when the task has no project, or its name is that word alone."""
+    w = _project_words(p) if isinstance(p, str) else ""
+    words = w.split()
+    if words and words[-1].lower().rstrip(".,;:") == "project":
+        w = " ".join(words[:-1]).rstrip(" ,")
+    return w
 
 
 def _fit(sentences: list[str], cap: int = MAX_SAY) -> str:

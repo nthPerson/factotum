@@ -19,7 +19,8 @@ def _const(name):
 
 
 CONSTS = ("TIME_WORD", "TIME_KEYS", "DROP_WORD", "FOLLOW_WORD", "dayWords", "RV_FREE", "rvSettles")
-FUNCS = ("followItemHtml", "followRun", "takeBack", "reviewRun", "reviewCurrent", "passAhead", "decideOn", "timeSaid", "sayHtml")
+FUNCS = ("followItemHtml", "followRun", "takeBack", "reviewRun", "reviewCurrent", "passAhead", "decideOn", "timeSaid", "sayHtml",
+         "followTaskOpen", "followTaskToggleHtml", "followTaskHtml", "followTaskToggle", "whereHtml")      # the last five: 2026-11-27, the task in the card
 
 HARNESS = r"""
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -43,6 +44,13 @@ function entryOf(kind, id, extra) {
     options: (took ? ['under_30', 'hour', 'few_hours', 'day', 'few_days', 'week_plus', 'unsure'] : ['not_needed', 'someone_else', 'no_time', 'decided_against', 'not_real', 'unsure'])
       .map(o => ({ id: o, label: o.toUpperCase(), kind: 'answer_f' })), recommendation: null }, extra || {});
 }
+// the opened task's parts (2026-11-27): the payload's cache and its loader, and the three drawers whereHtml sits beside, as markers;
+// History in the drawer's own markup, Undo and Earlier included, so that leaving them out is seen
+const detailCache = new Map(), detailBusy = new Set(), loaded = [];
+const loadDetail = (id, before, peek) => { loaded.push([id, before === undefined ? null : before, !!peek]); };
+const detailAsyncHtml = id => `<div class="dlinks-marker">linked of ${id}</div>`;
+const factsHtml = d => `<dl class="facts-marker"><dt>Score</dt><dd>${d.score}</dd></dl>`;
+const historyHtml = id => `<div class="hhead"><h4>History</h4></div><div class="hitem"><div class="hh"><span class="when">Nov 24 10:00</span><button class="btn small" data-hist-undo="5">Undo</button></div><div class="hl">Created.</div></div><button class="btn small" data-hist-more="${id}">Earlier</button>`;
 function pass(cur, ahead) { return { id: 1, state: 'item', cursor_key: cur.key, current: cur, ahead: ahead || null, list: [], counts: { items: 2, left: 2, position: 1 } }; }
 """
 
@@ -185,3 +193,59 @@ console.log(JSON.stringify({ k: [stageKey({ task_id: 7, op: 'time_answer', field
     out = json.loads(got.stdout.strip().splitlines()[-1])
     assert out["k"] == ["f:took:7", "f:dropped:8"]
     assert out["w"] == ["your time: a few days", "why it went: no time for it"]
+
+
+# --- the owner's request (2026-11-27): the project on the card, and the task in full inside it --------------------------------------
+
+def test_the_project_is_on_the_cards_head_line():
+    r = _run(f"""
+const e = entryOf('took', 7); e.item.about.project = {json.dumps(BAD)};
+out.with = followItemHtml(e, pass(e));
+out.without = followItemHtml(entryOf('dropped', 8), pass(entryOf('dropped', 8)));
+""")
+    assert '<div class="why new">A question about finished work · &lt;b&gt;bold&lt;/b&gt; &amp; &quot;q&quot;</div>' in r["with"]
+    assert '<div class="why new">A question about a dropped task</div>' in r["without"]
+    assert "Done " in r["with"] and "Dropped " in r["without"]                     # the day stays
+
+
+def test_the_task_opens_in_the_card_read_only_and_closes_on_a_move():
+    r = _run("""
+const e = entryOf('took', 7), e2 = entryOf('took', 9);
+rp.view = pass(e, e2); rp.drawnAt = 100;
+out.closed = followItemHtml(e, pass(e));
+followTaskToggle('f:took:7');
+out.loaded = loaded.slice(); out.loading = followItemHtml(e, pass(e));
+detailCache.set(7, { id: 7, status: 'done', context: 'Took the <wheel> off.', score: 12 });
+out.open = followItemHtml(e, pass(e));
+out.other = followItemHtml(e2, pass(e2));
+rp.drawnAt = 200;                                                              // another item came in front, then this one again
+out.after = followItemHtml(e, pass(e));
+rp.drawnAt = 300; followTaskToggle('f:took:7'); out.reopen = followTaskOpen('f:took:7'); out.loaded2 = loaded.length;
+followTaskToggle('f:took:7'); out.shut = followItemHtml(e, pass(e));
+detailCache.set(8, { id: 8, failed: 'no connection' });
+followTaskToggle('f:dropped:8'); out.retry = loaded.slice(-1)[0]; out.failedGone = !detailCache.has(8);
+""")
+    c = r["closed"]
+    assert 'data-ftask="f:took:7" aria-expanded="false">Show the task</button>' in c and "data-fdetail" not in c
+    assert c.index('data-ftask=') < c.index('class="fq"') < c.index('class="fanswers"')       # under the title, above the question
+    assert r["loaded"] == [[7, None, True]]                                    # read with peek, as Review's editor reads a task
+    assert "Loading the task…" in r["loading"] and "Hide the task" in r["loading"]
+    o = r["open"]
+    assert o.index('class="fanswers"') < o.index('data-fdetail="7"') < o.index('class="rvbar"')     # below the question and the answers
+    assert "Where this stands" in o and "Took the &lt;wheel&gt; off." in o and "linked of 7" in o and "<dd>12</dd>" in o
+    assert "Created." in o and "data-hist-undo" not in o and "data-hist-more" not in o            # History, with nothing that writes
+    assert "data-act" not in o and "data-unlink" not in o and "<input" not in o and "<select" not in o
+    assert re.findall(r'data-opt="(\w+)"', o) == ["under_30", "hour", "few_hours", "day", "few_days", "week_plus", "unsure", "next"]
+    assert "data-fdetail" not in r["other"] and "Show the task" in r["other"]                     # per item key
+    assert "data-fdetail" not in r["after"] and "Show the task" in r["after"]                     # closed by the move
+    assert r["reopen"] is True and r["loaded2"] == 1                           # held in the cache: not read again
+    assert "data-fdetail" not in r["shut"]
+    assert r["retry"] == [8, None, True] and r["failedGone"] is True
+
+
+def test_the_toggle_is_wired_apart_from_reviews_options():
+    from test_aloud_page import JS as SRC
+    assert "panel.querySelectorAll('[data-ftask]').forEach(b => b.onclick = () => followTaskToggle(b.dataset.ftask));" in SRC
+    for name in ("followTaskOpen", "followTaskToggleHtml", "followTaskHtml", "followTaskToggle"):
+        body = _fn(name)
+        assert "aloud." not in body and "aloud" not in body.split("(", 1)[0], name

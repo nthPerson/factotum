@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from .. import config as C, followups, spoken
+from .. import config as C, definitions, followups, spoken
 from . import assist as A, match as M, state as S
 
 GROUPS: tuple[str, ...] = ("review", "lists", "stats", "stepping", "changes", "adding", "cards", "lookups", "sources", "handoff", "session", "ask")
@@ -156,6 +156,8 @@ WORDS: dict[str, str] = {
     "d_f_took": "Answers how much of your own time a finished task took.",
     "d_f_dropped": "Answers why a dropped task went.",
     "d_f_unsure": "Says you are not sure. The question is not asked again.",
+    "d_f_options": "On a time question, says its six answers.",
+    "d_f_length": "Answers a time question with a length in your own words; the nearest answer is staged.",
     # where a switched-off feature is turned on
     "off_review_aloud": "Turn on Review aloud in Settings, under Review and lifecycle.",
     "off_assist": "Turn on Talk on every tab (the assistant) in Settings, under Review and lifecycle.",
@@ -183,7 +185,7 @@ WORDS: dict[str, str] = {
 # A normalised table phrase as it is shown: the apostrophes `match.normalise` takes out put back, and "i" as "I".
 _SHOW = {"whats": "what's", "thats": "that's", "lets": "let's", "ive": "I've", "im": "I'm", "whos": "who's", "dont": "don't", "i": "I"}
 # The phrase of a set the guide shows, when the set holds it (else the shortest of the set).
-_PREFER = {("SESSION_ASKS", "help"): "what can i say", ("SESSION_ASKS", "staged"): "whats staged",
+_PREFER = {("SESSION_ASKS", "help"): "what can i say", ("FOLLOWUP_ASKS", "options"): "what are the options", ("SESSION_ASKS", "staged"): "whats staged",
            ("SESSION_ASKS", "where"): "where were we", ("SESSION_ASKS", "waiting"): "whats waiting",
            ("MODE_ASKS", "review"): "back to review", ("COMMANDS", "status"): "how many left", ("CONTINUE", ""): "keep going",
            ("CHOICE_ANSWERS", "first"): "the first one", ("CHOICE_ANSWERS", "other"): "the other one"}
@@ -273,6 +275,10 @@ def build_entries() -> tuple[Entry, ...]:
     E(Entry("review", _tpl("o_few_hours"), "d_f_took", "review followup took", ("decide", "few_hours"), ("TEMPLATES", "o_few_hours")))
     E(Entry("review", _tpl("o_no_time"), "d_f_dropped", "review followup dropped", ("decide", "no_time"), ("TEMPLATES", "o_no_time")))
     E(Entry("review", _tpl("o_unsure"), "d_f_unsure", "review followup took", ("decide", "unsure"), ("TEMPLATES", "o_unsure")))
+    # the owner's request (2026-11-27): a time question's answers said when asked, in Review mode (FOLLOWUP_ASKS)
+    E(Entry("review", show(_take("FOLLOWUP_ASKS", "options", M.FOLLOWUP_ASKS["options"])), "d_f_options", "review followup took assist",
+            ("session", "options"), ("FOLLOWUP_ASKS", "options")))
+    E(Entry("review", "about two hours", "d_f_length", "review followup took", ("decide", "few_hours")))     # a length read (match.length_answer)
     moves = {"next": "d_next", "back": "d_back", "one_by_one": "d_one_by_one"}
     for key, ws in M.COMMANDS.items():
         if key in moves:
@@ -431,6 +437,8 @@ def _states(cfg: dict) -> dict:
     base = S.MatchState(mode="assist", assist_ok=True, question=None, review=None, focus=None, list=None, stepping=False, card=None,
                         projects=projects)
     item = rv("item", opts("rec", "done", "keep", "later", "drop", "pin", "longterm"))
+    facts = definitions.time_option_facts(cfg)                                  # a time follow-up's options carry their bounds
+    took = [dict(o, **facts.get(o["id"], {})) for o in opts(*followups.ANSWERS["took"])]
     return {
         "review item": item,
         "review item assist": replace(item, assist_ok=True),                  # Review mode in a session that may leave it
@@ -438,8 +446,9 @@ def _states(cfg: dict) -> dict:
         "stats just said": replace(base, stats=True),
         "review card": rv("item", opts("create", "dismiss")),
         "review group": rv("item", opts("keep_all", "drop")),
-        "review followup took": rv("item", opts(*followups.ANSWERS["took"])),
+        "review followup took": rv("item", took),
         "review followup dropped": rv("item", opts(*followups.ANSWERS["dropped"])),
+        "review followup took assist": replace(rv("item", took), assist_ok=True),
         "review checkpoint": rv("checkpoint"),
         "review question": rv("item", opts("done", "keep", "later", "drop"), question="decide"),
         "assist start": base,

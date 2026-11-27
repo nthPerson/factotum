@@ -23,11 +23,19 @@ ROOT = Path(__file__).resolve().parent.parent
 STATS_WORDS = {"worked", "logged", "spent", "weekend", "blocked", "dependency"}
 
 NEW_TEMPLATES = {
-    "f_took": "A question about finished work: {name}, done {day}.",
-    "f_took_bare": "A question about finished work: {name}.",
-    "f_dropped": "A question about a dropped task: {name}, dropped {day}.",
-    "f_dropped_bare": "A question about a dropped task: {name}.",
-    "q_took": "About how much of your own time did it take? Under half an hour, about an hour, a few hours, about a day, a few days, or a week or more.",
+    # moved on purpose (2026-11-27, the owner's request): the lead says the project when the task has one (the four sentences
+    # of 1f stay, under `_plain` keys, for a task with none), and the time question no longer reads its six answers, which are
+    # said when asked for (`q_took_options`)
+    "f_took": "A question about finished work from the {project} project: {name}, done {day}.",
+    "f_took_bare": "A question about finished work from the {project} project: {name}.",
+    "f_dropped": "A question about a dropped task from the {project} project: {name}, dropped {day}.",
+    "f_dropped_bare": "A question about a dropped task from the {project} project: {name}.",
+    "f_took_plain": "A question about finished work: {name}, done {day}.",
+    "f_took_plain_bare": "A question about finished work: {name}.",
+    "f_dropped_plain": "A question about a dropped task: {name}, dropped {day}.",
+    "f_dropped_plain_bare": "A question about a dropped task: {name}.",
+    "q_took": "About how much of your own time did it take?",
+    "q_took_options": "Under half an hour, about an hour, a few hours, about a day, a few days, or a week or more.",
     "q_dropped": "Why did it go? Not needed any more, someone else did it, no time for it, decided against it, or it wasn't a real task.",
     "why_took": "It is here because you finished it, and Factotum asks how long some finished tasks took.",
     "why_dropped": "It is here because you dropped it, and Factotum asks why some dropped tasks went.",
@@ -43,7 +51,8 @@ NEW_SAID = {"undo_answer": "Taken back your answer, for {name}.",
             "d_answer": "answered: {answer}", "w_answer_one": "answer to a question", "w_answer_n": "answers to questions",
             "e_answered": "{name} was answered"}
 NEW_GUIDE = {"d_f_took": "Answers how much of your own time a finished task took.", "d_f_dropped": "Answers why a dropped task went.",
-             "d_f_unsure": "Says you are not sure. The question is not asked again."}
+             "d_f_unsure": "Says you are not sure. The question is not asked again.",
+             "d_f_options": "On a time question, says its six answers."}      # 2026-11-27: the options asked for
 SYNONYMS = {
     "under_30": {"half an hour", "less than half an hour", "under thirty minutes", "a few minutes", "ten minutes", "fifteen minutes", "twenty minutes"},
     "hour": {"an hour", "one hour", "about one hour", "an hour or so"},
@@ -102,12 +111,12 @@ def test_the_new_templates_pass_the_spoken_checks():
             assert len(re.findall(rf'"{re.escape(k)}":', src)) == 1, k           # written once: no template overwritten or overwriting
     assert spoken.TEMPLATES["answered"] == "Answered on another card." and RM.SAID["d_answered"] == "answered"     # the old ones as they were
     for k, v in list(NEW_TEMPLATES.items()) + list(NEW_SAID.items()) + list(NEW_GUIDE.items()):
-        s = v.format(name="Fix the bike", day="yesterday", answer="a few hours")
+        s = v.format(name="Fix the bike", day="yesterday", answer="a few hours", project="Garden")
         assert not FORBID.search(s) and not spoken.FORBIDDEN.search(s), k
         words = set(re.findall(r"[a-z]+", s.lower()))
         assert not (STATS_WORDS & words) and "day off" not in s.lower() and "working week" not in s.lower(), k
         assert RM.speakable(s) == s, k
-    for k in ("q_took", "q_dropped", "why_took", "why_dropped"):
+    for k in ("q_took", "q_took_options", "q_dropped", "why_took", "why_dropped"):
         for sentence in re.split(r"(?<=[.!?])\s+", NEW_TEMPLATES[k]):
             assert len(sentence.split()) <= spoken.SENTENCE_AIM, sentence
 
@@ -120,22 +129,27 @@ def test_a_followup_is_said_without_its_elapsed_time(conn, cfg):
     conn.commit()
     s = v["current"]["spoken"]
     assert v["current"]["kind"] == "followup"
-    assert s["say"] == "A question about finished work: Fix the bike, done yesterday."
+    # moved on purpose (2026-11-27): the fixture's task is in the project COMPE 510, which the lead now says
+    assert s["say"] == "A question about finished work from the COMPE 510 project: Fix the bike, done yesterday."
     assert s["question"] == NEW_TEMPLATES["q_took"] and s["basis"] == "" and s["from_others"] == []
     assert [o["words"] for o in s["options"]] == [NEW_TEMPLATES[f"o_{a}"] for a in F.ANSWERS["took"]]
     assert s["more"]["number"] == "Task " + spoken.number_words(101) and not re.search(r"\d", s["more"]["number"])
     assert s["more"]["why"] == NEW_TEMPLATES["why_took"] and s["more"]["links"] == "" and s["more"]["evidence"] == ""
     d = P.entry(conn, cfg, TODAY, "f:dropped:102")["spoken"]
-    assert d["say"] == "A question about a dropped task: Fix the bike 102, dropped yesterday." and d["question"] == NEW_TEMPLATES["q_dropped"]
+    assert d["say"] == "A question about a dropped task from the COMPE 510 project: Fix the bike 102, dropped yesterday." and d["question"] == NEW_TEMPLATES["q_dropped"]
     assert d["more"]["why"] == NEW_TEMPLATES["why_dropped"]
     e = P.entry(conn, cfg, TODAY, "f:took:101", spoken=False)
     bare = dict(e, item=dict(e["item"], about=dict(e["item"]["about"], closed_on=None)))
-    assert spoken.entry(bare, TODAY, {})["say"] == "A question about finished work: Fix the bike."
-    assert not re.search(r"\d", s["say"] + s["question"] + d["question"]), s["say"]      # the name holds none; no elapsed time
+    assert spoken.entry(bare, TODAY, {})["say"] == "A question about finished work from the COMPE 510 project: Fix the bike."
+    plain = dict(e, item=dict(e["item"], about=dict(e["item"]["about"], project=None)))
+    assert spoken.entry(plain, TODAY, {})["say"] == "A question about finished work: Fix the bike, done yesterday."
+    plain_bare = dict(e, item=dict(e["item"], about=dict(e["item"]["about"], project=None, closed_on=None)))
+    assert spoken.entry(plain_bare, TODAY, {})["say"] == "A question about finished work: Fix the bike."
+    assert not re.search(r"\d", s["question"] + d["question"]), s["say"]       # the name holds none; no elapsed time (the project's name may)      # the name holds none; no elapsed time
     P.decide(conn, cfg, TODAY, P.live(conn)["id"], "f:took:101", "few_hours", origin="page", by=BY)
     conn.commit()
     st = P.entry(conn, cfg, TODAY, "f:took:101")["spoken"]
-    assert st["say"] == "A question about finished work: Fix the bike, done yesterday. Staged already: answered."
+    assert st["say"] == "A question about finished work from the COMPE 510 project: Fix the bike, done yesterday. Staged already: answered."
     assert st["question"] == spoken.TEMPLATES["q_decided"]
     assert spoken.wants({"kind": "followup", "item": {"about": {"name": "After Task-7", "context": "see Task-9"}}}) == {7, 9}
 
@@ -312,7 +326,7 @@ def test_the_review_tools_carry_a_followup(tmp_path, cfg):
     st = call(ctx, "review_start")
     it = st["item"]
     assert it["ref"] == "f:took:101" and it["kind"] == "followup" and len(it["options"]) == 7 and it["decided"] is None
-    assert it["say"] == "A question about finished work: Fix the bike 101, done yesterday. " + NEW_TEMPLATES["q_took"]
+    assert it["say"] == "A question about finished work from the COMPE 510 project: Fix the bike 101, done yesterday. " + NEW_TEMPLATES["q_took"]      # moved on purpose (2026-11-27): the project, and no answers read
     assert [o["said"] for o in it["options"]] == [NEW_TEMPLATES[f"o_{x}"] for x in F.ANSWERS["took"]] and "data" not in st
     r = call(ctx, "review_decide", {"ref": "f:took:101", "decision": "day"})
     assert r["status"] == "staged" and r["said"] == "Answered: about a day." and r["next"]["ref"] == "f:took:103"
@@ -396,11 +410,11 @@ def test_more_on_a_followup(tmp_path, cfg):
 
 def test_the_guide_lists_the_followup_answers(cfg):
     got = {e.does_key: e for e in G.ENTRIES if e.does_key.startswith("d_f_")}
-    assert set(got) == {"d_f_took", "d_f_dropped", "d_f_unsure"}
+    assert set(got) == {"d_f_took", "d_f_dropped", "d_f_unsure", "d_f_options", "d_f_length"}      # the last two: 2026-11-27, the options asked for and a length in his words
     assert (got["d_f_took"].say, got["d_f_dropped"].say, got["d_f_unsure"].say) == ("a few hours", "no time for it", "not sure")
     for e in got.values():
         r = M.match_in(e.say, G.state_for(e.state, cfg, TODAY), today=TODAY, now=NOW)
-        assert (r.kind, r.option) == tuple(e.expect), e
+        assert (r.kind, r.option if isinstance(r, M.Match) else r.what) == tuple(e.expect), e
     says = [x["say"] for g in G.reference(cfg, mode="review", on={"review_aloud": True})["groups"] if g["key"] == "review" for x in g["entries"]]
     assert {"a few hours", "no time for it", "not sure"} <= set(says)
 

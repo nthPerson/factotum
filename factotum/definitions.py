@@ -350,6 +350,15 @@ def time_bounds(cfg) -> dict[str, tuple[int, int]]:
     return {k: (round(a), round(z)) for k, (a, z) in b.items()}
 
 
+def time_option_facts(cfg) -> dict[str, dict]:
+    """What a time follow-up's spoken option carries for the matcher's reader of a spoken length (2026-11-27): for each
+    answer, `minutes` [lo, hi] (`time_bounds`, the bounds an Apply stores), `day_minutes` (a day said, "two days", as the
+    geometric middle of the working day) and `week_days`. Pure."""
+    lo, hi, w = working_day(cfg)
+    day = round((lo * hi) ** 0.5)
+    return {k: {"minutes": [a, z], "day_minutes": day, "week_days": w} for k, (a, z) in time_bounds(cfg).items()}
+
+
 def time_draw(task_id: int, share: float) -> bool:
     """The fixed draw: whether this task is among the share asked (one small task in four at 0.25). Same answer every time."""
     n = int.from_bytes(hashlib.sha256(f"took:{task_id}".encode()).digest()[:4], "big")
