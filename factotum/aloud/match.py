@@ -489,6 +489,19 @@ SESSION_ASKS = {
     "waiting": frozenset({"whats waiting", "what is waiting"}),          # stage 3: the cards that wait, one at a time
 }
 MODE_ASKS = {"review": frozenset({"back to review", "lets review", "review", "go back to review"})}
+# A time follow-up's answers asked for (2026-11-27, the owner's request: the card no longer reads its six answers; asked, they
+# are said, `spoken.TEMPLATES["q_took_options"]`). Tried in Review mode only, after Review's own table answered nothing, and
+# only while the item in front is a time follow-up (`took_followup`): on any other item these words go on as before.
+FOLLOWUP_ASKS = {"options": frozenset({"what are the options", "what are my options", "options"})}
+# A time follow-up's answer ids (`definitions.TIME_BUCKETS`, written here because this module reads no other Factotum module
+# but `dates` and `spoken`; a test holds the two equal). An item offering all six is a time follow-up: no other item offers one.
+TOOK_IDS = ("under_30", "hour", "few_hours", "day", "few_days", "week_plus")
+
+
+def took_followup(options) -> bool:
+    """Whether the item whose options these are is a time follow-up (it offers every answer of TOOK_IDS)."""
+    ids = {o.get("id") for o in options or [] if isinstance(o, dict)}
+    return set(TOOK_IDS) <= ids
 
 # References to the working list or the focus: pattern → what. One slot at most.
 REFERENCES = {
@@ -677,6 +690,18 @@ def _session_ask(t: str) -> Ask | None:
     return None
 
 
+def _followup_ask(t: str, st) -> Ask | None:
+    """"What are the options" at a time follow-up in Review mode (FOLLOWUP_ASKS): `Ask("session", "options")`; else None."""
+    rv = st.review if isinstance(getattr(st, "review", None), dict) else {}
+    if rv.get("state") != "item" or not took_followup(rv.get("options")):
+        return None
+    bare = _courtesy_off(t)
+    for what, ws in FOLLOWUP_ASKS.items():
+        if t in ws or (bare and bare in ws):
+            return Ask("session", what, words=t)
+    return None
+
+
 # In Review mode a bare "for <project>" is not a view (Ruling 15): at a Review item it most plausibly says where the item goes.
 _NOT_IN_REVIEW = frozenset({"for <project>"})
 
@@ -814,6 +839,10 @@ def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask
     r = _session_ask(t)
     if r is not None:
         return r
+    if review:
+        r = _followup_ask(t, st)
+        if r is not None:
+            return r
     if not review:
         r = (_stats_follow(t, st, today, now) or _ref_ask(t, st, today, now) or _change_ask(t, st, today, now)
              or _walk_ask(t))

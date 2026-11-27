@@ -2122,7 +2122,7 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
         rd.close()
     if not isinstance(m, matcher.Ask) or m.kind not in LEFT_OVER:
         return None
-    if m.kind == "session" and m.what not in ("where", "help", "staged", "pause"):
+    if m.kind == "session" and m.what not in ("where", "help", "staged", "pause", "options"):
         return None
     T = _T(db, cfg, today, session_id, seq, presses, None, by, heard, t0, False, None, None, words)
     out = T.out
@@ -2151,6 +2151,8 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
                 out.reply, out.reread = [], True
             elif m.what == "help":
                 out.reply = [can_say("review")]
+            elif m.what == "options":                      # a time follow-up's six answers, asked for (2026-11-27)
+                out.reply = [spoken.TEMPLATES["q_took_options"]]
             elif m.what == "staged":
                 out.reply = [_staged_words(T.reader)]
             elif m.what == "pause":

@@ -158,7 +158,7 @@
   const TIME_KEYS = ['under_30', 'hour', 'few_hours', 'day', 'few_days', 'week_plus', 'unsure'];
   // Why a dropped task went, as History and the Log say it (definitions.DROP_LABELS; a test holds them equal).
   const DROP_WORD = { not_needed: 'not needed any more', someone_else: 'someone else did it', no_time: 'no time for it', decided_against: 'decided against it', not_real: 'it wasn\'t a real task', unsure: 'not sure' };
-  const FOLLOW_WORD = { took: 'A question about finished work', dropped: 'A question about a dropped task', qTook: 'About how much of your own time did it take?', qDropped: 'Why did it go?', done: 'Done {day}', droppedOn: 'Dropped {day}', skip: 'Skip for now', staged: 'Staged: {what}', takeBack: 'Take back', note: 'Your answer is staged in the tray; Apply writes it, and History undoes it. A question you skip comes back on later days, for three weeks.' };
+  const FOLLOW_WORD = { took: 'A question about finished work', dropped: 'A question about a dropped task', qTook: 'About how much of your own time did it take?', qDropped: 'Why did it go?', done: 'Done {day}', droppedOn: 'Dropped {day}', skip: 'Skip for now', staged: 'Staged: {what}', takeBack: 'Take back', showTask: 'Show the task', hideTask: 'Hide the task', loadingTask: 'Loading the task…', failedTask: 'Could not load the task ({why}).', note: 'Your answer is staged in the tray; Apply writes it, and History undoes it. A question you skip comes back on later days, for three weeks.' };
   // Stats (stage 1s, the Stats tab): every word the page itself draws there and in Settings → Stats. The plan's table first, verbatim; after
   // `canvasNoToken` the labels the panels need beside the server's sentences (outcomes, source groups, a panel's base, a range's caption).
   // Every sentence about a figure is Python's (GET /api/stats/panels' `words`): the page draws numbers and these labels, and words nothing.
@@ -7002,16 +7002,52 @@
       ${navHtml(v)}
       <div class="card fcard" data-key="${esc(entry.key)}">
         ${banner}
-        <div class="why new">${esc(FOLLOW_WORD[kind])}</div>
+        <div class="why new">${esc(FOLLOW_WORD[kind])}${about.project ? ' · ' + esc(about.project) : ''}</div>
         <h2><a href="/t/${+about.id}" data-open-task="${+about.id}">${esc(about.name || '')}</a></h2>
         ${day ? `<p class="hint">${esc(day)}</p>` : ''}
+        ${followTaskToggleHtml(entry.key)}
         <p class="fq">${esc(kind === 'took' ? FOLLOW_WORD.qTook : FOLLOW_WORD.qDropped)}</p>
         <div class="fanswers">${answers}</div>
+        ${followTaskHtml(entry)}
         ${sayHtml(entry)}
         <div class="rvbar">${rvnavHtml(v)}<div class="big two"><button class="btn" data-opt="unsure">${esc(TIME_WORD.unsure)}</button><button class="btn" data-opt="next">${esc(FOLLOW_WORD.skip)}</button></div></div>
       </div>
       <div class="note">${esc(FOLLOW_WORD.note)}</div>
     </div>`;
+  }
+  // A follow-up's task in full, read-only, inside its card (2026-11-27, the owner's request): "Show the task" under the title opens,
+  // below the question and the answers, what an opened task shows (Where this stands, the task's own payload's linked tasks and
+  // where it came from, the facts with its score and why, History with no Undo and no Earlier), drawn by the opened task's own
+  // functions from GET /api/tasks/<id> read with `peek` (as Review's editor reads it), kept in detailCache. Nothing here writes.
+  // Open for one item key while that item stays in front: ui.fTask holds the key and rp.drawnAt, so another item drawn closes it.
+  function followTaskOpen(key) {
+    const f = ui.fTask;
+    return !!f && f.key === key && f.at === rp.drawnAt;
+  }
+  // The control under a follow-up's title (data-ftask: wired in wire(), never a Review option, so it is no press).
+  function followTaskToggleHtml(key) {
+    const open = followTaskOpen(key);
+    return `<p class="ftask"><button class="linkish" data-ftask="${esc(key)}" aria-expanded="${open}">${esc(open ? FOLLOW_WORD.hideTask : FOLLOW_WORD.showTask)}</button></p>`;
+  }
+  // The details of the task a follow-up asks about, when open; nothing when closed.
+  function followTaskHtml(entry) {
+    if (!followTaskOpen(entry.key)) return '';
+    const id = +((entry.item || {}).about || {}).id, d = detailCache.get(id);
+    if (!Number.isInteger(id) || !d) return `<div class="fdetails" data-fdetail="${id}"><p class="hint">${esc(FOLLOW_WORD.loadingTask)}</p></div>`;
+    if (d.missing || d.failed) return `<div class="fdetails" data-fdetail="${id}"><p class="hint">${esc(FOLLOW_WORD.failedTask.replace('{why}', d.missing ? '404' : d.failed))}</p></div>`;
+    const hist = historyHtml(id).replace(/<button class="btn small" data-hist-(?:undo|more)="[^"]*">[^<]*<\/button>/g, '');
+    return `<div class="details fdetails" data-fdetail="${id}"><div class="dgrid"><div class="dcol">${whereHtml(d)}<div data-dlinks="${id}">${detailAsyncHtml(id)}</div>${factsHtml(d)}</div>
+      <div class="dcol">${hist}</div></div></div>`;
+  }
+  // The toggle's tap: open (the task read with `peek` when it is not held, or held from before a load) or close, then drawn.
+  function followTaskToggle(key) {
+    if (followTaskOpen(key)) { ui.fTask = null; render(); return; }
+    const m = /^f:(?:took|dropped):(\d+)$/.exec(String(key)); if (!m) return;
+    const id = +m[1], d = detailCache.get(id);
+    ui.fTask = { key, at: rp.drawnAt };
+    if (d && (d.failed || d.missing)) detailCache.delete(id);      // asked again: Loading until it answers
+    if ((!d || d.stale || d.failed || d.missing) && !detailBusy.has(id)) loadDetail(id, undefined, true);
+    render();
   }
   function cardItemHtml(entry, v) {
     const sg = entry.item, st = staged.get('e:' + sg.id);
@@ -9755,6 +9791,7 @@
     // A decision tapped just after a new item came in front is dropped: the bar stays put but its buttons change (four on a
     // task, two on a card), so a second quick tap would land on a control that was not there when it began.
     panel.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => { if (rvSettles(b.dataset.opt, !!b.closest('.review .card')) && Date.now() - rp.drawnAt < RV_SETTLE_MS) return; reviewRun(b.dataset.opt); });
+    panel.querySelectorAll('[data-ftask]').forEach(b => b.onclick = () => followTaskToggle(b.dataset.ftask));      // a follow-up's task shown in its card (2026-11-27)
     panel.querySelectorAll('[data-aloud="start"]').forEach(b => b.onclick = () => aloudStart());      // Review aloud: the tap starts it (audio is allowed only inside one)
     panel.querySelectorAll('[data-aloud="review"]').forEach(b => b.onclick = () => aloudToReview());      // in Assist mode the slot takes the session back to Review
     panel.querySelectorAll('[data-ctx-more]').forEach(b => b.onclick = () => { ui.ctxOpen = ui.ctxOpen === +b.dataset.ctxMore ? null : +b.dataset.ctxMore; render(); });

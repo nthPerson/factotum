@@ -1243,6 +1243,10 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .fcard h2 a { color: inherit; overflow-wrap: anywhere; }
 .fcard .fanswers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .fcard .fanswers .btn { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+/* A follow-up's task in full, read-only (2026-11-27, app.js followTaskHtml): its toggle under the title, the details below the answers. */
+.fcard .ftask { margin: 0 0 6px; font-size: 13px; }
+.fcard .fdetails { margin: 0 0 12px; padding: 4px 12px 12px; background: var(--surface-2); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.fcard .fdetails .dgrid { padding-top: 4px; }
 @media (max-width: 700px) {
   .review .rvtop .rvb, .review .rvtop .rvn { display: none; }      /* Back and Next are in the bar at the bottom */
   .fcard .fanswers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
