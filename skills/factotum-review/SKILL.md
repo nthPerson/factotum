@@ -84,7 +84,7 @@ If the tools are missing, say the Factotum connector is not available and stop; 
 
 "Skip" sounds like "keep": if you are not sure which you heard, ask "Keep it, or leave it for now?"
 
-**Questions about finished work.** At the end of the queue Factotum may ask about a few tasks that are finished or dropped: how much of the owner's own time one took, or why one went. Read its `say` as it is. The answers are its options; pass the owner's choice as the decision ("a few hours" is `few_hours`, "not sure" is `unsure`). If the owner says something the options do not hold, offer the nearest option and ask; never answer for them. Next leaves the question for another day.
+**Questions about finished work.** At the end of the queue Factotum may ask about a few tasks that are finished or dropped: how much of the owner's own time one took, or why one went. Read its `say` as it is. The answers are its options; pass the owner's choice as the decision ("a few hours" is `few_hours`, "not sure" is `unsure`). If the owner says something the options do not hold, offer the nearest option and ask; never answer for them. Next leaves the question for now; it comes round again at the end of this review, and waits for another day if it stays unanswered.
 
 ## Never
 

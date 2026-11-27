@@ -165,6 +165,7 @@ SAID = {
     "s_answer": "answered: {answer}", "q_took": "say it took {answer}", "q_dropped": "say {answer}", "q_unsure": "say you're not sure",
     "d_answer": "answered: {answer}", "w_answer_one": "answer to a question", "w_answer_n": "answers to questions",
     "e_answered": "{name} was answered",
+    "undo_answer": "Taken back your answer, for {name}.", "undo_answer_screen": "Taken back the answer you gave on the screen, for {name}.",
 }
 
 GUIDE = ("Spoken review. Read `say` aloud as written; never read ids, refs, task numbers, dates as digits, addresses or links. "
@@ -361,9 +362,27 @@ def _fu(e: dict | None) -> tuple[str, int] | None:
 def _answer_of(e: dict, label) -> str | None:
     """Which answer a follow-up's staged row holds, read back from its label (the rule writes `followups.stage_entry`'s)."""
     f = _fu(e)
+    return _answer_by(f, label)
+
+
+def _answer_by(f: tuple[str, int] | None, label, op=None) -> str | None:
+    """The answer whose label (and op, when given) is exactly the rule's (`followups.stage_entry`) for the follow-up `f`, else
+    None: a label the page or a model wrote is never read as an answer."""
     if f is None:
         return None
-    return next((a for a in followups.ANSWERS[f[0]] if followups.stage_entry(f[0], f[1], a)["label"] == label), None)
+    for a in followups.ANSWERS[f[0]]:
+        se = followups.stage_entry(f[0], f[1], a)
+        if se["label"] == label and (op is None or se["op"] == op):
+            return a
+    return None
+
+
+def _answer_row(k: str, e: dict, m: dict) -> str | None:
+    """The answer a tray row stages when it is a follow-up's own deciding row (its key is its `decides`) with the rule's label."""
+    d = m.get("decides")
+    if not (isinstance(d, str) and d.startswith("f:") and k == d):
+        return None
+    return _answer_by(followups.parse_key(d), e.get("label"), e.get("op"))
 
 
 def item_out(e: dict | None, v: dict, today: date) -> dict | None:
@@ -1263,6 +1282,10 @@ def decide(ctx, args: dict) -> dict:
     if old_words and e2 is not None:
         new_words = _decided_words(e2, today)
         if new_words and new_words != old_words:
+            if _fu(e) is not None:                                   # a follow-up (1f): the answers' own words
+                a_old, a_new = _answer_of(e, old.get("label")), _answer_of(e2, ((e2.get("staged") or {}).get("decision") or {}).get("label"))
+                if a_old and a_new:
+                    old_words, new_words = spoken.TEMPLATES[f"o_{a_old}"], spoken.TEMPLATES[f"o_{a_new}"]
             replaced = SAID["replaced_screen" if old_origin in ON_SCREEN else "replaced"].format(old=old_words, new=new_words)
     out = {"status": "staged", "said": said, "replaced": replaced, "item_done": done, "next": place["item"] if front else None,
            "back_to": None if front else place["item"], "say": place["say"] if front else None, "elsewhere": els,
@@ -1360,7 +1383,10 @@ def undo(ctx, args: dict) -> dict:
         place = _place(w, ctx, v2, today)
         _seen(w, ctx, v2, v2.get("current"))
     if origin in SCREEN and len(targets) == 1:          # "on the screen" only of a row made there; one said is the owner's word
-        say = SAID["undo_screen" if origin in ON_SCREEN else "undo_said"].format(what=SAID[NOUNS.get(d0.get("op"), "n_other")], name=name)
+        if _fu(e0) is not None:                                         # a follow-up (1f): "your answer"
+            say = SAID["undo_answer_screen" if origin in ON_SCREEN else "undo_answer"].format(name=name)
+        else:
+            say = SAID["undo_screen" if origin in ON_SCREEN else "undo_said"].format(what=SAID[NOUNS.get(d0.get("op"), "n_other")], name=name)
     else:
         say = SAID["undo_many" if len(targets) > 1 else "undo"].format(name=name)
     return _with_data({"status": "undone", "say": say, "item": place["item"], "elsewhere": els}, force=any(t.startswith("s:") for t in targets))
@@ -1430,7 +1456,10 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
     note and a proposal's change beside it included (fix round 1: a note staged with a Keep was never named)."""
     op, f = e.get("op"), e.get("fields") or {}
     d = m.get("decides")
-    if d and ((d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}")):
+    if d and ((d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}") or (d.startswith("f:") and k == d)):
+        if d.startswith("f:"):                                          # a follow-up's answer (1f): its own words, from the rule's label only
+            a = _answer_row(k, e, m)
+            return [spoken.TEMPLATES[f"o_{a}"] if a else SAID["w_answer_one"]]
         if op in ("keep", "done", "drop"):
             return [SAID[f"w_{op}"]]
         if op == "set" and "snoozed_until" in f:
@@ -1455,13 +1484,16 @@ def _claude_staged(w, today: date) -> tuple[str | None, int]:
     words, never its new text; at most CLAUDE_PARTS phrases, then "and more". (None, 0) when Claude staged nothing;
     else the sentence and how many of the rows it names decide nothing (the read-back's "other staged changes" leaves
     those out)."""
-    rows = [(_claude_words(k, e, m, today), not m.get("decides")) for k, e, m in tray.read(w)["entries"] if m.get("origin") == "assistant"]
-    rows = [(r, beside) for r, beside in rows if r]
+    mine = [(k, e, m) for k, e, m in tray.read(w)["entries"] if m.get("origin") == "assistant"]
+    answers = sum(1 for k, e, m in mine if str(m.get("decides") or "").startswith("f:") and k == m.get("decides"))
+    rows = [(_claude_words(k, e, m, today), not m.get("decides")) for k, e, m in mine
+            if not (str(m.get("decides") or "").startswith("f:") and k == m.get("decides"))]       # a follow-up's answers: counted below (1f)
+    rows = [(r, beside) for r, beside in rows if r] + ([([f"{_n(answers)} {SAID['w_answer_one' if answers == 1 else 'w_answer_n']}"], False)] if answers else [])
     if not rows:
         return None, 0
+    n = len(rows) - (1 if answers else 0) + answers
     words = [speakable(x, 120, today) for r, _ in rows for x in r]
     parts = words[:CLAUDE_PARTS] + ([SAID["and_more"]] if len(words) > CLAUDE_PARTS else [])
-    n = len(rows)
     return (SAID["apply_claude_1" if n == 1 else "apply_claude_n"].format(N=_N(n), parts=", ".join(p for p in parts if p)),
             sum(1 for _, beside in rows if beside))
 
