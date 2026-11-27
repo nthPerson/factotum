@@ -179,11 +179,14 @@ def write(conn: sqlite3.Connection, ops: list, origin: str, device: str | None =
     now = now_iso()
     for what, k, e, d in plan:
         if what == "del":
-            if k in have:
-                new_rev = new_rev or _bump(conn)
-                conn.execute("DELETE FROM tray WHERE key = ?", (k,))
-                del have[k]
-                changed.append(k)
+            # 1t: a tag answer's row taken out takes the rows that decide it with it (what Take back does), from any client,
+            # so the rule's `tag` row is never left alone; a del of any other key is exactly as before (read from `have`).
+            for g in [k] + ([o for o, (_, od) in have.items() if od == k and o != k] if k.startswith("f:tag:") else []):
+                if g in have:
+                    new_rev = new_rev or _bump(conn)
+                    conn.execute("DELETE FROM tray WHERE key = ?", (g,))
+                    del have[g]
+                    changed.append(g)
             continue
         if k in have and have[k][0] == e and have[k][1] == d:
             continue
@@ -366,6 +369,24 @@ def _holds(ans: tuple, row) -> bool:
     return got == ans[3] if ans[1] == "type" else not (set(ans[2]) & set(got))
 
 
+def _agrees(answer, ans: tuple, row) -> bool:
+    """Whether a tag answer may be written beside what the tray holds under its `<id>:tags:<list>` (fix round 1, BY
+    CONTENT): `unsure` makes no claim; a correction needs `_holds`; `right` / `none` need no row there, or one that keeps
+    what the answer says was right (the kind: the row's list equal to `was`; a signal: the asked signal still in it). Pure."""
+    if answer == "unsure":
+        return True
+    if ans[3] != ans[2]:
+        return _holds(ans, row)
+    if row is None:
+        return True
+    lists = (row[0].get("fields") or {}).get("lists") if isinstance(row[0], dict) and row[0].get("op") == "tag" \
+        and isinstance(row[0].get("fields"), dict) else None
+    got = lists.get(ans[1]) if isinstance(lists, dict) else None
+    if not isinstance(got, list):
+        return False
+    return got == ans[2] if ans[1] == "type" else set(ans[2]) <= set(got)
+
+
 def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date, *, whole: list | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """The batch's changes for `rows` (key, entry, meta): new tasks first (a chat create, a card's Create built by
     `review_cards.card_changes`), then the rest in `pos` order. A card's Create that can no longer be made (answered
@@ -374,9 +395,9 @@ def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date, *,
     routes write theirs directly), and an answer whose question is no longer one that would be asked (`followups.still_asked`:
     its task left the kind's state, three weeks passed, the "how long" switch went off; answered or not, among today's ten
     or not), with NOT_ASKED. A tag question's answer (1t) is checked BY CONTENT against the whole tray (`whole`; `rows`
-    when not given): a correction's record (its `now` differs from `was`) is written only while the row under
-    `<id>:tags:<list>` holds that `now` (`_holds`, whoever staged it), else TAG_CHANGED and that row applies as the opened
-    task's own pick; a `tag` row the rule staged (it decides an `f:tag:` item) is left out with NOT_ASKED beside its
+    when not given): a record is written only while the row under `<id>:tags:<list>` agrees with it (`_agrees`, whoever
+    staged it: a correction needs that row holding its `now`; Right or None of them needs no row there, or one keeping what
+    it says was right; Not sure is unchecked), else TAG_CHANGED and that row applies as the opened task's own pick; a `tag` row the rule staged (it decides an `f:tag:` item) is left out with NOT_ASKED beside its
     record when the question went, and with TAG_ALONE when its record is no longer in the tray; a row the opened task's
     picker wrote decides nothing and applies as any edit. Returns (changes, gone: [{task_id, why}], cards: [{evidence_id,
     plan}]). Reads only."""
@@ -401,9 +422,9 @@ def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date, *,
             gone.append({"task_id": e.get("task_id"), "why": NOT_ASKED})
             continue
         d = (m or {}).get("decides")
-        if op in batches.RECORD_OPS and k.startswith("f:tag:"):      # 1t: a correction goes only with the tag it says
+        if op in batches.RECORD_OPS and k.startswith("f:tag:"):      # 1t: an answer goes only beside a tag that agrees with it
             ans = _tag_answer(k, e)
-            if ans is None or (ans[3] != ans[2] and not _holds(ans, now_tray().get(_tag_key(ans)))):
+            if ans is None or not _agrees((e.get("fields") or {}).get("answer"), ans, now_tray().get(_tag_key(ans))):
                 gone.append({"task_id": e.get("task_id"), "why": TAG_CHANGED})
                 continue
         elif op == "tag" and isinstance(d, str) and d.startswith("f:tag:"):   # 1t: the rule's tag row of a correction

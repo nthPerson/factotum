@@ -293,22 +293,48 @@ def test_take_back_leaves_a_tag_the_picker_rewrote(conn, cfg):
     assert sorted((k, d) for k, _, d in rows_of(conn)) == [("7:tags:type", None), ("f:tag:7", "f:tag:7")]
 
 
-def test_right_beside_a_picked_tag_still_writes(conn, cfg):
-    """The coordinator's case 5: Right stages no tag row; the picker's row beside it is his own later edit."""
-    asked(conn, cfg, tid=7)
+def test_right_or_none_beside_a_tag_that_says_otherwise_is_left_out(conn, cfg):
+    """Fix round 1 (the coordinator's ruling on case 5): Right or None of them is written only while the picker's row under
+    the same key agrees with it; otherwise it is left out with TAG_CHANGED and his pick applies. Not sure is unchecked."""
+    w = asked(conn, cfg, tid=7)
+    asked(conn, cfg, kinds=[], tid=8, w=w)
     begin(conn, cfg)
     decide(conn, cfg, "f:tag:7", "right")
+    decide(conn, cfg, "f:tag:8", "none")
     page_put(conn, "7:tags:type", pick(7, "type", ["design"]))
-    res = apply_all(conn, cfg)
-    assert res["skipped"] == []
-    assert live_tags(conn, 7, "type") == [("design", "owner")] and live_answer(conn, 7)[0] == "right"
+    page_put(conn, "8:tags:type", pick(8, "type", ["design"]))
+    res = apply_all(conn, cfg, keys=["7:tags:type", "8:tags:type"], whole_tray=False)     # the panel's Apply drags the answers in
+    assert sorted((s["task_id"], s["why"]) for s in res["skipped"]) == [(7, tray.TAG_CHANGED), (8, tray.TAG_CHANGED)]
+    assert live_tags(conn, 7, "type") == [("design", "owner")] == live_tags(conn, 8, "type")
+    assert live_answer(conn, 7) is None and live_answer(conn, 8) is None and rows_of(conn) == []
+    asked(conn, cfg, tid=9, w=w)
+    begin(conn, cfg)
+    decide(conn, cfg, "f:tag:9", "unsure")
+    page_put(conn, "9:tags:type", pick(9, "type", ["design"]))
+    assert apply_all(conn, cfg)["skipped"] == [] and live_answer(conn, 9)[0] == "unsure"
+
+
+def test_right_on_a_signal_goes_only_beside_a_list_that_keeps_it(conn, cfg):
+    for tid, keeps, written in ((7, ["decided"], True), (8, ["led_others"], False)):
+        asked(conn, cfg, signals=["decided", "led_others"], own_type=["design"], tid=tid)
+        begin(conn, cfg)
+        decide(conn, cfg, f"f:tag:{tid}", "right")
+        page_put(conn, f"{tid}:tags:signal", pick(tid, "signal", keeps))
+        res = apply_all(conn, cfg)
+        assert [s["why"] for s in res["skipped"]] == ([] if written else [tray.TAG_CHANGED])
+        assert [k for k, _ in live_tags(conn, tid, "signal")] == keeps
+        assert (live_answer(conn, tid) is not None) is written
 
 
 def test_a_tag_row_whose_answer_was_taken_out_alone_is_not_written(conn, cfg):
     asked(conn, cfg, tid=7)
     begin(conn, cfg)
     decide(conn, cfg, "f:tag:7", "kind:engineering")
-    page_put(conn, "f:tag:7", None)                                       # the tray's × on the answer's row alone
+    page_put(conn, "f:tag:7", None)                                       # the tray's × on the answer's row: the server takes both
+    assert rows_of(conn) == []
+    decide(conn, cfg, "f:tag:7", "kind:engineering")
+    conn.execute("DELETE FROM tray WHERE key = 'f:tag:7'")                # any other way the answer's row went alone: the last defence
+    conn.commit()
     res = apply_all(conn, cfg)
     assert [s["why"] for s in res["skipped"]] == [tray.TAG_ALONE]
     assert live_tags(conn, 7, "type") == [("writing", "model")] and live_answer(conn, 7) is None
