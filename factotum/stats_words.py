@@ -40,6 +40,14 @@ def _id(n, say: bool) -> str:
     return spoken.number_words(int(n)) if say else str(int(n))
 
 
+def _clock(h: int, say: bool) -> str:
+    """An hour of the day: "12 PM" on the page, "noon" or "one PM" aloud."""
+    h = int(h) % 24
+    if say:
+        return {0: "midnight", 12: "noon"}.get(h) or f"{spoken.count_words(h % 12)} {'AM' if h < 12 else 'PM'}"
+    return f"{h % 12 or 12} {'AM' if h < 12 else 'PM'}"
+
+
 def _decimal(h, say: bool) -> str:
     """A figure with one decimal as the engine gave it ("1.5", aloud "one point five"); a whole one as a count."""
     h = round(float(h), 1)
@@ -70,7 +78,7 @@ def day(d, today: date, say: bool) -> str:
 
 def _label(bucket, say: bool) -> str:
     """An answer's words from `definitions.TIME_LABELS`: in quotation marks on the page, bare aloud."""
-    words = D.TIME_LABELS.get(bucket, str(bucket))
+    words = (T.get(f"o_{bucket}") if say else None) or D.TIME_LABELS.get(bucket, str(bucket))
     return words if say else f"“{words}”"
 
 
@@ -112,7 +120,8 @@ def _slots(slots: dict, say: bool) -> dict:
 def fill(key: str, say: bool, **slots) -> str:
     """`spoken.TEMPLATES[key]` with numbers through `num` (an `id` as a task's number) and days through `day` (a `today` slot
     is the day the words are said from); a string slot is put in as it is."""
-    return _up(T[key].format(**_slots(slots, say)))
+    tpl = re.sub(r"\{(\w+)\} days", lambda m: "{%s} day" % m.group(1) if slots.get(m.group(1)) == 1 else m.group(0), T[key])
+    return _up(tpl.format(**_slots(slots, say)))
 
 
 def parts(key: str, say: bool, **slots) -> str:
@@ -224,7 +233,8 @@ def _class_head(which: str, c: dict, say: bool) -> str:
 def _class_rate(c: dict, say: bool) -> str:
     if not c["resolved"]:
         return ""
-    key = "st_rate" if c.get("pct") is not None else "st_rate_counts"
+    below = "below_floor" in c["notes"] if "notes" in c else c.get("pct") is None
+    key = "st_rate_counts" if below else "st_rate"
     return fill(key, say, a=c["on_time"], b=c["resolved"], c=c["within_day"])
 
 
@@ -241,12 +251,12 @@ def _class(which: str, c: dict, p: dict, say: bool) -> list[str]:
         return out
     out.append(parts("st_rest", say, late=c["late"], missed=c["missed"], aside=c["aside"], after=c["dropped_after"], lapsed=c["lapsed"]))
     out.append(parts("st_not_in_rate", say, day_unknown=c["done_day_unknown"], how_unknown=c["done_how_unknown"],
-                     drop_unknown=c["dropped_day_unknown"], open=c["open_ahead"] + c["open_overdue"]))
+                     drop_unknown=c["dropped_day_unknown"], open=c["open"]))
     if c.get("late_days_max") and c["late"]:
         out.append(fill("st_late_days", say, n=c["late_days_max"]))
     if which == "outside" and c["missed"]:
         out.append(T["st_missed_means"])
-    if c.get("imported"):
+    if c.get("imported") and ("imported_days" in c["notes"] if "notes" in c else True):
         out.append(fill("st_imported_days", say, n=c["imported"]))
     if which == "own":
         mv = c.get("moved") or {}
@@ -346,7 +356,7 @@ def _sources(r: dict, p: dict, today: date, say: bool) -> list[str]:
     rec = p.get("recordings") or {}
     if rec.get("count"):
         out.append(fill("st_sources_rec", say, r=rec["count"], n=rec["tasks"], m=rec["median"], x=rec["most"], f=rec["most_finished"]))
-    nr = sum(x.get("not_real", 0) for x in p.get("rows") or [])
+    nr = p.get("not_real", 0)
     if nr:
         out.append(fill("st_sources_not_real", say, n=nr))
     return [s for s in out if s]
@@ -398,14 +408,15 @@ def _rhythm(r: dict, p: dict, today: date, say: bool) -> list[str]:
     c = p.get("closes") or {}
     if c.get("n"):
         out.append(T["st_closes_caption"])
-        if c.get("busiest"):
-            out.append(fill("st_closes_hours", say, h1=c["busiest"][0], h2=c["busiest"][1], n=c["n"]))
+        b = c.get("busiest")
+        if b:
+            out.append(fill("st_closes_hours", say, h1=_clock(b["h1"], say), h2=_clock(b["h2"], say), n=b["n"]))
     v = p.get("voice") or {}
     if v.get("review") or v.get("talk"):
         out.append(fill("st_voice", say, review=v["review"], talk=v["talk"], day=_date(v["since"]), today=today))
     a = p.get("applies") or {}
     if a.get("by_voice") or a.get("by_hand"):
-        out.append(fill("st_applies", say, v=a["by_voice"], n=a["by_voice"] + a["by_hand"]))
+        out.append(fill("st_applies", say, v=a["by_voice"], n=a["all"]))
     f = p.get("followups") or {}
     if f.get("made"):
         out.append(fill("st_followups", say, made=f["made"], answered=f["answered"], unsure=f["unsure"], passed=f["passed"], waiting=f["waiting"]))
@@ -422,8 +433,7 @@ def _people(r: dict, p: dict, today: date, say: bool) -> list[str]:
 
 
 def _proposed_line(p: dict, say: bool) -> str:
-    rows = (p.get("rows") or {}).values()
-    return fill("st_proposed", say, offered=p["base"], accepted=sum(x.get("accepted", 0) for x in rows))
+    return fill("st_proposed", say, offered=p["base"], accepted=p["accepted"])
 
 
 def _claude(r: dict, p: dict, today: date, say: bool) -> list[str]:
@@ -439,7 +449,7 @@ def _claude(r: dict, p: dict, today: date, say: bool) -> list[str]:
             out.append(fill("st_staged", say, n=a["staged_applied"]))
         lk = a.get("lookups") or {}
         out.append(fill("st_lookups", say, asked=lk["asked"], first=lk["asked_first"], sent=lk["sent"]) if lk.get("asked") else T["st_lookups_none"])
-        left = sum((a.get("egress") or {}).values())
+        left = a.get("egress_total", 0)
         if left:
             out.append(fill("st_left", say, n=left))
         h, q = a.get("handoffs") or {}, a.get("requests") or {}
@@ -465,6 +475,8 @@ def _estimates(r: dict, p: dict, today: date, say: bool) -> list[str]:
             continue
         if e and e.get("n") and e.get("lo_bucket") and e.get("hi_bucket"):
             out.append(_bucket_range(e["lo_bucket"], e["hi_bucket"], s, e["n"], say))
+        if e and e.get("meant"):
+            out.append(T["st_est_meant"].format(meant=_label(e["meant"], say), size=spoken.size_words(s)))
     lg = p.get("large") or {}
     if lg.get("n") is not None and lg["n"] < lg.get("needed", 5):
         out.append(fill("st_est_large", say, n=lg["n"]))
@@ -485,8 +497,10 @@ def _curio(r: dict, p: dict, today: date, say: bool) -> list[str]:
         out.append(fill("st_cur_mentioned", say, id=p["most_mentioned"]["id"], n=p["most_mentioned"]["n"]))
     if p.get("recording_most"):
         out.append(fill("st_cur_recording", say, n=p["recording_most"]["tasks"], f=p["recording_most"]["finished"]))
-    if p.get("same_day") and p["same_day"].get("of"):
-        out.append(fill("st_cur_same_day", say, n=p["same_day"]["n"], of=p["same_day"]["of"]))
+    sd = p.get("same_day") or {}
+    for which in ("outside", "own"):
+        if (sd.get(which) or {}).get("of"):
+            out.append(fill("st_cur_same_day_" + ("out" if which == "outside" else "own"), say, n=sd[which]["n"], of=sd[which]["of"]))
     la = p.get("longest_answered")
     if la:
         out.append(T["st_cur_answered"].format(id=_id(la["id"], say), bucket=_label(la["bucket"], say)))

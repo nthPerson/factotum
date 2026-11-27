@@ -27,7 +27,7 @@ def test_the_new_templates_pass_the_spoken_checks():
     old = (ROOT / "factotum/spoken.py").read_text(encoding="utf-8")
     import subprocess
     base = subprocess.run(["git", "show", "a9f92f6:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
-    assert '"st_' not in base and len(ST) == 88
+    assert '"st_' not in base and len(ST) == 89
     for k, v in ST.items():
         assert not re.search(r"[:;—–\"“”]| - ", v), k
         assert not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v) and "percent" not in v.lower(), k
@@ -108,7 +108,7 @@ def test_unknowns_are_said_never_rounded(conn, cfg, world):
     assert any("finished with how unknown" in s for s in not_in)
     assert "how unknown" not in SW._class_rate(f["outside"], False)
     # a class with a rate says it without the counts-only sentence
-    c = dict(f["outside"], pct=70, resolved=12, on_time=8, within_day=2)
+    c = dict(f["outside"], pct=70, resolved=12, on_time=8, within_day=2, notes=[])
     assert SW._class_rate(c, False) == "8 of 12 on time, and 2 within a day."
     # a panel before its since: the day, not a number
     early = stats.run(conn, cfg, {"period": "custom", "from": "2026-09-01", "to": "2026-09-30", "panels": ["rhythm", "estimates"]}, TODAY)
@@ -132,3 +132,17 @@ def test_parts_leave_out_zero_and_unbacked_finds_new_numbers():
         "Why dropped, by your answers, 1 not needed any more, 2 no time for it, and 3 not answered."
     assert SW.unbacked("14 of 19, in 2026, 7.5 hours", {"14", "19", "2026"}) == ["7.5"]
     assert SW.list_head(3).startswith("3 finished tasks") and SW.list_head(0) == SW.T["st_list_none"]
+
+
+def test_fix_round_lines_and_no_arithmetic(conn, cfg, world):
+    r = stats.run(conn, cfg, {"period": "this_month", "panels": ["rhythm", "curio", "flow", "estimates"]}, TODAY)
+    out = SW.page(r, TODAY)["panels"]
+    assert "Outside deadlines finished on the very day, 0 of 3." in out["curio"]["lines"]
+    assert "Your own commitments finished on the very day, 1 of 4." in out["curio"]["lines"]
+    assert "Most between 12 PM and 1 PM, 10 closes." in out["rhythm"]["lines"]
+    assert any("open now, 3 of them overdue" in s for s in out["flow"]["lines"])
+    assert any(s.startswith("The capture prompt means") for s in out["estimates"]["lines"])
+    assert SW.fill("st_late_days", False, n=1) == "The latest was 1 day late."
+    assert SW.fill("st_late_days", True, n=1) == "The latest was one day late."
+    assert SW._clock(12, True) == "noon" and SW._clock(13, True) == "one PM" and SW._clock(24, False) == "12 AM"
+    assert "sum(" not in re.sub(r"sum\(_words", "", (ROOT / "factotum/stats_words.py").read_text(encoding="utf-8"))
