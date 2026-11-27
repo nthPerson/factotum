@@ -352,7 +352,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   (`NO_TAG_KEYS`), so `/api/batches/apply`, the connector, Chat and the planner can write none. The op writes no `tasks` column (`edited_at`
   included), queues no ripple and is no "changed since" (`batches.NOT_CHANGES`, held equal to `aloud/assist.py`'s SQL by a test); a list whose every
   given key was refused is left as it is (an explicitly empty list is written); undo is list by list and skips a list changed since or named by a
-  later live batch. Tests: `tests/test_tags_op.py::test_without_tag_keys_the_op_is_skipped_whole`, `::test_unknown_keys_are_skipped_and_the_rest_stands`,
+  later live batch. **A batch that is not the owner's skips a list whose newest live `tags` change is his** (2026-11-27, the whole-stage review's F1;
+  `batches._owner_lists`, `TAG_YOURS`): re-read inside `apply`'s own write transaction (one SELECT per op over `changes`, which has no index: 0.26 ms
+  at 20,000 changes), so a run's read at its start is not enough and a run in flight can never overwrite a pick he applied meanwhile. Test:
+  `tests/test_tags_op.py::test_a_run_in_flight_leaves_a_list_he_picked_meanwhile`. Tests: `tests/test_tags_op.py::test_without_tag_keys_the_op_is_skipped_whole`, `::test_unknown_keys_are_skipped_and_the_rest_stands`,
   `::test_a_list_whose_every_key_is_refused_is_left_as_it_is`, `::test_undo_list_by_list_and_skip_what_changed_since`,
   `::test_neither_reader_calls_it_changed_since`, `::test_no_outside_path_can_send_a_tag`,
   `tests/test_tags_review_guards.py::test_only_batches_writes_task_tags`.

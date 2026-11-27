@@ -79,8 +79,9 @@ what it costs and whether it migrates, is in `docs/COMMANDS.md`.
 - Three whitelists decide what may be set: `batches.SETTABLE` (task fields), `config.SETTINGS_KEYS` (a Settings
   key also needs its `DEFAULTS` entry, a control, the example YAML, and `MINIMA` / `CHOICES` where it applies),
   and `mcp_server._validate_changes` (what a connector or skill may write). A new field or key needs every place.
-- Absent means off for every scheduled paid run and anything that mails or writes outside the machine. Read a
-  switch with `C.value(cfg, key)`. A file-only key keeps a literal default in code equal to the three YAML files
+- Absent means off for every scheduled paid run and anything that mails or writes outside the machine, except the
+  switches the owner decided are on when new (`config.ON_WHEN_NEW`: ripples, filing, Review aloud's sentences, the
+  assistant, tagging). Read a switch with `C.value(cfg, key)`. A file-only key keeps a literal default in code equal to the three YAML files
   (the example, the starter, `tests/fixtures/factotum.fixture.yaml`).
 - `db.log_run` and `set_setting` do not commit; the caller does. A scheduler branch that returns without
   committing holds SQLite's write lock and every Apply fails. `set_setting` JSON-encodes: pass the value itself.

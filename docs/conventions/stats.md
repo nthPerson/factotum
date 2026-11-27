@@ -261,8 +261,11 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   (OPEN_POINTS)
   (`tests/test_stats_voice.py::test_resolve_refuses_and_names_the_problem`, `::test_answer_writes_nothing_and_equals_the_words`,
   `tests/test_stats_voice_fast.py::test_follow_ups_build_on_the_last_ask`).
-- **Template counts** (counted 2026-11-27 from `spoken.TEMPLATES`): 30 `st_v_` keys, 129 `st_` keys (`tests/test_stats_words.py` pins 99 + 30); 142
-  `st_` keys since 1b's 13 (99 + 30 + 13, pinned beside the figure).
+- **Template counts** (counted 2026-11-27 from `spoken.TEMPLATES`): 30 `st_v_` keys, 129 `st_` keys (`tests/test_stats_words.py` pins 99 + 30); 144
+  `st_` keys since 1b's 15 (99 + 30 + 15, pinned beside the figure; counted 2026-11-27 with one read of `spoken.TEMPLATES`: 144 `st_`, 30 of them `st_v_`).
+  The count of tagged tasks is said by list: `st_tagged_kind` "{n} of {of} tasks closed in this period have a kind.", `st_tagged_skills` "… have their
+  skills set.", `st_tagged_signals` "… have their signals set." (2026-11-27, the whole-stage review's F4; `stats_words._tagged`, `TAGGED_KEYS`; the
+  one `st_tagged` it replaced counted the type for every figure). Test: `tests/test_stats_tags_words.py::test_kinds_skills_and_signals_are_said_with_counts`.
 - **A tag is no stored mark: what is set, whose and how old are read from the `tags` changes, the keys from the live rows** (2026-11-27, task stats 1b;
   `tags.state`, `stats._task_tags`; the same rule as `task_records.live`): a `task_tags` row is live only while its batch is not undone, because an older build's undo
   marks the batch and leaves the rows. **An untagged task is under no key anywhere**: "(untagged)" ("Not tagged yet") is a list never set, "(none)" ("No
@@ -291,9 +294,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   review's finding). Test: `::test_tags_move_no_live_figure_but_the_estimate`.
 - **`STATS_LISTS` cuts the tag lists and the split rows** (2026-11-27; `mcp_server.STATS_LISTS`, `_stats_list`): `kinds.skills`, `kinds.grid.rows` and
   the `split_rows` of flow, follow and days, so a `tasks_stats` result split by skill stays under `TOOL_BUDGET` (about 62 KB at 25 skills, uncut);
-  `where.rows` also grows with a skill split (about 60 bytes a skill) and is not in the list (OPEN_POINTS). Test:
+  `where.rows` (which also grows with a skill split, about 60 bytes a skill) joined the list in the fix pass. Test:
   `::test_the_tool_cuts_skills_and_split_rows_to_its_budget`.
 - **A tag key is named by the owner's configured name, and the words say counts, never a percentage** (2026-11-27; `stats_words._tag_name`,
-  `SIGNAL_WORDS`, `TAG_NONE`, `UNTAGGED`, `_signals_line`; the 13 `st_` keys): "Of the eleven finished tasks with a kind, most were …"; every figure a
+  `SIGNAL_WORDS`, `TAG_NONE`, `UNTAGGED`, `_signals_line`; the 15 `st_` keys): "Of the eleven finished tasks with a kind, most were …"; every figure a
   sentence says is a key the engine gave (R8). Tests: `tests/test_stats_tags_words.py::test_the_tag_splits_are_said_by_name`,
   `::test_nothing_tagged_still_says_tags_later`, `::test_the_new_words_pass_the_checks`.

@@ -1642,7 +1642,7 @@ five answers; 4: stage 1b, the effort estimate pools by size within a kind, "Tas
   today)` in digits, `answer(result, figure, today)` in number words aloud (at most 60 words). A base is always said, an unknown is said as
   unknown and never rounded, a count of one takes the singular noun and verb (`SINGULAR`), and the words never add: a total a sentence says
   is a key the engine gave (R8; `tests/test_stats_words.py::test_fix_round_lines_and_no_arithmetic`). Every fixed sentence is in a table the
-  forbidden-words tests read. (30 `st_v_` templates joined them with stats by voice, below: 129 `st_` keys, counted from `spoken.TEMPLATES` after the fix pass; 142 since tags, below.)
+  forbidden-words tests read. (30 `st_v_` templates joined them with stats by voice, below: 129 `st_` keys, counted from `spoken.TEMPLATES` after the fix pass; 144 since tags, below.)
 
 **Task stats, stage 1v: stats by voice** (2026-11-27; `factotum/dates.py` `resolve_period`, `definitions.named_spans`, `factotum/stats_words.py`,
 `factotum/stats_voice.py`, `aloud/match.py` `STATS_ASKS` / `STATS_FOLLOW`, `aloud/assist.py` `stats_plan`, `mcp_server.py` `assistant_stats`,
@@ -1801,7 +1801,10 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   key must not wipe his list; an explicitly empty list is written, which records "nothing fits"); two types are refused; any task takes tags, closed
   ones too. It writes no `tasks` column (`edited_at` included), queues no ripple and no mirror push, and its `changes.field` `tags` is no "changed
   since" for either reader (`batches.NOT_CHANGES`, `views.changed_since`, `aloud/assist.py::changed_since`). `by` is `owner` when
-  `definitions.owner_batch(source, cause)[0]`, else `model`; an owner batch writes only the lists it changes. Per list: the live rows are replaced
+  `definitions.owner_batch(source, cause)[0]`, else `model`; an owner batch writes only the lists it changes. **A batch that is not his skips a list
+  whose newest live `tags` change is his**, re-read inside `apply`'s own write transaction (`batches._owner_lists`, one SELECT per op; the skip says
+  `TAG_YOURS`, "Task-N: its kind of work are yours now; left as they are"), so a tagging run in flight can never overwrite a pick he applied
+  meanwhile. Per list: the live rows are replaced
   and ONE `changes` row (field `tags`, `old` and `new` as `{list: keys}`) is written.
 - **Undo is list by list** (`batches._undo_tags`): a list comes back only while its live rows are exactly what the batch wrote, all of that batch, and
   no later live batch named the list; otherwise that list is skipped with "Task-N: its <kind of work|skills|signals> were changed after this batch;
@@ -1836,7 +1839,10 @@ he sees the tags on every opened task, corrects any of them through the tray, an
 - **Arrival** (`tagging.wants`, `job`, `due`; scheduler job `tags`): the first call of the job with the switch in effect writes the **stamp**
   `state.tagging.since_id` (the highest task id, 0 with none), once, and never rewrites it. A task is **arrival** when its id is above the stamp, it
   has no Notion link, it is counted (not the source of a live `same_as`, not closed by an undo), has a list not set and is not set aside, its origin's
-  youngest task is `claude.tagging.delay_minutes` (15) old, and it was made within `claude.tagging.arrival_days` (7) days: an older untagged task above
+  youngest task is `claude.tagging.delay_minutes` (15) old, and it REACHED Factotum within `claude.tagging.arrival_days` (7) days: a task reached
+  Factotum at its `created_at`, or, for a task of source `Plaud` (a recording's task is inserted outside any batch and its `created_at` is the
+  recording's own time), at its first `plaud_note` link when that is later (`tagging.wants`, `LINKED_AT`, `REACHED_SINCE`, `_reached`; one
+  statement, no read of `changes`); both the horizon and the delay are measured from that time. An older untagged task above
   the stamp is returned as `older` for a backfill by request and is never run by the job. At most `claude.tagging.hourly_cap` (6) runs an hour, one
   group a tick, no run while the type list is empty or Claude is unavailable. Nothing older than the stamp is tagged without his tap. The scheduler asks
   `tagging.due` (reads only) before it runs the job, so an idle tick writes nothing, and every branch of the job commits.
@@ -1864,8 +1870,13 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   that show each; it writes no tag. **The backfill** (`backfill_ids`: counted, untagged, not arrival, not set aside, imported faded tasks last) runs one
   origin a run, or mixed by project only when he picks that way; his two ways are shown with their estimates and the mixed way with its warning.
   **Re-tag** (`retag_ids`) takes the tasks whose model-set list was tagged against an earlier version of it, never his own, and writes only that list.
-  Estimates (`tagging.EST_ONE` $0.02 to $0.03 a run of one task, `EST_TWENTY` $0.04 to $0.06 a run of twenty, `EST_SEED` $0.05 to $0.08) are the design's,
-  interpolated by group size, until the paid checks (§13) replace them; the page never works one out.
+  Estimates (`tagging.EST_ONE` ($0.03, $0.04) a run of one task, `EST_TWENTY` ($0.05, $0.065) a run of twenty, `EST_SEED` ($0.05, $0.06)) are the ones
+  paid check T1 measured (2026-11-27), interpolated by group size; the page never works one out, and it never draws an offer without the server's
+  estimate. `tagging.month(conn)` gives `{origins, usd}`: the distinct origins of the counted tasks that reached Factotum in the last 30 days times
+  `EST_ONE`'s two ends, and `tagging.run_cents()` the cents of a run (`[3, 6]`, from `EST_ONE[0]` and `EST_TWENTY[1]`). **A tap on a day the failure
+  breaker has tripped is refused** (`tagging.rest_refusal`, `api._tag_request`): 409 with the rest's own line ("Tagging rests until tomorrow: 3 runs
+  failed today."), nothing stored and the scheduler not woken; the cost rest is arrival's and refuses no tap. The three stop sentences are verbatim in
+  the list of limits above; a reply that answers no task is a failed run (code `omitted`).
 - **Suggestions and accepting one** (`tagging.note_suggestions`, `name_problem`, `accept`, `dismiss`): a run (up to 3) and the seed (up to 25) may
   suggest a list entry `{list, name, refs}`. A name must be 1 to 32 characters of `[A-Za-z0-9+#./ -]` with a letter, 1 to 4 words and no run of three
   digits; refused as a link when it holds `@`, `//` or `www` or a dotted word ending in a common top-level domain ("Node.js" passes, "example.com" does
@@ -1877,7 +1888,7 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   in the box until he writes it); his own rewording passes the format rules and "exists" only, the project and people refusals guard the model's words.
   In ONE transaction the entry is appended to `state.tags.added`, the row becomes accepted, and one `tagging` batch (cause queue `accept`) tags the
   calling tasks with the key (a task whose list is his is skipped; a retired key becomes its replacement); History undoes the batch and the entry
-  stays. No run. A card says "suggested from work you do not show" when more than half its tasks are in projects whose `taxonomy.projects[].public` is
+  stays. No run. A card says "Suggested from work you do not show." (its own sentence) when more than half its tasks are in projects whose `taxonomy.projects[].public` is
   not `detail` (absent is `none`, so every card carries it until stage 2).
 - **Check tags** (`tagging.check_sample`, `check_answers`, `tag_checks`): a sitting of forty closed tasks of the last 12 months with a model-set list and
   no live `task_answers` row of kind `tag`: one task per kind of work used, then every task with a model-read signal up to fifteen, then a seeded draw
@@ -1887,7 +1898,8 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   signal's right over given). History's Undo takes it back as one change.
 - **Routes** (all `NOT_PRESS`, each with its sentence; a refusal is 400 or 409, never 401 or 403): `GET /api/stats/tags` (the full view,
   `tagging.settings_view`, on a read connection); `GET /api/settings` carries only `stats_tags` as `tagging.settings_brief` (`"full": false`: the
-  switch, the scheduler, the request, the rest, the stopped sentence and counts, no pass over the tasks); `POST /api/stats/tags/backfill` `{mixed,
+  switch, the scheduler, the request, the rest, the stopped sentence and counts, `day_usd`, `day_failures` and `run_cents`, no pass over the tasks;
+  the full view, `GET /api/stats/tags`, adds the lists, estimates, suggestions and `month`); `POST /api/stats/tags/backfill` `{mixed,
   limit?}`, `/seed`, `/retag` `{list, mixed}`, `/stop`; `POST /api/stats/tags/suggestions/{sid}/accept` `{name, description}` and `/dismiss`; `POST
   /api/stats/tags/aside/{task_id}/clear`; `GET` and `POST /api/stats/tags/check` (`{answers}`). Every write answers with the full view and never fails
   for it after a commit.
@@ -1897,7 +1909,9 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   checkboxes for the others); a pick stages one `tag` row per list under `<id>:tags:<list>` and the server's own set removes it again; the counted
   signals are muted chips "from the record", never editable. A tag is never drawn in Review's editor or in the follow-up card's read-only details
   (`noTags`). History says "tags: <list> …" in words and a tagging batch as "N tasks tagged"; the Log names the source "tagging". **Settings → Stats**
-  gains the switch "Tag new tasks" and the section: Suggest skills, Tag your N earlier tasks (the two ways with their estimates and the warning, one
+  gains the switch "Tag new tasks", whose sentence takes a run's cents, the day's bounds and the month from the SERVER (`TAG_WORD.switchRun`,
+  `switchMonth`, `switchBounds`; a person's own figure is never written into the page's words, and with no view the clause is left out), and the
+  section (it reads the full view from `GET /api/stats/tags` when drawn, and draws no offer without the server's estimate): Suggest skills, Tag your N earlier tasks (the two ways with their estimates and the warning, one
   origin chosen), a running request's line with what is left, Stop, the rest and stop sentences in the server's words, suggestion cards with an
   Accept box (the name prefilled, the description empty, held in `draft`), a re-tag per list after a list changed, set-aside tasks with Try again, and
   Check tags. The Claude section's warning reads "Ripples, filing and tagging wait:" and fires for tagging alone.
@@ -1912,13 +1926,15 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   list set empty and "(untagged)" ("Not tagged yet") for a list never set, and **an untagged task is under no key anywhere**. A tag split or panel
   carries `tags_missing` (and the figure says "once your tasks are tagged") only while no counted task has that list set. A `tags` change is no
   "touched" in People and no proposal in What Claude proposed (the engine leaves the one field out), and `mcp_server.STATS_LISTS` may cut the skills,
-  the grid and the split rows of a `tasks_stats` result to its 40 KB budget. **The kind cell** (`stats._estimator`, `STATS_VERSION` 4): an estimate
+  the grid, `where.rows` and the split rows of a `tasks_stats` result to its 40 KB budget. **The kind cell** (`stats._estimator`, `STATS_VERSION` 4): an estimate
   uses his own answer, else the (size, kind) cell when the task has exactly one kind and the cell holds at least the private floor of answers, pooled
   toward the size, else the (size, project) cell as before; the stats label stays true because the cell is used only where the size is checked.
 - **By voice** (`stats_words.answer`, `spoken.TEMPLATES` `st_kinds`, `st_skills`, `st_signals` and their `_one`, `_none`, `st_kinds_effort`,
-  `st_tagged`, `st_several_each`, `st_dropped_by_kind`; 13 new `st_` keys, 142 in all): kinds, skills and signals and the tag splits are answered with
+  `st_tagged_kind`, `st_tagged_skills`, `st_tagged_signals`, `st_several_each`, `st_dropped_by_kind`; 15 new `st_` keys, 144 in all, counted from
+  `spoken.TEMPLATES`, 30 of them `st_v_`): kinds, skills and signals and the tag splits are answered with
   counts the engine gave and no percentage ("Of the eleven finished tasks with a kind, most were building, then writing."); the signals line ranks the
-  model-read rows and says the counted ones only when none has a finished task; one note says how many closed tasks are tagged. `stats_voice` no longer
+  model-read rows and says the counted ones only when none has a finished task; one note says how many closed tasks have that list set, in the
+  list's own words ("{n} of {of} tasks closed in this period have a kind.", "… have their skills set.", "… have their signals set."). `stats_voice` no longer
   refuses a tag figure; kinds compared, kinds for one project and effort split by a tag are refused in a sentence.
 - **The Log and Usage**: the run kind `tagging` has its budget, timeout, model and `usage.FEATURES` line ("Tagging"); the scheduler's job is `tags`
   (a `tags` row is a rest, a request's end or a seed's line); the suite can never start a real `claude` through `runner.run`
@@ -1927,9 +1943,11 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   USD --db COPY [--keep] [--json] [--names]` (the paid check T1: refuses the configured database, stops before a run that could pass the ceiling,
   never writes a planted task), `tag --seed-skills [--dry-run]` (the paid check T2 with `--dry-run --db COPY --ceiling`), `tag --backfill` and `tag
   --retag LIST` (`--mixed`, `--limit N`, `--dry-run` free).
-- **What it costs**: see §13. The design's estimate is two to six cents a run of one to twenty tasks, about $0.9 to $1.5 a month for new tasks at the
-  design's rate of arrival, and about $4 to $6 for a backfill of the design's 497 tasks one origin a run or $1.00 to $1.50 mixed (the estimates the
-  page shows, until the paid checks). The measured figures are in SETUP §18.
+- **What it costs**: see §13. Measured by paid checks T1 and T2 (2026-11-27, on a copy of the live data, API prices): 3 to 6 cents a run of one to
+  twenty tasks, about $0.05 for a seed; the month of tagging new tasks measured about $2.60 on the live data (the origins of the last 30 days times a
+  run), against the design's $0.9 to $1.5 on which the default was decided; a backfill of the design's 497 tasks about $4 to $6 one origin a run or
+  $1.00 to $1.50 mixed. The estimates the page shows are the server's (the switch's sentence takes a run's cents and the month from the view's
+  `run_cents` and `month`, and the day's bounds from `day_usd` and `day_failures`, never a literal). The measured figures are in SETUP §18.
 
 ## 6. Inputs (each with an `enabled` flag)
 
@@ -4335,7 +4353,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | handoff (stage 5) | the card's own cap, or none where the machine's file allows it | one Claude Code session on one of the owner's machines per prompt he SENT with a tap and APPROVED with his passkey (hand-offs off when absent); its dollar cap is the card's (the folder's `budget_usd` as its default, $5.00 when the folder is added, never above that machine's `limits.max_budget_usd`; "No dollar cap" only where that file's limits say `uncapped`), signed with the run and the CLI's own estimate; its time limit (`hours`, 4 by default) always applies; at most the file's `max_running` (2) at once per machine; no daily cap on sends (each needs his tap and the sheet). Not a runner run: no line in `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`, not counted against any Factotum ceiling. Its `runs` row (kind `handoff`, written when it ends) carries the result's cost at API prices; Log → Usage "Hand-offs to Claude Code". Drafting is one model turn inside the session's $1.00. Measured: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: hand-off approval", P2 and P4, on version 2) |
 | chat-turn / search / draft | $0.60 | on demand |
 | stats by voice (§5, §15, task stats 1v) | no new run, inside `aloud-turn`'s $1.00 a session | the fixed questions ("how was my week", "how is my follow through", "how many did I finish in October") and their follow-ups cost nothing (no Claude run); a question in other words is one model turn of the session's `aloud_turn` run that calls `assistant_stats` (no run kind, budget, timeout or `usage.FEATURES` line of its own); measured by paid check T5 (2026-11-27): seven model turns $0.1514 at API prices, the first $0.0862, each later one $0.0070 to $0.0133 (SETUP §18 "This release: stats by voice") |
-| tagging (§5 "Task stats, stage 1b: tags", task stats 1b) | $0.15 a run, timeout 180 s, Sonnet; at most $0.50 plus one run ($0.65) a day for new tasks; one tap at most twice its estimate plus $0.15 | one no-tools run per origin of newly arrived tasks (one recording, mail thread or course, at most 20 tasks), about fifteen minutes after they arrive, at most 6 runs an hour; ON when `claude.tagging.enabled` is absent (the owner's decision D5, 2026-11-26: §13 below); estimates are the design's, **not yet measured**: about 2 to 3 cents a run of one task and 4 to 6 cents a run of twenty, so about $0.9 to $1.5 a month for new tasks at the design's rate; the backfill and the seed are the owner's taps, each shown with its estimate first (about $4 to $6 for 497 tasks one origin a run, $1.00 to $1.50 mixed; the seed 5 to 8 cents); measured by paid checks T1 and T2: (the lead fills this in) |
+| tagging (§5 "Task stats, stage 1b: tags", task stats 1b) | $0.15 a run, timeout 180 s, Sonnet; at most $0.50 plus one run ($0.65) a day for new tasks; one tap at most twice its estimate plus $0.15 | one no-tools run per origin of newly arrived tasks (one recording, mail thread or course, at most 20 tasks), about fifteen minutes after they arrive, at most 6 runs an hour; ON when `claude.tagging.enabled` is absent (the owner's decision D5, 2026-11-26: §13 below); **measured by paid checks T1 and T2 (2026-11-27, on a copy)**: a run of one task $0.031, a run of twenty $0.054 to $0.061, a seed run $0.051, so the estimates in code are 3 to 4 cents a run of one, 5 to 6.5 cents a run of twenty and 5 to 6 cents a seed; a month of new tasks on the live data is about 59 to 65 runs, about $1.80 to $2.60 (the design's estimate was $0.9 to $1.5, on which the default was decided: told to the owner at the deploy); the backfill and the seed are the owner's taps, each shown with its estimate first (on the live data about $5.76 to $7.65 for 463 tasks one origin a run, $1.36 to $1.77 mixed), and a tap ends by itself at twice its estimate |
 | chat-turn from the Stats tab's box (§8.3, task stats 1s) | $0.60, the same run | one turn only on the owner's Ask, no switch (like Search's box); measured 2026-11-26 by paid check T4 on a copy: one turn that called `tasks_stats` once, **$0.1337** at API prices; nothing on the tab, the command, the tool's data or the Canvas tap costs anything |
 | sweeps, UI, reminders, brief | $0 | $0 |
 

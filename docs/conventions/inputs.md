@@ -122,6 +122,11 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_tagging_run.py::test_a_planted_text_stores_only_keys` (adversarial), `::test_each_value_is_one_json_string_and_people_are_never_shown`,
   `::test_one_poisoned_task_among_twenty_ends_set_aside_alone`, `::test_an_unanswered_task_runs_again_alone_then_counts`,
   `::test_a_run_answering_nothing_of_several_is_split_not_put_back_whole`.
+- **Arrival and its horizon are measured from when a task REACHED Factotum** (2026-11-27, the whole-stage review's F3; `tagging.wants`, `LINKED_AT`,
+  `REACHED_SINCE`, `_reached`): a recording's task is inserted by `sync_file` through `upsert_task`, outside any batch, with the recording's own time as
+  `created_at`, so for a task of source `Plaud` the time is its first `plaud_note` link when that is later; every other creator stamps `created_at`
+  with the moment it arrived. One statement, no read of `changes`; the backfill and `older` are its complement. Test:
+  `tests/test_tagging_queue.py::test_a_recordings_task_arrives_when_it_reached_factotum`.
 - **The job tags only what arrived after its stamp, at most seven days ago, and commits every branch** (2026-11-27; `tagging.SINCE_KEY`, `_stamp`,
   `wants`, `due`, `scheduler._tags`): the first job with the switch on writes `MAX(id)` once and never again; an older untagged task above the stamp
   is returned as `older`, for a backfill by request, never run by the job; the scheduler asks `due` (reads only) first so an idle tick writes
@@ -146,7 +151,15 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_tagging_names.py::test_each_name_rule`, `::test_an_office_counterpart_lets_its_common_words_pass_and_not_a_surname`,
   `tests/test_tag_offers.py::test_accept_makes_the_key_from_his_words_and_tags_the_calling_tasks_with_no_run`.
 - **A tap stores a request and wakes the scheduler; the API never runs Claude, and the estimate is the server's** (2026-11-27; `api._tag_request`,
-  `tagging.request`, `tap_plan`, `estimate`, `EST_ONE`, `EST_TWENTY`, `EST_SEED`): one request at a time, 409 without a scheduler, a request's groups
+  `tagging.request`, `tap_plan`, `estimate`, `EST_ONE`, `EST_TWENTY`, `EST_SEED` (now T1's measured figures, (0.03, 0.04), (0.05, 0.065), (0.05, 0.06)),
+  `tagging.month`, `run_cents`, `rest_refusal`): a tap on a day the failure breaker tripped is 409 with the rest's own line and stores nothing
+  (`tests/test_tag_offers.py::test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing`); the three stop sentences are "Stopped: its runs
+  failed today. Tap again to go on.", "Stopped: its runs came to more than twice the estimate. Tap again to go on." (the estimate's upper bound
+  stored at the tap) and "Stopped: the list changed. Tap again for a new estimate." (a re-tag whose list's version moved); a reply that answers no
+  task is a failed run, code `omitted`, which the breaker counts. `tag_checks` carries `type_asked` and `batch_id` and its reader skips a sitting whose
+  batch was undone; an accept turns a retired key into its replacement; the command's `--backfill` and `--retag` stop at the failure breaker; the paid
+  checks' refusal ends "If FACTOTUM_DB names your copy, unset it and name the copy with --db." (`tests/test_tag_check.py`,
+  `tests/test_tag_offers.py::test_accept_maps_a_retired_key_to_its_replacement`, `::test_the_backfill_command_stops_at_the_days_failures`). One request at a time, 409 without a scheduler, a request's groups
   carry a label in `REQUEST_QUEUES`, a request runs whatever `claude.tagging.enabled` says, and a re-tag keeps its list in `GROUPS_KEY` entries so it
   never loops. Tests: `tests/test_tag_offers.py::test_the_routes_ask_the_scheduler_and_never_run`, `::test_a_request_runs_whatever_the_switch_says`,
   `::test_retag_takes_only_earlier_versions_of_model_lists`, `::test_the_estimates_and_counts`.

@@ -153,4 +153,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   task is a dict in memory and never written, also with `--keep`; **a task's name or a suggested name prints only behind `--names`** in the sample check,
   and the seed check prints a refused name as its code only. Both migrate the COPY (`init_db`), never the configured file. Tests:
   `tests/test_tagging_command.py::test_the_sample_check_refuses_the_configured_database_and_keeps_its_ceiling`,
-  `tests/test_tag_offers.py` `test_the_seed_check_refuses_the_configured_database_and_keeps_its_ceiling`.
+  `tests/test_tag_offers.py` `test_the_seed_check_refuses_the_configured_database_and_keeps_its_ceiling`. The refusal ends "If FACTOTUM_DB names your
+  copy, unset it and name the copy with --db." (the check refused when `FACTOTUM_DB` itself named the copy, as built).
+- **A function defined twice under one name inside `api.create_app` silently replaces the first for every route** (2026-11-27, found by the whole
+  suite's first run, not by any of the stage's own test files): Task 3 defined a second `_refused` for the tags routes, which replaced the API's own
+  for every voice, card, lookup and walk route, so a refusal there raised `AttributeError` (a 500 instead of a 409) in eleven tests; renamed
+  `_tag_refused` (`factotum/api.py`). Name a route helper by its feature, and run the whole suite once before a review, not only the stage's files.
+  Test: the whole suite; the tags routes' refusals in `tests/test_tag_offers.py::test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing`.

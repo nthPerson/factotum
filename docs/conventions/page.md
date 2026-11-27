@@ -155,6 +155,15 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   choices come through three document listeners registered at load. Tests: `tests/test_tags_settings_page.py::test_the_section_in_each_state`,
   `::test_settings_reads_the_full_view_and_draws_the_cheap_part_until_then`, `::test_a_suggestion_card_and_its_accept_box`,
   `::test_check_tags_posts_one_answer_set`.
+- **A person's own figure is never written into the page's words: the switch's sentence takes a run's cents, the day's bounds and the month from the
+  server** (2026-11-27, the lead's mistake caught by the fix pass's builder; `TAG_WORD.switchSub`, `switchRun`, `switchMonth`, `switchMonthOne`,
+  `switchBounds`, `cents`, `nums`; `tagging.run_cents`, `tagging.month`, the view's `day_usd` and `day_failures`): the first draw takes them from
+  `GET /api/settings`' cheap `stats_tags` (cents and bounds) and the month from the full view only once it has arrived and has origins above 0; a
+  clause whose figure is missing is left out, never drawn as a literal or a `{placeholder}`; dollars are written as "$0.00". The page never draws an
+  offer without the server's estimate (`tagsEst`). A kind with nothing finished draws no bar (the table keeps its row), and a share that rounds to
+  nothing reads `STATS_WORD.effortUnder` "under 1% of the estimated effort". Tests: `tests/test_tags_settings_page.py::test_the_section_in_each_state`
+  (the sentence verbatim from the real route's view, no month clause with 0 origins or before the full view, neither cents nor bounds with no view),
+  `::test_a_kind_with_nothing_finished_has_no_bar_and_a_share_under_1_says_so`, `tests/test_tag_offers.py::test_the_month_at_the_last_30_days_rate`.
 - **The one declared net entry of 1b is the Claude warning in `renderSettings`** (2026-11-27; `tests/test_aloud_page_parity.py` `GLUE_EDITS`' `renderSettings`
   entry, one more edit with its reason): "Ripples, filing and tagging wait:" fires for tagging alone. `typingNow` is glue and was not edited, so the
   accept box's text is not counted by it (an app return or a new build's reload does not see it as typed; OPEN_POINTS). `STATS_PANELS` is held equal

@@ -343,7 +343,7 @@ Review's recorded worlds and finds every recording unmoved; Task 2 (d053d29, fix
 suggestions, the scheduler job and the paid check T1's command; Task 4 (bd04436, fix round 5c6051b) the panels Kinds and skills and Signals, the splits
 by type, skill and signal, the kind cell in the effort estimate (`STATS_VERSION` 4) and the voice's words; Task 5 (ec7abee) tags on every opened task
 with pickers, History and Log words and the switch; Task 3 (a95602d, fix round 1aa2f76) the seed, the backfill in two ways, re-tag, accepting a
-suggestion, Check tags and the routes; Task 6 (e9b5fa0, and its follow-up that reads the full view from `GET /api/stats/tags`) Settings → Stats'
+suggestion, Check tags and the routes; Task 6 (e9b5fa0, and its follow-up a79f217 that reads the full view from `GET /api/stats/tags`) Settings → Stats'
 tags section and Check tags, the panels and the counted signals on the opened task; and 5dac7c3, the merge of the owner's follow-up card change, with
 two lines that keep tags out of that card's details. One review per task found what the builders' tests had not, and three of them put limits on
 unattended spend: Task 1's, that a tag change would have moved People's "touched" and What Claude proposed in the engine, and that a list whose every
@@ -354,7 +354,13 @@ short notice" counted a date he had only heard, that the signals line led with s
 skill passed the tool's 40 KB budget; Task 3's, that a failing request could rest each day for ever, that a reply answering nothing escaped the breaker
 and a request had no cost ceiling (a request now ends by itself after three failed runs that day, at twice its estimate or when its list changes, so a
 tap costs at most twice the estimate plus $0.15), and that accepting a suggestion during a re-tag widened it. The owner paused the build after Task 3's
-review ("the next moment that you find to pause, please do") and resumed it later that morning; his follow-up card change went first. What the owner
+review ("the next moment that you find to pause, please do") and resumed it later that morning; his follow-up card change went first. The whole suite's first run (6277 passed, 15 failed) found a real bug no
+task's own tests had seen: Task 3's second `_refused` inside `api.create_app` replaced the API's own for every voice, card and walk refusal (renamed
+`_tag_refused`, b164b68), and three guards that pinned moved files. The rehearsal, the paid checks T1 ($0.3064) and T2 ($0.0508) and the lead's looks
+followed, and the whole-stage review held the deploy for two things: a tagging run in flight overwrote a pick he applied meanwhile, and the measured
+costs (the month about $2.60, not the design's $0.9 to $1.5) had to replace the estimates. The one fix pass (a23ceff, and its follow-up 73acfe5 that
+takes the month and a run's cents from the server instead of writing them into the page) closed both, measured arrival from when a task reached
+Factotum, said one count of tagged tasks per list, refused a tap on a day the breaker had tripped and drew the kinds and bars more truly. What the owner
 sees: new tasks tagged by themselves, tags on every opened task he can correct and History undoes, Settings → Stats with the switch, suggestions, the
 backfill and Check tags, two new panels and three splits, and kinds, skills and signals by voice; the deploy, its window and its back-out are SETUP §18
 "This release: tags"; what is left open is "Known open points after task stats 1b". Still to come: 1t, 2, 3.

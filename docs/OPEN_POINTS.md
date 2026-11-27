@@ -316,15 +316,21 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   by a later owner edit of that list; a three-letter surname passes the name rule's person check and a name that appears only in a task's text (not in
   a counterpart or waiting-on) is not checked, both gated by his accept; a run can pass its $0.15 budget by one turn (the CLI checks the budget between
   turns; not measured), so the stated worst day ($0.65) and a tap's worst (twice its estimate plus $0.15) are at API prices before that overshoot; there is no index on
-  `tasks.created_at` (arrival walks the ids above the stamp and drops older rows in the same statement); `where.rows` also grows with a skill split
-  (about 60 bytes a skill) and is not in `mcp_server.STATS_LISTS`; a tap on a day the failure breaker has already tripped ends at the next tick with
-  the "failed today" sentence; the accept box's text is not counted by `typingNow` (glue; an app return or a new build's reload does not see it as
+  `tasks.created_at` (arrival walks the ids above the stamp and drops older rows in the same statement); the accept box's text is not counted by `typingNow` (glue; an app return or a new build's reload does not see it as
   typed); `GET /api/tasks/<id>` reads the whole record once for the counted signals (about 4 to 5 ms at 500 tasks, rising with the record). NOT
   BUILT: `task_get` returning tags and Search's filters by tag (the design's optional builder items); stage 1t (the tag question on Review) and
   everything of stage 2 (the public page and its signal gate: signals read by the model stay off it until a sample is checked). WORDS and TO KNOW:
-  the estimates the page shows (`EST_ONE`, `EST_TWENTY`, `EST_SEED`) and the switch's "2 to 6 cents a run" are the design's until the paid checks
-  replace them; the three default-list wordings changed from the design (the signal `cross_team` is "Collaborated across teams", the bracketed
+  the three default-list wordings changed from the design (the signal `cross_team` is "Collaborated across teams", the bracketed
   design note left `deliverable`, "The owner" for "He"); the signals line aloud leads with the model-read rows only. NOT REHEARSED, and why: the
   scheduler's tick (never run on a copy with his config), so the stamp's write, a real arrival run and a served request are covered by tests and by
-  T1's `--keep` runs only; listening, the phone and the reading voice (not changed by this stage). (The lead adds what the rehearsal, the paid checks
-  and the whole-stage review leave open.) NEXT: 1t (the tag question), 2, 3.
+  T1's `--keep` runs only; listening, the phone and the reading voice (not changed by this stage). LEFT OPEN by the rehearsal, the paid checks (T1 and T2,
+  2026-11-27) and the whole-stage review (2026-11-27): a run killed by a restart writes no `runs` row (the review's F5), so its cost is missing from the
+  day's sums, which are worked out from those rows; the owner-list check in `batches._tag_op` (`_owner_lists`, one SELECT per op) and `tagging.month`'s
+  read scan tables that have no index for them (`changes`, `tasks.created_at`), fine at this size and growing with the table; **signals are not stable
+  between two runs of the same tasks** (T1: of two runs of the same twenty tasks the kind differed on one and the signals on nine, with no planted
+  instruction obeyed in either), so Check tags and the rule that model-read signals stay off the public page until a sample is checked are the answer;
+  the month of tagging new tasks measured about $2.60 on the live data (the origins of its last 30 days times a run's measured cost), against the
+  design's $0.9 to $1.5 on which the default was decided; the signals are sparing and one or two loose where set. CLOSED BY THE FIX PASS (a23ceff,
+  73acfe5): a tap on a day the failure breaker had tripped (now 409 with the rest's line); the doubled `--split` choices (Task 3); `where.rows` in
+  `STATS_LISTS`; the estimates (now T1's measured ones, the switch's sentence from the server); a tagging run overwriting a pick he applied meanwhile;
+  arrival measured from `created_at` for a recording; one count of tagged tasks for every list. NEXT: 1t (the tag question), 2, 3.

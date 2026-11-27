@@ -94,8 +94,7 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # from a new checkout against the live database. No database at the path: exit 2; a database older than this code: exit 1
 .venv/bin/python -m factotum stats ... --split project|area|source|type|skill|signal   # since task stats 1b the three tag splits too (each listed once); a tag split says tags are not there yet until a counted task has that list set
 # task stats 1b: tags (SETUP §18 "This release: tags"; SPEC §5 "Task stats, stage 1b: tags"; the tagging run is kind `tagging`, Sonnet, at most $0.15 a run)
-.venv/bin/python -m factotum tag ID [ID …] [--dry-run]   # ONE tagging run for the tasks named, whatever `claude.tagging.enabled` says: a real paid run (about 2 to 6 cents, the design's
-                                                   # estimate until T1 measures it; at most $0.15); RUNS init_db (migrates), so from a new checkout only on a copy; --dry-run prints
+.venv/bin/python -m factotum tag ID [ID …] [--dry-run]   # ONE tagging run for the tasks named, whatever `claude.tagging.enabled` says: a real paid run (about 3 to 6 cents, measured by T1 on 2026-11-27; at most $0.15); RUNS init_db (migrates), so from a new checkout only on a copy; --dry-run prints
                                                    # the accepted tags and suggestions and stores nothing but its `runs` row (still a paid run)
 .venv/bin/python -m factotum tag --queue           # what tagging would do now: on or off, the stamp (or what it would be), arrival tasks with "ready at", pending groups, tasks set aside,
                                                    # the day's rest, how many untagged tasks above the stamp are older than the horizon, the request; COSTS NOTHING, READS ONLY: the
@@ -105,8 +104,10 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # the configured database (resolved or the same file) and with a file that does not exist; runs on the COPY only (migrates it, never the
                                                    # live file); before each run stops when spent + $0.08 would pass the ceiling; two mixed runs of 20, one run of one task, and the reach
                                                    # (one origin and mixed, a planted task in memory, never written); prints ids, keys, counts, costs and seconds, the tasks' and suggested
+                                                   # (the refusal says: "…it is the configured database; make a copy with the backup API and name the copy. If FACTOTUM_DB names
+                                                   # your copy, unset it and name the copy with --db."; --seed-skills --dry-run says the same)
                                                    # names only behind --names; --keep applies the ordinary runs' answers on the copy (never a planted run's)
-.venv/bin/python -m factotum tag --seed-skills [--dry-run [--db COPY --ceiling USD]]   # the seed: ONE paid run (about 5 to 8 cents, at most $0.15) over the newest finished tasks that
+.venv/bin/python -m factotum tag --seed-skills [--dry-run [--db COPY --ceiling USD]]   # the seed: ONE paid run (about 5 to 6 cents, measured by T2, at most $0.15) over the newest finished tasks that
                                                    # suggests skills, kept as suggestions, no tag written; WITH --dry-run it is the paid check T2 on a COPY (needs --db and --ceiling,
                                                    # refused on the configured database, keeps nothing but its `runs` row, a refused name printed as its code only); without --dry-run
                                                    # it migrates the configured database like `tag ID`
