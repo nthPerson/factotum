@@ -343,6 +343,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_task_answers_live ON task_answers(task_id,
 CREATE TABLE IF NOT EXISTS recordings (            -- a Plaud recording's start and length, kept when it is synced (sync_file.py)
   ref TEXT PRIMARY KEY, start_utc TEXT, duration_s INTEGER, seen_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assistant_stats (       -- a stats ask a voice session answered (task stats 1v; stats_voice.py): ids, period ids, ISO days
+  id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+  by TEXT NOT NULL, ask_json TEXT NOT NULL, at TEXT NOT NULL    -- by: fast | model; never a number, never a person's name
+);
+CREATE INDEX IF NOT EXISTS assistant_stats_session ON assistant_stats (session_id, seq);
 """
 
 TASK_FIELDS = [

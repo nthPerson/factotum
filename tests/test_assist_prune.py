@@ -117,7 +117,7 @@ def test_pruning_touches_only_ended_sessions_older_than_the_cut(db, open_one):
     before = _snapshot(c)
     got = R.prune_assistant(c, 90, now=NOW)
     c.commit()
-    assert got == {"threads": 1, "messages": 4, "seen": 1, "read": 1, "walks": 2}
+    assert got == {"threads": 1, "messages": 4, "seen": 1, "read": 1, "walks": 2, "stats": 0}   # "stats" (task stats 1v, moved on purpose): assistant_stats joined ASSISTANT_PRUNED; this world writes none
     gone_threads = {w["old_thread"]}
     assert {r[0] for r in before["chat_threads"]} - {r[0] for r in c.execute("SELECT id FROM chat_threads")} == gone_threads
     assert _counts(c, "chat_messages", "thread_id", [w["old_thread"]]) == 0

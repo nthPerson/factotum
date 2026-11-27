@@ -504,10 +504,12 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
                                                          ("table", "handoff_tokens"),    # and stage 5 two more
                                                          ("table", "passkeys"), ("table", "handoff_requests"),
                                                          ("index", "idx_handoff_requests_handoff")} | (    # and hand-off approval two more
-            {("table", t) for t in STATS_TABLES} | {("index", "idx_task_time_live"), ("index", "idx_task_answers_live")})    # and task stats 1a eight
+            {("table", t) for t in STATS_TABLES} | {("index", "idx_task_time_live"), ("index", "idx_task_answers_live")} |
+            {("table", "assistant_stats"), ("index", "assistant_stats_session")})    # and task stats 1a eight; 1v one (moved on purpose: a new additive table)
         RA = ("table", "assistant_read")                                                         # stage 5 adds its column runs_json
         assert {k: v for k, v in after_master.items() if k in before_master and k != RA} == {k: v for k, v in before_master.items() if k != RA}
-        new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES)
+        new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES,
+               "assistant_stats")    # task stats 1v's table (moved on purpose)
         assert {t: v for t, v in _dump(c).items() if t not in new} == {t: v for t, v in before.items() if t != "assistant_read"}   # and every row
         ra_cols, ra_rows = _dump(c)["assistant_read"]
         assert ra_cols == before["assistant_read"][0] + ["runs_json"] and [tuple(r)[:-1] for r in ra_rows] == [tuple(r) for r in before["assistant_read"][1]]
@@ -541,7 +543,7 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
     assert _old(old_tree, path, "make") == "ok"
     c = sqlite3.connect(path)
     try:
-        assert _not_migrated(c) == "it has no cards, lookups, egress, handoffs, handoff_tokens, passkeys, handoff_requests, " + ", ".join(STATS_TABLES) + ", assistant_read.runs_json"   # stage 4's and 5's and hand-off approval's after it
+        assert _not_migrated(c) == "it has no cards, lookups, egress, handoffs, handoff_tokens, passkeys, handoff_requests, " + ", ".join(STATS_TABLES) + ", assistant_stats, assistant_read.runs_json"   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats (moved on purpose)
     finally:
         c.close()
 

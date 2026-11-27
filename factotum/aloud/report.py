@@ -195,7 +195,7 @@ def prune(conn, days: int, now=None) -> int:
     return cur.rowcount
 
 
-ASSISTANT_PRUNED = ("threads", "messages", "seen", "read", "walks")
+ASSISTANT_PRUNED = ("threads", "messages", "seen", "read", "walks", "stats")
 SESSION_WALKS = ("list", "one")      # a session's own walks; Review's (kind `review`, shared) is never pruned
 # The sessions that ENDED before the cut (a NULL `ended_at`, a live session or one that never ended, compares as nothing).
 _OLD = "SELECT id FROM aloud_sessions WHERE ended_at < ?"
@@ -209,10 +209,10 @@ _OLD_THREADS = ("SELECT t.id FROM chat_threads t WHERE t.origin = 'assistant' "
 
 def prune_assistant(conn, days: int, now=None) -> dict:
     """Delete what a voice session that ENDED more than `days` ago left beside its turns: its chat thread (origin
-    `assistant` only) with that thread's messages first, its `assistant_seen` and `assistant_read` rows, and its ended walks
-    of kind `list` / `one` with their items (`walk.prune_ended`); the session row stays, its `thread_id` set NULL once its
-    thread is gone. A live session, a session ended at or after the cut, Review's walks and a thread of any other origin are
-    never touched. {"threads", "messages", "seen", "read", "walks"}: the rows deleted of each. Inside one write the
+    `assistant` only) with that thread's messages first, its `assistant_seen`, `assistant_read` and `assistant_stats` rows, and
+    its ended walks of kind `list` / `one` with their items (`walk.prune_ended`); the session row stays, its `thread_id` set NULL
+    once its thread is gone. A live session, a session ended at or after the cut, Review's walks and a thread of any other origin
+    are never touched. {"threads", "messages", "seen", "read", "walks", "stats"}: the rows deleted of each. Inside one write the
     caller began or this begins (no commit: the caller commits)."""
     cut = _iso(_now(now) - timedelta(days=days))
     out = dict.fromkeys(ASSISTANT_PRUNED, 0)
@@ -222,5 +222,6 @@ def prune_assistant(conn, days: int, now=None) -> dict:
     conn.execute("UPDATE aloud_sessions SET thread_id = NULL WHERE ended_at < ? AND thread_id NOT IN (SELECT id FROM chat_threads)", (cut,))
     out["seen"] = conn.execute(f"DELETE FROM assistant_seen WHERE session_id IN ({_OLD})", (cut,)).rowcount
     out["read"] = conn.execute(f"DELETE FROM assistant_read WHERE session_id IN ({_OLD})", (cut,)).rowcount
+    out["stats"] = conn.execute(f"DELETE FROM assistant_stats WHERE session_id IN ({_OLD})", (cut,)).rowcount
     out["walks"] = walk.prune_ended(conn, SESSION_WALKS, cut)
     return out
