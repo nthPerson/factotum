@@ -146,3 +146,18 @@ def test_fix_round_lines_and_no_arithmetic(conn, cfg, world):
     assert SW.fill("st_late_days", True, n=1) == "The latest was one day late."
     assert SW._clock(12, True) == "noon" and SW._clock(13, True) == "one PM" and SW._clock(24, False) == "12 AM"
     assert "sum(" not in re.sub(r"sum\(_words", "", (ROOT / "factotum/stats_words.py").read_text(encoding="utf-8"))
+
+
+def test_a_count_of_one_takes_the_singular_noun_and_verb():
+    f = SW.fill
+    assert f("st_flow_apart", False, multi=1, longterm=2) == "Apart from these, 1 task with steps and 2 long-term goals, under Multi-step work."
+    assert f("st_flow_apart", True, multi=2, longterm=1).startswith("Apart from these, two tasks with steps and one long-term goal,")
+    assert f("st_moved", False, ahead=1, after=1) == "1 date moved ahead of time, 1 moved after they passed."
+    assert f("st_voice", False, review=1, talk=2, day="x") == "1 Review aloud session and 2 Talk sessions since x."
+    assert f("st_voice", True, review=1, talk=1, day="x") == "One Review aloud session and one Talk session since x."
+    assert f("st_flow_marks", False, day="d", sorted=1, changeover=2).startswith("On d, 1 task was sorted by the import and 2 were closed")
+    assert f("st_flow_marks", False, day="d", sorted=2, changeover=1).startswith("On d, 2 tasks were sorted by the import and 1 was closed")
+    assert f("st_heard", False, n=1) == "1 date was heard in a recording and never taken on, so they are not commitments."
+    assert f("st_sources_rec", False, r=1, n=1, m=1, x=1, f=1).startswith("1 recording made 1 task,")
+    assert SW._bucket_range("hour", "hour", "S", 1, False) == "Small tasks, 1 answer, all “about an hour”."
+    assert SW._bucket_range("hour", "day", "S", 2, False).startswith("Small tasks, 2 answers,")

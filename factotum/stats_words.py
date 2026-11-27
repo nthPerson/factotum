@@ -117,11 +117,37 @@ def _slots(slots: dict, say: bool) -> dict:
     return out
 
 
+SINGULAR = {"tasks": "task", "dates": "date", "answers": "answer", "sessions": "session", "sittings": "sitting", "days": "day",
+            "hours": "hour", "recordings": "recording", "people": "person", "steps": "step", "closes": "close", "items": "item",
+            "goals": "goal", "commitments": "commitment", "questions": "question", "lookups": "lookup", "cards": "card",
+            "Applies": "Apply", "actions": "action", "weeks": "week"}
+VERBS = {"were": "was", "are": "is"}
+SLOT_NOUN = re.compile(r"\{(\w+)\}((?: [^\s{}.,]+){0,2}?) (" + "|".join(SINGULAR) + r")\b( were| are)?")
+SLOT_VERB = re.compile(r"\{(\w+)\} (were|are)\b")
+
+
+def _one(v) -> bool:
+    return (isinstance(v, int) and not isinstance(v, bool) and v == 1) or v in ("1", "one")
+
+
+def _singular(tpl: str, slots: dict) -> str:
+    """The template with a plural noun written singular where its own slot (up to two words before it) is exactly one, and a
+    "were" or "are" after it, or directly after the slot, made "was" or "is". Decided from the template's text, never from the sentence."""
+    def noun(m):
+        if not _one(slots.get(m.group(1))):
+            return m.group(0)
+        verb = m.group(4)
+        return "{%s}%s %s%s" % (m.group(1), m.group(2), SINGULAR[m.group(3)], " " + VERBS[verb.strip()] if verb else "")
+
+    def verb(m):
+        return "{%s} %s" % (m.group(1), VERBS[m.group(2)]) if _one(slots.get(m.group(1))) else m.group(0)
+    return SLOT_VERB.sub(verb, SLOT_NOUN.sub(noun, tpl))
+
+
 def fill(key: str, say: bool, **slots) -> str:
     """`spoken.TEMPLATES[key]` with numbers through `num` (an `id` as a task's number) and days through `day` (a `today` slot
     is the day the words are said from); a string slot is put in as it is."""
-    tpl = re.sub(r"\{(\w+)\} days", lambda m: "{%s} day" % m.group(1) if slots.get(m.group(1)) == 1 else m.group(0), T[key])
-    return _up(tpl.format(**_slots(slots, say)))
+    return _up(_singular(T[key], slots).format(**_slots(slots, say)))
 
 
 def parts(key: str, say: bool, **slots) -> str:
@@ -139,7 +165,7 @@ def parts(key: str, say: bool, **slots) -> str:
         names = SLOT.findall(seg)
         if all(slots.get(n) in (0, None) for n in names):
             continue
-        kept.append(seg.format(**vals))
+        kept.append(_singular(seg, slots).format(**vals))
     if not kept:
         return ""
     body = kept[0] if len(kept) == 1 else ", ".join(kept[:-1]) + final + kept[-1]
@@ -463,8 +489,8 @@ def _claude(r: dict, p: dict, today: date, say: bool) -> list[str]:
 def _bucket_range(lo, hi, size: str, n: int, say: bool) -> str:
     sz = _cap(spoken.size_words(size))
     if lo == hi:
-        return T["st_est_size_one"].format(size=sz, n=num(n, say), bucket=_label(lo, say))
-    return T["st_est_size"].format(size=sz, n=num(n, say), **{"from": _label(lo, say), "to": _label(hi, say)})
+        return fill("st_est_size_one", say, size=sz, n=n, bucket=_label(lo, say))
+    return fill("st_est_size", say, size=sz, n=n, **{"from": _label(lo, say), "to": _label(hi, say)})
 
 
 def _estimates(r: dict, p: dict, today: date, say: bool) -> list[str]:
@@ -476,13 +502,13 @@ def _estimates(r: dict, p: dict, today: date, say: bool) -> list[str]:
         if e and e.get("n") and e.get("lo_bucket") and e.get("hi_bucket"):
             out.append(_bucket_range(e["lo_bucket"], e["hi_bucket"], s, e["n"], say))
         if e and e.get("meant"):
-            out.append(T["st_est_meant"].format(meant=_label(e["meant"], say), size=spoken.size_words(s)))
+            out.append(fill("st_est_meant", say, meant=_label(e["meant"], say), size=spoken.size_words(s)))
     lg = p.get("large") or {}
     if lg.get("n") is not None and lg["n"] < lg.get("needed", 5):
         out.append(fill("st_est_large", say, n=lg["n"]))
     lo = p.get("longest")
     if lo:
-        out.append(T["st_est_longest"].format(id=_id(lo["id"], say), bucket=_label(lo["bucket"], say), d=num(lo["elapsed"], say)))
+        out.append(fill("st_est_longest", say, id=lo["id"], bucket=_label(lo["bucket"], say), d=lo["elapsed"]))
     return out
 
 
@@ -503,7 +529,7 @@ def _curio(r: dict, p: dict, today: date, say: bool) -> list[str]:
             out.append(fill("st_cur_same_day_" + ("out" if which == "outside" else "own"), say, n=sd[which]["n"], of=sd[which]["of"]))
     la = p.get("longest_answered")
     if la:
-        out.append(T["st_cur_answered"].format(id=_id(la["id"], say), bucket=_label(la["bucket"], say)))
+        out.append(fill("st_cur_answered", say, id=la["id"], bucket=_label(la["bucket"], say)))
     return out
 
 
