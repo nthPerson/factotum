@@ -47,7 +47,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **Whether a whole-suite run is on is ONE look, never a wait loop** (2026-11-24): `ps -eo pid,args | grep -E "[p]ython3? .*/pytest .* -n 8"`,
   read by eye. A `while … grep pytest …; do sleep …; done` whose own command line names pytest (it runs the suite after the wait)
   finds itself every time and never ends.
-- **`__main__._not_migrated` names the first TWENTY missing items** (task stats 1v, 2026-11-27, `missing[:20]`,
+- **`__main__._not_migrated` names the first TWENTY-FOUR missing items** (task stats 1b, 2026-11-27, `missing[:24]`: a bb3ab54 file's first twenty-four are
+  its nine tables, the eight stats tables, `assistant_stats`, the four tags tables, then `chat_messages.about` and `aloud_sessions.mode`; before that
+  TWENTY, task stats 1v, `missing[:20]`,
   `tests/test_stats_voice.py::test_not_migrated_names_the_new_table`: a bb3ab54 file's first twenty are its nine tables, the eight stats tables,
   `assistant_stats`, then `chat_messages.about` and `aloud_sessions.mode`; the exact table-set pins of `test_holding_cards.py`,
   `test_handoff_schema.py` and `test_assist_schema.py` gained the table on purpose); before that NINETEEN (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
@@ -139,3 +141,16 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   investigation after a WebKit fault for an hour). Not explained: after a restart of the phone one Talk opened
   the microphone before the refusals came back. First check on an iPhone: that setting; then the throwaway
   `/static/voice-test.html` (on mf-pc only, excluded from git, served from disk), which prints the exact error.
+- **The suite can never start `claude` through `runner.run`** (2026-11-27, task stats 1b fix round; `tests/conftest.py::_no_real_runner`, autouse, the
+  pattern of `_no_real_claude` and `_no_real_reader`): a call that leaves `exec_` the real `subprocess.run` or `popen_` the real `subprocess.Popen`
+  gets a stand-in raising `FileNotFoundError`, so the run answers "claude binary not found". It was added because tagging is on when its key is
+  absent, so a ticked scheduler in a test could have reached the real program; a test that passes its own `exec_` or `popen_`, or replaces
+  `runner.run`, is untouched. A new scheduled run kind that is on when new needs the same guard to be true of it.
+- **A paid check refuses the configured database and stops before its ceiling** (2026-11-27; `__main__._tag_sample`, `_tag_seed_check`,
+  `tagging.sample_check`, `WORST_RUN_USD` 0.08, `TAG_CEILING_MAX` 1.00): `tag --sample` needs `--db PATH` and `--ceiling USD`, refuses the configured
+  database (resolved, or the same file) and a missing file, and before each run stops when the spent figure plus `WORST_RUN_USD` would pass the
+  ceiling, giving the run `min(its budget, ceiling less spent)`; `tag --seed-skills --dry-run --db COPY --ceiling` is the same for the seed; a planted
+  task is a dict in memory and never written, also with `--keep`; **a task's name or a suggested name prints only behind `--names`** in the sample check,
+  and the seed check prints a refused name as its code only. Both migrate the COPY (`init_db`), never the configured file. Tests:
+  `tests/test_tagging_command.py::test_the_sample_check_refuses_the_configured_database_and_keeps_its_ceiling`,
+  `tests/test_tag_offers.py` `test_the_seed_check_refuses_the_configured_database_and_keeps_its_ceiling`.

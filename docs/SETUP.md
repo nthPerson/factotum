@@ -2587,7 +2587,7 @@ text). A live session ends at the restart; after a reload the Stats tab draws no
    Claude, which calls the tool with what you meant; **Factotum says every number itself and nothing the model writes after the call is said**.
    About a cent or a few cents a turn once warm (T5's measured figure above); never a number from the model. Where the words name no span it can
    read ("this semester" with none configured) you hear one sentence saying so.
-4. **Kinds, skills and signals** still answer "once your tasks are tagged"; for "who do I wait on most" you hear at most two names, as others' words.
+4. **Kinds, skills and signals** answered "once your tasks are tagged" until task stats 1b (closed by 1b, below); for "who do I wait on most" you hear at most two names, as others' words.
 5. **The Talk button and the Conversation beside the panels on the Stats tab**, and "How your work went" in the voice guide (`/help/voice`).
 6. **A stats turn never ends in silence**: when it cannot answer you hear "I could not answer that one. The Stats tab has the numbers."
 7. Defaults you can change in a line: "my week" means since Monday and the other questions this month (`stats.week_starts` sets the day a week
@@ -2608,6 +2608,124 @@ rehearsed: a real microphone and a real iPhone. **The deploy** is the one guarde
 reviewed commit, made when no voice session is live. **The back-out** is the previous commit and a restart; nothing is stored differently
 (an answer staged from a spoken length is the same `time_answer` as a tapped one). What is left open: `docs/OPEN_POINTS.md`, "after the
 follow-up card change".
+
+**This release: tags (task stats stage 1b, 2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §6, §8, §9 and §18 to §23, plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-1b.md`, built on the branch `task-stats-1b`).** Each task now carries one kind of work, several
+skills and several signals, keys of three lists in your file. **About fifteen minutes after a new task arrives, one small Claude run with no tools
+tags it** (one recording, mail thread or course to a run); you see the tags on every task you open, correct any of them (they stage and apply like
+any edit) and History undoes them. Settings → Stats gains the "Tag new tasks" switch and a section that suggests skills, tags your earlier tasks
+(your tap, with its estimate shown first), accepts suggested list entries, tags again after a list changed, and "Check tags"; the Stats tab gains
+the panels "Kinds and skills" and "Signals" and splits by kind, skill and signal; kinds, skills and signals can be asked by voice (SPEC §5 "Task
+stats, stage 1b: tags", §13). Review is not touched. **There is no migration**: four additive tables (`task_tags`, `tag_attempts`,
+`tag_suggestions`, `tag_checks`), which the service's own start makes (`CREATE TABLE IF NOT EXISTS`); `PRAGMA user_version` stays 3;
+`__main__._not_migrated` now names twenty-four; no backup is needed (the habit only). The page reloads (`app.js`) and a live voice session ends at
+the restart. The tool's list for the connector and the skill is unchanged, so nothing is uploaded again.
+
+**ONE new Settings key, and it is ON when it is absent: `claude.tagging.enabled`.** Read this one, because it is a scheduled paid run that starts
+without a tap: you decided on 2026-11-26 (the design's D5) that new tasks are tagged by themselves. It follows the precedent of ripples and filing
+(2026-11-11, `config.ON_WHEN_NEW`): `.venv/bin/python -m factotum effective claude.tagging.enabled` prints `true default` for a file with no line
+(and with `--as-before`, the build before, `false default`: that is the one diff this release adds to the two outputs). **What turns it off, one tick
+or one line:** untick "Tag new tasks" in Settings → Stats, or put `claude: { tagging: { enabled: false } }` in `config/factotum.yaml` (the example
+file shows it; the starter file says `enabled: true`). What it does while on: only tasks that arrive after the first tick with it on are tagged
+(the **stamp**, `state.tagging.since_id`, written once and never moved: nothing older than it is tagged until you tap), only tasks made in the
+last seven days, one run per origin about fifteen minutes after its last task arrived, at most six runs an hour. **What it may cost at worst by
+itself in a day: $0.50 plus the one run that crosses it, $0.65, at API prices** (a subscription is not billed this way): three failed runs in a
+day rest tagging until tomorrow, and a day's runs on new tasks that come to $0.50 rest new-task tagging until tomorrow; each rest is said once in
+the Log as a row of kind `tags`. The ordinary figure is the design's two to six cents a run (about $0.9 to $1.5 a month at the rate your tasks
+arrive); the measured figure is below once the lead fills it in. A tap of yours on "Suggest skills" or "Tag your N earlier tasks" is shown with
+its estimate first, ends by itself after three failed runs that day, at twice its estimate or when its list changes, and so costs at most twice
+the estimate plus $0.15.
+
+**The file-only keys** (none needs a line; the example, the starter and the test fixture carry them, equal to the code's literal defaults):
+`claude.tagging.delay_minutes` 15, `hourly_cap` 6, `batch` 20 (tasks a run), `day_failures` 3, `day_usd` 0.50, `arrival_days` 7;
+`taxonomy.task_types` (seventeen kinds of work) and `taxonomy.signals` (eleven), whose defaults are the lists of `tags.py`; `taxonomy.skills`,
+empty until you accept some; `taxonomy.retired_tags`, `{}`. **To add your own skills** add entries `{key, name, description}` under
+`taxonomy.skills` in your file (a key is lower case letters, digits and underscores, at most 32; the description is what the tagging run reads), or
+accept a suggestion in Settings → Stats, which writes its entry for you. **To retire a key** write `retired_tags: {"skills.old_key": new_key}`; its
+tags are counted under the new key and it is dropped from the list. A made-up example:
+
+```
+taxonomy:
+  skills:
+    - {key: survey_design, name: Survey design, description: Planning a questionnaire and how it is sampled}
+  retired_tags: {"skills.old_key": survey_design}
+```
+
+**The deploy was made without a question first**, by your standing order of 2026-11-26 ("go ahead and deploy without asking"); what you would
+have been asked is written here and in the closing message: what ships, that tagging is on, its cost, the window and the back-out. The gate is
+unchanged: the suite green on the final head, the whole-stage review and its one fix pass, the rehearsal and the back-out tried on a copy.
+
+The suite's first run: (the lead fills this in)
+
+The rehearsal: (the lead fills this in)
+
+The paid checks T1 and T2: (the lead fills this in)
+
+The looks: (the lead fills this in)
+
+What T1's tags looked like on real tasks: (the lead fills this in)
+
+The back-out as tried: (the lead fills this in)
+
+The whole-stage review and its fix pass: (the lead fills this in)
+
+The suite's second run: (the lead fills this in)
+
+**What cannot be rehearsed free, said plainly:** the scheduler's tick (never `tick` on a copy with your config: it runs every due job and the push to
+your phone), so the stamp's write, a real arrival run and a served request are covered by tests and by T1's `--keep` runs only; listening, the phone
+and the reading voice (this stage changes none of them).
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live
+(`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen; and your own backup through the backup API (the source
+opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed
+commit `<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This release: hand-off
+approval" and used as it stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs from and
+`DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run
+the line. The four tables are made by the service's own start.
+
+**The window** (between the merge and the restart the old Python serves the new page; read from the builders' reports, not rehearsed): the new page
+reads the tags of an opened task, Settings → Stats' tags section and the two new panels defensively, so a missing key draws nothing; the old server
+has no tags route, so for those seconds a tap in the section meets an error in place and an opened task shows no tags. Nothing is written
+differently, and the old server tags nothing.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
+  `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is `3`, the four tables exist, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for
+  `/api/stats`, `/stats`, `/api/stats/tags` and `/api/settings`.
+- `.venv/bin/python -m factotum effective claude.tagging.enabled` prints `true default`, and with `--as-before` `false default`.
+- Within the next scheduler tick `.venv/bin/python -m factotum tag --queue` (it reads only and never migrates) shows the stamp as the highest task
+  id and no arrival task older than it; nothing older is offered.
+
+**Back out** if something is wrong after the start: the previous commit and a restart; no restore: `git -C "$CHECKOUT" status --porcelain` (it must
+print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then `sudo systemctl restart factotum` (or end the main PID on the guarded
+line). What stays, all harmless: the four tables and their rows, `state.tagging.*` and `state.tags.added` (the build before never reads them), and
+the tagging batches in History (the build before words their source as it is written and undoes them, marking the batch and leaving the rows; the
+new build would read those rows as not live). A live session ends at the restart.
+
+**What you will see and hear** (each line checked against the code of this release; the measured figures are above once the lead fills them in):
+
+1. **Tagging of new tasks is ON.** A task that arrives (a recording, a sweep, a task you add) gets its tags about fifteen minutes later, one recording,
+   mail thread or course to a run, at about two to six cents a run (an estimate until T1). **No earlier task is tagged until you tap.** One tick in
+   Settings → Stats ("Tag new tasks") or one line in your file turns it off.
+2. **On any task you open**, a Tags block: the kind of work, the skills and the signals, "Not tagged yet" where none was set, a picker to change each
+   list (staged like any edit, applied with Apply, shown in History in words and undone there); counted signals are drawn muted, "from the record",
+   and cannot be edited. Nothing about Review changes: no tag on a Review card, and the follow-up card's details show none.
+3. **Settings → Stats** offers "Suggest skills from your finished tasks" first, then "Tag your N earlier tasks" two ways with their estimates (one
+   recording, thread or course at a time is the safer and dearer way; mixed is cheaper and warns that a planted instruction in one task's text could
+   steer the tags of the others in its run), suggestions to accept (you write the description; Accept adds the name to your list, and names in your
+   lists can appear on your public page, stage 2), tagging again after a list changed, tasks set aside after two failed runs with "Try again", and
+   "Check tags" (forty tasks, about ten minutes; your corrections apply as one change you can undo). A request you start ends by itself and says why.
+4. **The Stats tab** gains "Kinds and skills" and "Signals" and the splits by kind of work, skill and signal on Flow, Follow-through, Where it went
+   and Days; the effort estimate now pools by size within a kind once five answers exist for it (`STATS_VERSION` 4, so the snapshot records the
+   change). Until a list has been set on some counted task the panels and splits say tags are not there yet.
+5. **By voice**: kinds, skills and signals are answered with counts ("Of the eleven finished tasks with a kind, most were …"); a comparison of kinds,
+   kinds for one project and effort split by a tag are refused in a sentence.
+6. **Defaults you can change in a line**: the delay (15 minutes), the hourly cap (6), the batch (20), the day's failure breaker (3), the day's ceiling
+   ($0.50), the arrival horizon (7 days), your own lists.
 
 ## 19. Notifications from the app
 

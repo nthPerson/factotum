@@ -137,3 +137,26 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_assist_page.py`
   (`tests/test_stats_talk_page.py::test_talk_and_the_stack_are_drawn_on_stats`, `::test_talk_on_stats_brings_no_row_into_focus`,
   `::test_the_server_takes_a_start_on_stats`).
+- **An opened task's tags are `tagsHtml` inside `detailAsyncHtml`'s async part, never drawn on a Review card** (2026-11-27, task stats 1b; `TAG_WORD`,
+  `tagsHtml`, `detailAsyncHtml(id, noTags)`, `stageKey`, `changeWords`; the lead's two lines in `followTaskHtml` and `swapDetail`): the type is one
+  chip, skills and signals small chips, each name through `esc`; a pick stages one `tag` row per list under `<id>:tags:<list>` (`stageExtra`), and the
+  server's own set removes it (as `stageEdit`); the counted signals are muted chips "from the record", never a picker. Review's editor and the
+  follow-up card's read-only details pass `noTags` (a first draw and a refresh), so a tag never reaches a Review item, whose key `<id>:tags:<list>`
+  `tray.decides_of` answers None for. A function that reads a new const (`statsSettingsHtml` reads `TAG_WORD`) needs it in the harness lists of
+  `tests/test_time_page.py`, `test_settings_nav.py` and `test_stats_page.py`. Tests: `tests/test_tags_page.py::test_the_block_draws_each_list_for_an_open_and_a_closed_task`,
+  `::test_a_pick_stages_one_row_per_list_and_the_servers_set_removes_it`, `::test_a_follow_up_cards_task_details_hold_no_tags`,
+  `::test_a_staged_tag_applies_through_the_tray_as_the_owners`, `tests/test_tags_settings_page.py::test_the_counted_signals_are_muted_and_not_editable`.
+- **Settings → Stats' tags section is pure, reads the full view from `GET /api/stats/tags` and draws defensively** (2026-11-27, 1b Task 6 and its
+  follow-up; `tagsSettingsHtml`, `tagsCheckHtml`, `tagsState`): `GET /api/settings` carries only the cheap part (`full: false`), so the section reads the
+  full view when Settings → Stats opens and after every tap, and polls it every 30 s only while a request runs; a missing view or key draws nothing;
+  each offer shows the server's estimate before its one tap (`tagsEst`, never worked out on the page); while a request runs no offer is drawn; the
+  server's `stopped` and rest sentences are drawn as given; a refusal's `detail` stands under the control that met it; Check tags answers live in a
+  page variable until ONE save posts the whole set; the accept box's text lives in `draft` (`DRAFT_BOXES` `tg-name`, `tg-desc`). Taps, typing and
+  choices come through three document listeners registered at load. Tests: `tests/test_tags_settings_page.py::test_the_section_in_each_state`,
+  `::test_settings_reads_the_full_view_and_draws_the_cheap_part_until_then`, `::test_a_suggestion_card_and_its_accept_box`,
+  `::test_check_tags_posts_one_answer_set`.
+- **The one declared net entry of 1b is the Claude warning in `renderSettings`** (2026-11-27; `tests/test_aloud_page_parity.py` `GLUE_EDITS`' `renderSettings`
+  entry, one more edit with its reason): "Ripples, filing and tagging wait:" fires for tagging alone. `typingNow` is glue and was not edited, so the
+  accept box's text is not counted by it (an app return or a new build's reload does not see it as typed; OPEN_POINTS). `STATS_PANELS` is held equal
+  to `stats.PANELS` and `STATS_WORD.splits` to `stats.SPLITS` (`::test_the_page_panels_are_the_engines`), `TAG_WORD.counted` to `SIGNAL_WORDS`.
+  A page test whose answer can pass 64 KB writes it with `fs.writeSync` (`tests/test_stats_page.py::_run`).

@@ -15,7 +15,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `config.ON_WHEN_NEW`): on unless switched off, because each runs only after something the owner did (a
   linked task closed or changed; a task added by hand with only a name), costs cents (about 3 cents a ripple
   run, at most the hourly cap; about 4 cents a filed task; measured 2026-11-11) and writes nothing History
-  cannot undo. `OLD_DEFAULTS` has both False, so `effective --as-before` shows them turning on.
+  cannot undo (tagging of new tasks, 2026-11-27, joins them by the owner's decision D5: its bullet is at the end of this file).
+  `OLD_DEFAULTS` has them False, so `effective --as-before` shows them turning on.
   `tests/test_stage3.py::_code_defaults` fails when a literal default in the code disagrees with the table.
   `DEFAULTS` holds the Settings keys only; a file-only key (`scoring.links.*`, 2026-11-11) keeps its literal
   default in the code, and the example, `tests/fixtures/factotum.fixture.yaml` and the starter carry the same value.
@@ -345,3 +346,21 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   restart adds them) and a rollback is the previous commit and a restart (`tests/test_assist_schema.py`). `aloud_turns` gains no column
   (Planner's call 7: `tests/test_aloud_session.py::test_the_new_columns_and_the_turns_table_on_a_fresh_database` pins its columns). A later
   change that only adds goes the same way; one that changes data is a `VERSIONED` step with its backup.
+- **A task's tags are written only by the `tag` op, with `tag_keys` from a caller that has the lists** (2026-11-27, task stats 1b;
+  `batches._tag_op`, `tags.keys`, `tray.apply`): `batches` takes no config and imports nothing of `tags.py`, so only `tray.apply` passes
+  `tag_keys=tags.keys(cfg, conn)` (and only when a row is a `tag` op, which keeps Review's statement counts); without it the op is skipped whole
+  (`NO_TAG_KEYS`), so `/api/batches/apply`, the connector, Chat and the planner can write none. The op writes no `tasks` column (`edited_at`
+  included), queues no ripple and is no "changed since" (`batches.NOT_CHANGES`, held equal to `aloud/assist.py`'s SQL by a test); a list whose every
+  given key was refused is left as it is (an explicitly empty list is written); undo is list by list and skips a list changed since or named by a
+  later live batch. Tests: `tests/test_tags_op.py::test_without_tag_keys_the_op_is_skipped_whole`, `::test_unknown_keys_are_skipped_and_the_rest_stands`,
+  `::test_a_list_whose_every_key_is_refused_is_left_as_it_is`, `::test_undo_list_by_list_and_skip_what_changed_since`,
+  `::test_neither_reader_calls_it_changed_since`, `::test_no_outside_path_can_send_a_tag`,
+  `tests/test_tags_review_guards.py::test_only_batches_writes_task_tags`.
+- **`claude.tagging.enabled` is on when absent, the fifth ON_WHEN_NEW key** (2026-11-27, the owner's decision D5; `config.DEFAULTS`
+  True, `ON_WHEN_NEW`, never `PAID_SWITCHES`; `effective` prints `true default`, `--as-before` `false default`; the example and the starter say
+  `enabled: true`, the fixture `false`): unlike ripples and filing it runs after a recording, a sweep or an add, so it is bounded without him by the
+  stamp, the horizon, the hourly cap, the day's failure breaker and the day's ceiling (inputs.md). A new scheduled paid run that is on when new needs
+  the owner's decision, a named bound on its daily spend and a line in SETUP §18. Test: `tests/test_tags_lists.py::test_the_switch_is_on_when_its_key_is_missing`,
+  `tests/test_stage3.py::test_effective_as_before_differs_only_in_ripples_and_filing_for_a_config_naming_the_older_switches` (five keys).
+- **`__main__._not_migrated` names the first TWENTY-FOUR missing items** (2026-11-27, task stats 1b, `missing[:24]`; see ops.md); the four tags tables
+  are additive, `user_version` stays 3 (`tests/test_stats_schema.py::test_not_migrated_names_nineteen`, its name kept, and the table-set pins of `tests/test_holding_cards.py`).

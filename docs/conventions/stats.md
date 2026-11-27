@@ -73,7 +73,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   records the instant and nothing else, spec §4.5), and `tests/test_time_page.py::test_the_words_are_the_servers` checks every `TIME_WORD`
   value for the forbidden list with that one phrase taken out first. If it is wrong, one word in the three places.
 - **The eight stats tables are additive, never pruned, and hold no task text** (2026-11-26; `db.SCHEMA`, `__main__._not_migrated` names
-  nineteen, above; twenty since 1v's `assistant_stats`, which alone is pruned, with its session): `user_version` stays 3, no backup, the build before runs beside them; `tasks` gained no column
+  nineteen, above; twenty since 1v's `assistant_stats`, which alone is pruned, with its session; twenty-four since 1b's four tags tables): `user_version` stays 3, no backup, the build before runs beside them; `tasks` gained no column
   (`tests/test_stats_schema.py::test_the_eight_tables_and_their_columns`, `::test_the_tables_are_additive_beside_an_older_build`,
   `::test_nothing_was_added_to_tasks`). `stats_days.config_json` is `stats_snapshot.config_view`'s allowlist: stage 2 must keep any path
   or URL key out of it.
@@ -198,7 +198,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `followups.py` is a new decision and a new line in that scan.
 - **A tool's `figure` is set once and a split goes only to four panels** (2026-11-26; `stats.FIGURES`, `SPLIT_PANELS`, `stats_words.SPLIT_FIGURES`,
   `FIGURE_PANELS`): the tool, the command and the voice's later questions share one list; a split on any other panel is ignored and the page
-  says nothing of it; the tag splits are accepted and answered with the note `tags_missing` until 1b.
+  says nothing of it; the tag splits were accepted and answered with the note `tags_missing` until 1b, which built them (closed by 1b, below: the
+  note stays only while no counted task has that list set).
 - **`stats_voice` is the ONE ask its three callers share, and a stored ask holds no number and no person** (2026-11-27, task stats 1v;
   `stats_voice.resolve`, `follow`, `answer`, `store`, `to_json`, `db.SCHEMA` `assistant_stats`): the matcher's fast path, the tool `assistant_stats` and
   nothing else turn words into an ask, in Python, and refuse up front with the code `stats_words.answer` would refuse with; `answer` opens a
@@ -260,4 +261,39 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   (OPEN_POINTS)
   (`tests/test_stats_voice.py::test_resolve_refuses_and_names_the_problem`, `::test_answer_writes_nothing_and_equals_the_words`,
   `tests/test_stats_voice_fast.py::test_follow_ups_build_on_the_last_ask`).
-- **Template counts** (counted 2026-11-27 from `spoken.TEMPLATES`): 30 `st_v_` keys, 129 `st_` keys (`tests/test_stats_words.py` pins 99 + 30).
+- **Template counts** (counted 2026-11-27 from `spoken.TEMPLATES`): 30 `st_v_` keys, 129 `st_` keys (`tests/test_stats_words.py` pins 99 + 30); 142
+  `st_` keys since 1b's 13 (99 + 30 + 13, pinned beside the figure).
+- **A tag is no stored mark: what is set, whose and how old are read from the `tags` changes, the keys from the live rows** (2026-11-27, task stats 1b;
+  `tags.state`, `stats._task_tags`; the same rule as `task_records.live`): a `task_tags` row is live only while its batch is not undone, because an older build's undo
+  marks the batch and leaves the rows. **An untagged task is under no key anywhere**: "(untagged)" ("Not tagged yet") is a list never set, "(none)" ("No
+  kind", "No skill", "No signal") a list set empty and counted as tagged, a retired key counts under its replacement and a key in no effective list is
+  left out. Tests: `tests/test_stats_tags.py::test_an_untagged_task_is_never_counted_as_tagged` (adversarial: an undone older-build batch, a set-empty
+  type, a removed key), `::test_a_retired_key_counts_under_its_replacement`.
+- **The panels `kinds` and `signals`, and the splits `type`, `skill`, `signal`** (2026-11-27; `stats.PANELS`, `SPLITS`, `TAG_SPLITS`, `_keys`,
+  `_effort_items`, `NOTES` `several_each`, `tags_missing`): the population is Flow's finished plus dropped in the period; effort shares reuse "Where it
+  went"'s intervals and a share is None under `FLOOR` tasks; **a count by skill or signal counts a task once under each key** and says `several_each`
+  (the page says it under a split panel itself, `STATS_WORD.severalEach`); a tag split or panel carries `tags_missing`, and the figure `st_tags_later`,
+  only while no counted task has that list set, and then every 1s and 1v figure is exactly as before (held against the engine of 90459b8 loaded from git).
+  Tests: `::test_the_kinds_panel`, `::test_the_signals_panel`, `::test_the_three_splits_on_the_four_panels`,
+  `::test_with_no_tags_the_new_panels_say_tags_missing`, `::test_with_no_tags_every_figure_is_as_before`.
+- **The counted signals are worked out from the record, and "On short notice" needs a commitment** (2026-11-27; `stats.facts` `counted_signals`,
+  `definitions.commitment`): outside deadline, your own commitment, someone was waiting, a step toward a goal, captured by hand, delivered and on short
+  notice; a date he only heard and never took on is not short notice (the Task 4 review's finding). `deliverable` is a model-read signal not shown under
+  its own name: "Delivered" is `deliverable` and finished. The signals line ranks the model-read rows and says the counted ones only when none has a
+  finished task, because the counted ones lead nearly every hand-made task (`stats_words._signals_line`). Tests: `::test_short_notice_is_only_a_commitment`,
+  `tests/test_stats_tags_words.py::test_kinds_skills_and_signals_are_said_with_counts`.
+- **The kind cell moves "Where it went" only at its floor, and `STATS_VERSION` is 4** (2026-11-27; `stats._estimator`, `definitions.STATS_VERSION`): own
+  answer, else the (size, kind) cell when the task has exactly one kind and the cell holds the private floor of answers, pooled toward the size, else
+  the (size, project) cell as before, else the size; used only where the size is "checked" so the label stays true. Test:
+  `::test_the_kind_cell_moves_only_its_kind`.
+- **A `tags` change is no touch and no proposal** (2026-11-27; `stats._people`, `_claude`, `batches.TAG_FIELD`, which is not in `NOT_CHANGES` for the
+  engine): People's "touched" and What Claude proposed's count by source leave the one field out, so a backfill moves neither panel (the Task 1
+  review's finding). Test: `::test_tags_move_no_live_figure_but_the_estimate`.
+- **`STATS_LISTS` cuts the tag lists and the split rows** (2026-11-27; `mcp_server.STATS_LISTS`, `_stats_list`): `kinds.skills`, `kinds.grid.rows` and
+  the `split_rows` of flow, follow and days, so a `tasks_stats` result split by skill stays under `TOOL_BUDGET` (about 62 KB at 25 skills, uncut);
+  `where.rows` also grows with a skill split (about 60 bytes a skill) and is not in the list (OPEN_POINTS). Test:
+  `::test_the_tool_cuts_skills_and_split_rows_to_its_budget`.
+- **A tag key is named by the owner's configured name, and the words say counts, never a percentage** (2026-11-27; `stats_words._tag_name`,
+  `SIGNAL_WORDS`, `TAG_NONE`, `UNTAGGED`, `_signals_line`; the 13 `st_` keys): "Of the eleven finished tasks with a kind, most were …"; every figure a
+  sentence says is a key the engine gave (R8). Tests: `tests/test_stats_tags_words.py::test_the_tag_splits_are_said_by_name`,
+  `::test_nothing_tagged_still_says_tags_later`, `::test_the_new_words_pass_the_checks`.

@@ -113,3 +113,40 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `runner.note_unavailable` keeps `state.claude.unavailable` for Settings → Claude's sentence and lets one failed
   row a day per kind into the Log; the ripple group is set aside (the scheduler backs off an hour, no second row)
   and the filing queue is emptied. The next run that succeeds clears the note.
+- **A tagging run stores only keys, for its own refs, from one origin** (2026-11-27, task stats 1b; `tagging.build_prompt`, `accept_reply`, `groups`):
+  every task value is ONE JSON string on its line (`ripple._q`), the prompt is filled in one pass, refs are fresh four-hex tokens (never `Task-N`),
+  counterpart, waiting-on, why-now, mail bodies, transcripts and other origins' tasks are never shown, and a reply's value is kept only as a key of an
+  effective list (a name in another case is mapped to its key); a run holds one origin (a mixed run, by project, only on a request that says so). A
+  failing group is split in halves with no attempt, one task alone counts an attempt and two set it aside, a run that answers none of several is
+  split, never put back whole, and a task a successful run left out runs again alone and then counts `omitted`. Tests:
+  `tests/test_tagging_run.py::test_a_planted_text_stores_only_keys` (adversarial), `::test_each_value_is_one_json_string_and_people_are_never_shown`,
+  `::test_one_poisoned_task_among_twenty_ends_set_aside_alone`, `::test_an_unanswered_task_runs_again_alone_then_counts`,
+  `::test_a_run_answering_nothing_of_several_is_split_not_put_back_whole`.
+- **The job tags only what arrived after its stamp, at most seven days ago, and commits every branch** (2026-11-27; `tagging.SINCE_KEY`, `_stamp`,
+  `wants`, `due`, `scheduler._tags`): the first job with the switch on writes `MAX(id)` once and never again; an older untagged task above the stamp
+  is returned as `older`, for a backfill by request, never run by the job; the scheduler asks `due` (reads only) first so an idle tick writes
+  nothing, and the job leaves no transaction open. Tests: `tests/test_tagging_queue.py::test_nothing_older_than_the_stamp_is_tagged_without_a_request`,
+  `::test_an_older_task_above_the_stamp_is_not_arrival`, `::test_the_job_commits_and_never_holds_the_write_lock`.
+- **A paid run that is on by itself has a day's breaker and a day's ceiling** (2026-11-27, the lead's rulings at the Task 2 and Task 3 reviews;
+  `tagging._rested`, `_gate`, `_row_cost`, `_stop_why`, `_finish`, `claude.tagging.day_failures` 3 and `day_usd` 0.50): the review found that with
+  only an hourly cap a model returning a wrong shape cost two to seven dollars an ordinary day and up to about $21 at the cap, every day, with
+  every arriving task set aside, and that a failing request could restart each day without end. Now three failed `tagging` runs in his day rest both
+  queues until tomorrow; $0.50 of the day's arrival runs (a timeout or budget stop with no cost counted at the run's budget; a request's rows,
+  which start "By request: ", not counted) rests arrival alone; one `tags` Log row a day says the rest; a tapped request ends by itself on the
+  day the breaker trips, past twice the estimate stored at the tap, or when a re-tag's list version moves. The worst unattended day is $0.50 plus one
+  run ($0.65). A reply that answers no task is a failed run (`omitted`), and a failure where the model never answered (no cost, no usage, not a
+  timeout or budget stop) counts no attempt on any task and puts the group back, so a usage limit costs nothing. A new scheduled paid run that
+  starts without a tap needs the same two bounds. Tests: `tests/test_tagging_queue.py::test_three_failed_runs_rest_the_day_and_the_next_day_runs_again`,
+  `::test_arrival_runs_rest_at_the_days_cost_while_a_request_still_runs`, `::test_a_timeout_row_with_no_cost_counts_at_the_budget`,
+  `::test_a_run_that_never_answered_counts_nothing_and_three_rest_the_day`, `tests/test_tag_offers.py::test_a_failing_request_ends_on_the_day_its_runs_fail`,
+  `::test_a_request_ends_past_twice_its_estimate`, `::test_a_retag_ends_when_its_list_changes`, `tests/test_tagging_run.py::test_a_reply_answering_nothing_is_a_failed_run`.
+- **A suggested list entry passes `tagging.name_problem`, and only his accept adds one** (2026-11-27; `name_problem`, `note_suggestions`, `accept`,
+  `PEOPLE_COMMON`): format, link, project, area, exists and person, one row per list and case-folded name, offered at three tasks from two origins;
+  the accepted key is Python's slug of HIS words and his own wording passes the format rules and "exists" only. Tests:
+  `tests/test_tagging_names.py::test_each_name_rule`, `::test_an_office_counterpart_lets_its_common_words_pass_and_not_a_surname`,
+  `tests/test_tag_offers.py::test_accept_makes_the_key_from_his_words_and_tags_the_calling_tasks_with_no_run`.
+- **A tap stores a request and wakes the scheduler; the API never runs Claude, and the estimate is the server's** (2026-11-27; `api._tag_request`,
+  `tagging.request`, `tap_plan`, `estimate`, `EST_ONE`, `EST_TWENTY`, `EST_SEED`): one request at a time, 409 without a scheduler, a request's groups
+  carry a label in `REQUEST_QUEUES`, a request runs whatever `claude.tagging.enabled` says, and a re-tag keeps its list in `GROUPS_KEY` entries so it
+  never loops. Tests: `tests/test_tag_offers.py::test_the_routes_ask_the_scheduler_and_never_run`, `::test_a_request_runs_whatever_the_switch_says`,
+  `::test_retag_takes_only_earlier_versions_of_model_lists`, `::test_the_estimates_and_counts`.

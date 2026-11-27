@@ -282,7 +282,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   fast rows after R6 (the effort split is now answered); only `compare` is. A `failed` turn ends a follow-up (`stats_voice.UNANSWERED` leaves it
   out): "and last month" after a failed turn builds on nothing. NOT BUILT: a person named in a question (`words.person`), and splits by person,
   size or kind of proposal (the engine keeps per-person rows for the top four only; who he owes most stays on the tab); kinds, skills and signals
-  still answer "once your tasks are tagged" (1b); a comparison of any figure but flow, finished and follow-through. TO KNOW: an ask stored late one
+  answered "once your tasks are tagged" (closed by 1b: counts, once a list is set on a counted task); a comparison of any figure but flow, finished and follow-through. TO KNOW: an ask stored late one
   evening and followed after midnight reads the new day's "this week" (its comparison days do not move); `understood.period` may be
   `last_12_months` and a configured project name may hold a digit (ids and names, not counts); a stored ask is pruned with its session, so a
   follow-up never builds on an ended one. PENDING THE REHEARSAL: the engine's time on the sentence thread inside a turn against the 10 s wait
@@ -302,7 +302,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   server must be started with `--no-claude` (one unplanned paid turn, $0.0939, on a copy: `docs/conventions/ops.md`). Paid in task stats
   so far: $0.4575 of the $1.25 approved. ALSO OPEN: "There are no records that far back." (`st_v_before_records`, `coverage.earliest`) is said
   only through `stats_voice.answer`; the Stats box's `said`, `tasks_stats` and `stats --figure` still say a span before the data as its
-  clamped day. NEXT: 1b (tags), 1t, 2, 3.
+  clamped day. NEXT (then): 1b (tags, built, below), 1t, 2, 3.
 - **Known open points after the follow-up card change** (2026-11-27, the owner's request; `docs/conventions/stats.md`, SPEC "What Review aloud
   says"): "what are the options" is answered only in a session that may leave Review (in a Review-only session it is not understood, as
   before, and the choices are said by Review's own reply); the DROPPED question still reads its five reasons (one template to change if
@@ -310,3 +310,21 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   or more", and reads "N days" with the geometric middle of the working day; inside the card History's Undo and Earlier buttons are cut out
   by matching `historyHtml`'s own markup (a test pins the cut), and after an Apply the details stay as loaded until the card is opened again;
   a real microphone and a real iPhone were not rehearsed (typed lines on a copy were).
+- **Known open points after task stats 1b** (2026-11-27; the ledger `.superpowers/sdd/2026-11-27-task-stats-1b/progress.md` and the task reports
+  `.superpowers/sdd/2026-11-27-task-stats-stage-1b/`; SETUP §18 "This release: tags"). PARKED by the reviews, left on purpose: an undo can bring back
+  rows whose own batch was since undone (they are not live on arrival: the list reads as set with no keys, nothing is lost); a retired key is dropped
+  by a later owner edit of that list; a three-letter surname passes the name rule's person check and a name that appears only in a task's text (not in
+  a counterpart or waiting-on) is not checked, both gated by his accept; a run can pass its $0.15 budget by one turn (the CLI checks the budget between
+  turns; not measured), so the stated worst day ($0.65) and a tap's worst (twice its estimate plus $0.15) are at API prices before that overshoot; there is no index on
+  `tasks.created_at` (arrival walks the ids above the stamp and drops older rows in the same statement); `where.rows` also grows with a skill split
+  (about 60 bytes a skill) and is not in `mcp_server.STATS_LISTS`; a tap on a day the failure breaker has already tripped ends at the next tick with
+  the "failed today" sentence; the accept box's text is not counted by `typingNow` (glue; an app return or a new build's reload does not see it as
+  typed); `GET /api/tasks/<id>` reads the whole record once for the counted signals (about 4 to 5 ms at 500 tasks, rising with the record). NOT
+  BUILT: `task_get` returning tags and Search's filters by tag (the design's optional builder items); stage 1t (the tag question on Review) and
+  everything of stage 2 (the public page and its signal gate: signals read by the model stay off it until a sample is checked). WORDS and TO KNOW:
+  the estimates the page shows (`EST_ONE`, `EST_TWENTY`, `EST_SEED`) and the switch's "2 to 6 cents a run" are the design's until the paid checks
+  replace them; the three default-list wordings changed from the design (the signal `cross_team` is "Collaborated across teams", the bracketed
+  design note left `deliverable`, "The owner" for "He"); the signals line aloud leads with the model-read rows only. NOT REHEARSED, and why: the
+  scheduler's tick (never run on a copy with his config), so the stamp's write, a real arrival run and a served request are covered by tests and by
+  T1's `--keep` runs only; listening, the phone and the reading voice (not changed by this stage). (The lead adds what the rehearsal, the paid checks
+  and the whole-stage review leave open.) NEXT: 1t (the tag question), 2, 3.

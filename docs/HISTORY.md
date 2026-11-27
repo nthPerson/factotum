@@ -332,5 +332,31 @@ did it take?"), he answers in his own words (a bounded reader of lengths of time
 anything else to Claude as before; "what are the options" says them), the page's card shows the project and opens the task's details in
 place, read-only. He first asked for the day to go and then, minutes later, to keep it: it was never removed. Built apart from task stats
 1b, which was mid-build, and deployed by itself.
+Task stats, stage 1b, "tags" (2026-11-27, plan `docs/superpowers/plans/2026-11-27-task-stats-stage-1b.md`, built on the branch `task-stats-1b` under
+the lean regime: one review per task at most, one whole-stage review, the lead's looks and rehearsal; the ledger
+`.superpowers/sdd/2026-11-27-task-stats-1b/progress.md`, the briefs and reports `.superpowers/sdd/2026-11-27-task-stats-stage-1b/`): each task carries
+one kind of work, several skills and several signals, keys of three lists in his config, and a small Claude run with no tools tags new tasks about
+fifteen minutes after they arrive, on by default by his decision D5. Four additive tables (`user_version` 3, `_not_migrated` now twenty-four), one
+Settings key (`claude.tagging.enabled`, on when absent, the fifth in `ON_WHEN_NEW`) and six file-only keys. In order: Task 1 (90459b8, fix
+round b3b8212) the lists, the tables, the batch op `tag` with a list-by-list undo and its derived state, and class test 5, which plants tag rows on
+Review's recorded worlds and finds every recording unmoved; Task 2 (d053d29, fix round f596e0e) the run, arrival tagging, the split of a failed run,
+suggestions, the scheduler job and the paid check T1's command; Task 4 (bd04436, fix round 5c6051b) the panels Kinds and skills and Signals, the splits
+by type, skill and signal, the kind cell in the effort estimate (`STATS_VERSION` 4) and the voice's words; Task 5 (ec7abee) tags on every opened task
+with pickers, History and Log words and the switch; Task 3 (a95602d, fix round 1aa2f76) the seed, the backfill in two ways, re-tag, accepting a
+suggestion, Check tags and the routes; Task 6 (e9b5fa0, and its follow-up that reads the full view from `GET /api/stats/tags`) Settings → Stats'
+tags section and Check tags, the panels and the counted signals on the opened task; and 5dac7c3, the merge of the owner's follow-up card change, with
+two lines that keep tags out of that card's details. One review per task found what the builders' tests had not, and three of them put limits on
+unattended spend: Task 1's, that a tag change would have moved People's "touched" and What Claude proposed in the engine, and that a list whose every
+key was refused was written empty; Task 2's, that nothing bounded a day's spend but the hourly cap, so a model returning a wrong shape cost about
+$21 a day with every arriving task set aside, and that a usage limit set tasks aside for good (the day's failure breaker, the day's $0.50 ceiling on
+arrival tagging, no attempt counted where the model never answered, a seven-day horizon, and a suite-wide guard on `runner.run`); Task 4's, that "On
+short notice" counted a date he had only heard, that the signals line led with signals nearly every hand-made task carries, and that a result split by
+skill passed the tool's 40 KB budget; Task 3's, that a failing request could rest each day for ever, that a reply answering nothing escaped the breaker
+and a request had no cost ceiling (a request now ends by itself after three failed runs that day, at twice its estimate or when its list changes, so a
+tap costs at most twice the estimate plus $0.15), and that accepting a suggestion during a re-tag widened it. The owner paused the build after Task 3's
+review ("the next moment that you find to pause, please do") and resumed it later that morning; his follow-up card change went first. What the owner
+sees: new tasks tagged by themselves, tags on every opened task he can correct and History undoes, Settings → Stats with the switch, suggestions, the
+backfill and Check tags, two new panels and three splits, and kinds, skills and signals by voice; the deploy, its window and its back-out are SETUP §18
+"This release: tags"; what is left open is "Known open points after task stats 1b". Still to come: 1t, 2, 3.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
