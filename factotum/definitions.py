@@ -4,7 +4,8 @@ in `today(cfg)`. Lifecycle and reminders are imported where used (they import a 
 from __future__ import annotations
 
 import hashlib
-from datetime import date, datetime, tzinfo
+import math
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Callable
 from zoneinfo import ZoneInfo
 
@@ -308,7 +309,7 @@ def group_order(name: str, cfg=None) -> Callable[[dict], tuple]:
 
 
 # ---- task stats, stage 1a: the time answers and the follow-up questions -------------------------------------------------
-STATS_VERSION = 1                       # bumped when a definition the stats read changes meaning; the snapshot records it
+STATS_VERSION = 2                       # bumped when a definition the stats read changes meaning; the snapshot records it (2: stage 1s)
 TIME_BUCKETS = ("under_30", "hour", "few_hours", "day", "few_days", "week_plus")     # task_time.bucket; never renamed
 TIME_UNSURE = "unsure"
 TIME_LABELS = {"under_30": "under 30 min", "hour": "about an hour", "few_hours": "a few hours", "day": "about a day",
@@ -381,3 +382,391 @@ def dropped_eligible(task: dict, cfg: dict) -> bool:
     """Whether a dropped task is asked why: dropped (not faded or lapsed), large or medium, not closed by a merge or an undo."""
     return (task.get("status") == "dropped" and task.get("closed_by") not in NOT_ASKED_CLOSERS
             and task.get("effort") in _ask_sizes(cfg))
+
+
+# ---- task stats, stage 1s: the rules every figure of the Stats tab rests on (design §4.1 to §4.7) --------------------------
+# Pure, as the rest of this file: facts that need the database (which batches touched a task, its Canvas state, its links)
+# are read by the engine and passed in. Values of `changes` rows are passed DECODED (the JSON `old` / `new` as Python values).
+OWNER_BATCHES = ("ui", "review", "command", "chat", "ntfy")      # design §4.1
+VIA_CLAUDE = ("connector", "skill")
+SOURCE_GROUPS = {"Plaud": "recording", "Canvas": "canvas", "Email": "mail", "Mail": "mail", "Manual": "hand", "Chat": "chat",
+                 "Claude": "claude", "Assistant": "claude", "Calendar": "calendar", "Planner": "planner"}   # anything else: itself, lower case
+LEARNED_GROUPS = ("recording", "hand", "chat", "claude")         # "Learned on" is the creation day for these
+TAKING_ON = ("created", "top_rank", "due", "hard", "last_reviewed_at", "reminder", "longterm")
+OWNER_ACTS = TAKING_ON + ("snoozed_until", "name", "context", "effort", "counterpart", "waiting_on", "link", "thread")
+OUTSIDE_SOURCES = ("Canvas",)                                     # file-only stats.outside_sources
+WEEK_STARTS = "monday"                                            # file-only stats.week_starts
+MIN_ANSWERS = {"private": 5, "resume": 10, "resume_total": 30}    # file-only stats.time.min_answers
+POOL_K = 3                                                        # file-only stats.time.pool_k
+OWNER_CLOSERS = OWNER_BATCHES + VIA_CLAUDE                        # a close by his own hand (closed_by defaults to the batch source)
+LIFECYCLE_CLOSER = "automation"
+PERIODS = ("this_week", "last_week", "this_month", "last_month", "last_12_months", "all", "custom")
+OUTCOMES = ("on_time", "within_day", "late", "missed", "aside", "dropped_after", "lapsed",
+            "done_day_unknown", "done_how_unknown", "dropped_day_unknown", "open_ahead", "open_overdue")
+RESOLVED = ("on_time", "within_day", "late", "missed", "aside", "dropped_after", "lapsed")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+MODEL_STAGERS = ("assistant", "connector", "skill")               # a `cause.staged_by` origin that means a model worded some of it
+
+
+def owner_day(stamp, cfg) -> date | None:
+    """The owner's day of an instant: converted to `owner_zone(cfg)` (UTC when there is none, as `today` reads it), then its
+    date. Takes `YYYY-MM-DDTHH:MM:SSZ`, one with an offset, and a naive one (read as UTC); a date alone is that date; a
+    datetime is taken as it is (naive: UTC). Anything else is None. Never compares text; never raises."""
+    if isinstance(stamp, datetime):
+        at = stamp
+    elif isinstance(stamp, str) and stamp.strip():
+        s = stamp.strip()
+        try:
+            if len(s) == 10:
+                return date.fromisoformat(s)
+            at = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except (ValueError, OverflowError):
+            return None
+    else:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    try:
+        return at.astimezone(owner_zone(cfg) or timezone.utc).date()
+    except (ValueError, OverflowError):
+        return None
+
+
+def source_group(source) -> str:
+    """A task's source as a group (§4.1): one table; anything else is itself in lower case ("" for none)."""
+    s = source.strip() if isinstance(source, str) else ""
+    return SOURCE_GROUPS.get(s, s.lower())
+
+
+def owner_batch(source, cause: dict | None) -> tuple[bool, bool]:
+    """(his, via a model) for a batch (§4.1 "Owner batch"): his when its source is an owner batch or a Claude conversation he
+    was in; via a model for those (`connector`, `skill`) and for one of his whose `cause.staged_by` names a model's origin
+    or whose cause names a card. Never his: planner, plaud, canvas, ripple, automation, tagging, anything else."""
+    if source in VIA_CLAUDE:
+        return True, True
+    if source not in OWNER_BATCHES:
+        return False, False
+    c = cause if isinstance(cause, dict) else {}
+    staged = c.get("staged_by")
+    via = (isinstance(staged, dict) and any(k in staged for k in MODEL_STAGERS)) or c.get("card") is not None
+    return True, bool(via)
+
+
+def by_voice(cause: dict | None) -> bool:
+    """An owner batch said aloud: its cause has `applied_by: "said"` or `by: "said"` (§4.1). Read from the cause only."""
+    return isinstance(cause, dict) and (cause.get("applied_by") == "said" or cause.get("by") == "said")
+
+
+def taking_on(field, new) -> bool:
+    """Whether a change (one of an owner batch, not void: the caller's filter) takes the task on (§4.1): its field in
+    TAKING_ON; `top_rank` only to a rank, `hard` only to 1, `due` only to a date. A rename, a note or a Later never is."""
+    if field not in TAKING_ON:
+        return False
+    if field == "top_rank":
+        return top_rank({"top_rank": new}) is not None
+    if field == "hard":
+        return not isinstance(new, str) and new == 1
+    if field == "due":
+        return due_day(new, None) is not None
+    return True
+
+
+def _key_of(cfg, key):
+    return C.get(cfg, key, None) if isinstance(cfg, dict) else None
+
+
+def outside_sources(cfg) -> tuple[str, ...]:
+    """The file-only `stats.outside_sources`: a list of source names (an empty list means none); anything else the default."""
+    v = _key_of(cfg, "stats.outside_sources")
+    if isinstance(v, (list, tuple)) and all(isinstance(x, str) and x.strip() for x in v):
+        return tuple(x.strip() for x in v)
+    return OUTSIDE_SOURCES
+
+
+def week_start(cfg) -> int:
+    """0 Monday .. 6 Sunday, from the file-only `stats.week_starts`; anything else is Monday."""
+    v = _key_of(cfg, "stats.week_starts")
+    v = v.strip().lower() if isinstance(v, str) else ""
+    return WEEKDAYS.index(v) if v in WEEKDAYS else WEEKDAYS.index(WEEK_STARTS)
+
+
+def min_answers(cfg) -> dict[str, int]:
+    """The file-only `stats.time.min_answers`, each of its three floors a whole number from 1 to 1000, else its default."""
+    v = _key_of(cfg, "stats.time.min_answers")
+    v = v if isinstance(v, dict) else {}
+    return {k: (v[k] if _int(v.get(k)) and 1 <= v[k] <= 1000 else dflt) for k, dflt in MIN_ANSWERS.items()}
+
+
+def pool_k(cfg) -> int:
+    """The file-only `stats.time.pool_k`: pretend answers a cell is pooled toward its parent with, 0 to 100, else 3."""
+    v = _key_of(cfg, "stats.time.pool_k")
+    return v if _int(v) and 0 <= v <= 100 else POOL_K
+
+
+def period_range(period: str, today: date, cfg, frm: date | None = None, to: date | None = None) -> tuple[date | None, date]:
+    """A period as a closed range of the owner's days (§4.7). This week: the week's first day (`week_start`) to today; last
+    week: the seven days before it; this month: the 1st to today; last month: the whole calendar month; the last 12 months:
+    365 days ending today; all time: (None, today); custom: `frm` to `to` (no `to`: today; no `frm`: from the start),
+    swapped if reversed, `to` cut at today (and `frm` with it when it lies after). An unknown id is this month."""
+    week0 = today - timedelta(days=(today.weekday() - week_start(cfg)) % 7)
+    if period == "this_week":
+        return week0, today
+    if period == "last_week":
+        return week0 - timedelta(days=7), week0 - timedelta(days=1)
+    if period == "last_month":
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end
+    if period == "last_12_months":
+        return today - timedelta(days=364), today
+    if period == "all":
+        return None, today
+    if period == "custom":
+        a, b = frm, to or today
+        if a is not None and a > b:
+            a, b = b, a
+        b = min(b, today)
+        if a is not None and a > b:
+            a = b
+        return a, b
+    return today.replace(day=1), today
+
+
+def before_range(frm: date | None, to: date) -> tuple[date, date] | None:
+    """The period before: the same length, ending the day before `frm`. None for all time."""
+    if frm is None:
+        return None
+    end = frm - timedelta(days=1)
+    return end - timedelta(days=(to - frm).days), end
+
+
+def due_that_counts(row_due, row_hard, due_changes: list[dict], cfg, imported: bool) -> dict:
+    """The due a dated commitment is judged on (§4.3). `due_changes`: the task's non-void `due` and `hard` changes in time
+    order, each {"at": instant, "field": "due" | "hard", "old", "new"} (values decoded). Start from the `old` of the first
+    change of each field, else the row's value; walk them: a change made on or before the current due's day (the owner's
+    day of `at` against `due_day(current)`) replaces it, and a move to another day counts in `moved_ahead`; one made after
+    that day replaces nothing and sets `moved_after`. Days are compared, never spellings. A due removed ahead of time
+    leaves the task undated (`removed_ahead`); a later date set on an undated task is its due again. A change whose time or
+    value cannot be read moves nothing. The firm flag in force comes from the same walk. Imported: the row's values."""
+    out = {"day": None, "hard": False, "moved_ahead": 0, "moved_after": False, "removed_ahead": False}
+    if imported:
+        out.update(day=due_day(row_due, cfg), hard=not isinstance(row_hard, str) and row_hard == 1)
+        return out
+    ch = [c for c in (due_changes or []) if isinstance(c, dict) and c.get("field") in ("due", "hard")]
+    first = {f: next((c for c in ch if c["field"] == f), None) for f in ("due", "hard")}
+    cur = due_day(first["due"]["old"], cfg) if first["due"] else due_day(row_due, cfg)
+    hard = first["hard"]["old"] if first["hard"] else row_hard
+    removed = False
+    for c in ch:
+        at = owner_day(c.get("at"), cfg)
+        if at is None:
+            continue
+        ahead = cur is None or at <= cur
+        if c["field"] == "hard":
+            if ahead:
+                hard = c.get("new")
+            continue
+        new = c.get("new")
+        gone = new is None or (isinstance(new, str) and not new.strip())
+        nd = None if gone else due_day(new, cfg)
+        if not gone and nd is None:
+            continue
+        if nd == cur:
+            continue
+        if not ahead:
+            out["moved_after"] = True
+        elif gone:
+            cur, removed = None, True
+        else:
+            if cur is not None:
+                out["moved_ahead"] += 1
+            cur, removed = nd, False
+    out.update(day=cur, hard=not isinstance(hard, str) and hard == 1, removed_ahead=removed and cur is None)
+    return out
+
+
+def _outside(group, outside) -> bool:
+    g = source_group(group)
+    return any(source_group(s) == g for s in (outside or ()) if isinstance(s, str))
+
+
+def commitment(*, group, firm, outside: tuple, made_by_owner, taking_on_before, dated_by_owner: bool = False) -> str | None:
+    """A task's class (§4.2). `group`: its source or source group; `firm`: the firm flag in force and a due that counts;
+    `outside`: the configured outside sources (`outside_sources(cfg)`); `made_by_owner`: he made it (source Manual, Chat or
+    Assistant, or a non-void `created` change in an owner batch); `dated_by_owner`: an owner batch set its due or its firm
+    flag before any close; `taking_on_before`: a taking-on act (`taking_on`) by an owner batch before any close and, for a
+    firm date, before the end of the due day that counts. An imported task passes False for all three.
+    -> "outside" | "own" | "accepted" | "heard" with a firm date; "undated" | None (no commitment) without one."""
+    if firm:
+        if _outside(group, outside):
+            return "outside"
+        if made_by_owner or dated_by_owner:
+            return "own"
+        return "accepted" if taking_on_before else "heard"
+    return "undated" if (taking_on_before or made_by_owner) else None
+
+
+def _handed_in(state: dict) -> bool:
+    return bool(state.get("submitted") or state.get("submitted_seen") or state.get("marked_complete"))
+
+
+def _by_day(close_day, due_day) -> tuple[str, int | None]:
+    if close_day is None:
+        return "done_day_unknown", None
+    n = (close_day - due_day).days
+    return ("on_time", None) if n <= 0 else ("within_day", None) if n == 1 else ("late", n)
+
+
+def _canvas(state, close_day, due_day, by_hand) -> tuple[str | None, int | None]:
+    if by_hand:
+        return None, None
+    if not isinstance(state, dict):
+        return "done_how_unknown", None
+    if state.get("excused"):
+        return "aside", None
+    if _handed_in(state):
+        return _by_day(close_day, due_day)
+    if state.get("graded"):
+        if state.get("zero_unsubmitted") == 1:
+            return "missed", None
+        if state.get("late"):
+            return "late", None
+        if close_day is not None and close_day <= due_day:
+            return "on_time", None
+        return "done_day_unknown", None
+    return "done_how_unknown", None
+
+
+def canvas_outcome(state: dict | None, *, close_day, due_day, by_hand: bool) -> str | None:
+    """A finished Canvas item's outcome by the Canvas rules of §4.3, in their order: closed by his own hand: None (judge it
+    by its close day); no state kept: done_how_unknown; excused: aside; handed in or ticked off: by its close day; graded
+    with nothing handed in: missed when it is an automatic zero, late when Canvas marks it late, on time when the close day
+    is on or before the due day, else done_day_unknown. A state that is none of these: done_how_unknown."""
+    return _canvas(state, close_day, due_day, by_hand)[0]
+
+
+def _judge(task, due_day, close_day, today, canvas, by_hand) -> tuple[str | None, int | None]:
+    status, closer = task.get("status"), task.get("closed_by")
+    if closer in NOT_ASKED_CLOSERS or due_day is None:
+        return None, None
+    is_canvas = canvas is not None or source_group(task.get("source")) == "canvas"
+    if is_canvas and not by_hand and isinstance(canvas, dict) and canvas.get("excused"):
+        return "aside", None
+    if status == "done":
+        if is_canvas and not by_hand:
+            return _canvas(canvas, close_day, due_day, by_hand)
+        return _by_day(close_day, due_day)
+    if status == "dropped":
+        if close_day is None:
+            return "dropped_day_unknown", None
+        return ("aside", None) if close_day <= due_day else ("dropped_after", None)
+    if status in ("lapsed", "faded"):
+        return ("lapsed", None) if closer == LIFECYCLE_CLOSER else (None, None)
+    if status == "open":
+        return ("open_overdue" if due_class({"due": due_day.isoformat(), "hard": 1}, today) == "overdue" else "open_ahead"), None
+    return None, None
+
+
+def outcome(task: dict, *, due_day, close_day, today, cfg, canvas: dict | None, by_hand: bool, imported_close_known: bool) -> str | None:
+    """A dated commitment's outcome on its final state (§4.3), one of OUTCOMES, or None for what is no outcome: a close by a
+    merge or an undo (never a drop: not a counted task), a let-go not made by the lifecycle (the import's sorting), a task
+    with no due that counts. `due_day`: the day of the due that counts; `close_day`: its close day, None for none and for a
+    changeover close (`close_day`). Days only are compared. A Canvas item (`canvas` its state row, None when none was kept)
+    goes by `canvas_outcome` unless he closed it himself (`by_hand`: `closed_by` in OWNER_CLOSERS); excused is set aside
+    whatever its status says. `imported_close_known`: an imported close is judged by its recorded day (the design's "in
+    both eras"), so it changes nothing today; it is where one branch would go if imported closes are to stay out of the
+    on-time figure (the plan's "Open for the lead" 1). `cfg` is kept for that and for a reading of the owner's day."""
+    return _judge(task, due_day, close_day, today, canvas, by_hand)[0]
+
+
+def days_late(task: dict, *, due_day, close_day, today, cfg, canvas: dict | None, by_hand: bool, imported_close_known: bool) -> int | None:
+    """How many days late a `late` outcome is (the close day less the due day), None for any other outcome and for a Canvas
+    item graded with no hand-in that Canvas marks late (its day is the grader's: late, days unknown). Same arguments as
+    `outcome`."""
+    o, n = _judge(task, due_day, close_day, today, canvas, by_hand)
+    return n if o == "late" else None
+
+
+def finished(task: dict, canvas: dict | None) -> bool:
+    """Finished work (§4.1): done, and not a Canvas automatic zero (`zero_unsubmitted` 1 with nothing handed in). Whether it
+    is a counted task is the caller's."""
+    if task.get("status") != "done":
+        return False
+    return not (isinstance(canvas, dict) and canvas.get("zero_unsubmitted") == 1 and not _handed_in(canvas))
+
+
+def changeover(task: dict, cfg, *, imported: bool, history_start: date | None) -> bool:
+    """A changeover close (§4.1): an imported task closed on the history start day or the day after."""
+    day = owner_day(task.get("completed_at"), cfg)
+    return bool(imported and history_start and day and history_start <= day <= history_start + timedelta(days=1))
+
+
+def close_day(task: dict, cfg, *, imported: bool, history_start: date | None) -> date | None:
+    """A closed task's close day (`completed_at`, a day), None when it has none and, for every purpose, for a changeover
+    close."""
+    if changeover(task, cfg, imported=imported, history_start=history_start):
+        return None
+    return owner_day(task.get("completed_at"), cfg)
+
+
+def learned_on(task: dict, cfg, *, created_by_owner: bool) -> date | None:
+    """The owner's day he can be said to have learned of the task (§4.1): its creation day for the groups in LEARNED_GROUPS
+    and for a task an owner batch created; else unknown (a system's creation time is not his)."""
+    if source_group(task.get("source")) in LEARNED_GROUPS or created_by_owner:
+        return owner_day(task.get("created_at"), cfg)
+    return None
+
+
+def elapsed_days(start: date | None, close_day: date | None) -> int | None:
+    """Calendar days from `start` to the close day (§4.5.5), never negative; None when either is unknown."""
+    if start is None or close_day is None:
+        return None
+    return max(0, (close_day - start).days)
+
+
+def start_interval(size, cfg) -> tuple[int, int] | None:
+    """The answer interval (`time_bounds`, first in TIME_BUCKETS order) that holds the size's starting minutes
+    (`effort_minutes`); L, which has none, and an unknown size: None."""
+    m = effort_minutes(cfg).get(size) if isinstance(size, str) else None
+    if m is None:
+        return None
+    bounds = time_bounds(cfg)
+    for b in TIME_BUCKETS:
+        lo, hi = bounds[b]
+        if lo <= m <= hi:
+            return lo, hi
+    return None
+
+
+def pooled(answers: list[tuple[int, int]], parent: tuple[int, int] | None, k: int) -> tuple[int, int] | None:
+    """A cell's estimate (§4.5.2): its answers pooled toward the parent's interval with `k` pretend answers, in log
+    minutes, the lower and upper bounds apart: exp((sum ln a + k ln parent) / (n + k)), rounded to whole minutes. With no
+    parent (L) the answers alone; with neither, None. Whether a cell has enough answers to be shown is the caller's."""
+    k = k if _int(k) and k > 0 and parent is not None else 0
+    n = len(answers or [])
+    if n + k == 0:
+        return None
+
+    def mean(i: int) -> int:
+        total = sum(math.log(max(1, a[i])) for a in answers) + (k * math.log(max(1, parent[i])) if k else 0.0)
+        return round(math.exp(total / (n + k)))
+
+    return mean(0), mean(1)
+
+
+def round_hours(h: float) -> int:
+    """An hour figure as said: to the nearest 10 under 100, to the nearest 50 from 100 (halves up)."""
+    step = 10 if h < 100 else 50
+    return int(math.floor(h / step + 0.5)) * step
+
+
+def origin(task: dict, links: list[dict]) -> str:
+    """Where a task came from, to keep one author's tasks together (§4.1): its first `plaud_note` link
+    ("plaud_note:<ref>"), else its first `mail_thread` ("mail_thread:<ref>"), else a Canvas item's course, the project its
+    course maps to ("canvas:<project>"), else the task itself ("t<id>"). `links` in the order they were made."""
+    for kind in ("plaud_note", "mail_thread"):
+        ref = next((l.get("ref") for l in (links or []) if isinstance(l, dict) and l.get("kind") == kind and l.get("ref")), None)
+        if ref:
+            return f"{kind}:{ref}"
+    if source_group(task.get("source")) == "canvas" and task.get("project"):
+        return f"canvas:{task['project']}"
+    return f"t{task.get('id')}"

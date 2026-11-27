@@ -368,3 +368,7 @@ stats:                          # task stats: what Factotum records about how yo
     ask_sizes: [L, M]           # file only; the task sizes always asked how long they took (smaller ones only by a fixed draw)
     sample_small: 0.25          # file only; the share of small, tiny and unsized tasks asked, by a fixed draw (0 to 1)
     ask_per_day: 3              # file only; at most this many "how long" lines a day
+    min_answers: {private: 5, resume: 10, resume_total: 30}   # file only; how many of your time answers a size needs before the Stats tab (private) or the resume export shows its hours, and the resume's total
+    pool_k: 3                   # file only; how strongly a group of tasks with few answers leans on its size's estimate, counted as pretend answers (0 to 100)
+  outside_sources: [Canvas]     # file only; the task sources that set deadlines for work you hand in. Their firm dates count as outside deadlines on the Stats tab, kept apart from your own commitments
+  week_starts: monday           # file only; the day a calendar week begins on the Stats tab (monday to sunday)
