@@ -63,7 +63,7 @@ detailed map (for each feature: what to read first, the functions, tables and te
 .venv/bin/pytest -q -p no:cacheprovider -rf -n 8   # the WHOLE suite, in parallel: must stay green; keep its output in a file;
                                                    # never two whole runs at once (one look: ps -eo args | grep "[p]ytest")
 .venv/bin/pytest tests/test_walk_engine.py         # one file or a few: a plain run, no -n
-.venv/bin/python -m factotum serve --port 8751 --no-scheduler   # a second instance for a UI check, on a COPY of the database
+.venv/bin/python -m factotum serve --port 8751 --no-scheduler --no-claude   # a second instance for a UI check, on a COPY of the database
 .venv/bin/python -m factotum effective [KEY…] [--as-before]     # each switch's value and origin; read-only
 journalctl -u factotum -n 20
 ```
@@ -143,8 +143,9 @@ what it costs and whether it migrates, is in `docs/COMMANDS.md`.
   heredoc (`<<'EOF'`); never an unquoted heredoc or an `echo` in double quotes (one ran a draft's commands and
   restarted the live service).
 - Copy the database with the backup API (`sqlite3.Connection.backup`), never `cp`: it runs in WAL mode.
-- A server for a check runs `--no-scheduler`, on a port other than 8750, on a backup-API copy, with
-  `PATH=/usr/bin:/bin` as its whole `PATH` so no `claude` can start. Never `python -m factotum tick` on a copy
+- A server for a check runs `--no-scheduler --no-claude`, on a port other than 8750, on a backup-API copy, with
+  `PATH=/usr/bin:/bin` as its whole `PATH` (the short `PATH` alone does not stop a `claude.binary` named by its
+  full path). Never `python -m factotum tick` on a copy
   with the owner's config (a tick runs every due job, the sweeps and the push to his phone included).
 - Before a restart, check that no Claude run is in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). A
   release is merged and restarted as one guarded step, pinned to the reviewed commit; the steps, the checks and

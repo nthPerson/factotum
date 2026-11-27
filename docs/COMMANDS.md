@@ -26,7 +26,12 @@ Moved whole from `CLAUDE.md` on 2026-11-26. `CLAUDE.md` keeps the daily ones.
 .venv/bin/python -m factotum chat-check                       # the MCP server over a pipe, Mailbird, one haiku run through it
 .venv/bin/python -m factotum chat "text" --attach 388         # one chat turn from the terminal (~$0.20), stored like a UI turn
 .venv/bin/python -m factotum mcp                              # the stdio MCP server itself (the runner starts it; rarely by hand)
-.venv/bin/python -m factotum serve --port 8751 --no-scheduler   # a second instance for UI checks; never two schedulers on one DB
+.venv/bin/python -m factotum serve --port 8751 --no-scheduler --no-claude   # a second instance for UI checks; never two schedulers on one DB.
+                                                   # --no-claude (task stats 1v fix pass, 2026-11-27) sets the in-memory `claude.binary` to a path that
+                                                   # does not exist before the app and the scheduler are built, so no Claude run (chat, the kept session of
+                                                   # Review aloud and Talk, web lookups) can start from that server: they fail with "claude binary not found".
+                                                   # It does not stop a hand-off (its wrapper starts Claude on the machine) or the `factotum mcp` children
+                                                   # Claude itself starts. A server for a check is started with it (and `PATH=/usr/bin:/bin`).
 .venv/bin/python -m factotum serve                 # http://127.0.0.1:8750
 .venv/bin/python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real run, ~$0.03 measured 2026-11-11); --dry-run writes nothing
 .venv/bin/python -m factotum effective [KEY…] [--as-before]   # each switch's value and origin, read-only; diff the two before a deploy (SETUP §18)

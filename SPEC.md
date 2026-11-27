@@ -1618,7 +1618,7 @@ five answers).
   today)` in digits, `answer(result, figure, today)` in number words aloud (at most 60 words). A base is always said, an unknown is said as
   unknown and never rounded, a count of one takes the singular noun and verb (`SINGULAR`), and the words never add: a total a sentence says
   is a key the engine gave (R8; `tests/test_stats_words.py::test_fix_round_lines_and_no_arithmetic`). Every fixed sentence is in a table the
-  forbidden-words tests read. (24 `st_v_` templates joined them with stats by voice, below: 123 `st_` keys.)
+  forbidden-words tests read. (30 `st_v_` templates joined them with stats by voice, below: 129 `st_` keys, counted from `spoken.TEMPLATES` after the fix pass.)
 
 **Task stats, stage 1v: stats by voice** (2026-11-27; `factotum/dates.py` `resolve_period`, `definitions.named_spans`, `factotum/stats_words.py`,
 `factotum/stats_voice.py`, `aloud/match.py` `STATS_ASKS` / `STATS_FOLLOW`, `aloud/assist.py` `stats_plan`, `mcp_server.py` `assistant_stats`,
@@ -1642,33 +1642,60 @@ Settings key, no new Claude run kind, no column; one additive table (§4, "The t
   owner's own named spans, each `{name, heard_as: [..], start, end}` with ISO days (the days may be written unquoted). A span still running is
   counted to today. An entry with a start after its end, a bad day or a name of no letters is skipped; a key two entries share is dropped
   (`::test_named_spans_skip_bad_entries`). With none, "this semester" is refused in one sentence naming no span; no span is ever guessed.
-- **The spoken words** (`stats_words`, 24 `st_v_` templates in `spoken.TEMPLATES`, `SPAN_WORDS`): `said_span` leads an aloud answer from the
+- **The spoken words** (`stats_words`, 30 `st_v_` templates in `spoken.TEMPLATES`, `SPAN_WORDS`): `said_span` leads an aloud answer from the
   resolved dates ("Today.", "Yesterday.", "Since Monday.", "So far this month.", "In October.", "So far this year.", "Last week, November
   sixteenth to November twenty-second."); the page, `request` and the panel output keep 1s's span words
   (`tests/test_stats_voice_words.py::test_the_spoken_lead_says_the_resolved_dates`). `stats --figure` and `tasks_stats`' `said` lead with it too.
   A comparison (`answer(..., against=)`) is said for three figures only, `COMPARE_FIGURES` (flow, finished, follow-through), as "{a}, against {b}."
   and then each total the engine gave beside the other ("You finished twenty-two, against two."), never a difference, a "more", a "better"
-  (R8: the words never add). A follow-through comparison says each class apart, and where a class has no counts says why, in this order: a
-  span before the class's record began ("Not enough records yet. Kept since …"), nothing came due in one of the two, what came due has no
-  outcome yet, else the counts
+  (R8: the words never add). A follow-through comparison says each class apart, and its class sentence is, for each class, the first that applies
+  (`stats_words._vs`): (1) a span lies before the class's record began: `st_v_out_vs_kept` / `st_v_own_vs_kept`, "Outside deadlines, not enough
+  records yet in one of the two. Kept since {day}." and "Your own commitments, not enough records yet in one of the two. Kept since {day}."; (2) nothing
+  came due in one of the two: `st_v_out_vs_none` / `st_v_own_vs_none`, "Outside deadlines, nothing came due in one of the two." and "Your own
+  commitments, nothing came due in one of the two."; (3) something came due but a class has nothing resolved on one side: `st_v_out_vs_open` /
+  `st_v_own_vs_open`, "Outside deadlines, in one of the two no outcome is known for what came due." and "Your own commitments, in one of the two no
+  outcome is known for what came due."; (4) else the counts, `st_v_out_vs` / `st_v_own_vs`, "Outside deadlines, {a} of {b} on time and {c} within a
+  day, against {d} of {e} and {f}." and "Your own commitments, …" (fix pass 2026-11-27: the "Not enough records yet. Kept since …" sentence of the
+  first build, and "what came due has no outcome yet", are gone)
   (`::test_a_comparison_says_both_with_against`, `::test_a_follow_through_comparison_says_why_a_class_has_no_counts`). One project's row
   (`PROJECT_FIGURES`: flow, finished, follow-through, went past, turnaround) is built by the same `_split_row` the split rows use, so the two never
   differ (`::test_a_projects_row_equals_its_split_row`). **People says at most two names** (design D26; `stats._people`'s `wait_rows`, the
-  people he waits on most, grouped by the name part so one person written two ways is one row): "You wait most on {a} and {b}.", each through
+  people he waits on most, grouped by the name part so one person written two ways is one row, and `wait_on` is counted by that same name key, fix pass
+  2026-11-27): "You wait most on {a} and {b}.", each through
   `spoken.person` (an address alone is "someone"), marked `others` as another person's words, in this figure only
   (`::test_people_says_at_most_two_names_marked_as_others`). A comparison's required sentences may pass sixty words when its counts run to
   three digits (the twelve months against the twelve before: 65); nothing is shed (ruling R5; OPEN_POINTS).
   **Effort asked by project** says the span, the order of the projects and the label, the hours optional; with split none it is word for word as the
   box and the command say it (`::test_effort_by_project_says_the_projects_first_and_split_none_is_as_it_was`).
+- **Split answers and the history note, aloud** (fix pass 2026-11-27, after the whole-stage review; `stats._follow_row`, `stats_words._split_rows`,
+  `_era_said`, `_begins_before`, `_era_vs`): the engine gives each split row of follow-through two keys, `past` (late plus missed plus dropped after
+  the day, over both classes) and `due` (came, over both classes); they ORDER the rows and are never said
+  (`tests/test_stats_voice_words.py::test_a_projects_row_equals_its_split_row`). `went_past` rows come most past first, then by name, and a row with
+  nothing past is left out; `follow_through` rows come most due first, and a row with nothing due is left out; `turnaround` by name as before. A
+  split answer for follow-through or went past says, in order: the span and the FIRST row (the core, never shed), the further rows up to `top`, then
+  the two totals, the first led by `st_v_in_all` "In all." in one sentence with it (so it is shed with that total and never said alone), then the note;
+  shed from the end (the note, then the totals, then the further rows); with no row left, the span and the totals, and for went past
+  `st_v_past_none` "Nothing went past its day in any of them." A row says counts and no "Under ten resolved" clause (`floor_note=False`), as does
+  the one-project answer (one `_split_row`); flow and finished with a split, and an answer with no split, are as they were
+  (`tests/test_stats_words.py::test_aloud_holds_no_digit_but_a_year_and_no_task_name`). **The history note aloud** is said only for a span that begins
+  before the history (`coverage.history_since`) or is all time ("History since …, before that imported from Notion." when part of it lies after,
+  "All of it imported …" when it lies wholly before); `page` and `request` keep 1s's note for every span. In a comparison it is said by `_era_vs`:
+  "All of it imported" only when BOTH spans end before the history, "History since …" when either begins before it, and no note when neither does.
 - **`stats_voice`, the one ask** (`resolve`, `follow`, `understood`, `to_json` / `from_json`, `store`, `last`, `just_answered`, `answer`; a
   `StatsAsk` is figure, period, ISO days, comparison, split, project, top): `resolve` reads every word in Python (`words` only `period`,
   `compare`, `project`, each 1 to 80 characters with no id-like text) and refuses up front, with the code `stats_words.answer` would refuse
   with, what the words cannot be: `no_period`, `future`, `not_a_stat`, `which_project` (with at most two configured names as `candidates`),
-  `no_project`, `split`, `compare`, `project`. Defaults: flow and finished this week, every other figure this month. A project is
+  `no_project`, `split`, `compare`, `project`, and `same` (fix pass 2026-11-27: a comparison span equal to the ask's own resolved days, checked
+  before the others and said as `st_v_same_span`, "That is the same span.", on the fast path; the tool returns `{"status": "refused", "problem":
+  "same"}`; `tests/test_stats_voice.py::test_resolve_refuses_and_names_the_problem`). Defaults: flow and finished this week, every other figure this month. A project is
   matched to the configured names and aliases (`views._pick`); a comparison is `before` (the span before, same length) or another span; a
   split must be one the figure takes. `follow` builds on the session's last ask: a new span (a comparison is dropped), a comparison, or a
   split by project. `answer` opens a `query_only` connection of its own, reads once, computes the span and the comparison, hands the result to
   `stats_words.answer` with the week start, closes it and writes nothing (`tests/test_stats_voice.py::test_answer_writes_nothing_and_equals_the_words`).
+  A span (or a comparison span) whose last day lies before `coverage.earliest` (the engine's new key, the earliest of the tasks' created, due and
+  closed days, `stats._earliest`, the day `_clamp` clamps to) is answered in ONE sentence, `st_v_before_records`, "There are no records that far back."
+  (`stats_voice._before_records`, `stats_words.before_records`; only through `stats_voice.answer`: the Stats box's `said`, `tasks_stats` and
+  `stats --figure` still say such a span as its clamped day, OPEN_POINTS).
   A tag figure or tag split resolves and is said as "once your tasks are tagged" (1b). Who he owes most, a person named in a question, and
   splits by person, size or kind of proposal are not built.
 - **The fixed questions and follow-ups** (`match.STATS_ASKS`, `STATS_FOLLOW`, Ask kind `stats`; `assist.stats_plan`, `_stats`): "how was my week",
@@ -1682,7 +1709,10 @@ Settings key, no new Claude run kind, no column; one additive table (§4, "The t
   and before the captures, and only for a session with `assist_ok` 1**; a session started for Review only gets nothing new. The numbers are said,
   then the item's own question, and the mode, the pass, its cursor and the item in front are as they were; a question that was standing is
   asked again by the item's question. The write (one `assistant_stats` row by `fast`) takes the guard with `any_focus=True`, so a moved focus does not drop an answer. A
-  split or a comparison the words refuse is said with `st_v_no_split` or `st_v_no_compare` and stored never. No Review recording moves
+  split or a comparison the words refuse is said with `st_v_no_split`, `st_v_no_compare` or `st_v_same_span` and stored never. An engine fault in
+  planning is one stderr line `factotum: stats by voice: <type>` and a miss, never a failed turn (`assist.safe_stats_plan`, used by the Assist turn and
+  `review_row`; Review's own answer stands;
+  `tests/test_stats_voice_fast.py::test_an_engine_fault_is_a_miss_never_a_failed_turn`). No Review recording moves
   (`tests/test_stats_voice_fast.py::test_review_takes_its_own_words_first`, `::test_in_review_aloud_the_numbers_then_the_items_question`,
   `::test_a_review_only_session_takes_nothing_new_for_stats`, `::test_the_stats_flag_costs_a_review_only_say_nothing`).
 - **The tool** (`mcp_server.assistant_stats`, `STATS_TOOLS`, `_STATS_DESC`): `figure` (an enum of `stats.FIGURES`), `words` (`period`, `compare`,
@@ -1701,9 +1731,12 @@ Settings key, no new Claude run kind, no column; one additive table (§4, "The t
   "percent", "rate", "on time") switches a hold on: from it on what the model would say waits, in order, and is said before the next server
   sentence, after a statistics answer or at the turn's end, unchanged, when the turn never called the tool; when it called the tool (any call), such a sentence and the later ones that match are
   never said and never put on the card. A configured project name or alias and a four-digit year are taken out before the test, so "Did you mean CS 576 or
-  CS 596?" after a refusal is said while "CS 576 had 14 late." is not. **A statistics turn never ends in silence**: when the tool did not answer
-  said and no model sentence was said, the server says "I could not answer that one. The Stats tab has the numbers." (`SAID["stats_none"]`;
-  in Review mode the item's question follows). A known gap: a number sentence written before ANOTHER tool's server sentence in a turn that
+  CS 596?" after a refusal is said while "CS 576 had 14 late." is not. **A statistics turn never ends in silence**: when the turn called the tool,
+  nothing at all was said since the call (`_Turn.stats_mark`, the number of sentences spoken at the first `assistant_stats` call event), and the turn
+  ended ok and not passed, the server says "I could not answer that one. The Stats tab has the numbers." (`SAID["stats_none"]`; so a model sentence
+  said before the call no longer prevents it; in Review mode the item's question follows the numbers, and a model sentence ending in a question mark
+  no longer suppresses that question when the tool answered said, fix pass 2026-11-27;
+  `tests/test_stats_voice_model.py::test_a_stats_turn_says_something_after_the_call_and_the_items_question_follows_the_numbers`). A known gap: a number sentence written before ANOTHER tool's server sentence in a turn that
   later calls the stats tool is said at that sentence (OPEN_POINTS)
   (`::test_factotum_says_the_numbers_and_the_model_nothing_after`, `::test_a_number_before_the_call_or_after_a_refusal_is_never_said`,
   `::test_a_project_name_or_a_year_is_no_number_and_a_stats_turn_never_ends_silent`).
@@ -4120,7 +4153,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | lookup (§8.9) | $0.15 a lookup, $2.00 a day | one reader run (Sonnet, WebSearch and, with "Read whole pages", WebFetch) per web lookup the owner said or said yes to, only while "Web lookups" is ticked (off when absent); at most 20 sent an hour and `assistant.lookups.daily_usd` a day (file only), two at once; not counted in the aloud-turn session budget (the terminal's `--ceiling` counts it); its own `runs` row; Log → Usage says a search's own fee may not be in the reported figure. A run that ended with no reported cost (timed out, killed, stopped) counts the lookup budget against the day's bound and the terminal's ceiling (`outside.counted_usd`), never shown as a cost. Measured (paid check P2, SETUP §18): $0.019 to $0.036 a lookup, 7 to 12 seconds, beside a model turn of one to eight cents that asks for it |
 | handoff (stage 5) | the card's own cap, or none where the machine's file allows it | one Claude Code session on one of the owner's machines per prompt he SENT with a tap and APPROVED with his passkey (hand-offs off when absent); its dollar cap is the card's (the folder's `budget_usd` as its default, $5.00 when the folder is added, never above that machine's `limits.max_budget_usd`; "No dollar cap" only where that file's limits say `uncapped`), signed with the run and the CLI's own estimate; its time limit (`hours`, 4 by default) always applies; at most the file's `max_running` (2) at once per machine; no daily cap on sends (each needs his tap and the sheet). Not a runner run: no line in `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`, not counted against any Factotum ceiling. Its `runs` row (kind `handoff`, written when it ends) carries the result's cost at API prices; Log → Usage "Hand-offs to Claude Code". Drafting is one model turn inside the session's $1.00. Measured: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: hand-off approval", P2 and P4, on version 2) |
 | chat-turn / search / draft | $0.60 | on demand |
-| stats by voice (§5, §15, task stats 1v) | no new run, inside `aloud-turn`'s $1.00 a session | the fixed questions ("how was my week", "how is my follow through", "how many did I finish in October") and their follow-ups cost nothing (no Claude run); a question in other words is one model turn of the session's `aloud_turn` run that calls `assistant_stats` (no run kind, budget, timeout or `usage.FEATURES` line of its own); measured by paid check T5: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: stats by voice") |
+| stats by voice (§5, §15, task stats 1v) | no new run, inside `aloud-turn`'s $1.00 a session | the fixed questions ("how was my week", "how is my follow through", "how many did I finish in October") and their follow-ups cost nothing (no Claude run); a question in other words is one model turn of the session's `aloud_turn` run that calls `assistant_stats` (no run kind, budget, timeout or `usage.FEATURES` line of its own); measured by paid check T5 (2026-11-27): seven model turns $0.1514 at API prices, the first $0.0862, each later one $0.0070 to $0.0133 (SETUP §18 "This release: stats by voice") |
 | chat-turn from the Stats tab's box (§8.3, task stats 1s) | $0.60, the same run | one turn only on the owner's Ask, no switch (like Search's box); measured 2026-11-26 by paid check T4 on a copy: one turn that called `tasks_stats` once, **$0.1337** at API prices; nothing on the tab, the command, the tool's data or the Canvas tap costs anything |
 | sweeps, UI, reminders, brief | $0 | $0 |
 

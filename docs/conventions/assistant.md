@@ -346,9 +346,14 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   so a refusal's question naming "CS 576 or CS 596" is said while a number beside a name is still held
   (`tests/test_stats_voice_model.py::test_a_number_before_the_call_or_after_a_refusal_is_never_said`, `::test_factotum_says_the_numbers_and_the_model_nothing_after`,
   `::test_a_project_name_or_a_year_is_no_number_and_a_stats_turn_never_ends_silent`).
-- **A statistics turn never ends in silence** (2026-11-27; `SAID["stats_none"]`, `_server_sentences`): when the turn called the tool, the tool did not
-  answer `said`, no model sentence was said and the turn ended ok and not passed, the server says "I could not answer that one. The Stats tab has the
-  numbers." once, before the mode split (in Review mode the item's question follows); a failed turn says its own failure sentence instead (same test).
+- **A statistics turn never ends in silence** (2026-11-27; `SAID["stats_none"]`, `_server_sentences`): when the turn called the tool, nothing was said
+  since the call (`_Turn.stats_mark`, `len(t.spoken)` at the first `assistant_stats` call event, else set in `_after_stats`) and the turn ended ok and not
+  passed, the server says "I could not answer that one. The Stats tab has the numbers." once, before the mode split (the fix pass dropped the old
+  test `not t.stats_ok and t.last_model is None`, so a model sentence said BEFORE the call no longer prevents it); a failed turn says its own failure
+  sentence instead. **In Review mode the item's question follows the numbers** even when a model sentence ended in a question mark (that rule is skipped
+  when `t.stats_ok`), and a said answer whose sentences never came gives `stats_none` then the question
+  (`tests/test_stats_voice_model.py::test_a_stats_turn_says_something_after_the_call_and_the_items_question_follows_the_numbers`; the guard
+  `::test_review_mode_without_the_tool_says_the_models_sentences_in_order` keeps a turn that never calls the tool as it was).
 - **A Review-mode stats turn is recorded in the session's thread only, on any call** (2026-11-27, ruling 2; `Assistant._record`:
   `thread = self._thread(w, t) if ran and t.mode != "assist" and not t.stats_called else None`): the card's conversation gets nothing, the server's
   sentences are the statistics' and then `_server_sentences`' existing tail, the item's question, and the mode stays review

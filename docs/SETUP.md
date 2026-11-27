@@ -2491,17 +2491,60 @@ over `tests/golden`, `tests/frozen`, `tests/js`, `tests/review_parity.py`, `test
 `tray.py`, `followups.py` and `batches.py` print nothing), so the golden walk, the said recording, both differentials, the page tests and the
 frozen files passed unedited.
 
-**The rehearsal:** (the lead fills this in)
+**The rehearsal** (2026-11-27, free, on a fresh backup-API copy of the live data, migrated from the worktree with `init-db`: `user_version` 3
+and the table made). The fixed questions and their follow-ups were typed as turns through `python -m factotum assistant … --db COPY`
+(no `--sentences`): eleven turns in 0.49 s in all, so the engine's time inside a turn is some tens of milliseconds (no cache is needed, and the
+speaker's 10 s wait is far off). Each was answered in Factotum's own sentences on the real data. In Review mode, through a second server's
+typed say in a Review aloud session started from the Review tab: "how was my week" and "and last month" each said the numbers and then the
+item's own question, the mode stayed `review`, and "next" after them was Review's own word. **Not rehearsed, said plainly:** listening and a
+phone's microphone, the reading voice as heard, a key typed WHILE the voice is speaking (typed lines leave nothing speaking long enough),
+and a real iPhone; `tests/test_stats_talk_page.py` and `tests/test_aloud_page_parity.py` cover the controller's behaviour the looks cannot.
 
-**The required looks:** (the lead fills this in)
+**The required looks** (Chromium, the second server on the copy with `--no-scheduler`, a session live, lines typed into the bar): 1280, 1440
+and 1600 px (the Conversation is a third column beside the panels; Flow's three charts stand one above the other in the narrower panel;
+nothing passes the viewport); 1000 and 800 px (the Conversation above the panels); 390 px with touch (the Conversation one folded line
+under the bar, the bar over the picker row, the nine tabs in their row with Talk above it and clear of it); dark at 1440 and 390 px.
+Talk pressed on the Stats tab with a row left open on Today: the start carries `mode: assist`, `tab: stats` and no task, so nothing comes
+into focus. Three typed stats questions were answered at every shape and drawn in the Conversation. A key typed into the Stats tab's
+question box while the session was live: the text is kept and the bar stays waiting. No console error and no failing `/api` call at any
+shape.
 
-**The paid check T5:** (the lead fills this in)
+**The paid check T5** (2026-11-27, run once, on the copy): ten typed turns with `--sentences --ceiling 0.30` in a session that may leave
+Review. **$0.1514** at API prices over seven model turns in 23 s (the first $0.0862, each later one $0.0070 to $0.0133: about a cent warm, as
+estimated). In every stats turn the model called `assistant_stats` with a sensible figure and the owner's own words (flow against October;
+what went past its day, by project; follow-through; follow-through by project; meetings this week); nothing it wrote after a call was said;
+no said sentence held a digit, "percent" or a task's name; a span with no name configured ("this semester") was refused and the model said
+one sentence with no number; the two fixed asks among them took no model turn; in Review mode the item's question followed the numbers
+and the mode stayed `review`; the model never answered a stats question without the tool. **What the answers showed, fixed in the fix
+pass:** the history note said after a week wholly inside the history; "All of it imported from Notion" after a comparison of which only one
+month was; "which project slipped most" naming a project with nothing late (rows were in name order); "split that by project" on
+follow-through saying no project; a span compared with itself. **An unplanned paid turn, told plainly:** the back-out look typed a stats
+question into a Talk session on the build before, which has no fast path for it, and that server's model RAN: **$0.0939**. The rule that a
+rehearsal server with `PATH=/usr/bin:/bin` can start no `claude` does not hold when the config names `claude.binary` by its full path (the
+service needs that); `serve --no-claude` now exists for rehearsals and the rule is corrected (CLAUDE.md, `docs/conventions/ops.md`). Paid
+in task stats so far: T6 $0.0785, T4 $0.1337, T5 $0.1514 and that turn, **$0.4575 of the $1.25** approved for all stages.
 
-**The back-out as tried:** (the lead fills this in)
+**The back-out as tried:** the deployed build (the main checkout, the code of 1s) served on its own port on the same copy, which held 36
+`assistant_stats` rows and the sessions the new build made. Every tab drew at 1440 and 390 px, the Stats tab without Talk, with no page
+error and no failing `/api` call. The table and its rows stay, read and pruned by nothing. A Talk session on the build before sends "how was
+my week" to the model, as every Talk tab did before this release.
 
-**The whole-stage review and its fix pass:** (the lead fills this in)
+**The whole-stage review and its fix pass** (2026-11-27; one reviewer given the product diff and the design, not the plan's conclusions).
+On Review aloud it had NO finding: a session started for Review only never reaches a new row, a new read or the tool; in a session that may
+leave Review, a model turn with numbers in it and no stats call is said once, in order, before the item's question (checked through the real
+assistant with a stand-in model, and now pinned by a test); a held sentence cannot follow the item's question. It HELD the deploy for what he
+would hear, all fixed in the one pass (513e73d, 83010f2; read by the lead) together with what the rehearsal and T5 showed: a comparison's
+class said "no outcome yet" of finished work whose outcome is not known (now "in one of the two no outcome is known for what came due",
+and "not enough records yet in one of the two" names its class); the history note is said only for a span that begins before the history, and
+"All of it imported" only when both spans of a comparison end before it; rows of what went past come in the order of what went past and a
+row with nothing in it is not said; asked by project, follow-through and what went past say the rows first and the totals after "In all.";
+a span compared with itself says "That is the same span."; a span before the earliest record says "There are no records that far back.";
+an engine error on the fast path leaves the words not understood instead of failing the turn; a model's stats turn in which nothing was said
+since the call ends with Factotum's "I could not answer that one. The Stats tab has the numbers."; after numbers in Review mode the item's
+question always follows; the two counts of the people he waits on use one key; and `serve --no-claude` for rehearsals.
 
-**The suite's second run:** (the lead fills this in)
+**The suite's second run** (2026-11-27, on the final tree after the fix pass): **6138 passed, 2 skipped** in 451 s, `-n 8`, output kept; the
+protected files still identical to main.
 
 **Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off
 live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen; and your own backup through the backup API (the

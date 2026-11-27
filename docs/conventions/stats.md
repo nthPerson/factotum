@@ -203,7 +203,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `stats_words.COMPARE_FIGURES` (flow, finished, follow-through), `PROJECT_FIGURES`, `stats._people`'s `wait_rows`, `spoken.person`): the engine
   compares only with the period before, so a comparison of two named spans is two computes on one read, and the words never add (R8): each total
   beside the other with "against", never a difference, a "more" or a "better"; the other figures answer `st_v_no_compare`. A class with no counts says
-  why, in the order record not kept, nothing came due, no outcome yet. `wait_rows` groups by the name part, counts added, so one person written two
+  why, in the order record not kept (`st_v_out_vs_kept` / `st_v_own_vs_kept`, "… not enough records yet in one of the two. Kept since {day}."), nothing
+  came due (`…_vs_none`, "… nothing came due in one of the two."), no outcome known (`…_vs_open`, "… in one of the two no outcome is known for what came
+  due."), else the counts (`…_vs`). `wait_rows` groups by the name part, counts added, and `wait_on` is counted by the same name key (fix pass
+  2026-11-27, `tests/test_stats_voice_words.py::test_people_says_at_most_two_names_marked_as_others`), so one person written two
   ways is one name; an address alone is "someone"; names are marked `others` and appear in no other figure
   (`tests/test_stats_voice_words.py::test_a_comparison_says_both_with_against`, `::test_people_says_at_most_two_names_marked_as_others`,
   `::test_a_follow_through_comparison_says_why_a_class_has_no_counts`). A comparison whose required sentences hold three-digit counts may pass sixty
@@ -216,7 +219,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   A project's row is built by `_split_row`, the function the split rows use, so the two never differ
   (`::test_a_projects_row_equals_its_split_row`).
 - **Effort asked by project says the projects first** (2026-11-27, ruling R6; `assist.FAST_SPLIT`, `stats_words.answer`): asked aloud with split
-  project, the answer's core is the span, the order of the projects and the label, the hours optional (sixty words); with split none it is word for word what
+  project, the answer's core is the span, the order of the projects and the label, the hours optional (sixty words; since the fix pass this month, inside the history, carries no history note, so the order sentence fits); with split none it is word for word what
   the box and the command say, pinned. "What did I work on" resolves effort with split project, so the voice says what the guide promises, and
   "split that by project" after an effort answer gives the by-project answer
   (`tests/test_stats_voice_words.py::test_effort_by_project_says_the_projects_first_and_split_none_is_as_it_was`).
@@ -224,3 +227,29 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `[]`): `{name, heard_as, start, end}`; a bad entry is skipped and a key two entries share is dropped, so a mistake in his file costs the span, not
   the reader; a span still running is counted to today
   (`tests/test_period_reader.py::test_named_spans_skip_bad_entries`, `tests/test_stats_definitions.py` `FILE_ONLY`).
+- **The split rows' engine keys `past` and `due` order rows and are never said** (2026-11-27, the fix pass; `stats._follow_row`, `stats_words._split_rows`):
+  `past` is late plus missed plus dropped after the day over both classes, `due` is came over both classes; `went_past` rows come most past first and a row
+  with `past` 0 is left out ("which project slipped most" had named a project with nothing when rows were alphabetical), `follow_through` rows most due first
+  and a row with `due` 0 is left out, `turnaround` by name. They show in `stats --json` and `tasks_stats`' result, in no sentence
+  (`tests/test_stats_voice_words.py::test_a_projects_row_equals_its_split_row`).
+- **A follow-through or went-past split answer keeps the span and the first row, and sheds from the end** (2026-11-27; `stats_words.answer`'s split
+  branch, `_fit`, `_split_row(floor_note=False)`, `st_v_in_all`, `st_v_past_none`): core is the span and the first row, never shed; further rows up
+  to `top` are `extra`; the two totals follow, the first as one sentence "In all. <outside total>" (so shedding it takes the "In all." too) and shed
+  first, then the note; a row says counts only, no "Under ten resolved" clause, and the one-project answer is the same row; with no row left the
+  span and the totals, and for went past `st_v_past_none` "Nothing went past its day in any of them."; flow and finished with a split and an
+  answer with no split are as they were (`tests/test_stats_words.py::test_aloud_holds_no_digit_but_a_year_and_no_task_name`,
+  `tests/test_stats_voice_words.py::test_a_projects_row_equals_its_split_row`).
+- **The history note aloud depends on the span** (2026-11-27; `stats_words._era_said`, `_begins_before`, `_era_vs`): `answer` says it only for a span that
+  begins before `coverage.history_since` (or all time); `page` and `request` keep `_era` for every span. In a comparison "All of it imported …" is said
+  only when BOTH spans end before the history, "History since …" when either begins before it, and nothing when neither does
+  (`tests/test_stats_voice_words.py::test_a_comparison_says_both_with_against`).
+- **A comparison with itself is refused `same`, and a span before the records is one sentence** (2026-11-27; `stats_voice._same`, `PROBLEMS`,
+  `assist.STATS_REFUSED`, `st_v_same_span` "That is the same span."; `stats._earliest`, `coverage.earliest`, `stats_voice._before_records`,
+  `stats_words.before_records`, `st_v_before_records` "There are no records that far back."): `same` is checked before `_check`, in `resolve` and `follow`,
+  so "effort in October against October" says the same-span sentence, not `st_v_no_compare`; a span or comparison span whose last day lies before
+  `coverage.earliest` (compared with the engine's `range.to`, since the clamped params cannot tell "ends before" from "ends on the first day") is the one
+  sentence. That check is in `stats_voice.answer` only: the Stats box, `tasks_stats` and `stats --figure` still say such a span as its clamped day
+  (OPEN_POINTS)
+  (`tests/test_stats_voice.py::test_resolve_refuses_and_names_the_problem`, `::test_answer_writes_nothing_and_equals_the_words`,
+  `tests/test_stats_voice_fast.py::test_follow_ups_build_on_the_last_ask`).
+- **Template counts** (counted 2026-11-27 from `spoken.TEMPLATES`): 30 `st_v_` keys, 129 `st_` keys (`tests/test_stats_words.py` pins 99 + 30).

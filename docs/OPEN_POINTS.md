@@ -291,5 +291,15 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   (no phone; typed lines in the bar's box stand in) and the reading voice wherever the speech workers do not start under `PATH=/usr/bin:/bin`; the
   node tests of Task 5 and `tests/test_aloud_page_parity.py` cover the controller's behaviour the looks cannot. CLOSED by 1v: Talk and the stack on
   the Stats tab; the assistant's model counting from `tasks_query`; the box's reply led by Factotum's own sentences; the number pattern's one-digit
-  hole (caught by the adversarial test); a refusal naming a project with a digit in it, said once the name is taken out. (the lead adds what the
-  rehearsal, T5 and the whole-stage review leave open) NEXT: 1b (tags), 1t, 2, 3.
+  hole (caught by the adversarial test); a refusal naming a project with a digit in it, said once the name is taken out. AFTER the rehearsal, T5 and the
+  whole-stage review (2026-11-27), CLOSED by the one fix pass: a comparison's class saying "no outcome yet" of finished work; the history note
+  after a span wholly inside the history and "All of it imported" after a comparison of which one span was; split rows of what went past
+  in name order; "split that by project" on follow-through saying no project; a span compared with itself ("October, against October");
+  a custom span before the earliest record said as one day; an engine error failing a fast-path turn; a model's stats turn ending with
+  nothing about the answer; a model question before the call swallowing the item's question; two counts of the people he waits on.
+  STILL OPEN from them: the engine's time inside a turn was some tens of milliseconds on the real data, so no per-turn cache was built;
+  a press or a newer turn during a model turn now also stops number sentences held before it (ruling 1's accepted cost); a rehearsal
+  server must be started with `--no-claude` (one unplanned paid turn, $0.0939, on a copy: `docs/conventions/ops.md`). Paid in task stats
+  so far: $0.4575 of the $1.25 approved. ALSO OPEN: "There are no records that far back." (`st_v_before_records`, `coverage.earliest`) is said
+  only through `stats_voice.answer`; the Stats box's `said`, `tasks_stats` and `stats --figure` still say a span before the data as its
+  clamped day. NEXT: 1b (tags), 1t, 2, 3.

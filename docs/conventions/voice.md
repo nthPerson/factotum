@@ -267,5 +267,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **The fast path's write takes the guard with `any_focus=True`** (2026-11-27, the Task 3 review accepted; `assist._stats`): a stats answer stores its
   one `assistant_stats` row under `T.write(any_focus=True)`, not `front=None`, because it moves no focus and a focus moved meanwhile must not drop an
   answer already said; a newer turn or a press still drops it. A split or a comparison the words refuse is said (`st_v_no_split`,
-  `st_v_no_compare`) and stored never
-  (`tests/test_stats_voice_fast.py::test_each_fixed_question_is_answered_in_talk`).
+  `st_v_no_compare`, and since the fix pass `st_v_same_span` for a comparison span equal to the ask's own) and stored never
+  (`tests/test_stats_voice_fast.py::test_each_fixed_question_is_answered_in_talk`, `::test_follow_ups_build_on_the_last_ask`).
+- **An engine fault while planning a stats answer is a miss, never a failed turn** (2026-11-27, the fix pass; `assist.safe_stats_plan`, called by the
+  Assist turn and `review_row` instead of `stats_plan`): an exception is one stderr line `factotum: stats by voice: <type>` and None, so the Assist turn
+  goes to `_missed` and `review_row` returns None, leaving Review's own answer standing
+  (`tests/test_stats_voice_fast.py::test_an_engine_fault_is_a_miss_never_a_failed_turn`, Review mode compared key for key with `turns.take` on a twin).

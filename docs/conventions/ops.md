@@ -31,6 +31,14 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   reachable) so no `claude` program can be found, and a script types only lines it has checked with
   `factotum.commands.parse` first, never into the Chat box or a conversation box.
 
+- **`PATH` alone does not keep a dev server from starting Claude: start it with `--no-claude`** (2026-11-27, task stats 1v; `__main__.py`
+  `serve --no-claude`, `tests/test_stats_voice_model.py` or the test the fix pass names). The config may name `claude.binary` by its full
+  path (the service needs that under systemd's `PATH`), and `runner.py` then starts it whatever `PATH` holds: on a rehearsal copy a typed
+  voice turn the old build's matcher did not take went to the model and ran ($0.0939 at API prices, an `aloud-turn`). `--no-claude` sets
+  that process's `claude.binary` to a path that cannot exist, so every Claude start fails as "binary not found". A server for a check is
+  started with it AND the short `PATH`; a script types into a voice session only words it knows the matcher takes; after a look, one
+  glance at the copy's newest `runs` rows says whether anything was paid for.
+
 - **A test that counts stderr lines sets `FACTOTUM_CONFIG`** (2026-11-24, Ruling 10 of 2B;
   `tests/test_aloud_report.py::test_the_command_on_a_missing_database_exits_2`): in a checkout without `config/factotum.yaml` (every
   worktree and clone) the first config load of a PROCESS prints the starter's line, once per process, so such a test passed or failed
