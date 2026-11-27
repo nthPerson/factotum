@@ -26,6 +26,9 @@ The tasks added (made by hand, 2026-11-19 unless named; GOAL_ID last so no other
               hand on 11-20 (changes old/new hold markers); a reminder with a marker label; a mail link, a recording, a
               mention, an evidence row, a chat message and a card, each holding markers
   c_task      Project C, S, done 11-22, a counterpart marker, a recording of its own (no kept task is linked to it)
+Also (fix round 1): one ripple batch on 11-25 with no change, its cause holding markers under every key `select` cuts or
+checks (what, from, noted, session, applied_by, by, a staged_by key); and `state.tags.added` holding one entry whose key
+the file already has (python, so the effective lists do not change) and whose description is a marker.
 The tags (one tagging batch on 11-25):
   b_only fieldwork + zz_marker_key + signal decided; b_step1 fieldwork + zz_marker_key; b_step2 fieldwork;
   a_step_a building + python; a_step_b building + sql; a_step_c writing; c_task writing + sql
@@ -73,6 +76,10 @@ MARKERS = {
     "evidence_excerpt": "zqmark evidence excerpt", "evidence_account": "zqmark-evidence-account",
     "chat_title": "zqmark chat thread title", "chat_text": "zqmark chat message text",
     "card_title": "zqmark card title", "card_body": "zqmark card body",
+    # fix round 1: a batch's cause beyond its codes, and an accepted entry's description (`select` cuts both)
+    "cause_what": "zqmark cause what", "cause_from": "zqmark cause from", "cause_noted": "zqmark cause noted",
+    "cause_session": "zqmark cause session", "cause_applied_by": "zqmark cause applied by", "cause_by": "zqmark cause by",
+    "cause_staged_key": "zqmark staged key", "added_description": "zqmark accepted skill description",
 }
 
 NEW = ("a_step_a", "a_step_b", "a_step_c", "c_goal", "c_step_a", "b_goal", "b_step1", "b_step2", "b_only", "c_task")
@@ -183,3 +190,10 @@ def _plant(conn, ids: dict) -> None:
                  (thread, m["chat_text"], W.at("2026-11-21")))
     conn.execute("INSERT INTO cards (kind, made_at, made_by, task_id, title, body_json) VALUES ('task', ?, 'assistant', ?, ?, ?)",
                  (W.at("2026-11-21"), ids["b_only"], m["card_title"], json.dumps({"name": m["card_body"]})))
+    cause = {"kind": "ripple", "from": [m["cause_from"]], "what": {"1": [m["cause_what"]]}, "noted": [m["cause_noted"]],
+             "session": m["cause_session"], "applied_by": m["cause_applied_by"], "by": m["cause_by"],
+             "staged_by": {m["cause_staged_key"]: 1}}
+    conn.execute("INSERT INTO batches (created_at, applied_at, source, cause_json) VALUES (?, ?, 'ripple', ?)",
+                 (W.at("2026-11-25", 22), W.at("2026-11-25", 22), json.dumps(cause)))
+    conn.execute("INSERT INTO settings (key, value_json) VALUES ('state.tags.added', ?)",
+                 (json.dumps({"skills": [{"key": "python", "name": "Python", "description": m["added_description"]}]}),))

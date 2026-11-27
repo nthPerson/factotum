@@ -92,6 +92,58 @@ def test_select_keeps_no_trace_of_a_none_project(conn, pcfg, world):
     assert world["c_goal"] not in rows
     assert (rows[PW.GOAL_ID]["steps"], rows[PW.GOAL_ID]["closed"]) == (2, 2)
 
+    # Fix round 1: a task of A merged into a C task stays uncounted, as it is privately; the relation keeps its `src` (what
+    # `facts` reads as merged away) and names no hidden task (`dst` None). Before it existed and after: the same public panels.
+    before = public(conn, pcfg, {"period": "all"})["panels"]
+    make = lambda name, **f: W._act(conn, pcfg, [{"op": "create", "fields": dict(name=name, project=PW.A, **f)}], "ui", "2026-11-19")["created"][0]
+    merged = make("Made-up merged row", due="2026-11-23", hard=1)                    # firm, his own: it would come due
+    W._act(conn, pcfg, [{"op": "merge", "task_id": merged, "fields": {"into": world["c_goal"]}}], "ui", "2026-11-21")
+    rec = stats.read(conn, pcfg)
+    sel = stats.select(rec, pcfg, "public")
+    after = public(conn, pcfg, {"period": "all"})["panels"]
+    for p in ("flow", "follow", "where", "kinds", "signals", "multi", "months"):
+        assert after[p] == before[p], p                                              # counted nowhere: zero, as privately
+    assert stats.facts(rec, pcfg, TODAY)[merged]["counted"] is False and stats.facts(sel, pcfg, TODAY)[merged]["counted"] is False
+    assert [(r["kind"], r["dst"]) for r in sel.relations if r["src"] == merged] == [("same_as", None)]
+    for table, ids in _row_ids(sel).items():
+        assert not ids & hidden, table
+    # a goal in A whose only step was merged into a C task: its row is the private one (it still has steps: none counted)
+    goal, step = make("Made-up goal row"), make("Made-up step row")
+    W._act(conn, pcfg, [{"op": "link", "task_id": step, "fields": {"kind": "part_of", "other": goal}}], "ui", "2026-11-19", hh=21)
+    W._act(conn, pcfg, [{"op": "merge", "task_id": step, "fields": {"into": world["c_goal"]}}], "ui", "2026-11-22")
+    priv = {r["id"]: r for r in stats.run(conn, pcfg, {"period": "all"}, TODAY)["panels"]["multi"]["rows"]}[goal]
+    pub = {r["id"]: r for r in public(conn, pcfg, {"period": "all"})["panels"]["multi"]["rows"]}[goal]
+    assert {k: v for k, v in pub.items() if k not in ("name", "project", "types", "skills")} == \
+        {k: v for k, v in priv.items() if k != "name"} and pub["steps"] == 0
+    # merged into an AGGREGATE task: both ends are kept, so the relation is kept whole and the task uncounted, as privately
+    into_b = make("Made-up row merged into B")
+    W._act(conn, pcfg, [{"op": "merge", "task_id": into_b, "fields": {"into": world["b_goal"]}}], "ui", "2026-11-22", hh=21)
+    sel = stats.select(stats.read(conn, pcfg), pcfg, "public")
+    assert [(r["kind"], r["dst"]) for r in sel.relations if r["src"] == into_b] == [("same_as", world["b_goal"])]
+    assert stats.facts(sel, pcfg, TODAY)[into_b]["counted"] is False
+
+
+def test_select_refuses_a_config_with_a_problem(conn, pcfg, world):
+    """Fix round 1: `select` fails closed for any caller, with the first problem's sentence."""
+    bad = PW.set_public(pcfg, PW.B, "detail", public_name=None)
+    with pytest.raises(ValueError, match="^Project B is set to detail and has no public name.$"):
+        stats.select(stats.read(conn, bad), bad, "public")
+
+
+def test_the_imported_era_is_carried_when_every_notion_link_is_hidden(conn, pcfg, world):
+    """Fix round 1: every `notion_page` link sits on a hidden task (stats_world's imports have no project); a kept task made
+    before the history with no link of its own is imported publicly as it is privately, and no hidden task is named."""
+    old = W._task(conn, 950, "Made-up old row", source="Manual", project=PW.A, status="done", created_at=W.at("2026-10-10"),
+                  completed_at="2026-10-30")
+    conn.commit()
+    rec = stats.read(conn, pcfg)
+    sel = stats.select(rec, pcfg, "public")
+    assert not any(l["kind"] == "notion_page" and l["task_id"] is not None for l in sel.links)
+    assert [l for l in sel.links if l["kind"] == "notion_page"] == [{"task_id": None, "kind": "notion_page", "ref": ""}]
+    fp, fq = stats.facts(rec, pcfg, TODAY)[old], stats.facts(sel, pcfg, TODAY)[old]
+    assert fp["imported"] is True and fq["imported"] is True and fq["close_day"] == fp["close_day"]
+    assert public(conn, pcfg, {"period": "all"})["panels"]["months"]["imported_until"] == "2026-10"
+
 
 def test_select_blanks_every_text_and_maps_projects(conn, pcfg, world):
     """ADVERSARIAL. No marker and no task's name survives `select` anywhere in the record; every kept project is `garden-lab`
@@ -101,7 +153,8 @@ def test_select_blanks_every_text_and_maps_projects(conn, pcfg, world):
     r = repr(rec)
     # the markers the record does read are in it, so their absence below is the scrub's doing
     for k in ("project_b", "project_c", "name_b_renamed", "counterpart_b", "waiting_a", "context_b", "outcome_b", "reminder_label",
-              "link_ref", "rec_ref", "mention_ref", "person_a", "name_c_task"):
+              "link_ref", "rec_ref", "mention_ref", "person_a", "name_c_task", "cause_what", "cause_from", "cause_noted",
+              "cause_session", "cause_applied_by", "cause_by", "cause_staged_key", "added_description"):
         assert PW.MARKERS[k] in r, k
     sel = stats.select(rec, pcfg, "public")
     out = repr(sel)

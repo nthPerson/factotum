@@ -254,6 +254,9 @@ def select(rec: Record, cfg, audience: str) -> Record:
     ends are). `compute(..., audience="public")` takes only a record made here."""
     if audience not in V.AUDIENCES:
         raise ValueError(f"no such audience: {audience!r}")
+    wrong = V.problems(cfg, audience)
+    if wrong:                                           # fail closed for any caller: the build says the same first
+        raise ValueError(wrong[0])
     keys = {name: V.public_key(cfg, audience, name) for name in V.of(cfg, audience)}
 
     def key_of(project):
@@ -286,8 +289,13 @@ def select(rec: Record, cfg, audience: str) -> Record:
                             "old": _change_value(c["field"], c["old"], key_of), "new": _change_value(c["field"], c["new"], key_of),
                             "at": _stamp(c["at"]), "source": _code(c["source"]), "cause": cause_of.get(c["batch_id"]),
                             "void": c["void"]})
-    out.relations = [{"id": r["id"], "src": r["src"], "dst": r["dst"], "kind": _code(r["kind"]), "created_at": _stamp(r["created_at"]),
-                      "removed_at": _stamp(r["removed_at"])} for r in rec.relations if r["src"] in kept and r["dst"] in kept]
+    # A relation is kept when both ends are. One exception, so a hidden task moves no figure: a kept task merged into a hidden
+    # one (an ACTIVE `same_as` whose `src` is kept: `facts` reads its `src` as merged away and never counts it) keeps that
+    # relation with `dst` None. Dropping it would count the merged task; dropping the task too would lose the goal it is a
+    # step of its `has_steps`. A chain needs nothing more: each kept `src` keeps its own relation.
+    out.relations = [{"id": r["id"], "src": r["src"], "dst": r["dst"] if r["dst"] in kept else None, "kind": _code(r["kind"]),
+                      "created_at": _stamp(r["created_at"]), "removed_at": _stamp(r["removed_at"])}
+                     for r in rec.relations if r["src"] in kept and (r["dst"] in kept or (r["kind"] == "same_as" and r["removed_at"] is None))]
     # A recording's ref, a link's ref and a mention's ref are someone else's ids: each becomes an ordinal, the same one
     # wherever the same ref stands (Where it went's meetings and the Sources panel group by it); a recording only while a
     # kept task is linked to it (a hidden project's meeting is no hour of the public page).
@@ -299,6 +307,10 @@ def select(rec: Record, cfg, audience: str) -> Record:
         return refs.setdefault(r, f"r{len(refs) + 1}")
 
     out.links = [{"task_id": l["task_id"], "kind": _code(l["kind"]), "ref": ref_of(l["ref"])} for l in rec.links if l["task_id"] in kept]
+    # `facts` reads "the install has an imported era" from any `notion_page` link; when every one sits on a hidden task, the
+    # fact is carried by one link of no task, so a kept task made before the history stays imported as it is privately
+    if any(l["kind"] == "notion_page" for l in rec.links) and not any(l["kind"] == "notion_page" for l in out.links):
+        out.links.append({"task_id": None, "kind": "notion_page", "ref": ""})
     linked = {l["ref"] for l in rec.links if l["task_id"] in kept and l["kind"] == "plaud_note"}
     out.recordings = [{"ref": ref_of(r["ref"]), "start_utc": _stamp(r["start_utc"]), "duration_s": _number(r["duration_s"]),
                        "seen_at": _stamp(r["seen_at"])} for r in rec.recordings if r["ref"] in linked]

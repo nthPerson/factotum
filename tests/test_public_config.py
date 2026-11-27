@@ -62,6 +62,8 @@ def test_each_problem_refuses():
         ({"name": "Eta", "public": "detail", "public_name": "E" * 201}, "Eta's public name is over 200 characters."),
         ({"name": "Theta", "public": "detail", "public_name": "Theta", "public_description": "one\ntwo"},
          "Theta's public description holds a line break."),
+        ({"name": "Kappa", "public": "detail", "public_name": "!!! ???"},                 # fix round 1: no empty gap
+         "Kappa's public name has no letter or digit a slug can use; give it a public_slug."),
     ]
     for project, sentence in cases:
         assert V.problems(cfg_with(project), "public") == [sentence], project

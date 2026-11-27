@@ -45,6 +45,7 @@ WORDS = {
     "no_name": "{project} is set to detail and has no public name.",
     "bad_setting": "{project} has {key}: {value}; use detail, aggregate or none.",
     "bad_slug": "{project}'s public slug {slug} cannot be used.",
+    "no_slug": "{project}'s public name has no letter or digit a slug can use; give it a public_slug.",
     "same_slug": "{a} and {b} have the same public slug.",
     "too_long": "{project}'s {what} is over 200 characters.",
     "line_break": "{project}'s {what} holds a line break.",
@@ -153,7 +154,9 @@ def problems(cfg, audience: str) -> list[str]:
         slug = of(cfg, audience)[name].slug
         if slug is None:
             continue                                  # no public name and no slug: said once above
-        if not usable_slug(slug):
+        if slug == "":
+            out.append(WORDS["no_slug"].format(project=name))
+        elif not usable_slug(slug):
             out.append(WORDS["bad_slug"].format(project=name, slug=slug))
         elif slug in slugs:
             out.append(WORDS["same_slug"].format(a=slugs[slug], b=name))
