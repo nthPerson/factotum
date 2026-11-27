@@ -4087,7 +4087,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     def stats_tags():
         return _stats_tags()
 
-    def _refused(e: tagging.Refused) -> JSONResponse:
+    def _tag_refused(e: tagging.Refused) -> JSONResponse:
         return JSONResponse({"detail": str(e)}, status_code=e.status)
 
     def _tag_request(kind: str, *, mixed: bool = False, list_: str | None = None, limit: int | None = None):
@@ -4116,7 +4116,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.commit()
             except tagging.Refused as e:
                 conn.rollback()
-                return _refused(e)
+                return _tag_refused(e)
             except Exception:
                 conn.rollback()
                 raise
@@ -4147,7 +4147,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.commit()
             except tagging.Refused as e:
                 conn.rollback()
-                return _refused(e)
+                return _tag_refused(e)
             except Exception:
                 conn.rollback()
                 raise
@@ -4163,7 +4163,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 out = tagging.accept(conn, ecfg, sid, body.name, body.description, definitions.today(ecfg))
             except tagging.Refused as e:
                 conn.rollback()
-                return _refused(e)
+                return _tag_refused(e)
             except Exception:
                 conn.rollback()
                 raise
@@ -4177,7 +4177,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.commit()
             except tagging.Refused as e:
                 conn.rollback()
-                return _refused(e)
+                return _tag_refused(e)
             except Exception:
                 conn.rollback()
                 raise
@@ -4191,7 +4191,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.commit()
             except tagging.Refused as e:
                 conn.rollback()
-                return _refused(e)
+                return _tag_refused(e)
             except Exception:
                 conn.rollback()
                 raise
@@ -4216,7 +4216,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 out = tagging.check_answers(conn, ecfg, body.answers, definitions.today(ecfg))
             except tagging.Refused as e:
                 conn.rollback()
-                return _refused(e)
+                return _tag_refused(e)
             except Exception:
                 conn.rollback()
                 raise

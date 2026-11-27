@@ -57,7 +57,7 @@ def test_a_cards_revised_draft_is_never_staged_or_created_from_its_conversation(
 
 
 def test_reviews_editor_is_the_one_editor_and_its_redraw_waits_for_the_press():
-    assert "${editorHtml(x)}<div data-dlinks=\"${id}\">${detailAsyncHtml(id)}</div>${linkByHandHtml(x)}${moreHtml(x, true)}" in JS
+    assert "${editorHtml(x)}<div data-dlinks=\"${id}\">${detailAsyncHtml(id, true)}</div>${linkByHandHtml(x)}${moreHtml(x, true)}" in JS      # task stats 1b: no tags in Review's editor (noTags)
     assert "loadDetail(id, undefined, id === peek)" in JS and "peek ? '?peek=1' : ''" in JS
     press = JS[JS.index("afterPress('meta:' + id, () => {"):JS.index("document.querySelectorAll(`#panel [data-edstaged=\"${id}\"]`)")]
     assert all(w in press for w in (".review .card[data-id=\"${id}\"] > h2", "[data-rvwhy=\"${id}\"]", "[data-rvsub=\"${id}\"]"))

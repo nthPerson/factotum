@@ -171,6 +171,7 @@ THROUGH = re.compile(r"""(?:definitions|Df|D)\.due_(?:day|local|at|sort)\((?:[^(
 ALLOWED = {
     # (file, a fragment of the line): why it may read a due by itself. Nothing else outside dates.py.
     ("review_decide.py", "datetime.fromisoformat(str(due))"): "checks that a staged due is a date or a datetime (a shape, not a day)",
+    ("tagging.py", "'yes' if t.get('due') and t.get('hard') else 'no'"): "tells the tagging run only WHETHER a task has a firm date (presence, never a day; task stats 1b)",
     ("sync_file.py", 'f["due"] = str(f["due"])[:16]'): "cuts a due a recording proposes to minutes before it is stored (a write)",
     ("sync_file.py", 'datetime.fromisoformat(f["due"])'): "checks that a due a recording proposes is a datetime (a shape)",
     ("review_decide.py", '"label": f"due {day_words(due)}"'): "labels the due a Review decision stages (the owner's own value)",
