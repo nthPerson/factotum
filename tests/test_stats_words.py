@@ -92,6 +92,10 @@ def test_digits_on_the_page_words_aloud(conn, cfg, world):
     page = SW.page(r, TODAY)
     assert page["list"] is None and page["request"].startswith("1 November 2026 to 26 November 2026.")
     assert page["panels"]["flow"]["head"] == "41 came in, 22 finished, 3 dropped and 2 let go."
+    # Task 5's fix round: the follow panel says how many of its last lines are the lesser facts the page folds (dates moved, dates heard,
+    # undated commitments, why dropped: four on the world), and those are its last lines
+    fl = page["panels"]["follow"]
+    assert fl["lesser"] == 4 and fl["lines"][-4].startswith("1 date moved") and fl["lines"][-1].startswith("Why dropped")
     assert SW.answer(r, "flow", TODAY)["say"][:2] == ["November first to November twenty-sixth.",
                                                        "Forty-one came in, twenty-two finished, three dropped and two let go."]
     assert SW.num(5, False) == "5" and SW.num(5, True) == "five" and SW.day(date(2026, 11, 1), TODAY, False) == "1 November 2026"

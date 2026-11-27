@@ -32,7 +32,7 @@ NEW = ("statsClean", "statsFill", "statsDay", "statsSpanDays", "statsBarHtml", "
        "statsRhythmHtml", "statsPeopleHtml", "statsClaudeHtml", "statsEstimatesHtml", "statsCurioHtml", "statsPanelsHtml", "statsTimeHtml",
        "statsQuery", "loadStats", "statsPlaceHtml", "statsFolded", "statsFold", "renderStats", "statsSet", "wireStats", "statsAnswer",
        "statsCanvasLine", "statsCanvasRead", "statsCanvasPoll", "statsSettingsClick", "statsSettingsChange", "statsSettingsHtml")
-FUNCS = NEW + ("placeOf", "placeHtml", "closedBox", "typingNow", "isDraftBox", "sendTurn", "parseAddress")
+FUNCS = NEW + ("statsHeadCount", "statsCount", "placeOf", "placeHtml", "closedBox", "typingNow", "isDraftBox", "sendTurn", "parseAddress", "load")
 
 HARNESS = r"""
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -57,8 +57,14 @@ let answer = (path, body) => ({});
 const api = async (path, opts) => { const body = opts && opts.body ? JSON.parse(opts.body) : null; calls.push([path, body]); return answer(path, body); };
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
 const setTimeout = () => 0;
-const drawn = id => false, aloudTypedOpen = () => false, edTyped = () => false, rvNoteNow = () => '';
-const document = { activeElement: null, getElementById: id => null };
+const drawnIds = new Set();
+const drawn = id => drawnIds.has(id), aloudTypedOpen = () => false, edTyped = () => false, rvNoteNow = () => '';
+const document = { activeElement: null, getElementById: id => (id === 'today-label' ? { textContent: '' } : null) };
+// load()'s neighbours
+let pending = [], summary = null, detailGen = 0;
+const find = { cache: new Map(), done: null, found: null }, srch = { stale: false }, tray = { booted: true, carryFailed: '' };
+const sumBusy = () => false, loadTasks = async () => {}, trayBoot = async () => {}, carryOldTray = async () => {}, loadCount = async () => {};
+const cardsReload = () => {}, watchSummary = () => {}, refreshEnded = () => {}, TODAY = () => new Date('2026-11-26T12:00:00');
 const location = { pathname: '/', hash: '' };
 const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'projects', 'stats', 'log', 'settings'];
 // the chat turn's network: what was posted, and a stream that answers at once
@@ -222,6 +228,7 @@ def test_the_box_keeps_its_text_and_sends_the_parameters(answers):
     r = _run(DRAW + r"""
 draft.askStats = 'which project slipped most?';
 out.h = renderStats(); out.h2 = renderStats();
+out.hidden = typingNow(); drawnIds.add('stats-ask');
 out.typing = typingNow(); draft.askStats = ''; out.empty = typingNow();
 out.box = isDraftBox('stats-ask');
 stv.p = { period: 'last_month', from: '', to: '', compare: true, split: 'project' };
@@ -229,7 +236,7 @@ await sendTurn(placeOf('stats', null), 'which project slipped most?', null, 'ask
 out.posted = posted;
 """, {"res": answers["month"]})
     assert '<textarea id="stats-ask"' in r["h"] and "which project slipped most?</textarea>" in r["h"] and r["h"] == r["h2"]
-    assert r["typing"] is True and r["empty"] is False and r["box"] is True
+    assert r["hidden"] is False and r["typing"] is True and r["empty"] is False and r["box"] is True
     path, body = r["posted"][0]
     assert path == "/api/chat/turn" and body["origin"] == "stats" and body["attached"] == []
     assert body["stats"] == {"period": "last_month", "from": "", "to": "", "compare": True, "split": "project"}
@@ -285,3 +292,48 @@ def test_nothing_of_the_voice_is_named():
         assert lines[i - 1].startswith("  // "), name
     for c in ("STATS_WORD", "STATS_PANELS", "stv"):
         assert "aloud" not in _const(c), c
+
+
+def test_an_apply_or_an_undo_marks_the_stats_stale(answers):
+    """load() runs after every Apply and Undo (the toast's Undo, History's, the tray's Apply): the Stats tab reads again when drawn."""
+    r = _run(DRAW + r"""
+answer = p => (p.startsWith('/api/stats/panels') ? DATA.res : p.startsWith('/api/stats/time') ? { waiting: [] } : {});
+renderStats(); out.before = calls.filter(c => c[0].startsWith('/api/stats/')).length;
+await load(); renderStats(); await settle();
+out.after = calls.filter(c => c[0].startsWith('/api/stats/')).map(c => c[0].split('?')[0]).sort();
+""", {"res": answers["month"]})
+    assert r["before"] == 0 and r["after"] == ["/api/stats/panels", "/api/stats/time/waiting"]
+
+
+def test_each_heading_says_the_number_its_words_name_and_the_lesser_facts_fold(answers):
+    res = answers["month"]
+    res["panels"]["flow"]["base"] = 130
+    r = _run(DRAW + r"""
+const head = (h, k) => { const t = (new RegExp('data-panel="' + k + '"><h3>(.*?)</h3>').exec(h) || [])[1] || ''; return (/<span class="base">([^<]*)<\/span>/.exec(t) || [])[1] || ''; };
+const h = renderStats();
+out.heads = Object.fromEntries(STATS_PANELS.map(k => [k, head(h, k)]));
+out.fold = /<details class="stmore" data-stmore><summary>[^<]*<\/summary><div>(.*?)<\/div><\/details>/.exec(h)[1];
+stv.more = true; out.open = renderStats().includes('data-stmore open');
+out.one = statsCount(STATS_WORD.bases.sources, 1) + ' | ' + statsCount(STATS_WORD.bases.rhythm, 1) + ' | ' + statsCount(STATS_WORD.bases.sources, 2);
+""", {"res": res})
+    p = res["panels"]
+    assert r["heads"]["flow"] == f'{p["flow"]["figures"]["came"]} came in' and "130" not in r["heads"]["flow"]
+    assert r["heads"]["follow"] == ""
+    assert r["heads"]["multi"] == f'{p["multi"]["tasks"]} tasks with steps' and r["heads"]["people"] == f'{p["people"]["owed"]["tasks"]} tasks owed'
+    assert r["heads"]["sources"] == f'{sum(x["tasks"] for x in p["sources"]["rows"])} tasks' and r["heads"]["rhythm"] == f'{p["rhythm"]["closes"]["n"]} closes'
+    assert r["heads"]["claude"] == f'{p["claude"]["offered"]} offered' and r["heads"]["estimates"] == f'{p["estimates"]["answers"]} answers'
+    lines, n = res["words"]["panels"]["follow"]["lines"], res["words"]["panels"]["follow"]["lesser"]
+    assert n == 4 and all(_esc(x) in r["fold"] for x in lines[-n:]) and _esc(lines[-n - 1]) not in r["fold"]
+    assert r["open"] is True and r["one"] == "1 task | 1 close | 2 tasks"
+
+
+def test_the_phone_default_follows_the_full_list_when_a_panel_is_missing(answers):
+    res = answers["month"]
+    del res["panels"]["flow"]
+    r = _run(DRAW + r"""
+phone = true;
+const h = renderStats();
+out.state = Object.fromEntries([...h.matchAll(/<section class="stp( folded)?" data-panel="(\w+)">/g)].map(m => [m[2], !m[1]]));
+statsFold('where'); out.where = /<section class="stp" data-panel="where">/.test(renderStats());
+""", {"res": res})
+    assert r["state"]["follow"] is True and r["state"]["where"] is False and r["where"] is True

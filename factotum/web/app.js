@@ -162,14 +162,14 @@
   // Stats (stage 1s, the Stats tab): every word the page itself draws there and in Settings → Stats. The plan's table first, verbatim; after
   // `canvasNoToken` the labels the panels need beside the server's sentences (outcomes, source groups, a panel's base, a range's caption).
   // Every sentence about a figure is Python's (GET /api/stats/panels' `words`): the page draws numbers and these labels, and words nothing.
-  const STATS_WORD = { tab: 'Stats', period: 'Period', periods: [['this_week', 'This week'], ['last_week', 'Last week'], ['this_month', 'This month'], ['last_month', 'Last month'], ['last_12_months', 'The last 12 months'], ['all', 'All time'], ['custom', 'Custom range']], from: 'From', to: 'to', compareWeek: 'Compare with the week before', compareMonth: 'Compare with the month before', compareDays: 'Compare with the {n} days before', split: 'Split by', splits: [['none', 'Nothing'], ['project', 'Project'], ['area', 'Area'], ['source', 'Source']], titles: { flow: 'Flow', follow: 'Follow-through', where: 'Where it went', multi: 'Multi-step work and long-term goals', sources: 'Sources', days: 'Days from asked to finished', rhythm: 'Rhythm', people: 'People', claude: 'What Claude proposed', estimates: 'Your estimates', curio: 'Curiosities' }, outside: 'Outside deadlines', own: 'Your own commitments', pct: '({n}%)', against: 'against {n}', came: 'came in', finished: 'finished', dropped: 'dropped', letGo: 'let go', openNow: 'open now', openOn: 'open on {day}', ages: 'How old what is open is', ageRows: ['Under a week', '1 to 4 weeks', '1 to 3 months', 'Older'], week: 'a week', partWeek: 'part of a week in the period', before: 'the {n} days before', byProject: 'Share of estimated effort, by project', byArea: 'Share of estimated effort, by area', bySize: 'Finished tasks by size', plusLarge: '+ {n} L', closesByDay: 'When closes were recorded, by weekday', byHour: 'By hour', recordingsByDay: 'When recordings happened', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], mostOwed: 'Most tasks owed to', kinds: ['Mail suggestions', 'Recording proposals', 'Planner proposals', 'Link suggestions', 'Filing', 'Ripples', 'Other'], cols: ['Kind', 'Offered', 'Accepted', 'Dismissed', 'Undone'], assistant: 'The assistant', table: 'Show the figures as a table', tableHide: 'Hide the table', more: 'Dates moved, undated commitments, why dropped', loading: 'Reading the stats…', failed: 'The stats could not be read: {why}', retry: 'Try again', list: 'How long did these take?', listMore: '{n} more', listAnswered: 'Answers you gave ({n})', listChange: 'Answers you gave can be changed here too.', ask: 'Ask about these stats', askHint: 'the same figures as the panels · a turn is a Claude run', askFirst: 'Ask about these stats: “which project slipped most this month?”', askFirstPhone: 'Ask about these stats', askNext: 'Ask a follow-up', close: 'Close', canvasLabel: 'Read what Canvas still knows', canvasSub: 'Factotum asks Canvas for the state of every item it has a task for, over the days you choose, and keeps only what Canvas said: handed in, graded, excused, missing, and whether an automatic zero was entered, never a grade. Free, no Claude run. It reaches Canvas and changes no task.', canvasDays: [[30, 'the last 30 days'], [100, 'the last 100 days'], [365, 'the last year'], [730, 'the last two years']], canvasRead: 'Read now', canvasAsked: 'Asked. The scheduler reads it within a minute.', canvasLast: 'Last read {when}: {line}', canvasFailed: 'The last read failed. The Log has the reason.', canvasNoScheduler: 'This instance runs no scheduler, so nothing here can read Canvas.', canvasNoToken: 'Canvas is not set up here: no Canvas token.', outcomes: { on_time: 'on time', within_day: 'within a day', late: 'late', missed: 'missed', aside: 'set aside ahead', dropped_after: 'dropped after it passed', lapsed: 'let lapse', open: 'open' }, ofN: '{a} of {b}', sources: { hand: 'By hand', recording: 'Recordings', canvas: 'Canvas', mail: 'Mail', chat: 'Chat', claude: 'Claude', calendar: 'Calendar', planner: 'Planner' }, noProject: 'No project', noSize: 'No size', bySource: 'Share of estimated effort, by source', bases: { flow: '{n} came in', where: '{n} tasks below large', multi: '{n} tasks with steps', sources: '{n} tasks', days: '{n} learned of', rhythm: '{n} closes', people: '{n} people', claude: '{n} offered', estimates: '{n} answers', curio: '{n} finished' }, since: 'since {day}', notKept: 'Not enough records yet. Kept since {day}.', whereRow: '{share}% of {n}', whereCap: 'Each share is of the estimated hours, over the finished tasks below large it names; the large tasks after “+” are counted beside it, not in it.', steps: '{d} of {n} steps', reached: 'reached', longterm: 'Long-term', half: 'half took this long or less', fourInFive: 'to where 4 in 5 had finished', days: 'days', weeksOf: 'Weeks beginning {from} to {to}.', owedRow: '{n} · {f} finished', size: 'Size', key: 'Name' };
+  const STATS_WORD = { tab: 'Stats', period: 'Period', periods: [['this_week', 'This week'], ['last_week', 'Last week'], ['this_month', 'This month'], ['last_month', 'Last month'], ['last_12_months', 'The last 12 months'], ['all', 'All time'], ['custom', 'Custom range']], from: 'From', to: 'to', compareWeek: 'Compare with the week before', compareMonth: 'Compare with the month before', compareDays: 'Compare with the {n} days before', split: 'Split by', splits: [['none', 'Nothing'], ['project', 'Project'], ['area', 'Area'], ['source', 'Source']], titles: { flow: 'Flow', follow: 'Follow-through', where: 'Where it went', multi: 'Multi-step work and long-term goals', sources: 'Sources', days: 'Days from asked to finished', rhythm: 'Rhythm', people: 'People', claude: 'What Claude proposed', estimates: 'Your estimates', curio: 'Curiosities' }, outside: 'Outside deadlines', own: 'Your own commitments', pct: '({n}%)', against: 'against {n}', came: 'came in', finished: 'finished', dropped: 'dropped', letGo: 'let go', openNow: 'open now', openOn: 'open on {day}', ages: 'How old what is open is', ageRows: ['Under a week', '1 to 4 weeks', '1 to 3 months', 'Older'], week: 'a week', partWeek: 'part of a week in the period', before: 'the {n} days before', byProject: 'Share of estimated effort, by project', byArea: 'Share of estimated effort, by area', bySize: 'Finished tasks by size', plusLarge: '+ {n} L', closesByDay: 'When closes were recorded, by weekday', byHour: 'By hour', recordingsByDay: 'When recordings happened', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], mostOwed: 'Most tasks owed to', kinds: ['Mail suggestions', 'Recording proposals', 'Planner proposals', 'Link suggestions', 'Filing', 'Ripples', 'Other'], cols: ['Kind', 'Offered', 'Accepted', 'Dismissed', 'Undone'], assistant: 'The assistant', table: 'Show the figures as a table', tableHide: 'Hide the table', more: 'Dates moved, undated commitments, why dropped', loading: 'Reading the stats…', failed: 'The stats could not be read: {why}', retry: 'Try again', list: 'How long did these take?', listMore: '{n} more', listAnswered: 'Answers you gave ({n})', listChange: 'Answers you gave can be changed here too.', ask: 'Ask about these stats', askHint: 'the same figures as the panels · a turn is a Claude run', askFirst: 'Ask about these stats: “which project slipped most this month?”', askFirstPhone: 'Ask about these stats', askNext: 'Ask a follow-up', close: 'Close', canvasLabel: 'Read what Canvas still knows', canvasSub: 'Factotum asks Canvas for the state of every item it has a task for, over the days you choose, and keeps only what Canvas said: handed in, graded, excused, missing, and whether an automatic zero was entered, never a grade. Free, no Claude run. It reaches Canvas and changes no task.', canvasDays: [[30, 'the last 30 days'], [100, 'the last 100 days'], [365, 'the last year'], [730, 'the last two years']], canvasRead: 'Read now', canvasAsked: 'Asked. The scheduler reads it within a minute.', canvasLast: 'Last read {when}: {line}', canvasFailed: 'The last read failed. The Log has the reason.', canvasNoScheduler: 'This instance runs no scheduler, so nothing here can read Canvas.', canvasNoToken: 'Canvas is not set up here: no Canvas token.', outcomes: { on_time: 'on time', within_day: 'within a day', late: 'late', missed: 'missed', aside: 'set aside ahead', dropped_after: 'dropped after it passed', lapsed: 'let lapse', open: 'open' }, ofN: '{a} of {b}', sources: { hand: 'By hand', recording: 'Recordings', canvas: 'Canvas', mail: 'Mail', chat: 'Chat', claude: 'Claude', calendar: 'Calendar', planner: 'Planner' }, noProject: 'No project', noSize: 'No size', bySource: 'Share of estimated effort, by source', bases: { flow: '{n} came in', where: '{n} tasks below large', multi: '{n} tasks with steps', sources: '{n} tasks', days: '{n} learned of', rhythm: '{n} closes', people: '{n} tasks owed', claude: '{n} offered', estimates: '{n} answers', curio: '{n} finished' }, since: 'since {day}', notKept: 'Not enough records yet. Kept since {day}.', whereRow: '{share}% of {n}', whereCap: 'Each share is of the estimated hours, over the finished tasks below large it names; the large tasks after “+” are counted beside it, not in it.', steps: '{d} of {n} steps', reached: 'reached', longterm: 'Long-term', half: 'half took this long or less', fourInFive: 'to where 4 in 5 had finished', days: 'days', weeksOf: 'Weeks beginning {from} to {to}.', owedRow: '{n} · {f} finished', size: 'Size', key: 'Name' };
   // The Stats tab's panels in the order drawn (stats.PANELS).
   const STATS_PANELS = ['flow', 'follow', 'where', 'multi', 'sources', 'days', 'rhythm', 'people', 'claude', 'estimates', 'curio'];
   // The Stats tab: `p` the parameters (kept in this browser), `res` GET /api/stats/panels as last answered, `list` GET /api/stats/time/waiting,
   // `seq` the newest load (an older answer is dropped), `at` when `res` came, `tables` the charts shown as tables too, `listAll` every waiting
   // row shown, `listAnswered` the rows already answered shown; `canvasDays` the span Settings → Stats' Canvas read asks for (a page variable,
-  // never a Settings key: 100 days at first).
-  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100 };
+  // never a Settings key: 100 days at first); `more` Follow-through's lesser facts unfolded (kept here: a redraw rebuilds the panel).
+  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false };
   try { Object.assign(stv.p, statsClean(JSON.parse(localStorage.getItem('factotum.stats') || '{}'))); } catch (_) {}
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
@@ -823,6 +823,7 @@
     await loadTasks();
     find.cache.clear(); if (find.done) find.done.clear(); find.found = null;      // a search answered before this load may be out of date
     srch.stale = true;      // the Search tab asks again when it is next drawn
+    stv.at = 0;      // so does the Stats tab (stage 1s): an Apply or an Undo may have changed what it counts
     detailGen++; detailCache.forEach(d => { d.stale = true; });      // an opened task keeps what it shows until its new answer arrives
     try { pending = (await api('/api/proposals')).proposals; } catch (_) { pending = []; }
     try { summary = await api('/api/summary'); } catch (_) { summary = null; }
@@ -854,9 +855,9 @@
   const rvNoteNow = () => { const k = rp.view && rp.view.cursor_key; return k && drawn('rv-note') ? ui.rvNotes[k] || '' : ''; };
   function typingNow() {
     // The read-out review's typed answer counts only while its row is shown: a session alone never makes this true.
-    const shown = [drawn('new-line') ? draft.newLine : '', drawn('new-name') ? draft.newName : '', drawn('task-ask') ? draft.askTask : '', ui.findOpen ? draft.findQ : '', aloudTypedOpen() ? draft.aloudType : ''];
+    const shown = [drawn('new-line') ? draft.newLine : '', drawn('new-name') ? draft.newName : '', drawn('task-ask') ? draft.askTask : '', drawn('stats-ask') ? draft.askStats : '', ui.findOpen ? draft.findQ : '', aloudTypedOpen() ? draft.aloudType : ''];
     // The Search box's words are the search, not something half typed: they never count. Its question does, and a card's.
-    if ([draft.cmd, draft.ask, draft.pick, draft.outcome, draft.askToday, draft.askSearch, draft.askSg, draft.askStats, ...shown, ...Object.values(draft.picks), rvNoteNow()].some(s => (s || '').trim())) return true;
+    if ([draft.cmd, draft.ask, draft.pick, draft.outcome, draft.askToday, draft.askSearch, draft.askSg, ...shown, ...Object.values(draft.picks), rvNoteNow()].some(s => (s || '').trim())) return true;
     if (Object.keys(draft.edit).some(id => edTyped(+id))) return true;      // an editor field typed in and not staged yet
     if (Object.values(draft.step).some(s => (s || '').trim())) return true;      // an Add a step line
     if (ui.remOpen !== null || ui.dueOpen !== null || chat.busy) return true;
@@ -8632,7 +8633,7 @@
   function statsRangeRowsHtml(rows, w) {
     const top = Math.max(1, ...rows.map(r => Number(r.p80 != null ? r.p80 : r.median) || 0));
     const at = v => (Math.min(v, top) / top * 100).toFixed(1);
-    const ax = `<span></span><span class="tk" aria-hidden="true"><span style="left:0">0</span><span style="left:50%">${esc(Math.round(top / 2))}</span><span style="left:100%">${esc(top)} ${esc(w.days)}</span></span><span></span>`;
+    const ax = `<span></span><span class="tk" aria-hidden="true"><span style="left:0">0</span>${top >= 2 ? `<span style="left:${(Math.round(top / 2) / top * 100).toFixed(1)}%">${esc(Math.round(top / 2))}</span>` : ''}<span style="left:100%">${esc(top)} ${esc(w.days)}</span></span><span></span>`;
     const tr = rows.map(r => `<span>${esc(r.label)}</span><span class="tr">${r.p80 != null ? `<span class="r" style="left:${at(r.median)}%;width:${(at(r.p80) - at(r.median)).toFixed(1)}%"></span>` : ''}<span class="d" style="left:${at(r.median)}%"></span></span>`
       + `<span class="val"><b>${esc(r.median)}</b> · <b>${esc(r.p80 != null ? r.p80 : '—')}</b></span>`).join('');
     const said = rows.map(r => `${r.label} ${r.median} and ${r.p80 != null ? r.p80 : '—'}`).join('; ');
@@ -8701,7 +8702,8 @@
   }
   // Follow-through (pure): the two classes side by side, never one bar and never added: each its own count of its own base (on time of
   // resolved, the engine's percentage beside it only when it gave one), its outcomes as one segmented bar; a class the record does not
-  // cover yet says so. Python's sentences under them, the lesser facts (dates heard, undated commitments, why dropped) behind one line.
+  // cover yet says so. Python's sentences under them, its last `lesser` (Python's count: dates moved, dates heard, undated commitments,
+  // why dropped) behind one line, open while `o.more`.
   function statsFollowHtml(r, w, o) {
     const p = r.panels.follow, to = r.range.to, b = p.before;
     const box = (which, title) => {
@@ -8720,11 +8722,10 @@
       const cell = c => (c && c.came ? statsFill(w.ofN, { a: c.on_time, b: c.resolved }) + (c.pct != null ? ' ' + statsFill(w.pct, { n: c.pct }) : '') : '—');
       spl = statsTableHtml([statsSplitName(r.params.split, w), w.outside, w.own], p.split_rows.map(x => [statsKey(x.key, r.params.split, w), cell(x.outside), cell(x.own)]));
     }
-    const lines = o.lines || [], u = p.undated || {}, y = p.why || {};
-    const tail = (p.heard ? 1 : 0) + (['done', 'dropped', 'let_go', 'open'].some(k => u[k]) ? 1 : 0) + (['not_needed', 'someone_else', 'no_time', 'decided_against', 'unsure', 'unanswered'].some(k => y[k]) ? 1 : 0);
+    const lines = o.lines || [], tail = Math.max(0, Math.min(lines.length, Number(o.lesser) || 0));
     const main = lines.slice(0, lines.length - tail), more = lines.slice(lines.length - tail);
     return `<div class="sttwo">${box('outside', w.outside)}${box('own', w.own)}</div>${spl}${statsNotesHtml(main)}`
-      + (more.length ? `<details class="stmore"><summary>${esc(w.more)}</summary><div>${statsNotesHtml(more)}</div></details>` : '');
+      + (more.length ? `<details class="stmore" data-stmore${o.more ? ' open' : ''}><summary>${esc(w.more)}</summary><div>${statsNotesHtml(more)}</div></details>` : '');
   }
   // Where it went (pure): each share with its base and the large tasks beside it, the size mix in one hue, then Python's sentences.
   function statsWhereHtml(r, w, o) {
@@ -8747,7 +8748,7 @@
     const top = Math.max(1, ...rows.map(x => Number(x.tasks) || 0));
     const one = x => {
       const name = statsKey(x.key, 'source', w), parts = [['c-ok', w.finished, x.finished], ['c-aside', w.dropped, x.dropped], ['c-let', w.letGo, x.let_go], ['c-open', w.outcomes.open, x.open]];
-      return `<div><div class="stshare"><div class="sth"><b>${esc(name)}</b><span class="base">${esc(statsFill(w.bases.sources, { n: x.tasks }))}</span></div>${statsShareHtml(parts, name, (Number(x.tasks) || 0) / top)}</div></div>`;
+      return `<div><div class="stshare"><div class="sth"><b>${esc(name)}</b><span class="base">${esc(statsCount(w.bases.sources, x.tasks))}</span></div>${statsShareHtml(parts, name, (Number(x.tasks) || 0) / top)}</div></div>`;
     };
     const cols = [w.split, w.finished, w.dropped, w.letGo, w.outcomes.open].map(statsCap);
     const chart = rows.length ? statsChartHtml('sources:rows', rows.map(one).join(''), cols, rows.map(x => [statsKey(x.key, 'source', w), x.finished, x.dropped, x.let_go, x.open]), o.tables, w) : '';
@@ -8793,17 +8794,26 @@
   function statsEstimatesHtml(r, w, o) { return statsNotesHtml((o.lines || []).slice(0, 1)) + `<ul class="stlist">${(o.lines || []).slice(1).map(s => `<li>${esc(s)}</li>`).join('')}</ul>`; }
   // Curiosities (pure): Python's sentences, one a line.
   function statsCurioHtml(r, w, o) { return `<ul class="stlist">${(o.lines || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>`; }
-  // The panels (pure): `o` {folded(key, i): whether it starts folded, tables}. A panel the record does not cover draws Python's "Not enough
+  // The number a panel's heading says, the thing its words name (STATS_WORD.bases): what came in, the tasks below large in the hours,
+  // tasks with steps, tasks by source, tasks learned of, closes, tasks owed, offers, answers, tasks finished. Follow-through has none.
+  function statsHeadCount(k, p) {
+    const v = { flow: (p.figures || {}).came, where: p.base, multi: p.tasks, sources: p.base, days: p.base, rhythm: (p.closes || {}).n,
+      people: (p.owed || {}).tasks, claude: p.offered, estimates: p.answers, curio: p.base }[k];
+    return Number.isInteger(v) ? v : null;
+  }
+  // A count with its noun, one of them in the singular ("1 task", "1 close", "1 answer").
+  function statsCount(tpl, n) { return statsFill(n === 1 ? String(tpl).replace(/\{n\} (task|close|answer)s\b/, '{n} $1') : tpl, { n }); }
+  // The panels (pure): `o` {folded(key, i): whether it starts folded (i: its place in STATS_PANELS), tables, more}. A panel the record does not cover draws Python's "Not enough
   // records yet" in its place; one with nothing to say (no sentence, no base) is left out.
   function statsPanelsHtml(r, w, o) {
     const words = (r.words && r.words.panels) || {};
-    return STATS_PANELS.filter(k => r.panels && r.panels[k]).map((k, i) => {
-      const p = r.panels[k], wd = words[k] || { head: '', lines: [], none: null };
+    return STATS_PANELS.filter(k => r.panels && r.panels[k]).map(k => {
+      const p = r.panels[k], wd = words[k] || { head: '', lines: [], none: null }, n = statsHeadCount(k, p);
       if (!wd.none && !wd.head && !(wd.lines || []).length && !p.base) return '';
-      const base = p.base != null && w.bases[k] ? statsFill(w.bases[k], { n: p.base }) : '';
+      const base = n != null && w.bases[k] ? statsCount(w.bases[k], n) : '';
       const era = p.era === 'lived' && p.since ? statsFill(w.since, { day: statsDay(p.since, 'long') }) : '';
-      const shut = o.folded(k, i);
-      const body = shut ? '' : wd.none ? `<p class="stnone">${esc(wd.none)}</p>` : ({ flow: statsFlowHtml, follow: statsFollowHtml, where: statsWhereHtml, multi: statsMultiHtml, sources: statsSourcesHtml, days: statsDaysHtml, rhythm: statsRhythmHtml, people: statsPeopleHtml, claude: statsClaudeHtml, estimates: statsEstimatesHtml, curio: statsCurioHtml })[k](r, w, { lines: wd.lines || [], tables: o.tables });
+      const shut = o.folded(k, STATS_PANELS.indexOf(k));
+      const body = shut ? '' : wd.none ? `<p class="stnone">${esc(wd.none)}</p>` : ({ flow: statsFlowHtml, follow: statsFollowHtml, where: statsWhereHtml, multi: statsMultiHtml, sources: statsSourcesHtml, days: statsDaysHtml, rhythm: statsRhythmHtml, people: statsPeopleHtml, claude: statsClaudeHtml, estimates: statsEstimatesHtml, curio: statsCurioHtml })[k](r, w, { lines: wd.lines || [], tables: o.tables, lesser: wd.lesser, more: o.more });
       return statsPanelHtml(k, w.titles[k], wd.none ? '' : base, era, wd.head || '', body, shut);
     }).join('');
   }
@@ -8871,7 +8881,7 @@
     if (!r) body = stv.error ? `<div class="empty">${esc(statsFill(w.failed, { why: stv.error }))} <button class="btn small" data-st-retry>${esc(w.retry)}</button></div>` : `<div class="empty">${esc(w.loading)}</div>`;
     else {
       body = `<p class="stsaid">${esc((r.words && r.words.request) || '')}${stv.error ? ` <span class="hint warn">${esc(statsFill(w.failed, { why: stv.error }))}</span> <button class="btn small" data-st-retry>${esc(w.retry)}</button>` : ''}</p>`
-        + statsPanelsHtml(r, w, { folded: statsFolded, tables: stv.tables })
+        + statsPanelsHtml(r, w, { folded: statsFolded, tables: stv.tables, more: stv.more })
         + statsTimeHtml(stv.list, w, TIME_WORD, { max: PHONE() ? 2 : 3, all: stv.listAll, answered: stv.listAnswered });
     }
     return `<div class="stats">${statsBarHtml(p, w, days)}${body}${statsPlaceHtml()}</div>`;
@@ -8900,6 +8910,7 @@
     panel.querySelectorAll('[data-stlist]').forEach(b => b.onclick = () => { if (b.dataset.stlist === 'all') stv.listAll = true; else stv.listAnswered = !stv.listAnswered; render(); });
     panel.querySelectorAll('[data-st-task]').forEach(a => a.onclick = e => { e.preventDefault(); openPage(+a.dataset.stTask); });
     panel.querySelectorAll('[data-st-retry]').forEach(b => b.onclick = () => { stv.error = ''; loadStats(); render(); });
+    panel.querySelectorAll('[data-stmore]').forEach(d => d.addEventListener('toggle', () => { stv.more = d.open; }));
   }
   // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
   // batch (the Apply's Undo, lastBatch, is left as it was); a 409 is a task not finished any more. Then the list and the panels read again.

@@ -284,17 +284,19 @@ def _class(which: str, c: dict, p: dict, say: bool) -> list[str]:
         out.append(T["st_missed_means"])
     if c.get("imported") and ("imported_days" in c["notes"] if "notes" in c else True):
         out.append(fill("st_imported_days", say, n=c["imported"]))
-    if which == "own":
-        mv = c.get("moved") or {}
-        if mv.get("ahead") or mv.get("after"):
-            out.append(fill("st_moved", say, ahead=mv.get("ahead", 0), after=mv.get("after", 0)))
     return [s for s in out if s]
 
 
-def _follow(r: dict, p: dict, today: date, say: bool) -> list[str]:
+def _follow_parts(r: dict, p: dict, today: date, say: bool) -> tuple[list[str], list[str]]:
+    """Follow-through's sentences as (the two classes and what is said of both, the lesser facts after them: dates moved, dates
+    heard, undated commitments, why dropped). The page folds the second part behind one line (`page`'s `lesser`)."""
     out = _class("outside", p["outside"], p, say) + _class("own", p["own"], p, say)
     if p["outside"]["came"] and p["own"]["came"]:
         out.append(T["st_never_added"])
+    out, main = [], [s for s in out if s]
+    mv = p["own"].get("moved") or {}
+    if p["own"]["came"] and (mv.get("ahead") or mv.get("after")):
+        out.append(fill("st_moved", say, ahead=mv.get("ahead", 0), after=mv.get("after", 0)))
     if p.get("heard"):
         out.append(fill("st_heard", say, n=p["heard"]))
     u = p.get("undated") or {}
@@ -305,7 +307,12 @@ def _follow(r: dict, p: dict, today: date, say: bool) -> list[str]:
                 decided_against=w.get("decided_against", 0), unsure=w.get("unsure", 0), unanswered=w.get("unanswered", 0))
     if why:
         out.append(why)
-    return out
+    return main, [s for s in out if s]
+
+
+def _follow(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    main, lesser = _follow_parts(r, p, today, say)
+    return main + lesser
 
 
 def _where_label(p: dict, say: bool) -> str:
@@ -550,7 +557,8 @@ def _head(name: str, p: dict, lines: list[str], say: bool) -> str:
 
 
 def page(result: dict, today: date) -> dict:
-    """The page's words, in digits: {"request", "panels": {name: {"head", "lines", "none"}}, "list": None}."""
+    """The page's words, in digits: {"request", "panels": {name: {"head", "lines", "none"}}, "list": None}; Follow-through's also
+    carries `lesser`, how many of its last `lines` are the lesser facts (dates moved, dates heard, undated commitments, why dropped)."""
     panels = {}
     for name, p in result["panels"].items():
         none = _none(result, p, name, today, False)
@@ -559,6 +567,8 @@ def page(result: dict, today: date) -> dict:
             continue
         lines = [s for s in PANEL_LINES[name](result, p, today, False) if s]
         panels[name] = {"head": _head(name, p, lines, False), "lines": lines, "none": None}
+        if name == "follow":                                 # how many of its last lines are the lesser facts (the page folds them)
+            panels[name]["lesser"] = len(_follow_parts(result, p, today, False)[1])
     return {"request": request(result, today, False), "panels": panels, "list": None}
 
 

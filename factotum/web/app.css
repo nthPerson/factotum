@@ -1804,6 +1804,7 @@ body.vguide-on { overflow: hidden; }
   .sttwo { grid-template-columns: minmax(0, 1fr); }
   .strange-rows, .strange-ax { grid-template-columns: 4.5em minmax(0, 1fr); }
   .strange-rows .val { grid-column: 2; margin-top: -4px; }
+  .strange-rows > span:nth-child(3) { display: none; }      /* the axis row's third cell: two columns on a phone, so it would start a row of its own and shift every label into the bars' column */
   .stans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .stans .schip { min-height: 44px; justify-content: center; font-size: 13px; padding: 4px 6px; white-space: normal; text-align: center; line-height: 1.2; border-radius: 10px; }
   .stans .schip.ns { grid-column: 1 / -1; }
@@ -1811,7 +1812,7 @@ body.vguide-on { overflow: hidden; }
   /* Stats, stage 1s: what the mockup's static page did not need. Every target a finger taps is 44 px tall; a word that would not
      wrap inside a flex or grid row (min-width: auto) gets min-width: 0 and may wrap. */
   .stbar .stcmp { white-space: normal; }
-  .stp .sttable, .sttime .linkish, .stcanvas .btn, .stcanvas select { min-height: 44px; }
+  .stp .sttable, .sttime .linkish, .stcanvas .btn, .stcanvas select, .stats [data-st-retry] { min-height: 44px; }
   .stcanvas select { font-size: 16px; }
   .stkeys li { white-space: normal; }
   .sttask .tt a.name { min-height: 44px; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
