@@ -60,7 +60,9 @@ OFFER_TASKS, OFFER_ORIGINS, SEED_TASKS = 3, 2, 2
 MAX_ATTEMPTS = 2                                     # lone failed runs before a task is set aside
 SINCE_KEY = "state.tagging.since_id"
 GROUPS_KEY = "state.tagging.groups"                  # [{"ids": [..], "queue": "arrival"|..., "lists"?: [..]}], run before anything else
-REQUEST_KEY = "state.tagging.request"                # the owner's request (Task 3): {kind, mixed, list, limit, asked, done, tagged, aside}
+REQUEST_KEY = "state.tagging.request"                # the owner's request (Task 3): {kind, mixed, list, limit, asked, since, done,
+                                                     # tagged, aside, estimate_usd, version (re-tag)}
+STOPPED_KEY = "state.tagging.stopped"                # {line, at}: why the last request ended by itself; cleared by the next tap or Stop
 ERRORS = ("shape", "timeout", "budget", "failed", "omitted")        # tag_attempts.last_error: a code, never a reply's text
 LIST_NAMES = {"type": "task_types", "skill": "skills", "signal": "signals"}     # the one map to the config's names
 OF_LIST = {v: k for k, v in LIST_NAMES.items()}
@@ -113,6 +115,11 @@ WORDS = {
     "done_backfill": "Earlier tasks: {n} tagged, {k} set aside.",
     "done_retag": "Re-tag of {what}: {n} tagged.",
     "stopped": " Stopped by request.",
+    # fix round 1: a request ends by itself, and the view carries the sentence (STOPPED_KEY) until the next tap
+    "stop_failed": "Stopped: its runs failed today. Tap again to go on.",
+    "stop_cost": "Stopped: its runs came to more than twice the estimate. Tap again to go on.",
+    "stop_changed": "Stopped: the list changed. Tap again for a new estimate.",
+    "omitted_all": "no task was answered",
     "seed": "Skills suggested: {n} kept of {m}.",
     "seed_failed": "Skills seed: {code}",
     "no_scheduler": "This instance runs no scheduler, so nothing here can start a run.",
@@ -513,7 +520,8 @@ def due(conn, cfg: dict, now: datetime | None = None, *, now_utc: datetime | Non
     scheduler asks before it runs the job, so an idle tick writes nothing but the stamp, once). With the switch off only a
     stored request counts (one read), and nothing is written. Commits what it writes."""
     on = bool(C.value(cfg, "claude.tagging.enabled"))
-    if not on and _req(conn) is None:
+    req = _req(conn)
+    if not on and req is None:
         return False
     if on:
         _stamp(conn)
@@ -522,6 +530,8 @@ def due(conn, cfg: dict, now: datetime | None = None, *, now_utc: datetime | Non
     ok, arrival_ok, rest = _gate(conn, cfg, today, now_utc)
     if _rest_unsaid(conn, rest, today):
         return True
+    if req is not None and _stop_why(conn, cfg, req, rest):
+        return True                                       # the job ends it
     if not ok:
         return False
     ids, queue, _, _ = _pick(conn, cfg, now_utc, pop=False, arrival=arrival_ok and on)
@@ -544,6 +554,12 @@ def job(conn, cfg: dict, now: datetime | None, runner=None, *, now_utc: datetime
     today = now.date() if now is not None else definitions.today(cfg)
     ok, arrival_ok, rest = _gate(conn, cfg, today, now_utc)
     said = _say_rest(conn, rest, today)
+    req = _req(conn)
+    why = _stop_why(conn, cfg, req, rest) if req is not None else None
+    if why:                                               # fix round 1: one tap never rests for good, outspends or outlives its list
+        line = _finish(conn, cfg, req, why=why)
+        conn.commit()
+        return " · ".join(x for x in (said, line) if x)
     if not ok:
         return said
     ids, queue, pending, lists = _pick(conn, cfg, now_utc, pop=True, arrival=arrival_ok and on)
@@ -570,10 +586,13 @@ def job(conn, cfg: dict, now: datetime | None, runner=None, *, now_utc: datetime
 
 # --- the owner's requests (Task 3): the backfill, re-tag, the seed ------------------------------------------------------------
 
-def request(conn, kind: str, *, mixed: bool = False, list_: str | None = None, limit: int | None = None, now: datetime) -> None:
-    """Store the owner's request (REQUEST_KEY): {kind, mixed, list, limit, asked, done, tagged, aside}. The job serves it after
-    pending groups and arrival, one group a call, under the hourly cap; it ends by itself (`_finish`). The caller checks that
-    none is stored, and commits."""
+def request(conn, kind: str, *, mixed: bool = False, list_: str | None = None, limit: int | None = None, now: datetime,
+            estimate_usd: float | None = None, version: str | None = None) -> None:
+    """Store the owner's request (REQUEST_KEY): {kind, mixed, list, limit, asked (his clock), since (UTC, as `runs.started_at`),
+    done, tagged, aside, estimate_usd (the upper bound shown before the tap: twice it ends the request), version (a re-tag's
+    list version at the tap: a change ends it)}. The job serves it after pending groups and arrival, one group a call, under
+    the hourly cap; it ends by itself (`_finish`). A new tap clears the last stop's sentence. The caller checks that none is
+    stored, and commits."""
     if kind not in REQUEST_KINDS:
         raise Refused(400, WORDS["bad_list"])
     if kind == "retag" and list_ not in tags.LISTS:
@@ -582,7 +601,52 @@ def request(conn, kind: str, *, mixed: bool = False, list_: str | None = None, l
         raise Refused(400, WORDS["bad_limit"])
     set_setting(conn, REQUEST_KEY, {"kind": kind, "mixed": bool(mixed) if kind != "seed" else False,
                                     "list": list_ if kind == "retag" else None, "limit": limit if kind == "backfill" else None,
-                                    "asked": now.replace(microsecond=0).isoformat(), "done": 0, "tagged": 0, "aside": 0})
+                                    "asked": now.replace(microsecond=0).isoformat(), "since": now_iso(), "done": 0, "tagged": 0,
+                                    "aside": 0, "estimate_usd": float(estimate_usd) if estimate_usd is not None else None,
+                                    "version": version if kind == "retag" else None})
+    set_setting(conn, STOPPED_KEY, None)
+
+
+def _request_spent(conn, cfg: dict, req: dict) -> float:
+    """What the request's runs came to since its tap: rows of kind tagging whose summary starts "By request: ", a timeout or
+    budget stop with no cost counted at the run's budget (`_row_cost`)."""
+    from .claude import runner as _runner
+    since = req.get("since")
+    if not isinstance(since, str):
+        return 0.0
+    budget = float(C.get(cfg, f"claude.budgets_usd.{KIND}", _runner.BUDGETS_USD.get(KIND, 0.15)))
+    return sum(_row_cost(r, budget) for r in conn.execute(
+        "SELECT ok, cost_usd, error FROM runs WHERE kind = ? AND started_at >= ? AND substr(summary, 1, ?) = ?",
+        (KIND, since, len(WORDS["by_request"]), WORDS["by_request"])).fetchall())
+
+
+def _stop_why(conn, cfg: dict, req: dict, rest: dict | None) -> str | None:
+    """Why the stored request ends now by itself (a WORDS key), or None: the day's failure breaker tripped ("stop_failed": a
+    tap costs at most three failed runs, never three a day for good); its runs came to more than twice the estimate shown at
+    the tap ("stop_cost"); a re-tag's list changed since the tap ("stop_changed": an accept would widen it unseen). Reads only."""
+    if rest and rest.get("why") == "failures":
+        return "stop_failed"
+    if req.get("kind") == "retag" and isinstance(req.get("version"), str) and tags.versions(cfg, conn)[req["list"]] != req["version"]:
+        return "stop_changed"
+    est = req.get("estimate_usd")
+    if isinstance(est, (int, float)) and not isinstance(est, bool) and _request_spent(conn, cfg, req) > 2 * float(est) + 1e-9:
+        return "stop_cost"
+    return None
+
+
+def tap_plan(conn, cfg: dict, kind: str, *, mixed: bool = False, list_: str | None = None, limit: int | None = None) -> dict:
+    """What a tap would ask for, read before it is stored (on a read connection): {"tasks" (0: nothing to do), "none" (the WORDS
+    key of that refusal), "estimate_usd" (the upper bound the view shows for that way: the request's own ceiling is twice it),
+    "version" (a re-tag's list version now, else None)}. Reads only."""
+    if kind == "seed":
+        return {"tasks": len(_finished(conn)), "none": "no_finished", "estimate_usd": EST_SEED[1], "version": None}
+    if kind == "retag":
+        ids = retag_ids(conn, cfg, list_)
+        return {"tasks": len(ids), "none": "no_retag", "estimate_usd": estimate(conn, cfg, ids, mixed=mixed)["usd"][1],
+                "version": tags.versions(cfg, conn)[list_]}
+    ids = backfill_ids(conn, cfg)
+    return {"tasks": len(ids), "none": "no_earlier", "estimate_usd": estimate(conn, cfg, ids[:limit] if limit else ids, mixed=mixed)["usd"][1],
+            "version": None}
 
 
 def current_request(conn) -> dict | None:
@@ -616,14 +680,22 @@ def _end_line(req: dict) -> str:
     return WORDS["done_backfill"].format(n=int(req.get("tagged") or 0), k=int(req.get("aside") or 0))
 
 
-def _finish(conn, cfg: dict, req: dict | None, *, stopped: bool = False) -> str | None:
+def _finish(conn, cfg: dict, req: dict | None, *, stopped: bool = False, why: str | None = None) -> str | None:
     """End the request: cleared, its pending groups dropped, and (for a backfill or re-tag) one `runs` row of kind `tags`
-    with the planner's words ("Earlier tasks: N tagged, k set aside." / "Re-tag of skills: N tagged."). The caller commits."""
+    with the planner's words ("Earlier tasks: N tagged, k set aside." / "Re-tag of skills: N tagged."), then " Stopped by
+    request." for his Stop, or the sentence of `why` (a WORDS key: stop_failed, stop_cost, stop_changed) when it ended by
+    itself, which STOPPED_KEY also keeps for the view. The caller commits."""
     set_setting(conn, REQUEST_KEY, None)
     set_setting(conn, GROUPS_KEY, [g for g in _pending(conn) if g["queue"] not in OF_REQUEST])
+    if why:
+        set_setting(conn, STOPPED_KEY, {"line": WORDS[why], "at": now_iso()})
+    elif stopped:
+        set_setting(conn, STOPPED_KEY, None)
     if req is None or req.get("kind") not in OF_REQUEST:
-        return None
-    line = _end_line(req) + (WORDS["stopped"] if stopped else "")
+        if why and req is not None:
+            log_run(conn, JOB, 0, ok=True, summary=WORDS[why])
+        return WORDS[why] if why else None
+    line = _end_line(req) + (" " + WORDS[why] if why else WORDS["stopped"] if stopped else "")
     log_run(conn, JOB, 0, ok=True, summary=line)
     return line
 
@@ -635,6 +707,11 @@ def stop(conn, cfg: dict) -> str | None:
     if req is None:
         raise Refused(409, WORDS["no_request"])
     return _finish(conn, cfg, req, stopped=True)
+
+
+def _stopped(conn) -> str | None:
+    v = get_settings(conn).get(STOPPED_KEY)
+    return v["line"] if isinstance(v, dict) and isinstance(v.get("line"), str) else None
 
 
 def _serve_seed(conn, cfg: dict, runner, today: date) -> str | None:
@@ -1075,17 +1152,21 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
         conn.rollback()
         kept = 0
     line = _tagged_words(len(ops), k, of) + (WORDS["kept_one"] if kept == 1 else WORDS["kept"].format(m=kept) if kept else "")
+    left = _still(conn, cfg, tids, write_lists) if guard else []   # whatever the reason, a task the run did not tag (or re-tag)
     if guard:
-        left = _still(conn, cfg, tids, write_lists)       # whatever the reason, a task the run did not tag (or re-tag)
         if left and len(tids) > 1 and len(left) < len(tids):
             _put_first(conn, [_group(left, queue, write_lists)])
             line += WORDS["again"].format(ids=_tids(left))
         elif left:
             line += "; " + _failed_group(conn, left, "omitted", queue, write_lists)
-    log_run(conn, KIND, ms, ok=True, summary=(mark + line)[:1000], cost_usd=res.cost_usd, usage=res.usage)
+    # Fix round 1: a reply that answered NO task is a failed run (code omitted), so the day's breaker counts it; a run that
+    # answered some and left some is still ok.
+    nothing = not ops and (not guard or set(left) == set(tids))
+    err = f"omitted: {WORDS['omitted_all']}" if nothing else None
+    log_run(conn, KIND, ms, ok=not nothing, summary=(mark + line)[:1000], error=err, cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
-    return {"ok": True, "line": line, "batch_id": batch_id, "ops": ops, "dropped": dropped, "suggest": sugg, "kept": kept,
-            "cost_usd": res.cost_usd}
+    return {"ok": not nothing, "line": line, "batch_id": batch_id, "ops": ops, "dropped": dropped, "suggest": sugg, "kept": kept,
+            "cost_usd": res.cost_usd, **({"error": err, "code": "omitted"} if nothing else {})}
 
 
 def _tagged_words(n: int, k: int, of: str) -> str:
@@ -1456,6 +1537,7 @@ def accept(conn, cfg: dict, sid: int, name, description, today: date) -> dict:
     live = set(_counted(conn, refs_))
     st = tags.state(conn, sorted(live)) if live else {}
     ops, skipped = [], []
+    gone = tags.retired(cfg)
     for tid in refs_:
         if tid not in live:
             continue
@@ -1463,7 +1545,11 @@ def accept(conn, cfg: dict, sid: int, name, description, today: date) -> dict:
         if s.owner:
             skipped.append({"task_id": tid, "why": "owner"})
             continue
-        have = [k for k in s.keys if k in keys[lst]]
+        have = []
+        for k in s.keys:                                  # a retired key becomes its replacement (fix round 1), never dropped
+            k = gone.get((lst, k), k)
+            if k in keys[lst] and k not in have:
+                have.append(k)
         if lst == "type":
             new = [key]
         elif key in have:
@@ -1583,7 +1669,7 @@ def check_answers(conn, cfg: dict, answers, today: date) -> dict:
     ok_ids = {t["id"] for t in pool}
     keys = tags.keys(cfg, conn)
     ops: list[dict] = []
-    n = type_right = 0
+    n = type_right = type_asked = 0
     sk = {"right": 0, "given": 0, "wanted": 0}
     sig: dict[str, list[int]] = {}
     for tid in sorted(want):
@@ -1612,8 +1698,9 @@ def check_answers(conn, cfg: dict, answers, today: date) -> dict:
         ops.append({"op": "followup_answer", "task_id": tid,
                     "fields": {"kind": "tag", "answer": "not_right" if changed else "right", "how": "check", "detail": detail}})
         n += 1
-        if "type" in asked and "type" not in changed:
-            type_right += 1
+        if "type" in asked:
+            type_asked += 1
+            type_right += 1 if "type" not in changed else 0
         if "skill" in asked:
             sk["given"] += len(set(was["skill"]))
             sk["right"] += len(set(was["skill"]) & set(now["skill"]))
@@ -1625,18 +1712,53 @@ def check_answers(conn, cfg: dict, answers, today: date) -> dict:
                 c[0] += 1 if key in now["signal"] else 0
     if not n:
         raise Refused(400, WORDS["check_empty"])
-    conn.execute("INSERT INTO tag_checks (at, n, versions_json, type_right, skills_json, signals_json) VALUES (?, ?, ?, ?, ?, ?)",
-                 (now_iso(), n, json.dumps(tags.versions(cfg, conn)), type_right,
-                  json.dumps({"precision": [sk["right"], sk["given"]], "recall": [sk["right"], sk["wanted"]]}),
-                  json.dumps({k: sig[k] for k in sorted(sig)})))
+    row = conn.execute("INSERT INTO tag_checks (at, n, versions_json, type_right, skills_json, signals_json, type_asked, batch_id) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                       (now_iso(), n, json.dumps(tags.versions(cfg, conn)), type_right,
+                        json.dumps({"precision": [sk["right"], sk["given"]], "recall": [sk["right"], sk["wanted"]]}),
+                        json.dumps({k: sig[k] for k in sorted(sig)}), type_asked)).lastrowid
     res = batches.apply(conn, ops, "ui", today, cause={"kind": "check"}, tag_keys=keys)
-    return {"batch_id": res["batch_id"], "checked": n, "type_right": type_right, "skipped": skipped + res["skipped"]}
+    # The sitting's batch, known only once apply has committed: a second short write (a crash between leaves batch_id NULL,
+    # which readers keep). No batch at all (nothing written) leaves no row.
+    if res["batch_id"] is None:
+        conn.execute("DELETE FROM tag_checks WHERE id = ?", (row,))
+    else:
+        conn.execute("UPDATE tag_checks SET batch_id = ? WHERE id = ?", (res["batch_id"], row))
+    conn.commit()
+    return {"batch_id": res["batch_id"], "checked": n, "type_right": type_right, "type_asked": type_asked,
+            "skipped": skipped + res["skipped"]}
 
 
 # --- what Settings → Stats reads ------------------------------------------------------------------------------------------------
 
+def settings_brief(conn, cfg: dict, today: date) -> dict:
+    """The CHEAP part of the view, `stats_tags` in GET /api/settings (fix round 1: that read runs on every Settings load and
+    save): only what needs no pass over the tasks. {"full": false, "enabled", "scheduler" (the API's), "request" (the stored
+    request with `resting`; never `left`, `runs_left`, `hours_left`), "rest", "stopped" (the sentence of the last request that
+    ended by itself, or null), "suggestions_offered", "aside_count"}. Every key here is also in `settings_view`."""
+    rest = _rested(conn, cfg, today)
+    req = _req(conn)
+    return {"full": False, "enabled": bool(C.value(cfg, "claude.tagging.enabled")), "scheduler": None,
+            "request": dict(req, resting=bool(rest and rest["why"] == "failures")) if req is not None else None,
+            "rest": rest, "stopped": _stopped(conn),
+            "suggestions_offered": conn.execute("SELECT COUNT(*) FROM tag_suggestions WHERE state = 'offered'").fetchone()[0],
+            "aside_count": conn.execute("SELECT COUNT(*) FROM tag_attempts WHERE set_aside_at IS NOT NULL").fetchone()[0]}
+
+
+def _last_check(conn) -> dict | None:
+    """The newest `tag_checks` row whose sitting's batch was not undone (a row with no batch is kept)."""
+    last = rows(conn, "SELECT c.at, c.n, c.versions_json, c.type_right, c.type_asked, c.skills_json, c.signals_json FROM tag_checks c "
+                      "LEFT JOIN batches b ON b.id = c.batch_id WHERE c.batch_id IS NULL OR b.undone_at IS NULL ORDER BY c.id DESC LIMIT 1")
+    if not last:
+        return None
+    r = last[0]
+    return {"at": r["at"], "n": r["n"], "versions": json.loads(r["versions_json"]), "type_right": r["type_right"],
+            "type_asked": r["type_asked"], "skills": json.loads(r["skills_json"]), "signals": json.loads(r["signals_json"])}
+
+
 def settings_view(conn, cfg: dict, today: date) -> dict:
-    """What Settings → Stats draws of tagging (GET /api/stats/tags, and `stats_tags` in GET /api/settings). Reads only (a
+    """The full view of Settings → Stats' tagging (GET /api/stats/tags and every tagging write's answer; GET /api/settings
+    carries only `settings_brief`): every key of the brief, "full": true, and what needs a pass over the tasks. Reads only (a
     `query_only` connection is enough). No task text but the set-aside tasks' names (the page draws them through `esc`) and
     the suggested names (a model's words, offered for his accept). `scheduler` is the API's to fill."""
     lists = tags.lists(cfg, conn)
@@ -1669,9 +1791,12 @@ def settings_view(conn, cfg: dict, today: date) -> dict:
                      "origins": len(json.loads(r["origins_json"] or "[]")),
                      "projects": [p for p, _ in sorted(count.items(), key=lambda x: (-x[1], x[0]))][:3],
                      "not_shown": hidden * 2 > len(projs)})
-    last = rows(conn, "SELECT at, n, versions_json, type_right, skills_json, signals_json FROM tag_checks ORDER BY id DESC LIMIT 1")
     pool, _ = _check_pool(conn, cfg, today)
     return {
+        "full": True,
+        "stopped": _stopped(conn),
+        "suggestions_offered": len(sugg),
+        "aside_count": len(aside),
         "enabled": bool(C.value(cfg, "claude.tagging.enabled")),
         "scheduler": None,
         "lists": {l: {"version": tags.version(es), "entries": [{"key": e.key, "name": e.name, "description": e.description, "added": e.added}
@@ -1687,8 +1812,5 @@ def settings_view(conn, cfg: dict, today: date) -> dict:
                                    "mixed": estimate(conn, cfg, ids, mixed=True)})(retag_ids(conn, cfg, l)) for l in tags.LISTS},
         "aside": [{"task_id": a["task_id"], "name": a["name"], "attempts": a["attempts"], "at": a["at"]} for a in aside],
         "suggestions": sugg,
-        "check": {"last": {"at": last[0]["at"], "n": last[0]["n"], "versions": json.loads(last[0]["versions_json"]),
-                           "type_right": last[0]["type_right"], "skills": json.loads(last[0]["skills_json"]),
-                           "signals": json.loads(last[0]["signals_json"])} if last else None,
-                  "unchecked": len(pool)},
+        "check": {"last": _last_check(conn), "unchecked": len(pool)},
     }

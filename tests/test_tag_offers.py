@@ -300,6 +300,7 @@ def test_the_routes_ask_the_scheduler_and_never_run(cfg, tmp_path, monkeypatch):
     req = get_settings(conn)[tagging.REQUEST_KEY]
     assert {k: req[k] for k in ("kind", "mixed", "list", "limit", "done")} == {"kind": "backfill", "mixed": True, "list": None, "limit": 5, "done": 0}
     assert r.json()["stats_tags"]["request"]["left"] == 2 and r.json()["stats_tags"]["scheduler"] is True
+    assert req["estimate_usd"] == r.json()["stats_tags"]["earlier"]["mixed"]["usd"][1] == 0.03 and req["version"] is None
     r = post("backfill", {})
     assert r.status_code == 409 and r.json()["detail"] == "A request is already running." and woke == [1]
     r = post("stop", {})
@@ -320,8 +321,8 @@ def test_the_routes_ask_the_scheduler_and_never_run(cfg, tmp_path, monkeypatch):
     assert NOT_PRESS[("POST", "/api/stats/tags/backfill")] == "It asks the scheduler to tag tasks; it changes no task or item now."
 
 
-KEYS = {"enabled", "scheduler", "lists", "since_id", "arrival_waiting", "earlier", "seed", "request", "rest", "older", "aside",
-        "suggestions", "check"}
+BRIEF = {"full", "enabled", "scheduler", "request", "rest", "stopped", "suggestions_offered", "aside_count"}
+KEYS = BRIEF | {"lists", "since_id", "arrival_waiting", "earlier", "seed", "older", "aside", "suggestions", "check"}
 
 
 def test_settings_carries_stats_tags(cfg, tmp_path, monkeypatch):
@@ -331,15 +332,21 @@ def test_settings_carries_stats_tags(cfg, tmp_path, monkeypatch):
     conn.execute("INSERT INTO tag_attempts (task_id, attempts, set_aside_at, last_error) VALUES (2, 2, '2026-11-01T10:00:00+00:00', 'shape')")
     conn.commit()
     offered(conn, name="Survey design", refs=(1, 2))
-    st = client.get("/api/settings").json()["stats_tags"]
-    assert set(st) == KEYS and st["scheduler"] is False and st["enabled"] is False and st["request"] is None and st["rest"] is None
+    brief = client.get("/api/settings").json()["stats_tags"]        # fix round 1: the Settings read is the cheap part only
+    assert brief == {"full": False, "enabled": False, "scheduler": False, "request": None, "rest": None, "stopped": None,
+                     "suggestions_offered": 1, "aside_count": 1}
+    st = client.get("/api/stats/tags").json()
+    assert set(st) == KEYS and st["full"] is True and {k: st[k] for k in BRIEF if k != "full"} == {k: brief[k] for k in BRIEF if k != "full"}
     assert set(st["lists"]) == {"type", "skill", "signal"} and st["lists"]["type"]["entries"][0]["key"] == "writing"
     assert st["aside"] == [{"task_id": 2, "name": "Task 2", "attempts": 2, "at": "2026-11-01T10:00:00+00:00"}]
     assert st["suggestions"] == [{"id": 1, "list": "skill", "name": "Survey design", "tasks": 2, "origins": 2, "projects": ["BDA M.S."],
                                   "not_shown": True}]
     assert st["earlier"]["tasks"] == 1 and st["check"] == {"last": None, "unchecked": 0}
-    assert client.get("/api/stats/tags").json() == st
     monkeypatch.setattr(tagging, "settings_view", boom)
+    assert client.get("/api/settings").json()["stats_tags"] == brief            # the Settings read never passes over the tasks
+    r = client.post("/api/stats/tags/suggestions/1/dismiss", json={})
+    assert r.status_code == 200 and r.json() == {"dismissed": 1, "stats_tags": None}    # a committed write never answers 500 for its view
+    monkeypatch.setattr(tagging, "settings_brief", boom)
     r = client.get("/api/settings")
     assert r.status_code == 200 and r.json()["stats_tags"] is None
 
@@ -375,7 +382,7 @@ def test_the_seed_check_refuses_the_configured_database_and_keeps_its_ceiling(co
     assert code == 0 and len(run.calls) == 1 and run.calls[0][2]["budget_usd"] == 0.10
     assert counts() == dict(before, runs=before["runs"] + 1)
     assert '"Survey design" · would be offered · from Task-' in out
-    assert '"BDA M.S." · refused (project)' in out and "Secret name" not in out and "dry run" in out
+    assert "  refused (project) · from Task-" in out and "BDA M.S." not in out and "Secret name" not in out and "dry run" in out
 
 
 def test_the_backfill_command_runs_at_once_and_its_dry_run_runs_nothing(conn, tmp_path, monkeypatch, capsys):
@@ -392,3 +399,109 @@ def test_the_backfill_command_runs_at_once_and_its_dry_run_runs_nothing(conn, tm
     assert code == 0 and len(run.calls) == 1 and "Earlier tasks: 2 tagged, 0 set aside." in out and "1 left" in out
     code, out, _ = _main(monkeypatch, capsys, db, "--retag", "skill", "--dry-run")
     assert code == 0 and "re-tag of skills: 0 tasks" in out
+
+
+# --- fix round 1: one tap never spends unattended for long --------------------------------------------------------------------
+
+def failing(p):
+    return RunResult(False, None, "", 0.01, 10, error="claude: the reply broke")
+
+
+def test_a_failing_request_ends_on_the_day_its_runs_fail(conn, cfg):
+    for tid in (1, 2, 3, 4, 5):
+        mk(conn, tid, created_at=OLD)                                     # five origins; the switch is off: only the request runs
+    tagging.request(conn, "backfill", now=NOW, estimate_usd=10.0)
+    conn.commit()
+    run = Stand(failing)
+    for _ in range(6):
+        tagging.job(conn, cfg, None, runner=run, now_utc=NOW)
+    assert len(run.calls) == 3 and tagging.current_request(conn) is None                 # a tap costs at most three failed runs
+    said = "Stopped: its runs failed today. Tap again to go on."
+    assert tagging.WORDS["stop_failed"] == said and tagging.settings_brief(conn, cfg, TODAY)["stopped"] == said
+    assert tagging.settings_view(conn, cfg, TODAY)["stopped"] == said
+    assert rows(conn, "SELECT summary FROM runs WHERE kind = 'tags' AND ok = 1") == [{"summary": "Earlier tasks: 0 tagged, 1 set aside. " + said}]
+    tomorrow = datetime.now() + timedelta(days=1)
+    assert tagging.job(conn, cfg, tomorrow, runner=run, now_utc=NOW + timedelta(days=1)) is None and len(run.calls) == 3
+    tagging.request(conn, "backfill", now=NOW, estimate_usd=10.0)                        # the next tap clears the sentence
+    assert tagging.settings_brief(conn, cfg, TODAY)["stopped"] is None
+
+
+def test_a_reply_answering_nothing_is_a_failed_run(conn, cfg):
+    c = on(cfg)
+    for tid in (1, 2, 3, 4):
+        mk(conn, tid, created_at=OLD)
+    res = tagging.run_group(conn, c, [1, 2], runner=Stand(lambda p: ok({"tags": []})))
+    r = one(conn, "SELECT ok, error FROM runs WHERE kind = 'tagging' ORDER BY id DESC LIMIT 1")
+    assert res["ok"] is False and res["code"] == "omitted" and r == {"ok": 0, "error": "omitted: no task was answered"}
+    from factotum import definitions
+    assert tagging._rested(conn, on(cfg, day_failures=1), definitions.today(cfg))["why"] == "failures"     # the breaker counts it
+    some = Stand(lambda p: ok({"tags": [{"ref": refs_of(p)[0], "type": "writing", "skills": [], "signals": []}]}))
+    assert tagging.run_group(conn, c, [3, 4], runner=some)["ok"] is True
+    assert one(conn, "SELECT ok FROM runs WHERE kind = 'tagging' ORDER BY id DESC LIMIT 1")["ok"] == 1
+
+
+def test_a_request_ends_past_twice_its_estimate(conn, cfg):
+    for tid in (1, 2, 3, 4):
+        mk(conn, tid, created_at=OLD)
+    tagging.request(conn, "backfill", now=NOW, estimate_usd=0.02)
+    conn.commit()
+    first = [True]
+
+    def reply(p):
+        if first:                                                         # $0.03: not past twice $0.02, so a second run
+            first.clear()
+            return ok({"tags": [{"ref": x, "type": "writing", "skills": [], "signals": []} for x in refs_of(p)]}, cost=0.03)
+        return RunResult(False, None, "", 0.0, 10, error="timeout after 180 s")         # no cost: counted at the budget
+    run = Stand(reply)
+    for _ in range(5):
+        tagging.job(conn, cfg, None, runner=run, now_utc=NOW)
+    assert len(run.calls) == 2 and tagging.current_request(conn) is None
+    said = "Stopped: its runs came to more than twice the estimate. Tap again to go on."
+    assert tagging.WORDS["stop_cost"] == said and tagging.settings_brief(conn, cfg, TODAY)["stopped"] == said
+    assert abs(tagging._request_spent(conn, cfg, {"since": "2000-01-01"}) - (0.03 + 0.15)) < 1e-9
+
+
+def test_a_retag_ends_when_its_list_changes(conn, cfg):
+    for tid in (1, 4):
+        mk(conn, tid, created_at=OLD)
+        model_tag(conn, cfg, tid, type=["writing"], skill=[], signal=[])
+    set_setting(conn, tags.ADDED_KEY, {"skills": [{"key": "sql", "name": "SQL", "description": "Databases and queries."}]})
+    conn.commit()
+    plan = tagging.tap_plan(conn, cfg, "retag", list_="skill")
+    assert plan["tasks"] == 2 and plan["version"] == tags.versions(cfg, conn)["skill"]
+    tagging.request(conn, "retag", list_="skill", now=NOW, estimate_usd=plan["estimate_usd"], version=plan["version"])
+    conn.commit()
+    run = Stand(lambda p: ok({"tags": [{"ref": r, "type": "writing", "skills": ["sql"], "signals": []} for r in refs_of(p)]}))
+    tagging.job(conn, cfg, None, runner=run, now_utc=NOW)
+    assert len(run.calls) == 1 and tagging.current_request(conn) is not None
+    sid = offered(conn, name="survey design", refs=(1,))
+    tagging.accept(conn, cfg, sid, "Survey design", "Questionnaires.", TODAY)                  # moves the skills list's version
+    for _ in range(3):
+        tagging.job(conn, cfg, None, runner=run, now_utc=NOW)
+    assert len(run.calls) == 1 and tagging.current_request(conn) is None
+    said = "Stopped: the list changed. Tap again for a new estimate."
+    assert tagging.WORDS["stop_changed"] == said and tagging.settings_brief(conn, cfg, TODAY)["stopped"] == said
+
+
+def test_accept_maps_a_retired_key_to_its_replacement(conn, cfg):
+    import copy
+    mk(conn, 1, created_at=OLD)
+    set_setting(conn, tags.ADDED_KEY, {"skills": [{"key": "old_one", "name": "Old one", "description": "x."},
+                                                  {"key": "sql", "name": "SQL", "description": "y."}]})
+    conn.commit()
+    model_tag(conn, cfg, 1, skill=["old_one"])
+    c2 = copy.deepcopy(cfg)
+    c2["taxonomy"]["retired_tags"] = {"skills.old_one": "sql"}
+    sid = offered(conn, refs=(1,))
+    assert tagging.accept(conn, c2, sid, "Survey design", "Questionnaires.", TODAY)["tagged"] == 1
+    assert keys_of(conn, 1)["skill"] == ["sql", "survey_design"]
+
+
+def test_the_backfill_command_stops_at_the_days_failures(conn, tmp_path, monkeypatch, capsys):
+    for tid in (1, 2, 3, 4, 5):
+        mk(conn, tid, created_at=OLD)
+    conn.close()
+    run = Stand(failing)
+    monkeypatch.setattr(runner, "run", run)
+    code, out, _ = _main(monkeypatch, capsys, tmp_path / "t.db", "--backfill", "--limit", "5")
+    assert code == 0 and len(run.calls) == 3 and "stopped: Tagging rests until tomorrow: 3 runs failed today." in out

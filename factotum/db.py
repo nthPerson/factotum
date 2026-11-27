@@ -363,7 +363,9 @@ CREATE TABLE IF NOT EXISTS tag_suggestions (       -- a list entry a run suggest
 );
 CREATE TABLE IF NOT EXISTS tag_checks (            -- one sitting of Check tags: its summary, no task text (tagging.py)
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, n INTEGER NOT NULL, versions_json TEXT NOT NULL,
-  type_right INTEGER NOT NULL, skills_json TEXT NOT NULL, signals_json TEXT NOT NULL
+  type_right INTEGER NOT NULL, skills_json TEXT NOT NULL, signals_json TEXT NOT NULL,
+  type_asked INTEGER NOT NULL,                     -- the tasks whose kind was asked: the base of type_right
+  batch_id INTEGER                                 -- the sitting's batch; a reader skips the row once that batch is undone
 );
 """
 

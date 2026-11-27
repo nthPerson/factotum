@@ -3838,26 +3838,29 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             "handoff": _handoff_settings(ecfg),
             # task stats 1s: "Read what Canvas still knows" (Settings → Stats)
             "stats_canvas": _stats_canvas(st),
-            # task stats 1b: tagging in Settings → Stats (GET /api/stats/tags's answer); null when it cannot be read
-            "stats_tags": _stats_tags_or_none(),
+            # task stats 1b: tagging in Settings → Stats, the CHEAP part only (tagging.settings_brief: no pass over the tasks;
+            # "full": false); the full view is GET /api/stats/tags. Null when it cannot be read
+            "stats_tags": _stats_tags_or_none(brief=True),
         }
 
-    def _stats_tags() -> dict:
-        """tagging.settings_view on a `query_only` connection of its own (never the shared one), with `scheduler` filled."""
+    def _stats_tags(brief: bool = False) -> dict:
+        """tagging.settings_view (or, with `brief`, settings_brief) on a `query_only` connection of its own (never the shared
+        one), with `scheduler` filled."""
         ecfg = eff_cfg()
         c = _read_conn()
         try:
-            out = tagging.settings_view(c, ecfg, definitions.today(ecfg))
+            out = (tagging.settings_brief if brief else tagging.settings_view)(c, ecfg, definitions.today(ecfg))
         finally:
             c.close()
         out["scheduler"] = getattr(app.state, "scheduler", None) is not None
         return out
 
-    def _stats_tags_or_none() -> dict | None:
+    def _stats_tags_or_none(brief: bool = False) -> dict | None:
+        """The view, or None when it cannot be read: a write that committed never answers 500 for its view (fix round 1)."""
         try:
-            return _stats_tags()
+            return _stats_tags(brief)
         except Exception as e:                        # never takes Settings down; the TYPE only (a message may hold a task's text)
-            print(f"GET /api/settings: stats_tags failed: {type(e).__name__}", file=sys.stderr)
+            print(f"stats_tags failed: {type(e).__name__}", file=sys.stderr)
             return None
 
     def _stats_canvas(st: dict) -> dict:
@@ -4098,22 +4101,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         ecfg = eff_cfg()
         c = _read_conn()                                 # the count is a large read: never on the shared connection, never locked
         try:
-            if kind == "seed":
-                n, none = len(tagging._finished(c)), "no_finished"
-            elif kind == "retag":
-                n, none = len(tagging.retag_ids(c, ecfg, list_)), "no_retag"
-            else:
-                n, none = len(tagging.backfill_ids(c, ecfg)), "no_earlier"
+            plan = tagging.tap_plan(c, ecfg, kind, mixed=mixed, list_=list_, limit=limit)
         finally:
             c.close()
-        if not n:
-            return JSONResponse({"detail": tagging.WORDS[none]}, status_code=409)
+        if not plan["tasks"]:
+            return JSONResponse({"detail": tagging.WORDS[plan["none"]]}, status_code=409)
         with commit_lock:
             try:
                 if tagging.current_request(conn) is not None:
                     conn.rollback()
                     return JSONResponse({"detail": tagging.WORDS["busy"]}, status_code=409)
-                tagging.request(conn, kind, mixed=mixed, list_=list_, limit=limit, now=reminders.local_now(ecfg))
+                tagging.request(conn, kind, mixed=mixed, list_=list_, limit=limit, now=reminders.local_now(ecfg),
+                                estimate_usd=plan["estimate_usd"], version=plan["version"])
                 conn.commit()
             except tagging.Refused as e:
                 conn.rollback()
@@ -4122,7 +4121,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.rollback()
                 raise
         sch.wake()
-        return {"asked": True, "stats_tags": _stats_tags()}
+        return {"asked": True, "stats_tags": _stats_tags_or_none()}
 
     @app.post("/api/stats/tags/backfill")
     def stats_tags_backfill(body: TagBackfillBody):
@@ -4152,7 +4151,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"stopped": True, "line": line, "stats_tags": _stats_tags()}
+        return {"stopped": True, "line": line, "stats_tags": _stats_tags_or_none()}
 
     @app.post("/api/stats/tags/suggestions/{sid}/accept")
     def stats_tags_accept(sid: int, body: TagAcceptBody):
@@ -4168,7 +4167,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"accepted": out, "stats_tags": _stats_tags()}
+        return {"accepted": out, "stats_tags": _stats_tags_or_none()}
 
     @app.post("/api/stats/tags/suggestions/{sid}/dismiss")
     def stats_tags_dismiss(sid: int, body: dict = Body(default={})):
@@ -4182,7 +4181,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"dismissed": sid, "stats_tags": _stats_tags()}
+        return {"dismissed": sid, "stats_tags": _stats_tags_or_none()}
 
     @app.post("/api/stats/tags/aside/{task_id}/clear")
     def stats_tags_clear_aside(task_id: int, body: dict = Body(default={})):
@@ -4196,7 +4195,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"cleared": task_id, "stats_tags": _stats_tags()}
+        return {"cleared": task_id, "stats_tags": _stats_tags_or_none()}
 
     @app.get("/api/stats/tags/check")
     def stats_tags_check():
@@ -4221,7 +4220,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             except Exception:
                 conn.rollback()
                 raise
-        return {"checked": out, "stats_tags": _stats_tags()}
+        return {"checked": out, "stats_tags": _stats_tags_or_none()}
 
     @app.get("/api/egress")
     def egress_rows(days: str | None = "7"):

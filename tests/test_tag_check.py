@@ -76,8 +76,8 @@ def test_answers_apply_as_one_undoable_ui_batch_and_one_check_row(cfg, tmp_path,
                                                  "signal": {"was": ["decided"], "now": []},
                                                  "skill": {"was": [], "now": []},
                                                  "versions": {"type": versions["type"], "signal": versions["signal"], "skill": versions["skill"]}}
-    chk = one(conn, "SELECT n, versions_json, type_right, skills_json, signals_json FROM tag_checks")
-    assert chk == {"n": 2, "versions_json": json.dumps(versions), "type_right": 1,
+    chk = one(conn, "SELECT n, versions_json, type_right, type_asked, batch_id, skills_json, signals_json FROM tag_checks")
+    assert chk == {"n": 2, "versions_json": json.dumps(versions), "type_right": 1, "type_asked": 2, "batch_id": out["batch_id"],
                    "skills_json": json.dumps({"precision": [0, 0], "recall": [0, 0]}),
                    "signals_json": json.dumps({"decided": [0, 1], "led_others": [1, 1]})}
     again = client.post("/api/stats/tags/check", json={"answers": {"1": {"type": ["admin"]}}})
@@ -88,6 +88,7 @@ def test_answers_apply_as_one_undoable_ui_batch_and_one_check_row(cfg, tmp_path,
     assert keys_of(conn, 2) == {"type": ["writing"], "skill": [], "signal": ["decided"]} and not tags.state(conn, [2])[2]["type"].owner
     assert one(conn, "SELECT COUNT(*) AS n FROM task_answers WHERE removed_batch_id IS NULL")["n"] == 0          # marked removed
     assert [t["task_id"] for t in tagging.check_sample(conn, cfg, DAY)] == [1, 2]              # live again: may be checked again
+    assert client.get("/api/stats/tags").json()["check"]["last"] is None                        # its sitting's batch undone: skipped
 
 
 def test_a_list_he_set_is_shown_not_asked(conn, cfg):

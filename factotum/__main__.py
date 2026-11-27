@@ -357,6 +357,9 @@ def _tag_seed_print(res: dict, ceiling: float | None = None) -> None:
         ok = s["problem"] is None
         state = ("would be offered" if dry else "offered") if ok and len(s["task_ids"]) >= tagging.SEED_TASKS else \
                 ("would be kept, waiting" if dry else "kept, waiting") if ok else f"refused ({s['problem']})"
+        if not ok:                                        # a refused name (a person, a link...) is never printed: its code only
+            print(f"  refused ({s['problem']}) · from " + ", ".join(f"Task-{i}" for i in s["task_ids"]))
+            continue
         print(f"  {json.dumps(s['name'][:40], ensure_ascii=False)} · {state} · from " + ", ".join(f"Task-{i}" for i in s["task_ids"]))
     print(f"dropped: {res.get('dropped', 0)}")
     print(res["line"])
@@ -411,8 +414,9 @@ def _tag_seed_check(a) -> int:
 def _tag_requested(conn, ecfg: dict, a, today) -> int:
     """`tag --backfill [--mixed] [--limit N]` / `tag --retag LIST [--mixed]`: what the Settings tap asks for, run now in this
     process, one group after another (one origin a run, or mixed by project), whatever the switch says, as the command's runs
-    (`queue="command"`: no attempt counted, nothing queued), stopping at the hourly cap unless --limit. --dry-run prints the
-    count and the estimate and runs nothing."""
+    (`queue="command"`: no attempt counted, nothing queued), stopping at the hourly cap unless --limit and
+    at the day's failure breaker (`claude.tagging.day_failures` failed runs today) always. --dry-run prints the count and the
+    estimate and runs nothing."""
     from datetime import datetime, timezone
     from . import tagging
     lists = (a.retag,) if a.retag else None
@@ -434,6 +438,10 @@ def _tag_requested(conn, ecfg: dict, a, today) -> int:
     spent = 0.0
     for g in gs:
         if room is not None and room <= 0:
+            break
+        rest = tagging._rested(conn, ecfg, today)        # the day's failure breaker stops the command too (fix round 1)
+        if rest and rest["why"] == "failures":
+            print(f"stopped: {rest['line']}")
             break
         if room is None and tagging._capped(conn, ecfg, datetime.now(timezone.utc)):
             print(f"stopped at the hourly cap ({tagging._int(ecfg, 'hourly_cap', tagging.HOURLY_CAP)} runs an hour); run it again later, "

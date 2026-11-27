@@ -233,7 +233,9 @@ def test_an_unanswered_task_runs_again_alone_then_counts(conn, cfg):
 
 
 def test_a_run_answering_nothing_of_several_is_split_not_put_back_whole(conn, cfg):
-    c = on(cfg, hourly_cap=1000)
+    # day_failures 100: since Task 3's fix round 1 a run that answers nothing is a failed run the day's breaker counts (its own
+    # test is test_tag_offers.py::test_a_reply_answering_nothing_is_a_failed_run); this test is about the split alone
+    c = on(cfg, hourly_cap=1000, day_failures=100)
     stamp(conn, c)
     for tid in (1, 2, 3, 4):
         mk(conn, tid)
