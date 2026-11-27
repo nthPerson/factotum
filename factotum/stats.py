@@ -1147,13 +1147,14 @@ def _rhythm(x: _Ctx) -> dict:
     keep = followups.keep_days(cfg)
     took = {r["task_id"]: r["bucket"] for r in x.rec.time if r["kind"] == "took"}
     why = {r["task_id"]: r["answer"] for r in x.rec.answers if r["kind"] == "dropped"}
+    tag = {r["task_id"]: r["answer"] for r in x.rec.answers if r["kind"] == "tag"}          # 1t: right / not_right answered, unsure not sure
     fu_days = [_day(r["made_at"], cfg) for r in x.rec.followups]
     fu = {"since": _iso(min((d for d in fu_days if d), default=None)), "made": 0, "answered": 0, "unsure": 0, "passed": 0, "waiting": 0}
     for r, d in zip(x.rec.followups, fu_days):
         if not _within(d, x.rng):
             continue
         fu["made"] += 1
-        got = (took if r["kind"] == "took" else why).get(r["task_id"])
+        got = {"took": took, "dropped": why, "tag": tag}.get(r["kind"], {}).get(r["task_id"])
         if got == "unsure":
             fu["unsure"] += 1
         elif got is not None:

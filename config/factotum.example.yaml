@@ -286,6 +286,8 @@ review:                         # spoken Review (design §6.12). Settings → Re
     per_sitting: 10             # at most this many follow-up questions in one review sitting
     keep_days: 21               # a question not answered in this many days is dropped
     delay_minutes: 10           # a question is made this long after the close, so a quick Undo leaves none
+    tag_share: 2                # at most this many questions about a tag on Review a day
+    tag_per_week: 6             # at most this many questions about a tag made a week; 0 = none
   aloud:
     enabled: false              # Settings → Review and lifecycle. Review aloud: the page reads each item in a synthetic voice. Needs the speech environment below (docs/SETUP.md §23); off until you tick it
     listen: true                # Settings → Review and lifecycle. With Review aloud on, the page also hears short spoken answers whenever it is not speaking (needs the listening model, docs/SETUP.md §23). Free; off keeps Review aloud read-only

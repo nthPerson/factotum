@@ -359,7 +359,8 @@ def test_only_the_job_and_the_toast_route_write_the_table():
     # followups.waiting does not give. It only SELECTs: the writer scan above still finds followups.py alone.
     assert named == ["factotum/db.py", "factotum/followups.py", "factotum/stats.py"]
     allowed = {"waiting", "waiting_keys", "items", "item", "KEY_RE", "parse_key", "key_of", "ANSWERS", "stage_entry",
-               "still_asked"}       # the fix pass: tray.changes_for writes an answer only while its question is still asked
+               "still_asked",       # the fix pass: tray.changes_for writes an answer only while its question is still asked
+               "answer_ids", "tag_stage", "TAG_LABELS"}     # 1t: a tag question's offered ids, staged rows and their labels
     for f in files:
         text = f.read_text(encoding="utf-8") if f.is_file() else ""
         assert not re.search(r"from\s+\S*followups\s+import|followups\s+as\s+\w", text), f.name

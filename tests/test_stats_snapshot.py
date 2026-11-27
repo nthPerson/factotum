@@ -89,7 +89,7 @@ def test_the_all_row_counts_the_waiting_followups(conn, cfg):
         conn.execute("INSERT INTO followups (kind, task_id, made_at, why) VALUES (?, ?, '2026-10-30T20:00:00+00:00', 'close')", (kind, tid))
     conn.commit()
     S.take(conn, cfg, DAY)
-    assert counts(conn)["followups_waiting"] == {"took": 1, "dropped": 1}           # Task-13 has its time answer
+    assert counts(conn)["followups_waiting"] == {"took": 1, "dropped": 1, "tag": 0}    # Task-13 has its time answer; 1t: the tag kind
     assert "followups_waiting" not in counts(conn, "project", "COMPE 510")
 
 
@@ -99,7 +99,7 @@ def test_a_failed_followup_count_never_fails_the_snapshot(conn, cfg, monkeypatch
         raise sqlite3.OperationalError("no such table: followups")
     monkeypatch.setattr(S.followups, "waiting_all", boom)
     assert S.take(conn, cfg, DAY)
-    assert counts(conn)["followups_waiting"] == {"took": 0, "dropped": 0} and counts(conn)["open"] == 12
+    assert counts(conn)["followups_waiting"] == {"took": 0, "dropped": 0, "tag": 0} and counts(conn)["open"] == 12   # 1t: the tag kind
 
 
 def test_one_row_per_open_task(conn, cfg):

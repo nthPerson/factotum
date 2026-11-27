@@ -78,4 +78,6 @@ def test_no_review_module_names_a_tag_table():
     for p in files:
         text = p.read_text(encoding="utf-8")
         assert not named.search(text), p.name
+        if p.name == "followups.py":
+            continue                 # 1t: the rule reads tags.state and tags.lists (reads only); it still names no tag table
         assert not imports.search(text), p.name

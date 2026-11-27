@@ -81,14 +81,16 @@ def test_the_fixed_words_pass():
 FILE_ONLY = {"stats.time.day_minutes": [360, 480], "stats.time.week_days": 5, "stats.time.ask_sizes": ["L", "M"],
              "stats.time.sample_small": 0.25, "stats.time.ask_per_day": 3, "review.followups.per_sitting": 10,
              "review.followups.keep_days": 21, "review.followups.delay_minutes": 10,
-             "stats.spans": []}
+             "stats.spans": [],
+             "review.followups.tag_share": 2, "review.followups.tag_per_week": 6}     # 1t: the tag question's two caps
 
 
 def test_the_file_only_keys_are_equal_in_code_and_the_three_files():
     code = {"stats.time.day_minutes": list(D.DAY_MINUTES), "stats.time.week_days": D.WEEK_DAYS, "stats.time.ask_sizes": list(D.ASK_SIZES),
             "stats.time.sample_small": D.SAMPLE_SMALL, "stats.time.ask_per_day": D.ASK_PER_DAY,
             "review.followups.per_sitting": D.FOLLOWUPS_PER_SITTING, "review.followups.keep_days": D.FOLLOWUPS_KEEP_DAYS,
-            "review.followups.delay_minutes": D.FOLLOWUPS_DELAY_MINUTES, "stats.spans": list(D.SPANS)}
+            "review.followups.delay_minutes": D.FOLLOWUPS_DELAY_MINUTES, "stats.spans": list(D.SPANS),
+            "review.followups.tag_share": D.FOLLOWUPS_TAG_SHARE, "review.followups.tag_per_week": D.FOLLOWUPS_TAG_PER_WEEK}
     assert code == FILE_ONLY
     for f in (C.ROOT / "config" / ("factotum." + "example.yaml"), C.ROOT / "config" / "factotum.starter.yaml", FIXTURE):
         cfg = yaml.safe_load(f.read_text(encoding="utf-8"))

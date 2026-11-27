@@ -42,7 +42,7 @@ import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
 
-from . import batches, config as C, definitions, tags
+from . import batches, config as C, definitions, followups, tags
 from . import prompts as P
 from .db import get_settings, log_run, now_iso, rows, set_setting
 from .ripple import _q, _utc
@@ -1656,13 +1656,15 @@ def clear_aside(conn, task_id: int) -> None:
 def _check_pool(conn, cfg: dict, today: date, ids=None) -> tuple[list[dict], dict]:
     """(tasks that may be checked, their tags.state): counted, closed with a close day in the last CHECK_DAYS days, a list set
     by the model, and no live `task_answers` row of kind tag (the condition `task_records.live` reads: not removed, its batch
-    not undone), so no task is asked twice. `ids` limits it to those tasks."""
+    not undone), so no task is asked twice; since 1t also no task Review asked about (`followups.tag_asked`, one SELECT:
+    a tag question made, answered or not). `ids` limits it to those tasks."""
     since = today - timedelta(days=CHECK_DAYS)
     extra, args = ("", ()) if ids is None else (" AND t.id IN (SELECT value FROM json_each(?))", (_ids_json(ids),))
     cand = rows(conn, f"SELECT t.id, t.name, t.project, t.completed_at FROM tasks t WHERE t.status != 'open' AND {COUNTED}{extra} "
                       "AND NOT EXISTS (SELECT 1 FROM task_answers a JOIN batches b ON b.id = a.batch_id WHERE a.task_id = t.id "
                       "AND a.kind = 'tag' AND a.removed_batch_id IS NULL AND b.undone_at IS NULL) ORDER BY t.id", args)
-    cand = [c for c in cand if (d := definitions.owner_day(c["completed_at"], cfg)) is not None and since <= d <= today]
+    asked = followups.tag_asked(conn)
+    cand = [c for c in cand if c["id"] not in asked and (d := definitions.owner_day(c["completed_at"], cfg)) is not None and since <= d <= today]
     if not cand:
         return [], {}
     st = tags.state(conn, [c["id"] for c in cand])

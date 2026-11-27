@@ -320,6 +320,8 @@ ASK_SIZES = ("L", "M")                  # file-only stats.time.ask_sizes
 SAMPLE_SMALL = 0.25                     # file-only stats.time.sample_small
 ASK_PER_DAY = 3                         # file-only stats.time.ask_per_day: toasts a day
 FOLLOWUPS_PER_SITTING, FOLLOWUPS_KEEP_DAYS, FOLLOWUPS_DELAY_MINUTES = 10, 21, 10      # file-only review.followups.*
+FOLLOWUPS_TAG_SHARE, FOLLOWUPS_TAG_PER_WEEK = 2, 6     # file-only review.followups.tag_share / .tag_per_week (0 = none), stage 1t
+TAG_PROVEN, TAG_NEWEST, TAG_RIGHT = 5, 20, 0.8          # a tag is proven at 5 counted answers; weak under 80 % right in the newest 20 (§4.8.12, §11.4's bar)
 DROP_REASONS = ("not_needed", "someone_else", "no_time", "decided_against", "not_real")       # task_answers.answer, kind dropped
 DROP_LABELS = {"not_needed": "not needed any more", "someone_else": "someone else did it", "no_time": "no time for it",
                "decided_against": "decided against it", "not_real": "it wasn't a real task", "unsure": "not sure"}
