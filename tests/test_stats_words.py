@@ -31,8 +31,10 @@ def test_the_new_templates_pass_the_spoken_checks():
     base = subprocess.run(["git", "show", "a9f92f6:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
     # 89, and ten from the stage's fix pass (I1, I3, M3, M5); 1v added twenty-four `st_v_` (tests/test_stats_voice_words.py),
     # and its fix pass three more (st_v_past_none, st_v_same_span, st_v_before_records) and its follow-up three (st_v_in_all,
-    # st_v_out_vs_kept, st_v_own_vs_kept): moved on purpose
-    assert '"st_' not in base and len(ST) == 99 + 30
+    # st_v_out_vs_kept, st_v_own_vs_kept): moved on purpose. Stage 1b (Task 4) added thirteen for kinds, skills and signals
+    # (st_tagged, st_kinds, st_kinds_one, st_kinds_none, st_kinds_effort, st_skills, st_skills_one, st_skills_none, st_signals,
+    # st_signals_one, st_signals_none, st_several_each, st_dropped_by_kind; tests/test_stats_tags_words.py): moved on purpose
+    assert '"st_' not in base and len(ST) == 99 + 30 + 13
     for k, v in ST.items():
         assert not re.search(r"[:;—–\"“”]| - ", v), k
         assert not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v) and "percent" not in v.lower(), k

@@ -96,17 +96,11 @@ def _same(cfg, today: date, period: str, frm: str | None, to: str | None, agains
     return (_iso(rng[0]), _iso(rng[1])) == tuple(against)
 
 
-def _tags(figure: str, split: str) -> bool:
-    return figure in stats_words.TAG_FIGURES or split in stats_words.TAG_SPLITS
-
-
 def _check(a: StatsAsk) -> tuple[StatsAsk | None, dict | None]:
-    """What the words would refuse, refused up front with the same code, so no caller stores an ask the words refuse. A tag
-    figure or a tag split resolves whatever else it holds: it is said as `st_tags_later`."""
+    """What the words would refuse, refused up front with the same code, so no caller stores an ask the words refuse. Since
+    1b a tag figure or a tag split is checked as any other (the words say `st_tags_later` only while no task has the list set)."""
     if a.split not in stats.SPLITS + stats.TAG_SPLITS:
         return _problem("split")
-    if _tags(a.figure, a.split):
-        return a, None
     if a.project is not None and a.split != "project":
         return _problem("split")
     if a.against is not None and (a.figure not in stats_words.COMPARE_FIGURES or a.project is not None):
@@ -263,10 +257,9 @@ def _params(a: StatsAsk, period: str, frm: str | None, to: str | None) -> dict:
 def answer(cfg, today: date, a: StatsAsk, db_path) -> dict:
     """`stats_words.answer` for the ask: one `stats.read` on a `query_only` connection of its own (closed here), the span
     computed and, with a comparison, the comparison span as custom days on the same read. Writes nothing. A tag figure or a
-    tag split is said as `st_tags_later` without a read. A refused answer is never stored by a caller."""
+    tag split reads as any other (1b): the words say it with counts, or `st_tags_later` while no task has the list set. A
+    refused answer is never stored by a caller."""
     ws = D.week_start(cfg)
-    if _tags(a.figure, a.split):
-        return stats_words.answer({}, a.figure, today, split=a.split, top=a.top, week_start=ws)
     conn = connect(db_path)
     try:
         conn.execute("PRAGMA query_only = ON")

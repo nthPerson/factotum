@@ -12,11 +12,20 @@ FLOOR = 10                          # a rate only over this many resolved: the e
 MAX_WORDS = 60                      # aloud, at most this many words
 TAG_FIGURES = ("kinds", "skills", "signals")
 TAG_SPLITS = ("type", "skill", "signal")
+TAG_LIST = {"kinds": "type", "skills": "skill", "signals": "signal"}     # the tag list each tag figure needs set (1b)
 SPLIT_FIGURES = {"flow": "flow", "finished": "flow", "follow_through": "follow", "went_past": "follow", "effort": "where",
                  "turnaround": "days"}
 FIGURE_PANELS = {"flow": "flow", "finished": "flow", "follow_through": "follow", "went_past": "follow", "effort": "where",
-                 "meetings": "where", "goals": "multi", "sources": "sources", "turnaround": "days", "reviews": "rhythm",
-                 "people": "people", "estimates": "estimates", "proposed": "claude"}
+                 "meetings": "where", "kinds": "kinds", "skills": "kinds", "signals": "signals", "goals": "multi",
+                 "sources": "sources", "turnaround": "days", "reviews": "rhythm", "people": "people", "estimates": "estimates",
+                 "proposed": "claude"}
+# task stats 1b: the names of the signals counted from the record (§4.6), of a tag list set and empty, and of a list never set
+# (words of the page and the voice; the forbidden-words test reads them). A configured key's name is the owner's (`tag_names`).
+SIGNAL_WORDS = {"c_outside": "Outside deadline", "c_own": "Your own commitment", "c_waiting": "Someone was waiting",
+                "c_step": "A step toward a goal", "c_by_hand": "Captured by hand", "c_delivered": "Delivered",
+                "c_short": "On short notice"}
+TAG_NONE = {"type": "No kind", "skill": "No skill", "signal": "No signal"}
+UNTAGGED = "Not tagged yet"
 SIZE_ORDER = ("XS", "S", "M", "L", "none")
 # the lead-in words of a source group and of an unsized row (words of the page, not of the templates; the forbidden-words test reads them)
 SOURCE_WORDS = {"hand": "By hand", "recording": "Recordings", "canvas": "Canvas", "mail": "Mail", "chat": "Chat", "claude": "Claude",
@@ -95,6 +104,31 @@ def _name(key, say: bool = False) -> str:
     s = spoken.flat(k.replace("“", " ").replace("”", " ").replace('"', " "), words=6)
     s = s.rstrip(".") or NO_PROJECT
     return re.sub(r"\d+", lambda m: spoken.number_words(int(m.group())), s) if say else s
+
+
+def _tag_name(names: dict, lst: str, key, say: bool = False, counted: bool = False) -> str:
+    """A tag key as a word (1b): "(none)" and "(untagged)" in Factotum's words, a counted signal by SIGNAL_WORDS, else the
+    owner's configured name (`tag_names`), cleaned as any configured name is."""
+    k = str(key if key is not None else "")
+    if k == "(none)":
+        return TAG_NONE[lst]
+    if k == "(untagged)":
+        return UNTAGGED
+    if counted:
+        return SIGNAL_WORDS.get(k, k)
+    n = (names or {}).get(k) or k
+    s = spoken.flat(str(n).replace("“", " ").replace("”", " ").replace('"', " "), words=6).rstrip(".") or k
+    return re.sub(r"\d+", lambda m: spoken.number_words(int(m.group())), s) if say else s
+
+
+def _labeler(result: dict):
+    """How a split row's key is named: by the tag list's names when the result is split by a tag list that is set (the engine
+    split it), else as a configured project or area (`_name`)."""
+    split = (result.get("params") or {}).get("split")
+    if split in TAG_SPLITS and (result.get("tags_set") or {}).get(split):
+        names = (result.get("tag_names") or {}).get(split) or {}
+        return lambda k, say=False: _tag_name(names, split, k, say)
+    return _name
 
 
 def _up(s: str) -> str:
@@ -315,7 +349,9 @@ def request(result: dict, today: date, say: bool = False) -> str:
 
 def _none(result: dict, panel: dict, name: str, today: date, say: bool) -> str | None:
     """"Not enough records yet." where the record does not cover the period: a lived panel whose period ends before its `since`,
-    and Estimates before the first answer."""
+    and Estimates before the first answer. A tag panel no task's list is set for: "… once your tasks are tagged." (1b)."""
+    if name in ("kinds", "signals") and "tags_missing" in (panel.get("notes") or []):
+        return T["st_tags_later"]
     if name == "estimates":
         if not panel.get("answers"):
             return T["st_none_answers"]
@@ -440,11 +476,11 @@ def _where_label(p: dict, say: bool) -> str:
     return fill("st_where_start", say, n=p["answers_given"])
 
 
-def _order(p: dict, say: bool) -> str:
+def _order(p: dict, say: bool, label=_name) -> str:
     rows = [x for x in p.get("rows") or [] if x.get("share") is not None]
     if len(rows) < 2:
         return ""
-    return fill("st_where_order", say, first=_name(rows[0]["key"], say), second=_name(rows[1]["key"], say))
+    return fill("st_where_order", say, first=label(rows[0]["key"], say), second=label(rows[1]["key"], say))
 
 
 def _amount(h: dict, say: bool) -> str:
@@ -494,7 +530,7 @@ def _claude_code(p: dict, say: bool) -> str:
 
 
 def _where(r: dict, p: dict, today: date, say: bool) -> list[str]:
-    out = [_order(p, say), _where_label(p, say), _where_base(p, say), _hours(p, say), _meetings(p, say),
+    out = [_order(p, say, _labeler(r)), _where_label(p, say), _where_base(p, say), _hours(p, say), _meetings(p, say),
            _claude_code(p, say)]
     return [s for s in out if s]
 
@@ -684,7 +720,81 @@ def _curio(r: dict, p: dict, today: date, say: bool) -> list[str]:
     return out
 
 
-PANEL_LINES = {"flow": _flow, "follow": _follow, "where": _where, "multi": _multi, "sources": _sources, "days": _days,
+def _names(r: dict, lst: str) -> dict:
+    return (r.get("tag_names") or {}).get(lst) or {}
+
+
+def _kinds_line(r: dict, p: dict, say: bool) -> str:
+    """The kinds most finished (the engine's order, a type set empty left out): with its base `named`, the finished tasks with
+    a kind."""
+    rows = [t for t in p.get("types") or [] if t["key"] != "(none)" and t["finished"]]
+    if not rows:
+        return T["st_kinds_none"]
+    nm = lambda k: _tag_name(_names(r, "type"), "type", k, say)        # noqa: E731
+    if len(rows) == 1:
+        return fill("st_kinds_one", say, n=p["named"], first=nm(rows[0]["key"]))
+    return fill("st_kinds", say, n=p["named"], first=nm(rows[0]["key"]), second=nm(rows[1]["key"]))
+
+
+def _kinds_effort(r: dict, p: dict, say: bool) -> str:
+    """The two kinds with the most estimated effort, by the engine's shares (none under its floor): an order, never a figure."""
+    rows = sorted((t for t in p.get("types") or [] if t["key"] != "(none)" and t.get("share_effort") is not None),
+                  key=lambda t: -t["share_effort"])
+    if len(rows) < 2:
+        return ""
+    nm = lambda k: _tag_name(_names(r, "type"), "type", k, say)        # noqa: E731
+    return fill("st_kinds_effort", say, first=nm(rows[0]["key"]), second=nm(rows[1]["key"]))
+
+
+def _dropped_by_kind(r: dict, p: dict, say: bool) -> str:
+    rows = sorted((t for t in p.get("types") or [] if t["key"] != "(none)" and t["dropped"]), key=lambda t: -t["dropped"])
+    if not rows:
+        return ""
+    return fill("st_dropped_by_kind", say, first=_tag_name(_names(r, "type"), "type", rows[0]["key"], say), a=rows[0]["dropped"])
+
+
+def _ranked(rows: list, two: str, one: str, none: str, name, say: bool) -> str:
+    """The two rows seen most (the engine's counts, the panel's order on a tie), each with its finished tasks."""
+    rows = sorted((x for x in rows if x["finished"]), key=lambda x: -x["finished"])
+    if not rows:
+        return T[none]
+    if len(rows) == 1:
+        return fill(one, say, first=name(rows[0]), a=rows[0]["finished"])
+    return fill(two, say, first=name(rows[0]), a=rows[0]["finished"], second=name(rows[1]), b=rows[1]["finished"])
+
+
+def _skills_line(r: dict, p: dict, say: bool) -> str:
+    return _ranked(p.get("skills") or [], "st_skills", "st_skills_one", "st_skills_none",
+                   lambda x: _tag_name(_names(r, "skill"), "skill", x["key"], say), say)
+
+
+def _signals_line(r: dict, p: dict, say: bool) -> str:
+    return _ranked(p.get("rows") or [], "st_signals", "st_signals_one", "st_signals_none",
+                   lambda x: _tag_name(_names(r, "signal"), "signal", x["key"], say, counted=x.get("kind") == "counted"), say)
+
+
+def _tagged(t: dict | None, say: bool) -> str:
+    """"N of M tasks closed in this period are tagged.", while some are not."""
+    return fill("st_tagged", say, n=t["n"], of=t["of"]) if t and t.get("of") and t["n"] < t["of"] else ""
+
+
+def _kinds(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [_kinds_line(r, p, say), _kinds_effort(r, p, say), _dropped_by_kind(r, p, say), _tagged(p.get("tagged"), say),
+           _skills_line(r, p, say)]
+    if "several_each" in p.get("notes", []):
+        out.append(T["st_several_each"])
+    return [s for s in out if s]
+
+
+def _signals(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [_signals_line(r, p, say), _tagged(p.get("tagged"), say)]
+    if "several_each" in p.get("notes", []):
+        out.append(T["st_several_each"])
+    return [s for s in out if s]
+
+
+PANEL_LINES = {"flow": _flow, "follow": _follow, "where": _where, "kinds": _kinds, "signals": _signals, "multi": _multi,
+               "sources": _sources, "days": _days,
                "rhythm": _rhythm, "people": _people, "claude": _claude, "estimates": _estimates, "curio": _curio}
 
 
@@ -727,28 +837,30 @@ def _words(s: str) -> int:
     return len(s.split())
 
 
-def _split_row(figure: str, p: dict, key, say: bool, to=None, today: date | None = None) -> str:
+def _split_row(figure: str, p: dict, key, say: bool, to=None, today: date | None = None, label=_name) -> str:
     """One split row's words, the row of `key` in `p["split_rows"]` ("" when there is none or it has nothing to say): what
-    `_split_rows` says for each row, and what one project's answer says (stats by voice), so the two never differ."""
+    `_split_rows` says for each row, and what one project's answer says (stats by voice), so the two never differ. `label`
+    names the key (`_labeler`: a tag split's keys by their configured names, 1b)."""
     r = next((x for x in p.get("split_rows") or [] if x["key"] == key), None)
     if r is None:
         return ""
     if figure in ("flow", "finished"):
-        return f"{_name(r['key'], say)}. " + _flow_line(r, say)
+        return f"{label(r['key'], say)}. " + _flow_line(r, say)
     if figure in ("follow_through", "went_past"):
         bits = []
         for which in ("outside", "own"):
             c = r[which]
             bits.append(_class_first(which, c, say, to, today, floor_note=False) if figure == "follow_through"
                         else _went_past(which, c, say, to, today))
-        return f"{_name(r['key'], say)}. " + " ".join(b for b in bits if b)
+        return f"{label(r['key'], say)}. " + " ".join(b for b in bits if b)
     if figure == "turnaround":
         h = _days_head({"sizes": r["sizes"]}, say)
-        return f"{_name(r['key'], say)}. {h}" if h else ""
+        return f"{label(r['key'], say)}. {h}" if h else ""
     return ""
 
 
-def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int, to=None, today: date | None = None) -> list[str]:
+def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int, to=None, today: date | None = None,
+                label=_name) -> list[str]:
     """The split rows said, at most `top`, in the order of a key the engine gave (never said): flow and finished by what came
     in; went_past by `past` (a row with nothing past its day left out) and follow_through by `due` (1v fix pass); turnaround
     by key; then by key."""
@@ -763,7 +875,7 @@ def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int, to=None,
         order = sorted(rows, key=lambda x: x["key"])
     else:
         return []
-    return [s for s in (_split_row(figure, p, r["key"], say, to, today) for r in order[:top]) if s]
+    return [s for s in (_split_row(figure, p, r["key"], say, to, today, label) for r in order[:top]) if s]
 
 
 def _went_past(which: str, c: dict, say: bool, to=None, today: date | None = None) -> str:
@@ -862,15 +974,17 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
            project: str | None = None, week_start: int | None = None) -> dict:
     """What one figure says aloud (number words): {"figure", "say": [sentences], "text", "refused": None | "tags_missing" | "split"
     | "compare" | "project", "others": whether a person's name is said}. The span first, in Factotum's words (`said_span`); at
-    most sixty words; a tag figure or a split by a tag waits for tags; a split the figure does not take is refused. `against` (a
+    most sixty words; a tag figure, or a split by a tag list, says `st_tags_later` while no counted task has that list set
+    (the engine's `tags_set`) and with counts once one has (1b); a split the figure does not take is refused. `against` (a
     second result, the comparison span, same params otherwise) sets each fact beside the other span's, for COMPARE_FIGURES only;
     `project` (a result computed with split "project") says that project's row alone, for PROJECT_FIGURES only; a comparison
     of one project is refused "compare". `week_start` lets a comparison name a week by its days ("last week")."""
-    if figure in TAG_FIGURES or split in TAG_SPLITS:
+    is_set = result.get("tags_set") or {}
+    if (figure in TAG_FIGURES and not is_set.get(TAG_LIST[figure])) or (split in TAG_SPLITS and not is_set.get(split)):
         return _refuse(figure, "tags_missing", [T["st_tags_later"]])
     if figure not in FIGURE_PANELS:
         raise ValueError(f"unknown figure {figure!r}")
-    if split not in ("none", "project", "area", "source"):
+    if split not in ("none", "project", "area", "source") + TAG_SPLITS:
         return _refuse(figure, "split", [])
     if against is not None and (figure not in COMPARE_FIGURES or project is not None):
         return _refuse(figure, "compare", [])
@@ -899,6 +1013,9 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
         return _refuse(figure, None, [span, none])
     era = _era_said(result, today)
     to = result["range"]["to"]
+    label = _labeler(result)
+    if split in TAG_SPLITS and not era and "several_each" in p.get("notes", []):
+        era = T["st_several_each"]                          # the one note (rule 10): the era's wins
     if project is not None:
         rows_ = p.get("split_rows") or []
         key = next((x["key"] for x in rows_ if x["key"] == project), None)
@@ -917,7 +1034,7 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
         # asked by a split (1v fix pass): the rows are the answer. The span and the first row are the core, the further rows
         # are kept next, and the two totals are the facts the sixty words drop first. With no row to say, the totals, and for
         # went_past "Nothing went past its day in any of them."
-        said_rows = _split_rows(name, figure, p, True, top, to, today)
+        said_rows = _split_rows(name, figure, p, True, top, to, today, label)
         totals = [_class_first(w, p[w], True, to, today) for w in ("outside", "own")] if figure == "follow_through" \
             else [s for s in (_went_past(w, p[w], True, to, today) for w in ("outside", "own")) if s]
         if said_rows:                                        # "In all." leads the totals and is shed with them, never alone
@@ -932,14 +1049,24 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
     elif figure == "effort" and split == "project":
         # asked by project (stats by voice, 1v fix round): the projects are the answer, said with the label; the hours are
         # the fact the sixty words may drop. No split rows after it: the order sentence is what the split says aloud
-        core = [span] + [s for s in (_order(p, True), _where_label(p, True)) if s]
+        core = [span] + [s for s in (_order(p, True, label), _where_label(p, True)) if s]
         extra = [s for s in (_hours(p, True),) if s]
         rows = []
     elif figure == "effort":
         # the hours are the answer, always said with their label; the order is the fact the sixty words may drop
         core = [span] + [s for s in (_where_label(p, True), _hours(p, True)) if s]
-        extra = [s for s in (_order(p, True),) if s]
+        extra = [s for s in (_order(p, True, label),) if s]
         rows = []
+    elif figure in TAG_FIGURES:
+        # 1b: the kinds, skills or signals seen most, with their counts; the one note is the era's, else how many are tagged
+        if figure == "kinds":
+            core = [span, _kinds_line(result, p, True)]
+            extra = [s for s in (_kinds_effort(result, p, True), _dropped_by_kind(result, p, True)) if s]
+        elif figure == "skills":
+            core = [span, _skills_line(result, p, True)]
+        else:
+            core = [span, _signals_line(result, p, True)]
+        era = era or _tagged(p.get("skill_tagged" if figure == "skills" else "tagged"), True)
     elif figure == "meetings":
         m, ms = _meetings(p, True), _date((p.get("meetings") or {}).get("since"))
         if not m:                                           # before the first recording: the day; after it: none in the period
@@ -972,7 +1099,7 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
     else:                                                   # proposed
         core = [span, _proposed_line(p, True)]
     if split != "none" and figure != "effort":
-        rows = _split_rows(name, figure, p, True, top, to, today)
+        rows = _split_rows(name, figure, p, True, top, to, today, label)
     return _refuse(figure, None, _fit(core, extra, rows, era, False))
 
 

@@ -227,7 +227,9 @@ def test_answer_writes_nothing_and_equals_the_words(pcfg, conn, world, tmp_path,
     for a in old:
         assert V.answer(pcfg, TODAY, a, tmp_path / "t.db")["say"] == ["There are no records that far back."], a
     assert conn.execute("PRAGMA data_version").fetchone()[0] == version and conn.total_changes == changes
-    assert len(opened) == len(asks) + len(old)                                 # one connection each, none for the tag figure, one for lw
+    # one connection each and one for lw. Moved on purpose by stage 1b (Task 4): the tag figure reads too (it had none before
+    # tags existed); on this world, which holds no tag, it still says "once your tasks are tagged"
+    assert len(opened) == len(asks) + 1 + len(old)
     for c in opened:
         with pytest.raises(sqlite3.ProgrammingError):                         # each closed
             c.execute("SELECT 1")

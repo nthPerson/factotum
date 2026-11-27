@@ -321,6 +321,20 @@ TEMPLATES = {
     "st_v_in_all": "In all.",
     "st_v_out_vs_kept": "Outside deadlines, not enough records yet in one of the two. Kept since {day}.",
     "st_v_own_vs_kept": "Your own commitments, not enough records yet in one of the two. Kept since {day}.",
+    # --- task stats 1b, Task 4: kinds, skills and signals, on the page and aloud, once tasks are tagged (`stats_words`)
+    "st_tagged": "{n} of {of} tasks closed in this period are tagged.",
+    "st_kinds": "Of the {n} finished tasks with a kind, most were {first}, then {second}.",
+    "st_kinds_one": "Of the {n} finished tasks with a kind, most were {first}.",
+    "st_kinds_none": "No finished task in this period has a kind yet.",
+    "st_kinds_effort": "Most estimated effort went to {first}, then {second}.",
+    "st_skills": "The skills seen most, {first} in {a} finished tasks, then {second} in {b}.",
+    "st_skills_one": "The skill seen most, {first} in {a} finished tasks.",
+    "st_skills_none": "No finished task in this period has a skill yet.",
+    "st_signals": "The signals seen most, {first} in {a} finished tasks, then {second} in {b}.",
+    "st_signals_one": "The signal seen most, {first} in {a} finished tasks.",
+    "st_signals_none": "No finished task in this period has a signal yet.",
+    "st_several_each": "A task with several counts once under each, so the rows do not add up to the total.",
+    "st_dropped_by_kind": "Dropped, most often {first}, {a} tasks.",
 }
 T = TEMPLATES
 

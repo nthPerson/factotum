@@ -17,12 +17,13 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from . import definitions as D, followups
+from . import definitions as D, followups, tags as TG
+from .batches import TAG_FIELD
 from . import kinds  # noqa: F401  (the Rhythm panel reads the walks table by its kind in SQL: every such module loads the registry)
 
-PANELS = ("flow", "follow", "where", "multi", "sources", "days", "rhythm", "people", "claude", "estimates", "curio")
-SPLITS = ("none", "project", "area", "source")          # 1b adds type, skill, signal
-TAG_SPLITS = ("type", "skill", "signal")                # kept by `normalise` and answered with `tags_missing` until 1b
+PANELS = ("flow", "follow", "where", "kinds", "signals", "multi", "sources", "days", "rhythm", "people", "claude", "estimates", "curio")
+SPLITS = ("none", "project", "area", "source", "type", "skill", "signal")    # 1b added the three tag splits
+TAG_SPLITS = ("type", "skill", "signal")                # the tag lists a split may name; `tags_missing` while no counted task has it set
 SPLIT_PANELS = ("flow", "follow", "where", "days")
 FIGURES = ("flow", "finished", "follow_through", "went_past", "effort", "meetings", "kinds", "skills", "signals", "goals",
            "sources", "turnaround", "reviews", "people", "estimates", "proposed")   # the tool's `figure` (spec §9.1.2), set once
@@ -30,7 +31,7 @@ FLOOR = 10                                              # a rate only over at le
 OPEN_AFTER_DAYS = 14
 NOTES = ("estimate", "not_yet_checked", "checked", "large_beside", "below_large_only", "at_least", "no_close_day", "changeover",
          "how_unknown", "drop_day_unknown", "import_sorted", "below_floor", "imported_days", "approximate", "part_weeks",
-         "tags_missing")
+         "tags_missing", "several_each")
 SIZES = ("XS", "S", "M", "L")
 NO_SIZE = "none"
 CLOSED = ("done", "dropped", "faded", "lapsed")
@@ -44,6 +45,13 @@ EVIDENCE_READ = ("proposal", "link_suggestion", "filing")
 HANDOFF_COUNTS = ("drafted", "copied", "sent", "finished", "failed", "stopped", "lost")
 REQUEST_COUNTS = ("approved", "refused", "lapsed", "machine_refused")
 REQUEST_NOT_MACHINE = ("approved", "refused", "lapsed", "unknown")
+# Task stats 1b: the signals counted from the record (design §4.6), in this order; computed on read, never stored
+COUNTED_SIGNALS = ("c_outside", "c_own", "c_waiting", "c_step", "c_by_hand", "c_delivered", "c_short")
+DELIVERABLE = "deliverable"                             # a model-read signal never a row or a split key of its own (§4.6)
+LEAD_TYPES = ("leading", "teaching", "presenting", "planning")     # the Signals panel's `lead_share`
+BY_HAND_GROUPS = ("hand", "chat", "claude")
+SHORT_NOTICE_DAYS = 2
+UNTAGGED = "(untagged)"                                 # a split key: the task's list was never set ("(none)": set, and empty)
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
@@ -70,6 +78,8 @@ class Record:
     cards_activity: list = field(default_factory=list)
     days: list = field(default_factory=list)
     counts: list = field(default_factory=list)
+    tags: list = field(default_factory=list)            # live task_tags rows (task stats 1b): their batch not undone
+    tags_added: object = None                           # the settings row state.tags.added's value (the lists he accepted)
 
 
 # ---- reading ----------------------------------------------------------------------------------------------------------------
@@ -98,7 +108,8 @@ def _json(v, default=None):
 
 def read(conn, cfg) -> Record:
     """One pass over the database, every table whole, on the connection held `query_only` for the read (as it was after).
-    Nineteen SELECTs (and the PRAGMAs around them), whatever the number of tasks. Writes nothing."""
+    Twenty-one SELECTs (and the PRAGMAs around them), whatever the number of tasks (1b added the live tags and the lists he
+    accepted). Writes nothing."""
     was = conn.execute("PRAGMA query_only").fetchone()[0]
     if not was:
         conn.execute("PRAGMA query_only = ON")
@@ -143,6 +154,11 @@ def read(conn, cfg) -> Record:
             r["counts"] = _json(r.pop("counts_json"), {})
             r["counts"] = r["counts"] if isinstance(r["counts"], dict) else {}
             (rec.cards_activity if r["scope_kind"] == "activity" else rec.counts).append(r)
+        # task stats 1b: a task_tags row is live only while its batch is not undone (an older build's undo leaves the row)
+        rec.tags = _select(conn, "SELECT t.task_id, t.list, t.key FROM task_tags t JOIN batches b ON b.id = t.batch_id "
+                                 "WHERE b.undone_at IS NULL ORDER BY t.rowid")
+        added = _select(conn, f"SELECT value_json FROM settings WHERE key = '{TG.ADDED_KEY}'")
+        rec.tags_added = _json(added[0]["value_json"], None) if added else None
         return rec
     finally:
         if not was:
@@ -201,12 +217,71 @@ def _week0(d: date, ws: int) -> date:
     return d - timedelta(days=(d.weekday() - ws) % 7)
 
 
-def _key(f: dict, split: str) -> str:
+def _keys(f: dict, split: str) -> list[str]:
+    """The split keys a task counts under: one for project, area, source and type; every key for skill and signal (signal:
+    the model-read ones but `deliverable`). A tag list set and empty is "(none)"; a list never set is "(untagged)", so an
+    untagged task is never under a key of the list."""
     if split == "project":
-        return f["project"] or "(none)"
+        return [f["project"] or "(none)"]
     if split == "area":
-        return f["area"] or "(none)"
-    return f["group"] or "(none)"
+        return [f["area"] or "(none)"]
+    if split in TAG_SPLITS:
+        ks = f["tags"][split]
+        if ks is None:
+            return [UNTAGGED]
+        ks = [k for k in ks if not (split == "signal" and k == DELIVERABLE)]
+        return (ks[:1] if split == "type" else ks) or ["(none)"]
+    return [f["group"] or "(none)"]
+
+
+def _groups(fs: list, split: str) -> tuple[dict[str, list], bool]:
+    """({key: tasks}, whether a task counts under more than one key: the note `several_each`)."""
+    groups: dict[str, list] = {}
+    several = False
+    for f in fs:
+        ks = _keys(f, split)
+        several = several or len(ks) > 1
+        for k in ks:
+            groups.setdefault(k, []).append(f)
+    return groups, several
+
+
+def _tag_lists(rec: Record, cfg) -> dict[str, list]:
+    """The effective tag lists (`tags.lists_from`: the file's, plus what he accepted, less retired keys), from the one read."""
+    return TG.lists_from(cfg, rec.tags_added)
+
+
+def _task_tags(rec: Record, cfg) -> dict[int, dict[str, tuple | None]]:
+    """{task id: {list: keys | None}}: None while the list was never SET (no `tags` change of a batch not undone names it, as
+    `tags.state` reads it); else the live keys, a retired key counted under its replacement, a key in no effective list
+    left out, each once, in the order written."""
+    eff = {lst: {e.key for e in es} for lst, es in _tag_lists(rec, cfg).items()}
+    gone = TG.retired(cfg)
+    set_: dict[int, set] = {}
+    for c in rec.changes:
+        if c["field"] == TAG_FIELD and not c["void"] and isinstance(c["new"], dict):
+            set_.setdefault(c["task_id"], set()).update(k for k in c["new"] if k in TG.LISTS)
+    live: dict[tuple[int, str], list[str]] = {}
+    for r in rec.tags:
+        live.setdefault((r["task_id"], r["list"]), []).append(r["key"])
+    out: dict[int, dict] = {}
+    for tid, lists in set_.items():
+        per = {}
+        for lst in TG.LISTS:
+            if lst not in lists:
+                per[lst] = None
+                continue
+            keys: list[str] = []
+            for k in live.get((tid, lst), []):
+                seen = set()
+                while (lst, k) in gone and k not in seen:          # a chain of retirements, never a loop
+                    seen.add(k)
+                    k = gone[(lst, k)]
+                if k in eff[lst] and k not in keys:
+                    keys.append(k)
+            per[lst] = tuple(keys)
+        out[tid] = per
+    return out
 
 
 def _name_of(person) -> str | None:
@@ -241,10 +316,14 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
     merged_away = {r["src"] for r in rec.relations if r["kind"] == "same_as" and r["removed_at"] is None}
     steps_of: dict[int, list[int]] = {}
     goal_of: dict[int, int] = {}
+    step_made: dict[int, list] = {}                     # a step's active part_of links: the owner's days they were made (1b)
     for r in rec.relations:
         if r["kind"] == "part_of" and r["removed_at"] is None:
             steps_of.setdefault(r["dst"], []).append(r["src"])
             goal_of.setdefault(r["src"], r["dst"])
+            step_made.setdefault(r["src"], []).append(_day(r["created_at"], cfg))
+    tag_of = _task_tags(rec, cfg)
+    untagged = {lst: None for lst in TG.LISTS}
     canvas = {c["task_id"]: c for c in rec.canvas}
     took = {r["task_id"]: r for r in rec.time if r["kind"] == "took"}
     dropped_why = {r["task_id"]: r["answer"] for r in rec.answers if r["kind"] == "dropped"}
@@ -307,6 +386,26 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
         created_day = _day(t["created_at"], cfg)
         start = learned or created_day
         status = t["status"]
+        tg = tag_of.get(tid, untagged)
+        finished = counted and D.finished(t, cv, by_hand=by_hand)
+        outcome = D.outcome(t, **kw) if dated else None
+        signals = []                                    # §4.6, counted from the record (1b)
+        if commitment == "outside":
+            signals.append("c_outside")
+        if commitment in ("own", "accepted", "undated"):
+            signals.append("c_own")
+        if (t["counterpart"] or "").strip():
+            signals.append("c_waiting")
+        made, closed_on = step_made.get(tid, []), cday or (_day(t["completed_at"], cfg) if status in CLOSED else None)
+        if made and (status not in CLOSED or any(d is not None and closed_on is not None and d <= closed_on for d in made)):
+            signals.append("c_step")                    # an active part_of from it, made before it closed (an open task: any)
+        if group in BY_HAND_GROUPS:
+            signals.append("c_by_hand")
+        if finished and DELIVERABLE in (tg["signal"] or ()):
+            signals.append("c_delivered")
+        if outcome == "on_time" and firm and counted_day is not None and learned is not None \
+                and counted_day <= learned + timedelta(days=SHORT_NOTICE_DAYS):
+            signals.append("c_short")
         out[tid] = {
             "id": tid, "name": t["name"], "status": status, "closed_by": t["closed_by"], "effort": t["effort"], "size": _size(t),
             "project": t["project"], "area": t["area"], "source": t["source"], "longterm": bool(t["longterm"]),
@@ -315,15 +414,16 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
             "counted": counted, "imported": imported, "sorted_by_import": t["closed_by"] == "import",
             "changeover": changeover, "close_day": cday, "raw_close_day": _day(t["completed_at"], cfg) if status in CLOSED else None,
             "group": group, "learned_on": learned, "created_day": created_day, "start_day": start,
-            "finished": counted and D.finished(t, cv, by_hand=by_hand),
+            "finished": finished,
             "dropped": counted and status == "dropped" and t["closed_by"] not in NOT_A_DROP,
             "let_go": counted and status in ("faded", "lapsed") and t["closed_by"] == D.LIFECYCLE_CLOSER,
             "due": dc, "commitment": commitment,
-            "outcome": D.outcome(t, **kw) if dated else None,
+            "outcome": outcome,
             "days_late": D.days_late(t, **kw) if dated else None,
             "has_steps": tid in steps_of, "steps": list(steps_of.get(tid, [])), "goal_of": goal_of.get(tid),
             "answer": answer, "drop_reason": dropped_why.get(tid), "not_real": dropped_why.get(tid) == "not_real",
             "elapsed": D.elapsed_days(start, cday), "by_hand_close": by_hand, "canvas": cv,
+            "tags": dict(tg), "counted_signals": tuple(signals),
         }
     return out
 
@@ -384,9 +484,14 @@ class _Ctx:
         self.counted = [f for f in fx.values() if f["counted"]]
         self.snap_days = {r["day"] for r in rec.days}
         self.snap = {(r["day"], r["scope_kind"], r["scope"]): r["counts"] for r in rec.counts}
+        self.lists = _tag_lists(rec, cfg)
+        # a tag list is "set" somewhere when a counted task has it set (empty or not); until then nothing is split by it
+        self.tags_set = {lst: any(f["tags"][lst] is not None for f in self.counted) for lst in TG.LISTS}
 
     def split_on(self, panel: str) -> bool:
-        return panel in SPLIT_PANELS and self.split in SPLITS[1:]
+        """Whether the panel is split: a split it takes, and for a tag split, a list some counted task has set (with none, the
+        panel is as it was, carrying `tags_missing`)."""
+        return panel in SPLIT_PANELS and self.split in SPLITS[1:] and (self.split not in TAG_SPLITS or self.tags_set[self.split])
 
 
 def _panel(era: str, since, base, notes=(), **rest) -> dict:
@@ -395,9 +500,13 @@ def _panel(era: str, since, base, notes=(), **rest) -> dict:
     return out
 
 
-def _tag_note(x: _Ctx, panel: str, notes: list) -> None:
-    if panel in SPLIT_PANELS and x.split in TAG_SPLITS:
+def _tag_note(x: _Ctx, panel: str, notes: list, several: bool = False) -> None:
+    """A tag split's notes: `tags_missing` only while no counted task has that list set; `several_each` when a task counts
+    under more than one key of the split (skill, signal)."""
+    if panel in SPLIT_PANELS and x.split in TAG_SPLITS and not x.tags_set[x.split]:
         notes.append("tags_missing")
+    if several and x.split_on(panel):
+        notes.append("several_each")
 
 
 # Flow ----------------------------------------------------------------------------------------------------------------------
@@ -479,10 +588,9 @@ def _flow(x: _Ctx) -> dict:
     out = _panel("all", None, len(touched), notes, figures=fig, weeks=weeks, ages=ages, marks=marks, before=None, split_rows=None)
     if x.params["compare"] and x.before:
         out["before"] = {"figures": _flow_figures(x, fs, x.before, ("all", "all")), "weeks": _weeks(x, fs, x.before)}
+    several = False
     if x.split_on("flow"):
-        groups: dict[str, list] = {}
-        for f in fs:
-            groups.setdefault(_key(f, x.split), []).append(f)
+        groups, several = _groups(fs, x.split)
         scope_kind = x.split if x.split in ("project", "area") else None
         rows = []
         for k in sorted(groups):
@@ -490,7 +598,7 @@ def _flow(x: _Ctx) -> dict:
             r.update(key=k, open_now=sum(1 for f in groups[k] if f["status"] == "open"), overdue=sum(1 for f in groups[k] if f["overdue"]))
             rows.append(r)
         out["split_rows"] = rows
-    _tag_note(x, "flow", out["notes"])
+    _tag_note(x, "flow", out["notes"], several)
     return out
 
 
@@ -571,13 +679,12 @@ def _follow(x: _Ctx) -> dict:
                  before=None, split_rows=None)
     if x.params["compare"] and x.before:
         out["before"] = {"outside": _class_figures(fs, OUTSIDE_CLASS, x.before, None), "own": _class_figures(fs, OWN_CLASS, x.before, x.hist)}
+    several = False
     if x.split_on("follow"):
-        groups: dict[str, list] = {}
-        for f in fs:
-            groups.setdefault(_key(f, x.split), []).append(f)
+        groups, several = _groups(fs, x.split)
         out["split_rows"] = [_follow_row(k, _class_figures(groups[k], OUTSIDE_CLASS, x.rng, None),
                                          _class_figures(groups[k], OWN_CLASS, x.rng, x.hist)) for k in sorted(groups)]
-    _tag_note(x, "follow", out["notes"])
+    _tag_note(x, "follow", out["notes"], several)
     return out
 
 
@@ -588,15 +695,33 @@ def _answered(f: dict) -> bool:
     return bool(a) and a["bucket"] in D.TIME_BUCKETS and isinstance(a["lo"], int) and isinstance(a["hi"], int)
 
 
+def _one_type(f: dict) -> bool:
+    """The task has exactly one kind of work (a type set, and not empty): the kind cell can hold it."""
+    t = f["tags"]["type"]
+    return t is not None and len(t) == 1
+
+
+def _mid(iv) -> float:
+    """The geometric middle of an interval, as a share is summed."""
+    return math.sqrt(max(1, iv[0]) * max(1, iv[1]))
+
+
+def _share(part: float, total: float) -> int | None:
+    return int(math.floor(100 * part / total + 0.5)) if total else None
+
+
 def _estimator(x: _Ctx):
     """(interval of a task or None, the answers each size rests on). Answers are every live one on finished work without steps."""
     floor, k = D.min_answers(x.cfg)["private"], D.pool_k(x.cfg)
     pool = [f for f in x.counted if f["finished"] and not f["has_steps"] and _answered(f)]
     by_size: dict[str, list] = {}
     by_cell: dict[tuple, list] = {}
+    by_kind: dict[tuple, list] = {}
     for f in pool:
         by_size.setdefault(f["size"], []).append(f)
         by_cell.setdefault((f["size"], f["project"] or "(none)"), []).append(f)
+        if _one_type(f):
+            by_kind.setdefault((f["size"], f["tags"]["type"][0]), []).append(f)
 
     def size_est(size: str):
         got = by_size.get(size, [])
@@ -606,12 +731,16 @@ def _estimator(x: _Ctx):
         return D.pooled([(f["answer"]["lo"], f["answer"]["hi"]) for f in got], start, k), True
 
     def interval(f: dict):
-        """(lo, hi, how) for a finished task: its own answer; else its project cell, its size, the starting value."""
+        """(lo, hi, how) for a finished task: its own answer; else its kind cell (its size within its one type, 1b), else its
+        project cell, each only at the floor of answers and pooled toward the size; else its size; else the starting value."""
         if _answered(f):
             return f["answer"]["lo"], f["answer"]["hi"], "own"
         est, checked = size_est(f["size"])
+        kind = by_kind.get((f["size"], f["tags"]["type"][0]), []) if _one_type(f) else []
         cell = by_cell.get((f["size"], f["project"] or "(none)"), [])
-        if checked and len(cell) >= floor:
+        if checked and len(kind) >= floor:
+            est = D.pooled([(g["answer"]["lo"], g["answer"]["hi"]) for g in kind], est, k)
+        elif checked and len(cell) >= floor:
             est = D.pooled([(g["answer"]["lo"], g["answer"]["hi"]) for g in cell], est, k)
         if est is None:
             return None
@@ -620,7 +749,11 @@ def _estimator(x: _Ctx):
     return interval, by_size, floor
 
 
-def _where(x: _Ctx) -> dict:
+def _effort_items(x: _Ctx):
+    """(in_hours, large, interval, rest): the finished work of the period without steps, as Where it went counts it (1b
+    factored it out so Kinds and Signals share its intervals): `in_hours` [(task, (lo, hi, how))], `large` the large tasks
+    counted beside the hours (L below its floor), `interval` the estimator, `rest` {by_size, floor, sizes, unsized,
+    large_counted}."""
     interval, by_size, floor = _estimator(x)
     large_counted = len(by_size.get("L", [])) >= floor
     items = [f for f in x.counted if f["finished"] and not f["has_steps"] and _within(f["close_day"], x.rng)]
@@ -636,6 +769,13 @@ def _where(x: _Ctx) -> dict:
             unsized += 1
             continue
         in_hours.append((f, iv))
+    return in_hours, large, interval, {"by_size": by_size, "floor": floor, "sizes": sizes, "unsized": unsized,
+                                       "large_counted": large_counted}
+
+
+def _where(x: _Ctx) -> dict:
+    in_hours, large, interval, rest = _effort_items(x)
+    by_size, floor, sizes, unsized, large_counted = rest["by_size"], rest["floor"], rest["sizes"], rest["unsized"], rest["large_counted"]
     used_sizes = {f["size"] for f, _ in in_hours}
     answers_used = 0
     for s in used_sizes:
@@ -659,23 +799,29 @@ def _where(x: _Ctx) -> dict:
     mids: dict[str, float] = {}
     tasks_by: dict[str, int] = {}
     large_by: dict[str, int] = {}
+    several = False
     for f, iv in in_hours:
-        k = _key(f, split)
-        mids[k] = mids.get(k, 0.0) + math.sqrt(max(1, iv[0]) * max(1, iv[1]))
-        tasks_by[k] = tasks_by.get(k, 0) + 1
+        ks = _keys(f, split)
+        several = several or len(ks) > 1
+        for k in ks:
+            mids[k] = mids.get(k, 0.0) + _mid(iv)
+            tasks_by[k] = tasks_by.get(k, 0) + 1
     for f in large:
-        k = _key(f, split)
-        large_by[k] = large_by.get(k, 0) + 1
-    total = sum(mids.values())
+        ks = _keys(f, split)
+        several = several or len(ks) > 1
+        for k in ks:
+            large_by[k] = large_by.get(k, 0) + 1
+    # one key a task: the sum of the rows, as before 1b; several (skill, signal): each task once, so a row's share is of the whole
+    total = sum(_mid(iv) for _, iv in in_hours) if several else sum(mids.values())
     keys = sorted(set(mids) | set(large_by), key=lambda k: (-mids.get(k, 0.0), k))
-    rows = [{"key": k, "share": (int(math.floor(100 * mids[k] / total + 0.5)) if total and k in mids else None),
+    rows = [{"key": k, "share": (_share(mids[k], total) if k in mids else None),
              "tasks": tasks_by.get(k, 0), "large": large_by.get(k, 0)} for k in keys]
     out = _panel("all", None, len(in_hours), notes, label=label, answers_used=answers_used,
                  answers_given=sum(len(v) for v in by_size.values()), needed=floor, large=len(large), unsized=unsized,
                  large_counted=large_counted, large_in_hours=large_in_hours,
                  hours={"lo": lo_h, "hi": hi_h, "at_least": at_least, "form": form} if in_hours else None,
                  rows=rows, sizes=sizes, meetings=_meetings(x), claude_code=_claude_code(x))
-    _tag_note(x, "where", out["notes"])
+    _tag_note(x, "where", out["notes"], several)
     return out
 
 
@@ -703,6 +849,135 @@ def _claude_code(x: _Ctx) -> dict:
     runs = [r for r in x.rec.runs if r["kind"] == "handoff" and _within(_day(r["started_at"], x.cfg), x.rng)]
     ms = sum(r["duration_ms"] for r in runs if isinstance(r["duration_ms"], int))
     return {"runs": len(runs), "hours": round(ms / 3_600_000, 1)}
+
+
+# Kinds and skills, Signals (task stats 1b) --------------------------------------------------------------------------------
+
+def _closed_in(x: _Ctx) -> list:
+    """The two tag panels' population: counted tasks closed (finished or dropped) in the period."""
+    return [f for f in x.counted if (f["finished"] or f["dropped"]) and _within(f["close_day"], x.rng)]
+
+
+def _effort_shares(in_hours: list, members, key_of) -> tuple[dict[str, int | None], int]:
+    """({key: share of estimated effort}, how many tasks the shares rest on): over the tasks of `in_hours` that `members`
+    keeps, each task once in the whole and under every key `key_of` gives; every share None under FLOOR tasks."""
+    mine = [(f, iv) for f, iv in in_hours if members(f)]
+    total = sum(_mid(iv) for _, iv in mine)
+    by: dict[str, float] = {}
+    for f, iv in mine:
+        for k in key_of(f):
+            by[k] = by.get(k, 0.0) + _mid(iv)
+    if len(mine) < FLOOR:
+        return {k: None for k in by}, len(mine)
+    return {k: _share(v, total) for k, v in by.items()}, len(mine)
+
+
+def _type_key(f: dict) -> str:
+    return f["tags"]["type"][0] if f["tags"]["type"] else "(none)"
+
+
+def _kinds(x: _Ctx) -> dict:
+    """Kinds and skills (design §9): of the counted tasks closed in the period, those whose kind of work is set (`tagged`),
+    by type (finished, dropped, share of finished tasks and of estimated effort, large tasks beside); the skills of the
+    finished ones (with the first and last close day of a finished task with that skill over the whole record, and its
+    three most frequent projects in the period); a skill-by-project grid. An untagged task is under no key; a type set
+    empty is "(none)". With no task of either list set anywhere, `tags_missing` and no rows."""
+    closed = _closed_in(x)
+    typed = [f for f in closed if f["tags"]["type"] is not None]
+    skilled = [f for f in closed if f["tags"]["skill"] is not None]
+    fin = [f for f in typed if f["finished"]]
+    fin_sk = [f for f in skilled if f["finished"]]
+    tagged = {"n": len(typed), "of": len(closed)}
+    skill_tagged = {"n": len(skilled), "of": len(closed)}
+    if not (x.tags_set["type"] or x.tags_set["skill"]):
+        return _panel("all", None, 0, ["tags_missing"], tagged=tagged, skill_tagged=skill_tagged, named=0, types=[], skills=[],
+                      grid={"projects": [], "rows": []}, effort_base=0, skill_effort_base=0)
+    in_hours, large, _, _ = _effort_items(x)
+    t_share, t_base = _effort_shares(in_hours, lambda f: f["tags"]["type"] is not None, lambda f: [_type_key(f)])
+    rows: dict[str, dict] = {}
+    for f in typed:
+        r = rows.setdefault(_type_key(f), {"key": _type_key(f), "finished": 0, "dropped": 0})
+        r["finished"] += f["finished"]
+        r["dropped"] += f["dropped"]
+    large_by: dict[str, int] = {}
+    for f in large:
+        if f["tags"]["type"] is not None:
+            large_by[_type_key(f)] = large_by.get(_type_key(f), 0) + 1
+    types = []
+    for r in sorted(rows.values(), key=lambda r: (-r["finished"], -r["dropped"], r["key"])):
+        types.append(dict(r, share_tasks=_share(r["finished"], len(fin)) if len(fin) >= FLOOR else None,
+                          share_effort=t_share.get(r["key"]), large=large_by.get(r["key"], 0)))
+    s_share, s_base = _effort_shares(in_hours, lambda f: f["tags"]["skill"] is not None, lambda f: list(f["tags"]["skill"] or ()))
+    span: dict[str, list] = {}                          # over the whole record: the close days of finished tasks with the skill
+    for f in x.counted:
+        if f["finished"] and f["close_day"] is not None:
+            for k in f["tags"]["skill"] or ():
+                span.setdefault(k, []).append(f["close_day"])
+    per: dict[str, dict] = {}
+    for f in fin_sk:
+        for k in f["tags"]["skill"]:
+            r = per.setdefault(k, {"key": k, "finished": 0, "by_project": {}})
+            r["finished"] += 1
+            p = f["project"] or "(none)"
+            r["by_project"][p] = r["by_project"].get(p, 0) + 1
+    skills = []
+    for r in sorted(per.values(), key=lambda r: (-r["finished"], r["key"])):
+        bp = r["by_project"]
+        skills.append({"key": r["key"], "finished": r["finished"], "share_effort": s_share.get(r["key"]),
+                       "first": _iso(min(span[r["key"]])), "last": _iso(max(span[r["key"]])),
+                       "projects": [p for p, _ in sorted(bp.items(), key=lambda kv: (-kv[1], kv[0]))[:3]]})
+    col: dict[str, int] = {}
+    for r in per.values():
+        for p, n in r["by_project"].items():
+            col[p] = col.get(p, 0) + n
+    grid = {"projects": [p for p, _ in sorted(col.items(), key=lambda kv: (-kv[1], kv[0]))],
+            "rows": [{"key": s["key"], "cells": dict(sorted(per[s["key"]]["by_project"].items()))} for s in skills]}
+    notes = ["estimate"] if any(t["share_effort"] is not None for t in types) or any(s["share_effort"] is not None for s in skills) else []
+    if len(fin) < FLOOR:
+        notes.append("below_floor")
+    if any(len(f["tags"]["skill"]) > 1 for f in fin_sk):
+        notes.append("several_each")
+    return _panel("all", None, len(fin), notes, tagged=tagged, skill_tagged=skill_tagged,
+                  named=sum(1 for f in fin if f["tags"]["type"]), types=types, skills=skills, grid=grid,
+                  effort_base=t_base, skill_effort_base=s_base)
+
+
+def _signals(x: _Ctx) -> dict:
+    """Signals (design §4.6 and §9): of the counted tasks closed in the period, those whose signals are set (`tagged`); of
+    the finished ones, each model-read signal of the list but `deliverable` (most finished first, a signal with none left
+    out) and then the seven counted from the record (always, in COUNTED_SIGNALS order): finished tasks and share of estimated
+    effort; and `lead_share`, the share of estimated effort of finished tasks typed leading, teaching, presenting or
+    planning among finished tasks with a type (None under FLOOR). With no task's signals set anywhere, `tags_missing`."""
+    closed = _closed_in(x)
+    sig = [f for f in closed if f["tags"]["signal"] is not None]
+    fin = [f for f in sig if f["finished"]]
+    tagged = {"n": len(sig), "of": len(closed)}
+    if not x.tags_set["signal"]:
+        return _panel("all", None, 0, ["tags_missing"], tagged=tagged, rows=[], lead_share=None, effort_base=0, lead_base=0)
+    in_hours, _, _, _ = _effort_items(x)
+
+    def keys_of(f):                                     # (kind, key): a configured key may never pass for a counted one
+        return [("model", k) for k in f["tags"]["signal"] or () if k != DELIVERABLE] + [("counted", k) for k in f["counted_signals"]]
+    share, base = _effort_shares(in_hours, lambda f: f["tags"]["signal"] is not None, keys_of)
+    count: dict[tuple, int] = {}
+    for f in fin:
+        for k in keys_of(f):
+            count[k] = count.get(k, 0) + 1
+    order = [e.key for e in x.lists["signal"] if e.key != DELIVERABLE]
+    model = sorted((k for k in order if count.get(("model", k))), key=lambda k: (-count[("model", k)], order.index(k)))
+    rows = [{"key": k, "kind": "model", "finished": count[("model", k)], "share_effort": share.get(("model", k))} for k in model] + \
+        [{"key": k, "kind": "counted", "finished": count.get(("counted", k), 0), "share_effort": share.get(("counted", k))}
+         for k in COUNTED_SIGNALS]
+    typed = [(f, iv) for f, iv in in_hours if f["tags"]["type"]]
+    lead_total = sum(_mid(iv) for _, iv in typed)
+    lead = sum(_mid(iv) for f, iv in typed if f["tags"]["type"][0] in LEAD_TYPES)
+    notes = ["estimate"] if any(r["share_effort"] is not None for r in rows) else []
+    if len(fin) < FLOOR:
+        notes.append("below_floor")
+    if any(len(keys_of(f)) > 1 for f in fin):
+        notes.append("several_each")
+    return _panel("all", None, len(fin), notes, tagged=tagged, rows=rows,
+                  lead_share=_share(lead, lead_total) if len(typed) >= FLOOR else None, effort_base=base, lead_base=len(typed))
 
 
 # Multi-step work -----------------------------------------------------------------------------------------------------------
@@ -794,15 +1069,14 @@ def _days(x: _Ctx) -> dict:
     d = _days_of(x, fs)
     notes = ["no_close_day"] if d["left_out"] else []
     out = _panel("all", None, d["n"], notes, sizes=d["sizes"], open_after=d["open_after"], left_out=d["left_out"], split_rows=None)
+    several = False
     if x.split_on("days"):
-        groups: dict[str, list] = {}
-        for f in fs:
-            groups.setdefault(_key(f, x.split), []).append(f)
+        groups, several = _groups(fs, x.split)
         out["split_rows"] = []
         for k in sorted(groups):
             g = _days_of(x, groups[k])
             out["split_rows"].append({"key": k, "sizes": g["sizes"], "open_after": g["open_after"], "left_out": g["left_out"]})
-    _tag_note(x, "days", out["notes"])
+    _tag_note(x, "days", out["notes"], several)
     return out
 
 
@@ -895,8 +1169,8 @@ def _rhythm(x: _Ctx) -> dict:
 
 def _people(x: _Ctx) -> dict:
     touched_days: dict[int, bool] = {}
-    for c in x.rec.changes:
-        if not c["void"] and _within(_day(c["at"], x.cfg), x.rng):
+    for c in x.rec.changes:                          # a tag written is not the task touched (1b: a backfill tags hundreds at once)
+        if not c["void"] and c["field"] != TAG_FIELD and _within(_day(c["at"], x.cfg), x.rng):
             touched_days[c["task_id"]] = True
     touched = [f for f in x.counted if touched_days.get(f["id"]) or _within(f["created_day"], x.rng) or _within(f["close_day"], x.rng)]
     first_seen: dict[str, date] = {}
@@ -964,8 +1238,8 @@ def _claude(x: _Ctx) -> dict:
         r["dismissed"] += e["verdict"] == "dismissed"
         r["undone"] += e["verdict"] != "applied" and e["id"] in undone_ids
     changes_by: dict[str, int] = {}
-    for c in x.rec.changes:
-        if c["void"] or not _within(_day(c["at"], cfg), x.rng):
+    for c in x.rec.changes:                          # tags have their own panels: a tagging run's rows are no proposals (1b)
+        if c["void"] or c["field"] == TAG_FIELD or not _within(_day(c["at"], cfg), x.rng):
             continue
         his = D.owner_batch(c["source"], c["cause"])[0]
         k = ("own_voice" if D.by_voice(c["cause"]) else "own_hand") if his else (D.source_group(c["source"]) or "(none)")
@@ -1075,7 +1349,8 @@ def _curio(x: _Ctx) -> dict:
                   longest_answered={"id": la["id"], "bucket": la["answer"]["bucket"]} if la else None)
 
 
-PANEL_FNS = {"flow": _flow, "follow": _follow, "where": _where, "multi": _multi, "sources": _sources, "days": _days,
+PANEL_FNS = {"flow": _flow, "follow": _follow, "where": _where, "kinds": _kinds, "signals": _signals, "multi": _multi,
+             "sources": _sources, "days": _days,
              "rhythm": _rhythm, "people": _people, "claude": _claude, "estimates": _estimates, "curio": _curio}
 
 
@@ -1115,6 +1390,10 @@ def compute(rec: Record, cfg, params: dict, today: date, audience: str = "privat
             "coverage": {"from": _iso(min(created)) if created else None, "to": _iso(today), "earliest": _iso(_earliest(fx)),
                          "history_since": _iso(x.hist),
                          "imported": any(f["imported"] for f in fx.values()), "snapshot_since": snaps[0] if snaps else None},
+            # 1b: the effective lists' names (the page and the words name a key; `stats_words` stays pure) and whether a counted
+            # task has each list set anywhere in the record (until then a tag figure or split is "once your tasks are tagged")
+            "tag_names": {lst: {e.key: e.name for e in es} for lst, es in x.lists.items()},
+            "tags_set": dict(x.tags_set),
             "panels": {p: PANEL_FNS[p](x) for p in params["panels"]}}
 
 

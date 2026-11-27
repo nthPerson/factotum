@@ -309,7 +309,7 @@ def group_order(name: str, cfg=None) -> Callable[[dict], tuple]:
 
 
 # ---- task stats, stage 1a: the time answers and the follow-up questions -------------------------------------------------
-STATS_VERSION = 3                       # bumped when a definition the stats read changes meaning; the snapshot records it (2: stage 1s; 3: "checked" only once a size used has five answers)
+STATS_VERSION = 4                       # bumped when a definition the stats read changes meaning; the snapshot records it (2: stage 1s; 3: "checked" only once a size used has five answers; 4: the effort estimate pools by size within a kind)
 TIME_BUCKETS = ("under_30", "hour", "few_hours", "day", "few_days", "week_plus")     # task_time.bucket; never renamed
 TIME_UNSURE = "unsure"
 TIME_LABELS = {"under_30": "under 30 min", "hour": "about an hour", "few_hours": "a few hours", "day": "about a day",
