@@ -153,11 +153,12 @@
   const HOFF_MODELS = ['sonnet', 'haiku', 'opus'];
   // Stats (stage 1a, the record): every word the toast's time line, the start mark and Settings → Stats say. The six answers
   // and Not sure are definitions.TIME_LABELS, case folded (tests/test_time_page.py holds them equal).
-  const TIME_WORD = { q: 'About how much of your own time did Task-{n} take?', under_30: 'under 30 min', hour: 'about an hour', few_hours: 'a few hours', day: 'about a day', few_days: 'a few days', week_plus: 'a week or more', unsure: 'Not sure', skip: 'Skip', saved: 'Saved', gone: 'Not saved: Task-{n} is not finished any more.', start: 'Working on it', started: 'Working on it since {day}', marked: 'Marked as being worked on', head: 'Stats', askLabel: 'Ask how long finished tasks took', askSub: 'After some tasks you finish, one line asks about how much of your own time it took: six answers, Not sure and Skip, at most three a day. Free: no Claude run, and nothing leaves this machine. Off: nothing is asked.' };
+  const TIME_WORD = { q: 'About how much of your own time did Task-{n} take?', under_30: 'under 30 min', hour: 'about an hour', few_hours: 'a few hours', day: 'about a day', few_days: 'a few days', week_plus: 'a week or more', unsure: 'Not sure', skip: 'Skip', saved: 'Saved', gone: 'Not saved: Task-{n} is not finished any more.', start: 'Working on it', started: 'Working on it since {day}', marked: 'Marked as being worked on', head: 'Stats', askLabel: 'Ask how long finished tasks took', askSub: 'After some tasks you finish, one line asks about how much of your own time it took: six answers, Not sure and Skip, at most three a day. The same question waits on Review for finished tasks it did not ask about. Free: no Claude run, and nothing leaves this machine. Off: nothing is asked, here or on Review.' };
   // The time line's answers in the order drawn: definitions.TIME_BUCKETS, then Not sure.
   const TIME_KEYS = ['under_30', 'hour', 'few_hours', 'day', 'few_days', 'week_plus', 'unsure'];
   // Why a dropped task went, as History and the Log say it (definitions.DROP_LABELS; a test holds them equal).
   const DROP_WORD = { not_needed: 'not needed any more', someone_else: 'someone else did it', no_time: 'no time for it', decided_against: 'decided against it', not_real: 'it wasn\'t a real task', unsure: 'not sure' };
+  const FOLLOW_WORD = { took: 'A question about finished work', dropped: 'A question about a dropped task', qTook: 'About how much of your own time did it take?', qDropped: 'Why did it go?', done: 'Done {day}', droppedOn: 'Dropped {day}', skip: 'Skip for now', staged: 'Staged: {what}', takeBack: 'Take back', note: 'Your answer is staged in the tray; Apply writes it, and History undoes it. A question you skip comes back on later days, for three weeks.' };
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
   // the watch's timer (a live hand-off read again, never sent).
@@ -1711,6 +1712,8 @@
     if (c.op === 'merge') return relKey(id, 'same_as', f.into);
     if (c.op === 'add_note') return `${id}:${suffix || 'note'}`;
     if (c.op === 'add_reminder') return id + ':r';
+    if (c.op === 'time_answer') return 'f:took:' + id;      // a follow-up's answer stands under its item's key (the server's row)
+    if (c.op === 'followup_answer') return 'f:' + f.kind + ':' + id;
     if (c.op === 'judge_evidence') return 'e:' + f.evidence_id;
     if (c.op === 'create') return 'new:' + (suffix || Date.now());      // a task that does not exist yet has no id to key it by
     if (suffix) return `${id}:${suffix}`;
@@ -1736,6 +1739,8 @@
     if (c.op === 'unlink') return linkPredicate(f.kind, f.other, true);
     if (c.op === 'merge') return linkPredicate('same_as', f.into, false);
     if (c.op === 'add_note') return `note “${cut60(f.text)}”`;
+    if (c.op === 'time_answer') return 'your time: ' + timeSaid(f.bucket);
+    if (c.op === 'followup_answer') return 'why it went: ' + (DROP_WORD[f.answer] || 'not sure');
     if ((c.op === 'done' || c.op === 'drop') && f.outcome) return `${c.op === 'done' ? 'done' : 'dropped'} · “${cut60(f.outcome)}”`;
     return '';
   }
@@ -2997,6 +3002,7 @@
   // Take back what decides an item: the rows that decide it go at the click and the rule takes them out on the server
   // (with a pass, the item comes in front).
   function takeBack(key) {
+    if (/^f:(took|dropped):\d+$/.test(String(key))) return decideOn(key, 'undecide', {}, { prov: [[key, null]] });      // a follow-up's one row stands under its own key
     const m = /^([ts]):(\d+)$/.exec(String(key)); if (!m) return;
     const id = +m[2];
     if (m[1] === 's') return decideOn('s:' + id, 'undecide');
@@ -3022,6 +3028,7 @@
     if (cur.kind === 'group') return groupRun(id, cur);
     if (id === 'rec') return recRun(cur);
     if (cur.kind === 'card') return cardRun(id, +key.slice(2));
+    if (cur.kind === 'followup') return followRun(id, cur);
     const x = item.task || {}, tid = x.id;
     if (id === 'later') { ui.laterOpen = !ui.laterOpen; ui.datePick = false; render(); revealLaterMenu(); return; }
     if (id === 'pickdate') { ui.datePick = !ui.datePick; render(); revealLaterMenu(); return; }
@@ -3071,6 +3078,18 @@
     if (card && !sgDraft(card).name.trim()) { toast('Not staged: a task needs a name'); return; }
     passAhead();
     return decideOn('s:' + id, 'create', edited ? { draft: sgBody(sgDraft(card)).create } : {});
+  }
+  // A follow-up's answer is a decision staged by the rule (item f:<kind>:<task>): the next item is drawn at the click with the
+  // row the rule will put (its label in the tray's words); Take back unstages it. Nothing else is a press here, and no key is.
+  function followRun(id, cur) {
+    const key = cur.entry.key, it = cur.entry.item || {}, kind = String(it.followup || ''), about = it.about || {};
+    if (id === 'undecide') return takeBack(key);
+    if (!(cur.entry.options || []).some(o => o.id === id && o.id !== 'undecide')) return;
+    const tid = about.id;
+    const e = kind === 'took' ? { task_id: tid, op: 'time_answer', fields: { bucket: id, how: 'review' }, label: 'your time: ' + timeSaid(id) }
+      : { task_id: tid, op: 'followup_answer', fields: { kind: 'dropped', answer: id, how: 'review' }, label: 'why it went: ' + (DROP_WORD[id] || 'not sure') };
+    passAhead();
+    return decideOn(key, id, {}, { prov: [[key, e]] });
   }
   // A group of alike new tasks (spoken Review 2d, design 6.9). Keep all (and the suggested answer, which is Keep all there)
   // stages one Keep per task not yet decided, each its own row in the tray (Undo on one takes back that one); a task is
@@ -3262,7 +3281,7 @@
     if (c.state === 'empty' || c.state === 'end') return endHtml(c.pass);
     if (c.state === 'checkpoint') return checkpointHtml(c.pass);
     if (c.entry.settled) return settledHtml(c.entry, c.pass);
-    return c.kind === 'card' ? cardItemHtml(c.entry, c.pass) : c.kind === 'group' ? groupItemHtml(c.entry, c.pass) : taskItemHtml(c.entry, c.pass);
+    return c.kind === 'card' ? cardItemHtml(c.entry, c.pass) : c.kind === 'followup' ? followItemHtml(c.entry, c.pass) : c.kind === 'group' ? groupItemHtml(c.entry, c.pass) : taskItemHtml(c.entry, c.pass);
   }
   // While Claude drives the review (spoken Review stage 3, design 7.6): one line at the top, "Through Claude · 9 of 17 ·
   // just now", from the View's `speaking` (a connector's or skill's last look under ten minutes old) and `speaking_at`.
@@ -3497,7 +3516,7 @@
   function aloudReadFront() {
     if (aloudMode() === 'assist') return aloudSpeakFocus();
     const key = rp.drawn, v = rp.view, cur = v && v.current;
-    const isItem = typeof key === 'string' && /^[tsg]:/.test(key);
+    const isItem = typeof key === 'string' && /^[tsgf]:/.test(key);
     if (isItem && (!cur || cur.key !== key || cur.spoken)) return aloudSpeak(key);
     if (key === 'end' || key === 'empty') return aloudSpeak(null, 'end');
     if (key === 'finished' && rp.finished && rp.finished.why === 'applied') return aloudFinish();      // B9: an Apply elsewhere ended it
@@ -6957,6 +6976,28 @@
     return `<div class="sgstaged" data-sgstaged="${card.id}"><span class="chip ${create ? 'new' : ''}">${what}</span><span class="nm">${esc(name)}</span>`
       + `${e.local ? '<span class="hint">staging…</span>' : trayFromWords('e:' + card.id) ? `<span class="hint">${esc(trayFromWords('e:' + card.id).replace(/^ · /, ''))}</span>` : ''}`
       + `<button class="btn small" data-opt="takeback:s:${card.id}" ${e.local ? 'disabled' : ''}>Take back</button></div>`;
+  }
+  // A follow-up on Review (task stats 1f): the question about a finished or dropped task, its answers as buttons in a grid, Not sure and
+  // Skip for now in the bar. What is staged is the tray's row under the item's key; the rule on the server is the only thing that decides.
+  function followItemHtml(entry, v) {
+    const it = entry.item || {}, kind = it.followup === 'dropped' ? 'dropped' : 'took', about = it.about || {}, st = staged.get(entry.key);
+    const day = about.closed_on ? (kind === 'took' ? FOLLOW_WORD.done : FOLLOW_WORD.droppedOn).replace('{day}', dayWords(about.closed_on)) : '';
+    const answers = (entry.options || []).filter(o => o.id !== 'unsure' && o.id !== 'undecide').map(o => `<button class="btn" data-opt="${esc(o.id)}">${esc(o.label)}</button>`).join('');
+    const banner = st ? `<div class="rvstaged"><span class="what"><b>${esc(FOLLOW_WORD.staged.replace('{what}', st.label || st.op))}</b></span>${st.local ? '<span class="hint">staging…</span>' : ''}<button class="btn small" data-opt="undecide" ${st.local ? 'disabled' : ''}>${esc(FOLLOW_WORD.takeBack)}</button></div>` : '';
+    return `<div class="review">
+      ${navHtml(v)}
+      <div class="card fcard" data-key="${esc(entry.key)}">
+        ${banner}
+        <div class="why new">${esc(FOLLOW_WORD[kind])}</div>
+        <h2><a href="/t/${+about.id}" data-open-task="${+about.id}">${esc(about.name || '')}</a></h2>
+        ${day ? `<p class="hint">${esc(day)}</p>` : ''}
+        <p class="fq">${esc(kind === 'took' ? FOLLOW_WORD.qTook : FOLLOW_WORD.qDropped)}</p>
+        <div class="fanswers">${answers}</div>
+        ${sayHtml(entry)}
+        <div class="rvbar">${rvnavHtml(v)}<div class="big two"><button class="btn" data-opt="unsure">${esc(TIME_WORD.unsure)}</button><button class="btn" data-opt="next">${esc(FOLLOW_WORD.skip)}</button></div></div>
+      </div>
+      <div class="note">${esc(FOLLOW_WORD.note)}</div>
+    </div>`;
   }
   function cardItemHtml(entry, v) {
     const sg = entry.item, st = staged.get('e:' + sg.id);

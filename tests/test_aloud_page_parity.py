@@ -803,6 +803,9 @@ DRIFTS = [
 # Rewrites that change nothing the page does: each must produce NO difference in the run named (so the classification is
 # checked, not assumed).
 EQUIVALENT = [
+    ("a follow-up key read as an item", "controller", "/^[tsgf]:/.test(key)", "/^[tsg]:/.test(key)",
+     "no Review aloud script holds an f: key, so the differential cannot see this line; "
+     "tests/test_review_followups_page.py::test_review_aloud_reads_a_followup_in_front runs it", "whole_session/switch_off"),
     ("R03b a clip played one microtask later", "controller", "    a.src = url;\n    try { const p = a.play();", "    a.src = url; await null;\n    try { const p = a.play();",
      "aloudPlayNext is already past its last await; one more microtask before play() lets nothing run in between that the page or a "
      "browser could see (no event fires in it)", "whole_session/switch_off"),
