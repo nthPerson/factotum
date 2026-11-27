@@ -907,7 +907,7 @@ def changed_since(conn, task_id, batch_id) -> bool:
     The undo of a create drops the task whatever its fields hold (`batches.undo`), so "undo" asks this first and leaves a
     task changed since (Planner's call 20: it says so, and the screen's History undoes it)."""
     return conn.execute("SELECT 1 FROM changes c JOIN batches b ON b.id = c.batch_id WHERE c.task_id = ? AND c.batch_id > ? "
-                        "AND b.undone_at IS NULL LIMIT 1", (task_id, batch_id)).fetchone() is not None
+                        "AND b.undone_at IS NULL AND c.field NOT IN ('time', 'answer') LIMIT 1", (task_id, batch_id)).fetchone() is not None
 
 
 def card_changed(conn, card: dict | None) -> bool:

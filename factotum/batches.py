@@ -7,6 +7,7 @@ import re
 import sqlite3
 from datetime import date, datetime
 
+from . import definitions
 from . import relations as R
 from .db import get_task, now_iso, upsert_task
 
@@ -18,6 +19,16 @@ SETTABLE = {
 }
 OPS = {"set", "done", "drop", "reopen", "pin_top", "unpin", "keep", "longterm", "fade", "lapse", "add_reminder", "judge_evidence",
        "create", "watch_sent", "unwatch_sent", "link", "unlink", "add_note", "merge", "follow_thread"}
+# Task stats 1a: records beside a task (task_records.py), not task state. Each writes one `changes` row of a RECORD_FIELDS
+# field and no `tasks` column (edited_at included): no ripple, no mirror, no "changed since" for either reader. Reached only
+# from the page's two task routes and, later, Review's follow-ups; never in a connector's, chat's or the planner's op sets.
+RECORD_OPS = frozenset({"time_answer", "start_mark", "followup_answer"})
+OPS |= RECORD_OPS
+RECORD_FIELDS = ("time", "answer")      # changes.field of a record op: never a task field, never "changed since"
+TIME_HOWS = ("close", "review", "later")
+ANSWER_HOWS = ("review", "later", "check")
+ANSWER_KINDS = {"dropped": definitions.DROP_REASONS + ("unsure",)}           # stage 1t adds "tag"
+NO_BOUNDS = "a time answer needs the caller's bounds"
 # What a `create` may carry; score, priority, status and mentions stay derived.
 CREATABLE = {"name", "project", "area", "due", "due_is_datetime", "hard", "effort", "context", "counterpart", "waiting_on", "manual_priority", "longterm", "snoozed_until"}
 CREATED_SOURCE = "Claude"          # the Source of a task a connector or skill created (and the default)
@@ -220,8 +231,10 @@ class TooMany(Exception):
 
 
 def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: date | None = None, closed_by: str | None = None, cause: dict | None = None,
-          max_rows: int | None = None) -> dict:
-    """Apply a list of changes atomically; `cause` (what set the batch off) is stored as cause_json. With `max_rows`
+          max_rows: int | None = None, time_bounds: dict[str, tuple[int, int]] | None = None) -> dict:
+    """Apply a list of changes atomically; `cause` (what set the batch off) is stored as cause_json. `time_bounds`
+    (`definitions.time_bounds(cfg)`, from the caller) gives a `time_answer` its stored interval: without it a time answer
+    is skipped, so no path that does not know the owner's working day can write one. With `max_rows`
     (a spoken Apply under the hourly cap of direct writes) the `changes` rows the batch really wrote are counted before
     the commit, and one row more raises TooMany with nothing written. Returns {"batch_id", "applied": n, "skipped": [...],
     (`batch_id` is None when every change was skipped: no batch row is kept for nothing)
@@ -250,6 +263,8 @@ def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: dat
                 applied += _merge(conn, cur, ch, batch_id, source, today, undo, skipped)
             elif op == "follow_thread":
                 applied += _follow_thread(conn, cur, ch, batch_id, undo, skipped, refs)
+            elif op in RECORD_OPS:
+                applied += _record_op(conn, cur, ch, batch_id, time_bounds, undo, skipped)
             elif _apply_one(conn, cur, ch, batch_id, source, today, closed_by, undo, skipped):
                 applied += 1
             if isinstance(ch, dict) and isinstance(ch.get("reminder_status"), dict):
@@ -504,6 +519,79 @@ def _follow_thread(conn, cur, ch: dict, batch_id: int, undo: list, skipped: list
     return True
 
 
+def _record_op(conn, cur, ch: dict, batch_id: int, time_bounds, undo: list, skipped: list) -> bool:
+    """`time_answer`, `start_mark`, `followup_answer`: one row in `task_time` or `task_answers` beside the task, whatever its
+    status (a closed task takes them). The task's live row of that kind, if any, is marked removed by this batch first (and
+    a row an older build's undo left unmarked with it, so the slot is free); an answer equal to the live one writes nothing.
+    One `changes` row (field `time` or `answer`, `old` the replaced record or null); no `tasks` column is written."""
+    from . import task_records            # lazy: task_records calls apply()
+    op = ch["op"]
+    tid = ch.get("task_id")
+    f = ch.get("fields") if isinstance(ch.get("fields"), dict) else {}
+    if type(tid) is not int or not get_task(conn, tid):
+        skipped.append({"task_id": tid, "why": "no such task"})
+        return False
+    now = now_iso()
+    if op == "time_answer":
+        table, kind, field = "task_time", "took", "time"
+        bucket, how = f.get("bucket"), f.get("how")
+        if bucket not in definitions.TIME_BUCKETS + (definitions.TIME_UNSURE,):
+            skipped.append({"task_id": tid, "why": f"{str(bucket)[:40]!r} is not a time answer"})
+            return False
+        if how not in TIME_HOWS:
+            skipped.append({"task_id": tid, "why": f"a time answer's how is one of {', '.join(TIME_HOWS)}"})
+            return False
+        if bucket == definitions.TIME_UNSURE:
+            lo = hi = None
+        else:
+            b = time_bounds.get(bucket) if isinstance(time_bounds, dict) else None
+            if not (isinstance(b, (tuple, list)) and len(b) == 2 and all(type(x) is int for x in b)):
+                skipped.append({"task_id": tid, "why": NO_BOUNDS})
+                return False
+            lo, hi = b
+        live = task_records.live(conn, table, tid, kind)
+        if live and live["bucket"] == bucket:
+            return False
+        old = {"kind": "took", "bucket": live["bucket"], "how": live["how"]} if live else None
+        new = {"kind": "took", "bucket": bucket, "how": how}
+        insert = ("INSERT INTO task_time (task_id, kind, bucket, lo_min, hi_min, at, how, batch_id) VALUES (?, 'took', ?, ?, ?, ?, ?, ?)",
+                  (tid, bucket, lo, hi, now, how, batch_id))
+    elif op == "start_mark":
+        table, kind, field = "task_time", "start", "time"
+        live = task_records.live(conn, table, tid, kind)
+        if live:
+            skipped.append({"task_id": tid, "why": f"Task-{tid} is already marked as being worked on"})
+            return False
+        old, new = None, {"kind": "start", "at": now}
+        insert = ("INSERT INTO task_time (task_id, kind, at, batch_id) VALUES (?, 'start', ?, ?)", (tid, now, batch_id))
+    else:
+        table, field = "task_answers", "answer"
+        kind, answer, how = f.get("kind"), f.get("answer"), f.get("how")
+        if kind not in ANSWER_KINDS:
+            skipped.append({"task_id": tid, "why": f"{str(kind)[:40]!r} is not a follow-up question"})
+            return False
+        if answer not in ANSWER_KINDS[kind]:
+            skipped.append({"task_id": tid, "why": f"{str(answer)[:40]!r} is not an answer to that question"})
+            return False
+        if how not in ANSWER_HOWS:
+            skipped.append({"task_id": tid, "why": f"a follow-up answer's how is one of {', '.join(ANSWER_HOWS)}"})
+            return False
+        live = task_records.live(conn, table, tid, kind)
+        if live and live["answer"] == answer:
+            return False
+        old = {"kind": kind, "answer": live["answer"]} if live else None
+        new = {"kind": kind, "answer": answer}
+        insert = ("INSERT INTO task_answers (task_id, kind, answer, how, at, batch_id) VALUES (?, ?, ?, ?, ?, ?)",
+                  (tid, kind, answer, how, now, batch_id))
+    cur.execute(f"UPDATE {table} SET removed_batch_id = ? WHERE task_id = ? AND kind = ? AND removed_batch_id IS NULL", (batch_id, tid, kind))
+    cur.execute(*insert)
+    row_id = cur.lastrowid
+    cur.execute("INSERT INTO changes (batch_id, task_id, field, old, new) VALUES (?, ?, ?, ?, ?)",
+                (batch_id, tid, field, json.dumps(old) if old else None, json.dumps(new)))
+    undo.append({"task_id": tid, "record": table, "row_id": row_id, "replaced_id": live["id"] if live else None, "batch_id": batch_id})
+    return True
+
+
 def _apply_one(conn, cur, ch: dict, batch_id: int, source: str, today: date, closed_by: str, undo: list, skipped: list) -> bool:
     """Apply one change; returns True when it wrote something. Anything malformed is skipped with a
     reason (a tray saved by an older UI build may lack task_id), never raised."""
@@ -754,6 +842,16 @@ def _undo_entries(conn: sqlite3.Connection, entries: list) -> tuple[int, list[di
                 continue
             conn.execute("UPDATE tasks SET status = 'dropped', completed_at = ?, closed_by = 'undo', top_rank = NULL, edited_at = ? WHERE id = ? AND status = 'open'",
                          (date.today().isoformat(), now_iso(), u["created_task_id"]))
+        elif "record" in u:                                  # a record op's row: marked removed by this batch, never deleted; no tasks column
+            table, rid, bid = u.get("record"), u.get("row_id"), u.get("batch_id")
+            if table not in ("task_time", "task_answers") or type(rid) is not int or type(bid) is not int:
+                skipped.append({"task_id": u.get("task_id"), "why": UNKNOWN_UNDO})
+                continue
+            if not conn.execute(f"UPDATE {table} SET removed_batch_id = ? WHERE id = ? AND removed_batch_id IS NULL", (bid, rid)).rowcount:
+                skipped.append({"task_id": u.get("task_id"), "why": f"Task-{u.get('task_id')}: the answer was changed after this batch; left as it is"})
+                continue
+            if type(u.get("replaced_id")) is int:
+                conn.execute(f"UPDATE {table} SET removed_batch_id = NULL WHERE id = ? AND removed_batch_id = ?", (u["replaced_id"], bid))
         elif "field" in u:
             if "new" in u:                                   # entries from before this check carry no `new` and are restored unchecked
                 now_v = conn.execute(f"SELECT {u['field']} FROM tasks WHERE id = ?", (u["task_id"],)).fetchone()

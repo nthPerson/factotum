@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Iterable, NamedTuple
 
 from . import tray
-from .batches import SETTABLE
+from .batches import RECORD_FIELDS, SETTABLE
 from .dates import parse_date
 
 # --- the tray laid over (app.js view() and overlayRel, step for step) ------------------------------------------------
@@ -1059,7 +1059,8 @@ def changed_since(conn: sqlite3.Connection, rows: list[dict], *, since: str | No
     ({id: the fields changed since, in the order first changed}, {id: the row as it is now with the whole tray laid
     over}). `still` and a session walk's snapshot (`walk.snapshot`) both read it here.
 
-    APPLIED (only with `since`): the fields of batches applied strictly after `since`, not undone, in the order written.
+    APPLIED (only with `since`): the fields of batches applied strictly after `since`, not undone, in the order written;
+    a record beside the task (`batches.RECORD_FIELDS`: a time answer, a start mark, a follow-up answer) is never one.
     STAGED: the tray rows written after the list (revision above `since_rev`, else `updated_at` after `since`; neither:
     none) laid over the row as the list saw it and as it is now; every field of STILL_FIELDS that differs, then "link".
 
@@ -1081,7 +1082,7 @@ def changed_since(conn: sqlite3.Connection, rows: list[dict], *, since: str | No
         qs = ",".join("?" * len(want))
         for t, f, b, at in conn.execute(f"SELECT c.task_id, c.field, c.batch_id, b.applied_at FROM changes c JOIN batches b ON b.id = c.batch_id "
                                         f"WHERE b.undone_at IS NULL AND b.applied_at IS NOT NULL AND c.task_id IN ({qs}) ORDER BY c.id", want):
-            if _stamp_key(at) > mark and f not in changed[t] and (t, b, f) not in own_applied and (not compared_only or f in COMPARED):
+            if _stamp_key(at) > mark and f not in changed[t] and f not in RECORD_FIELDS and (t, b, f) not in own_applied and (not compared_only or f in COMPARED):
                 changed[t].append(f)
     tr = tray.read(conn)["entries"] if tray_entries is None else list(tray_entries)
     if since_rev is not None:

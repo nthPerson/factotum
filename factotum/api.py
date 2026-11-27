@@ -61,7 +61,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import handoff, handoff_machines
+from . import handoff, handoff_machines, task_records
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
@@ -171,6 +171,8 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("DELETE", "/api/handoff/machines/{name}/folders/{key}"): "Settings: a hand-off folder removed; no task or item changes.",
     ("POST", "/api/passkeys"): "Settings: a passkey stored for the page to ask for; no task or item changes.",
     ("DELETE", "/api/passkeys/{pid}"): "Settings: a stored passkey removed; no task or item changes.",
+    ("POST", "/api/tasks/{task_id}/time"): "A time answer is a record beside the task: no task field, staged row or item in front changes.",
+    ("POST", "/api/tasks/{task_id}/start"): "A start mark is a record beside the task: no task field, staged row or item in front changes.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -224,6 +226,11 @@ def _index_html() -> str:
 class ApplyBody(BaseModel):
     source: str = "ui"
     changes: list[dict[str, Any]]
+
+
+class TimeBody(BaseModel):              # the page sends only the answer: its bounds are the server's (definitions.time_bounds)
+    bucket: str
+    how: str
 
 
 class AddBody(BaseModel):
@@ -859,6 +866,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         t["nearby"] = relations.nearby(conn, task_id)
         t["handoffs"] = handoff.for_task(conn, task_id)          # stage 5: its prompts for Claude Code, newest first
         t["history"] = history(task_id, before, limit)
+        if (rec := task_records.of_task(conn, task_id)) is not None:     # task stats 1a: only a task with a live record has the key
+            t["time"] = rec
         # The value before this request (the page marks what changed since), then the stamp that
         # clears the task's "changed" marker: opening a task is looking at its neighbours.
         if peek:                                                 # Review's editor reads the task without having looked at its neighbours
@@ -867,6 +876,36 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             conn.execute("UPDATE tasks SET neighbours_seen_at = ? WHERE id = ?", (now_iso(), task_id))
             conn.commit()
         return t
+
+    # Task stats 1a: a time answer and a start mark, records beside the task (task_records.py), each one `ui` batch.
+    # Not presses (NOT_PRESS): no task field, staged row or item in front changes.
+    @app.post("/api/tasks/{task_id}/time")
+    def task_time(task_id: int, body: TimeBody):
+        if body.bucket not in definitions.TIME_BUCKETS + (definitions.TIME_UNSURE,) or body.how not in ("close", "later"):
+            raise HTTPException(400, "bucket is one of the seven time answers and how is close or later.")
+        with commit_lock:
+            t = get_task(conn, task_id)
+            if not t:
+                raise HTTPException(404)
+            if t["status"] != "done":
+                raise HTTPException(409, "Only a finished task takes a time answer.")
+            res = task_records.answer(conn, eff_cfg(), task_id, body.bucket, body.how, definitions.today(eff_cfg()))
+        return {"batch_id": res["batch_id"], "applied": res["applied"], "bucket": body.bucket}
+
+    @app.post("/api/tasks/{task_id}/start")
+    def task_start(task_id: int):
+        with commit_lock:
+            t = get_task(conn, task_id)
+            if not t:
+                raise HTTPException(404)
+            if t["status"] != "open":
+                raise HTTPException(409, "Only an open task is marked as being worked on.")
+            mark = task_records.live(conn, "task_time", task_id, "start")
+            if mark:
+                return {"batch_id": None, "at": mark["at"], "already": True}
+            res = task_records.start(conn, eff_cfg(), task_id, definitions.today(eff_cfg()))
+            mark = task_records.live(conn, "task_time", task_id, "start")
+        return {"batch_id": res["batch_id"], "at": mark["at"] if mark else None, "already": False}
 
     @app.post("/api/commands")
     def parse_command(body: CommandBody):
