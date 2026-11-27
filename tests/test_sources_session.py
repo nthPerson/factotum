@@ -65,7 +65,7 @@ def test_a_ticked_source_reaches_the_assist_process_as_src_tools(live, db, tmp_p
     fake, scfg = live
     s = Sess(db, scfg)
     names = M.aloud_names(scfg, s.row(), connect(db))
-    assert names == M.ASSISTANT_TOOLS + M.OUTSIDE_TOOLS + ("src_context_search",)
+    assert names == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.OUTSIDE_TOOLS + ("src_context_search",)    # an Assist session: + the stats tool (task stats 1v)
     claude(s)
     ctx = ctx_of(s, tmp_path)
     try:
@@ -130,7 +130,7 @@ def test_a_source_name_that_is_not_safe_or_is_factotums_is_not_offered(live, db,
     fake, scfg = live
     s = Sess(db, scfg)
     monkeypatch.setattr(sources, "assistant_names", lambda cfg, conn: ("src_context_search", "src_context_x-y", "src_a b", "tasks_query"))
-    assert M.aloud_names(scfg, s.row(), connect(db)) == M.ASSISTANT_TOOLS + M.OUTSIDE_TOOLS + ("src_context_search",)
+    assert M.aloud_names(scfg, s.row(), connect(db)) == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.OUTSIDE_TOOLS + ("src_context_search",)   # task stats 1v
 
 
 def test_settings_route_refuses_a_bad_allowed_value_before_writing(app_client, monkeypatch):

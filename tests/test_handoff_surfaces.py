@@ -66,7 +66,8 @@ def test_no_tool_on_any_surface_and_no_word_can_send_a_handoff(db, cfg, tmp_path
     aloud = dispatch_list(ctx)
     ctx.conn.close()
     end_claude(s)
-    assert aloud == list(M.ASSISTANT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS) and len(aloud) == 37
+    assert aloud == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS) and len(aloud) == 38     # 37 + the stats
+    # tool of task stats 1v (an Assist session with web lookups and hand-offs on)
     assert not [n for n in aloud if _sends(n)], aloud
     for n in M.HANDOFF_TOOLS:
         t = next(x for x in M.TOOLS if x["name"] == n)
@@ -246,7 +247,7 @@ def test_the_sessions_process_lists_only_factotums_tools(db, cfg):
     try:
         cmd = fake.cmds[0]
         allowed = cmd[cmd.index("--allowedTools") + 1].split(",")
-        assert allowed == ["mcp__factotum__" + n for n in M.ASSISTANT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS]
+        assert allowed == ["mcp__factotum__" + n for n in M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS]   # task stats 1v
         assert cmd[cmd.index("--tools") + 1] == ""
         init = {"type": "system", "subtype": "init", "tools": allowed, "mcp_servers": [{"name": "factotum", "status": "connected"}]}
         assert runner.kept_init_ok(init, ["factotum"])                              # B1: the start check, untouched, passes it

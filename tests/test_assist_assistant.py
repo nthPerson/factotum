@@ -220,7 +220,9 @@ def test_the_message_in_assist_mode_carries_focus_list_and_walk(aw_of):
     cur = w.s.cur()
     r, out = w.say()
     m = w.message()
-    assert set(m) == {"said", "by", "mode", "focus", "list", "walk", "question", "card", "just_said", "since", "taps", "today", "data"}
+    assert set(m) == {"said", "by", "mode", "focus", "list", "walk", "question", "card", "stats", "just_said", "since", "taps", "today",
+                      "data"}                                    # `stats`: task stats 1v (Task 4), moved on purpose
+    assert m["stats"] is None                                    # no stats ask in this session yet
     assert m["mode"] == "assist" and m["said"] == ASK and m["by"] == "typed" and m["card"] is None and m["data"] == RM.DATA
     line = w.s.read(lambda c: views.say_task(c, w.s.cfg, cur["task_id"], today=D))["say"]
     assert m["focus"] == {"ref": cur["key"], "kind": "list", "line": line, "heard": True, "how": "view"}
@@ -1238,9 +1240,11 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
     card8 = ("and `walk` is where he is in it. `card` is the card Factotum just said, or null.",       # stage 4 (Task 4): line 8's last
              "and `walk` is where he is in it. `card` is always null for now.")                       # sentence, no longer true
     ho = [ln for ln in lines if ln.startswith("To write a prompt for Claude Code call `handoff_draft`")]     # stage 5 (Task 4): its one line
+    st = [ln for ln in lines if "`assistant_stats`" in ln]                                   # task stats 1v (Task 4): its four lines,
+    # moved on purpose (+ 9 became + 13); they sit right after NO_TEXT_AFTER_VIEW (tests/test_stats_voice_model.py)
     lines_ = [ln.replace(*card8) for ln in lines]
-    assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4, *ho)] == old and len(step) == 1 and len(add) == 1
-    assert len(look) == 1 and len(s4) == 3 and len(ho) == 1 and len(lines) == len(old) + 9
+    assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4, *ho, *st)] == old and len(step) == 1 and len(add) == 1
+    assert len(look) == 1 and len(s4) == 3 and len(ho) == 1 and len(st) == 4 and len(lines) == len(old) + 13
     _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg, keys=("candidates",))
     assert NO_TEXT_AFTER_VIEW in A.head(cfg).splitlines()
     import inspect                                                    # the statuses and the key it names are the tool's own

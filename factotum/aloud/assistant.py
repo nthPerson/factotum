@@ -58,6 +58,7 @@ from datetime import date
 from pathlib import Path
 
 from .. import cards as cardsmod, config as C, chat, dates, definitions, mcp_server, outside, prompts, review_mcp, review_pass, spoken, tray, views, walk
+from .. import stats_voice
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..claude import runner
 from ..db import begin_write, connect, log_run, now_iso
@@ -147,6 +148,15 @@ def others_tool(name: str) -> bool:
     """A tool whose answer is others' words, marked or not (B3): OTHERS_TOOLS, and every `src_*` tool of his sources (stage 4:
     his own server's, but text he did not write, Planner's call 19)."""
     return name in OTHERS_TOOLS or (isinstance(name, str) and name.startswith("src_"))
+
+
+# Task stats 1v (§9.1.4): a model sentence that may give a number of the owner's work. In a session that may leave Review it,
+# and every later sentence of its turn, waits (`_Turn.num_held`) until the next server sentence or the turn's end; in a turn
+# that called `assistant_stats` it is never said and never on the card. "one" is left out ("which one", "this one"). Any digit
+# counts: the plan's `\b(?:\d|…)\b` took a one-digit number only ("14" has no word boundary between its digits).
+STATS_NUMBER_RE = re.compile(r"(?i)\d|\b(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+                             r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|"
+                             r"percent|per cent|half|most of|rate|on time)\b")
 
 
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
@@ -628,8 +638,10 @@ def _assist_message(conn, cfg: dict, today: date, s: dict, *, session_id: int, s
     foc, foc_others = _focus_out(conn, cfg, today, s, seq, front)
     lst = _list_out(conn, cfg, today, s)
     ask, just, since, taps = _asked_and_since(conn, today, session_id, seq, key)
+    last = stats_voice.last(conn, session_id)                   # task stats 1v: the session's newest ask, as ids and names
     msg = {"said": str(words or "")[:session.HEARD_CAP], "by": by, "mode": "assist", "focus": foc, "list": lst,
-           "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": _card_out(conn, session_id), "just_said": just, "since": since,
+           "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": _card_out(conn, session_id),
+           "stats": stats_voice.understood(last) if last is not None else None, "just_said": just, "since": since,
            "taps": taps, "today": _today_out(cfg, today)}
     if foc is not None or lst is not None or foc_others or (just and just["others"]) or ask or (msg["card"] or {}).get("kind") == "finding":
         msg["data"] = review_mcp.DATA                           # a finding's claims are a web page's words (stage 4)
@@ -741,6 +753,11 @@ class _Turn:
         self.focus_said = False
         self.step_said: str | None = None   # stage 3: a stepped list's move or decision reached its pause or its end ("checkpoint" |
                                             # "end"): the server says it at the turn's end
+        # task stats 1v (§9.1.4): the numbers hold, in a session that may leave Review (`assist_ok`), either mode
+        self.stats_called = False           # this turn called `assistant_stats` (its call, or any result of it)
+        self.stats_said = False             # the server said the statistics' sentences: never twice
+        self.num_hold = False               # a model sentence matched STATS_NUMBER_RE: from it on, what would be said waits
+        self.num_held: list[tuple] = []     # (cleaned, raw, claim, on_card), in the order `_say` would have said them today
         self.tags: dict[str, dict] = {}     # a server sentence's tag for the page (the focus token it says): text → tag
         self.ref_names: dict[int, str] = {} # the tasks this turn handed the model (message, view, focus) by id: names_task's refs
         self.common: frozenset = frozenset()  # words a one-word name never counts as this turn (Ruling 25, `common_words`)
@@ -1337,6 +1354,7 @@ class Assistant:
                     for s in t.split.flush():
                         self._model_sentence(t, s, conn)
                     self._release(t, conn)                       # Assist mode: said now unless a view was made this turn
+                    self._release_numbers(t, conn)               # task stats 1v: what the numbers hold kept, in order
                     return
                 typ = ev.get("type") if isinstance(ev, dict) else None
                 try:
@@ -1356,6 +1374,8 @@ class Assistant:
                         cid = ev.get("id")
                         if isinstance(cid, str) and cid and cid not in t.calls:
                             t.calls[cid] = call
+                        if name == "assistant_stats" and t.assist_ok:
+                            t.stats_called = True                # task stats 1v: ANY call (ruling 2), before its answer
                         t.reply._set(status=chat.FRIENDLY.get(name, LOOKING))
                     elif typ == "tool_result":
                         self._tool_result(t, ev)
@@ -1432,7 +1452,8 @@ class Assistant:
                 t.dropped.add(why)
             return
         claim = claim_tier(s, staged, t.status_says, held) == 2 and _same(c) not in t.status_says
-        if sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP:
+        on_card = sum(len(x) + 1 for x in t.card) + len(c) <= SHOWN_CAP
+        if on_card:
             t.card.append(c)
         if t.item_others and not t.others:                      # it may quote the item's words, tool call or not
             t.others = True
@@ -1441,6 +1462,11 @@ class Assistant:
             return                                               # the question Factotum puts to him comes next; nothing in front of it
         if t.full or t.n_spoken >= MAX_SPOKEN or t.chars + len(c) > SPOKEN_CHARS:
             t.full = t.more = True
+            return
+        if t.num_hold:                                           # task stats 1v: judged now, as today; said at the next server
+            t.num_held.append((c, s, claim, on_card))            # sentence or the turn's end (`_release_numbers`), in this order
+            t.n_spoken += 1
+            t.chars += len(c)
             return
         if self._say(t, c, conn, "model"):
             t.n_spoken += 1
@@ -1460,6 +1486,10 @@ class Assistant:
         (`_release`), so in a turn that makes a view at most one model sentence is said, written before the view."""
         if t.mode == "assist" and names_task(s, self._refs(t), t.common):
             return
+        if t.assist_ok and STATS_NUMBER_RE.search(str(s)):
+            if t.stats_called:
+                return                                           # task stats 1v: a model's number in a statistics turn: never said,
+            t.num_hold = True                                    # never on the card; else it and what follows wait (`_sentence`)
         if self._viewed(t, conn):
             self._quiet(t, s, conn)
             return
@@ -1494,10 +1524,89 @@ class Assistant:
         held, t.held = t.held, []
         viewed = self._viewed(t, conn) if held else t.after_view
         for s in held:
+            if t.stats_called and STATS_NUMBER_RE.search(str(s)):
+                continue                                         # task stats 1v: never said, never on the card
             if viewed:
                 self._quiet(t, s, conn)
             else:
                 self._sentence(t, s, conn)
+
+    def _release_numbers(self, t: _Turn, conn) -> None:
+        """Task stats 1v (§9.1.4, the lead's ruling 1): what the numbers hold kept, said now in the order `_sentence` judged
+        it, at the next server sentence (`_say`), a statistics answer (`_after_stats`) or the turn's end (`_speak_loop`'s end,
+        `_record`). In a turn that called `assistant_stats` a kept sentence that holds a number is dropped: never said, taken
+        off the card, and it costs nothing of the turn's limit. A turn that never called the tool says the same words in the
+        same order as without the hold, only later."""
+        held, t.num_held = t.num_held, []
+        for c, s, claim, on_card in held:
+            if t.stats_called and (STATS_NUMBER_RE.search(str(s)) or STATS_NUMBER_RE.search(c)):
+                if on_card:
+                    for i in range(len(t.card) - 1, -1, -1):
+                        if t.card[i] == c:
+                            del t.card[i]
+                            break
+                t.n_spoken -= 1
+                t.chars -= len(c)
+                continue
+            if self._say(t, c, conn, "model"):
+                t.last_model = c
+                if claim:
+                    t.dropped.add("undo_claim" if UNDO_CLAIM_RE.search(str(s)) else "claim")
+        if t.stats_called:
+            t.num_hold = False                                   # from here a number is dropped as it comes (`_model_sentence`)
+
+    def _after_stats(self, t: _Turn, ev: dict, conn) -> None:
+        """Task stats 1v: `assistant_stats`'s answer, read as the result of ITS call only. Any answer (said, refused, an error)
+        marks the turn a statistics turn (`stats_called`: a model's number in it is never said, and in Review mode it is
+        recorded in the session's thread only). said: as after a view, nothing the model writes after it is said; what the
+        numbers hold kept is released (its numbers dropped), then the SERVER says the answer (`_say_stats`). Anything else:
+        what was kept is released, its numbers dropped, and the model may say in one sentence what could not be told."""
+        if not t.assist_ok:
+            return                                               # a session for Review only has no such tool: not its answer
+        t.stats_called = True
+        try:
+            d = json.loads(str(ev.get("text") or ""))
+        except ValueError:
+            d = None
+        if isinstance(d, dict) and not ev.get("is_error") and d.get("status") == "said":
+            t.after_view = True
+            self._release(t, conn)
+            self._release_numbers(t, conn)
+            self._say_stats(t, conn)
+            return
+        self._release_numbers(t, conn)
+
+    def _say_stats(self, t: _Turn, conn) -> None:
+        """The statistics answer in Factotum's own sentences: the ask the tool stored for THIS turn (`assistant_stats`, by
+        `model`, this seq), believed only while the session row's `claude_seq` and `claude_viewed` are this turn's, computed
+        by `stats_voice.answer` (a `query_only` connection of its own) and each sentence said by the server and put on the
+        card; a person's name in it marks the reply as others' words. Said once, never on a turn dropped, passed or let go.
+        Nothing the model wrote is in it: its result is never read for the figures (ids and names only)."""
+        if t.stats_said:
+            return
+        t.stats_said = True
+        with self._lock:
+            if not self._live(t):
+                return
+        cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+        try:
+            r = conn.execute("SELECT claude_seq, claude_viewed FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+            if r is None or r[0] != t.seq or r[1] != t.seq:
+                return
+            row = conn.execute("SELECT ask_json FROM assistant_stats WHERE session_id = ? AND seq = ? AND by = 'model' ORDER BY id DESC "
+                               "LIMIT 1", (t.sid, t.seq)).fetchone()
+            ask = stats_voice.from_json(row[0]) if row is not None else None
+            if ask is None:
+                return
+            ans = stats_voice.answer(cfg, t.today, ask, self.db)
+            if ans.get("others"):
+                t.others = True
+                t.reply._set(others=True)
+            for x in ans.get("say") or []:
+                if isinstance(x, str) and x and self._say(t, x, conn, "server") and sum(len(y) + 1 for y in t.card) + len(x) <= SHOWN_CAP:
+                    t.card.append(x)
+        except Exception as e:                                   # noqa: BLE001: the turn goes on; the Stats tab has the numbers
+            print(f"factotum: the assistant's statistics: {type(e).__name__}", file=sys.stderr)
 
     def _quiet(self, t: _Turn, s: str, conn) -> None:
         """A model sentence kept as NOT said (the card, and the session thread's `not_said`), never said and never read
@@ -1557,6 +1666,9 @@ class Assistant:
             return
         if call is not None and call["name"] in mcp_server.HANDOFF_TOOLS:
             self._after_handoff(t, ev, conn, call["name"])
+            return
+        if call is not None and call["name"] == "assistant_stats":
+            self._after_stats(t, ev, conn)
             return
         if call is None or call["name"] not in ("assistant_view", "assistant_focus"):
             return
@@ -1984,6 +2096,8 @@ class Assistant:
         """One clip asked for and handed to the Reply, unless the owner went past the turn (then it is passed: nothing more).
         `tag` (Assist mode, a server sentence that says a list's page or a focus line): its {list} or {focus} for the page's
         heard report, added to the sentence's entry."""
+        if part != "model" and t.num_held:
+            self._release_numbers(t, conn)                       # task stats 1v: the model's words held before keep their place
         if t.reply.passed:
             return False
         try:
@@ -2182,6 +2296,7 @@ class Assistant:
     def _record(self, t: _Turn, cfg, k, res, fail, outcome) -> dict:
         reader = connect(self.db)
         try:
+            self._release_numbers(t, reader)                     # task stats 1v: should the sentence thread not have ended
             rows = self._staged_rows(t, reader)
             server, shown_q, mark = self._server_sentences(t, cfg, reader, rows, outcome)
             said_now = [x for x in server if self._say(t, x, reader, "server", tag=t.tags.get(x))]
@@ -2199,8 +2314,10 @@ class Assistant:
         w = connect(self.db)
         try:
             ran = outcome != "passed" or bool(t.card)            # a turn dropped before its line was written leaves no exchange
-            # the card's own conversation in Review mode only; Assist mode's exchange is the session thread's alone (below)
-            thread = self._thread(w, t) if ran and t.mode != "assist" else None   # chat.new_thread commits on this connection, before the write below
+            # the card's own conversation in Review mode only; Assist mode's exchange is the session thread's alone (below), and so
+            # is a Review-mode turn that called `assistant_stats`, refused or said (task stats 1v, ruling 2)
+            thread = self._thread(w, t) if ran and t.mode != "assist" and not t.stats_called else None   # chat.new_thread commits
+                                                                 # on this connection, before the write below
             begin_write(w)
             if thread is not None:
                 w.execute("INSERT INTO chat_messages (thread_id, role, text, created_at, via) VALUES (?, 'user', ?, ?, 'aloud')",

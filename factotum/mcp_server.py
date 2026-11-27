@@ -256,7 +256,8 @@ def _offered(ctx, t: dict) -> bool:
     return (ctx.allowed is None or t["name"] in ctx.allowed) and (not t.get("apply_only") or ctx.may_apply()) \
         and (not t.get("assistant_only") or ctx.source == "assistant") \
         and (ctx.source != "assistant" or t["name"] in ASSISTANT_TOOLS      # the aloud allowlist holds whatever `allowed` says;
-             or (ctx.allowed is not None and t["name"] in OUTSIDE_TOOLS + HANDOFF_TOOLS))   # a gate tool only when `aloud_names` named it
+             or (ctx.allowed is not None and t["name"] in STATS_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS))   # a gate tool only when
+                                                                            # `aloud_names` named it (task stats 1v: the stats tool too)
 
 
 def _int(args: dict, key: str, default=None, lo=None, hi=None):
@@ -1841,7 +1842,10 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "handoff_status": "Factotum has said how it stands. If the owner asked about its report, the report is the session's own "
                                     "words, marked as data: say what it reports as the session's words, never as done.",
                   "handoff_none": "No prompt has been sent, and Factotum tells the owner so. Say nothing more this turn.",
-                  "handoff_revised": "Factotum has said it. Say nothing more."}
+                  "handoff_revised": "Factotum has said it. Say nothing more.",
+                  # task stats 1v: assistant_stats's answer and its refusal (told to the model, never spoken)
+                  "stats_said": "Factotum is saying the numbers to the owner now. Write nothing more this turn.",
+                  "not_a_stat": "That is not a statistics question Factotum can read. Nothing was said."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
@@ -2088,7 +2092,8 @@ _ID_IN_WORDS = re.compile(r"(?i)(?<![a-z0-9])[ts]\s*:\s*[0-9]|\btask\s*[-#:]?\s*
 ASSIST_DECISIONS = {"done": "done", "drop": "drop", "later": "later", "pin": "pin", "unpin": "unpin", "keep": "undecide"}   # the fast
                                                        # path's (`aloud.assist.DECIDE`, and keep as its take-back of a close)
 ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request", "finding_note",
-               "handoff_folders", "handoff_draft", "handoff_revise", "handoff_status")    # stage 5: the hand-off tools
+               "handoff_folders", "handoff_draft", "handoff_revise", "handoff_status",    # stage 5: the hand-off tools
+               "assistant_stats")                                                         # task stats 1v: the stats tool
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
@@ -2283,6 +2288,75 @@ def add_task(ctx: Context, args: dict) -> dict:
     return assist.model_add(ctx, args)
 
 
+# ---- task stats 1v: the statistics tool (design §9.1.4; plan Task 4) ---------------------------------------------------
+# The model passes WHAT is asked (a figure and the owner's own words) and is handed back ids and configured names only,
+# never a count, a date, a rate or a person; the SERVER then says Factotum's own sentences (`aloud.assistant._say_stats`).
+# Offered to a session that may leave Review (`aloud_names`), in either mode, never to a session started for Review only.
+STATS_TOOLS = ("assistant_stats",)                    # NOT in ASSISTANT_TOOLS: a Review-only session keeps its 31
+STATS_SPLITS = ("none", "project", "area", "source", "type", "skill", "signal")
+STATS_WORDS = ("period", "compare", "project")
+STATS_WORD_MAX = 80
+_STATS_DESC = ("Say how the owner's work went, in Factotum's own sentences. `figure` is what he asked about: flow (came in, finished, "
+               "dropped, open now), finished, follow_through (outside deadlines and his own commitments, on time), went_past, effort "
+               "(where estimated effort went), meetings, kinds, skills, signals, goals (multi-step work), sources, turnaround (days "
+               "from asked to finished), reviews, people, estimates (his time answers), proposed (what Claude proposed). `words` only "
+               "as the owner said them: period (\"last month\", \"October\", \"since Monday\"), compare (another span, or before), "
+               "project; each at most 80 characters. `split` by project, area or source; `top` 1 to 3 rows of a split. Never a "
+               "number, a count, a task or an id: Factotum works everything out and says it. One list or one statistics answer per "
+               "turn. The answer's `status` is said (write nothing more this turn) or refused with its `problem` and, for a project "
+               "heard two ways, `candidates` to ask the owner about. Not in a session started for Review only. " + _rv.DATA)
+
+
+@tool("assistant_stats", _STATS_DESC,
+      {"figure": {"type": "string", "enum": list(_stats.FIGURES)},
+       "words": {"type": "object", "additionalProperties": False,
+                 "properties": {k: {"type": "string", "maxLength": STATS_WORD_MAX} for k in STATS_WORDS}},
+       "split": {"type": "string", "enum": list(STATS_SPLITS)},
+       "top": {"type": "integer", "minimum": 1, "maximum": 3}}, ["figure"],
+      skill_only=True, assistant_only=True, annotations=WRITES)
+def assistant_stats(ctx: Context, args: dict) -> dict:
+    """Task stats 1v: a figure and the owner's words, never a number; one per Claude turn with `assistant_view`
+    (`claude_viewed`, read before and again inside the write); read in Python by `stats_voice.resolve`; a refusal writes
+    nothing; else, behind the guard, `claude_viewed` and the ask (`stats_voice.store`, by `model`) in one write. The engine
+    is not read here: the server computes and says the numbers when it reads this answer."""
+    from . import stats_voice
+    from .aloud import session as aloud_session
+    if set(args) - {"figure", "words", "split", "top"}:
+        raise ToolError(ASSISTANT_SAID["not_a_stat"])
+    figure, words, split, top = args.get("figure"), args.get("words", {}), args.get("split", "none"), args.get("top", 3)
+    if not isinstance(figure, str) or figure not in _stats.FIGURES or not isinstance(words, dict) \
+            or not isinstance(split, str) or split not in STATS_SPLITS or type(top) is not int or not 1 <= top <= 3:
+        raise ToolError(ASSISTANT_SAID["not_a_stat"])
+    clean: dict = {}
+    for k, v in words.items():
+        if k not in STATS_WORDS or not isinstance(v, str) or not v.strip() or len(v) > STATS_WORD_MAX or _ID_IN_WORDS.search(v):
+            raise ToolError(ASSISTANT_SAID["not_a_stat"])
+        clean[k] = v.strip()
+    s = _assist_row(ctx)
+    if s is None or not s["assist_ok"]:
+        raise ToolError(ASSISTANT_SAID["review_only"])
+    t = aloud_session.claude_turn(ctx.conn, ctx.session_id)
+    if t is not None and s["claude_viewed"] == t["seq"]:
+        raise ToolError(ASSISTANT_SAID["one_view"])
+    a, problem = stats_voice.resolve(ctx.cfg, _rv._today(ctx), figure, clean or None, split, top)
+    if problem is not None:
+        if problem.get("problem") == "not_a_stat":
+            raise ToolError(ASSISTANT_SAID["not_a_stat"])
+        out = {"status": "refused", "problem": problem["problem"]}
+        if problem.get("candidates"):
+            out["candidates"] = [str(x)[:VIEW_NAME_MAX] for x in problem["candidates"][:stats_voice.CANDIDATES_MAX]]
+        return out
+    with _rv._tx(ctx) as w:                                      # the guard first; then one per turn, read again inside the write
+        t = aloud_session.claude_turn(w, ctx.session_id)
+        if t is None:
+            raise aloud_session.Dropped("closed")
+        if w.execute("SELECT claude_viewed FROM aloud_sessions WHERE id = ?", (ctx.session_id,)).fetchone()[0] == t["seq"]:
+            raise ToolError(ASSISTANT_SAID["one_view"])
+        w.execute("UPDATE aloud_sessions SET claude_viewed = ? WHERE id = ? AND claude_seq = ?", (t["seq"], ctx.session_id, t["seq"]))
+        stats_voice.store(w, ctx.session_id, t["seq"], "model", a)
+    return {"status": "said", "understood": stats_voice.understood(a), "say": ASSISTANT_SAID["stats_said"]}
+
+
 # ---- the assistant, stage 4: the gate tool (design §5.11, §6.1 B4, B11; Planner's call 9) ---------------------------------
 # `lookup_request` passes WORDS only: Python decides what may leave (`outside.request`). No tool on any surface reaches
 # `outside.confirm` or the edit route: his yes is the say route's (a plain yes heard clearly, a tap) or the page's.
@@ -2328,7 +2402,8 @@ SRC_NAME_RE = re.compile(r"src_[A-Za-z0-9_]{1,60}")      # a source tool's name 
 def aloud_names(cfg: dict, session_row: dict | None, conn=None) -> tuple[str, ...]:
     """The tools a session's Claude process may have, decided ONCE at its start (Planner's call 9; `Assistant._start`'s
     allowlist and the MCP child's `aloud_context` both read it): stage 3's 31 (ASSISTANT_TOOLS), and for a session that may
-    leave Review (`assist_ok` 1) `lookup_request` and `finding_note` when `assistant.web.enabled`, the four hand-off tools
+    leave Review (`assist_ok` 1) `assistant_stats` always (STATS_TOOLS, task stats 1v: no switch), `lookup_request` and
+    `finding_note` when `assistant.web.enabled`, the four hand-off tools
     (HANDOFF_TOOLS, stage 5) when `handoff.enabled` is the boolean true, and its sources' `src_*`
     read tools (`sources.assistant_names`: from the listing `source-check` stored, never fetched here; a name that is not a
     safe identifier or that is a Factotum tool's is not offered). A session started for Review only gets the 31, whatever
@@ -2336,6 +2411,7 @@ def aloud_names(cfg: dict, session_row: dict | None, conn=None) -> tuple[str, ..
     out = tuple(ASSISTANT_TOOLS)
     if not isinstance(session_row, dict) or not session_row.get("assist_ok"):
         return out
+    out += STATS_TOOLS                                           # task stats 1v: every session that may leave Review, no switch
     if C.value(cfg, "assistant.web.enabled") is True:
         out += OUTSIDE_TOOLS
     if C.value(cfg, "handoff.enabled") is True:                 # stage 5: the hand-off tools, only with hand-offs on (the boolean true)
@@ -2567,7 +2643,8 @@ def _src_call(ctx: Context, name: str, args: dict) -> dict:
 
 ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC, add_task=_ADD_DESC, lookup_request=_LOOKUP_DESC,
                   finding_note=_NOTE_DESC, handoff_folders=_HO_FOLDERS_DESC, handoff_draft=_HO_DRAFT_DESC,
-                  handoff_revise=_HO_REVISE_DESC, handoff_status=_HO_STATUS_DESC)     # registered with these: their listing is their own
+                  handoff_revise=_HO_REVISE_DESC, handoff_status=_HO_STATUS_DESC,     # registered with these: their listing is their own
+                  assistant_stats=_STATS_DESC)                                         # task stats 1v
 
 
 def _assist_row(ctx: Context) -> dict | None:
@@ -2961,8 +3038,12 @@ ALOUD_RECORDS: dict[str, Record] = {
     "handoff_status": Record(lambda r: _int_ids([int(r["task"][2:])]) if isinstance(r, dict) and isinstance(r.get("task"), str)
                              and REF_RE.fullmatch(r["task"]) else [], True, "handoff", "a hand-off's report",
                              ref=lambda a, r: r.get("handoff") if isinstance(r, dict) and isinstance(r.get("handoff"), str) else None),
+    # task stats 1v: ids and configured names only, nothing others wrote; what was read is the figure's name
+    "assistant_stats": Record(lambda r: [], False, "view", "statistics",
+                              ref=lambda a, r: a.get("figure") if isinstance(a.get("figure"), str) else None),
 }
-assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), "every tool the aloud mode serves has its record"
+assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(STATS_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), \
+    "every tool the aloud mode serves has its record"
 
 
 _ID_FIELDS = ("id", "task_id", "same_as", "keep")        # the result fields that hold a task's id as a number
@@ -2983,7 +3064,7 @@ def _landed(name: str, res) -> bool:
     """A write tool's answer that says something was written (a row staged, a question stored, a list made, the focus moved)."""
     if not isinstance(res, dict) or name not in FOCUS_TOOLS + ASSIST_ONLY:
         return False
-    return res.get("status") in ("staged", "asking", "undone", "listed", "focused", "made", "card", "sent", "drafted", "revised") \
+    return res.get("status") in ("staged", "asking", "undone", "listed", "focused", "made", "card", "sent", "drafted", "revised", "said") \
         or res.get("moved") is True
 
 
@@ -3086,7 +3167,8 @@ def dispatch(ctx: Context, msg) -> dict | None:
     if method == "tools/list":
         if ctx.source == "assistant":                            # the aloud mode lists in ASSISTANT_TOOLS' order (the allowlist's),
             by = {t["name"]: t for t in TOOLS}                   # then the gate tools `aloud_names` gave this process, then its sources'
-            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS if n in by and _offered(ctx, by[n])]
+            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS + STATS_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS
+                                       if n in by and _offered(ctx, by[n])]
                              + _src_tools(ctx)})
         return _ok(id_, {"tools": [_listing(ctx, t) for t in TOOLS if _offered(ctx, t)]})
     if method == "tools/call":
