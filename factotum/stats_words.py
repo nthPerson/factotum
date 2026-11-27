@@ -758,7 +758,7 @@ def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int, to=None,
     elif figure == "went_past":
         order = sorted((x for x in rows if x.get("past")), key=lambda x: (-x["past"], x["key"]))
     elif figure == "follow_through":
-        order = sorted(rows, key=lambda x: (-x.get("due", 0), x["key"]))
+        order = sorted((x for x in rows if x.get("due")), key=lambda x: (-x["due"], x["key"]))
     elif figure == "turnaround":
         order = sorted(rows, key=lambda x: x["key"])
     else:
@@ -809,9 +809,9 @@ def _vs(which: str, a: dict, b: dict, to_a, to_b, today: date) -> str:
     order: a span before the class's record began says so (1s's `_class_kept`, once); nothing came due in either; something
     came due with no outcome yet; else both rates' counts."""
     k = "out" if which == "outside" else "own"
-    kept = _class_kept(a, to_a, today, True) or _class_kept(b, to_b, today, True)
-    if kept:
-        return kept
+    for c, to in ((a, to_a), (b, to_b)):                     # 1s's `_class_kept` test, said with its class (1v fix pass follow-up)
+        if _class_kept(c, to, today, True):
+            return fill(f"st_v_{k}_vs_kept", True, day=_date(c["since"]), today=today)
     if not a["came"] or not b["came"]:
         return T[f"st_v_{k}_vs_none"]
     if not a["resolved"] or not b["resolved"]:
@@ -920,7 +920,8 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
         said_rows = _split_rows(name, figure, p, True, top, to, today)
         totals = [_class_first(w, p[w], True, to, today) for w in ("outside", "own")] if figure == "follow_through" \
             else [s for s in (_went_past(w, p[w], True, to, today) for w in ("outside", "own")) if s]
-        if said_rows:
+        if said_rows:                                        # "In all." leads the totals and is shed with them, never alone
+            totals = [f"{T['st_v_in_all']} {totals[0]}"] + totals[1:]
             return _refuse(figure, None, _fit([span, said_rows[0]], said_rows[1:], totals, era, False))
         core = [span] + totals + ([T["st_v_past_none"]] if figure == "went_past" else [])
         return _refuse(figure, None, _fit(core, [], [], era, False))

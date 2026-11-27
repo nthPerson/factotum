@@ -318,6 +318,9 @@ TEMPLATES = {
     "st_v_past_none": "Nothing went past its day in any of them.",
     "st_v_same_span": "That is the same span.",
     "st_v_before_records": "There are no records that far back.",
+    "st_v_in_all": "In all.",
+    "st_v_out_vs_kept": "Outside deadlines, not enough records yet in one of the two. Kept since {day}.",
+    "st_v_own_vs_kept": "Your own commitments, not enough records yet in one of the two. Kept since {day}.",
 }
 T = TEMPLATES
 

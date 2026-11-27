@@ -24,7 +24,8 @@ NEW = ("st_v_today", "st_v_yesterday", "st_v_since", "st_v_since_day", "st_v_mon
        "st_v_year", "st_v_last_week", "st_v_against", "st_v_finished_vs", "st_v_came_vs", "st_v_dropped_vs", "st_v_out_vs",
        "st_v_own_vs", "st_v_out_vs_none", "st_v_own_vs_none", "st_v_out_vs_open", "st_v_own_vs_open", "st_v_project_none", "st_v_wait_one", "st_v_wait_two",
        "st_v_no_split", "st_v_no_compare",
-       "st_v_past_none", "st_v_same_span", "st_v_before_records")         # 1v fix pass: three more, moved on purpose
+       "st_v_past_none", "st_v_same_span", "st_v_before_records",         # 1v fix pass: three more, moved on purpose
+       "st_v_in_all", "st_v_out_vs_kept", "st_v_own_vs_kept")             # and its follow-up: three more, moved on purpose
 
 
 @pytest.fixture
@@ -90,7 +91,7 @@ def test_a_comparison_says_both_with_against(conn, cfg, world):
         assert a["refused"] is None and a["others"] is False and a["say"][0] == "November, against October.", a
         facts = [s for s in a["say"] if s not in eras and s != T["st_more"]]
         none = (T["st_v_out_vs_none"], T["st_v_own_vs_none"], T["st_v_out_vs_open"], T["st_v_own_vs_open"])
-        assert len(facts) == n - 1 and all("against" in s or s in none or s.startswith("Not enough records") for s in facts), a
+        assert len(facts) == n - 1 and all("against" in s or s in none or "not enough records yet in one of the two" in s for s in facts), a
         assert not re.search(r"\b(more|fewer|better|worse|less)\b", " ".join(facts), re.I), a
     a = SW.answer(nov, "flow", TODAY, against=octo)["say"]
     assert a[1:4] == ["You finished twenty-two, against two.", "Forty-one came in, against eight.", "You dropped three, against one."]
@@ -103,10 +104,10 @@ def test_a_comparison_says_both_with_against(conn, cfg, world):
     w = SW.answer(run(conn, cfg, period="this_week"), "flow", TODAY, against=custom(conn, cfg, "2026-11-16", "2026-11-22"), week_start=0)
     assert w["say"][:2] == ["This week, against last week.", "You finished one, against eleven."]
     # October in the world: its outside deadline came due and was finished, its outcome unknown (1v fix pass, I1: never "no
-    # outcome yet"); its own commitments lie before their record began
+    # outcome yet"); its own commitments lie before their record began, said with the class (fix pass follow-up, moved on purpose)
     assert SW.answer(nov, "follow_through", TODAY, against=octo)["say"][1:3] == [
         "Outside deadlines, in one of the two no outcome is known for what came due.",
-        "Not enough records yet. Kept since November first."]
+        "Your own commitments, not enough records yet in one of the two. Kept since November first."]
     assert T["st_v_own_vs_open"] == "Your own commitments, in one of the two no outcome is known for what came due."
     # the history note of a comparison (fix pass, L2): one span begins before the history, both end before it, neither begins before
     hist, all_imp = "History since November first, before that imported from Notion.", T["st_history_none"].format(day="November first")
@@ -138,10 +139,10 @@ def test_a_follow_through_comparison_says_why_a_class_has_no_counts():
     # a class due and still open on one side; nothing due in the other class on one side
     b = F("2026-10-01", "2026-10-31", _cls(2, 0), _cls(0, 0))
     assert SW.answer(a, "follow_through", TODAY, against=b)["say"][1:] == [T["st_v_out_vs_open"], T["st_v_own_vs_none"]]
-    # a span before the class's record began: 1s's words, said once, before any other reading
+    # a span before the class's record began: said with its class (fix pass follow-up, moved on purpose), before any other reading
     b = F("2026-10-01", "2026-10-31", _cls(0, 0, since="2026-11-01"), _cls(3, 2, 1, 1))
     assert SW.answer(a, "follow_through", TODAY, against=b)["say"][1:] == [
-        "Not enough records yet. Kept since November first.",
+        "Outside deadlines, not enough records yet in one of the two. Kept since November first.",
         "Your own commitments, three of four on time and one within a day, against one of two and one."]
     # twelve months against the twelve before, three-digit counts in both classes: the lead stays short, sixty words at most
     y = F("2025-11-27", "2026-11-26", _cls(412, 398, 301, 47), _cls(356, 340, 277, 38), period="last_12_months")
@@ -164,19 +165,21 @@ def test_a_projects_row_equals_its_split_row(conn, cfg, world):
             assert a["refused"] is None and a["say"][0] == "So far this month.", a
             said = SW._split_row(fig, p, row["key"], True, to, TODAY)
             assert a["say"][1] == (said or T["st_v_project_none"].format(project=SW._name(row["key"], True))), (fig, row["key"])
-            if said and (fig != "went_past" or row["past"]):         # 1v fix pass (L3): a row with nothing past is left out
+            if said and row[{"went_past": "past", "follow_through": "due"}.get(fig, "key")]:   # fix pass: an empty row is left out
                 assert said in every
     # the engine's ordering keys of a follow row (never said): what went past its day, and what came due, over both classes
     keys = {x["key"]: (x["past"], x["due"]) for x in r["panels"]["follow"]["split_rows"]}
     assert keys == {"(none)": (0, 0), "Made-up 101": (2, 7), "Project A": (0, 3), "Project B": (1, 4)}
     # "which project slipped most": the most past first, never a project with nothing late; none past is said so
-    assert SW.answer(r, "went_past", TODAY, split="project", top=1)["say"][1].startswith("Made-up one oh one. ")
+    one = SW.answer(r, "went_past", TODAY, split="project", top=1)["say"]
+    assert one[1].startswith("Made-up one oh one. ") and one[2].startswith("In all. Outside deadlines, seven came due.")   # follow-up 1
     gone = SW.answer(r, "went_past", TODAY, split="project")["say"]
     assert [s.split(". ")[0] for s in gone[1:3]] == ["Made-up one oh one", "Project B"] and not any(s.startswith("Project A.") for s in gone)
     week = SW.answer(run(conn, cfg, period="this_week", split="project"), "went_past", TODAY, split="project")["say"]
     assert week[-1] == "Nothing went past its day in any of them." and week[1].startswith("Outside deadlines")
     # follow_through rows: the most due first
     assert SW.answer(r, "follow_through", TODAY, split="project", top=1)["say"][1].startswith("Made-up one oh one. ")
+    assert not any(s.startswith("No project.") for s in SW.answer(r, "follow_through", TODAY, split="project")["say"])   # follow-up 2
     a = SW.answer(r, "flow", TODAY, project="Project A")
     assert a["say"][1] == "Project A. Seventeen came in, eleven finished, zero dropped and zero let go."
     assert SW.answer(r, "flow", TODAY, project="Project Z")["say"][1] == "Nothing for Project Z in this period."
