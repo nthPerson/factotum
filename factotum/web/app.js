@@ -3,7 +3,7 @@
   'use strict';
   const PLAUD = 'https://web.plaud.ai/file/';
   const NOTION = 'https://app.notion.com/p/';
-  const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'projects', 'log', 'settings'];
+  const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'projects', 'stats', 'log', 'settings'];
 
   let data = { tasks: [], projects: [], today: new Date().toISOString().slice(0, 10), top_cap: 7 };
   let settings = null;      // /api/settings payload
@@ -159,6 +159,18 @@
   // Why a dropped task went, as History and the Log say it (definitions.DROP_LABELS; a test holds them equal).
   const DROP_WORD = { not_needed: 'not needed any more', someone_else: 'someone else did it', no_time: 'no time for it', decided_against: 'decided against it', not_real: 'it wasn\'t a real task', unsure: 'not sure' };
   const FOLLOW_WORD = { took: 'A question about finished work', dropped: 'A question about a dropped task', qTook: 'About how much of your own time did it take?', qDropped: 'Why did it go?', done: 'Done {day}', droppedOn: 'Dropped {day}', skip: 'Skip for now', staged: 'Staged: {what}', takeBack: 'Take back', note: 'Your answer is staged in the tray; Apply writes it, and History undoes it. A question you skip comes back on later days, for three weeks.' };
+  // Stats (stage 1s, the Stats tab): every word the page itself draws there and in Settings → Stats. The plan's table first, verbatim; after
+  // `canvasNoToken` the labels the panels need beside the server's sentences (outcomes, source groups, a panel's base, a range's caption).
+  // Every sentence about a figure is Python's (GET /api/stats/panels' `words`): the page draws numbers and these labels, and words nothing.
+  const STATS_WORD = { tab: 'Stats', period: 'Period', periods: [['this_week', 'This week'], ['last_week', 'Last week'], ['this_month', 'This month'], ['last_month', 'Last month'], ['last_12_months', 'The last 12 months'], ['all', 'All time'], ['custom', 'Custom range']], from: 'From', to: 'to', compareWeek: 'Compare with the week before', compareMonth: 'Compare with the month before', compareDays: 'Compare with the {n} days before', split: 'Split by', splits: [['none', 'Nothing'], ['project', 'Project'], ['area', 'Area'], ['source', 'Source']], titles: { flow: 'Flow', follow: 'Follow-through', where: 'Where it went', multi: 'Multi-step work and long-term goals', sources: 'Sources', days: 'Days from asked to finished', rhythm: 'Rhythm', people: 'People', claude: 'What Claude proposed', estimates: 'Your estimates', curio: 'Curiosities' }, outside: 'Outside deadlines', own: 'Your own commitments', pct: '({n}%)', against: 'against {n}', came: 'came in', finished: 'finished', dropped: 'dropped', letGo: 'let go', openNow: 'open now', openOn: 'open on {day}', ages: 'How old what is open is', ageRows: ['Under a week', '1 to 4 weeks', '1 to 3 months', 'Older'], week: 'a week', partWeek: 'part of a week in the period', before: 'the {n} days before', byProject: 'Share of estimated effort, by project', byArea: 'Share of estimated effort, by area', bySize: 'Finished tasks by size', plusLarge: '+ {n} L', closesByDay: 'When closes were recorded, by weekday', byHour: 'By hour', recordingsByDay: 'When recordings happened', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], mostOwed: 'Most tasks owed to', kinds: ['Mail suggestions', 'Recording proposals', 'Planner proposals', 'Link suggestions', 'Filing', 'Ripples', 'Other'], cols: ['Kind', 'Offered', 'Accepted', 'Dismissed', 'Undone'], assistant: 'The assistant', table: 'Show the figures as a table', tableHide: 'Hide the table', more: 'Dates moved, undated commitments, why dropped', loading: 'Reading the stats…', failed: 'The stats could not be read: {why}', retry: 'Try again', list: 'How long did these take?', listMore: '{n} more', listAnswered: 'Answers you gave ({n})', listChange: 'Answers you gave can be changed here too.', ask: 'Ask about these stats', askHint: 'the same figures as the panels · a turn is a Claude run', askFirst: 'Ask about these stats: “which project slipped most this month?”', askFirstPhone: 'Ask about these stats', askNext: 'Ask a follow-up', close: 'Close', canvasLabel: 'Read what Canvas still knows', canvasSub: 'Factotum asks Canvas for the state of every item it has a task for, over the days you choose, and keeps only what Canvas said: handed in, graded, excused, missing, and whether an automatic zero was entered, never a grade. Free, no Claude run. It reaches Canvas and changes no task.', canvasDays: [[30, 'the last 30 days'], [100, 'the last 100 days'], [365, 'the last year'], [730, 'the last two years']], canvasRead: 'Read now', canvasAsked: 'Asked. The scheduler reads it within a minute.', canvasLast: 'Last read {when}: {line}', canvasFailed: 'The last read failed. The Log has the reason.', canvasNoScheduler: 'This instance runs no scheduler, so nothing here can read Canvas.', canvasNoToken: 'Canvas is not set up here: no Canvas token.', outcomes: { on_time: 'on time', within_day: 'within a day', late: 'late', missed: 'missed', aside: 'set aside ahead', dropped_after: 'dropped after it passed', lapsed: 'let lapse', open: 'open' }, ofN: '{a} of {b}', sources: { hand: 'By hand', recording: 'Recordings', canvas: 'Canvas', mail: 'Mail', chat: 'Chat', claude: 'Claude', calendar: 'Calendar', planner: 'Planner' }, noProject: 'No project', noSize: 'No size', bySource: 'Share of estimated effort, by source', bases: { flow: '{n} came in', where: '{n} tasks below large', multi: '{n} tasks with steps', sources: '{n} tasks', days: '{n} learned of', rhythm: '{n} closes', people: '{n} people', claude: '{n} offered', estimates: '{n} answers', curio: '{n} finished' }, since: 'since {day}', notKept: 'Not enough records yet. Kept since {day}.', whereRow: '{share}% of {n}', whereCap: 'Each share is of the estimated hours, over the finished tasks below large it names; the large tasks after “+” are counted beside it, not in it.', steps: '{d} of {n} steps', reached: 'reached', longterm: 'Long-term', half: 'half took this long or less', fourInFive: 'to where 4 in 5 had finished', days: 'days', weeksOf: 'Weeks beginning {from} to {to}.', owedRow: '{n} · {f} finished', size: 'Size', key: 'Name' };
+  // The Stats tab's panels in the order drawn (stats.PANELS).
+  const STATS_PANELS = ['flow', 'follow', 'where', 'multi', 'sources', 'days', 'rhythm', 'people', 'claude', 'estimates', 'curio'];
+  // The Stats tab: `p` the parameters (kept in this browser), `res` GET /api/stats/panels as last answered, `list` GET /api/stats/time/waiting,
+  // `seq` the newest load (an older answer is dropped), `at` when `res` came, `tables` the charts shown as tables too, `listAll` every waiting
+  // row shown, `listAnswered` the rows already answered shown; `canvasDays` the span Settings → Stats' Canvas read asks for (a page variable,
+  // never a Settings key: 100 days at first).
+  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100 };
+  try { Object.assign(stv.p, statsClean(JSON.parse(localStorage.getItem('factotum.stats') || '{}'))); } catch (_) {}
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
   // the watch's timer (a live hand-off read again, never sent).
@@ -200,6 +212,7 @@
                   edit: {},      // the editor's typed text by task id: {name?, context?, who?} until it is staged (stage 6)
                   step: {},      // an Add a step line's text by task id (stage 6)
                   searchQ: '', askSearch: '',      // the Search tab's box and its question to Claude (2026-11-18)
+                  askStats: '',      // the Stats tab's question to Claude (stats, stage 1s)
                   sg: {}, askSg: '', askSgFor: null,      // a Review suggestion card's draft by evidence id, and the question on that card (2026-11-18)
                   aloudType: '',      // Review aloud's typed answer (#aloud-type, outside #panel: the bar never redraws it; task 10)
                   lookupEd: {},      // stage 4: a lookup's question as edited, by lookup id (the stack's box, outside #panel)
@@ -831,7 +844,7 @@
   // Focus in an empty draft-backed box does not count: its text lives in `draft` and render() puts the
   // focus and caret back, so a reload of the lists loses nothing (a box left focused and empty would
   // otherwise keep the lists stale on every return). render() uses the same list, through isDraftBox.
-  const DRAFT_BOXES = ['cmd', 'rv-ask', 'chat-pick', 'rv-note', 'today-ask', 'task-ask', 'new-line', 'find-q', 'pick-link', 'pick-merge', 'pick-sheet', 'new-name', 'search-q', 'search-ask', 'sg-ask', 'pick-sglink', 'aloud-type', 'hof-path', 'hof-branch', 'hof-budget', 'hof-hours', 'hof-projects', 'hof-allow', 'hof-model', 'pk-label'];
+  const DRAFT_BOXES = ['cmd', 'rv-ask', 'chat-pick', 'rv-note', 'today-ask', 'task-ask', 'new-line', 'find-q', 'pick-link', 'pick-merge', 'pick-sheet', 'new-name', 'search-q', 'search-ask', 'stats-ask', 'sg-ask', 'pick-sglink', 'aloud-type', 'hof-path', 'hof-branch', 'hof-budget', 'hof-hours', 'hof-projects', 'hof-allow', 'hof-model', 'pk-label'];
   // A box that can be closed with its text kept (the New task line, the phone sheet, an opened task's conversation,
   // Find) counts only while it is drawn: text kept out of sight must not keep the lists stale on every return.
   const drawn = id => !!document.getElementById(id);
@@ -843,7 +856,7 @@
     // The read-out review's typed answer counts only while its row is shown: a session alone never makes this true.
     const shown = [drawn('new-line') ? draft.newLine : '', drawn('new-name') ? draft.newName : '', drawn('task-ask') ? draft.askTask : '', ui.findOpen ? draft.findQ : '', aloudTypedOpen() ? draft.aloudType : ''];
     // The Search box's words are the search, not something half typed: they never count. Its question does, and a card's.
-    if ([draft.cmd, draft.ask, draft.pick, draft.outcome, draft.askToday, draft.askSearch, draft.askSg, ...shown, ...Object.values(draft.picks), rvNoteNow()].some(s => (s || '').trim())) return true;
+    if ([draft.cmd, draft.ask, draft.pick, draft.outcome, draft.askToday, draft.askSearch, draft.askSg, draft.askStats, ...shown, ...Object.values(draft.picks), rvNoteNow()].some(s => (s || '').trim())) return true;
     if (Object.keys(draft.edit).some(id => edTyped(+id))) return true;      // an editor field typed in and not staged yet
     if (Object.values(draft.step).some(s => (s || '').trim())) return true;      // an Add a step line
     if (ui.remOpen !== null || ui.dueOpen !== null || chat.busy) return true;
@@ -2276,7 +2289,7 @@
     const bar = document.querySelector('header.bar'); if (bar) document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
     renderRail();
     const p = document.getElementById('panel');
-    const fns = { today: renderToday, timeline: renderTimeline, projects: renderProjects, review: renderReview, search: renderSearch, chat: renderChat, log: renderLog, settings: settingsPage };
+    const fns = { today: renderToday, timeline: renderTimeline, projects: renderProjects, review: renderReview, search: renderSearch, stats: renderStats, chat: renderChat, log: renderLog, settings: settingsPage };
     const held = heldDraftBox(p);
     taskPlacesDrawn.clear(); editorsDrawn.clear();
     if (ui.tab !== 'review' || ui.page !== null) stopFollow();      // renderReview starts it again
@@ -5279,7 +5292,7 @@
     if (c) { handoffCheck(String(c.dataset.hoCheck || '')); return; }
     const op = t.closest('[data-ho-open]');
     if (op) { if (e.preventDefault) e.preventDefault(); handoffOpen(+op.dataset.hoOpen, +op.dataset.hoId); return; }
-    handoffSettingsClick(t);
+    if (!handoffSettingsClick(t)) statsSettingsClick(t);      // Settings → Stats' Read now (stage 1s)
   }
   // What is typed in a prompt's box (draft.handoff, with the hash the typing began from) and a setting chosen (draft.hoSet;
   // the card drawn again, since the machine picked decides the choices).
@@ -7364,7 +7377,7 @@
   // Where a thread was started (stage 6): a Review card, an opened task or the Today box; nothing for the Chat tab's own.
   function threadTag(t) {
     const tag = t.origin === 'review' && t.task_id != null ? 'Review · Task-' + t.task_id : t.origin === 'task' && t.task_id != null ? 'Task-' + t.task_id : t.origin === 'today' ? 'Today'
-      : t.origin === 'search' ? 'Search' : t.origin === 'suggestion' ? 'Review · a suggestion' : '';
+      : t.origin === 'search' ? 'Search' : t.origin === 'stats' ? 'Stats' : t.origin === 'suggestion' ? 'Review · a suggestion' : '';
     return tag ? `<span class="otag">${tag}</span> · ` : '';
   }
   const CANNED_SAID = { search_mail: 'Search related emails', draft_reply: 'Draft a reply', related: 'What else is related?', split: 'Split into steps' };      // a canned turn's own bubble
@@ -7443,7 +7456,7 @@
     return places.get(key);
   }
   // A box on a tab (Today's, Search's): where its closed thread is remembered and where its question is typed.
-  const BOX_PLACE = { today: { closed: 'factotum.todayClosed', draft: 'askToday' }, search: { closed: 'factotum.searchClosed', draft: 'askSearch' } };
+  const BOX_PLACE = { today: { closed: 'factotum.todayClosed', draft: 'askToday' }, search: { closed: 'factotum.searchClosed', draft: 'askSearch' }, stats: { closed: 'factotum.statsClosed', draft: 'askStats' } };
   function closedBox(origin) { try { return +localStorage.getItem(BOX_PLACE[origin].closed) || null; } catch (_) { return null; } }
   // A second call while one loads gets the first's promise, so a sender can wait for the thread before its turn.
   function loadPlace(pl) {
@@ -7483,9 +7496,10 @@
     render();
     // Search carries only the ticked rows (the server adds the first results when none are) and what was searched;
     // a suggestion card carries its draft as it stands, and no task.
-    const carried = pl.task_id ? [pl.task_id] : attached || (pl.origin === 'search' ? [...ui.sel] : pl.origin === 'suggestion' ? [] : attachedIds());
+    const carried = pl.task_id ? [pl.task_id] : attached || (pl.origin === 'search' ? [...ui.sel] : pl.origin === 'suggestion' || pl.origin === 'stats' ? [] : attachedIds());
     const body = { thread_id: pl.thread_id, origin: pl.origin, task_id: pl.task_id, fresh: pl.fresh, text, attached: carried, canned };
     if (pl.origin === 'search') body.search = Object.assign({}, sq);
+    if (pl.origin === 'stats') body.stats = Object.assign({}, stv.p);      // the Stats tab's parameters: the server runs the stats again (stage 1s)
     if (pl.origin === 'suggestion') { body.card_id = pl.card_id; const sg = sgCard(pl.card_id); if (sg) body.draft = sgBody(sgDraft(sg)).draft; }
     let result = null, error = null, refused = null, started = false;
     try {
@@ -8160,11 +8174,16 @@
       <p style="margin-top:16px" class="hint">Every control saves when it changes. <button class="btn small" id="settings-save">Save now</button> <span id="settings-state"></span></p>
     </div>`;
   }
-  // Stats (stage 1a): Settings → Stats, one switch (stats.time.ask), saved alone by the page's saver as Hand-off's is.
+  // Stats (stage 1a): Settings → Stats, one switch (stats.time.ask), saved alone by the page's saver as Hand-off's is. Stage 1s: after it,
+  // "Read what Canvas still knows": the span (stv.canvasDays, a page variable, never a Settings key), Read now (statsSettingsClick through
+  // the Settings click path) and the read's state as GET /api/settings' `stats_canvas` says it, in STATS_WORD's words.
   function statsSettingsHtml(st, w) {
-    const e = (st && st.effective) || {};
+    const e = (st && st.effective) || {}, sw = STATS_WORD, c = st && st.stats_canvas;
+    const off = !c || c.scheduler === false || c.token === false || !!c.requested, line = statsCanvasLine(c, sw);
+    const opts = sw.canvasDays.map(([d, l]) => `<option value="${d}"${d === stv.canvasDays ? ' selected' : ''}>${esc(l)}</option>`).join('');
     return `<h3>${esc(w.head)}</h3>`
-      + `<div class="field"><label for="s-stats.time.ask">${esc(w.askLabel)}<span class="sub">${esc(w.askSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-stats.time.ask" data-key="stats.time.ask" ${e['stats.time.ask'] === true ? 'checked' : ''}><span>On</span></label></div></div>`;
+      + `<div class="field"><label for="s-stats.time.ask">${esc(w.askLabel)}<span class="sub">${esc(w.askSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-stats.time.ask" data-key="stats.time.ask" ${e['stats.time.ask'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
+      + `<div class="field"><label for="st-canvas-days">${esc(sw.canvasLabel)}<span class="sub">${esc(sw.canvasSub)}</span></label><div class="stcanvas"><select id="st-canvas-days">${opts}</select> <button class="btn small" data-st-canvas${off ? ' disabled' : ''}>${esc(sw.canvasRead)}</button>${line ? `<p class="hint">${esc(line)}</p>` : ''}</div></div>`;
   }
   // Stage 4 (Task 5): Settings → Web lookups and your sources. The two web switches (Read whole pages under Web lookups), one
   // lookup's budget and the reader's model (Settings keys, saved by the page's saver, one changed control at a time); then each
@@ -8521,6 +8540,430 @@
     panel.querySelectorAll('[data-search-more]').forEach(b => b.onclick = () => { b.disabled = true; srch.limit = Math.min(SEARCH_MOST, srch.limit + SEARCH_PAGE); runSearch(); });
     panel.querySelectorAll('[data-search-retry]').forEach(b => b.onclick = () => { srch.error = ''; runSearch(); render(); });
     panel.querySelectorAll('[data-sres-open]').forEach(b => b.onclick = () => openPage(+b.dataset.sresOpen));
+  }
+
+  // ---------- stats (stage 1s): the Stats tab ----------
+  // The Stats tab (design 2026-11-25-task-stats §9, the mockup the owner approved): pickers, the request in words, the eleven panels in
+  // STATS_PANELS' order, "How long did these take?", then the box. Every figure is the engine's (GET /api/stats/panels), every sentence about one
+  // is Python's (its `words`), drawn through esc; the page draws bars and numbers and words nothing. Nothing here names the voice controller.
+  // The parameters as kept in this browser, each checked (anything else is the default's).
+  function statsClean(o) {
+    const out = {}, x = o && typeof o === 'object' ? o : {};
+    if (STATS_WORD.periods.some(([k]) => k === x.period)) out.period = x.period;
+    if (STATS_WORD.splits.some(([k]) => k === x.split)) out.split = x.split;
+    for (const k of ['from', 'to']) if (typeof x[k] === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x[k])) out[k] = x[k];
+    if (typeof x.compare === 'boolean') out.compare = x.compare;
+    return out;
+  }
+  // A word with its {slots} filled (pure).
+  function statsFill(s, o) { return String(s).replace(/\{(\w+)\}/g, (m, k) => Object.prototype.hasOwnProperty.call(o || {}, k) ? String(o[k]) : m); }
+  // A day as the panels write it: "1 November 2026" (full), "26 October" (long) or "26 Oct"; the day of the month alone for a week's column.
+  function statsDay(iso, form) {
+    const d = new Date(String(iso || '').slice(0, 10) + 'T12:00:00');
+    if (isNaN(d)) return '';
+    if (form === 'day') return String(d.getDate());
+    return d.toLocaleDateString('en-GB', Object.assign({ day: 'numeric', month: form === 'short' || !form ? 'short' : 'long' }, form === 'full' ? { year: 'numeric' } : {}));
+  }
+  // The days from one day to another, both counted (a compare's span; nothing about a task).
+  function statsSpanDays(a, b) {
+    const x = new Date(String(a || '') + 'T12:00:00'), y = new Date(String(b || '') + 'T12:00:00');
+    return isNaN(x) || isNaN(y) || y < x ? null : Math.round((y - x) / 86400000) + 1;
+  }
+  // The picker row (pure): Period, the custom range's two days only for `custom`, Compare (not for all time), Split. `days`: the period's
+  // length for "Compare with the N days before".
+  function statsBarHtml(p, w, days) {
+    const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+    const rng = p.period === 'custom' ? `<span class="strange"><input type="date" id="st-from" value="${esc(p.from)}" aria-label="${esc(w.from)}"> ${esc(w.to)} <input type="date" id="st-to" value="${esc(p.to)}" aria-label="${esc(w.to)}"></span>` : '';
+    const cw = /_week$/.test(p.period) ? w.compareWeek : /_month$/.test(p.period) ? w.compareMonth : days ? statsFill(w.compareDays, { n: days }) : '';
+    const cmp = p.period !== 'all' && cw ? `<label class="stcmp"><input type="checkbox" id="st-compare"${p.compare ? ' checked' : ''}> ${esc(cw)}</label>` : '';
+    return `<div class="stbar"><label class="stl per">${esc(w.period)} <select id="st-period" class="stperiod">${opt(w.periods, p.period)}</select></label>${rng}${cmp}`
+      + `<label class="stl spl">${esc(w.split)} <select id="st-split">${opt(w.splits, p.split)}</select></label></div>`;
+  }
+  // One panel (pure): the folding heading with its base and era, the folded line (Python's head), the body only when open.
+  function statsPanelHtml(key, title, base, era, head, body, folded) {
+    return `<section class="stp${folded ? ' folded' : ''}" data-panel="${esc(key)}"><h3><button class="fold" data-stfold="${esc(key)}" aria-expanded="${!folded}">${esc(title)}</button>`
+      + `${base ? `<span class="base">${esc(base)}</span>` : ''}${era ? `<span class="era">${esc(era)}</span>` : ''}</h3>`
+      + `<div class="fhead">${esc(head)}</div>${folded ? '' : `<div class="stbody">${body}</div>`}</section>`;
+  }
+  // Headline figures (pure): each {n, l, vs, quiet}, the number first, its words, "against N" under it with compare.
+  function statsFigsHtml(figs) {
+    return `<div class="stfigs">${figs.map(f => `<div class="stfig${f.quiet ? ' quiet' : ''}"><span class="n">${esc(f.n)}</span><span class="l">${esc(f.l)}</span>${f.vs ? `<span class="vs">${esc(f.vs)}</span>` : ''}</div>`).join('')}</div>`;
+  }
+  // Columns over time (pure): values with their labels under them; opts {part: indexes hatched, before / beforeLabels: the period before,
+  // muted, left of a rule, label: the chart's name, titles / beforeTitles: each column's whole name for the aria-label}.
+  function statsColsHtml(values, labels, opts) {
+    const o = opts || {}, before = o.before || null, part = o.part || [], bpart = o.beforePart || [];
+    const top = Math.max(1, ...values.map(Number), ...(before || []).map(Number));
+    const col = (v, cls) => { const h = v ? Math.max(2, Math.round(v / top * 100)) : 0; return `<span class="stcol${cls}"><i style="height:${h}%"></i><span class="v" style="bottom:${h}%">${esc(v)}</span></span>`; };
+    const cols = [], ax = [];
+    if (before) {
+      before.forEach((v, j) => { cols.push(col(v, ' before' + (bpart.includes(j) ? ' part' : ''))); ax.push(`<span>${esc((o.beforeLabels || [])[j])}</span>`); });
+      cols.push('<span class="stcol sep"></span>'); ax.push('<span class="sep"></span>');
+    }
+    values.forEach((v, i) => { cols.push(col(v, part.includes(i) ? ' part' : '')); ax.push(`<span>${esc(labels[i])}</span>`); });
+    const names = o.titles || labels;
+    let said = values.map((v, i) => `${names[i]} ${v}`).join(', ');
+    if (before) said = (o.beforeTitles || o.beforeLabels || []).map((l, j) => `${l} ${before[j]}`).join(', ') + '; ' + said;
+    return `<div class="stcols" role="img" aria-label="${esc((o.label || '') + ': ' + said)}">${cols.join('')}</div><div class="staxis" aria-hidden="true">${ax.join('')}</div>`;
+  }
+  // A bar list (pure): each row {name, frac 0..1, val, x (beside the value, muted), bfrac, bval (the period before)}; opts {label, compare}.
+  function statsBarsHtml(rows, opts) {
+    const o = opts || {}, pc = f => Math.max(0, Math.min(100, Math.round((Number(f) || 0) * 100)));
+    const out = rows.map(r => {
+      const two = o.compare && r.bfrac != null;
+      const tr = two ? `<span class="tr two"><span><i style="width:${pc(r.frac)}%"></i></span><span><i style="width:${pc(r.bfrac)}%;background:var(--line)"></i></span></span>`
+        : `<span class="tr"><i style="width:${pc(r.frac)}%"></i></span>`;
+      return `<span class="lb2">${esc(r.name)}</span>${tr}<span class="val">${esc(r.val)}${r.x ? `<span class="x"> ${esc(r.x)}</span>` : ''}${two && r.bval != null ? ` <span class="vs">${esc(r.bval)}</span>` : ''}</span>`;
+    });
+    const said = rows.map(r => `${r.name} ${r.val}${r.x ? ' ' + r.x : ''}`).join('; ');
+    return `<div class="stbars" role="img" aria-label="${esc((o.label || '') + ': ' + said)}">${out.join('')}</div>`;
+  }
+  // A share of one base, segmented (pure): parts [class, name, n] (a zero is left out), each count named beside its swatch; `width` 0..1
+  // draws it shorter, by its size.
+  function statsShareHtml(parts, label, width) {
+    const shown = parts.filter(([, , n]) => n);
+    const seg = shown.map(([c, , n]) => `<i class="${esc(c)}" style="flex:${Number(n)} 1 0"></i>`).join('');
+    const keys = shown.map(([c, name, n]) => `<li><i class="${esc(c)}"></i>${esc(name)} <b>${esc(n)}</b></li>`).join('');
+    const tot = shown.reduce((a, [, , n]) => a + Number(n), 0);
+    const w = width != null ? ` style="width:${Math.round(Math.max(width, 0.04) * 100)}%"` : '';
+    return `<div class="stseg"${w} role="img" aria-label="${esc(label + ': ' + shown.map(([, name, n]) => `${name} ${n}`).join(', ') + ', of ' + tot)}">${seg}</div><ul class="stkeys">${keys}</ul>`;
+  }
+  // Ranges of days (pure): each row {label, median, p80}: the median a dot, the bar from it to where four in five had finished; one axis.
+  function statsRangeRowsHtml(rows, w) {
+    const top = Math.max(1, ...rows.map(r => Number(r.p80 != null ? r.p80 : r.median) || 0));
+    const at = v => (Math.min(v, top) / top * 100).toFixed(1);
+    const ax = `<span></span><span class="tk" aria-hidden="true"><span style="left:0">0</span><span style="left:50%">${esc(Math.round(top / 2))}</span><span style="left:100%">${esc(top)} ${esc(w.days)}</span></span><span></span>`;
+    const tr = rows.map(r => `<span>${esc(r.label)}</span><span class="tr">${r.p80 != null ? `<span class="r" style="left:${at(r.median)}%;width:${(at(r.p80) - at(r.median)).toFixed(1)}%"></span>` : ''}<span class="d" style="left:${at(r.median)}%"></span></span>`
+      + `<span class="val"><b>${esc(r.median)}</b> · <b>${esc(r.p80 != null ? r.p80 : '—')}</b></span>`).join('');
+    const said = rows.map(r => `${r.label} ${r.median} and ${r.p80 != null ? r.p80 : '—'}`).join('; ');
+    return `<div class="strange-rows" role="img" aria-label="${esc(w.titles.days + ': ' + said)}">${ax}${tr}</div>`
+      + `<p class="stcap"><span class="key"><i style="border-radius:50%"></i>${esc(w.half)}</span><span class="key"><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>${esc(w.fourInFive)}</span></p>`;
+  }
+  // Tasks with steps (pure): a row each, the task's number and name (a link to its page), how many of its steps are closed, reached.
+  function statsMsHtml(rows, w) {
+    return `<div class="stms">${rows.map(r => {
+      const n = Number(r.steps) || 0, d = Number(r.closed) || 0, pct = n ? Math.round(d / n * 100) : 0, reached = r.reached_on != null;
+      return `<div class="ms${reached ? ' reached' : ''}"><span class="nm"><a class="code" href="/t/${Number(r.id)}" data-st-task="${Number(r.id)}">Task-${Number(r.id)}</a>${esc(r.name)}${r.longterm ? ` <span class="chip lt">${esc(w.longterm)}</span>` : ''}</span>`
+        + `<span class="pr"><span class="bar"><span style="width:${pct}%"></span></span>${esc(statsFill(w.steps, { d, n }))}${reached ? ' · ' + esc(w.reached) : ''}</span></div>`;
+    }).join('')}</div>`;
+  }
+  // The figures of a chart as a table (pure): `cols` the heads, `rows` arrays of cells (the first a name, the others numbers).
+  function statsTableHtml(cols, rows) {
+    return `<div class="stscroll"><table class="utable"><thead><tr>${cols.map((c, i) => `<th${i ? ' class="num"' : ''}>${esc(c)}</th>`).join('')}</tr></thead>`
+      + `<tbody>${rows.map(r => `<tr>${r.map((v, i) => i ? `<td class="num" data-l="${esc(String(cols[i]).toLowerCase())}">${esc(v)}</td>` : `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
+  // A chart with "Show the figures as a table" under it; the table under the chart once asked for (`tables` holds the chart keys open).
+  function statsChartHtml(key, chart, cols, rows, tables, w) {
+    const on = tables.has(key);
+    return `${chart}${on ? statsTableHtml(cols, rows) : ''}<button class="btn small sttable" data-sttable="${esc(key)}" aria-expanded="${on}">${esc(on ? w.tableHide : w.table)}</button>`;
+  }
+  // Python's sentences, each a note.
+  function statsNotesHtml(lines, cls) { return (lines || []).map(s => `<p class="${cls || 'stnote'}">${esc(s)}</p>`).join(''); }
+  // A split's key as drawn: (none) has no name of its own.
+  function statsKey(k, split, w) {
+    if (k === '(none)' || k === '' || k == null) return split === 'project' || split === 'none' ? w.noProject : '—';
+    return split === 'source' && w.sources[k] ? w.sources[k] : String(k);
+  }
+  // A capital first letter (a column's or a strip's title from a word of the table).
+  function statsCap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+  // A split's name as the picker says it (a tag split, kept for 1b, has none here).
+  function statsSplitName(split, w) { return (w.splits.find(([k]) => k === split) || ['', ''])[1]; }
+  // Flow (pure): the figures, the three weekly strips (came in, finished, dropped) with the period before muted left of a rule, a split's
+  // table, the age of what is open, then Python's sentences.
+  function statsFlowHtml(r, w, o) {
+    const p = r.panels.flow, f = p.figures || {}, b = p.before && p.before.figures, cmp = !!b, split = r.params.split;
+    const vs = k => (cmp && b[k] != null ? statsFill(w.against, { n: b[k] }) : '');
+    const st = f.open_start;
+    const figs = [{ n: f.came, l: w.came, vs: vs('came') }, { n: f.finished, l: w.finished, vs: vs('finished') }, { n: f.dropped, l: w.dropped, vs: vs('dropped') },
+      { n: f.let_go, l: w.letGo, vs: vs('let_go') }, { n: f.open_now, l: w.openNow }];
+    if (st) figs.push({ n: (st.exact ? '' : '~') + st.n, l: statsFill(w.openOn, { day: statsDay(st.day) }), vs: cmp && b.open_start ? statsFill(w.against, { n: (b.open_start.exact ? '' : '~') + b.open_start.n }) : '' });
+    const weeks = p.weeks || [], bw = (cmp && p.before.weeks) || [];
+    const labels = weeks.map(x => statsDay(x.start, 'day')), titles = weeks.map(x => statsDay(x.start, 'long'));
+    const part = weeks.map((x, i) => (x.part ? i : -1)).filter(i => i >= 0), bpart = bw.map((x, i) => (x.part ? i : -1)).filter(i => i >= 0);
+    let strips = '';
+    if (weeks.length) {
+      strips = '<div class="stmult">' + [['came', w.came], ['finished', w.finished], ['dropped', w.dropped]].map(([k, t]) => `<div><p class="sth">${esc(statsCap(t))} <b>${esc(f[k])}</b>${cmp && b[k] != null ? `<span>${esc(statsFill(w.against, { n: b[k] }))}</span>` : ''}</p>`
+        + statsColsHtml(weeks.map(x => x[k]), labels, { part, before: cmp && bw.length ? bw.map(x => x[k]) : null, beforePart: bpart, beforeLabels: bw.map(x => statsDay(x.start, 'day')), beforeTitles: bw.map(x => statsDay(x.start, 'long')), titles, label: statsCap(t) }) + '</div>').join('') + '</div>';
+      const first = (bw.length ? bw : weeks)[0].start, last = weeks[weeks.length - 1].start, bd = cmp && r.range.before ? statsSpanDays(r.range.before[0], r.range.before[1]) : null;
+      strips += `<p class="stcap">${esc(statsFill(w.weeksOf, { from: statsDay(first, 'long'), to: statsDay(last, 'long') }))} <span class="key"><i></i>${esc(w.week)}</span>${part.length || bpart.length ? `<span class="key"><i class="part"></i>${esc(w.partWeek)}</span>` : ''}${bd ? `<span class="key"><i class="before"></i>${esc(statsFill(w.before, { n: bd }))}</span>` : ''}</p>`;
+      const cols = [w.week].concat([w.came, w.finished, w.dropped].map(statsCap));
+      strips = statsChartHtml('flow:weeks', strips, cols, bw.concat(weeks).map(x => [statsDay(x.start, 'long'), x.came, x.finished, x.dropped]), o.tables, w);
+    }
+    let spl = '';
+    if (p.split_rows) {
+      const cols = [statsSplitName(split, w)].concat([w.came, w.finished, w.dropped, w.openNow].map(statsCap));
+      spl = statsTableHtml(cols, p.split_rows.map(x => [statsKey(x.key, split, w), x.came, x.finished, x.dropped, x.open_now]));
+    }
+    const a = p.ages || {}, ak = ['week', 'month', 'quarter', 'older'], amax = Math.max(1, ...ak.map(k => Number(a[k]) || 0)), aN = ak.reduce((s, k) => s + (Number(a[k]) || 0), 0);
+    const ageRows = ak.map((k, i) => ({ name: w.ageRows[i], frac: (Number(a[k]) || 0) / amax, val: String(a[k] || 0) }));
+    const ages = aN ? `<div><p class="sub">${esc(w.ages)}</p>${statsChartHtml('flow:ages', statsBarsHtml(ageRows, { label: w.ages }), ['', w.openNow], ageRows.map(x => [x.name, x.val]), o.tables, w)}</div>` : '';
+    return statsFigsHtml(figs) + strips + spl + ages + statsNotesHtml(o.lines);
+  }
+  // Follow-through (pure): the two classes side by side, never one bar and never added: each its own count of its own base (on time of
+  // resolved, the engine's percentage beside it only when it gave one), its outcomes as one segmented bar; a class the record does not
+  // cover yet says so. Python's sentences under them, the lesser facts (dates heard, undated commitments, why dropped) behind one line.
+  function statsFollowHtml(r, w, o) {
+    const p = r.panels.follow, to = r.range.to, b = p.before;
+    const box = (which, title) => {
+      const c = p[which] || {};
+      if (c.since && to && c.since > to) return `<div><div class="stshare"><div class="sth"><b>${esc(title)}</b></div><p class="stnone">${esc(statsFill(w.notKept, { day: statsDay(c.since, 'full') }))}</p></div></div>`;
+      const big = c.resolved ? `<span class="big">${esc(statsFill(w.ofN, { a: c.on_time, b: c.resolved }))}</span><span class="base">${esc(w.outcomes.on_time)}${c.pct != null ? ' ' + esc(statsFill(w.pct, { n: c.pct })) : ''}</span>` : '';
+      const ks = [['c-ok', 'on_time'], ['c-day', 'within_day'], ['c-late', 'late'], ['c-miss', 'missed'], ['c-aside', 'aside'], ['c-after', 'dropped_after'], ['c-let', 'lapsed']];
+      const parts = ks.map(([cl, k]) => [cl, w.outcomes[k], Number(c[k]) || 0]);
+      const share = parts.some(x => x[2]) ? statsChartHtml('follow:' + which, statsShareHtml(parts, title), ['', title], parts.map(x => [x[1], x[2]]), o.tables, w) : '';
+      const bc = b && b[which];
+      const vs = bc && bc.resolved ? `<p class="stvs">${esc(statsFill(w.before, { n: statsSpanDays(r.range.before[0], r.range.before[1]) || '' }))}: ${esc(statsFill(w.ofN, { a: bc.on_time, b: bc.resolved }))} ${esc(w.outcomes.on_time)}${bc.pct != null ? ' ' + esc(statsFill(w.pct, { n: bc.pct })) : ''}</p>` : '';
+      return `<div><div class="stshare"><div class="sth"><b>${esc(title)}</b>${big}</div>${share}${vs}</div></div>`;
+    };
+    let spl = '';
+    if (p.split_rows) {
+      const cell = c => (c && c.came ? statsFill(w.ofN, { a: c.on_time, b: c.resolved }) + (c.pct != null ? ' ' + statsFill(w.pct, { n: c.pct }) : '') : '—');
+      spl = statsTableHtml([statsSplitName(r.params.split, w), w.outside, w.own], p.split_rows.map(x => [statsKey(x.key, r.params.split, w), cell(x.outside), cell(x.own)]));
+    }
+    const lines = o.lines || [], u = p.undated || {}, y = p.why || {};
+    const tail = (p.heard ? 1 : 0) + (['done', 'dropped', 'let_go', 'open'].some(k => u[k]) ? 1 : 0) + (['not_needed', 'someone_else', 'no_time', 'decided_against', 'unsure', 'unanswered'].some(k => y[k]) ? 1 : 0);
+    const main = lines.slice(0, lines.length - tail), more = lines.slice(lines.length - tail);
+    return `<div class="sttwo">${box('outside', w.outside)}${box('own', w.own)}</div>${spl}${statsNotesHtml(main)}`
+      + (more.length ? `<details class="stmore"><summary>${esc(w.more)}</summary><div>${statsNotesHtml(more)}</div></details>` : '');
+  }
+  // Where it went (pure): each share with its base and the large tasks beside it, the size mix in one hue, then Python's sentences.
+  function statsWhereHtml(r, w, o) {
+    const p = r.panels.where, split = r.params.split, rows = p.rows || [];
+    const head = split === 'area' ? w.byArea : split === 'source' ? w.bySource : w.byProject;
+    const bars = rows.map(x => ({ name: statsKey(x.key, split === 'none' ? 'project' : split, w), frac: (Number(x.share) || 0) / 100, val: x.share != null ? statsFill(w.whereRow, { share: x.share, n: x.tasks }) : '', x: x.large ? statsFill(w.plusLarge, { n: x.large }) : '' }));
+    const list = rows.length ? `<div><p class="sub">${esc(head)}</p>${statsChartHtml('where:rows', statsBarsHtml(bars, { label: head }), [w.key, '%', 'L'], rows.map((x, i) => [bars[i].name, x.share != null ? x.share : '—', x.large || 0]), o.tables, w)}<p class="stcap">${esc(w.whereCap)}</p></div>` : '';
+    const s = p.sizes || {}, sz = [['sz1', 'XS'], ['sz2', 'S'], ['sz3', 'M'], ['sz4', 'L']].map(([c, k]) => [c, k, Number(s[k]) || 0]);
+    const mix = sz.some(x => x[2]) ? `<div><p class="sub">${esc(w.bySize)}</p>${statsChartHtml('where:sizes', statsShareHtml(sz, w.bySize), [w.size, ''], sz.map(x => [x[1], x[2]]), o.tables, w)}</div>` : '';
+    return statsNotesHtml((o.lines || []).slice(0, 1)) + list + mix + statsNotesHtml((o.lines || []).slice(1));
+  }
+  // Multi-step work (pure): Python's counts, then a row per task with steps.
+  function statsMultiHtml(r, w, o) {
+    const p = r.panels.multi;
+    return statsNotesHtml((o.lines || []).slice(0, 1)) + ((p.rows || []).length ? statsMsHtml(p.rows, w) : '') + statsNotesHtml((o.lines || []).slice(1));
+  }
+  // Sources (pure): each group's endings as one bar scaled to the largest group, then Python's sentences.
+  function statsSourcesHtml(r, w, o) {
+    const p = r.panels.sources, rows = (p.rows || []).slice().sort((a, b) => b.tasks - a.tasks || String(a.key).localeCompare(String(b.key)));
+    const top = Math.max(1, ...rows.map(x => Number(x.tasks) || 0));
+    const one = x => {
+      const name = statsKey(x.key, 'source', w), parts = [['c-ok', w.finished, x.finished], ['c-aside', w.dropped, x.dropped], ['c-let', w.letGo, x.let_go], ['c-open', w.outcomes.open, x.open]];
+      return `<div><div class="stshare"><div class="sth"><b>${esc(name)}</b><span class="base">${esc(statsFill(w.bases.sources, { n: x.tasks }))}</span></div>${statsShareHtml(parts, name, (Number(x.tasks) || 0) / top)}</div></div>`;
+    };
+    const cols = [w.split, w.finished, w.dropped, w.letGo, w.outcomes.open].map(statsCap);
+    const chart = rows.length ? statsChartHtml('sources:rows', rows.map(one).join(''), cols, rows.map(x => [statsKey(x.key, 'source', w), x.finished, x.dropped, x.let_go, x.open]), o.tables, w) : '';
+    return chart + statsNotesHtml(o.lines);
+  }
+  // Days from asked to finished (pure): a range per size (half by the dot, four in five by the bar's end), in days only, then Python's sentences.
+  function statsDaysHtml(r, w, o) {
+    const s = r.panels.days.sizes || {};
+    const rows = ['XS', 'S', 'M', 'L', 'none'].filter(k => s[k] && s[k].n && s[k].median != null).map(k => ({ label: k === 'none' ? w.noSize : k, median: s[k].median, p80: s[k].p80 }));
+    const chart = rows.length ? statsChartHtml('days:sizes', statsRangeRowsHtml(rows, w), [w.size, '½', '⅘'], rows.map(x => [x.label, x.median, x.p80 != null ? x.p80 : '—']), o.tables, w) : '';
+    return statsNotesHtml((o.lines || []).slice(0, 1)) + chart + statsNotesHtml((o.lines || []).slice(1));
+  }
+  // Rhythm (pure): when closes were recorded by weekday and by hour, when recordings happened, then Python's sentences (sittings, voice,
+  // Applies, follow-up questions).
+  function statsRhythmHtml(r, w, o) {
+    const p = r.panels.rhythm, c = p.closes || {}, rec = p.recordings || {}, out = [];
+    if (c.n && Array.isArray(c.weekdays)) out.push(`<div><p class="sub">${esc(w.closesByDay)} · ${esc(c.n)}</p>${statsChartHtml('rhythm:closes', statsColsHtml(c.weekdays, w.weekdays, { label: w.closesByDay }), ['', w.closesByDay], w.weekdays.map((d, i) => [d, c.weekdays[i]]), o.tables, w)}</div>`);
+    if (c.n && Array.isArray(c.hours)) {
+      const top = Math.max(1, ...c.hours);
+      const strip = `<div class="sthours" role="img" aria-label="${esc(w.byHour + ': ' + c.hours.map((v, h) => `${h} ${v}`).join(', '))}">${c.hours.map(v => `<i style="height:${Math.round(v / top * 100)}%"></i>`).join('')}</div>`
+        + '<div class="sthaxis" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>';
+      out.push(`<div><p class="sub">${esc(w.byHour)}</p>${statsChartHtml('rhythm:hours', strip, ['', w.byHour], c.hours.map((v, h) => [String(h), v]), o.tables, w)}</div>`);
+    }
+    if (rec.n && Array.isArray(rec.weekdays)) out.push(`<div><p class="sub">${esc(w.recordingsByDay)} · ${esc(rec.n)}</p>${statsChartHtml('rhythm:recordings', statsColsHtml(rec.weekdays, w.weekdays, { label: w.recordingsByDay }), ['', w.recordingsByDay], w.weekdays.map((d, i) => [d, rec.weekdays[i]]), o.tables, w)}</div>`);
+    return out.join('') + statsNotesHtml(o.lines);
+  }
+  // People (pure): Python's sentences, and the people most tasks are owed to (names as the records wrote them).
+  function statsPeopleHtml(r, w, o) {
+    const rows = r.panels.people.rows || [], top = Math.max(1, ...rows.map(x => Number(x.tasks) || 0));
+    const bars = rows.map(x => ({ name: x.name == null ? '—' : x.name, frac: (Number(x.tasks) || 0) / top, val: statsFill(w.owedRow, { n: x.tasks, f: x.finished }) }));
+    const list = rows.length ? `<div><p class="sub">${esc(w.mostOwed)}</p>${statsChartHtml('people:rows', statsBarsHtml(bars, { label: w.mostOwed }), [w.key, w.cols[1], statsCap(w.finished)], rows.map((x, i) => [bars[i].name, x.tasks, x.finished]), o.tables, w)}</div>` : '';
+    const lines = o.lines || [];
+    return statsNotesHtml(lines.slice(0, -1)) + list + statsNotesHtml(lines.slice(-1));
+  }
+  // What Claude proposed (pure): one table of the kinds offered, then Python's sentences (the assistant's among them).
+  function statsClaudeHtml(r, w, o) {
+    const rows = r.panels.claude.rows || {}, keys = ['mail', 'recording', 'planner', 'links', 'filing', 'ripple', 'other'];
+    const got = keys.map((k, i) => [w.kinds[i], rows[k] || {}]).filter(([, x]) => x.offered || x.accepted || x.dismissed || x.undone);
+    const table = got.length ? statsTableHtml(w.cols, got.map(([n, x]) => [n, x.offered || 0, x.accepted || 0, x.dismissed || 0, x.undone || 0])) : '';
+    return table + statsNotesHtml(o.lines);
+  }
+  // Your estimates (pure): Python's sentences, one a line, as the answers arrive.
+  function statsEstimatesHtml(r, w, o) { return statsNotesHtml((o.lines || []).slice(0, 1)) + `<ul class="stlist">${(o.lines || []).slice(1).map(s => `<li>${esc(s)}</li>`).join('')}</ul>`; }
+  // Curiosities (pure): Python's sentences, one a line.
+  function statsCurioHtml(r, w, o) { return `<ul class="stlist">${(o.lines || []).map(s => `<li>${esc(s)}</li>`).join('')}</ul>`; }
+  // The panels (pure): `o` {folded(key, i): whether it starts folded, tables}. A panel the record does not cover draws Python's "Not enough
+  // records yet" in its place; one with nothing to say (no sentence, no base) is left out.
+  function statsPanelsHtml(r, w, o) {
+    const words = (r.words && r.words.panels) || {};
+    return STATS_PANELS.filter(k => r.panels && r.panels[k]).map((k, i) => {
+      const p = r.panels[k], wd = words[k] || { head: '', lines: [], none: null };
+      if (!wd.none && !wd.head && !(wd.lines || []).length && !p.base) return '';
+      const base = p.base != null && w.bases[k] ? statsFill(w.bases[k], { n: p.base }) : '';
+      const era = p.era === 'lived' && p.since ? statsFill(w.since, { day: statsDay(p.since, 'long') }) : '';
+      const shut = o.folded(k, i);
+      const body = shut ? '' : wd.none ? `<p class="stnone">${esc(wd.none)}</p>` : ({ flow: statsFlowHtml, follow: statsFollowHtml, where: statsWhereHtml, multi: statsMultiHtml, sources: statsSourcesHtml, days: statsDaysHtml, rhythm: statsRhythmHtml, people: statsPeopleHtml, claude: statsClaudeHtml, estimates: statsEstimatesHtml, curio: statsCurioHtml })[k](r, w, { lines: wd.lines || [], tables: o.tables });
+      return statsPanelHtml(k, w.titles[k], wd.none ? '' : base, era, wd.head || '', body, shut);
+    }).join('');
+  }
+  // "How long did these take?" (pure): the head (Python's), the waiting rows largest first, `o.max` of them unless `o.all`, then "N more";
+  // "Answers you gave (N)" opens the answered rows with their answer marked, to change one. `tw` TIME_WORD (the six answers and Not sure).
+  function statsTimeHtml(list, w, tw, o) {
+    if (!list) return '';
+    const keys = ['under_30', 'hour', 'few_hours', 'day', 'few_days', 'week_plus', 'unsure'];
+    const row = (t, mark) => `<div class="sttask"><div class="tt"><a class="name" href="/t/${Number(t.id)}" data-st-task="${Number(t.id)}"><span class="code">Task-${Number(t.id)}</span> ${esc(t.name)}</a>${t.closed_on ? `<span class="when">${esc(w.finished)} ${esc(statsDay(t.closed_on))}</span>` : ''}</div>`
+      + `<div class="stans" role="group" aria-label="${esc(statsFill(tw.q, { n: Number(t.id) }))}">${keys.map(k => `<button class="schip${k === 'unsure' ? ' ns' : ''}${mark === k ? ' on' : ''}" data-stans="${Number(t.id)}" data-bucket="${k}" aria-pressed="${mark === k}">${esc(tw[k])}</button>`).join('')}</div></div>`;
+    const waiting = list.waiting || [], answered = list.answered || [], shown = o.all ? waiting : waiting.slice(0, o.max);
+    const rest = (Number(list.total_waiting) || waiting.length) - shown.length;
+    const more = rest > 0 && shown.length < waiting.length ? `<button class="linkish" data-stlist="all">${esc(statsFill(w.listMore, { n: rest }))}</button>` : '';
+    const nA = Number(list.total_answered) || answered.length;
+    const ans = nA ? `<button class="linkish" data-stlist="answered" aria-expanded="${!!o.answered}">${esc(statsFill(w.listAnswered, { n: nA }))}</button>` : '';
+    return `<section class="sttime"><h3>${esc(w.list)}</h3><p class="hint">${esc(list.head || '')}</p>${shown.map(t => row(t, null)).join('')}`
+      + (more || ans ? `<p class="stnote stmorel">${more}${more && ans ? ' · ' : ''}${ans}</p>` : '')
+      + (o.answered && answered.length ? `<div class="stanswered"><p class="stnote">${esc(w.listChange)}</p>${answered.map(t => row(t, t.bucket)).join('')}</div>` : '') + '</section>';
+  }
+  // The query of a load: the parameters as GET /api/stats/panels reads them (from and to only for a custom range).
+  function statsQuery(p, withSplit) {
+    const q = new URLSearchParams({ period: p.period });
+    if (p.period === 'custom') { if (p.from) q.set('from', p.from); if (p.to) q.set('to', p.to); }
+    if (withSplit) { q.set('compare', p.compare ? 'true' : 'false'); q.set('split', p.split); }
+    return q.toString();
+  }
+  // The panels and the list, read together under one number: an older answer is dropped. A custom range waits for its two days.
+  async function loadStats() {
+    if (stv.p.period === 'custom' && !(stv.p.from && stv.p.to)) return;
+    const seq = ++stv.seq;
+    stv.loading = true;
+    let res, list;
+    try { [res, list] = await Promise.all([api('/api/stats/panels?' + statsQuery(stv.p, true)), api('/api/stats/time/waiting?' + statsQuery(stv.p, false))]); }
+    catch (e) {
+      if (seq !== stv.seq) return;
+      stv.loading = false;
+      if (e.message === 'signed out') return;
+      stv.error = e.detail || e.message || 'no answer';
+      if (ui.tab === 'stats' && ui.page === null) render();
+      return;
+    }
+    if (seq !== stv.seq) return;
+    Object.assign(stv, { res, list, loading: false, error: '', at: Date.now() });
+    if (ui.tab === 'stats' && ui.page === null) render();
+  }
+  // The box under the panels: a question about these stats is a chat turn of origin `stats` (the server runs the stats again from the
+  // parameters it is sent); paid, so it runs only on the owner's send. Close as the Search box's.
+  function statsPlaceHtml() {
+    const pl = placeOf('stats', null);
+    if (!pl.loaded) loadPlace(pl);
+    return `<div class="ptoday pstats">${placeHtml(pl, { decision: false, title: STATS_WORD.ask, hint: STATS_WORD.askHint,
+      box: { id: 'stats-ask', key: 'askStats', first: PHONE() ? STATS_WORD.askFirstPhone : STATS_WORD.askFirst, next: STATS_WORD.askNext } })}${pl.messages.length || pl.live ? `<button class="btn small pclose" data-place-close="stats:" ${pl.live ? 'disabled' : ''}>${esc(STATS_WORD.close)}</button>` : ''}</div>`;
+  }
+  // Whether a panel starts folded: on a phone all but the first two, on a desktop none; a tap is remembered as every fold is.
+  function statsFolded(key, i) { return folded('stats:' + key, PHONE() && i >= 2); }
+  // A panel's heading tapped: folded or unfolded, and remembered.
+  function statsFold(key) { const i = STATS_PANELS.indexOf(key); setFold('stats:' + key, !statsFolded(key, i)); render(); }
+  // The Stats tab: the pickers, the request in words, the panels, "How long did these take?" and the box. Read again when drawn with no result
+  // or one older than a minute (never while a load is out, never by itself after a failure: Try again).
+  function renderStats() {
+    if ((!stv.res || Date.now() - stv.at > 60000) && !stv.loading && !stv.error) loadStats();
+    const w = STATS_WORD, r = stv.res, p = stv.p;
+    const days = p.period === 'custom' ? statsSpanDays(p.from, p.to) : r && r.range && r.params && r.params.period === p.period ? statsSpanDays(r.range.from, r.range.to) : null;
+    let body;
+    if (!r) body = stv.error ? `<div class="empty">${esc(statsFill(w.failed, { why: stv.error }))} <button class="btn small" data-st-retry>${esc(w.retry)}</button></div>` : `<div class="empty">${esc(w.loading)}</div>`;
+    else {
+      body = `<p class="stsaid">${esc((r.words && r.words.request) || '')}${stv.error ? ` <span class="hint warn">${esc(statsFill(w.failed, { why: stv.error }))}</span> <button class="btn small" data-st-retry>${esc(w.retry)}</button>` : ''}</p>`
+        + statsPanelsHtml(r, w, { folded: statsFolded, tables: stv.tables })
+        + statsTimeHtml(stv.list, w, TIME_WORD, { max: PHONE() ? 2 : 3, all: stv.listAll, answered: stv.listAnswered });
+    }
+    return `<div class="stats">${statsBarHtml(p, w, days)}${body}${statsPlaceHtml()}</div>`;
+  }
+  // A picker changed: the parameters kept in this browser, and the stats read again (a custom range once both its days are set).
+  function statsSet(ch) {
+    const r = stv.res && stv.res.range;
+    if (ch.period === 'custom' && r && !(stv.p.from && stv.p.to)) Object.assign(ch, { from: r.from, to: r.to });      // Custom range starts at the range drawn
+    Object.assign(stv.p, ch);
+    try { localStorage.setItem('factotum.stats', JSON.stringify(stv.p)); } catch (_) {}
+    stv.error = ''; stv.listAll = false;
+    loadStats(); render();
+  }
+  // The tab's controls (wire() calls it beside wireSearch): the pickers, a panel's fold, a chart's table, an answer, the list's two buttons,
+  // a task's link, Try again.
+  function wireStats(panel) {
+    const sel = (id, f) => { const el = document.getElementById(id); if (el) { el.onchange = () => f(el); el.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); }); } };
+    sel('st-period', el => statsSet({ period: el.value }));
+    sel('st-split', el => statsSet({ split: el.value }));
+    sel('st-compare', el => statsSet({ compare: !!el.checked }));
+    sel('st-from', el => statsSet({ from: el.value }));
+    sel('st-to', el => statsSet({ to: el.value }));
+    panel.querySelectorAll('[data-stfold]').forEach(b => b.onclick = () => statsFold(b.dataset.stfold));
+    panel.querySelectorAll('[data-sttable]').forEach(b => b.onclick = () => { const k = b.dataset.sttable; if (stv.tables.has(k)) stv.tables.delete(k); else stv.tables.add(k); render(); });
+    panel.querySelectorAll('[data-stans]').forEach(b => b.onclick = () => statsAnswer(+b.dataset.stans, b.dataset.bucket));
+    panel.querySelectorAll('[data-stlist]').forEach(b => b.onclick = () => { if (b.dataset.stlist === 'all') stv.listAll = true; else stv.listAnswered = !stv.listAnswered; render(); });
+    panel.querySelectorAll('[data-st-task]').forEach(a => a.onclick = e => { e.preventDefault(); openPage(+a.dataset.stTask); });
+    panel.querySelectorAll('[data-st-retry]').forEach(b => b.onclick = () => { stv.error = ''; loadStats(); render(); });
+  }
+  // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
+  // batch (the Apply's Undo, lastBatch, is left as it was); a 409 is a task not finished any more. Then the list and the panels read again.
+  async function statsAnswer(id, bucket) {
+    if (statsAnswer.busy) return;
+    statsAnswer.busy = true;
+    let res;
+    try { res = await api(`/api/tasks/${id}/time`, { method: 'POST', body: JSON.stringify({ bucket, how: 'later' }) }); }
+    catch (e) {
+      statsAnswer.busy = false;
+      if (e.message === 'signed out') return;
+      toast(e.status === 409 ? TIME_WORD.gone.replace('{n}', id) : 'Not saved: ' + (e.detail || e.message));
+      stv.at = 0; loadStats();
+      return;
+    }
+    statsAnswer.busy = false;
+    logData = null;
+    const d = detailCache.get(id); if (d) d.stale = true;
+    if (res && res.batch_id != null) toast(TIME_WORD.saved, true, { batch: res.batch_id });
+    else toast(TIME_WORD.saved);
+    stv.at = 0; loadStats();
+  }
+  // Settings → Stats' Canvas line (pure): which of the states the server reports (GET /api/settings' `stats_canvas`), as a sentence.
+  function statsCanvasLine(c, w) {
+    if (!c) return '';
+    if (c.scheduler === false) return w.canvasNoScheduler;
+    if (c.token === false) return w.canvasNoToken;
+    if (c.requested) return w.canvasAsked;
+    if (c.last && c.last.ok) return statsFill(w.canvasLast, { when: new Date(c.last.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), line: c.last.line || '' });
+    if (c.last) return w.canvasFailed;
+    return '';
+  }
+  // Settings → Stats' Read now: the read asked for (POST /api/stats/canvas/states, the span chosen), then GET /api/settings read every
+  // 5 s until the scheduler has taken it (at most two minutes). The route's refusal is said as it is.
+  async function statsCanvasRead() {
+    let r;
+    try { r = await api('/api/stats/canvas/states', { method: 'POST', body: JSON.stringify({ days_back: stv.canvasDays }) }); }
+    catch (e) { if (e.message !== 'signed out') toast(e.detail || e.message); return; }
+    if (r && r.asked && settings) settings.stats_canvas = Object.assign({}, settings.stats_canvas, { requested: true });
+    if (ui.tab === 'settings') render();
+    statsCanvasPoll(24);
+  }
+  // One look at the Canvas read's state, and another in 5 s while it is still asked.
+  function statsCanvasPoll(n) {
+    if (n <= 0) return;
+    setTimeout(async () => {
+      let r;
+      try { r = await api('/api/settings'); } catch (_) { return; }
+      if (!settings || !r) return;
+      settings.stats_canvas = r.stats_canvas;
+      if (ui.tab === 'settings' && ui.page === null && !typingNow()) render();
+      if (r.stats_canvas && r.stats_canvas.requested) statsCanvasPoll(n - 1);
+    }, 5000);
+  }
+  // A click on Settings → Stats' controls (handoffClick hands it on after Hand-off's): Read now. True when it was one.
+  function statsSettingsClick(t) {
+    if (!t.closest('[data-st-canvas]')) return false;
+    statsCanvasRead();
+    return true;
+  }
+  // The span chosen for the Canvas read, kept in this page (a document change listener: the select is no Settings key).
+  function statsSettingsChange(e) {
+    const t = e && e.target;
+    if (t && t.id === 'st-canvas-days') { const n = +t.value; if (STATS_WORD.canvasDays.some(([d]) => d === n)) stv.canvasDays = n; }
   }
 
   // ---------- by hand (stage 6): New task ----------
@@ -9374,6 +9817,7 @@
     wireEditors(panel);
     wireByHand(panel);
     wireSearch(panel);
+    wireStats(panel);
     wireSuggestion(panel);
     placeReviewBar();
     const po = document.getElementById('chat-pick-open'); if (po) po.onclick = () => { ui.pickOpen = !ui.pickOpen; draft.pick = ''; render(); const el = document.getElementById('chat-pick'); if (el) el.focus(); };
@@ -9592,6 +10036,8 @@
   document.addEventListener('change', handoffInput);
   document.addEventListener('pointerdown', handoffDismiss, true);
   document.addEventListener('keydown', handoffKey, true);
+  // Stats (stage 1s): the span Settings → Stats' Canvas read will ask for, kept in a page variable (the select is no Settings key).
+  document.addEventListener('change', statsSettingsChange);
   // A tab entered by a tap on the tab row shows its top (2026-11-26: the window's scroll carried over from the tab left, so Today
   // came back drawn at its bottom after a long tab was scrolled). Scrolled after go() put the new address, so the browser keeps
   // the place of the tab left for Back; Chat scrolls itself to its newest message.

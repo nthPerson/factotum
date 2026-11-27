@@ -1583,3 +1583,244 @@ body.vguide-on { overflow: hidden; }
   .vguide .vgsay { margin-bottom: 2px; }
   .vhelp { padding: 4px 6px; font-size: 12px; }
 }
+
+/* ===================================================================================================
+   The Stats tab (stats, stage 1s; design 2026-11-25-task-stats §9): docs/superpowers/research/2026-11-25-task-stats/mockups/stats.css
+   lifted whole (not its scaffolding, not .phfold: the fold is set in JS; not .stgrid: it waits for 1b), its phone block with the
+   bar list's fix, then the page's own rules.
+   =================================================================================================== */
+/* The page: one column of panels, as wide as the Usage view. */
+.stats { max-width: 900px; }
+
+/* The picker row: period, the custom range (when chosen), compare, split. One line on a desktop; on a
+   phone the period takes a row of its own and compare and split share the next. */
+.stbar { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.stbar label.stl { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.stbar select, .stbar input[type=date] { font: inherit; font-size: 13px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--fg); max-width: 100%; }
+.stbar select.stperiod { font-weight: 500; color: var(--fg); border-color: var(--accent); }
+.stbar .strange { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.stbar .stcmp { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg); cursor: pointer; white-space: nowrap; }
+.stbar .stcmp input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+/* The request in words and the era line, under the pickers. */
+.stsaid { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+.stsaid b { color: var(--fg); font-weight: 500; }
+
+/* A panel: a card with a folding heading (section.group's look), its base, its figures, its chart, its notes. */
+.stp { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 12px; margin-bottom: 12px; }
+.stp > h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.stp > h3 .fold { font: inherit; color: var(--fg); letter-spacing: inherit; text-transform: inherit; font-weight: 600; background: none; border: 0; padding: 4px 6px 4px 0; margin: -4px 0; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; border-radius: var(--radius); }
+.stp > h3 .fold::before { content: "▾"; color: var(--muted); width: 10px; display: inline-block; }
+.stp > h3 .base { font-family: var(--mono); font-size: 11px; text-transform: none; letter-spacing: 0; color: var(--muted); }
+.stp > h3 .era { text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--muted); margin-left: auto; }
+/* Folded: the heading keeps one headline figure, so a folded page still reads as a summary. */
+.stp .fhead { display: none; font-size: 13px; color: var(--fg); margin-top: 4px; }
+.stp.folded > h3 .fold::before { content: "▸"; }
+.stp.folded .stbody { display: none; }
+.stp.folded .fhead { display: block; }
+.stp.folded { padding-bottom: 10px; }
+.stbody { margin-top: 10px; display: flex; flex-direction: column; gap: 12px; }
+.stbody > p { margin: 0; }
+.stp .sub { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin: 0 0 6px; }
+.stp .stnote { font-size: 12px; color: var(--muted); margin: 0; }
+.stp .stnote b { color: var(--fg); font-weight: 500; }
+.stp .stout { font-size: 12px; color: var(--muted); margin: 0; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 6px; }      /* what is outside the rate, counted beside it */
+.stp .stout b { color: var(--fg); font-weight: 500; font-family: var(--mono); }
+.stp .stnone { font-size: 13px; color: var(--muted); margin: 0; padding: 10px 12px; background: var(--surface-2); border-radius: 6px; }      /* "Not enough records yet." with from when it is kept */
+.stp .stnone b { color: var(--fg); font-weight: 500; }
+.stp .sttable { align-self: flex-start; font-size: 12px; }
+
+/* Headline figures: a number, its words, its base; with compare on, "against N" under it. */
+.stfigs { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; }
+.stfig { display: flex; flex-direction: column; min-width: 0; }
+.stfig .n { font-family: var(--mono); font-size: 20px; font-weight: 500; line-height: 1.15; color: var(--fg); font-variant-numeric: tabular-nums; }
+.stfig .l { font-size: 12px; color: var(--muted); }
+.stfig .vs { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stfig .vs b { font-family: var(--mono); font-weight: 500; color: var(--fg); }
+.stfig.quiet .n { color: var(--muted); }
+
+/* Columns over time (Usage's day strip, labelled): one series a strip; the period before, with compare on, in
+   the muted ink left of a rule. Values above the columns, the week under each: no legend needed. */
+.stcols { display: flex; align-items: flex-end; gap: 6px; height: 96px; padding: 18px 2px 0; border-bottom: 2px solid var(--line); }
+.stcol { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; position: relative; }
+.stcol i { display: block; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 2px; }
+.stcol .v { position: absolute; left: -4px; right: -4px; margin-bottom: 2px; text-align: center; font-family: var(--mono); font-size: 11px; line-height: 14px; color: var(--fg); }      /* its bottom at the column's top (inline bottom: h%) */
+.stcol.before i { background: var(--line); }
+.stcol.before .v { color: var(--muted); }
+.stcol.part i { background: repeating-linear-gradient(135deg, var(--accent) 0 3px, var(--accent-soft) 3px 6px); }      /* a week the period only partly covers */
+.stcol.before.part i { background: repeating-linear-gradient(135deg, var(--line) 0 3px, var(--surface) 3px 6px); }
+.stmult > div + div .sth, .stmult .sth { margin-top: 4px; }
+.stcol.sep { flex: 0 0 1px; background: var(--line); height: 100%; }
+.staxis { display: flex; gap: 6px; padding: 4px 2px 0; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.staxis span { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.staxis span.sep { flex: 0 0 1px; }
+.stmult { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 18px; }      /* small multiples: created, finished, dropped */
+.stmult .sth { font-size: 13px; margin: 0 0 2px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.stmult .sth b { font-family: var(--mono); font-weight: 500; }
+.stmult .sth span { font-size: 12px; color: var(--muted); }
+.stcap { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.stcap .key { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; }
+.stcap .key i { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); display: inline-block; }
+.stcap .key i.before { background: var(--line); }
+.stcap .key i.part { background: repeating-linear-gradient(135deg, var(--accent) 0 3px, var(--accent-soft) 3px 6px); }
+
+/* A bar list: label, bar, value as text (the phone's form of every category chart, and the desktop's too). */
+.stbars { display: grid; grid-template-columns: minmax(7em, 13em) minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; font-size: 13px; }
+.stbars .lb2 { min-width: 0; overflow-wrap: anywhere; }
+.stbars .tr { height: 12px; background: var(--surface-2); border-radius: 3px; overflow: hidden; display: flex; }
+.stbars .tr i { display: block; height: 100%; background: var(--accent); border-radius: 0 3px 3px 0; }
+.stbars .tr.two { flex-direction: column; height: 16px; gap: 2px; background: none; }      /* with compare: this period over the one before */
+.stbars .tr.two i { height: 9px; }
+.stbars .tr.two i + i { height: 5px; background: var(--line); }
+.stbars .tr.two span { display: block; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.stbars .val { font-family: var(--mono); font-size: 12px; color: var(--fg); white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.stbars .val .x { color: var(--muted); font-family: var(--sans); }
+.stbars .val .vs { color: var(--muted); }
+
+/* A share of one base, segmented (follow-through's outcomes, a source's endings): 2 px surface gaps between
+   segments, the counts named beside each swatch, so no colour carries anything alone. */
+.stshare { display: flex; flex-direction: column; gap: 6px; }
+.stshare .sth { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.stshare .sth b { font-weight: 600; }
+.stshare .sth .big { font-family: var(--mono); font-size: 18px; font-weight: 500; }
+.stshare .sth .base { font-size: 12px; color: var(--muted); }
+.stseg { display: flex; gap: 2px; height: 14px; }
+.stseg i { display: block; height: 100%; min-width: 4px; }
+.stseg i:first-child { border-radius: 3px 0 0 3px; } .stseg i:last-child { border-radius: 0 3px 3px 0; }
+.stkeys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin: 0; padding: 0; list-style: none; }
+.stkeys li { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.stkeys li b { font-family: var(--mono); font-weight: 500; color: var(--fg); }
+.stkeys li i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+/* Outcomes: neighbours differ in lightness, not hue alone (the validator failed ok beside accent, and warn beside crit
+   under deuteranopia): on time solid green, within a day pale green outlined, late pale amber outlined, missed solid red. */
+.c-ok { background: var(--ok); } .c-miss { background: var(--crit); }
+.c-day { background: var(--ok-soft); box-shadow: inset 0 0 0 1.5px var(--ok); }
+.c-late { background: var(--warn-soft); box-shadow: inset 0 0 0 1.5px var(--warn); }
+.c-aside { background: var(--muted); } .c-open { background: var(--line); } .c-let { background: var(--top); }
+.stseg .c-aside, .stkeys .c-aside { background: repeating-linear-gradient(135deg, var(--muted) 0 2px, var(--surface-2) 2px 4px); }      /* set aside: texture, not a fifth hue */
+.stseg .c-after, .stkeys .c-after { background: repeating-linear-gradient(135deg, var(--crit) 0 2px, var(--crit-soft) 2px 4px); }      /* dropped after it passed: missed's hue, textured */
+/* An ordered scale (sizes XS to L): one hue, light to dark, never the status colours. */
+.sz1 { background: color-mix(in srgb, var(--accent) 30%, var(--surface)); } .sz2 { background: color-mix(in srgb, var(--accent) 55%, var(--surface)); }
+.sz3 { background: color-mix(in srgb, var(--accent) 80%, var(--surface)); } .sz4 { background: var(--accent); }
+.sttwo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 24px; }      /* the two follow-through figures, side by side and never one bar */
+.sttwo > div { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+.sttwo .stvs { font-size: 12px; color: var(--muted); margin: 0; }
+.sttwo .sth > b:first-child { flex-basis: 100%; }      /* the class's name on its own line: the two boxes' figures line up */
+.stkeys li.z { color: var(--muted); }
+
+/* Closes by hour: 24 thin columns, no value on each (the busiest two named in words beside it); hours under the axis. */
+.sthours { display: flex; align-items: flex-end; gap: 2px; height: 52px; border-bottom: 2px solid var(--line); }
+.sthours i { flex: 1 1 0; min-width: 0; background: var(--accent); border-radius: 2px 2px 0 0; }
+.sthaxis { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; color: var(--muted); padding-top: 4px; }
+
+/* Ranges of days (Days from asked to finished): a track, the median as a dot, the bar to the 80th percentile. */
+.strange-rows { display: grid; grid-template-columns: 6em minmax(0, 1fr) auto; gap: 8px 12px; align-items: center; font-size: 13px; }
+.strange-rows .tr { position: relative; height: 14px; background: var(--surface-2); border-radius: 7px; }
+.strange-rows .tr .r { position: absolute; top: 4px; height: 6px; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 3px; }
+.strange-rows .tr .d { position: absolute; top: 2px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.strange-rows .val { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.strange-rows .val b { font-family: var(--mono); font-weight: 500; color: var(--fg); }
+.strange-rows .tk { position: relative; height: 14px; font-family: var(--mono); font-size: 11px; color: var(--muted); }      /* the axis is the grid's first row, so its track is the rows' track */
+.strange-rows .tk span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.strange-rows .tk span:last-child { transform: translateX(-100%); }
+.strange-rows .tk span:first-child { transform: none; }
+
+.stscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+/* Multi-step work: a row per task with steps (the Linked view's .lgroup head, flattened into a list). */
+.stms { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.stms .ms { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 9px 12px; border-top: 1px solid var(--line); align-items: center; }
+.stms .ms:first-child { border-top: 0; }
+.stms .ms .nm { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.stms .ms .nm .code { margin-right: 6px; }
+.stms .ms .pr { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.stms .ms .pr .bar { display: inline-flex; width: 72px; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.stms .ms .pr .bar span { background: var(--accent); }
+.stms .ms .fx { grid-column: 1 / -1; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.stms .ms.reached .pr { color: var(--ok); }
+
+/* A panel's secondary facts behind one line ("More about follow-through"), open on a wide screen by choice. */
+.stmore { font-size: 13px; }
+.stmore > summary { cursor: pointer; color: var(--accent); font-weight: 500; list-style: none; min-height: 28px; display: flex; align-items: center; gap: 6px; }
+.stmore > summary::before { content: "▸"; color: var(--muted); }
+.stmore[open] > summary::before { content: "▾"; }
+.stmore > div { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
+@media (max-width: 700px) { .stmore > summary { min-height: 44px; } }
+
+/* "How long did these take?": a finished task, its day, the six answers and Not sure, applied at the tap. */
+.sttime { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 12px; margin-bottom: 12px; }
+.sttime > h3 { margin: 0 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--fg); font-weight: 600; }
+.sttime .hint { margin: 0 0 8px; }
+.sttask { padding: 10px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.sttask .tt { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.sttask .tt .name { font-weight: 500; overflow-wrap: anywhere; }
+.sttask .tt .when { font-size: 12px; color: var(--muted); }
+.stans { display: flex; flex-wrap: wrap; gap: 6px; }
+.stans .schip.ns { border-style: dashed; color: var(--muted); }
+
+/* The question box: Search's conversation in place (.ptoday .place), under the panels. */
+.stats .pstats { margin-top: 18px; border-bottom: 0; }
+
+/* Stats, stage 1s (the page, beyond the mockup's lift): the lists of Python's sentences, a task's link in a row, Settings → Stats' Canvas
+   read, and min-width: 0 on every text child of a flex or grid row so a long name wraps inside its panel. */
+.stp .stlist { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.stp .stlist li { overflow-wrap: anywhere; }
+.stp .sttable { align-self: flex-start; }
+.sttask .tt a.name { color: var(--fg); font-weight: 500; text-decoration: none; overflow-wrap: anywhere; min-width: 0; }
+.sttask .tt a.name .code { margin-right: 2px; }
+.stms .ms .nm a.code { text-decoration: none; }
+.stshare .sth > *, .stfig .l, .stkeys li, .stms .ms .nm, .stsaid, .stp .stnote, .stp .stout { min-width: 0; overflow-wrap: anywhere; }
+.sttime .stmorel { margin: 8px 0 0; }
+.stcanvas { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.stcanvas .hint { flex-basis: 100%; margin: 0; }
+
+@media (max-width: 700px) {
+  /* Two selects side by side, each with its word above it; the range (when chosen) and Compare on the rows under them. */
+  .stbar { gap: 8px 10px; }
+  .stbar label.stl { flex: 1 1 0; min-width: 0; flex-direction: column; align-items: stretch; gap: 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+  .stbar label.stl.spl { order: 1; }
+  .stbar .strange { order: 2; flex: 1 1 100%; }
+  .stbar .strange { min-width: 0; }
+  .stbar .strange input[type=date] { flex: 1 1 0; min-width: 0; width: 1px; }      /* a date box's own minimum width ran 2 px past the screen */
+  .stbar .stcmp { order: 3; }
+  .stbar select, .stbar input[type=date] { min-height: 44px; font-size: 16px; width: 100%; }      /* 16 px: iOS does not zoom */
+  .stbar .stcmp { min-height: 44px; flex: 1 1 100%; }
+  .stbar .stcmp input { width: 20px; height: 20px; }
+  .stp { padding: 8px 12px 10px; }
+  .stp > h3 .fold { min-height: 44px; margin: -6px 0; }
+  .stp > h3 .era { margin-left: 0; flex-basis: 100%; }
+  .stfigs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+  .stfig .n { font-size: 18px; }
+  .stmult { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .stmult .stcols { height: 64px; }
+  .stmult > div:not(:last-child) .staxis { display: none; }      /* the three strips share their weeks: one axis, under the last */
+  .stcols { height: 80px; }
+  /* label and value share a line, the bar takes the next one whole. The DOM order is label, bar, value, so the
+     value is packed back into the label's line (dense); without it the value fell under the bar, beside the
+     NEXT row's label, and read as that row's figure. */
+  .stbars { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; grid-auto-flow: row dense; }
+  .stbars .tr { grid-column: 1 / -1; margin-bottom: 6px; }
+  .stbars .lb2 { grid-column: 1; }
+  .stbars .val { grid-column: 2; }
+  .sttwo { grid-template-columns: minmax(0, 1fr); }
+  .strange-rows, .strange-ax { grid-template-columns: 4.5em minmax(0, 1fr); }
+  .strange-rows .val { grid-column: 2; margin-top: -4px; }
+  .stans { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .stans .schip { min-height: 44px; justify-content: center; font-size: 13px; padding: 4px 6px; white-space: normal; text-align: center; line-height: 1.2; border-radius: 10px; }
+  .stans .schip.ns { grid-column: 1 / -1; }
+  .stms .ms { grid-template-columns: minmax(0, 1fr); }
+  /* Stats, stage 1s: what the mockup's static page did not need. Every target a finger taps is 44 px tall; a word that would not
+     wrap inside a flex or grid row (min-width: auto) gets min-width: 0 and may wrap. */
+  .stbar .stcmp { white-space: normal; }
+  .stp .sttable, .sttime .linkish, .stcanvas .btn, .stcanvas select { min-height: 44px; }
+  .stcanvas select { font-size: 16px; }
+  .stkeys li { white-space: normal; }
+  .sttask .tt a.name { min-height: 44px; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
+}
+/* Beside the stack (Talk live, 1280 to 1599 px with the Top list open the panel is about 550 px): the three small
+   multiples one under another, and the follow-through figures stacked, as on a phone. */
+@media (min-width: 1280px) and (max-width: 1599px) {
+  body.assist-on main:not(.rail-min) .stmult { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  body.assist-on main:not(.rail-min) .stmult .stcols { height: 64px; }
+  body.assist-on main:not(.rail-min) .stmult > div:not(:last-child) .staxis { display: none; }
+  body.assist-on main:not(.rail-min) .sttwo { grid-template-columns: minmax(0, 1fr); }
+}

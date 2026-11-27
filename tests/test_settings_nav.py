@@ -14,7 +14,8 @@ import pytest
 from factotum import api
 from test_aloud_page import HTML, JS, NODE, STUBS, _controller, _fn
 
-ORDER = ["today", "review", "chat", "search", "timeline", "projects", "log", "settings"]
+# Stats, stage 1s (the lead's ruling): the Stats tab stands between Projects and Log; Talk stays off it (its set below is unchanged).
+ORDER = ["today", "review", "chat", "search", "timeline", "projects", "stats", "log", "settings"]
 SECTIONS = ["review", "voice", "notifications", "inputs", "accounts", "outputs", "claude", "web", "handoff", "machines", "passkeys",
             "stats", "connections"]
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
@@ -94,7 +95,7 @@ console.log(JSON.stringify({ on: secOnScreen(rects, 120, 900), none: secOnScreen
 
 SETTINGS_FUNCS = ("renderSettings", "settingsSectioned", "secNavHtml", "sourcesSettingsHtml", "handoffSettingsHtml", "machinesSettingsHtml",
                   "passkeysSettingsHtml", "voiceGuideLinkHtml", "voiceOptionsHtml", "rippleModels", "passkeysOf", "handoffReadyWords", "handoffAgo",
-                  "statsSettingsHtml")
+                  "statsSettingsHtml", "statsCanvasLine", "statsFill")      # stats, stage 1s: Settings → Stats' Canvas read
 SETTINGS_PRE = r"""
 let settings = null, connectors = { url: 'https://x/mcp', connectors: [], armed_until: null }, rippleInfo = null, pushInfo = {}, srcProblem = '';
 const settingsDirty = new Map(), loadSettings = () => {}, loadPush = () => {};
@@ -107,7 +108,7 @@ settings = { config_file: 'config/factotum.yaml', accounts: [{ address: 'a@b', d
   effective: { 'review.aloud.enabled': true, 'assistant.enabled': true, 'speech.voice': 'af_heart', 'notify.provider': 'app', 'handoff.enabled': true },
   assistant_sources: [], handoff: { machines: [{ name: 'desk', route: 'ssh', folders: [], approvers: [] }], orphans: [] } };
 """
-SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD")
+SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD", "STATS_WORD", "stv")
 
 
 class _Where(HTMLParser):

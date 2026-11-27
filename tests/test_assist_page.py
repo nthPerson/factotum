@@ -131,7 +131,7 @@ def test_talk_is_drawn_only_where_the_design_puts_it():
     r = _run(r"""
 aloud.info = Object.assign({}, INFO_A);
 out.tabs = {};
-for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 'log', 'settings']) { ui.tab = t; out.tabs[t] = aloudTalkHtml(); }
+for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 'stats', 'log', 'settings']) { ui.tab = t; out.tabs[t] = aloudTalkHtml(); }
 ui.tab = 'today'; aloudBar(); out.drawn = talkEl.innerHTML; out.wired = typeof talkEl.onclick;
 aloud.info = Object.assign({}, INFO_A, { assist: false }); out.off = aloudTalkHtml();
 aloud.info = Object.assign({}, INFO_A, { ready: false }); out.notReady = aloudTalkHtml();
@@ -139,7 +139,7 @@ await talk(); out.live = aloudTalkHtml(); aloudBar(); out.liveDrawn = talkEl.inn
 """)
     for t in ("today", "timeline", "projects", "search", "review"):
         assert 'data-aloud="talk"' in r["tabs"][t] and ">Talk<" in r["tabs"][t], t
-    for t in ("chat", "log", "settings"):
+    for t in ("chat", "stats", "log", "settings"):      # stats, stage 1s: the Stats tab has no Talk (ALOUD_TALK_TABS is stage 1v's)
         assert r["tabs"][t] == "", t
     assert 'data-aloud="talk"' in r["drawn"] and r["wired"] == "function"
     assert r["off"] == "" and r["notReady"] == "" and r["live"] == "" and r["liveDrawn"] == ""
@@ -931,11 +931,11 @@ out.reviewEl = { html: assistEl.innerHTML, hidden: assistEl.hidden, on: bodyCls.
 out.reviewGets = gets('/api/assistant/walk') + gets('/api/assistant/strip'); await aloudStop('stopped');
 await reviewAloud(false); ui.tab = 'today'; out.reviewOnly = aloudStack(); await aloudStop('stopped');
 startAnswer = sa0; await talk(); out.tabs = {};
-for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 'log', 'settings']) { ui.tab = t; out.tabs[t] = aloudStack() !== ''; }
+for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 'stats', 'log', 'settings']) { ui.tab = t; out.tabs[t] = aloudStack() !== ''; }
 """)
     assert r["review"] == "" and r["reviewWithWalk"] == "" and r["reviewOnly"] == "" and r["reviewGets"] == 0
     assert r["reviewEl"] == {"html": "", "hidden": True, "on": False}
-    assert r["tabs"] == {"today": True, "timeline": True, "projects": True, "search": True, "review": True, "chat": False, "log": False, "settings": False}
+    assert r["tabs"] == {"today": True, "timeline": True, "projects": True, "search": True, "review": True, "chat": False, "stats": False, "log": False, "settings": False}      # stats, stage 1s: no stack on Stats
 
 
 def test_the_strip_and_row_words_pass_the_forbidden_words_check():

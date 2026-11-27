@@ -70,7 +70,7 @@ from . import kinds  # noqa: F401  (registers every walk kind: review, list, one
 from .db import begin_write, connect, get_settings, get_task, init_db, log_run, now_iso, rows, seed_accounts, set_setting
 
 WEB = Path(__file__).resolve().parent / "web"
-PAGE_TABS = ("today", "review", "chat", "search", "timeline", "projects", "log", "settings")
+PAGE_TABS = ("today", "review", "chat", "search", "timeline", "projects", "stats", "log", "settings")
 # Page addresses that are not tabs: /new opens Today with New task (the app's long-press shortcut, stage 8).
 SHORTCUT_PATHS = ("new", "help")        # /help (and /help/voice, its own route) opens the voice guide over Today (stage 5, Task 7)
 STAMPED = ("index.html", "app.js", "app.css", "manifest.webmanifest")

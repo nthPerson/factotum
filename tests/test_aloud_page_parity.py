@@ -588,6 +588,10 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
         "controller and opens an overlay that never reads or calls it), after Talk's field checklist. Stats, stage 1a, Task 6: "
         "Settings → Stats (statsSettingsHtml: the one stats.time.ask switch saved alone by the page's saver, words from TIME_WORD), "
         "which names no part of the controller, between Hand-off and Connections"),
+    ("typingNow", "if ([draft.cmd, draft.ask,"): (
+        (("draft.askSearch, draft.askSg", "draft.askSearch, draft.askSg, draft.askStats"),),
+        "Stats, stage 1s: 8fb301c's list of the drafts that count as typed",
+        "Stats, stage 1s: the Stats tab's question counts as typed, as Search's does; no Review aloud script types there"),
     ("saveSettings", "try { const kept = settings.accounts;"): (
         (("snap.has('claude.aloud.model')) aloudInfo()", "snap.has('claude.aloud.model') || snap.has('assistant.enabled')) aloudInfo()"),),
         "Task 9: 8fb301c's save, which reads GET /api/aloud again only for Review aloud's keys",
