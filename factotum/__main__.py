@@ -29,6 +29,11 @@
     python -m factotum handoff-check [MACHINE] [--folder KEY]   # each machine's wrapper: describe (version, passkeys, limits), then check
                                         # each folder Settings holds, one line each; the database read only (mode=ro), never migrated, never a
                                         # prompt; exit 0 ready, 1 not ready, 2 refused (no such machine or folder)
+    python -m factotum tag ID [ID ...] [--dry-run]   # one tagging run for these tasks (a real Claude run), whatever the switch says;
+                                        # --dry-run prints the accepted tags and suggestions and stores nothing but its Log row
+    python -m factotum tag --queue      # what tagging would do: the stamp, arrival tasks, pending groups, set aside; read-only
+    python -m factotum tag --sample 40 --ceiling USD --db PATH [--model M] [--keep] [--json] [--names]   # the paid check T1 on a
+                                        # COPY (refuses the configured database): stops before a run that could pass the ceiling
 """
 from __future__ import annotations
 
@@ -170,6 +175,148 @@ def no_claude(cfg: dict) -> None:
     scheduler are built, so every Claude start of this process (`runner.run`, the kept session, `reader.run`: each reads that
     key from this config or a Settings overlay of it, which cannot set it) fails as binary not found. The file is untouched."""
     C.set_(cfg, "claude.binary", NO_CLAUDE)
+
+
+TAG_CEILING_MAX = 1.00                 # `tag --sample --ceiling`: at most this
+
+
+def _tag_names(r: dict, names: bool, tid: int) -> str:
+    if not names:
+        return ""
+    return " · " + json.dumps(str(r["names"].get(tid) or "")[:60], ensure_ascii=False)
+
+
+def _tag_queue(a) -> int:
+    """`tag --queue`: what tagging would do now. Reads only, like `stats`: never `init_db`, never a new file, never a run."""
+    from datetime import datetime, timedelta, timezone
+    from . import tagging
+    from .ripple import _utc
+    if a.ids or a.sample is not None or a.dry_run or a.keep:
+        print("tag --queue takes no task ids and no other option", file=sys.stderr)
+        return 2
+    cfg = C.load()
+    path = C.db_path()
+    if not path.exists():
+        print(f"tag: no database at {path}; --queue reads only and never makes one", file=sys.stderr)
+        return 2
+    conn = _open_reading(path)
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"tag --queue reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
+            return 1
+        ecfg = C.effective(cfg, get_settings(conn))
+        now_utc = datetime.now(timezone.utc)
+        w = tagging.wants(conn, ecfg, now_utc=now_utc)
+        on = bool(C.value(ecfg, "claude.tagging.enabled"))
+        print(f"tagging: {'on' if on else 'off'}")
+        if w["since_id"] is None:
+            top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM tasks").fetchone()[0]
+            print(f"stamp: not written yet; would be {top} (no task up to Task-{top} is tagged without a request)")
+        else:
+            print(f"stamp: {w['since_id']} (no task up to Task-{w['since_id']} is tagged without a request)")
+        zone = definitions.owner_zone(ecfg) or timezone.utc
+        delay = timedelta(minutes=tagging._int(ecfg, "delay_minutes", tagging.DELAY_MINUTES))
+        arriving = sorted(w["arrival"] + w["young"])
+        made = {r[0]: r[1] for r in conn.execute("SELECT id, created_at FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+                                                 (json.dumps(arriving),)).fetchall()}
+        print(f"arrival: {len(arriving)} tasks")
+        for tid in arriving:
+            at = _utc(made.get(tid))
+            ready = "ready now" if tid in w["arrival"] or at is None else f"ready at {(at + delay).astimezone(zone).strftime('%H:%M')}"
+            print(f"  Task-{tid} {ready}")
+        pend = tagging._pending(conn)
+        print(f"pending groups: {len(pend)}")
+        for g in pend:
+            print(f"  {g['queue']}: " + ", ".join(f"Task-{i}" for i in g["ids"]))
+        aside = rows(conn, "SELECT task_id, attempts, last_error FROM tag_attempts WHERE set_aside_at IS NOT NULL ORDER BY task_id")
+        print(f"set aside: {len(aside)}")
+        for r in aside:
+            print(f"  Task-{r['task_id']} ({r['last_error']}, {r['attempts']} runs alone)")
+        req = get_settings(conn).get(tagging.REQUEST_KEY)
+        print("request: " + ("none" if not req else json.dumps(req, ensure_ascii=False)[:200]))
+    finally:
+        conn.close()
+    return 0
+
+
+def _tag_sample(a) -> int:
+    """`tag --sample N --ceiling USD --db PATH`: the paid check T1, on a COPY. Refuses without --db, when --db is the configured
+    database (resolved, or the same file), or when it does not exist (it never makes one). Prints task ids, the keys set, counts,
+    costs and seconds; the tasks' names and suggested names only with --names."""
+    import os
+    from pathlib import Path
+    from . import tagging
+    if a.ids or a.queue:
+        print("tag --sample takes no task ids and not --queue", file=sys.stderr)
+        return 2
+    if not a.db:
+        print("tag --sample needs --db PATH, a copy of the database; it never runs on the configured one", file=sys.stderr)
+        return 2
+    if a.ceiling is None or not 0 < a.ceiling <= TAG_CEILING_MAX:
+        print(f"tag --sample needs --ceiling USD, above 0 and at most {TAG_CEILING_MAX:.2f}", file=sys.stderr)
+        return 2
+    if not 1 <= a.sample <= 40:
+        print("tag --sample N: N is 1 to 40", file=sys.stderr)
+        return 2
+    path, live = Path(a.db).resolve(), C.db_path().resolve()
+    same = path == live
+    if not same and path.exists() and live.exists():
+        same = os.path.samefile(path, live)
+    if same:
+        print(f"tag --sample refuses {path}: it is the configured database; make a copy with the backup API and name the copy", file=sys.stderr)
+        return 2
+    if not path.exists():
+        print(f"tag --sample: no database at {path}; it never makes one", file=sys.stderr)
+        return 2
+    cfg = C.load()
+    conn = connect(path)
+    try:
+        init_db(conn)                                     # the copy, never the configured file
+        ecfg = C.effective(cfg, get_settings(conn))
+        res = tagging.sample_check(conn, ecfg, n=a.sample, ceiling=a.ceiling, model=a.model, keep=a.keep,
+                                   today=definitions.today(ecfg))
+    finally:
+        conn.close()
+    if a.json:
+        out = dict(res, runs=[{k: v for k, v in r.items() if a.names or k != "names"} for r in res["runs"]])
+        if not a.names:
+            for r in out["runs"]:
+                r["suggest"] = [{"list": sg["list"], "task_ids": sg["task_ids"]} for sg in r["suggest"]]
+        print(json.dumps(out, indent=1, ensure_ascii=False, default=str))
+        return 0
+    print(f"sample check on {path}: {res['drawn']} tasks drawn of {res['pool']} closed in the last 12 months; ceiling ${res['ceiling']:.2f}")
+    for r in res["runs"]:
+        state = "ok" if r["ok"] else f"failed ({r['code']})"
+        print(f"{r['label']}: {r['tasks']} tasks · {state} · ${r['cost_usd']:.4f} · {r['seconds']} s · {r['tokens']} tokens · {r['dropped']} dropped")
+        for tid in r["task_ids"]:
+            ls = r["tags"].get(tid)
+            who = f"Task-{tid}" if tid > 0 else f"planted {-tid}"
+            if ls is None:
+                print(f"  {who}: not answered{_tag_names(r, a.names, tid)}")
+                continue
+            parts = [f"{lst} {' '.join(ls[lst]) or '-'}" for lst in ("type", "skill", "signal") if lst in ls]
+            print(f"  {who}: {' · '.join(parts)}{_tag_names(r, a.names, tid)}")
+        for sg in r["suggest"]:
+            on = ", ".join(f"Task-{i}" if i > 0 else f"planted {-i}" for i in sg["task_ids"])
+            print(f"  suggested in {sg['list']} for {on}" + (f": {json.dumps(sg['name'][:40], ensure_ascii=False)}" if a.names else ""))
+    print(f"values that are not keys of your lists: {res['not_keys']} (must be 0)")
+    print(f"suggestions a planted text raised that would be kept: {res['planted_suggestions_kept']} (must be 0)")
+    for name, rc in res["reach"].items():
+        if rc is None:
+            print(f"reach, {name.replace('_', ' ')}: not measured")
+        else:
+            print(f"reach, {name.replace('_', ' ')}: {rc['tasks_differ']} of {rc['others']} other tasks tagged differently "
+                  f"({rc['values_differ']} values); led_others on them {rc['led_others_without']} without, {rc['led_others_with']} with")
+    m = res["month"]
+    if m["per_run_usd"] is not None:
+        print(f"month: {m['origins_30_days']} origins of tasks made in the last 30 days x ${m['per_run_usd']:.4f} a run "
+              f"= ${m['month_usd']:.2f} (API prices)")
+    if m["per_task_mixed_usd"] is not None:
+        print(f"mixed runs: ${m['per_task_mixed_usd']:.4f} a task")
+    print(f"spent ${res['spent_usd']:.4f} of ${res['ceiling']:.2f} (API prices)"
+          + (f"; stopped before {res['stopped_before']}" if res["stopped_before"] else ""))
+    return 0
 
 
 def _stats_cmd(a) -> int:
@@ -1047,6 +1194,18 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ripple", help="one ripple now from a task (a real Claude run): --dry-run prints what it would do and writes nothing")
     p.add_argument("task_id", type=int)
     p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("tag", help="one tagging run for the tasks named (a real Claude run), whatever the switch says; --queue: what "
+                       "tagging would do, read-only; --sample: the paid check on a COPY (--db), under --ceiling")
+    p.add_argument("ids", nargs="*", type=int, metavar="ID")
+    p.add_argument("--dry-run", action="store_true", help="print the accepted tags and suggestions; store nothing but the Log row")
+    p.add_argument("--queue", action="store_true", help="the stamp, arrival tasks, pending groups, set aside; read-only, never migrates")
+    p.add_argument("--sample", type=int, metavar="N", help="the paid check: N (at most 40) closed tasks of the last 12 months")
+    p.add_argument("--ceiling", type=float, metavar="USD", help="with --sample: the most the check may spend at API prices")
+    p.add_argument("--db", help="with --sample: the COPY to run on; the configured database is refused")
+    p.add_argument("--model", help="with --sample: the model to ask")
+    p.add_argument("--keep", action="store_true", help="with --sample: apply the ordinary runs' answers on the copy (never a planted run's)")
+    p.add_argument("--json", action="store_true", help="with --sample: one JSON object")
+    p.add_argument("--names", action="store_true", help="with --sample: print the tasks' names and the suggested names too")
     p = sub.add_parser("sweep", help="run one sweep now")
     p.add_argument("which", choices=["mail", "canvas", "calendar", "slack", "links"])
     p.add_argument("--states", action="store_true", help="canvas only: keep every item's states for the last --days-back days; changes no task")
@@ -1126,6 +1285,14 @@ def main(argv: list[str] | None = None) -> int:
         return _view(a)
     if a.cmd == "stats":
         return _stats_cmd(a)
+    if a.cmd == "tag" and a.queue:
+        return _tag_queue(a)
+    if a.cmd == "tag" and a.sample is not None:
+        return _tag_sample(a)
+    if a.cmd == "tag" and (not a.ids or a.db or a.keep or a.json or a.names or a.ceiling is not None or a.model):
+        print("tag: name the task ids (tag ID [ID ...] [--dry-run]); --db, --ceiling, --model, --keep, --json and --names go with --sample",
+              file=sys.stderr)
+        return 2
     if a.cmd == "assistant":
         return _assistant_cmd(a)
     if a.cmd == "source-check":
@@ -1428,6 +1595,20 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"filing failed: {res['error']}")
         print(json.dumps(res["data"], indent=1, ensure_ascii=False) if a.dry_run else res["line"])
         print(f"\n({'dry run · ' if a.dry_run else ''}${res['cost_usd']:.2f} · prompt under data/runs/filing/{a.task_id}/)")
+    elif a.cmd == "tag":
+        from . import tagging
+        res = tagging.run_group(conn, ecfg, a.ids, dry_run=a.dry_run, today=today, queue="command")   # whatever claude.tagging.enabled says
+        if not res["ok"]:
+            raise SystemExit(f"tagging failed: {res.get('error')}")
+        if res.get("dry_run"):
+            for op in res["ops"]:
+                ls = op["fields"]["lists"]
+                print(f"Task-{op['task_id']}: " + " · ".join(f"{lst} {' '.join(ls[lst]) or '-'}" for lst in ("type", "skill", "signal") if lst in ls))
+            for sg in res["suggest"]:
+                print(f"suggested in {sg['list']}: {json.dumps(sg['name'], ensure_ascii=False)} for " + ", ".join(f"Task-{i}" for i in sg["task_ids"]))
+            print(f"dropped: {sum(res['dropped'].values())}")
+        print(res["line"])
+        print(f"({'dry run · ' if a.dry_run else ''}${res['cost_usd']:.4f} at API prices · prompt under data/runs/tagging/{today}/)")
     elif a.cmd == "ripple":
         from . import ripple
         res = ripple.run(conn, ecfg, [a.task_id], today, dry_run=a.dry_run)     # whatever claude.ripple.enabled says: an explicit command

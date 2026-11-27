@@ -21,6 +21,10 @@ the review time or turning the brief off takes effect at the next tick.
     ripples         every tick when claude.ripple.enabled (on when the key is absent): one connected group of queued tasks
                     (ripple.next_group: after claude.ripple.delay_seconds of quiet, at once for an outcome, within the hourly
                     cap); off empties the queue
+    tags            every tick when claude.tagging.enabled (on when the key is absent) and tagging.due: one group of tasks
+                    (tagging.job: a split or unanswered group first, then one origin of newly arrived tasks once every task of
+                    it is claude.tagging.delay_minutes old, within claude.tagging.hourly_cap runs an hour); nothing older than
+                    the stamp (state.tagging.since_id, written at the first tick with the switch on) without a request
 
 Daily jobs are "at or after HH:MM, once per day", so a service that was down at 06:30 still sends
 the brief when it comes back. A failed job retries after an hour, not the next day. Everything
@@ -35,7 +39,7 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import app_push, batches, config as C, filing, followups, handoff, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions
+from . import app_push, batches, config as C, filing, followups, handoff, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions, tagging
 from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
@@ -105,6 +109,7 @@ class Scheduler:
                 self.conn.commit()
             self._auto_summary(ecfg, now, st, did)
         self._ripples(ecfg, now, st, did)
+        self._tags(ecfg, now, st, did)
         self._handoffs(ecfg, did)
         return did
 
@@ -537,6 +542,25 @@ class Scheduler:
                 raise RuntimeError(res.get("error") or "no result")
             did.append(f"ripples: {res.get('line')}")       # the run logged itself (kind ripple, with its cost)
         self._run("ripples", now, st, did, job, mark=now.strftime("%Y-%m-%dT%H:%M"))
+
+    def _tags(self, ecfg: dict, now: datetime, st: dict, did: list[str]) -> None:
+        """Task stats 1b: one tagging run a tick at most (tagging.job), asked first whether there is a group to run, so an
+        idle tick writes nothing (but the stamp, once). A failure of that question is the job's own: it runs, fails, is
+        logged and backs off an hour. Every branch of the job commits; the run logs itself (kind tagging, with its cost)."""
+        if not C.value(ecfg, "claude.tagging.enabled"):
+            return
+        try:
+            go = tagging.due(self.conn, ecfg, now)
+        except Exception:
+            self.conn.rollback()        # never leave this thread holding the write lock (every UI Apply would wait on it)
+            go = True
+
+        def job() -> None:
+            line = tagging.job(self.conn, ecfg, now)
+            if line:
+                did.append(f"{tagging.JOB}: {line}")
+        if go:
+            self._run(tagging.JOB, now, st, did, job, mark=now.strftime("%Y-%m-%dT%H:%M"))
 
     # ---- the thread --------------------------------------------------------------------------
 
