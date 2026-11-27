@@ -60,6 +60,21 @@ SYNONYMS = {
     "create": {"create", "create it", "make it", "add it"},
     "dismiss": {"dismiss", "dismiss it", "not a task", "ignore it"},
     "keep_all": {"keep all", "keep them", "keep them all", "keep all of them", "keep"},
+    # task stats 1f: a follow-up question's answers (their own words are the `o_` templates). Read only for an option of
+    # that id, which only a follow-up of its kind offers; none is a command, a yes, a no or another option's words.
+    "under_30": {"half an hour", "less than half an hour", "under thirty minutes", "a few minutes", "ten minutes", "fifteen minutes",
+                 "twenty minutes"},
+    "hour": {"an hour", "one hour", "about one hour", "an hour or so"},
+    "few_hours": {"few hours", "a couple of hours", "two hours", "three hours", "four hours", "several hours"},
+    "day": {"a day", "one day", "all day", "a whole day", "a full day"},
+    "few_days": {"few days", "a couple of days", "two days", "three days", "several days"},
+    "week_plus": {"a week", "about a week", "more than a week", "a couple of weeks", "two weeks", "weeks"},
+    "unsure": {"no idea", "i dont know", "dont know", "i dont remember", "cant remember"},
+    "not_needed": {"not needed", "no longer needed", "didnt need it", "it wasnt needed"},
+    "someone_else": {"somebody else did it", "someone else", "someone else took it"},
+    "no_time": {"no time", "ran out of time", "out of time", "too busy"},
+    "decided_against": {"i decided against it", "changed my mind", "decided not to", "not worth it"},
+    "not_real": {"not a real task", "a duplicate", "duplicate", "a mistake", "wrong task"},
 }
 # The direction a person says: on or off. The item's own option carries one direction (its template words); a phrase of
 # the other direction is not an answer to it.
@@ -344,6 +359,10 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
         if t in NO:
             return M("stop")
         return None
+    if t in YES_PLAIN or t in NO:                          # the first small rule (task stats 1f, spec 4.8.8 (1)): a yes or a no that
+        named = {o["id"] for o in opts if t in SYNONYMS.get(o["id"], ())}     # exactly one offered option names is that answer.
+        if len(named) == 1:                                # Inert in 1f (no synonym is a yes or a no); a standing question came first
+            return M("decide", option=named.pop())
     if t in YES_PLAIN:
         return M("decide", option="rec") if "rec" in ids else M("yes")
     if t in NO:

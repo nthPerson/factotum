@@ -175,6 +175,20 @@ TEMPLATES = {
     "v_win_yesterday": "yesterday", "v_win_back_week": "in the last seven days", "v_win_back": "in the last {n} days",
     "v_sz_XS": "extra small", "v_sz_S": "small", "v_sz_M": "medium", "v_sz_L": "large",
     "v_unnamed": "a task with no name", "v_task_named": "the task {name}",
+    # --- task stats 1f: a follow-up question on Review (a finished or dropped task: how long it took, why it went); the
+    # elapsed time is never said, and every answer's words are an `o_` template the matcher reads (`match.TEMPLATE_WORDS`)
+    "f_took": "A question about finished work: {name}, done {day}.", "f_took_bare": "A question about finished work: {name}.",
+    "f_dropped": "A question about a dropped task: {name}, dropped {day}.", "f_dropped_bare": "A question about a dropped task: {name}.",
+    "q_took": "About how much of your own time did it take? Under half an hour, about an hour, a few hours, about a day, a few days, or a week or more.",
+    "q_dropped": "Why did it go? Not needed any more, someone else did it, no time for it, decided against it, or it wasn't a real task.",
+    "why_took": "It is here because you finished it, and Factotum asks how long some finished tasks took.",
+    "why_dropped": "It is here because you dropped it, and Factotum asks why some dropped tasks went.",
+    "staged_answered": "answered",
+    "o_under_30": "under half an hour", "o_hour": "about an hour", "o_few_hours": "a few hours", "o_day": "about a day",
+    "o_few_days": "a few days", "o_week_plus": "a week or more",
+    "o_not_needed": "not needed any more", "o_someone_else": "someone else did it", "o_no_time": "no time for it",
+    "o_decided_against": "decided against it", "o_not_real": "it wasn't a real task",
+    "o_unsure": "not sure",
 }
 T = TEMPLATES
 
@@ -813,6 +827,22 @@ def _group_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
     return out
 
 
+def _fu_kind(ve: dict) -> str:
+    """A follow-up's kind (task stats 1f): `dropped`, else `took`."""
+    return "dropped" if (ve.get("item") or {}).get("followup") == "dropped" else "took"
+
+
+def _followup_sentences(ve: dict, today: date, names: dict) -> list[str]:
+    """A follow-up question (task stats 1f): which question, the task's short name as every task's name is said, and the
+    day it was closed; never how long ago."""
+    it = ve.get("item") or {}
+    a = it.get("about") or {}
+    k = _fu_kind(ve)
+    name = short(a.get("name"), names=names, own=a.get("id")) or T["this_task"]
+    day = dates.say_day(a.get("closed_on"), today, time=False) if a.get("closed_on") else ""
+    return [T[f"f_{k}"].format(name=name, day=day) if day else T[f"f_{k}_bare"].format(name=name)]
+
+
 def _fit(sentences: list[str], cap: int = MAX_SAY) -> str:
     """The sentences that fit in `cap` words, in order (the first always, cut if it must be). Text others wrote has been
     through `flat`, `subject`, `person` (a forbidden word drops it there); the owner's names and the templates are said
@@ -866,6 +896,8 @@ def _question(ve: dict, today: date, names: dict) -> str:
     if rec and rec.get("said"):
         return _scrub(rec["said"], names=names, today=today)
     kind = ve.get("kind")
+    if kind == "followup":
+        return T[f"q_{_fu_kind(ve)}"]
     if kind == "card":
         return T["q_card"]
     if kind == "group":
@@ -901,6 +933,11 @@ def _more(ve: dict, today: date, names: dict, tz=None) -> tuple[dict, list[str]]
         return {"why": T["why_group"].format(what=what), "text": "", "links": "", "evidence": "",
                 "number": T["number_tasks"].format(list=", ".join(number_words(i) for i in ids[:-1] if type(i) is int) + (" and " if len(ids) > 1 else "")
                                                     + (number_words(ids[-1]) if ids and type(ids[-1]) is int else ""))}, others
+    if kind == "followup":                                  # task stats 1f: why it is asked, the task's own text and number
+        a = it.get("about") or {}
+        own = a.get("id")
+        return {"why": T[f"why_{_fu_kind(ve)}"], "text": flat(a.get("context"), sentences=TEXT_SENTENCES, words=TEXT_WORDS, names=names, today=today, own=own),
+                "links": "", "evidence": "", "number": T["number_task"].format(n=number_words(own)) if type(own) is int else ""}, others
     if kind == "card":
         f = it.get("fields") or {}
         why = T["why_card"].format(reason=flat(it.get("reason"), words=MORE_WORDS - 4, names=names, today=today)) if it.get("reason") else ""
@@ -980,6 +1017,8 @@ def entry(view_entry: dict, today: date, names: dict | None = None, *, tz=None) 
         ss = _group_sentences(ve, today, names, tz)
     elif kind == "card":
         ss = _card_sentences(ve, today, names, tz)
+    elif kind == "followup":
+        ss = _followup_sentences(ve, today, names)
     else:
         ss = _task_sentences(ve, today, names, tz)
     question = _question(ve, today, names)
@@ -988,7 +1027,8 @@ def entry(view_entry: dict, today: date, names: dict | None = None, *, tz=None) 
     if st == "decided" and d:
         op = d.get("op")
         what = T.get({"keep": "staged_keep", "done": "staged_done", "drop": "staged_drop", "set": "staged_later", "judge_evidence": "staged_dismiss",
-                      "create_suggestion": "staged_create"}.get(op, "staged_other"))
+                      "create_suggestion": "staged_create", "time_answer": "staged_answered",
+                      "followup_answer": "staged_answered"}.get(op, "staged_other"))
         ss = ss[:1] + [T["staged"].format(what=what)]
         question = T["q_decided"]
     elif st == "answered":
@@ -1013,7 +1053,8 @@ def wants(view_entry: dict) -> set[int]:
     out: set[int] = set()
     blobs = [it.get("reason"), (it.get("fields") or {}).get("context"), ve.get("rec_held")]
     t = it.get("task") or {}
-    blobs += [t.get("name"), t.get("context"), (it.get("fields") or {}).get("name"), *(it.get("texts") or {}).values()]
+    a = it.get("about") if isinstance(it.get("about"), dict) else {}      # a follow-up's task (task stats 1f)
+    blobs += [t.get("name"), t.get("context"), (it.get("fields") or {}).get("name"), *(it.get("texts") or {}).values(), a.get("name"), a.get("context")]
     blobs += [(m.get("task") or {}).get("name") for m in it.get("members") or []]
     for e in it.get("evidence") or []:
         blobs.append(e.get("reason"))

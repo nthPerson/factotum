@@ -22,7 +22,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
-from . import batches, dates, definitions, reminders, review_decide, review_pass, review_queue, spoken, tray, walk
+from . import batches, dates, definitions, followups, reminders, review_decide, review_pass, review_queue, spoken, tray, walk
 from . import kinds  # noqa: F401  (registers every walk kind: Assist mode's status reads a list walk's snapshot)
 from .db import begin_write, get_task, set_setting
 from .ripple import EMAIL_RE, _web_spans
@@ -161,6 +161,10 @@ SAID = {
     "one_line": "The {field} is one line.",
     "bad_project": "That project is not one of yours.", "bad_effort": "Effort is one of {choices}.",
     "cant_field": "That {field} can't be staged.",
+    # task stats 1f: a follow-up question's answer; {answer} is always an `o_` template's words (spoken.TEMPLATES), never typed
+    "s_answer": "answered: {answer}", "q_took": "say it took {answer}", "q_dropped": "say {answer}", "q_unsure": "say you're not sure",
+    "d_answer": "answered: {answer}", "w_answer_one": "answer to a question", "w_answer_n": "answers to questions",
+    "e_answered": "{name} was answered",
 }
 
 GUIDE = ("Spoken review. Read `say` aloud as written; never read ids, refs, task numbers, dates as digits, addresses or links. "
@@ -338,12 +342,28 @@ def _decided_words(e: dict, today: date) -> str | None:
     if not d:
         return SAID["d_applied"]
     op = d.get("op")
+    if op in ("time_answer", "followup_answer"):                    # a follow-up's answer (1f): its words, from the row's label
+        a = _answer_of(e, d.get("label"))
+        return SAID["d_answer"].format(answer=spoken.TEMPLATES[f"o_{a}"]) if a else SAID["d_answered"]
     if op == "set":
         label = str(d.get("label") or "")
         day = label.split("back ", 1)[1] if "back " in label else ""
         return SAID["d_later_until"].format(day=speakable(day, 60, today)) if day else SAID["d_later"]
     return SAID.get({"keep": "d_keep", "done": "d_done", "drop": "d_drop", "create_suggestion": "d_create",
                      "judge_evidence": "d_dismiss"}.get(op, "d_other"))
+
+
+def _fu(e: dict | None) -> tuple[str, int] | None:
+    """(kind, task id) when the entry is a follow-up question (task stats 1f), else None."""
+    return followups.parse_key((e or {}).get("key")) if (e or {}).get("kind") == "followup" else None
+
+
+def _answer_of(e: dict, label) -> str | None:
+    """Which answer a follow-up's staged row holds, read back from its label (the rule writes `followups.stage_entry`'s)."""
+    f = _fu(e)
+    if f is None:
+        return None
+    return next((a for a in followups.ANSWERS[f[0]] if followups.stage_entry(f[0], f[1], a)["label"] == label), None)
 
 
 def item_out(e: dict | None, v: dict, today: date) -> dict | None:
@@ -404,7 +424,10 @@ def _name(e: dict | None) -> str:
     it = e.get("item") or {}
     if e.get("kind") == "group":
         return SAID["the_n_new"].format(n=_n(len([m for m in it.get("members") or [] if m.get("state") != "gone"])))
-    nm = (it.get("task") or {}).get("name") or (it.get("fields") or {}).get("name") or it.get("name") or it.get("label")
+    if e.get("kind") == "followup":                                     # a follow-up question (1f): the task it asks about
+        nm = (it.get("about") or {}).get("name") or it.get("name")
+    else:
+        nm = (it.get("task") or {}).get("name") or (it.get("fields") or {}).get("name") or it.get("name") or it.get("label")
     return speakable(spoken.short(nm), 120) or SAID["this_one"]
 
 
@@ -420,9 +443,9 @@ def _decisions(summ: dict, staged: bool = False) -> str:
     if not total:
         return ""
     parts = []
-    for k in ("keep", "done", "drop", "later", "create", "dismiss"):
+    for k in ("keep", "done", "drop", "later", "create", "dismiss", "answer"):
         if d.get(k):
-            w = SAID["w_create_one" if d[k] == 1 else "w_create_n"] if k == "create" else SAID[f"w_{k}"]
+            w = SAID[f"w_{k}_one" if d[k] == 1 else f"w_{k}_n"] if k in ("create", "answer") else SAID[f"w_{k}"]
             parts.append(f"{_n(d[k])} {w}")
     tmpl = ("staged_" if staged else "decisions_") + ("one" if total == 1 else "n")
     return SAID[tmpl].format(N=_N(total), parts=", ".join(parts))
@@ -487,7 +510,8 @@ def _what_happened(e: dict, today: date) -> str:
         return f"e_{op}"
     if op == "set" and f.get("snoozed_until"):
         return "e_later"
-    return {"create_suggestion": "e_create", "judge_evidence": "e_dismiss"}.get(op, "e_other")
+    return {"create_suggestion": "e_create", "judge_evidence": "e_dismiss", "time_answer": "e_answered",
+            "followup_answer": "e_answered"}.get(op, "e_other")
 
 
 def elsewhere(w, v: dict | None, driver: str, today: date) -> str | None:
@@ -511,8 +535,8 @@ def elsewhere(w, v: dict | None, driver: str, today: date) -> str | None:
         d = m.get("decides")
         if not d or int(m.get("rev") or 0) <= old_rev or m.get("origin") not in SCREEN:     # one said here, changed there, too
             continue
-        if not ((d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}")):
-            continue                                       # the deciding row only, once per item
+        if not ((d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}") or (d.startswith("f:") and k == d)):
+            continue                                       # the deciding row only, once per item (a follow-up's under its own key, 1f)
         made.append((d, e))
     if made:
         parts = []
@@ -957,6 +981,9 @@ def _q_step(e: dict, step: str, args: dict, today: date, name: str | None) -> st
     """One step as a question's phrase: "mark it done", "put it off until Friday, November twentieth"; a close names
     the task when `name` is given."""
     nm, _, rest = step.partition(":")
+    f = _fu(e)
+    if f is not None and nm in followups.ANSWERS[f[0]]:              # a follow-up's answer (1f)
+        return SAID["q_unsure"] if nm == "unsure" else SAID[f"q_{f[0]}"].format(answer=spoken.TEMPLATES[f"o_{nm}"])
     if nm in ("done", "drop"):
         return SAID[f"q_{nm}_n"].format(name=name) if name else SAID[f"q_{nm}"]
     if nm == "keep":
@@ -1033,6 +1060,9 @@ def _phrases_join(ps: list[str]) -> str:
 
 def _step_phrase(e: dict, step: str, args: dict, today: date) -> str:
     name, _, rest = step.partition(":")
+    f = _fu(e)
+    if f is not None and name in followups.ANSWERS[f[0]]:            # a follow-up's answer (1f)
+        return SAID["s_answer"].format(answer=spoken.TEMPLATES[f"o_{name}"])
     if name in ("keep", "done", "drop"):
         return SAID[f"s_{name}"]
     if name == "later":

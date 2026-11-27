@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from .. import config as C, spoken
+from .. import config as C, followups, spoken
 from . import assist as A, match as M, state as S
 
 GROUPS: tuple[str, ...] = ("review", "lists", "stepping", "changes", "adding", "cards", "lookups", "sources", "handoff", "session", "ask")
@@ -139,6 +139,9 @@ WORDS: dict[str, str] = {
     "d_m_source": "Claude asks your sources.",
     "d_m_handoff": "Claude drafts a prompt for Claude Code on a card.",
     "d_m_how": "Says how a prompt you sent is going.",
+    "d_f_took": "Answers how much of your own time a finished task took.",
+    "d_f_dropped": "Answers why a dropped task went.",
+    "d_f_unsure": "Says you are not sure. The question is not asked again.",
     # where a switched-off feature is turned on
     "off_review_aloud": "Turn on Review aloud in Settings, under Review and lifecycle.",
     "off_assist": "Turn on Talk on every tab (the assistant) in Settings, under Review and lifecycle.",
@@ -252,6 +255,10 @@ def build_entries() -> tuple[Entry, ...]:
     E(Entry("review", _tpl("o_create"), "d_create", "review card", ("decide", "create"), ("TEMPLATES", "o_create")))
     E(Entry("review", _tpl("o_card_dismiss"), "d_dismiss", "review card", ("decide", "dismiss"), ("TEMPLATES", "o_card_dismiss")))
     E(Entry("review", _tpl("o_keep_all"), "d_keep_all", "review group", ("decide", "keep_all"), ("TEMPLATES", "o_keep_all")))
+    # task stats 1f: a follow-up question's answers (an example of each kind, and Not sure)
+    E(Entry("review", _tpl("o_few_hours"), "d_f_took", "review followup took", ("decide", "few_hours"), ("TEMPLATES", "o_few_hours")))
+    E(Entry("review", _tpl("o_no_time"), "d_f_dropped", "review followup dropped", ("decide", "no_time"), ("TEMPLATES", "o_no_time")))
+    E(Entry("review", _tpl("o_unsure"), "d_f_unsure", "review followup took", ("decide", "unsure"), ("TEMPLATES", "o_unsure")))
     moves = {"next": "d_next", "back": "d_back", "one_by_one": "d_one_by_one"}
     for key, ws in M.COMMANDS.items():
         if key in moves:
@@ -394,6 +401,8 @@ def _states(cfg: dict) -> dict:
         "review item": rv("item", opts("rec", "done", "keep", "later", "drop", "pin", "longterm")),
         "review card": rv("item", opts("create", "dismiss")),
         "review group": rv("item", opts("keep_all", "drop")),
+        "review followup took": rv("item", opts(*followups.ANSWERS["took"])),
+        "review followup dropped": rv("item", opts(*followups.ANSWERS["dropped"])),
         "review checkpoint": rv("checkpoint"),
         "review question": rv("item", opts("done", "keep", "later", "drop"), question="decide"),
         "assist start": base,
