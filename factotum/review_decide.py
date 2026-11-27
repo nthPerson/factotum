@@ -35,6 +35,7 @@ ACCEPT_BESIDE = ("pin_top", "longterm", "add_reminder", "link", "unlink", "merge
 REVIEWS_ONLY = ("keep", "accept", "dismiss", "follow", "not_about") + LINK_ANSWERS   # Review's answers: never with reviews=False
 ONLY_REVIEW = "a conversation's suggestion is decided on Review"                       # refused with reviews=False
 NO_NOTE = "a note goes with Done, Drop, Keep or Later; this answer has none"           # a note on a follow-up's answer
+NO_KIND = "say or pick the kind it was"                 # 1t: "not right" alone on a question about the kind stages nothing
 
 # The page's toasts for a press ("" = none). Speech builds its own words (stage 2).
 SAID = {
@@ -398,10 +399,12 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
 
     A follow-up (task stats 1f, `f:<kind>:<task id>`): its answers (`followups.ANSWERS` of its kind) and `undecide` only,
     no note, and only on Review; an answer is ONE row under the item's own key that decides it
-    (`followups.stage_entry`), replacing an earlier answer, and judges nothing (`_followup`)."""
+    (`followups.stage_entry`), replacing an earlier answer, and judges nothing (`_followup`). A tag question (1t) offers
+    `followups.answer_ids` of its entry, and an answer puts `followups.tag_stage`'s rows, every one deciding the item: the
+    record, and for a correction the `tag` row beside it under `<id>:tags:<list>`; the two are one decision."""
     mine = item_key(item)
     if followups.parse_key(mine) is not None:
-        return _followup(mine, option, args, tray, reviews)
+        return _followup(mine, option, args, tray, reviews, item)
     kind, n = parse_item_key(mine)
     name, E = parse_option(option)
     if name not in OPTIONS[kind] or (kind == "t" and name == "dismiss" and E is None) or (kind == "s" and E is not None):
@@ -612,11 +615,15 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
     return p
 
 
-def _followup(mine: str, option, args: dict | None, tray: dict, reviews: bool) -> Plan:
+def _followup(mine: str, option, args: dict | None, tray: dict, reviews: bool, item: dict | None = None) -> Plan:
     """`plan` for a follow-up question: an answer of its kind puts one row `(mine, the record op, mine)` and deletes an
     earlier answer's rows it did not put again; `undecide` deletes the rows that decide it. Refused: off Review, an
-    option it does not offer, a note."""
+    option it does not offer, a note. A tag question (1t) puts `followups.tag_stage(item, option)`'s rows in its order,
+    each deciding the item (so "right" after a kind deletes the `<id>:tags:<list>` row, and Take back takes both); "not
+    right" where the item asks which kind is NO_KIND, any other option `tag_stage` refuses is not offered."""
     fkind, tid = followups.parse_key(mine)
+    if fkind == "tag":
+        return _tag_answer(mine, option, args, tray, reviews, item)
     if not reviews or not isinstance(option, str) or (option not in followups.ANSWERS[fkind] and option != "undecide"):
         raise Refused(f"{str(option)[:40]} is not offered on this item")
     old = [k for k, _, m in _tray_rows(tray) if m.get("decides") == mine]
@@ -628,6 +635,28 @@ def _followup(mine: str, option, args: dict | None, tray: dict, reviews: bool) -
         raise Refused(NO_NOTE)
     p.puts.append((mine, followups.stage_entry(fkind, tid, option), mine))
     p.dels.extend(k for k in old if k != mine)
+    return p
+
+
+def _tag_answer(mine: str, option, args: dict | None, tray: dict, reviews: bool, item: dict | None) -> Plan:
+    """A tag question's answer (task stats 1t): only on Review; `undecide` deletes every row that decides the item; else
+    the rows of `followups.tag_stage` (the item's own entry, so a kind is taken only from the item's own named options),
+    every one deciding the item, and the earlier answer's rows not put again are deleted."""
+    if not reviews or not isinstance(option, str):
+        raise Refused(f"{str(option)[:40]} is not offered on this item")
+    old = [k for k, _, m in _tray_rows(tray) if m.get("decides") == mine]
+    p = Plan()
+    if option == "undecide":
+        p.dels.extend(old)
+        return p
+    rows = followups.tag_stage(item, option) if isinstance(item, dict) and item_key(item) == mine else None
+    if rows is None:
+        raise Refused(NO_KIND if option == "not_right" else f"{option[:40]} is not offered on this item")
+    if _note(dict(args or {})):
+        raise Refused(NO_NOTE)
+    p.puts.extend((k, e, mine) for k, e in rows)
+    put_keys = {k for k, _ in rows}
+    p.dels.extend(k for k in old if k not in put_keys)
     return p
 
 

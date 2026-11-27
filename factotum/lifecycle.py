@@ -35,9 +35,10 @@ REVIEW_LABELS = {
 # recorded. ORDER is Review's whole order, every reason ranked by it; a reason here is shipped in `labels` only when an item
 # carries it (labels_shipped), so a world without one answers exactly as before.
 MORE_LABELS = {"handoff": "A hand-off finished", "handoff_lost": "Factotum lost track of a hand-off",
-               "followup_took": "A question about finished work", "followup_dropped": "A question about a dropped task"}
+               "followup_took": "A question about finished work", "followup_dropped": "A question about a dropped task",
+               "followup_tag": "A question about a tag"}                  # 1t
 ORDER = (REVIEW_ORDER[:REVIEW_ORDER.index("new")] + ["handoff_lost", "handoff"] + REVIEW_ORDER[REVIEW_ORDER.index("new"):]
-         + ["followup_took", "followup_dropped"])     # 1f: no task item carries these; order_key's own tier places a follow-up
+         + ["followup_took", "followup_dropped", "followup_tag"])     # 1f, 1t: no task item carries these; order_key's own tier places a follow-up
 
 
 def label(reason) -> str:

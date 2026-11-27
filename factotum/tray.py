@@ -33,7 +33,12 @@ _LEAD = re.compile(r"[0-9]{1,15}")
 DECIDING = ("done", "drop", "keep", "reopen")                          # the ops that decide a task under its bare id (and a `set` of snoozed_until)
 RECORD_ELSEWHERE = "an answer about a task is staged only by Review's follow-up question"   # a record op on any other row (1f)
 NOT_ASKED = "Not written: that question is no longer asked."                            # an answer whose question went before Apply (1f fix pass)
-SKIPPED_WORDS = {"record_elsewhere": RECORD_ELSEWHERE, "not_asked": NOT_ASKED}         # the forbidden-words test reads these
+# 1t: a correction on Review whose tag the opened task's picker changed or took back before the Apply (the lead's words)
+TAG_CHANGED = "Not written: the tag was changed on the task after your answer."
+# 1t: the tag a correction staged, when the answer it went with was taken out of the tray on its own
+TAG_ALONE = "Not written: the answer this tag went with was taken out of the tray."
+SKIPPED_WORDS = {"record_elsewhere": RECORD_ELSEWHERE, "not_asked": NOT_ASKED, "tag_changed": TAG_CHANGED,
+                 "tag_alone": TAG_ALONE}                                                 # the forbidden-words test reads these
 ORIGINS = ("page", "carry", "connector", "skill", "said", "assistant")   # said: the owner's word matched in Python (his, as a tap);
                                                                         # assistant: an aloud session's Claude process (Claude's)
 
@@ -326,19 +331,67 @@ def _change(e: dict) -> dict:
     return c
 
 
-def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date) -> tuple[list[dict], list[dict], list[dict]]:
+def _tag_answer(key: str, entry: dict) -> tuple[int, str, list, list] | None:
+    """A tag question's record row (1t): (task id, the list it asks about, was, now) from the row's own detail, or None
+    for any other row (a took or dropped answer, a malformed detail). Pure."""
+    p = followups.parse_key(key)
+    if p is None or p[0] != "tag" or not isinstance(entry, dict) or entry.get("op") != "followup_answer":
+        return None
+    f = entry.get("fields") if isinstance(entry.get("fields"), dict) else {}
+    det = f.get("detail") if isinstance(f.get("detail"), dict) else {}
+    lists = [x for x in followups.TAG_LISTS if isinstance(det.get(x), dict)]
+    if len(lists) != 1:
+        return None
+    was, now = det[lists[0]].get("was"), det[lists[0]].get("now")
+    if not isinstance(was, list) or not isinstance(now, list):
+        return None
+    return p[1], lists[0], was, now
+
+
+def _tag_key(ans: tuple) -> str:
+    """The tray key of the `tag` row beside a tag answer: `<id>:tags:<list>` (the opened task's picker uses the same key)."""
+    return f"{ans[0]}:tags:{ans[1]}"
+
+
+def _holds(ans: tuple, row) -> bool:
+    """Whether a `tag` row holds, BY CONTENT, what a correction says the tag now is: for the kind exactly the record's
+    `now`; for a signal a list without the signal he said was not right. Whoever staged the row (the rule or the opened
+    task's picker) does not matter. Pure."""
+    if row is None or not isinstance(row[0], dict) or row[0].get("op") != "tag":
+        return False
+    lists = (row[0].get("fields") or {}).get("lists") if isinstance(row[0].get("fields"), dict) else None
+    got = lists.get(ans[1]) if isinstance(lists, dict) else None
+    if not isinstance(got, list):
+        return False
+    return got == ans[3] if ans[1] == "type" else not (set(ans[2]) & set(got))
+
+
+def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date, *, whole: list | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """The batch's changes for `rows` (key, entry, meta): new tasks first (a chat create, a card's Create built by
     `review_cards.card_changes`), then the rest in `pos` order. A card's Create that can no longer be made (answered
     since, made already) is left out with its reason, and so is a record op (`batches.RECORD_OPS`) on any row but a
     follow-up's answer under its own item key (task stats 1f: only Review's rule stages an answer; the page's own record
     routes write theirs directly), and an answer whose question is no longer one that would be asked (`followups.still_asked`:
     its task left the kind's state, three weeks passed, the "how long" switch went off; answered or not, among today's ten
-    or not), with NOT_ASKED. Returns (changes, gone: [{task_id, why}], cards: [{evidence_id, plan}]). Reads only."""
+    or not), with NOT_ASKED. A tag question's answer (1t) is checked BY CONTENT against the whole tray (`whole`; `rows`
+    when not given): a correction's record (its `now` differs from `was`) is written only while the row under
+    `<id>:tags:<list>` holds that `now` (`_holds`, whoever staged it), else TAG_CHANGED and that row applies as the opened
+    task's own pick; a `tag` row the rule staged (it decides an `f:tag:` item) is left out with NOT_ASKED beside its
+    record when the question went, and with TAG_ALONE when its record is no longer in the tray; a row the opened task's
+    picker wrote decides nothing and applies as any edit. Returns (changes, gone: [{task_id, why}], cards: [{evidence_id,
+    plan}]). Reads only."""
     from . import review_cards                     # lazy: review_cards imports ripple, which imports the planner
     first: list[dict] = []
     rest: list[dict] = []
     gone: list[dict] = []
     cards: list[dict] = []
+    tray_now: dict | None = None
+
+    def now_tray() -> dict:
+        nonlocal tray_now
+        if tray_now is None:
+            tray_now = {wk: (we, wm) for wk, we, wm in (rows if whole is None else whole)}
+        return tray_now
     for k, e, m in rows:
         op = e.get("op")
         if op in batches.RECORD_OPS and not (k.startswith("f:") and (m or {}).get("decides") == k):
@@ -347,6 +400,21 @@ def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date) ->
         if op in batches.RECORD_OPS and not followups.still_asked(conn, cfg, today, k):
             gone.append({"task_id": e.get("task_id"), "why": NOT_ASKED})
             continue
+        d = (m or {}).get("decides")
+        if op in batches.RECORD_OPS and k.startswith("f:tag:"):      # 1t: a correction goes only with the tag it says
+            ans = _tag_answer(k, e)
+            if ans is None or (ans[3] != ans[2] and not _holds(ans, now_tray().get(_tag_key(ans)))):
+                gone.append({"task_id": e.get("task_id"), "why": TAG_CHANGED})
+                continue
+        elif op == "tag" and isinstance(d, str) and d.startswith("f:tag:"):   # 1t: the rule's tag row of a correction
+            if not followups.still_asked(conn, cfg, today, d):
+                gone.append({"task_id": e.get("task_id"), "why": NOT_ASKED})
+                continue
+            rec = now_tray().get(d)
+            ans = _tag_answer(d, rec[0]) if rec is not None and (rec[1] or {}).get("decides") == d else None
+            if ans is None or _tag_key(ans) != k or not _holds(ans, (e, m)):
+                gone.append({"task_id": e.get("task_id"), "why": TAG_ALONE})
+                continue
         if op == "create_suggestion":
             f = e.get("fields") or {}
             eid = f.get("evidence_id")
@@ -419,11 +487,32 @@ def _after_apply_sessions(conn: sqlite3.Connection, cfg: dict, today: date, deci
         conn.execute("RELEASE after_apply_sessions")
 
 
+def _with_partners(picked: list, every: list) -> list:
+    """The rows picked for an Apply of some keys, with each tag answer's partner (1t): a tag question's record brings the
+    row under its `<id>:tags:<list>`, and a row under that key brings the record of the tag question about that list,
+    whoever staged the row, so the opened task's Apply (which picks the task's own keys) or the tray's dropdown puts both
+    in ONE batch and one Undo takes both; `changes_for` then checks them by content. In `pos` order. Pure."""
+    recs = {}
+    for k, e, _ in every:
+        ans = _tag_answer(k, e)
+        if ans is not None:
+            recs[k] = _tag_key(ans)
+    if not recs:
+        return picked
+    keys = {r[0] for r in picked}
+    more = {recs[k] for k in keys if k in recs} | {rk for rk, tk in recs.items() if tk in keys}
+    if not more - keys:
+        return picked
+    keys |= more
+    return [r for r in every if r[0] in keys]
+
+
 def apply(conn: sqlite3.Connection, cfg: dict, today: date, *, keys: list[str] | None = None, seen_rev: int | None = None,
           source: str = "review", finish: bool = False, whole_tray: bool = True, cause: dict | None = None,
           max_rows: int | None = None) -> dict:
     """Apply the tray (or `keys` of it) as one batch, then the follow-up writes; commits (design §5.3).
-    1. Take the write lock, then read the rows; keys not there are `gone`. With `seen_rev`, a row written after it
+    1. Take the write lock, then read the rows (with `keys`, a follow-up's answer brings every row that decides it:
+       `_with_partners`); keys not there are `gone`. With `seen_rev`, a row written after it
        raises Stale and nothing is written. 2. The changes (`changes_for`; chat creates resolved inside the lock, so
        two Applies never make one twice). 3. Delete the rows (the count must match, else Stale). 4. Nothing left
        to apply: commit and answer the empty batch. 5. `batches.apply` (it commits, also when everything was
@@ -438,14 +527,15 @@ def apply(conn: sqlite3.Connection, cfg: dict, today: date, *, keys: list[str] |
     from .db import add_link
     begin_write(conn)
     try:
-        rows = _rows(conn, None if keys is None else [str(k) for k in keys])
+        every = _rows(conn)
+        rows = every if keys is None else _with_partners([r for r in every if r[0] in {str(k) for k in keys}], every)
         have = {k for k, _, _ in rows}
         gone = [str(k) for k in (keys or []) if str(k) not in have]
         if seen_rev is not None:
             changed = [k for k, _, m in rows if m["rev"] > seen_rev]
             if changed:
                 raise Stale("the tray changed since it was shown", changed)
-        changes, gone2, cards = changes_for(conn, cfg, rows, today)
+        changes, gone2, cards = changes_for(conn, cfg, rows, today, whole=every)
         left_out: list[dict] = []
         changes = chat.resolve_staged(conn, cfg, changes, left_out)
         if rows:

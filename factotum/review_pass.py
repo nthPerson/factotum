@@ -77,6 +77,7 @@ WORDS = {
     "f_few_days": "A few days", "f_week_plus": "A week or more", "f_not_needed": "Not needed any more",
     "f_someone_else": "Someone else did it", "f_no_time": "No time for it", "f_decided_against": "Decided against it",
     "f_not_real": "It wasn't a real task", "f_unsure": "Not sure",
+    "f_right": "Right", "f_not_right": "Not right", "f_none": "None of them",     # 1t: a tag question's fixed answers
     "settled_answered": "It was answered.", "settled_not_asked": "It is no longer asked.",
     # never said (Review takes every move and has a stage), but `walk.register` needs every kind to carry them
     "no_move": "That move is not offered here.", "no_decisions": "Nothing can be decided here.",
@@ -472,7 +473,7 @@ def _decision(entry: dict | None, key: str, option) -> bool:
         return option in ("create", "dismiss")
     f = followups.parse_key(key)
     if f is not None:                                     # a follow-up: an answer moves on, as Done does; Take back does not
-        return option in followups.ANSWERS[f[0]]
+        return option in (followups.answer_ids(entry) if f[0] == "tag" else followups.ANSWERS[f[0]])
     if option in ("done", "drop", "keep", "later"):
         return True
     if option.startswith("accept:") and option[7:].isdigit():
@@ -645,7 +646,14 @@ def options(entry: dict, rec, tray_entries, today: date) -> list[dict]:
     out: list[dict] = []
     f = followups.parse_key(key)
     if f is not None:                                     # the queue's entry carries its reason; a settled one has none
-        if entry.get("primary"):
+        if entry.get("primary") and f[0] == "tag":           # 1t: the fixed answers, and each kind by its configured name (named)
+            names = {k.get("key"): k.get("name") for k in entry.get("kinds") or () if isinstance(k, dict)}
+            for a in followups.answer_ids(entry):
+                if a.startswith(followups.KIND):
+                    out.append(_opt(a, str(names.get(a[len(followups.KIND):]) or ""), "kind_f", named=True))
+                else:
+                    out.append(_opt(a, WORDS["f_" + a], "answer_f"))
+        elif entry.get("primary"):
             out += [_opt(a, WORDS["f_" + a], "answer_f") for a in followups.ANSWERS[f[0]]]
         if any(m.get("decides") == key for _, _, m in trows):
             out.append(_opt("undecide", WORDS["undecide"], "take_back"))
@@ -691,7 +699,8 @@ def _staged(key: str, trows) -> dict:
     rows beside it on the same task that decide nothing."""
     mine = [(k, e) for k, e, m in trows if m.get("decides") == key]
     n = key[2:]
-    main = next((r for r in mine if r[0] in (n, f"e:{n}")), mine[0] if mine else None)
+    own = (n, f"e:{n}", key) if key.startswith("f:") else (n, f"e:{n}")      # a follow-up's main row: the one under its own key (1t)
+    main = next((r for r in mine if r[0] in own), mine[0] if mine else None)
     decision = {"keys": [k for k, _ in mine], "label": main[1].get("label") or "", "op": main[1].get("op")} if main else None
     beside = []
     if key.startswith("t:") and n.isdigit():
