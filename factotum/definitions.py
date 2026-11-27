@@ -440,15 +440,17 @@ def source_group(source) -> str:
 
 def owner_batch(source, cause: dict | None) -> tuple[bool, bool]:
     """(his, via a model) for a batch (§4.1 "Owner batch"): his when its source is an owner batch or a Claude conversation he
-    was in; via a model for those (`connector`, `skill`) and for one of his whose `cause.staged_by` names a model's origin
-    or whose cause names a card. Never his: planner, plaud, canvas, ripple, automation, tagging, anything else."""
+    was in; via a model for those (`connector`, `skill`) and for one of his whose `cause.staged_by` names a model's origin,
+    whose `cause.applied_by` is one (a Review Apply carried out through the Claude app), or whose cause names a card.
+    Never his: planner, plaud, canvas, ripple, automation, tagging, anything else."""
     if source in VIA_CLAUDE:
         return True, True
     if source not in OWNER_BATCHES:
         return False, False
     c = cause if isinstance(cause, dict) else {}
     staged = c.get("staged_by")
-    via = (isinstance(staged, dict) and any(k in staged for k in MODEL_STAGERS)) or c.get("card") is not None
+    via = ((isinstance(staged, dict) and any(k in staged for k in MODEL_STAGERS)) or c.get("applied_by") in MODEL_STAGERS
+           or c.get("card") is not None)
     return True, bool(via)
 
 
@@ -457,18 +459,36 @@ def by_voice(cause: dict | None) -> bool:
     return isinstance(cause, dict) and (cause.get("applied_by") == "said" or cause.get("by") == "said")
 
 
-def taking_on(field, new) -> bool:
+NOT_TAKING_ON_REMINDER = ("ntfy",)      # a notification's Snooze (the only reminder that source writes) snoozes, it takes nothing on
+
+
+def taking_on(field, new, *, beside=frozenset(), source=None) -> bool:
     """Whether a change (one of an owner batch, not void: the caller's filter) takes the task on (§4.1): its field in
-    TAKING_ON; `top_rank` only to a rank, `hard` only to 1, `due` only to a date. A rename, a note or a Later never is."""
+    TAKING_ON; `top_rank` only to a rank, `hard` and `longterm` only to 1, `due` only to a date; `last_reviewed_at` not
+    when the same batch also set `snoozed_until` on the task (a Later writes both: `beside` is the set of the OTHER fields
+    that batch changed on that task); `reminder` not from a batch of source `ntfy`. A rename, a note or a Later never is."""
     if field not in TAKING_ON:
         return False
     if field == "top_rank":
         return top_rank({"top_rank": new}) is not None
-    if field == "hard":
+    if field in ("hard", "longterm"):
         return not isinstance(new, str) and new == 1
     if field == "due":
         return due_day(new, None) is not None
+    if field == "last_reviewed_at":
+        return "snoozed_until" not in (beside or ())
+    if field == "reminder":
+        return source not in NOT_TAKING_ON_REMINDER
     return True
+
+
+def owner_dated(act_days, counted_day) -> bool:
+    """Rule (b)'s dating, bounded by the due day as (c) is: True only when at least one of the owner batches' dating acts
+    (the owner's days of their changes of `due` or `hard` before any close) is on or before the day of the due that counts;
+    with no counted day, False. Its result is `commitment`'s `dated_by_owner`."""
+    if counted_day is None:
+        return False
+    return any(isinstance(a, date) and not isinstance(a, datetime) and a <= counted_day for a in (act_days or ()))
 
 
 def _key_of(cfg, key):
@@ -544,7 +564,9 @@ def due_that_counts(row_due, row_hard, due_changes: list[dict], cfg, imported: b
     order, each {"at": instant, "field": "due" | "hard", "old", "new"} (values decoded). Start from the `old` of the first
     change of each field, else the row's value; walk them: a change made on or before the current due's day (the owner's
     day of `at` against `due_day(current)`) replaces it, and a move to another day counts in `moved_ahead`; one made after
-    that day replaces nothing and sets `moved_after`. Days are compared, never spellings. A due removed ahead of time
+    that day replaces nothing and sets `moved_after`, unless the firm flag in force then was not 1 (a soft date that
+    passed was no deadline: the change replaces it, counted as neither move). Changes with the same `at` (one batch) are
+    each judged on the due and flag in force before that batch. Days are compared, never spellings. A due removed ahead of time
     leaves the task undated (`removed_ahead`); a later date set on an undated task is its due again. A change whose time or
     value cannot be read moves nothing. The firm flag in force comes from the same walk. Imported: the row's values."""
     out = {"day": None, "hard": False, "moved_ahead": 0, "moved_after": False, "removed_ahead": False}
@@ -556,13 +578,17 @@ def due_that_counts(row_due, row_hard, due_changes: list[dict], cfg, imported: b
     cur = due_day(first["due"]["old"], cfg) if first["due"] else due_day(row_due, cfg)
     hard = first["hard"]["old"] if first["hard"] else row_hard
     removed = False
+    stamp, cur0, hard0 = object(), cur, hard
     for c in ch:
         at = owner_day(c.get("at"), cfg)
         if at is None:
             continue
-        ahead = cur is None or at <= cur
+        if c.get("at") != stamp:            # one batch's changes share their instant: each is judged on the state before it
+            stamp, cur0, hard0 = c.get("at"), cur, hard
+        ahead = cur0 is None or at <= cur0
+        soft = isinstance(hard0, str) or hard0 != 1      # a soft date that passed was no deadline: a later change replaces it
         if c["field"] == "hard":
-            if ahead:
+            if ahead or soft:
                 hard = c.get("new")
             continue
         new = c.get("new")
@@ -572,12 +598,12 @@ def due_that_counts(row_due, row_hard, due_changes: list[dict], cfg, imported: b
             continue
         if nd == cur:
             continue
-        if not ahead:
+        if not ahead and not soft:
             out["moved_after"] = True
         elif gone:
-            cur, removed = None, True
+            cur, removed = None, ahead
         else:
-            if cur is not None:
+            if ahead and cur is not None:
                 out["moved_ahead"] += 1
             cur, removed = nd, False
     out.update(day=cur, hard=not isinstance(hard, str) and hard == 1, removed_ahead=removed and cur is None)
@@ -592,8 +618,9 @@ def _outside(group, outside) -> bool:
 def commitment(*, group, firm, outside: tuple, made_by_owner, taking_on_before, dated_by_owner: bool = False) -> str | None:
     """A task's class (§4.2). `group`: its source or source group; `firm`: the firm flag in force and a due that counts;
     `outside`: the configured outside sources (`outside_sources(cfg)`); `made_by_owner`: he made it (source Manual, Chat or
-    Assistant, or a non-void `created` change in an owner batch); `dated_by_owner`: an owner batch set its due or its firm
-    flag before any close; `taking_on_before`: a taking-on act (`taking_on`) by an owner batch before any close and, for a
+    Assistant, or a non-void `created` change in an owner batch); `dated_by_owner`: the result of `owner_dated` (an owner
+    batch set its due or its firm flag before any close, on or before the day of the due that counts);
+    `taking_on_before`: a taking-on act (`taking_on`) by an owner batch before any close and, for a
     firm date, before the end of the due day that counts. An imported task passes False for all three.
     -> "outside" | "own" | "accepted" | "heard" with a firm date; "undated" | None (no commitment) without one."""
     if firm:
@@ -686,12 +713,15 @@ def days_late(task: dict, *, due_day, close_day, today, cfg, canvas: dict | None
     return n if o == "late" else None
 
 
-def finished(task: dict, canvas: dict | None) -> bool:
-    """Finished work (§4.1): done, and not a Canvas automatic zero (`zero_unsubmitted` 1 with nothing handed in). Whether it
-    is a counted task is the caller's."""
+def finished(task: dict, canvas: dict | None, *, by_hand: bool = False) -> bool:
+    """Finished work (§4.1), agreeing with `outcome`: done, and, unless he closed it by his own hand (`by_hand`, as for
+    `outcome`), not a Canvas item Canvas excused (set aside, not done) nor an automatic zero (`zero_unsubmitted` 1 with
+    nothing handed in). Whether it is a counted task is the caller's."""
     if task.get("status") != "done":
         return False
-    return not (isinstance(canvas, dict) and canvas.get("zero_unsubmitted") == 1 and not _handed_in(canvas))
+    if by_hand or not isinstance(canvas, dict):
+        return True
+    return not (canvas.get("excused") or (canvas.get("zero_unsubmitted") == 1 and not _handed_in(canvas)))
 
 
 def changeover(task: dict, cfg, *, imported: bool, history_start: date | None) -> bool:

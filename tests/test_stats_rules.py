@@ -20,34 +20,68 @@ def d(s):
 
 # ---- a commitment (Review Focus 2) ------------------------------------------------------------------------------------
 # Each row: the task's source, whether its date is firm (a hard flag and a due that counts), whether he made it, whether
-# an owner batch set its due or firm flag before any close, the owner acts before the end of its due day and any close
-# (field, new value), whether it is imported, the outside sources, and the class it is.
+# an owner batch dated it in time (`owner_dated`), the owner batches before the end of its due day and any close, each
+# (batch source, {field: new value}) as one batch writes them, whether it is imported, the outside sources, and the class.
+LATER = {"snoozed_until": "2026-11-20", "last_reviewed_at": "2026-11-10"}          # a Later writes both rows in one batch
 COMMITMENTS = [
     ("canvas firm, untouched", "Canvas", True, False, False, [], False, ("Canvas",), "outside"),
     ("canvas firm, imported", "Canvas", True, False, False, [], True, ("Canvas",), "outside"),
     ("recording firm, untouched", "Plaud", True, False, False, [], False, ("Canvas",), "heard"),
-    ("recording firm, kept at review", "Plaud", True, False, False, [("last_reviewed_at", "2026-11-10")], False, ("Canvas",), "accepted"),
-    ("recording firm, renamed only", "Plaud", True, False, False, [("name", "Write the report")], False, ("Canvas",), "heard"),
-    ("recording firm, closed only", "Plaud", True, False, False, [("status", "done"), ("completed_at", "2026-11-12")], False, ("Canvas",), "heard"),
-    ("recording firm, a Later only", "Plaud", True, False, False, [("snoozed_until", "2026-11-20")], False, ("Canvas",), "heard"),
-    ("manual firm", "Manual", True, True, False, [("created", {"name": "Write the report"})], False, ("Canvas",), "own"),
-    ("recording soft made firm by ui", "Plaud", True, False, True, [("hard", 1)], False, ("Canvas",), "own"),
-    ("dictated, soft date", "Manual", False, True, False, [("created", {"name": "Write the report"})], False, ("Canvas",), "undated"),
-    ("recording undated, given a Top rank", "Plaud", False, False, False, [("top_rank", 2)], False, ("Canvas",), "undated"),
+    ("recording firm, a Keep on Review", "Plaud", True, False, False, [("review", {"last_reviewed_at": "2026-11-10"})], False, ("Canvas",), "accepted"),
+    ("recording firm, renamed only", "Plaud", True, False, False, [("ui", {"name": "Write the report"})], False, ("Canvas",), "heard"),
+    ("recording firm, closed only", "Plaud", True, False, False, [("review", {"status": "done", "completed_at": "2026-11-12"})], False, ("Canvas",), "heard"),
+    ("recording firm, a Later only", "Plaud", True, False, False, [("review", LATER)], False, ("Canvas",), "heard"),
+    ("recording firm, a Later, then a Keep", "Plaud", True, False, False, [("ui", LATER), ("review", {"last_reviewed_at": "2026-11-11"})], False, ("Canvas",), "accepted"),
+    ("recording firm, a notification's Snooze", "Plaud", True, False, False, [("ntfy", {"reminder": {"fire_at": "2026-11-11T09:00"}})], False, ("Canvas",), "heard"),
+    ("recording firm, a reminder he set", "Plaud", True, False, False, [("ui", {"reminder": {"fire_at": "2026-11-11T09:00"}})], False, ("Canvas",), "accepted"),
+    ("manual firm", "Manual", True, True, False, [("ui", {"created": {"name": "Write the report"}})], False, ("Canvas",), "own"),
+    ("recording soft made firm by ui", "Plaud", True, False, True, [("ui", {"hard": 1})], False, ("Canvas",), "own"),
+    ("dictated, soft date", "Manual", False, True, False, [("ui", {"created": {"name": "Write the report"}})], False, ("Canvas",), "undated"),
+    ("recording undated, given a Top rank", "Plaud", False, False, False, [("ui", {"top_rank": 2})], False, ("Canvas",), "undated"),
+    ("recording undated, long-term unmarked", "Plaud", False, False, False, [("ui", {"longterm": 0})], False, ("Canvas",), None),
     ("calendar firm", "Calendar", True, False, False, [], False, ("Canvas",), "heard"),
     ("calendar firm, calendar outside", "Calendar", True, False, False, [], False, ("Canvas", "Calendar"), "outside"),
     ("recording undated, untouched (not a commitment)", "Plaud", False, False, False, [], False, ("Canvas",), None),
 ]
 
 
+def took_on(batches):
+    return any(D.taking_on(f, new, beside=frozenset(fields) - {f}, source=src) for src, fields in batches for f, new in fields.items())
+
+
 @pytest.mark.parametrize("label,source,firm,made,dated,acts,imported,outside,want", COMMITMENTS, ids=[r[0] for r in COMMITMENTS])
 def test_commitment_table(label, source, firm, made, dated, acts, imported, outside, want):
-    took_on = any(D.taking_on(f, new) for f, new in acts)
+    took_on_ = took_on(acts)
     if imported:            # only an outside deadline can be known of an imported task
-        made = dated = took_on = False
+        made = dated = took_on_ = False
     got = D.commitment(group=D.source_group(source), firm=firm, outside=outside, made_by_owner=made,
-                       taking_on_before=took_on, dated_by_owner=dated)
+                       taking_on_before=took_on_, dated_by_owner=dated)
     assert got == want
+
+
+# Rule (b) bounded by the due day: a recording's task, its due changes by the owner's batches (all before any close).
+# Each row: the row's due, its hard flag, the dating changes (day, old, new, field), and the class.
+DATED = [
+    ("a firm date of the 12th he moves on the 15th", "2026-11-20", 1,
+     [("2026-11-15", "2026-11-12", "2026-11-20", "due")], "heard"),
+    ("no date, he dates it on the 15th for the 20th", "2026-11-20", 1,
+     [("2026-11-15", 0, 1, "hard"), ("2026-11-15", None, "2026-11-20", "due")], "own"),
+    ("a date of the 12th he moves on the 10th", "2026-11-18", 1,
+     [("2026-11-10", "2026-11-12", "2026-11-18", "due")], "own"),
+]
+
+
+@pytest.mark.parametrize("label,row_due,row_hard,acts,want", DATED, ids=[r[0] for r in DATED])
+def test_owner_dated_table(label, row_due, row_hard, acts, want):
+    changes = [ch(f"{day}T18:00:00Z", old, new, field) for day, old, new, field in acts]
+    due = D.due_that_counts(row_due, row_hard, changes, LA, False)
+    firm = due["hard"] and due["day"] is not None
+    acts_days = [D.owner_day(c["at"], LA) for c in changes]
+    took = any(D.taking_on(c["field"], c["new"]) and D.owner_day(c["at"], LA) <= due["day"] for c in changes)
+    got = D.commitment(group="recording", firm=firm, outside=("Canvas",), made_by_owner=False, taking_on_before=took,
+                       dated_by_owner=D.owner_dated(acts_days, due["day"]))
+    assert got == want
+    assert D.owner_dated([], date(2026, 11, 12)) is False and D.owner_dated([date(2026, 11, 1)], None) is False
 
 
 # ---- the due that counts ------------------------------------------------------------------------------------------------
@@ -72,6 +106,10 @@ DUES = [
     # added (the firm flag's walk had no row): a soft date made firm ahead of its day is firm
     ("made firm ahead of time", "2026-11-12", 1, [ch("2026-11-10T18:00:00Z", 0, 1, field="hard")], False,
      {"day": d("2026-11-12"), "hard": True, "moved_ahead": 0, "moved_after": False, "removed_ahead": False}),
+    # fix round 1: a soft date was no deadline, so a move after it passed replaces it (here made firm in the same batch)
+    ("a soft date moved and made firm after it passed", "2026-11-20", 1,
+     [ch("2026-11-15T18:00:00Z", 0, 1, field="hard"), ch("2026-11-15T18:00:00Z", "2026-11-12", "2026-11-20")], False,
+     {"day": d("2026-11-20"), "hard": True, "moved_ahead": 0, "moved_after": False, "removed_ahead": False}),
 ]
 # The brief's sixth row (a change of an undone batch is never passed) is the caller's filter, pinned by Task 2's `stats.read`.
 
@@ -125,6 +163,9 @@ def test_outcome_table(label, task, due, close, canvas, by_hand, want, late):
 def test_a_canvas_zero_is_not_finished_work_and_a_graded_item_is():
     assert D.finished(t("done", "Canvas", "canvas"), cs(zero_unsubmitted=1)) is False
     assert D.finished(t("done", "Canvas", "canvas"), cs()) is True
+    # fix round 1: finished agrees with outcome; excused not by his hand is set aside, any close by his hand is finished
+    assert D.finished(t("done", "Canvas", "canvas"), cs(state="excused", excused=1, graded=0)) is False
+    assert D.finished(t("done", "Canvas", "review"), cs(zero_unsubmitted=1), by_hand=True) is True
 
 
 # ---- what is counted, and the changeover (Review Focus 1) -------------------------------------------------------------------
@@ -199,6 +240,7 @@ def test_source_groups_and_owner_batches():
     said = {"applied_by": "said"}
     assert D.owner_batch("review", said) == (True, False) and D.by_voice(said)
     assert D.owner_batch("ui", {"staged_by": {"assistant": 1, "page": 2}}) == (True, True)
+    assert D.owner_batch("review", {"applied_by": "connector", "staged_by": {"page": 2}}) == (True, True)   # applied through the Claude app
     assert not D.by_voice({"staged_by": {"page": 1}}) and not D.by_voice(None)
     for src in ("planner", "plaud", "canvas", "ripple", "automation"):
         assert D.owner_batch(src, said)[0] is False
