@@ -537,7 +537,7 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
             keep_recording(conn, rec)
             conn.commit()
         except sqlite3.Error:
-            pass
+            conn.rollback()
     allowed = {r["id"] for r in slice_rows(conn)}
     closed = {r["id"] for r in closed_rows(conn, today)}
     prompt = build_prompt(cfg, conn, rec, received or "", files, today)

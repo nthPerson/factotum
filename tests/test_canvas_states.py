@@ -186,3 +186,25 @@ def test_the_states_flags_are_refused_off_canvas(tmp_path):
     env = {"FACTOTUM_DB": str(tmp_path / "x.db"), "PATH": "/usr/bin:/bin"}
     r = subprocess.run([sys.executable, "-m", "factotum", "sweep", "canvas", "--states"], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 2 and len(r.stderr.strip().splitlines()) == 1
+
+
+def test_a_wider_read_stamps_no_first_seen_day_and_a_skipped_course_spends_no_read(conn, cfg):
+    _mk(conn, 1, "canvas:assignment:1")
+    canvas.record_states(conn, cfg, canvas.normalize(cfg, [_item("assignment", 1, "A", sub={})]), TODAY)
+    graded = canvas.normalize(cfg, [_item("assignment", 1, "A", sub={"graded": True})])
+    canvas.record_states(conn, cfg, graded, TODAY.replace(day=20), wide=True)
+    r = one(conn, "SELECT * FROM canvas_states WHERE task_id = 1")
+    assert r["graded"] == 1 and r["graded_seen"] is None
+    canvas.record_states(conn, cfg, graded, TODAY.replace(day=21))
+    assert one(conn, "SELECT graded_seen FROM canvas_states WHERE task_id = 1")["graded_seen"] is None
+    skipped = _item("assignment", 9, "Z", sub=GRADED)
+    skipped["context_name"] = cfg["sources"]["canvas"]["skip_context_patterns"][0].replace("*", "x")
+    paths = []
+    canvas.fetch(cfg, "tok", TODAY, transport=_transport(paths, None))
+    ITEMS.append(skipped)
+    try:
+        paths.clear()
+        canvas.fetch(cfg, "tok", TODAY, transport=_transport(paths))
+    finally:
+        ITEMS.pop()
+    assert not [p for p in paths if "assignments/9/" in p]

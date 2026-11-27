@@ -122,6 +122,19 @@ def _skip_context(cfg: dict, *names) -> bool:
     return any(fnmatch.fnmatch(n or "", p) for p in pats for n in names if n)
 
 
+def _skipped(cfg: dict, it: dict) -> bool:
+    """What `normalize` leaves out: no title, an announcement, a skipped title prefix or course."""
+    p = it.get("plannable") or {}
+    title = (p.get("title") or p.get("name") or "").strip()
+    skip = tuple(C.get(cfg, "sources.canvas.skip_title_prefixes", []) or [])
+    return not title or str(it.get("plannable_type") or "item") == "announcement" or bool(skip and title.startswith(skip)) or _skip_context(cfg, it.get("context_name"))
+
+
+def _wants_read(cfg: dict, it: dict) -> bool:
+    f, ref = flags_of(it), assignment_ref(it)
+    return bool(f["graded"] and not f["submitted"] and not f["excused"] and ref and not _skipped(cfg, it))
+
+
 def normalize(cfg: dict, raw_items: list[dict]) -> list[dict]:
     base = str(C.get(cfg, "sources.canvas.base_url", "")).rstrip("/")
     skip = tuple(C.get(cfg, "sources.canvas.skip_title_prefixes", []) or [])
@@ -171,8 +184,8 @@ def record_states(conn: sqlite3.Connection, cfg: dict, items: list[dict], today:
         day = today.isoformat()
         if old:
             o = dict(zip([c[0] for c in conn.execute("SELECT * FROM canvas_states LIMIT 0").description], old))
-            sub_seen = o["submitted_seen"] or (day if sub_now and not o["submitted"] else None)
-            grad_seen = o["graded_seen"] or (day if f["graded"] and not o["graded"] else None)
+            sub_seen = o["submitted_seen"] or (day if sub_now and not o["submitted"] and not wide else None)    # a wider read did not see the moment
+            grad_seen = o["graded_seen"] or (day if f["graded"] and not o["graded"] and not wide else None)
             ever = bool(o["submitted"] or o["submitted_seen"] or sub_now)
             prior = o["zero_unsubmitted"]
         else:
@@ -238,7 +251,10 @@ def _get(client: httpx.Client, base: str, token: str, path: str, params: dict) -
     return out
 
 
-def _read_zeros(client: httpx.Client, base: str, token: str, items: list[dict], limit: int) -> None:
+ZERO_READ_TIMEOUT_S = 10
+
+
+def _read_zeros(cfg: dict, client: httpx.Client, base: str, token: str, items: list[dict], limit: int) -> None:
     """For a graded item with nothing handed in, ask Canvas for the submission once and keep only `_zero` on the raw item.
     Any failure leaves it unread; nothing here raises."""
     left = limit
@@ -246,12 +262,11 @@ def _read_zeros(client: httpx.Client, base: str, token: str, items: list[dict], 
         if left <= 0:
             break
         try:
-            f = flags_of(it)
-            ref = assignment_ref(it)
-            if not (f["graded"] and not f["submitted"] and not f["excused"] and ref):
+            if not _wants_read(cfg, it):
                 continue
+            ref = assignment_ref(it)
             left -= 1
-            r = client.get(f"{base}/api/v1/courses/{ref[0]}/assignments/{ref[1]}/submissions/self", headers={"Authorization": f"Bearer {token}"})
+            r = client.get(f"{base}/api/v1/courses/{ref[0]}/assignments/{ref[1]}/submissions/self", headers={"Authorization": f"Bearer {token}"}, timeout=ZERO_READ_TIMEOUT_S)
             r.raise_for_status()
             it["_zero"] = zero_reading(r.json(), (it.get("plannable") or {}).get("points_possible"))
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
@@ -265,7 +280,7 @@ def fetch(cfg: dict, token: str, today: date, transport=None, *, days_back: int 
     end = today + timedelta(days=int(C.get(cfg, "sources.canvas.days_ahead", 90)))
     with httpx.Client(timeout=60, transport=transport) as client:
         items = _get(client, base, token, "planner/items", {"start_date": start.isoformat() + "T00:00:00Z", "end_date": end.isoformat() + "T23:59:59Z", "per_page": 100})
-        _read_zeros(client, base, token, items, zero_reads)
+        _read_zeros(cfg, client, base, token, items, zero_reads)
         anns: list[dict] = []
         try:
             courses = [c for c in _get(client, base, token, "courses", {"enrollment_state": "active", "per_page": 50})
@@ -301,5 +316,5 @@ def states_job(conn: sqlite3.Connection, cfg: dict, now: datetime, days_back: in
     n = record_states(conn, cfg, items, now.date(), wide=True)
     conn.commit()
     read = sum(1 for i in data["items"] if "_zero" in i)
-    left = sum(1 for i in data["items"] if "_zero" not in i and (lambda f, r: f["graded"] and not f["submitted"] and not f["excused"] and r)(flags_of(i), assignment_ref(i)))
+    left = sum(1 for i in data["items"] if "_zero" not in i and _wants_read(cfg, i))
     return f"Canvas states kept for {n} tasks; {read} read once more; {left} left for the next read"

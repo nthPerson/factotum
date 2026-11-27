@@ -1357,7 +1357,8 @@ def main(argv: list[str] | None = None) -> int:
         now = _dt.now()
         mod = {"mail": mail_sweep, "canvas": canvas, "calendar": gcal, "slack": slack_sweep, "links": suggestions}[a.which]
         if a.states:
-            print(canvas.states_job(conn, ecfg, now, a.days_back))
+            from . import reminders
+            print(canvas.states_job(conn, ecfg, reminders.local_now(ecfg), a.days_back))
         else:
             print(mod.sweep_job(conn, ecfg, now) or "nothing to do")
     elif a.cmd == "calendar-check":
