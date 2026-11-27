@@ -3,7 +3,7 @@
   'use strict';
   const PLAUD = 'https://web.plaud.ai/file/';
   const NOTION = 'https://app.notion.com/p/';
-  const TABS = ['today', 'timeline', 'projects', 'review', 'search', 'chat', 'log', 'settings'];
+  const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'projects', 'log', 'settings'];
 
   let data = { tasks: [], projects: [], today: new Date().toISOString().slice(0, 10), top_cap: 7 };
   let settings = null;      // /api/settings payload
@@ -131,7 +131,7 @@
   const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
   // Stage 5 (Task 5): every word the page adds for a prompt for Claude Code (its card in the stack's Waiting block, Today and a
   // card's page; the sheet; Settings → Hand-off; an opened task's hand-offs), a hand-off's states, and the settings' choices.
-  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', checking: 'Checking…', machines: 'Machines', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card, confirm it on a sheet and approve it with your passkey: nothing runs anywhere without your tap on Approve and Face ID. The machines are in the config file; their folders are added here.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you', awaiting: 'Waiting for your approval', approve: 'Approve', refuse: 'Refuse', notApproved: 'Not approved. Nothing ran.', checkingPath: 'Checking the path…', approveHead: 'What the machine would run', apPath: 'Path', apRemote: 'Remote', remoteWas: 'Its remote changed. It was {was}.', apBranch: 'Default branch', apAllow: 'Commands it may run without asking', apModel: 'Model', apPrompt: 'The whole prompt', until: 'Approve by {time}, or it lapses.', asking: 'Asking the machine…', noIdHere: 'Approve on a device with your passkey.', otherAddress: 'This machine expects another address.', faceCancelled: 'Face ID was cancelled.', noKeyHere: 'This device has no passkey this machine accepts.', otherPrompt: 'The machine holds another prompt than this card, so it cannot be approved. Refuse it.', lapsedHere: 'The time to approve it has passed. Nothing ran.', approving: 'Approving…', notAccepted: 'The machine did not take that approval. Nothing ran. You can try again.', openToApprove: 'Open the card to approve it.', isOff: 'switched off here', accepts: 'Accepts {labels}.', acceptsNone: 'Accepts no passkey yet.', mostLine: 'At most {may} · {where} · {cap} · up to {hours} hours.', capTop: 'a cap up to {n}', capOrNone: 'a cap up to {n} or none', noFolders: 'No folder yet.', addFolder: 'Add a folder', pathOn: 'Path on {machine}', checkPath: 'Check', add: 'Add', save: 'Save', remove: 'Remove', more: 'More', projects: 'Projects (a comma between)', onlyHere: 'Only on this machine', defaultBranch: 'Default branch', allowBox: 'Commands it may run without asking, one a line', modelBox: 'Model (empty for the default)', capBox: 'Cap in dollars (empty for none)', hoursBox: 'Hours', clean: 'clean', notClean: 'has changes that are not committed', checkFirst: 'Check the path first.', folderSaved: 'Folder added.', folderChanged: 'Folder saved.', folderRemoved: 'Folder removed.', removeAsk: 'Remove the {folder} folder from Settings? Nothing on the machine changes.', passkeys: 'Passkeys', pkSub: 'A passkey on a device approves hand-offs with Face ID. A machine trusts only the keys in its own file: paste the block below into each machine\'s file, once per device.', pkNone: 'No passkey is stored yet.', pkLabel: 'Name for this device', pkAdd: 'Add this device', pkAdding: 'Waiting for Face ID…', pkLoading: 'Reading the passkeys…', pkCannot: 'This browser cannot add a passkey here.', pkStored: 'This device\'s passkey is stored already.', pkName: 'Name this device first, in 1 to 40 characters.', pkAdded: 'Passkey added. Paste the block into each machine\'s file.', pkBlock: 'The approve block for a machine\'s file', pkRemoveAsk: 'Remove this passkey from Factotum? A machine still trusts it until it is removed from that machine\'s file.', pkRemoved: 'Passkey removed from Factotum.', on: 'On', allowNone: 'none', branchIs: 'default branch {branch}', incomplete: 'The machine\'s answer is incomplete.', orphansHead: 'Folders of a machine the file no longer names', checkedAgo: 'checked {ago}', agoNow: 'just now', agoMin: '{n} min ago', agoHour: '1 hour ago', agoHours: '{n} hours ago', agoDays: '{n} days ago', limitsAsking: 'Asking {machine} what it allows…', limitsUnknown: 'What {machine} allows is not known yet, so only the card\'s own settings are offered.', modelDefault: 'the machine\'s default model', modelIs: 'model {model}', modelPick: 'Model', modelDefaultOpt: 'The machine\'s default', modelOther: 'Another…', modelOtherBox: 'Model name', pickUp: 'Pick it up on {machine}', puBranch: 'Branch', puFolder: 'Folder', puCode: 'Open that folder in VS Code', puCodeNote: 'Claude Code lists the session there, not at the repository\'s root.', puLog: 'See the work', puMerge: 'Land it on {branch}', puByHand: 'Type it by hand: it holds a character a shell reads specially.' };
+  const HANDOFF_WORD = { title: 'Prompt for Claude Code', copy: 'Copy', copied: 'Copied', send: 'Send', sendTo: 'Send to…', cancel: 'Cancel', stop: 'Stop', discard: 'Discard', anywhere: 'Anywhere', uncapped: 'No dollar cap', hours: 'hours', assumed: 'assumed', flagged: 'repeats words it read', resume: 'Continue it yourself', report: 'What the session reported', settings: 'Hand-off', check: 'Check now', checking: 'Checking…', machines: 'Machines', machinesHead: 'Machines and folders', off: 'Hand-offs are off.', edit: 'Edit', loading: 'Loading the prompt…', gone: 'That prompt is gone.', goal: 'Goal', steps: 'Steps', doneWhen: 'Done when', lookFirst: 'Look first at', prompt: 'The prompt as it will be sent', machine: 'Machine', where: 'Where', may: 'May', budget: 'Budget', time: 'Time limit', notChecked: 'not checked yet', cannot: 'cannot take it', ready: 'ready', marked: 'Drafted after reading {mark}.', copiedLine: 'A line repeats words from what the session read.', yours: 'This is your own text, so its Limits lines stay as you wrote them.', reread: 'The prompt changed. Read it again, then tap Send to… again.', noMachine: 'No machine can take this prompt now.', newDraft: 'It cannot be sent again. Ask for a new draft to send it, or copy it.', sentFrom: 'Sent from {device}', open: 'Open', stopping: 'Stopping the session.', stopNone: 'Nothing was running to stop.', copyFailed: 'Could not copy here.', reach: 'Factotum could not be reached.', list: 'Prompts for Claude Code', sendBusy: 'Checking the machine…', live: 'Sent to Claude Code · {n}', switchLabel: 'Hand-off to Claude Code', switchSub: 'Talk may draft a prompt for Claude Code on one of your machines. You read it on its card, confirm it on a sheet and approve it with your passkey: nothing runs anywhere without your tap on Approve and Face ID. The machines are in the config file; their folders are added here.', noMachines: 'No machine is set up in the config file.', folder: '{folder} folder', task: 'For', repo: 'Repository', edited: 'edited by you', awaiting: 'Waiting for your approval', approve: 'Approve', refuse: 'Refuse', notApproved: 'Not approved. Nothing ran.', checkingPath: 'Checking the path…', approveHead: 'What the machine would run', apPath: 'Path', apRemote: 'Remote', remoteWas: 'Its remote changed. It was {was}.', apBranch: 'Default branch', apAllow: 'Commands it may run without asking', apModel: 'Model', apPrompt: 'The whole prompt', until: 'Approve by {time}, or it lapses.', asking: 'Asking the machine…', noIdHere: 'Approve on a device with your passkey.', otherAddress: 'This machine expects another address.', faceCancelled: 'Face ID was cancelled.', noKeyHere: 'This device has no passkey this machine accepts.', otherPrompt: 'The machine holds another prompt than this card, so it cannot be approved. Refuse it.', lapsedHere: 'The time to approve it has passed. Nothing ran.', approving: 'Approving…', notAccepted: 'The machine did not take that approval. Nothing ran. You can try again.', openToApprove: 'Open the card to approve it.', isOff: 'switched off here', accepts: 'Accepts {labels}.', acceptsNone: 'Accepts no passkey yet.', mostLine: 'At most {may} · {where} · {cap} · up to {hours} hours.', capTop: 'a cap up to {n}', capOrNone: 'a cap up to {n} or none', noFolders: 'No folder yet.', addFolder: 'Add a folder', pathOn: 'Path on {machine}', checkPath: 'Check', add: 'Add', save: 'Save', remove: 'Remove', more: 'More', projects: 'Projects (a comma between)', onlyHere: 'Only on this machine', defaultBranch: 'Default branch', allowBox: 'Commands it may run without asking, one a line', modelBox: 'Model (empty for the default)', capBox: 'Cap in dollars (empty for none)', hoursBox: 'Hours', clean: 'clean', notClean: 'has changes that are not committed', checkFirst: 'Check the path first.', folderSaved: 'Folder added.', folderChanged: 'Folder saved.', folderRemoved: 'Folder removed.', removeAsk: 'Remove the {folder} folder from Settings? Nothing on the machine changes.', passkeys: 'Passkeys', pkSub: 'A passkey on a device approves hand-offs with Face ID. A machine trusts only the keys in its own file: paste the block below into each machine\'s file, once per device.', pkNone: 'No passkey is stored yet.', pkLabel: 'Name for this device', pkAdd: 'Add this device', pkAdding: 'Waiting for Face ID…', pkLoading: 'Reading the passkeys…', pkCannot: 'This browser cannot add a passkey here.', pkStored: 'This device\'s passkey is stored already.', pkName: 'Name this device first, in 1 to 40 characters.', pkAdded: 'Passkey added. Paste the block into each machine\'s file.', pkBlock: 'The approve block for a machine\'s file', pkRemoveAsk: 'Remove this passkey from Factotum? A machine still trusts it until it is removed from that machine\'s file.', pkRemoved: 'Passkey removed from Factotum.', on: 'On', allowNone: 'none', branchIs: 'default branch {branch}', incomplete: 'The machine\'s answer is incomplete.', orphansHead: 'Folders of a machine the file no longer names', checkedAgo: 'checked {ago}', agoNow: 'just now', agoMin: '{n} min ago', agoHour: '1 hour ago', agoHours: '{n} hours ago', agoDays: '{n} days ago', limitsAsking: 'Asking {machine} what it allows…', limitsUnknown: 'What {machine} allows is not known yet, so only the card\'s own settings are offered.', modelDefault: 'the machine\'s default model', modelIs: 'model {model}', modelPick: 'Model', modelDefaultOpt: 'The machine\'s default', modelOther: 'Another…', modelOtherBox: 'Model name', pickUp: 'Pick it up on {machine}', puBranch: 'Branch', puFolder: 'Folder', puCode: 'Open that folder in VS Code', puCodeNote: 'Claude Code lists the session there, not at the repository\'s root.', puLog: 'See the work', puMerge: 'Land it on {branch}', puByHand: 'Type it by hand: it holds a character a shell reads specially.' };
   const HANDOFF_STATE = { draft: 'not sent', awaiting: 'waiting for your approval', starting: 'starting', running: 'running', stalled: 'quiet for a while', finished: 'finished', failed: 'stopped with an error', stopped: 'stopped', lost: 'lost track', discarded: 'discarded' };
   const HANDOFF_WHERE = { worktree: 'in a new worktree', branch: 'on a new branch', main: 'on the main branch' };
   const HANDOFF_MAY = { plan: 'planning only', edits: 'editing files', act: 'acting without asking' };
@@ -156,9 +156,19 @@
   // the watch's timer (a live hand-off read again, never sent).
   const hoff = { cache: new Map(), req: new Map(), sheet: null, busy: null, checks: {}, watchT: null };
   // Stage 5 (Task 7): every word the voice guide's overlay adds (What can I say?); the guide's own words are the server's.
-  const GUIDE_WORD = { open: 'What can I say?', title: 'Talking to Factotum', close: 'Close', howto: 'How it works', say: 'Say', does: 'What happens', fast: 'Answered at once', model: 'Claude answers', off: 'Switched off', loading: 'Loading…', failed: 'Could not load the guide.', settings: 'The voice commands', settingsSub: 'A how-to and every command you can say, with what is switched off and where to turn it on.' };
-  // The guide over the page: open, the newest GET's number (an older answer is dropped), its answer, a failed one.
-  const vguide = { open: false, req: 0, data: null, failed: false };
+  const GUIDE_WORD = { open: 'What can I say?', title: 'Talking to Factotum', close: 'Close', howto: 'How it works', say: 'Say', does: 'What happens', fast: 'Answered at once', model: 'Claude answers', off: 'Switched off', loading: 'Loading…', failed: 'Could not load the guide.', settings: 'The voice commands', settingsSub: 'A how-to and every command you can say, with what is switched off and where to turn it on.', sections: 'Sections' };
+  // The guide over the page: open, the newest GET's number (an older answer is dropped), its answer, a failed one; its menu's
+  // sections on the screen (drawn into the next draw) and the first of them the menu was last scrolled to (2026-11-26).
+  const vguide = { open: false, req: 0, data: null, failed: false, on: [], first: null };
+  // The section menus (2026-11-26, the navigation round): Settings' sections in the order drawn, each [key, the menu's name,
+  // its heading as drawn]; Machines and folders and Passkeys are Hand-off's sub-sections (their headings are h4.setsub).
+  const SECNAV_WORD = { settings: 'Settings sections', voice: 'Voice' };
+  // Settings' sections (settingsSectioned): the existing headings keep their words; Voice is new, its heading SECNAV_WORD's.
+  const SETTINGS_SECS = [['review', 'Review', 'Review and lifecycle'], ['voice', 'Voice', SECNAV_WORD.voice], ['notifications', 'Notifications', 'Notifications'], ['inputs', 'Inputs', 'Inputs'], ['accounts', 'Email accounts', 'Email accounts'], ['outputs', 'Outputs', 'Outputs'], ['claude', 'Claude', 'Claude'], ['web', 'Web lookups and sources', 'Web lookups and your sources'], ['handoff', HANDOFF_WORD.settings, HANDOFF_WORD.settings], ['machines', HANDOFF_WORD.machinesHead, HANDOFF_WORD.machinesHead], ['passkeys', HANDOFF_WORD.passkeys, HANDOFF_WORD.passkeys], ['connections', 'Connections', 'Connections']];
+  // Settings → Voice: the fields renderSettings draws under Review from the first key's up to (not with) the second's.
+  const SETTINGS_VOICE = ['review.aloud.enabled', 'links.suggestions_per_review'];
+  // What the Settings menu holds between redraws: the sections on the screen, the first of them it was scrolled to, a frame asked.
+  const setNav = { on: [], first: null, frame: 0 };
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -373,34 +383,40 @@
   // outside #panel and the voice's bar, so a live voice session goes on while it is read (Ruling 7). Nothing here names the
   // voice's controller: the mode comes in the server's answer. The markup is pure: handed its data and its words, every
   // string through esc() (a project's name and a source's label are the owner's config text).
-  function voiceGuideHtml(g, words) {
+  function voiceGuideHtml(g, words, on) {
     const w = words || {}, list = v => Array.isArray(v) ? v : [];
-    const head = `<div class="vgback" data-vg="close"></div><div class="vgbox" role="dialog" aria-modal="true" aria-labelledby="vg-title"><div class="vghead"><h2 id="vg-title">${esc(w.title)}</h2><button class="btn vgclose" data-vg="close">${esc(w.close)}</button></div><div class="vgbody">`;
-    const tail = '</div></div>';
+    const top = `<div class="vgback" data-vg="close"></div><div class="vgbox" role="dialog" aria-modal="true" aria-labelledby="vg-title"><div class="vghead"><h2 id="vg-title">${esc(w.title)}</h2><button class="btn vgclose" data-vg="close">${esc(w.close)}</button></div>`;
+    const head = top + '<div class="vgbody">', tail = '</div></div>';
     if (g === false) return head + `<p class="vgnote" role="status">${esc(w.failed)}</p>` + tail;
     if (!g || typeof g !== 'object') return head + `<p class="vgnote" role="status">${esc(w.loading)}</p>` + tail;
+    // The menu (2026-11-26) under Close, outside the scrolling body: the how-to, then each group; a group whose every command is
+    // switched off is lesser.
+    const shown = list(g.groups).filter(gr => gr && typeof gr === 'object'), gk = gr => 'g-' + (gr.key == null ? '' : String(gr.key));
+    const nav = secNavHtml([{ key: 'howto', name: w.howto }].concat(shown.map(gr => ({ key: gk(gr), name: gr.title,
+      off: list(gr.entries).length > 0 && list(gr.entries).every(e => e && e.off) }))), on, w.sections, 'vgnav');
     const howto = list(g.howto).map(h => `<div class="vghow"><h4>${esc(h && h.title)}</h4><ol>${list(h && h.steps).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>`).join('');
     const row = e => {
       const off = e && e.off, model = e && e.via === 'model';
       return `<tr class="${off ? 'off' : ''}"><td class="vgsay">“${esc(e && e.say)}”</td><td><span class="vgdoes">${esc(e && e.does)}</span> <span class="vgvia${model ? ' model' : ''}">${esc(model ? w.model : w.fast)}</span>${off ? `<div class="vgoff"><b>${esc(w.off)}.</b> ${esc(off)}</div>` : ''}</td></tr>`;
     };
-    const groups = list(g.groups).map(gr => `<section class="vggroup" data-vg-group="${esc(gr && gr.key)}"><h3>${esc(gr && gr.title)}</h3><p class="hint">${esc(gr && gr.when)}</p>`
-      + `<table class="vgtab"><thead><tr><th>${esc(w.say)}</th><th>${esc(w.does)}</th></tr></thead><tbody>${list(gr && gr.entries).map(row).join('')}</tbody></table></section>`).join('');
-    return head + `<section class="vghowto"><h3>${esc(w.howto)}</h3>${howto}</section>${groups}<p class="hint vgcosts">${esc(g.costs)}</p>` + tail;
+    const groups = shown.map(gr => `<section class="vggroup" data-vg-group="${esc(gr.key)}" data-setsec="${esc(gk(gr))}"><h3>${esc(gr.title)}</h3><p class="hint">${esc(gr.when)}</p>`
+      + `<table class="vgtab"><thead><tr><th>${esc(w.say)}</th><th>${esc(w.does)}</th></tr></thead><tbody>${list(gr.entries).map(row).join('')}</tbody></table></section>`).join('');
+    return top + nav + '<div class="vgbody">' + `<section class="vghowto" data-setsec="howto"><h3>${esc(w.howto)}</h3>${howto}</section>${groups}<p class="hint vgcosts">${esc(g.costs)}</p>` + tail;
   }
   // The guide drawn, or emptied and hidden; the page under it is never redrawn by it.
   function voiceGuideDraw() {
     const el = document.getElementById('voice-guide'); if (!el) return;
     el.hidden = !vguide.open;
-    el.innerHTML = vguide.open ? voiceGuideHtml(vguide.failed ? false : vguide.data, GUIDE_WORD) : '';
+    el.innerHTML = vguide.open ? voiceGuideHtml(vguide.failed ? false : vguide.data, GUIDE_WORD, vguide.on) : '';
     if (document.body && document.body.classList) document.body.classList.toggle('vguide-on', vguide.open);
+    voiceGuideNavLook(true);
   }
   // Open: one GET per open (an answer to an older open is dropped), /help/voice while open (`push`: a tap; the address
   // already is it when Back, Forward or a straight load opened it). It never unloads or redraws the page under it.
   function voiceGuideOpen(push) {
     if (push && location.pathname !== '/help/voice') history.pushState({ guide: true }, '', '/help/voice');
     const n = ++vguide.req;
-    vguide.open = true; vguide.data = null; vguide.failed = false;
+    vguide.open = true; vguide.data = null; vguide.failed = false; vguide.on = []; vguide.first = null;
     voiceGuideDraw();
     const b = document.querySelector ? document.querySelector('#voice-guide .vgclose') : null; if (b && b.focus) b.focus();
     return api('/api/voice/guide').then(g => { if (n === vguide.req && vguide.open) { vguide.data = g; voiceGuideDraw(); } },
@@ -446,6 +462,132 @@
       e.stopPropagation(); return;
     }
     if (t && t.closest && (t.closest('#voice-guide') || t.closest('a[data-vguide]'))) e.stopPropagation();
+  }
+  // The voice guide's menu: the groups on the screen inside the guide's scrolling body marked (`force`: after a draw, the first
+  // of them brought into the menu's view however it stood). Nothing when the guide is shut.
+  function voiceGuideNavLook(force) {
+    const el = document.getElementById('voice-guide');
+    if (!vguide.open || !el || typeof el.querySelector !== 'function') return;
+    const nav = el.querySelector('.secnav'), box = el.querySelector('.vgbody'); if (!nav || !box) return;
+    const r = box.getBoundingClientRect();
+    secNavApply(nav, box, r.top, r.bottom, vguide, force);
+  }
+
+  // ---------- section menus (2026-11-26, the navigation round) ----------
+  // One small component for Settings and the voice guide: a row of the sections' names that stays in view, every section on
+  // the screen marked (aria-current), a tap scrolling that section's heading to just under the sticky rows with focus on it.
+  // The markup is pure (handed its items and words, every word through esc); one window scroll listener, one on the guide and
+  // one click listener, registered once at load, look in one animation frame; nothing is observed but the voice bar's height.
+  function secNavHtml(items, on, label, cls) {
+    const list = Array.isArray(items) ? items.filter(x => x && typeof x === 'object' && x.key != null) : [];
+    const here = new Set(Array.isArray(on) ? on.map(String) : []);
+    return `<nav class="secnav${cls ? ' ' + esc(cls) : ''}" aria-label="${esc(label)}">` + list.map(x => `<button type="button" class="secb${x.sub ? ' sub' : ''}${x.off ? ' off' : ''}" data-secnav="${esc(x.key)}"${here.has(String(x.key)) ? ' aria-current="true"' : ''}>${esc(x.name)}</button>`).join('') + '</nav>';
+  }
+  // The sections on the screen, pure: each box [top, bottom] that shows more than 8 px inside the band [top, bottom] (the
+  // screen under the sticky rows, or the guide's body), in the order given.
+  function secOnScreen(rects, top, bottom) {
+    return (Array.isArray(rects) ? rects : []).filter(r => r && Math.min(r.bottom, bottom) - Math.max(r.top, top) > 8).map(r => r.key);
+  }
+  // Where to scroll to, pure: the heading `gap` px under what covers the top (`under`: the sticky rows' bottom), never above 0.
+  function secTarget(now, headTop, under, gap) {
+    return Math.max(0, Math.round(now + headTop - under - gap));
+  }
+  // How far to scroll the menu sideways so a name is in view, pure: 0 when it is, else its left edge `pad` px in.
+  function secNavDelta(navLeft, navRight, left, right, pad) {
+    return left < navLeft || right > navRight ? Math.round(left - navLeft - pad) : 0;
+  }
+  // Settings in its sections, pure: what renderSettings returns (never its statements: it is the frozen controller's glue),
+  // its Voice fields (SETTINGS_VOICE) taken out from under Review into a section of their own after it, each <h3> a section and
+  // each h4.setsub a sub-section of it (both as <section data-setsec> with the heading's id), the menu before them, the whole
+  // in one wrapper. A heading the table does not know is a section of its own, named by its words; anything but Settings' own
+  // markup (the loading line, a page already sectioned) comes back as it is.
+  function settingsSectioned(html, secs, words, on, voiceKeys) {
+    const open = '<div class="settings">', s = String(html == null ? '' : html), close = s.lastIndexOf('</div>');
+    if (!s.startsWith(open) || close < 0) return s;
+    let inner = s.slice(open.length, close);
+    const table = Array.isArray(secs) ? secs : [], voice = table.find(x => x[0] === 'voice');
+    const field = k => `<div class="field"><label for="s-${k}">`;
+    const vs = Array.isArray(voiceKeys) ? inner.indexOf(field(voiceKeys[0])) : -1, ls = vs >= 0 ? inner.indexOf(field(voiceKeys[1]), vs) : -1;
+    const ns = ls > vs ? inner.indexOf('<h3>', ls) : -1;
+    if (voice && vs >= 0 && ns > ls) inner = inner.slice(0, vs) + inner.slice(ls, ns) + `<h3>${esc(voice[2])}</h3>` + inner.slice(vs, ls) + inner.slice(ns);
+    const re = /<h3>([^<]*)<\/h3>|<h4 class="setsub">([^<]*)<\/h4>/g, marks = [];
+    for (let m = re.exec(inner); m; m = re.exec(inner)) marks.push({ at: m.index, end: re.lastIndex, text: m[1] != null ? m[1] : m[2], sub: m[1] == null });
+    if (!marks.length) return s;
+    const known = new Map(table.map(x => [esc(x[2]), x])), used = new Set(), items = [];
+    const plain = t => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    let out = '', inSec = false, inSub = false, more = 0;
+    marks.forEach((mk, i) => {
+      const k = known.get(mk.text), sub = mk.sub && inSec;
+      let key = k && !used.has(k[0]) ? k[0] : 'more-' + (++more);
+      while (used.has(key)) key = 'more-' + (++more);
+      used.add(key);
+      if (inSub) out += '</section>';
+      if (!sub && inSec) out += '</section>';
+      const id = esc('set-' + key);
+      out += sub ? `<section class="setsec setsub" data-setsec="${esc(key)}" aria-labelledby="${id}"><h4 class="setsub" id="${id}">${mk.text}</h4>`
+        : `<section class="setsec" data-setsec="${esc(key)}" aria-labelledby="${id}"><h3 id="${id}">${mk.text}</h3>`;
+      inSub = sub; inSec = true;
+      out += inner.slice(mk.end, i + 1 < marks.length ? marks[i + 1].at : inner.length);
+      items.push({ key, name: k ? k[1] : plain(mk.text), sub });
+    });
+    out += (inSub ? '</section>' : '') + '</section>';
+    return `<div class="setpage">${secNavHtml(items, on, (words || {}).settings, 'setnav')}${open}${inner.slice(0, marks[0].at)}${out}</div></div>`;
+  }
+  // Settings as the tab draws it: renderSettings, in its sections, the menu marked as it was before this draw.
+  function settingsPage() {
+    return settingsSectioned(renderSettings(), SETTINGS_SECS, SECNAV_WORD, setNav.on, SETTINGS_VOICE);
+  }
+  // The marks on a menu: each section's box read, the ones inside the band marked, kept in `st` for the next draw; when the
+  // first of them changed (or `force`, after a draw), the menu scrolled sideways to show it. Only attributes and the menu's own
+  // sideways scroll change: the panel is never redrawn, focus never moved.
+  function secNavApply(nav, scope, top, bottom, st, force) {
+    const rects = [...scope.querySelectorAll('[data-setsec]')].map(x => { const r = x.getBoundingClientRect(); return { key: x.dataset.setsec, top: r.top, bottom: r.bottom }; });
+    const on = secOnScreen(rects, top, bottom), btns = [...nav.querySelectorAll('[data-secnav]')];
+    st.on = on;
+    btns.forEach(b => { if (on.includes(b.dataset.secnav)) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    const first = on.length ? on[0] : null;
+    if (!force && first === st.first) return;
+    st.first = first;
+    const b = first === null ? null : btns.find(x => x.dataset.secnav === first);
+    if (!b) return;
+    const n = nav.getBoundingClientRect(), r = b.getBoundingClientRect(), d = secNavDelta(n.left, n.right, r.left, r.right, 16);
+    if (d) nav.scrollLeft += d;
+  }
+  // Settings' menu marked: the band is the screen under the menu's bottom (the sticky rows: the tab row, the voice's bar, the
+  // menu). Off Settings, or with a task page over it, nothing is held for it.
+  function settingsNavLook(force) {
+    const p = document.getElementById('panel'), nav = p && p.querySelector('.secnav');
+    if (!nav) { setNav.on = []; setNav.first = null; return; }
+    secNavApply(nav, p, nav.getBoundingClientRect().bottom, window.innerHeight, setNav, force);
+  }
+  // A scroll or a resize: both menus looked at once, in the next frame (one frame asked at a time).
+  function secNavSoon() {
+    if (setNav.frame) return;
+    setNav.frame = requestAnimationFrame(() => { setNav.frame = 0; settingsNavLook(false); voiceGuideNavLook(false); });
+  }
+  // A tap on a name: its section's heading scrolled to just under the sticky rows (in the guide, to the top of its body), with
+  // focus moved to it for a keyboard and a screen reader; no address changes.
+  function secNavClick(e) {
+    const t = e && e.target, b = t && t.closest ? t.closest('[data-secnav]') : null; if (!b) return;
+    const guide = b.closest('#voice-guide'), scope = guide ? guide.querySelector('.vgbody') : document.getElementById('panel');
+    if (!scope) return;
+    const sec = [...scope.querySelectorAll('[data-setsec]')].find(x => x.dataset.setsec === b.dataset.secnav);
+    const head = sec && sec.querySelector(':scope > h3, :scope > h4'); if (!head) return;
+    e.preventDefault();
+    const how = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    if (guide) scope.scrollTo({ top: secTarget(scope.scrollTop, head.getBoundingClientRect().top, scope.getBoundingClientRect().top, 8), behavior: how });
+    else {
+      const nav = b.closest('.secnav'), under = (parseFloat(getComputedStyle(nav).top) || 0) + nav.offsetHeight;
+      window.scrollTo({ top: secTarget(window.scrollY, head.getBoundingClientRect().top, under, 8), behavior: how });
+    }
+    if (!head.hasAttribute('tabindex')) head.setAttribute('tabindex', '-1');
+    head.focus({ preventScroll: true });
+  }
+  // The voice bar's height for the menu's sticky top (--aloud-h: 0 while it is hidden), read whenever the bar changes size.
+  function secNavBars() {
+    const a = document.getElementById('aloud');
+    document.documentElement.style.setProperty('--aloud-h', (a ? a.offsetHeight : 0) + 'px');
+    secNavSoon();
   }
 
   // ---------- notifications (stage 2) ----------
@@ -2005,7 +2147,7 @@
     const bar = document.querySelector('header.bar'); if (bar) document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
     renderRail();
     const p = document.getElementById('panel');
-    const fns = { today: renderToday, timeline: renderTimeline, projects: renderProjects, review: renderReview, search: renderSearch, chat: renderChat, log: renderLog, settings: renderSettings };
+    const fns = { today: renderToday, timeline: renderTimeline, projects: renderProjects, review: renderReview, search: renderSearch, chat: renderChat, log: renderLog, settings: settingsPage };
     const held = heldDraftBox(p);
     taskPlacesDrawn.clear(); editorsDrawn.clear();
     if (ui.tab !== 'review' || ui.page !== null) stopFollow();      // renderReview starts it again
@@ -2037,6 +2179,7 @@
     aloudBar();
     wire();
     ensureDetails();
+    settingsNavLook(true);      // Settings' menu: the sections on the screen after this draw (2026-11-26); nothing off Settings
     voiceGuideControl();      // the header's What can I say? (stage 5, Task 7)
   }
   // On a phone one thing sits at the bottom (stage 6): the tray, the short bar, the task page's bar, Review's
@@ -5444,7 +5587,7 @@
       + ` <button class="btn small primary" data-ho-pkadd${off ? ' disabled' : ''}>${esc(d.busy ? w.pkAdding : w.pkAdd)}</button></div>`;
     const line = d.make ? d.line : w.pkCannot;
     const block = keys && keys.length ? `<div class="holbl">${esc(w.pkBlock)}</div><pre class="hoblock">${esc(passkeyBlockText(keys, d.host, d.origin))}</pre><button class="btn small" data-ho-pkcopy>${esc(w.copy)}</button>` : '';
-    return `<h3>${esc(w.passkeys)}</h3><p class="hint">${esc(w.pkSub)}</p>${list}${add}${line ? `<p class="hint hopkline" role="status">${esc(line)}</p>` : ''}${block}`;
+    return `<h4 class="setsub">${esc(w.passkeys)}</h4><p class="hint">${esc(w.pkSub)}</p>${list}${add}${line ? `<p class="hint hopkline" role="status">${esc(line)}</p>` : ''}${block}`;
   }
   // Settings → Hand-off's machines, pure (d: {machines, checks, form, words, wheres, mays}): each machine its route, its switch
   // (handoff.machines_off through its own route, never a Settings key), its state as last checked (or as Check now found it),
@@ -5488,7 +5631,7 @@
     const os = (Array.isArray(d.orphans) ? d.orphans : []).filter(f => f && typeof f === 'object' && typeof f.key === 'string' && typeof f.machine === 'string');
     const orphans = os.length ? `<div class="horow hoorphans"><div class="lbl">${esc(w.orphansHead)}</div><ul class="hofolders">${os.map(f => `<li class="hofolder"><div><b>${esc(f.key)}</b> <span class="code">${esc(f.machine)}</span> <span class="code hoexact">${esc(f.path)}</span></div>`
       + `<div class="acbtns"><button class="btn small" data-ho-fdel data-ho-m="${esc(f.machine)}" data-ho-k="${esc(f.key)}">${esc(w.remove)}</button></div></li>`).join('')}</ul></div>` : '';
-    return `<div class="sources homachines"><div class="lbl">${esc(w.machines)}</div>${ms.length ? ms.map(one).join('') : `<p class="hint">${esc(w.noMachines)}</p>`}${orphans}</div>`;
+    return `<h4 class="setsub">${esc(w.machinesHead)}</h4><div class="sources homachines">${ms.length ? ms.map(one).join('') : `<p class="hint">${esc(w.noMachines)}</p>`}${orphans}</div>`;
   }
   // The form of one folder, pure: to add one, its path on that machine with Check (what the machine read shown: the repository,
   // the default branch, clean or not, the remote as text) and Add once the check of that very path succeeded; to change one, its
@@ -9279,6 +9422,13 @@
   document.addEventListener('click', voiceGuideClick);
   window.addEventListener('pointerdown', voiceGuideCapture, true);
   window.addEventListener('keydown', voiceGuideCapture, true);
+  // The section menus (2026-11-26): the sections on the screen marked as the page or the guide's body scrolls (one frame at a
+  // time), a tap on a name, and the voice bar's height for Settings' sticky menu.
+  window.addEventListener('scroll', secNavSoon, { passive: true });
+  window.addEventListener('resize', secNavSoon);
+  document.getElementById('voice-guide').addEventListener('scroll', secNavSoon, { capture: true, passive: true });
+  document.addEventListener('click', secNavClick);
+  if (window.ResizeObserver) new ResizeObserver(secNavBars).observe(document.getElementById('aloud'));
   document.addEventListener('keydown', e => {
     if (!document.getElementById('signedout').hidden) return;      // signed out: no key acts on the app behind the screen
     if (e.key === 'Escape') {   // Esc: deselect everything; in Chat the selection is what a prompt carries, so it only closes the task picker

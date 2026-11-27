@@ -159,7 +159,9 @@ section.group h3.crit { color: var(--crit); } section.group h3.warn { color: var
 .rows { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .row { border-top: 1px solid var(--line); }
 .row:first-child { border-top: 0; }
-.row .main { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto; grid-template-areas: "ck title meta chev"; gap: 6px 10px; align-items: center; padding: 8px 10px; }
+.row .main { display: grid; grid-template-columns: 22px minmax(min(16rem, 100%), 1fr) fit-content(55%) auto; grid-template-areas: "ck title meta chev"; gap: 6px 10px; align-items: center; padding: 8px 10px; }
+/* 2026-11-26: the chips' track is capped (past 55% of the row they wrap, right-aligned) and the name's has a 16rem floor: with
+   `auto` here eight chips took their whole line and left the name a sliver broken inside its words. */
 .row.focus .main { box-shadow: inset 3px 0 0 var(--accent); }
 .row.sel .main { background: var(--accent-soft); }
 .row .main input[type=checkbox] { grid-area: ck; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
@@ -519,6 +521,35 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .review .finish h2 { margin: 0 0 8px; } .review .finish p { color: var(--muted); }
 .settings { max-width: 620px; }
 .settings h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 22px 0 6px; }
+/* The section menus (2026-11-26, app.js secNavHtml): a row of the sections' names, the ones on the screen marked (aria-current);
+   a sub-section's name smaller after its parent's, a switched-off group's faded. Settings' row sticks under the tab row and
+   the voice's bar (--aloud-h, app.js secNavBars); on a desktop it may wrap, on a phone it scrolls sideways with 44 px names.
+   The guide's row stands under its Close, outside the guide's scrolling body, and scrolls sideways. */
+.secnav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+.secnav::-webkit-scrollbar { display: none; }
+.secnav .secb { flex: none; font: inherit; font-size: 13px; line-height: 1.3; white-space: nowrap; cursor: pointer; color: var(--muted); background: none;
+  border: 1px solid transparent; border-radius: 999px; padding: 4px 10px; }
+.secnav .secb:hover { color: var(--fg); }
+.secnav .secb[aria-current="true"] { background: var(--accent-soft); color: var(--fg); font-weight: 500; }
+.secnav .secb.sub { font-size: 12px; padding-left: 6px; }
+.secnav .secb.sub::before { content: "›"; margin-right: 4px; color: var(--muted); }
+.secnav .secb.off { opacity: .6; }
+.setnav { position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--bar-h, 52px) + var(--aloud-h, 0px)); z-index: 3; flex-wrap: wrap;
+  background: var(--bg); padding: 6px 0; border-bottom: 1px solid var(--line); }
+.settings .setsec > h3:focus, .settings .setsec > h4:focus, .vguide .setsec-head:focus { outline: none; }
+.settings .setsec > h3:focus-visible, .settings .setsec > h4:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings h4.setsub { font-size: 13px; font-weight: 600; color: var(--fg); margin: 18px 0 6px; }
+.vguide .vgnav { flex: none; min-width: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+@media (min-width: 701px) { .vguide .vgnav { scrollbar-width: thin; } .vguide .vgnav::-webkit-scrollbar { display: block; height: 6px; } }      /* a mouse sees the row goes on */
+.vguide { grid-template-columns: minmax(0, 1fr); }      /* the menu's one long row scrolls inside the box, never widens it */
+.vguide .vgbox { min-width: 0; }
+.vguide .vgbody h3:focus { outline: none; }
+.vguide .vgbody h3:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 700px) {
+  .setnav { flex-wrap: nowrap; margin: 0 -16px; padding: 0 12px; }
+  .secnav .secb { min-height: 44px; font-size: 14px; padding: 4px 12px; }
+  .secnav .secb.sub { font-size: 13px; padding-left: 8px; }
+}
 .settings .field { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 560px) { .settings .field { grid-template-columns: minmax(0, 1fr); } }
 .settings label { font-weight: 500; }

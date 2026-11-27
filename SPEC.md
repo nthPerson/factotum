@@ -2217,9 +2217,12 @@ takes about ten seconds and two to four cents, and a reader's reply is not alway
 
 ## 9. The UI
 
-One page, phone-friendly, served by the service. Tabs: **Today · Timeline · Projects · Review ·
-Chat · Log · Settings**. The mockup is the reference. Rows show only: checkbox, code, name, tier and
-fade chips, next reminder, project, due, effort, staged-change chip; the chevron opens details
+One page, phone-friendly, served by the service. Tabs, in this order since 2026-11-26 (the owner's): **Today · Review · Chat ·
+Search · Timeline · Projects · Log · Settings** (`index.html`, `app.js` `TABS`, `api.PAGE_TABS`; the addresses are unchanged).
+The mockup is the reference. Rows show only: checkbox, code, name, tier and
+fade chips, next reminder, project, due, effort, staged-change chip (on a desktop the chips take at most 55% of the row and
+wrap, right-aligned, past it, and the name keeps at least 16rem, since 2026-11-26: eight chips had left a name 80 px wide
+and broken inside its words); the chevron opens details
 (score reasons, why now, context, source and account, links, lifecycle, reminders, actions, the
 Claude buttons). Top rail with drag. Composer on every tab with attached chips; grammar commands
 stage instantly, anything else opens Chat (phase 5): the Chat tab is a thread picker, the messages,
@@ -2600,7 +2603,7 @@ no number from it. On a desktop only the installed app shows the number, not a b
 fresh as the last time the app was open or the last push it received. Before Review is opened on a day the
 count may differ from Review's own by that day's link suggestions, which opening Review adds.
 
-**Search (2026-11-18).** Its own tab at `/search`, between Review and Chat, over every task of every status
+**Search (2026-11-18).** Its own tab at `/search`, after Chat (between Review and Chat until 2026-11-26), over every task of every status
 (`factotum/search.py`, `GET /api/search/advanced`; reads only). The rows are read once and matched in Python,
 which at this size is milliseconds and keeps ranking, close spellings and the matched text plain code with
 no second copy of the text to maintain.
@@ -3292,7 +3295,7 @@ text through `esc()`, never a link.
 
 **The voice guide: "What can I say?"** (the owner's addition of 2026-11-24, approved in his words; plan Task 7; `factotum/aloud/guide.py`,
 `GET /api/voice/guide`, `web/app.js` `voiceGuide*`, `index.html` `#voice-help`, `#voice-guide`). A control "What can I say?" stands in the
-header beside Talk on every tab, Review included, and as a link in Settings → Review after the two field checklists; it shows when
+header beside Talk on every tab, Review included, and as a link in Settings → Voice (under Review until 2026-11-26) after the two field checklists; it shows when
 Review aloud or the assistant is enabled (`review.aloud.enabled` or `assistant.enabled`; the latter is on when absent, so it shows on a
 fresh install too). It is NOT inside the voice bar (Ruling 6: Review aloud's bar is held byte-equal to the deployed one). It opens an
 OVERLAY over the page at `/help/voice` (also `/help`, in `api.SHORTCUT_PATHS`, and a straight load opens it over Today with `/`
@@ -3307,7 +3310,24 @@ Claude Code, The session, In your own words), the live session's mode's group fi
 it does and "Answered at once" or "Claude answers", and each switched-off feature listed with where to turn it on ("Switched off.").
 Every phrase is run through the real matcher in its named state (`guide.state_for`, `match.match_in`), and a phrase from a matcher
 table is read from the table by key, never retyped; every matcher command is listed or left out on purpose with a reason
-(`guide.NOT_LISTED`). Every string is drawn through `esc`; on a phone it is full screen with a 72×44 Close.
+(`guide.NOT_LISTED`). Every string is drawn through `esc`; on a phone it is full screen with a 72×44 Close. Since 2026-11-26 the
+guide has the section menu (below) under its Close, outside its scrolling body: "How it works", then each group's title; a group
+whose every command is switched off is in the menu too, faded; a tap scrolls inside the guide only.
+
+**Settings in sections, and the section menu** (2026-11-26, the navigation round; `web/app.js` `secNavHtml`, `secOnScreen`,
+`secTarget`, `secNavDelta`, `settingsSectioned`, `settingsPage`, `secNavApply`, `settingsNavLook`, `voiceGuideNavLook`, `secNavSoon`,
+`secNavClick`, `secNavBars`, `SETTINGS_SECS`, `SETTINGS_VOICE`, `SECNAV_WORD`, `setNav`; `tests/test_settings_nav.py`). Settings comes in
+ten sections: Review (the review queue and lifecycle, Suggested links), Voice (Review aloud, listening, sentences, Talk, the reading
+voice with Play, the device switches, the two field checklists, the voice guide's link), Notifications, Inputs, Email accounts,
+Outputs, Claude, Web lookups and sources, Hand-off (its switch, then Machines and folders, then Passkeys as sub-sections) and
+Connections. The headings keep their words ("Review and lifecycle", "Web lookups and your sources"); the menu names them shortly. The
+sections are made by wrapping what `renderSettings` returns (`settingsSectioned`, pure): its statements are the frozen controller's
+glue and are unchanged; Voice's fields (from `review.aloud.enabled` up to `links.suggestions_per_review`) are moved after Review's.
+Every control keeps its id, key and save. A row of the sections' names sticks under the tab row (and under the voice's bar,
+`--aloud-h`); on a phone it scrolls sideways with 44 px names, on a desktop it wraps (two lines at 1280 px). Every section on the
+screen is marked (`aria-current`), as the page scrolls (one window scroll listener, one frame at a time) and after every redraw, and
+the row scrolls itself to show the first marked name; a tap scrolls that section's heading to 8 px under the sticky rows and moves
+focus to it; no address changes. A redraw (a save, a background check) keeps the scroll, the marks and what is typed.
 
 ## 10. Reminders and push
 

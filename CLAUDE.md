@@ -251,6 +251,8 @@ passkeys (`factotum/passkeys.py`, the table `passkeys`) are managed in Settings 
 What the owner sees: nothing until a machine is set up for version 2; then Settings → Hand-off's machines, folders and Passkeys, and
 on each send the approval on his phone. Its paid checks P0 to P4 are the lead's, re-planned for version 2 (SETUP §18 "This release:
 hand-off approval"). Open: below, "Known open points after hand-off approval". The app's own Face ID lock is the next design.
+The navigation round (2026-11-26, branch `settings-nav`): the tab order Today, Review, Chat, Search, Timeline, Projects, Log, Settings;
+Settings in ten sections with a sticky section menu that marks every section on the screen, and the same menu in the voice guide.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -415,6 +417,7 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the page's prompt card, the sheet, the sent card, Today's live list, Settings → Hand-off | SPEC §9 "A prompt for Claude Code on the page" | `web/app.js` (`HANDOFF_WORD`, `HANDOFF_STATE`, `HANDOFF_WHERE`, `HANDOFF_MAY`, `HOFF_SETTLE_MS`, `HOFF_LIVE_MS`, `hoff`, `hoffMore`, `handoffOf`, `handoffGet`, `handoffTake`, `handoffKeepCard`, `handoffCardRead`, `handoffWatch`, `promptCardFor`, `promptHandoffHtml`, `promptCardHtml`, `promptPageHtml`, `handoffSend`, `handoffBusyDraw`, `handoffFailed`, `handoffSheetHtml`, `handoffSheetDraw`, `handoffSheetSend`, `handoffClick`, `handoffDismiss`, `handoffKey`, `handoffCopy`, `handoffStop`, `handoffLiveOf`, `handoffLiveGet`, `handoffLiveHtml`, `handoffSettingsHtml`, `handoffCheck`, `taskHandoffsHtml`, `draft.handoff` / `hoBase` / `hoSet`, `ui.cardHo`, `openCard`, `aloudWaitingHtml`'s prompt filter; 2026-11-26: `HOFF_CHECK_MS`, `HOFF_MODELS`, `handoffAgo`, `handoffReadyWords`, `handoffAutoCheck`, `handoffCheckDraft`, `handoffSettingsOpened`, `handoffShellSafe`, `handoffPickUpLines`, `handoffPickUpHtml`, `handoffPickUpCopy`, the compact card's `data-ho-opener`), `api.py` (`/api/handoffs/*`, `/api/cards/{card_id}/handoff`, `/api/handoff/live`, `/api/handoff/machines*`, `HANDOFF_WHY`, `_handoff_settings`), `app.css` (`.aprompt`, `.hosheet`, `.evho`; Today's list is a `section.group.holive`), `tests/test_handoff_page.py` |
 | `python -m factotum handoff-check` | SPEC §6 "`handoff-check`", SETUP §26 "Hand-off machines" | `__main__.py` (`_handoff_check`, `_handoff_settings`: the folders read `mode=ro`), `tests/test_handoff_send.py::test_handoff_check_prints_one_line_each` |
 | the voice guide: the reference, its entries read from the matcher's tables, the route, the overlay | SPEC §9 "The voice guide", §5 "The voice guide's sentence"; SETUP §23 | `factotum/aloud/guide.py` (`GROUPS`, `WORDS`, `Entry`, `ENTRIES`, `build_entries`, `_take`, `_PREFER`, `ModelEntry`, `MODEL_ENTRIES`, `NOT_LISTED`, `state_for`, `example_project`, `show`, `reference`), `api.py` (`voice_guide`, `GET /api/voice/guide`, `/help/voice`, `SHORTCUT_PATHS`' `help`), `aloud/assist.py` (`SAID["guide_on_screen"]`), `web/app.js` (`GUIDE_WORD`, `vguide`, `voiceGuideHtml`, `voiceGuideDraw`, `voiceGuideOpen`, `voiceGuideClose`, `voiceGuideShown`, `voiceGuideControl`, `voiceGuideLinkHtml`, `voiceGuideClick`, `voiceGuideCapture` (the window-capture listener), `parseAddress`' `help`), `index.html` (`#voice-help`, `#voice-guide`), `app.css` (`.vhelp`, `.vguide`), `tests/test_voice_guide.py`, `tests/test_voice_guide_page.py` |
+| the tab order; Settings in sections; the section menu (Settings and the voice guide) | SPEC §9 (the tab order, "Settings in sections, and the section menu") | `web/index.html` (the tab buttons), `web/app.js` (`TABS`; `SECNAV_WORD`, `SETTINGS_SECS`, `SETTINGS_VOICE`, `setNav`, `vguide.on` / `first`; the pure `secNavHtml`, `secOnScreen`, `secTarget`, `secNavDelta`, `settingsSectioned`; `settingsPage` (render's `settings:`), `secNavApply`, `settingsNavLook` (render, after the draw), `voiceGuideNavLook`, `secNavSoon`, `secNavClick`, `secNavBars`; `voiceGuideHtml(g, words, on)`, `machinesSettingsHtml` and `passkeysSettingsHtml`'s `h4.setsub`, `HANDOFF_WORD.machinesHead`, `GUIDE_WORD.sections`), `api.py` (`PAGE_TABS`), `app.css` (`.secnav`, `.setnav`, `.vgnav`, `h4.setsub`), `tests/test_settings_nav.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
 
 ## Commands
@@ -2298,6 +2301,22 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   is held byte-equal; a button there would be a deliberate change with a new frozen recording); the Settings link is one declared
   `GLUE_EDITS` edit; `/help` is in `api.SHORTCUT_PATHS` and `/help/voice` has its own route. `GET /api/voice/guide` reads only, on its
   own `query_only` connection, and counts no press.
+- **A desktop row's chips are capped, its name has a floor** (2026-11-26, `app.css` `.row .main`:
+  `22px minmax(min(16rem, 100%), 1fr) fit-content(55%) auto`; `tests/test_settings_nav.py::test_a_rows_chips_are_capped_and_its_name_keeps_a_floor`):
+  with the chips' track `auto`, eight chips took their whole line and the name was left 80 px wide, broken inside its words
+  (`overflow-wrap: anywhere`, kept for one long unbroken string); at 701 px it was 0 px wide. Never put the meta track back to
+  `auto`. The phone's stacked rows (`max-width: 700px`) and `body.assist-on`'s narrow column are separate rules, unchanged.
+- **Settings' sections are a wrapper, never an edit of `renderSettings`; the menu has one listener per surface and survives redraws**
+  (2026-11-26, the navigation round; `tests/test_settings_nav.py`): `renderSettings` is glue the frozen-controller differential compares
+  statement by statement, so render draws `settingsPage`, which hands its result to the pure `settingsSectioned` (an `<h3>` starts a
+  section, an `h4.setsub` a sub-section, the Voice fields moved by their two keys, `SETTINGS_VOICE`); no `GLUE_EDITS` entry was needed. A
+  new Settings block with its own `<h3>` gets a section (and a menu name) by itself; give it a `SETTINGS_SECS` line for a short name. A
+  new field that belongs under Voice goes between `review.aloud.enabled` and `links.suggestions_per_review` in `renderSettings`, or it
+  stays under Review. The marks are computed from the sections' boxes in one animation frame (`secNavSoon`) from ONE window scroll
+  listener, one capture scroll listener on `#voice-guide` and one document click listener, all registered at load; nothing polls, no
+  IntersectionObserver, and the only observer is the `ResizeObserver` on `#aloud` (`--aloud-h`, the menu's sticky top). A redraw draws
+  the menu with the last marks (`setNav.on`, `vguide.on`) and `settingsNavLook(true)` after `ensureDetails()` in render (before
+  `voiceGuideControl()`, whose line stays last) marks it afresh; marking only sets attributes and the menu's own `scrollLeft`.
 - **Known open points after stage 5** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-5/progress.md` and its
   reports, to be kept under `.superpowers/kept/assistant/stage5/` after the deploy; the rehearsal, the soak and the places for the paid
   checks are SETUP §18 "This release: hand-off to Claude Code, and the voice guide"). STILL TO RUN, the lead's paid and live checks on

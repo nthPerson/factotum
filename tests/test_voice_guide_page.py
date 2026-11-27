@@ -14,8 +14,10 @@ import pytest
 
 from test_aloud_page import HTML, JS, NODE, STUBS, _controller, _fn
 
+# 2026-11-26 (the navigation round): the guide's menu, secNavHtml (the one menu component) and voiceGuideNavLook (its marks),
+# run with the guide and held to the same rule (nothing of the voice's controller).
 GUIDE = ("voiceGuideHtml", "voiceGuideDraw", "voiceGuideOpen", "voiceGuideClose", "voiceGuideShown", "voiceGuideControl",
-         "voiceGuideLinkHtml", "voiceGuideClick", "voiceGuideCapture")
+         "voiceGuideLinkHtml", "voiceGuideClick", "voiceGuideCapture", "voiceGuideNavLook", "secNavHtml")
 ADDRESS = ("addressOf", "parseAddress", "setAddress", "applyAddress")
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
 
@@ -149,8 +151,12 @@ const odd = voiceGuideHtml({ howto: 'x', groups: [null, { entries: [null, 5] }] 
 console.log(JSON.stringify({ html, html2, odd }));""")
     for h in (r["html"], r["html2"]):
         assert "<img" not in h and "onerror=alert(1)>" not in h and "&lt;img src=x onerror=alert(1)&gt;" in h
-        assert '"' not in re.sub(r'(?:class|id|role|aria-modal|aria-labelledby|data-vg|data-vg-group|href)="[^"<>]*"', "", h.replace('data-vguide', ''))
-    assert r["html"].count("&lt;img") == 12 and "“&lt;img" in r["html"]
+        # the menu's attributes (2026-11-26) are held to the same rule: a value is text, with no quote or bracket of its own
+        assert '"' not in re.sub(r'(?:class|id|role|aria-modal|aria-labelledby|aria-label|aria-current|type|data-vg|data-vg-group|data-setsec|data-secnav|href)="[^"<>]*"', "",
+                                 h.replace('data-vguide', ''))
+    # 12 in the body as before, and three more since 2026-11-26: the group's key in its section's data-setsec and in its menu
+    # button's data-secnav, and its title as that button's name
+    assert r["html"].count("&lt;img") == 15 and "“&lt;img" in r["html"]
     assert "vgdoes" in r["odd"] and "<img" not in r["odd"]
 
 

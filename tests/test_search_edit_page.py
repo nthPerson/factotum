@@ -12,10 +12,11 @@ JS = (WEB / "app.js").read_text(encoding="utf-8")
 CSS = (WEB / "app.css").read_text(encoding="utf-8")
 
 
-def test_search_is_a_tab_with_an_address_between_review_and_chat(cfg, tmp_path):
-    assert "'review', 'search', 'chat'" in JS and api.PAGE_TABS.index("search") == api.PAGE_TABS.index("review") + 1
+def test_search_is_a_tab_with_an_address_after_chat(cfg, tmp_path):
+    # 2026-11-26 (the navigation round): the owner's tab order is Today, Review, Chat, Search, Timeline, …; Search follows Chat
+    assert "'review', 'chat', 'search'" in JS and api.PAGE_TABS.index("search") == api.PAGE_TABS.index("chat") + 1
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    assert html.index('data-tab="review"') < html.index('data-tab="search"') < html.index('data-tab="chat"')
+    assert html.index('data-tab="review"') < html.index('data-tab="chat"') < html.index('data-tab="search"')
     assert "search: renderSearch" in JS and "wireSearch(panel);" in JS
     c = TestClient(api.create_app(cfg, db_path=str(tmp_path / "t.db")))
     assert c.get("/search").status_code == 200 and "factotum-build" in c.get("/search").text
