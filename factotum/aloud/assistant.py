@@ -87,6 +87,8 @@ SAID = {"no_claude": "I can't reach Claude right now. Say keep, done, later, or 
         "failed": "Claude could not answer that.", "too_long": "That took too long, so I stopped.",
         "not_applied": "Nothing is applied until you say apply or tap Apply.", "nothing_staged": "Nothing new was staged.",
         "let_go": "Let go before it was answered.",
+        # task stats 1v, fix round 1: a statistics turn the tool did not answer `said` and the model said nothing in
+        "stats_none": "I could not answer that one. The Stats tab has the numbers.",
         "staged": "Staged: {parts}.", "more_on_card": "There's more on the card.", "a_number": "a number",
         "took_back": "Taken back: {parts}.", "replaced_yours": "That replaces what you had staged: {parts}.",
         "its": "its {parts}", "reminder": "reminder",
@@ -153,10 +155,25 @@ def others_tool(name: str) -> bool:
 # Task stats 1v (§9.1.4): a model sentence that may give a number of the owner's work. In a session that may leave Review it,
 # and every later sentence of its turn, waits (`_Turn.num_held`) until the next server sentence or the turn's end; in a turn
 # that called `assistant_stats` it is never said and never on the card. "one" is left out ("which one", "this one"). Any digit
-# counts: the plan's `\b(?:\d|…)\b` took a one-digit number only ("14" has no word boundary between its digits).
-STATS_NUMBER_RE = re.compile(r"(?i)\d|\b(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
-                             r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|dozen|"
+# counts: the plan's `\b(?:\d|…)\b` took a one-digit number only ("14" has no word boundary between its digits). A number
+# word takes its plural or ordinal ending ("dozens", "fourth"; the tens' "twenties", "twentieth"). Tested only through
+# `holds_number`, which first takes out the configured projects' names and a year (fix round 1).
+STATS_NUMBER_RE = re.compile(r"(?i)\d|\b(?:(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+                             r"sixteen|seventeen|eighteen|nineteen|hundred|thousand|dozen)(?:s|th|ths)?|"
+                             r"(?:twent|thirt|fort|fift|sixt|sevent|eight|ninet)(?:y|ies|ieth|ieths)|"
+                             r"third|thirds|quarter|quarters|twice|double|couple|majority|"
                              r"percent|per cent|half|most of|rate|on time)\b")
+_YEAR_RE = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])")       # a year may be said aloud (rule R8)
+
+
+def holds_number(s, names=()) -> bool:
+    """Whether a model sentence may give a number of the owner's work (STATS_NUMBER_RE), once every configured project name
+    and alias in `names` (case-insensitive, longest first, as whole words) and a year 19xx or 20xx are taken out: "Did you
+    mean CS 576 or CS 596?" holds none, "CS 576 had 14 late." still does."""
+    x = str(s)
+    for n in sorted((n for n in names if isinstance(n, str) and n.strip()), key=len, reverse=True):
+        x = re.sub(r"(?i)(?<!\w)" + re.escape(n.strip()) + r"(?!\w)", " ", x)
+    return bool(STATS_NUMBER_RE.search(_YEAR_RE.sub(" ", x)))
 
 
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
@@ -756,6 +773,8 @@ class _Turn:
         # task stats 1v (§9.1.4): the numbers hold, in a session that may leave Review (`assist_ok`), either mode
         self.stats_called = False           # this turn called `assistant_stats` (its call, or any result of it)
         self.stats_said = False             # the server said the statistics' sentences: never twice
+        self.stats_ok = False               # the tool answered `said` (else, with no model sentence said, `stats_none` at the end)
+        self.stat_names: tuple | None = None   # the configured projects' names and aliases, read once per turn (`_holds_number`)
         self.num_hold = False               # a model sentence matched STATS_NUMBER_RE: from it on, what would be said waits
         self.num_held: list[tuple] = []     # (cleaned, raw, claim, on_card), in the order `_say` would have said them today
         self.tags: dict[str, dict] = {}     # a server sentence's tag for the page (the focus token it says): text → tag
@@ -1486,7 +1505,7 @@ class Assistant:
         (`_release`), so in a turn that makes a view at most one model sentence is said, written before the view."""
         if t.mode == "assist" and names_task(s, self._refs(t), t.common):
             return
-        if t.assist_ok and STATS_NUMBER_RE.search(str(s)):
+        if t.assist_ok and self._holds_number(t, s):
             if t.stats_called:
                 return                                           # task stats 1v: a model's number in a statistics turn: never said,
             t.num_hold = True                                    # never on the card; else it and what follows wait (`_sentence`)
@@ -1524,12 +1543,23 @@ class Assistant:
         held, t.held = t.held, []
         viewed = self._viewed(t, conn) if held else t.after_view
         for s in held:
-            if t.stats_called and STATS_NUMBER_RE.search(str(s)):
+            if t.stats_called and self._holds_number(t, s):
                 continue                                         # task stats 1v: never said, never on the card
             if viewed:
                 self._quiet(t, s, conn)
             else:
                 self._sentence(t, s, conn)
+
+    def _holds_number(self, t: _Turn, s) -> bool:
+        """`holds_number` with the configured projects' names and aliases (`views._projects`, the turn's config), read once
+        per turn and kept on it; no SQL. An unreadable config takes nothing out (the stricter reading)."""
+        if t.stat_names is None:
+            try:
+                cfg = t.cfg if t.cfg is not None else self.cfg_fn()
+                t.stat_names = tuple({n for _, ns in views._projects(cfg) for n in ns if isinstance(n, str) and n.strip()})
+            except Exception:                                    # noqa: BLE001
+                t.stat_names = ()
+        return holds_number(s, t.stat_names)
 
     def _release_numbers(self, t: _Turn, conn) -> None:
         """Task stats 1v (§9.1.4, the lead's ruling 1): what the numbers hold kept, said now in the order `_sentence` judged
@@ -1539,7 +1569,7 @@ class Assistant:
         same order as without the hold, only later."""
         held, t.num_held = t.num_held, []
         for c, s, claim, on_card in held:
-            if t.stats_called and (STATS_NUMBER_RE.search(str(s)) or STATS_NUMBER_RE.search(c)):
+            if t.stats_called and (self._holds_number(t, s) or self._holds_number(t, c)):
                 if on_card:
                     for i in range(len(t.card) - 1, -1, -1):
                         if t.card[i] == c:
@@ -1569,6 +1599,7 @@ class Assistant:
         except ValueError:
             d = None
         if isinstance(d, dict) and not ev.get("is_error") and d.get("status") == "said":
+            t.stats_ok = True
             t.after_view = True
             self._release(t, conn)
             self._release_numbers(t, conn)
@@ -2267,6 +2298,8 @@ class Assistant:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
+        if outcome == "ok" and t.stats_called and not t.stats_ok and t.last_model is None and not t.reply.passed:
+            out.append(SAID["stats_none"])                       # task stats 1v, fix round 1: a statistics turn never ends in silence
         if end_mode == "assist":                                # I3: the session's mode at the END (a view or a focus may
             return self._assist_end(t, cfg, conn, out, outcome)  # have taken a Review session to Assist): no item question
         if outcome != "ok":

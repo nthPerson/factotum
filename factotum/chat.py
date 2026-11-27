@@ -51,7 +51,7 @@ FRIENDLY = {"tasks_query": "Looking at tasks", "tasks_search": "Searching tasks"
             "mail_thread": "Reading a thread", "mail_message": "Reading a message", "mail_draft_reply": "Drafting a reply", "mail_draft_new": "Drafting a message",
             "calendar_events": "Checking the calendar", "plaud_search": "Searching recordings", "plaud_summary": "Reading a recording",
             "task_neighbours": "Looking at linked tasks", "waiting_tasks": "Checking what waits", "twin_candidates": "Looking for twins", "goal_tree": "Reading a goal",
-            "tasks_stats": "Reading the stats"}
+            "tasks_stats": "Reading the stats", "assistant_stats": "Counting…"}      # assistant_stats: the voice's (task stats 1v)
 ORIGINS = ("review", "today", "task", "search", "suggestion", "assistant", "stats")   # where a conversation in place was asked (NULL: the Chat tab);
                                                                    # `assistant`: a voice session's own thread (aloud/convo.py), written by the
                                                                    # session only, never by a chat turn (POST /api/chat/turn answers 409)

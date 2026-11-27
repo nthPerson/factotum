@@ -219,6 +219,8 @@ def test_a_number_before_the_call_or_after_a_refusal_is_never_said(db, pcfg, tmp
         assert A.STATS_NUMBER_RE.search(s), s
     for s in ("Which one did you mean?", "This one waits on her.", "I can't tell which days this semester covers.", "Often, yes."):
         assert not A.STATS_NUMBER_RE.search(s), s
+    assert all(A.holds_number(s) for s in ("Dozens of them.", "Hundreds came in.", "The twentieth was late.")) \
+        and not A.holds_number("Which one?")                    # fix round 1: the endings and the new words; "one" stays out
     w = aw(Sess(db, pcfg), tmp_path, made)
     w.fake.turns = [[{"delta": "You finished about forty. "}, stats_step(w, {"figure": "finished"}), {"result": {}}]]
     r, out = w.say()
@@ -237,6 +239,37 @@ def test_a_number_before_the_call_or_after_a_refusal_is_never_said(db, pcfg, tmp
     assert r.sentences == []                                     # held to the turn's end
     done(r)
     assert texts(r) == ["Two tasks wait on her.", "Ask me about either."]
+
+
+def test_a_project_name_or_a_year_is_no_number_and_a_stats_turn_never_ends_silent(db, cfg, tmp_path, made):
+    """Fix round 1: a configured project's name with a digit in it, and a year, are not a number of his work, so the model's
+    question after a refusal is said; a number beside the name still is one. A statistics turn the tool did not answer `said`
+    and in which the model said nothing ends with Factotum's fixed sentence, once; in Review mode the item's question follows."""
+    ccfg = copy.deepcopy(cfg)
+    ccfg["taxonomy"]["projects"] = [{"name": "CS 576"}, {"name": "CS 596"}]         # made up, with digits as real names have
+    w = aw(Sess(db, ccfg), tmp_path, made)
+    cs = {"figure": "flow", "words": {"period": "this month", "project": "CS"}}
+    w.fake.turns = [[stats_step(w, cs), {"delta": "Did you mean CS 576 or CS 596?"}, {"result": {}}]]
+    r, _ = w.say()
+    assert json.loads(w.fake.tool_results[-1][1]) == {"status": "refused", "problem": "which_project", "candidates": ["CS 576", "CS 596"]}
+    assert texts(r) == ["Did you mean CS 576 or CS 596?"]
+    w.fake.turns = [[stats_step(w, cs), {"delta": "CS 576 had 14 late."}, {"result": {}}]]
+    r, _ = w.say()
+    assert texts(r) == [A.SAID["stats_none"]]                    # the number beside the name is dropped; never silence
+    w.fake.turns = [[stats_step(w, {"figure": "flow", "words": {"period": "December 2026"}}), {"delta": "December 2026 has not come yet."},
+                     {"result": {}}]]
+    r, _ = w.say()
+    assert json.loads(w.fake.tool_results[-1][1])["problem"] == "future" and texts(r) == ["December 2026 has not come yet."]
+    w.fake.turns = [[stats_step(w, {"figure": "flow", "words": {"project": "Zebra"}}), {"delta": "That was 14 tasks."}, {"result": {}}]]
+    r, _ = w.say()
+    assert texts(r) == [A.SAID["stats_none"]]
+    s = Sess(db, ccfg, mode="review")
+    rv = aw(s, tmp_path, made)
+    key = s.front()
+    rv.fake.turns = [[stats_step(rv, {"figure": "flow", "words": {"project": "Zebra"}}), {"delta": "That was 14 tasks."}, {"result": {}}]]
+    r, _ = rv.say()
+    e = s.read(lambda c: P.entry(c, ccfg, D, key))
+    assert texts(r) == [A.SAID["stats_none"], RM.speakable(e["spoken"]["question"], clipmod.MAX_CHARS, D)]
 
 
 def test_in_review_mode_the_items_question_follows_and_the_card_gets_nothing(db, pcfg, tmp_path, made):
