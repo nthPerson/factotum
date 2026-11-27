@@ -322,6 +322,18 @@ def test_the_routes_ask_the_scheduler_and_never_run(cfg, tmp_path, monkeypatch):
     assert NOT_PRESS[("POST", "/api/stats/tags/backfill")] == "It asks the scheduler to tag tasks; it changes no task or item now."
 
 
+def test_the_month_at_the_last_30_days_rate(conn, cfg):
+    """The fix pass's follow-up: the switch's month is the server's, from the origins of the counted tasks that reached Factotum in
+    the last 30 days, at a run's estimate each (never the owner's own figure written into the page)."""
+    assert tagging.month(conn) == {"origins": 0, "usd": [0, 0]} and tagging.run_cents() == [3, 6]
+    mk(conn, 1); mk(conn, 2); mk(conn, 3); mk(conn, 4)                      # made an hour ago
+    plaud(conn, 1, "rec_a"); plaud(conn, 2, "rec_a")                         # one recording: one origin; 3 and 4 one each
+    mk(conn, 5, created_at=OLD)                                              # long before the window
+    m = tagging.month(conn)
+    assert m == {"origins": 3, "usd": [round(3 * tagging.EST_ONE[0], 2), round(3 * tagging.EST_ONE[1], 2)]} == {"origins": 3, "usd": [0.09, 0.12]}
+    assert tagging.settings_view(conn, cfg, TODAY)["month"] == m and "month" not in tagging.settings_brief(conn, cfg, TODAY)
+
+
 def test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing(cfg, tmp_path):
     """The stage fix pass, F6: three failed runs today rest tagging; a tap answers 409 with the rest's own sentence, stores no
     request and wakes nothing (it used to be stored and end at the next tick, "its runs failed today")."""
@@ -339,8 +351,8 @@ def test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing(cfg, t
 
 
 BRIEF = {"full", "enabled", "scheduler", "request", "rest", "stopped", "suggestions_offered", "aside_count",
-         "day_usd", "day_failures"}             # the day's two bounds: the switch's sentence says them (the fix pass, F2)
-KEYS = BRIEF | {"lists", "since_id", "arrival_waiting", "earlier", "seed", "older", "aside", "suggestions", "check"}
+         "day_usd", "day_failures", "run_cents"}   # the day's two bounds and a run's cents: the switch's sentence says them (fix pass, F2)
+KEYS = BRIEF | {"month", "lists", "since_id", "arrival_waiting", "earlier", "seed", "older", "aside", "suggestions", "check"}
 
 
 def test_settings_carries_stats_tags(cfg, tmp_path, monkeypatch):
@@ -352,7 +364,7 @@ def test_settings_carries_stats_tags(cfg, tmp_path, monkeypatch):
     offered(conn, name="Survey design", refs=(1, 2))
     brief = client.get("/api/settings").json()["stats_tags"]        # fix round 1: the Settings read is the cheap part only
     assert brief == {"full": False, "enabled": False, "scheduler": False, "request": None, "rest": None, "stopped": None,
-                     "suggestions_offered": 1, "aside_count": 1, "day_usd": 0.5, "day_failures": 3}
+                     "suggestions_offered": 1, "aside_count": 1, "day_usd": 0.5, "day_failures": 3, "run_cents": [3, 6]}
     st = client.get("/api/stats/tags").json()
     assert set(st) == KEYS and st["full"] is True and {k: st[k] for k in BRIEF if k != "full"} == {k: brief[k] for k in BRIEF if k != "full"}
     assert set(st["lists"]) == {"type", "skill", "signal"} and st["lists"]["type"]["entries"][0]["key"] == "writing"

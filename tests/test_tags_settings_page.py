@@ -123,15 +123,23 @@ out.sparse = tagsSettingsHtml({ scheduler: true }, TAG_WORD, {});
 out.est = tagsEst({ runs: 20, usd: [0.42, 0.63], hours: 3.3 }, TAG_WORD) + ' | ' + tagsEst({ runs: 1, usd: [0.02, 0.03], hours: 0.2 }, TAG_WORD);
 out.whole = statsSettingsHtml({ effective: { 'claude.tagging.enabled': true }, stats_tags: DATA.v }, TIME_WORD);
 out.wholeOne = statsSettingsHtml({ effective: {}, stats_tags: Object.assign({}, DATA.v, { day_usd: 1.5, day_failures: 1 }) }, TIME_WORD);
+const month = { origins: 65, usd: [1.95, 2.6] };
+full(Object.assign({}, DATA.v, { month }));
+out.wholeMonth = statsSettingsHtml({ effective: {}, stats_tags: DATA.v }, TIME_WORD);
+tgs.view = null; tgs.readErr = 'not yet';
+out.wholeCheap = statsSettingsHtml({ effective: {}, stats_tags: Object.assign({}, DATA.v, { full: false, month }) }, TIME_WORD);
 out.wholeNone = statsSettingsHtml({ effective: {}, stats_tags: null }, TIME_WORD);
 """, {"v": view, "req": req})
-    # the switch's sentence: the costs T1 measured (2026-11-27), the day's two bounds from the server's view (fix pass F2 / P4)
-    assert (view["day_usd"], view["day_failures"]) == (0.5, 3)
-    measured = ("About 3 to 6 cents a run at API prices, one run for each recording, mail thread, course or task you add: about $2.60 a month at "
-                "your last 30 days' rate.")
-    assert measured + " At most 50 cents a day; three failed runs rest it until tomorrow. Nothing older is tagged until you tap below." in r["whole"]
+    # the switch's sentence: a run's cents (T1 measured, 2026-11-27) and the day's two bounds from the server's view (fix pass F2 / P4);
+    # the month at his own last 30 days' rate from the FULL view only, never a literal (the fix pass's follow-up)
+    assert (view["day_usd"], view["day_failures"], view["run_cents"]) == (0.5, 3, [3, 6]) and view["month"] == {"origins": 0, "usd": [0, 0]}
+    run = "About 3 to 6 cents a run at API prices, one run for each recording, mail thread, course or task you add."
+    rest = " At most 50 cents a day; three failed runs rest it until tomorrow. Nothing older is tagged until you tap below."
+    assert run + rest in r["whole"] and "a month at" not in r["whole"]                              # 0 origins: no month clause
+    assert run + " About $1.95 to $2.60 a month at your last 30 days' rate (65 runs)." + rest in r["wholeMonth"]
+    assert run + rest in r["wholeCheap"] and "a month at" not in r["wholeCheap"]                    # before the full view: none
     assert "At most $1.50 a day; one failed run rests it until tomorrow." in r["wholeOne"]
-    assert measured + " Nothing older is tagged until you tap below." in r["wholeNone"] and "At most" not in r["wholeNone"]
+    assert "the Log. Nothing older is tagged until you tap below." in r["wholeNone"] and "cents" not in r["wholeNone"]
     h, v = r["ready"], view
     one, mixed = v["earlier"]["one_origin"], v["earlier"]["mixed"]
     usd = lambda x: f"{x:.2f}"  # noqa: E731

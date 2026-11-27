@@ -238,6 +238,45 @@ def _untagged(conn, ids) -> list[int]:
     return [i for i in have if not all(st[i][lst].set for lst in tags.LISTS)]
 
 
+# When a task reached Factotum (the fix pass, F3): its created_at, or, for a recording's task (source Plaud: `sync_file` stores the
+# RECORDING's time in created_at), when its first plaud_note link was made if that is later. LINKED_AT is the column a statement
+# selects for `_reached`; REACHED_SINCE bounds a statement by it (two parameters, the same edge, a day's margin before it): each a
+# probe of the links table's (task_id, kind, ref) index for a Plaud row only.
+LINKED_AT = ("CASE WHEN t.source = 'Plaud' THEN (SELECT MIN(l.created_at) FROM links l WHERE l.task_id = t.id "
+             "AND l.kind = 'plaud_note') END AS linked_at")
+REACHED_SINCE = (" AND (t.created_at >= ? OR (t.source = 'Plaud' AND EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id "
+                 "AND l.kind = 'plaud_note' AND l.created_at >= ?)))")
+MONTH_DAYS = 30
+
+
+def _reached(r) -> datetime | None:
+    """A row's time of reaching Factotum (its `created_at` and LINKED_AT's `linked_at`), or None when neither reads."""
+    at, linked = _utc(r["created_at"]), _utc(r["linked_at"])
+    return linked if linked is not None and (at is None or linked > at) else at
+
+
+def month(conn, *, now_utc: datetime | None = None) -> dict:
+    """{"origins": N, "usd": [lo, hi]}: N the distinct origins (`definitions.origin`, as a run groups them) of the counted tasks
+    that reached Factotum in the last MONTH_DAYS days, `usd` N runs at EST_ONE's two ends (a run of one origin is at least one
+    task), rounded to cents. The switch's "a month at your last 30 days' rate" (the follow-up of the fix pass: never a literal).
+    Reads only: one statement over the tasks (no index on created_at: the whole table, each Plaud row one links probe), then
+    `_origins` (two SELECTs) over the ids in the window."""
+    now_utc = now_utc or datetime.now(timezone.utc)
+    edge = now_utc - timedelta(days=MONTH_DAYS)
+    margin = (edge - timedelta(days=1)).isoformat()
+    cand = rows(conn, f"SELECT t.id, t.created_at, {LINKED_AT} FROM tasks t WHERE {COUNTED}{REACHED_SINCE}", (margin, margin))
+    ids = [c["id"] for c in cand if (at := _reached(c)) is not None and at >= edge]
+    org = _origins(conn, ids)
+    n = len({org.get(i, f"t{i}") for i in ids})
+    return {"origins": n, "usd": [round(n * EST_ONE[0], 2), round(n * EST_ONE[1], 2)]}
+
+
+def run_cents() -> list[int]:
+    """The ends of a run's estimate in whole cents (EST_ONE's low, EST_TWENTY's high, cut to the cent below): the switch's
+    "About 3 to 6 cents a run", so a change of the constants changes the words."""
+    return [int(EST_ONE[0] * 100 + 1e-9), int(EST_TWENTY[1] * 100 + 1e-9)]
+
+
 def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = False) -> dict:
     """{"arrival": ids past the delay, "young": ids not yet past it, "aside": set-aside ids still untagged, "since_id",
     "older": untagged ids above the stamp made more than `arrival_days` ago, or None when not asked}.
@@ -264,11 +303,8 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = Fal
     # A recording's task (source Plaud, `sync_file`) carries the RECORDING's time in created_at; it reached Factotum when its
     # plaud_note link was made (the fix pass, F3), read through the links table's (task_id, kind, ref) index, one probe a task.
     edge = (now_utc - horizon - timedelta(days=1)).isoformat()
-    bound, args = ("", (since,)) if older else (
-        " AND (t.created_at >= ? OR (t.source = 'Plaud' AND EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id "
-        "AND l.kind = 'plaud_note' AND l.created_at >= ?)))", (since, edge, edge))
-    cand = rows(conn, "SELECT t.id, t.created_at, CASE WHEN t.source = 'Plaud' THEN (SELECT MIN(l.created_at) FROM links l "
-                      f"WHERE l.task_id = t.id AND l.kind = 'plaud_note') END AS linked_at FROM tasks t WHERE t.id > ?{bound} AND {COUNTED} "
+    bound, args = ("", (since,)) if older else (REACHED_SINCE, (since, edge, edge))
+    cand = rows(conn, f"SELECT t.id, t.created_at, {LINKED_AT} FROM tasks t WHERE t.id > ?{bound} AND {COUNTED} "
                       "AND NOT EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id AND l.kind = 'notion_page') "
                       "AND NOT EXISTS (SELECT 1 FROM tag_attempts a WHERE a.task_id = t.id AND a.set_aside_at IS NOT NULL) "
                       "ORDER BY t.id", args)
@@ -279,9 +315,7 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = Fal
     for c in cand:
         if all(st[c["id"]][lst].set for lst in tags.LISTS):
             continue
-        at, linked = _utc(c["created_at"]), _utc(c["linked_at"])
-        if linked is not None and (at is None or linked > at):          # when it reached Factotum (F3)
-            at = linked
+        at = _reached(c)                             # when it reached Factotum (F3)
         if at is None or now_utc - at > horizon:     # an unreadable stamp is no arrival either: the backfill's, by request
             if older:
                 out["older"].append(c["id"])
@@ -1755,11 +1789,11 @@ def settings_brief(conn, cfg: dict, today: date) -> dict:
     save): only what needs no pass over the tasks. {"full": false, "enabled", "scheduler" (the API's), "request" (the stored
     request with `resting`; never `left`, `runs_left`, `hours_left`), "rest", "stopped" (the sentence of the last request that
     ended by itself, or null), "suggestions_offered", "aside_count", "day_usd" and "day_failures" (the day's two bounds, which
-    the switch's sentence says)}. Every key here is also in `settings_view`."""
+    the switch's sentence says), "run_cents" (a run's estimate in cents, `run_cents`)}. The full view adds "month" (`month`). Every key here is also in `settings_view`."""
     rest = _rested(conn, cfg, today)
     req = _req(conn)
     return {"full": False, "enabled": bool(C.value(cfg, "claude.tagging.enabled")), "scheduler": None,
-            "day_usd": _usd(cfg, "day_usd", DAY_USD), "day_failures": _int(cfg, "day_failures", DAY_FAILURES),
+            "day_usd": _usd(cfg, "day_usd", DAY_USD), "day_failures": _int(cfg, "day_failures", DAY_FAILURES), "run_cents": run_cents(),
             "request": dict(req, resting=bool(rest and rest["why"] == "failures")) if req is not None else None,
             "rest": rest, "stopped": _stopped(conn),
             "suggestions_offered": conn.execute("SELECT COUNT(*) FROM tag_suggestions WHERE state = 'offered'").fetchone()[0],
@@ -1822,6 +1856,8 @@ def settings_view(conn, cfg: dict, today: date) -> dict:
         "scheduler": None,
         "day_usd": _usd(cfg, "day_usd", DAY_USD),
         "day_failures": _int(cfg, "day_failures", DAY_FAILURES),
+        "run_cents": run_cents(),
+        "month": month(conn),
         "lists": {l: {"version": tags.version(es), "entries": [{"key": e.key, "name": e.name, "description": e.description, "added": e.added}
                                                               for e in es]} for l, es in lists.items()},
         "since_id": w["since_id"],
