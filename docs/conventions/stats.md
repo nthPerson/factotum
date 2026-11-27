@@ -115,6 +115,14 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   follow-up's answer and nothing on a task, where it might have been a Later). The first small rule (a yes or a no that exactly one offered
   option names) ships INERT: no synonym is a yes or a no word; 1t's named rule and registry entry build on it. `turns.py` stayed unedited, and
   every Review aloud sentence of a follow-up is a `spoken.TEMPLATES` entry the forbidden-words tests read.
+- **A spoken length of time is read only at a time follow-up, last, and from bounds the item carries** (2026-11-27, the owner's request that
+  the card no longer read its six answers; `aloud/match.py` `length_answer`, `took_followup`, `FOLLOWUP_ASKS`; `definitions.time_option_facts`;
+  `review_pass._time_bounds_on`; `tests/test_followup_lengths.py`, whose guard reads every line of the said recording's and the golden
+  walk's scripts exactly as before with a time follow-up and with a task in front): `match` runs Review's own table first (`_table`, the
+  function as it was) and tries the reader only when that answered nothing and the item offers all six time answers; the matcher reads no
+  config and no database, so the working day and week ride on the item's spoken options; a length with other words around it, a decimal
+  ("1.5 hours": `normalise` would read 15) and anything unreadable are refused, never guessed. The lead's sentences with a project are the
+  `f_took` / `f_dropped` templates and without one the `_plain` ones: every case a fixed sentence the forbidden-words tests read.
 - **The statement-count pins moved on purpose** (2026-11-26; `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`):
   `TYPED_STMTS` 255 to 265 and `VOICE_STMTS` 149 to 155, connections still 6, because every `followups.waiting` read is one SELECT even on an
   empty table, and `review_queue.items` and `undecided_count` each make one on a Review aloud say's path. The reason is written beside each

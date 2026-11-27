@@ -303,3 +303,10 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   so far: $0.4575 of the $1.25 approved. ALSO OPEN: "There are no records that far back." (`st_v_before_records`, `coverage.earliest`) is said
   only through `stats_voice.answer`; the Stats box's `said`, `tasks_stats` and `stats --figure` still say a span before the data as its
   clamped day. NEXT: 1b (tags), 1t, 2, 3.
+- **Known open points after the follow-up card change** (2026-11-27, the owner's request; `docs/conventions/stats.md`, SPEC "What Review aloud
+  says"): "what are the options" is answered only in a session that may leave Review (in a Review-only session it is not understood, as
+  before, and the choices are said by Review's own reply); the DROPPED question still reads its five reasons (one template to change if
+  he wants it free too); the reader of lengths clamps a length below the first bound to "under half an hour" and above the last to "a week
+  or more", and reads "N days" with the geometric middle of the working day; inside the card History's Undo and Earlier buttons are cut out
+  by matching `historyHtml`'s own markup (a test pins the cut), and after an Apply the details stay as loaded until the card is opened again;
+  a real microphone and a real iPhone were not rehearsed (typed lines on a copy were).

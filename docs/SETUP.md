@@ -2593,6 +2593,22 @@ text). A live session ends at the restart; after a reload the Stats tab draws no
 7. Defaults you can change in a line: "my week" means since Monday and the other questions this month (`stats.week_starts` sets the day a week
    begins); at most two names for who you wait on; spans by their own name only once you write them in `stats.spans`.
 
+**This release: the follow-up card as you asked (2026-11-27; branch `followup-card`).** Three changes to "a question about finished work"
+on Review, asked for after the first day with them: the card is READ with its project and its day and without the six answers ("A question
+about finished work from the <project> project: <name>, done yesterday. About how much of your own time did it take?"); you answer in your
+own words (a length of time is read at once and free: "twenty minutes", "an hour and a half", "two days"; anything else goes to Claude as
+before; "what are the options" says the six); and the page's card shows the project and opens the task's details in place ("Show the
+task": where it stands, where it came from and its linked tasks, the score and why, History, read-only). **No schema change, no new key, no
+new run.** The page reloads and a live voice session ends at the restart. **The checks** (2026-11-27): the whole suite on the branch, 6182
+passed, 2 skipped, the protected files identical to main; a look on a backup-API copy (a server with `--no-scheduler --no-claude`,
+Chromium at 1440 and 390 px, with four time answers made to wait again ON THE COPY so a card showed): the project on the card, the details
+opened below the answers with no Undo and no field to type in, nothing past the viewport, no console error; in a typed Review aloud turn
+"what are the options" said the six, "about two hours" staged "a few hours" and "undo" took it back; nothing paid ran on the copy. Not
+rehearsed: a real microphone and a real iPhone. **The deploy** is the one guarded line of "The deploy, step by step", pinned to the
+reviewed commit, made when no voice session is live. **The back-out** is the previous commit and a restart; nothing is stored differently
+(an answer staged from a spoken length is the same `time_answer` as a tapped one). What is left open: `docs/OPEN_POINTS.md`, "after the
+follow-up card change".
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

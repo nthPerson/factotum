@@ -1515,10 +1515,14 @@ in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
 - **The pass** (`review_pass.py`): an answer moves on, Take back does not; the list's row for a follow-up is `{key, kind: followup, name:
   the task's, why: its label, state, staged, applied, due: None}`. States are `waiting` / `passed`, `decided` while the tray decides it
   or after the Apply, and `gone` when it left the ten undecided.
-- **What Review aloud says** (`spoken.entry`, kind `followup`). "A question about finished work: <short name>, done yesterday." then "About how
-  much of your own time did it take? Under half an hour, about an hour, a few hours, about a day, a few days, a week or more, or not sure."; for a
-  drop "A question about a dropped task: <short name>, dropped three days ago." then "Why did it go? Not needed any more, someone else did it,
-  no time for it, decided against it, or it wasn't a real task." The day is `dates.say_day` of the close day; **the time it took is never
+- **What Review aloud says** (`spoken.entry`, kind `followup`; reworded 2026-11-27 at the owner's request). "A question about finished work
+  from the <project> project: <short name>, done yesterday." then "About how much of your own time did it take?" and NOT its six answers:
+  he answers in his own words, and "what are the options" at a time follow-up says them (`q_took_options`: "Under half an hour, about an
+  hour, a few hours, about a day, a few days, or a week or more."; only in a session that may leave Review); for a drop "A question about a
+  dropped task from the <project> project: <short name>, dropped three days ago." then "Why did it go? Not needed any more, someone else did
+  it, no time for it, decided against it, or it wasn't a real task." (its reasons are still read: they cannot be guessed as a length of time
+  can). The project is its configured name as every project is said (`spoken.followup_project`; a name ending in "project" loses that
+  word); a task with no project keeps the sentences without it (`f_took_plain` and its three like). The day is `dates.say_day` of the close day; **the time it took is never
   said** (a number before the question would anchor the answer); a catch-up row with no close day says no day. "More" gives why ("It is
   here because you finished it, and Factotum asks how long some finished tasks took."), the task's own text and its number.
 - **The words the matcher takes** (`aloud/match.py` `SYNONYMS`, each phrase one answer only, whole utterances only, and only on a follow-up
@@ -1531,8 +1535,14 @@ in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
   it", "somebody else did it", "someone else", "someone else took it"; `no_time` "no time for it", "no time", "ran out of time", "out of time",
   "too busy"; `decided_against` "decided against it", "I decided against it", "changed my mind", "decided not to", "not worth it"; `not_real` "it
   wasn't a real task", "not a real task", "a duplicate", "duplicate", "a mistake", "wrong task"; `unsure` "not sure", "no idea", "I don't know",
-  "don't know", "I don't remember", "can't remember". "Two hours" is "a few hours" and the read-back lets him correct it; there is no slot for
-  a number of hours. "Take it back" is Take back, as on every item. On a follow-up "next", "skip", "back", "repeat" and "that's all" stay the
+  "don't know", "I don't remember", "can't remember". "Two hours" is "a few hours" and the read-back lets him correct it. **A length of time in his own
+  words is read at a time follow-up** (2026-11-27; `match.length_answer`, tried last, only when Review's own table answered nothing and only
+  on an item offering all six time answers): a number in digits or words with minutes, hours, days or weeks, "half an hour", "an hour and a
+  half", "half a day", "all day", with a lead such as "about" or "it took me" and a last "or so"; turned into minutes with the working day
+  and week the answers' bounds use (carried on the item's spoken options by `review_pass`: `minutes`, `day_minutes`, `week_days`; the
+  matcher reads no config and adds no statement), it picks the answer whose interval holds it, the nearer geometric middle where two do,
+  the first answer below every bound and the last above. A length with other words around it ("two hours but mostly waiting"), a decimal
+  and anything it cannot read are not taken and go on as before (to Claude when sentences are on). "Take it back" is Take back, as on every item. On a follow-up "next", "skip", "back", "repeat" and "that's all" stay the
   moves and commands, "yes" with no suggested answer says the choices, and "done", "keep", "later" and "tomorrow" are nothing. **The first
   small matcher rule** (`_match`, before the plain yes): an utterance that is a yes or a no word and that exactly ONE offered option names
   among its synonyms is that option. It ships INERT (no synonym is a yes or a no word today) and 1t uses it. **No new word may change what any
@@ -3847,7 +3857,10 @@ need `Content-Type: application/json`.
 `GET /api/review` ships `followups` (the entries) only when there are some, with the two labels; every press is `POST /api/review/decide`
 `{key, option}`.
 - **The card** (kind `followup` in the pass's entry, `entry.item` carrying `followup` and `about`): the label ("A question about finished
-  work" or "A question about a dropped task"), the task's name as a link to the task, "Done <day>" or "Dropped <day>" (none for a catch-up
+  work" or "A question about a dropped task", then " · <project>" when the task has one, 2026-11-27), the task's name as a link to the
+  task, **"Show the task" / "Hide the task"** under it (2026-11-27: the task's details inside the card, below the question and the answers,
+  read-only: Where this stands, where it came from and its linked tasks, the score and why, the source, History with no Undo; drawn by the
+  opened task's own functions from `GET /api/tasks/<id>` read with `peek`; open for one item while it stays in front), "Done <day>" or "Dropped <day>" (none for a catch-up
   row with no close day), the question ("About how much of your own time did it take?" or "Why did it go?"), and the answers as buttons in
   a grid: six for finished work, five for a dropped task, three columns on a desktop and two at 44 px on a phone, wrapping inside the card.
   **Not sure and Skip for now are in the bar** (the phone's one bottom bar), Skip for now being Next with its meaning said. There is no

@@ -325,5 +325,12 @@ no builder or Claude run was left. The first whole suite ran on head 7b1034f bef
 protected files identical to main. What the owner sees: "how was my week", "how is my follow through" and the like answered at once and free,
 follow-ups right after, other wording through Claude with Factotum saying every number, Talk and the Conversation on the Stats tab, and a voice-guide
 group (the counts above are of the first build; the fix pass left 30 `st_v_` and 129 `st_` templates). The whole-stage review and the rehearsal held the deploy for answers that could mislead him (a comparison's class sentence that said "nothing came due" or named no class, the history note said for spans inside the history, "which project slipped most" naming a project with nothing past its day because split rows came alphabetically, a span compared with itself and a span before the records both answered as if they meant something, a statistics turn that could stay silent after a model sentence, an engine fault that failed a whole turn) and for a check server that could still start Claude (`serve --no-claude`); one fix pass put them right (513e73d, then 83010f2 for the lead's three rulings: "In all." before the totals, follow-through rows with nothing due left out, a class not kept named in a comparison). His deploy, window and back-out are SETUP §18 "This release: stats by voice"; open: "Known open points after task stats 1v". Still to come: 1b, 1t, 2, 3.
+The follow-up card, at the owner's request (2026-11-27, the day after 1f's questions first reached him; branch `followup-card`, commits
+42b8f36 and 4d266d0, one builder, the lead's read and look, the whole suite 6182 passed): the card is read with its project and its day and
+without the six answers ("A question about finished work from the <project> project: <name>, done yesterday. About how much of your own time
+did it take?"), he answers in his own words (a bounded reader of lengths of time at a time follow-up, tried after Review's own table;
+anything else to Claude as before; "what are the options" says them), the page's card shows the project and opens the task's details in
+place, read-only. He first asked for the day to go and then, minutes later, to keep it: it was never removed. Built apart from task stats
+1b, which was mid-build, and deployed by itself.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
