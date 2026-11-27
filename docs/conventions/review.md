@@ -1,0 +1,273 @@
+# Conventions: Review (the decision rule, the tray, the pass and the walk, suggested answers, the spoken card, the review tools, the recordings)
+
+Moved whole from `CLAUDE.md` on 2026-11-26 (nothing reworded). Read this file before touching this area; each bullet names the
+code and, where one exists, the test that pins it. The always-loaded rules are in `CLAUDE.md`; the other areas are beside this file.
+
+- **A suggestion card's draft never stages** (2026-11-18): no task exists, so it lives in `draft.sg[<evidence id>]` and rides in Create's body only
+  when it differs from the suggestion (`sgDirty`); an untouched card is created exactly as before. On that card a reply's `create` is the revised
+  draft (`cardDraft`): "Use on this card", never Create or Stage, or the card would stay and a second task would be made. The body can set only
+  what `chat.clean_draft` keeps; source, key, source link and account are the card's.
+- **Review's editor reads the task with `?peek=1`** (2026-11-18): the plain `GET /api/tasks/{id}` stamps `neighbours_seen_at`, which would take a
+  "linked task changed" card out of the queue for having been edited. `ensureDetails` reads a peeked answer again when the task is really opened.
+- **What stands above the editor in a Review card is redrawn through `afterPress`** (2026-11-18): the name, the why-now line and the chips. A line
+  more or less there moved the fields between the mousedown and the click that left one, and the effort tap after typing was lost.
+- **Apply on a Review card's editor line is not a decision** (2026-11-18): no finish stamp, no pause; the queue is read
+  again and the card stays unless the edit removed its reason. Since 2026-11-19 the server says so (`tray.finishes`, the answer's
+  `finished`), not the page.
+- **`expire` only touches rows Review has offered** (`last_offered_at`, stamped when the task comes in front in a Review pass,
+  `review_pass` arrival; since 2026-11-20, before by `GET /api/review`'s page of 15). A row the owner never reached stays open
+  however old it is, by design; Next on a fading item does not save it.
+- **One thread per task for a Review card and an opened task; one turn per thread** (2026-11-11; 409): the
+  page runs one turn at a time and gives the text back when it cannot send.
+- **The Review count is `review_queue`'s, and it reads only** (2026-11-11): a new place that shows how many items wait on
+  Review uses `review_queue` (`count` for a push, `undecided_count` for the tab), never its own `build_review_queue` call.
+  Opening Review is a write (`POST /api/review/pass`: the day's suggestion session, the pass, the offered stamp), so it is
+  never called for a number either.
+- **The tray is on the server** (2026-11-19, `factotum/tray.py`): the page's `staged` Map is a mirror; every write site ends
+  in `syncTray()`, and only `carryOldTray` reads `localStorage['factotum.staged']`. Nothing caches or sends before `trayBoot`
+  has read `factotum.tray` (review 2026-11-19: a return before load() overwrote the unsent changes the cache kept), and what is
+  still to send is worked out against the base with the acknowledged ops laid over it, never the old base less what was sent
+  (a change taken back while its send was in flight came back with the answer). `tests/test_tray_page.py` runs the mirror in node.
+- **An item is decided when a tray row `decides` it, and only the server says which** (2026-11-19, `tray.decides_of`): the
+  routes drop a `decides` the page sends. A digit tray key is a task's decision only for done, drop, keep, reopen or a set of
+  `snoozed_until`; Pin and Long-term are `<id>:top` and `<id>:lt` on every tab, and the carry moves an old bare-key one there.
+- **A decision on a Review item is `review_decide.plan`** (2026-11-19): a new button, key, conversation path or tool that
+  decides goes through it (`stage`, `POST /api/review/decide`, the page's `decideOn`) and never stages an op alone. Since
+  2026-11-20 every press on Review does (`reviewRun`); due and remind still stage through the page's own forms, beside the decision.
+  `prop` and `also` (`FROM_CHAT_ARGS`) come only from a stored proposal, never from a caller, and a proposal the server marked
+  applied is refused (`stored_proposal`).
+- **Every tray write starts with `db.begin_write` and reads after it** (2026-11-19): `BEGIN IMMEDIATE`, so the API's
+  connection, the connector's writer and the stdio server take turns; `commit_lock` covers only the API's own requests. A
+  tray route rolls back on every exception it does not answer (review 2026-11-19: a reminder's `repeat` sent as an object
+  raised TypeError after the lock was taken and left the shared connection inside the transaction, which would have made
+  every scheduler write fail with "database is locked").
+- **`tray.apply` deletes the rows in the batch's transaction** (2026-11-19): both or neither; `batches.apply` commits even
+  when every change was skipped, so the rows go then too. A row written after the revision the caller saw refuses the Apply.
+- **Review's day is `review_queue.today(cfg)`** (2026-11-19): the date where the owner is, for every Review route, the rule,
+  the finish stamp and Create on a card; never `date.today()`.
+- **A card's Create ref is `card<eid>`** (2026-11-19, `review_cards.card_changes`): two cards created in one batch never
+  share a ref; `tray.apply` finds the new task with `res["refs"]["card<eid>"]`.
+- **The tab's number is `review_queue.undecided_count`, the icon's push number still `review_queue.count`** (2026-11-19): the
+  tab leaves out what the tray decides; until an Apply the two may differ. On Review the tab reads the pass's `counts.left`,
+  which is `undecided_count` too (2026-11-20); the review nudge keeps `review_queue.count` and the lifecycle's order, so its
+  three names may not be the pass's first three. `undecided_count` still counts an *answered* item as undecided.
+- **`GET /api/review` reads only** (2026-11-20): the whole queue in Review's order (`review_queue.items`, `order_key`), decided
+  items listed; `exclude`, `cap` and `total` stay for a page loaded before the change. The day's link suggestions are written by a
+  pass's begin and asked again by every resume (`suggestions.session` tops the set up), and the offered stamp when an item comes in
+  front. Never make a read write again: the page's follow polls every 3 s.
+- **A walk holds keys and order, never what an item says or what was decided** (2026-11-20, `review_pass`; since 2026-11-23 the
+  engine's, `walk.py`, in `walks` / `walk_items`): every read builds the items from the kind's `source` (Review's `review_queue.items`)
+  and the states from the tray's `decides` (the kind's `state`); a read never writes (what it finds changed, an arrival, is persisted
+  by the next write). Every walk write starts with `db.begin_write`, reads after it, never commits and is compare-and-set on `rev`; a
+  pass route rolls back on every exception it does not answer, as the tray's do.
+- **Every relative move names the item it moves from** (2026-11-20; `walk.move`'s `from_key` since 2026-11-23): `next` and `back` carry `from`; a cursor elsewhere answers
+  `moved: false` and moves nothing. The page sends moves through the tray's queue (`tray.busy`) behind the decisions pressed
+  before them (review 2026-11-20: a Next on the item a Keep drew at the click reached the server first and was lost).
+- **Only a decision moves on from an item that was settled already** (2026-11-20, `review_pass._decision`; since 2026-11-23 REVIEW's
+  `moves_on` and `steps`, applied by `walk.decide`): on an undecided item
+  in front, anything that settles it moves on; on one reached with Back, Pin, Long-term or an answer stay on it (they moved on, and
+  the next key landed on the next task). The page draws the next item at the click only for a decision (`passAhead`).
+- **After an Apply or an Undo on Review the page reads the pass with GET, never POST** (2026-11-20, `passReread`): a POST would
+  begin a new pass over one the Apply just ended `applied`. An Undo of that Apply clears the "nothing left" screen.
+- **`tray.apply` tells the pass what it applied inside a savepoint** (2026-11-20, `tray._after_apply`, through `review_pass.after_apply`,
+  which is `walk.after_apply` with `kinds=("review",)` since 2026-11-23): the batch has committed by
+  then, so a failure there, or a write lock it cannot take, skips the follow-up and never fails the Apply.
+- **A Review note belongs to its item** (2026-11-20, `ui.rvNotes`): it counts as typed only while its item is in front with the box
+  drawn (`rvNoteNow`), and a decision takes only its own item's note.
+- **Review's pass is the walk of kind `review`; `review_pass` is its kind and its facade** (2026-11-23, `review_pass.REVIEW`,
+  `walk.KINDS["review"]`): every caller outside `walk.py` and `review_pass.py` (the routes, `review_mcp`, `tray`, `aloud.session`,
+  `aloud.turns`) calls the facade, whose names, signatures, error texts and View are the old pass's, because tests monkeypatch it and
+  the parity harness swaps it; the only exceptions are three reads that call the engine (`review_mcp._waiting` → `walk.started_at`,
+  `review_mcp._arrived` → `walk.arrived`, `turns.group_ids` → `walk.members`), each with its frozen twin in
+  `tests/frozen/raw_reads_00c6c5a.py`. `live` and `_row` return the whole `walks` row, its new columns too (Ruling 5): no route or tool
+  sends the row out whole, and the golden test would show a new key. A change to Review goes in its kind's hooks or the facade, not
+  in the engine. A session's own walks (`list`, `one`, since 2026-11-23) are not Review's: `focus`, `session_walks`, `aloud.assist`,
+  `mcp_server`, `review_mcp`'s Assist branches and the `/api/assistant/*` routes call `walk` for them directly, and only for a session
+  whose `walks_open` is 1 or whose mode is `assist` (below).
+- **`walk.py` imports no Review module, and a hook looks its callee up when called** (2026-11-23,
+  `tests/test_walk_engine.py::test_the_engine_imports_none_of_reviews_modules`, `test_reviews_hooks_look_their_callees_up_when_called`):
+  never `review_queue`, `review_pass`, `suggestions`, `recommend` or `lifecycle`, no `importlib` or `__import__` (it takes
+  `review_decide`'s three exceptions, the tray and the definitions). Each of REVIEW's hooks is a lambda that names its callee at call
+  time, so a monkeypatch of `review_queue.items` or `_stage` is reached; a function object bound at registration would be skipped
+  silently. The engine has no words of its own: `walk.register` refuses a kind whose `words` lack one of `WORDS_NEEDED`
+  (`GROUP_WORDS_NEEDED` too with groups) and a second kind under a taken name. No keys, a key twice or more than `MAX_ITEMS` at a
+  session begin, and a regroup on a kind without groups, are `ValueError`, a caller's bug, whose text a route that catches
+  `ValueError` would show as a 400: a route checks its input before it calls the engine. `Kind.ends` is what a caller may end a walk
+  with; the engine's own ends are always written. The public `walk.persist` takes the write lock and reads the walk by id (a row passed
+  in only names it), raising `Stale` on a lost compare-and-set; Review's resume uses the private `_persist` (one read, a lost save
+  dropped, as the old pass did).
+- **`cursor_rev` rises only when the item in front or the state changes** (2026-11-23, `walk._Write.save`,
+  `tests/test_walk_engine.py::test_cursor_rev_rises_only_when_the_cursor_or_the_state_changes`): in the same UPDATE as `rev + 1`,
+  exactly when the saved (state, cursor_key) differs from the row read inside the write, while `rev` rises on every save. Stage 2's
+  focus token reads it and nothing in stage 1 does, so a write that sets the state or the cursor outside `_Write.save` breaks it
+  without a sound.
+- **Migration 3 kept every pass id** (2026-11-23, `db._migration_3`): `walks.id` is the old `review_passes.id` and its sequence
+  continues the old one, so `aloud_sessions.pass_id`, a `review` batch's `cause.pass` and the review tools' confirm token's `pass`
+  (`state.review.confirm`) name walks. Never renumber a walk; a new reference to Review's pass stores the walk id. The migration copies
+  by column name into empty tables and refuses tables that hold rows (a start then fails loudly).
+- **The frozen pass and the golden file are never edited** (2026-11-23, Ruling 4; `tests/frozen/review_pass_00c6c5a.py`,
+  `review_pass_tables_00c6c5a.sql`, `raw_reads_00c6c5a.py`, `tests/golden/review_walk.json`; `tests/review_parity.py`,
+  `tests/test_review_walk_parity.py`): the golden test holds every answer of a fixed script (the page's routes, the seven review tools
+  as the connector and the skill, typed Review aloud turns, with the tables each step left) to what 00c6c5a gave, and the
+  differential drives the frozen pass on the old tables beside today's on today's (`FACTOTUM_PARITY_SEEDS` raises its 12 seeds). A
+  change to Review's answers is a new recording made deliberately in the stage that changes them, as a step of that stage's plan
+  (`FACTOTUM_RECORD_GOLDEN=1`; `record_golden` refuses unless `factotum/` is unchanged from the base it names), never to make a test
+  pass. What a later change can break silently: `as_old` swaps by identity every name a loaded factotum module binds to the live
+  module or to one of its functions, and the three raw reads; the tripwire replaces the code of every function of the live
+  `review_pass` and every public function of `factotum.walk`, but not closures, partials or private walk functions, so a call that
+  escapes `as_old` through one of those is not caught; a returned pass or item row is compared under the old column names only
+  (Ruling 5); the clock is replaced only where a loaded factotum module binds the names `datetime` and `date`, so a new clock read
+  on Review's path uses those names; and `LoseRace` forces a lost compare-and-set by bumping `rev` right after the first statement
+  inside a write that reads `walks`, so a write's first read of `walks` must be the row it later compares, or the differential gives a
+  loud false alarm.
+- **Keep does not answer a suggested link** (2026-11-20): a task on Review for a link suggestion that is kept comes back after the
+  Apply, undecided, and a pass with one never ends `applied`. Judging the suggestion on Keep would drop it for good (a judged pair is
+  never suggested again), so that is the owner's call, not a builder's.
+
+- **A recommendation never stages anything; only `rec` does, and `rec` names what was shown** (2026-11-20, review of the second half):
+  the page and the connector send `args.steps` (the recommendation's steps as drawn or said; on a group also `members`, the tasks
+  shown undecided), and `review_pass.decide` stages only when the recommendation worked out at the press is that one, else `Stale`
+  (409 with the pass): evidence that arrived after the View turned one `a`, or a spoken yes, into a Drop nobody saw. A `rec`
+  without steps is refused. A new fixed text of a recommendation goes in `recommend.TEXTS` (the forbidden-words test reads it).
+- **No close is suggested on a proposal, nor on a risky task** (2026-11-20): a done or drop proposal reaches Review only when nothing
+  proved it (`planner.apply` applies the proven ones; a Slack mention never proves), so `recommend` gives none and says so
+  (`rec_held`, "nothing Factotum read proves it"); `review_queue.risky_close`'s four reasons hold back every other close. A suggested
+  link beside a reason the rule answers with nothing (fading, slipped, back, Later over, mail or Slack to read) is the link alone,
+  and the item stays in front after it (`recRun` draws the next only when the link was all it was here for). The owner was not
+  asked about the close rule yet: it reverses design rule 4.
+- **`review.recommend` and `review.group_alike` are on when absent, free, and in neither `PAID_SWITCHES` nor `ON_WHEN_NEW`** (2026-11-20):
+  they send nothing and run nothing paid, so `effective --as-before` does not change; each has its `SETTINGS_KEYS`, `DEFAULTS`,
+  control, example, starter and fixture lines.
+- **A group key never reaches the tray or the rule** (2026-11-20): `review_decide.parse_item_key` refuses `g:`; Keep all is one Keep row
+  per undecided member, each deciding `t:<id>` and taken back alone; `review_pass._stage_many` is the one place several options are
+  planned against a tray that accumulates (Keep all, `rec`), in one `tray.write`. A note on a group is refused (it belongs to one task).
+- **A pass groups only when it begins and when items arrive** (2026-11-20; since 2026-11-23 `walk.plan`'s `form`, REVIEW's `groups`, and
+  a kind without `groups` never groups): `review.group_alike` off stops new groups and leaves a live
+  pass's groups as they are; a member that is no longer groupable leaves by itself, right after the group; a group left with one
+  member is that task in its place (the cursor follows); `members_json` holds task ids, so a member's "decided after an Apply" is the
+  group's `done_batch_id`. An arrival from a recording already grouped makes a `…:2` group or comes alone; it never joins the first.
+- **Anything `spoken` returns passes `tests/test_spoken.py`'s checks, and a new fixed sentence goes in `spoken.TEMPLATES`** (2026-11-20):
+  `spoken` is pure and built from the View's entry only; the names it needs are read once by `review_pass._speak` (`spoken.wants`
+  lists them, task names included); `more.number` is the only place a task number is said. Text others wrote goes through `flat`,
+  `subject`, `person` (an address-only sender is "someone"), is said inside “…” with its own quote marks taken out, and is named in
+  `from_others` (`say` too when it holds some) for stage 3 to mark as data. The forbidden-word rule drops only others' sentences; the
+  owner's names and the templates are said as written (review 2026-11-20: a task named "… blocked" was said as nothing).
+- **The settle guard holds every control inside a Review card** (2026-11-20, `rvSettles`): for 400 ms after a new item comes in front a
+  press there is dropped, except the moves, the list and "Show how it would be read"; a new control in the card is held by it unless
+  its option joins `RV_FREE` (a double click on Keep landed on a group member's Drop drawn at the first click).
+- **A review tool is a thin wrapper, and every word it returns for speaking is the server's** (2026-11-20, stage 3): a new fixed
+  sentence goes in `review_mcp.SAID` (or `GUIDE`, `DATA`, `DESC`; the forbidden-words test reads them all), every string passes
+  `review_mcp.speakable`, an answer stays under `REVIEW_BUDGET` (4000) through `_fit`, and an answer that carries a stranger's words
+  (an item's `from_others`, a card's name, `elsewhere`, a list) carries `data`. The review tools are `skill_only`: no chat turn has them.
+- **A review tool writes in one transaction on a writer of its own** (2026-11-20): `_tx` (`db.begin_write` first, rollback and close on
+  any error, an open BEGIN IMMEDIATE would lock the scheduler out); never the API's shared connection, never under `commit_lock`; the
+  tools' `ctx.conn` stays `query_only`. `review_apply` manages its writer by hand because `tray.apply` commits inside.
+- **A spoken decision names its item and the server decides what was read** (2026-11-20): `ref` is required, `from` on a relative move;
+  `review_pass.seen` keeps per driver (`drivers_json`) the tray revision, the decided items, the cursor and `said`, every item read out
+  with the suggested answer it carried (newest `SAID_KEPT`, 40). `rec` stages those steps, never the ones worked out at the press (read
+  again when they differ), and a decision on an item this driver never read out is read back and asked first, even when the screen
+  brought it in front (review 2026-11-20). Every connector session shares the driver `connector`.
+- **A risky spoken step asks first through one single-use token** (2026-11-20, `review_mcp._ask`, `_confirm_ask`, `_confirm_take`):
+  `state.review.confirm`, bound to the pass, the ref, the decision, the resolved Later day, the exceptions, the extras and the tray's
+  revision; ten minutes; a new question replaces the old; anything else asks again. A token cannot stop a model that calls twice
+  without asking; it guarantees the question reached it.
+- **`review_apply` is two calls bound to the tray's revision** (2026-11-20): the first writes nothing and reads back; the second runs
+  `tray.apply(seen_rev=…)` with source `review` and cause `{kind: review, pass, applied_by}` (`staged_by` added by the tray). It never
+  applies `stage_changes` proposals (the owner's banner), and for the connector and the skill exists only in apply mode, on both
+  servers; the owner's own word in Review aloud (source `said`, a hand) applies in either mode (SPEC §13). The page knows a spoken Apply from
+  `/api/review/pass/now`'s `last_apply`.
+- **A spoken Apply is a direct write for the two bounds on direct writes** (security review 2026-11-20, the owner agreed; the design
+  had it outside both): nobody taps Apply on it either. Its rows count toward `server.mcp_apply_hourly_cap` with `apply_changes`'
+  (`mcp_server.direct_used`, one count for both, in `changes` rows; `review_mcp._under_cap` refuses before the question what is
+  certain already, and the yes is held to the rows the batch really writes: `tray.apply(max_rows=…)` → `batches.apply` counts them
+  before its commit and raises `batches.TooMany` with nothing written, since a staged row may write several, a Done four; over the
+  cap the answer is "apply these on the screen" and the tray is kept). And an address it put on a task is not in
+  `known_recipients` when the tray held a row a skill or connector staged (`mcp_server._spoken_applies`: a card from a stranger's
+  mail carries the stranger's address, and "create it" then "apply" are two tool calls). A tray the owner applied on the screen, or
+  staged wholly by hand and applied by speech, is the owner's. Both read `cause.applied_by` / `staged_by`: a new way to apply
+  without a tap must set them.
+- **A spoken undo takes back the whole answer** (review 2026-11-20, `review_mcp._beside_with`): without a ref, every item the newest tray
+  write decided (one write is one answer: Keep all); with it, the rows staged beside in the same write (a yes's link, the planner's
+  change, its judge `applied`) go too, and so on a changed mind. What the owner staged in a write of its own stays. The page's Take back
+  is unchanged: its tray shows those rows.
+- **A spoken day is `dates.resolve_spoken`, never `resolve_when`** (2026-11-20): it reads what the add line reads and more; "next
+  <weekday>" is that weekday of next week (review 2026-11-20; `resolve_when` keeps its own reading for the add line), "this <weekday>" on
+  that day is today. A reminder by speech is `YYYY-MM-DDTHH:MM`, no offset, after the owner's now, within a year (`_remind_at`).
+- **`elsewhere` says only what the screen did** (2026-11-20): rows of origin `page` or `carry` newer than the driver's stored revision
+  (one this client decided and the screen changed too), decisions taken back, an Apply, the cursor moved there; another connector or
+  skill session's work is not said. `review_status` reads only, so its `elsewhere` repeats until a turn that writes calls `seen`.
+- **A `review` batch names who applied it; one that does not counts toward the hourly cap** (2026-11-21): `create_suggestion` and the tray's Apply write
+  `cause={"applied_by": "page"}`; `mcp_server.HAND_APPLIED` is `page`, `said`; anything else, or no `applied_by`, counts in `direct_used`, and
+  `_spoken_applies` distrusts it unless its tray was staged wholly by hand. A new path that writes a `review` batch names its `applied_by`.
+- **`mcp_server.Context.driver` is who walks the pass, `source` is what is written on a row** (2026-11-21): for the connector and the skill they are the
+  same; an aloud session is driver `aloud`. `review_mcp.SCREEN` is `page`, `carry`, `said`; `review_pass._speaking_look` does not count `aloud`.
+- **Only a ripple's batch marks a task "updated by a linked task"** (2026-11-21): `relations.annotate` reads `b.source = 'ripple'`, not every batch with a
+  cause (tray Applies have written a cause since 2026-11-19 and were setting the marker wrongly; three open tasks on the live system had it).
+- **Review mode is `turns.take`, and `turns.py` is not edited** (2026-11-23, stage 2A of the assistant, `aloud/core.py`): `core.turn` calls
+  `turns.take` exactly as the say route called it and passes its answer through untouched; the stage-2 rows are tried only AFTER it, only when
+  it answered "not understood" with `what` None, and only for a session that may leave Review (`assist.review_row`, `core._left_over`).
+  `turns.py` gains only the import that registers the kinds. That is what keeps Review aloud provably as it was: a change to what Review mode
+  answers is made in `turns.py` on purpose, with a new said recording in that stage's plan, never by making `core` or `assist` answer for
+  Review. Pinned side by side (`tests/test_assist_turn.py::test_review_mode_is_turns_take_unchanged_side_by_side`,
+  `::test_review_mode_with_assist_ok_answers_the_said_scripts_words_as_today`) and by `tests/test_review_said.py`.
+- **A session started with no mode is Review-only for life, and pays nothing but the session thread's record write** (2026-11-23, Planner's
+  call 2, Ruling 26): `assist_ok` 0, so no stage-2 row, no walk read, no focus, and no new key on its say, speak or reply answers
+  (`tests/test_aloud_say.py`'s KEYS, unedited; `tests/test_assist_api.py::test_a_review_only_session_says_exactly_todays_keys`). Today's page
+  starts every session so. The one cost is `core._record_review`, 9 statements and one connection more per say than at 1926a2c,
+  measured on his data (2026-11-24) as about 15 ms more per typed Review aloud turn (median 68–72 → 83–87 ms, +21 %: a second commit
+  on a connection of its own, within the stage's bound, not audible on a voice turn of a second or more; the
+  test pins 6 connections and `TYPED_STMTS` 255 statements for a typed say, `VOICE_STMTS` 149 for a voice one, on its own world),
+  pinned by `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`, so a growth is seen. It counts only
+  the threads that serve the request (2026-11-24, the whole-stage fix pass: a connection opened on an `aloud-keeper` or `aloud-job`
+  thread is not the say's; a keeper looks on its own connection every `tick_s` while a session is live, and an earlier test's keeper
+  kept ticking in the same process and tipped the count, 43 and 30 connections measured); the test runs two keepers at 5 ms through
+  the counted says, and its file's `client` fixture stops its app's keeper. The say route learns `mode` / `assist_ok` from `session.open_turn`'s own read (`seen=`): add no read of its own.
+- **No public `walk` function, and no read of `walks`, on Review's path** (2026-11-23, the plan's Global Constraints): a path that a
+  Review-only session, a Review route, a review tool or `tray.apply` takes reaches a public `walk` function only after finding
+  `aloud_sessions.walks_open = 1` or `mode = 'assist'` (`tray._after_apply_sessions`, `session._end` / `end_live`'s sweep, `state.state_of`,
+  `assistant._list_out`); Review reads its walk only through `review_pass`. The parity harness's old world has no `walks` table and its
+  tripwire trips on any public `walk` function (`tests/test_assist_focus.py::test_a_review_only_session_never_touches_the_walks`).
+- **In Review mode with `assist_ok`, only session asks, mode asks and views are tried, after Review's table; never a bare "for
+  <project>"** (2026-11-23, Rulings 13, 15; `match.match_in`, `assist.review_row`, `LEFT_OVER`): at a Review item a reference or a change is
+  Review's own answer, and "for <project>" there most plausibly means "file it there", so it goes to the model as before; "<project> tasks"
+  and "go through the <project> ones" are taken. With `assist_ok` False `match_in` IS `match`, on every input
+  (`tests/test_assist_match.py::test_a_review_only_session_takes_nothing_new`, `::test_for_a_project_is_a_pick_in_assist_mode_and_left_to_the_item_in_review`).
+- **`aloud_turns.said` holds only what was SPOKEN; unsaid sentences live in the session thread's `rejected_json` object** (2026-11-23,
+  Ruling 23; `convo.record(not_said=)`, `chat.rejected_of`): "repeat" says `said` again, so it must never hold a sentence the server did not
+  say (a model's words after a view, past the spoken limit). On a session thread's assistant message `rejected_json` is
+  `{"seq", "not_said": […]}` where a chat turn's is a list of refused proposals: every route turns it into `rejected: []` and `not_said`
+  (`tests/test_assist_api.py::test_rejected_is_always_a_list_and_not_said_has_its_own_key`), and a claim-like sentence of a turn that
+  staged nothing is never kept even there (`tests/test_assist_assistant.py::test_an_unsaid_claim_of_a_turn_that_staged_nothing_is_not_kept`,
+  `::test_repeat_after_a_view_says_only_what_was_said`).
+- **The message's `mode` has three values: `review`, `review_only`, `assist`** (2026-11-23, Ruling 24; `assistant.message`): the prompt's
+  "never call `assistant_view` or `assistant_focus`" in a Review-only session needs something the model can read. A Review-mode message
+  is the old one plus exactly four keys, `mode`, `list`, `walk`, `card` (`tests/test_assist_assistant.py::test_the_message_in_review_mode_is_todays_plus_four_keys`;
+  `tests/test_review_said.py::test_a_message_may_gain_only_the_stage_2_keys` allows those four only).
+- **`GOLDEN_TREE`, and the two recordings are never edited** (2026-11-23, Ruling 4, Planner's calls 8 and 9; `tests/review_parity.py`,
+  `tests/review_said.py`). `tests/golden/review_walk.json` was re-recorded ONCE, in the commit that renamed the aloud tools and added the
+  session's columns (597a2c0): `BASE` stays 00c6c5a (the frozen pass's commit) and `GOLDEN_TREE` names the tree of `factotum/` the
+  recording was made on (`git rev-parse HEAD:factotum`); `record_golden` refuses unless `review_parity.at_head` finds `factotum/` equal
+  to HEAD's tree file for file, whatever the index holds. It was made by: the harness edits with `GOLDEN_TREE = "PENDING"`, a work-in-progress
+  commit, `FACTOTUM_RECORD_GOLDEN=1 pytest tests/test_review_walk_parity.py -k answers_as_recorded`, `GOLDEN_TREE` set to the header's
+  tree, the commit amended (only `tests/` changed, so the tree stayed); `tests/test_golden_rerecording.py` pins, with `tests/golden_diff.py`,
+  that it differs from bb3ab54's recording by exactly the two renamed calls and the sixteen columns at their defaults.
+  `tests/golden/review_said.json` (Review's sayings, `SAID_BASE` bb3ab54) is recorded only on that base (`record_said`, `said_at_base`,
+  `FACTOTUM_RECORD_SAID=1`) and a later change edits only `review_said.TOOL`; `review_said._cards` reads only threads of origin `review`
+  and `suggestion`, so the session thread never shows there. A deliberate re-recording of either is a step of the plan of the stage that
+  changes Review's answers, made the same way, never to make a test pass.
+- **`walk.py` still imports no Review module; `review_mcp` imports `kinds`** (2026-11-23): `walk.py` now also imports `views` (for
+  `snapshot`'s `changed`, `views.changed_since`), still none of `review_queue`, `review_pass`, `suggestions`, `recommend`, `lifecycle`.
+  `factotum/kinds.py` registers `review`, `list` and `one` and is imported only by entry points (`api`, `mcp_server`, `review_mcp`,
+  `__main__`, the aloud modules); `import factotum.walk` alone registers nothing, and `walk.after_apply` passes a walk of an unregistered
+  kind over with one `UnknownKind` stderr line (`tests/test_walk_engine.py::test_the_engine_imports_none_of_reviews_modules`,
+  `tests/test_session_walks.py::test_loaded_names_only_this_modules_own_kinds`).
+- **A session walk keeps a record of its own doing, and `changed` leaves out the whole session's** (2026-11-23, Rulings 5 and 6;
+  `walks.own_json`, `Kind.own`, `walk.decide`, `walk.note_own`, `walk.after_apply`): a place that stages on a session walk outside
+  `decide` calls `walk.note_own` inside its write (`assist._stage`, `review_mcp.edit`'s Assist branch, `assist._undo`'s removed rows), and
+  every tray Apply tells the session walks (`tray._after_apply_sessions` → `focus.after_apply`, both kinds named, in a savepoint of its
+  own after Review's), or the owner's own change reads "changed since". `note_own` raises neither `rev` nor `cursor_rev` (a record, never a
+  move of the focus token); `own_json` is never copied into a new walk; drivers are read by name, never by iterating `drivers_json`. The
+  tray keeps no history, so someone else's row that wrote the very value the walk's own would have counts as the walk's
+  (`tests/test_session_walks.py::test_the_sessions_walks_leave_out_one_anothers_own_doing`,
+  `::test_note_own_records_rows_staged_outside_decide_without_a_move`, `::test_writing_the_own_record_alone_never_moves_the_focus_token`,
+  `tests/test_assist_turn.py::test_a_spoken_edit_is_the_walks_own_doing`).

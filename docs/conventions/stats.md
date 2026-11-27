@@ -1,0 +1,134 @@
+# Conventions: Task stats (the record, follow-up questions, the Stats tab)
+
+Moved whole from `CLAUDE.md` on 2026-11-26 (nothing reworded). Read this file before touching this area; each bullet names the
+code and, where one exists, the test that pins it. The always-loaded rules are in `CLAUDE.md`; the other areas are beside this file.
+
+- **No Canvas grade or score is ever stored, logged or raised** (2026-11-26, task stats 1a, the owner's boundary; `canvas.zero_reading`,
+  `record_states`, `canvas_states`): the score is read inside `zero_reading` and leaves it as one of yes, no or not-known
+  (`zero_unsubmitted`); the table has no column for a number; a failed or unreadable read is "not known" and never overwrites a known
+  flag. Any new Canvas reader keeps the flag and drops the number (`tests/test_canvas_states.py::test_only_the_flag_is_kept`,
+  `::test_zero_reading_trusts_only_what_it_can_read`, `::test_the_flag_follows_canvas_and_a_failed_read_keeps_it`).
+- **A wider Canvas read never stamps a first-seen day** (2026-11-26, the Task 3 review's one important finding; `canvas.record_states(wide=True)`):
+  `submitted_seen` and `graded_seen` say the day a sweep first SAW the flag set, and a read that goes back N days did not see the moment, so
+  neither a row it makes nor an existing row gets a day from it, and the ordinary sweep after it finds the flag already 1. The days also
+  stay empty when the first ordinary read already found the flag set
+  (`tests/test_canvas_states.py::test_a_wider_read_stamps_no_first_seen_day_and_a_skipped_course_spends_no_read`). A NEW row stamps a day only while its task is still open (that sweep is about to close it and watched the change): at the first sweep after a deploy a
+  week of items closed earlier would otherwise all carry the deploy day for good (`::test_a_new_row_stamps_a_day_only_while_its_task_is_open_and_the_zero_flag_clears_on_a_hand_in`,
+  which also pins that `zero_unsubmitted` is cleared once the item was ever handed in). `record_states` runs in a savepoint inside `canvas.sweep`, so it never costs
+  the sweep (`::test_the_sweep_still_closes_when_the_state_keeping_fails`), and a recording's `recordings` row is kept before its files are fetched
+  (`tests/test_recordings.py::test_the_recording_is_kept_even_when_the_files_cannot_be_fetched`). A failed extra read
+  never fails the sweep: catch `(httpx.HTTPError, ValueError, …)`, because a non-JSON body raises `ValueError` from `r.json()`
+  (`::test_a_failed_extra_read_never_fails_the_sweep`).
+- **`time_answer` needs `time_bounds` from its CALLER, and the page cannot choose them** (2026-11-26, Planner's call 5;
+  `batches.apply(time_bounds=)`, `NO_BOUNDS`, `task_records.answer`): `batches.apply` takes no config, so a batch applied without the
+  bounds skips a `time_answer` that is not `unsure`; the time route passes `definitions.time_bounds(cfg)` and ignores any `lo_min` /
+  `hi_min` in the body; `/api/batches/apply` passes none. An answer's bounds are stored on its row at the moment it is written and never
+  recomputed, which is why the owner's two config lines go in before the restart
+  (`tests/test_task_time.py::test_a_time_answer_without_the_callers_bounds_is_skipped`, `::test_the_page_cannot_choose_the_bounds`,
+  `::test_the_bounds_are_stored_and_survive_a_change_of_the_working_day`).
+- **A record is LIVE only when it is not marked removed AND its batch is not undone** (2026-11-26, Planner's call 7;
+  `task_records.live`, `answered`, `of_task`, the snapshot's `finished_time` SQL): an older build's Undo does not know the entry, marks the
+  batch undone and leaves the row, so "marked removed" alone would read a taken-back answer as live. Every reader joins `batches`; a new
+  reader of `task_time` or `task_answers` goes through `task_records`. Undo of a record batch marks ITS row removed, puts back the row it
+  replaced only while its own row is still live, and never deletes
+  (`tests/test_task_time.py::test_live_means_not_removed_and_its_batch_not_undone`, `::test_the_snapshot_and_live_agree_on_an_undone_batch`,
+  `::test_undo_marks_the_row_removed_and_never_deletes`).
+- **The record ops are closed to a connector, a skill and a chat turn, but the tray takes them by name** (2026-11-26, Planner's call 6;
+  `batches.RECORD_OPS`, `tray.OPS = batches.OPS | …`, `tray.py` unedited): the ops are in no allowlist of `stage_changes`, `apply_changes`
+  or the chat proposals, and the two task routes are the only way the page writes one. A tray row holding one decides nothing and lays
+  nothing over a task, and a staged `time_answer` is skipped at Apply for want of bounds, showing only in `skipped`: nothing stages one in
+  1a. Stage 1f, whose answers ride the tray, must pass `time_bounds` in `tray.apply` or refuse the ops in `tray.clean_entry`
+  (`tests/test_task_time.py::test_no_outside_path_can_send_a_record_op`, `::test_a_tray_row_holding_a_record_op_decides_nothing`).
+- **The record fields are left out of both `changed_since` readers** (2026-11-26; `views.changed_since`, `aloud/assist.py::changed_since`, the
+  one edit under `aloud/`): a `changes` row with field `time` or `answer` is no change to the task, so a spoken "undo" of an add still works
+  after an answer and a list is not "changed since" for one. A new `changes.field` that is a record joins the condition in both
+  (`tests/test_task_time.py::test_neither_reader_calls_it_changed_since`,
+  `::test_the_voices_undo_of_an_add_still_drops_the_task_after_a_record`).
+- **`followups.py` is the one maker of `followups` rows, and nothing on Review's path reads the table in 1a** (2026-11-26;
+  `followups.make_rows`, `toast_offer`, `waiting_all`): no other module inserts, updates or deletes a row, and the untouched Review,
+  voice and walk modules do not name it, so Review's golden recordings stay as they were
+  (`tests/test_followups.py::test_only_the_job_and_the_toast_route_write_the_table`). Stage 1f reads it through `waiting`.
+- **The follow-up job returns None when it made nothing, and its mark never passes a batch younger than the delay** (2026-11-26;
+  `followups.make_rows`, `FOLLOWUPS_EVERY_MIN`): it runs every five minutes, and `Scheduler._run` logs a `runs` row for any line returned, so
+  a first run (which only writes `state.followups.since_batch`) and an empty one return None; the walk stops at the first batch applied less
+  than `review.followups.delay_minutes` ago, so a close is never judged before its Undo window is over, and an undone batch is passed over
+  (`tests/test_followups.py::test_the_first_run_marks_and_makes_nothing`, `::test_the_mark_never_passes_a_batch_that_is_too_young`,
+  `::test_a_close_undone_before_the_delay_makes_no_row`). A close applied in the ten minutes before the very first run gets no question.
+- **The snapshot never copies a text column, and its `followups_waiting` count can never fail it** (2026-11-26, Task 6's fix round;
+  `stats_snapshot.take`, `_state`): it reads category columns, numbers and codes (`stats_day_tasks.why` is the code `definitions.reason`
+  gives), never a name, a context, a heard text or a title; the `all` row's `followups_waiting` is computed inside a `try`, and a failure
+  leaves `{took: 0, dropped: 0}`; `take` never commits (the scheduler's `_run` does), writes with `INSERT OR IGNORE`, and returns None when it
+  wrote nothing (`tests/test_stats_snapshot.py::test_it_writes_no_task_and_no_text`, `::test_a_failed_followup_count_never_fails_the_snapshot`,
+  `::test_it_never_commits`). It runs on the line BEFORE `expire`, and a retry after `expire` is written and marked `after_expire`
+  (`::test_the_job_runs_on_the_line_before_expire`, `::test_a_failure_costs_only_itself_and_the_retry_is_marked`).
+- **The time line is offered from one place at three named moments, and never with the outcome question** (2026-11-26, Planner's calls 11
+  and the spec's found items 2 and 3; `applyAll` off the Review tab, `toast.time`, `timeDue`, `timeShow`, `toastEnd`, `closeAsk`): a slot of
+  its own, not `toast.next` (which `saveOutcome` overwrites); drawn inside the Apply's own toast, or after the outcome question closes, or
+  after its "Saved" toast ends, or in a toast of its own; an Apply on Review and an Undo of the Apply clear it; an answer's toast carries the
+  ANSWER's batch, so `lastBatch` is untouched. A new place that wants the line goes through `applyAll`
+  (`tests/test_time_page.py::test_the_line_comes_after_the_outcome_question_never_with_it`,
+  `::test_no_line_after_an_apply_on_review_or_an_undo_of_the_apply`, `::test_an_apply_on_review_asks_nothing`).
+- **"Marked as being worked on" is the one allowed use of "worked" in the stats wording** (2026-11-26, the lead's ruling; `TIME_WORD.marked`,
+  `api.py` and `batches.py`' start-route sentences): the stats wording otherwise says nothing of time worked, logged or spent (a start mark
+  records the instant and nothing else, spec §4.5), and `tests/test_time_page.py::test_the_words_are_the_servers` checks every `TIME_WORD`
+  value for the forbidden list with that one phrase taken out first. If it is wrong, one word in the three places.
+- **The eight stats tables are additive, never pruned, and hold no task text** (2026-11-26; `db.SCHEMA`, `__main__._not_migrated` names
+  nineteen, above): `user_version` stays 3, no backup, the build before runs beside them; `tasks` gained no column
+  (`tests/test_stats_schema.py::test_the_eight_tables_and_their_columns`, `::test_the_tables_are_additive_beside_an_older_build`,
+  `::test_nothing_was_added_to_tasks`). `stats_days.config_json` is `stats_snapshot.config_view`'s allowlist: stage 2 must keep any path
+  or URL key out of it.
+- **The owner's two config lines go in his file BEFORE the restart** (2026-11-26; `stats.time.day_minutes: [480, 720]`,
+  `stats.time.week_days: 7`, decision D22): the code's default day is neutral (`[360, 480]`, 5 days) and an answer keeps the bounds it was
+  given for good; the rehearsal saw "about a day" stored as 270 to 720 minutes without them (SETUP §18 "This release: task stats, the
+  record").
+- **An `f:` key is asked of `followups.parse_key` BEFORE `parse_item_key`, and its entry has no `task` key** (2026-11-26, task stats 1f;
+  `review_decide.load_item`, `plan`, `review_pass.options`, `_settled`, `_line`, `walk.item_kind`): `parse_item_key` still refuses `f:`,
+  and the entry carries the task under `about`, so every path that asks "is this a task item" answers no and `turns.of_item` reads the key as
+  no task and matches only the tray row that `decides` it, which fails safe. A new place that handles Review items gets its own `f:` branch
+  placed first (`tests/test_review_followups.py::test_a_followup_offers_its_answers_and_nothing_else`, `::test_a_followup_is_never_grouped_and_never_suggested`).
+- **ONE function counts follow-ups everywhere: `followups.waiting`, and a staged answer is subtracted once** (2026-11-26; `waiting_keys`,
+  `review_queue.followup_count`, `count`, `undecided_count`, `scheduler._review_push`): Review's source, the number beside Review, the pass's
+  "N left", `GET /api/review/count`, the icon's badge and the reminder's number all add `len(waiting_keys(...))`; `undecided_count` reads the
+  keys once and subtracts only the tray's `decides` values among them, so an answer whose question left the ten is not subtracted twice. A
+  new reader that counts questions another way makes the screen, the icon and the reminder disagree
+  (`tests/test_review_followups.py::test_every_count_adds_the_waiting_followups_and_drops_a_staged_answer`, `::test_the_nudge_is_sent_with_only_followups_waiting`).
+  The ten are stable inside a day because a row made today waits from tomorrow (`::test_the_ten_are_stable_inside_a_day`), and an applied
+  answer lets the next row in at the END of the live pass (`::test_the_row_after_an_applied_answer_arrives_at_the_end`).
+- **No recording of Review was re-made for 1f, and none may be** (2026-11-26; `tests/golden/review_walk.json`, `review_said.json`,
+  `tests/frozen/*`, `tests/js/*`): a world with no `followups` row answers key for key as before, because only the scheduler's job and the
+  toast's route write the table and no recorded script runs either, and every new key ships only when an item carries it (`GET /api/review`'s
+  `followups`, `lifecycle.labels_shipped`, the tray summary's `answer`). If a recording test fails, that is a fault in the code; it is never
+  re-recorded to pass (`tests/test_review_followups_guards.py::test_the_recorded_worlds_hold_no_followup`,
+  `::test_only_the_scheduler_and_the_toast_write_followups`). `REVIEW_LABELS` and `REVIEW_ORDER` stay untouched; the two new labels are
+  `MORE_LABELS` keys at the end of `ORDER`.
+- **`tray.apply` passes `time_bounds`, and `tray.changes_for` writes a record op only from a follow-up's own deciding row** (2026-11-26;
+  `tray.apply`, `changes_for`, `RECORD_ELSEWHERE`, `definitions.time_bounds(cfg)`): the bounds come from the config in force, never from a page
+  or a tool, and are stored on the answer's row (an `unsure` has none); `/api/batches/apply` still passes none. The deciding row's `decides`
+  is set only by `review_decide.plan` (`POST /api/tray/ops` strips the page's), so a `time_answer` put through the tray ops is left out of the
+  batch with `RECORD_ELSEWHERE` instead of being written with the bounds. A new way to stage a record op must come through the rule
+  (`tests/test_review_followups.py::test_apply_writes_the_answer_with_the_configs_bounds`, `::test_an_unsure_answer_has_no_bounds`,
+  `::test_no_outside_path_stages_an_answer`). Nothing a connector, a skill or a chat turn sends may name the three ops.
+- **A new follow-up word is checked by the collision sweep, and is taken only on its own kind** (2026-11-26; `aloud/match.py` `SYNONYMS`,
+  `tests/test_review_followups_voice.py::test_no_new_word_changes_an_item_of_before`, `::test_the_follow_up_words_are_taken_only_on_their_own_kind`):
+  the sweep runs every word set against every option set, state and question, with the new `SYNONYMS` keys and `o_` words removed, and finds
+  zero differences; a phrase is a synonym of ONE answer, taken as a whole utterance, and only on an item that offers that answer ("a day" is a
+  follow-up's answer and nothing on a task, where it might have been a Later). The first small rule (a yes or a no that exactly one offered
+  option names) ships INERT: no synonym is a yes or a no word; 1t's named rule and registry entry build on it. `turns.py` stayed unedited, and
+  every Review aloud sentence of a follow-up is a `spoken.TEMPLATES` entry the forbidden-words tests read.
+- **The statement-count pins moved on purpose** (2026-11-26; `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`):
+  `TYPED_STMTS` 255 to 265 and `VOICE_STMTS` 149 to 155, connections still 6, because every `followups.waiting` read is one SELECT even on an
+  empty table, and `review_queue.items` and `undecided_count` each make one on a Review aloud say's path. The reason is written beside each
+  figure; a later change that adds a read on that path moves them again with its own line.
+- **The catch-up seeds once from `make_rows`, and its rows wait from the next day** (2026-11-26; `followups.seed`, `SEEDED_KEY`,
+  `tests/test_followups.py::test_the_catch_up_is_seeded_once_large_first`, `::test_a_catch_up_row_waits_from_the_next_day_for_twenty_one_days`): finished
+  large tasks first, then medium ones of the last 30 days, `why` `catchup`, `batch_id` NULL, `INSERT OR IGNORE`, gated on `stats.time.ask`
+  (off: no seed and the key stays unset); the rows are "made today", so the number beside Review rises from the day after the deploy, not at
+  once. The catch-up does NOT cover a small task the draw would have asked about, nor a drop, in the ten minutes before 1a's first job run.
+- **A rollback of 1f must end a live Review pass that holds a follow-up FIRST** (2026-11-26, rehearsed; SETUP §18 "This release: follow-up
+  questions on Review"): the build before reads a stored `f:` key in front through `parse_item_key`, which refuses it, so `GET` and `POST
+  /api/review/pass` answer 500 while one is in front of a live pass (the other GET routes answer 200). End the pass (`POST
+  /api/review/pass/<id>/move {"to": "end"}` or "Finish for now"), apply or take back the staged answers, THEN the previous commit and a restart.
+  Nothing is restored: the answers written, the catch-up rows and `state.followups.seeded` stay.
+- **A label is said in the server's voice only when it equals the server's own** (2026-11-26; `review_mcp._answer_of`, `_decided_words`,
+  `followups.stage_entry`): the read-back finds which answer a staged row holds by matching its label against `stage_entry`'s, and any other
+  label is not repeated as the server's words; a task's name and its text are others' words (`spoken.short`, `flat`, `esc`).

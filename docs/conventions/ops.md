@@ -1,0 +1,130 @@
+# Conventions: Tests, deploys and running things
+
+Moved whole from `CLAUDE.md` on 2026-11-26 (nothing reworded). Read this file before touching this area; each bullet names the
+code and, where one exists, the test that pins it. The always-loaded rules are in `CLAUDE.md`; the other areas are beside this file.
+
+- **Never pipe the dev or service start script's output through `tail` / `head` when it leaves a server
+  running** (2026-11-11): the pipe never closes and the command hangs. (`GET /api/review` used to stamp and commit, so
+  two loads at once answered 500; since 2026-11-20 it reads only, and the writes are the pass's begin, under `commit_lock`.)
+  And `nohup` with `&` after a `cd … &&` records the subshell's PID, not the server's: start it on its own line, or the
+  next "restart" fails to bind and you keep testing the old server (2026-11-20).
+- **The test suite never reads `.env`** (2026-11-10, `tests/conftest.py::_no_real_env`): a new secret is
+  named in `.env.example`, and a test that needs one sets it with `monkeypatch.setenv`.
+- **`.env.example`'s `NAME=` lines are the list `_no_real_env` clears** (2026-11-10): `FACTOTUM_CONFIG` and
+  `FACTOTUM_DB` stay there as `NAME=` lines for that reason, even though both have defaults.
+- **The tests read `tests/fixtures/factotum.fixture.yaml`, never the example** (2026-11-10): the example
+  holds placeholders (`you@example.com`, `YOUR_DATABASE_ID`); a test that asserts on projects or
+  accounts uses `conftest.FIXTURE`.
+- **Every subcommand but `effective`, `links-check`, `aloud-report`, `view`, `stats`, `assistant`, `lookup-check` and `handoff-check` runs `init_db`, so migrates** (review 2026-11-11; `view` 2026-11-22; `stats` 2026-11-26, task stats 1s, through `_open_reading` and `_not_migrated` as `view`, `tests/test_stats_surfaces.py::test_the_command_reads_only_and_never_migrates`; `assistant` 2026-11-23, which opens the file read and write but never runs `init_db` and refuses a file this code has not migrated, `__main__._not_migrated`; `lookup-check` 2026-11-24, which opens no database; `handoff-check` 2026-11-24 (stage 5), which opened no database then and since hand-off approval, 2026-11-25, reads the folders through a `mode=ro` connection and still never migrates, `tests/test_handoff_send.py::test_handoff_check_prints_one_line_each`; `source-check` 2026-11-24 DOES migrate, as `mail-check` does): never run one from a new checkout against the live database while the old service is up (SETUP §18).
+- **The reading voice object is built once per service start** (2026-11-21) from the file-only `speech.*` keys (`home`, `python`, `models`, `device`,
+  `cpu_threads`, `idle_s`): changing one needs a restart. `speech.voice` (which voice) is a Settings key, read at every speak.
+- **A service start ends the live aloud session** (2026-11-21, `session.end_live(conn, "restart")` in `create_app`): so does a second `serve` on the same
+  database. The speech worker under the service is not a Claude run: a restart with one running loses nothing but the session.
+- **The suite never finds the real speech install** (2026-11-21, `tests/conftest.py::_no_real_speech` points `speech.HOME` at a temp folder): a test that
+  needs the ear uses the `silent` engine's scripted ear (`b"SCRIPT:"` + JSON in the PCM), so no GPU, model or network is needed.
+- **The suite cannot start a real `claude`, and a paid check runs only where a plan names it** (2026-11-21, `conftest._no_real_claude`, `tests/fake_claude.py`,
+  `tests/aloud_fakes.py`): a paid check runs on a database copy under a stated ceiling, through the code under test.
+
+- **A line the command grammar does not read goes to Chat, so a browser script on a dev server can start a paid run** (2026-11-22): one
+  did, on a database copy ($0.086 at API prices, a `chat-turn` on sonnet) when it typed `push 488 2026-12-02`. A dev server started for a
+  check runs with `PATH=/usr/bin:/bin` as its WHOLE `PATH` (it replaces the variable; prepended, `~/.local/bin/claude` stays
+  reachable) so no `claude` program can be found, and a script types only lines it has checked with
+  `factotum.commands.parse` first, never into the Chat box or a conversation box.
+
+- **A test that counts stderr lines sets `FACTOTUM_CONFIG`** (2026-11-24, Ruling 10 of 2B;
+  `tests/test_aloud_report.py::test_the_command_on_a_missing_database_exits_2`): in a checkout without `config/factotum.yaml` (every
+  worktree and clone) the first config load of a PROCESS prints the starter's line, once per process, so such a test passed or failed
+  by which test ran before it on its xdist worker, and passed in the main checkout only by reading the owner's file. Point it at
+  `conftest.FIXTURE`.
+- **Whether a whole-suite run is on is ONE look, never a wait loop** (2026-11-24): `ps -eo pid,args | grep -E "[p]ython3? .*/pytest .* -n 8"`,
+  read by eye. A `while … grep pytest …; do sleep …; done` whose own command line names pytest (it runs the suite after the wait)
+  finds itself every time and never ends.
+- **`__main__._not_migrated` names the first NINETEEN missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
+  `missing[:7]`; stage 5's call 16, `missing[:9]`, `tests/test_handoff_schema.py::test_not_migrated_names_nine_and_still_reaches_the_mode_column`
+  (its name kept); hand-off approval, 2026-11-25, `missing[:11]`; task stats 1a, 2026-11-26, `missing[:19]`,
+  `tests/test_stats_schema.py::test_not_migrated_names_nineteen`, a bb3ab54 file's first nineteen missing names are its nine tables, the eight new ones, then `chat_messages.about` and `aloud_sessions.mode`):
+  `cards`, `lookups`, `egress`, `handoffs`, `handoff_tokens`, `passkeys`, `handoff_requests` and `assistant_read.runs_json` are now listed first, and with fewer the message for a file of before stage 2A lost
+  `aloud_sessions.mode`, which the unedited `tests/test_assist_schema.py::test_the_read_only_commands_say_a_bb3ab54_file_is_older` pins
+  (`tests/test_outside_schema.py::test_not_migrated_still_names_the_mode_column`). Change the number for a new table; stage 4 also
+  widened the two stage-3 pins of the exact table set and its message in `tests/test_holding_cards.py` by the new tables (the lead
+  accepted it as the same kind of edit as `test_assist_schema.py:294`), removing nothing.
+- **Never put a comment inside a continued line** (2026-11-24; twice in stage 3): a `#` comment inserted in the middle of a
+  backslash-continued `assert` or a parametrize list silently removed test cases with no failure
+  (`tests/test_session_walks.py`'s registration test lost two assertions; `tests/test_mcp_assist.py::test_a_view_call_with_ids_changes_nothing`
+  lost three of its 26 cases). A comment goes on a line of its own, above; after any edit near one, count what the test collects.
+- **A wait never greps its own command line** (2026-11-25, as 2026-11-24's "ONE look"): a loop that waits for a server, a run or a
+  suite by `ps … | grep` finds itself when its own text names what it looks for; look once, or use the tool's own notification.
+- **Never name a helper script beside a driver like a standard module** (2026-11-26, the rehearsal): a `copy.py` next to the driver was
+  imported by `factotum.config` (which does `import copy`) and re-made the rehearsal copy. A driver for a copy of the live data is a file
+  with a distinctive name, run by its path.
+- **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
+  changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
+  page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.
+
+
+## Gotchas carried over from plaud-sync (dates are when they were learned)
+
+- **A tool result over ~40 KB never reaches Claude** (2026-09-15); it spills to a file and the
+  run burns minutes rebuilding it. That is why transcripts come through the `plaud` CLI as
+  files and why nothing reads whole Notion views. Keep every tool result small by design.
+- **MCP write tools in a project `ask` list stall headless runs** (2026-07-22). The run exits 0
+  with a prose apology and nothing written. Keep Notion, Calendar and Mailbird write tools out
+  of `ask`; headless allowlists are explicit per run kind (SPEC §8).
+- **Headless `claude -p` cannot re-authenticate** (2026-09-15). A dead refresh token exits in
+  ~50 ms with an empty stderr; the reason is only in the JSON envelope. Port plaud-sync's
+  `check_auth()` pre-flight into the runner in phase 3, and always log envelope `result`.
+- **`claude -p --bare` reports "Not logged in"** (2026-11-01): bare mode skips the OAuth login, so a
+  headless run that passes it dies in 400 ms with exit 1. The runner never passes it; it isolates
+  with `--strict-mcp-config` and a run directory instead.
+- **The interim `--new-only` cron must be gone once the trigger writes tasks** (2026-11-01): plaud-sync
+  still creates Notion task rows for every recording until it is stopped, and the cron would import
+  them as twins of what sync-file just wrote. Removed at the phase 3 restart.
+- **Restarting mid-run loses that recording** (2026-09-16). Before `systemctl restart factotum`,
+  check for a Claude run in flight and wait for it: `systemctl status factotum --no-pager` (a `claude` child under the service) or `ps -eo pid,args | grep '[c]laude -p'` (nothing when idle; not `pgrep -af 'claude -p'`, which from a shell Claude Code started matches that shell's own line: 2026-11-23); the journal shows only the Plaud trigger's runs (2026-11-11).
+  A `claude -p --input-format stream-json` child with `FACTOTUM_ALOUD=1` is Review aloud's, not a recording's (2026-11-21): a restart loses only that session's
+  turn in flight, so it does not need waiting for.
+- **A release with a migration is merged and restarted as one step** (2026-11-23, migration 3): `python -m factotum mcp` runs
+  `init_db`, so it migrates, and it is started from the code on disk by every new Claude Code session on the machine, every Chat turn
+  and every Review aloud sentence session. Between a merge into the main checkout and the restart, any one of them migrates the live
+  database under the old service, whose Review routes then answer 500 until the restart (nothing lost). Stop first (SETUP §18), or
+  merge and end the main PID on ONE guarded line, the merge pinned to the reviewed commit, never a branch name (SETUP §18 "The deploy,
+  step by step", rehearsed 2026-11-23):
+  `pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C <checkout> merge --ff-only <the reviewed commit> && kill "$pid"`
+  (an empty or zero PID would make `kill` signal the caller's own process group). If the old PID outlives the kill (an open long poll),
+  `kill -INT` it. The migration prints NOTHING, so success is never "a journal line": it is exactly one
+  `data/backups/factotum-<UTC stamp>-before-v3.db` (when a pass existed), `PRAGMA user_version` 3, and the GET routes
+  (`/api/review/count`, `/pass/now`, `/api/tray`, `/api/review/pass`) answering 200. A first start that fails exits before the port is
+  bound with the database at version 2 (`SCHEMA`'s empty `walks` / `walk_items` beside the old tables: harmless), and systemd retries
+  every 10 s, each retry writing another backup: put the checkout back on the previous commit at once. A stdio
+  server started before the deploy keeps the old code, and its review tools fail ("no such table: review_passes") until its Claude Code
+  session restarts. A rollback needs no restore: the old code starts and runs on the version-3 database (rehearsed: it makes empty pass
+  tables and begins again at pass 1; Review's cursor and the tools' record of what was read out are lost, never a decision, the tray or
+  a task), so it is the previous commit and a restart. Restore the `before-v3` backup only if the database itself is damaged, with the
+  service stopped (`sudo systemctl stop factotum`), at the cost of every write after it.
+- **In the Notion Tasks DB, `Calendar Event` and `last_edited_time` are automation artefacts**
+  (2026-11-01): plaud-sync created an event for every dated task and its planner rewrote `Why now`
+  and `Score` on every open row, so neither says anything about the user. The import classifier
+  uses mentions, source and creation date instead (SPEC §12).
+- **Notion SQL queries are metered; the REST API is not.** Nothing here uses the MCP query
+  tool.
+- **Mailbird's MCP is on the Windows host** at `https://127.0.0.1:52000/mcp`, self-signed TLS,
+  bearer token in `.env`. From WSL it is reachable only with mirrored networking. TLS
+  verification is off for that loopback URL only, never globally.
+- **A `cp` of `data/factotum.db` is stale** (2026-11-01): the DB runs in WAL mode and the service
+  holds the log open, so the main file can lag hours behind `factotum.db-wal`. Copy it with
+  `sqlite3.Connection.backup` (or `VACUUM INTO`), never `cp`; a copy made the wrong way shows
+  "No open tasks" and sends you chasing a UI bug.
+- **`nvidia-smi` lists no compute processes under WSL2** (2026-11-21, measured in stage 5): a "GPU empty" check proves nothing here; check a speech worker, a `claude` child or a leftover by PID (`ps`, `/proc/<pid>`).
+- **ntfy.sh caps delay at 3 days and 250 messages/day.** The service owns the reminder
+  schedule and publishes at fire time; never hand ntfy a far-future delay.
+- **An iPhone whose Safari is set to deny the microphone refuses it without asking, in the Home Screen app
+  too** (2026-11-26): Settings → Apps → Safari → Microphone on Deny made Talk say "The microphone was refused"
+  with no prompt in a Safari tab and in the Home Screen app (installed from Safari or from Edge: both run on
+  Safari's WebKit under Safari's settings), while Edge's own tab asked and worked. Set to Allow, both worked
+  at once (confirmed by the first spoken turns from the phone in `aloud_turns`). The error is `NotAllowedError:
+  The request is not allowed by the user agent or the platform …` about a second after the tap. An iPhone's
+  Safari answers `permissions.query` with `prompt` WHATEVER that setting is, so `aloud.perm` is never `denied`
+  there, `ALOUD_PERM.denied` is never drawn on an iPhone, and "prompt" in a log proves nothing (it sent this
+  investigation after a WebKit fault for an hour). Not explained: after a restart of the phone one Talk opened
+  the microphone before the refusals came back. First check on an iPhone: that setting; then the throwaway
+  `/static/voice-test.html` (on mf-pc only, excluded from git, served from disk), which prints the exact error.

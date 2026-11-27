@@ -1,0 +1,109 @@
+# Conventions: The page (`factotum/web/app.js`: drafts, lists, addresses, the phone, the frozen voice controller's net)
+
+Moved whole from `CLAUDE.md` on 2026-11-26 (nothing reworded). Read this file before touching this area; each bullet names the
+code and, where one exists, the test that pins it. The always-loaded rules are in `CLAUDE.md`; the other areas are beside this file.
+
+- **What is typed lives in `draft`, not in the DOM** (2026-11-05): `render()` rebuilds the panel
+  (every second while a chat turn runs) and restores focus and caret for `#cmd`, `#rv-ask` and
+  `#chat-pick`. A new text box needs an entry in `draft`, `typing()` wiring and its id in that list,
+  or it loses its text mid-sentence.
+- **A folded section renders no rows** (2026-11-04): `jumpTo` must unfold (`setFold`) before
+  `render()`, and anything that looks rows up in the DOM only sees unfolded sections.
+- **History arrives while things are typed** (2026-11-11): `loadDetail` swaps the two async containers in place (`swapDetail`) when `typingNow()`; a new async part of the opened task goes in `[data-dlinks]` / `[data-dhist]` or it is lost on arrival.
+- **`.details` is built only for open rows** (2026-11-11): code that reads a row's details from the DOM sees only opened rows.
+- **The phone trail is `history.state.from`** (2026-11-11): a page-to-page jump pushes `{page: true, from}`; nothing keeps a trail in memory.
+- **Badges are `<a class="lb" href="/t/N">`** (2026-11-11): the row's click handler ignores `a`; a new control inside `.main` must be an `a`, `button` or `input`, or it opens / selects the row.
+- **`pickers.<slot> = …` goes after `const pickers`** (2026-11-18): the page script is one function and a `const` used above its line throws at
+  load, so nothing draws at all (the first browser run of the Search tab). `node --check` does not see it; a page load does.
+- **Tab and task addresses are real paths** (2026-11-10), because a fragment may not survive the sign-in
+  redirect: a new link into the app names `/t/<id>` or `/<tab>`, never `/#…`.
+- **On a phone the task page is rendered into `#panel` (`ui.page`)** (2026-11-10): anything `wire()`
+  installs on the panel works there too, and nothing may assume the panel holds a list.
+- **A new text box in the page needs `isDraftBox`** (2026-11-11; `DRAFT_BOXES` or the `ed-…-<id>` /
+  `step-line-<id>` forms), a `draft` entry and its `typingNow` count; a box that can close with its text kept
+  counts only while drawn, or a closed one keeps every return from reloading the lists.
+- **On a phone one thing at the bottom** (2026-11-11: tray, short bar, pinned bars, the round button;
+  `body.fab-on`), and `body.kb-open` hides them all while a box has focus; a new bottom bar must join both rules.
+  Two exceptions: the short bar while its own date box has focus, and Review's decisions while `#rv-note` has it
+  (`body.kb-note`, set on focusin and cleared with kb-open 300 ms after the blur, so the tap that blurred the note lands on Done).
+- **`/new` is replaced by `/` once New task is open** (2026-11-11); a sign-out keeps `/new` for the reload. A new
+  page address that is not a tab goes in `api.SHORTCUT_PATHS` and `parseAddress`.
+- **Today's and Timeline's groups are Python's** (2026-11-22, `definitions.GROUPS`, `views.screen_lists`): the page draws them
+  (`listsGroups`) and groups nothing; a new group, a member rule or an order changes there, with `tests/test_screen_lists.py`. The old
+  grouping lives only in `tests/js/screen_db5dfbc.js`, frozen and never edited: `tests/screen_helpers.cut` cut it from `git show db5dfbc`
+  by counting brackets, and `tests/test_as_applied_parity.py::test_the_frozen_copy_is_db5dfbc` checks it against that commit. The cutter
+  is fragile (a bracket in a string or a regular expression fools it), so a re-freeze from a new reference build is checked against git
+  with a parser or by eye, not by the cutter alone. `tests/test_screen_parity.py` allows S1 and S2 and nothing else.
+- **The page asks `GET /api/lists` after each tray answer with a new revision and keeps only the newest lists** (2026-11-22,
+  `trayAnswer`, `listsAsk`, `listsTake`, `takeData`, `loadTasks`, `tests/test_screen_page.py`): a staged close leaves at once
+  (`openNow`) and a staged date, Later, Long-term or link regroups one answer later (S3); a row nested under one that left is drawn flat
+  until the answer (`listsGroups`). An answer older than the lists held (`rev`) is dropped; one asked before a load that began since
+  (`listsGen`) is dropped and asked again; one that arrives while the page's own `GET /api/tasks` is out (`listsLoading`, counted around
+  that one request in `loadTasks`, not around the rest of `load()`) is kept and not drawn (the load draws it); one for another
+  day (`l.day`) loads the page once (`listsNewDay`); a tab that draws no lists asks nothing and marks them stale (`listsStale`, asked on
+  entering Today or Timeline by `listsFresh`); a failed ask is retried once after `LISTS_RETRY_MS` (4 s) while the lists held stay
+  drawn; an Apply asks nothing (`trayAnswer(…, {lists: false})`: its load brings tasks and lists together). One ask is in flight
+  (`listsReq`, `listsAgain`). Each of these was a sequence that drew yesterday's or an older tray's groups before it was pinned.
+- **Review aloud's controller of 8fb301c is frozen, and today's page is held to it by a differential; new page code is written for
+  the net** (2026-11-24, plan 2B Task 5 and its fix rounds; `tests/js/aloud_8fb301c.js` and `tests/js/aloud_outside_8fb301c.js`,
+  never edited, each checked against `git show 8fb301c`; `tests/aloud_frozen.py`, `tests/test_aloud_page_parity.py`): every Review
+  aloud script runs on both pages, in two shapes (`switch_off`, and `token`: a session holding a page token in Review mode), and must
+  be equal on the Review tab step by step (calls with bodies, plays, the bar, every field of `aloud`); off it only what a table
+  declares may differ. The cut is `tests/test_aloud_page.py`'s rule: the one `const aloud = {…}` line (a new field goes on THAT line,
+  in `NEW_FIELDS` and `REST`, and is cleared by `aloudEnd`, with an "aloudEnd forgets …" drift), one-line `const ALOUD_…` constants,
+  and each top-level `function aloud…` from its line to the next top-level `function`, `async function`, `window.` or `// ` line, so
+  a new top-level line placed after an `aloud…` function is cut INTO it: give each new function, and any line after one, its own
+  `// ` comment line above. A function the unedited page tests run gains no call to a page function they do not stub (the node run
+  throws): draw through a helper that returns early when its element is absent (`aloudStackDraw` with no `#assist`). Code outside the
+  controller that calls it or reads `aloud.` is the glue, cut by whole statements with a real parse (node's acorn): a changed glue
+  statement is a `GLUE_CHANGES` entry ("-" and "+" with a real reason; an empty reason is refused) or, for a long one, a
+  `GLUE_EDITS` exact edit of 8fb301c's text; a new top-level function naming the controller an `OUTSIDE_SINCE` entry (only for a
+  function 8fb301c lacks); a listener registered at load a `LISTENERS_SINCE` entry; a deliberate off-Review difference of the token
+  shape a `TOKEN_OFF_REVIEW_CHANGES` entry naming exactly its fields, never a Review-tab step. Every table goes stale LOUDLY (an
+  entry that no longer matches fails by name), and `DRIFTS` (planted changes, each of which the differential must see; 70 and more)
+  and `EQUIVALENT` (rewrites it must not see) keep the net honest: a change that moves a drift's anchor renames or retargets that
+  drift, never deletes it. Never edit a helper so that it changes `ui`, `rp` or `aloud` before a glue statement runs (the glue rule
+  does not look inside called functions: N-8).
+- **The page tests hand node their program on stdin, never as one `-e` argument** (2026-11-24, Ruling 13; `tests/test_aloud_page.py`'s
+  two launch lines, its only edit since 8fb301c, and `tests/test_assist_page.py`): Linux caps one argument at 131072 bytes
+  (MAX_ARG_STRLEN) and the controller plus its stubs had about 2 KB left; past it every node test fails with "Argument list too long".
+  A new test that runs the controller in node uses `[NODE, "-"]` with `input=script`. Never move product code out of the controller
+  to dodge a launcher limit.
+- **Every word of others or of the model in the stack, the strip and a spoken session is drawn through `esc`, never `md()`**
+  (2026-11-24; `stackListHtml`, `stackRowHtml`, `stackFact`, `stackStripHead`, `stackStripHtml`, `stackExchangeHtml`,
+  `sessionsHtml`, `sessionMessageHtml`; `tests/test_assist_page.py::test_hostile_text_is_drawn_as_text_everywhere_in_the_stack`,
+  `tests/test_assist_settings_chat.py::test_a_session_thread_draws_its_messages_as_plain_text`): a task name may be a stranger's
+  words (`from_others`), the model's sentences too, and an id in an attribute is escaped like text.
+- **The six `stack…` helpers are pure and live outside the controller** (2026-11-24, Task 7; `web/app.js`): each is handed its data
+  and its words (`ALOUD_ROW`, `ALOUD_FACT`, `ALOUD_STRIP` from `aloudStack`) and names nothing of the controller, so it is no glue and
+  needs no declaration. Keep markup that big out of the controller, and keep these helpers free of `aloud`, `ui`, `rp` and any fetch
+  (a helper that names the controller becomes glue and must be declared).
+- **The field checklists' items are numbered apart: `**N. ` for Review aloud, `**AN. ` for Talk** (2026-11-24, Planner's call 18; SETUP
+  §23 "Assist mode on the phone" before "### On the phone", `factotum/web/assist-field.html`, `tests/test_assist_field.py`):
+  `tests/test_aloud_field.py` reads every `**N. ` line from "### On the phone" to the END of SETUP and pins its 17 items, so Talk's
+  list stands before that heading and its items are `A1.` to `A12.`. Each page is the same items in the same order as its section;
+  change both together.
+- **A tap on the tab row shows the tab's top** (2026-11-26; the listener on `#tabs`, `tests/test_tab_scroll.py`): `go()` never moved the
+  window, so a long tab's scroll carried over and Today came back drawn at its bottom on a phone. The scroll is reset after `go()`
+  pushed the address (Back restores the tab left) and never on Chat, which scrolls itself; `go()` itself is unchanged (a jump to a
+  row and Chat's links rely on it).
+- **A desktop row's chips are capped, its name has a floor** (2026-11-26, `app.css` `.row .main`:
+  `22px minmax(min(16rem, 100%), 1fr) fit-content(55%) auto`; `tests/test_settings_nav.py::test_a_rows_chips_are_capped_and_its_name_keeps_a_floor`):
+  with the chips' track `auto`, eight chips took their whole line and the name was left 80 px wide, broken inside its words
+  (`overflow-wrap: anywhere`, kept for one long unbroken string); at 701 px it was 0 px wide. Never put the meta track back to
+  `auto`. The phone's stacked rows (`max-width: 700px`) and `body.assist-on`'s narrow column are separate rules, unchanged.
+- **Settings' sections are a wrapper, never an edit of `renderSettings`; the menu has one listener per surface and survives redraws**
+  (2026-11-26, the navigation round; `tests/test_settings_nav.py`): `renderSettings` is glue the frozen-controller differential compares
+  statement by statement, so render draws `settingsPage`, which hands its result to the pure `settingsSectioned` (an `<h3>` starts a
+  section, an `h4.setsub` a sub-section, the Voice fields moved by their two keys, `SETTINGS_VOICE`); no `GLUE_EDITS` entry was needed. A
+  new Settings block with its own `<h3>` gets a section (and a menu name) by itself; give it a `SETTINGS_SECS` line for a short name. A
+  new field that belongs under Voice goes between `review.aloud.enabled` and `links.suggestions_per_review` in `renderSettings`, or it
+  stays under Review. The marks are computed from the sections' boxes in one animation frame (`secNavSoon`) from ONE window scroll
+  listener, one capture scroll listener on `#voice-guide` and one document click listener, all registered at load; nothing polls, no
+  IntersectionObserver, and the only observer is the `ResizeObserver` on `#aloud` (`--aloud-h`, the menu's sticky top). A redraw draws
+  the menu with the last marks (`setNav.on`, `vguide.on`) and `settingsNavLook(true)` after `ensureDetails()` in render (before
+  `voiceGuideControl()`, whose line stays last) marks it afresh; marking only sets attributes and the menu's own `scrollLeft`.
+- **The voice controller's one edit is `/^[tsgf]:/`, declared once** (2026-11-26; `aloudReadFront`, `tests/test_aloud_page_parity.py`
+  `EQUIVALENT` "a follow-up key read as an item"): without it the page hushes when a follow-up is in front and Review aloud reads nothing for
+  it. The entry reverses exactly that edit (no recorded script holds an `f:` key); all other follow-up page code is outside the controller,
+  names nothing of it and reads no `aloud.`. A new edit to the controller is a new declared entry, never a silent one.

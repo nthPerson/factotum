@@ -3272,7 +3272,7 @@ a voice session; what it may do off Review is decided by the session's MODE, nev
   line heard after a press the server may not count. The controller of 8fb301c is frozen (`tests/js/aloud_8fb301c.js`, with the
   code outside it in `tests/js/aloud_outside_8fb301c.js`) and `tests/test_aloud_page_parity.py` runs every Review aloud script on it
   and on today's page in two shapes (the switch off, and a session holding a page token in Review mode): the two must be equal on
-  the Review tab, and off it but for what its tables declare (CLAUDE.md "Conventions").
+  the Review tab, and off it but for what its tables declare (`docs/conventions/page.md`).
 
 **Stepping and cards on the page** (the assistant, stage 3, 2026-11-24; plan Task 5; `web/app.js`, `app.css`). All of it is for an
 Assist-mode session held here, or with the assistant on; with `assistant.enabled` off nothing of it is drawn or asked, and a

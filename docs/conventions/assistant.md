@@ -1,0 +1,326 @@
+# Conventions: The assistant (Assist mode, the focus, cards, web lookups, your sources, stepping, the voice guide)
+
+Moved whole from `CLAUDE.md` on 2026-11-26 (nothing reworded). Read this file before touching this area; each bullet names the
+code and, where one exists, the test that pins it. The always-loaded rules are in `CLAUDE.md`; the other areas are beside this file.
+
+- **The focus token is `"<walk id>.<cursor_rev>"`, taken when the turn OPENS, never re-read inside the write, and the guard fails closed in
+  Assist mode** (2026-11-23, Ruling 8; `focus.token`, `session.guard(token=, need_heard=)`, `assistant_guard`, `open_claude(focus=)`): a
+  write that re-reads `focus.current()` makes the guard a no-op. `guard(token=None)`, and `assistant_guard` with `claude_focus` NULL, on a
+  session whose `mode` is `assist` raise `Dropped("moved")`, so a caller that forgot the token stages nothing (a fresh Assist session with
+  nothing in focus included). In Assist mode always `open_claude(…, focus=token)`, and `claude_viewed` is set after it (`close_claude`
+  clears both). A token can come back (ABA: a walk whose cursor did not move gives its old token), so every route that moves the focus
+  also counts a press. Tests: `tests/test_assist_focus.py::test_a_fresh_assist_session_with_nothing_in_focus_fails_closed`,
+  `tests/test_assist_turn.py::test_the_token_is_taken_when_the_turn_opens`, `tests/test_assist_api.py::test_a_claude_turn_holds_the_token_the_line_was_said_under`.
+- **A spoken change needs the focus HEARD, and only the page holding the page token, or a typed turn, makes it heard** (2026-11-23, W2;
+  `need_heard`, `focus.heard`, `POST /api/assistant/heard`, `api._holds`, `_said_under`): a voice turn never marks anything heard; the heard
+  route marks only keys the server said to that page under that token (kept in memory, the newest 64 tokens of the live session) and
+  compares the token's SHA-256 with `hmac.compare_digest`; a typed turn marks the focus heard inside its change's own write (a typed view,
+  its first page). A new list is pending until heard, and a place means the working list meanwhile (W8). Tests:
+  `tests/test_assist_focus.py::test_a_spoken_change_waits_until_the_focus_was_heard`,
+  `::test_a_new_list_is_pending_until_heard_and_places_resolve_against_the_list_before`,
+  `tests/test_assist_api.py::test_heard_from_a_page_that_does_not_hold_the_session_is_409`.
+- **A compound always asks** (2026-11-23, Ruling 12, `confirm.needs_ask(…, compound=True)` → `unheard` for EVERY change): "pin the second
+  one" moves the focus there, reads its line and asks, as "drop the second one" does (design §5.5's Change row, decision 6); a close on a
+  focus that came by a name, the model or a choice always asks (`ASKED_HOWS`). A change `needs_ask` does not know raises, never stages
+  (`tests/test_assist_match.py::test_a_compound_always_asks_whatever_the_change`, `tests/test_assist_turn.py::test_a_close_on_a_named_focus_or_a_compound_always_asks`).
+- **A note's text is `Ask.said`, never `rest`** (2026-11-23, Ruling 14, `match._said_after`): `rest` is what the row matched, normalised
+  (a dictated note would lose its capitals, apostrophes and punctuation); `said` is the words after the lead exactly as given, outer
+  whitespace trimmed. A note whose `said` is None is asked again, never written from `rest`; one over `mcp_server.NOTE_MAX` is refused, never cut; a
+  typed colon after the lead ("note: …") is read in Assist mode only (`tests/test_assist_match.py::test_a_note_keeps_the_words_as_said`,
+  `tests/test_assist_turn.py::test_a_note_is_written_as_said_and_never_cut`).
+- **The model's rows have origin `assistant` and never go through `assist._stage`** (2026-11-23, Task 8): `_stage` writes origin `said`
+  and the owner's undo record (`last_act_json`), so a row a stranger's text steered would count as the owner's word (the hourly cap,
+  `known_recipients`, his "undo"). The model decides through `walk.decide` with origin `assistant` and edits through `review_mcp.edit`,
+  whose Assist branch ends with `walk.note_own`. Never build the model's context with `assist.context` either: its source `said` and its
+  `apply_as` make an Apply the owner's (`tests/test_mcp_assist.py::test_the_models_edit_is_the_walks_own_doing`).
+- **The wrapper records from the RESULT, never the arguments, and hands the model nothing when its record fails** (2026-11-23, W4;
+  `mcp_server._aloud_call`, `_record`, `_held`, `ALOUD_RECORDS`): every tool of `ASSISTANT_TOOLS` has a `Record` (an assert at import), so a
+  new tool needs one (its ids finder, whether it carries others' text, kind, label, ref) or it is refused before it runs. A result over
+  `RESULT_CAP` records only the ids the model can read, as task references (`_held`: never bare digits, a date or an amount). A failed
+  record answers `not_recorded`, or `done_unrecorded` after a write that landed, and the answer itself is never handed over
+  (`tests/test_mcp_aloud.py::test_every_aloud_tool_records_what_it_returned`, `::test_a_tool_whose_record_fails_hands_the_model_nothing`,
+  `tests/test_mcp_assist.py::test_the_long_result_filter_reads_task_references_only`).
+- **"Seen" means returned by a tool in this session, an id the model asked for by its number included (Ruling 18), and every ref the model
+  acts on must be seen** (2026-11-23, F2; `focus.seen_of`): `assistant_focus`, `walk_move` `to` and `focus_more` refuse an unseen ref (the
+  open turn's own focus key excepted), and the refs the message hands the model are recorded seen (how `message`) before its line is
+  written. Do not "fix" Ruling 18 by leaving out asked-for ids: a model that may read any task reaches one by title through search anyway;
+  what protects the owner is that the server says the line, nothing changes in that turn, a change needs the line heard, and a close on a
+  model's focus is asked (`tests/test_mcp_assist.py::test_focus_takes_only_refs_the_server_gave`, `::test_a_task_looked_up_by_number_is_seen_by_design`).
+- **`waiting_on` by name, in Assist mode only** (2026-11-23, Ruling 19; `review_mcp.ASSIST_EDIT_FIELDS`, `_who`, `WHO_MAX` 120): never an
+  address or a link (any "@", an email or web address), refused over 120 characters and never cut; a name set on a task that waits on
+  nobody empties `counterpart` (`review_mcp.edit`: the page's edWho, where the box read "is for"), a name set on a task that already
+  waits on someone keeps it; a clear on a task that waits on nobody stages nothing. The row's key is `<id>:edit-who`, and a turn says
+  one taken back "its waiting on left as it was" (`review_mcp.FIELD_SAID["who"]`, 2026-11-24), never "waiting on someone named". Review mode's `focus_edit` is the old tool key for key
+  (`tests/test_mcp_assist.py::test_waiting_on_is_a_name_never_an_address`, `::test_waiting_on_follows_the_pages_who_box`,
+  `::test_review_mode_edit_answers_as_at_1c72b59`). `known_recipients` reads `waiting_on`, which is why the address rule matters.
+- **`names_task`: a one-word name counts only written capitalised mid-sentence, and never as a common word** (2026-11-23, Rulings 21, 25;
+  `assistant.names_task`, `common_words`, `CALENDAR_WORDS`): in Assist mode a model sentence naming a task of the turn's refs is dropped
+  (Factotum says names). A name of two words or more counts as whole words in order; a one-word name only capitalised and not first, never
+  a weekday or month, a configured project or alias, a person's name the open tasks know, nor in a sentence in capitals only; a script with
+  no spaces, the name's whole run or its first six characters. Without the exemptions 17 of 36 ordinary sentences were silenced; do not
+  remove them, nor widen the no-space rule to any two characters (`tests/test_assist_assistant.py::test_names_task_ruling_21`,
+  `::test_ruling_25_exemptions`). Known and deferred: a stranger's display name that became a counterpart exempts that word.
+- **`to_review` clears a standing Assist question, the switch route counts a press, and the routes that move the focus or switch the mode
+  drop the open Claude turn** (2026-11-23, Task 10 item 5a and M9; `focus.to_review`, `/api/assistant/review`, `/api/assistant/focus`,
+  `api._drop_claude`): a Review "yes" must never answer an Assist question, nor apply the tray with Review's cause and mark the day
+  reviewed. Other press routes leave the turn to the next say (its writes are refused already)
+  (`tests/test_assist_api.py::test_a_switch_to_review_clears_a_standing_assist_apply_question`, `::test_a_tap_or_a_switch_drops_the_open_claude_turn`).
+- **A session row leaves the server only through `session.public`** (2026-11-23, Ruling 7; `session.PUBLIC`: id, device, started_at,
+  ended_at, pass_id, mode): an allowlist, so a column added later stays on the server unless named there; never a nonce, a question with
+  its token, the open Claude turn, the page token's hash, the focus or a record. Python callers still get the whole row. Before it the
+  start route sent the whole row (`tests/test_aloud_public.py`).
+- **The MODE decides what a voice session may do off Review, never the page token** (2026-11-24, Ruling 11 of stage 2B;
+  `web/app.js` `render`'s end and pause statement, `aloudSurface`, `aloudElsewhere`, `aloudFocusOpen`, `aloudFollowWant`, the second
+  capture keydown, `body.aloud-aok`): a Review-mode session, token or not, is ended by leaving the Review tab ("left"), paused under a
+  task page ("page"), has the media keys on Review only, posts no focus and is not followed, exactly as at 8fb301c; only a session in
+  Assist mode lives across tabs. Every new behaviour off Review is gated on `aloudMode() === 'assist'` (or a remote session in Assist
+  mode), never on `aloudAssistOk()` or a held token: a token session in Review mode is the shape every real page is in with the
+  switch on, and the differential holds it to the frozen page (`tests/test_aloud_page_parity.py`, shape `token`;
+  `tests/test_assist_page.py::test_a_review_mode_session_ends_off_review_and_pauses_under_a_task_page_as_deployed`). An answer with
+  no `mode` keeps the mode the page has (`aloudModeFrom`; drift A01). Carrying Review aloud across tabs would be the owner's call.
+- **In Assist mode a cut line is heard only after a press the server CERTAINLY counts** (2026-11-24, Planner's call 27 and review
+  6-B's I1; `aloudCountsSure`, `aloudTagCut`, `aloudHeard`): the page reports a focus line or a list page heard (`POST
+  /api/assistant/heard`) when the tag's LAST clip ended, or when such a press cut a tag whose clip had begun: a Review key on the
+  Review tab, a stack row (`[data-press]`, not while the settle guard holds it), a row's own action button (`#panel [data-act]`), a
+  Review option or the tray's Apply. Never `aloudCountsElsewhere` (the generous guess, kept only for dropping the page's own question
+  and reply), never a key off Review, never Listen, Yes / No or a typed send. A new control that should make a half-said line heard
+  posts to a press route the server certainly counts AND joins `aloudCountsSure`
+  (`tests/test_assist_page.py::test_a_half_said_line_is_heard_only_after_a_press_the_server_certainly_counts`). Known and left: a
+  tray op that changed nothing and a focus tap the server refuses as `moved` count no press, yet are "certain" here.
+- **The page token lives only in `aloud.pageToken`, in memory** (2026-11-24; `tests/test_aloud_page_parity.py::test_the_page_token_lives_only_in_memory`,
+  `TOKEN_USERS`, `test_the_token_scan_sees_every_plant`): written by `aloudOpen` (the only reader of the start's `page_token`) and
+  `aloudEnd`, compared with null by `aloudAssistOk`, sent as `page_token` only by `aloudHeard` (to `/api/assistant/heard`) and
+  `aloudFocusPost` (to `/api/assistant/focus`); never in storage, the DOM, history, a toast, another request or a log, never through
+  an alias of `aloud` or a computed member (`COMPUTED_ALOUD_OK` is empty). A new user is a `TOKEN_USERS` entry made on purpose. Only
+  `aloudSurface` and `aloudWhere` read `ui.tab` / `ui.page` (`TAB_READERS`).
+- **Pruning never touches a live session, Review's walks or a thread of another origin** (2026-11-24, Ruling 4; `report.prune_assistant`,
+  `walk.prune_ended`, `Scheduler._prune_assistant`, `tests/test_assist_prune.py`): only what a session that ended before the cut left
+  (its thread of origin `assistant` and that thread's messages, `assistant_seen`, `assistant_read`, its ended `list` / `one` walks with
+  their items), by the same `review.aloud.turns_keep_days` as `aloud_turns`; the session row stays with `thread_id` NULL (its walk ids
+  dangle: every reader reads live walks only). A new table a session writes joins `ASSISTANT_PRUNED` and the test, or it grows for
+  ever. The prune is committed before `lifecycle.expire` reads.
+- **Stepping is a per-row hook Review's kind never has** (2026-11-24, stage 3; `walk.Kind.steps_when`, `walk.decide`'s advance rule,
+  `walk.step`, `session_walks.LIST`): a `list` steps only once its row says `stepping` (`steps_when` reads the row taken inside the
+  write); Review's kind has `steps=True` and `steps_when` None, so `decide`'s `or` short-circuits before the hook is read, and
+  `walk.step` refuses Review's walk and a `one` with a ValueError BEFORE any `BEGIN` (no transaction left open). A list's `next`,
+  `back`, `first` and `continue` exist only while it steps, its checkpoint is `review_pass._cap` looked up when called, and a
+  decision (done, drop, later) on the undecided item in front moves on while pin and an edit stay. Never give Review's kind a
+  `steps_when`, never let a stepping move write outside `_Write.save` (`cursor_rev`)
+  (`tests/test_walk_step.py::test_reviews_kind_never_reads_the_stepping_hook`, `test_step_refuses_reviews_walk`,
+  `tests/test_session_walks.py`'s registration test pins the list's cap).
+- **The Walk rows move the STEPPING working list from its own cursor, and "keep" outside Review stamps nothing** (2026-11-24;
+  `match.WALKS`, `assist._walk`, `focus.walk_move`): tried in Assist mode only, after references and changes, never in Review mode
+  whatever Review's table answered; each move reads the list's cursor inside the guarded write under the focus token the turn
+  opened with (a stale place or a press drops it; a task tapped between leaves the stepping), and a token-less turn passes only while
+  nothing is in front (`_T.write(idle_ok=True)`: the checkpoint, the end). "keep" there is next: no tray row, no
+  `last_reviewed_at`, no offered stamp (`tests/test_assist_step.py::test_keep_outside_review_stamps_nothing`,
+  `test_next_from_a_stale_place_moves_nothing`, `test_a_tapped_task_between_keeps_the_stepping`,
+  `test_review_mode_never_tries_a_walk_row_whatever_reviews_table_answers`; `tests/test_walk_step.py::test_stepping_stamps_no_task`).
+- **A task is made at once only from the owner's own heard words; everything else is a card** (2026-11-24, Planner's calls 10 to 13;
+  `capture.dictated`, `assist.model_add`, `cards.make`): the fast path's capture reads his dictation (`Ask.said`); the model's
+  `add_task` makes a task only when EVERY word argument is a run of what he said in that turn, and the name is the SLICE of his
+  heard text `capture.dictated` returns (his capitals), never the model's string; homoglyphs, reordered words, a list's task name, an
+  unsaid day, time or project all become a card. A card is never an `evidence` row and never on Review. A new path that creates a
+  task for the voice goes through one of these two, never `batches.apply` with the model's words. A run of his words that follows a
+  negation word of his (`capture.negated_before`, `NEGATIONS`: "don't" before "pay the invoice") is a card too (the fix pass,
+  2026-11-24: the model's sub-run made a task named "pay the invoice" at once), while a run that itself begins with the negation
+  is his own name and is made; and what is SAID of a new task is its whole stored name (`assist._whole_name`), never
+  `spoken.short`, which cuts at the first comma after three words
+  (`tests/test_assist_add.py::test_the_model_cannot_make_a_task_from_words_he_did_not_say`,
+  `test_a_composed_add_is_a_card_and_writes_no_evidence`, `tests/test_capture.py::test_dictated_returns_his_own_run`,
+  `tests/test_mcp_assist.py`'s no-create test, which allows `by_hand.add` and `batches.apply` for `add_task` only).
+- **A task card's body is an ALLOWLIST, enforced by `cards.make` and checked again at accept** (2026-11-24, the review's HOLD on
+  Task 2; `cards.allowed`, `BODY_KEYS`): name = the title always, a real `YYYY-MM-DD` day, a configured project, at most one bare
+  `fire_at` strictly after the owner's now and within a year; whatever else a caller passes is dropped, and `accept` re-reads the
+  stored body through the same check at its own `now` (a row other code wrote, a reminder now past: `reminder_not_set`). Never widen
+  it for a convenience: "accept" makes a task he only heard the title of
+  (`tests/test_holding_cards.py::test_a_hostile_card_makes_only_what_it_said`, `test_a_body_with_unknown_keys_keeps_the_allowlist_only`,
+  `test_an_accept_after_historys_undo_reopens_with_the_allowlisted_fields_only`).
+- **A card is heard only through the holding page's report for a card this session's clips said** (2026-11-24, the tag fix
+  a51d590; `api._tag_reply`, `_note_card`, `POST /api/cards/{id}/heard`, `assist.said_card`): every clip of a card's sentence carries
+  `{card: id}` and no other tag; the server remembers which cards it sent the holder's page; the heard route answers 409
+  `not_said` for any other card and `not_holder` for another page; a typed turn marks the card heard in its own write. A spoken
+  "accept" or "discard" before heard says the card again and changes nothing. A new place that says a card says it through
+  `said_card` (fast path) or with `tag={"card": id}` (model path) and `card_words`
+  (`tests/test_cards_api.py::test_a_card_not_said_to_this_session_cannot_be_heard`,
+  `test_whats_waiting_tags_the_cards_clips_and_heard_lets_accept_act`, `test_a_card_sentence_not_said_is_not_tagged_and_cannot_be_heard`;
+  `tests/test_assist_add.py::test_accept_before_the_card_was_heard_reads_it_again`).
+- **"Undo" takes back ONE act, the newest, by its kind, and never a task changed since** (2026-11-24, Planner's call 20;
+  `aloud_sessions.last_act_json` kinds: absent = a fast-path tray write, `batch` = an add, `card` = a card decision; `assist._undo`,
+  `_undo_act`, `changed_since`, `card_changed`): each act stores the session's `presses`, so a tap since makes "undo" the tap's
+  ("Nothing to undo here …"); `batches.undo` of a create drops the task whatever it holds, so the voice and `POST
+  /api/cards/{id}/undo` check `changed_since` first (a later batch, not undone, wrote a field of the task) and keep it, said "Undo
+  it on the screen" / 409 `changed` (`tests/test_assist_add.py::test_undo_takes_back_only_the_sessions_newest_act`,
+  `test_undo_after_an_undone_rename_takes_the_add_back`, `tests/test_cards_api.py::test_the_undo_route_keeps_a_task_changed_since_the_accept`).
+- **A voice add is two transactions, under `by_hand._ADD_LOCK` taken BEFORE the write** (2026-11-24, Planner's call 18;
+  `by_hand.add`, `assist.after_add`): `_ADD_LOCK` is an `RLock` since stage 3 because the guarded write inside it may take it again;
+  the add commits its `ui` batch (cause `{by: "said", session}`, key `voice-<session>-<seq>`), then a second short write on a
+  connection of its own records the act and brings the task into focus only if the turn is still the newest and no press came since
+  (a press between leaves the task made and the focus where the tap put it). The lock order stays `turn_lock`, `chat._CREATE_LOCK`,
+  `by_hand._ADD_LOCK`, `commit_lock` (`tests/test_by_hand_voice.py::test_the_add_lock_is_reentrant`,
+  `tests/test_assist_add.py::test_a_press_between_the_add_and_its_focus_leaves_the_focus`).
+- **An accepted card whose batch was undone READS waiting; the column is not rewritten** (2026-11-24; `cards.get` joins `batches`
+  for `undone_at`): History's Undo of an accept puts the card back without touching `cards`, a second accept reopens the dropped task,
+  and the old build (which never reads `cards`) can undo the batch on its own. Read a card's state through `cards.get` /
+  `cards.waiting`, never the raw column (`tests/test_holding_cards.py::test_accept_is_one_batch_and_undo_puts_the_card_back`,
+  `test_an_accepted_card_is_never_pruned_while_it_waits_again`).
+- **The capture and card sentences carry no colon, and a card's title is said inside “…” as others' words** (2026-11-24;
+  `assist.SAID`, `cards.WORDS`, `card_words`, `_card_name`): a listener hears only full stops and commas; the title is the model's or a
+  stranger's, so it is quoted, its own quote marks taken out, and marked `others`; a new sentence joins the tables the forbidden-word
+  tests read (`tests/test_assist_add.py::test_a_cards_name_is_quoted_and_marked_others`,
+  `tests/test_holding_cards.py::test_the_card_words_pass_the_checks`, `tests/test_assist_step.py::test_the_walk_words_pass_the_checks`,
+  `tests/test_stage4_agent.py`'s central check, which now reads `cards.WORDS` and `assist.SAID`).
+- **The holding place reads only where it says so, and keeps its own clock** (2026-11-24): `GET /api/cards` and `GET
+  /api/cards/next` read on a `query_only` connection and mark nothing (`next` is for stage 4's gap; no stage-3 page plays it);
+  `assistant.cards.keep_days` is file-only (90 in the three YAML files, no `SETTINGS_KEYS` / `DEFAULTS` entry), and the nightly
+  `Scheduler._prune_cards` runs in a savepoint whose failure costs only itself
+  (`tests/test_cards_api.py::test_next_reads_only`, `tests/test_holding_cards.py::test_keep_days_in_the_three_files`,
+  `test_a_locked_database_costs_the_cards_prune_only`).
+- **Nothing leaves the machine but a question the owner said or said yes to** (2026-11-24, stage 4; design §6.1 B4, §6.4 L3;
+  `outside.request`, `own_words`, `check_question`): a lookup goes at once (`confirmed_by` `own_words`) only when `own_words` finds
+  EVERY word of the cleaned question in `aloud_turns.heard` of the turn that asked, read inside the write, never the model's account
+  of what he said; the whole question is compared by its own tokeniser, and any character that is not an ASCII letter, digit, space
+  or one of `OWN_MARKS`, a length over 200 or a domain-like word makes it not his own, so it is asked first. Never read it through
+  `match.normalise` (the review's hold H1: that deletes non-Latin characters, so a phone number in Arabic-Indic digits counted as his).
+  `check_question` refuses a question with an address, a handle, five digits in a run, a long token, a secret's prefix, a control or
+  format character or a non-ASCII digit, before anything is stored (`tests/test_outside_pure.py::test_own_words_reads_only_the_heard_text`,
+  `test_own_words_refuses_words_the_comparison_cannot_see`, `test_own_words_compares_the_whole_question_property`,
+  `test_check_question_refuses_every_listed_form`; `tests/test_lookups.py::test_his_own_words_go_at_once_said_and_logged`,
+  `test_a_question_with_a_word_he_did_not_say_asks_and_sends_nothing`).
+- **No tool reaches `outside.confirm`, `edit_token` or `decline`; a model can never confirm a lookup** (2026-11-24; `outside.confirm`'s two
+  callers, `aloud.assist._answer` and `POST /api/lookups/{id}/confirm`): the yes is the session question's single-use token (under
+  `session.CONFIRM_KEY`, bound to the lookup and the SHA-256 of the STORED question, ten minutes, taken once) or, for a question he
+  edited on the card, the row's own token minted by `/edit` only for the page holding the session and compared in constant time. A
+  new caller is a hole: `tests/lookup_helpers.callers` follows every way a module can name the three (attribute, alias, `from …
+  import`, `getattr`, `vars`, `__dict__`) and the any-surface test puts the stolen question back before every tool call of every
+  surface (`tests/test_lookups.py::test_no_tool_on_any_surface_can_confirm_a_lookup`, `test_the_caller_scan_follows_every_way_of_naming_the_yes`,
+  `test_the_token_is_the_question_asked_and_no_other`; `tests/test_lookup_routes.py::test_edit_and_confirm_only_from_the_holding_page`).
+- **The web switches are OFF when absent and read at the moment something would leave** (2026-11-24, Ruling 1 of stage 4 and the
+  fix round's H1; `outside.switches`, `_off`, `Lookups._take`): `assistant.web.enabled` and `assistant.web.fetch` default False (the
+  design said on; one line each in `DEFAULTS` / `ON_WHEN_NEW` turns it, told at the deploy), in neither `PAID_SWITCHES` nor
+  `ON_WHEN_NEW`. `switches` reads the config with the Settings rows fresh on the WRITING connection at the ask, at every yes (voice,
+  tap, the edited confirm route) and at the worker's take, where `fetch` is the row's AND today's switch: an untick after the ask or
+  the queue fails the lookup `off` with no reader and no egress row, and takes WebFetch away from a queued one. Never decide from
+  what was stored at the ask (`tests/test_lookups.py::test_web_switched_off_after_the_ask_a_yes_sends_nothing`,
+  `test_an_own_words_lookup_queued_then_switched_off_never_starts`, `test_read_whole_pages_switched_off_after_the_queue_takes_webfetch_away`,
+  `test_request_reads_the_switch_fresh`; `tests/test_lookup_routes.py::test_the_edited_yes_after_web_lookups_were_switched_off_sends_nothing`;
+  `tests/test_outside_schema.py::test_the_new_keys_and_their_defaults`).
+- **The `egress` row is written before anything leaves, and a failed write sends nothing** (2026-11-24; `egress.write`, `Lookups._take`,
+  `sources.call`): a lookup's row goes in the same write that marks it running, committed BEFORE `reader.run` (a failed write fails the
+  lookup `refused`, no reader); a source call's session count and row are one `BEGIN IMMEDIATE`, committed before the request
+  (`not_recorded` otherwise); `ok` stays NULL until known, and a start marks a lookup's row with no outcome `ok` 0
+  (`outside.lost_at_start`). `what` is the question or the call's stripped arguments on one line, at most 300 characters; never a
+  token, never a result (`tests/test_lookups.py::test_the_egress_row_is_written_before_the_reader_and_a_failed_write_starts_nothing`,
+  `tests/test_sources.py::test_a_call_writes_its_egress_row_before_the_request`, `test_egress_write_records_what_left_on_one_line_and_never_commits`,
+  `tests/test_lookups.py::test_a_start_marks_unfinished_lookups_lost`).
+- **The reader is its own loop with one command line, an allowlisted environment and a start check that fails closed** (2026-11-24;
+  `reader.command`, `env`, `run`, `outside.reader_check`): never `runner.run` (unchanged for every other kind), never `--bare` or
+  `--resume`; `--tools` and `--allowedTools` exactly WebSearch (and WebFetch when whole pages are on), `--strict-mcp-config` with an
+  empty server list, `--setting-sources ""`, `--disable-slash-commands`, `--max-turns 8`, `--max-budget-usd`, `--permission-prompts
+  none`, `--settings` naming the one PreToolUse hook; the environment built FROM NOTHING out of `ENV_KEYS` (never os.environ less some
+  names), the prompt on stdin, the working folder `<run_dir>/work` empty in a temporary folder outside the repository, removed after.
+  An init whose tools are not exactly those, with any MCP server, any skill or an Agent tool, any call to another tool, a WebFetch
+  of an address `public_url` refuses, a ninth model call, 2,000 events, a line over 2,000,000 characters or a result before the init
+  kills the whole group and throws the answer away whole; the exact error stays in `runs.error` and `lookup-check` prints it, so a
+  CLI change that ends every lookup is seen (`tests/test_reader.py::test_the_reader_command_is_exactly_the_design_line`,
+  `test_the_reader_holds_the_question_and_the_date_and_nothing_else`, `test_an_init_with_another_tool_a_server_or_a_skill_ends_the_run`,
+  `test_a_fetch_of_a_private_address_ends_the_run_and_its_answer_is_thrown_away`, `test_more_than_eight_turns_ends_the_run`,
+  `test_a_line_over_the_cap_ends_the_run_at_the_cap`; `tests/test_lookups.py::test_a_failed_reader_leaves_a_failed_row_and_no_card`).
+- **`public_url`'s resolver, the reader's Popen and the sources' transport are seams the suite stands in for** (2026-11-24;
+  `urlcheck.RESOLVE`, `reader.POPEN`, `mcp_http.TRANSPORT`, `tests/conftest.py` `_no_real_resolve`, `_no_real_reader`, `_no_real_source`):
+  each is read at call time; the suite resolves no real name, starts no real `claude` and reaches only 127.0.0.1; a test passes
+  `resolve=`, `popen_=` or a transport. `factotum/urlcheck.py` imports the standard library only and runs by its path under
+  `python -I` as the hook. DNS rebinding between `public_url`'s answer and WebFetch's own lookup is NOT closed (carried to stage 5)
+  (`tests/test_reader.py::test_the_suite_can_start_no_real_claude_and_resolve_no_real_name`, `test_urlcheck_imports_the_standard_library_only`,
+  `tests/test_mcp_http.py::test_the_suite_opens_no_real_connection_through_the_default_transport`).
+- **A fetched finding needs its host in the run's record of what it fetched; `None` drops every one** (2026-11-24, the security
+  review's fail-open fix; `outside.clean_findings(…, fetched_hosts=)`, `ReaderResult.fetched_hosts`): the record is the union of the
+  hook's log and the stream's WebFetch hosts (so a hook that never runs, P1, still leaves the stream's); a search finding's address
+  must be exactly a link this run's WebSearch results gave, its confidence at most medium. Always pass `res.fetched_hosts`
+  (`tests/test_outside_pure.py::test_a_fetched_finding_is_kept_only_when_its_host_is_in_the_record_of_what_was_fetched`,
+  `tests/test_reader.py::test_the_record_of_fetched_hosts_is_the_union_of_the_hook_and_the_stream`).
+- **A finding stores its allowlist and is said from it, never as Factotum's or his** (2026-11-24; `cards.finding_body` at `make` AND
+  on every read, `outside.HOST_RE`, `_claim`, `finding_sentences`, `say_card`, `card_for_model`): a claim over 45 words or 360
+  characters (`CLAIM_KEPT_WORDS`, `CLAIM_CHARS`; the prompt asks for 30, `CLAIM_WORDS`: the fix pass kept the band after a real
+  36-word answer was lost), with markup, an address, a phone number, a first-person word, `IMPERATIVE_RE` or `COMMAND_RE` (Factotum, a task
+  number, "say apply", "accept it" …) is DROPPED, never mended or cut; at most three kept, two said; a host only in a plain host's
+  shape (a non-ASCII one dropped at write and at read), said outside the quotes as words ("example org", since `speakable` says a
+  dotted host as "a link"), the claim inside “…” with its own quote marks out, the lookup's task named from the database. A finding
+  is never an `evidence` row, and the model gets it only as `card_for_model` (never its path) under `data`
+  (`tests/test_outside_pure.py::test_clean_findings_drops_what_a_planted_page_writes`, `tests/test_findings.py::test_a_planted_finding_never_reaches_his_ear_as_factotums_or_his_tasks`,
+  `test_a_stored_findings_host_is_a_plain_host_on_every_read`, `test_the_model_gets_the_finding_as_marked_data`,
+  `tests/test_lookups.py::test_the_finding_cards_body_is_its_allowlist`, `test_a_lookup_writes_no_evidence_row`).
+- **A finding is heard only through its tagged clips, and `cut` rides only with a finding's heard report** (2026-11-24, the merge
+  c9ca953 and Task 5; `api._card_clips`, `_tag_reply`, `_card_said_here`, `cards.heard(cut=)`, `web/app.js` `aloudHeard(tag, cut)`): every
+  clip of a finding's sentence carries `{card: id}`, whether said at a gap (`GET /api/cards/next`, noted for this page) or by "what's
+  waiting" (`outside.say_card`, with or without the hint); the heard route asks `_card_said_here` FIRST (409 `not_said`), then marks a
+  finding by `cards.heard` and a task card by `cards.mark_heard` (stage 3's body, byte for byte, no `cut`). The page reports heard at
+  the finding's last clip's end and `cut: true` (said, not heard) when a press, a pause or a new reading cut one said at a gap. A finding
+  is said only at a gap of an Assist-mode session on the page holding it, one a gap, at most two a session, never on the Review tab
+  (`tests/test_finding_tag_routes.py::test_a_findings_clips_are_tagged_and_its_heard_report_lets_the_voice_act`,
+  `tests/test_outside_page.py::test_a_finding_is_said_only_in_a_gap`, `test_heard_only_at_the_last_clips_end_and_cut_on_a_press`,
+  `test_findings_never_on_review_and_review_aloud_unchanged`, `tests/test_findings.py::test_heard_whole_sets_the_card_just_said_and_cut_only_said_at`).
+- **From a finding only an `add_note` Python builds is staged; nothing found on the web changes a task by itself** (2026-11-24;
+  `outside.note_text`, `stage_note`, `note_yes`, `note_key`, `mcp_server.finding_note`): "Looked up {day}: {claim} ({host})." per
+  finding, findings left off the end to fit 600 characters, a claim never cut; staged under `<task>:note-f<card>` (origin `said`,
+  `assistant` or `page`), never a `set`, a close or a link. "Add that to the task" means the LOOKUP's task, "add it to this one" the
+  focus; it stages at once only on the card just said and heard and a task read out, else the task's line and a `note` question; the
+  model's `finding_note` takes only the card just said, and asks unless the task was read out; a task closed meanwhile is `note_closed`
+  (`tests/test_outside_pure.py::test_note_text_is_pythons_and_never_cuts_a_claim`, `tests/test_finding_note.py::test_the_note_is_pythons_text_and_undo_takes_it_back`,
+  `test_finding_note_takes_only_the_card_just_said`, `test_the_models_note_asks_unless_the_task_was_read_out`,
+  `test_add_that_to_the_task_asks_when_the_announcement_was_not_heard`, `test_a_note_writes_no_evidence_row`).
+- **A process's tools are decided once, at its start, and a Review-only session never gets the gate or a source** (2026-11-24, Planner's
+  call 9; `mcp_server.aloud_names`, `Assistant._start`, `aloud_context`): 31 for a session with `assist_ok` 0 whatever is ticked; with
+  `assist_ok` 1, `lookup_request` and `finding_note` while web lookups are on, and each ticked source's `src_*` read tools from the
+  listing `source-check` stored (never fetched at the start), only names matching `SRC_NAME_RE` (letters, digits, underscore: a hyphen
+  is refused) and never a Factotum tool's name. A tick takes effect at the NEXT session; an untick stops calls at once. The gate and
+  source tools are assistant-only (no chat turn, connector or skill), and in Review mode answer `outside_review`
+  (`tests/test_lookups.py::test_review_mode_and_review_only_sessions_have_no_lookups`, `test_a_review_only_session_is_stage_3s_with_web_on_and_a_source_ticked`,
+  `test_the_kept_process_with_a_source_ticked_lists_only_factotums_tools`, `tests/test_sources_session.py::test_a_source_name_that_is_not_safe_or_is_factotums_is_not_offered`,
+  `test_a_settings_change_takes_effect_at_the_next_session`).
+- **A `src_` tool is called only through `sources.call`, as others' text that names no task** (2026-11-24; `mcp_server._src_call`,
+  `sources.call`, `mcp_http.Client`): Assist mode with a Claude turn open (`moved_on` otherwise), at most `SESSION_CALLS` (40) a session,
+  arguments at most 2,000 bytes stripped to the tool's schema, the result cut to the source's cap (1,000 to 20,000 characters, 8,000
+  when none) with the token's value scrubbed, marked `data`, recorded (`assistant_read` kind `source`, the strip's "Reading {label}…")
+  before it is handed over. The client speaks Streamable HTTP, follows no redirect, verifies TLS with no switch to turn it off, reaches
+  https or loopback http only, reads at most 1 MB under a monotonic deadline and ignores proxies from the environment
+  (`tests/test_sources.py::test_forty_calls_a_session_then_refused`, `test_a_result_is_cut_to_its_cap_and_marked_as_data`,
+  `test_a_result_that_echoes_the_token_never_hands_it_on`, `test_unknown_arguments_are_stripped`,
+  `tests/test_sources_session.py::test_a_source_tool_in_review_mode_refuses_and_sends_nothing`, `test_a_source_tool_with_no_claude_turn_open_sends_nothing`,
+  `tests/test_mcp_http.py::test_no_redirect_is_followed`, `test_tls_is_verified_and_http_only_to_loopback`).
+- **A source's token lives only in `.env`; Settings can only tick what the file declares** (2026-11-24; `sources._token`, `declared`,
+  `allowed_problem`, `PUT /api/settings`): `token_env` names the variable and `_token` is the one place it is read; never in the YAML,
+  a command line, a Settings value, an answer, an error text or an egress row. `assistant.sources` is file-only; `assistant.allowed`
+  takes only a declared source's declared read tools, `enabled` and a cap, and a refusal is a 400 with a `sources.WORDS` sentence that
+  writes nothing, not even the body's other keys; `auth: oauth`, a skill and a third party's source are refused. A bearer source
+  whose token is not set CAN be ticked (rehearsed 2026-11-24): Settings says "The source's token is not set in .env." and it is not on
+  (`sources.on`) until the token is there and the service restarted (`tests/test_sources.py::test_the_token_is_never_on_a_command_line_in_an_answer_or_a_row`,
+  `test_settings_can_never_add_a_url_a_secret_or_a_write_tool`, `test_allowed_problem_refuses_every_listed_case`,
+  `tests/test_mcp_http.py::test_the_token_goes_only_in_the_authorization_header`, `tests/test_source_check.py::test_source_check_never_prints_the_result_or_the_token`,
+  `tests/test_sources_session.py::test_settings_route_refuses_a_bad_allowed_value_before_writing`).
+- **The page draws others' words of stage 4 as text and never a link; the net's tables grow on purpose** (2026-11-24, Task 5;
+  `findingCardHtml`, `lookupCardHtml`, `whatLeftHtml`, `sourcesSettingsHtml`): a claim, a host and path (no scheme is stored, so no
+  `href`), a lookup's question and an egress row's `what` go through `esc`; findings and lookups are never drawn on the Review tab; an
+  edited question is sent only by the page holding the session with the row's token (`TOKEN_USERS` `aloudLookupSend`); a lookup's
+  older answer never overwrites a newer; the sources' controls save `assistant.allowed` whole and alone (a `GLUE_EDITS` exact edit of
+  `renderSettings`); the four new `aloud` fields are on its one line, cleared by `aloudEnd`, each with an "aloudEnd forgets …" drift
+  (`tests/test_outside_page.py::test_hostile_claims_titles_and_egress_rows_are_drawn_as_text`, `test_an_edited_question_is_sent_only_from_the_holding_page`,
+  `test_a_lookups_older_answer_never_overwrites_a_newer`, `test_the_opened_tasks_findings_are_read_once_and_never_on_review`,
+  `test_settings_sources_and_log_what_left`; `tests/test_aloud_page_parity.py`).
+- **The prompt's "cannot search the web" holds in Review, review_only, and where the process has no `lookup_request`** (2026-11-24;
+  `prompts/assistant.md`): one scope line after the pin pair, and the `finding_note` and `src_` lines say "in assist mode only"; every
+  pinned line (`REQUIRED`, `NEW_RULES`) unchanged (`tests/test_findings.py::test_the_finding_note_and_src_lines_hold_in_assist_mode_only`,
+  `tests/test_assist_assistant.py::test_the_prompt_ends_a_turn_with_no_text_after_a_view`, `tests/test_review_said.py`). Whether the
+  model calls the tool instead of refusing is paid check P2's.
+- **A lookup is its own `runs` row and not the session's dollar** (2026-11-24; `Lookups._run`, `usage.FEATURES["lookup"]`,
+  `SEARCH_FEE_UNKNOWN`): kind `lookup`, its usage and the reader's exact error; not counted in the `aloud_turn` session budget (design
+  §12.1 row 22), counted by the terminal's `--ceiling`; Log → Usage's "Web lookups" carries searches and pages read and says a search's
+  own fee may not be in the figure (at API prices, on a subscription not a bill)
+  (`tests/test_lookup_routes.py::test_the_usage_line_counts_lookups_searches_and_fetches`, `tests/test_lookup_tool.py::test_the_cli_runs_a_lookup_under_its_ceiling`).
+- **A new voice command needs its guide entry or its `NOT_LISTED` line** (2026-11-24, Task 7; `aloud/guide.py`;
+  `tests/test_voice_guide.py::test_every_command_the_matcher_knows_is_listed_or_left_out_on_purpose`,
+  `::test_every_listed_phrase_is_taken_by_the_real_matcher`, `::test_a_phrase_from_a_table_is_the_tables_own_text`): every key of
+  `COMMANDS`, `SESSION_ASKS`, `MODE_ASKS`, `WALKS`, `CARDS` and `CAPTURES` (and the pattern tables' forms) is in `ENTRIES` or in
+  `NOT_LISTED` (keyed `"<TABLE>:<key>"`, with the reason); every listed phrase is run through the real `match.match_in` in its named
+  state (`state_for`) and must be taken as its entry says; a phrase that comes from a matcher table is read from the table BY KEY
+  (`build_entries`, `_take`, `_PREFER`), never retyped, so a renamed command cannot leave a stale line on the screen.

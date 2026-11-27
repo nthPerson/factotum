@@ -1159,7 +1159,7 @@ with the rehearsal above.
      `curl -s http://127.0.0.1:8750/api/aloud | grep -o '"assist":[a-z]*'` prints `"assist":true` with Review aloud ready.
    - An open page shows "Update ready" (or reloads on return); after the reload Talk stands in the header of Today.
 8. **No Claude Code session needs a restart**, nothing to upload. Send yourself the field checklist (§23 "Assist mode on the
-   phone", A1 to A12, also at `/static/assist-field.html`) and the three open questions (CLAUDE.md "Known open points after stage
+   phone", A1 to A12, also at `/static/assist-field.html`) and the three open questions (`docs/OPEN_POINTS.md` "Known open points after stage
    2B").
 
 **The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `8fb301c`'s Python with
@@ -1364,7 +1364,7 @@ spoken "accept" on that old page says the card again instead of adding it.
      assistant" appears on Today only once a card exists.
 8. **No Claude Code session needs a restart**, nothing to upload. Send yourself the field items (§23 "Stepping and adding on the
    phone", A13 to A17), the two defaults to confirm (a capture during Review aloud leaves Review; the earbuds' Previous while
-   stepping goes back) and the three open questions (CLAUDE.md "Known open points after stage 2B", unchanged).
+   stepping goes back) and the three open questions (`docs/OPEN_POINTS.md` "Known open points after stage 2B", unchanged).
 
 **The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `a0ac031`'s Python with
 this release's `factotum/web/`): everything of Review aloud and of 2B's Talk works; the new page reads `/api/cards`, gets 404
@@ -1605,7 +1605,7 @@ Context server is reached over your tailnet, not its public address (§25).
 8. **No Claude Code session needs a restart**, nothing to upload. Then, if you want web lookups, tick "Web lookups" (and "Read whole
    pages") in Settings; for Claude Context follow §25. Send yourself the field items (§23 "Web lookups and your sources on the phone",
    A18 to A21), the open defaults to confirm (web lookups off until ticked; "Read whole pages" a second tick; a source's tick reaching
-   the next session) and the three open questions (CLAUDE.md "Known open points after stage 2B", unchanged).
+   the next session) and the three open questions (`docs/OPEN_POINTS.md` "Known open points after stage 2B", unchanged).
 
 **The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `d6c5e05`'s Python with
 this release's `factotum/web/`): every tab loads and Review aloud and stage 3's Talk work as before. Settings draws the new section
@@ -1820,7 +1820,7 @@ at API prices, on a subscription not a bill; every paid run under its card's own
 8. **No Claude Code session needs a restart**, nothing to upload. Then, when you want hand-offs, set up a machine (§26, a scratch
    repository first), add its `handoff` block, restart, run `handoff-check`, and tick "Hand-off to Claude Code". Send yourself the
    field items (§23 "Hand-offs and the voice guide on the phone", A22 to A26), the open defaults to confirm (hand-offs off until
-   ticked; Drop offered on a finished hand-off, never suggested) and the three open questions (CLAUDE.md "Known open points after
+   ticked; Drop offered on a finished hand-off, never suggested) and the three open questions (`docs/OPEN_POINTS.md` "Known open points after
    stage 2B", unchanged).
 
 **The window** (between the merge and the restart the old Python serves the new page; rehearsed by serving `cdec2be`'s Python with
@@ -2039,7 +2039,7 @@ all with the origin `default`. Not done yet: every check on a real machine (P0 t
 8. **Then, when you want hand-offs**: set up one machine for version 2 (§26, a scratch repository first): the new wrapper and its file,
    your phone's passkey added in Settings → Passkeys and its block pasted into that file, the folder added in Settings,
    `handoff-check`, and "Hand-off to Claude Code" ticked. Send yourself the field items (§23 "Hand-off approval on the phone", H1 to H6)
-   and the open points (CLAUDE.md "Known open points after hand-off approval").
+   and the open points (`docs/OPEN_POINTS.md` "Known open points after hand-off approval").
 
 **The window** (between the merge and the restart the old Python serves the new page; rehearsed above): every tab loads and draws;
 Settings → Hand-off's passkeys read answers 404 (Add this device stays disabled), and the machine switch, the folder routes, Approve,
