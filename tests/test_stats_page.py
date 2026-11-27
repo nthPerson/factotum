@@ -343,10 +343,12 @@ def test_the_where_heading_drops_below_large_when_large_tasks_are_in_the_hours(a
     res = answers["month"]
     r = _run(DRAW + r"""
 const head = h => ((/data-panel="where"><h3>(.*?)<\/h3>/.exec(h) || [])[1] || '').replace(/^.*<span class="base">([^<]*)<\/span>.*$/, '$1');
-out.below = head(renderStats());
+const cap = h => (/data-panel="where">[\s\S]*?<p class="stcap">([^<]*)<\/p>/.exec(h) || [])[1] || '';
+let h = renderStats(); out.below = head(h); out.capBelow = cap(h);
 stv.res.panels.where.large_counted = true;
-out.all = head(renderStats());
+h = renderStats(); out.all = head(h); out.capAll = cap(h);
 """, {"res": res})
     n = res["panels"]["where"]["base"]
     assert res["panels"]["where"]["large_counted"] is False
     assert r["below"] == f"{n} tasks below large" and r["all"] == f"{n} tasks with a size"
+    assert "below large" in r["capBelow"] and r["capAll"] and "below large" not in r["capAll"]

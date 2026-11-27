@@ -177,6 +177,9 @@ def test_i1_where_says_where_its_hours_come_from(conn, cfg, world):
     p = run(conn, cfg)["panels"]["where"]
     assert (p["label"], p["answers_used"], p["large_counted"], p["large_in_hours"]) == ("start", 3, False, 0)
     assert "not_yet_checked" in p["notes"] and "checked" not in p["notes"]
+    # the effort figure aloud always says its hours with their label; the order is what sixty words may drop
+    said = SW.answer(run(conn, cfg), "effort", TODAY)["text"]
+    assert "About ten to thirty hours over the tasks below large" in said and "Estimated from task sizes" in said
     # (a), (b) last month: one small task, its hours estimated from sizes and under ten, never "0 to 0" nor "large tasks included"
     last = run(conn, cfg, period="last_month")
     lines = SW.page(last, TODAY)["panels"]["where"]["lines"]

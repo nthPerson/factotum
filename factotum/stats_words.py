@@ -712,9 +712,9 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
     elif figure == "went_past":
         core = [span] + [s for s in (_went_past(w, p[w], True, to, today) for w in ("outside", "own")) if s]
     elif figure == "effort":
-        order, label = _order(p, True), _where_label(p, True)
-        core = [span] + [s for s in (order, label) if s][:1 if not order else 2]
-        extra = [s for s in (_hours(p, True),) if s]
+        # the hours are the answer, always said with their label; the order is the fact the sixty words may drop
+        core = [span] + [s for s in (_where_label(p, True), _hours(p, True)) if s]
+        extra = [s for s in (_order(p, True),) if s]
         rows = []
     elif figure == "meetings":
         m, ms = _meetings(p, True), _date((p.get("meetings") or {}).get("since"))
