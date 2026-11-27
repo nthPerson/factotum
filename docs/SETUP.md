@@ -2228,6 +2228,117 @@ for a batch undone afterwards.
    the close; Review asks them in stage 1f, and until then nothing reads them.
 7. **Review, Review aloud and Talk are unchanged.**
 
+**This release: follow-up questions on Review (stage 1f, 2026-11-26; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §4.8,
+plan `docs/superpowers/plans/2026-11-26-task-stats-stage-1f.md`, built on the branch `task-stats-1f`).** The rows that stage 1a makes in
+`followups` ("About how much of your own time did it take?" for some finished tasks, "Why did it go?" for some dropped ones) become items at
+the END of your Review: answered on the page, by voice in Review aloud and through the Claude app's review tools, at most ten a sitting, and
+counted in the number beside Review, on the app's icon and in the daily Review reminder (SPEC §4 "The follow-up question as an item on Review,
+stage 1f", §5 "Follow-up questions on Review, stage 1f", §9, §10, §15). **There is no schema change** (no table, no column, no migration;
+`PRAGMA user_version` stays 3; no backup is written by the code, take your own as at every deploy), **no new Settings key** (`stats.time.ask`,
+from 1a, governs the time question) and **no Claude run is added**: the questions are free. The page reloads (`app.js`, `app.css`), and a
+live voice session ends at the restart, as at every restart.
+
+**The rehearsal (2026-11-26, on backup-API copies of the live data, from `file:…?mode=ro`; the copies only; free; every server
+`--no-scheduler` with `PATH=/usr/bin:/bin` as its whole path; a tick was never run on a copy).** At the time of the rehearsal 1a had been
+live for some hours and its `followups` table was empty, so the rows were made on the copy.
+
+1. *A driver on a copy* (a file with a distinctive name, run by its path): `followups.make_rows` seeded the catch-up and printed "0 questions
+   made; 51 catch-up questions made" (large finished tasks first, then medium ones of the last 30 days; `state.followups.seeded` set). One
+   medium task was finished and one large task dropped as `ui` batches, and `make_rows` run 11 minutes later made their two rows (a `took`
+   with why `close`, a `dropped` with why `drop`). Every row's `made_at` was then moved one day back ON THE COPY (the "forced date", since a row
+   waits from the day after it was made): ten questions waited today (the two real ones and eight catch-up rows), and the Review count was
+   ten with no task waiting.
+2. *The page* (Chromium, 1280×900 and 390×844 with touch, light and dark). Review's number was ten. The card "A question about finished work"
+   showed the task's name as a link, "Done <day>", the question, six answers in three columns, and Not sure and Skip for now. An answer drew
+   the next item at once, the tray said "1 change", and the number and `GET /api/review/count` both said nine. Back showed "Staged: your
+   time: a few hours" with Take back; Take back left it undecided with the tray empty; a second answer replaced it. The dropped card showed
+   "Dropped <day>", "Why did it go?" and five reasons. Skip for now moved on and staged nothing; Not sure staged. The tray's rows read "your
+   time: about a day", "why it went: no time for it" and "your time: not sure". Apply said "3 changes applied · Undo" and the number was ten
+   again (three later questions entered the ten, as designed); Undo of that batch answered 200 and the questions waited again. Every press was
+   `POST /api/review/decide` with 200, and the console held no error. At 390 px both cards stayed inside the card's box with nothing past the
+   viewport, the answers were in two columns at 44 px, and Not sure and Skip for now sat in the bottom bar with the previous and next
+   buttons.
+3. *Typed Review aloud turns from a terminal* (`python -m factotum assistant … --db COPY`, free, no `--sentences`): "back to review" started
+   on the pass's cursor, a question about finished work. A drop reason said on it was answered "I heard “…”, which isn't an answer here" with
+   the choices; "about an hour" gave "Answered: about an hour."; "undo" took it back; "half an hour" gave "Answered: under half an hour." and
+   then the checkpoint ("That's fifteen. Eight left. Keep going?"); "next" went to the next question; "not sure" gave "Answered: not sure."
+   The tray then held one row for each answered question, each deciding its own `f:` key.
+4. *The back-out*, with the deployed build (1a) on two copies of that copy. **A**, as it stood (a live pass whose item in front was a
+   follow-up, three answers staged): `/api/review/count`, `/api/tray`, `/api/review/pass/now`, `/api/review`, `/api/tasks` and `/api/lists`
+   answered 200 (the count 0), but `GET /api/review/pass` and `POST /api/review/pass` (opening Review) answered 500. **B**, after the new
+   build took the staged answers back and ended the pass: every one of those routes answered 200 and opening Review answered 200. So the
+   back-out is "end the live pass and take back or apply the staged answers FIRST" (below).
+5. *The one paid check, T6* (2026-11-26, on the copy, `python -m factotum assistant "back to review" "most of the afternoon" --db COPY
+   --sentences --ceiling 0.10`): one `aloud-turn` run on Sonnet, **$0.0785 at API prices**, inside its $0.10 ceiling (at API prices; on a
+   subscription it is not a bill). The model said that most of an afternoon fits "a few hours" and staged exactly ONE row for the question in
+   front: `time_answer`, bucket `few_hours`, `how` review, deciding that question's own key, origin `assistant`. Nothing else was written. It
+   showed a fault in the server's read-back, which said "Staged: staged." instead of naming the answer; **fixed in Task 3's fix round**: the
+   sentence after a model turn that staged an answer is now "Staged: a few hours.", and the Apply read-back says "One change was staged by
+   Claude: one answer to a question." The turn was not run again after the fix (the wording is the server's and a test covers it). The
+   running total of the paid checks of task stats is $0.0785 of the $1.25 you approved for all stages.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off
+live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen; and your own backup through the backup API
+(the source opened read-only) into `data/backups/`, checked to open at version 3. A deploy does not need a quiet Review: a Review pass in
+progress simply gains the questions at its end. Your two config lines of the 1a deploy (`stats.time.day_minutes`, `stats.time.week_days`)
+are already in your file; the answers made here are stored with those bounds for good, so do not skip that.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the
+reviewed commit `REV`, its full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This release: hand-off
+approval" and used as it stands for "This release: task stats, the record") is used as it stands. `CHECKOUT` is the main checkout the service
+runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that `REV` follows it,
+then run the line.
+
+**The window** (between the merge and the restart the old Python serves the new page; read from the code, not rehearsed): the new page draws
+a follow-up card only when the server sends one, and the old server sends none (no `followups` key in `GET /api/review`, no follow-up in
+the count), so nothing new shows. Every tab draws as before; the one visible change is the hint under Settings → Stats, which now
+says the question also waits on Review.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
+  `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is `3`, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for
+  `/api/review/count`, `/api/review/pass/now`, `/api/tray` and `/api/review/pass`.
+- **Within five minutes** the follow-up job runs (every five minutes), seeds the catch-up once and writes a Log row named "follow-up
+  questions" that says "N questions made; M catch-up questions made" (M is about fifty on your record); `state.followups.seeded` is set:
+  `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute(\"select value_json from settings where key='state.followups.seeded'\").fetchone())"`
+  prints one row.
+- **The number beside Review does not rise today.** A row made today waits from the owner's next day, so the catch-up rows and any row the
+  job makes this evening appear on Review TOMORROW, ten at a time, and the number beside Review and on the icon rises by up to ten then. A
+  question that was already waiting before the deploy (a row 1a made yesterday) is on Review at once and counted at once.
+
+**Back out** if something is wrong after the start. **First end any live Review pass that holds a follow-up and apply or take back the
+staged answers**: the build before reads a stored `f:` key in front through `review_decide.parse_item_key`, which refuses it, so its Review
+routes answer 500 while such an item is in front of a live pass (rehearsed, item 4). End it with "Finish for now" on Review, or
+`curl -s -X POST -H 'Content-Type: application/json' -d '{"to":"end"}' http://127.0.0.1:8750/api/review/pass/<id>/move` (the pass's id is
+`pass_id` in `GET /api/review/pass/now`), then Apply or Take back each staged answer on the screen. THEN the previous commit and a restart; no restore:
+`git -C "$CHECKOUT" status --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then
+`sudo systemctl restart factotum` (or end the main PID on the guarded line). What stays: the answers already written (1a's tables, which the
+build before reads), the catch-up rows (waiting, unread by it) and `state.followups.seeded` (so a later deploy of this stage does not seed
+again). What the build before shows and does: the Review count and the tabs without the questions, as before this release.
+
+**What you will notice** (each line checked against the code of this release):
+
+1. **Cards at the end of your Review, from the day after the deploy.** After the usual items, up to ten cards: "A question about finished
+   work" (the task's name, the day it was finished, six answers, Not sure, Skip for now) and "A question about a dropped task" (five
+   reasons, Not sure, Skip for now). Answers are staged like every Review decision: Apply writes them, Take back and History's Undo bring a
+   question back.
+2. **The catch-up comes first by size.** The finished large tasks are asked before the medium ones of the last 30 days. On your record that
+   is about fifty questions in all (51 on the copy); ten wait at a time, so they take about five sittings, and a question not reached within
+   three weeks lapses unseen and stays answerable later.
+3. **A question you skip is back the next day,** for up to three weeks from the day it was made; only an answer or Not sure ends it.
+4. **The number beside Review and on the app's icon is higher** by the questions waiting (up to ten while the catch-up lasts), and the
+   daily Review reminder counts them too and is sent on a day when only questions wait ("N items waiting", no names).
+5. **Review aloud reads them last** and takes "about a day", "a few hours", "no time for it", "not sure", "skip" and the other ways to say
+   each answer (a short list: "an hour", "a couple of hours", "all day", "two days", "a couple of weeks", "someone else did it", "changed my
+   mind", "a duplicate", "no idea"); "N to look at" counts them. It never says how long the task took, only the day it was finished.
+6. **The Claude app's review offers them** through the same seven tools, with no change to any tool.
+7. **"Why did it go?" has no switch of its own.** Settings → Stats' one switch, "Ask how long finished tasks took", governs the time
+   question, on the toast and on Review; off, no time question is asked anywhere, and the drop question still is.
+8. **Nothing paid runs, and nothing is sent anywhere** (the reminder and the icon's number go out on pushes that are sent anyway).
+   Assist mode's "review" view leaves the questions out on purpose.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

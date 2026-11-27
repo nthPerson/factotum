@@ -270,8 +270,27 @@ Stats with one switch (`stats.time.ask`); the definitions in `definitions.py` (`
 What the owner sees: the line after some tasks he finishes, "Working on it", Canvas closes that say what Canvas said, answers in words in
 History, one switch; he hears nothing new and nothing paid runs. His two config lines (`stats.time.day_minutes: [480, 720]`,
 `stats.time.week_days: 7`) go in his own file BEFORE the restart (SETUP §18 "This release: task stats, the record"). Stages 1f (Review's
-follow-up questions), 1s (the Stats tab and its engine), 1v (stats by voice), 1b (tags), 1t (the tag question), 2 (the public page) and 3 (the
+follow-up questions, built, next paragraph), 1s (the Stats tab and its engine), 1v (stats by voice), 1b (tags), 1t (the tag question), 2 (the public page) and 3 (the
 resume export) follow; open: below, "Known open points after task stats 1a".
+Task stats, stage 1f, "follow-up questions on Review" (2026-11-26, plan `docs/superpowers/plans/2026-11-26-task-stats-stage-1f.md`, built on the
+branch `task-stats-1f` under the lean regime; the ledger `.superpowers/sdd/2026-11-26-task-stats-1f/progress.md`, the briefs and reports
+`.superpowers/sdd/2026-11-26-task-stats-stage-1f/`, kept under `.superpowers/kept/task-stats/stage1f/` after the deploy): the `followups` rows of 1a
+become Review's THIRD kind of item, key `f:<kind>:<task id>`, last in the order, at most ten a sitting, no schema change (`user_version` 3,
+`_not_migrated` still nineteen), no new Settings key, no Claude run. The source and the counts (`factotum/followups.py`: `waiting_keys`,
+`items`, `item`, `parse_key`, `key_of`, `KEY_RE`, `ANSWERS`, `stage_entry`, and the catch-up `seed` that `make_rows` calls once, `SEEDED_KEY`,
+`CATCHUP_DAYS`; `review_queue.items`' `followups`, `order_key`, `followup_count`, `count`, `undecided_count`; `lifecycle.MORE_LABELS`' two labels
+at the end of `ORDER`; `scheduler._review_push`; `walk.py` changed by two lines); the rule, the tray and the pass (`review_decide._followup`,
+`OPTIONS["f"]`, `load_item`; `tray.ITEM_RE`, `summary`'s `answer`, `apply`'s `time_bounds`, `changes_for`'s `RECORD_ELSEWHERE`;
+`review_pass.options`, `_settled`, `_line`, `_decision`, `WORDS`); Review aloud and the Claude app (`spoken.entry` for kind `followup`, `SYNONYMS`
+for the twelve answers, the first small matcher rule in `match._match` shipped inert, `guide.py`'s three entries, `review_mcp`'s `_answer_of`,
+`_decided_words`, `_q_step`, `_decisions`, `elsewhere`, the skill's paragraph; `turns.py` and every tool's schema untouched); the page
+(`FOLLOW_WORD`, `followItemHtml`, `followRun`, `takeBack`, `stageKey`, `changeWords`, `.fcard`, the controller's one edit `/^[tsgf]:/` declared as one
+`EQUIVALENT` entry). What the owner sees: from the day after the deploy, up to ten cards at the end of Review ("A question about finished
+work", "A question about a dropped task"), the catch-up's large tasks first, the number beside Review and on the icon and the daily reminder
+higher by the questions waiting; Review aloud reads them last and takes "a few hours", "no time for it", "not sure", "skip"; nothing paid runs.
+The paid check T6 ran once ($0.0785 of the owner's $1.25 for all stages). Its deploy, window and back-out (end a live Review pass that holds a
+follow-up FIRST) are SETUP §18 "This release: follow-up questions on Review"; open: below, "Known open points after task stats 1f". Still to
+come: 1s, 1v, 1b, 1t, 2, 3.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -445,6 +464,10 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the record ops, their undo, the one reader of the records, the two task routes | SPEC §4 "The three record ops", §9 "Task stats, stage 1a, on the page" | `factotum/batches.py` (`RECORD_OPS`, `RECORD_FIELDS`, `TIME_HOWS`, `ANSWER_HOWS`, `ANSWER_KINDS`, `NO_BOUNDS`, `_record_op`, `_undo_entries`' `record` branch, `apply(time_bounds=)`), `factotum/task_records.py` (`live`, `answered`, `of_task`, `answer`, `start`), `views.changed_since` and `aloud/assist.py::changed_since` (the two readers that leave the fields out), `api.py` (`TimeBody`, `POST /api/tasks/{task_id}/time` and `/start`, `GET /api/tasks/{task_id}`'s `time`, `NOT_PRESS`), `tests/test_task_time.py` |
 | the follow-up rows: the maker, what waits, the toast's pick, the route | SPEC §5, §10 "The two jobs of task stats" | `factotum/followups.py` (`make_rows`, `waiting_all`, `waiting`, `toast_offer`, `KINDS`, `SINCE_KEY`, `per_sitting`, `keep_days`, `delay_minutes`, `ask_per_day`), `scheduler.py` (`FOLLOWUPS_EVERY_MIN`, `_every("followups", …)`), `api.py` (`AskBody`, `POST /api/stats/time/ask`), `tests/test_followups.py` |
 | the page's time line, "Working on it", their words, Settings → Stats | SPEC §9 "Task stats, stage 1a, on the page" | `web/app.js` (`TIME_WORD`, `TIME_KEYS`, `DROP_WORD`, `toast` (`timeFor`, `line`), `toastEnd`, `timeDue`, `timeAsk`, `timeShow`, `timeLineHtml`, `timeWire`, `timeAnswer`, `startBtnHtml`, `startMark`, `fieldSaid`, `timeSaid`, `batchLine`, `changeLines`, `statsSettingsHtml`, `SETTINGS_SECS`, `RUN_NAMES`), `app.css` (`.toast.timed`, `.tline`, `.tq`, `.tname`), `tests/test_time_page.py`, `tests/test_aloud_page_parity.py` (`GLUE_EDITS` for `renderSettings`), `tests/test_settings_nav.py` |
+| Review's follow-up questions, stage 1f: the item's source, its key and entry, the ten, the order, every count, the catch-up seed | SPEC §4 "The follow-up question as an item on Review", §5 "Follow-up questions on Review"; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §4.8 | `factotum/followups.py` (`ANSWERS`, `KEY_RE`, `key_of`, `parse_key`, `waiting_keys`, `_ten`, `items`, `item`, `stage_entry`, `seed`, `SEEDED_KEY`, `CATCHUP_DAYS`, `make_rows`), `review_queue.py` (`items`' `followups`, `order_key`, `followup_count`, `count`, `undecided_count`), `lifecycle.py` (`MORE_LABELS` `followup_took` / `followup_dropped`, `ORDER`), `walk.py` (`plan`'s `entries`, `item_kind`), `scheduler._review_push`, `api._review`, `tests/test_review_followups.py` (`test_every_count_adds_the_waiting_followups_and_drops_a_staged_answer`, `test_the_ten_are_stable_inside_a_day`, `test_the_row_after_an_applied_answer_arrives_at_the_end`, `test_the_nudge_is_sent_with_only_followups_waiting`), `tests/test_followups.py` (`test_the_catch_up_is_seeded_once_large_first`, `test_a_catch_up_row_waits_from_the_next_day_for_twenty_one_days`, `test_only_the_job_and_the_toast_route_write_the_table`) |
+| a follow-up's decision: its options, one tray row, a second answer, Take back, History's Undo, the bounds at Apply, settled | SPEC §5 "Follow-up questions on Review" | `factotum/review_decide.py` (`OPTIONS["f"]`, `_followup`, `load_item`, `NO_NOTE`), `factotum/tray.py` (`ITEM_RE`, `summary`, `apply`'s `time_bounds`, `changes_for`, `RECORD_ELSEWHERE`), `factotum/review_pass.py` (`options`, `_decision`, `_settled`, `_line`, `WORDS` `f_…`), `tests/test_review_followups.py` (`test_an_answer_stages_one_row_and_moves_on`, `test_a_second_answer_replaces_the_first`, `test_take_back_and_history_undo`, `test_apply_writes_the_answer_with_the_configs_bounds`, `test_an_unsure_answer_has_no_bounds`, `test_a_followup_whose_task_reopened_is_settled`, `test_no_outside_path_stages_an_answer`), `tests/test_review_followups_guards.py` (`test_the_recorded_worlds_hold_no_followup`, `test_only_the_scheduler_and_the_toast_write_followups`) |
+| what a follow-up says and takes: the spoken card, the matcher's words and its first small rule, the guide, the review tools, the skill | SPEC §5, §15 "Follow-up questions through a connector or a skill" | `factotum/spoken.py` (`entry` for kind `followup`, the `f_…`, `q_…`, `why_…`, `o_…` templates), `factotum/aloud/match.py` (`SYNONYMS`, the rule in `_match`), `factotum/aloud/guide.py` (`d_f_…`, the three entries, `_states`), `factotum/review_mcp.py` (`SAID`, `_fu`, `_answer_of`, `_decided_words`, `_q_step`, `_decisions`, `elsewhere`), `skills/factotum-review/SKILL.md`, `tests/test_review_followups_voice.py` (`test_no_new_word_changes_an_item_of_before`, `test_the_follow_up_words_are_taken_only_on_their_own_kind`, `test_the_first_small_rule_is_inert_today_and_works_when_planted`, `test_the_review_tools_carry_a_followup`, `test_a_typed_review_aloud_turn_answers_each_kind`) |
+| the page's follow-up card, its answers, Take back, the tray's words, the controller's one edit | SPEC §9 "Follow-up questions on the Review page" | `web/app.js` (`FOLLOW_WORD`, `followItemHtml`, `followRun`, `renderReview`, `reviewRun`, `takeBack`, `stageKey`, `changeWords`, `aloudReadFront`'s `/^[tsgf]:/`), `app.css` (`.fcard`), `tests/test_review_followups_page.py`, `tests/test_aloud_page_parity.py` (`EQUIVALENT` "a follow-up key read as an item") |
 
 ## Commands
 
@@ -2521,6 +2544,81 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   waits on 1s; paid check T5); 1b (tags; waits on 1s for the panels; paid checks T1 and T2; the backfill is the owner's tap); 1t (the tag
   question on Review; waits on 1f and 1b); 2 (the public page; waits on 1s and 1b, the owner's settings per project, a title and a folder,
   paid check T3, a look on the phone); 3 (the resume export; waits on 2). The owner's three questions of stage 2A stay his, unchanged.
+- **An `f:` key is asked of `followups.parse_key` BEFORE `parse_item_key`, and its entry has no `task` key** (2026-11-26, task stats 1f;
+  `review_decide.load_item`, `plan`, `review_pass.options`, `_settled`, `_line`, `walk.item_kind`): `parse_item_key` still refuses `f:`,
+  and the entry carries the task under `about`, so every path that asks "is this a task item" answers no and `turns.of_item` reads the key as
+  no task and matches only the tray row that `decides` it, which fails safe. A new place that handles Review items gets its own `f:` branch
+  placed first (`tests/test_review_followups.py::test_a_followup_offers_its_answers_and_nothing_else`, `::test_a_followup_is_never_grouped_and_never_suggested`).
+- **ONE function counts follow-ups everywhere: `followups.waiting`, and a staged answer is subtracted once** (2026-11-26; `waiting_keys`,
+  `review_queue.followup_count`, `count`, `undecided_count`, `scheduler._review_push`): Review's source, the number beside Review, the pass's
+  "N left", `GET /api/review/count`, the icon's badge and the reminder's number all add `len(waiting_keys(...))`; `undecided_count` reads the
+  keys once and subtracts only the tray's `decides` values among them, so an answer whose question left the ten is not subtracted twice. A
+  new reader that counts questions another way makes the screen, the icon and the reminder disagree
+  (`tests/test_review_followups.py::test_every_count_adds_the_waiting_followups_and_drops_a_staged_answer`, `::test_the_nudge_is_sent_with_only_followups_waiting`).
+  The ten are stable inside a day because a row made today waits from tomorrow (`::test_the_ten_are_stable_inside_a_day`), and an applied
+  answer lets the next row in at the END of the live pass (`::test_the_row_after_an_applied_answer_arrives_at_the_end`).
+- **No recording of Review was re-made for 1f, and none may be** (2026-11-26; `tests/golden/review_walk.json`, `review_said.json`,
+  `tests/frozen/*`, `tests/js/*`): a world with no `followups` row answers key for key as before, because only the scheduler's job and the
+  toast's route write the table and no recorded script runs either, and every new key ships only when an item carries it (`GET /api/review`'s
+  `followups`, `lifecycle.labels_shipped`, the tray summary's `answer`). If a recording test fails, that is a fault in the code; it is never
+  re-recorded to pass (`tests/test_review_followups_guards.py::test_the_recorded_worlds_hold_no_followup`,
+  `::test_only_the_scheduler_and_the_toast_write_followups`). `REVIEW_LABELS` and `REVIEW_ORDER` stay untouched; the two new labels are
+  `MORE_LABELS` keys at the end of `ORDER`.
+- **`tray.apply` passes `time_bounds`, and `tray.changes_for` writes a record op only from a follow-up's own deciding row** (2026-11-26;
+  `tray.apply`, `changes_for`, `RECORD_ELSEWHERE`, `definitions.time_bounds(cfg)`): the bounds come from the config in force, never from a page
+  or a tool, and are stored on the answer's row (an `unsure` has none); `/api/batches/apply` still passes none. The deciding row's `decides`
+  is set only by `review_decide.plan` (`POST /api/tray/ops` strips the page's), so a `time_answer` put through the tray ops is left out of the
+  batch with `RECORD_ELSEWHERE` instead of being written with the bounds. A new way to stage a record op must come through the rule
+  (`tests/test_review_followups.py::test_apply_writes_the_answer_with_the_configs_bounds`, `::test_an_unsure_answer_has_no_bounds`,
+  `::test_no_outside_path_stages_an_answer`). Nothing a connector, a skill or a chat turn sends may name the three ops.
+- **A new follow-up word is checked by the collision sweep, and is taken only on its own kind** (2026-11-26; `aloud/match.py` `SYNONYMS`,
+  `tests/test_review_followups_voice.py::test_no_new_word_changes_an_item_of_before`, `::test_the_follow_up_words_are_taken_only_on_their_own_kind`):
+  the sweep runs every word set against every option set, state and question, with the new `SYNONYMS` keys and `o_` words removed, and finds
+  zero differences; a phrase is a synonym of ONE answer, taken as a whole utterance, and only on an item that offers that answer ("a day" is a
+  follow-up's answer and nothing on a task, where it might have been a Later). The first small rule (a yes or a no that exactly one offered
+  option names) ships INERT: no synonym is a yes or a no word; 1t's named rule and registry entry build on it. `turns.py` stayed unedited, and
+  every Review aloud sentence of a follow-up is a `spoken.TEMPLATES` entry the forbidden-words tests read.
+- **The voice controller's one edit is `/^[tsgf]:/`, declared once** (2026-11-26; `aloudReadFront`, `tests/test_aloud_page_parity.py`
+  `EQUIVALENT` "a follow-up key read as an item"): without it the page hushes when a follow-up is in front and Review aloud reads nothing for
+  it. The entry reverses exactly that edit (no recorded script holds an `f:` key); all other follow-up page code is outside the controller,
+  names nothing of it and reads no `aloud.`. A new edit to the controller is a new declared entry, never a silent one.
+- **The statement-count pins moved on purpose** (2026-11-26; `tests/test_assist_api.py::test_a_review_only_say_pays_only_for_the_session_thread`):
+  `TYPED_STMTS` 255 to 265 and `VOICE_STMTS` 149 to 155, connections still 6, because every `followups.waiting` read is one SELECT even on an
+  empty table, and `review_queue.items` and `undecided_count` each make one on a Review aloud say's path. The reason is written beside each
+  figure; a later change that adds a read on that path moves them again with its own line.
+- **The catch-up seeds once from `make_rows`, and its rows wait from the next day** (2026-11-26; `followups.seed`, `SEEDED_KEY`,
+  `tests/test_followups.py::test_the_catch_up_is_seeded_once_large_first`, `::test_a_catch_up_row_waits_from_the_next_day_for_twenty_one_days`): finished
+  large tasks first, then medium ones of the last 30 days, `why` `catchup`, `batch_id` NULL, `INSERT OR IGNORE`, gated on `stats.time.ask`
+  (off: no seed and the key stays unset); the rows are "made today", so the number beside Review rises from the day after the deploy, not at
+  once. The catch-up does NOT cover a small task the draw would have asked about, nor a drop, in the ten minutes before 1a's first job run.
+- **A rollback of 1f must end a live Review pass that holds a follow-up FIRST** (2026-11-26, rehearsed; SETUP §18 "This release: follow-up
+  questions on Review"): the build before reads a stored `f:` key in front through `parse_item_key`, which refuses it, so `GET` and `POST
+  /api/review/pass` answer 500 while one is in front of a live pass (the other GET routes answer 200). End the pass (`POST
+  /api/review/pass/<id>/move {"to": "end"}` or "Finish for now"), apply or take back the staged answers, THEN the previous commit and a restart.
+  Nothing is restored: the answers written, the catch-up rows and `state.followups.seeded` stay.
+- **A label is said in the server's voice only when it equals the server's own** (2026-11-26; `review_mcp._answer_of`, `_decided_words`,
+  `followups.stage_entry`): the read-back finds which answer a staged row holds by matching its label against `stage_entry`'s, and any other
+  label is not repeated as the server's words; a task's name and its text are others' words (`spoken.short`, `flat`, `esc`).
+- **Known open points after task stats 1f** (2026-11-26; the ledger `.superpowers/sdd/2026-11-26-task-stats-1f/progress.md`, `rehearsal.md` and
+  the task reports under `.superpowers/sdd/2026-11-26-task-stats-stage-1f/`, to be kept under `.superpowers/kept/task-stats/stage1f/` after the
+  deploy; SETUP §18 "This release: follow-up questions on Review"). The stage's whole-stage review and ONE fix pass are still to come, so
+  every item here is OPEN until its fix pass says otherwise. PARKED by the reviews: `followups.waiting_all` makes one `task_records.answered`
+  read per waiting row on every count (about fifty during the catch-up, several counts per poll; fold it into the SELECT); `followups.item`
+  builds all ten entries to return one; `tray.RECORD_ELSEWHERE` is not among the strings the central forbidden-words test reads; a staged
+  answer whose task was reopened meanwhile reads "Its decision was applied." while only staged, and `takeBack` on it answers 404 so the row
+  stays and the toast says "Not staged: …", a misleading word with nothing lost; `passAhead` on an item reached with Back flashes the next
+  item for a frame, as cards and tasks do; the staged answer's label can be listed beside an open card of the same task once the task is
+  reopened; a catch-up row not reached within 21 days lapses unseen (the design's three weeks; about fifty questions at ten a sitting need about
+  five sittings, so a skipped day matters); `views.run("review")` and so Assist mode's review view leave follow-ups out by design; the first
+  Log line of the seeding run reads "0 questions made; 51 catch-up questions made" (leave the zero part out); "Why did it go?" has no switch
+  of its own (`stats.time.ask` governs the time question only); the echo guard may drop "a week or more" said within 1.5 s of the question's
+  end (an existing mechanism: a field item); `_claude_words` has no words of its own for a follow-up's row. The ledger's Task 3 fix round
+  changes five sentences (after a model turn "Staged: a few hours.", the Apply read-back "One change was staged by Claude: one answer to a
+  question.", "Changed from about a day to a few days.", "Taken back your answer, for <name>.", the skill's line on Next); check them against
+  the commit before relying on them. NOT SEEN: a real iPhone on the cards and the bar, Review aloud by a real voice on a follow-up (only typed
+  turns and ONE model turn, T6, were run), the dark phone at every state. Paid checks so far: T6 only, $0.0785 of the $1.25 the owner approved for
+  all stages of task stats. Open defaults for the OWNER, told at the deploy: the catch-up's number and pace, and that the drop question has no
+  switch. The three questions of stage 2A stay his, unchanged.
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.

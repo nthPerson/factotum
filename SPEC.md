@@ -695,6 +695,34 @@ know these entries and marks the batch undone without touching the row. **Who ma
 a staged `time_answer` is skipped at Apply for want of bounds: stage 1f, whose answers ride the tray, must settle that. Neither
 "changed since" reader (`views.changed_since`, `aloud/assist.py::changed_since`) counts the fields `time` and `answer`.
 
+**The follow-up question as an item on Review, stage 1f** (2026-11-26; design `docs/superpowers/specs/2026-11-25-task-stats-design.md`
+§4.8; plan `docs/superpowers/plans/2026-11-26-task-stats-stage-1f.md`; built on the branch `task-stats-1f`). The rows of `followups` become
+Review's THIRD kind of item, beside a task (`t:`) and a suggestion card (`s:`). **No schema change**: no table, no column, no migration,
+`user_version` stays 3, `__main__._not_migrated` still names nineteen; no new Settings key (`stats.time.ask` governs the "how long"
+kind, §5); no Claude run.
+- **The key** is `f:<kind>:<task id>` (`followups.key_of`, `followups.KEY_RE`, `followups.parse_key`): `f:took:412`, `f:dropped:413`; one task
+  and kind is one item, as the row is one. Every path that reads an item key asks `followups.parse_key` BEFORE `review_decide.parse_item_key`,
+  which still refuses an `f:` key.
+- **The entry** (`followups.items`, `followups.item`) is `{key, followup, about, why, order, reasons, primary, recommendation: None,
+  rec_held: None, evidence_lines: []}`. `about` is `{id, name, effort, project, status, closed_on, context}` (`closed_on` the owner's day of
+  the close, or None for a catch-up row with no recorded close day) and the entry has **no `task` key**, so every path that asks "is this a
+  task item" answers no; each place that must know a follow-up has a branch of its own. `reasons` and `primary` are one of two labels,
+  `followup_took` ("A question about finished work") and `followup_dropped` ("A question about a dropped task"), which are
+  `lifecycle.MORE_LABELS` keys placed at the END of `lifecycle.ORDER`; `REVIEW_LABELS` and `REVIEW_ORDER` are untouched, and a label ships
+  (`lifecycle.labels_shipped`) only when an item carries it.
+- **Nothing is written when a question is shown.** No Review route, no review tool, no aloud turn and no `tray.apply` writes `followups`; the
+  one maker of rows is the scheduler's job (and the toast's route, §9), and from 1f the catch-up `followups.seed`, which only `make_rows`
+  calls. "Answered" is read from the answer's own record (`task_records.answered`), so History's Undo of an answer leaves nothing to
+  restore. A reader of a database with no `followups` table gets no items (`followups._ten`), so an older file never fails on it.
+- **The catch-up** (`followups.seed`, design §4.8.5): the first run of `make_rows` after the deploy, while `stats.time.ask` is on and
+  `state.followups.seeded` (`{at, rows}`) is not set, makes `took` rows with `why` `catchup` and a NULL `batch_id` for every finished large task
+  (newest close first) and then every finished medium task closed in the last 30 days (`followups.CATCHUP_DAYS`), each only if
+  `definitions.took_eligible` says so, `INSERT OR IGNORE`. It runs once (the key stays unset while the switch is off). Its rows are made
+  "today", so they wait from the owner's next day, for 21 days from the seed. The job's Log line says "N questions made" and, on the
+  seeding run, "N questions made; M catch-up questions made". The catch-up covers a close applied in the ten minutes before 1a's first job
+  run only for a large task or a medium one of the last 30 days; a small task the draw would have asked about, and a drop in that window,
+  stay unasked.
+
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
 and gets a copy made with the SQLite backup API in `data/backups/` (next to the database,
@@ -1429,6 +1457,85 @@ need fetching by hand").
 - **A recording's length** (`plaud.duration_seconds`, `sync_file.keep_recording`): Plaud's form is read as `9h05m`, `99m05s`, `99s`, `1h02m`
   or a bare number of seconds; any other form (empty, `n/a`, `1:39`, a negative, a long string) is no length, never a guess. `start_utc` is
   Plaud's `start_at` (it has no offset and is UTC).
+
+**Follow-up questions on Review, stage 1f** (2026-11-26; `factotum/followups.py`, `review_queue.py`, `review_decide.py`, `review_pass.py`,
+`tray.py`, `spoken.py`, `aloud/match.py`, `review_mcp.py`; design §4.8). It settles what 1a left to 1f ("Nothing on Review reads any of this
+in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
+- **Who is asked where.** A finished task closed by his tap outside Review is offered on the screen's toast first (§9, 1a), at most one per
+  Apply and three a day, and waits on Review from the next day if he skips it or lets the toast go. Every other row waits on Review: a close
+  made on Review or by Canvas, a recording, the planner or a sent-mail watch (the work was his, only the record was automatic), a drop
+  (`dropped` rows), and the catch-up. `stats.time.ask` off: no `took` question anywhere. **"Why did it go?" has no switch of its own**: 1a makes
+  the `dropped` rows whatever it says, and only that switch governs the time question.
+- **The ten.** Review's source is `followups.waiting` and nothing else: the first `review.followups.per_sitting` (10) waiting rows in
+  `waiting_all`'s one order (recent rows first, in the order they were made, a catch-up row after them). A row made today waits for
+  tomorrow, so the ten are STABLE inside a day: no later row pushes a question out of a sitting that holds it. The one way a sitting shows
+  more than ten: he answers some and applies, and the next rows arrive at the END of the live pass. A question he skips or never reaches is
+  still waiting and among tomorrow's ten, for 21 days from the day it was made; only an answer or Not sure ends one.
+- **The order** (`review_queue.order_key`): a new last tier, after every task and every card, then `entry["order"]` (the row's place in the
+  ten). A follow-up is never urgent, never grouped, never given a suggested answer, and carries no Later, Pin, Long-term, due or remind.
+- **Every count adds them, through ONE function.** The number beside Review (off Review `undecided_count`, on it the pass's "N left"),
+  `GET /api/review/count`, the icon's badge (`review_queue.count`, on pushes sent anyway) and the Review reminder's number
+  (`Scheduler._review_push` through `review_queue.followup_count`) all add `len(followups.waiting_keys(...))`; nothing counts follow-ups
+  another way. A STAGED answer is taken off exactly as a staged card is, once: `undecided_count` reads the waiting keys once and subtracts the
+  tray's `decides` values that are among them, so an answer whose question left the ten (the switch turned off) is not subtracted twice.
+  The reminder names no follow-up and is sent on a day when only questions wait ("N items waiting"). The Review tab's "nothing left" is as
+  before: an Apply ends the pass only when nothing at all is undecided, and a question he skipped keeps it open. An Apply of answers alone
+  marks the day reviewed.
+- **The decision rule** (`review_decide.plan`, `_followup`; `OPTIONS["f"]`). A follow-up offers its kind's answers (`followups.ANSWERS`: for
+  `took` `under_30`, `hour`, `few_hours`, `day`, `few_days`, `week_plus`, `unsure`; for `dropped` `not_needed`, `someone_else`, `no_time`,
+  `decided_against`, `not_real`, `unsure`), Take back (`undecide`, only while a row decides it) and the moves; Next is "skip for now". Anything else
+  (`done`, `keep`, `later`, `pin`, a suggested answer, a note, an answer of the other kind) is refused as not offered (400). An answer stages
+  ONE tray row under the item's OWN key (`f:took:412`), which also `decides` it: `{task_id, op: time_answer, fields: {bucket, how:
+  review}, label: "your time: a few hours"}` or `{task_id, op: followup_answer, fields: {kind: dropped, answer, how: review}, label: "why it
+  went: no time for it"}`. A second answer REPLACES the first (one row, the item still decided); Take back deletes the row; History's Undo of
+  the Apply's batch (the record ops' own undo, §4) brings the question back undecided, in the same live pass and on Review tomorrow, with
+  nothing else to restore. An answer staged before its task was reopened is still applied: it is his answer about work he did; the item reads
+  "settled" meanwhile ("It was answered.", "It is no longer asked.", "Its decision was applied."), and a press on a settled follow-up is
+  answered as gone (404, `settled` from the tools), never staged. A reply from a chat card cannot decide one (`stage` refuses `from_chat`).
+- **The tray and the bounds** (`tray.py`). `tray.ITEM_RE` takes `f:`; `tray.summary` counts `decisions.answer` only when above 0. `tray.apply`
+  passes `time_bounds=definitions.time_bounds(cfg)` of the config IN FORCE to `batches.apply`, so a staged "how long" answer is written with
+  its minute bounds stored on its row (an `unsure` answer has none); `/api/batches/apply` still passes none. **`tray.changes_for` writes a
+  record op only from a follow-up's own deciding row** (`key` starts `f:` and equals its `decides`, which only the server sets): any other
+  row naming one of the three record ops is left out of the batch with `tray.RECORD_ELSEWHERE`, so a row put through `POST /api/tray/ops`
+  can never be written with the config's bounds. The three ops stay closed to a connector, a skill and a chat turn.
+- **The pass** (`review_pass.py`): an answer moves on, Take back does not; the list's row for a follow-up is `{key, kind: followup, name:
+  the task's, why: its label, state, staged, applied, due: None}`. States are `waiting` / `passed`, `decided` while the tray decides it
+  or after the Apply, and `gone` when it left the ten undecided.
+- **What Review aloud says** (`spoken.entry`, kind `followup`). "A question about finished work: <short name>, done yesterday." then "About how
+  much of your own time did it take? Under half an hour, about an hour, a few hours, about a day, a few days, a week or more, or not sure."; for a
+  drop "A question about a dropped task: <short name>, dropped three days ago." then "Why did it go? Not needed any more, someone else did it,
+  no time for it, decided against it, or it wasn't a real task." The day is `dates.say_day` of the close day; **the time it took is never
+  said** (a number before the question would anchor the answer); a catch-up row with no close day says no day. "More" gives why ("It is
+  here because you finished it, and Factotum asks how long some finished tasks took."), the task's own text and its number.
+- **The words the matcher takes** (`aloud/match.py` `SYNONYMS`, each phrase one answer only, whole utterances only, and only on a follow-up
+  that OFFERS that answer): `under_30` "under half an hour", "half an hour", "less than half an hour", "under thirty minutes", "a few
+  minutes", "ten minutes", "fifteen minutes", "twenty minutes"; `hour` "about an hour", "an hour", "one hour", "about one hour", "an hour or
+  so"; `few_hours` "a few hours", "few hours", "a couple of hours", "two hours", "three hours", "four hours", "several hours"; `day` "about a
+  day", "a day", "one day", "all day", "a whole day", "a full day"; `few_days` "a few days", "few days", "a couple of days", "two days", "three
+  days", "several days"; `week_plus` "a week or more", "a week", "about a week", "more than a week", "a couple of weeks", "two weeks", "weeks";
+  `not_needed` "not needed any more", "not needed", "no longer needed", "didn't need it", "it wasn't needed"; `someone_else` "someone else did
+  it", "somebody else did it", "someone else", "someone else took it"; `no_time` "no time for it", "no time", "ran out of time", "out of time",
+  "too busy"; `decided_against` "decided against it", "I decided against it", "changed my mind", "decided not to", "not worth it"; `not_real` "it
+  wasn't a real task", "not a real task", "a duplicate", "duplicate", "a mistake", "wrong task"; `unsure` "not sure", "no idea", "I don't know",
+  "don't know", "I don't remember", "can't remember". "Two hours" is "a few hours" and the read-back lets him correct it; there is no slot for
+  a number of hours. "Take it back" is Take back, as on every item. On a follow-up "next", "skip", "back", "repeat" and "that's all" stay the
+  moves and commands, "yes" with no suggested answer says the choices, and "done", "keep", "later" and "tomorrow" are nothing. **The first
+  small matcher rule** (`_match`, before the plain yes): an utterance that is a yes or a no word and that exactly ONE offered option names
+  among its synonyms is that option. It ships INERT (no synonym is a yes or a no word today) and 1t uses it. **No new word may change what any
+  item of before answers**: `tests/test_review_followups_voice.py::test_no_new_word_changes_an_item_of_before` compares every word set
+  against the tables with the new keys removed. `turns.py` is not edited: any matched option goes to `review_mcp.decide`, which checks it
+  against what the item offers. A sentence the tables do not take ("most of the afternoon") goes to Claude where sentences are on, which may
+  decide the item in front with one offered answer, staged as the assistant's row.
+- **What is said back.** After an answer: "Answered: a few hours." (the decision's words through `_phrases_join`; the design's lowercase
+  "answered: …" read-back is said so); at the last item "That's everything. Two decisions: two answers to questions. Apply them now,
+  or leave them for the screen?"; after a model turn that staged one, "Staged: a few hours."; a changed mind "Changed from about a day to a few
+  days."; Undo "Taken back your answer, for <name>."; the Apply read-back "Apply one decision: one answer to a question?" and, for the rows Claude
+  staged, "One change was staged by Claude: one answer to a question."; the screen's own answer in `elsewhere` "On the screen: <name> was
+  answered." A label is said in the server's voice only when it equals the server's own (`review_mcp._answer_of`).
+- **No recorded answer of Review moves, and none is re-made.** The golden walk, the said recording, the frozen pass and its differential hold
+  exactly as before: their worlds hold no `followups` row (only the scheduler's job and the toast's route write the table, and no recorded
+  script runs either), and every new key ships only when an item carries it (`GET /api/review`'s `followups`, a label, the tray summary's
+  `answer`). `tests/test_review_followups_guards.py` pins both halves.
 
 ## 6. Inputs (each with an `enabled` flag)
 
@@ -3479,7 +3586,30 @@ need `Content-Type: application/json`.
   and run names ("snapshot", "follow-up questions") say the same, never the record's JSON.
 - **Settings → Stats** (the section's heading and menu name are "Stats", between Hand-off and Connections): one switch, "Ask how long
   finished tasks took" (`stats.time.ask`, on when absent, free, saved alone like Hand-off's switch). Off, the route offers nothing and the
-  job makes no `took` rows. The other `stats.time.*` and `review.followups.*` keys are file-only (restart after a change).
+  job makes no `took` rows. The other `stats.time.*` and `review.followups.*` keys are file-only (restart after a change). Since 1f its
+  hint says the same question waits on Review for finished tasks the line did not ask about, and that off means nothing is asked, here or on
+  Review (`TIME_WORD.askSub`).
+
+**Follow-up questions on the Review page, stage 1f** (2026-11-26; `web/app.js` `FOLLOW_WORD`, `followItemHtml`, `followRun`, `renderReview`,
+`reviewRun`, `takeBack`, `stageKey`, `changeWords`, `aloudReadFront`; `app.css` `.fcard`; `tests/test_review_followups_page.py`). No new route:
+`GET /api/review` ships `followups` (the entries) only when there are some, with the two labels; every press is `POST /api/review/decide`
+`{key, option}`.
+- **The card** (kind `followup` in the pass's entry, `entry.item` carrying `followup` and `about`): the label ("A question about finished
+  work" or "A question about a dropped task"), the task's name as a link to the task, "Done <day>" or "Dropped <day>" (none for a catch-up
+  row with no close day), the question ("About how much of your own time did it take?" or "Why did it go?"), and the answers as buttons in
+  a grid: six for finished work, five for a dropped task, three columns on a desktop and two at 44 px on a phone, wrapping inside the card.
+  **Not sure and Skip for now are in the bar** (the phone's one bottom bar), Skip for now being Next with its meaning said. There is no
+  keyboard key for an answer (a card has none either). The settle guard holds the buttons for 400 ms after the item comes in front, as it
+  holds every decision. Every task name and every stranger's word is drawn through `esc`, never `md()`.
+- **An answer** goes through `reviewRun` and `decideOn` like every Review press: the next item is drawn at once, the tray shows "your time: a
+  few hours" or "why it went: no time for it" (History's words, 1a), coming back shows "Staged: your time: a few hours" with Take back
+  (`takeBack` takes an `f:` key; when the question is gone, the row and the banner stay and the toast says so), and Apply writes it with
+  everything else. The tray mirror keys the two record ops (`stageKey`) and words them (`changeWords`), so the tray, History and the Log say
+  one thing.
+- **The voice controller's one edit, declared.** `aloudReadFront`'s `/^[tsg]:/` is `/^[tsgf]:/`, so Review aloud reads a follow-up in front
+  instead of hushing. `tests/test_aloud_page_parity.py` carries it as ONE `EQUIVALENT` entry ("a follow-up key read as an item"), reversing
+  that edit, which no Review aloud script can see because none holds an `f:` key; nothing else of the frozen controller changed, and the rest
+  of the page's follow-up code is outside it and names nothing of it.
 
 ## 10. Reminders and push
 
@@ -3656,6 +3786,14 @@ Claude run, nothing sent. A job logs a `runs` row only when it returns a line, s
   when `definitions.took_eligible` / `dropped_eligible` say so (§5), `INSERT OR IGNORE` on (kind, task). The mark is written only when it
   moved. A row appears ten to fifteen minutes after a close. A close applied in the ten minutes before the job's very first run gets no
   question (the mark is set past it).
+- **Since 1f** `make_rows` also seeds the catch-up (§4, "The follow-up question as an item on Review") at the start of every run while
+  `state.followups.seeded` is unset and `stats.time.ask` is on, the marking first run included; so the first run after the deploy sets the
+  mark and seeds, and its Log line names the count ("N questions made; M catch-up questions made"). The job's rows are what Review's ten read
+  (§5); a row it makes waits from the owner's next day.
+- **The Review reminder's number** (the daily push to review, `Scheduler._review_push`, "review_push" at `notify.review_time`, 19:30 by default) is
+  `len(queue) + card_count + followup_count`: the waiting follow-ups count, a push is sent on a day when ONLY questions wait ("Review: N
+  items", "N items waiting", no task names, since the names come from tasks only), and the same number rides as the icon's badge on pushes
+  that are sent anyway. Nothing sends a push to move the number.
 
 ## 11. Deployment
 
@@ -4113,6 +4251,22 @@ the owner's hand has overtaken; every write start in `review_mcp` goes through `
 settings row the question's token is kept under, `state.review.confirm.aloud`, so an aloud question and a connector's never
 answer each other) and `reads_out` (false: the tools do not count the next item as read when they answer; the page says
 so when it was heard to the end). A spoken Apply is `review_apply` in apply mode on that context, and by hand (§13).
+
+**Follow-up questions through a connector or a skill (task stats 1f, 2026-11-26).** The seven review tools carry a follow-up as an item
+with its options, **with no change to any tool's schema or description** (`review_mcp.PROPS`, `DESC` and `GUIDE` are untouched, since
+`review_start` returns `GUIDE` and the golden walk records it; `tests/test_review_followups_voice.py::test_the_review_tools_carry_a_followup`
+pins the review tools' `tools/list` entries by hash in stage and apply mode). The wire item is `{ref: "f:took:101", kind: "followup",
+position, of, say, options, decided}`: `say` is the spoken card (§5), `options` the kind's answers by id with their spoken words (seven for
+`took`, six for `dropped`; Take back is not offered), `decided` is None, "answered: a few hours" or "applied"; no `from_others` and no
+`data`. `review_decide` with an answer id stages the one row of §5 as the owner's answer (the connector's source, `said` for a spoken
+Apply); the three record ops stay out of `stage_changes`, `apply_changes` and the chat proposals. An answer to a follow-up that was not read
+out first is read back and asked ("That's <name>, not looked at yet. Say it took about a day?", "… Say you're not sure?", "… Say no time for
+it?") by the rule that exists for every item (`unread`); an answer is not a close, so it is asked first for no other reason. An option the
+item does not offer is refused with the choices. `review_start` and `review_status` count follow-ups in "N to look at"; the read-back counts
+"one answer to a question" among the staged decisions; `elsewhere` says "On the screen: <name> was answered."; `review_more` gives why and
+the task's text, and its number on request. The skill `skills/factotum-review/SKILL.md` gains one paragraph (it lets the model offer the
+nearest option and ask, never answer for him) and its version line moves to 2026-11-26. Assist mode's "review" view (`views.run`) leaves
+follow-ups out on purpose.
 
 ## 16. Open questions
 
