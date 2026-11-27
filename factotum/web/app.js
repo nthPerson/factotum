@@ -158,7 +158,9 @@
   const TIME_KEYS = ['under_30', 'hour', 'few_hours', 'day', 'few_days', 'week_plus', 'unsure'];
   // Why a dropped task went, as History and the Log say it (definitions.DROP_LABELS; a test holds them equal).
   const DROP_WORD = { not_needed: 'not needed any more', someone_else: 'someone else did it', no_time: 'no time for it', decided_against: 'decided against it', not_real: 'it wasn\'t a real task', unsure: 'not sure' };
-  const FOLLOW_WORD = { took: 'A question about finished work', dropped: 'A question about a dropped task', qTook: 'About how much of your own time did it take?', qDropped: 'Why did it go?', done: 'Done {day}', droppedOn: 'Dropped {day}', skip: 'Skip for now', staged: 'Staged: {what}', takeBack: 'Take back', showTask: 'Show the task', hideTask: 'Hide the task', loadingTask: 'Loading the task…', failedTask: 'Could not load the task ({why}).', note: 'Your answer is staged in the tray; Apply writes it, and History undoes it. A question you skip comes back on later days, for three weeks.' };
+  const FOLLOW_WORD = { took: 'A question about finished work', dropped: 'A question about a dropped task', qTook: 'About how much of your own time did it take?', qDropped: 'Why did it go?', done: 'Done {day}', droppedOn: 'Dropped {day}', skip: 'Skip for now', staged: 'Staged: {what}', takeBack: 'Take back', showTask: 'Show the task', hideTask: 'Hide the task', loadingTask: 'Loading the task…', failedTask: 'Could not load the task ({why}).', note: 'Your answer is staged in the tray; Apply writes it, and History undoes it. A question you skip comes back on later days, for three weeks.', tag: 'A question about a tag', filed: 'Factotum filed it as {kind}.', marked: 'Factotum marked it: {signal}.', noKind: 'Factotum found no kind for it.', qTag: 'Right, or not right?', qWhich: 'Which kind was it?', notRight: 'Not right', tagRight: 'the tag: right', tagNone: 'the tag: no kind fits', tagUnsure: 'the tag: not sure', tagKind: 'the tag: it was {name}', tagNot: 'the tag: not {name}' };
+  // A tag answer as History, the Log and the tray say it ("the tag: not right"): Check tags' answers and Review's (task stats 1t).
+  const TAG_ANSWER_WORD = { right: 'right', not_right: 'not right', unsure: 'not sure' };
   // Stats (stage 1s, the Stats tab): every word the page itself draws there and in Settings → Stats. The plan's table first, verbatim; after
   // `canvasNoToken` the labels the panels need beside the server's sentences (outcomes, source groups, a panel's base, a range's caption).
   // Every sentence about a figure is Python's (GET /api/stats/panels' `words`): the page draws numbers and these labels, and words nothing.
@@ -1385,7 +1387,8 @@
       if (ui.tab === 'review') { await passReread(res.finished); render(); }
       if (chatMids.length) reloadPlacesWith(chatMids);      // a staged new task now reads "created Task-N" where it was proposed
       // A tray ref (m<message>-<index>) is the page's own name for a new task: never shown.
-      const why = String(res.skipped.length ? res.skipped[0].why : '').replace(/no task made in this batch has ref 'm\d+-\d+'/, 'the new task it links to was not in this Apply');
+      // Each reason once, in the server's words (a tag answer left out says why: tray.TAG_CHANGED, TAG_ALONE; task stats 1t).
+      const why = [...new Set((res.skipped || []).map(s => String((s || {}).why || '')).filter(Boolean))].join(' · ').replace(/no task made in this batch has ref 'm\d+-\d+'/g, 'the new task it links to was not in this Apply');
       // Nothing applied: the server kept no batch (batch_id null), so the toast says why and offers no Undo.
       const msg = !res.applied && !(res.created || []).length && !res.skipped.length && (res.gone || []).length
         ? 'Nothing applied · those changes were applied or taken back on another device'
@@ -1758,6 +1761,7 @@
     if (c.op === 'merge') return linkPredicate('same_as', f.into, false);
     if (c.op === 'add_note') return `note “${cut60(f.text)}”`;
     if (c.op === 'time_answer') return 'your time: ' + timeSaid(f.bucket);
+    if (c.op === 'followup_answer' && f.kind === 'tag') return 'the tag: ' + (TAG_ANSWER_WORD[f.answer] || 'not sure');
     if (c.op === 'followup_answer') return 'why it went: ' + (DROP_WORD[f.answer] || 'not sure');
     if (c.op === 'tag') return tagStagedWords(f.lists);
     if ((c.op === 'done' || c.op === 'drop') && f.outcome) return `${c.op === 'done' ? 'done' : 'dropped'} · “${cut60(f.outcome)}”`;
@@ -2147,7 +2151,7 @@
   function tagListSaid(list, keys, names) {
     const ks = Array.isArray(keys) ? keys : [];
     const v = ks.length ? ks.map(k => String((names[list] || {})[k] || k)).join(', ') : TAG_WORD.staged.none;
-    return (TAG_WORD.staged[list] || '{v}').replace('{v}', v);
+    return (TAG_WORD.staged[list] || '{v}').replace('{v}', () => v);      // a function: a name holding "$&" is drawn as written
   }
   // A staged tag row's words (changeWords): the lists it names, one after another.
   function tagStagedWords(lists) {
@@ -3107,6 +3111,7 @@
   // (with a pass, the item comes in front).
   function takeBack(key) {
     if (/^f:(took|dropped):\d+$/.test(String(key))) return decideOn(key, 'undecide', {}, { prov: [[key, null]] });      // a follow-up's one row stands under its own key
+    if (/^f:tag:\d+$/.test(String(key))) return decideOn(key, 'undecide', {}, { prov: [...staged.keys()].filter(k => String(k) === key || (tray.meta.get(k) || {}).decides === key).map(k => [k, null]) });      // a tag answer's record and the tag row beside it (1t)
     const m = /^([ts]):(\d+)$/.exec(String(key)); if (!m) return;
     const id = +m[2];
     if (m[1] === 's') return decideOn('s:' + id, 'undecide');
@@ -3188,12 +3193,46 @@
   function followRun(id, cur) {
     const key = cur.entry.key, it = cur.entry.item || {}, kind = String(it.followup || ''), about = it.about || {};
     if (id === 'undecide') return takeBack(key);
+    if (kind === 'tag') return followTagRun(id, cur);
     if (!(cur.entry.options || []).some(o => o.id === id && o.id !== 'undecide')) return;
     const tid = about.id;
     const e = kind === 'took' ? { task_id: tid, op: 'time_answer', fields: { bucket: id, how: 'review' }, label: 'your time: ' + timeSaid(id) }
       : { task_id: tid, op: 'followup_answer', fields: { kind: 'dropped', answer: id, how: 'review' }, label: 'why it went: ' + (DROP_WORD[id] || 'not sure') };
     passAhead();
     return decideOn(key, id, {}, { prov: [[key, e]] });
+  }
+  // A tag question's answer (task stats 1t): Right, Not sure, None of them, a kind's chip, or Not right on a signal, each an option the
+  // server offered, staged by its rule with the rows it will put drawn at once. Not right on a kind is no answer here (the rule asks which
+  // kind): the page's toggle shows the kinds instead, and a chip answers.
+  function followTagRun(id, cur) {
+    const e = cur.entry, a = (e.item || {}).asks || {};
+    if (!(e.options || []).some(o => o.id === id && o.id !== 'undecide')) return;
+    if (id === 'not_right' && a.list !== 'signal') return;
+    const prov = followTagProv(e, id); if (!prov) return;
+    passAhead();
+    return decideOn(e.key, id, {}, { prov });
+  }
+  // The rows followups.tag_stage puts for an answer, in its order and words, drawn until the server's own replace them; null for anything
+  // else. A kind's or signal's name is the entry's (his config's words, set by Python), never typed here.
+  function followTagProv(entry, option) {
+    const it = entry.item || {}, a = it.asks, about = it.about || {};
+    if (!a || typeof a !== 'object' || typeof option !== 'string') return null;
+    const tid = about.id, key = entry.key, lst = a.list, keys = Array.isArray(a.keys) ? a.keys : [], names = a.names || {};
+    const was = lst === 'type' ? keys.slice() : [a.key];
+    const record = (answer, now, label) => [key, { task_id: tid, op: 'followup_answer', fields: { kind: 'tag', answer, how: 'review', detail: { [lst]: { was, now }, versions: { [lst]: a.version } } }, label }];
+    if (option === 'unsure') return [record('unsure', was.slice(), FOLLOW_WORD.tagUnsure)];
+    if (option === 'right' || option === 'none' || (a.key != null && option === 'kind:' + a.key)) return [record('right', was.slice(), option === 'none' ? FOLLOW_WORD.tagNone : FOLLOW_WORD.tagRight)];
+    if (option.startsWith('kind:')) {
+      const k = option.slice(5), x = (it.kinds || []).find(x => x && x.key === k); if (!x) return null;
+      return [record('not_right', [k], FOLLOW_WORD.tagKind.replace('{name}', () => x.name)),
+        [`${tid}:tags:type`, { task_id: tid, op: 'tag', fields: { lists: { type: [k] } }, label: tagListSaid('type', [k], { type: { [k]: x.name } }) }]];
+    }
+    if (option === 'not_right' && lst === 'signal') {
+      const rest = keys.filter(k => k !== a.key && Object.prototype.hasOwnProperty.call(names, k));
+      return [record('not_right', [], FOLLOW_WORD.tagNot.replace('{name}', () => a.name)),
+        [`${tid}:tags:signal`, { task_id: tid, op: 'tag', fields: { lists: { signal: rest } }, label: tagListSaid('signal', rest, { signal: names }) }]];
+    }
+    return null;
   }
   // A group of alike new tasks (spoken Review 2d, design 6.9). Keep all (and the suggested answer, which is Keep all there)
   // stages one Keep per task not yet decided, each its own row in the tray (Undo on one takes back that one); a task is
@@ -7085,6 +7124,7 @@
   // Skip for now in the bar. What is staged is the tray's row under the item's key; the rule on the server is the only thing that decides.
   function followItemHtml(entry, v) {
     const it = entry.item || {}, kind = it.followup === 'dropped' ? 'dropped' : 'took', about = it.about || {}, st = staged.get(entry.key);
+    if (it.followup === 'tag') return followTagHtml(entry, v);
     const day = about.closed_on ? (kind === 'took' ? FOLLOW_WORD.done : FOLLOW_WORD.droppedOn).replace('{day}', dayWords(about.closed_on)) : '';
     const answers = (entry.options || []).filter(o => o.id !== 'unsure' && o.id !== 'undecide').map(o => `<button class="btn" data-opt="${esc(o.id)}">${esc(o.label)}</button>`).join('');
     const banner = st ? `<div class="rvstaged"><span class="what"><b>${esc(FOLLOW_WORD.staged.replace('{what}', st.label || st.op))}</b></span>${st.local ? '<span class="hint">staging…</span>' : ''}<button class="btn small" data-opt="undecide" ${st.local ? 'disabled' : ''}>${esc(FOLLOW_WORD.takeBack)}</button></div>` : '';
@@ -7104,6 +7144,64 @@
       </div>
       <div class="note">${esc(FOLLOW_WORD.note)}</div>
     </div>`;
+  }
+  // A tag question on Review (task stats 1t): the follow-up card's frame (the head line with the project, the name as a link, the day,
+  // Show the task, Not sure and Skip for now in the bar), what Factotum filed the task as, Right and Not right. On a kind of work Not right
+  // is a toggle (data-fkinds: wired in wire(), no Review option, no press) that opens the kinds as chips, the filed one left out; a chip
+  // is the answer. On a signal Not right is the answer. On "nothing fits" the chips and None of them show at once. Every answer is an
+  // option the server offered; every name is his config's, drawn through esc.
+  function followTagHtml(entry, v) {
+    const it = entry.item || {}, about = it.about || {}, a = it.asks || {}, st = staged.get(entry.key), key = entry.key;
+    const opts = entry.options || [], opt = id => opts.find(o => o.id === id);
+    const signal = a.list === 'signal', nothing = !signal && a.key == null;
+    const day = about.closed_on ? FOLLOW_WORD.done.replace('{day}', dayWords(about.closed_on)) : '';
+    const filed = signal ? FOLLOW_WORD.marked.replace('{signal}', () => String(a.name || a.key || ''))
+      : nothing ? FOLLOW_WORD.noKind : FOLLOW_WORD.filed.replace('{kind}', () => String(a.name || a.key || ''));
+    const btn = (o, cls) => o ? `<button class="${cls}" data-opt="${esc(o.id)}">${esc(o.label)}</button>` : '';
+    const chips = opts.filter(o => o && o.named && String(o.id).startsWith('kind:') && !(a.key != null && o.id === 'kind:' + a.key));
+    const open = nothing || followKindsOpen(key), toggle = !signal && !nothing && chips.length > 0;
+    const answers = nothing ? '' : btn(opt('right'), 'btn') + (signal ? btn(opt('not_right'), 'btn')
+      : toggle ? `<button class="btn" data-fkinds="${esc(key)}" aria-expanded="${open}">${esc(FOLLOW_WORD.notRight)}</button>` : '');
+    const kinds = open && (chips.length || opt('none')) ? `<div class="fkinds" role="group" aria-label="${esc(FOLLOW_WORD.qWhich)}">${nothing ? '' : `<p class="hint">${esc(FOLLOW_WORD.qWhich)}</p>`}${chips.map(o => btn(o, 'chip')).join('')}${btn(opt('none'), 'chip fnone')}</div>` : '';
+    const banner = st ? `<div class="rvstaged"><span class="what"><b>${esc(FOLLOW_WORD.staged.replace('{what}', () => st.label || st.op))}</b></span>${st.local ? '<span class="hint">staging…</span>' : ''}<button class="btn small" data-opt="undecide" ${st.local ? 'disabled' : ''}>${esc(FOLLOW_WORD.takeBack)}</button></div>` : '';
+    return `<div class="review">
+      ${navHtml(v)}
+      <div class="card fcard ftag" data-key="${esc(key)}">
+        ${banner}
+        <div class="why new">${esc(FOLLOW_WORD.tag)}${about.project ? ' · ' + esc(about.project) : ''}</div>
+        <h2><a href="/t/${+about.id}" data-open-task="${+about.id}">${esc(about.name || '')}</a></h2>
+        ${day ? `<p class="hint">${esc(day)}</p>` : ''}
+        ${followTaskToggleHtml(key)}
+        <p class="ffiled">${esc(filed)}</p>
+        <p class="fq">${esc(nothing ? FOLLOW_WORD.qWhich : FOLLOW_WORD.qTag)}</p>
+        ${answers ? `<div class="fanswers">${answers}</div>` : ''}
+        ${kinds}
+        ${followTaskHtml(entry)}
+        ${sayHtml(entry)}
+        <div class="rvbar">${rvnavHtml(v)}<div class="big two"><button class="btn" data-opt="unsure">${esc(TIME_WORD.unsure)}</button><button class="btn" data-opt="next">${esc(FOLLOW_WORD.skip)}</button></div></div>
+      </div>
+      <div class="note">${esc(FOLLOW_WORD.note)}</div>
+    </div>`;
+  }
+  // A tag question's kinds are open for one item key while that item stays in front (ui.fKinds, as ui.fTask): another item drawn closes them.
+  function followKindsOpen(key) {
+    const f = ui.fKinds;
+    return !!f && f.key === String(key) && f.at === rp.drawnAt;
+  }
+  // The Not right toggle's tap on a kind of work: the kinds shown or hidden, nothing sent (no Review option, never a press).
+  function followKindsToggle(key) {
+    ui.fKinds = followKindsOpen(key) ? null : { key: String(key), at: rp.drawnAt };
+    render();
+    if (ui.fKinds) followKindsReveal();
+  }
+  // On a phone, the opened kinds are scrolled above Review's bar at the bottom, never behind it.
+  function followKindsReveal() {
+    if (!PHONE()) return;
+    const box = document.querySelector('#panel .review .card .fkinds'); if (!box) return;
+    const big = document.querySelector('#panel .review .card .rvbar');
+    const b = big && big.getClientRects().length ? big.getBoundingClientRect() : null;
+    const over = box.getBoundingClientRect().bottom - ((b && b.height ? b.top : innerHeight) - 8);
+    if (over > 0) window.scrollBy(0, over);
   }
   // A follow-up's task in full, read-only, inside its card (2026-11-27, the owner's request): "Show the task" under the title opens,
   // below the question and the answers, what an opened task shows (Where this stands, the task's own payload's linked tasks and
@@ -7132,7 +7230,7 @@
   // The toggle's tap: open (the task read with `peek` when it is not held, or held from before a load) or close, then drawn.
   function followTaskToggle(key) {
     if (followTaskOpen(key)) { ui.fTask = null; render(); return; }
-    const m = /^f:(?:took|dropped):(\d+)$/.exec(String(key)); if (!m) return;
+    const m = /^f:(?:took|dropped|tag):(\d+)$/.exec(String(key)); if (!m) return;
     const id = +m[1], d = detailCache.get(id);
     ui.fTask = { key, at: rp.drawnAt };
     if (d && (d.failed || d.missing)) detailCache.delete(id);      // asked again: Loading until it answers
@@ -8012,6 +8110,8 @@
     if (c.field === 'evidence') return 'evidence #' + ((v || {}).evidence_id || '?') + ' ' + ((v || {}).verdict || '');
     // stats (stage 1a): a time answer, a start mark, why a dropped task went; never the record's JSON
     if (c.field === 'time') return v && v.kind === 'start' ? 'started working on it' : v && v.kind === 'took' ? 'your time: ' + timeSaid(v.bucket) + (o && o.kind === 'took' ? ` (was ${timeSaid(o.bucket)})` : '') : 'your time: taken back';
+    // a tag answer (Check tags', Review's tag question: task stats 1t), never "why it went"
+    if (c.field === 'answer' && ((v && v.kind === 'tag') || (!v && o && o.kind === 'tag'))) return 'the tag: ' + (v ? TAG_ANSWER_WORD[v.answer] || 'not sure' : 'taken back') + (v && o && o.answer ? ` (was ${TAG_ANSWER_WORD[o.answer] || 'not sure'})` : '');
     if (c.field === 'answer') return 'why it went: ' + (v ? DROP_WORD[v.answer] || 'not sure' : 'taken back') + (v && o && o.answer ? ` (was ${DROP_WORD[o.answer] || 'not sure'})` : '');
     if (c.field === 'tags') return tagsSaid(c);
     if (c.field === 'thread') return v && v.subject ? `follows the mail thread “${cut(v.subject, 80)}”` : v ? 'follows a mail thread' : 'no longer follows the mail thread';
@@ -10224,6 +10324,7 @@
     // task, two on a card), so a second quick tap would land on a control that was not there when it began.
     panel.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => { if (rvSettles(b.dataset.opt, !!b.closest('.review .card')) && Date.now() - rp.drawnAt < RV_SETTLE_MS) return; reviewRun(b.dataset.opt); });
     panel.querySelectorAll('[data-ftask]').forEach(b => b.onclick = () => followTaskToggle(b.dataset.ftask));      // a follow-up's task shown in its card (2026-11-27)
+    panel.querySelectorAll('[data-fkinds]').forEach(b => b.onclick = () => followKindsToggle(b.dataset.fkinds));      // a tag question's kinds shown (task stats 1t)
     panel.querySelectorAll('[data-aloud="start"]').forEach(b => b.onclick = () => aloudStart());      // Review aloud: the tap starts it (audio is allowed only inside one)
     panel.querySelectorAll('[data-aloud="review"]').forEach(b => b.onclick = () => aloudToReview());      // in Assist mode the slot takes the session back to Review
     panel.querySelectorAll('[data-ctx-more]').forEach(b => b.onclick = () => { ui.ctxOpen = ui.ctxOpen === +b.dataset.ctxMore ? null : +b.dataset.ctxMore; render(); });

@@ -1247,10 +1247,19 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 .fcard .ftask { margin: 0 0 6px; font-size: 13px; }
 .fcard .fdetails { margin: 0 0 12px; padding: 4px 12px 12px; background: var(--surface-2); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .fcard .fdetails .dgrid { padding-top: 4px; }
+/* A tag question (task stats 1t, app.js followTagHtml): what Factotum filed it as, Right and Not right, the kinds as chips that wrap. */
+.fcard .ffiled { margin: 4px 0 0; overflow-wrap: anywhere; }
+.fcard .fkinds { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.fcard .fkinds .hint { flex: 1 1 100%; margin: 0; }
+.fcard .fkinds .chip { font: inherit; font-size: 14px; padding: 6px 14px; min-height: 36px; max-width: 100%; border: 1px solid var(--line); background: var(--surface); color: var(--fg); white-space: normal; overflow-wrap: anywhere; text-align: left; cursor: pointer; }
+.fcard .fkinds .chip:hover { border-color: var(--accent); }
+.fcard .fkinds .chip.fnone { color: var(--muted); }
+.fcard [data-fkinds][aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); }
 @media (max-width: 700px) {
   .review .rvtop .rvb, .review .rvtop .rvn { display: none; }      /* Back and Next are in the bar at the bottom */
   .fcard .fanswers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fcard .fanswers .btn { min-height: 44px; }
+  .fcard .fkinds .chip { min-height: 44px; }
   .review .rvtop .btn { min-height: 40px; }
   .review .rvrow { grid-template-columns: 6.5em minmax(0, 1fr); min-height: 44px; }
   .review .rvacts .btn { flex: 1 1 100%; min-height: 48px; }
