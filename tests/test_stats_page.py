@@ -337,3 +337,16 @@ out.state = Object.fromEntries([...h.matchAll(/<section class="stp( folded)?" da
 statsFold('where'); out.where = /<section class="stp" data-panel="where">/.test(renderStats());
 """, {"res": res})
     assert r["state"]["follow"] is True and r["state"]["where"] is False and r["where"] is True
+
+
+def test_the_where_heading_drops_below_large_when_large_tasks_are_in_the_hours(answers):
+    res = answers["month"]
+    r = _run(DRAW + r"""
+const head = h => ((/data-panel="where"><h3>(.*?)<\/h3>/.exec(h) || [])[1] || '').replace(/^.*<span class="base">([^<]*)<\/span>.*$/, '$1');
+out.below = head(renderStats());
+stv.res.panels.where.large_counted = true;
+out.all = head(renderStats());
+""", {"res": res})
+    n = res["panels"]["where"]["base"]
+    assert res["panels"]["where"]["large_counted"] is False
+    assert r["below"] == f"{n} tasks below large" and r["all"] == f"{n} tasks with a size"

@@ -635,7 +635,11 @@ def _where(x: _Ctx) -> dict:
         any(any(g["answer"]["bucket"] == "week_plus" for g in by_size.get(f["size"], [])) for f, iv in in_hours if iv[2] == "pooled")
     lo = sum(iv[0] for _, iv in in_hours)
     hi = sum(iv[1] for _, iv in in_hours)
-    label = "checked" if answers_used else "start"
+    # "checked" only once a size used in the hours has reached the floor; a task's own answer still gives its own interval
+    label = "checked" if any(len(by_size.get(s, [])) >= floor for s in used_sizes) else "start"
+    large_in_hours = sum(1 for f, _ in in_hours if f["size"] == "L")
+    lo_h, hi_h = D.round_hours(lo / 60), D.round_hours(hi / 60)
+    form = "under_10" if hi_h < 10 else "up_to" if lo_h == 0 else "about"     # which words the rounded bounds take
     notes = ["estimate", label if label == "checked" else "not_yet_checked"]
     if large:
         notes += ["large_beside", "below_large_only"]
@@ -658,7 +662,8 @@ def _where(x: _Ctx) -> dict:
              "tasks": tasks_by.get(k, 0), "large": large_by.get(k, 0)} for k in keys]
     out = _panel("all", None, len(in_hours), notes, label=label, answers_used=answers_used,
                  answers_given=sum(len(v) for v in by_size.values()), needed=floor, large=len(large), unsized=unsized,
-                 hours={"lo": D.round_hours(lo / 60), "hi": D.round_hours(hi / 60), "at_least": at_least} if in_hours else None,
+                 large_counted=large_counted, large_in_hours=large_in_hours,
+                 hours={"lo": lo_h, "hi": hi_h, "at_least": at_least, "form": form} if in_hours else None,
                  rows=rows, sizes=sizes, meetings=_meetings(x), claude_code=_claude_code(x))
     _tag_note(x, "where", out["notes"])
     return out
@@ -672,14 +677,15 @@ def _meetings(x: _Ctx) -> dict:
             if f and f["counted"]:
                 tasks_of.setdefault(l["ref"], []).append(f)
     starts = [d for d in (_day(r["start_utc"] or r["seen_at"], x.cfg) for r in x.rec.recordings) if d is not None]
-    total, by_project = 0, {}
+    total, by_project, known = 0, {}, 0
     for r in x.rec.recordings:
         if not _within(_day(r["start_utc"] or r["seen_at"], x.cfg), x.rng) or not isinstance(r["duration_s"], int):
             continue
         total += r["duration_s"]
+        known += 1
         for p in sorted({f["project"] or "(none)" for f in tasks_of.get(r["ref"], [])}):
             by_project[p] = by_project.get(p, 0) + r["duration_s"]
-    return {"since": _iso(min(starts)) if starts else None, "hours": round(total / 3600, 1),
+    return {"since": _iso(min(starts)) if starts else None, "hours": round(total / 3600, 1), "recordings": known,
             "rows": [{"key": k, "hours": round(v / 3600, 1)} for k, v in sorted(by_project.items(), key=lambda kv: (-kv[1], kv[0]))]}
 
 
@@ -1056,6 +1062,18 @@ PANEL_FNS = {"flow": _flow, "follow": _follow, "where": _where, "multi": _multi,
 
 # ---- compute and run --------------------------------------------------------------------------------------------------------
 
+def _clamp(params: dict, fx: dict, today: date, cfg) -> None:
+    """A custom period's `from` starts no earlier than the earliest day the data holds (the earliest of the tasks' created, due
+    and closed days, from the one read), and a custom period with no `from` starts there; the day is written back into
+    `params`, so every caller says the day the figures cover. With no data at all, the period's last day."""
+    if params["period"] != "custom":
+        return
+    frm, to = D.period_range("custom", today, cfg, _iso_day(params.get("from")), _iso_day(params.get("to")))
+    days = [d for f in fx.values() for d in (f["created_day"], f["due"]["day"], f["raw_close_day"]) if isinstance(d, date)]
+    earliest = min(days) if days else to
+    if frm is None or frm < earliest:
+        params["from"], params["to"] = _iso(min(earliest, to)), _iso(to)     # `to` as read, so a reversed pair stays in order
+
 def compute(rec: Record, cfg, params: dict, today: date, audience: str = "private") -> dict:
     """Every asked panel's figures for the period: numbers, days and ids, never a sentence. Only the private audience exists
     in this stage."""
@@ -1063,6 +1081,7 @@ def compute(rec: Record, cfg, params: dict, today: date, audience: str = "privat
         raise ValueError("only the private audience exists in stage 1s")
     params = normalise(params, today, cfg)
     fx = facts(rec, cfg, today)
+    _clamp(params, fx, today, cfg)
     x = _Ctx(rec, fx, cfg, params, today)
     created = [f["created_day"] for f in fx.values() if f["created_day"]]
     snaps = sorted(x.snap_days)

@@ -114,7 +114,7 @@ def test_where_it_went_counts_large_tasks_beside(conn, cfg, world):
     p = panel(conn, cfg, "where")
     # four L answers: the five L tasks finished in November are counted beside, none in the hours or the rows' shares
     assert (p["large"], p["base"], p["needed"], p["answers_given"]) == (5, 10, 5, 7)
-    assert p["hours"] == {"lo": 10, "hi": 30, "at_least": False}        # XS 3 x 5-30 min, S 5 x 30-120, M 270-720 + 120-360
+    assert p["hours"] == {"lo": 10, "hi": 30, "at_least": False, "form": "about"}   # XS 3 x 5-30 min, S 5 x 30-120, M 270-720 + 120-360
     assert "large_beside" in p["notes"] and "below_large_only" in p["notes"]
     assert sum(r["large"] for r in p["rows"]) == 5 and sum(r["tasks"] for r in p["rows"]) == 10
     assert p["sizes"] == {"XS": 3, "S": 5, "M": 2, "L": 5, "none": 6}   # m_trip (M, with steps) adds no size
@@ -129,7 +129,7 @@ def test_where_it_went_counts_large_tasks_beside(conn, cfg, world):
     pooled = (round(math.exp(sum(map(math.log, lo)) / 5)), round(math.exp(sum(map(math.log, hi)) / 5)))
     assert pooled == (598, 2350)
     assert p["hours"] == {"lo": definitions.round_hours((555 + 540 + 1800 + 270 + 540 + 598) / 60),
-                          "hi": definitions.round_hours((1770 + 2400 + 7200 + 720 + 2400 + 2350) / 60), "at_least": True}
+                          "hi": definitions.round_hours((1770 + 2400 + 7200 + 720 + 2400 + 2350) / 60), "at_least": True, "form": "about"}
     assert p["hours"]["lo"] == 70 and p["hours"]["hi"] == 300 and "at_least" in p["notes"]
 
 

@@ -309,7 +309,7 @@ def group_order(name: str, cfg=None) -> Callable[[dict], tuple]:
 
 
 # ---- task stats, stage 1a: the time answers and the follow-up questions -------------------------------------------------
-STATS_VERSION = 2                       # bumped when a definition the stats read changes meaning; the snapshot records it (2: stage 1s)
+STATS_VERSION = 3                       # bumped when a definition the stats read changes meaning; the snapshot records it (2: stage 1s; 3: "checked" only once a size used has five answers)
 TIME_BUCKETS = ("under_30", "hour", "few_hours", "day", "few_days", "week_plus")     # task_time.bucket; never renamed
 TIME_UNSURE = "unsure"
 TIME_LABELS = {"under_30": "under 30 min", "hour": "about an hour", "few_hours": "a few hours", "day": "about a day",
@@ -552,11 +552,15 @@ def period_range(period: str, today: date, cfg, frm: date | None = None, to: dat
 
 
 def before_range(frm: date | None, to: date) -> tuple[date, date] | None:
-    """The period before: the same length, ending the day before `frm`. None for all time."""
+    """The period before: the same length, ending the day before `frm`. None for all time, and None when the period before
+    cannot be a date (it would start before the year 1)."""
     if frm is None:
         return None
-    end = frm - timedelta(days=1)
-    return end - timedelta(days=(to - frm).days), end
+    try:
+        end = frm - timedelta(days=1)
+        return end - timedelta(days=(to - frm).days), end
+    except OverflowError:
+        return None
 
 
 def due_that_counts(row_due, row_hard, due_changes: list[dict], cfg, imported: bool) -> dict:

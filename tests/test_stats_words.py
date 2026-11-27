@@ -1,12 +1,14 @@
 """Task stats 1s, Task 3: the sentence builder (factotum/stats_words.py) on the made-up world of tests/stats_world.py."""
 import re
+import time
 from datetime import date
 from pathlib import Path
 
 import pytest
 
 import stats_world as W
-from factotum import spoken, stats, stats_words as SW
+from factotum import definitions, spoken, stats, stats_words as SW
+from factotum.db import add_link, upsert_task
 
 ROOT = Path(__file__).resolve().parent.parent
 TODAY = W.TODAY
@@ -27,7 +29,7 @@ def test_the_new_templates_pass_the_spoken_checks():
     old = (ROOT / "factotum/spoken.py").read_text(encoding="utf-8")
     import subprocess
     base = subprocess.run(["git", "show", "a9f92f6:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
-    assert '"st_' not in base and len(ST) == 89
+    assert '"st_' not in base and len(ST) == 99         # 89, and ten from the stage's fix pass (I1, I3, M3, M5)
     for k, v in ST.items():
         assert not re.search(r"[:;—–\"“”]| - ", v), k
         assert not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v) and "percent" not in v.lower(), k
@@ -161,7 +163,95 @@ def test_a_count_of_one_takes_the_singular_noun_and_verb():
     assert f("st_voice", True, review=1, talk=1, day="x") == "One Review aloud session and one Talk session since x."
     assert f("st_flow_marks", False, day="d", sorted=1, changeover=2).startswith("On d, 1 task was sorted by the import and 2 were closed")
     assert f("st_flow_marks", False, day="d", sorted=2, changeover=1).startswith("On d, 2 tasks were sorted by the import and 1 was closed")
-    assert f("st_heard", False, n=1) == "1 date was heard in a recording and never taken on, so they are not commitments."
+    assert f("st_heard", False, n=2) == "2 firm dates came from a recording, a sweep or the import and were never taken on, so they are not commitments."
+    assert f("st_heard_one", True, n=1) == "One firm date came from a recording, a sweep or the import and was never taken on, so it is not a commitment."
     assert f("st_sources_rec", False, r=1, n=1, m=1, x=1, f=1).startswith("1 recording made 1 task,")
     assert SW._bucket_range("hour", "hour", "S", 1, False) == "Small tasks, 1 answer, all “about an hour”."
     assert SW._bucket_range("hour", "day", "S", 2, False).startswith("Small tasks, 2 answers,")
+
+
+# ---- the stage's fix pass (stage-fix-brief.md): one test an item ----------------------------------------------------------------
+
+def test_i1_where_says_where_its_hours_come_from(conn, cfg, world):
+    # (c) three answers of their own in November, but no size used has five: not "checked"
+    p = run(conn, cfg)["panels"]["where"]
+    assert (p["label"], p["answers_used"], p["large_counted"], p["large_in_hours"]) == ("start", 3, False, 0)
+    assert "not_yet_checked" in p["notes"] and "checked" not in p["notes"]
+    # (a), (b) last month: one small task, its hours estimated from sizes and under ten, never "0 to 0" nor "large tasks included"
+    last = run(conn, cfg, period="last_month")
+    lines = SW.page(last, TODAY)["panels"]["where"]["lines"]
+    assert last["panels"]["where"]["hours"]["form"] == "under_10" and "Under 10 hours, estimated from task sizes." in lines
+    assert not any("0 to 0" in s or "large tasks included" in s for s in lines)
+    assert "Under ten hours, estimated from task sizes." in SW.answer(last, "effort", TODAY)["say"]
+    h = lambda say=False, **k: SW._hours(dict({"notes": [], "large": 0, "label": "checked", "large_in_hours": 0}, **k), say)   # noqa: E731
+    assert h(hours={"lo": 10, "hi": 30, "form": "about"}) == "About 10 to 30 hours, from your answers."
+    assert h(hours={"lo": 0, "hi": 20, "form": "up_to"}, large_in_hours=2) == "Up to about 20 hours, large tasks included, from your answers."
+    assert h(True, hours={"lo": 0, "hi": 0, "form": "under_10"}, label="start") == "Under ten hours, estimated from task sizes."
+    assert h(hours={"lo": 0, "hi": 20, "form": "up_to"}, large=3, notes=["large_beside"]).startswith("Up to about 20 hours over the tasks below large, plus 3 large")
+    # (d) a fifth large answer: large tasks go into the hours, and the base no longer says "below large"
+    old = upsert_task(conn, dict(id=400, name="Clear the loft", effort="L", status="done", completed_at="2026-10-30", mentions=1,
+                                 source="Manual", created_at=W.at("2026-10-02"), edited_at=W.at("2026-10-02")))
+    W._act(conn, cfg, [{"op": "time_answer", "task_id": old, "fields": {"bucket": "few_days", "how": "later"}}], "ui", "2026-11-23")
+    p = run(conn, cfg)["panels"]["where"]
+    assert (p["label"], p["large_counted"], p["large_in_hours"]) == ("checked", True, 5)
+    assert "Among the 15 finished tasks with a size." in SW.page(run(conn, cfg), TODAY)["panels"]["where"]["lines"]
+
+
+def test_i2_not_judged_is_said_so_the_parts_add_up(conn, cfg, world):
+    # an imported Canvas item with a firm date that the import sorted to lapsed: in "came due", judged as nothing
+    upsert_task(conn, dict(id=500, name="Old quiz", source="Canvas", project=W.CANVAS, due="2026-10-16", hard=1, status="lapsed",
+                           closed_by="import", mentions=1, created_at=W.at("2026-10-02"), edited_at=W.at("2026-10-02"), completed_at="2026-11-01"))
+    add_link(conn, 500, "notion_page", f"{500:032x}", "Notion task row")
+    conn.commit()
+    r = run(conn, cfg, period="all")
+    o = r["panels"]["follow"]["outside"]
+    assert (o["came"], o["not_judged"]) == (9, 1)
+    line = next(s for s in SW.page(r, TODAY)["panels"]["follow"]["lines"] if s.startswith("Not in the rate"))
+    assert line == "Not in the rate, 2 finished with how unknown, 1 still open, 1 not judged, the outcome unknown."
+    said = sum(int(n) for n in re.findall(r"\b(\d+) ", line)) + o["resolved"]
+    assert said == o["came"]
+
+
+def test_i3_dates_never_taken_on_say_where_they_came_from(conn, cfg, world):
+    lines = SW.page(run(conn, cfg), TODAY)["panels"]["follow"]["lines"]
+    assert "2 firm dates came from a recording, a sweep or the import and were never taken on, so they are not commitments." in lines
+    assert not any("heard in a recording" in s for s in lines)
+
+
+def test_i4_a_class_kept_after_the_period_says_so(conn, cfg, world):
+    r = run(conn, cfg, period="last_month")
+    lines = SW.page(r, TODAY)["panels"]["follow"]["lines"]
+    assert "Not enough records yet. Kept since 1 November 2026." in lines and SW.T["st_none_own"] not in lines
+    said = SW.answer(r, "follow_through", TODAY)["say"]
+    assert "Not enough records yet. Kept since November first." in said and SW.T["st_none_own"] not in said
+
+
+def test_m1_m2_a_far_back_or_missing_from_is_the_earliest_day(conn, cfg, world):
+    t0 = time.perf_counter()
+    stats.run(conn, cfg, {"period": "all"}, TODAY)
+    whole = time.perf_counter() - t0
+    for frm in ("0001-01-01", "0202-11-01", None):
+        t0 = time.perf_counter()
+        r = stats.run(conn, cfg, {"period": "custom", "from": frm, "compare": True}, TODAY)
+        assert time.perf_counter() - t0 < 5 * whole + 0.5
+        assert r["params"]["from"] == r["range"]["from"] == "2026-10-01"            # imp_canvas, created 1 October
+        assert SW.page(r, TODAY)["request"].startswith("1 October 2026 to 26 November 2026.")
+    assert definitions.before_range(date(1, 1, 1), date(1, 1, 1)) is None
+
+
+def test_m3_no_sentence_about_zero_hours(conn, cfg, world):
+    last = run(conn, cfg, period="last_month")
+    assert last["panels"]["where"]["meetings"]["recordings"] == 0 and run(conn, cfg)["panels"]["where"]["meetings"]["recordings"] == 2
+    assert not any(s.startswith("Recorded meetings") for s in SW.page(last, TODAY)["panels"]["where"]["lines"])
+    assert SW._claude_code({"claude_code": {"runs": 2, "hours": 0.0}}, False) == "Claude Code ran on your tasks in 2 hand-offs."
+    assert SW._claude_code({"claude_code": {"runs": 1, "hours": 0.0}}, True) == "Claude Code ran on your tasks in one hand-off."
+
+
+def test_m4_follow_ups_are_made_and_run_out(conn, cfg, world):
+    lines = SW.page(run(conn, cfg), TODAY)["panels"]["rhythm"]["lines"]
+    assert "Follow-up questions on Review, 7 made, 4 answered, 1 not sure, 1 ran out and 1 waiting." in lines
+
+
+def test_m5_a_week_with_no_review_sitting_says_so(conn, cfg, world):
+    said = SW.answer(run(conn, cfg, period="this_week"), "reviews", TODAY)["say"]
+    assert said[1] == "No Review sitting in this period."
