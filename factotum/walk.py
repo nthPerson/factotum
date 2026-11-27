@@ -81,7 +81,7 @@ class Kind:
                                               #   always written
     drivers: tuple[str, ...]
     words: dict[str, str]                     # every key of WORDS_NEEDED (and GROUP_WORDS_NEEDED with groups): `register` checks
-    source: Callable[[sqlite3.Connection, dict, date, dict], dict]   # {"tasks": [entry], "cards": [entry]}, each entry with "key"
+    source: Callable[[sqlite3.Connection, dict, date, dict], dict]   # {"tasks": [entry], "cards": [entry], "followups": [entry]}, each entry with "key"
     state: Callable[[str, dict | None, dict | None, dict, set, set], str]   # (key, stored, entry, deciding, keys, evs)
     place: Callable[[dict, date, dict | None], tuple] | None = None         # arrivals' order; urgent when place(...)[0] == 0
     groups: Groups | None = None
@@ -173,7 +173,7 @@ class Plan:
 
 def item_kind(key: str) -> str:
     """An item's kind by its key: t → task, s → card, g → group."""
-    return {"t": "task", "s": "card", "g": "group"}.get(str(key)[:1], "task")
+    return {"t": "task", "s": "card", "g": "group", "f": "followup"}.get(str(key)[:1], "task")
 
 
 def trows(tray_entries) -> list[tuple[str, dict, dict]]:
@@ -240,7 +240,7 @@ def plan(kind: Kind, row: dict, stored: list[dict], source: dict, tray_entries, 
     `alike` (groups.min to groups.max of one base, more split) arrive as a new group; without it nothing new is grouped and
     the groups the walk holds stay."""
     alike = alike or {}
-    entries = {e["key"]: e for e in list(source.get("tasks") or []) + list(source.get("cards") or [])}
+    entries = {e["key"]: e for e in list(source.get("tasks") or []) + list(source.get("cards") or []) + list(source.get("followups") or [])}
     trows_ = trows(tray_entries)
     deciding: dict[str, list[str]] = {}
     for k, _, m in trows_:

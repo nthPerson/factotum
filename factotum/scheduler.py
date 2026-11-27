@@ -309,7 +309,7 @@ class Scheduler:
         if st.get("state.last_review_at") == today.isoformat():
             return None
         queue = review_queue.queue(self.conn, ecfg, today)
-        n = len(queue) + review_queue.card_count(self.conn)
+        n = len(queue) + review_queue.card_count(self.conn) + review_queue.followup_count(self.conn, ecfg, today)   # names from tasks only
         if not n:
             return None
         base = str(C.get(ecfg, "server.public_url", "")).rstrip("/")

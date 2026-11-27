@@ -808,8 +808,10 @@ def test_a_review_only_say_pays_only_for_the_session_thread(client, monkeypatch)
     assert len(looks) > n0                                             # the keepers did look while the says were counted
 
 
-TYPED_STMTS = 255                        # this test's own path; the same say at 1926a2c costs 9 fewer and one connection fewer (the record write)
-VOICE_STMTS = 149                        # likewise: 9 more than 1926a2c, one connection more
+TYPED_STMTS = 265                        # this test's own path; the same say at 1926a2c costs 9 fewer and one connection fewer (the record write)
+                                         # +10: Review's source and counts each read `followups` once (1f, Task 1; 255 before)
+VOICE_STMTS = 155                        # likewise: 9 more than 1926a2c, one connection more
+                                         # +6: Review's source and counts each read `followups` once (1f, Task 1; 149 before)
 
 
 def test_a_tap_or_a_switch_drops_the_open_claude_turn(client, monkeypatch):

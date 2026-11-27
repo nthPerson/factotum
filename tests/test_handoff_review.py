@@ -254,7 +254,8 @@ def test_a_world_with_no_handoff_answers_as_the_base_did(tmp_path):
         assert r.returncode == 0, r.stderr[-2000:]
         outs.append(r.stdout)
     a, b = (json.loads(o) for o in outs)
+    assert b["items"].pop("followups") == []      # 1f: review_queue.items always has the follow-ups' list, empty in a world without rows
     assert len(a["items"]["tasks"]) >= 5
     for k in a:
         assert a[k] == b[k], k
-    assert outs[0] == outs[1]
+    assert a == b                                 # the whole answer (before 1f: the two outputs as text)

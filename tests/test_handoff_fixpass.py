@@ -141,8 +141,9 @@ def test_a_lost_handoff_has_its_own_label_on_review(conn, cfg):
     assert one["reasons"] == ["handoff"] and two["reasons"] == ["handoff_lost"] and two["flags"] == {"handoff": "lost"}
     assert lifecycle.label("handoff_lost") == "Factotum lost track of a hand-off" and lifecycle.label("handoff") == "A hand-off finished"
     assert two["recommendation"] is None and two["rec_held"] == recommend.TEXTS["handoff_held"]
-    assert [r for r in lifecycle.ORDER if r != "handoff_lost"] == (lifecycle.REVIEW_ORDER[:lifecycle.REVIEW_ORDER.index("new")] + ["handoff"]
-                                                                  + lifecycle.REVIEW_ORDER[lifecycle.REVIEW_ORDER.index("new"):])
+    assert lifecycle.ORDER[-2:] == ["followup_took", "followup_dropped"]          # 1f: the follow-ups' two reasons, last
+    assert [r for r in lifecycle.ORDER[:-2] if r != "handoff_lost"] == (lifecycle.REVIEW_ORDER[:lifecycle.REVIEW_ORDER.index("new")] + ["handoff"]
+                                                                       + lifecycle.REVIEW_ORDER[lifecycle.REVIEW_ORDER.index("new"):])
     v = review_pass.begin_or_resume(conn, cfg, DAY, by="page · test")
     assert v["labels"] == {**lifecycle.REVIEW_LABELS, "handoff": "A hand-off finished", "handoff_lost": "Factotum lost track of a hand-off"}
     why = {r["key"]: r["why"] for r in v["list"]}

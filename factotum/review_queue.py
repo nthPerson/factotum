@@ -84,7 +84,8 @@ def items(conn, cfg: dict, today: date) -> dict:
     """The whole queue as GET /api/review ships it, built once for every reader: `tasks`, each
     {key: "t:<id>", task (decorated, `rel` compacted), reasons, primary, texts, link_suggestions, since
     (only for "linked_changed"), flags, evidence, evidence_lines, recommendation, rec_held}, and `cards`, each with
-    `key: "s:<id>"` (review_cards) and the same two, each list in Review's order (order_key; `queue` keeps the lifecycle's own order for the count,
+    `key: "s:<id>"` (review_cards) and the same two, and `followups` (stage 1f: the ten waiting questions, `followups.items`, keys
+    `f:<kind>:<task id>`, never given a recommendation), each list in Review's order (order_key; `queue` keeps the lifecycle's own order for the count,
     the nudge and the planner). No cap, no exclusion, nothing left out for being decided. Reads only: the day's link
     suggestions (suggestions.session) are the caller's to write first."""
     from . import review_cards               # lazy: review_cards imports ripple, which imports the planner
@@ -94,7 +95,8 @@ def items(conn, cfg: dict, today: date) -> dict:
     tasks = sorted(_finish(conn, full, open_tasks, fl, review_cards.evidence_by_task(conn)), key=lambda e: order_key(e, today, cfg))
     cards = sorted(review_cards.cards(conn, cfg), key=lambda e: order_key(e, today, cfg))
     recommend_all(conn, cfg, today, tasks + cards)
-    return {"tasks": tasks, "cards": cards}
+    from . import followups                  # lazy, as review_cards is
+    return {"tasks": tasks, "cards": cards, "followups": followups.items(conn, cfg, today)}
 
 
 def recommend_all(conn, cfg: dict, today: date, entries: list[dict]) -> None:
@@ -160,22 +162,33 @@ def card_count(conn) -> int:
                         SUGGESTION_KINDS).fetchone()[0]
 
 
+def followup_count(conn, cfg: dict, today: date) -> int:
+    """The follow-up questions waiting on Review today (stage 1f): the ten of `followups.waiting`. Reads only."""
+    from . import followups
+    return len(followups.waiting_keys(conn, cfg, today))
+
+
 def undecided_count(conn, cfg: dict, today: date, exclude=frozenset()) -> int:
-    """The number beside Review once the tray is on the server: the queue's tasks and cards with no tray row that
-    `decides` them (and, for a page loaded before that, no task in its `exclude`). Reads only."""
+    """The number beside Review once the tray is on the server: the queue's tasks, cards and follow-ups with no tray row
+    that `decides` them (and, for a page loaded before that, no task in its `exclude`). Reads only."""
+    from . import followups
+    fkeys = followups.waiting_keys(conn, cfg, today)          # read once, handed to `count`
     decided = {r[0] for r in conn.execute("SELECT DISTINCT decides FROM tray WHERE decides IS NOT NULL")}   # tray.decided's column, read here
     tasks = {int(d[2:]) for d in decided if d.startswith("t:") and d[2:].isdigit()}                          # (tray imports chat: no import here)
     cards = [int(d[2:]) for d in decided if d.startswith("s:") and d[2:].isdigit()]
     marks = ",".join("?" * len(SUGGESTION_KINDS))
     staged_cards = conn.execute(f"SELECT COUNT(*) FROM evidence WHERE judged_at IS NULL AND task_id IS NULL AND kind IN ({marks})"
                                 f" AND id IN ({','.join('?' * len(cards))})", (*SUGGESTION_KINDS, *cards)).fetchone()[0] if cards else 0
-    return count(conn, cfg, today, exclude=set(exclude) | tasks) - staged_cards
+    staged_followups = sum(1 for k in fkeys if k in decided)  # a staged answer whose question left the ten is not among them
+    return count(conn, cfg, today, exclude=set(exclude) | tasks, _fkeys=fkeys) - staged_cards - staged_followups
 
 
-def count(conn, cfg: dict, today: date, exclude=frozenset()) -> int:
-    """len(queue(...)) over the open rows not in `exclude` (the page's tray), plus card_count(conn)."""
+def count(conn, cfg: dict, today: date, exclude=frozenset(), *, _fkeys=None) -> int:
+    """len(queue(...)) over the open rows not in `exclude` (the page's tray), plus card_count(conn), plus the follow-ups
+    waiting (followup_count; `_fkeys` is `undecided_count`'s own read of their keys, so it reads them once)."""
     open_tasks = relations.annotate(conn, [t for t in rows(conn, "SELECT * FROM tasks WHERE status = 'open'") if t["id"] not in exclude], cfg)
-    return len(queue(conn, cfg, today, open_tasks)) + card_count(conn)
+    nf = len(_fkeys) if _fkeys is not None else followup_count(conn, cfg, today)
+    return len(queue(conn, cfg, today, open_tasks)) + card_count(conn) + nf
 
 
 def _card_reason(entry: dict) -> str:
@@ -194,9 +207,11 @@ def order_key(entry: dict, today: date, cfg: dict | None = None) -> tuple:
     """Review's order (design 6.7): (tier, inner, due or "9999", -score, (kind, id)). Tier 0: a task with a hard date
     today, tomorrow or past, or a card whose date is that near; inner = (due, the reason's rank). Tier 1: every other
     task (a group as `new`) and a card due within CARD_SOON_DAYS; inner = the reason's rank. Tier 2: any other card, by
-    its date then its id. A date is `definitions.due_sort` (the owner's day of the due, then when it falls, `cfg`'s
+    its date then its id. Tier 3: a follow-up question (1f), by its place in the ten. A date is `definitions.due_sort` (the owner's day of the due, then when it falls, `cfg`'s
     zone), so two shapes of one instant sort together; within a tier the types never mix."""
     key = str(entry.get("key") or "")
+    if key.startswith("f:"):                                          # a follow-up question (1f): after every task and card, never urgent
+        return (3, 0, definitions.due_sort({}, cfg), 0.0, (3, int(entry.get("order") or 0)))
     if key.startswith("s:"):
         f = entry.get("fields") or {}
         d = definitions.due_day(f.get("due"), cfg)

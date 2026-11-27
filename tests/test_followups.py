@@ -9,9 +9,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from conftest import task
-from factotum import batches, definitions as D, followups as F
+from factotum import batches, config as C, definitions as D, followups as F
 from factotum.api import NOT_PRESS, PRESS_ROUTES, create_app
-from factotum.db import connect, get_settings, upsert_task
+from factotum.db import connect, get_settings, init_db, set_setting, upsert_task
 
 T0 = datetime(2026, 11, 20, 18, 0, tzinfo=timezone.utc)      # 10:00 on the 20th where the fixture's owner is (Los Angeles)
 TODAY = date(2026, 11, 20)
@@ -68,6 +68,7 @@ def row(conn, task_id, kind, made_at, toast_at=None, why="close"):
 # --- making rows -----------------------------------------------------------------------------------------------------------
 
 def test_the_first_run_marks_and_makes_nothing(conn, cfg):
+    set_setting(conn, F.SEEDED_KEY, {"at": T0.isoformat(), "rows": 0})      # 1f: the catch-up made already (it has tests of its own)
     mk(conn, 1, effort="L")
     mk(conn, 2, effort="M")
     close(conn, [1])
@@ -162,6 +163,52 @@ def test_the_mark_never_passes_a_batch_that_is_too_young(conn, cfg):
     assert kinds(conn) == [(1, "took")] and get_settings(conn)[F.SINCE_KEY] == b1
     F.make_rows(conn, cfg, now + timedelta(minutes=10))
     assert kinds(conn) == [(1, "took"), (2, "took"), (3, "took")] and get_settings(conn)[F.SINCE_KEY] == b3 > b2
+
+
+# --- the catch-up (stage 1f) -----------------------------------------------------------------------------------------------
+
+def done(conn, i, effort, closed, **kw):
+    upsert_task(conn, task(id=i, name=f"t{i}", status="done", effort=effort, completed_at=closed, **kw))
+    conn.commit()
+
+
+def test_the_catch_up_is_seeded_once_large_first(conn, cfg, tmp_path):
+    done(conn, 1, "L", "2026-09-01")
+    done(conn, 2, "L", "2026-10-01")
+    done(conn, 3, "L", None)                                      # no recorded close day: last of the large ones
+    done(conn, 4, "M", (TODAY - timedelta(days=5)).isoformat())
+    done(conn, 5, "M", (TODAY - timedelta(days=40)).isoformat())
+    done(conn, 6, "S", (TODAY - timedelta(days=1)).isoformat())
+    done(conn, 7, "L", "2026-11-01")                              # a task with steps
+    mk(conn, 8)
+    conn.execute("INSERT INTO relations (src, dst, kind, source, created_at) VALUES (8, 7, 'part_of', 'test', '2026-10-01T00:00:00+00:00')")
+    done(conn, 9, "L", "2026-11-02", closed_by="merge")
+    assert F.make_rows(conn, cfg, T0) == "0 questions made; 4 catch-up questions made"
+    conn.commit()
+    assert [(r["task_id"], r["kind"], r["why"], r["batch_id"]) for r in frows(conn)] == \
+        [(2, "took", "catchup", None), (1, "took", "catchup", None), (3, "took", "catchup", None), (4, "took", "catchup", None)]
+    assert get_settings(conn)[F.SEEDED_KEY] == {"at": T0.isoformat(), "rows": 4}
+    done(conn, 10, "L", "2026-11-03")
+    assert F.make_rows(conn, cfg, T0 + timedelta(hours=1)) is None and len(frows(conn)) == 4
+    other = connect(tmp_path / "off.db")
+    init_db(other)
+    done(other, 1, "L", "2026-09-01")
+    C.set_(cfg, "stats.time.ask", False)
+    assert F.make_rows(other, cfg, T0) is None
+    assert frows(other) == [] and F.SEEDED_KEY not in get_settings(other)
+
+
+def test_a_catch_up_row_waits_from_the_next_day_for_twenty_one_days(conn, cfg):
+    done(conn, 1, "L", "2026-09-01")
+    done(conn, 2, "L", (TODAY - timedelta(days=1)).isoformat())
+    row(conn, 2, "took", T0 - timedelta(days=1))                  # a recent row, made the day before
+    F.make_rows(conn, cfg, T0)
+    conn.commit()
+    keys = lambda d: [(r["task_id"], r["why"]) for r in F.waiting_all(conn, cfg, d)]
+    assert keys(TODAY) == [(2, "close")]
+    assert keys(TODAY + timedelta(days=1)) == [(2, "close"), (1, "catchup")]
+    assert (1, "catchup") in keys(TODAY + timedelta(days=21))
+    assert (1, "catchup") not in keys(TODAY + timedelta(days=22))
 
 
 # --- waiting ---------------------------------------------------------------------------------------------------------------
@@ -304,7 +351,16 @@ def test_only_the_job_and_the_toast_route_write_the_table():
     untouched = ["review_queue.py", "review_decide.py", "review_pass.py", "review_mcp.py", "review_cards.py", "walk.py", "tray.py",
                  "recommend.py", "spoken.py", "lifecycle.py", "mcp_server.py"]
     files = [ROOT / "factotum" / f for f in untouched] + list((ROOT / "factotum" / "aloud").rglob("*.py"))      # prompts read no table
-    assert [f.name for f in files if f.is_file() and "followups" in f.read_text(encoding="utf-8")] == []
+    # Widened in 1f (Task 1): Review now reads the follow-ups, so instead of "no Review file names them", no file but
+    # followups.py (and the schema) names the table in SQL, and a Review file reaches it only through these names.
+    sql = re.compile(r"\b(FROM|JOIN|INTO|UPDATE|TABLE(\s+IF\s+NOT\s+EXISTS)?)\s+followups\b", re.I)
+    named = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "factotum").rglob("*.py") if sql.search(p.read_text(encoding="utf-8")))
+    assert named == ["factotum/db.py", "factotum/followups.py"]
+    allowed = {"waiting", "waiting_keys", "items", "item", "KEY_RE", "parse_key", "key_of", "ANSWERS", "stage_entry"}
+    for f in files:
+        text = f.read_text(encoding="utf-8") if f.is_file() else ""
+        assert not re.search(r"from\s+\S*followups\s+import|followups\s+as\s+\w", text), f.name
+        assert {m for m in re.findall(r"\bfollowups\.(\w+)", text)} <= allowed, f.name
 
 
 # --- the route -------------------------------------------------------------------------------------------------------------

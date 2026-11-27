@@ -1038,7 +1038,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         items included. Reads only (spoken Review 2a-3): the day's link suggestions are written when a pass begins
         and the offered stamp when an item comes in front (review_pass), never here. `exclude` (an old page's list of
         ids it decided) is accepted and ignored; `cap` and `total` (== len(items)) are still answered for a page
-        loaded before the pass. Under commit_lock only for one consistent snapshot."""
+        loaded before the pass. `followups` (1f, the waiting follow-up questions) only when there are some. Under
+        commit_lock only for one consistent snapshot."""
         with commit_lock:
             return _review()
 
@@ -1056,9 +1057,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         q = review_queue.items(conn, ecfg, today)
         # `suggestions`: planner creates with no task (an announcement, a hunch), Slack mentions naming no
         # task, mail and ripple creates: cards with Create / Dismiss (review_cards).
-        return {"today": today.isoformat(), "last_review_at": st.get("state.last_review_at"),
-                "cap": review_pass._cap(ecfg), "total": len(q["tasks"]), "labels": lifecycle.labels_shipped(q["tasks"] + q["cards"]),
-                "items": q["tasks"], "suggestions": q["cards"]}
+        out = {"today": today.isoformat(), "last_review_at": st.get("state.last_review_at"),
+               "cap": review_pass._cap(ecfg), "total": len(q["tasks"]), "labels": lifecycle.labels_shipped(q["tasks"] + q["cards"] + q["followups"]),
+               "items": q["tasks"], "suggestions": q["cards"]}
+        if q["followups"]:                       # 1f: the follow-up questions, shipped only when there are some
+            out["followups"] = q["followups"]
+        return out
 
     @app.post("/api/review/suggestions/{evidence_id}/create")
     def create_suggestion(evidence_id: int, body: SuggestionCreateBody | None = None):
