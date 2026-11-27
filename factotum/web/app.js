@@ -1390,6 +1390,7 @@
       // Apply replaces an older one). Without "Say how it went" the line is drawn in this toast (timeFor), else in the next one.
       const timed = ui.tab !== 'review' && res.batch_id != null && picked.some(([, s]) => s.op === 'done' && s.task_id != null && !skippedIds.has(s.task_id));
       if (timed) { toast.time = res.batch_id; toast.offer = null; }
+      else if (ui.tab === 'review') { toast.time = null; toast.offer = null; }      // no line is offered while he is on Review
       const tf = closed.length ? {} : { timeFor: res.batch_id };
       if (buttons.length) toast(said, true, Object.assign({ buttons, holdMs: closed.length ? 20000 : undefined }, tf));
       else toast(said, true, tf);
@@ -1427,6 +1428,9 @@
       try { res = await undoBatch(id); } catch (e) { toast('Undo failed: ' + e.message, true, { batch: id }); return; }     // the batch stays undoable: Undo again
       if (res.undone === false) { await load(); toast(undoSaid(res), true, { batch: id }); return; }     // not undone: its Undo stays offered
       if (lastBatch === id) lastBatch = null;
+      toast.undid = id;      // stats (stage 1a): no time line for a batch just undone, waiting or still on its way
+      if (toast.time === id) toast.time = null;
+      if (toast.offer && toast.offer.batch === id) toast.offer = null;
       await load(); toast(undoSaid(res));
     };
   }
@@ -1458,7 +1462,7 @@
   async function timeAsk(b) {
     let r = null;
     try { r = await api('/api/stats/time/ask', { method: 'POST', body: JSON.stringify({ batch_id: b }) }); } catch (_) { return; }
-    if (!r || !r.task || !Number.isInteger(r.task.id) || toast.time != null) return;
+    if (!r || !r.task || !Number.isInteger(r.task.id) || toast.time != null || toast.undid === b) return;
     toast.offer = { task: r.task, batch: b };
     timeShow();
   }

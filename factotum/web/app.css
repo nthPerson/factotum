@@ -435,10 +435,12 @@ body.tray-open main { padding-bottom: 60vh; }
 body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bottom, 0px)); }
 @media (max-width: 700px) { .toast.ask { width: calc(100vw - 32px); border-radius: 12px; } }
 /* Stats (stage 1a): the time line in the toast, under its message and Undo: a panel whose eight answers wrap. */
-.toast.timed { flex-wrap: wrap; border-radius: 12px; width: min(560px, calc(100vw - 32px)); box-sizing: border-box; row-gap: 6px; }      /* beside the phone's round button its max-width (the round button's rule) still holds */
-.toast .tline { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.toast .tline .tq { flex-basis: 100%; font-weight: 600; }
-.toast .tline .tname { flex-basis: 100%; opacity: .75; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; }
+.toast.timed { flex-wrap: wrap; border-radius: 12px; width: min(560px, calc(100vw - 32px)); box-sizing: border-box; }      /* beside the phone's round button its max-width (the round button's rule) still holds */
+/* The line keeps inside the toast's own box at any width (min-width 0: never wider than the toast for a long name or answer); its
+   margin is the gap above it, which the touch rule's gap: 0 would otherwise take away. */
+.toast .tline { flex: 1 1 100%; min-width: 0; max-width: 100%; box-sizing: border-box; margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.toast .tline .tq { flex: 1 1 100%; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.toast .tline .tname { flex: 1 1 100%; min-width: 0; max-width: 100%; opacity: .75; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; }
 .toast .tline button { text-decoration: none; border: 1px solid var(--accent-soft); border-radius: 999px; padding: 3px 10px; }
 .toast .tline button[data-time-skip] { border-color: transparent; text-decoration: underline; }
 /* Signed out (stage 1): covers the whole app until "Sign in again" reloads it at the same address. */

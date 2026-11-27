@@ -93,6 +93,15 @@ def test_the_all_row_counts_the_waiting_followups(conn, cfg):
     assert "followups_waiting" not in counts(conn, "project", "COMPE 510")
 
 
+def test_a_failed_followup_count_never_fails_the_snapshot(conn, cfg, monkeypatch):
+    world(conn)
+    def boom(*a, **kw):
+        raise sqlite3.OperationalError("no such table: followups")
+    monkeypatch.setattr(S.followups, "waiting_all", boom)
+    assert S.take(conn, cfg, DAY)
+    assert counts(conn)["followups_waiting"] == {"took": 0, "dropped": 0} and counts(conn)["open"] == 12
+
+
 def test_one_row_per_open_task(conn, cfg):
     world(conn)
     S.take(conn, cfg, DAY)

@@ -197,8 +197,11 @@ def _state(conn, cfg: dict, day: date, now_utc: datetime, after_expire: bool, bu
         c = _scope_counts(ts, dn, reasons, day, cfg, sizes)
         if kind == "all":
             c.update(review_cards=review_queue.card_count(conn), undecided=review_queue.undecided_count(conn, cfg, day), v=V)
-            fw = followups.waiting_all(conn, cfg, day)
-            c["followups_waiting"] = {k: sum(1 for r in fw if r["kind"] == k) for k in followups.KINDS}
+            try:      # the follow-up count never fails the snapshot: a failure counts none
+                fw = followups.waiting_all(conn, cfg, day)
+                c["followups_waiting"] = {k: sum(1 for r in fw if r["kind"] == k) for k in followups.KINDS}
+            except Exception:
+                c["followups_waiting"] = {k: 0 for k in followups.KINDS}
             if after_expire:
                 c["after_expire"] = True
         conn.execute("INSERT OR IGNORE INTO stats_day_counts (day, scope_kind, scope, counts_json) VALUES (?,?,?,?)", (d, kind, scope, _json(c)))

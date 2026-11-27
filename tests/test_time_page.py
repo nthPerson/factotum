@@ -280,3 +280,20 @@ out.off = statsSettingsHtml({ effective: { 'stats.time.ask': false } }, TIME_WOR
     rs = _fn("renderSettings")
     assert rs.index("${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)}") < rs.index("${statsSettingsHtml(settings, TIME_WORD)}") < rs.index("<h3>Connections</h3>")
     assert "['passkeys', HANDOFF_WORD.passkeys, HANDOFF_WORD.passkeys], ['stats', 'Stats', 'Stats'], ['connections'," in JS
+
+
+def test_no_line_after_an_apply_on_review_or_an_undo_of_the_apply():
+    r = _run(TASK + r"""
+hangs = true;
+// a line waiting behind "Say how it went", then an Apply on Review: nothing is asked
+stageDone(5); applyRes = APPLIED(); await applyAll(); await settle();
+ui.tab = 'review'; staged.clear(); stageDone(6); applyRes = APPLIED({ batch_id: 41 }); await applyAll(); await settle();
+await advance(60000);
+out.review = asks().length;
+// a line waiting, then the Apply's own Undo: nothing is asked for the batch undone
+ui.tab = 'today'; staged.clear(); stageDone(5); applyRes = APPLIED({ batch_id: 42 }); await applyAll(); await settle();
+await press('#undo'); await settle();
+await advance(60000);
+out.undo = { asks: asks().length, undone: undone };
+""")
+    assert r == {"review": 0, "undo": {"asks": 0, "undone": [42]}}
