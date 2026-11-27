@@ -53,3 +53,15 @@ def test_a_resync_does_not_lose_it(cfg, conn, tmp_path, monkeypatch):
     sync_file.keep_recording(conn, rec)
     r = one(conn, "SELECT * FROM recordings")
     assert r["duration_s"] == 99 and r["start_utc"].startswith("2026-11-02") and r["seen_at"] >= first
+
+
+def test_the_recording_is_kept_even_when_the_files_cannot_be_fetched(cfg, conn, tmp_path, monkeypatch):
+    plaud_run, _ = _fake_plaud(tmp_path)
+
+    def broken(cmd, **kw):
+        if cmd[1] in ("summary", "transcript"):
+            from types import SimpleNamespace
+            return SimpleNamespace(returncode=1, stdout="", stderr="down")
+        return plaud_run(cmd, **kw)
+    res = _run(conn, cfg, tmp_path, monkeypatch, _runner_seq(GOOD)[0], broken)
+    assert not res["ok"] and one(conn, "SELECT duration_s FROM recordings")["duration_s"] == 99

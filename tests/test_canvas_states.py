@@ -208,3 +208,27 @@ def test_a_wider_read_stamps_no_first_seen_day_and_a_skipped_course_spends_no_re
     finally:
         ITEMS.pop()
     assert not [p for p in paths if "assignments/9/" in p]
+
+
+def test_a_new_row_stamps_a_day_only_while_its_task_is_open_and_the_zero_flag_clears_on_a_hand_in(conn, cfg, monkeypatch):
+    _mk(conn, 1, "canvas:assignment:1", status="done", completed_at="2026-10-30", closed_by="canvas")
+    _mk(conn, 2, "canvas:assignment:2")
+    sub = {"submitted": True, "graded": True}
+    canvas.sweep(conn, cfg, canvas.normalize(cfg, [_item("assignment", 1, "A", sub=sub), _item("assignment", 2, "B", sub=sub)]), TODAY)
+    a, b = one(conn, "SELECT * FROM canvas_states WHERE task_id = 1"), one(conn, "SELECT * FROM canvas_states WHERE task_id = 2")
+    assert (a["submitted"], a["graded"], a["submitted_seen"], a["graded_seen"]) == (1, 1, None, None)
+    assert b["submitted_seen"] == TODAY.isoformat() and b["graded_seen"] == TODAY.isoformat()
+    _mk(conn, 3, "canvas:assignment:3")
+    z = canvas.normalize(cfg, [_item("assignment", 3, "C", sub=GRADED)])
+    z[0]["zero"] = 1
+    canvas.record_states(conn, cfg, z, TODAY)
+    assert one(conn, "SELECT zero_unsubmitted AS z FROM canvas_states WHERE task_id = 3")["z"] == 1
+    canvas.record_states(conn, cfg, canvas.normalize(cfg, [_item("assignment", 3, "C", sub={"graded": True, "submitted": True})]), TODAY)
+    assert one(conn, "SELECT zero_unsubmitted AS z FROM canvas_states WHERE task_id = 3")["z"] == 0
+
+
+def test_the_sweep_still_closes_when_the_state_keeping_fails(conn, cfg, monkeypatch):
+    _mk(conn, 1, "canvas:assignment:1")
+    monkeypatch.setattr(canvas, "record_states", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    canvas.sweep(conn, cfg, canvas.normalize(cfg, [_item("assignment", 1, "A", sub={"submitted": True})]), TODAY)
+    assert one(conn, "SELECT status FROM tasks WHERE id = 1")["status"] == "done"

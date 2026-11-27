@@ -2165,6 +2165,11 @@ as it stands; this release only changes what comes before and after it. `CHECKOU
    Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. If the OLD PID still shows after 10 s,
    `kill -INT <the old PID>`.
 
+**The window** (between the merge and the restart the old Python serves the new page; read from the code by the whole-stage review, not
+rehearsed): every tab loads and draws; a tap on "Working on it" says "Not marked: Not Found"; a tick on Settings → Stats is refused (400,
+"not a Settings key"); an Apply that finishes a task asks for the line, gets 404 and shows nothing; nothing asks to sign in again. Tap
+none of the three until the restart is done.
+
 **After the deploy** (all GETs; nothing writes):
 
 - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
@@ -2191,7 +2196,8 @@ as it stands; this release only changes what comes before and after it. `CHECKOU
 
   It prints "Canvas states kept for N tasks; R read once more; K left for the next read". The cap is 200 extra submission reads; when K
   is more than 0, run the same command again and the rest are read. Do it after the restart (it runs `init_db`, so never from a new
-  checkout against the live database while the old service is up).
+  checkout against the live database while the old service is up). Since the stage's fix pass an ordinary sweep's first row for an item whose task is already closed keeps both first-seen days empty,
+  so the order of the first sweep and the wider read does not matter.
 
 **Back out** if the first start fails or something is wrong after it. The previous commit and a restart; no restore.
 `git -C "$CHECKOUT" status --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit from step 1>`, then

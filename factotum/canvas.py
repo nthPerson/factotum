@@ -175,7 +175,7 @@ def record_states(conn: sqlite3.Connection, cfg: dict, items: list[dict], today:
     Flags only; no commit. Returns how many rows were written."""
     n = 0
     for it in items:
-        t = conn.execute("SELECT id FROM tasks WHERE source_key = ?", (it["key"],)).fetchone()
+        t = conn.execute("SELECT id, status FROM tasks WHERE source_key = ?", (it["key"],)).fetchone()
         if not t:
             continue
         tid, f = t[0], dict(it.get("flags") or flags_of({}))
@@ -189,11 +189,14 @@ def record_states(conn: sqlite3.Connection, cfg: dict, items: list[dict], today:
             ever = bool(o["submitted"] or o["submitted_seen"] or sub_now)
             prior = o["zero_unsubmitted"]
         else:
-            sub_seen = day if sub_now and not wide else None
-            grad_seen = day if f["graded"] and not wide else None
+            watched = not wide and t[1] == "open"    # a first-seen day only from a sweep that watched the change: its task is still open
+            sub_seen = day if sub_now and watched else None
+            grad_seen = day if f["graded"] and watched else None
             ever, prior = bool(sub_now), None
         z = it.get("zero")
         zero = (0 if ever else 1) if z == 1 else 0 if z == 0 else prior
+        if ever and zero:
+            zero = 0                                # a zero with a hand-in is not a zero with nothing handed in
         conn.execute("INSERT OR REPLACE INTO canvas_states (task_id, state, excused, graded, submitted, marked_complete, late, missing, submitted_seen, graded_seen, zero_unsubmitted, seen_at)"
                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                      (tid, it["state"], f["excused"], f["graded"], sub_now, f["marked_complete"], f["late"], f["missing"], sub_seen, grad_seen, zero, now_iso()))
@@ -202,7 +205,14 @@ def record_states(conn: sqlite3.Connection, cfg: dict, items: list[dict], today:
 
 
 def sweep(conn: sqlite3.Connection, cfg: dict, items: list[dict], today: date) -> str | None:
-    record_states(conn, cfg, items, today)
+    conn.execute("SAVEPOINT canvas_states")
+    try:
+        record_states(conn, cfg, items, today)
+        conn.execute("RELEASE canvas_states")
+    except Exception as e:                          # the state-keeping never costs the sweep; the type only, never item data
+        conn.execute("ROLLBACK TO canvas_states")
+        conn.execute("RELEASE canvas_states")
+        print(f"canvas: states not kept ({type(e).__name__})", file=__import__("sys").stderr)
     created, changes = [], []
     closed = moved = 0
     for it in items:

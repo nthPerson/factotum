@@ -528,16 +528,16 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
             if not found:
                 return fail(f"no Plaud recording matches the subject within a day of the mail: {subject!r}")
             rec = recording(cfg, plaud.details(cfg, found.id, run_=plaud_run), found.name, found.date)
+        if not dry_run:                             # kept as soon as the details are known, before the files are fetched
+            try:
+                keep_recording(conn, rec)
+                conn.commit()
+            except sqlite3.Error:
+                conn.rollback()
         workdir = Path(RUNS_DIR) / rec["id"]
         files = plaud.fetch_files(cfg, rec["id"], workdir, run_=plaud_run)
     except plaud.PlaudError as e:
         return fail(f"plaud: {e}")
-    if not dry_run:
-        try:
-            keep_recording(conn, rec)
-            conn.commit()
-        except sqlite3.Error:
-            conn.rollback()
     allowed = {r["id"] for r in slice_rows(conn)}
     closed = {r["id"] for r in closed_rows(conn, today)}
     prompt = build_prompt(cfg, conn, rec, received or "", files, today)

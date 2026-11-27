@@ -2422,7 +2422,11 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `submitted_seen` and `graded_seen` say the day a sweep first SAW the flag set, and a read that goes back N days did not see the moment, so
   neither a row it makes nor an existing row gets a day from it, and the ordinary sweep after it finds the flag already 1. The days also
   stay empty when the first ordinary read already found the flag set
-  (`tests/test_canvas_states.py::test_a_wider_read_stamps_no_first_seen_day_and_a_skipped_course_spends_no_read`). A failed extra read
+  (`tests/test_canvas_states.py::test_a_wider_read_stamps_no_first_seen_day_and_a_skipped_course_spends_no_read`). A NEW row stamps a day only while its task is still open (that sweep is about to close it and watched the change): at the first sweep after a deploy a
+  week of items closed earlier would otherwise all carry the deploy day for good (`::test_a_new_row_stamps_a_day_only_while_its_task_is_open_and_the_zero_flag_clears_on_a_hand_in`,
+  which also pins that `zero_unsubmitted` is cleared once the item was ever handed in). `record_states` runs in a savepoint inside `canvas.sweep`, so it never costs
+  the sweep (`::test_the_sweep_still_closes_when_the_state_keeping_fails`), and a recording's `recordings` row is kept before its files are fetched
+  (`tests/test_recordings.py::test_the_recording_is_kept_even_when_the_files_cannot_be_fetched`). A failed extra read
   never fails the sweep: catch `(httpx.HTTPError, ValueError, …)`, because a non-JSON body raises `ValueError` from `r.json()`
   (`::test_a_failed_extra_read_never_fails_the_sweep`).
 - **`time_answer` needs `time_bounds` from its CALLER, and the page cannot choose them** (2026-11-26, Planner's call 5;
