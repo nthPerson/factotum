@@ -4,7 +4,7 @@ Review's (`review_pass.REVIEW`) and a session's two (`session_walks.LIST`, `ONE`
 API, the MCP server, the aloud session, turns and assistant, and the command line.
 
 `register` is idempotent for the same object and refuses another object under a taken name, so importing this module
-twice, or `review_pass` before it, is safe. Nothing imports this module but the entry points (no cycle: it imports
+twice, or `review_pass` before it, is safe. Nothing imports this module but the entry points and `stats.py`, whose Rhythm panel reads the walks table in SQL (no cycle: it imports
 `review_pass` and `session_walks`, and neither of them, nor anything they import, imports it)."""
 from __future__ import annotations
 

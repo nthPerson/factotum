@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from . import definitions as D, followups
+from . import kinds  # noqa: F401  (the Rhythm panel reads the walks table by its kind in SQL: every such module loads the registry)
 
 PANELS = ("flow", "follow", "where", "multi", "sources", "days", "rhythm", "people", "claude", "estimates", "curio")
 SPLITS = ("none", "project", "area", "source")          # 1b adds type, skill, signal
