@@ -16,12 +16,14 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from . import batches, relations, review_cards, review_queue
+from . import batches, followups, relations, review_cards, review_queue
 from .db import begin_write
 
 OPTIONS = {"t": ("done", "drop", "keep", "later", "accept", "dismiss", "follow", "not_about", "link", "step",
                  "waits", "same", "merge", "not_related", "pin", "longterm", "due", "remind", "undecide"),
-           "s": ("create", "dismiss", "undecide")}
+           "s": ("create", "dismiss", "undecide"),
+           # a follow-up question (task stats 1f): its answers, whichever kind it asks, then Take back
+           "f": tuple(dict.fromkeys(followups.ANSWERS["took"] + followups.ANSWERS["dropped"])) + ("undecide",)}
 LATER_WORDS = {"tomorrow": "tomorrow", "fri": "Friday", "nextweek": "next week"}
 OUTCOME_MAX = 300                        # batches cuts an outcome there
 NOTE_MAX = 2000
@@ -32,6 +34,7 @@ LINK_ANSWERS = ("link", "step", "waits", "same", "merge", "not_related")
 ACCEPT_BESIDE = ("pin_top", "longterm", "add_reminder", "link", "unlink", "merge", "add_note", "set")
 REVIEWS_ONLY = ("keep", "accept", "dismiss", "follow", "not_about") + LINK_ANSWERS   # Review's answers: never with reviews=False
 ONLY_REVIEW = "a conversation's suggestion is decided on Review"                       # refused with reviews=False
+NO_NOTE = "a note goes with Done, Drop, Keep or Later; this answer has none"           # a note on a follow-up's answer
 
 # The page's toasts for a press ("" = none). Speech builds its own words (stage 2).
 SAID = {
@@ -259,8 +262,14 @@ def later_choices(today: date) -> list[dict]:
 # --- items -----------------------------------------------------------------------------------------------
 
 def load_item(conn: sqlite3.Connection, cfg: dict, today: date, key: str) -> dict:
-    """One item by key, built as Review's queue builds it (`review_queue.task_item`, `review_cards.card`). A
-    task must be open; it is an item even with no reason to be on Review today. Raises Gone. Reads only."""
+    """One item by key, built as Review's queue builds it (`review_queue.task_item`, `review_cards.card`,
+    `followups.item`). A task must be open; it is an item even with no reason to be on Review today. A follow-up is
+    one only while its question is among the ten waiting today. Raises Gone. Reads only."""
+    if followups.parse_key(key) is not None:
+        item = followups.item(conn, cfg, today, key)
+        if item is None:
+            raise Gone("that question was answered, or is no longer asked")
+        return item
     kind, n = parse_item_key(key)
     if kind == "t":
         item = review_queue.task_item(conn, cfg, today, n)
@@ -385,8 +394,14 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
     `reviews=False` (a session's list or one, design §5.2: only Review reviews): a Later sets only `snoozed_until` (no
     `last_reviewed_at`), no decision judges pending evidence, and Review's answers (Keep, accept, dismiss, follow,
     not about, the link answers) and every option on a card are refused as not offered; `prop` and `also` (a
-    conversation's proposal) are refused. Every other option stages what it stages on Review."""
+    conversation's proposal) are refused. Every other option stages what it stages on Review.
+
+    A follow-up (task stats 1f, `f:<kind>:<task id>`): its answers (`followups.ANSWERS` of its kind) and `undecide` only,
+    no note, and only on Review; an answer is ONE row under the item's own key that decides it
+    (`followups.stage_entry`), replacing an earlier answer, and judges nothing (`_followup`)."""
     mine = item_key(item)
+    if followups.parse_key(mine) is not None:
+        return _followup(mine, option, args, tray, reviews)
     kind, n = parse_item_key(mine)
     name, E = parse_option(option)
     if name not in OPTIONS[kind] or (kind == "t" and name == "dismiss" and E is None) or (kind == "s" and E is not None):
@@ -594,6 +609,25 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
     put(f"{tid}:r", {"task_id": tid, "op": "add_reminder", "fields": f,
                      "label": f"remind {when_words(f['fire_at'])}{' · ' + f['repeat'] if f['repeat'] else ''}{' · ' + label if label else ''}"})
     p.said = SAID["remind"]
+    return p
+
+
+def _followup(mine: str, option, args: dict | None, tray: dict, reviews: bool) -> Plan:
+    """`plan` for a follow-up question: an answer of its kind puts one row `(mine, the record op, mine)` and deletes an
+    earlier answer's rows it did not put again; `undecide` deletes the rows that decide it. Refused: off Review, an
+    option it does not offer, a note."""
+    fkind, tid = followups.parse_key(mine)
+    if not reviews or not isinstance(option, str) or (option not in followups.ANSWERS[fkind] and option != "undecide"):
+        raise Refused(f"{str(option)[:40]} is not offered on this item")
+    old = [k for k, _, m in _tray_rows(tray) if m.get("decides") == mine]
+    p = Plan()
+    if option == "undecide":
+        p.dels.extend(old)
+        return p
+    if _note(dict(args or {})):
+        raise Refused(NO_NOTE)
+    p.puts.append((mine, followups.stage_entry(fkind, tid, option), mine))
+    p.dels.extend(k for k in old if k != mine)
     return p
 
 

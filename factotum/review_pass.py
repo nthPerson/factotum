@@ -28,7 +28,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import config as C, dates, definitions, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, tray, walk
+from . import config as C, dates, definitions, followups, lifecycle, recommend, review_cards, review_decide, review_queue, spoken as spoken_words, suggestions, task_records, tray, walk
 from .db import get_task, rows
 from .prompts import one_line
 
@@ -72,6 +72,12 @@ WORDS = {
     "not_member": "that task is not in this group", "group_done": "every task in this group is decided already",
     "group_note": "a note belongs to one task: decide it by itself", "bad_except": "each exception names a task of this group and one option",
     "not_found": "no review {id}",
+    # a follow-up question's answers (task stats 1f: the page's buttons, definitions.TIME_LABELS / DROP_LABELS capitalised)
+    "f_under_30": "Under 30 min", "f_hour": "About an hour", "f_few_hours": "A few hours", "f_day": "About a day",
+    "f_few_days": "A few days", "f_week_plus": "A week or more", "f_not_needed": "Not needed any more",
+    "f_someone_else": "Someone else did it", "f_no_time": "No time for it", "f_decided_against": "Decided against it",
+    "f_not_real": "It wasn't a real task", "f_unsure": "Not sure",
+    "settled_answered": "It was answered.", "settled_not_asked": "It is no longer asked.",
     # never said (Review takes every move and has a stage), but `walk.register` needs every kind to carry them
     "no_move": "That move is not offered here.", "no_decisions": "Nothing can be decided here.",
 }
@@ -464,6 +470,9 @@ def _decision(entry: dict | None, key: str, option) -> bool:
         return True
     if key.startswith("s:"):
         return option in ("create", "dismiss")
+    f = followups.parse_key(key)
+    if f is not None:                                     # a follow-up: an answer moves on, as Done does; Take back does not
+        return option in followups.ANSWERS[f[0]]
     if option in ("done", "drop", "keep", "later"):
         return True
     if option.startswith("accept:") and option[7:].isdigit():
@@ -627,12 +636,20 @@ def options(entry: dict, rec, tray_entries, today: date) -> list[dict]:
     """What the owner may choose on an item, as option ids (design §4.2) with the page's words: on an open task the
     four decisions (keys d k s x), an answer for each proposal and mail on it and each suggested link (`staged` when the
     tray already holds one), Pin and Long-term beside (t l, worded by what the tray will make them); on a waiting card
-    Create and Dismiss; Take back on anything the tray decides; first the recommendation when there is one. Pure."""
+    Create and Dismiss; on a follow-up question still asked its answers in order (task stats 1f: no recommendation, no
+    Later, no Pin); Take back on anything the tray decides; first the recommendation when there is one. Pure."""
     key = review_decide.item_key(entry)
     trows = _trows(tray_entries)
     keys = {k for k, _, _ in trows}
     evs = {e.get("ev") for _, e, _ in trows if type(e.get("ev")) is int}
     out: list[dict] = []
+    f = followups.parse_key(key)
+    if f is not None:                                     # the queue's entry carries its reason; a settled one has none
+        if entry.get("primary"):
+            out += [_opt(a, WORDS["f_" + a], "answer_f") for a in followups.ANSWERS[f[0]]]
+        if any(m.get("decides") == key for _, _, m in trows):
+            out.append(_opt("undecide", WORDS["undecide"], "take_back"))
+        return out
     if rec:
         out.append(_opt("rec", str(rec.get("label") or ""), "rec", "a"))
     if key.startswith("s:"):
@@ -698,6 +715,13 @@ def _card_why(e: dict) -> str:
 
 def _settled(conn: sqlite3.Connection, cfg: dict, today: date, key: str, state: str) -> tuple[dict, str]:
     """An item no longer in the queue, as far as it can be shown, and why it is settled."""
+    f = followups.parse_key(key)
+    if f is not None:                                     # a follow-up (1f): the task it asked about, and why it is not asked
+        t = get_task(conn, f[1]) or {}
+        about = {"id": f[1], "name": t.get("name"), "status": t.get("status")}
+        why = WORDS["settled_applied"] if state == "decided" else \
+            WORDS["settled_answered"] if t and task_records.answered(conn, f[1], f[0]) else WORDS["settled_not_asked"]
+        return {"key": key, "followup": f[0], "about": about, "name": t.get("name")}, why
     kind, n = review_decide.parse_item_key(key)
     why = WORDS["settled_applied"] if state == "decided" else None
     if kind == "t":
@@ -819,7 +843,11 @@ def _line(conn: sqlite3.Connection, cfg: dict, key: str, P: Plan, trows, today: 
                 "staged": None, "applied": False, "due": None, "members": ms, "from_words": _from_words(prov, today)}
     e = P.entries.get(key)
     name = why = due = None
-    if e is not None and "task" in e:
+    f = followups.parse_key(key)
+    if f is not None:                                     # a follow-up (1f): its task's name, the question as its why, no due
+        name = (e.get("about") or {}).get("name") if e is not None else (get_task(conn, f[1]) or {}).get("name")
+        why = lifecycle.label(e.get("primary") if e is not None else f"followup_{f[0]}")
+    elif e is not None and "task" in e:
         name, why, due = e["task"].get("name"), lifecycle.label(e.get("primary")), e["task"].get("due")
     elif e is not None:
         name, why, due = (e.get("fields") or {}).get("name"), _card_why(e), (e.get("fields") or {}).get("due")

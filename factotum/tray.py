@@ -14,7 +14,7 @@ import sqlite3
 import sys
 from datetime import date
 
-from . import batches
+from . import batches, definitions
 from .db import begin_write, now_iso, set_setting
 
 STRIP = ("source_key", "created_source", "source_link", "account", "reminder_status")   # as api.apply_batch: the page never chooses these
@@ -26,11 +26,12 @@ MAX_ENTRY_BYTES = 16_384
 MAX_OPS = 200
 KEY_RE = re.compile(r"[A-Za-z0-9_:.-]{1,120}")
 REF_RE = re.compile(r"m[0-9]{1,15}-[0-9]{1,6}")                         # a chat create's tray ref (chat.tray_ref)
-ITEM_RE = re.compile(r"[tsg]:[A-Za-z0-9_:.-]{1,100}")
+ITEM_RE = re.compile(r"[tsgf]:[A-Za-z0-9_:.-]{1,100}")    # f: a follow-up question (task stats 1f), decided only by the rule
 _DIGITS = re.compile(r"[0-9]{1,15}")
 _E_KEY = re.compile(r"e:([0-9]{1,15})")
 _LEAD = re.compile(r"[0-9]{1,15}")
 DECIDING = ("done", "drop", "keep", "reopen")                          # the ops that decide a task under its bare id (and a `set` of snoozed_until)
+RECORD_ELSEWHERE = "an answer about a task is staged only by Review's follow-up question"   # a record op on any other row (1f)
 ORIGINS = ("page", "carry", "connector", "skill", "said", "assistant")   # said: the owner's word matched in Python (his, as a tap);
                                                                         # assistant: an aloud session's Claude process (Claude's)
 
@@ -203,7 +204,9 @@ def decided(conn: sqlite3.Connection) -> dict[str, list[str]]:
 
 def summary(conn: sqlite3.Connection) -> dict:
     """Counts for a read-back: {"entries", "decisions": {keep, done, drop, later, create, dismiss}, "beside": rows
-    that decide nothing, "by": {origin: rows}, "decided_by": {origin: decisions}}. A decision is counted once per item, by its deciding row."""
+    that decide nothing, "by": {origin: rows}, "decided_by": {origin: decisions}}. A decision is counted once per item, by its deciding row.
+    A follow-up's answer (its row under the item's own key) is counted as `answer`, a key `decisions` carries only when
+    there is one (task stats 1f), so a tray with none reads as before."""
     rows = _rows(conn)
     dec = dict.fromkeys(("keep", "done", "drop", "later", "create", "dismiss"), 0)
     by: dict[str, int] = {}
@@ -223,8 +226,10 @@ def summary(conn: sqlite3.Connection) -> dict:
                 one = "later"
         elif d.startswith("s:") and k == f"e:{d[2:]}":
             one = "create" if op == "create_suggestion" else "dismiss"
+        elif d.startswith("f:") and k == d:
+            one = "answer"
         if one:
-            dec[one] += 1
+            dec[one] = dec.get(one, 0) + 1
             decided_by[m["origin"]] = decided_by.get(m["origin"], 0) + 1
     return {"entries": len(rows), "decisions": dec, "beside": beside, "by": by, "decided_by": decided_by}
 
@@ -322,15 +327,19 @@ def _change(e: dict) -> dict:
 def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date) -> tuple[list[dict], list[dict], list[dict]]:
     """The batch's changes for `rows` (key, entry, meta): new tasks first (a chat create, a card's Create built by
     `review_cards.card_changes`), then the rest in `pos` order. A card's Create that can no longer be made (answered
-    since, made already) is left out with its reason. Returns (changes, gone: [{task_id, why}], cards: [{evidence_id,
-    plan}]). Reads only."""
+    since, made already) is left out with its reason, and so is a record op (`batches.RECORD_OPS`) on any row but a
+    follow-up's answer under its own item key (task stats 1f: only Review's rule stages an answer; the page's own record
+    routes write theirs directly). Returns (changes, gone: [{task_id, why}], cards: [{evidence_id, plan}]). Reads only."""
     from . import review_cards                     # lazy: review_cards imports ripple, which imports the planner
     first: list[dict] = []
     rest: list[dict] = []
     gone: list[dict] = []
     cards: list[dict] = []
-    for _, e, _ in rows:
+    for k, e, m in rows:
         op = e.get("op")
+        if op in batches.RECORD_OPS and not (k.startswith("f:") and (m or {}).get("decides") == k):
+            gone.append({"task_id": e.get("task_id"), "why": RECORD_ELSEWHERE})
+            continue
         if op == "create_suggestion":
             f = e.get("fields") or {}
             eid = f.get("evidence_id")
@@ -411,7 +420,8 @@ def apply(conn: sqlite3.Connection, cfg: dict, today: date, *, keys: list[str] |
        raises Stale and nothing is written. 2. The changes (`changes_for`; chat creates resolved inside the lock, so
        two Applies never make one twice). 3. Delete the rows (the count must match, else Stale). 4. Nothing left
        to apply: commit and answer the empty batch. 5. `batches.apply` (it commits, also when everything was
-       skipped; on an error its rollback puts the rows back). 6. The follow-ups: chat proposals marked applied, a
+       skipped; on an error its rollback puts the rows back), with `definitions.time_bounds(cfg)`, so a follow-up's time
+       answer (task stats 1f) is written with the bounds of the config in force; neither the page nor a tool gives them. 6. The follow-ups: chat proposals marked applied, a
        Slack card's message link, the live Review pass told (`review_pass.after_apply`: the items it decided get the
        batch, and a pass left with nothing undecided ends `applied`), the day marked reviewed when `finish` and `finishes`. 7. The answer:
        batches.apply's, with `skipped` holding every reason, plus `gone`, `cards`, `finished` and `tray`.
@@ -443,7 +453,8 @@ def apply(conn: sqlite3.Connection, cfg: dict, today: date, *, keys: list[str] |
             conn.commit()
             return {"batch_id": None, "applied": 0, "skipped": left_out + gone2, "created": [], "refs": {}, "ripple_queued": [],
                     "gone": gone, "cards": [], "finished": False, "tray": read(conn)}
-        res = batches.apply(conn, changes, source, today, cause=dict(cause or {}, staged_by=staged_by), max_rows=max_rows)
+        res = batches.apply(conn, changes, source, today, cause=dict(cause or {}, staged_by=staged_by), max_rows=max_rows,
+                            time_bounds=definitions.time_bounds(cfg))   # a follow-up's time answer: the bounds of the config in force
     except Exception:
         conn.rollback()
         raise
