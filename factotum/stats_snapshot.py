@@ -16,6 +16,18 @@ FILL_MAX = 30                                  # an event day is filled late at 
 V = 1
 
 
+def _stats_view(stats):
+    """The `stats` subtree without what is no figure's and may name a place (stage 2): `stats.publish` (the folder, the
+    repository, its label, the site's address, the theme) and the public page's `title` and `intro`. A subtree without them
+    is returned as it is."""
+    if not isinstance(stats, dict):
+        return stats
+    out = {k: v for k, v in stats.items() if k != "publish"}
+    if isinstance(out.get("public"), dict):
+        out["public"] = {k: v for k, v in out["public"].items() if k not in ("title", "intro")}
+    return out
+
+
 def config_view(cfg: dict) -> dict:
     """The allowlisted values the stats read; never a secret, a description or an alias."""
     projects = []
@@ -28,7 +40,7 @@ def config_view(cfg: dict) -> dict:
                 e[k] = p[k]
         projects.append(e)
     return {"taxonomy.projects": projects, "taxonomy.effort_minutes": C.get(cfg, "taxonomy.effort_minutes", None),
-            "stats": C.get(cfg, "stats", None), "review.followups": C.get(cfg, "review.followups", None),
+            "stats": _stats_view(C.get(cfg, "stats", None)), "review.followups": C.get(cfg, "review.followups", None),
             "lifecycle": C.get(cfg, "lifecycle", None), "scoring": C.get(cfg, "scoring", None)}
 
 

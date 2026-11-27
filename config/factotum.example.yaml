@@ -37,6 +37,15 @@ taxonomy:
       weight: high
       heard_as: []      # file only. How the ear writes this project's name when he says it, lower case, e.g. [lab work, the lab]; tuned from what he hears
       description: "One course this term: its lectures, assignments, quizzes, exams and study sessions. Degree paperwork goes to Thesis, not here."
+      # The public work record (task stats, file only; Settings → Stats shows these read-only). Every project you leave
+      # without a line is not counted anywhere. For example:
+      # public: detail                  # absent = none: not counted anywhere. aggregate: counted, never named. detail: counted and named by the lines below
+      # public_name: "Garden Lab"       # detail needs a public_name: the internal name is never shown
+      # public_description: "Raised beds and their records"   # one line, your words
+      # public_slug: garden-lab         # optional; else the public name, slugified (lower case letters, digits and dashes)
+      # resume: aggregate               # the resume export (a later stage): the same three settings, set apart from public
+      # resume_name: "Garden Lab"       # optional; else public_name
+      # resume_description: "Raised beds and their records"   # optional; else public_description
     - name: Thesis
       area: Research
       weight: high
@@ -415,3 +424,15 @@ stats:                          # task stats: what Factotum records about how yo
   week_starts: monday           # file only; the day a calendar week begins on the Stats tab (monday to sunday)
   spans: []                     # file only; your own named spans for asking the stats by voice ("how was this semester"). Each: a name, the other words you say for it, and its first and last day. A span still running is counted to today. For example:
   #   - {name: this semester, heard_as: [the semester, the term], start: 2026-08-24, end: 2026-12-18}
+  public:                       # file only; the public work record, built from the projects you set `public:` on (taxonomy.projects above)
+    # title: "Work record"      # absent: Publish and Download are refused. Your words, at the top of the page
+    # intro: "What I finish, month by month."   # optional; one line under the title
+    lang: en                    # the page's language tag
+    indexable: false            # false: the page asks search engines not to list it, and stats.json is not written into the folder
+    panels: { glance: true, effort: true, kinds: true, skills: true, follow_through: true, goals: true, signals: true, months: true, projects: true }   # false: that section is left out (the page says which)
+  publish:                      # file only; where Publish writes the page. No folder: no Publish and no reminder. Factotum never runs git: your own commit and push publish it
+    # folder: /home/you/site/work-record   # an absolute folder inside your site's clone, on this machine
+    # repo: /home/you/site                 # optional; that clone's root, so a check build is never written into it
+    # label: "my site"                     # optional; how the confirmation names the folder (absent: "publish folder")
+    # site_url: https://example.com/work-record/   # optional, https only; where the published page is read
+    theme: { bg: "#ffffff", fg: "#1f2328", muted: "#59636e", accent: "#0b6e4f", line: "#d1d9e0", font: "system-ui, -apple-system, Segoe UI, sans-serif", dark: { bg: "#0d1117", fg: "#e6edf3", muted: "#9198a1", accent: "#3fb68b", line: "#3d444d" } }   # colour and font tokens only

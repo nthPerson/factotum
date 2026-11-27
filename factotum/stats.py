@@ -17,7 +17,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from . import definitions as D, followups, tags as TG
+from . import definitions as D, followups, tags as TG, visibility as V
 from .batches import TAG_FIELD
 from . import kinds  # noqa: F401  (the Rhythm panel reads the walks table by its kind in SQL: every such module loads the registry)
 
@@ -53,6 +53,8 @@ BY_HAND_GROUPS = ("hand", "chat", "claude")
 SHORT_NOTICE_DAYS = 2
 UNTAGGED = "(untagged)"                                 # a split key: the task's list was never set ("(none)": set, and empty)
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# Stage 2, the public audience: the panels a public compute gives, whatever was asked (`months` is no private panel)
+PUBLIC_PANELS = ("flow", "follow", "where", "kinds", "signals", "multi", "months")
 
 
 @dataclass
@@ -80,6 +82,7 @@ class Record:
     counts: list = field(default_factory=list)
     tags: list = field(default_factory=list)            # live task_tags rows (task stats 1b): their batch not undone
     tags_added: object = None                           # the settings row state.tags.added's value (the lists he accepted)
+    audience: str = "private"                           # stage 2: "public" (or "resume") only on a record `select` made
 
 
 # ---- reading ----------------------------------------------------------------------------------------------------------------
@@ -163,6 +166,162 @@ def read(conn, cfg) -> Record:
     finally:
         if not was:
             conn.execute("PRAGMA query_only = OFF")
+
+
+# ---- the public audience: select (task stats stage 2) -----------------------------------------------------------------------
+# What `select` does to each table of the Record (the security core of stage 2, design §11.1 and §11.2 step 1): a task of a
+# project `none` for the audience is gone with every row that names it; a kept task's project is its public key (a detail
+# slug or visibility.OTHER); every free-text value is blanked; a code, a day, a number and an id are kept, each checked for
+# its shape (a value of the wrong shape is None). A column `facts` / `compute` reads for no number is blanked or its rows
+# emptied. The table is in tests/test_public_select.py's docstring and the stage's report.
+
+KEPT_CHANGE_FIELDS = D.TAKING_ON + ("status", "effort", "project", "tags", "time", "answer", "snoozed_until", "completed_at")
+NO_VALUE_FIELDS = ("created", "reminder")      # kept rows whose values hold text (a create's name and people, a reminder's label)
+OTHER_SOURCE = "(other)"                       # a task source the figures read nothing from (§4.1's table and the outside ones)
+_CODE_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")                 # a status, a size, a closer, a kind, a bucket, an answer, a key
+_STAMP_RE = re.compile(r"[0-9][0-9TZ:.+ -]{0,39}")            # a day or an instant: digits and their punctuation only
+CAUSE_KEYS = ("applied_by", "by", "staged_by", "card")         # what `definitions.owner_batch`, `by_voice` and the panels read
+
+
+def _code(v):
+    return v if isinstance(v, str) and _CODE_RE.fullmatch(v) else None
+
+
+def _stamp(v):
+    return v if isinstance(v, str) and _STAMP_RE.fullmatch(v) else None
+
+
+def _number(v):
+    return v if isinstance(v, (int, float)) or v is None else None
+
+
+def _scalar(v):
+    """A kept change value: a number, a code or a stamp; a dict or list of them (a record's {kind, bucket, how}); else None."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    if isinstance(v, str):
+        return v if (_CODE_RE.fullmatch(v) or _STAMP_RE.fullmatch(v)) else None
+    if isinstance(v, dict):
+        return {k: _scalar(x) for k, x in v.items() if isinstance(k, str) and _CODE_RE.fullmatch(k)}
+    if isinstance(v, (list, tuple)):
+        return [_scalar(x) for x in v]
+    return None
+
+
+def _cause(c):
+    """A batch's cause cut to the keys the figures read: codes, and `staged_by`'s {origin: count}."""
+    if not isinstance(c, dict):
+        return None
+    out: dict = {}
+    for k in ("applied_by", "by"):
+        if k in c:
+            out[k] = _code(c[k])
+    if isinstance(c.get("staged_by"), dict):
+        out["staged_by"] = {k: v for k, v in c["staged_by"].items() if isinstance(k, str) and _CODE_RE.fullmatch(k)
+                            and isinstance(v, int)}
+    if c.get("card") is not None:
+        out["card"] = True
+    return out
+
+
+def _source(s, known: frozenset, outside_groups: frozenset):
+    """A task's source as the figures read it: one of `definitions.SOURCE_GROUPS`' names or an outside source, kept; any
+    other is OTHER_SOURCE (its group is read by nothing); None stays None."""
+    if not isinstance(s, str):
+        return None
+    if s.strip() in known or D.source_group(s) in outside_groups:
+        return s
+    return OTHER_SOURCE
+
+
+def _change_value(field_: str, v, key_of):
+    if field_ in NO_VALUE_FIELDS or field_ not in KEPT_CHANGE_FIELDS:
+        return None
+    if field_ == "project":
+        return key_of(v)
+    if field_ == TAG_FIELD:
+        if not isinstance(v, dict):
+            return None
+        return {lst: [k for k in ks if isinstance(k, str) and TG.KEY_RE.fullmatch(k)] if isinstance(ks, list) else None
+                for lst, ks in v.items() if lst in TG.LISTS}
+    return _scalar(v)
+
+
+def select(rec: Record, cfg, audience: str) -> Record:
+    """A NEW Record for `audience` ("public"; "resume" is read for stage 3), the input untouched: only the tasks whose project
+    is `detail` or `aggregate` for the audience, each project mapped to its public key (a slug or `other`), every free-text
+    value blanked, and every row of another table that names a task gone unless that task is kept (a relation unless both
+    ends are). `compute(..., audience="public")` takes only a record made here."""
+    if audience not in V.AUDIENCES:
+        raise ValueError(f"no such audience: {audience!r}")
+    keys = {name: V.public_key(cfg, audience, name) for name in V.of(cfg, audience)}
+
+    def key_of(project):
+        return keys.get(project) if isinstance(project, str) else None
+
+    known = frozenset(D.SOURCE_GROUPS)
+    outside_groups = frozenset(D.source_group(s) for s in D.outside_sources(cfg))
+    out = Record(audience=audience)
+    kept: set[int] = set()
+    for t in rec.tasks:
+        k = key_of(t.get("project"))
+        if k is None:
+            continue
+        kept.add(t["id"])
+        out.tasks.append({
+            "id": t["id"], "name": "", "project": k, "area": None, "status": _code(t["status"]),
+            "longterm": _number(t["longterm"]), "due": _stamp(t["due"]), "hard": _number(t["hard"]), "effort": _code(t["effort"]),
+            "source": _source(t["source"], known, outside_groups),
+            "counterpart": "x" if (t.get("counterpart") or "").strip() else None,
+            "waiting_on": "x" if (t.get("waiting_on") or "").strip() else None,
+            "created_at": _stamp(t["created_at"]), "completed_at": _stamp(t["completed_at"]), "closed_by": _code(t["closed_by"])})
+    for b in rec.batches:
+        out.batches.append({"id": b["id"], "created_at": _stamp(b["created_at"]), "applied_at": _stamp(b["applied_at"]),
+                            "undone_at": _stamp(b["undone_at"]), "source": _code(b["source"]), "cause": _cause(b["cause"])})
+    cause_of = {b["id"]: b["cause"] for b in out.batches}
+    for c in rec.changes:
+        if c["task_id"] not in kept:
+            continue
+        out.changes.append({"id": c["id"], "batch_id": c["batch_id"], "task_id": c["task_id"], "field": c["field"],
+                            "old": _change_value(c["field"], c["old"], key_of), "new": _change_value(c["field"], c["new"], key_of),
+                            "at": _stamp(c["at"]), "source": _code(c["source"]), "cause": cause_of.get(c["batch_id"]),
+                            "void": c["void"]})
+    out.relations = [{"id": r["id"], "src": r["src"], "dst": r["dst"], "kind": _code(r["kind"]), "created_at": _stamp(r["created_at"]),
+                      "removed_at": _stamp(r["removed_at"])} for r in rec.relations if r["src"] in kept and r["dst"] in kept]
+    # A recording's ref, a link's ref and a mention's ref are someone else's ids: each becomes an ordinal, the same one
+    # wherever the same ref stands (Where it went's meetings and the Sources panel group by it); a recording only while a
+    # kept task is linked to it (a hidden project's meeting is no hour of the public page).
+    refs: dict[str, str] = {}
+
+    def ref_of(r):
+        if not isinstance(r, str) or not r:
+            return ""
+        return refs.setdefault(r, f"r{len(refs) + 1}")
+
+    out.links = [{"task_id": l["task_id"], "kind": _code(l["kind"]), "ref": ref_of(l["ref"])} for l in rec.links if l["task_id"] in kept]
+    linked = {l["ref"] for l in rec.links if l["task_id"] in kept and l["kind"] == "plaud_note"}
+    out.recordings = [{"ref": ref_of(r["ref"]), "start_utc": _stamp(r["start_utc"]), "duration_s": _number(r["duration_s"]),
+                       "seen_at": _stamp(r["seen_at"])} for r in rec.recordings if r["ref"] in linked]
+    out.mentions = [{"task_id": m["task_id"], "source_kind": _code(m["source_kind"]), "source_ref": ref_of(m["source_ref"]),
+                     "at": _stamp(m["at"])} for m in rec.mentions if m["task_id"] in kept]
+    out.canvas = [{"task_id": c["task_id"], "state": None, **{k: _number(c[k]) for k in ("excused", "graded", "submitted",
+                   "marked_complete", "late", "missing", "zero_unsubmitted")},
+                   "submitted_seen": _stamp(c["submitted_seen"]), "graded_seen": _stamp(c["graded_seen"])}
+                  for c in rec.canvas if c["task_id"] in kept]
+    out.time = [{"task_id": r["task_id"], "kind": _code(r["kind"]), "bucket": _code(r["bucket"]), "lo_min": _number(r["lo_min"]),
+                 "hi_min": _number(r["hi_min"]), "at": _stamp(r["at"])} for r in rec.time if r["task_id"] in kept]
+    out.answers = [{"task_id": r["task_id"], "kind": _code(r["kind"]), "answer": _code(r["answer"]), "at": _stamp(r["at"])}
+                   for r in rec.answers if r["task_id"] in kept]
+    out.followups = [{"kind": _code(r["kind"]), "task_id": r["task_id"], "made_at": _stamp(r["made_at"])}
+                     for r in rec.followups if r["task_id"] in kept]
+    out.tags = [{"task_id": r["task_id"], "list": _code(r["list"]), "key": r["key"] if isinstance(r["key"], str)
+                 and TG.KEY_RE.fullmatch(r["key"]) else None} for r in rec.tags if r["task_id"] in kept]
+    # evidence, runs, sessions, walks, handoffs, requests, cards_activity, counts and days stay empty: no public panel reads
+    # them, and the snapshot's days and counts were taken over every project (a public Flow rebuilds "open at the start")
+    if isinstance(rec.tags_added, dict):                # the lists he accepted: keys and his names, never a description
+        out.tags_added = {lst: [{k: e[k] for k in ("key", "name", "public_name") if k in e} for e in v if isinstance(e, dict)]
+                          for lst, v in rec.tags_added.items() if lst in TG.CONFIG_LIST.values() and isinstance(v, list)}
+    return out
 
 
 # ---- small helpers ----------------------------------------------------------------------------------------------------------
@@ -473,8 +632,9 @@ def normalise(params: dict | None, today: date, cfg) -> dict:
 class _Ctx:
     """What every panel reads: the record, the facts, the period, its day ranges and the history start."""
 
-    def __init__(self, rec: Record, fx: dict, cfg, params: dict, today: date):
+    def __init__(self, rec: Record, fx: dict, cfg, params: dict, today: date, public: bool = False):
         self.rec, self.fx, self.cfg, self.params, self.today = rec, fx, cfg, params, today
+        self.public = public                            # stage 2: the public additions are computed only when this is set
         frm = _iso_day(params.get("from")) if params["period"] == "custom" else None
         to = _iso_day(params.get("to")) if params["period"] == "custom" else None
         self.rng = D.period_range(params["period"], today, cfg, frm, to)
@@ -878,6 +1038,22 @@ def _type_key(f: dict) -> str:
 
 
 def _kinds(x: _Ctx) -> dict:
+    """Kinds and skills: the panel as the Stats tab has it (`_kinds_of`), and under the public audience only its two
+    additions (stage 2): `finished_or_worked` (`_public_tags`) and `type_grid`, {project key: {type key: finished}} over the
+    finished tasks with a kind closed in the period."""
+    out = _kinds_of(x)
+    if x.public:
+        fin = [f for f in _closed_in(x) if f["tags"]["type"] is not None and f["finished"]]
+        grid: dict[str, dict[str, int]] = {}
+        for f in fin:
+            cell = grid.setdefault(f["project"] or "(none)", {})
+            cell[_type_key(f)] = cell.get(_type_key(f), 0) + 1
+        out["type_grid"] = {p: dict(sorted(c.items())) for p, c in sorted(grid.items())}
+        out["finished_or_worked"] = _public_tags(x, ("type", "skill"))
+    return out
+
+
+def _kinds_of(x: _Ctx) -> dict:
     """Kinds and skills (design §9): of the counted tasks closed in the period, those whose kind of work is set (`tagged`),
     by type (finished, dropped, share of finished tasks and of estimated effort, large tasks beside); the skills of the
     finished ones (with the first and last close day of a finished task with that skill over the whole record, and its
@@ -944,6 +1120,15 @@ def _kinds(x: _Ctx) -> dict:
 
 
 def _signals(x: _Ctx) -> dict:
+    """Signals: the panel as the Stats tab has it (`_signals_of`), and under the public audience only (stage 2) its
+    `finished_or_worked` (`_public_tags`)."""
+    out = _signals_of(x)
+    if x.public:
+        out["finished_or_worked"] = _public_tags(x, ("signal",))
+    return out
+
+
+def _signals_of(x: _Ctx) -> dict:
     """Signals (design §4.6 and §9): of the counted tasks closed in the period, those whose signals are set (`tagged`); of
     the finished ones, each model-read signal of the list but `deliverable` (most finished first, a signal with none left
     out) and then the seven counted from the record (always, in COUNTED_SIGNALS order): finished tasks and share of estimated
@@ -1003,6 +1188,10 @@ def _multi(x: _Ctx) -> dict:
                      "reached_on": _iso(reached_on), "recorded_on": _iso(f["created_day"]), "first_step_on": _iso(first),
                      "span_days": D.elapsed_days(first, end), "at_least": f["status"] == "open", "longterm": f["longterm"],
                      "open": f["status"] == "open"})
+        if x.public:                                    # stage 2: its public key and the kinds and skills of it and its steps
+            rows[-1].update(project=f["project"] or "(none)",
+                            types=sorted({k for g in [f] + steps for k in (g["tags"]["type"] or ())}),
+                            skills=sorted({k for g in [f] + steps for k in (g["tags"]["skill"] or ())}))
         reached += _within(reached_on, x.rng)
         closed_in += sum(1 for s in steps if s["status"] != "open" and _within(s["close_day"], x.rng))
         total += len(steps)
@@ -1012,6 +1201,108 @@ def _multi(x: _Ctx) -> dict:
     alone = [{"id": f["id"], "name": f["name"]} for f in x.counted if f["longterm"] and not f["has_steps"] and f["status"] == "open"]
     return _panel("lived", since, len(rows), (), rows=rows, tasks=len(rows), reached=reached, marked=sum(1 for r in rows if r["longterm"]),
                   steps_closed=closed_in, steps_total=total, longterm_alone=alone)
+
+
+# The public audience (task stats stage 2): months, and "finished or worked on" ---------------------------------------------
+
+def _month(d: date) -> str:
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def _months(x: _Ctx) -> dict:
+    """Finished work by month (design §13.2 `months`, §16.2), public only: the counted finished tasks by the month of their
+    close day inside the period, every month from the first that holds one to the period's last, a month with none as 0.
+    A changeover close (`changeover`) and a finished task with no close day (`no_close_day`, known only for All time) are
+    counted apart and in no row. `imported_until`: the month of the newest close day of an imported task in a row (the
+    boundary the page marks), else None."""
+    all_time = x.rng[0] is None
+    by: dict[str, int] = {}
+    changeover = no_day = 0
+    last_imported = None
+    for f in x.counted:
+        if not f["finished"]:
+            continue
+        if f["changeover"]:
+            changeover += all_time or _within(f["raw_close_day"], x.rng)
+            continue
+        if f["close_day"] is None:
+            no_day += all_time
+            continue
+        if not _within(f["close_day"], x.rng):
+            continue
+        m = _month(f["close_day"])
+        by[m] = by.get(m, 0) + 1
+        if f["imported"] and (last_imported is None or f["close_day"] > last_imported):
+            last_imported = f["close_day"]
+    rows = []
+    if by:
+        y, mo = map(int, min(by).split("-"))
+        end = _month(x.rng[1])
+        while f"{y:04d}-{mo:02d}" <= end:
+            rows.append({"month": f"{y:04d}-{mo:02d}", "finished": by.get(f"{y:04d}-{mo:02d}", 0)})
+            y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
+    notes = (["changeover"] if changeover else []) + (["no_close_day"] if no_day else []) + (["imported_days"] if last_imported else [])
+    return _panel("all", None, sum(by.values()), notes, rows=rows, imported_until=_month(last_imported) if last_imported else None,
+                  changeover=changeover, no_close_day=no_day)
+
+
+def _worked_days(x: _Ctx) -> dict[int, list]:
+    """{task id: the owner's days it was worked on}: the day of a live start mark (`task_time` kind `start`), and the close
+    day of each of its counted steps that is finished (§11.5, §15)."""
+    out: dict[int, list] = {}
+    for r in x.rec.time:
+        d = _day(r["at"], x.cfg) if r["kind"] == "start" else None
+        if d is not None:
+            out.setdefault(r["task_id"], []).append(d)
+    for f in x.counted:
+        for s in f["steps"]:
+            g = x.fx.get(s)
+            if g and g["counted"] and g["finished"] and g["close_day"] is not None:
+                out.setdefault(f["id"], []).append(g["close_day"])
+    return out
+
+
+def _finished_or_worked(x: _Ctx) -> list:
+    """The public reading of kinds, skills and signals (§11.5 "Finished or worked on", the export's rule): in a bounded period
+    the counted tasks finished in it or worked on in it; in All time those finished, or open and worked on."""
+    worked = _worked_days(x)
+    all_time = x.rng[0] is None
+    out = []
+    for f in x.counted:
+        fin = f["finished"] and (all_time or _within(f["close_day"], x.rng))
+        on = any(_within(d, x.rng) for d in worked.get(f["id"], ()))
+        if fin or (on and (not all_time or f["status"] == "open")):
+            out.append(f)
+    return out
+
+
+def _public_tags(x: _Ctx, lists: tuple) -> dict:
+    """`finished_or_worked` of a tag panel: of `_finished_or_worked`, `n`; and per list (`types`, `skills`, `signals`) the tasks
+    whose list is set, under each key they carry (a type set empty is "(none)"; for signals the model-read keys but
+    `deliverable`, then the counted ones, as `_signals_of` keys them), each row {key, tasks, projects: {project key: tasks}}
+    (so a key none of whose tasks is in a detail project can be told), most tasks first."""
+    pop = _finished_or_worked(x)
+    out: dict = {"n": len(pop)}
+    for lst in lists:
+        rows: dict[tuple, dict] = {}
+        tagged = [f for f in pop if f["tags"][lst] is not None]
+        for f in tagged:
+            if lst == "type":
+                ks = [("", _type_key(f))]
+            elif lst == "skill":
+                ks = [("", k) for k in f["tags"]["skill"]]
+            else:
+                ks = [("model", k) for k in f["tags"]["signal"] if k != DELIVERABLE] + [("counted", k) for k in f["counted_signals"]]
+            for kind, k in ks:
+                r = rows.setdefault((kind, k), dict({"key": k, "tasks": 0, "projects": {}}, **({"kind": kind} if kind else {})))
+                r["tasks"] += 1
+                p = f["project"] or "(none)"
+                r["projects"][p] = r["projects"].get(p, 0) + 1
+        name = {"type": "types", "skill": "skills", "signal": "signals"}[lst]
+        out[name] = sorted(({**r, "projects": dict(sorted(r["projects"].items()))} for r in rows.values()),
+                           key=lambda r: (r.get("kind") == "counted", -r["tasks"], r["key"]))
+        out[name + "_tagged"] = len(tagged)
+    return out
 
 
 # Sources -------------------------------------------------------------------------------------------------------------------
@@ -1353,7 +1644,8 @@ def _curio(x: _Ctx) -> dict:
 
 PANEL_FNS = {"flow": _flow, "follow": _follow, "where": _where, "kinds": _kinds, "signals": _signals, "multi": _multi,
              "sources": _sources, "days": _days,
-             "rhythm": _rhythm, "people": _people, "claude": _claude, "estimates": _estimates, "curio": _curio}
+             "rhythm": _rhythm, "people": _people, "claude": _claude, "estimates": _estimates, "curio": _curio,
+             "months": _months}         # stage 2: `months` is in no private list (PANELS), so only a public compute asks for it
 
 
 # ---- compute and run --------------------------------------------------------------------------------------------------------
@@ -1376,14 +1668,22 @@ def _clamp(params: dict, fx: dict, today: date, cfg) -> None:
         params["from"], params["to"] = _iso(min(earliest, to)), _iso(to)     # `to` as read, so a reversed pair stays in order
 
 def compute(rec: Record, cfg, params: dict, today: date, audience: str = "private") -> dict:
-    """Every asked panel's figures for the period: numbers, days and ids, never a sentence. Only the private audience exists
-    in this stage."""
-    if audience != "private":
-        raise ValueError("only the private audience exists in stage 1s")
+    """Every asked panel's figures for the period: numbers, days and ids, never a sentence. Two audiences: "private" (the
+    Stats tab, the box, the voice, the command) and, since stage 2, "public", accepted only on a record `select` made for it
+    (else ValueError("select the record first")); its panels are PUBLIC_PANELS and its split none whatever was asked, and
+    only under it are `months` and the additions to Kinds, Signals and Multi-step work computed (`_Ctx.public`), so every
+    private answer is what it was."""
+    if audience not in ("private", "public"):
+        raise ValueError(f"no such audience here: {audience!r}")
+    public = audience == "public"
+    if public and rec.audience != "public":
+        raise ValueError("select the record first")
     params = normalise(params, today, cfg)
+    if public:
+        params["panels"], params["split"] = list(PUBLIC_PANELS), "none"
     fx = facts(rec, cfg, today)
     _clamp(params, fx, today, cfg)
-    x = _Ctx(rec, fx, cfg, params, today)
+    x = _Ctx(rec, fx, cfg, params, today, public=public)
     created = [f["created_day"] for f in fx.values() if f["created_day"]]
     snaps = sorted(x.snap_days)
     return {"params": params,
