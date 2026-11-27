@@ -28,6 +28,7 @@ import html
 import json
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from html.parser import HTMLParser
@@ -59,8 +60,7 @@ HIGHLIGHT_SQL = ("SELECT task_id, text FROM highlights WHERE state = 'approved' 
                  "ORDER BY id")
 CHECK_SQL = ("SELECT c.at, c.n, c.signals_json, c.batch_id FROM tag_checks c LEFT JOIN batches b ON b.id = c.batch_id "
              "WHERE c.batch_id IS NULL OR b.undone_at IS NULL ORDER BY c.id DESC LIMIT 1")
-CORRECTED_SQL = ("SELECT COUNT(*) AS k FROM task_answers WHERE batch_id = {bid} AND kind = 'tag' AND how = 'check' "
-                 "AND answer = 'not_right'")
+CHECKED_SQL = "SELECT task_id, answer FROM task_answers WHERE batch_id = {bid} AND kind = 'tag' AND how = 'check' ORDER BY id"
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
           "December")
 
@@ -136,6 +136,8 @@ WORDS = {
     "c_delivered": "Delivered",
     "c_short": "On short notice",
     "large_tasks": "large tasks: {n}",
+    "usual_late": "usually {n} days late",
+    "usual_late_one": "usually a day late",
     "steps_closed": "{closed} of {steps} steps closed",
     "reached_in": "Reached {month}",
     "in_progress": "In progress",
@@ -196,13 +198,15 @@ FIELDS = frozenset((
     "follow_through", "since", "outside_label", "effort", "answers", "rows", "key", "share", "large", "kinds", "other_share",
     "unnamed", "skills", "band", "signals", "wait", "tasks", "goals", "in_progress", "longterm_alone", "lines", "project",
     "steps", "closed", "reached", "recorded", "longterm", "types", "highlight", "month", "imported_until", "changeover",
-    "no_close_day", "projects", "highlights") + FOLLOW_ROWS)
+    "no_close_day", "projects", "highlights", "late_days") + FOLLOW_ROWS)
 _P = "periods.*."
 NUMERIC = frozenset((
     "format", "method.check.n", "method.check.corrected",
     *(_P + "glance." + k for k in ("finished", "multi_finished", "longterm_reached", "months")),
     *(_P + "glance." + c + "." + k for c in ("outside", "own") for k in ("pct", "within_day_pct", "base")),
-    *(_P + "follow_through." + c + "." + k for c in ("outside", "own") for k in ("base", "pct", "within_day_pct") + FOLLOW_ROWS),
+    *(_P + "follow_through." + c + "." + k for c in ("outside", "own")
+      for k in ("base", "pct", "within_day_pct", "late_days") + FOLLOW_ROWS),
+    _P + "projects.*.finished", _P + "projects.*.months.[].finished",
     _P + "effort.answers", _P + "effort.rows.[].share", _P + "effort.rows.[].large",
     _P + "kinds.base", _P + "kinds.other_share", _P + "kinds.rows.[].share",
     _P + "signals.rows.[].tasks",
@@ -275,6 +279,7 @@ class Label:
     i: int
     text: str
     free: bool = False
+    slot: str = ""                                      # a free text's place, in public keys only ("the description of garden-lab")
 
 
 @dataclass(frozen=True)
@@ -296,10 +301,10 @@ class _Allow:
         self.items: list[Label] = []
         self.by: dict[tuple[str, bool], Label] = {}
 
-    def add(self, text: str, free: bool = False) -> Label:
+    def add(self, text: str, free: bool = False, slot: str = "") -> Label:
         k = (text, free)
         if k not in self.by:
-            self.by[k] = Label(len(self.items), text, free)
+            self.by[k] = Label(len(self.items), text, free, slot)
             self.items.append(self.by[k])
         return self.by[k]
 
@@ -312,19 +317,15 @@ def _int(v) -> int:
 
 def inputs(conn, cfg, today: date) -> dict:
     """The ONE reader (on the given connection, which the engine holds `query_only` for its read): the record, `select`ed for
-    the public audience before anything is computed; a public compute per period, and per period one of the lived era for
-    follow-through (from the history start, D17); the newest `tag_checks` row whose batch is not undone, with the `not_right`
-    tag answers of its batch; the approved public highlights whose anchor is a task of a detail project; the effective lists'
-    public names; and how many answers each size rests on. The private record is dropped here and passed nowhere."""
+    the public audience before anything is computed; a public compute per period (follow-through's lived era, D17, is the
+    engine's public `follow.lived`); the newest `tag_checks` row whose batch is not undone, its sentence counted over the
+    tasks `select` KEPT only (n distinct tasks, k of them `not_right`; no kept task: no sentence); the approved public
+    highlights whose anchor is a task of a detail project; the effective lists' public names; and how many answers each size
+    rests on. The private record is dropped here and passed nowhere."""
     sel = stats.select(stats.read(conn, cfg), cfg, "public")
     res = {pid: stats.compute(sel, cfg, {"period": p}, today, audience="public") for pid, p in PERIODS.items()}
-    hist = res["all"]["coverage"].get("history_since")
-    lived = {}
-    for pid in PERIODS:
-        frm = res[pid]["range"].get("from")
-        start = max(frm, hist) if (frm and hist) else hist
-        lived[pid] = (stats.compute(sel, cfg, {"period": "custom", "from": start, "to": today.isoformat()}, today,
-                                    audience="public")["panels"]["follow"] if start else res[pid]["panels"]["follow"])
+    lived = {pid: res[pid]["panels"]["follow"]["lived"] for pid in PERIODS}
+    project_of = {t["id"]: t["project"] for t in sel.tasks}
     check = None
     got = stats._select(conn, CHECK_SQL)
     if got:
@@ -333,13 +334,18 @@ def inputs(conn, cfg, today: date) -> dict:
             sig = json.loads(r["signals_json"]) if isinstance(r["signals_json"], str) else {}
         except ValueError:
             sig = {}
-        k = 0
+        answers = []
         if isinstance(r["batch_id"], int) and not isinstance(r["batch_id"], bool):
-            k = _int(stats._select(conn, CORRECTED_SQL.format(bid=int(r["batch_id"])))[0]["k"])
-        check = {"n": _int(r["n"]), "day": D.owner_day(r["at"], cfg), "corrected": k,
-                 "signals": {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
-                             if isinstance(key, str) and isinstance(v, list) and len(v) == 2}}
-    project_of = {t["id"]: t["project"] for t in sel.tasks}
+            answers = [a for a in stats._select(conn, CHECKED_SQL.format(bid=int(r["batch_id"]))) if a["task_id"] in project_of]
+        n = len({a["task_id"] for a in answers})
+        if n:
+            check = {"n": n, "day": D.owner_day(r["at"], cfg), "corrected": sum(1 for a in answers if a["answer"] == "not_right"),
+                     "signals": {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
+                                 if isinstance(key, str) and isinstance(v, list) and len(v) == 2}}
+        else:                                                   # the gate still reads the check; the sentence is not said
+            check = {"n": 0, "day": None, "corrected": 0,
+                     "signals": {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
+                                 if isinstance(key, str) and isinstance(v, list) and len(v) == 2}}
     highlights = []
     for h in stats._select(conn, HIGHLIGHT_SQL):
         p = project_of.get(h["task_id"])
@@ -442,6 +448,56 @@ def _goal_key(row: dict, n: int) -> str:
     return f"m{n}"
 
 
+@dataclass(frozen=True)
+class _Key:
+    """A list key standing where an ordinal will go: `_number` numbers only the keys some emitted slot holds."""
+    lst: str
+    key: str
+
+
+ORD_PREFIX = {"type": "k", "skill": "s", "signal": "g"}
+
+
+def _number(tree: dict, names: dict, allow: _Allow) -> dict:
+    """Replace every `_Key` of the tree by its ordinal, numbered per list with no gaps over the keys some slot of the tree
+    holds (a switched-off panel's keys are in no slot, so they are numbered and named nowhere), and set `names`."""
+    found: dict[str, set] = {lst: set() for lst in ORD_PREFIX}
+
+    def collect(v):
+        if isinstance(v, _Key):
+            found[v.lst].add(v.key)
+        elif isinstance(v, dict):
+            for x in v.values():
+                collect(x)
+        elif isinstance(v, list):
+            for x in v:
+                collect(x)
+    collect(tree)
+    ords: dict[tuple[str, str], str] = {}
+    labels: dict = {}
+    for lst, prefix in ORD_PREFIX.items():
+        o, lab = _ordinals(prefix, found[lst], names[lst], allow)
+        ords.update({(lst, k): v for k, v in o.items()})
+        labels.update(lab)
+
+    def put(v):
+        if isinstance(v, _Key):
+            return ords[(v.lst, v.key)]
+        if isinstance(v, dict):
+            return {k: put(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [put(x) for x in v]
+        return v
+    out = put(tree)
+    out["names"] = labels
+    return out
+
+
+def _by_name(keys, names: dict) -> list:
+    """List keys in the order of their public names: the order their ordinals will take."""
+    return sorted(keys, key=lambda k: (names[k].casefold(), names[k], k))
+
+
 def _shown_types(fw: dict, names: dict) -> list[dict]:
     tagged = _int(fw.get("types_tagged"))
     if tagged < FLOORS["kinds_tagged"]:
@@ -499,13 +555,19 @@ def _cls(c: dict, full: bool) -> dict:
             out[k] = _count(c.get(k))
         out["day_unknown"] = _count(c.get("done_day_unknown"))
         out["how_unknown"] = _count(c.get("done_how_unknown"))
+        med = c.get("late_days_median")
+        out["late_days"] = med if isinstance(med, int) and not isinstance(med, bool) and _int(c.get("late")) > 0 else None
     return out
 
 
 def _goal_lines(multi: dict, slugs: dict) -> tuple[dict[int, tuple[str, str]], list[dict]]:
-    """({engine row id: (slug, goal key)}, the rows of detail projects reached or in progress in the order reached): the id is
-    a join inside this function only and never leaves it."""
-    rows = [r for r in multi.get("rows") or [] if r.get("project") in slugs and (r.get("reached_on") or r.get("at_least"))]
+    """({engine row id: (slug, goal key)}, the goals of detail projects reached or in progress in the order reached: the
+    multi-step rows and the long-term goals without steps, as one shape): the id is a join inside the builder only and
+    never leaves it."""
+    rows = [dict(r, first=r.get("first_step_on"), open=bool(r.get("at_least"))) for r in multi.get("rows") or []
+            if r.get("project") in slugs and (r.get("reached_on") or r.get("at_least"))]
+    rows += [dict(g, steps=0, closed=0, longterm=True, first=g.get("recorded_on")) for g in multi.get("longterm_goals") or []
+             if g.get("project") in slugs and (g.get("reached_on") or g.get("open"))]
     rows.sort(key=lambda r: (r.get("reached_on") is None, r.get("reached_on") or "", r.get("recorded_on") or ""))
     keys: dict[int, tuple[str, str]] = {}
     count: dict[str, int] = {}
@@ -530,20 +592,13 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
     last12 = bool(cov.get("from")) and bool(res["last12"]["range"].get("from")) and cov["from"] <= res["last12"]["range"]["from"]
     pids = [p for p in PERIODS if p == "all" or last12]
 
-    # which list keys are shown anywhere: their ordinals are fixed over both periods
-    shown = {"type": set(), "skill": set(), "signal": set()}
+    # the types and skills that clear their floors in some period: only they may stand on a goal line or a project; each is
+    # placed as a `_Key`, and `_number` numbers only those some emitted slot holds
+    shown = {"type": set(), "skill": set()}
     for pid in pids:
-        p = res[pid]["panels"]
-        if switch["kinds"] or switch["projects"] or switch["goals"]:
-            shown["type"] |= {r["key"] for r in _shown_types(p["kinds"]["finished_or_worked"], names["type"])}
-        if switch["skills"] or switch["projects"] or switch["goals"]:
-            shown["skill"] |= {r["key"] for r in _shown_skills(p["kinds"]["finished_or_worked"], names["skill"])}
-        if switch["signals"]:
-            shown["signal"] |= {r["key"] for r in _signal_rows(p["signals"]["finished_or_worked"], names["signal"], chk)[0]
-                                if r["kind"] == "model"}
-    k_ord, k_lab = _ordinals("k", shown["type"], names["type"], allow)
-    s_ord, s_lab = _ordinals("s", shown["skill"], names["skill"], allow)
-    g_ord, g_lab = _ordinals("g", shown["signal"], names["signal"], allow)
+        fw = res[pid]["panels"]["kinds"]["finished_or_worked"]
+        shown["type"] |= {r["key"] for r in _shown_types(fw, names["type"])}
+        shown["skill"] |= {r["key"] for r in _shown_skills(fw, names["skill"])}
 
     title = C.get(cfg or {}, "stats.public.title", None)
     intro = C.get(cfg or {}, "stats.public.intro", None)
@@ -553,21 +608,20 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
     if check:
         tree["check"] = True
     if isinstance(title, str) and title.strip():
-        tree["title"] = allow.add(title.strip(), free=True)
+        tree["title"] = allow.add(title.strip(), free=True, slot="the title")
     if isinstance(intro, str) and intro.strip():
-        tree["intro"] = allow.add(intro.strip(), free=True)
+        tree["intro"] = allow.add(intro.strip(), free=True, slot="the intro")
     tree["coverage"] = {"from": _month(cov.get("from")), "to": _month(today.isoformat()),
                         "history": _month(cov.get("history_since")), "imported": bool(cov.get("imported")), "last12": last12}
     tree["method"] = {}
-    if chk:
+    if chk and _int(chk.get("n")) > 0:
         tree["method"]["check"] = {"n": _count(chk["n"]), "day": _day(chk["day"]), "corrected": _count(chk["corrected"])}
     tree["switched_off"] = [p for p in PANELS if not switch[p]]
-    tree["names"] = {**k_lab, **s_lab, **g_lab}
     tree["named"] = {}
     for slug, s in detail.items():
         tree["named"][slug] = {"label": allow.add(_project_label(s))}
-        if s.description:
-            tree["named"][slug]["description"] = allow.add(s.description)
+        if s.description:                               # prose of his: searched whole, like the title (fix round 1)
+            tree["named"][slug]["description"] = allow.add(s.description, free=True, slot=f"the description of {slug}")
 
     goal_of, goal_rows = _goal_lines(res["all"]["panels"]["multi"], slugs)
     hl_goal: dict[int, Label] = {}
@@ -575,7 +629,9 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
     for h in inp.get("highlights") or []:
         if h["project"] not in slugs:
             continue
-        lab = allow.add(h["text"], free=True)
+        where_ = f"a highlight of {goal_of[h['task_id']][0]} {goal_of[h['task_id']][1]}" if h["task_id"] in goal_of \
+            else f"a highlight of {h['project']}"
+        lab = allow.add(h["text"], free=True, slot=where_)
         hl_project.setdefault(h["project"], []).append(lab)
         if h["task_id"] in goal_of and h["task_id"] not in hl_goal:
             hl_goal[h["task_id"]] = lab
@@ -591,12 +647,15 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
         fol = lived[pid]
         multi = p["multi"]
         mrows = multi.get("rows") or []
+        lgoals = multi.get("longterm_goals") or []
+        lt_reached = (sum(1 for m in mrows if m.get("longterm") and within(m.get("reached_on")))
+                      + sum(1 for g in lgoals if within(g.get("reached_on"))))
         months = p["months"]
         if switch["glance"]:
             out["glance"] = {
                 "finished": _count(p["flow"]["figures"].get("finished")),
                 "multi_finished": _count(multi.get("reached")),
-                "longterm_reached": _count(sum(1 for m in mrows if m.get("longterm") and within(m.get("reached_on")))),
+                "longterm_reached": _count(lt_reached),
                 "months": sum(1 for m in months.get("rows") or [] if _int(m.get("finished")) > 0),
                 "outside": _cls(fol["outside"], False), "own": _cls(fol["own"], False), "outside_label": outside_label}
         if switch["follow_through"] or switch["glance"]:
@@ -623,65 +682,70 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
             else:
                 out["effort"] = {"shown": False}
         kfw = p["kinds"]["finished_or_worked"]
-        types = [t for t in _shown_types(kfw, names["type"]) if t["key"] in k_ord]
+        types = _shown_types(kfw, names["type"])
         if _int(kfw.get("types_tagged")) < FLOORS["kinds_tagged"] and (switch["kinds"] or switch["projects"]):
             withheld.add("kinds_floor")
         if switch["kinds"]:
             tagged = _int(kfw.get("types_tagged"))
             if tagged >= FLOORS["kinds_tagged"]:
                 rest = tagged - sum(_int(t["tasks"]) for t in types)
+                ordered = [t for k in _by_name([t["key"] for t in types], names["type"]) for t in types if t["key"] == k]
                 out["kinds"] = {"shown": True, "base": _count(tagged),
-                                "rows": [{"key": k_ord[t["key"]], "share": _pct(t["tasks"], tagged),
-                                          "unnamed": not _named(t.get("projects"), slugs)} for t in types],
+                                "rows": [{"key": _Key("type", t["key"]), "share": _pct(t["tasks"], tagged),
+                                          "unnamed": not _named(t.get("projects"), slugs)}
+                                         for t in sorted(ordered, key=lambda t: -_int(t["tasks"]))],
                                 "other_share": _pct(rest, tagged) if rest > 0 else None}
             else:
                 out["kinds"] = {"shown": False}
-        skills = [s for s in _shown_skills(kfw, names["skill"]) if s["key"] in s_ord]
+        skills = _shown_skills(kfw, names["skill"])
         if switch["skills"]:
             out["skills"] = {"shown": bool(skills),
-                             "rows": [{"key": s_ord[s["key"]], "band": _band(_int(s["tasks"])),
+                             "rows": [{"key": _Key("skill", s["key"]), "band": _band(_int(s["tasks"])),
                                        "unnamed": not _named(s.get("projects"), slugs)} for s in skills]}
         if switch["signals"]:
             srows, wait = _signal_rows(p["signals"]["finished_or_worked"], names["signal"], chk)
             if wait:
                 withheld.add("signals_unchecked")
-            rows = []
-            for s in srows:
-                key = g_ord.get(s["key"]) if s["kind"] == "model" else s["key"]
-                if key is None:
-                    continue
-                rows.append({"key": key, "tasks": _count(s["tasks"]), "unnamed": not _named(s.get("projects"), slugs)})
+            rows = [{"key": _Key("signal", s["key"]) if s["kind"] == "model" else s["key"], "tasks": _count(s["tasks"]),
+                     "unnamed": not _named(s.get("projects"), slugs)} for s in srows]
             out["signals"] = {"shown": bool(rows), "wait": wait, "rows": rows}
         lines = []
         for g in goal_rows:
+            if pid != "all" and not (g.get("open") or within(g.get("reached_on"))):
+                continue                                # Last 12 months: a goal open now or reached inside it (fix round 1)
             slug, key = goal_of[g["id"]]
-            first = _month(g.get("first_step_on")) or _month(g.get("recorded_on"))
+            first = _month(g.get("first")) or _month(g.get("recorded_on"))
             end = _month(g.get("reached_on")) or _month(rng[1])
             line = {"project": slug, "key": key, "steps": _int(g.get("steps")), "closed": _int(g.get("closed")),
                     "months": _months_between(first, end) if first and end else 1,
                     "reached": _month(g.get("reached_on")), "recorded": _month(g.get("recorded_on")),
                     "longterm": bool(g.get("longterm")),
-                    "types": sorted({k_ord[k] for k in g.get("types") or [] if k in k_ord}, key=lambda o: (len(o), o)),
-                    "skills": sorted({s_ord[k] for k in g.get("skills") or [] if k in s_ord}, key=lambda o: (len(o), o))}
+                    "types": [_Key("type", k) for k in _by_name({k for k in g.get("types") or [] if k in shown["type"]}, names["type"])],
+                    "skills": [_Key("skill", k) for k in _by_name({k for k in g.get("skills") or [] if k in shown["skill"]}, names["skill"])]}
             if g["id"] in hl_goal:
                 line["highlight"] = hl_goal[g["id"]]
             lines.append(line)
         if switch["goals"]:
             out["goals"] = {"finished": _count(multi.get("reached")),
                             "in_progress": _count(sum(1 for m in mrows if m.get("at_least"))),
-                            "longterm_reached": _count(sum(1 for m in mrows if m.get("longterm") and within(m.get("reached_on")))),
-                            "longterm_alone": _count(len(multi.get("longterm_alone") or [])),
+                            "longterm_reached": _count(lt_reached),
+                            "longterm_alone": _count(sum(1 for g in lgoals if g.get("open"))),
                             "lines": lines}
         if switch["months"]:
             mr = [m for m in months.get("rows") or [] if isinstance(m.get("month"), str) and MONTH_RE.fullmatch(m["month"])]
             out["months"] = {"shown": bool(mr), "rows": [{"month": m["month"], "finished": _count(m.get("finished"))} for m in mr],
                              "imported_until": months.get("imported_until") if isinstance(months.get("imported_until"), str)
                              and MONTH_RE.fullmatch(months["imported_until"]) else None,
-                             "changeover": _count(months.get("changeover")), "no_close_day": _count(months.get("no_close_day"))}
+                             "changeover": _footnote(months.get("changeover")), "no_close_day": _footnote(months.get("no_close_day"))}
         if switch["projects"]:
             projects = {}
+            by_project = months.get("projects") or {}
             for slug in detail:
                 pr: dict = {}
+                mine = by_project.get(slug) or {}
+                pr["finished"] = _count(mine.get("finished"))
+                pr["months"] = [{"month": m["month"], "finished": _count(m.get("finished"))} for m in mine.get("rows") or []
+                                if isinstance(m.get("month"), str) and MONTH_RE.fullmatch(m["month"])]
                 if effort_ok:
                     w = next((w for w in erows if w["key"] == slug), None)
                     pr["share"] = _round5(w.get("share")) if w else None
@@ -690,8 +754,8 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
                             key=lambda t: (-_int(t["projects"][slug]), names["type"][t["key"]].casefold()))
                 ps = sorted((s for s in skills if _int((s.get("projects") or {}).get(slug)) > 0),
                             key=lambda s: (-_int(s["projects"][slug]), names["skill"][s["key"]].casefold()))
-                pr["kinds"] = [k_ord[t["key"]] for t in pk[:3]]
-                pr["skills"] = [s_ord[s["key"]] for s in ps[:5]]
+                pr["kinds"] = [_Key("type", t["key"]) for t in pk[:3]]
+                pr["skills"] = [_Key("skill", s["key"]) for s in ps[:5]]
                 pr["goals"] = [ln["key"] for ln in lines if ln["project"] == slug]
                 pr["highlights"] = list(hl_project.get(slug, []))
                 projects[slug] = pr
@@ -700,7 +764,12 @@ def build(inp: dict, cfg, *, today: date, check: bool = False) -> dict:
     if not (C.get(cfg or {}, "stats.public.indexable", V.INDEXABLE) is True):
         withheld.add("data_file")
     tree["withheld"] = [w for w in WITHHELD if w in withheld]
-    return _renumber(tree)
+    return _renumber(_number(tree, names, allow))
+
+
+def _footnote(n):
+    """A footnote's count: None for none (no footnote), else rounded ("under 5" for 1 to 4)."""
+    return None if _int(n) <= 0 else _count(n)
 
 
 def _renumber(tree):
@@ -712,7 +781,7 @@ def _renumber(tree):
         if isinstance(v, Label):
             k = (v.text, v.free)
             if k not in seen:
-                seen[k] = Label(len(seen), v.text, v.free)
+                seen[k] = Label(len(seen), v.text, v.free, v.slot)
             return seen[k]
         if isinstance(v, dict):
             return {k: go(x) for k, x in v.items()}
@@ -915,7 +984,10 @@ def _period_html(tree: dict, pid: str, r: _R) -> str:
                      f'{_e(WORDS["within_day"])}, {_e(WORDS["of_about"].format(n=cls["base"]) if cls["base"] != UNDER else WORDS["under"])}</p>'
                      '<ul class="rows">')
             for k in FOLLOW_ROWS:
-                body += f'<li class="row"><span class="name">{_e(WORDS["f_" + k])}</span><span class="fig">{_e(r.ct(cls[k]))}</span></li>'
+                fig = r.ct(cls[k])
+                if k == "late" and isinstance(cls.get("late_days"), int):
+                    fig += " · " + (WORDS["usual_late_one"] if cls["late_days"] <= 1 else WORDS["usual_late"].format(n=cls["late_days"]))
+                body += f'<li class="row"><span class="name">{_e(WORDS["f_" + k])}</span><span class="fig">{_e(fig)}</span></li>'
             body += "</ul>"
         parts.append(_panel("follow_through", body))
     if "goals" in p:
@@ -953,9 +1025,9 @@ def _period_html(tree: dict, pid: str, r: _R) -> str:
             body += "</ul>"
             if m["imported_until"]:
                 body += f'<p class="mark">{_e(WORDS["imported_mark"].format(month=r.month(m["imported_until"])))}</p>'
-            if m["changeover"] != UNDER:
+            if m["changeover"] is not None:
                 body += f'<p class="note">{_e(WORDS["changeover_note"].format(n=r.ct(m["changeover"])))}</p>'
-            if m["no_close_day"] != UNDER:
+            if m["no_close_day"] is not None:
                 body += f'<p class="note">{_e(WORDS["no_day_note"].format(n=r.ct(m["no_close_day"])))}</p>'
         else:
             body = _not_enough()
@@ -967,6 +1039,11 @@ def _period_html(tree: dict, pid: str, r: _R) -> str:
             desc = tree["named"].get(slug, {}).get("description")
             if desc is not None:
                 body += f'<p class="desc">{_e(r.s(desc))}</p>'
+            body += f'<p>{_e(WORDS["g_finished"])}: {_e(r.ct(pr["finished"]))}</p>'
+            if pr["months"]:
+                body += '<ul class="rows">' + "".join(
+                    f'<li class="row"><span class="name">{_e(r.month(m["month"]))}</span><span class="fig">{_e(r.ct(m["finished"]))}</span></li>'
+                    for m in pr["months"]) + "</ul>"
             if "share" in pr and pr["share"] is not None:
                 body += (f'<p>{_e(WORDS["h_effort"])}: {pr["share"]}% · '
                          f'{_e(WORDS["large_tasks"].format(n=r.ct(pr["large"])))}</p>')
@@ -984,7 +1061,7 @@ def _period_html(tree: dict, pid: str, r: _R) -> str:
 
 
 def _line_html(tree: dict, ln: dict, r: _R) -> str:
-    bits = [WORDS["steps_closed"].format(closed=ln["closed"], steps=ln["steps"]),
+    bits = [WORDS["steps_closed"].format(closed=ln["closed"], steps=ln["steps"]) if ln["steps"] else "",
             WORDS["reached_in"].format(month=r.month(ln["reached"])) if ln["reached"] else WORDS["in_progress"],
             WORDS["spans_one"] if ln["months"] <= 1 else WORDS["spans"].format(n=ln["months"]),
             WORDS["recorded_in"].format(month=r.month(ln["recorded"])) if ln["recorded"] else ""]
@@ -1074,14 +1151,24 @@ def render(tree: dict, labels: list[str], cfg, *, check: bool = False) -> dict[s
 
 def forbidden(conn, cfg) -> list[str]:
     """What must never stand in a byte of the bundle (§11.2 step 5): the internal name of every project that is not detail
-    (configured or only on a task), every `heard_as` alias, every counterpart and waiting-on value, and `owner.emails`."""
+    (configured or only on a task) and, read from its config entry, its `public_name`, `public_slug` and `resume_name` (fix
+    round 1: a hidden project's own public words are hidden too; its descriptions are prose, not names); every `heard_as`
+    alias but one that equals its own detail project's public label once normalised; every counterpart and waiting-on value;
+    and `owner.emails`."""
     shown = V.of(cfg, "public")
     out: set[str] = {n for n, s in shown.items() if s.setting != "detail"}
     for p in C.get(cfg or {}, "taxonomy.projects", None) or []:
-        if isinstance(p, dict):
-            for a in p.get("heard_as") or []:
-                if isinstance(a, str):
-                    out.add(a)
+        if not isinstance(p, dict):
+            continue
+        s = shown.get(p.get("name")) if isinstance(p.get("name"), str) else None
+        detail = s is not None and s.setting == "detail"
+        if not detail:
+            for key in ("public_name", "public_slug", "resume_name"):
+                if isinstance(p.get(key), str):
+                    out.add(p[key])
+        for a in p.get("heard_as") or []:
+            if isinstance(a, str) and not (detail and s.label and _norm(a) == _norm(s.label)):
+                out.add(a)
     for r in stats._select(conn, "SELECT DISTINCT project FROM tasks WHERE project IS NOT NULL"):
         if isinstance(r["project"], str) and (r["project"] not in shown or shown[r["project"]].setting != "detail"):
             out.add(r["project"])
@@ -1116,11 +1203,31 @@ def _cut(text: str, pieces) -> str:
     return text
 
 
-def _found(text: str, forbidden_: list[str]) -> bool:
+SPACE_RE = re.compile(r"\s+")
+
+
+def _norm(s: str) -> str:
+    """The form both a searched text and a hidden name take before the search (fix round 1): NFKC, every format character
+    (category Cf: soft hyphen, zero-width characters) dropped, each run of white space one space, casefolded. Look-alike
+    letters of another alphabet are not mapped (left open)."""
+    s = unicodedata.normalize("NFKC", s if isinstance(s, str) else "")
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+    return SPACE_RE.sub(" ", s).strip().casefold()
+
+
+def _patterns(forbidden_: list[str]) -> list:
+    """Each hidden name, normalised, as a whole-word pattern (no letter or digit of any alphabet on either side)."""
+    out = []
     for f in forbidden_:
-        if re.search(r"(?<![A-Za-z0-9])" + re.escape(f) + r"(?![A-Za-z0-9])", text, re.I):
-            return True
-    return False
+        n = _norm(f)
+        if len(n) >= 2:
+            out.append(re.compile(r"(?<![^\W_])" + re.escape(n) + r"(?![^\W_])"))
+    return out
+
+
+def _found(text: str, patterns: list) -> bool:
+    t = _norm(text)
+    return any(p.search(t) for p in patterns)
 
 
 class _Parse(HTMLParser):
@@ -1164,18 +1271,19 @@ def _key_ok(v: str, slugs: set) -> bool:
     return v in slugs or v == V.OTHER or bool(ORDINAL_RE.fullmatch(v)) or v in COUNTED_SHOWN
 
 
-def _text_check(text: str, cut_names: list[str], free: set[str], forbidden_: list[str]) -> list[str]:
-    """One text slot: a free text (title, intro, a highlight) is searched whole; anything else has every allowed name and
-    fixed word cut out, must then hold only digits and punctuation, and is searched for hidden names."""
+def _text_check(text: str, cut_names: list[str], free: dict[str, str], forbidden_: list) -> list[str]:
+    """One text slot: a free text (title, intro, a description, a highlight) is searched whole and a hit names its slot
+    (public keys only, never the word); anything else has every allowed name and fixed word cut out, must then hold only
+    digits and punctuation, and is searched for hidden names."""
     t = text.strip()
     if not t:
         return []
     if t in free:
-        return ["a hidden name in a text"] if _found(t, forbidden_) else []
+        return [f"a hidden name in {free[t] or 'a text'}"] if _found(t, forbidden_) else []
     rest = _cut(_cut(t, cut_names), FRAGMENTS)
     out = []
     if _found(rest, forbidden_):
-        out.append("a hidden name")
+        out.append("a hidden name in the page's own words")
     if not RESIDUE_RE.fullmatch(rest.replace("\x00", " ")):
         out.append("text not on the allowlist")
     return out
@@ -1291,12 +1399,14 @@ def _walk_manifest(name: str, data: bytes) -> list[str]:
 
 def walk(files: dict[str, bytes], labels: list[str], forbidden: list[str], *, slugs=(), free=()) -> list[str]:
     """The last walk over the FINISHED bytes (§11.2 step 5), fail-closed: [] = clean, else one reason per fault (never the
-    offending value). `labels` is the allowlist; `free` its free texts (title, intro, highlights), which are searched for
-    hidden names instead of being cut out; `slugs` the detail slugs (a public key)."""
+    offending value). `labels` is the allowlist; `free` its free texts (title, intro, descriptions, highlights), a set or
+    {text: slot}, which are searched whole for hidden names instead of being cut out; `slugs` the detail slugs (a public key).
+    Each searched text and each hidden name is normalised first (`_norm`)."""
     out: list[str] = []
     slugs = set(slugs)
     labs = set(labels)
-    free = set(free)
+    free = dict(free) if isinstance(free, dict) else {t: "" for t in free}
+    forbidden = _patterns(forbidden)
     cut_names = sorted((x for x in labs if x not in free), key=lambda s: (-len(s), s))
     for name in sorted(files):
         data = files[name]
@@ -1335,7 +1445,11 @@ def bundle(conn, cfg, today: date, *, check: bool = False) -> Bundle:
     labs = _labels_in(tree)
     texts = [l.text for l in labs]
     files = render(tree, texts, cfg, check=check)
-    found = walk(files, texts, forbidden(conn, cfg), slugs=set(_detail(cfg)), free={l.text for l in labs if l.free})
+    free: dict[str, str] = {}
+    for l in labs:
+        if l.free:
+            free.setdefault(l.text, l.slot)
+    found = walk(files, texts, forbidden(conn, cfg), slugs=set(_detail(cfg)), free=free)
     if found:
         lead = [WORDS["walk_failed"]] if any(x != WORDS["index_too_big"] for x in found) else []
         return Bundle({}, "", "", {}, [], list(tree.get("withheld") or []), lead + sorted(set(found)), [])

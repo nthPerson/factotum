@@ -35,7 +35,8 @@ TODAY = W.TODAY
 BASE = "889b7bb"                                         # the commit stage 2 started from
 TABLES = ("tasks", "changes", "relations", "links", "canvas", "time", "answers", "followups", "mentions", "tags")
 COMPARED = ("flow", "follow", "where", "kinds", "signals", "multi")
-PUBLIC_ONLY = ("type_grid", "finished_or_worked")       # the additions a public compute makes to Kinds and Signals
+PUBLIC_ONLY = ("type_grid", "finished_or_worked",       # the additions a public compute makes to Kinds and Signals
+               "lived", "longterm_goals")               # and to Follow-through and Multi-step work (Task 2's fix round)
 PERIODS = ({"period": "all"}, {"period": "last_12_months"}, {"period": "this_month"}, {"period": "last_week"},
            {"period": "custom", "from": "2026-11-10", "to": "2026-11-20"}, {"period": "this_month", "compare": True})
 
@@ -218,6 +219,16 @@ def test_public_numbers_equal_private_with_every_project_shown(conn, pcfg, world
         assert pub["range"] == priv["range"] and pub["coverage"]["from"] == priv["coverage"]["from"], params
         for panel in COMPARED:
             assert _mapped(_private_part(panel, pub["panels"][panel]), {}) == _mapped(priv["panels"][panel], names), (params, panel)
+        # Task 2's fix round: the public additions that have a private counterpart
+        split = stats.compute(rec, cfg, dict(params, panels=["flow"], split="project"), TODAY)["panels"]["flow"]["split_rows"]
+        by_project = {names[r["key"]]: r["finished"] for r in split if r["finished"]}
+        assert {k: v["finished"] for k, v in pub["panels"]["months"]["projects"].items() if v["finished"]} == by_project, params
+        multi = pub["panels"]["multi"]
+        assert sorted(g["id"] for g in multi["longterm_goals"] if g["open"]) == sorted(r["id"] for r in priv["panels"]["multi"]["longterm_alone"])
+        lived = pub["panels"]["follow"]["lived"]
+        if not pub["coverage"]["imported"]:                  # no imported task: the lived era is the period from the history on
+            for c in ("outside", "own"):
+                assert lived[c]["resolved"] <= priv["panels"]["follow"][c]["resolved"], (params, c)
 
 
 def _engine_before():

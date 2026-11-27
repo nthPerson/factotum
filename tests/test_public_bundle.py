@@ -162,3 +162,146 @@ def test_the_words_pass_the_forbidden_list():
     assert SP.WORDS["check"] == "Check build. Not published."
     assert SP.WORDS["may_include"] == "These figures may include work in projects that are not named here."
     assert SP.THEME == V.THEME
+
+
+# ---- fix round 1 -------------------------------------------------------------------------------------------------------------------
+
+def _all_bytes(b) -> str:
+    return "".join(v.decode() for v in b.files.values())
+
+
+def _contiguous(names: dict) -> bool:
+    for prefix in "ksg":
+        got = sorted(int(k[1:]) for k in names if k[0] == prefix)
+        if got != list(range(1, len(got) + 1)):
+            return False
+    return True
+
+
+def test_a_switched_off_panels_names_are_nowhere(conn, pcfg):
+    """Kinds and skills switched off: their names are in no byte and not among the new names (the data file never says more
+    than the page); with only kinds off, a skill drawn on a goal line is named, numbered from s1."""
+    PW.build(conn, pcfg)
+    grow(conn, pcfg)
+    on = SP.bundle(conn, pcfg, TODAY)
+    assert "Fieldwork" in _all_bytes(on) and PW.B_SKILL_PUBLIC in _all_bytes(on)
+    cfg = PW.set_public(pcfg, PW.A, "detail")
+    cfg["stats"]["public"]["panels"] = dict(V.PANEL_SWITCHES, kinds=False, skills=False)
+    b = SP.bundle(conn, cfg, TODAY)
+    assert not b.reasons and "Fieldwork" not in _all_bytes(b) and PW.B_SKILL_PUBLIC not in _all_bytes(b)
+    assert "Fieldwork" not in b.new_names and PW.B_SKILL_PUBLIC not in b.new_names and _contiguous(_tree(b)["names"])
+    cfg["stats"]["public"]["panels"] = dict(V.PANEL_SWITCHES, kinds=False)
+    t = _tree(SP.bundle(conn, cfg, TODAY))
+    line = next(ln for ln in t["periods"]["all"]["goals"]["lines"] if ln["skills"])
+    assert t["names"][line["skills"][0]] == "Python" and "s1" in t["names"] and _contiguous(t["names"])
+    assert "Fieldwork" not in t["names"].values()                            # a B kind is on no goal line and no project
+
+
+def test_the_projects_panel_has_months_and_finished(conn, pcfg):
+    """Each detail project's finished tasks and its months, rounded as every count; `other` gets no line of its own."""
+    PW.build(conn, pcfg)
+    grow(conn, pcfg)
+    inp = SP.inputs(conn, pcfg, TODAY)
+    mine = inp["results"]["all"]["panels"]["months"]["projects"]
+    assert set(mine) == {PW.SLUG, V.OTHER}
+    t = _tree(SP.bundle(conn, pcfg, TODAY))
+    pr = t["periods"]["all"]["projects"]
+    assert set(pr) == {PW.SLUG}
+    assert pr[PW.SLUG]["finished"] == SP._count(mine[PW.SLUG]["finished"]) and mine[PW.SLUG]["finished"] >= 30
+    assert pr[PW.SLUG]["months"] == [{"month": "2026-11", "finished": SP._count(mine[PW.SLUG]["rows"][0]["finished"])}]
+
+
+def test_long_term_goals_without_steps_are_listed(conn, pcfg):
+    """A long-term goal without steps in a detail project has a line (no steps, the words long-term goal); one in an
+    aggregate project is counted and has none."""
+    PW.build(conn, pcfg)
+    res = W._act(conn, pcfg, [{"op": "create", "fields": {"name": "Made-up long aim of A", "project": PW.A, "longterm": 1}},
+                              {"op": "create", "fields": {"name": "Made-up long aim of B", "project": PW.B, "longterm": 1}}],
+                 "ui", "2026-11-10")
+    a_aim, b_aim = res["created"]
+    multi = SP.inputs(conn, pcfg, TODAY)["results"]["all"]["panels"]["multi"]
+    rows = {g["id"]: g for g in multi["longterm_goals"]}
+    assert rows[a_aim]["project"] == PW.SLUG and rows[b_aim]["project"] == V.OTHER and rows[a_aim]["open"]
+    b = SP.bundle(conn, pcfg, TODAY)
+    g = _tree(b)["periods"]["all"]["goals"]
+    alone = [ln for ln in g["lines"] if ln["steps"] == 0]
+    assert len(alone) == 1 and alone[0]["project"] == PW.SLUG and alone[0]["longterm"] and alone[0]["recorded"] == "2026-11"
+    assert g["longterm_alone"] == SP._count(2) and all(ln["project"] == PW.SLUG for ln in g["lines"])
+
+
+def test_usual_days_late_and_the_lived_era(conn, pcfg):
+    """Follow-through's lived era (public only) leaves every imported task out and counts from the history's start; each
+    class carries the median days late of its late items, shown only when the class clears its floor."""
+    from factotum import stats
+    assert (stats._median_days([]), stats._median_days([3]), stats._median_days([1, 2, 3, 10]), stats._median_days([1, 2])) == \
+        (None, 3, 3, 2)
+    PW.build(conn, pcfg)
+    conn.execute("UPDATE tasks SET project = ? WHERE id BETWEEN 1 AND 8", (PW.A,))        # stats_world's imported tasks
+    conn.commit()
+    sel = stats.select(stats.read(conn, pcfg), pcfg, "public")
+    out = stats.compute(sel, pcfg, {"period": "all"}, TODAY, audience="public")
+    fx = stats.facts(sel, pcfg, TODAY)
+    hist = date.fromisoformat(out["coverage"]["history_since"])
+    lived = out["panels"]["follow"]["lived"]
+    for c, classes in (("outside", stats.OUTSIDE_CLASS), ("own", stats.OWN_CLASS)):
+        items = [f for f in fx.values() if f["counted"] and f["commitment"] in classes and not f["not_real"] and not f["imported"]
+                 and f["due"]["day"] is not None and f["due"]["day"] >= hist]
+        assert lived[c]["came"] == len(items) and lived[c]["imported"] == 0, c
+        late = [f["days_late"] for f in items if f["outcome"] == "late"]
+        assert lived[c]["late_days_median"] == stats._median_days(late), c
+    assert any(f["imported"] for f in fx.values())
+    assert "lived" not in stats.run(conn, pcfg, {"period": "all"}, TODAY)["panels"]["follow"]     # public only
+    shown = SP._cls(dict(lived["own"], resolved=30, late=4, late_days_median=2), True)
+    assert shown["late_days"] == 2 and SP._cls(dict(lived["own"], resolved=29), True) == {"shown": False}
+    assert SP._cls(dict(lived["own"], resolved=30, late=0, late_days_median=None), True)["late_days"] is None
+
+
+def test_last_12_months_keeps_only_its_goals(conn, pcfg):
+    """Last 12 months lists a goal open now or reached inside it; one reached before it is in All time only."""
+    PW.build(conn, pcfg)
+    res = W._act(conn, pcfg, [{"op": "create", "fields": {"name": "Made-up old goal", "project": PW.A}},
+                              {"op": "create", "fields": {"name": "Made-up old step", "project": PW.A}}], "ui", "2025-09-01")
+    goal, step = res["created"]
+    W._act(conn, pcfg, [{"op": "link", "task_id": step, "fields": {"kind": "part_of", "other": goal}}], "ui", "2025-09-01", hh=21)
+    W._act(conn, pcfg, [{"op": "done", "task_id": step}, {"op": "done", "task_id": goal}], "ui", "2025-09-20")
+    t = _tree(SP.bundle(conn, pcfg, TODAY))
+    old = [ln for ln in t["periods"]["all"]["goals"]["lines"] if ln["reached"] == "2025-09"]
+    assert len(old) == 1
+    last = t["periods"]["last12"]["goals"]["lines"]
+    assert not any(ln["reached"] == "2025-09" for ln in last) and len(last) == len(t["periods"]["all"]["goals"]["lines"]) - 1
+
+
+def test_the_check_sentence_counts_kept_tasks_only(conn, pcfg):
+    """n and k of "A sample of {n} tags … {k} were corrected" count the tasks `select` kept (a C task is in neither); a check
+    of none but hidden tasks gives no sentence."""
+    ids = PW.build(conn, pcfg)
+    bid = conn.execute("SELECT MAX(id) FROM batches").fetchone()[0]
+    rows = [(ids["c_task"], "not_right"), (ids["a_step_a"], "right"), (ids["b_only"], "not_right")]
+    conn.executemany("INSERT INTO task_answers (task_id, kind, answer, detail_json, how, at, batch_id) VALUES (?, 'tag', ?, '{}', "
+                     "'check', ?, ?)", [(t, a, W.at("2026-11-25"), bid) for t, a in rows])
+    conn.execute("INSERT INTO tag_checks (at, n, versions_json, type_right, skills_json, signals_json, type_asked, batch_id) "
+                 "VALUES (?, 3, '{}', 0, '{}', '{}', 0, ?)", (W.at("2026-11-25", 13), bid))
+    conn.commit()
+    chk = SP.inputs(conn, pcfg, TODAY)["check"]
+    assert (chk["n"], chk["corrected"]) == (2, 1)
+    assert _tree(SP.bundle(conn, pcfg, TODAY))["method"]["check"] == {"n": SP.UNDER, "day": "2026-11-25", "corrected": SP.UNDER}
+    conn.execute("DELETE FROM task_answers WHERE task_id != ? AND how = 'check'", (ids["c_task"],))
+    conn.commit()
+    b = SP.bundle(conn, pcfg, TODAY)
+    assert _tree(b)["method"] == {} and "A sample of" not in b.files["index.html"].decode()
+
+
+def test_the_footnotes_show_from_one(conn, pcfg):
+    """A changeover close and a finished task with no close day: a footnote from one task ("under 5"), none for none."""
+    assert (SP._footnote(0), SP._footnote(3), SP._footnote(7)) == (None, SP.UNDER, 5)
+    ids = PW.build(conn, pcfg)
+    t = _tree(SP.bundle(conn, pcfg, TODAY))["periods"]["all"]["months"]
+    assert (t["changeover"], t["no_close_day"]) == (None, None)
+    conn.execute("UPDATE tasks SET project = ? WHERE id BETWEEN 1 AND 8", (PW.A,))
+    conn.execute("UPDATE tasks SET completed_at = NULL WHERE id = ?", (ids["m_xs3"],))
+    conn.commit()
+    b = SP.bundle(conn, pcfg, TODAY)
+    t = _tree(b)["periods"]["all"]["months"]
+    assert (t["changeover"], t["no_close_day"]) == (SP.UNDER, SP.UNDER)
+    page = b.files["index.html"].decode()
+    assert "Closed during the move and not drawn: under 5." in page and "Finished on an unknown day and not drawn: under 5." in page

@@ -3,6 +3,7 @@ tests/public_world.py grown by `grow` (made-up names only). The two ADVERSARIAL 
 walk's tests plant each fault the walk must refuse."""
 import html
 import json
+import re
 from datetime import date
 from html.parser import HTMLParser
 
@@ -339,3 +340,68 @@ def test_detail_without_a_public_name_refuses_the_build(conn, pcfg):
     b = SP.bundle(conn, cfg, TODAY)
     assert b.files == {} and b.reasons == V.problems(cfg, "public")
     assert V.WORDS["no_name"].format(project=PW.A) in b.reasons
+
+
+# ---- fix round 1 -------------------------------------------------------------------------------------------------------------------
+
+def _with(pcfg, *, title=None, intro=None, description=None):
+    cfg = PW.set_public(pcfg, PW.A, "detail", **({"public_description": description} if description else {}))
+    if title:
+        cfg["stats"]["public"]["title"] = title
+    if intro:
+        cfg["stats"]["public"]["intro"] = intro
+    return cfg
+
+
+def _hidden_refused(conn, cfg, slot: str, word: str):
+    r = _refused(SP.bundle(conn, cfg, TODAY))
+    assert r[0] == SP.WORDS["walk_failed"] and (not slot or any(x.endswith(f"a hidden name in {slot}") for x in r)), r
+    assert not any(word.casefold() in x.casefold() for x in r), r                # never the word itself
+    return r
+
+
+def test_a_description_is_searched_whole(conn, pcfg):
+    """A detail project's description is his prose: searched for hidden names whole, never cut out as a name slot."""
+    PW.build(conn, pcfg)
+    _hidden_refused(conn, _with(pcfg, description="Raised beds kept with Project B"), "the description of garden-lab", PW.B)
+    b = SP.bundle(conn, _with(pcfg, description="Raised beds kept with care"), TODAY)
+    assert not b.reasons and "Raised beds kept with care" in b.files["index.html"].decode()
+
+
+def test_a_hidden_projects_own_public_words_are_hidden(conn, pcfg):
+    """B (aggregate) has a configured public name, "Shadow Name": it is forbidden like its internal name, in a title, an
+    intro, a description and a highlight; and its public_slug and resume_name too."""
+    PW.build(conn, pcfg)
+    shadow = PW.MARKERS["b_public_name"]
+    cfg = PW.set_public(pcfg, PW.B, "aggregate", public_slug="shade-bench", resume_name="Bench of shade")
+    assert {shadow, "shade-bench", "Bench of shade"} <= set(SP.forbidden(conn, cfg))
+    assert PW.MARKERS["b_description"] not in SP.forbidden(conn, cfg)          # prose, not a name
+    _hidden_refused(conn, _with(cfg, title=f"Work beside {shadow}"), "the title", shadow)
+    _hidden_refused(conn, _with(cfg, intro=f"Some of it for {shadow}."), "the intro", shadow)
+    _hidden_refused(conn, _with(cfg, description=f"Beds near the {shadow} bench"), "the description of garden-lab", shadow)
+    _hidden_refused(conn, _with(cfg, intro="The shade-bench crew helped."), "the intro", "shade-bench")
+    highlight(conn, PW.GOAL_ID, f"Beds shared with {shadow} crew", draft=None)
+    r = _hidden_refused(conn, cfg, "", shadow)
+    assert any(re.search(r"a hidden name in a highlight of garden-lab m\d+$", x) for x in r), r
+
+
+def test_the_name_search_is_normalised(conn, pcfg):
+    """A hidden name split by a line break, two spaces, a no-break space, a soft hyphen or a zero-width character is still
+    found; a clean intro with a line break builds."""
+    PW.build(conn, pcfg)
+    for intro in ("Project\nB", "Project  B", "Project B", "Pro­ject B", "Pro​ject B", "Project‍ B",
+                  "PROJECT b", "Project B's beds", "Project B-led"):
+        _hidden_refused(conn, _with(pcfg, intro=intro), "the intro", PW.B)
+    b = SP.bundle(conn, _with(pcfg, intro="Raised beds\nand their paths"), TODAY)
+    assert not b.reasons, b.reasons
+
+
+def test_an_alias_equal_to_its_own_label_is_not_hidden(conn, pcfg):
+    """A detail project's alias that is its own public label (normalised) is not forbidden; a hidden project's alias is."""
+    PW.build(conn, pcfg)
+    cfg = PW.set_public(pcfg, PW.A, "detail", heard_as=["garden lab", "the plots"])
+    got = SP.forbidden(conn, cfg)
+    assert "garden lab" not in got and "the plots" in got and PW.MARKERS["b_alias"] in got
+    highlight(conn, PW.GOAL_ID, "Garden Lab beds finished", draft=None)
+    b = SP.bundle(conn, cfg, TODAY)
+    assert not b.reasons, b.reasons

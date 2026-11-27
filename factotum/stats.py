@@ -858,6 +858,34 @@ def _follow(x: _Ctx) -> dict:
         out["split_rows"] = [_follow_row(k, _class_figures(groups[k], OUTSIDE_CLASS, x.rng, None),
                                          _class_figures(groups[k], OWN_CLASS, x.rng, x.hist)) for k in sorted(groups)]
     _tag_note(x, "follow", out["notes"], several)
+    if x.public:                                        # stage 2: the lived era of the public page (D17), public only
+        out["lived"] = _lived(x, fs)
+    return out
+
+
+def _median_days(days: list) -> int | None:
+    """The median of whole days, rounded half up to a whole day; None for none."""
+    if not days:
+        return None
+    s = sorted(days)
+    m = s[len(s) // 2] if len(s) % 2 else (s[len(s) // 2 - 1] + s[len(s) // 2]) / 2
+    return int(math.floor(m + 0.5))
+
+
+def _lived(x: _Ctx, fs: list) -> dict:
+    """Follow-through of the lived era (public only, design §16.3, D17): the two classes over the counted tasks that are NOT
+    imported, whose due day that counts falls in the period from the history start on; each class with `late_days_median`,
+    the usual days late of its late items (whole days, the median; None with none)."""
+    starts = [d for d in (x.rng[0], x.hist) if d is not None]
+    rng = (max(starts) if starts else None, x.rng[1])
+    lived = [f for f in fs if not f["imported"]]
+    out = {"since": _iso(x.hist)}
+    for key, classes, since in (("outside", OUTSIDE_CLASS, None), ("own", OWN_CLASS, x.hist)):
+        c = _class_figures(lived, classes, rng, since)
+        c["late_days_median"] = _median_days([f["days_late"] for f in lived if f["commitment"] in classes and not f["not_real"]
+                                              and _within(f["due"]["day"], rng) and f["outcome"] == "late"
+                                              and isinstance(f["days_late"], int)])
+        out[key] = c
     return out
 
 
@@ -1211,8 +1239,15 @@ def _multi(x: _Ctx) -> dict:
     for r in rows:
         del r["open"]
     alone = [{"id": f["id"], "name": f["name"]} for f in x.counted if f["longterm"] and not f["has_steps"] and f["status"] == "open"]
-    return _panel("lived", since, len(rows), (), rows=rows, tasks=len(rows), reached=reached, marked=sum(1 for r in rows if r["longterm"]),
-                  steps_closed=closed_in, steps_total=total, longterm_alone=alone)
+    out = _panel("lived", since, len(rows), (), rows=rows, tasks=len(rows), reached=reached, marked=sum(1 for r in rows if r["longterm"]),
+                 steps_closed=closed_in, steps_total=total, longterm_alone=alone)
+    if x.public:                                        # stage 2: long-term goals without steps, open or reached, with their key
+        out["longterm_goals"] = [
+            {"id": f["id"], "project": f["project"] or "(none)", "recorded_on": _iso(f["created_day"]),
+             "reached_on": _iso(f["close_day"]) if f["status"] == "done" else None, "open": f["status"] == "open",
+             "types": sorted(f["tags"]["type"] or ()), "skills": sorted(f["tags"]["skill"] or ())}
+            for f in x.counted if f["longterm"] and not f["has_steps"] and (f["status"] in ("open", "done"))]
+    return out
 
 
 # The public audience (task stats stage 2): months, and "finished or worked on" ---------------------------------------------
@@ -1255,7 +1290,34 @@ def _months(x: _Ctx) -> dict:
             y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
     notes = (["changeover"] if changeover else []) + (["no_close_day"] if no_day else []) + (["imported_days"] if last_imported else [])
     return _panel("all", None, sum(by.values()), notes, rows=rows, imported_until=_month(last_imported) if last_imported else None,
-                  changeover=changeover, no_close_day=no_day)
+                  changeover=changeover, no_close_day=no_day, projects=_months_by_project(x))
+
+
+def _months_by_project(x: _Ctx) -> dict:
+    """Per project key (a slug or `other`): `finished`, counted as Flow counts finished work (a close day in the period, and
+    in All time a changeover close too), and `rows`, its finished tasks by month as the panel's rows (from its first month
+    with one to the period's last)."""
+    all_time = x.rng[0] is None
+    out: dict[str, dict] = {}
+    for f in x.counted:
+        if not f["finished"]:
+            continue
+        k = f["project"] or "(none)"
+        p = out.setdefault(k, {"finished": 0, "by": {}})
+        p["finished"] += _within(f["close_day"], x.rng) or (all_time and f["changeover"])
+        if not f["changeover"] and f["close_day"] is not None and _within(f["close_day"], x.rng):
+            m = _month(f["close_day"])
+            p["by"][m] = p["by"].get(m, 0) + 1
+    end = _month(x.rng[1])
+    for p in out.values():
+        rows, by = [], p.pop("by")
+        if by:
+            y, mo = map(int, min(by).split("-"))
+            while f"{y:04d}-{mo:02d}" <= end:
+                rows.append({"month": f"{y:04d}-{mo:02d}", "finished": by.get(f"{y:04d}-{mo:02d}", 0)})
+                y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
+        p["rows"] = rows
+    return {k: out[k] for k in sorted(out)}
 
 
 def _worked_days(x: _Ctx) -> dict[int, list]:
