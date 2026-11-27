@@ -61,7 +61,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import handoff, handoff_machines, task_records
+from . import followups, handoff, handoff_machines, task_records
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
@@ -173,6 +173,7 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("DELETE", "/api/passkeys/{pid}"): "Settings: a stored passkey removed; no task or item changes.",
     ("POST", "/api/tasks/{task_id}/time"): "A time answer is a record beside the task: no task field, staged row or item in front changes.",
     ("POST", "/api/tasks/{task_id}/start"): "A start mark is a record beside the task: no task field, staged row or item in front changes.",
+    ("POST", "/api/stats/time/ask"): "The page asking which finished task to offer the time question for; it notes the offer and changes no task or item.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -231,6 +232,10 @@ class ApplyBody(BaseModel):
 class TimeBody(BaseModel):              # the page sends only the answer: its bounds are the server's (definitions.time_bounds)
     bucket: str
     how: str
+
+
+class AskBody(BaseModel):               # the toast asks which task of its Apply to offer the time question for
+    batch_id: int = Field(strict=True)
 
 
 class AddBody(BaseModel):
@@ -906,6 +911,19 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             res = task_records.start(conn, eff_cfg(), task_id, definitions.today(eff_cfg()))
             mark = task_records.live(conn, "task_time", task_id, "start")
         return {"batch_id": res["batch_id"], "at": mark["at"] if mark else None, "already": False}
+
+    # Task stats 1a: the toast's time line. Which finished task of the page's Apply to ask how long it took (followups.toast_offer),
+    # noted on its follow-up row. Not a press (NOT_PRESS). A failed write offers nothing.
+    @app.post("/api/stats/time/ask")
+    def stats_time_ask(body: AskBody):
+        with commit_lock:
+            try:
+                t = followups.toast_offer(conn, eff_cfg(), body.batch_id)
+                conn.commit()
+            except Exception:                                    # noqa: BLE001: the toast simply offers nothing
+                conn.rollback()
+                return {"task": None}
+        return {"task": {"id": t["task_id"], "name": t["name"]} if t else None}
 
     @app.post("/api/commands")
     def parse_command(body: CommandBody):

@@ -35,10 +35,11 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import app_push, batches, config as C, filing, handoff, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions
+from . import app_push, batches, config as C, filing, followups, handoff, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions
 from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
+FOLLOWUPS_EVERY_MIN = 5                        # task stats 1a: the follow-up rows (followups.make_rows), free
 
 
 def _build() -> str:
@@ -93,6 +94,7 @@ class Scheduler:
         self._suggestions(ecfg, now, st, did)
         if C.get(ecfg, "sinks.notion_tasks_mirror.enabled") and self.mirror:
             self._every("notion_mirror", int(C.get(ecfg, "sinks.notion_tasks_mirror.sweep_minutes", 10)), now, st, did, lambda: self.mirror.sweep_job(self.conn, ecfg, now))
+        self._every("followups", FOLLOWUPS_EVERY_MIN, now, st, did, lambda: followups.make_rows(self.conn, ecfg))
         asked = st.get("state.refresh.requested")
         if asked and self._recent(asked, now):
             self._refresh(ecfg, now, did)

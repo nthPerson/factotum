@@ -77,8 +77,20 @@ def test_the_counts_of_a_small_world(conn, cfg):
     for kind in ("project", "area"):
         t = total(kind)
         for k in a:
-            if k not in ("review_cards", "undecided", "v"):
+            if k not in ("review_cards", "undecided", "v", "followups_waiting"):
                 assert t[k] == a[k], (kind, k)
+
+
+def test_the_all_row_counts_the_waiting_followups(conn, cfg):
+    world(conn)
+    mk = lambda i, **kw: upsert_task(conn, task(id=i, name=f"t{i}", effort="L", **kw))
+    mk(20, status="dropped", closed_by="ui")
+    for tid, kind in ((13, "took"), (14, "took"), (20, "dropped")):
+        conn.execute("INSERT INTO followups (kind, task_id, made_at, why) VALUES (?, ?, '2026-10-30T20:00:00+00:00', 'close')", (kind, tid))
+    conn.commit()
+    S.take(conn, cfg, DAY)
+    assert counts(conn)["followups_waiting"] == {"took": 1, "dropped": 1}           # Task-13 has its time answer
+    assert "followups_waiting" not in counts(conn, "project", "COMPE 510")
 
 
 def test_one_row_per_open_task(conn, cfg):
