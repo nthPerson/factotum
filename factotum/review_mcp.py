@@ -166,7 +166,11 @@ SAID = {
     "d_answer": "answered: {answer}", "w_answer_one": "answer to a question", "w_answer_n": "answers to questions",
     "e_answered": "{name} was answered",
     "undo_answer": "Taken back your answer, for {name}.", "undo_answer_screen": "Taken back the answer you gave on the screen, for {name}.",
+    # task stats 1t: a question about a tag; {kinds} are his configured kinds of work, {answer} an `o_` template's words or
+    # `spoken.TEMPLATES["kind_was"]` with his kind's name
+    "which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work",
 }
+KINDS_SAID = 20                          # 1t: at most this many kinds named after "Which kind was it?", then "or another kind of work"
 
 GUIDE = ("Spoken review. Read `say` aloud as written; never read ids, refs, task numbers, dates as digits, addresses or links. "
          "One item at a time; keep your own words to a few. The owner may say: next (leave it for now), back, repeat, more, keep, "
@@ -345,7 +349,7 @@ def _decided_words(e: dict, today: date) -> str | None:
     op = d.get("op")
     if op in ("time_answer", "followup_answer"):                    # a follow-up's answer (1f): its words, from the row's label
         a = _answer_of(e, d.get("label"))
-        return SAID["d_answer"].format(answer=spoken.TEMPLATES[f"o_{a}"]) if a else SAID["d_answered"]
+        return SAID["d_answer"].format(answer=_answer_words(e, a)) if a else SAID["d_answered"]
     if op == "set":
         label = str(d.get("label") or "")
         day = label.split("back ", 1)[1] if "back " in label else ""
@@ -360,15 +364,61 @@ def _fu(e: dict | None) -> tuple[str, int] | None:
 
 
 def _answer_of(e: dict, label) -> str | None:
-    """Which answer a follow-up's staged row holds, read back from its label (the rule writes `followups.stage_entry`'s)."""
+    """Which answer a follow-up's staged row holds, read back from its label (the rule writes `followups.stage_entry`'s; for a
+    tag question, 1t, the first row of `followups.tag_stage` for one of the item's own `answer_ids`)."""
     f = _fu(e)
+    if f is not None and f[0] == "tag":
+        it = (e or {}).get("item") or {}
+        for a in followups.answer_ids(it):
+            rows = followups.tag_stage(it, a)
+            if rows and rows[0][1].get("label") == label:
+                return a
+        return None
     return _answer_by(f, label)
+
+
+def _kind_name(e: dict, a: str) -> str:
+    """The configured name of the kind `a` (`kind:<key>`) names, from the item's own kinds; "" when it holds none."""
+    key = a[len(followups.KIND):]
+    k = next((x for x in ((e or {}).get("item") or {}).get("kinds") or () if isinstance(x, dict) and x.get("key") == key), {})
+    return speakable(k.get("name"), 80)
+
+
+def _answer_words(e: dict, a: str) -> str:
+    """An answer's words: its `o_` template, or for a kind (1t) "it was" and the kind's configured name."""
+    if isinstance(a, str) and a.startswith(followups.KIND):
+        return spoken.TEMPLATES["kind_was"].format(kind=_kind_name(e, a))
+    return spoken.TEMPLATES[f"o_{a}"]
+
+
+def _tag_step(e: dict, step: str) -> bool:
+    """Whether `step` is an answer the tag question `e` offers (1t)."""
+    f = _fu(e)
+    return f is not None and f[0] == "tag" and step in followups.answer_ids((e or {}).get("item") or {})
+
+
+def _which_kind(e: dict) -> str:
+    """"Which kind was it? You can say …": the item's kinds by name (a name Review's table takes said after "it was"), at most
+    KINDS_SAID, then "another kind of work"."""
+    from .aloud import match as said_match                   # pure; imports only dates and spoken
+    filed = (((e.get("item") or {}).get("asks") or {}).get("key"))
+    names = []
+    for o in (e.get("spoken") or {}).get("options") or []:
+        if o.get("named") is True and o.get("id") != f"{followups.KIND}{filed}":     # the filed kind was just said not right
+            n = speakable(o.get("words"), 80)
+            if n:
+                names.append(spoken.TEMPLATES["kind_was"].format(kind=n) if said_match.fixed_word(said_match.normalise(n)) else n)
+    more = len(names) > KINDS_SAID
+    names = names[:KINDS_SAID] + ([SAID["another_kind"]] if more else [])
+    kinds = names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", or " + names[-1] if names else SAID["another_kind"]
+    return SAID["which_kind"].format(kinds=kinds)
 
 
 def _answer_by(f: tuple[str, int] | None, label, op=None) -> str | None:
     """The answer whose label (and op, when given) is exactly the rule's (`followups.stage_entry`) for the follow-up `f`, else
-    None: a label the page or a model wrote is never read as an answer."""
-    if f is None:
+    None: a label the page or a model wrote is never read as an answer. A tag question's (1t) row holds no item to read it
+    back by: None."""
+    if f is None or f[0] == "tag":
         return None
     for a in followups.ANSWERS[f[0]]:
         se = followups.stage_entry(f[0], f[1], a)
@@ -398,8 +448,11 @@ def item_out(e: dict | None, v: dict, today: date) -> dict | None:
     key = e.get("key")
     out = {"ref": key, "kind": e.get("kind"), "position": shown.index(key) + 1 if key in shown else None, "of": len(shown), "say": say,
            "options": [{"id": o["id"], "said": speakable(o.get("words"), 80, today)} for o in sp.get("options") or []
-                       if o.get("id") not in NOT_OFFERED][:MAX_OPTIONS],
+                       if o.get("id") not in NOT_OFFERED and o.get("named") is not True][:MAX_OPTIONS],
            "decided": _decided_words(e, today)}
+    kinds = [{"id": o["id"], "said": speakable(o.get("words"), 80, today)} for o in sp.get("options") or [] if o.get("named") is True]
+    if kinds:                                                           # 1t: a tag question about a kind: his kinds, every one
+        out["kinds"] = kinds
     if e.get("kind") == "group":
         out["members"] = [{"n": i + 1, "ref": m.get("key"), "said": speakable(m.get("words"), 160, today)}
                           for i, m in enumerate((sp.get("members") or [])[:MAX_MEMBERS])]
@@ -888,7 +941,8 @@ def _arrived(w, pass_id: int, key: str, driver: str) -> bool:
 
 
 def _choices(e: dict) -> str:
-    ws = [speakable(o.get("words"), 80) for o in (e.get("spoken") or {}).get("options") or [] if o.get("id") not in NOT_OFFERED + ("rec",)]
+    ws = [speakable(o.get("words"), 80) for o in (e.get("spoken") or {}).get("options") or []
+          if o.get("id") not in NOT_OFFERED + ("rec",) and o.get("named") is not True]          # 1t: a tag question's kinds are not listed
     ws = [w for w in ws if w]
     return ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + ", or " + ws[-1] if ws else ""
 
@@ -1001,6 +1055,8 @@ def _q_step(e: dict, step: str, args: dict, today: date, name: str | None) -> st
     the task when `name` is given."""
     nm, _, rest = step.partition(":")
     f = _fu(e)
+    if _tag_step(e, step):                                            # a tag question's answer (1t)
+        return SAID["q_unsure"] if step == "unsure" else SAID["q_tag"].format(answer=_answer_words(e, step))
     if f is not None and nm in followups.ANSWERS[f[0]]:              # a follow-up's answer (1f)
         return SAID["q_unsure"] if nm == "unsure" else SAID[f"q_{f[0]}"].format(answer=spoken.TEMPLATES[f"o_{nm}"])
     if nm in ("done", "drop"):
@@ -1080,6 +1136,8 @@ def _phrases_join(ps: list[str]) -> str:
 def _step_phrase(e: dict, step: str, args: dict, today: date) -> str:
     name, _, rest = step.partition(":")
     f = _fu(e)
+    if _tag_step(e, step):                                            # a tag question's answer (1t)
+        return SAID["s_answer"].format(answer=_answer_words(e, step))
     if f is not None and name in followups.ANSWERS[f[0]]:            # a follow-up's answer (1f)
         return SAID["s_answer"].format(answer=spoken.TEMPLATES[f"o_{name}"])
     if name in ("keep", "done", "drop"):
@@ -1170,6 +1228,9 @@ def decide(ctx, args: dict) -> dict:
         offered = [o.get("id") for o in e.get("options") or [] if o.get("id") not in NOT_OFFERED]
         if decision is None and not extras:
             raise _fail(SAID["say_what"].format(choices=_choices(e)))
+        fu = _fu(e)
+        if decision == "not_right" and fu is not None and fu[0] == "tag" and ((e.get("item") or {}).get("asks") or {}).get("list") == "type":
+            raise _fail(_which_kind(e))                                 # 1t: not right about a kind: which kind was it? Nothing staged
         if decision is not None and decision not in offered:
             raise _fail((SAID["no_rec"] if decision == "rec" else SAID["not_a_choice"]).format(choices=_choices(e)))
         if extras and e.get("kind") != "task":
@@ -1285,7 +1346,7 @@ def decide(ctx, args: dict) -> dict:
             if _fu(e) is not None:                                   # a follow-up (1f): the answers' own words
                 a_old, a_new = _answer_of(e, old.get("label")), _answer_of(e2, ((e2.get("staged") or {}).get("decision") or {}).get("label"))
                 if a_old and a_new:
-                    old_words, new_words = spoken.TEMPLATES[f"o_{a_old}"], spoken.TEMPLATES[f"o_{a_new}"]
+                    old_words, new_words = _answer_words(e, a_old), _answer_words(e2, a_new)
             replaced = SAID["replaced_screen" if old_origin in ON_SCREEN else "replaced"].format(old=old_words, new=new_words)
     out = {"status": "staged", "said": said, "replaced": replaced, "item_done": done, "next": place["item"] if front else None,
            "back_to": None if front else place["item"], "say": place["say"] if front else None, "elsewhere": els,
@@ -1456,6 +1517,8 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
     note and a proposal's change beside it included (fix round 1: a note staged with a Keep was never named)."""
     op, f = e.get("op"), e.get("fields") or {}
     d = m.get("decides")
+    if isinstance(d, str) and d.startswith("f:") and k != d:
+        return []                                                       # 1t: a tag answer's own tag row goes with its answer, said there
     if d and ((d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}") or (d.startswith("f:") and k == d)):
         if d.startswith("f:"):                                          # a follow-up's answer (1f): its own words, from the rule's label only
             a = _answer_row(k, e, m)

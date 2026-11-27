@@ -194,7 +194,9 @@ def test_no_new_word_changes_an_item_of_before(monkeypatch):
         mp.setattr(M, "SYNONYMS", {k: v for k, v in M.SYNONYMS.items() if k not in ALL_IDS})
         mp.setattr(M, "TEMPLATE_WORDS", M.TEMPLATE_WORDS - new_words)
         before = run()
-    assert set(M.SYNONYMS) - set(ALL_IDS) == {"keep", "done", "drop", "create", "dismiss", "keep_all"}
+    # moved on purpose (1t, Task 3): a tag question's three answers join the table (`right`, `not_right`, `none`); they are
+    # inert on these items, which offer none of them (tests/test_followups_tag_voice.py::test_todays_corpus_answers_as_before)
+    assert set(M.SYNONYMS) - set(ALL_IDS) - {"right", "not_right", "none"} == {"keep", "done", "drop", "create", "dismiss", "keep_all"}
     changed = [k for k in now if now[k] != before[k]]
     assert changed == []
     # on a follow-up: a day, a week, tomorrow and later are never a Later; the moves and the commands stay what they are
@@ -212,7 +214,8 @@ def test_no_new_word_changes_an_item_of_before(monkeypatch):
 
 
 def test_the_first_small_rule_is_inert_today_and_works_when_planted(monkeypatch):
-    assert not any(w in M.YES_PLAIN or w in M.NO for ws in M.SYNONYMS.values() for w in ws)
+    # moved on purpose (1t, Task 3): the rule goes live; only `right` and `not_right` (a tag question's) hold a yes or a no word
+    assert {k for k, ws in M.SYNONYMS.items() if any(w in M.YES_PLAIN or w in M.NO for w in ws)} == {"right", "not_right"}
     task = OPTION_SETS["task"]
     planted = [{"id": "x", "words": "ex"}, {"id": "keep", "words": "keep"}]
     before = (m("yes", planted), m("yes", planted, question=True), m("yes", task), m("nope", planted))
@@ -409,7 +412,9 @@ def test_more_on_a_followup(tmp_path, cfg):
 # --- the guide -----------------------------------------------------------------------------------------------------------------
 
 def test_the_guide_lists_the_followup_answers(cfg):
-    got = {e.does_key: e for e in G.ENTRIES if e.does_key.startswith("d_f_")}
+    # moved on purpose (1t, Task 3): the tag question's three entries (`d_f_tag_*`) are checked by
+    # tests/test_followups_tag_voice.py::test_the_guide_lists_the_tag_answers, with his first kind in place of `{kind}`
+    got = {e.does_key: e for e in G.ENTRIES if e.does_key.startswith("d_f_") and not e.does_key.startswith("d_f_tag_")}
     assert set(got) == {"d_f_took", "d_f_dropped", "d_f_unsure", "d_f_options", "d_f_length"}      # the last two: 2026-11-27, the options asked for and a length in his words
     assert (got["d_f_took"].say, got["d_f_dropped"].say, got["d_f_unsure"].say) == ("a few hours", "no time for it", "not sure")
     for e in got.values():

@@ -76,6 +76,11 @@ SYNONYMS = {
     "no_time": {"no time", "ran out of time", "out of time", "too busy"},
     "decided_against": {"i decided against it", "changed my mind", "decided not to", "not worth it"},
     "not_real": {"not a real task", "a duplicate", "duplicate", "a mistake", "wrong task"},
+    # task stats 1t: a tag question's answers. Read only for an option of that id, which only a tag question offers; "yes" and
+    # "no" here are the first small rule's (a standing question still takes them first, `_match`)
+    "right": {"yes", "yeah", "yep", "correct", "thats right", "thats correct", "its right"},
+    "not_right": {"no", "nope", "wrong", "thats wrong", "its wrong", "not quite", "incorrect"},
+    "none": {"none", "nothing fits", "none fits", "no kind", "none of those"},
 }
 # The direction a person says: on or off. The item's own option carries one direction (its template words); a phrase of
 # the other direction is not an answer to it.
@@ -314,10 +319,13 @@ def match(text: str, *, options: list[dict] | None, state: str, question: bool, 
     """The whole utterance's match, else with one EAR_LEAD word taken off the front (`loose`, `_loose_ok`), else None. The
     fillers `normalise` takes off go first, so "oh and keep" is a loose keep with two words off in all; a close said so is
     still asked first by voice. Last, and only at a time follow-up (2026-11-27): a spoken length of time (`length_answer`),
-    tried only when everything above answered None, so it never takes what the table takes."""
+    tried only when everything above answered None, so it never takes what the table takes. Then, only at an item whose
+    options name kinds of work (a tag question, 1t): a kind said by its name (`named_answer`)."""
     r = _table(text, options=options, state=state, question=question, today=today, now=now)
     if r is None and state == "item" and took_followup(options):
         r = length_answer(text, options)
+    if r is None and state == "item":
+        r = named_answer(text, options)
     return r
 
 
@@ -371,7 +379,7 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
         return None
     if t in YES_PLAIN or t in NO:                          # the first small rule (task stats 1f, spec 4.8.8 (1)): a yes or a no that
         named = {o["id"] for o in opts if t in SYNONYMS.get(o["id"], ())}     # exactly one offered option names is that answer.
-        if len(named) == 1:                                # Inert in 1f (no synonym is a yes or a no); a standing question came first
+        if len(named) == 1:                                # Live since 1t (a tag question's right / not right); a standing question came first
             return M("decide", option=named.pop())
     if t in YES_PLAIN:
         return M("decide", option="rec") if "rec" in ids else M("yes")
@@ -395,6 +403,8 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
             return r and M("remind", at=r.at) or M("remind_unclear")
     hits: list[tuple[str, str | None, bool | None]] = []
     for o in opts:
+        if o.get("named"):                                 # 1t: a kind of work is read by `named_answer` only, after this table
+            continue
         i = o["id"]
         own = _clean(str(o.get("words") or "").lower())
         if i in PHRASES:
@@ -1122,3 +1132,70 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     if isinstance(r, Ask) and r.kind == "change" and r.what == "note" and r.rest:
         r = dataclasses.replace(r, said=_said_after(text, r.words, r.rest))
     return _with_said(r, text)
+
+
+# --- a kind of work said by its name, at a tag question (task stats 1t, design §4.8.8 (2)) -----------------------------
+# Read only by `match`, last, at an item: Review's own table (and the length reader) answered nothing. The kinds are the
+# item's OWN options marked `named` (put on by `review_pass.options` from his effective list, carried by `spoken`), never a
+# list of this module's: a name is his config's word. A whole utterance, optionally after one of NAMED_LEADS (longest
+# first); one named option whose name (cleaned) or key (its "_" as spaces) equals the rest, or nothing. A rest that is a
+# FIXED word (any phrase Review's or the assistant's tables take, or a whole Later or reminder) is taken only after an
+# "it was" lead (`_WAS_LEADS`): a kind named "Next" is "it was next", and "next" stays the move.
+NAMED_LEADS = ("not right it was an", "not right it was a", "not right it was", "no it was an", "no it was a", "no it was",
+               "it was an", "it was a", "it was", "not right its", "no its", "its an", "its a", "its", "make it")
+_WAS_LEADS = ("it was", "no it was", "not right it was")
+_NAMED_ORDER = tuple(sorted(NAMED_LEADS, key=len, reverse=True))
+
+
+def _fixed_words() -> frozenset[str]:
+    out: set[str] = set()
+    for ws in COMMANDS.values():
+        out |= set(ws)
+    for ws in SYNONYMS.values():
+        out |= set(ws)
+    for d in PHRASES.values():
+        for ws in d.values():
+            out |= set(ws)
+    for table in (SESSION_ASKS, MODE_ASKS, FOLLOWUP_ASKS):
+        for ws in table.values():
+            out |= set(ws)
+    out |= set(CONTINUE) | set(YES) | set(NO) | set(NO_ASKED) | set(BACKCHANNEL) | set(NOISE) | set(COURTESY)
+    out |= set(TEMPLATE_WORDS) | set(WALKS) | set(CARDS) | set(CHOICE_ANSWERS)
+    return frozenset(out)
+
+
+FIXED = _fixed_words()
+
+
+def fixed_word(body: str) -> bool:
+    """Whether `body` (normalised) is a FIXED phrase or a whole Later or reminder: a kind so named is taken only after "it was"."""
+    return body in FIXED or _LATER.fullmatch(body) is not None or _REMIND.fullmatch(body) is not None
+
+
+def _kind_forms(o: dict) -> set[str]:
+    key = o["id"][len("kind:"):]
+    return {f for f in (_clean(str(o.get("words") or "").lower()), key.replace("_", " ")) if f}
+
+
+def named_answer(text: str, options) -> Match | None:
+    """At an item whose options name kinds of work (`named` True, id `kind:<key>`): the one kind the whole utterance names,
+    bare or after a lead of NAMED_LEADS, as a decide of its id; None for none, for two, and for a FIXED word said bare or
+    after a lead that is not an "it was" one."""
+    opts = [o for o in options or [] if isinstance(o, dict) and o.get("named") is True and isinstance(o.get("id"), str)
+            and o["id"].startswith("kind:") and len(o["id"]) > len("kind:")]
+    if not opts:
+        return None
+    t = normalise(text)
+    if not t:
+        return None
+    tries = [(t[len(lead) + 1:].strip(), lead.startswith(_WAS_LEADS)) for lead in _NAMED_ORDER if t.startswith(lead + " ")]
+    tries.append((t, False))
+    for body, was in tries:
+        if not body or (not was and fixed_word(body)):
+            continue
+        hits = {o["id"] for o in opts if body in _kind_forms(o)}
+        if len(hits) == 1:
+            return Match("decide", option=hits.pop(), words=t)
+        if hits:
+            return None                                    # two kinds fit: neither (he is asked which)
+    return None

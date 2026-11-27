@@ -3,7 +3,7 @@ name: factotum-review
 description: Run the owner's Factotum Review as a conversation, one item at a time, with the review_* tools on the Factotum connector. Use for "let's do my review", "go through Review", "review my tasks", "what needs a decision", and for moving on, going back, leaving one for now and coming round again to what was left. Works in the Claude app's voice mode.
 ---
 
-<!-- skill-version: 2026-11-26 -->
+<!-- skill-version: 2026-11-27 -->
 
 # Factotum: a spoken Review
 
@@ -85,6 +85,8 @@ If the tools are missing, say the Factotum connector is not available and stop; 
 "Skip" sounds like "keep": if you are not sure which you heard, ask "Keep it, or leave it for now?"
 
 **Questions about finished work.** At the end of the queue Factotum may ask about a few tasks that are finished or dropped: how much of the owner's own time one took, or why one went. Read its `say` as it is. The answers are its options; pass the owner's choice as the decision ("a few hours" is `few_hours`, "not sure" is `unsure`). If the owner says something the options do not hold, offer the nearest option and ask; never answer for them. Next leaves the question for now; it comes round again at the end of this review, and waits for another day if it stays unanswered.
+
+**Questions about a tag.** Factotum may also ask whether the kind of work it filed a finished task under, or one signal it marked, is right. Read its `say` as it is. Its options are right, not right and not sure; on a kind of work the item also carries `kinds`, the owner's own kinds of work, and the owner may name one (pass its id, such as `kind:research`). If the owner says not right about a kind of work, ask which kind it was and pass that kind; never choose one for them.
 
 ## Never
 

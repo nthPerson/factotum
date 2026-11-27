@@ -196,6 +196,23 @@ TEMPLATES = {
     "o_not_needed": "not needed any more", "o_someone_else": "someone else did it", "o_no_time": "no time for it",
     "o_decided_against": "decided against it", "o_not_real": "it wasn't a real task",
     "o_unsure": "not sure",
+    # --- task stats 1t: a question about a tag (the kind of work Factotum filed a finished task under, or one signal it
+    # marked), read in the 2026-11-27 card's style; the kinds are never read on the card (said only after "not right",
+    # `review_mcp.SAID["which_kind"]`), and a kind's name is his config's word, said as configured
+    "f_tag": "A question about a tag from the {project} project: {name}, done {day}.",
+    "f_tag_bare": "A question about a tag from the {project} project: {name}.",
+    "f_tag_plain": "A question about a tag: {name}, done {day}.", "f_tag_plain_bare": "A question about a tag: {name}.",
+    "tag_filed": "Factotum filed it as {kind}.",
+    "tag_marked": "Factotum marked it: {signal}.",
+    "tag_no_kind": "Factotum found no kind for it.",
+    "q_tag": "Right, or not right? You can also say the kind it was.",
+    "q_tag_signal": "Right, or not right?",
+    "q_tag_no_kind": "Which kind was it?",
+    "why_tag_unproven": "It is here because Factotum has too few of your answers about this tag to trust it yet.",
+    "why_tag_weak": "It is here because your answers show Factotum often gets this tag wrong.",
+    "why_tag_nothing_fits": "It is here because Factotum found no kind for it.",
+    "o_right": "right", "o_not_right": "not right", "o_none": "none of them",
+    "kind_was": "it was {kind}",
     # --- task stats 1s, Task 3: the sentences of the Stats tab and of the voice, filled by `stats_words` (digits on the page, number words aloud)
     "st_span": "{from} to {to}.",
     "st_span_one": "{day}.",
@@ -983,13 +1000,27 @@ def _group_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
 
 
 def _fu_kind(ve: dict) -> str:
-    """A follow-up's kind (task stats 1f): `dropped`, else `took`."""
-    return "dropped" if (ve.get("item") or {}).get("followup") == "dropped" else "took"
+    """A follow-up's kind (task stats 1f): `dropped`, `tag` (1t), else `took`."""
+    k = (ve.get("item") or {}).get("followup")
+    return k if k in ("dropped", "tag") else "took"
+
+
+def _tag_asks(ve: dict) -> dict:
+    """A tag question's `asks` (1t: list, key, name, why), {} when it carries none."""
+    a = (ve.get("item") or {}).get("asks")
+    return a if isinstance(a, dict) else {}
+
+
+def _tag_name(a: dict) -> str:
+    """The filed kind's or the marked signal's name, as his config writes it (never scrubbed: it is his own word); ""."""
+    n = a.get("name")
+    return n.strip() if isinstance(n, str) else ""
 
 
 def _followup_sentences(ve: dict, today: date, names: dict) -> list[str]:
     """A follow-up question (task stats 1f): which question, the project it is from when it has one (2026-11-27,
-    `followup_project`), the task's short name as every task's name is said, and the day it was closed; never how long ago."""
+    `followup_project`), the task's short name as every task's name is said, and the day it was closed; never how long ago.
+    A tag question (1t) then says what Factotum filed it as (a kind), marked it (a signal), or that it found no kind."""
     it = ve.get("item") or {}
     a = it.get("about") or {}
     k = _fu_kind(ve)
@@ -997,7 +1028,17 @@ def _followup_sentences(ve: dict, today: date, names: dict) -> list[str]:
     day = dates.say_day(a.get("closed_on"), today, time=False) if a.get("closed_on") else ""
     project = followup_project(a.get("project"))
     key = f"f_{k}" if project else f"f_{k}_plain"
-    return [T[key].format(project=project, name=name, day=day) if day else T[f"{key}_bare"].format(project=project, name=name)]
+    out = [T[key].format(project=project, name=name, day=day) if day else T[f"{key}_bare"].format(project=project, name=name)]
+    if k == "tag":
+        asks = _tag_asks(ve)
+        tag = _tag_name(asks)
+        if asks.get("list") == "signal":
+            out.append(T["tag_marked"].format(signal=tag) if tag else "")
+        elif asks.get("key") is None:
+            out.append(T["tag_no_kind"])
+        else:
+            out.append(T["tag_filed"].format(kind=tag) if tag else "")
+    return out
 
 
 def followup_project(p) -> str:
@@ -1051,6 +1092,9 @@ def _option_words(ve: dict) -> list[dict]:
             w = T["o_not_longterm" if label.lower().startswith("long-term ·") else "o_longterm"]
         elif i == "dismiss" and ve.get("kind") == "card":
             w = T["o_card_dismiss"]
+        elif o.get("named") is True:                    # 1t: a kind of work, named as his config names it (review_pass.options)
+            out.append({"id": i, "words": label, "named": True})
+            continue
         elif f"o_{i}" in T:
             w = T[f"o_{i}"]
         else:
@@ -1065,6 +1109,9 @@ def _question(ve: dict, today: date, names: dict) -> str:
         return _scrub(rec["said"], names=names, today=today)
     kind = ve.get("kind")
     if kind == "followup":
+        if _fu_kind(ve) == "tag":                       # 1t: about a kind, a signal, or the kind it was when none fitted
+            a = _tag_asks(ve)
+            return T["q_tag_signal" if a.get("list") == "signal" else "q_tag_no_kind" if a.get("key") is None else "q_tag"]
         return T[f"q_{_fu_kind(ve)}"]
     if kind == "card":
         return T["q_card"]
@@ -1104,7 +1151,9 @@ def _more(ve: dict, today: date, names: dict, tz=None) -> tuple[dict, list[str]]
     if kind == "followup":                                  # task stats 1f: why it is asked, the task's own text and number
         a = it.get("about") or {}
         own = a.get("id")
-        return {"why": T[f"why_{_fu_kind(ve)}"], "text": flat(a.get("context"), sentences=TEXT_SENTENCES, words=TEXT_WORDS, names=names, today=today, own=own),
+        fk = _fu_kind(ve)
+        why = T.get(f"why_tag_{_tag_asks(ve).get('why')}", "") if fk == "tag" else T[f"why_{fk}"]
+        return {"why": why, "text": flat(a.get("context"), sentences=TEXT_SENTENCES, words=TEXT_WORDS, names=names, today=today, own=own),
                 "links": "", "evidence": "", "number": T["number_task"].format(n=number_words(own)) if type(own) is int else ""}, others
     if kind == "card":
         f = it.get("fields") or {}

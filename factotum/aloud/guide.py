@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from .. import config as C, definitions, followups, spoken
+from .. import config as C, definitions, followups, spoken, tags
 from . import assist as A, match as M, state as S
 
 GROUPS: tuple[str, ...] = ("review", "lists", "stats", "stepping", "changes", "adding", "cards", "lookups", "sources", "handoff", "session", "ask")
@@ -158,6 +158,9 @@ WORDS: dict[str, str] = {
     "d_f_unsure": "Says you are not sure. The question is not asked again.",
     "d_f_options": "On a time question, says its six answers.",
     "d_f_length": "Answers a time question with a length in your own words; the nearest answer is staged.",
+    "d_f_tag_right": "Says the tag Factotum gave a finished task is right.",
+    "d_f_tag_not_right": "Says the tag is not right. For a kind of work, Factotum then asks which kind it was.",
+    "d_f_tag_kind": "Names the kind of work a finished task was, alone or after it was.",
     # where a switched-off feature is turned on
     "off_review_aloud": "Turn on Review aloud in Settings, under Review and lifecycle.",
     "off_assist": "Turn on Talk on every tab (the assistant) in Settings, under Review and lifecycle.",
@@ -279,6 +282,10 @@ def build_entries() -> tuple[Entry, ...]:
     E(Entry("review", show(_take("FOLLOWUP_ASKS", "options", M.FOLLOWUP_ASKS["options"])), "d_f_options", "review followup took assist",
             ("session", "options"), ("FOLLOWUP_ASKS", "options")))
     E(Entry("review", "about two hours", "d_f_length", "review followup took", ("decide", "few_hours")))     # a length read (match.length_answer)
+    # task stats 1t: a question about a tag (right, not right, and a kind of work named; `{kind}` is his first kind, `example_kind`)
+    E(Entry("review", _tpl("o_right"), "d_f_tag_right", "review followup tag", ("decide", "right"), ("TEMPLATES", "o_right")))
+    E(Entry("review", _tpl("o_not_right"), "d_f_tag_not_right", "review followup tag", ("decide", "not_right"), ("TEMPLATES", "o_not_right")))
+    E(Entry("review", _tpl("kind_was"), "d_f_tag_kind", "review followup tag", ("decide", followups.KIND + tags.TASK_TYPES[0]["key"])))
     moves = {"next": "d_next", "back": "d_back", "one_by_one": "d_one_by_one"}
     for key, ws in M.COMMANDS.items():
         if key in moves:
@@ -449,6 +456,7 @@ def _states(cfg: dict) -> dict:
         "review followup took": rv("item", took),
         "review followup dropped": rv("item", opts(*followups.ANSWERS["dropped"])),
         "review followup took assist": replace(rv("item", took), assist_ok=True),
+        "review followup tag": rv("item", opts("right", "not_right", "unsure") + _kind_options(cfg)),     # 1t: a question about a kind
         "review checkpoint": rv("checkpoint"),
         "review question": rv("item", opts("done", "keep", "later", "drop"), question="decide"),
         "assist start": base,
@@ -460,6 +468,11 @@ def _states(cfg: dict) -> dict:
         "assist question": replace(base, focus=heard, question="decide"),
         "choice question": replace(base, focus=heard, list=lst, question="choice"),
     }
+
+
+def _kind_options(cfg: dict) -> list[dict]:
+    """A tag question's kinds as `review_pass.options` names them (`named`), from the file's list of kinds of work."""
+    return [{"id": followups.KIND + e.key, "words": e.name, "named": True} for e in tags.file_lists(cfg)["type"]]
 
 
 def state_for(name: str, cfg: dict, today: date | None = None) -> S.MatchState:
@@ -474,6 +487,14 @@ def example_project(cfg: dict) -> str | None:
     for name in C.project_names(cfg):
         if isinstance(name, str) and keys.get(M.project_key(name)) == name:
             return name
+    return None
+
+
+def example_kind(cfg: dict) -> str | None:
+    """The kind of work the examples name: the first of the file's list of kinds, in lower case, as he would say it."""
+    for e in tags.file_lists(cfg)["type"]:
+        if M._clean(e.name.lower()):
+            return e.name.lower()
     return None
 
 
@@ -517,6 +538,7 @@ def reference(cfg: dict, *, mode: str | None, on: dict) -> dict:
     order. An entry whose switch is off is listed with `off`, the sentence naming the switch and where it is."""
     on = dict(on or {})
     project = example_project(cfg)
+    kind = example_kind(cfg)
     order = list(GROUPS)
     first = {"review": "review", "assist": "lists"}.get(mode)
     if first:
@@ -532,6 +554,10 @@ def reference(cfg: dict, *, mode: str | None, on: dict) -> dict:
                 if project is None:
                     continue
                 say = e.say.replace("{project}", project)
+            elif "{kind}" in e.say:                                    # 1t: his first kind of work
+                if kind is None:
+                    continue
+                say = e.say.replace("{kind}", kind)
             else:
                 say = e.say
             entries.append({"say": say, "does": WORDS[e.does_key], "via": "fast", "off": _off_fast(e, on)})

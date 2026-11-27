@@ -37,6 +37,7 @@ def _got(m, say):
 
 def _run(entry, cfg, entries_project=None):
     say = entry.say.replace("{project}", entries_project or G.example_project(cfg) or "")
+    say = say.replace("{kind}", G.example_kind(cfg) or "")         # moved on purpose (1t, Task 3): a tag question's kind, his first
     if entry.expect[0] == "reply":
         return say, ("reply", A._later_ask(M.normalise(say)))
     return say, _got(M.match_in(say, G.state_for(entry.state, cfg, TODAY), today=TODAY, now=NOW), say)
