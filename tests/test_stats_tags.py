@@ -210,6 +210,48 @@ def test_with_no_tags_every_figure_is_as_before(conn, cfg):
             assert a["panels"][name] == b["panels"][name], (p, name)
 
 
+def test_short_notice_is_only_a_commitment(conn, cfg):
+    """Fix round 1: "On short notice" is a dated COMMITMENT finished on time, due at most two days after he learned of it
+    (§4.6); a date he only heard (§4.1) is none, however it ended."""
+    W._act(conn, cfg, [{"op": "keep", "task_id": W._task(conn, 900, "Old row", source="Manual", created_at=W.at("2026-11-01"))}],
+           "ui", "2026-11-01")                                                      # the first batch: the history starts
+    own = W._act(conn, cfg, [{"op": "create", "fields": {"name": "Send the form", "due": "2026-11-12", "hard": 1}}], "ui",
+                 "2026-11-10")["created"][0]                                        # made by hand on 11-10, due 11-12, firm
+    heard = W._task(conn, 5000, "Book the hall", source="Plaud", due="2026-11-12", hard=1, created_at=W.at("2026-11-10"),
+                    source_key="plaud:r:5000")                                      # from a recording, never taken on
+    for tid in (own, heard):
+        W._act(conn, cfg, [{"op": "done", "task_id": tid}], "ui", "2026-11-12")     # both closed on the due day
+    fx = stats.facts(stats.read(conn, cfg), cfg, TODAY)
+    assert (fx[own]["commitment"], fx[own]["outcome"]) == ("own", "on_time") and "c_short" in fx[own]["counted_signals"]
+    assert (fx[heard]["commitment"], fx[heard]["outcome"]) == ("heard", "on_time") and "c_short" not in fx[heard]["counted_signals"]
+
+
+def test_the_tool_cuts_skills_and_split_rows_to_its_budget(conn, tcfg, world, monkeypatch):
+    """Fix round 1: with thirty skills and a split by skill, `tasks_stats` comes back under the budget, the cut counted, the
+    figures and the panel heads whole (made-up rows on the tagged world's own result)."""
+    from factotum import mcp_server
+    real = stats.run(conn, tcfg, {"period": "all", "split": "skill"}, TODAY)
+    p = real["panels"]
+    sk, flow_row, follow_row, days_row = p["kinds"]["skills"][0], p["flow"]["split_rows"][0], p["follow"]["split_rows"][0], \
+        p["days"]["split_rows"][0]
+    keys = [f"made_up_skill_{i:02d}" for i in range(30)]
+    p["kinds"]["skills"] = [dict(sk, key=k) for k in keys]
+    p["kinds"]["grid"]["rows"] = [{"key": k, "cells": {f"Project {j}": j for j in range(1, 6)}} for k in keys]
+    for name, row in (("flow", flow_row), ("follow", follow_row), ("days", days_row)):
+        p[name]["split_rows"] = [dict(row, key=k) for k in keys]
+    full = len(__import__("json").dumps(real, ensure_ascii=False, default=str))
+    assert full > mcp_server.TOOL_BUDGET                                             # it would never have reached Claude
+    monkeypatch.setattr(mcp_server._stats, "run", lambda *a, **k: __import__("copy").deepcopy(real))
+    out = mcp_server.stats_answer(conn, tcfg, {"period": "all", "split": "skill"}, TODAY)
+    assert len(__import__("json").dumps(out, ensure_ascii=False, default=str)) <= mcp_server.TOOL_BUDGET
+    left = {path: len(mcp_server._stats_list(out, path) or []) for path in mcp_server.STATS_LISTS}
+    before = {path: len(mcp_server._stats_list(real, path) or []) for path in mcp_server.STATS_LISTS}
+    assert out["cut"] > 0 and out["cut"] == sum(before.values()) - sum(left.values())
+    assert left[("follow", "split_rows")] < 30                                       # the longest rows go first, from the end
+    assert out["panels"]["follow"]["split_rows"] == real["panels"]["follow"]["split_rows"][:left[("follow", "split_rows")]]
+    assert out["panels"]["flow"]["figures"] == real["panels"]["flow"]["figures"] and out["panels"]["kinds"]["base"] == p["kinds"]["base"]
+
+
 def test_tags_move_no_live_figure_but_the_estimate(conn, tcfg):
     """Task 1 review's addition: a `tags` change is no task touched (People) and no proposal (What Claude proposed). The world
     before its tags and after them: every 1s panel but Where it went (the kind cell, on purpose) is as it was, in November

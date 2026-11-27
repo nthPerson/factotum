@@ -769,7 +769,11 @@ def _skills_line(r: dict, p: dict, say: bool) -> str:
 
 
 def _signals_line(r: dict, p: dict, say: bool) -> str:
-    return _ranked(p.get("rows") or [], "st_signals", "st_signals_one", "st_signals_none",
+    """The signals the model read, seen most (fix round 1: the counted ones, which nearly every hand-made task carries, would
+    always lead); the counted rows only when no model-read signal has a finished task. The panel's rows are unchanged."""
+    rows = p.get("rows") or []
+    model = [x for x in rows if x.get("kind") == "model" and x["finished"]]
+    return _ranked(model or rows, "st_signals", "st_signals_one", "st_signals_none",
                    lambda x: _tag_name(_names(r, "signal"), "signal", x["key"], say, counted=x.get("kind") == "counted"), say)
 
 

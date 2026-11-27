@@ -50,14 +50,20 @@ def test_kinds_skills_and_signals_are_said_with_counts(conn, tcfg, world, tmp_pa
                         "Eight of thirty-two tasks closed in this period are tagged."]                # skill_tagged n 8 of 32
     assert [x["finished"] for x in k["skills"]][:2] == [3, 1]
     a = SW.answer(r, "signals", TODAY)
-    # c_own and c_by_hand: 8 each, the most; the counted signals said in Factotum's words
-    assert a["say"][1] == "The signals seen most, Your own commitment in eight finished tasks, then Captured by hand in eight."
-    assert {x["key"]: x["finished"] for x in s["rows"]}["c_own"] == 8
+    # fix round 1: the line ranks the signals the model read (decided 2: k1 k2; led_others 1: k_build), never the counted ones
+    # (c_own and c_by_hand: 8 each) while one of those has a finished task; the counted rows stay in the panel
+    assert a["say"][1] == "The signals seen most, Made a decision in two finished tasks, then Led others in one."
+    rows = {x["key"]: x["finished"] for x in s["rows"]}
+    assert (rows["decided"], rows["led_others"], rows["c_own"]) == (2, 1, 8)
+    assert not any(w in a["text"] for w in SW.SIGNAL_WORDS.values())
+    # with no model-read signal on a finished task, the counted rows are said
+    only = dict(s, rows=[x for x in s["rows"] if x["kind"] == "counted"])
+    assert SW._signals_line(r, only, True) == "The signals seen most, Your own commitment in eight finished tasks, then Captured by hand in eight."
     # the page, in digits
     page = SW.page(r, TODAY)["panels"]
     assert page["kinds"]["head"] == "Of the 10 finished tasks with a kind, most were Building things, then Writing words."
     assert T["st_several_each"] in page["kinds"]["lines"] and "13 of 32 tasks closed in this period are tagged." in page["kinds"]["lines"]
-    assert page["signals"]["lines"][0] == "The signals seen most, Your own commitment in 8 finished tasks, then Captured by hand in 8."
+    assert page["signals"]["head"] == page["signals"]["lines"][0] == "The signals seen most, Made a decision in 2 finished tasks, then Led others in 1."
     # the voice reads now (no short-cut), and says what the words say
     conn.commit()
     for fig in ("kinds", "skills", "signals"):

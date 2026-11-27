@@ -403,8 +403,9 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
             signals.append("c_by_hand")
         if finished and DELIVERABLE in (tg["signal"] or ()):
             signals.append("c_delivered")
-        if outcome == "on_time" and firm and counted_day is not None and learned is not None \
-                and counted_day <= learned + timedelta(days=SHORT_NOTICE_DAYS):
+        # a dated COMMITMENT finished on time (§4.6): a date he only heard is no commitment (§4.1), so it is never short notice
+        if commitment in ("outside", "own", "accepted") and outcome == "on_time" and firm and counted_day is not None \
+                and learned is not None and counted_day <= learned + timedelta(days=SHORT_NOTICE_DAYS):
             signals.append("c_short")
         out[tid] = {
             "id": tid, "name": t["name"], "status": status, "closed_by": t["closed_by"], "effort": t["effort"], "size": _size(t),
