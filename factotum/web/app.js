@@ -162,14 +162,16 @@
   // Stats (stage 1s, the Stats tab): every word the page itself draws there and in Settings → Stats. The plan's table first, verbatim; after
   // `canvasNoToken` the labels the panels need beside the server's sentences (outcomes, source groups, a panel's base, a range's caption).
   // Every sentence about a figure is Python's (GET /api/stats/panels' `words`): the page draws numbers and these labels, and words nothing.
-  const STATS_WORD = { tab: 'Stats', period: 'Period', periods: [['this_week', 'This week'], ['last_week', 'Last week'], ['this_month', 'This month'], ['last_month', 'Last month'], ['last_12_months', 'The last 12 months'], ['all', 'All time'], ['custom', 'Custom range']], from: 'From', to: 'to', compareWeek: 'Compare with the week before', compareMonth: 'Compare with the month before', compareDays: 'Compare with the {n} days before', split: 'Split by', splits: [['none', 'Nothing'], ['project', 'Project'], ['area', 'Area'], ['source', 'Source']], titles: { flow: 'Flow', follow: 'Follow-through', where: 'Where it went', multi: 'Multi-step work and long-term goals', sources: 'Sources', days: 'Days from asked to finished', rhythm: 'Rhythm', people: 'People', claude: 'What Claude proposed', estimates: 'Your estimates', curio: 'Curiosities' }, outside: 'Outside deadlines', own: 'Your own commitments', pct: '({n}%)', against: 'against {n}', came: 'came in', finished: 'finished', dropped: 'dropped', letGo: 'let go', openNow: 'open now', openOn: 'open on {day}', ages: 'How old what is open is', ageRows: ['Under a week', '1 to 4 weeks', '1 to 3 months', 'Older'], week: 'a week', partWeek: 'part of a week in the period', before: 'the {n} days before', byProject: 'Share of estimated effort, by project', byArea: 'Share of estimated effort, by area', bySize: 'Finished tasks by size', plusLarge: '+ {n} L', closesByDay: 'When closes were recorded, by weekday', byHour: 'By hour', recordingsByDay: 'When recordings happened', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], mostOwed: 'Most tasks owed to', kinds: ['Mail suggestions', 'Recording proposals', 'Planner proposals', 'Link suggestions', 'Filing', 'Ripples', 'Other'], cols: ['Kind', 'Offered', 'Accepted', 'Dismissed', 'Undone'], assistant: 'The assistant', table: 'Show the figures as a table', tableHide: 'Hide the table', more: 'Dates moved, undated commitments, why dropped', loading: 'Reading the stats…', failed: 'The stats could not be read: {why}', retry: 'Try again', list: 'How long did these take?', listMore: '{n} more', listAnswered: 'Answers you gave ({n})', listChange: 'Answers you gave can be changed here too.', ask: 'Ask about these stats', askHint: 'the same figures as the panels · a turn is a Claude run', askFirst: 'Ask about these stats: “which project slipped most this month?”', askFirstPhone: 'Ask about these stats', askNext: 'Ask a follow-up', close: 'Close', canvasLabel: 'Read what Canvas still knows', canvasSub: 'Factotum asks Canvas for the state of every item it has a task for, over the days you choose, and keeps only what Canvas said: handed in, graded, excused, missing, and whether an automatic zero was entered, never a grade. Free, no Claude run. It reaches Canvas and changes no task.', canvasDays: [[30, 'the last 30 days'], [100, 'the last 100 days'], [365, 'the last year'], [730, 'the last two years']], canvasRead: 'Read now', canvasAsked: 'Asked. The scheduler reads it within a minute.', canvasLast: 'Last read {when}: {line}', canvasFailed: 'The last read failed. The Log has the reason.', canvasNoScheduler: 'This instance runs no scheduler, so nothing here can read Canvas.', canvasNoToken: 'Canvas is not set up here: no Canvas token.', outcomes: { on_time: 'on time', within_day: 'within a day', late: 'late', missed: 'missed', aside: 'set aside ahead', dropped_after: 'dropped after it passed', lapsed: 'let lapse', open: 'open' }, ofN: '{a} of {b}', sources: { hand: 'By hand', recording: 'Recordings', canvas: 'Canvas', mail: 'Mail', chat: 'Chat', claude: 'Claude', calendar: 'Calendar', planner: 'Planner' }, noProject: 'No project', noSize: 'No size', bySource: 'Share of estimated effort, by source', bases: { flow: '{n} came in', where: '{n} tasks below large', whereAll: '{n} tasks with a size', multi: '{n} tasks with steps', sources: '{n} tasks', days: '{n} learned of', rhythm: '{n} closes', people: '{n} tasks owed', claude: '{n} offered', estimates: '{n} answers', curio: '{n} finished' }, since: 'since {day}', notKept: 'Not enough records yet. Kept since {day}.', whereRow: '{share}% of {n}', whereCap: 'Each share is of the estimated hours, over the finished tasks below large it names; the large tasks after “+” are counted beside it, not in it.', whereCapAll: 'Each share is of the estimated hours, over the finished tasks with a size it names, large tasks included.', steps: '{d} of {n} steps', reached: 'reached', longterm: 'Long-term', half: 'half took this long or less', fourInFive: 'to where 4 in 5 had finished', days: 'days', weeksOf: 'Weeks beginning {from} to {to}.', owedRow: '{n} · {f} finished', size: 'Size', key: 'Name' };
+  const STATS_WORD = { tab: 'Stats', period: 'Period', periods: [['this_week', 'This week'], ['last_week', 'Last week'], ['this_month', 'This month'], ['last_month', 'Last month'], ['last_12_months', 'The last 12 months'], ['all', 'All time'], ['custom', 'Custom range']], from: 'From', to: 'to', compareWeek: 'Compare with the week before', compareMonth: 'Compare with the month before', compareDays: 'Compare with the {n} days before', split: 'Split by', splits: [['none', 'Nothing'], ['project', 'Project'], ['area', 'Area'], ['source', 'Source'], ['type', 'Kind of work'], ['skill', 'Skill'], ['signal', 'Signal']], titles: { flow: 'Flow', follow: 'Follow-through', where: 'Where it went', kinds: 'Kinds and skills', signals: 'Signals', multi: 'Multi-step work and long-term goals', sources: 'Sources', days: 'Days from asked to finished', rhythm: 'Rhythm', people: 'People', claude: 'What Claude proposed', estimates: 'Your estimates', curio: 'Curiosities' }, outside: 'Outside deadlines', own: 'Your own commitments', pct: '({n}%)', against: 'against {n}', came: 'came in', finished: 'finished', dropped: 'dropped', letGo: 'let go', openNow: 'open now', openOn: 'open on {day}', ages: 'How old what is open is', ageRows: ['Under a week', '1 to 4 weeks', '1 to 3 months', 'Older'], week: 'a week', partWeek: 'part of a week in the period', before: 'the {n} days before', byProject: 'Share of estimated effort, by project', byArea: 'Share of estimated effort, by area', bySize: 'Finished tasks by size', plusLarge: '+ {n} L', closesByDay: 'When closes were recorded, by weekday', byHour: 'By hour', recordingsByDay: 'When recordings happened', weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], mostOwed: 'Most tasks owed to', kinds: ['Mail suggestions', 'Recording proposals', 'Planner proposals', 'Link suggestions', 'Filing', 'Ripples', 'Other'], cols: ['Kind', 'Offered', 'Accepted', 'Dismissed', 'Undone'], assistant: 'The assistant', table: 'Show the figures as a table', tableHide: 'Hide the table', more: 'Dates moved, undated commitments, why dropped', loading: 'Reading the stats…', failed: 'The stats could not be read: {why}', retry: 'Try again', list: 'How long did these take?', listMore: '{n} more', listAnswered: 'Answers you gave ({n})', listChange: 'Answers you gave can be changed here too.', ask: 'Ask about these stats', askHint: 'the same figures as the panels · a turn is a Claude run', askFirst: 'Ask about these stats: “which project slipped most this month?”', askFirstPhone: 'Ask about these stats', askNext: 'Ask a follow-up', close: 'Close', canvasLabel: 'Read what Canvas still knows', canvasSub: 'Factotum asks Canvas for the state of every item it has a task for, over the days you choose, and keeps only what Canvas said: handed in, graded, excused, missing, and whether an automatic zero was entered, never a grade. Free, no Claude run. It reaches Canvas and changes no task.', canvasDays: [[30, 'the last 30 days'], [100, 'the last 100 days'], [365, 'the last year'], [730, 'the last two years']], canvasRead: 'Read now', canvasAsked: 'Asked. The scheduler reads it within a minute.', canvasLast: 'Last read {when}: {line}', canvasFailed: 'The last read failed. The Log has the reason.', canvasNoScheduler: 'This instance runs no scheduler, so nothing here can read Canvas.', canvasNoToken: 'Canvas is not set up here: no Canvas token.', outcomes: { on_time: 'on time', within_day: 'within a day', late: 'late', missed: 'missed', aside: 'set aside ahead', dropped_after: 'dropped after it passed', lapsed: 'let lapse', open: 'open' }, ofN: '{a} of {b}', sources: { hand: 'By hand', recording: 'Recordings', canvas: 'Canvas', mail: 'Mail', chat: 'Chat', claude: 'Claude', calendar: 'Calendar', planner: 'Planner' }, noProject: 'No project', noSize: 'No size', bySource: 'Share of estimated effort, by source', bases: { flow: '{n} came in', where: '{n} tasks below large', whereAll: '{n} tasks with a size', multi: '{n} tasks with steps', sources: '{n} tasks', days: '{n} learned of', rhythm: '{n} closes', people: '{n} tasks owed', claude: '{n} offered', estimates: '{n} answers', curio: '{n} finished', kinds: '{n} tasks with a kind', signals: '{n} tasks finished and tagged' }, since: 'since {day}', notKept: 'Not enough records yet. Kept since {day}.', whereRow: '{share}% of {n}', whereCap: 'Each share is of the estimated hours, over the finished tasks below large it names; the large tasks after “+” are counted beside it, not in it.', whereCapAll: 'Each share is of the estimated hours, over the finished tasks with a size it names, large tasks included.', steps: '{d} of {n} steps', reached: 'reached', longterm: 'Long-term', half: 'half took this long or less', fourInFive: 'to where 4 in 5 had finished', days: 'days', weeksOf: 'Weeks beginning {from} to {to}.', owedRow: '{n} · {f} finished', size: 'Size', key: 'Name', leadShare: 'Leading, teaching, presenting and planning: {n}% of the estimated effort among tasks with a kind.', tagNone: { type: 'No kind', skill: 'No skill', signal: 'No signal' }, untagged: 'Not tagged yet', severalEach: 'A task with several counts once under each, so the rows do not add up to the total.', tagsLater: 'Kinds of work, skills and signals come once your tasks are tagged.', byTag: { type: 'Share of estimated effort, by kind of work', skill: 'Share of estimated effort, by skill', signal: 'Share of estimated effort, by signal' }, kindsBy: 'Finished tasks by kind of work', skillsBy: 'Finished tasks by skill', skillsGrid: 'Finished tasks by skill and project', sigModel: 'Signals read by the model', sigCounted: 'Signals from the record', effortX: '{n}% of the estimated effort', shareTasks: '% of tasks', shareEffort: '% of effort' };
   // The Stats tab's panels in the order drawn (stats.PANELS).
-  const STATS_PANELS = ['flow', 'follow', 'where', 'multi', 'sources', 'days', 'rhythm', 'people', 'claude', 'estimates', 'curio'];
+  const STATS_PANELS = ['flow', 'follow', 'where', 'kinds', 'signals', 'multi', 'sources', 'days', 'rhythm', 'people', 'claude', 'estimates', 'curio'];
   // The Stats tab: `p` the parameters (kept in this browser), `res` GET /api/stats/panels as last answered, `list` GET /api/stats/time/waiting,
   // `seq` the newest load (an older answer is dropped), `at` when `res` came, `tables` the charts shown as tables too, `listAll` every waiting
   // row shown, `listAnswered` the rows already answered shown; `canvasDays` the span Settings → Stats' Canvas read asks for (a page variable,
   // never a Settings key: 100 days at first); `more` Follow-through's lesser facts unfolded (kept here: a redraw rebuilds the panel).
   const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false };
+  // Settings → Stats' tags section (stage 1b, Task 6): the way chosen per offer, the open accept box (its text is in `draft`), a refusal's words per place, the tap in flight, Check tags' cards and answers until saved, the last sitting's line, the poll's timer.
+  const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0 };
   try { Object.assign(stv.p, statsClean(JSON.parse(localStorage.getItem('factotum.stats') || '{}'))); } catch (_) {}
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
@@ -213,6 +215,7 @@
                   step: {},      // an Add a step line's text by task id (stage 6)
                   searchQ: '', askSearch: '',      // the Search tab's box and its question to Claude (2026-11-18)
                   askStats: '',      // the Stats tab's question to Claude (stats, stage 1s)
+                  tagName: '', tagDesc: '',      // Settings → Stats: a suggestion's accept box, its name and description (stats, stage 1b)
                   sg: {}, askSg: '', askSgFor: null,      // a Review suggestion card's draft by evidence id, and the question on that card (2026-11-18)
                   aloudType: '',      // Review aloud's typed answer (#aloud-type, outside #panel: the bar never redraws it; task 10)
                   lookupEd: {},      // stage 4: a lookup's question as edited, by lookup id (the stack's box, outside #panel)
@@ -845,7 +848,7 @@
   // Focus in an empty draft-backed box does not count: its text lives in `draft` and render() puts the
   // focus and caret back, so a reload of the lists loses nothing (a box left focused and empty would
   // otherwise keep the lists stale on every return). render() uses the same list, through isDraftBox.
-  const DRAFT_BOXES = ['cmd', 'rv-ask', 'chat-pick', 'rv-note', 'today-ask', 'task-ask', 'new-line', 'find-q', 'pick-link', 'pick-merge', 'pick-sheet', 'new-name', 'search-q', 'search-ask', 'stats-ask', 'sg-ask', 'pick-sglink', 'aloud-type', 'hof-path', 'hof-branch', 'hof-budget', 'hof-hours', 'hof-projects', 'hof-allow', 'hof-model', 'pk-label'];
+  const DRAFT_BOXES = ['cmd', 'rv-ask', 'chat-pick', 'rv-note', 'today-ask', 'task-ask', 'new-line', 'find-q', 'pick-link', 'pick-merge', 'pick-sheet', 'new-name', 'search-q', 'search-ask', 'stats-ask', 'sg-ask', 'pick-sglink', 'aloud-type', 'hof-path', 'hof-branch', 'hof-budget', 'hof-hours', 'hof-projects', 'hof-allow', 'hof-model', 'pk-label', 'tg-name', 'tg-desc'];
   // A box that can be closed with its text kept (the New task line, the phone sheet, an opened task's conversation,
   // Find) counts only while it is drawn: text kept out of sight must not keep the lists stale on every return.
   const drawn = id => !!document.getElementById(id);
@@ -2129,7 +2132,7 @@
     return `<section class="dsec"><h4>Where this stands</h4><p class="ctx">${x.context ? esc(x.context) : 'Nothing written yet.'}</p></section>`;
   }
   // ---------- tags (stage 1b): the opened task's kind of work, skills and signals, and a picker per list ----------
-  const TAG_WORD = { head: 'Tags', type: 'Kind of work', skill: 'Skills', signal: 'Signals', noneFits: 'None fits', notYet: 'Not tagged yet', fromRecord: 'from the record', byYou: 'set by you', earlier: 'tagged with an earlier version of your lists', noSkills: 'No skills in your list yet. Settings → Stats suggests some.', gone: 'no longer in your list', switch: 'Tag new tasks', switchSub: 'About fifteen minutes after a task arrives, one small Claude run with no tools gives it a kind of work, skills and signals from your lists, one recording, mail thread or course to a run. Nothing older is tagged until you ask below. You can correct any tag on the task, and History undoes a run. About 2 to 6 cents a run (an estimate); each run\'s cost is in the Log.', staged: { type: 'kind: {v}', skill: 'skills: {v}', signal: 'signals: {v}', none: 'none' }, history: 'tags: {v}', tagged: '{n} tasks tagged' };
+  const TAG_WORD = { head: 'Tags', type: 'Kind of work', skill: 'Skills', signal: 'Signals', noneFits: 'None fits', notYet: 'Not tagged yet', fromRecord: 'from the record', byYou: 'set by you', earlier: 'tagged with an earlier version of your lists', noSkills: 'No skills in your list yet. Settings → Stats suggests some.', gone: 'no longer in your list', switch: 'Tag new tasks', switchSub: 'About fifteen minutes after a task arrives, one small Claude run with no tools gives it a kind of work, skills and signals from your lists, one recording, mail thread or course to a run. Nothing older is tagged until you ask below. You can correct any tag on the task, and History undoes a run. About 2 to 6 cents a run (an estimate); each run\'s cost is in the Log.', staged: { type: 'kind: {v}', skill: 'skills: {v}', signal: 'signals: {v}', none: 'none' }, history: 'tags: {v}', tagged: '{n} tasks tagged', seed: 'Suggest skills from your finished tasks, about ${lo} to ${hi}', backfill: 'Tag your {n} earlier tasks', oneOrigin: 'One recording, thread or course at a time', mixed: 'Mixed, twenty at a time, by project', mixedWarn: 'Mixed is cheaper. A planted instruction in one task\'s text could then steer the tags of the other tasks in its run, whoever they came from. Signals read by the model stay off your public page until you have checked a sample either way.', est: 'About {runs} runs, ${lo} to ${hi}, about {hours} hours under the hourly cap.', estOne: 'About 1 run, ${lo} to ${hi}, about {hours} hours under the hourly cap.', start: 'Start', running: 'Tagging your earlier tasks: {left} to go.', runningRetag: 'Tagging again ({list}): {left} to go.', runningSeed: 'Suggesting skills from your finished tasks: one run, when the scheduler next looks.', goesOn: 'It goes on by itself: about {runs} runs, about {hours} hours under the hourly cap.', stop: 'Stop', noScheduler: 'This instance runs no scheduler, so nothing here can start a run.', off: 'Tag new tasks is off, so new tasks wait untagged; what you ask for here still runs.', suggestions: 'Suggested for your lists', suggested: '{list}: suggested for {n} tasks from {o} places, in {projects}.', suggestedPlain: '{list}: suggested for {n} tasks from {o} places.', notShown: 'suggested from work you do not show', accept: 'Accept', dismiss: 'Dismiss', cancel: 'Cancel', acceptSay: 'Accepting adds this name to your list. Names in your lists can appear on your public page.', name: 'Name', description: 'What it means, for the tagging run', accepted: 'Added to your list: {n} tasks tagged.', older: '{n} tasks were tagged with an earlier version of your lists ({list}).', olderOne: '1 task was tagged with an earlier version of your lists ({list}).', retag: 'Tag them again', aside: 'Set aside after two failed runs', tryAgain: 'Try again', check: 'Check tags', checkSub: 'Forty tasks, about ten minutes. For each list, tap Right or pick what it should be. Your corrections apply as one change you can undo.', right: 'Right', fix: 'Pick what it should be', save: 'Save these answers', close: 'Close', checkDone: '{n} tasks checked, as one change you can undo in History.', checkNone: 'No task to check now.', lastCheck: 'Last checked {when}: kind of work right on {a} of {n}.', lists: { type: 'Kind of work', skill: 'Skill', signal: 'Signal' }, counted: { c_outside: 'Outside deadline', c_own: 'Your own commitment', c_waiting: 'Someone was waiting', c_step: 'A step toward a goal', c_by_hand: 'Captured by hand', c_delivered: 'Delivered', c_short: 'On short notice' } };
   const TAG_LISTS = ['type', 'skill', 'signal'];
   // The names the opened tasks' payloads carry, by list and key: a key with no known name is its own name.
   function tagNames() {
@@ -2194,7 +2197,10 @@
       else picker = `<div class="tagpick">${entries.map(e => `<label class="tagopt"><input type="checkbox" data-tag-pick="${id}|${l}" value="${esc(e.key)}"${cur.includes(e.key) ? ' checked' : ''}> ${esc(e.name || e.key)}</label>`).join('')}</div>`;
       return `<div class="tagrow" data-tag-list="${l}"><div class="taghead"><b>${esc(w[l])}</b> ${notes.join(' ')}</div><div class="tagchips">${chips.join('')}</div>${picker}</div>`;
     });
-    return `<section class="dsec tags" data-tags="${id}"><h4>${esc(w.head)}</h4>${parts.join('')}</section>`;
+    // 1b, Task 6: the counted signals (get_one's `counted`, read from the record): muted chips, never a picker, a key with no word left out
+    const counted = (Array.isArray(t.counted) ? t.counted : []).filter(k => w.counted && Object.prototype.hasOwnProperty.call(w.counted, k));
+    const rec = counted.length ? `<div class="tagrow tagrec" data-tag-list="counted"><div class="taghead"><b>${esc(w.signal)}</b> <span class="hint">${esc(w.fromRecord)}</span></div><div class="tagchips">${counted.map(k => `<span class="chip tagchip tagsmall tagrec" data-tag-counted="${esc(k)}">${esc(w.counted[k])}</span>`).join('')}</div></div>` : '';
+    return `<section class="dsec tags" data-tags="${id}"><h4>${esc(w.head)}</h4>${parts.join('')}${rec}</section>`;
   }
   // A pick: the list's keys as now chosen, staged under "<id>:tags:<list>", or the row taken out when they are the server's again.
   function tagPick(el) {
@@ -8248,7 +8254,7 @@
       ${f('claude.summary.auto', 'Today summary', 'Rewritten by one light Claude run when a task it is about changes, something becomes urgent, or the day turns. Off: the Today tab still says what changed, and Refresh rewrites it.', bool('claude.summary.auto') + ' &nbsp; at most every ' + num('claude.summary.auto_minutes', 1, 240) + ' min')}
       ${f('claude.filing.enabled', 'Filing a task you add', 'When you add a task with only a name, one small Claude run with no tools suggests its project, effort, a likely link and a likely twin, as dashed chips you accept with one tap. It never changes what you typed. About 4 cents a new task (measured 2026-11-11); each run\'s cost is in the Log.', bool('claude.filing.enabled'))}
       ${f('claude.ripple.enabled', 'Ripples', 'When a linked task is closed or changes, one light Claude run brings the tasks linked to it up to date: it may rewrite their text (each rewrite is in History with Undo) and suggests anything else on Review. About 3 cents a run (measured 2026-11-11), at most ' + esc(e['claude.ripple.hourly_cap']) + ' runs an hour.', bool('claude.ripple.enabled') + ' &nbsp; after ' + num('claude.ripple.delay_seconds', 10, 3600) + ' s of quiet · at most ' + num('claude.ripple.hourly_cap', 1, 60) + ' runs an hour · $ ' + num('claude.budgets_usd.ripple', 0.05, 2) + ' a run · ' + `<select id="s-claude.ripple.model" data-key="claude.ripple.model" aria-label="Ripple model">${rippleModels(e['claude.ripple.model']).map(m => `<option value="${esc(m)}" ${(e['claude.ripple.model'] || 'sonnet') === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>`)}
-      ${settings.claude_unavailable && (e['claude.ripple.enabled'] || e['claude.filing.enabled']) ? `<p class="hint warn">Ripples and filing wait: ${settings.claude_unavailable === 'missing' ? 'the claude program is not installed on this machine (or claude.binary does not point at it).' : 'Claude is not signed in on this machine (run claude once in a terminal and sign in).'}</p>` : ''}
+      ${settings.claude_unavailable && (e['claude.ripple.enabled'] || e['claude.filing.enabled'] || e['claude.tagging.enabled']) ? `<p class="hint warn">Ripples, filing and tagging wait: ${settings.claude_unavailable === 'missing' ? 'the claude program is not installed on this machine (or claude.binary does not point at it).' : 'Claude is not signed in on this machine (run claude once in a terminal and sign in).'}</p>` : ''}
       ${rippleInfo && rippleInfo.waiting_for_scheduler ? `<p class="hint warn">${rippleInfo.pending.length} ${rippleInfo.pending.length === 1 ? 'ripple' : 'ripples'} waiting: this instance runs no scheduler, so they run when the service does.</p>` : ''}
       ${f('claude.budgets_usd.chat_turn', 'Chat turn budget', 'Dollars a single chat turn may spend before Claude stops.', '$ ' + num('claude.budgets_usd.chat_turn', 0.05, 5) )}
       ${sourcesSettingsHtml(settings, srcProblem)}
@@ -8264,7 +8270,8 @@
   }
   // Stats (stage 1a): Settings → Stats, one switch (stats.time.ask), saved alone by the page's saver as Hand-off's is. Stage 1s: after it,
   // "Read what Canvas still knows": the span (stv.canvasDays, a page variable, never a Settings key), Read now (statsSettingsClick through
-  // the Settings click path) and the read's state as GET /api/settings' `stats_canvas` says it, in STATS_WORD's words.
+  // the Settings click path) and the read's state as GET /api/settings' `stats_canvas` says it, in STATS_WORD's words. Stage 1b: the
+  // "Tag new tasks" switch, then the tags section (tagsSettingsHtml) between it and the Canvas read.
   function statsSettingsHtml(st, w) {
     const e = (st && st.effective) || {}, sw = STATS_WORD, c = st && st.stats_canvas;
     const off = !c || c.scheduler === false || c.token === false || !!c.requested, line = statsCanvasLine(c, sw);
@@ -8272,6 +8279,7 @@
     return `<h3>${esc(w.head)}</h3>`
       + `<div class="field"><label for="s-stats.time.ask">${esc(w.askLabel)}<span class="sub">${esc(w.askSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-stats.time.ask" data-key="stats.time.ask" ${e['stats.time.ask'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
       + `<div class="field"><label for="s-claude.tagging.enabled">${esc(TAG_WORD.switch)}<span class="sub">${esc(TAG_WORD.switchSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-claude.tagging.enabled" data-key="claude.tagging.enabled" ${e['claude.tagging.enabled'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
+      + tagsSettingsHtml(st && st.stats_tags, TAG_WORD, tagsState(st && st.stats_tags))
       + `<div class="field"><label for="st-canvas-days">${esc(sw.canvasLabel)}<span class="sub">${esc(sw.canvasSub)}</span></label><div class="stcanvas"><select id="st-canvas-days">${opts}</select> <button class="btn small" data-st-canvas${off ? ' disabled' : ''}>${esc(sw.canvasRead)}</button>${line ? `<p class="hint">${esc(line)}</p>` : ''}</div></div>`;
   }
   // Stage 4 (Task 5): Settings → Web lookups and your sources. The two web switches (Read whole pages under Web lookups), one
@@ -8659,14 +8667,15 @@
     return isNaN(x) || isNaN(y) || y < x ? null : Math.round((y - x) / 86400000) + 1;
   }
   // The picker row (pure): Period, the custom range's two days only for `custom`, Compare (not for all time), Split. `days`: the period's
-  // length for "Compare with the N days before".
-  function statsBarHtml(p, w, days) {
+  // length for "Compare with the N days before". `set`: the result's `tags_set` (1b): a tag split is offered only for a list some counted
+  // task has set, or while it is the split chosen.
+  function statsBarHtml(p, w, days, set) {
     const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
     const rng = p.period === 'custom' ? `<span class="strange"><input type="date" id="st-from" value="${esc(p.from)}" aria-label="${esc(w.from)}"> ${esc(w.to)} <input type="date" id="st-to" value="${esc(p.to)}" aria-label="${esc(w.to)}"></span>` : '';
     const cw = /_week$/.test(p.period) ? w.compareWeek : /_month$/.test(p.period) ? w.compareMonth : days ? statsFill(w.compareDays, { n: days }) : '';
     const cmp = p.period !== 'all' && cw ? `<label class="stcmp"><input type="checkbox" id="st-compare"${p.compare ? ' checked' : ''}> ${esc(cw)}</label>` : '';
     return `<div class="stbar"><label class="stl per">${esc(w.period)} <select id="st-period" class="stperiod">${opt(w.periods, p.period)}</select></label>${rng}${cmp}`
-      + `<label class="stl spl">${esc(w.split)} <select id="st-split">${opt(w.splits, p.split)}</select></label></div>`;
+      + `<label class="stl spl">${esc(w.split)} <select id="st-split">${opt(w.splits.filter(([k]) => !['type', 'skill', 'signal'].includes(k) || k === p.split || !!(set && set[k] === true)), p.split)}</select></label></div>`;
   }
   // One panel (pure): the folding heading with its base and era, the folded line (Python's head), the body only when open.
   function statsPanelHtml(key, title, base, era, head, body, folded) {
@@ -8748,10 +8757,19 @@
   }
   // Python's sentences, each a note.
   function statsNotesHtml(lines, cls) { return (lines || []).map(s => `<p class="${cls || 'stnote'}">${esc(s)}</p>`).join(''); }
-  // A split's key as drawn: (none) has no name of its own.
-  function statsKey(k, split, w) {
+  // A split's key as drawn: (none) has no name of its own. A tag split's keys (1b, `r` the result) by the owner's names (statsTagName).
+  function statsKey(k, split, w, r) {
+    if (r && ['type', 'skill', 'signal'].includes(split)) return statsTagName(r, split, k, w);
     if (k === '(none)' || k === '' || k == null) return split === 'project' || split === 'none' ? w.noProject : '—';
     return split === 'source' && w.sources[k] ? w.sources[k] : String(k);
+  }
+  // A tag key as drawn (1b): "(none)" (a list set empty) and "(untagged)" (a list never set) in Python's words (stats_words.TAG_NONE,
+  // UNTAGGED), else the owner's configured name from the result's `tag_names`, else the key itself.
+  function statsTagName(r, list, k, w) {
+    if (k === '(none)') return (w.tagNone || {})[list] || '—';
+    if (k === '(untagged)') return w.untagged;
+    const n = (((r && r.tag_names) || {})[list] || {})[k];
+    return n == null || n === '' ? String(k == null ? '' : k) : String(n);
   }
   // A capital first letter (a column's or a strip's title from a word of the table).
   function statsCap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -8781,7 +8799,7 @@
     let spl = '';
     if (p.split_rows) {
       const cols = [statsSplitName(split, w)].concat([w.came, w.finished, w.dropped, w.openNow].map(statsCap));
-      spl = statsTableHtml(cols, p.split_rows.map(x => [statsKey(x.key, split, w), x.came, x.finished, x.dropped, x.open_now]));
+      spl = statsTableHtml(cols, p.split_rows.map(x => [statsKey(x.key, split, w, r), x.came, x.finished, x.dropped, x.open_now]));
     }
     const a = p.ages || {}, ak = ['week', 'month', 'quarter', 'older'], amax = Math.max(1, ...ak.map(k => Number(a[k]) || 0)), aN = ak.reduce((s, k) => s + (Number(a[k]) || 0), 0);
     const ageRows = ak.map((k, i) => ({ name: w.ageRows[i], frac: (Number(a[k]) || 0) / amax, val: String(a[k] || 0) }));
@@ -8808,7 +8826,7 @@
     let spl = '';
     if (p.split_rows) {
       const cell = c => (c && c.came ? statsFill(w.ofN, { a: c.on_time, b: c.resolved }) + (c.pct != null ? ' ' + statsFill(w.pct, { n: c.pct }) : '') : '—');
-      spl = statsTableHtml([statsSplitName(r.params.split, w), w.outside, w.own], p.split_rows.map(x => [statsKey(x.key, r.params.split, w), cell(x.outside), cell(x.own)]));
+      spl = statsTableHtml([statsSplitName(r.params.split, w), w.outside, w.own], p.split_rows.map(x => [statsKey(x.key, r.params.split, w, r), cell(x.outside), cell(x.own)]));
     }
     const lines = o.lines || [], tail = Math.max(0, Math.min(lines.length, Number(o.lesser) || 0));
     const main = lines.slice(0, lines.length - tail), more = lines.slice(lines.length - tail);
@@ -8818,8 +8836,8 @@
   // Where it went (pure): each share with its base and the large tasks beside it, the size mix in one hue, then Python's sentences.
   function statsWhereHtml(r, w, o) {
     const p = r.panels.where, split = r.params.split, rows = p.rows || [];
-    const head = split === 'area' ? w.byArea : split === 'source' ? w.bySource : w.byProject;
-    const bars = rows.map(x => ({ name: statsKey(x.key, split === 'none' ? 'project' : split, w), frac: (Number(x.share) || 0) / 100, val: x.share != null ? statsFill(w.whereRow, { share: x.share, n: x.tasks }) : '', x: x.large ? statsFill(w.plusLarge, { n: x.large }) : '' }));
+    const head = split === 'area' ? w.byArea : split === 'source' ? w.bySource : (w.byTag || {})[split] || w.byProject;
+    const bars = rows.map(x => ({ name: statsKey(x.key, split === 'none' ? 'project' : split, w, r), frac: (Number(x.share) || 0) / 100, val: x.share != null ? statsFill(w.whereRow, { share: x.share, n: x.tasks }) : '', x: x.large ? statsFill(w.plusLarge, { n: x.large }) : '' }));
     const list = rows.length ? `<div><p class="sub">${esc(head)}</p>${statsChartHtml('where:rows', statsBarsHtml(bars, { label: head }), [w.key, '%', 'L'], rows.map((x, i) => [bars[i].name, x.share != null ? x.share : '—', x.large || 0]), o.tables, w)}<p class="stcap">${esc(p.large_counted ? w.whereCapAll : w.whereCap)}</p></div>` : '';
     const s = p.sizes || {}, sz = [['sz1', 'XS'], ['sz2', 'S'], ['sz3', 'M'], ['sz4', 'L']].map(([c, k]) => [c, k, Number(s[k]) || 0]);
     const mix = sz.some(x => x[2]) ? `<div><p class="sub">${esc(w.bySize)}</p>${statsChartHtml('where:sizes', statsShareHtml(sz, w.bySize), [w.size, ''], sz.map(x => [x[1], x[2]]), o.tables, w)}</div>` : '';
@@ -8878,6 +8896,35 @@
     const table = got.length ? statsTableHtml(w.cols, got.map(([n, x]) => [n, x.offered || 0, x.accepted || 0, x.dismissed || 0, x.undone || 0])) : '';
     return table + statsNotesHtml(o.lines);
   }
+  // Kinds and skills (1b, pure): Python's first sentence, the finished tasks by kind of work and by skill as bar lists (names from the
+  // result's `tag_names`, "(none)" and "(untagged)" in Python's words), the skills by project as a table, then Python's other sentences.
+  function statsKindsHtml(r, w, o) {
+    const p = r.panels.kinds || {}, lines = o.lines || [], types = (p.types || []).filter(x => x && (x.finished || x.dropped)), skills = p.skills || [];
+    const top = rows => Math.max(1, ...rows.map(x => Number(x.finished) || 0)), tT = top(types), sT = top(skills);
+    const tb = types.map(x => ({ name: statsTagName(r, 'type', x.key, w), frac: (Number(x.finished) || 0) / tT, val: String(Number(x.finished) || 0), x: x.share_effort != null ? statsFill(w.effortX, { n: x.share_effort }) : '' }));
+    const sb = skills.map(x => ({ name: statsTagName(r, 'skill', x.key, w), frac: (Number(x.finished) || 0) / sT, val: String(Number(x.finished) || 0), x: x.share_effort != null ? statsFill(w.effortX, { n: x.share_effort }) : '' }));
+    const dash = v => (v == null ? '—' : v);
+    const tc = types.length ? `<div><p class="sub">${esc(w.kindsBy)}</p>${statsChartHtml('kinds:types', statsBarsHtml(tb, { label: w.kindsBy }), [statsSplitName('type', w), statsCap(w.finished), statsCap(w.dropped), w.shareTasks, w.shareEffort], types.map((x, i) => [tb[i].name, x.finished || 0, x.dropped || 0, dash(x.share_tasks), dash(x.share_effort)]), o.tables, w)}</div>` : '';
+    const sc = skills.length ? `<div><p class="sub">${esc(w.skillsBy)}</p>${statsChartHtml('kinds:skills', statsBarsHtml(sb, { label: w.skillsBy }), [statsSplitName('skill', w), statsCap(w.finished), w.shareEffort], skills.map((x, i) => [sb[i].name, x.finished || 0, dash(x.share_effort)]), o.tables, w)}</div>` : '';
+    const g = p.grid || {}, gp = Array.isArray(g.projects) ? g.projects : [], gr = Array.isArray(g.rows) ? g.rows : [];
+    const grid = gp.length && gr.length ? `<div><p class="sub">${esc(w.skillsGrid)}</p>${statsTableHtml([statsSplitName('skill', w)].concat(gp.map(x => statsKey(x, 'project', w))), gr.map(x => [statsTagName(r, 'skill', x.key, w)].concat(gp.map(c => Number((x.cells || {})[c]) || 0))))}</div>` : '';
+    return statsNotesHtml(lines.slice(0, 1)) + tc + sc + grid + statsNotesHtml(lines.slice(1));
+  }
+  // Signals (1b, pure): Python's first sentence, the signals read by the model and the counted signals (TAG_WORD.counted, the words of
+  // stats_words.SIGNAL_WORDS) as two bar lists, the lead share when the engine gives one, then Python's other sentences.
+  function statsSignalsHtml(r, w, o) {
+    const p = r.panels.signals || {}, lines = o.lines || [], rows = p.rows || [];
+    const model = rows.filter(x => x && x.kind === 'model'), counted = rows.filter(x => x && x.kind === 'counted');
+    const t = Math.max(1, ...rows.map(x => Number((x || {}).finished) || 0));
+    const one = (list, label, key, name) => {
+      if (!list.length) return '';
+      const b = list.map(x => ({ name: name(x.key), frac: (Number(x.finished) || 0) / t, val: String(Number(x.finished) || 0), x: x.share_effort != null ? statsFill(w.effortX, { n: x.share_effort }) : '' }));
+      return `<div><p class="sub">${esc(label)}</p>${statsChartHtml(key, statsBarsHtml(b, { label }), [w.key, statsCap(w.finished), w.shareEffort], list.map((x, i) => [b[i].name, x.finished || 0, x.share_effort == null ? '—' : x.share_effort]), o.tables, w)}</div>`;
+    };
+    const lead = p.lead_share != null ? statsNotesHtml([statsFill(w.leadShare, { n: p.lead_share })]) : '';
+    return statsNotesHtml(lines.slice(0, 1)) + one(model, w.sigModel, 'signals:model', k => statsTagName(r, 'signal', k, w))
+      + one(counted, w.sigCounted, 'signals:counted', k => String(((TAG_WORD.counted || {})[k]) || k)) + lead + statsNotesHtml(lines.slice(1));
+  }
   // Your estimates (pure): Python's sentences, one a line, as the answers arrive.
   function statsEstimatesHtml(r, w, o) { return statsNotesHtml((o.lines || []).slice(0, 1)) + `<ul class="stlist">${(o.lines || []).slice(1).map(s => `<li>${esc(s)}</li>`).join('')}</ul>`; }
   // Curiosities (pure): Python's sentences, one a line.
@@ -8886,7 +8933,7 @@
   // tasks with steps, tasks by source, tasks learned of, closes, tasks owed, offers, answers, tasks finished. Follow-through has none.
   function statsHeadCount(k, p) {
     const v = { flow: (p.figures || {}).came, where: p.base, multi: p.tasks, sources: p.base, days: p.base, rhythm: (p.closes || {}).n,
-      people: (p.owed || {}).tasks, claude: p.offered, estimates: p.answers, curio: p.base }[k];
+      people: (p.owed || {}).tasks, claude: p.offered, estimates: p.answers, curio: p.base, kinds: p.named, signals: p.base }[k];
     return Number.isInteger(v) ? v : null;
   }
   // A count with its noun, one of them in the singular ("1 task", "1 close", "1 answer").
@@ -8902,7 +8949,8 @@
       const base = n != null && tpl ? statsCount(tpl, n) : '';
       const era = p.era === 'lived' && p.since ? statsFill(w.since, { day: statsDay(p.since, 'long') }) : '';
       const shut = o.folded(k, STATS_PANELS.indexOf(k));
-      const body = shut ? '' : wd.none ? `<p class="stnone">${esc(wd.none)}</p>` : ({ flow: statsFlowHtml, follow: statsFollowHtml, where: statsWhereHtml, multi: statsMultiHtml, sources: statsSourcesHtml, days: statsDaysHtml, rhythm: statsRhythmHtml, people: statsPeopleHtml, claude: statsClaudeHtml, estimates: statsEstimatesHtml, curio: statsCurioHtml })[k](r, w, { lines: wd.lines || [], tables: o.tables, lesser: wd.lesser, more: o.more });
+      const several = k !== 'kinds' && k !== 'signals' && (p.notes || []).includes('several_each') ? statsNotesHtml([w.severalEach]) : '';      // 1b: a split by skill or signal counts a task under each key (Python's lines say it only for the two tag panels)
+      const body = shut ? '' : wd.none ? `<p class="stnone">${esc(wd.none)}</p>` : ({ flow: statsFlowHtml, follow: statsFollowHtml, where: statsWhereHtml, kinds: statsKindsHtml, signals: statsSignalsHtml, multi: statsMultiHtml, sources: statsSourcesHtml, days: statsDaysHtml, rhythm: statsRhythmHtml, people: statsPeopleHtml, claude: statsClaudeHtml, estimates: statsEstimatesHtml, curio: statsCurioHtml })[k](r, w, { lines: wd.lines || [], tables: o.tables, lesser: wd.lesser, more: o.more }) + several;
       return statsPanelHtml(k, w.titles[k], wd.none ? '' : base, era, wd.head || '', body, shut);
     }).join('');
   }
@@ -8969,11 +9017,12 @@
     let body;
     if (!r) body = stv.error ? `<div class="empty">${esc(statsFill(w.failed, { why: stv.error }))} <button class="btn small" data-st-retry>${esc(w.retry)}</button></div>` : `<div class="empty">${esc(w.loading)}</div>`;
     else {
-      body = `<p class="stsaid">${esc((r.words && r.words.request) || '')}${stv.error ? ` <span class="hint warn">${esc(statsFill(w.failed, { why: stv.error }))}</span> <button class="btn small" data-st-retry>${esc(w.retry)}</button>` : ''}</p>`
+      const sp = r.params && r.params.split, later = ['type', 'skill', 'signal'].includes(sp) && !((r.tags_set || {})[sp]) ? statsNotesHtml([w.tagsLater]) : '';      // 1b: a tag split asked before any task has that list
+      body = `<p class="stsaid">${esc((r.words && r.words.request) || '')}${stv.error ? ` <span class="hint warn">${esc(statsFill(w.failed, { why: stv.error }))}</span> <button class="btn small" data-st-retry>${esc(w.retry)}</button>` : ''}</p>` + later
         + statsPanelsHtml(r, w, { folded: statsFolded, tables: stv.tables, more: stv.more })
         + statsTimeHtml(stv.list, w, TIME_WORD, { max: PHONE() ? 2 : 3, all: stv.listAll, answered: stv.listAnswered });
     }
-    return `<div class="stats">${statsBarHtml(p, w, days)}${body}${statsPlaceHtml()}</div>`;
+    return `<div class="stats">${statsBarHtml(p, w, days, r && r.tags_set)}${body}${statsPlaceHtml()}</div>`;
   }
   // A picker changed: the parameters kept in this browser, and the stats read again (a custom range once both its days are set).
   function statsSet(ch) {
@@ -9064,6 +9113,245 @@
   function statsSettingsChange(e) {
     const t = e && e.target;
     if (t && t.id === 'st-canvas-days') { const n = +t.value; if (STATS_WORD.canvasDays.some(([d]) => d === n)) stv.canvasDays = n; }
+  }
+  // ---------- stats (stage 1b, Task 6): Settings → Stats' tags section and Check tags ----------
+  // A count's sentence with "tasks" said once in the singular for one ("Tag your 1 earlier task").
+  function tagsN(tpl, o) { const s = statsFill(tpl, o); return o && Number(o.n) === 1 ? s.replace(/\b1 (\w+ )?tasks\b/, (m, a) => '1 ' + (a || '') + 'task') : s; }
+  // An offer's estimate in the server's numbers (`tagging.estimate`: runs, usd [lo, hi], hours), never worked out here.
+  function tagsEst(e, w) {
+    if (!e || typeof e !== 'object') return '';
+    const u = Array.isArray(e.usd) ? e.usd : [], usd = x => (Number(x) || 0).toFixed(2);
+    return statsFill(Number(e.runs) === 1 ? w.estOne : w.est, { runs: Number(e.runs) || 0, lo: usd(u[0]), hi: usd(u[1]), hours: e.hours == null ? 0 : e.hours });
+  }
+  // The section (pure): `v` GET /api/settings' `stats_tags` (nothing without it; a key missing draws nothing), `w` TAG_WORD, `s` tagsState().
+  // The no-scheduler and off sentences and the day's rest (the server's own sentence); then either the running request (what is left, that it
+  // goes on by itself, Stop) or the offers, each with its estimate before the tap (Suggest skills; Tag your N earlier tasks and each list's
+  // re-tag, the two ways as radios, one origin chosen until he picks); suggestion cards (the model's name through esc, Accept opening the box
+  // with the name and an empty description); set-aside tasks with Try again; Check tags. A refusal's words stand under the control that met it.
+  function tagsSettingsHtml(v, w, s) {
+    if (!v || typeof v !== 'object') return '';
+    s = s || {};
+    const msgs = s.msg || {}, busy = s.busy || '', can = v.scheduler !== false;
+    const msg = k => (msgs[k] && msgs[k].t ? `<p class="hint${msgs[k].warn ? ' warn' : ''}" role="status" data-tg-msg="${esc(k)}">${esc(msgs[k].t)}</p>` : '');
+    const listWord = l => (w.lists || {})[l] || String(l || '');
+    const btn = (act, label, extra, off) => `<button class="btn small" data-tg="${act}"${extra || ''}${off || busy ? ' disabled' : ''}>${esc(label)}</button>`;
+    const ways = (key, o) => {
+      const way = (s.way || {})[key] === 'mixed' ? 'mixed' : 'one';
+      return `<div class="tgways" role="radiogroup">${[['one', w.oneOrigin, o.one_origin], ['mixed', w.mixed, o.mixed]].map(([k, l, e]) => `<label class="tgway"><input type="radio" name="tgway-${esc(key)}" data-tg-way="${esc(key)}" value="${k}"${way === k ? ' checked' : ''}> <span>${esc(l)}<span class="sub">${esc(tagsEst(e, w))}</span></span></label>`).join('')}<p class="hint">${esc(w.mixedWarn)}</p></div>`;
+    };
+    const out = [];
+    if (!can) out.push(`<p class="hint warn" data-tg-state="no-scheduler">${esc(w.noScheduler)}</p>`);
+    if (v.enabled === false) out.push(`<p class="hint" data-tg-state="off">${esc(w.off)}</p>`);
+    if (v.rest && typeof v.rest === 'object' && v.rest.line) out.push(`<p class="hint warn" data-tg-state="rest">${esc(v.rest.line)}</p>`);
+    const req = v.request && typeof v.request === 'object' ? v.request : null;
+    if (req) {
+      const left = Number(req.left) || 0;
+      const line = req.kind === 'seed' ? w.runningSeed : req.kind === 'retag' ? statsFill(w.runningRetag, { list: listWord(req.list).toLowerCase(), left }) : statsFill(w.running, { left });
+      const on = req.kind !== 'seed' && left > 0 ? `<span class="sub">${esc(statsFill(w.goesOn, { runs: Number(req.runs_left) || 0, hours: req.hours_left == null ? 0 : req.hours_left }))}</span>` : '';
+      out.push(`<div class="tgoffer tgrun" data-tg-request="${esc(req.kind)}"><p><b>${esc(line)}</b>${on}</p>${btn('stop', w.stop)}${msg('stop')}</div>`);
+    } else {
+      if (v.seed && Number(v.seed.finished) > 0) {
+        const u = Array.isArray(v.seed.usd) ? v.seed.usd : [];
+        out.push(`<div class="tgoffer" data-tg-offer="seed"><p>${esc(statsFill(w.seed, { lo: (Number(u[0]) || 0).toFixed(2), hi: (Number(u[1]) || 0).toFixed(2) }))}</p>${btn('seed', w.start, '', !can)}${msg('seed')}</div>`);
+      }
+      if (v.earlier && Number(v.earlier.tasks) > 0) {
+        out.push(`<div class="tgoffer" data-tg-offer="backfill"><p><b>${esc(tagsN(w.backfill, { n: Number(v.earlier.tasks) }))}</b></p>${ways('backfill', v.earlier)}${btn('backfill', w.start, '', !can)}${msg('backfill')}</div>`);
+      }
+      for (const l of ['type', 'skill', 'signal']) {
+        const o = (v.older || {})[l];
+        if (!o || !(Number(o.tasks) > 0)) continue;
+        const n = Number(o.tasks), said = n === 1 ? statsFill(w.olderOne, { list: listWord(l).toLowerCase() }) : statsFill(w.older, { n, list: listWord(l).toLowerCase() });
+        out.push(`<div class="tgoffer" data-tg-offer="retag:${l}"><p>${esc(said)}</p>${ways('retag:' + l, o)}${btn('retag', w.retag, ` data-tg-list="${l}"`, !can)}${msg('retag:' + l)}</div>`);
+      }
+    }
+    if (!req && msgs.stop && msgs.stop.t) out.push(msg('stop'));
+    const sugs = Array.isArray(v.suggestions) ? v.suggestions : [];
+    if (sugs.length) {
+      out.push(`<div class="tgsugs"><p class="lbl">${esc(w.suggestions)}</p>${sugs.map(g => {
+        const id = Number(g.id), projects = (Array.isArray(g.projects) ? g.projects : []).map(String);
+        const said = statsFill(projects.length ? w.suggested : w.suggestedPlain, { list: listWord(g.list), n: Number(g.tasks) || 0, o: Number(g.origins) || 0, projects: projects.join(', ') });
+        const box = s.box === id ? `<div class="tgbox"><label class="tgfld"><span class="holbl">${esc(w.name)}</span><input type="text" id="tg-name" data-tg-text="name" maxlength="60" autocomplete="off" value="${esc(s.name || '')}"></label>`
+          + `<label class="tgfld"><span class="holbl">${esc(w.description)}</span><textarea id="tg-desc" data-tg-text="desc" rows="2" maxlength="300">${esc(s.desc || '')}</textarea></label><p class="hint">${esc(w.acceptSay)}</p>`
+          + `<p class="tgbtns">${btn('accept-go', w.accept, ` data-tg-id="${id}"`)} ${btn('accept-cancel', w.cancel)}</p>${msg('sug:' + id)}</div>`
+          : `<p class="tgbtns">${btn('accept', w.accept, ` data-tg-id="${id}"`)} ${btn('dismiss', w.dismiss, ` data-tg-id="${id}"`)}</p>${msg('sug:' + id)}`;
+        return `<div class="tgcard" data-tg-sug="${id}"><p><b class="tgname">${esc(g.name)}</b> <span class="chip">${esc(listWord(g.list))}</span></p><p class="hint">${esc(said)}${g.not_shown ? ' ' + esc(w.notShown) + '.' : ''}</p>${box}</div>`;
+      }).join('')}</div>`);
+    }
+    const aside = Array.isArray(v.aside) ? v.aside : [];
+    if (aside.length) {
+      out.push(`<div class="tgaside"><p class="lbl">${esc(w.aside)}</p>${aside.map(a => { const id = Number(a.task_id); return `<div class="tgrow"><span class="tgtask"><a class="code" href="/t/${id}" data-tg="open" data-tg-id="${id}">Task-${id}</a> ${esc(a.name)}</span>${btn('aside', w.tryAgain, ` data-tg-id="${id}"`)}${msg('aside:' + id)}</div>`; }).join('')}</div>`);
+    }
+    const ck = v.check && typeof v.check === 'object' ? v.check : null;
+    if (s.check) out.push(tagsCheckHtml(s.check, v, w, s));
+    else if (ck) {
+      const last = ck.last && typeof ck.last === 'object' ? ck.last : null;
+      const when = last ? statsDay(last.at, 'long') : '';
+      out.push(`<div class="tgoffer" data-tg-offer="check"><p>${btn('check', w.check, '', !(Number(ck.unchecked) > 0))}</p><p class="hint">${esc(w.checkSub)}</p>`
+        + (s.done ? `<p class="hint" role="status" data-tg-done>${esc(s.done)}</p>` : '')
+        + (last ? `<p class="hint" data-tg-last>${esc(statsFill(w.lastCheck, { when, a: Number(last.type_right) || 0, n: Number(last.n) || 0 }))}</p>` : '') + msg('check') + '</div>');
+    }
+    return out.length ? `<div class="tgset" id="tg-set">${out.join('')}</div>` : '';
+  }
+  // Check tags (pure): a card per task of the sample (its number, name and project through esc), each list's chips; his own lists shown,
+  // never asked; a list never set says so; an asked list has Right and, folded, a picker of the list's entries. The answers live in
+  // `c.answers` ({task id: {list: keys}}) until Save posts them once.
+  function tagsCheckHtml(c, v, w, s) {
+    const names = l => { const o = {}; for (const e of (((v.lists || {})[l] || {}).entries || [])) if (e && e.key != null) o[e.key] = e.name || e.key; return o; };
+    const N = { type: names('type'), skill: names('skill'), signal: names('signal') }, busy = (s || {}).busy || '';
+    const tasks = Array.isArray(c.tasks) ? c.tasks : [], answers = c.answers || {};
+    const judged = Object.values(answers).reduce((n, a) => n + Object.keys(a || {}).length, 0);
+    const cards = tasks.map(t => {
+      const tid = Number(t.task_id), mine = answers[tid] || {};
+      const rows = ['type', 'skill', 'signal'].map(l => {
+        const L = (t.lists || {})[l] || {}, keys = Array.isArray(L.keys) ? L.keys.map(String) : [];
+        const chip = ks => ks.length ? ks.map(k => `<span class="chip tagchip ${l === 'type' ? 'tagtype' : 'tagsmall'}">${esc(N[l][k] || k)}</span>`).join('') : `<span class="hint">${esc(TAG_WORD.staged.none)}</span>`;
+        const head = `<b>${esc(TAG_WORD[l])}</b>`;
+        if (L.owner) return `<div class="tagrow" data-tgc-list="${l}"><div class="taghead">${head} <span class="hint">${esc(TAG_WORD.byYou)}</span></div><div class="tagchips">${chip(keys)}</div></div>`;
+        if (!L.asked) return `<div class="tagrow" data-tgc-list="${l}"><div class="taghead">${head} <span class="hint">${esc(TAG_WORD.notYet)}</span></div></div>`;
+        const ans = Array.isArray(mine[l]) ? mine[l] : null, right = !!ans && tagSame(ans, keys), cur = ans || keys;
+        const entries = Object.keys(N[l]);
+        const pick = l === 'type'
+          ? `<select data-tgc-pick="${tid}|type" aria-label="${esc(TAG_WORD.type)}"><option value=""${cur.length ? '' : ' selected'}>${esc(TAG_WORD.noneFits)}</option>${entries.map(k => `<option value="${esc(k)}"${cur.includes(k) ? ' selected' : ''}>${esc(N.type[k])}</option>`).join('')}</select>`
+          : `<div class="tagpick">${entries.map(k => `<label class="tagopt"><input type="checkbox" data-tgc-pick="${tid}|${l}" value="${esc(k)}"${cur.includes(k) ? ' checked' : ''}> ${esc(N[l][k])}</label>`).join('')}</div>`;
+        return `<div class="tagrow" data-tgc-list="${l}"><div class="taghead">${head} <button class="schip${right ? ' on' : ''}" data-tg="c-right" data-tg-id="${tid}" data-tg-list="${l}" aria-pressed="${right}">${esc(w.right)}</button></div>`
+          + `<div class="tagchips">${chip(ans || keys)}</div><details class="tgfix"${ans && !right ? ' open' : ''}><summary>${esc(w.fix)}</summary>${pick}</details></div>`;
+      }).join('');
+      return `<div class="tgcc" data-tgc="${tid}"><p class="tt"><span class="code">Task-${tid}</span> ${esc(t.name)}${t.project ? ` <span class="hint">· ${esc(t.project)}</span>` : ''}</p>${rows}</div>`;
+    }).join('');
+    return `<div class="tgcheck" id="tg-check"><p class="lbl">${esc(w.check)}</p><p class="hint">${esc(w.checkSub)}</p>${cards}`
+      + `<p class="tgbtns"><button class="btn" data-tg="c-save"${judged && !busy ? '' : ' disabled'}>${esc(w.save)}</button> <button class="btn small" data-tg="c-close">${esc(w.close)}</button></p>${(s && s.msg && s.msg.check && s.msg.check.t) ? `<p class="hint warn" role="status" data-tg-msg="check">${esc(s.msg.check.t)}</p>` : ''}</div>`;
+  }
+  // What the section draws besides the server's view: the page's choices and the accept box's text (from `draft`); while a request runs, the
+  // view is read again every 30 s (tagsPoll), started here so a request asked on another device is followed too.
+  function tagsState(v) {
+    if (v && v.request && !tgs.poll && typeof setTimeout === 'function') tgs.poll = setTimeout(tagsPoll, 30000);
+    return { way: tgs.way, box: tgs.box, name: draft.tagName, desc: draft.tagDesc, msg: tgs.msg, busy: tgs.busy, check: tgs.check, done: tgs.done };
+  }
+  // The accept box is open and drawn: a poll does not redraw under it (its text is in `draft`, so a redraw would lose nothing but the caret).
+  function tagsTyping() { return tgs.box != null && !!document.getElementById('tg-name'); }
+  // Settings drawn again after a tap, when it is in front.
+  function tagsDraw() { if (ui.tab === 'settings' && ui.page === null) render(); }
+  // While a request runs: GET /api/stats/tags (the same view), drawn unless something is typed; stops when Settings is left or nothing runs.
+  function tagsPoll() {
+    tgs.poll = 0;
+    if (ui.tab !== 'settings' || !settings) return;
+    api('/api/stats/tags').then(v => {
+      if (!settings || !v || typeof v !== 'object') return;
+      settings.stats_tags = v;
+      if (ui.tab === 'settings' && ui.page === null && !typingNow() && !tagsTyping()) render();
+      else if (v.request && !tgs.poll) tgs.poll = setTimeout(tagsPoll, 30000);
+    }).catch(() => {});
+  }
+  // One tap's POST (Content-Type: application/json, through api()): the view the answer carries replaces the one held; a refusal's words
+  // (400, 409) are kept for the place `key` and drawn there. One tap at a time.
+  async function tagsPost(key, path, body) {
+    if (tgs.busy) return null;
+    tgs.busy = key; delete tgs.msg[key];
+    let r;
+    try { r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }); }
+    catch (e) {
+      tgs.busy = '';
+      if (e.message === 'signed out') return null;
+      tgs.msg[key] = { t: e.detail || ('Not done: ' + e.message), warn: true };
+      tagsDraw();
+      return null;
+    }
+    tgs.busy = '';
+    if (r && r.stats_tags && typeof r.stats_tags === 'object' && settings) settings.stats_tags = r.stats_tags;
+    return r;
+  }
+  // Tags changed under the page (an accept, Check tags' answers): the stats, the Log and the opened tasks read again when next drawn.
+  function tagsChanged() { stv.at = 0; logData = null; for (const d of detailCache.values()) if (d) d.stale = true; }
+  // The section's taps (a document click listener, registered at load): the offers, Stop, a card's Accept / Dismiss and its box, Try again,
+  // a set-aside task's link, Check tags and its Right, Save and Close. True when the tap was one of them.
+  function tagsSettingsClick(e) {
+    const t = e && e.target, b = t && t.closest ? t.closest('[data-tg]') : null;
+    if (!b || b.disabled) return false;
+    const act = b.dataset.tg, id = Number(b.dataset.tgId), list = b.dataset.tgList, v = (settings && settings.stats_tags) || {};
+    if (act === 'open') { if (e.preventDefault) e.preventDefault(); if (Number.isInteger(id)) openPage(id); return true; }
+    if (act === 'seed' || act === 'backfill' || act === 'retag') {
+      const key = act === 'retag' ? 'retag:' + list : act, mixed = tgs.way[key] === 'mixed';
+      const body = act === 'seed' ? {} : act === 'backfill' ? { mixed } : { list, mixed };
+      tagsPost(key, '/api/stats/tags/' + act, body).then(r => { if (r) { tgs.done = ''; delete tgs.msg.stop; } tagsDraw(); });
+      return true;
+    }
+    if (act === 'stop') { tagsPost('stop', '/api/stats/tags/stop', {}).then(r => { if (r && r.line) tgs.msg.stop = { t: String(r.line), warn: false }; tagsDraw(); }); return true; }
+    if (act === 'accept') {
+      const g = (Array.isArray(v.suggestions) ? v.suggestions : []).find(x => Number(x.id) === id);
+      tgs.box = Number.isInteger(id) ? id : null; draft.tagName = g ? String(g.name || '') : ''; draft.tagDesc = ''; delete tgs.msg['sug:' + id];
+      tagsDraw();
+      return true;
+    }
+    if (act === 'accept-cancel') { tgs.box = null; draft.tagName = ''; draft.tagDesc = ''; tagsDraw(); return true; }
+    if (act === 'accept-go') {
+      tagsPost('sug:' + id, `/api/stats/tags/suggestions/${id}/accept`, { name: draft.tagName, description: draft.tagDesc }).then(r => {
+        if (r && r.accepted) {
+          tgs.box = null; draft.tagName = ''; draft.tagDesc = ''; tagsChanged();
+          const a = r.accepted;
+          if (a.batch_id != null) toast(tagsN(TAG_WORD.accepted, { n: Number(a.tagged) || 0 }), true, { batch: a.batch_id });
+          else toast(tagsN(TAG_WORD.accepted, { n: Number(a.tagged) || 0 }));
+        }
+        tagsDraw();
+      });
+      return true;
+    }
+    if (act === 'dismiss') { tagsPost('sug:' + id, `/api/stats/tags/suggestions/${id}/dismiss`, {}).then(() => tagsDraw()); return true; }
+    if (act === 'aside') { tagsPost('aside:' + id, `/api/stats/tags/aside/${id}/clear`, {}).then(() => tagsDraw()); return true; }
+    if (act === 'check') { tagsCheckOpen(); return true; }
+    if (act === 'c-close') { tgs.check = null; delete tgs.msg.check; tagsDraw(); return true; }
+    if (act === 'c-right' && tgs.check) {
+      const task = (tgs.check.tasks || []).find(x => Number(x.task_id) === id), L = task && (task.lists || {})[list];
+      if (L && L.asked && !L.owner) { tgs.check.answers[id] = Object.assign({}, tgs.check.answers[id], { [list]: (L.keys || []).map(String) }); tagsDraw(); }
+      return true;
+    }
+    if (act === 'c-save' && tgs.check) { tagsCheckSave(); return true; }
+    return false;
+  }
+  // Check tags opened: GET /api/stats/tags/check (the sample, read only); nothing to check is said in place.
+  async function tagsCheckOpen() {
+    if (tgs.busy) return;
+    tgs.busy = 'check'; delete tgs.msg.check; tgs.done = '';
+    let r;
+    try { r = await api('/api/stats/tags/check'); }
+    catch (e) { tgs.busy = ''; if (e.message !== 'signed out') { tgs.msg.check = { t: e.detail || ('Not read: ' + e.message), warn: true }; tagsDraw(); } return; }
+    tgs.busy = '';
+    const tasks = r && Array.isArray(r.tasks) ? r.tasks : [];
+    if (!tasks.length) tgs.msg.check = { t: TAG_WORD.checkNone, warn: false };
+    else tgs.check = { tasks, answers: {} };
+    tagsDraw();
+  }
+  // Save these answers: ONE POST of every list he judged ({answers: {task id: {list: keys}}}); the server writes one change History undoes
+  // and answers with its counts, said in its numbers; the answers are kept on a refusal.
+  async function tagsCheckSave() {
+    const c = tgs.check; if (!c) return;
+    const answers = {};
+    for (const [tid, a] of Object.entries(c.answers || {})) if (a && Object.keys(a).length) answers[tid] = a;
+    if (!Object.keys(answers).length) return;
+    const r = await tagsPost('check', '/api/stats/tags/check', { answers });
+    if (r && r.checked) {
+      tgs.check = null; tagsChanged();
+      tgs.done = tagsN(TAG_WORD.checkDone, { n: Number(r.checked.checked) || 0 });
+      if (r.checked.batch_id != null) toast(tgs.done, true, { batch: r.checked.batch_id });
+    }
+    tagsDraw();
+  }
+  // What is typed in the accept box (into `draft`), a way chosen, and a Check tags picker (the list's keys as now chosen, read from its
+  // select or its checkboxes): a document input and change listener, registered at load.
+  function tagsSettingsInput(e) {
+    const t = e && e.target; if (!t || !t.dataset) return;
+    if (t.dataset.tgText === 'name') { draft.tagName = t.value; return; }
+    if (t.dataset.tgText === 'desc') { draft.tagDesc = t.value; return; }
+    if (e.type !== 'change') return;
+    if (t.dataset.tgWay != null) { tgs.way[t.dataset.tgWay] = t.value === 'mixed' ? 'mixed' : 'one'; return; }
+    if (t.dataset.tgcPick != null && tgs.check) {
+      const [ids, list] = String(t.dataset.tgcPick).split('|'), tid = Number(ids);
+      if (!['type', 'skill', 'signal'].includes(list) || !Number.isInteger(tid)) return;
+      const task = (tgs.check.tasks || []).find(x => Number(x.task_id) === tid), L = task && (task.lists || {})[list];
+      if (!L || !L.asked || L.owner) return;
+      const keys = t.tagName === 'SELECT' ? (t.value ? [t.value] : []) : [...document.querySelectorAll(`[data-tgc-pick="${ids}|${list}"]`)].filter(x => x.checked).map(x => x.value);
+      tgs.check.answers[tid] = Object.assign({}, tgs.check.answers[tid], { [list]: keys });
+      tagsDraw();
+    }
   }
 
   // ---------- by hand (stage 6): New task ----------
@@ -10138,6 +10426,10 @@
   document.addEventListener('keydown', handoffKey, true);
   // Stats (stage 1s): the span Settings → Stats' Canvas read will ask for, kept in a page variable (the select is no Settings key).
   document.addEventListener('change', statsSettingsChange);
+  // Stats (stage 1b, Task 6): Settings → Stats' tags section: its taps, the accept box's typing, a way chosen, Check tags' pickers.
+  document.addEventListener('click', tagsSettingsClick);
+  document.addEventListener('input', tagsSettingsInput);
+  document.addEventListener('change', tagsSettingsInput);
   // A tab entered by a tap on the tab row shows its top (2026-11-26: the window's scroll carried over from the tab left, so Today
   // came back drawn at its bottom after a long tab was scrolled). Scrolled after go() put the new address, so the browser keeps
   // the place of the tab left for Back; Chat scrolls itself to its newest message.

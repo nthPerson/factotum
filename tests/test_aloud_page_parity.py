@@ -576,7 +576,9 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
          # stage 5, Task 7: the voice guide's link (voiceGuideLinkHtml, pure, outside the controller) after the two field checklists
          ("${aloudFieldHtml()} ${aloudAssistFieldHtml()}", "${aloudFieldHtml()} ${aloudAssistFieldHtml()} ${voiceGuideLinkHtml(GUIDE_WORD)}"),
          # stats, stage 1a, Task 6: Settings → Stats (statsSettingsHtml, pure, outside the controller) between Hand-off and Connections
-         ("${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} <h3>Connections</h3>", "${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} ${statsSettingsHtml(settings, TIME_WORD)} <h3>Connections</h3>")),
+         ("${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} <h3>Connections</h3>", "${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} ${statsSettingsHtml(settings, TIME_WORD)} <h3>Connections</h3>"),
+         # stats, stage 1b, Task 6: Settings → Claude's warning names tagging and fires when only tagging is on
+         ("(e['claude.ripple.enabled'] || e['claude.filing.enabled']) ? `<p class=\"hint warn\">Ripples and filing wait: ", "(e['claude.ripple.enabled'] || e['claude.filing.enabled'] || e['claude.tagging.enabled']) ? `<p class=\"hint warn\">Ripples, filing and tagging wait: ")),
         "Task 9: 8fb301c's Settings markup, replaced by the one below",
         "Task 9 (the brief): the assistant's switch after the sentences' (its hint states the measured costs; the sentences' own hint "
         "stays 8fb301c's, which tests/test_aloud_page.py pins), and the link to Talk's field checklist (aloudAssistFieldHtml, a pure "
@@ -587,7 +589,10 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
         "Settings → Review's link to the voice guide (voiceGuideLinkHtml: a link to /help/voice, which names no part of the "
         "controller and opens an overlay that never reads or calls it), after Talk's field checklist. Stats, stage 1a, Task 6: "
         "Settings → Stats (statsSettingsHtml: the one stats.time.ask switch saved alone by the page's saver, words from TIME_WORD), "
-        "which names no part of the controller, between Hand-off and Connections"),
+        "which names no part of the controller, between Hand-off and Connections. Stats, stage 1b, Task 6: Settings → Claude's "
+        "warning when Claude cannot run says \"Ripples, filing and tagging wait:\" and also shows when only claude.tagging.enabled is "
+        "on, since a tagging run waits for Claude as ripples and filing do; it reads only Settings keys, names no part of the "
+        "controller, and no Review aloud script renders Settings"),
     ("typingNow", "const shown = [drawn('new-line')"): (
         (("drawn('task-ask') ? draft.askTask : '',", "drawn('task-ask') ? draft.askTask : '', drawn('stats-ask') ? draft.askStats : '',"),),
         "Stats, stage 1s: 8fb301c's list of the boxes that count as typed only while drawn",

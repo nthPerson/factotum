@@ -25,13 +25,14 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD")
+CONSTS = ("STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD", "tgs")
 NEW = ("statsClean", "statsFill", "statsDay", "statsSpanDays", "statsBarHtml", "statsPanelHtml", "statsFigsHtml", "statsColsHtml", "statsBarsHtml",
        "statsShareHtml", "statsRangeRowsHtml", "statsMsHtml", "statsTableHtml", "statsChartHtml", "statsNotesHtml", "statsKey", "statsCap",
        "statsSplitName", "statsFlowHtml", "statsFollowHtml", "statsWhereHtml", "statsMultiHtml", "statsSourcesHtml", "statsDaysHtml",
        "statsRhythmHtml", "statsPeopleHtml", "statsClaudeHtml", "statsEstimatesHtml", "statsCurioHtml", "statsPanelsHtml", "statsTimeHtml",
        "statsQuery", "loadStats", "statsPlaceHtml", "statsFolded", "statsFold", "renderStats", "statsSet", "wireStats", "statsAnswer",
-       "statsCanvasLine", "statsCanvasRead", "statsCanvasPoll", "statsSettingsClick", "statsSettingsChange", "statsSettingsHtml")
+       "statsCanvasLine", "statsCanvasRead", "statsCanvasPoll", "statsSettingsClick", "statsSettingsChange", "statsSettingsHtml",
+       "statsTagName", "statsKindsHtml", "statsSignalsHtml", "tagsSettingsHtml", "tagsState")
 FUNCS = NEW + ("statsHeadCount", "statsCount", "placeOf", "placeHtml", "closedBox", "typingNow", "isDraftBox", "sendTurn", "parseAddress", "load")
 
 HARNESS = r"""
@@ -91,7 +92,8 @@ def _run(body, data=None):
         pytest.skip("node is not installed")
     code = "\n".join(_const(c) for c in CONSTS) + "\n" + "\n".join(_fn(f) for f in FUNCS)
     script = (HARNESS + code + f"\nconst DATA = {json.dumps(data or {})};\n(async () => {{\nconst out = {{}};\n" + body
-              + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
+              + "\nrequire('fs').writeSync(1, JSON.stringify(out) + '\\n');\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
+    # written synchronously (1b): with the two tag panels a page is over a pipe's buffer, and process.exit() would cut an asynchronous write
     got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
     assert got.returncode == 0, got.stderr[-3000:]
     return json.loads(got.stdout.strip().splitlines()[-1])

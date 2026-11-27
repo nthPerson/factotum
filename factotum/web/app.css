@@ -1840,3 +1840,40 @@ body.vguide-on { overflow: hidden; }
   .dsec.tags .tagopt { min-height: 44px; }
   .dsec.tags select { min-height: 44px; }
 }
+/* the counted signals on the opened task (task stats 1b, Task 6): read from the record, muted, never a picker */
+.dsec.tags .tagrec.tagchip { background: var(--surface-2); color: var(--muted); border-style: dashed; }
+
+/* Settings → Stats' tags section and Check tags (task stats 1b, Task 6): offers with their estimates, the running request, suggestion
+   cards and their accept box, set-aside tasks, the check's cards; every control 44px high on a phone */
+.tgset { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 12px; min-width: 0; }
+.tgset .lbl { font-size: 12px; color: var(--muted); margin: 4px 0; }
+.tgset p { margin: 2px 0; overflow-wrap: anywhere; }
+.tgoffer, .tgcard, .tgcc { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); min-width: 0; }
+.tgoffer .sub { display: block; font-size: 12px; color: var(--muted); }
+.tgways { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.tgway { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; cursor: pointer; }
+.tgway input { margin-top: 3px; }
+.tgsugs, .tgaside { display: flex; flex-direction: column; gap: 6px; }
+.tgcard .tgname { overflow-wrap: anywhere; }
+.tgbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tgbox { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.tgfld { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.tgfld input, .tgfld textarea { font: inherit; font-size: 13px; width: 100%; box-sizing: border-box; }
+.tgrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; font-size: 13px; }
+.tgrow .tgtask { min-width: 0; overflow-wrap: anywhere; }
+.tgcheck { display: flex; flex-direction: column; gap: 8px; }
+.tgcc .tt { font-size: 13px; overflow-wrap: anywhere; }
+.tgcc .tagrow { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; min-width: 0; }
+.tgcc .taghead { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.tgcc .tagchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tgcc .tagchip { overflow-wrap: anywhere; max-width: 100%; }
+.tgcc .tagsmall { font-size: 11px; }
+.tgcc .tagpick { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.tgcc .tagopt { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; min-height: 28px; overflow-wrap: anywhere; }
+.tgcc select { max-width: 100%; }
+.tgcc details.tgfix summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+@media (max-width: 700px) {
+  .tgset .btn, .tgway, .tgcc .tagopt, .tgcc select, .tgcc .schip, .tgcc details.tgfix summary, .tgrow .code { min-height: 44px; }
+  .tgway { align-items: center; }
+  .tgfld input, .tgfld textarea, .tgcc select { font-size: 16px; }
+}

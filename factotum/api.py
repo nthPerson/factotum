@@ -909,6 +909,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if (rec := task_records.of_task(conn, task_id)) is not None:     # task stats 1a: only a task with a live record has the key
             t["time"] = rec
         t["tags"] = tags.of_task(conn, eff_cfg(), task_id)         # task stats 1b: every task, open or closed (GET /api/tasks gains nothing)
+        if not peek:                                             # 1b, Task 6: the counted signals; Review's editor draws no tags
+            _counted_signals(t, task_id)
         # The value before this request (the page marks what changed since), then the stamp that
         # clears the task's "changed" marker: opening a task is looking at its neighbours.
         if peek:                                                 # Review's editor reads the task without having looked at its neighbours
@@ -1586,6 +1588,22 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         c = connect(db_file)
         c.execute("PRAGMA query_only = ON")
         return c
+
+    def _counted_signals(t: dict, task_id: int) -> None:
+        """Task stats 1b, Task 6: `t["tags"]["counted"]`, the opened task's counted signals (`stats.COUNTED_SIGNALS` keys, in
+        that order) from ONE `stats.read` + `stats.facts` on a `query_only` connection of its own (the commitment rules need
+        the whole record: 21 SELECTs). Any failure leaves the key out; a task the record does not hold has none."""
+        try:
+            rc = _read_conn()
+            try:
+                cfg_now = eff_cfg()
+                f = stats_engine.facts(stats_engine.read(rc, cfg_now), cfg_now, definitions.today(cfg_now)).get(int(task_id))
+            finally:
+                rc.close()
+            if f is not None and isinstance(t.get("tags"), dict):
+                t["tags"]["counted"] = [k for k in f.get("counted_signals") or () if k in stats_engine.COUNTED_SIGNALS]
+        except Exception as e:                                   # noqa: BLE001  (the payload stands without them)
+            print(f"counted signals: {type(e).__name__}", file=sys.stderr)
 
     def _holds(row: dict | None, page_token) -> bool:
         """The page sent the token the start handed it: its hash is the row's (a constant-time compare of the hashes)."""

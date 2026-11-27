@@ -24,10 +24,10 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("TIME_WORD", "TIME_KEYS", "DROP_WORD", "OUTCOME_MAX", "monDay", "tref", "linkTasks", "STATS_WORD", "stv", "TAG_WORD")      # STATS_WORD and stv: stats 1s's Canvas read in Settings → Stats; TAG_WORD: 1b's switch beside it
+CONSTS = ("TIME_WORD", "TIME_KEYS", "DROP_WORD", "OUTCOME_MAX", "monDay", "tref", "linkTasks", "STATS_WORD", "stv", "TAG_WORD", "tgs")      # STATS_WORD and stv: stats 1s's Canvas read in Settings → Stats; TAG_WORD: 1b's switch beside it; tgs: 1b's tags section
 FUNCS = ("applyAll", "toast", "toastEnd", "timeDue", "timeAsk", "timeShow", "timeLineHtml", "timeWire", "timeAnswer", "startMark",
          "startBtnHtml", "askOutcome", "outcomeHtml", "closeAsk", "saveOutcome", "fieldSaid", "timeSaid", "batchLine", "historyWords",
-         "statsSettingsHtml", "statsCanvasLine", "statsFill")
+         "statsSettingsHtml", "statsCanvasLine", "statsFill", "tagsSettingsHtml", "tagsState")
 
 HARNESS = r"""
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

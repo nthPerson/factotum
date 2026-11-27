@@ -96,7 +96,7 @@ console.log(JSON.stringify({ on: secOnScreen(rects, 120, 900), none: secOnScreen
 
 SETTINGS_FUNCS = ("renderSettings", "settingsSectioned", "secNavHtml", "sourcesSettingsHtml", "handoffSettingsHtml", "machinesSettingsHtml",
                   "passkeysSettingsHtml", "voiceGuideLinkHtml", "voiceOptionsHtml", "rippleModels", "passkeysOf", "handoffReadyWords", "handoffAgo",
-                  "statsSettingsHtml", "statsCanvasLine", "statsFill")      # stats, stage 1s: Settings → Stats' Canvas read
+                  "statsSettingsHtml", "statsCanvasLine", "statsFill", "tagsSettingsHtml", "tagsState")      # stats, stage 1s: Settings → Stats' Canvas read; 1b: the tags section
 SETTINGS_PRE = r"""
 let settings = null, connectors = { url: 'https://x/mcp', connectors: [], armed_until: null }, rippleInfo = null, pushInfo = {}, srcProblem = '';
 const settingsDirty = new Map(), loadSettings = () => {}, loadPush = () => {};
@@ -109,7 +109,7 @@ settings = { config_file: 'config/factotum.yaml', accounts: [{ address: 'a@b', d
   effective: { 'review.aloud.enabled': true, 'assistant.enabled': true, 'speech.voice': 'af_heart', 'notify.provider': 'app', 'handoff.enabled': true },
   assistant_sources: [], handoff: { machines: [{ name: 'desk', route: 'ssh', folders: [], approvers: [] }], orphans: [] } };
 """
-SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD", "STATS_WORD", "stv", "TAG_WORD")
+SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD", "STATS_WORD", "stv", "TAG_WORD", "tgs")
 
 
 class _Where(HTMLParser):

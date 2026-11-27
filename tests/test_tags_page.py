@@ -24,10 +24,10 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("TAG_WORD", "TAG_LISTS", "tagSame", "STATS_WORD", "TIME_WORD", "TIME_KEYS", "DROP_WORD", "stv")
+CONSTS = ("TAG_WORD", "TAG_LISTS", "tagSame", "STATS_WORD", "TIME_WORD", "TIME_KEYS", "DROP_WORD", "stv", "tgs")
 FUNCS = ("tagNames", "tagListSaid", "tagStagedWords", "tagsSaid", "tagsTagged", "tagsStaged", "tagsHtml", "tagPick", "stageKey", "changeWords",
          "stageChange", "stageExtra", "detailAsyncHtml", "historyWords", "fieldSaid", "timeSaid", "batchLine", "batchDigest", "statsSettingsHtml",
-         "statsCanvasLine", "statsFill")
+         "statsCanvasLine", "statsFill", "tagsSettingsHtml", "tagsState")
 
 HARNESS = r"""
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -35,6 +35,7 @@ const staged = new Map(), detailCache = new Map();
 let renders = 0, trays = 0; const toasts = [];
 const render = () => { renders++; }, syncTray = () => { trays++; }, persistStaged = () => { trays++; }, chipLeft = () => {}, toast = m => { toasts.push(m); };
 const rewrittenHtml = () => '', linkedListHtml = () => '', nearbyHtml = () => '', taskHandoffsHtml = () => '';
+const draft = { tagName: '', tagDesc: '' };
 const linkTasks = esc, tref = n => 'Task-' + n, isNote = () => false, rippleNoted = () => false, textOf = v => v == null ? '' : String(v);
 const logLinkWords = () => null, QUIET_NONE = 0, fmtWhen = s => s;
 // a pick's elements: a select, or the checkboxes of one group
