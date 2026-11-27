@@ -1250,7 +1250,7 @@ mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding
 /* A tag question (task stats 1t, app.js followTagHtml): what Factotum filed it as, Right and Not right, the kinds as chips that wrap. */
 .fcard .ffiled { margin: 4px 0 0; overflow-wrap: anywhere; }
 .fcard .fkinds { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.fcard .fkinds .hint { flex: 0 0 100%; margin: 0; }
+.fcard .fkinds .hint { flex: 0 0 100%; max-width: none; margin: 0; }      /* its own row: .card p's 62ch would let the first chip sit beside it */
 .fcard .fkinds .chip { font: inherit; font-size: 14px; padding: 6px 14px; min-height: 36px; max-width: 100%; border: 1px solid var(--line); background: var(--surface); color: var(--fg); white-space: normal; overflow-wrap: anywhere; text-align: left; cursor: pointer; }
 .fcard .fkinds .chip:hover { border-color: var(--accent); }
 .fcard .fkinds .chip.fnone { color: var(--muted); }
