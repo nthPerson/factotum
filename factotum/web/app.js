@@ -151,6 +151,13 @@
   // A folder's model picker offers the machine's default, the three names Settings offers for a Claude run (rippleModels), and
   // Another… (a name typed, MODEL_RE on the server).
   const HOFF_MODELS = ['sonnet', 'haiku', 'opus'];
+  // Stats (stage 1a, the record): every word the toast's time line, the start mark and Settings → Stats say. The six answers
+  // and Not sure are definitions.TIME_LABELS, case folded (tests/test_time_page.py holds them equal).
+  const TIME_WORD = { q: 'About how much of your own time did Task-{n} take?', under_30: 'under 30 min', hour: 'about an hour', few_hours: 'a few hours', day: 'about a day', few_days: 'a few days', week_plus: 'a week or more', unsure: 'Not sure', skip: 'Skip', saved: 'Saved', gone: 'Not saved: Task-{n} is not finished any more.', start: 'Working on it', started: 'Working on it since {day}', marked: 'Marked as being worked on', head: 'Stats', askLabel: 'Ask how long finished tasks took', askSub: 'After some tasks you finish, one line asks about how much of your own time it took: six answers, Not sure and Skip, at most three a day. Free: no Claude run, and nothing leaves this machine. Off: nothing is asked.' };
+  // The time line's answers in the order drawn: definitions.TIME_BUCKETS, then Not sure.
+  const TIME_KEYS = ['under_30', 'hour', 'few_hours', 'day', 'few_days', 'week_plus', 'unsure'];
+  // Why a dropped task went, as History and the Log say it (definitions.DROP_LABELS; a test holds them equal).
+  const DROP_WORD = { not_needed: 'not needed any more', someone_else: 'someone else did it', no_time: 'no time for it', decided_against: 'decided against it', not_real: 'it wasn\'t a real task', unsure: 'not sure' };
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
   // the watch's timer (a live hand-off read again, never sent).
@@ -164,7 +171,7 @@
   // its heading as drawn]; Machines and folders and Passkeys are Hand-off's sub-sections (their headings are h4.setsub).
   const SECNAV_WORD = { settings: 'Settings sections', voice: 'Voice' };
   // Settings' sections (settingsSectioned): the existing headings keep their words; Voice is new, its heading SECNAV_WORD's.
-  const SETTINGS_SECS = [['review', 'Review', 'Review and lifecycle'], ['voice', 'Voice', SECNAV_WORD.voice], ['notifications', 'Notifications', 'Notifications'], ['inputs', 'Inputs', 'Inputs'], ['accounts', 'Email accounts', 'Email accounts'], ['outputs', 'Outputs', 'Outputs'], ['claude', 'Claude', 'Claude'], ['web', 'Web lookups and sources', 'Web lookups and your sources'], ['handoff', HANDOFF_WORD.settings, HANDOFF_WORD.settings], ['machines', HANDOFF_WORD.machinesHead, HANDOFF_WORD.machinesHead], ['passkeys', HANDOFF_WORD.passkeys, HANDOFF_WORD.passkeys], ['connections', 'Connections', 'Connections']];
+  const SETTINGS_SECS = [['review', 'Review', 'Review and lifecycle'], ['voice', 'Voice', SECNAV_WORD.voice], ['notifications', 'Notifications', 'Notifications'], ['inputs', 'Inputs', 'Inputs'], ['accounts', 'Email accounts', 'Email accounts'], ['outputs', 'Outputs', 'Outputs'], ['claude', 'Claude', 'Claude'], ['web', 'Web lookups and sources', 'Web lookups and your sources'], ['handoff', HANDOFF_WORD.settings, HANDOFF_WORD.settings], ['machines', HANDOFF_WORD.machinesHead, HANDOFF_WORD.machinesHead], ['passkeys', HANDOFF_WORD.passkeys, HANDOFF_WORD.passkeys], ['stats', 'Stats', 'Stats'], ['connections', 'Connections', 'Connections']];
   // Settings → Voice: the fields renderSettings draws under Review from the first key's up to (not with) the second's.
   const SETTINGS_VOICE = ['review.aloud.enabled', 'links.suggestions_per_review'];
   // What the Settings menu holds between redraws: the sections on the screen, the first of them it was scrolled to, a frame asked.
@@ -1379,8 +1386,14 @@
         said = made + more + rest + (res.skipped.length ? ` · ${res.skipped.length} skipped: ${why}` : '');
         buttons.push({ text: 'Open', run: () => goTask(c.task_id) });
       }
-      if (buttons.length) toast(said, true, { buttons, holdMs: closed.length ? 20000 : undefined });
-      else toast(said, true);
+      // Stats (stage 1a): an Apply off Review that closed a task as done may ask how long it took, once, for this batch (a newer
+      // Apply replaces an older one). Without "Say how it went" the line is drawn in this toast (timeFor), else in the next one.
+      const timed = ui.tab !== 'review' && res.batch_id != null && picked.some(([, s]) => s.op === 'done' && s.task_id != null && !skippedIds.has(s.task_id));
+      if (timed) { toast.time = res.batch_id; toast.offer = null; }
+      const tf = closed.length ? {} : { timeFor: res.batch_id };
+      if (buttons.length) toast(said, true, Object.assign({ buttons, holdMs: closed.length ? 20000 : undefined }, tf));
+      else toast(said, true, tf);
+      if (timed) timeDue();
       if ((res.ripple_queued || []).length) watchRipple(res.batch_id);
     } catch (e) {
       if (e.status === 409) toast('Not applied: the tray changed on another device or by Claude since it was shown. Look at it and Apply again.');
@@ -1391,20 +1404,21 @@
   // otherwise), and the batch its Undo names (the latest Apply's otherwise).
   // While the outcome question is open the toast is the question: the latest message waits (with the batch its
   // Undo meant then) and shows when it closes. `toast.next` is a message that shows when the current one ends.
+  // Stats (stage 1a): opts.timeFor names the Apply this toast says (the time line may be drawn in it), opts.line a task whose
+  // time line the toast is; `toast.cur` is the toast showing, {timeFor, say, line}, null when none shows.
   function toast(msg, undo, opts) {
     const el = document.getElementById('toast');
     if (asking) { toast.held = [msg, undo, Object.assign({}, opts, { batch: (opts || {}).batch != null ? opts.batch : lastBatch })]; return; }
     const o = opts || {}, extra = o.buttons || [], batch = o.batch != null ? o.batch : lastBatch;
-    el.classList.remove('ask');
-    el.innerHTML = esc(msg) + (undo && batch ? ' <button id="undo">Undo</button>' : '') + extra.map((b, i) => ` <button data-tb="${i}" ${b.attrs || ''}>${esc(b.text)}</button>`).join('');
+    el.classList.remove('ask', 'timed');
+    el.innerHTML = esc(msg) + (undo && batch ? ' <button id="undo">Undo</button>' : '') + extra.map((b, i) => ` <button data-tb="${i}" ${b.attrs || ''}>${esc(b.text)}</button>`).join('')
+      + (o.line ? timeLineHtml(o.line, TIME_WORD) : '');
     el.classList.add('on');
+    if (o.line) el.classList.add('timed');
+    toast.cur = { timeFor: o.timeFor != null ? o.timeFor : null, say: extra.some(b => /\bdata-say=/.test(b.attrs || '')), line: !!o.line };
     clearTimeout(toast.t);
-    toast.t = setTimeout(() => {
-      el.classList.remove('on');
-      const next = toast.next; toast.next = null;
-      if (next && !asking) toast(...next);
-      else if (next) toast.held = toast.held || next;
-    }, o.holdMs || 8000);
+    toast.t = setTimeout(toastEnd, o.holdMs || 8000);
+    if (o.line) timeWire(el, o.line);
     extra.forEach((b, i) => { el.querySelector(`[data-tb="${i}"]`).onclick = () => b.run(); });
     const u = document.getElementById('undo');
     if (u) u.onclick = async () => {
@@ -1415,6 +1429,107 @@
       if (lastBatch === id) lastBatch = null;
       await load(); toast(undoSaid(res));
     };
+  }
+  // A toast's time is over: the message waiting for its end, if one waits, then the time line, if one waits (stats, stage 1a).
+  function toastEnd() {
+    document.getElementById('toast').classList.remove('on', 'timed');
+    toast.cur = null;
+    const next = toast.next; toast.next = null;
+    if (next && !asking) toast(...next);
+    else if (next) toast.held = toast.held || next;
+    timeDue();
+  }
+
+  // ---------- stats (stage 1a): how long a finished task took, and Working on it ----------
+  // The moments the line may come: just after the Apply, when a toast's time ends, when the outcome question closes. With a
+  // batch waiting in toast.time, no outcome question open and no toast with "Say how it went" showing, the server is asked
+  // once which finished task to offer (POST /api/stats/time/ask; it notes the offer); then the offer is drawn (timeShow).
+  function timeDue() {
+    if (asking) return;
+    if (toast.time != null) {
+      if (toast.cur && toast.cur.say) return;
+      const b = toast.time; toast.time = null;
+      timeAsk(b);
+      return;
+    }
+    timeShow();
+  }
+  // One ask for one batch; anything but a task offers nothing. A newer Apply waiting meanwhile wins.
+  async function timeAsk(b) {
+    let r = null;
+    try { r = await api('/api/stats/time/ask', { method: 'POST', body: JSON.stringify({ batch_id: b }) }); } catch (_) { return; }
+    if (!r || !r.task || !Number.isInteger(r.task.id) || toast.time != null) return;
+    toast.offer = { task: r.task, batch: b };
+    timeShow();
+  }
+  // The offer drawn: in the Apply's own toast while it shows (under its message and Undo, held 20 s), else in a toast of its own
+  // when nothing shows; another toast showing keeps it waiting for that toast's end.
+  function timeShow() {
+    const f = toast.offer;
+    if (!f || asking) return;
+    const el = document.getElementById('toast'), cur = toast.cur;
+    if (cur && cur.timeFor === f.batch && !cur.say && !cur.line) {
+      toast.offer = null; cur.line = true;
+      el.insertAdjacentHTML('beforeend', timeLineHtml(f.task, TIME_WORD));
+      el.classList.add('timed');
+      timeWire(el, f.task);
+      clearTimeout(toast.t); toast.t = setTimeout(toastEnd, 20000);
+      return;
+    }
+    if (cur) return;
+    toast.offer = null;
+    toast('', false, { line: f.task, holdMs: 20000 });
+  }
+  // The line (pure): the question, the task's name, the six answers and Not sure (data-time), and Skip.
+  function timeLineHtml(task, w) {
+    const id = Number(task && task.id);
+    return `<div class="tline"><span class="tq">${esc(w.q.replace('{n}', id))}</span>${task && task.name ? `<span class="tname">${esc(task.name)}</span>` : ''}`
+      + TIME_KEYS.map(k => `<button data-time="${k}">${esc(w[k])}</button>`).join('') + `<button data-time-skip>${esc(w.skip)}</button></div>`;
+  }
+  // The line's buttons: an answer saves at once; Skip lets the toast go and sends nothing.
+  function timeWire(el, task) {
+    el.querySelectorAll('[data-time]').forEach(b => { b.onclick = () => timeAnswer(task.id, b.dataset.time); });
+    const s = el.querySelector('[data-time-skip]'); if (s) s.onclick = () => { clearTimeout(toast.t); toastEnd(); };
+  }
+  // An answer (or Not sure): one batch through the task's time route, said as "Saved" with an Undo that names that batch (the
+  // Apply's Undo, lastBatch, is left as it was). A 409 is a task not finished any more: said so, nothing more.
+  async function timeAnswer(id, bucket) {
+    if (toast.timeBusy) return;
+    toast.timeBusy = true;
+    document.getElementById('toast').querySelectorAll('[data-time], [data-time-skip]').forEach(b => { b.disabled = true; });
+    let res;
+    try { res = await api(`/api/tasks/${id}/time`, { method: 'POST', body: JSON.stringify({ bucket, how: 'close' }) }); }
+    catch (e) {
+      toast.timeBusy = false;
+      if (e.message === 'signed out') return;
+      toast(e.status === 409 ? TIME_WORD.gone.replace('{n}', id) : 'Not saved: ' + (e.detail || e.message));
+      return;
+    }
+    toast.timeBusy = false;
+    logData = null;
+    const d = detailCache.get(id); if (d) d.stale = true;
+    if (res && res.batch_id != null) toast(TIME_WORD.saved, true, { batch: res.batch_id });
+    else toast(TIME_WORD.saved);
+  }
+  // Working on it, on an open task: a start mark through the task's start route, said with an Undo that names its batch; a
+  // mark already there is said with its day and no Undo.
+  async function startMark(id) {
+    let res;
+    try { res = await api(`/api/tasks/${id}/start`, { method: 'POST', body: '{}' }); }
+    catch (e) { if (e.message !== 'signed out') toast('Not marked: ' + (e.detail || e.message)); return; }
+    const d = detailCache.get(id);
+    if (d && !d.missing && !d.failed) { d.time = Object.assign({}, d.time, { started_at: res.at }); d.stale = true; }
+    logData = null;
+    if (res.already || res.batch_id == null) toast(TIME_WORD.started.replace('{day}', monDay(res.at)));
+    else toast(TIME_WORD.marked, true, { batch: res.batch_id });
+    render();
+  }
+  // The start button (pure): on an open task only; with a start mark in the task's loaded detail it says since when, disabled.
+  function startBtnHtml(x, d, w) {
+    if (!x || x.status !== 'open') return '';
+    const since = d && d.time && d.time.started_at;
+    return since ? `<button class="btn small" data-start="${x.id}" disabled>${esc(w.started.replace('{day}', monDay(since)))}</button>`
+      : `<button class="btn small" data-start="${x.id}">${esc(w.start)}</button>`;
   }
 
   // ---------- ripples (stage 5): the outcome question ----------
@@ -1468,12 +1583,17 @@
       ${asking.err ? `<div class="hint bad">${esc(asking.err)}</div>` : ''}
       <div class="acts"><button class="btn primary" data-say-save>Save</button><button class="btn" data-say-skip>Nothing to add</button></div>`;
   }
+  // Closed while its line is being saved (saveOutcome), the time line waits for the end of the "Saved" toast; closed with
+  // "Nothing to add" or Escape, it may come now (stats, stage 1a).
   function closeAsk() {
+    const saving = !!(asking && asking.busy);
     asking = null; draft.outcome = '';
     const el = document.getElementById('toast');
     el.classList.remove('ask', 'on'); el.innerHTML = ''; el.onkeydown = null;
+    toast.cur = null;
     const held = toast.held; toast.held = null;
     if (held) toast(...held);
+    if (!saving) timeDue();
   }
   // The owner's own line, applied at once through the write path (one batch, undoable): an outcome ripples at once.
   async function saveOutcome() {
@@ -2399,6 +2519,7 @@
           <button class="btn small" data-act="snooze" data-id="${x.id}">Snooze to tomorrow</button>
           <button class="btn small" data-act="top" data-id="${x.id}">${x.top_rank ? 'Unpin' : 'Pin to Top'}</button>
           <button class="btn small" data-act="longterm" data-id="${x.id}">${x.longterm ? 'Clear long-term' : 'Mark long-term'}</button>
+          ${startBtnHtml(x, detailCache.get(x.id), TIME_WORD)}
           ${dueForm(x.id, x.due)}
           ${reminderForm(x.id)}
           <span class="spacer"></span>
@@ -7628,7 +7749,7 @@
   const RUN_NAMES = { 'notion_mirror': 'mirror', 'sync-file': 'recording', 'chat-turn': 'chat', 'planner-morning': 'planner', 'today-summary': 'summary', 'today_summary': 'summary',
     'mail-triage': 'mail triage', 'mail_triage': 'mail triage', 'mail_sweep': 'mail sweep', 'canvas_sweep': 'canvas sweep', 'slack_sweep': 'slack sweep', 'calendar_sweep': 'calendar sweep',
     'morning_brief': 'brief', 'review_push': 'review nudge', 'reminder': 'reminder', 'refresh': 'refresh', 'expire': 'expire',
-    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud' };
+    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud', 'stats_snapshot': 'snapshot', 'followups': 'follow-up questions' };
   const ROUTINE = new Set(['notion_mirror', 'mail_sweep', 'canvas_sweep', 'slack_sweep', 'calendar_sweep', 'reminder', 'review_push', 'expire']);
   const SOURCE_NAMES = { ui: 'you', review: 'review', plaud: 'recording', planner: 'planner', canvas: 'canvas', mail: 'mail', connector: 'Claude', skill: 'Claude Code', chat: 'chat', automation: 'automation', ripple: 'ripple', ntfy: 'reminder', command: 'you', import: 'import', assistant: 'Claude, in Review aloud', said: 'you, aloud' };
   const logWhen = iso => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -7652,7 +7773,7 @@
     return b.changes.filter(c => c.field !== 'link' || logLinkWords(c)).map(c => c.field === 'link' ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(logLinkWords(c, b))}</span>${noteAfter(c)}</div>`
       : c.field === 'evidence' ? `<div class="logc">${c.task_id ? `<span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span>` : '<span class="code">suggestion</span>'} <span class="f">evidence #${c.new && c.new.evidence_id}</span> ${esc((c.new || {}).verdict || '')}</div>`
       : c.field === 'created' ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">created</span></div>`
-      : c.field === 'thread' || (c.field === 'reminder' && (c.new || {}).snoozed) ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(fieldSaid(c))}</span>${noteAfter(c)}</div>`
+      : c.field === 'thread' || c.field === 'time' || c.field === 'answer' || (c.field === 'reminder' && (c.new || {}).snoozed) ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(fieldSaid(c))}</span>${noteAfter(c)}</div>`
       : `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(c.field)}</span> ${logVal(c.old)} → ${logVal(c.new)}${noteAfter(c)}</div>`).join('');
   }
   // One line for a batch: per task, the change that matters most (a status over a date over a note).
@@ -7672,7 +7793,7 @@
       if (c.field === 'link' && !logLinkWords(c)) continue;
       const label = c.field === 'link' ? logLinkWords(c, b) : c.field === 'status' ? (v === 'open' ? 'reopened' : String(v)) : c.field === 'created' ? 'created' : c.field === 'due' ? (v ? 'due ' + String(v).slice(0, 10) : 'due date removed')
         : c.field === 'snoozed_until' ? (v ? 'later, back ' + String(v).slice(0, 10) : 'back from later') : c.field === 'reminder' ? ((v || {}).snoozed ? fieldSaid(c) : 'reminder set') : c.field === 'top_rank' ? (v ? 'Top' : 'unpinned')
-        : c.field === 'evidence' ? ((v || {}).verdict === 'dismissed' ? 'dismissed' : 'seen') : c.field === 'thread' ? fieldSaid(c) : c.field === 'close_on_sent_since' ? (v ? 'closes on send' : 'watch ended') : c.field.replace(/_/g, ' ');
+        : c.field === 'evidence' ? ((v || {}).verdict === 'dismissed' ? 'dismissed' : 'seen') : c.field === 'thread' || c.field === 'time' || c.field === 'answer' ? fieldSaid(c) : c.field === 'close_on_sent_since' ? (v ? 'closes on send' : 'watch ended') : c.field.replace(/_/g, ' ');
       const key = c.task_id || 'e' + ((v || {}).evidence_id || '');
       // an added same_as (a merge) outranks everything; a removed one only as part of a reopen, which it then says
       const r = c.field === 'link' ? ((v || {}).kind === 'same_as' ? 6 : unmerge(c) && reopenedIn(b, c.task_id) ? 5.5 : 4) : RANK[c.field] || 1, cur = per.get(key);
@@ -7702,11 +7823,16 @@
     if (c.field === 'waiting_on') return v ? 'waiting on ' + cut(v, 50) : 'no longer waiting';
     if (c.field === 'close_on_sent_since') return v ? 'closes when the mail is sent' : 'sent-mail watch ended';
     if (c.field === 'evidence') return 'evidence #' + ((v || {}).evidence_id || '?') + ' ' + ((v || {}).verdict || '');
+    // stats (stage 1a): a time answer, a start mark, why a dropped task went; never the record's JSON
+    if (c.field === 'time') return v && v.kind === 'start' ? 'started working on it' : v && v.kind === 'took' ? 'your time: ' + timeSaid(v.bucket) + (o && o.kind === 'took' ? ` (was ${timeSaid(o.bucket)})` : '') : 'your time: taken back';
+    if (c.field === 'answer') return 'why it went: ' + (v ? DROP_WORD[v.answer] || 'not sure' : 'taken back') + (v && o && o.answer ? ` (was ${DROP_WORD[o.answer] || 'not sure'})` : '');
     if (c.field === 'thread') return v && v.subject ? `follows the mail thread “${cut(v.subject, 80)}”` : v ? 'follows a mail thread' : 'no longer follows the mail thread';
     if (c.field === 'context' || c.field === 'why_now') { const added = o && v && String(v).startsWith(String(o)) ? String(v).slice(String(o).length) : v;
       return (c.field === 'context' ? (o && v && String(v).startsWith(String(o)) ? 'note added: ' : 'context: ') : 'why now: ') + '“' + cut(added == null ? '' : added, 180) + '”'; }
     return c.field.replace(/_/g, ' ') + ' ' + (v === null || v === undefined ? 'cleared' : '→ ' + cut(typeof v === 'object' ? JSON.stringify(v) : v, 60));
   }
+  // A time answer's bucket in History's and the Log's words, lower case ("a few hours", "not sure").
+  function timeSaid(b) { return String(TIME_WORD[TIME_KEYS.includes(b) ? b : 'unsure']).toLowerCase(); }
   // An opened batch in the Timeline: one line per task saying what happened to it, in words. The
   // bookkeeping that rides along (completed_at, closed_by, last_reviewed_at) is left to the Changes view.
   function batchDigest(b) {
@@ -7980,6 +8106,7 @@
       ${f('claude.budgets_usd.chat_turn', 'Chat turn budget', 'Dollars a single chat turn may spend before Claude stops.', '$ ' + num('claude.budgets_usd.chat_turn', 0.05, 5) )}
       ${sourcesSettingsHtml(settings, srcProblem)}
       ${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)}
+      ${statsSettingsHtml(settings, TIME_WORD)}
       <h3>Connections</h3>
       ${f('server.oauth.enabled', 'claude.ai / Claude Desktop connector', `Factotum is the OAuth server behind <code>${esc(connectors ? connectors.url : '')}</code>: add that URL as a custom connector and approve it once on the consent page (docs/SETUP.md §16). What a connector may do with tasks is the next setting.`, bool('server.oauth.enabled'))}
       ${f('server.mcp_writes', 'What Claude may do with tasks', 'For the connector and the skills in Claude Code. Stage: changes wait in the tray for your Apply. Apply: they are written at once, each call one batch you can undo in the Log.', `<select id="s-server.mcp_writes" data-key="server.mcp_writes"><option value="stage" ${e['server.mcp_writes'] === 'apply' ? '' : 'selected'}>Stage for my Apply</option><option value="apply" ${e['server.mcp_writes'] === 'apply' ? 'selected' : ''}>Apply directly</option></select>`)}
@@ -7987,6 +8114,12 @@
       ${connectors && connectors.connectors.length ? `<table class="conns"><tr class="hd"><td class="code">connector</td><td class="code">registered</td><td class="code">last used</td><td class="code">live tokens</td><td></td></tr>${connectors.connectors.map(c => `<tr class="${c.revoked_at ? 'muted' : ''}"><td>${esc(c.name || c.client_id)}</td><td data-l="registered">${esc((c.created_at || '').slice(0, 10))}</td><td data-l="last used">${esc((c.last_used_at || '—').slice(0, 16).replace('T', ' '))}</td><td data-l="live tokens">${c.revoked_at ? 'revoked ' + esc(c.revoked_at.slice(0, 10)) : c.tokens}</td><td>${c.revoked_at ? '' : `<button class="btn small" data-conn-revoke="${esc(c.client_id)}">Revoke</button>`}</td></tr>`).join('')}</table>` : '<p class="hint">No connector has registered yet.</p>'}
       <p style="margin-top:16px" class="hint">Every control saves when it changes. <button class="btn small" id="settings-save">Save now</button> <span id="settings-state"></span></p>
     </div>`;
+  }
+  // Stats (stage 1a): Settings → Stats, one switch (stats.time.ask), saved alone by the page's saver as Hand-off's is.
+  function statsSettingsHtml(st, w) {
+    const e = (st && st.effective) || {};
+    return `<h3>${esc(w.head)}</h3>`
+      + `<div class="field"><label for="s-stats.time.ask">${esc(w.askLabel)}<span class="sub">${esc(w.askSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-stats.time.ask" data-key="stats.time.ask" ${e['stats.time.ask'] === true ? 'checked' : ''}><span>On</span></label></div></div>`;
   }
   // Stage 4 (Task 5): Settings → Web lookups and your sources. The two web switches (Read whole pages under Web lookups), one
   // lookup's budget and the reader's model (Settings keys, saved by the page's saver, one changed control at a time); then each
@@ -9095,6 +9228,7 @@
     wireFilingChips(panel);
     wireCards(panel);
     panel.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => act(+b.dataset.id, b.dataset.act)));
+    panel.querySelectorAll('[data-start]').forEach(b => b.addEventListener('click', () => startMark(+b.dataset.start)));      // stats (stage 1a): Working on it, never a data-act
     wireDueChips(panel);
     panel.querySelectorAll('[data-bulk]').forEach(b => b.addEventListener('click', () => {
       const k = b.dataset.bulk; if (k === 'clear') { ui.sel.clear(); render(); return; }

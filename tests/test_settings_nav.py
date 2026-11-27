@@ -16,7 +16,7 @@ from test_aloud_page import HTML, JS, NODE, STUBS, _controller, _fn
 
 ORDER = ["today", "review", "chat", "search", "timeline", "projects", "log", "settings"]
 SECTIONS = ["review", "voice", "notifications", "inputs", "accounts", "outputs", "claude", "web", "handoff", "machines", "passkeys",
-            "connections"]
+            "stats", "connections"]
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"
 
 
@@ -93,7 +93,8 @@ console.log(JSON.stringify({ on: secOnScreen(rects, 120, 900), none: secOnScreen
 # ---------- 2. Settings in sections ----------
 
 SETTINGS_FUNCS = ("renderSettings", "settingsSectioned", "secNavHtml", "sourcesSettingsHtml", "handoffSettingsHtml", "machinesSettingsHtml",
-                  "passkeysSettingsHtml", "voiceGuideLinkHtml", "voiceOptionsHtml", "rippleModels", "passkeysOf", "handoffReadyWords", "handoffAgo")
+                  "passkeysSettingsHtml", "voiceGuideLinkHtml", "voiceOptionsHtml", "rippleModels", "passkeysOf", "handoffReadyWords", "handoffAgo",
+                  "statsSettingsHtml")
 SETTINGS_PRE = r"""
 let settings = null, connectors = { url: 'https://x/mcp', connectors: [], armed_until: null }, rippleInfo = null, pushInfo = {}, srcProblem = '';
 const settingsDirty = new Map(), loadSettings = () => {}, loadPush = () => {};
@@ -106,7 +107,7 @@ settings = { config_file: 'config/factotum.yaml', accounts: [{ address: 'a@b', d
   effective: { 'review.aloud.enabled': true, 'assistant.enabled': true, 'speech.voice': 'af_heart', 'notify.provider': 'app', 'handoff.enabled': true },
   assistant_sources: [], handoff: { machines: [{ name: 'desk', route: 'ssh', folders: [], approvers: [] }], orphans: [] } };
 """
-SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE")
+SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD")
 
 
 class _Where(HTMLParser):
@@ -168,7 +169,7 @@ console.log(JSON.stringify({ plain, html, again: settingsSectioned(html, SETTING
     assert after.ids["voice-guide-link"] == ["voice"] and after.ids["aloud-sample"] == ["voice"]
     for k, s in (("notify.provider", "notifications"), ("sources.plaud.enabled", "inputs"), ("sinks.notion_notes.enabled", "outputs"),
                  ("claude.planner.enabled", "claude"), ("claude.budgets_usd.chat_turn", "claude"), ("assistant.web.enabled", "web"),
-                 ("handoff.enabled", "handoff"), ("server.oauth.enabled", "connections"), ("server.mcp_writes", "connections")):
+                 ("handoff.enabled", "handoff"), ("stats.time.ask", "stats"), ("server.oauth.enabled", "connections"), ("server.mcp_writes", "connections")):
         assert sec(k) == s, k
     assert after.ids["acc-0-address"] == ["accounts"] and after.ids["acc-add"] == ["accounts"] and after.ids["pk-label"] == ["passkeys"]
     assert after.ids["settings-save"] == ["connections"]
