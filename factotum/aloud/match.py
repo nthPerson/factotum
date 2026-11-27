@@ -420,7 +420,8 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
 @dataclass(frozen=True)
 class Ask:
     """A stage-2 row's match (Review's rows keep answering `Match`): what was understood, never whether to ask first
-    (`confirm.needs_ask` decides that). `kind`: answer | card | session | mode | ref | change | walk | view | capture (a
+    (`confirm.needs_ask` decides that). `kind`: answer | card | session | mode | ref | change | walk | view | stats (task
+    stats 1v: `what` a figure for a fixed question, or a follow-up of STATS_FOLLOW, `span` its span words) | capture (a
     capture's `what` is its lead, `rest` the dictation as matched, `said` the raw text after the lead, as a note's). `nth` is 1 to 10, or -1 for
     "the last"; `day` and `window` are the words as said (normalised), read again by the caller with the date readers;
     `at` a reminder's "YYYY-MM-DDTHH:MM"; `project` the configured name; `view` a name of `views.NAMES` and `shape` "list" or
@@ -447,10 +448,12 @@ class Ask:
     loose: bool = False
     said: str | None = None
     target: str | None = None    # a finding row's (stage 4): "asked" (the lookup's task) or "focus" (the focus now)
+    span: str | None = None      # a stats row's (task stats 1v): the span words as said (normalised), or the fixed row's own
+                                 # ("this week" for "how was my week"); None for none. Read again by the caller.
 
 
 ASSIST_LEAD = ("actually",)          # taken off the front by match_in only ("actually, keep it"); LEAD above is unchanged
-ASSIST_KINDS = ("answer", "card", "session", "mode", "ref", "change", "walk", "view", "capture")
+ASSIST_KINDS = ("answer", "card", "session", "mode", "ref", "change", "walk", "view", "capture", "stats")
 # The Walk rows (design §5.5, stage 3), Assist mode only: whole utterances → `Ask("walk", what)`. In Review mode these words
 # are Review's own table's and these rows are never tried (`_assist_rows`). Outside Review "keep" is "next": it stages
 # nothing and stamps nothing (D15); "skip" is "next" too.
@@ -534,6 +537,25 @@ VIEW_ASKS = {
     "go through the <project> ones": ("project", "list"),
 }
 
+# Stats by voice (task stats 1v, Task 3): the fixed questions, whole utterances → `Ask("stats", figure, span=...)`, the span
+# the words named (`<span>`: only what `dates.resolve_period` reads as a span that has passed) or the row's own span words when
+# the question names none (None: the figure's default, `stats_voice.DEFAULT_SPAN`). Tried in Assist mode after the views, and
+# in Review mode only after Review's own table answered nothing, after the views (`_assist_rows`). Answered by
+# `stats_voice` and `stats_words`, never by a model: every number is Factotum's.
+STATS_ASKS = {
+    "how was my week": ("flow", "this week"), "how was my month": ("flow", "this month"), "how was <span>": ("flow", None),
+    "how many did i finish": ("finished", None), "how many did i finish <span>": ("finished", None),
+    "what did i work on": ("effort", None), "what did i work on <span>": ("effort", None),
+    "how is my follow through": ("follow_through", None), "hows my follow through": ("follow_through", None),
+    "how am i doing on deadlines": ("follow_through", None), "how did i do on deadlines <span>": ("follow_through", None),
+}
+# The follow-ups on the session's last stats ask → `Ask("stats", what, span=...)`, `what` one of `stats_voice.FOLLOWS`. Tried
+# only while a stats answer was the session's newest answered turn (`MatchState.stats`): in Assist mode right after the
+# session asks, before the references (so "what about this week" just after a stats answer is its span, and the list's
+# window otherwise); in Review mode after the fixed questions.
+STATS_FOLLOW = {"and <span>": "span", "what about <span>": "span", "compared with <span>": "compare",
+                "split that by project": "split_project"}
+
 _NTH = {**{dates.ordinal_words(n): n for n in range(1, 11)}, "last": -1}
 _NUM = {**{w: i + 1 for i, w in enumerate("one two three four five six seven eight nine ten".split())},
         **{str(n): n for n in range(1, 11)}}
@@ -602,6 +624,9 @@ def _slot(name: str, s: str, st, today: date, now: datetime) -> dict | None:
         if p is None and s.startswith("the "):
             p = projects.get(s[4:])
         return {"project": p} if isinstance(p, str) else None
+    if name == "span":                                    # a span that has passed, never "future", never unread
+        got = dates.resolve_period(s, today, week_start=getattr(st, "week_start", 0), spans=getattr(st, "spans", ()))
+        return {"span": s} if isinstance(got, dates.Span) else None
     if name == "rest":
         if all(w in _NOTE_EMPTY for w in s.split(" ")):
             return None                                   # "note that" with a pause after it, "note that um": no dictation
@@ -698,6 +723,26 @@ def _change_ask(t: str, st, today: date, now: datetime) -> Ask | None:
     return None
 
 
+def _stats_ask(t: str, st, today: date, now: datetime) -> Ask | None:
+    """A fixed stats question (STATS_ASKS): the whole utterance, its span the slot's words or the row's own."""
+    for pattern, (figure, own) in _ordered(STATS_ASKS):
+        got = _fit(pattern, t, st, today, now)
+        if got is not None:
+            return Ask("stats", figure, span=got.get("span") or own, words=t)
+    return None
+
+
+def _stats_follow(t: str, st, today: date, now: datetime) -> Ask | None:
+    """A follow-up on the last stats ask (STATS_FOLLOW), only while one was just answered (`MatchState.stats`); else no row."""
+    if not getattr(st, "stats", False):
+        return None
+    for pattern, what in _ordered(STATS_FOLLOW):
+        got = _fit(pattern, t, st, today, now)
+        if got is not None:
+            return Ask("stats", what, span=got.get("span"), words=t)
+    return None
+
+
 def _walk_ask(t: str) -> Ask | None:
     """A Walk row (WALKS): the whole utterance, no slot. Taken whatever the state: what it does depends on whether the
     working list steps, which the turn reads (`assist._walk`)."""
@@ -758,9 +803,10 @@ def _question_ask(t: str, st, today: date) -> Ask | None:
 
 def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask | None:
     """The stage-2 rows in their order, first that takes the whole of `t` wins. In Assist mode: the open question, session
-    and mode asks, references, changes, the Walk rows (stage 3), views. In Review mode (after today's table answered
-    nothing): session and mode asks and views only (Review's item is answered by Review's table, whose "next", "skip",
-    "keep", "back" and "keep going" are Review's own; a working list is Assist mode's)."""
+    and mode asks, the stats follow-ups (task stats 1v, only while a stats answer was just given), references, changes, the
+    Walk rows (stage 3), views, the fixed stats questions, captures. In Review mode (after today's table answered nothing):
+    session and mode asks, views, the fixed stats questions, the stats follow-ups, captures (Review's item is answered by
+    Review's table, whose "next", "skip", "keep", "back" and "keep going" are Review's own; a working list is Assist mode's)."""
     if not review:
         r = _question_ask(t, st, today) or _card_ask(t, st)
         if r is not None:
@@ -769,17 +815,21 @@ def _assist_rows(t: str, st, today: date, now: datetime, *, review: bool) -> Ask
     if r is not None:
         return r
     if not review:
-        r = _ref_ask(t, st, today, now) or _change_ask(t, st, today, now) or _walk_ask(t)
+        r = (_stats_follow(t, st, today, now) or _ref_ask(t, st, today, now) or _change_ask(t, st, today, now)
+             or _walk_ask(t))
         if r is not None:
             return r
-    return _view_ask(t, st, today, now, review=review) or _capture_ask(t)
+        return _view_ask(t, st, today, now) or _stats_ask(t, st, today, now) or _capture_ask(t)
+    return (_view_ask(t, st, today, now, review=True) or _stats_ask(t, st, today, now) or _stats_follow(t, st, today, now)
+            or _capture_ask(t))
 
 
 def _loose_assist_ok(r: Ask) -> bool:
     """What an ear's extra word may be taken off for on a stage-2 row: a session or mode ask, a reference, a view, a Walk
-    row (each reads or moves the focus, at once and harmless), and a change with no slot (a close is then asked first: `loose`).
-    Never an answer (yes, no, a day, a choice), nor a change with a day, a time, a project, a note or a place."""
-    if r.kind in ("session", "mode", "ref", "view", "walk"):
+    row (each reads or moves the focus, at once and harmless), a stats question or follow-up (it only reads), and a change
+    with no slot (a close is then asked first: `loose`). Never an answer (yes, no, a day, a choice), nor a change with a day,
+    a time, a project, a note or a place."""
+    if r.kind in ("session", "mode", "ref", "view", "walk", "stats"):
         return True
     if r.kind == "change":
         return r.what in _LOOSE_CHANGES and r.nth is None and r.day is None and r.at is None and r.project is None and r.rest is None
@@ -905,7 +955,9 @@ def match_in(text: str, st, *, today: date, now: datetime) -> Match | Ask | None
     "discard": `CARDS`) right after the question, only while a card was just said (`MatchState.card`). In Review mode with
     `assist_ok` the Capture rows are tried too, after the views (Planner's call 11). The first row that takes the whole
     utterance wins; a row whose state is missing answers None, never a guess. Today's Review table is not read in Assist
-    mode; in Review mode the Walk rows are never tried (those words are Review's own).
+    mode; in Review mode the Walk rows are never tried (those words are Review's own). Task stats 1v: the fixed stats
+    questions (STATS_ASKS) after the views in both modes, and the follow-ups (STATS_FOLLOW) only while `st.stats`: in Assist
+    mode right after the session asks, in Review mode after the fixed questions (`_assist_rows`).
 
     The loose path: one EAR_LEAD word off the front is tried when the whole matched nothing, as today, and the result says
     `loose`. A stage-2 row may match loosely when it is a session or mode ask, a reference or a view (taken at once: each

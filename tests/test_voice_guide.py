@@ -4,6 +4,7 @@ listed or left out on purpose, a switched-off feature is listed with where to tu
 mode's "what can I say" points to the screen while Review mode's answer stays as it was."""
 import copy
 import re
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -21,8 +22,9 @@ APP_JS = (Path(api.__file__).parent / "web" / "app.js").read_text(encoding="utf-
 ALL_ON = {"review_aloud": True, "listen": True, "assist": True, "sentences": True, "web": True, "sources": ["Claude Context"], "handoff": True}
 ALL_OFF = {"review_aloud": False, "listen": False, "assist": False, "sentences": False, "web": False, "sources": [], "handoff": False}
 TABLES = {"COMMANDS": M.COMMANDS, "SESSION_ASKS": M.SESSION_ASKS, "MODE_ASKS": M.MODE_ASKS, "WALKS": M.WALKS, "CARDS": M.CARDS,
-          "CAPTURES": {k: k for k in M.CAPTURES}, "VIEW_ASKS": M.VIEW_ASKS, "CHANGES": M.CHANGES, "REFERENCES": M.REFERENCES}
-PATTERN_TABLES = ("VIEW_ASKS", "CHANGES", "REFERENCES")
+          "CAPTURES": {k: k for k in M.CAPTURES}, "VIEW_ASKS": M.VIEW_ASKS, "CHANGES": M.CHANGES, "REFERENCES": M.REFERENCES,
+          "STATS_ASKS": M.STATS_ASKS, "STATS_FOLLOW": M.STATS_FOLLOW}      # the two stats tables: task stats 1v, on purpose
+PATTERN_TABLES = ("VIEW_ASKS", "CHANGES", "REFERENCES", "STATS_ASKS", "STATS_FOLLOW")
 
 
 def _got(m, say):
@@ -46,6 +48,14 @@ def test_every_listed_phrase_is_taken_by_the_real_matcher(cfg):
     for e in G.ENTRIES:
         say, got = _run(e, cfg)
         assert got == tuple(e.expect), (e.group, say, e.state, got)
+    # task stats 1v: the stats group is taken in Review aloud too, after Review's own table (a fixed question at an item, a
+    # follow-up right after a stats answer there)
+    stats = [e for e in G.ENTRIES if e.group == "stats"]
+    assert len(stats) == 10
+    for e in stats:
+        st = "review stats just said" if e.state == "stats just said" else "review item assist"
+        say, got = _run(replace(e, state=st), cfg)
+        assert got == tuple(e.expect), (e.group, say, st, got)
     # what only Claude answers is never a fixed command, in any state the guide names
     for m in G.MODEL_ENTRIES:
         for st in ("assist start", "focus heard", "list heard", "review item"):

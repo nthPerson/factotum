@@ -45,11 +45,11 @@ import re
 import time
 from datetime import date
 
-from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, outside, review_decide, review_mcp, review_pass, spoken, tray, views, walk
+from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, outside, review_decide, review_mcp, review_pass, spoken, stats_voice, tray, views, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect, get_task, now_iso
 from ..speech import Heard
-from . import capture, confirm, convo, focus, match as matcher, session, state as mstate, tune, turns
+from . import capture, clips, confirm, convo, focus, match as matcher, session, state as mstate, tune, turns
 
 # Every fixed sentence of Assist mode's turn (the forbidden-words test reads them; each comes back unchanged from
 # review_mcp.speakable). The first five are design §5.9's, word for word; the rest are the builders' (design §10).
@@ -574,6 +574,14 @@ def _turn(T: _T, *, words, answer, question_seq, showing, after_ms, tail) -> Non
         return
     if m.kind == "answer":
         _answer(T, q, m, norm, low)
+        return
+    if m.kind == "stats":                                     # task stats 1v: decided in full before anything is written
+        plan = stats_plan(T.reader, T.db, cfg, T.today, T.sid, m)
+        if plan is None:                                      # a problem no fixed row can meet: not understood, as any miss
+            _missed(T, words, norm, st, low, answer)
+            return
+        out.question = None
+        _stats(T, *plan)
         return
     out.question = None                                       # any other match clears a standing question and goes on
     quiet = T.heard is not None and T.heard.logprob is not None and T.heard.logprob < low
@@ -1227,6 +1235,66 @@ def _view(T: _T, name, words: dict, shape) -> None:
     out.reply = [page["say"]]
     out.others = bool(page["from_others"])
     out.list = {"walk_id": b["walk_id"], "keys_said": page["keys_said"], "next_start": page["next_start"], "token": b["token"]}
+
+
+# --- stats by voice (task stats 1v, Task 3): the fixed questions and their follow-ups, free ---------------------------------
+
+STATS_REFUSED = {"split": "st_v_no_split", "compare": "st_v_no_compare"}    # a refusal a fixed row or a follow-up can meet
+# The figures whose spoken answer says no rows by project whatever the split (`stats_words.answer` says effort's hours and
+# never its split rows), so "split that by project" after one would only say the same again: refused `split` here.
+NO_SPLIT_ALOUD = ("effort",)
+
+
+def stats_plan(conn, db: str, cfg: dict, today: date, sid: int, m) -> tuple | None:
+    """A stats row's answer, decided before anything is written: (the ask, `stats_words.answer`'s dict, None) to say and
+    store; (None, None, a `spoken.TEMPLATES` key of STATS_REFUSED) for a refusal said and not stored; None when no fixed row
+    can answer it (a follow-up with no last ask, any other problem code or refusal), which the caller treats as not matched.
+    A fixed question resolves its figure with its span words (`Ask.span`, the slot's or the row's own); a follow-up builds on
+    the session's last ask (`stats_voice.last`). The answer reads on a connection of its own (`stats_voice.answer`)."""
+    if m.what in matcher.STATS_FOLLOW.values():
+        last = stats_voice.last(conn, sid)
+        if last is None:
+            return None
+        if m.what == "split_project" and last.figure in NO_SPLIT_ALOUD:
+            return None, None, STATS_REFUSED["split"]
+        a, problem = stats_voice.follow(cfg, today, last, m.what, m.span)
+    else:
+        a, problem = stats_voice.resolve(cfg, today, m.what, {"period": m.span} if m.span else None)
+    if a is None:
+        key = STATS_REFUSED.get((problem or {}).get("problem"))
+        return (None, None, key) if key else None
+    said = stats_voice.answer(cfg, today, a, db)
+    if said.get("refused") is not None:
+        key = STATS_REFUSED.get(said["refused"])
+        return (None, None, key) if key else None
+    return a, said, None
+
+
+def _stats(T: _T, a, said: dict | None, refused: str | None) -> None:
+    """A stats row's plan said (`stats_plan`): the answer's sentences (`others` when a person's name is among them) after
+    ONE guarded write that stores the ask (`stats_voice.store`, by `fast`); or the refusal's sentence, nothing stored. No list,
+    no focus moved, no tray row. The write runs only Review's checks (ended, newer, pressed): a stats answer is not about the
+    focus, so it is never dropped `moved` (as an add or a card is not)."""
+    out = T.out
+    out.set("matched", "stats")
+    if a is None:
+        out.reply = [spoken.TEMPLATES[refused]]
+        return
+    with T.write(any_focus=True) as w:
+        stats_voice.store(w, T.sid, T.seq, "fast", a)
+    out.reply, out.others = list(said["say"]), bool(said.get("others"))
+
+
+def _item_question(conn, cfg: dict, today: date, front) -> str | None:
+    """The question of Review's item in front (`front` as `turns.take` reads it), said after a stats answer in Review mode:
+    the item's own spoken question when it is undecided, else None (a checkpoint, the end, a decided item)."""
+    if not isinstance(front, str) or not front or front in ("end", "empty", "none") or front.startswith("checkpoint:"):
+        return None
+    e = review_pass.entry(conn, cfg, today, front)
+    if e is None or e.get("state") not in review_pass.UNDECIDED:
+        return None
+    q = (e.get("spoken") or {}).get("question")
+    return review_mcp.speakable(q, clips.MAX_CHARS, today) if q else None
 
 
 # --- changes ----------------------------------------------------------------------------------------------------------
@@ -2004,7 +2072,9 @@ def _record(T: _T, act_ms: int) -> None:
 
 # --- in Review mode: the stage-2 rows a Review turn left over (Planner's call 13, Rulings 13 and 15) -----------------------
 
-LEFT_OVER = ("session", "mode", "view", "capture")        # capture since stage 3 (Planner's call 11): an add leaves Review
+LEFT_OVER = ("session", "mode", "view", "capture", "stats")   # capture since stage 3 (Planner's call 11): an add leaves
+                                                              # Review; stats since task stats 1v (Review stays, the item's
+                                                              # question follows the numbers)
 
 
 def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, by: str, words: str,
@@ -2017,10 +2087,13 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
     words: `taken` stands exactly as `turns.take` gave it. A view leaves Review for Assist mode (`focus.begin_list`), and so
     does an add ("add a task to …": made at once, its task the focus, `focus.open_one` how "added"); "back
     to review" said here is a no-op said in one sentence; "where were we" reads the item in front again; "what can I say"
-    names Review's examples. Every write runs Review's guard (`session.guard`: ended, newer, pressed) with NO front, on
-    purpose: a view or a session ask is not about the item in front, so the screen moving to another item does not drop it
-    (a press does). On connections of the turn's own."""
+    names Review's examples. A stats question or follow-up (task stats 1v) says its numbers and then the item's own question
+    (`_item_question`), the session staying in Review mode with its item and cursor as they were; one no fixed row can answer
+    (`stats_plan` None) leaves `taken` standing. Every write runs Review's guard (`session.guard`: ended, newer, pressed) with
+    NO front, on purpose: a view or a session ask is not about the item in front, so the screen moving to another item does
+    not drop it (a press does). On connections of the turn's own."""
     rd = connect(db)
+    plan = None
     try:
         rd.execute("PRAGMA query_only = 1")
         st = mstate.state_of(rd, cfg, today, session_id, front=front)
@@ -2028,6 +2101,10 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
             return None
         st = dataclasses.replace(st, question=None)
         m = matcher.match_in(words, st, today=today, now=review_mcp._local_now(cfg))
+        if isinstance(m, matcher.Ask) and m.kind == "stats":
+            plan = stats_plan(rd, db, cfg, today, session_id, m)
+            if plan is None:
+                return None
     finally:
         rd.close()
     if not isinstance(m, matcher.Ask) or m.kind not in LEFT_OVER:
@@ -2044,9 +2121,14 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
     T.guard = guard
     try:
         try:
-            out.set("matched", m.what if m.kind != "view" else m.view)
+            out.set("matched", m.view if m.kind == "view" else "stats" if m.kind == "stats" else m.what)
             if m.kind == "mode":
                 out.reply = [SAID["in_review"]]
+            elif m.kind == "stats":
+                _stats(T, *plan)
+                q = _item_question(T.reader, cfg, today, front)
+                if q:
+                    out.reply = list(out.reply) + [q]
             elif m.kind == "view":
                 words_ = {k: v for k, v in (("window", m.window), ("project", m.project), ("minutes", m.minutes)) if v is not None}
                 _view(T, m.view, words_, m.shape)

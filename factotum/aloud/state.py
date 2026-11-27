@@ -14,7 +14,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 
-from .. import config as C, definitions, review_pass, views
+from .. import config as C, definitions, review_pass, stats_voice, views
 from . import focus as F, match as M, session as S
 
 QUESTION_KINDS = ("decide", "apply", "heard", "day", "choice", "lookup", "note")   # lookup, note: stage 4, stored as a choice is (Planner's call 5)
@@ -33,6 +33,10 @@ class MatchState:
     projects: dict[str, str]   # normalised exact names and heard_as aliases → the configured name
     finding: dict | None = None    # stage 4, Assist mode: {id, just, heard} of the finding "add that to the task" means
                                    # (`cards.last_finding`: the card just said when a finding, else the session's newest said)
+    stats: bool = False            # task stats 1v: a stats answer was the session's newest answered turn
+                                   # (`stats_voice.just_answered`), read ONLY for a session with assist_ok 1, in both modes
+    week_start: int = 0            # definitions.week_start(cfg), for the span reader (no SQL)
+    spans: tuple = ()              # definitions.named_spans(cfg), for the span reader (no SQL)
 
 
 def projects_of(cfg: dict) -> dict[str, str]:
@@ -122,13 +126,16 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
     (the one he heard: a pending one is not it, W8); `stepping` whether that list is live and stepping (stage 3: a tapped
     task between does not end it); `review` None; `card` the card just said while it waits (stage 3)."""
     try:
-        r = conn.execute("SELECT mode, assist_ok, ended_at, question_json, list_walk_id, card_said_json FROM aloud_sessions WHERE id = ?",
-                         (session_id,)).fetchone()
+        r = conn.execute(_ROW, (session_id,)).fetchone()
     except sqlite3.Error:
-        return _empty(cfg)
+        try:                                             # a file without task stats 1v's table: the row as before, no flag
+            r = conn.execute(_ROW_BEFORE, (session_id,)).fetchone()
+            r = None if r is None else tuple(r) + (None,)
+        except sqlite3.Error:
+            return _empty(cfg)
     if r is None or r[2]:
         return _empty(cfg)
-    mode, assist_ok, _, _, list_walk_id, card_said = r
+    mode, assist_ok, _, _, list_walk_id, card_said, just = r
     try:
         raw = S.question(conn, session_id)
     except sqlite3.Error:
@@ -136,9 +143,10 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
     question = _question(raw)
     projects = projects_of(cfg)
     if mode != "assist" or not assist_ok:
-        return MatchState(mode="review", assist_ok=bool(assist_ok) and mode == "review", question=question,
+        ok = bool(assist_ok) and mode == "review"
+        return MatchState(mode="review", assist_ok=ok, question=question,
                           review=_review(conn, cfg, today, front), focus=None, list=None, stepping=False, card=None,
-                          projects=projects)
+                          projects=projects, **(_stats_state(cfg, just) if ok else {}))
     foc = None
     cur = F.current(conn, cfg, today, session_id)
     if cur is not None:
@@ -147,7 +155,27 @@ def state_of(conn: sqlite3.Connection, cfg: dict, today: date, session_id: int, 
     lst, stepping = _working_list(conn, list_walk_id)
     return MatchState(mode="assist", assist_ok=True, question=question, review=None, focus=foc,
                       list=lst, stepping=stepping, card=_card(conn, card_said), projects=projects,
-                      finding=_finding(conn, session_id))
+                      finding=_finding(conn, session_id), **_stats_state(cfg, just))
+
+
+_ROW_BEFORE = "SELECT mode, assist_ok, ended_at, question_json, list_walk_id, card_said_json FROM aloud_sessions WHERE id = ?"
+# Task stats 1v: `stats_voice.just_answered`'s comparison (the session's newest answered turn is the one its newest stats ask
+# was stored for; the same UNANSWERED), folded into the session row's one read and computed only for a session with
+# assist_ok 1 (a CASE branch is evaluated only when taken), so state_of makes no statement more than before
+# (tests/test_assist_match.py::test_state_of_reads_only's bound) and a Review-only session's row reads nothing new. A test
+# holds the flag equal to `just_answered` (tests/test_stats_voice_fast.py).
+_ROW = ("SELECT s.mode, s.assist_ok, s.ended_at, s.question_json, s.list_walk_id, s.card_said_json, "
+        "CASE WHEN s.assist_ok = 1 THEN "
+        "(SELECT max(seq) FROM aloud_turns WHERE session_id = s.id AND how NOT IN ({})) "
+        "= (SELECT max(seq) FROM assistant_stats WHERE session_id = s.id) END "
+        "FROM aloud_sessions s WHERE s.id = ?").format(", ".join(f"'{h}'" for h in stats_voice.UNANSWERED))
+
+
+def _stats_state(cfg: dict, just) -> dict:
+    """The stats fields of a session that may leave Review (task stats 1v): whether a stats answer was its newest answered
+    turn (`just`, the flag `_ROW` read; NULL when either side has none), and the span reader's week start and named spans
+    (no SQL)."""
+    return {"stats": bool(just), "week_start": definitions.week_start(cfg), "spans": definitions.named_spans(cfg)}
 
 
 def _finding(conn: sqlite3.Connection, session_id: int) -> dict | None:

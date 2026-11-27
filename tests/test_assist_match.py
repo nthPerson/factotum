@@ -172,10 +172,16 @@ def test_with_assist_ok_true_review_mode_still_answers_todays_table_first(projec
                 assert mi(t, st) == want, (oname, state, t)
 
 
-def test_review_mode_with_assist_ok_takes_session_mode_and_view_asks_only(projects):
+def test_review_mode_with_assist_ok_takes_session_mode_view_and_stats_asks_only(projects):
+    # renamed on purpose (task stats 1v, Task 3): the fixed stats questions are taken after Review's table and the views;
+    # every negative below is as it was
     st = review(task_opts(), assist_ok=True, projects=projects)
     assert mi("what's overdue", st) == M.Ask("view", "view", view="overdue", shape="list", words="whats overdue")
     assert mi("where were we", st).what == "where" and mi("what have I staged", st).what == "staged"
+    assert mi("how was my week", st) == M.Ask("stats", "flow", span="this week", words="how was my week")
+    assert mi("how is my follow through", st) == M.Ask("stats", "follow_through", words="how is my follow through")
+    assert mi("how many did I finish in October", st) == M.Ask("stats", "finished", span="in october",
+                                                               words="how many did i finish in october")
     assert mi("go through the DiCE Lab ones", st).project == "DiCE Lab"
     assert mi("for DiCE Lab", st) is None                 # Ruling 15: left to the item in Review mode
     for w in ("the second one", "what's next", "that one", "pin that", "move it to friday", "note that the venue changed"):

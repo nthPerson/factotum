@@ -524,5 +524,6 @@ def test_the_walk_words_pass_the_checks():
     assert M.ASSISTANT_SAID["not_stepping"] == ("The owner is not going through a list now, so only a move to a task of the "
                                                 "list can be made. Nothing was changed.")
     assert MT.WALKS == {"next": "next", "skip": "next", "keep": "next", "back": "back", "keep going": "continue"}
-    assert MT.ASSIST_KINDS == ("answer", "card", "session", "mode", "ref", "change", "walk", "view", "capture")     # card and capture: Task 4
+    # card and capture: Task 4; stats: task stats 1v, Task 3 (the fixed stats questions and follow-ups), moved on purpose
+    assert MT.ASSIST_KINDS == ("answer", "card", "session", "mode", "ref", "change", "walk", "view", "capture", "stats")
     assert "quick" in M.ASSIST_VIEWS

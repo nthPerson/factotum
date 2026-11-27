@@ -6,8 +6,8 @@ Every phrase listed is one the matcher takes in the state its entry names (`test
 real `match.match_in` in `state_for(entry.state)`), so the guide never lists a command that does not work. Where a matcher
 table holds literal phrases (COMMANDS, SESSION_ASKS, MODE_ASKS, WALKS, CARDS, CAPTURES, CHOICE_ANSWERS, FINDING_ROWS, an
 option's `o_` words) the phrase is read from that table by its key when the guide is built (`_take`, `_tpl`), never typed
-again here; for a row that takes a day, a place, a name or minutes the example is written here once. A key of COMMANDS,
-SESSION_ASKS, MODE_ASKS, WALKS, CARDS, CAPTURES, VIEW_ASKS, CHANGES or REFERENCES with no entry must have its `NOT_LISTED`
+again here; for a row that takes a day, a place, a name, a span or minutes the example is written here once. A key of COMMANDS,
+SESSION_ASKS, MODE_ASKS, WALKS, CARDS, CAPTURES, VIEW_ASKS, CHANGES, REFERENCES, STATS_ASKS or STATS_FOLLOW with no entry must have its `NOT_LISTED`
 line (a test holds that), so a new voice command fails until it is listed or left out on purpose.
 
 What only Claude answers (a sentence in his own words, a lookup on the web, a question to one of his sources, a prompt for
@@ -23,7 +23,7 @@ from datetime import date
 from .. import config as C, followups, spoken
 from . import assist as A, match as M, state as S
 
-GROUPS: tuple[str, ...] = ("review", "lists", "stepping", "changes", "adding", "cards", "lookups", "sources", "handoff", "session", "ask")
+GROUPS: tuple[str, ...] = ("review", "lists", "stats", "stepping", "changes", "adding", "cards", "lookups", "sources", "handoff", "session", "ask")
 
 WORDS: dict[str, str] = {
     # the groups: a title and when they apply
@@ -31,6 +31,8 @@ WORDS: dict[str, str] = {
     "w_review": "Review aloud reads each item and listens. Answer with one of these, or tap.",
     "t_lists": "Asking for a list",
     "w_lists": "Anywhere with Talk. Factotum reads the list, and the first task comes into focus.",
+    "t_stats": "How your work went",
+    "w_stats": "Anywhere with Talk, and while Review aloud reads.",
     "t_stepping": "Going through a list",
     "w_stepping": "After a list was read. Say step through them, then go one task at a time.",
     "t_changes": "Changing the task in focus",
@@ -95,6 +97,18 @@ WORDS: dict[str, str] = {
     "d_ref_more": "Reads the next few, or more about the task in focus.",
     "d_again": "Reads the list again.",
     "d_what_about": "The same list for another span of days.",
+    "d_st_week": "This week so far: what came in, finished and dropped.",
+    "d_st_month": "The same for this month.",
+    "d_st_span": "The same for any span, like last month or October.",
+    "d_st_finished": "What you finished.",
+    "d_st_effort": "Where estimated effort went, by project.",
+    "d_st_follow": "Outside deadlines and your own commitments, on time.",
+    "d_st_follow_span": "The same for a span.",
+    "d_st_and": "Right after an answer, the same for another span.",
+    "d_st_compare": "Right after an answer, set against another span.",
+    "d_st_split": "Right after an answer, by project.",
+    "m_st_compare": "Two months side by side, through Claude.",
+    "m_st_slipped": "Which project slipped most, through Claude.",
     "d_step": "Starts going through the list one task at a time.",
     "d_walk_next": "Goes on to the next task.",
     "d_walk_skip": "Skips this task for now.",
@@ -175,7 +189,7 @@ _PREFER = {("SESSION_ASKS", "help"): "what can i say", ("SESSION_ASKS", "staged"
            ("CHOICE_ANSWERS", "first"): "the first one", ("CHOICE_ANSWERS", "other"): "the other one"}
 # Examples for the slots, written here once.
 _SLOT = {"window": "this week", "window_b": "tomorrow", "window_c": "next week", "minutes": "ten minutes", "day": "Friday",
-         "remind": "tomorrow at nine", "nth": "second", "num": "three", "rest": "the venue changed"}
+         "remind": "tomorrow at nine", "nth": "second", "num": "three", "rest": "the venue changed", "span": "last month"}
 _CAPTURE_EXAMPLE = {"add a task to": "call the dentist by Thursday", "remind me to": "take the bins out at seven"}
 _CAPTURE_DEFAULT = "buy printer paper"
 
@@ -291,6 +305,18 @@ def build_entries() -> tuple[Entry, ...]:
         if pattern in M.REFERENCES:
             slot = {"window": _SLOT["window_c"]}
             E(Entry("lists", _fill(pattern, **slot), d, st, ("ref", M.REFERENCES[pattern]), ("REFERENCES", pattern)))
+    # --- stats (task stats 1v): the fixed questions (STATS_ASKS) and the follow-ups after an answer (STATS_FOLLOW), each
+    # read from its table by key; a span's example is _SLOT's
+    asks = (("how was my week", "d_st_week"), ("how was my month", "d_st_month"), ("how was <span>", "d_st_span"),
+            ("how many did i finish", "d_st_finished"), ("what did i work on", "d_st_effort"),
+            ("how is my follow through", "d_st_follow"), ("how did i do on deadlines <span>", "d_st_follow_span"))
+    for pattern, d in asks:
+        if pattern in M.STATS_ASKS:
+            E(Entry("stats", _fill(pattern), d, "assist start", ("stats", M.STATS_ASKS[pattern][0]), ("STATS_ASKS", pattern)))
+    follows = (("and <span>", "d_st_and"), ("compared with <span>", "d_st_compare"), ("split that by project", "d_st_split"))
+    for pattern, d in follows:
+        if pattern in M.STATS_FOLLOW:
+            E(Entry("stats", _fill(pattern), d, "stats just said", ("stats", M.STATS_FOLLOW[pattern]), ("STATS_FOLLOW", pattern)))
     # --- stepping: "step through them", then the Walk rows (WALKS)
     for pattern in _keys_of(M.REFERENCES, "step")[:1]:
         E(Entry("stepping", show(pattern), "d_step", "list heard", ("ref", "step"), ("REFERENCES", pattern)))
@@ -351,6 +377,8 @@ ENTRIES: tuple[Entry, ...] = build_entries()
 MODEL_ENTRIES: tuple[ModelEntry, ...] = (
     ModelEntry("ask", "move the dentist one to next Tuesday and pin it", "d_m_sentence", "sentences"),
     ModelEntry("ask", "what did her mail say about the deadline", "d_m_question", "sentences"),
+    ModelEntry("stats", "how did November compare with October", "m_st_compare", "sentences"),
+    ModelEntry("stats", "which project slipped most", "m_st_slipped", "sentences"),
     ModelEntry("lookups", "look up when the conference registration closes", "d_m_web", "web"),
     ModelEntry("sources", "what did I work out in Claude about the simulator last week", "d_m_source", "source"),
     ModelEntry("handoff", "write a prompt for Claude Code to fix the export bug", "d_m_handoff", "handoff"),
@@ -384,6 +412,11 @@ NOT_LISTED: dict[str, str] = {
     "CHANGES:unpin the <nth>": "the same as unpin the second one, without one",
     "CHANGES:keep the <nth>": "the same as keep the second one, without one",
     "CHANGES:mark the <nth> done": "the same as mark the second one done, without one",
+    "STATS_ASKS:how many did i finish <span>": "the same as how many did I finish, for a span",
+    "STATS_ASKS:what did i work on <span>": "the same as what did I work on, for a span",
+    "STATS_ASKS:hows my follow through": "the same as how is my follow through",
+    "STATS_ASKS:how am i doing on deadlines": "the same as how is my follow through",
+    "STATS_FOLLOW:what about <span>": "the same as and last month, with what about",
 }
 
 
@@ -397,8 +430,12 @@ def _states(cfg: dict) -> dict:
                                                              stepping=False, card=None, projects=projects)
     base = S.MatchState(mode="assist", assist_ok=True, question=None, review=None, focus=None, list=None, stepping=False, card=None,
                         projects=projects)
+    item = rv("item", opts("rec", "done", "keep", "later", "drop", "pin", "longterm"))
     return {
-        "review item": rv("item", opts("rec", "done", "keep", "later", "drop", "pin", "longterm")),
+        "review item": item,
+        "review item assist": replace(item, assist_ok=True),                  # Review mode in a session that may leave it
+        "review stats just said": replace(item, assist_ok=True, stats=True),  # the same, right after a stats answer
+        "stats just said": replace(base, stats=True),
         "review card": rv("item", opts("create", "dismiss")),
         "review group": rv("item", opts("keep_all", "drop")),
         "review followup took": rv("item", opts(*followups.ANSWERS["took"])),
