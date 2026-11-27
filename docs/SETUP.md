@@ -2422,7 +2422,7 @@ time answers given from the list, which are stage 1a's records and read by the b
 
 **What you will notice** (each line checked against the code of this release and the lead's look):
 
-1. **A Stats tab between Projects and Log**, with its own address; no Talk button on it yet. This month by default; the period you pick is
+1. **A Stats tab between Projects and Log**, with its own address; no Talk button on it until stats by voice (the next release section). This month by default; the period you pick is
    remembered on that browser. Panels: Flow, Follow-through (outside deadlines and your own commitments as two figures, never added, with
    the missed ones among them and what could not be judged counted beside), Where it went (a starting estimate "not yet checked against your
    answers" until five answers a size; large tasks counted beside), Multi-step work and long-term goals, Sources, Days from asked to
@@ -2438,7 +2438,7 @@ time answers given from the list, which are stage 1a's records and read by the b
    the question for you is in OPEN_POINTS ("After task stats 1s").
 7. He hears nothing new and nothing paid runs by itself. Told at the deploy: the mockup's six defaults (percentages in Where it went before
    calibration, with their base; the box under the panels; the first two panels open on a phone; small multiples for Flow; the period before
-   drawn muted), the box's figure check, and that the tab stays without Talk until 1v.
+   drawn muted), the box's figure check, and that the tab stays without Talk until 1v (closed by 1v, the next release section).
 
 **The whole-stage review and its one fix pass** (2026-11-26; one reviewer given the product diff and the design, not the plan's conclusions).
 It followed three figures by hand on the made-up world from the task histories to the page (outside deadlines 1 of 5, his own commitments
@@ -2454,6 +2454,101 @@ questions are "made" and "ran out"; a week with no Review sitting says so. Left 
 task's own files had shown: `factotum/stats.py` reads the `walks` table in SQL for the Rhythm panel and did not load the walk-kind registry
 (`tests/test_session_walks.py::test_every_module_that_reads_a_walk_by_its_kind_imports_kinds`); one import line fixed it. The second run, on
 the final tree: **6056 passed, 2 skipped** in 458 s.
+
+**This release: stats by voice (task stats stage 1v, 2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §9.1 and §23,
+plan `docs/superpowers/plans/2026-11-27-task-stats-stage-1v.md`, built on the branch `task-stats-1v`).** You can ask how your work went by
+voice: anywhere Talk is, and in the middle of Review aloud, "how was my week", "how is my follow through" or "how many did I finish in October"
+is answered at once in Factotum's own sentences from the Stats tab's engine, free, and a question in other words goes to the assistant's model,
+which only chooses what is asked and never says a number; Talk and the Conversation now sit on the Stats tab too, and the voice guide gains
+"How your work went" (SPEC §5 "Task stats, stage 1v", §9 "Talk on the Stats tab", §13, §15 `assistant_stats`). **There is no migration**: one
+additive table, `assistant_stats`, which the service's own start makes (`CREATE TABLE IF NOT EXISTS`); `PRAGMA user_version` stays 3;
+`__main__._not_migrated` now names twenty; no backup is needed (the habit only). **No new Settings key and no new Claude run kind** (the model's
+path is a turn of the `aloud_turn` run that serves the session). **One new FILE-ONLY key, `stats.spans`**, default `[]`, equal in the example,
+the starter and the fixture: you need not set it. The page reloads (`app.js`) and a live voice session ends at the restart. The tool is not in
+the connector's or the skill's list, so nothing is uploaded again.
+
+**`stats.spans`, if you want "how was this semester".** In your own `config/factotum.yaml` under `stats:` (the example file shows the form),
+each named span is a name, the other words you say for it, and its first and last day; a span still running is counted to today. A made-up
+example:
+
+```
+  spans:
+    - {name: this semester, heard_as: [the semester, the term], start: 2026-08-24, end: 2026-12-18}
+```
+
+Without a line like it, "this semester" is refused in one sentence (the model's own words, with no number in them);
+the reader never guesses a span. Write the file BEFORE the restart if you want the name from the first day; it is read at the start.
+
+**The deploy was made without a question first**, by your standing order of 2026-11-26 ("go ahead and deploy without asking"); what you would have
+been asked is written here and in the closing message: what ships, the paid check's cost and result, the window and the back-out. The gate is
+unchanged: the suite green on the final head, the whole-stage review and its one fix pass, the rehearsal and the back-out tried on a copy.
+
+**The suite, first whole run** (2026-11-27, on head `7b1034f`, before the whole-stage review so that a guard outside the stage's files cannot
+fail unseen, as one did in 1s): **6134 passed, 2 skipped** in 472 s, `-n 8`, output kept. The protected files are identical to main (`git diff main`
+over `tests/golden`, `tests/frozen`, `tests/js`, `tests/review_parity.py`, `tests/review_said.py`, `tests/test_review_said.py`,
+`tests/test_review_walk_parity.py`, `tests/test_golden_rerecording.py`, `tests/test_aloud_page.py`, `tests/test_catalogue.py`,
+`tests/test_aloud_assistant.py`, `factotum/aloud/turns.py`, `walk.py`, `review_pass.py`, `review_queue.py`, `review_decide.py`, `review_mcp.py`,
+`tray.py`, `followups.py` and `batches.py` print nothing), so the golden walk, the said recording, both differentials, the page tests and the
+frozen files passed unedited.
+
+**The rehearsal:** (the lead fills this in)
+
+**The required looks:** (the lead fills this in)
+
+**The paid check T5:** (the lead fills this in)
+
+**The back-out as tried:** (the lead fills this in)
+
+**The whole-stage review and its fix pass:** (the lead fills this in)
+
+**The suite's second run:** (the lead fills this in)
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off
+live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen; and your own backup through the backup API (the
+source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the
+reviewed commit `<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This
+release: hand-off approval" and used as it stands for the follow-up and Stats-tab releases) is used as it stands. `CHECKOUT` is the main checkout
+the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the
+reviewed commit follows it, then run the line. The table is made by the service's own start.
+
+**The window** (between the merge and the restart the old Python serves the new page; read from the code, not rehearsed): the new page draws Talk
+on the Stats tab, and the old server already accepts that tab (`api.PAGE_TABS` has held `stats` since 1s), so a press of Talk in those seconds
+starts an ordinary session whose voice has no stats words and no tool until the restart. Every other tab draws as before.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
+  `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is `3`, the table `assistant_stats` exists, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>`
+  prints `200` for `/api/stats`, `/stats` and `/api/voice/guide`; Talk is drawn on the Stats tab after a reload.
+- `.venv/bin/python -m factotum stats --period this_month --figure flow` (it reads only and never migrates) now begins "So far this month."
+
+**Back out** if something is wrong after the start: the previous commit and a restart; no restore: `git -C "$CHECKOUT" status --porcelain` (it
+must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then `sudo systemctl restart factotum` (or end the main PID on the
+guarded line). What stays, all harmless: the `assistant_stats` table and its rows (the build before never reads them and never prunes them: a few
+rows a day); any `stats.spans` lines in your file (read by nothing); and the Stats box's stored replies led by Factotum's own sentences (plain
+text). A live session ends at the restart; after a reload the Stats tab draws no Talk.
+
+**What you will hear and see** (each line checked against the code of this release; T5's figures are above once the lead fills them in):
+
+1. **With Talk on, on any tab, and in the middle of Review aloud**, "how was my week", "how was my month", "how many did I finish (in October)",
+   "how is my follow through", "how am I doing on deadlines" and "what did I work on" are answered at once and cost nothing; right after an
+   answer "and last month", "compared with October" and "split that by project" are too. In Review the item's own question follows the numbers
+   (a question that was standing is asked again by it); what Review aloud says to its own words is unchanged.
+2. **"What did I work on"** names the projects first, then says where the estimate comes from; **a twelve-month comparison may run a little past
+   sixty words** when its counts are large; comparisons are for finished work, flow and follow-through only (the others say "Only finished work and
+   follow-through are compared by voice. More on the Stats tab.").
+3. **A question in your own words** about how your work went ("how did November compare with October", "which project slipped most") goes through
+   Claude, which calls the tool with what you meant; **Factotum says every number itself and nothing the model writes after the call is said**.
+   About a cent or a few cents a turn once warm (T5's measured figure above); never a number from the model. Where the words name no span it can
+   read ("this semester" with none configured) you hear one sentence saying so.
+4. **Kinds, skills and signals** still answer "once your tasks are tagged"; for "who do I wait on most" you hear at most two names, as others' words.
+5. **The Talk button and the Conversation beside the panels on the Stats tab**, and "How your work went" in the voice guide (`/help/voice`).
+6. **A stats turn never ends in silence**: when it cannot answer you hear "I could not answer that one. The Stats tab has the numbers."
+7. Defaults you can change in a line: "my week" means since Monday and the other questions this month (`stats.week_starts` sets the day a week
+   begins); at most two names for who you wait on; spans by their own name only once you write them in `stats.spans`.
 
 ## 19. Notifications from the app
 

@@ -83,7 +83,8 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # the Stats tab's figures and sentences in the terminal (the same engine and words as GET /api/stats/panels);
                                                    # --period is this_week, last_week, this_month (default), last_month, last_12_months or all; --from and --to
                                                    # (YYYY-MM-DD, together) make a custom range, else exit 2 before the database is opened; --figure F prints what
-                                                   # would be said of that figure, --json the engine's answer (the two exclude each other). COSTS NOTHING: no Claude
+                                                   # would be said of that figure (since stats by voice, 2026-11-27, it leads with the spoken span, for example
+                                                   # "So far this month."), --json the engine's answer (the two exclude each other). COSTS NOTHING: no Claude
                                                    # run, no network; READS ONLY: the database opened read-only, `init_db` never runs, no file is made, so it is safe
                                                    # from a new checkout against the live database. No database at the path: exit 2; a database older than this code: exit 1
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)

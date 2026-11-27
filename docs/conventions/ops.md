@@ -39,7 +39,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **Whether a whole-suite run is on is ONE look, never a wait loop** (2026-11-24): `ps -eo pid,args | grep -E "[p]ython3? .*/pytest .* -n 8"`,
   read by eye. A `while … grep pytest …; do sleep …; done` whose own command line names pytest (it runs the suite after the wait)
   finds itself every time and never ends.
-- **`__main__._not_migrated` names the first NINETEEN missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
+- **`__main__._not_migrated` names the first TWENTY missing items** (task stats 1v, 2026-11-27, `missing[:20]`,
+  `tests/test_stats_voice.py::test_not_migrated_names_the_new_table`: a bb3ab54 file's first twenty are its nine tables, the eight stats tables,
+  `assistant_stats`, then `chat_messages.about` and `aloud_sessions.mode`; the exact table-set pins of `test_holding_cards.py`,
+  `test_handoff_schema.py` and `test_assist_schema.py` gained the table on purpose); before that NINETEEN (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
   `missing[:7]`; stage 5's call 16, `missing[:9]`, `tests/test_handoff_schema.py::test_not_migrated_names_nine_and_still_reaches_the_mode_column`
   (its name kept); hand-off approval, 2026-11-25, `missing[:11]`; task stats 1a, 2026-11-26, `missing[:19]`,
   `tests/test_stats_schema.py::test_not_migrated_names_nineteen`, a bb3ab54 file's first nineteen missing names are its nine tables, the eight new ones, then `chat_messages.about` and `aloud_sessions.mode`):

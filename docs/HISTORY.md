@@ -300,6 +300,30 @@ the Days rows broken at 390 px) and each was fixed in its task's own round. What
 default, a list of finished tasks to answer, a box that costs one chat turn when he asks, a Canvas tap in Settings, `tasks_stats` in Chat and
 the Claude app, and the `stats` command; nothing paid runs by itself. Its deploy, window and back-out (the previous commit and a restart; open
 the root address, since `/stats` is a 404 on the build before) are SETUP §18 "This release: the Stats tab"; open: "Known open points after
-task stats 1s". Still to come: 1v, 1b, 1t, 2, 3.
+task stats 1s". Still to come: 1v (built, next paragraph), 1b, 1t, 2, 3.
+Task stats, stage 1v, "stats by voice" (2026-11-27, plan `docs/superpowers/plans/2026-11-27-task-stats-stage-1v.md`, built on the branch
+`task-stats-1v` under the lean regime: one review per task at most, one whole-stage review, the lead's looks and rehearsal; the ledger
+`.superpowers/sdd/2026-11-27-task-stats-1v/progress.md`, the briefs and reports `.superpowers/sdd/2026-11-27-task-stats-stage-1v/`): the owner asks
+how his work went by voice, anywhere Talk is and in the middle of Review aloud, and hears Factotum's own sentences from the Stats tab's engine.
+One additive table (`assistant_stats`, `user_version` 3, `_not_migrated` now twenty), one file-only key (`stats.spans`), no Settings key, no new
+run kind. In order: Task 5 (5259fb7) first, since it shares no file: Talk and the stack on the Stats tab, two controller edits declared as two
+`EQUIVALENT` entries because no Review aloud script visits the tab; Task 1 (1a7131a, fix round 081c554) the span reader `dates.resolve_period`
+(a fourth reader that refuses every follow-up answer word), `stats.spans` and `definitions.named_spans`, the spoken span lead, comparisons of
+three figures, a project's row, at most two names for who he waits on, 24 `st_v_` templates, and the Stats box's reply led by `said`; Task 2
+(dfbb396) `factotum/stats_voice.py`, the one ask three callers share, its table and its prune; Task 3 (771dc56, fix round 4ce21b2) the fixed
+questions and follow-ups (`STATS_ASKS`, `STATS_FOLLOW`) in Talk and, after Review's own table, in Review aloud, the stats flag folded into
+`state_of`'s first statement, and the guide's group "How your work went"; Task 4 (52530ae, fix round 7b1034f) the tool `assistant_stats` in a tuple
+of its own, the server's sentences after it, the numbers hold, the prompt's four lines and the message's `stats` key. One review per task found
+what the builders' tests had not: Task 1's review, a follow-through comparison said "nothing came due" when things had come due but none was
+resolved yet, and a twelve-month comparison ran to 63 words (the ruled order of class sentences, and a 65-word case accepted); Task 3's, a clean
+pass, with one departure accepted (the flag folded into an existing statement) and the effort answer made to say what the guide promises; Task 4's,
+a refusal naming a configured project with a digit ("CS 576 or CS 596") was dropped and the turn went silent (the names and a year are taken out
+before the number test, and a statistics turn never ends in silence). The plan's own number pattern was wrong (`\b(?:\d|…)\b` matches one-digit
+numbers only, so "That was 14 tasks." would have been said in Factotum's voice) and was caught by the adversarial test the plan required, not by
+review. The session ended overnight with two builders mid-work (about 23:57 PST) and was resumed at 06:19 on the committed head after checking that
+no builder or Claude run was left. The first whole suite ran on head 7b1034f before the documents and the review: 6134 passed, 2 skipped, the
+protected files identical to main. What the owner sees: "how was my week", "how is my follow through" and the like answered at once and free,
+follow-ups right after, other wording through Claude with Factotum saying every number, Talk and the Conversation on the Stats tab, and a voice-guide
+group; his deploy, window and back-out are SETUP §18 "This release: stats by voice"; open: "Known open points after task stats 1v". Still to come: 1b, 1t, 2, 3.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.

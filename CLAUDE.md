@@ -35,8 +35,8 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
   hand-off to Claude Code, the voice guide (2026-11-24): `…/2026-11-22-assistant-design.md`.
 - **Hand-off approval with passkeys** (2026-11-25): `…/2026-11-25-handoff-approval-design.md`.
 - **Task stats** (`…/2026-11-25-task-stats-design.md`): stage 1a, the record, and stage 1f, follow-up
-  questions on Review, are live (2026-11-26), and so is stage 1s, the Stats tab (2026-11-26); then 1v (stats by
-  voice), 1b (tags), 1t (the tag question), 2 (the public page), 3 (the resume export) are still to build.
+  questions on Review, and 1s, the Stats tab, are live (2026-11-26), and so is stage 1v, stats by voice
+  (2026-11-27); then 1b (tags), 1t (the tag question), 2 (the public page), 3 (the resume export) are still to build.
 
 ## Before you touch an area, read its conventions
 
@@ -47,7 +47,7 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
 | Review aloud: speech, listening, the matcher, sentences through Claude, the phone | `factotum/aloud/` (`turns.py`, `match.py`, `session.py`, `assistant.py`), `factotum/speech/` | `docs/conventions/voice.md` |
 | the assistant: Assist mode, the focus, cards, web lookups, your sources, stepping, the voice guide | `aloud/assist.py`, `focus.py`, `cards.py`, `outside.py`, `sources.py`, `claude/reader.py`, `aloud/guide.py` | `docs/conventions/assistant.md` |
 | the hand-off to Claude Code, the wrapper, machines, approval, passkeys | `handoff.py`, `handoff_machines.py`, `handoff_brief.py`, `passkeys.py`, `tools/factotum-handoff` | `docs/conventions/handoff.md` |
-| task stats: the record, follow-up questions, the Stats tab | `stats_snapshot.py`, `followups.py`, `task_records.py`, `stats.py`, `stats_words.py`, `canvas.py` (states) | `docs/conventions/stats.md` |
+| task stats: the record, follow-up questions, the Stats tab, stats by voice | `stats_snapshot.py`, `followups.py`, `task_records.py`, `stats.py`, `stats_words.py`, `stats_voice.py`, `canvas.py` (states) | `docs/conventions/stats.md` |
 | the page | `factotum/web/app.js`, `app.css`, `index.html` | `docs/conventions/page.md` |
 | mail, Canvas, Plaud, Slack, the planner, the summary, ripples, filing, links and suggestions, Notion | `mail_sweep.py`, `canvas.py`, `plaud_trigger.py`, `sync_file.py`, `planner.py`, `summary.py`, `ripple.py`, `filing.py`, `relations.py`, `suggestions.py` | `docs/conventions/inputs.md` |
 | notifications: the app's push, ntfy, the badge | `app_push.py`, `webpush.py`, `notify.py`, `reminders.py`, `web/sw.js` | `docs/conventions/notifications.md` |

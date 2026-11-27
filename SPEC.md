@@ -641,7 +641,7 @@ code the user types and says.
 `docs/superpowers/plans/2026-11-26-task-stats-stage-1a.md`; built on the branch `task-stats-1a`). Stage 1a records what nothing can rebuild
 later. Eight tables are added to `SCHEMA` (two partial unique indexes beside them): no migration, `user_version` stays 3, no backup,
 nothing is ever pruned, and the build before runs beside them without reading them (`__main__._not_migrated` names nineteen missing items,
-the eight tables among the first). None of them holds a task's text, a person, an address, a grade or a score.
+the eight tables among the first; twenty since stats by voice added its table, below). None of them holds a task's text, a person, an address, a grade or a score.
 - `stats_days` (`day` the owner's day, PRIMARY KEY; `taken_at`; `build` the page's build stamp or `''`; `defs_version` the
   `definitions.STATS_VERSION` (1) the counts were made under; `zone` the owner's zone's name, `UTC` when none; `config_fp` and `config_json`
   the allowlisted values the statistics read, `stats_snapshot.config_view`): one row a night.
@@ -722,6 +722,18 @@ kind, §5); no Claude run.
   seeding run, "N questions made; M catch-up questions made". The catch-up covers a close applied in the ten minutes before 1a's first job
   run only for a large task or a medium one of the last 30 days; a small task the draw would have asked about, and a drop in that window,
   stay unasked.
+
+**The table of stats by voice, `assistant_stats`** (2026-11-27; `db.SCHEMA`, `stats_voice.py`; design §9.1, §23). One additive table and its
+index, no column on any table (never on `aloud_sessions`, whose row the golden walk records whole): no migration, `user_version` stays 3, no
+backup, and the build before runs beside it without reading it (`__main__._not_migrated` names twenty missing items, the table among the
+first, `tests/test_stats_voice.py::test_not_migrated_names_the_new_table`). `assistant_stats (id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL,
+seq INTEGER NOT NULL, by TEXT NOT NULL, ask_json TEXT NOT NULL, at TEXT NOT NULL)` with the index `assistant_stats_session (session_id, seq)`:
+one row for each statistics answer a voice session gave, `by` `fast` (a fixed question or a follow-up) or `model` (the tool). `ask_json`
+holds the ask and nothing else: figure, period id, ISO days, the comparison's days, split, a configured project's name and `top`; never a
+count, a date of a task, a task's text or a person
+(`tests/test_stats_voice.py::test_the_stored_ask_holds_no_number_and_no_name`). It is what a follow-up builds on and what the Assist message's
+`stats` key reads. It is pruned with its session, the one exception among the stats tables (`report.ASSISTANT_PRUNED` gains `"stats"`;
+`tests/test_assist_prune.py`).
 
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
@@ -1606,7 +1618,107 @@ five answers).
   today)` in digits, `answer(result, figure, today)` in number words aloud (at most 60 words). A base is always said, an unknown is said as
   unknown and never rounded, a count of one takes the singular noun and verb (`SINGULAR`), and the words never add: a total a sentence says
   is a key the engine gave (R8; `tests/test_stats_words.py::test_fix_round_lines_and_no_arithmetic`). Every fixed sentence is in a table the
-  forbidden-words tests read.
+  forbidden-words tests read. (24 `st_v_` templates joined them with stats by voice, below: 123 `st_` keys.)
+
+**Task stats, stage 1v: stats by voice** (2026-11-27; `factotum/dates.py` `resolve_period`, `definitions.named_spans`, `factotum/stats_words.py`,
+`factotum/stats_voice.py`, `aloud/match.py` `STATS_ASKS` / `STATS_FOLLOW`, `aloud/assist.py` `stats_plan`, `mcp_server.py` `assistant_stats`,
+`aloud/assistant.py`, `prompts/assistant.md`; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §9.1, §4.7, §23; plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-1v.md`). The owner asks how his work went by voice, anywhere Talk is and in the middle of Review
+aloud, and hears Factotum's own sentences from the Stats tab's engine. Three callers share ONE ask, `stats_voice`: the matcher's fixed
+questions and follow-ups (free), the tool `assistant_stats` (the model chooses what is asked and never says a number), and nothing else. No
+Settings key, no new Claude run kind, no column; one additive table (§4, "The table of stats by voice") and one file-only key, `stats.spans`.
+- **The span reader** (`dates.resolve_period(text, today, *, week_start=0, spans=()) -> Span | "future" | None`, pure, never raises): a fourth
+  reader beside Review's `resolve_when`, `resolve_spoken` and `resolve_window`, none of which is edited, because "this week" means three
+  things (`tests/test_period_reader.py::test_the_three_meanings_of_this_week_stay_apart`). It reads one whole utterance (lower case, punctuation off,
+  one lead word of in, during, for, over off, 80 characters at most) and only these forms: today, yesterday; this and last week, the week
+  before (last); this and last month; a month name alone (the most recent such month, to today when it is this month) or with a year; this and
+  last year; "the last (or past) N days, weeks, months" (digits or number words, 1 up to 366 days, 52 weeks, 24 months; twelve months is
+  `last_12_months`); since a weekday or a month; all time and ever; and a named span's name or `heard_as`. Weeks begin on `week_start`
+  (`definitions.week_start(cfg)`); nothing knows a working week. A span running past today is cut at today; one wholly after today is `"future"`.
+  **It reads no follow-up answer word** ("a few days", "about a week", "right", "not needed any more", "skip", "not sure", every phrase of
+  `match.SYNONYMS` and every option of the follow-up answers): the reader would otherwise take a Review answer for a span
+  (`::test_the_reader_reads_no_follow_up_answer`).
+- **`stats.spans`** (file only, default `[]`, equal in the example, the starter and the fixture; `definitions.SPANS`, `named_spans(cfg)`): the
+  owner's own named spans, each `{name, heard_as: [..], start, end}` with ISO days (the days may be written unquoted). A span still running is
+  counted to today. An entry with a start after its end, a bad day or a name of no letters is skipped; a key two entries share is dropped
+  (`::test_named_spans_skip_bad_entries`). With none, "this semester" is refused in one sentence naming no span; no span is ever guessed.
+- **The spoken words** (`stats_words`, 24 `st_v_` templates in `spoken.TEMPLATES`, `SPAN_WORDS`): `said_span` leads an aloud answer from the
+  resolved dates ("Today.", "Yesterday.", "Since Monday.", "So far this month.", "In October.", "So far this year.", "Last week, November
+  sixteenth to November twenty-second."); the page, `request` and the panel output keep 1s's span words
+  (`tests/test_stats_voice_words.py::test_the_spoken_lead_says_the_resolved_dates`). `stats --figure` and `tasks_stats`' `said` lead with it too.
+  A comparison (`answer(..., against=)`) is said for three figures only, `COMPARE_FIGURES` (flow, finished, follow-through), as "{a}, against {b}."
+  and then each total the engine gave beside the other ("You finished twenty-two, against two."), never a difference, a "more", a "better"
+  (R8: the words never add). A follow-through comparison says each class apart, and where a class has no counts says why, in this order: a
+  span before the class's record began ("Not enough records yet. Kept since …"), nothing came due in one of the two, what came due has no
+  outcome yet, else the counts
+  (`::test_a_comparison_says_both_with_against`, `::test_a_follow_through_comparison_says_why_a_class_has_no_counts`). One project's row
+  (`PROJECT_FIGURES`: flow, finished, follow-through, went past, turnaround) is built by the same `_split_row` the split rows use, so the two never
+  differ (`::test_a_projects_row_equals_its_split_row`). **People says at most two names** (design D26; `stats._people`'s `wait_rows`, the
+  people he waits on most, grouped by the name part so one person written two ways is one row): "You wait most on {a} and {b}.", each through
+  `spoken.person` (an address alone is "someone"), marked `others` as another person's words, in this figure only
+  (`::test_people_says_at_most_two_names_marked_as_others`). A comparison's required sentences may pass sixty words when its counts run to
+  three digits (the twelve months against the twelve before: 65); nothing is shed (ruling R5; OPEN_POINTS).
+  **Effort asked by project** says the span, the order of the projects and the label, the hours optional; with split none it is word for word as the
+  box and the command say it (`::test_effort_by_project_says_the_projects_first_and_split_none_is_as_it_was`).
+- **`stats_voice`, the one ask** (`resolve`, `follow`, `understood`, `to_json` / `from_json`, `store`, `last`, `just_answered`, `answer`; a
+  `StatsAsk` is figure, period, ISO days, comparison, split, project, top): `resolve` reads every word in Python (`words` only `period`,
+  `compare`, `project`, each 1 to 80 characters with no id-like text) and refuses up front, with the code `stats_words.answer` would refuse
+  with, what the words cannot be: `no_period`, `future`, `not_a_stat`, `which_project` (with at most two configured names as `candidates`),
+  `no_project`, `split`, `compare`, `project`. Defaults: flow and finished this week, every other figure this month. A project is
+  matched to the configured names and aliases (`views._pick`); a comparison is `before` (the span before, same length) or another span; a
+  split must be one the figure takes. `follow` builds on the session's last ask: a new span (a comparison is dropped), a comparison, or a
+  split by project. `answer` opens a `query_only` connection of its own, reads once, computes the span and the comparison, hands the result to
+  `stats_words.answer` with the week start, closes it and writes nothing (`tests/test_stats_voice.py::test_answer_writes_nothing_and_equals_the_words`).
+  A tag figure or tag split resolves and is said as "once your tasks are tagged" (1b). Who he owes most, a person named in a question, and
+  splits by person, size or kind of proposal are not built.
+- **The fixed questions and follow-ups** (`match.STATS_ASKS`, `STATS_FOLLOW`, Ask kind `stats`; `assist.stats_plan`, `_stats`): "how was my week",
+  "how was my month", "how was <span>", "how many did I finish (in <span>)", "what did I work on (<span>)", "how is my follow through", "how am I
+  doing on deadlines", "how did I do on deadlines <span>" are answered at once and free; "and <span>", "what about <span>", "compared with <span>"
+  and "split that by project" only while a statistics answer was the session's newest answered turn (`state.stats`, folded into `state_of`'s first
+  statement for a session with `assist_ok` 1 and held equal to `stats_voice.just_answered` by a test; `TYPED_STMTS` 265 and `VOICE_STMTS` 155 do not
+  move). The span slot is closed: it takes only what `resolve_period` reads as a span. In Assist mode the follow-ups come right after the
+  session's own asks (so "what about this week" is the stats span after an answer and the list's window otherwise) and the fixed questions
+  after the views, before the captures. **In Review aloud they are tried only after Review's own table answered "not understood", after the views
+  and before the captures, and only for a session with `assist_ok` 1**; a session started for Review only gets nothing new. The numbers are said,
+  then the item's own question, and the mode, the pass, its cursor and the item in front are as they were; a question that was standing is
+  asked again by the item's question. The write (one `assistant_stats` row by `fast`) takes the guard with `any_focus=True`, so a moved focus does not drop an answer. A
+  split or a comparison the words refuse is said with `st_v_no_split` or `st_v_no_compare` and stored never. No Review recording moves
+  (`tests/test_stats_voice_fast.py::test_review_takes_its_own_words_first`, `::test_in_review_aloud_the_numbers_then_the_items_question`,
+  `::test_a_review_only_session_takes_nothing_new_for_stats`, `::test_the_stats_flag_costs_a_review_only_say_nothing`).
+- **The tool** (`mcp_server.assistant_stats`, `STATS_TOOLS`, `_STATS_DESC`): `figure` (an enum of `stats.FIGURES`), `words` (`period`, `compare`,
+  `project`), `split`, `top`. It is NOT in `ASSISTANT_TOOLS` (a Review-only session keeps its 31) and `aloud_names` lists it first after
+  them for every session with `assist_ok` 1, in either mode (38 with web lookups and hand-offs on). Its arguments are checked whole; one per
+  Claude turn with `assistant_view`; it resolves through `stats_voice.resolve`, writes only `claude_viewed` and one `by model` row, and returns
+  `{"status": "said", "understood": {figure, period, compare, split, project}, "say": …}` or `{"status": "refused", "problem", "candidates"?}`:
+  ids and configured names only, never a count, a date, a rate or a person. It does not read the engine. After `said` the SERVER says the
+  sentences itself (`Assistant._after_stats`, `_say_stats`: `stats_voice.answer` on the stored ask, each sentence through `_say(..., "server")`,
+  onto the card, `others` marked) and every later model sentence of the turn stays unsaid. In Review mode the turn goes to the session's
+  thread only, never the card's conversation, on any call, and ends with the item's question
+  (`tests/test_stats_voice_model.py::test_the_tool_hands_the_model_no_number`, `::test_who_has_the_tool`,
+  `::test_in_review_mode_the_items_question_follows_and_the_card_gets_nothing`).
+- **The numbers hold** (`assistant.STATS_NUMBER_RE`, `holds_number`, `_model_sentence`, `_release_numbers`): in a session with `assist_ok`, in either
+  mode, a model sentence holding a digit or a number word (including plural and ordinal endings, "half", "third", "twice", "most of",
+  "percent", "rate", "on time") switches a hold on: from it on what the model would say waits, in order, and is said before the next server
+  sentence, after a statistics answer or at the turn's end, unchanged, when the turn never called the tool; when it called the tool (any call), such a sentence and the later ones that match are
+  never said and never put on the card. A configured project name or alias and a four-digit year are taken out before the test, so "Did you mean CS 576 or
+  CS 596?" after a refusal is said while "CS 576 had 14 late." is not. **A statistics turn never ends in silence**: when the tool did not answer
+  said and no model sentence was said, the server says "I could not answer that one. The Stats tab has the numbers." (`SAID["stats_none"]`;
+  in Review mode the item's question follows). A known gap: a number sentence written before ANOTHER tool's server sentence in a turn that
+  later calls the stats tool is said at that sentence (OPEN_POINTS)
+  (`::test_factotum_says_the_numbers_and_the_model_nothing_after`, `::test_a_number_before_the_call_or_after_a_refusal_is_never_said`,
+  `::test_a_project_name_or_a_year_is_no_number_and_a_stats_turn_never_ends_silent`).
+- **The prompt and the message** (`prompts/assistant.md`, four lines placed right after the pinned pair about `assistant_view`; `REQUIRED` and
+  `NEW_RULES` unchanged): unless the message's `mode` is review_only, a question about how his work went is answered by calling
+  `assistant_stats` with the figure and his own words for the span, a comparison and a project, with at most one sentence before and none
+  after; after `said` the model ends its turn writing nothing, and after a refusal says in one sentence with no number what it could not tell,
+  or asks which of the `candidates` he meant; it never counts, adds or gives a share itself, from any tool's answer; in a review_only session it
+  never calls the tool and says the Stats tab has his statistics. The Assist message gains `stats`: `stats_voice.understood` of the session's newest ask or
+  null (Review mode's message gains nothing). `chat.FRIENDLY` names the tool "Counting…".
+- **The voice guide** gains the group "How your work went" (`guide.GROUPS` `stats`, ten entries read from the two tables by key, two model
+  entries, three new states); the guide says effort "by project" and the spoken effort answer does so (a split asked of it says the projects first).
+- **What it costs.** The fixed questions and follow-ups cost nothing (no Claude run). A question in his own words is one turn of the
+  `aloud_turn` run that already serves the session (§13): the tool adds no run kind, no budget line and no `usage.FEATURES` line; the engine
+  runs on the server's own sentence thread, one read (22 statements) and one or two computes for a statistics answer. The paid check T5 is recorded in SETUP §18.
 
 ## 6. Inputs (each with an `enabled` flag)
 
@@ -1879,7 +1991,9 @@ is opened; `--panel` repeats; `--figure F` prints what would be said of that fig
 result (without the words), the two excluding each other. It reads only: the database is opened read-only, it never runs `init_db`, it never
 makes a file (no database at the path is exit 2), and a database older than this code is exit 1 ("run it on a copy made after a start of this
 release"). It is dispatched before the config is loaded, as `view` is, so it is safe from a new checkout against the live database
-(`tests/test_stats_surfaces.py::test_the_command_reads_only_and_never_migrates`). Free, no Claude run, no network.
+(`tests/test_stats_surfaces.py::test_the_command_reads_only_and_never_migrates`). Free, no Claude run, no network. Since stats by voice
+(2026-11-27) `--figure` leads with the spoken span ("So far this month.", from the resolved dates) and, for `people`, adds the names sentence
+(at most two); the request line and the panels keep their words.
 
 ## 7. Outputs (each with an `enabled` flag)
 
@@ -2277,6 +2391,10 @@ or spent. Nothing runs by itself: a turn starts only on Ask.
 - **What the check does not catch**: numbers written as words ("eleven"); a number of the model's own that equals a run the tool returned (an
   id or a small count); superscript digits. It makes "Factotum says every number" hold for the box as far as digits go. If it withholds good
   replies too often it is thirty lines to loosen or drop (paid check T4, SETUP §18, kept a correct reply).
+- **The box's reply is led by Factotum's own sentences** (task stats 1v, 2026-11-27, closing a 1s gap; `chat.turn`): for a thread of origin `stats`
+  whose reply passed the figure check, when the run's last `tasks_stats` call with a `figure` returned a `said` text and the reply does not
+  already begin with it, the stored reply is that text, a blank line, then the reply (an empty reply becomes the text alone). A withheld
+  reply is as 1s made it (`tests/test_stats_voice_words.py::test_the_box_is_led_by_said`).
 
 ### 8.8 `aloud-turn`: a sentence in Review aloud and in Assist mode (`factotum/aloud/assistant.py`, `prompts/assistant.md`, `runner.KeptOpen`; added 2026-11-21)
 
@@ -3714,8 +3832,8 @@ need `Content-Type: application/json`.
 
 **The Stats tab, stage 1s** (2026-11-26; `api.py`, `web/app.js` `STATS_WORD`, `STATS_PANELS`, `stv`, `renderStats`, `loadStats`, `statsAnswer`,
 `statsCanvasRead`, `app.css` `.stats`; `tests/test_stats_page.py`, `tests/test_stats_surfaces.py`). The tab sits between Projects and Log (nine
-tabs; `api.PAGE_TABS` and the page's `TABS`), has its own address `/stats` (the page reloads into it) and has no Talk until 1v
-(`ALOUD_TALK_TABS` is unchanged: a Review-mode session ends "left" on it as on every other tab without Talk). The page asks and draws; every
+tabs; `api.PAGE_TABS` and the page's `TABS`), has its own address `/stats` (the page reloads into it) and has had no Talk until 1v
+(1v: `ALOUD_TALK_TABS` gains `stats`, see "Talk on the Stats tab" below). The page asks and draws; every
 number is the engine's and every sentence Python's (`words`), so the page words no figure (`STATS_WORD` holds only fixed labels).
 - **Routes**, all answering 200 whatever the parameters (a bad value is the default, and `params` says what was used), each on a `query_only`
   connection of its own, closed in `finally`, never under `commit_lock`: `GET /api/stats/panels?period=&from=&to=&compare=&split=&panels=`
@@ -3747,6 +3865,17 @@ number is the engine's and every sentence Python's (`words`), so the page words 
   `_canvas_read`, right after the Canvas sweep in `tick`, clears the request to `{last_asked}` and commits BEFORE it reads (so a crash
   cannot loop), runs 1a's `canvas.states_job` (§6) and logs a `runs` row of kind `canvas_states`; a tap right after a failed read still
   runs. The page polls `GET /api/settings` every 5 s (at most 24 times) until `requested` is null. It is free (no Claude run).
+
+**Talk on the Stats tab** (task stats 1v, 2026-11-27; `web/app.js` `ALOUD_TALK_TABS`, `aloudTalk`; `tests/test_stats_talk_page.py`). The Talk button
+and the stack (the Conversation beside or above the panels) are drawn on the Stats tab as on the other tabs with Talk, for an Assist-mode session;
+a Review-mode session draws neither there. `ALOUD_TALK_TABS` is `['today', 'timeline', 'projects', 'search', 'review', 'stats']` and `aloudTalk` takes
+a row left open in place into focus only off the Stats tab (`task === null && w.tab !== 'stats' && ui.open …`, the tab read through
+`aloudWhere()`'s return only): Talk there starts listening with nothing in focus. These are the frozen controller's two edits of this stage,
+each declared as an `EQUIVALENT` entry of the parity net (no Review aloud script visits the Stats tab or presses Talk, so the differential
+cannot see either; the node tests run them). The comment above `aloudTalk` still describes the old behaviour, inside the controller, left. The server
+needed no change: `POST /api/aloud/start` checks `body.tab` against `api.PAGE_TABS`, which holds `stats` since 1s
+(`::test_talk_and_the_stack_are_drawn_on_stats`, `::test_talk_on_stats_brings_no_row_into_focus`, `::test_the_server_takes_a_start_on_stats`).
+What the lead's looks found of the layout, and of a key typed into the Stats box while the voice speaks, is recorded in SETUP §18.
 
 ## 10. Reminders and push
 
@@ -3991,6 +4120,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | lookup (§8.9) | $0.15 a lookup, $2.00 a day | one reader run (Sonnet, WebSearch and, with "Read whole pages", WebFetch) per web lookup the owner said or said yes to, only while "Web lookups" is ticked (off when absent); at most 20 sent an hour and `assistant.lookups.daily_usd` a day (file only), two at once; not counted in the aloud-turn session budget (the terminal's `--ceiling` counts it); its own `runs` row; Log → Usage says a search's own fee may not be in the reported figure. A run that ended with no reported cost (timed out, killed, stopped) counts the lookup budget against the day's bound and the terminal's ceiling (`outside.counted_usd`), never shown as a cost. Measured (paid check P2, SETUP §18): $0.019 to $0.036 a lookup, 7 to 12 seconds, beside a model turn of one to eight cents that asks for it |
 | handoff (stage 5) | the card's own cap, or none where the machine's file allows it | one Claude Code session on one of the owner's machines per prompt he SENT with a tap and APPROVED with his passkey (hand-offs off when absent); its dollar cap is the card's (the folder's `budget_usd` as its default, $5.00 when the folder is added, never above that machine's `limits.max_budget_usd`; "No dollar cap" only where that file's limits say `uncapped`), signed with the run and the CLI's own estimate; its time limit (`hours`, 4 by default) always applies; at most the file's `max_running` (2) at once per machine; no daily cap on sends (each needs his tap and the sheet). Not a runner run: no line in `runner.BUDGETS_USD` / `TIMEOUTS_S` / `MODELS`, not counted against any Factotum ceiling. Its `runs` row (kind `handoff`, written when it ends) carries the result's cost at API prices; Log → Usage "Hand-offs to Claude Code". Drafting is one model turn inside the session's $1.00. Measured: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: hand-off approval", P2 and P4, on version 2) |
 | chat-turn / search / draft | $0.60 | on demand |
+| stats by voice (§5, §15, task stats 1v) | no new run, inside `aloud-turn`'s $1.00 a session | the fixed questions ("how was my week", "how is my follow through", "how many did I finish in October") and their follow-ups cost nothing (no Claude run); a question in other words is one model turn of the session's `aloud_turn` run that calls `assistant_stats` (no run kind, budget, timeout or `usage.FEATURES` line of its own); measured by paid check T5: TO BE FILLED IN BY THE LEAD (SETUP §18 "This release: stats by voice") |
 | chat-turn from the Stats tab's box (§8.3, task stats 1s) | $0.60, the same run | one turn only on the owner's Ask, no switch (like Search's box); measured 2026-11-26 by paid check T4 on a copy: one turn that called `tasks_stats` once, **$0.1337** at API prices; nothing on the tab, the command, the tool's data or the Canvas tap costs anything |
 | sweeps, UI, reminders, brief | $0 | $0 |
 
@@ -4408,7 +4538,7 @@ follow-ups out on purpose.
 
 **`tasks_stats` (task stats 1s, 2026-11-26; `mcp_server.tasks_stats`, `stats_answer`, `STATS_DESC`, `STATS_LISTS`).** One read-only tool, listed for
 every chat turn, skill and connector (in Chat's allowlist and `_tools_text`), after `tasks_search`; not skill-only, not assistant-only, and not
-in `ASSISTANT_TOOLS` (still 31), so a Review aloud or Assist process never offers it (1v adds `assistant_stats`). Arguments: `period` (the
+in `ASSISTANT_TOOLS` (still 31), so a Review aloud or Assist process never offers it (1v added the separate `assistant_stats`, below). Arguments: `period` (the
 `definitions.PERIODS`), `from`, `to`, `compare`, `split` (seven, three of them waiting for tags), `panels` (`stats.PANELS`) and `figure`
 (`stats.FIGURES`; a figure whose panel `panels` left out adds that panel). It returns the engine's answer (`request`, `params`, `range`,
 `coverage`, `panels`) and, with a `figure`, `said`: `{figure, say, text, refused}`, Factotum's own sentences for that figure
@@ -4418,6 +4548,15 @@ names in `multi`, `people` and `curio` are text from the records. A result over 
 `stats.jsonl` in the run directory, which is what the box's figure check reads (§8.3). The connection stays `query_only`. The skill
 `skills/factotum-planner/SKILL.md` gains its row and `skill-version: 2026-11-26`; `tests/test_assist_schema.py` pins the connector's and the
 skills' list byte for byte with `tasks_stats` the only name added.
+
+**`assistant_stats` (task stats 1v, 2026-11-27; `mcp_server.assistant_stats`, `STATS_TOOLS`, `_STATS_DESC`, `ASSISTANT_SAID["stats_said"]` and
+`["not_a_stat"]`).** An aloud-only tool (`skill_only`, `assistant_only`), in a tuple of its own, `STATS_TOOLS`, never in `ASSISTANT_TOOLS`: a session
+started for Review only keeps exactly its 31 and is refused the call `review_only`; every session with `assist_ok` 1, in Review mode and in
+Assist mode, is offered it right after the 31 with no switch (`ASSISTANT_TOOLS + STATS_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS`, 38 with lookups and
+hand-offs on). The connector's and the skill's `tools/list` do not move (`tests/test_assist_schema.py` unedited). It has a `Record`
+(`ALOUD_RECORDS`, a view, "statistics", the figure as its reference) and `_landed` takes its status `said`. What it takes, answers and writes is §5
+"Task stats, stage 1v"; the model is handed ids and configured project names only, so no number of his reaches it, and Factotum says every
+number (`stats_voice.answer`, the server's voice) while the model's later words stay unsaid.
 
 ## 16. Open questions
 

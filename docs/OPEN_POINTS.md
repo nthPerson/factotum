@@ -259,15 +259,37 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   words); a recording's link suggestions count under `recording` in What Claude proposed; `due_that_counts` reads the starting firm flag from the
   first `hard` change's old value, else the row's, so a removed date with no `hard` change row would read as soft (`batches` writes none such);
   "after the changeover" means after the day after the history start. The box's reply is the model's `reply_md` in digits: its prose led with
-  Factotum's `said`, but the stored reply leaves the `said` sentences out (T4), so the box's reply is not led by `said`. After a back-out a
+  Factotum's `said`, but the stored reply leaves the `said` sentences out (T4), so the box's reply is not led by `said` (closed by 1v: the stored reply is led by the last call's `said`). After a back-out a
   browser left on `/stats` answers 404 `{"detail":"Not Found"}` from the build before (no code can change that): open the root address. NOT SEEN:
   a voice session crossing to the Stats tab (the node tests of the two tab loops cover it), a real iPhone, dark mode at every panel. Paid
   checks so far in task stats: T6 $0.0785 and T4 $0.1337, $0.2122 of the $1.25 the owner approved for all stages. ANSWERED by the owner at the deploy (2026-11-26): Canvas deadlines closed in Notion before the changeover COUNT toward on time by the day a
   tool recorded there, with the note under the figure, as built (`definitions.imported_close_known` stays the place if that ever changes). Also told at the deploy and changeable in a line: the
   mockup's six defaults and the box's figure check. NEXT: 1v (stats by voice: `assistant_stats`, `dates.resolve_period`, Talk on the tab, the
-  voice's one prompt change and the assistant's scope line; paid check T5), 1b (tags), 1t, 2, 3. The three questions of stage 2A stay his. UNTIL 1v, Talk has no
+  voice's one prompt change and the assistant's scope line; paid check T5: BUILT, see "after task stats 1v"), 1b (tags), 1t, 2, 3. The three questions of stage 2A stay his. UNTIL 1v, Talk has no
   stats tool: asked "how was my week" by voice, the assistant's model may answer from `tasks_query` with its own counting (the whole-stage
-  reviewer's note on leaving the voice's scope line to 1v). CLOSED by the fix pass (2026-11-26): the hours sentences' origin and "0 to 0
+  reviewer's note on leaving the voice's scope line to 1v) (closed by 1v: `assistant_stats` and the prompt's four lines). CLOSED by the fix pass (2026-11-26): the hours sentences' origin and "0 to 0
   hours", the "checked" label at one answer, "below large" once large tasks are counted, not-judged named in Follow-through, "heard in a
   recording" said of every source, "nothing came due" before the history, the far-back custom range (an error, and slow), a custom range
   with no start, the two zero-hours sentences, "asked / let pass" of follow-ups never shown, and `reviews` with no sitting.
+- **Known open points after task stats 1v** (2026-11-27; the ledger `.superpowers/sdd/2026-11-27-task-stats-1v/progress.md` and the task reports
+  `.superpowers/sdd/2026-11-27-task-stats-stage-1v/`). WORDS: a twelve-month follow-through comparison with three-digit counts in both classes is 65
+  words (the two class sentences alone are 52 to 61; the lead's ruling R5 lets a comparison's required sentences pass sixty and sheds nothing; a
+  shorter noun than "the twelve months before" would bring it to sixty); "compared with October" right after "and last month" says "October,
+  against October" (the last ask was October by then; left open). THE KNOWN GAP: a number sentence the
+  model writes before ANOTHER tool's server sentence (a view, an add, a lookup, a hand-off draft) in a turn that later calls `assistant_stats` is
+  said at that sentence, before the call drops anything; a turn that adds or looks up AND asks for statistics is outside the prompt's rules, and a
+  view and a stats call cannot share a turn. BUILT BUT UNREACHABLE: `assist.STATS_REFUSED["split"]` (`st_v_no_split`) is no longer reachable from the
+  fast rows after R6 (the effort split is now answered); only `compare` is. A `failed` turn ends a follow-up (`stats_voice.UNANSWERED` leaves it
+  out): "and last month" after a failed turn builds on nothing. NOT BUILT: a person named in a question (`words.person`), and splits by person,
+  size or kind of proposal (the engine keeps per-person rows for the top four only; who he owes most stays on the tab); kinds, skills and signals
+  still answer "once your tasks are tagged" (1b); a comparison of any figure but flow, finished and follow-through. TO KNOW: an ask stored late one
+  evening and followed after midnight reads the new day's "this week" (its comparison days do not move); `understood.period` may be
+  `last_12_months` and a configured project name may hold a digit (ids and names, not counts); a stored ask is pruned with its session, so a
+  follow-up never builds on an ended one. PENDING THE REHEARSAL: the engine's time on the sentence thread inside a turn against the 10 s wait
+  (`SPEAKER_JOIN_S`; ruling 4 says read once per turn if it passes half a second); whether a key typed into the Stats box while the voice speaks
+  keeps its text (ruling 5; a lost text is a fix-pass item outside the controller). NOT REHEARSED, and why: listening and the phone's microphone
+  (no phone; typed lines in the bar's box stand in) and the reading voice wherever the speech workers do not start under `PATH=/usr/bin:/bin`; the
+  node tests of Task 5 and `tests/test_aloud_page_parity.py` cover the controller's behaviour the looks cannot. CLOSED by 1v: Talk and the stack on
+  the Stats tab; the assistant's model counting from `tasks_query`; the box's reply led by Factotum's own sentences; the number pattern's one-digit
+  hole (caught by the adversarial test); a refusal naming a project with a digit in it, said once the name is taken out. (the lead adds what the
+  rehearsal, T5 and the whole-stage review leave open) NEXT: 1b (tags), 1t, 2, 3.

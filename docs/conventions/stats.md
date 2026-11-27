@@ -73,7 +73,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   records the instant and nothing else, spec §4.5), and `tests/test_time_page.py::test_the_words_are_the_servers` checks every `TIME_WORD`
   value for the forbidden list with that one phrase taken out first. If it is wrong, one word in the three places.
 - **The eight stats tables are additive, never pruned, and hold no task text** (2026-11-26; `db.SCHEMA`, `__main__._not_migrated` names
-  nineteen, above): `user_version` stays 3, no backup, the build before runs beside them; `tasks` gained no column
+  nineteen, above; twenty since 1v's `assistant_stats`, which alone is pruned, with its session): `user_version` stays 3, no backup, the build before runs beside them; `tasks` gained no column
   (`tests/test_stats_schema.py::test_the_eight_tables_and_their_columns`, `::test_the_tables_are_additive_beside_an_older_build`,
   `::test_nothing_was_added_to_tasks`). `stats_days.config_json` is `stats_snapshot.config_view`'s allowlist: stage 2 must keep any path
   or URL key out of it.
@@ -191,3 +191,36 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **A tool's `figure` is set once and a split goes only to four panels** (2026-11-26; `stats.FIGURES`, `SPLIT_PANELS`, `stats_words.SPLIT_FIGURES`,
   `FIGURE_PANELS`): the tool, the command and the voice's later questions share one list; a split on any other panel is ignored and the page
   says nothing of it; the tag splits are accepted and answered with the note `tags_missing` until 1b.
+- **`stats_voice` is the ONE ask its three callers share, and a stored ask holds no number and no person** (2026-11-27, task stats 1v;
+  `stats_voice.resolve`, `follow`, `answer`, `store`, `to_json`, `db.SCHEMA` `assistant_stats`): the matcher's fast path, the tool `assistant_stats` and
+  nothing else turn words into an ask, in Python, and refuse up front with the code `stats_words.answer` would refuse with; `answer` opens a
+  `query_only` connection of its own, reads once, computes the span and the comparison and writes nothing; `stats_words` stays pure and the module
+  imports no server code (its id-like pattern is a copy of `mcp_server._ID_IN_WORDS`, held equal by a test). `ask_json` holds ids, period ids,
+  ISO days, a configured project's name and `top`, never a count or a person
+  (`tests/test_stats_voice.py::test_resolve_refuses_and_names_the_problem`, `::test_the_stored_ask_holds_no_number_and_no_name`,
+  `::test_answer_writes_nothing_and_equals_the_words`).
+- **A comparison is said for three figures only, and names are said only in `people`, at most two** (2026-11-27, rulings 3 and D26;
+  `stats_words.COMPARE_FIGURES` (flow, finished, follow-through), `PROJECT_FIGURES`, `stats._people`'s `wait_rows`, `spoken.person`): the engine
+  compares only with the period before, so a comparison of two named spans is two computes on one read, and the words never add (R8): each total
+  beside the other with "against", never a difference, a "more" or a "better"; the other figures answer `st_v_no_compare`. A class with no counts says
+  why, in the order record not kept, nothing came due, no outcome yet. `wait_rows` groups by the name part, counts added, so one person written two
+  ways is one name; an address alone is "someone"; names are marked `others` and appear in no other figure
+  (`tests/test_stats_voice_words.py::test_a_comparison_says_both_with_against`, `::test_people_says_at_most_two_names_marked_as_others`,
+  `::test_a_follow_through_comparison_says_why_a_class_has_no_counts`). A comparison whose required sentences hold three-digit counts may pass sixty
+  words (ruling R5, OPEN_POINTS); nothing is shed to fit.
+- **The spoken span lead is from the resolved dates; the page, `request` and the panel output keep 1s's span words** (2026-11-27;
+  `stats_words.said_span`, `span_name`, `SPAN_WORDS`, `_span`): "So far this month.", "In October.", "Since Monday." from the same dates 1s said as
+  "November first to November twenty-sixth."; `answer`'s aloud lead is `said_span` (so `stats --figure` and `tasks_stats`' `said` lead with it), `page`
+  and `request` are unchanged. `span_name` takes the period and the week start so a custom last week is still "last week"
+  (`tests/test_stats_voice_words.py::test_the_spoken_lead_says_the_resolved_dates`, `tests/test_stats_words.py::test_digits_on_the_page_words_aloud`).
+  A project's row is built by `_split_row`, the function the split rows use, so the two never differ
+  (`::test_a_projects_row_equals_its_split_row`).
+- **Effort asked by project says the projects first** (2026-11-27, ruling R6; `assist.FAST_SPLIT`, `stats_words.answer`): asked aloud with split
+  project, the answer's core is the span, the order of the projects and the label, the hours optional (sixty words); with split none it is word for word what
+  the box and the command say, pinned. "What did I work on" resolves effort with split project, so the voice says what the guide promises, and
+  "split that by project" after an effort answer gives the by-project answer
+  (`tests/test_stats_voice_words.py::test_effort_by_project_says_the_projects_first_and_split_none_is_as_it_was`).
+- **`stats.spans` is a file-only list of named spans** (2026-11-27; `definitions.SPANS`, `named_spans(cfg)`, the three YAML files, literal default
+  `[]`): `{name, heard_as, start, end}`; a bad entry is skipped and a key two entries share is dropped, so a mistake in his file costs the span, not
+  the reader; a span still running is counted to today
+  (`tests/test_period_reader.py::test_named_spans_skip_bad_entries`, `tests/test_stats_definitions.py` `FILE_ONLY`).

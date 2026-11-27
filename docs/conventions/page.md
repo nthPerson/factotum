@@ -107,8 +107,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `EQUIVALENT` "a follow-up key read as an item"): without it the page hushes when a follow-up is in front and Review aloud reads nothing for
   it. The entry reverses exactly that edit (no recorded script holds an `f:` key); all other follow-up page code is outside the controller,
   names nothing of it and reads no `aloud.`. A new edit to the controller is a new declared entry, never a silent one.
-- **The Stats tab sits between Projects and Log with its own address `/stats`, and has no Talk until 1v** (2026-11-26, task stats 1s; `TABS`,
-  `api.PAGE_TABS`, `index.html`, `renderStats`, `ALOUD_TALK_TABS` unchanged): a Review-mode session ends "left" on it as on every tab without Talk.
+- **The Stats tab sits between Projects and Log with its own address `/stats`, and had no Talk until 1v (closed by 1v, below)** (2026-11-26, task stats 1s; `TABS`,
+  `api.PAGE_TABS`, `index.html`, `renderStats`, `ALOUD_TALK_TABS` unchanged in 1s): a Review-mode session ended "left" on it as on every tab without Talk.
   A page that lists the tabs (`tests/test_settings_nav.py` `ORDER`, the two tab loops of `tests/test_assist_page.py`) names it
   (`tests/test_stats_page.py::test_the_tab_is_between_projects_and_log_and_has_an_address`, `::test_nothing_of_the_voice_is_named`). A panel's fold
   uses `data-stfold`, never `data-fold` (the generic handler folds with no default, so a phone's folded default would need two taps)
@@ -126,3 +126,14 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   that starts reading a new const breaks their node runs with a ReferenceError: add it to their harness lists. A select in Settings that is not
   a Settings key carries no `data-key` and keeps its value in a page variable through one document `change` listener (`statsSettingsChange`)
   (`::test_the_canvas_tap_and_its_states`).
+- **Talk and the stack are drawn on the Stats tab, by two controller edits declared as two `EQUIVALENT` entries** (2026-11-27, task stats 1v;
+  `ALOUD_TALK_TABS` gains `'stats'`, `aloudTalk`'s `task === null && w.tab !== 'stats' && ui.open && ui.open.size === 1`;
+  `tests/test_aloud_page_parity.py` `EQUIVALENT` "Talk's tabs without stats" and "Talk's start takes a row left open on Stats"): no Review aloud script
+  visits the Stats tab or presses Talk, so no drift there can be seen by the differential (run alone first: 188 passed before, 190 after) and the
+  behaviour is held by node tests instead; a row left open on Today brings nothing into focus on the Stats tab, a task PAGE still does, and a
+  Review-mode session draws neither Talk nor the stack there. The tab is read through `aloudWhere()`'s return, so `TAB_READERS` is untouched. The comment above
+  `aloudTalk` ("the one row opened in place") still describes the old behaviour; it is inside the frozen controller and was left. New page
+  code outside the controller names nothing of it. The pins that moved: Talk's set in `tests/test_settings_nav.py`, the two Talk and stack loops of
+  `tests/test_assist_page.py`
+  (`tests/test_stats_talk_page.py::test_talk_and_the_stack_are_drawn_on_stats`, `::test_talk_on_stats_brings_no_row_into_focus`,
+  `::test_the_server_takes_a_start_on_stats`).

@@ -96,7 +96,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **Pruning never touches a live session, Review's walks or a thread of another origin** (2026-11-24, Ruling 4; `report.prune_assistant`,
   `walk.prune_ended`, `Scheduler._prune_assistant`, `tests/test_assist_prune.py`): only what a session that ended before the cut left
   (its thread of origin `assistant` and that thread's messages, `assistant_seen`, `assistant_read`, its ended `list` / `one` walks with
-  their items), by the same `review.aloud.turns_keep_days` as `aloud_turns`; the session row stays with `thread_id` NULL (its walk ids
+  their items, and since 1v its `assistant_stats` rows), by the same `review.aloud.turns_keep_days` as `aloud_turns`; the session row stays with `thread_id` NULL (its walk ids
   dangle: every reader reads live walks only). A new table a session writes joins `ASSISTANT_PRUNED` and the test, or it grows for
   ever. The prune is committed before `lifecycle.expire` reads.
 - **Stepping is a per-row hook Review's kind never has** (2026-11-24, stage 3; `walk.Kind.steps_when`, `walk.decide`'s advance rule,
@@ -324,3 +324,41 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `NOT_LISTED` (keyed `"<TABLE>:<key>"`, with the reason); every listed phrase is run through the real `match.match_in` in its named
   state (`state_for`) and must be taken as its entry says; a phrase that comes from a matcher table is read from the table BY KEY
   (`build_entries`, `_take`, `_PREFER`), never retyped, so a renamed command cannot leave a stale line on the screen.
+- **`assistant_stats` lives in `STATS_TOOLS`, never in `ASSISTANT_TOOLS`** (2026-11-27, task stats 1v; `mcp_server.STATS_TOOLS`, `aloud_names`, `_offered`,
+  `dispatch`'s aloud `tools/list`): the Review-only 31 do not move; every `assist_ok` 1 session, in either mode, lists it right after them (38 with
+  lookups and hand-offs on), a Review-only session is refused `review_only`, and the connector's and the skill's `tools/list` stay byte for byte. A
+  test that pins a tool list reads its session first: a Review-only pin of 31 never moves, an Assist or Review-mode one gains the name
+  (`tests/test_stats_voice_model.py::test_who_has_the_tool`, `tests/test_assist_schema.py` unedited).
+- **The model is handed ids and configured names only, and one list or one statistics answer a turn** (2026-11-27; `assistant_stats`,
+  `stats_voice.understood`): the answer is `{status, understood: {figure, period, compare, split, project}, say}` or a refusal with its `problem`
+  and at most two configured project names as `candidates`; no count, date, rate or person. It shares the turn's one view with `assistant_view`
+  (`claude_viewed == seq` → `one_view`), reads the engine never, and writes `claude_viewed` and one `by model` row
+  (`tests/test_stats_voice_model.py::test_the_tool_hands_the_model_no_number`). A configured project name may hold a digit and `understood.period`
+  may be `last_12_months`: both are ids and names, not counts.
+- **The numbers hold** (2026-11-27; `assistant.STATS_NUMBER_RE`, `holds_number`, `_model_sentence`, `_sentence`, `_release`, `_release_numbers`,
+  `_say`): in an `assist_ok` session a model sentence holding a digit or a number word switches the hold on and what would be SAID waits in
+  `t.num_held` (it is judged when it comes, as today; only its saying waits), released in order before the next server sentence, after a statistics
+  answer or at the turn's end, so a turn that never calls the tool says the same words in the same order, later; once the turn called the tool
+  (any call, `t.stats_called`) a matching sentence is dropped, never said, never on the card, never in the thread's `not_said`. The pattern was
+  wrong in the plan (`\b(?:\d|…)\b` matched one-digit numbers only; "That was 14 tasks." was said, caught by the required adversarial test): it
+  takes any digit and the number words with plural and ordinal endings and "third", "quarter", "twice", "double", "couple", "majority". `holds_number`
+  takes out every configured project name and alias (whole words, longest first, read once a turn with no SQL) and a year 19xx or 20xx before the test,
+  so a refusal's question naming "CS 576 or CS 596" is said while a number beside a name is still held
+  (`tests/test_stats_voice_model.py::test_a_number_before_the_call_or_after_a_refusal_is_never_said`, `::test_factotum_says_the_numbers_and_the_model_nothing_after`,
+  `::test_a_project_name_or_a_year_is_no_number_and_a_stats_turn_never_ends_silent`).
+- **A statistics turn never ends in silence** (2026-11-27; `SAID["stats_none"]`, `_server_sentences`): when the turn called the tool, the tool did not
+  answer `said`, no model sentence was said and the turn ended ok and not passed, the server says "I could not answer that one. The Stats tab has the
+  numbers." once, before the mode split (in Review mode the item's question follows); a failed turn says its own failure sentence instead (same test).
+- **A Review-mode stats turn is recorded in the session's thread only, on any call** (2026-11-27, ruling 2; `Assistant._record`:
+  `thread = self._thread(w, t) if ran and t.mode != "assist" and not t.stats_called else None`): the card's conversation gets nothing, the server's
+  sentences are the statistics' and then `_server_sentences`' existing tail, the item's question, and the mode stays review
+  (`tests/test_stats_voice_model.py::test_in_review_mode_the_items_question_follows_and_the_card_gets_nothing`).
+- **The prompt's four lines sit right after the pinned pair, and `assistant_stats` is not in `ASSISTANT_TOOLS`** (2026-11-27; `prompts/assistant.md`):
+  the helper that checks the new lines names `assistant_stats`, `mode`, `figure` and `candidates` as allowed keys; `REQUIRED` and `NEW_RULES`
+  are unchanged and the list's count moved by thirteen
+  (`tests/test_assist_assistant.py::test_the_prompt_ends_a_turn_with_no_text_after_a_view`, `tests/test_stats_voice_model.py::test_the_prompt_has_the_four_lines_after_the_pinned_pair`).
+- **Known open gap**: a number sentence written before ANOTHER tool's server sentence (a view, an add, a lookup) in a turn that later calls the
+  stats tool is said at that sentence, before the call drops anything; a turn that adds and also asks for statistics is outside the prompt's
+  rules (OPEN_POINTS "after task stats 1v").
+- **`assistant_stats` is pruned with its session** (2026-11-27; `report.ASSISTANT_PRUNED` gains `"stats"`): the pruning bullet above lists it
+  (`tests/test_assist_prune.py`).

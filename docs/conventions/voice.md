@@ -243,3 +243,29 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   is held byte-equal; a button there would be a deliberate change with a new frozen recording); the Settings link is one declared
   `GLUE_EDITS` edit; `/help` is in `api.SHORTCUT_PATHS` and `/help/voice` has its own route. `GET /api/voice/guide` reads only, on its
   own `query_only` connection, and counts no press.
+- **The stats rows are tried in Review mode only after Review's own table answered "not understood", after the views and before the captures, and
+  only for a session with `assist_ok` 1** (2026-11-27, task stats 1v; `match._assist_rows` (`_stats_ask`, `_stats_follow`), `assist.review_row`
+  (`LEFT_OVER` gains `stats`), `assist.stats_plan`): Review's table (`turns.take`) runs first and is not edited, so no word it takes is ever a stats
+  word; a session started for Review only has `match_in` IS `match` and takes nothing new. In Review mode the numbers are said, then the item's own
+  question (`_item_question`, nothing at a checkpoint or the end); the session stays in Review mode, no pass call, no walk, no focus
+  (`tests/test_stats_voice_fast.py::test_review_takes_its_own_words_first` (every said-script line, every golden-walk line and every follow-up
+  answer word, with the flag on and off), `::test_in_review_aloud_the_numbers_then_the_items_question`, `::test_a_review_only_session_takes_nothing_new_for_stats`,
+  `tests/test_assist_match.py::test_review_mode_with_assist_ok_takes_session_mode_view_and_stats_asks_only`).
+- **`dates.resolve_period` refuses every follow-up answer word and reads a whole utterance only** (2026-11-27; `dates.resolve_period`, its own
+  reader beside the three of Review, none edited): "a few days", "about a week", "skip", "not sure", every `match.SYNONYMS` phrase and every option of
+  `followups.ANSWERS` read as None, so a span slot never takes a Review answer. It never raises and `dates.py` imports nothing of Factotum's, so
+  `week_start` and the named spans come in as arguments
+  (`tests/test_period_reader.py::test_the_reader_reads_no_follow_up_answer`, `::test_the_three_meanings_of_this_week_stay_apart`).
+- **The follow-up rows are tried only while a stats answer was the session's newest answered turn, and the flag costs a Review-only say nothing**
+  (2026-11-27; `state.MatchState.stats`, `state._ROW`'s CASE column, `stats_voice.just_answered`, `stats_voice.UNANSWERED`): the flag is folded into
+  `state_of`'s FIRST statement as a `CASE WHEN s.assist_ok = 1`, so it adds no statement and an `assist_ok` 0 session never runs its subqueries
+  (`TYPED_STMTS` 265 and `VOICE_STMTS` 155 in `tests/test_assist_api.py` do not move; `test_state_of_reads_only`'s bound of 14 holds); a test holds
+  the CASE equal to `stats_voice.just_answered`'s statement. A hearing, noise, dropped and not-understood turn do not end a follow-up; a view, an
+  ask, a model turn and a failed turn do
+  (`tests/test_stats_voice_fast.py::test_the_stats_flag_costs_a_review_only_say_nothing`, `::test_follow_ups_build_on_the_last_ask`,
+  `::test_what_about_this_week_has_two_readings`, `tests/test_stats_voice.py::test_just_answered_is_one_statement`).
+- **The fast path's write takes the guard with `any_focus=True`** (2026-11-27, the Task 3 review accepted; `assist._stats`): a stats answer stores its
+  one `assistant_stats` row under `T.write(any_focus=True)`, not `front=None`, because it moves no focus and a focus moved meanwhile must not drop an
+  answer already said; a newer turn or a press still drops it. A split or a comparison the words refuse is said (`st_v_no_split`,
+  `st_v_no_compare`) and stored never
+  (`tests/test_stats_voice_fast.py::test_each_fixed_question_is_answered_in_talk`).
