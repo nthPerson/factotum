@@ -207,9 +207,11 @@ def _tag_queue(a) -> int:
             return 1
         ecfg = C.effective(cfg, get_settings(conn))
         now_utc = datetime.now(timezone.utc)
-        w = tagging.wants(conn, ecfg, now_utc=now_utc)
+        w = tagging.wants(conn, ecfg, now_utc=now_utc, older=True)
         on = bool(C.value(ecfg, "claude.tagging.enabled"))
         print(f"tagging: {'on' if on else 'off'}")
+        rest = tagging._rested(conn, ecfg, definitions.today(ecfg))
+        print(f"rest: {rest['line'] if rest else 'none today'}")
         if w["since_id"] is None:
             top = conn.execute("SELECT COALESCE(MAX(id), 0) FROM tasks").fetchone()[0]
             print(f"stamp: not written yet; would be {top} (no task up to Task-{top} is tagged without a request)")
@@ -225,6 +227,8 @@ def _tag_queue(a) -> int:
             at = _utc(made.get(tid))
             ready = "ready now" if tid in w["arrival"] or at is None else f"ready at {(at + delay).astimezone(zone).strftime('%H:%M')}"
             print(f"  Task-{tid} {ready}")
+        days = tagging._int(ecfg, "arrival_days", tagging.ARRIVAL_DAYS)
+        print(f"older: {len(w['older'])} untagged tasks above the stamp made more than {days} days ago (tagged only by request)")
         pend = tagging._pending(conn)
         print(f"pending groups: {len(pend)}")
         for g in pend:

@@ -11,7 +11,8 @@ from factotum.claude.runner import RunResult
 from factotum.db import get_settings, one, rows, set_setting, upsert_task
 from conftest import TODAY, task
 
-NOW = datetime(2026, 11, 1, 18, 0, tzinfo=timezone.utc)
+NOW = datetime.now(timezone.utc).replace(microsecond=0)    # the wall clock: runs rows are stamped with it (the cap, the breaker)
+MADE = (NOW - timedelta(hours=1)).isoformat()              # a task made an hour ago: past the delay, within arrival_days
 REF_RE = re.compile(r'^ref: "([^"]*)"', re.M)
 
 
@@ -22,6 +23,7 @@ def on(cfg, **kw):
 
 
 def mk(conn, tid, **kw):
+    kw.setdefault("created_at", MADE)
     upsert_task(conn, task(id=tid, name=kw.pop("name", f"Task {tid}"), **kw))
     conn.commit()
     return tid
@@ -173,7 +175,7 @@ def test_a_list_the_owner_set_is_never_written(conn, cfg):
 
 
 def test_one_poisoned_task_among_twenty_ends_set_aside_alone(conn, cfg):
-    c = on(cfg, hourly_cap=1000)
+    c = on(cfg, hourly_cap=1000, day_failures=100)          # the day's breaker is its own test (test_tagging_queue)
     stamp(conn, c)
     for tid in range(1, 21):
         mk(conn, tid, name="Poisoned" if tid == 13 else f"Task {tid}")

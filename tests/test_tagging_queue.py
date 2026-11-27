@@ -140,3 +140,125 @@ def test_the_job_commits_and_never_holds_the_write_lock(conn, cfg, tmp_path):
     c2 = on(cfg, hourly_cap=1)
     tagging.job(conn, c2, None, runner=run, now_utc=NOW); free()                  # capped
     other.close()
+
+
+# --- fix round 1: the day's breaker, a run that never answered, the arrival horizon -------------------------------------------
+
+def _rows_of(conn, kind):
+    return [dict(r) for r in conn.execute("SELECT ok, summary, cost_usd FROM runs WHERE kind = ? ORDER BY id", (kind,)).fetchall()]
+
+
+def _drain(conn, c, run, now=None, limit=40):
+    for _ in range(limit):
+        before = len(run.calls)
+        tagging.job(conn, c, now, runner=run)
+        if len(run.calls) == before:
+            return
+    raise AssertionError("the job did not stop")
+
+
+def test_three_failed_runs_rest_the_day_and_the_next_day_runs_again(conn, cfg):
+    from datetime import datetime, time
+    from factotum import definitions
+    c = on(cfg, hourly_cap=1000)
+    set_setting(conn, tagging.SINCE_KEY, 0)
+    conn.commit()
+    for tid in (1, 2, 3, 4):
+        mk(conn, tid)                                                  # four origins: one task each
+    run = Stand(lambda p: RunResult(False, None, "", 0.01, 10, error="claude: the reply broke"))
+    _drain(conn, c, run)
+    assert len(run.calls) == 3 and tagging._rested(conn, c, definitions.today(c))["why"] == "failures"
+    assert tagging.job(conn, c, None, runner=run) is None and not tagging.due(conn, c, None)
+    assert _rows_of(conn, "tags") == [{"ok": 0, "summary": "Tagging rests until tomorrow: 3 runs failed today.", "cost_usd": 0.0}]
+    assert get_settings(conn)[tagging.RESTED_KEY] == definitions.today(c).isoformat()
+    assert sorted(tagging.wants(conn, c)["arrival"]) == [2, 3, 4]      # nothing lost: they wait (task 1 is set aside)
+    tomorrow = datetime.combine(definitions.today(c) + timedelta(days=1), time(9, 0))
+    assert tagging.due(conn, c, tomorrow)
+    tagging.job(conn, c, tomorrow, runner=run)
+    assert len(run.calls) == 4 and len(_rows_of(conn, "tags")) == 1
+
+
+def test_arrival_runs_rest_at_the_days_cost_while_a_request_still_runs(conn, cfg):
+    from factotum import definitions
+    c = on(cfg, hourly_cap=1000)
+    set_setting(conn, tagging.SINCE_KEY, 0)
+    conn.commit()
+    for tid in (1, 2, 3, 4, 5, 6):
+        mk(conn, tid)
+    answer = Stand().reply                                             # every ref answered, at $0.20 a run
+
+    def dear(p):
+        r = answer(p)
+        return RunResult(True, r.data, r.result_text, 0.20, 900)
+    run = Stand(dear)
+    _drain(conn, c, run)
+    assert len(run.calls) == 3                                         # 0.20 + 0.20 + 0.20 = 0.60 >= 0.50
+    rest = tagging._rested(conn, c, definitions.today(c))
+    assert rest["why"] == "cost" and rest["usd"] == 0.6
+    assert _rows_of(conn, "tags")[0]["summary"] == "Tagging of new tasks rests until tomorrow: today's runs came to $0.60 at API prices."
+    set_setting(conn, tagging.GROUPS_KEY, [{"ids": [4], "queue": "arrival"}, {"ids": [5], "queue": "request"}])
+    conn.commit()
+    assert tagging.due(conn, c, None)
+    tagging.job(conn, c, None, runner=run)
+    assert len(run.calls) == 4 and all_set(conn, 5) and not all_set(conn, 4)       # the request ran; arrival waits
+    assert get_settings(conn)[tagging.GROUPS_KEY] == [{"ids": [4], "queue": "arrival"}]
+    last = _rows_of(conn, "tagging")[-1]
+    assert last["summary"].startswith("By request: 1 task tagged") and tagging.WORDS["by_request"] == "By request: "
+    assert tagging._rested(conn, c, definitions.today(c))["usd"] == 0.6                 # a request's row is not counted
+    assert not tagging.due(conn, c, None) and len(_rows_of(conn, "tags")) == 1
+
+
+def test_a_timeout_row_with_no_cost_counts_at_the_budget(conn, cfg):
+    from factotum import definitions
+    c = on(cfg)
+    today = definitions.today(c)
+    log_run(conn, "tagging", 180000, ok=False, summary="Task-1", error="timeout: timeout after 180s", cost_usd=0.0)
+    log_run(conn, "tagging", 0, ok=False, summary="Task-2", error="claude binary not found (x) · " + tagging.WORDS["unavailable"])
+    log_run(conn, "tagging", 900, ok=True, summary="By request: 3 tasks tagged, mixed", cost_usd=1.00)
+    conn.commit()
+    assert tagging._rested(conn, c, today) is None                                     # 0.15, one failure: no rest
+    assert tagging._row_cost({"ok": 0, "cost_usd": 0.0, "error": "timeout: x"}, 0.15) == 0.15
+    assert tagging._row_cost({"ok": 0, "cost_usd": None, "error": "budget: x"}, 0.15) == 0.15
+    log_run(conn, "tagging", 900, ok=True, summary="1 task tagged, one task", cost_usd=0.35)
+    conn.commit()
+    rest = tagging._rested(conn, c, today)
+    assert rest["why"] == "cost" and rest["usd"] == 0.5
+    assert (tagging.DAY_FAILURES, tagging.DAY_USD, tagging.ARRIVAL_DAYS) == (3, 0.50, 7)
+
+
+def test_a_run_that_never_answered_counts_nothing_and_three_rest_the_day(conn, cfg):
+    from factotum import definitions
+    from factotum.claude.runner import Usage
+    c = on(cfg, hourly_cap=1000)
+    set_setting(conn, tagging.SINCE_KEY, 0)
+    mk(conn, 1); mk(conn, 2); mk(conn, 3)
+    set_setting(conn, tagging.GROUPS_KEY, [{"ids": [1, 2], "queue": "arrival"}])
+    conn.commit()
+    limit = Stand(lambda p: RunResult(False, None, "Claude usage limit reached", 0.0, 0, error="claude: usage limit reached"))
+    for _ in range(3):
+        tagging.job(conn, c, None, runner=limit)
+    assert len(limit.calls) == 3 and all(len(refs_of(p)) == 2 for _, p, _ in limit.calls)
+    assert one(conn, "SELECT COUNT(*) AS n FROM tag_attempts")["n"] == 0
+    assert get_settings(conn)[tagging.GROUPS_KEY] == [{"ids": [1, 2], "queue": "arrival"}]
+    assert tagging._rested(conn, c, definitions.today(c))["why"] == "failures"
+    tagging.job(conn, c, None, runner=limit)
+    assert len(limit.calls) == 3 and not tagging.due(conn, c, None)
+    killed = Stand(lambda p: RunResult(False, None, "", 0.0, 180000, error="timeout after 180s", usage=Usage(known=False)))
+    res = tagging.run_group(conn, c, [3], runner=killed)
+    assert res["code"] == "timeout" and not res["no_answer"]
+    assert one(conn, "SELECT attempts, last_error FROM tag_attempts WHERE task_id = 3") == {"attempts": 1, "last_error": "timeout"}
+
+
+def test_an_older_task_above_the_stamp_is_not_arrival(conn, cfg):
+    c = on(cfg)
+    set_setting(conn, tagging.SINCE_KEY, 0)
+    conn.commit()
+    mk(conn, 1, created_at=(NOW - timedelta(days=8)).isoformat())
+    mk(conn, 2, created_at=(NOW - timedelta(days=2)).isoformat())
+    w = tagging.wants(conn, c, now_utc=NOW)
+    assert w["arrival"] == [2] and w["older"] is None
+    assert tagging.wants(conn, c, now_utc=NOW, older=True)["older"] == [1]
+    run = Stand()
+    for _ in range(3):
+        tagging.job(conn, c, None, runner=run, now_utc=NOW)
+    assert len(run.calls) == 1 and len(refs_of(run.calls[0][1])) == 1 and all_set(conn, 2) and not all_set(conn, 1)

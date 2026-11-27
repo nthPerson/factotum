@@ -80,6 +80,7 @@ def test_tag_queue_reads_only_and_never_migrates(conn, cfg, tmp_path, monkeypatc
     code, out, _ = _main(monkeypatch, capsys, db, "--queue")
     assert code == 0 and _shape(db) == before
     assert "tagging: off" in out and "stamp: not written yet; would be 2" in out and "arrival: 0 tasks" in out and "set aside: 0" in out
+    assert "rest: none today" in out and "older: 0 untagged tasks above the stamp made more than 7 days ago (tagged only by request)" in out
     code, _, err = _main(monkeypatch, capsys, tmp_path / "none.db", "--queue")
     assert code == 2 and "no database at" in err and not (tmp_path / "none.db").exists()
     old = sqlite3.connect(db)

@@ -69,6 +69,24 @@ def _no_real_reader(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_runner(monkeypatch):
+    """`runner.run` (every headless run: tagging, filing, ripples, the planner…) given no `exec_` / `popen_` of its own would
+    start the real `claude`; tagging is on when its key is absent, so a ticked Scheduler could reach it (task stats 1b, fix
+    round 1). Such a call gets a stand-in that refuses, as a machine with no `claude` program would (the run answers "claude
+    binary not found"). A test that hands its own `exec_` or `popen_`, or replaces `runner.run`, is untouched."""
+    import subprocess
+    from factotum.claude import runner
+    real = runner.run
+
+    def refuse(cmd, *a, **kw):
+        raise FileNotFoundError("the suite never runs claude")
+
+    def guarded(*a, exec_=subprocess.run, popen_=subprocess.Popen, **kw):
+        return real(*a, exec_=refuse if exec_ is subprocess.run else exec_, popen_=refuse if popen_ is subprocess.Popen else popen_, **kw)
+    monkeypatch.setattr(runner, "run", guarded)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_resolve(monkeypatch):
     """`urlcheck.public_url` looks a name up through `urlcheck.RESOLVE` unless it is given a resolver: no test resolves a real
     name (the network, and an answer that changes under the suite). A name is refused unless a test passes its own resolver."""

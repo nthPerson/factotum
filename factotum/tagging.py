@@ -44,6 +44,8 @@ JOB = "tags"                                         # the scheduler job (never 
 PROMPT = C.ROOT / "prompts" / "tagging.md"
 RUNS_DIR = C.ROOT / "data" / "runs" / "tagging"
 DELAY_MINUTES, HOURLY_CAP, BATCH = 15, 6, 20         # file-only claude.tagging.*; equal to the three files
+DAY_FAILURES, DAY_USD, ARRIVAL_DAYS = 3, 0.50, 7     # file-only claude.tagging.day_failures / day_usd / arrival_days (fix round 1)
+RESTED_KEY = "state.tagging.rested"                  # the owner's day the rest was last said in the Log (one `tags` row a day)
 NAME_CAP, TEXT_CAP, OUTCOME_CAP, WHY_CAP = 120, 800, 300, 120
 MAX_SUGGEST = 3
 OFFER_TASKS, OFFER_ORIGINS, SEED_TASKS = 3, 2, 2
@@ -55,7 +57,10 @@ ERRORS = ("shape", "timeout", "budget", "failed", "omitted")        # tag_attemp
 LIST_NAMES = {"type": "task_types", "skill": "skills", "signal": "signals"}     # the one map to the config's names
 OF_LIST = {v: k for k, v in LIST_NAMES.items()}
 REPLY_LISTS = {"type": "type", "skill": "skills", "signal": "signals"}           # the reply's field per list
-QUEUES = ("arrival", "pending", "command", "sample")
+QUEUES = ("arrival", "pending", "command", "sample", "request")
+# A run the owner asked for (Task 3's request, `tag ID…`): its `runs` row's summary starts with WORDS["by_request"], which is how
+# the day's breaker tells it from an arrival run (no new column); the day's cost ceiling stops arrival runs only.
+REQUEST_QUEUES = ("request", "command")
 
 # Every fixed sentence or fragment the tagging run writes (the Log's lines, a withheld reason): a forbidden-words test reads them.
 WORDS = {
@@ -79,6 +84,10 @@ WORDS = {
     "no_types": "your list of kinds of work is empty",
     "dry": "dry run: ",
     "apply_failed": "applying the reply failed",
+    "by_request": "By request: ",
+    "no_answer": "{ids}: the run gave no answer, so nothing was counted",
+    "rest_failures": "Tagging rests until tomorrow: {n} runs failed today.",
+    "rest_cost": "Tagging of new tasks rests until tomorrow: today's runs came to ${x} at API prices.",
 }
 
 # Words of a counterpart or waiting_on value that name no one (design §6.6): any other word of four letters or more of such a
@@ -121,6 +130,15 @@ def _int(cfg: dict, key: str, default: int) -> int:
     return v if v > 0 else default
 
 
+def _usd(cfg: dict, key: str, default: float) -> float:
+    """A file-only `claude.tagging.<key>` in dollars, its code default when missing or not a positive number."""
+    try:
+        v = float(C.get(cfg, f"claude.tagging.{key}", default))
+    except (TypeError, ValueError):
+        return default
+    return v if v > 0 else default
+
+
 def _ids_json(ids) -> str:
     return json.dumps(sorted({int(i) for i in ids}))
 
@@ -155,10 +173,14 @@ def _untagged(conn, ids) -> list[int]:
     return [i for i in have if not all(st[i][lst].set for lst in tags.LISTS)]
 
 
-def wants(conn, cfg: dict, *, now_utc: datetime | None = None) -> dict:
-    """{"arrival": ids past the delay, "young": ids not yet past it, "aside": set-aside ids still untagged, "since_id"}.
-    Arrival: a counted task above the stamp, with no `notion_page` link (imported whenever imported), any list not set, not
-    set aside, open or closed. Nothing is arrival before the stamp exists. Reads only."""
+def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = False) -> dict:
+    """{"arrival": ids past the delay, "young": ids not yet past it, "aside": set-aside ids still untagged, "since_id",
+    "older": untagged ids above the stamp made more than `arrival_days` ago, or None when not asked}.
+    Arrival: a counted task above the stamp, made within `claude.tagging.arrival_days`, with no `notion_page` link (imported
+    whenever imported), any list not set, not set aside, open or closed. An older one is the backfill's, by request only (so
+    switching tagging off for a month and on again tags nothing unasked). Nothing is arrival before the stamp exists. Reads
+    only. Without `older` the statement itself is bounded by `created_at` (the rowid range above the stamp, filtered in SQL),
+    so `tags.state` and the loop see a week's tasks only; with `older` (`tag --queue`) every task above the stamp is read."""
     now_utc = now_utc or datetime.now(timezone.utc)
     since = _since(conn)
     aside_all = [r[0] for r in conn.execute(
@@ -166,13 +188,16 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None) -> dict:
         "ORDER BY a.task_id").fetchall()]
     st = tags.state(conn, aside_all) if aside_all else {}
     out = {"arrival": [], "young": [], "aside": [i for i in aside_all if not all(st[i][lst].set for lst in tags.LISTS)],
-           "since_id": since}
+           "since_id": since, "older": [] if older else None}
     if since is None:
         return out
-    cand = rows(conn, f"SELECT t.id, t.created_at FROM tasks t WHERE t.id > ? AND {COUNTED} "
+    horizon = timedelta(days=_int(cfg, "arrival_days", ARRIVAL_DAYS))
+    # a day's margin, so a stamp written with another offset or none is still read; the horizon is then applied exactly below
+    bound, args = ("", (since,)) if older else (" AND t.created_at >= ?", (since, (now_utc - horizon - timedelta(days=1)).isoformat()))
+    cand = rows(conn, f"SELECT t.id, t.created_at FROM tasks t WHERE t.id > ?{bound} AND {COUNTED} "
                       "AND NOT EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id AND l.kind = 'notion_page') "
                       "AND NOT EXISTS (SELECT 1 FROM tag_attempts a WHERE a.task_id = t.id AND a.set_aside_at IS NOT NULL) "
-                      "ORDER BY t.id", (since,))
+                      "ORDER BY t.id", args)
     if not cand:
         return out
     st = tags.state(conn, [c["id"] for c in cand])
@@ -180,8 +205,12 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None) -> dict:
     for c in cand:
         if all(st[c["id"]][lst].set for lst in tags.LISTS):
             continue
-        at = _utc(c["created_at"])                    # an unreadable stamp cannot wait for ever: it counts as old
-        (out["arrival"] if at is None or now_utc - at >= delay else out["young"]).append(c["id"])
+        at = _utc(c["created_at"])
+        if at is None or now_utc - at > horizon:     # an unreadable stamp is no arrival either: the backfill's, by request
+            if older:
+                out["older"].append(c["id"])
+            continue
+        (out["arrival"] if now_utc - at >= delay else out["young"]).append(c["id"])
     return out
 
 
@@ -243,34 +272,40 @@ def _request(conn, cfg: dict) -> tuple[list[int], str | None]:
     return [], None
 
 
-def _pick(conn, cfg: dict, now_utc: datetime, *, pop: bool) -> tuple[list[int], str | None]:
-    """The group the job runs now: the first pending group (its ids still wanting tagging), then the first arrival group
-    whose every task is past the delay, then (Task 3) the request. With `pop` a pending group taken, or found empty, is
-    removed and committed."""
+def _pick(conn, cfg: dict, now_utc: datetime, *, pop: bool, arrival: bool = True) -> tuple[list[int], str | None, bool]:
+    """(ids, queue label, taken from GROUPS_KEY) of the group the job runs now: the first pending group (its ids still
+    wanting tagging), then the first arrival group whose every task is past the delay, then (Task 3) the request. With
+    `arrival` False (the day's cost ceiling) a pending group of an arrival label is passed over and kept, and no arrival
+    group is taken: only a request's. With `pop` a pending group taken, or found empty, is removed and committed."""
     n = _int(cfg, "batch", BATCH)
-    pend = _pending(conn)
-    dropped = 0
-    for g in pend:
-        ids = _untagged(conn, g["ids"])
-        if ids:
-            if pop:
-                rest = pend[dropped + 1:]
-                if len(ids) > n:
-                    rest = [{"ids": ids[n:], "queue": g["queue"]}] + rest
-                set_setting(conn, GROUPS_KEY, rest)
-                conn.commit()
-            return ids[:n], g["queue"]
-        dropped += 1
-    if pop and dropped:
-        set_setting(conn, GROUPS_KEY, [])
+    keep: list[dict] = []
+    chosen = None
+    changed = False
+    for g in _pending(conn):
+        if chosen is None and (arrival or g["queue"] in REQUEST_QUEUES):
+            ids = _untagged(conn, g["ids"])
+            changed = True
+            if not ids:
+                continue                                 # nothing of it wants tagging any more: dropped unrun
+            chosen = (ids[:n], g["queue"])
+            if len(ids) > n:
+                keep.append({"ids": ids[n:], "queue": g["queue"]})
+            continue
+        keep.append(g)
+    if pop and changed:
+        set_setting(conn, GROUPS_KEY, keep)
         conn.commit()
-    w = wants(conn, cfg, now_utc=now_utc)
-    if w["arrival"]:
-        young = set(w["young"])
-        for b in _buckets(conn, w["arrival"] + w["young"]):
-            if not young & set(b):
-                return b[:n], "arrival"
-    return _request(conn, cfg)
+    if chosen:
+        return chosen[0], chosen[1], True
+    if arrival:
+        w = wants(conn, cfg, now_utc=now_utc)
+        if w["arrival"]:
+            young = set(w["young"])
+            for b in _buckets(conn, w["arrival"] + w["young"]):
+                if not young & set(b):
+                    return b[:n], "arrival", False
+    ids, queue = _request(conn, cfg)
+    return ids, queue, False
 
 
 def _capped(conn, cfg: dict, now_utc: datetime) -> bool:
@@ -280,43 +315,106 @@ def _capped(conn, cfg: dict, now_utc: datetime) -> bool:
     return sum(1 for r in recent if (at := _utc(r[0])) is not None and now_utc - at < timedelta(hours=1)) >= cap
 
 
-def _may_run(conn, cfg: dict, today: date, now_utc: datetime) -> bool:
+def _row_cost(r, budget: float) -> float:
+    """What a `runs` row of a tagging run counts toward the day: its cost; a failed row with no cost whose error says
+    timeout or budget counts the whole budget (the runner cannot know what a killed run cost)."""
+    cost = float(r["cost_usd"] or 0)
+    if not r["ok"] and cost <= 0 and str(r["error"] or "").startswith(("timeout", "budget")):
+        return budget
+    return cost
+
+
+def _rested(conn, cfg: dict, today: date) -> dict | None:
+    """The day's breaker (fix round 1), read-only, one SELECT over today's `tagging` rows (the owner's day, as `usage` reads
+    it: from his midnight in UTC less a day, then each row's day decided exactly). {"why": "failures", "n", "line"} when
+    `claude.tagging.day_failures` runs failed today (the once-a-day unavailable row left out): BOTH queues rest. {"why":
+    "cost", "usd", "line"} when today's ARRIVAL runs (rows whose summary does not start with WORDS["by_request"]) came to
+    `claude.tagging.day_usd` or more: arrival rests, a request does not. Else None. Until the owner's next day."""
+    from . import usage
     from .claude import runner as _runner
-    if not tags.lists(cfg, conn)["type"]:
-        return False
-    if _runner.unavailable_today(conn, today):
-        return False
-    return not _capped(conn, cfg, now_utc)
+    tz = usage._zone(cfg)
+    since = (datetime.combine(today, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+    budget = float(C.get(cfg, f"claude.budgets_usd.{KIND}", _runner.BUDGETS_USD.get(KIND, 0.15)))
+    fails, usd = 0, 0.0
+    for r in conn.execute("SELECT started_at, ok, cost_usd, summary, error FROM runs WHERE kind = ? AND started_at >= ?", (KIND, since)).fetchall():
+        if usage._day_of(r["started_at"], tz) != today:
+            continue
+        if not r["ok"] and WORDS["unavailable"] not in str(r["error"] or ""):
+            fails += 1
+        if not str(r["summary"] or "").startswith(WORDS["by_request"]):
+            usd += _row_cost(r, budget)
+    n = _int(cfg, "day_failures", DAY_FAILURES)
+    if fails >= n:
+        return {"why": "failures", "n": fails, "line": WORDS["rest_failures"].format(n=fails)}
+    if usd >= _usd(cfg, "day_usd", DAY_USD) - 1e-9:
+        return {"why": "cost", "usd": round(usd, 4), "line": WORDS["rest_cost"].format(x=f"{usd:.2f}")}
+    return None
+
+
+def _gate(conn, cfg: dict, today: date, now_utc: datetime) -> tuple[bool, bool, dict | None]:
+    """(may run at all, may run arrival, the rest or None). Reads only."""
+    from .claude import runner as _runner
+    if not tags.lists(cfg, conn)["type"] or _runner.unavailable_today(conn, today):
+        return False, False, None
+    rest = _rested(conn, cfg, today)
+    if rest and rest["why"] == "failures":
+        return False, False, rest
+    return not _capped(conn, cfg, now_utc), rest is None, rest
+
+
+def _may_run(conn, cfg: dict, today: date, now_utc: datetime) -> bool:
+    """Whether any tagging may run now (the kinds of work, Claude available today, the day's breaker, the hourly cap)."""
+    return _gate(conn, cfg, today, now_utc)[0]
+
+
+def _rest_unsaid(conn, rest: dict | None, today: date) -> bool:
+    return bool(rest) and get_settings(conn).get(RESTED_KEY) != today.isoformat()
+
+
+def _say_rest(conn, rest: dict | None, today: date) -> str | None:
+    """The rest said once a day: one `runs` row of kind `tags` (never `tagging`: it counts toward neither the cap nor the
+    breaker), ok 0, its summary the WORDS sentence, and `state.tagging.rested` set to the day. Commits."""
+    if not _rest_unsaid(conn, rest, today):
+        return None
+    log_run(conn, JOB, 0, ok=False, summary=rest["line"])
+    set_setting(conn, RESTED_KEY, today.isoformat())
+    conn.commit()
+    return rest["line"]
 
 
 def due(conn, cfg: dict, now: datetime | None = None, *, now_utc: datetime | None = None) -> bool:
-    """Whether `job` has a group to run now (the scheduler asks before it runs the job, so an idle tick writes nothing but
-    the stamp, once). Commits what it writes."""
+    """Whether `job` has something to do now: a group to run, or a rest to say in the Log (the scheduler asks before it
+    runs the job, so an idle tick writes nothing but the stamp, once). Commits what it writes."""
     if not C.value(cfg, "claude.tagging.enabled"):
         return False
     _stamp(conn)
     now_utc = now_utc or datetime.now(timezone.utc)
     today = now.date() if now is not None else definitions.today(cfg)
-    return _may_run(conn, cfg, today, now_utc) and bool(_pick(conn, cfg, now_utc, pop=False)[0])
+    ok, arrival_ok, rest = _gate(conn, cfg, today, now_utc)
+    if _rest_unsaid(conn, rest, today):
+        return True
+    return ok and bool(_pick(conn, cfg, now_utc, pop=False, arrival=arrival_ok)[0])
 
 
 def job(conn, cfg: dict, now: datetime | None, runner=None, *, now_utc: datetime | None = None) -> str | None:
     """The scheduler's job, one group a call: nothing when `claude.tagging.enabled` is off, the kinds of work are empty,
-    Claude was unavailable today or the hourly cap is reached; else the first pending group, then the first arrival group
-    whose every task is past the delay, then (Task 3) the request. The run logs itself; this returns its line (or None)
-    and leaves no transaction open."""
+    Claude was unavailable today, the day's breaker rests it (said once a day in the Log) or the hourly cap is reached; else
+    the first pending group, then the first arrival group whose every task is past the delay, then (Task 3) the request.
+    The run logs itself; this returns its line (or the rest's, or None) and leaves no transaction open."""
     if not C.value(cfg, "claude.tagging.enabled"):
         return None
     _stamp(conn)
     now_utc = now_utc or datetime.now(timezone.utc)
     today = now.date() if now is not None else definitions.today(cfg)
-    if not _may_run(conn, cfg, today, now_utc):
-        return None
-    ids, queue = _pick(conn, cfg, now_utc, pop=True)
+    ok, arrival_ok, rest = _gate(conn, cfg, today, now_utc)
+    said = _say_rest(conn, rest, today)
+    if not ok:
+        return said
+    ids, queue, pending = _pick(conn, cfg, now_utc, pop=True, arrival=arrival_ok)
     if not ids:
-        return None
+        return said
     res = run_group(conn, cfg, ids, runner=runner, today=today, queue=queue or "arrival")
-    if res.get("unavailable") and queue != "arrival":    # an arrival group is found again; a pending one is put back
+    if (res.get("unavailable") or res.get("no_answer")) and pending:   # nothing counted: a pending group goes back first
         _put_first(conn, [{"ids": ids, "queue": queue}])
         conn.commit()
     return res.get("line") or res.get("error")
@@ -602,6 +700,15 @@ def _code(res) -> str:
     return "failed"
 
 
+def _no_answer(res, code: str | None) -> bool:
+    """A failed run in which the model never answered: not a timeout or a budget stop (a text can cause those), no cost, and
+    no usage reported (none, unknown, or no token in or out). A usage limit, an overloaded service or the network look so."""
+    if res.ok or code in ("timeout", "budget") or float(res.cost_usd or 0) > 0:
+        return False
+    u = res.usage
+    return u is None or not getattr(u, "known", True) or (int(getattr(u, "input_tokens", 0) or 0) + int(getattr(u, "output_tokens", 0) or 0)) == 0
+
+
 def _tids(ids) -> str:
     return ", ".join(f"Task-{i}" for i in ids)
 
@@ -687,27 +794,32 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
     a = _ask(conn, cfg, task_rows, runner=runner, today=today, lists=lists, owner_lists=owner, write_lists=write_lists)
     res, ms = a["res"], a["ms"]
     guard = not dry_run and queue != "command"
+    mark = WORDS["by_request"] if queue in REQUEST_QUEUES else ""     # how the day's breaker tells a request's row (pinned)
     if a["unavailable"]:
         if not dry_run and _runner.note_unavailable(conn, KIND, a["unavailable"], today):
-            log_run(conn, KIND, ms, ok=False, summary=_tids(tids), error=f"{str(res.error or a['unavailable'])[:600]} · {WORDS['unavailable']}",
+            log_run(conn, KIND, ms, ok=False, summary=mark + _tids(tids), error=f"{str(res.error or a['unavailable'])[:600]} · {WORDS['unavailable']}",
                     usage=res.usage)
         conn.commit()
         return {"ok": False, "error": res.error or a["unavailable"], "unavailable": a["unavailable"], "cost_usd": 0.0}
     if res.ok and not dry_run:
         _runner.clear_unavailable(conn)
     if a["code"]:
-        line = _failed_group(conn, tids, a["code"], queue) if guard else f"{_tids(tids)}: {a['code']}"
+        quiet = guard and _no_answer(res, a["code"])
+        if quiet:                                         # the model never answered (a usage limit, overload, the network):
+            line = WORDS["no_answer"].format(ids=_tids(tids))    # no task is to blame, so nothing is counted or split
+        else:
+            line = _failed_group(conn, tids, a["code"], queue) if guard else f"{_tids(tids)}: {a['code']}"
         err = a["code"] + ": " + str(res.error or SHAPE)[:600]
-        log_run(conn, KIND, ms, ok=False, summary=((WORDS["dry"] if dry_run else "") + line)[:1000], error=err[:1000],
+        log_run(conn, KIND, ms, ok=False, summary=(mark + (WORDS["dry"] if dry_run else "") + line)[:1000], error=err[:1000],
                 cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
-        return {"ok": False, "error": err, "code": a["code"], "line": line, "cost_usd": res.cost_usd}
+        return {"ok": False, "error": err, "code": a["code"], "line": line, "cost_usd": res.cost_usd, "no_answer": quiet}
     ops, dropped, sugg = a["ops"], a["dropped"], a["suggest"]
     k = sum(dropped.values())
     of = _of_words(conn, tids)
     if dry_run:
         line = WORDS["dry"] + _tagged_words(len(ops), k, of)
-        log_run(conn, KIND, ms, ok=True, summary=line, cost_usd=res.cost_usd, usage=res.usage)
+        log_run(conn, KIND, ms, ok=True, summary=mark + line, cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": True, "dry_run": True, "ops": ops, "dropped": dropped, "suggest": sugg, "prompt": a["prompt"],
                 "line": line, "cost_usd": res.cost_usd}
@@ -720,7 +832,7 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
     except Exception as e:                                # the run is paid for: it is logged, and nothing loops
         conn.rollback()
         line = _failed_group(conn, tids, "failed", queue) if guard else f"{_tids(tids)}: failed"
-        log_run(conn, KIND, ms, ok=False, summary=line[:1000], error=f"{WORDS['apply_failed']}: {type(e).__name__}"[:1000],
+        log_run(conn, KIND, ms, ok=False, summary=(mark + line)[:1000], error=f"{WORDS['apply_failed']}: {type(e).__name__}"[:1000],
                 cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
         return {"ok": False, "error": WORDS["apply_failed"], "line": line, "cost_usd": res.cost_usd}
@@ -738,7 +850,7 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
             line += WORDS["again"].format(ids=_tids(left))
         elif left:
             line += "; " + _failed_group(conn, left, "omitted", queue)
-    log_run(conn, KIND, ms, ok=True, summary=line[:1000], cost_usd=res.cost_usd, usage=res.usage)
+    log_run(conn, KIND, ms, ok=True, summary=(mark + line)[:1000], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return {"ok": True, "line": line, "batch_id": batch_id, "ops": ops, "dropped": dropped, "suggest": sugg, "kept": kept,
             "cost_usd": res.cost_usd}

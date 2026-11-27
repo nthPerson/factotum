@@ -134,7 +134,7 @@ claude:
   planner: { enabled: false }
   summary: { auto: false, auto_minutes: 10 }
   filing: { enabled: true }     # on by default: one small run (≈ 4 cents) after you add a task with only a name; `enabled: false` or Settings → Claude to keep it off
-  tagging: { enabled: true, delay_minutes: 15, hourly_cap: 6, batch: 20 }   # on by default: new tasks are tagged by one small run; nothing older until you tap; `enabled: false` or Settings → Stats to keep it off
+  tagging: { enabled: true, delay_minutes: 15, hourly_cap: 6, batch: 20, day_failures: 3, day_usd: 0.50, arrival_days: 7 }   # on by default: new tasks are tagged by one small run, resting for the day after 3 failed runs or $0.50; nothing older until you tap; `enabled: false` or Settings → Stats to keep it off
   ripple: { enabled: true, model: sonnet, delay_seconds: 60, hourly_cap: 10 }   # on by default: one light run (≈ 3 cents) after a linked task is closed or changes; `enabled: false` or Settings → Claude to keep it off
   aloud: { model: sonnet }
   lookup: { model: sonnet }
