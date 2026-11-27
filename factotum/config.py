@@ -58,12 +58,15 @@ SETTINGS_KEYS = [
     "handoff.enabled",                                                    # the assistant, stage 5 (its control: the page task)
     "handoff.folders", "handoff.machines_off",                            # hand-off approval: saved through their own routes (Task 3)
     "stats.time.ask",                                                     # task stats 1a: ask how long a finished task took
+    "claude.tagging.enabled",                                             # task stats 1b: tag new tasks (its control: Settings → Stats)
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
-# mail (PAID_SWITCHES, the mail suggestions); ripples and filing (ON_WHEN_NEW) are the two exceptions, on
-# unless switched off: each runs only after something the owner did, costs cents, and writes nothing
-# History cannot undo (the owner's decision, 2026-11-11). Read these with value(). The AST test in tests/test_stage3.py
+# mail (PAID_SWITCHES, the mail suggestions); the runs in ON_WHEN_NEW are the exceptions, on unless switched off.
+# Ripples and filing run only after something the owner did, cost cents, and write nothing History cannot undo
+# (the owner's decision, 2026-11-11). Tagging runs after a recording, a sweep or an add, on by the owner's decision D5
+# (2026-11-26), costs cents a run, writes nothing History cannot undo, and tags nothing older than the moment it is
+# first in effect without his tap. Read these with value(). The AST test in tests/test_stage3.py
 # holds every literal default for one of these keys elsewhere in the code to this table.
 DEFAULTS: dict[str, Any] = {
     "lifecycle.fade_days": 21, "lifecycle.fade_warn_days": 3, "lifecycle.last_call_days": 7,
@@ -111,10 +114,14 @@ DEFAULTS: dict[str, Any] = {
     "handoff.machines_off": [],
     # task stats 1a: a small question after a close; sends nothing and runs nothing paid, so in neither PAID_SWITCHES nor ON_WHEN_NEW
     "stats.time.ask": True,
+    # task stats 1b: tagging of NEW tasks, on by the owner's decision D5 (2026-11-26); in ON_WHEN_NEW, never PAID_SWITCHES
+    "claude.tagging.enabled": True,
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
-# On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.
-ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences", "assistant.enabled")
+# On when absent, and new when each came (2026-11-11 for ripples and filing; 2026-11-26 for tagging, D5): before it nothing
+# of the kind ran. Ripples and filing run after something the owner did; tagging after a recording, a sweep or an add, and
+# never on a task older than the moment it is first in effect without his tap.
+ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences", "assistant.enabled", "claude.tagging.enabled")
 # The code's defaults before 2026-11-10 (the four paid / mailing switches were on when absent; no ripple or
 # filing run existed), for `factotum effective --as-before` only: diff it against the plain output when deploying.
 OLD_DEFAULTS: dict[str, Any] = {**DEFAULTS, **{k: True for k in PAID_SWITCHES}, **{k: False for k in ON_WHEN_NEW}}

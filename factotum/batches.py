@@ -27,8 +27,25 @@ OPS |= RECORD_OPS
 RECORD_FIELDS = ("time", "answer")      # changes.field of a record op: never a task field, never "changed since"
 TIME_HOWS = ("close", "review", "later")
 ANSWER_HOWS = ("review", "later", "check")
-ANSWER_KINDS = {"dropped": definitions.DROP_REASONS + ("unsure",)}           # stage 1t adds "tag"
+ANSWER_KINDS = {"dropped": definitions.DROP_REASONS + ("unsure",)}
+# Check tags (1b) and the tag question (1t) share this record (D30): a followup_answer of kind tag also takes fields.detail
+# (a dict, at most DETAIL_MAX bytes as JSON) into task_answers.detail_json; no other kind takes one.
+ANSWER_KINDS["tag"] = ("right", "not_right", "unsure")
+DETAIL_MAX = 4096
 NO_BOUNDS = "a time answer needs the caller's bounds"
+# Task stats 1b: a task's tags (tags.py reads them). The `tag` op writes `task_tags` rows and one `changes` row of field
+# TAG_FIELD, and no `tasks` column (edited_at included): no ripple, no mirror, no "changed since" for either reader. Not
+# SETTABLE, not CREATABLE, not RECORD_OPS (the tray's record rule must not catch it), in no connector's, chat's or the
+# planner's op set. The keys it may write come from its caller (`tag_keys`, tags.keys): without them it is skipped whole.
+OPS |= {"tag"}
+TAG_FIELD = "tags"
+NOT_CHANGES = RECORD_FIELDS + (TAG_FIELD,)   # never "changed since": views.changed_since reads it; assist.changed_since's SQL
+                                             # lists the same three (a test holds the two equal)
+TAG_LISTS = ("type", "skill", "signal")      # equal to tags.LISTS (a test); batches imports nothing of tags
+TAG_WORDS = {"type": "kind of work", "skill": "skills", "signal": "signals"}
+NO_TAG_KEYS = "a tag needs the caller's lists"
+TAG_SHAPE = "a tag names lists (type, skill or signal), each a list of keys"
+TWO_TYPES = "a task has one kind of work at most"
 # What a `create` may carry; score, priority, status and mentions stay derived.
 CREATABLE = {"name", "project", "area", "due", "due_is_datetime", "hard", "effort", "context", "counterpart", "waiting_on", "manual_priority", "longterm", "snoozed_until"}
 CREATED_SOURCE = "Claude"          # the Source of a task a connector or skill created (and the default)
@@ -231,10 +248,12 @@ class TooMany(Exception):
 
 
 def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: date | None = None, closed_by: str | None = None, cause: dict | None = None,
-          max_rows: int | None = None, time_bounds: dict[str, tuple[int, int]] | None = None) -> dict:
+          max_rows: int | None = None, time_bounds: dict[str, tuple[int, int]] | None = None,
+          tag_keys: dict[str, frozenset[str]] | None = None) -> dict:
     """Apply a list of changes atomically; `cause` (what set the batch off) is stored as cause_json. `time_bounds`
     (`definitions.time_bounds(cfg)`, from the caller) gives a `time_answer` its stored interval: without it a time answer
-    is skipped, so no path that does not know the owner's working day can write one. With `max_rows`
+    is skipped, so no path that does not know the owner's working day can write one. `tag_keys` (`tags.keys(cfg, conn)`,
+    from the caller) is what a `tag` op may write: without it a tag op is skipped whole (NO_TAG_KEYS). With `max_rows`
     (a spoken Apply under the hourly cap of direct writes) the `changes` rows the batch really wrote are counted before
     the commit, and one row more raises TooMany with nothing written. Returns {"batch_id", "applied": n, "skipped": [...],
     (`batch_id` is None when every change was skipped: no batch row is kept for nothing)
@@ -265,6 +284,8 @@ def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: dat
                 applied += _follow_thread(conn, cur, ch, batch_id, undo, skipped, refs)
             elif op in RECORD_OPS:
                 applied += _record_op(conn, cur, ch, batch_id, time_bounds, undo, skipped)
+            elif op == "tag":
+                applied += _tag_op(conn, cur, ch, batch_id, source, cause, tag_keys, undo, skipped)
             elif _apply_one(conn, cur, ch, batch_id, source, today, closed_by, undo, skipped):
                 applied += 1
             if isinstance(ch, dict) and isinstance(ch.get("reminder_status"), dict):
@@ -576,13 +597,22 @@ def _record_op(conn, cur, ch: dict, batch_id: int, time_bounds, undo: list, skip
         if how not in ANSWER_HOWS:
             skipped.append({"task_id": tid, "why": f"a follow-up answer's how is one of {', '.join(ANSWER_HOWS)}"})
             return False
+        detail, detail_json = f.get("detail"), None
+        if detail is not None:                    # 1b: only a tag answer (Check tags, later the tag question) carries one
+            if kind != "tag":
+                skipped.append({"task_id": tid, "why": "only an answer about tags takes a detail"})
+                return False
+            detail_json = json.dumps(detail, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if isinstance(detail, dict) else None
+            if detail_json is None or len(detail_json.encode()) > DETAIL_MAX:
+                skipped.append({"task_id": tid, "why": f"a tag answer's detail is an object of at most {DETAIL_MAX // 1024} KB"})
+                return False
         live = task_records.live(conn, table, tid, kind)
-        if live and live["answer"] == answer:
+        if live and live["answer"] == answer and live["detail_json"] == detail_json:
             return False
         old = {"kind": kind, "answer": live["answer"]} if live else None
         new = {"kind": kind, "answer": answer}
-        insert = ("INSERT INTO task_answers (task_id, kind, answer, how, at, batch_id) VALUES (?, ?, ?, ?, ?, ?)",
-                  (tid, kind, answer, how, now, batch_id))
+        insert = ("INSERT INTO task_answers (task_id, kind, answer, detail_json, how, at, batch_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  (tid, kind, answer, detail_json, how, now, batch_id))
     cur.execute(f"UPDATE {table} SET removed_batch_id = ? WHERE task_id = ? AND kind = ? AND removed_batch_id IS NULL", (batch_id, tid, kind))
     cur.execute(*insert)
     row_id = cur.lastrowid
@@ -590,6 +620,108 @@ def _record_op(conn, cur, ch: dict, batch_id: int, time_bounds, undo: list, skip
                 (batch_id, tid, field, json.dumps(old) if old else None, json.dumps(new)))
     undo.append({"task_id": tid, "record": table, "row_id": row_id, "replaced_id": live["id"] if live else None, "batch_id": batch_id})
     return True
+
+
+def _json_or_none(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _live_tags(conn, task_id: int, lst: str) -> list[dict]:
+    """A task's live rows of one list (their batch not undone, as task_records.live), in the order written."""
+    return [dict(r) for r in conn.execute("SELECT t.key, t.by, t.batch_id, t.at FROM task_tags t JOIN batches b ON b.id = t.batch_id "
+                                          "WHERE t.task_id = ? AND t.list = ? AND b.undone_at IS NULL ORDER BY t.rowid", (task_id, lst)).fetchall()]
+
+
+def _tag_op(conn, cur, ch: dict, batch_id: int, source: str, cause, tag_keys, undo: list, skipped: list) -> bool:
+    """`tag`: replace a task's set for each list `fields.lists` names (type, skill, signal), any status (a closed task
+    takes tags). A key not in the caller's `tag_keys[list]` is skipped with a reason and the rest stands; without
+    `tag_keys` the op is skipped whole. `by` is owner for an owner batch (`definitions.owner_batch`), else model. An owner
+    batch writes only the lists it changes (nothing when none changes, as a field edit); any other batch always writes,
+    since its row is the record that the task was looked at. Per list written: every row of the list deleted (live or
+    left by an older build's undo: the key is the table's), one row per key, and for the op ONE `changes` row (field
+    `tags`, `old` / `new` as {list: keys}). No `tasks` column is written. Undo restores a list list by list (_undo_entries)."""
+    tid = ch.get("task_id")
+    if tag_keys is None:
+        skipped.append({"task_id": tid, "why": NO_TAG_KEYS})
+        return False
+    if type(tid) is not int or not get_task(conn, tid):
+        skipped.append({"task_id": tid, "why": "no such task"})
+        return False
+    f = ch.get("fields") if isinstance(ch.get("fields"), dict) else {}
+    named = f.get("lists")
+    if (not isinstance(named, dict) or not named or any(k not in TAG_LISTS for k in named)
+            or any(not isinstance(v, list) or not all(isinstance(x, str) for x in v) for v in named.values())):
+        skipped.append({"task_id": tid, "why": TAG_SHAPE})
+        return False
+    want: dict[str, list[str]] = {}
+    for lst in TAG_LISTS:
+        if lst not in named:
+            continue
+        allowed = tag_keys.get(lst) if isinstance(tag_keys, dict) else None
+        keep: list[str] = []
+        for k in named[lst]:
+            if not allowed or k not in allowed:
+                skipped.append({"task_id": tid, "why": f"'{k[:40]}' is not in your list of {TAG_WORDS[lst]}"})
+            elif k not in keep:
+                keep.append(k)
+        want[lst] = keep
+    if len(want.get("type", [])) > 1:
+        skipped.append({"task_id": tid, "why": TWO_TYPES})
+        return False
+    his = definitions.owner_batch(source, cause if isinstance(cause, dict) else None)[0]
+    by = "owner" if his else "model"
+    olds = {lst: _live_tags(conn, tid, lst) for lst in want}
+    if his:                                                   # an owner's edit writes only what it changes
+        want = {lst: keys for lst, keys in want.items() if set(keys) != {r["key"] for r in olds[lst]}}
+        if not want:
+            return False
+    now = now_iso()
+    entry: dict[str, dict] = {}
+    for lst, keys in want.items():
+        cur.execute("DELETE FROM task_tags WHERE task_id = ? AND list = ?", (tid, lst))
+        for k in keys:
+            cur.execute("INSERT INTO task_tags (task_id, list, key, by, batch_id, at) VALUES (?, ?, ?, ?, ?, ?)", (tid, lst, k, by, batch_id, now))
+        entry[lst] = {"old": [[r["key"], r["by"], r["batch_id"], r["at"]] for r in olds[lst]], "new": list(keys)}
+    cur.execute("INSERT INTO changes (batch_id, task_id, field, old, new) VALUES (?, ?, ?, ?, ?)",
+                (batch_id, tid, TAG_FIELD, json.dumps({lst: [r["key"] for r in olds[lst]] for lst in want}), json.dumps(want)))
+    undo.append({"task_id": tid, "tags": entry, "batch_id": batch_id})
+    return True
+
+
+def _undo_tags(conn, u: dict, skipped: list) -> int:
+    """Undo one `tag` entry list by list: a list whose live rows are exactly what the batch wrote, all of this batch, and
+    that no later batch not undone named since, gets its old rows back as they were (by, batch id, at); any other is
+    skipped and said. Returns the lists restored (each counts one); a malformed entry is UNKNOWN_UNDO."""
+    tid, bid, tg = u.get("task_id"), u.get("batch_id"), u.get("tags")
+
+    def ok_old(o) -> bool:
+        return (isinstance(o, list) and len(o) == 4 and all(isinstance(x, str) for x in (o[0], o[1], o[3])) and type(o[2]) is int)
+    if (type(tid) is not int or type(bid) is not int or not isinstance(tg, dict) or not tg
+            or any(lst not in TAG_LISTS or not isinstance(v, dict) for lst, v in tg.items())
+            or any(not isinstance(v.get("old"), list) or not all(ok_old(o) for o in v["old"])
+                   or not isinstance(v.get("new"), list) or not all(isinstance(k, str) for k in v["new"]) for v in tg.values())):
+        skipped.append({"task_id": tid if type(tid) is int else None, "why": UNKNOWN_UNDO})
+        return 0
+    later = [_json_or_none(r[0]) for r in conn.execute(
+        "SELECT c.new FROM changes c JOIN batches b ON b.id = c.batch_id WHERE c.task_id = ? AND c.field = ? AND c.batch_id > ? "
+        "AND b.undone_at IS NULL", (tid, TAG_FIELD, bid)).fetchall()]
+    restored = 0
+    for lst in TAG_LISTS:
+        if lst not in tg:
+            continue
+        live = _live_tags(conn, tid, lst)
+        if (sorted(r["key"] for r in live) != sorted(tg[lst]["new"]) or any(r["batch_id"] != bid for r in live)
+                or any(isinstance(n, dict) and lst in n for n in later)):
+            skipped.append({"task_id": tid, "why": f"Task-{tid}: its {TAG_WORDS[lst]} were changed after this batch; left as they are"})
+            continue
+        conn.execute("DELETE FROM task_tags WHERE task_id = ? AND list = ?", (tid, lst))
+        for k, by, ob, at in tg[lst]["old"]:
+            conn.execute("INSERT INTO task_tags (task_id, list, key, by, batch_id, at) VALUES (?, ?, ?, ?, ?, ?)", (tid, lst, k, by, ob, at))
+        restored += 1
+    return restored
 
 
 def _apply_one(conn, cur, ch: dict, batch_id: int, source: str, today: date, closed_by: str, undo: list, skipped: list) -> bool:
@@ -852,6 +984,9 @@ def _undo_entries(conn: sqlite3.Connection, entries: list) -> tuple[int, list[di
                 continue
             if type(u.get("replaced_id")) is int:
                 conn.execute(f"UPDATE {table} SET removed_batch_id = NULL WHERE id = ? AND removed_batch_id = ?", (u["replaced_id"], bid))
+        elif "tags" in u:                                    # a tag op: list by list, never a tasks column (1b)
+            restored += _undo_tags(conn, u, skipped)
+            continue
         elif "field" in u:
             if "new" in u:                                   # entries from before this check carry no `new` and are restored unchecked
                 now_v = conn.execute(f"SELECT {u['field']} FROM tasks WHERE id = ?", (u["task_id"],)).fetchone()

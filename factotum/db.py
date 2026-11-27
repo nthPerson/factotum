@@ -348,6 +348,23 @@ CREATE TABLE IF NOT EXISTS assistant_stats (       -- a stats ask a voice sessio
   by TEXT NOT NULL, ask_json TEXT NOT NULL, at TEXT NOT NULL    -- by: fast | model; never a number, never a person's name
 );
 CREATE INDEX IF NOT EXISTS assistant_stats_session ON assistant_stats (session_id, seq);
+CREATE TABLE IF NOT EXISTS task_tags (             -- a task's tags, one row per key (task stats 1b; written only by batches' tag op)
+  task_id INTEGER NOT NULL, list TEXT NOT NULL, key TEXT NOT NULL, by TEXT NOT NULL, batch_id INTEGER NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY (task_id, list, key)                 -- list: type | skill | signal; by: model | owner
+);
+CREATE INDEX IF NOT EXISTS idx_task_tags_key ON task_tags(list, key);
+CREATE TABLE IF NOT EXISTS tag_attempts (          -- failed tagging runs of a task alone (tagging.py); failures only, no task text
+  task_id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL, set_aside_at TEXT, last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS tag_suggestions (       -- a list entry a run suggested; only the owner's accept adds one (tagging.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, list TEXT NOT NULL, key TEXT, name TEXT NOT NULL, refs_json TEXT NOT NULL,
+  origins_json TEXT NOT NULL, count INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL,
+  state TEXT NOT NULL, decided_at TEXT              -- list: task_types | skills | signals; state: waiting | offered | accepted | dismissed
+);
+CREATE TABLE IF NOT EXISTS tag_checks (            -- one sitting of Check tags: its summary, no task text (tagging.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, n INTEGER NOT NULL, versions_json TEXT NOT NULL,
+  type_right INTEGER NOT NULL, skills_json TEXT NOT NULL, signals_json TEXT NOT NULL
+);
 """
 
 TASK_FIELDS = [

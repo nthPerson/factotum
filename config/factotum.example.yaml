@@ -84,6 +84,44 @@ taxonomy:
     - { name: Task,      description: contains actionable to-dos }
     - { name: Follow-up, description: contains items to circle back on }
     - { name: Personal,  description: contains goals or introspection }
+  # file only (task stats 1b). The lists a task's tags come from: exactly one kind of work per task (or none when nothing fits),
+  # several skills, several signals. A tag is stored by its key: reword a name freely (optional public_name: your wording for a
+  # public page), but a new key or a changed description makes a new version of the list. These two lists fit anyone; the code
+  # holds the same default. Restart the service after a change
+  task_types:
+    - { key: writing,          name: "Writing", description: "Drafting or revising a document others will read: a paper, report, proposal, post, documentation. Not a short message." }
+    - { key: engineering,      name: "Engineering", description: "Building, fixing, testing or deploying software, hardware or a technical system." }
+    - { key: research,         name: "Research", description: "Investigating an open question: reading the literature, designing or running experiments, collecting evidence." }
+    - { key: analysis,         name: "Analysis", description: "Working with data or evidence to reach a finding: statistics, models, evaluations, comparisons." }
+    - { key: design,           name: "Design", description: "Deciding how something should look or work before it is built: interfaces, products, studies, systems." }
+    - { key: study,            name: "Study", description: "Learning for a course, exam or certification: lectures, readings, assignments, practice." }
+    - { key: meeting_followup, name: "Meeting follow-up", description: "A small action whose whole point is to carry out what a meeting agreed: send the notes, share a file, book the next meeting. Not the substantive work a meeting assigned." }
+    - { key: correspondence,   name: "Correspondence", description: "Writing or answering messages, where the message is the work." }
+    - { key: admin,            name: "Admin", description: "Forms, paperwork, accounts, purchases, scheduling and compliance." }
+    - { key: leading,          name: "Leading and coordinating", description: "Running a group effort: setting direction, assigning work, chairing, keeping others' work on track." }
+    - { key: teaching,         name: "Mentoring and teaching", description: "Helping someone else learn: teaching, grading as a teacher, onboarding, mentoring." }
+    - { key: planning,         name: "Planning and strategy", description: "Deciding what to do and in what order: plans, roadmaps, priorities, goals, budgets." }
+    - { key: presenting,       name: "Presenting", description: "Preparing or giving a talk, demo, poster, pitch or lesson." }
+    - { key: reviewing,        name: "Reviewing and feedback", description: "Judging others' work: peer review, code review, feedback, assessing applications." }
+    - { key: outreach,         name: "Outreach and networking", description: "Building relationships beyond the team: applications, events, introductions, recruiting." }
+    - { key: operations,       name: "Operations and upkeep", description: "Keeping something running: maintenance, equipment, logistics, tools and spaces." }
+    - { key: personal,         name: "Personal", description: "Life outside work, school and research." }
+  skills: []                    # personal, so none ship; the seed run proposes a first list from your finished tasks. By hand, e.g.:
+  #   - { key: python, name: "Python", description: "Writing or reading Python code." }
+  #   - { key: statistics, name: "Statistics", description: "Choosing, running or explaining a statistical method." }
+  signals:                      # read by the model from the task's own text; set only when the text shows that you did it
+    - { key: led_others,        name: "Led others", description: "He directed a group's work or decisions: ran, chaired, assigned, set direction." }
+    - { key: delegated,         name: "Delegated", description: "He handed a defined piece of work to someone and kept track of it." }
+    - { key: mentored,          name: "Mentored", description: "He taught, coached or helped a specific person grow." }
+    - { key: cross_team,        name: "Worked across teams", description: "The work involved another team, department, lab, organisation or discipline." }
+    - { key: stakeholder,       name: "Faced a client or stakeholder", description: "He dealt directly with a client, partner, sponsor, committee, examiner or the public." }
+    - { key: initiative,        name: "Took the initiative", description: "The text says he proposed, started or volunteered for it beyond what was asked." }
+    - { key: decided,           name: "Made a decision", description: "He weighed options and decided, or recommended a decision others took." }
+    - { key: improved_process,  name: "Improved how things are done", description: "He made a recurring process faster, safer or simpler." }
+    - { key: secured_resources, name: "Secured resources", description: "He obtained funding, access, approval, equipment, data or people." }
+    - { key: learned_new,       name: "Learned something new", description: "The task needed a tool, method or field new to him." }
+    - { key: deliverable,       name: "A deliverable", description: "The task is to produce something others use and hand it over: submit, ship, send, present. (Feeds \"Delivered\", §4.6; not shown under its own name.)" }
+  retired_tags: {}              # "skills.old_key": new_key. Tags of a removed entry are counted under its replacement
 
 lifecycle:                      # Settings → Review and lifecycle has a control for every key here but the last two
   fade_days: 21                 # taste: undated backlog fades after this many quiet days (a new mention resets the clock)
@@ -336,6 +374,7 @@ claude:                         # headless `claude -p` runs (§2 for the CLI; `f
   summary: { auto: false, auto_minutes: 10 }   # Settings → Claude. auto on = the Today tab's summary is rewritten by one light run (≈ $0.18) when it goes stale,
                                 # at most every auto_minutes; off = a badge and the Refresh button only
   filing: { enabled: true }     # stage 7, Settings → Claude. On = a task you add with only a name gets one small run (no tools, ≈ $0.04, at most budgets_usd.filing) that suggests its project, effort, a likely link and a likely twin as chips; ON when absent: `enabled: false` here or untick it in Settings to keep it off
+  tagging: { enabled: true, delay_minutes: 15, hourly_cap: 6, batch: 20 }   # task stats 1b, Settings → Stats ("Tag new tasks"). On = tasks that arrive (a recording, a sweep, an add) are tagged from taxonomy.task_types / skills / signals by one small run (no tools) delay_minutes after they arrive, at most batch tasks a run and hourly_cap runs an hour; nothing older is tagged until you tap. ON when absent: `enabled: false` here or untick it in Settings → Stats to keep it off
   ripple: { enabled: true, model: sonnet, delay_seconds: 60, hourly_cap: 10 }   # Settings → Claude. On = when a linked task is closed or changes, one light run (no tools, ≈ $0.03) brings the tasks linked to it up to date: it rewrites their text (History, one Undo) and suggests the rest on Review; delay_seconds of quiet first, at most hourly_cap runs an hour; ON when absent: `enabled: false` here or untick it in Settings to keep it off
   aloud: { model: sonnet }      # Settings → Claude. The model of the one process Review aloud keeps open for a session's sentences (review.aloud.sentences)
   lookup: { model: sonnet }     # Settings → Claude. The model of a web lookup's reader run (assistant.web.enabled)

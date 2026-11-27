@@ -62,7 +62,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import followups, handoff, handoff_machines, task_records
+from . import followups, handoff, handoff_machines, tags, task_records
 from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
@@ -881,6 +881,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         t["history"] = history(task_id, before, limit)
         if (rec := task_records.of_task(conn, task_id)) is not None:     # task stats 1a: only a task with a live record has the key
             t["time"] = rec
+        t["tags"] = tags.of_task(conn, eff_cfg(), task_id)         # task stats 1b: every task, open or closed (GET /api/tasks gains nothing)
         # The value before this request (the page marks what changed since), then the stamp that
         # clears the task's "changed" marker: opening a task is looking at its neighbours.
         if peek:                                                 # Review's editor reads the task without having looked at its neighbours

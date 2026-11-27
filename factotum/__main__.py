@@ -68,7 +68,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:20])}" if missing else None   # twenty: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, then chat_messages.about and aloud_sessions.mode
+    return f"it has no {', '.join(missing[:24])}" if missing else None   # twenty-four: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, then chat_messages.about and aloud_sessions.mode
 
 
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:

@@ -114,6 +114,38 @@ taxonomy:
     - { name: Task,      description: contains actionable to-dos }
     - { name: Follow-up, description: contains items to circle back on }
     - { name: Personal,  description: contains goals or introspection }
+  task_types:                   # task stats 1b: the shipped lists, equal to tags.py and the example (tests/test_tags_lists.py)
+    - { key: writing,          name: "Writing", description: "Drafting or revising a document others will read: a paper, report, proposal, post, documentation. Not a short message." }
+    - { key: engineering,      name: "Engineering", description: "Building, fixing, testing or deploying software, hardware or a technical system." }
+    - { key: research,         name: "Research", description: "Investigating an open question: reading the literature, designing or running experiments, collecting evidence." }
+    - { key: analysis,         name: "Analysis", description: "Working with data or evidence to reach a finding: statistics, models, evaluations, comparisons." }
+    - { key: design,           name: "Design", description: "Deciding how something should look or work before it is built: interfaces, products, studies, systems." }
+    - { key: study,            name: "Study", description: "Learning for a course, exam or certification: lectures, readings, assignments, practice." }
+    - { key: meeting_followup, name: "Meeting follow-up", description: "A small action whose whole point is to carry out what a meeting agreed: send the notes, share a file, book the next meeting. Not the substantive work a meeting assigned." }
+    - { key: correspondence,   name: "Correspondence", description: "Writing or answering messages, where the message is the work." }
+    - { key: admin,            name: "Admin", description: "Forms, paperwork, accounts, purchases, scheduling and compliance." }
+    - { key: leading,          name: "Leading and coordinating", description: "Running a group effort: setting direction, assigning work, chairing, keeping others' work on track." }
+    - { key: teaching,         name: "Mentoring and teaching", description: "Helping someone else learn: teaching, grading as a teacher, onboarding, mentoring." }
+    - { key: planning,         name: "Planning and strategy", description: "Deciding what to do and in what order: plans, roadmaps, priorities, goals, budgets." }
+    - { key: presenting,       name: "Presenting", description: "Preparing or giving a talk, demo, poster, pitch or lesson." }
+    - { key: reviewing,        name: "Reviewing and feedback", description: "Judging others' work: peer review, code review, feedback, assessing applications." }
+    - { key: outreach,         name: "Outreach and networking", description: "Building relationships beyond the team: applications, events, introductions, recruiting." }
+    - { key: operations,       name: "Operations and upkeep", description: "Keeping something running: maintenance, equipment, logistics, tools and spaces." }
+    - { key: personal,         name: "Personal", description: "Life outside work, school and research." }
+  skills: []
+  signals:
+    - { key: led_others,        name: "Led others", description: "He directed a group's work or decisions: ran, chaired, assigned, set direction." }
+    - { key: delegated,         name: "Delegated", description: "He handed a defined piece of work to someone and kept track of it." }
+    - { key: mentored,          name: "Mentored", description: "He taught, coached or helped a specific person grow." }
+    - { key: cross_team,        name: "Worked across teams", description: "The work involved another team, department, lab, organisation or discipline." }
+    - { key: stakeholder,       name: "Faced a client or stakeholder", description: "He dealt directly with a client, partner, sponsor, committee, examiner or the public." }
+    - { key: initiative,        name: "Took the initiative", description: "The text says he proposed, started or volunteered for it beyond what was asked." }
+    - { key: decided,           name: "Made a decision", description: "He weighed options and decided, or recommended a decision others took." }
+    - { key: improved_process,  name: "Improved how things are done", description: "He made a recurring process faster, safer or simpler." }
+    - { key: secured_resources, name: "Secured resources", description: "He obtained funding, access, approval, equipment, data or people." }
+    - { key: learned_new,       name: "Learned something new", description: "The task needed a tool, method or field new to him." }
+    - { key: deliverable,       name: "A deliverable", description: "The task is to produce something others use and hand it over: submit, ship, send, present. (Feeds \"Delivered\", §4.6; not shown under its own name.)" }
+  retired_tags: {}
 
 lifecycle:
   fade_days: 21          # undated backlog fades after this many quiet days
@@ -348,6 +380,7 @@ claude:
   summary: { auto: true, auto_minutes: 10 }   # the Today tab's summary: rewritten by one light run when it goes stale (a row it is about changed,
                                 # or something became urgent), at most this often; off = a badge and the Refresh button only. Settings → Claude.
   filing: { enabled: false }
+  tagging: { enabled: false, delay_minutes: 15, hourly_cap: 6, batch: 20 }   # task stats 1b: the suite keeps the paid run off; a test turns it on
   ripple: { enabled: false, model: sonnet, delay_seconds: 60, hourly_cap: 10 }   # Settings → Claude. On = when a linked task is closed or changes, one light run (no tools) brings the tasks linked to it up to date: it rewrites their text (History, one Undo) and suggests the rest on Review; delay_seconds of quiet first, at most hourly_cap runs an hour
   timeouts_s: { sync_file: 600, today_summary: 180, mail_triage: 240, planner_morning: 480, chat_turn: 240, filing: 120, ripple: 180 }
 

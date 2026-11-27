@@ -14,7 +14,7 @@ import sqlite3
 import sys
 from datetime import date
 
-from . import batches, definitions, followups
+from . import batches, definitions, followups, tags
 from .db import begin_write, now_iso, set_setting
 
 STRIP = ("source_key", "created_source", "source_link", "account", "reminder_status")   # as api.apply_batch: the page never chooses these
@@ -460,8 +460,12 @@ def apply(conn: sqlite3.Connection, cfg: dict, today: date, *, keys: list[str] |
             conn.commit()
             return {"batch_id": None, "applied": 0, "skipped": left_out + gone2, "created": [], "refs": {}, "ripple_queued": [],
                     "gone": gone, "cards": [], "finished": False, "tray": read(conn)}
+        # A tag row (1b, key <id>:tags:<list>) is written against the effective lists, read only when one is in the batch, so
+        # an Apply without one makes no statement more (Review's statement pins).
+        tag_keys = tags.keys(cfg, conn) if any(c.get("op") == "tag" for c in changes) else None
         res = batches.apply(conn, changes, source, today, cause=dict(cause or {}, staged_by=staged_by), max_rows=max_rows,
-                            time_bounds=definitions.time_bounds(cfg))   # a follow-up's time answer: the bounds of the config in force
+                            time_bounds=definitions.time_bounds(cfg),   # a follow-up's time answer: the bounds of the config in force
+                            tag_keys=tag_keys)
     except Exception:
         conn.rollback()
         raise

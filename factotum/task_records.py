@@ -14,7 +14,7 @@ from datetime import date
 from . import batches, definitions
 
 TABLES = ("task_time", "task_answers")
-TABLE_OF = {"took": "task_time", "start": "task_time", "dropped": "task_answers"}
+TABLE_OF = {"took": "task_time", "start": "task_time", "dropped": "task_answers", "tag": "task_answers"}   # tag: Check tags (1b)
 
 
 def live(conn: sqlite3.Connection, table: str, task_id: int, kind: str) -> dict | None:
