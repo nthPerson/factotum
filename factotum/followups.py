@@ -150,6 +150,7 @@ def make_rows(conn, cfg: dict, now_utc: datetime | None = None) -> str | None:
     ask = _ask_on(cfg)
     stamp = now.isoformat()
     last, made = mark, 0
+    asks_tags = tag_per_week(cfg) > 0                       # 1t: with the weekly cap at 0 the walk reads nothing for tags
     cands: dict[int, tuple[int, str]] = {}                  # 1t: task -> (batch, why) of its LAST walked event, in walk order
     for b in rows(conn, "SELECT id, source, created_at, applied_at, undone_at FROM batches WHERE id > ? ORDER BY id", (mark,)):
         when = _at(b["applied_at"]) or _at(b["created_at"])
@@ -160,7 +161,7 @@ def make_rows(conn, cfg: dict, now_utc: datetime | None = None) -> str | None:
             continue
         for status, kind in (("done", "took"), ("dropped", "dropped")):
             for tid in _closed_to(conn, b["id"], status):
-                if kind == "took":
+                if kind == "took" and asks_tags:
                     cands.pop(tid, None)
                     cands[tid] = (b["id"], "close")
                 t = get_task(conn, tid)
@@ -170,12 +171,12 @@ def make_rows(conn, cfg: dict, now_utc: datetime | None = None) -> str | None:
                 if ok:
                     made += conn.execute("INSERT OR IGNORE INTO followups (kind, task_id, made_at, why, batch_id) VALUES (?, ?, ?, ?, ?)",
                                          (kind, tid, stamp, WHY[kind], b["id"])).rowcount
-        if b["source"] == "tagging":
+        if asks_tags and b["source"] == "tagging":
             for (tid,) in conn.execute("SELECT task_id FROM changes WHERE batch_id = ? AND field = 'tags' GROUP BY task_id ORDER BY MIN(id)",
                                        (b["id"],)).fetchall():
                 cands.pop(tid, None)
                 cands[tid] = (b["id"], "tagged")
-    if cands and tag_per_week(cfg) > 0:
+    if cands:
         made += _tag_rows(conn, cfg, now, cands)
     if last != mark:
         set_setting(conn, SINCE_KEY, last)
@@ -188,7 +189,14 @@ def _tag_rows(conn, cfg: dict, now: datetime, cands: dict[int, tuple[int, str]])
     the six before), in walk order: a task still done, not closed by a merge or an undo, not a Canvas zero, closed (its owner
     day of `completed_at`) at most `keep_days` before today, with no live tag answer (Review's or Check tags') and no tag row
     ever, gets a row when `doubt` asks something; `asks_json` holds the list, the key and the code, never a name. A candidate
-    passed over by the cap is never asked: the mark has moved on. Answers how many rows it made."""
+    passed over by the cap is never asked: the mark has moved on. First ONE read of the candidates' status: those not done
+    (arrival tagging touches open tasks) are dropped before anything else is read, so a run with no finished candidate reads
+    no week, no lists, no answers and no tags. Answers how many rows it made."""
+    done = {r[0] for r in conn.execute("SELECT id FROM tasks WHERE status = 'done' AND id IN (SELECT value FROM json_each(?))",
+                                       (json.dumps(list(cands)),)).fetchall()}
+    cands = {tid: v for tid, v in cands.items() if tid in done}
+    if not cands:
+        return 0
     stamp = now.isoformat()
     today = _day(stamp, cfg)
     cap = tag_per_week(cfg)

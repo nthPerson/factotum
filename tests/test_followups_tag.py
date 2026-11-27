@@ -237,6 +237,32 @@ def test_six_a_week_at_most(conn, cfg):
     assert F.tag_per_week(with_key(cfg, "review.followups.tag_per_week", -1)) == 6
 
 
+def test_arrival_tagging_of_open_tasks_costs_the_job_no_tag_read(conn, cfg):
+    """Fix round 1: arrival tagging touches OPEN tasks; the job drops them on one status read before any other tag read, and
+    with the weekly cap at 0 it makes no tag statement at all."""
+    w = W(conn, cfg)
+    for i in (1, 2, 3):
+        w.mk(i)
+        w.tag(i, type=["writing"], signal=["decided"])
+    w.answer(3, "right", {"type": {"was": ["writing"], "now": ["writing"]}, "versions": {"type": w.vers()["type"]}})
+    said: list[str] = []
+    conn.set_trace_callback(said.append)
+    w.run()
+    conn.set_trace_callback(None)
+    tagish = ("task_answers", "task_tags", "state.tags.added", "kind = 'tag'", "c.field = 'tags'")
+    assert tag_rows(conn) == [] and not [s for s in said if any(x in s for x in tagish + ("FROM tasks WHERE id = ",))], said
+    assert sum(1 for s in said if "status = 'done' AND id IN" in s) == 1            # the one bounded status read
+    for i in (4, 5):
+        w.mk(i)
+        w.tag(i, type=["writing"], signal=[])
+    w.close([4, 5])
+    said.clear()
+    conn.set_trace_callback(said.append)
+    w.run(cfg=with_key(cfg, "review.followups.tag_per_week", 0))
+    conn.set_trace_callback(None)
+    assert tag_rows(conn) == [] and not [s for s in said if any(x in s for x in tagish + ("field = 'tags'", "json_each"))], said
+
+
 def test_the_rule_reads_no_model_words(conn, cfg):
     """ADVERSARIAL (the design's attack): text a model or a stranger wrote is planted everywhere the run could put it."""
     w = W(conn, cfg)
