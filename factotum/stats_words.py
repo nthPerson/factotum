@@ -3,7 +3,7 @@ fixed templates (`spoken.TEMPLATES`, keys `st_…`) and gives strings. It never 
 slot needs (a base is always said, an unknown is said as unknown, the two follow-through classes are never in one number).
 Digits on the page and in the command (`say=False`), number words aloud (`say=True`: `spoken.view_count`, `dates.ordinal_words`)."""
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from . import dates, definitions as D, spoken
 
@@ -23,6 +23,11 @@ SOURCE_WORDS = {"hand": "By hand", "recording": "Recordings", "canvas": "Canvas"
                 "calendar": "Calendar", "planner": "Planner"}
 NONE_WORD = "No size"
 NO_PROJECT = "No project"
+# stats by voice (1v): a span as a noun, for "{a}, against {b}." (words of the voice; the forbidden-words test reads them)
+SPAN_WORDS = {"this_week": "this week", "last_week": "last week", "today": "today", "yesterday": "yesterday", "this_year": "this year",
+              "all": "all time"}
+COMPARE_FIGURES = ("flow", "finished", "follow_through")          # the figures a comparison is said for (R8: totals the engine gives)
+PROJECT_FIGURES = ("flow", "finished", "follow_through", "went_past", "turnaround")
 SLOT = re.compile(r"\{(\w+)\}")
 SEP = re.compile(r"(, and | and |, )(?=\{)")
 
@@ -182,6 +187,75 @@ def _span(result: dict, today: date, say: bool) -> str:
     if frm is not None and frm == to:
         return fill("st_span_one", say, day=frm, today=today)
     return fill("st_span", say, **{"from": frm, "to": to, "today": today})
+
+
+def _month_word(d: date, today: date) -> str:
+    """A month's name, with its year in digits when it is not today's year ("October", "October 2025")."""
+    return dates.MONTH_NAMES[d.month - 1] + (f" {d.year}" if d.year != today.year else "")
+
+
+def _whole_month(frm: date, to: date) -> bool:
+    return frm.day == 1 and (frm.year, frm.month) == (to.year, to.month) and (to + timedelta(days=1)).day == 1
+
+
+def _whole_year(frm: date, to: date) -> bool:
+    return (frm.month, frm.day, to.month, to.day) == (1, 1, 12, 31) and frm.year == to.year
+
+
+def said_span(result: dict, today: date) -> str:
+    """The span aloud, in Factotum's words, from the resolved dates (the engine's `range`; a clamped custom `from` is the day
+    used): the first that applies of all time, one day, this month so far, this year so far, a whole month, a whole year, since a
+    day under a week back, since a day, last week, else "{from} to {to}.". The page and `request` keep `_span`'s words."""
+    rng, par = result["range"], result["params"]
+    frm, to = _date(rng["from"]), _date(rng["to"])
+    if par["period"] == "all" or frm is None or to is None:
+        return _span(result, today, True)
+    if frm == to:
+        if frm == today:
+            return T["st_v_today"]
+        if frm == today - timedelta(days=1):
+            return T["st_v_yesterday"]
+        return fill("st_span_one", True, day=frm, today=today)
+    if to == today and frm == today.replace(day=1):
+        return T["st_v_month_so_far"]
+    if to == today and frm == date(today.year, 1, 1):
+        return T["st_v_year_so_far"]
+    if _whole_month(frm, to):
+        return fill("st_v_month", True, month=_month_word(frm, today))
+    if _whole_year(frm, to):
+        return fill("st_v_year", True, year=str(frm.year))
+    if to == today and (today - frm).days < 7:
+        return fill("st_v_since", True, weekday=dates.DAY_NAMES[frm.weekday()])
+    if to == today:
+        return fill("st_v_since_day", True, day=frm, today=today)
+    if par["period"] == "last_week":
+        return fill("st_v_last_week", True, **{"from": frm, "to": to, "today": today})
+    return fill("st_span", True, **{"from": frm, "to": to, "today": today})
+
+
+def span_name(frm: date | None, to: date, today: date, *, period: str | None = None, week_start: int | None = None) -> str:
+    """A span as a noun, for "{a}, against {b}.": a whole month or this month so far is the month's name; this week, last week,
+    today, yesterday and this year are SPAN_WORDS (a week known by `period`, or by its days when `week_start` is given); a whole
+    year is the year; all time is SPAN_WORDS["all"]; else "{from} to {to}" as `day` says them aloud."""
+    frm, to = _date(frm) if frm is not None else None, _date(to)
+    if frm is None or period == "all":
+        return SPAN_WORDS["all"]
+    week0 = today - timedelta(days=(today.weekday() - week_start) % 7) if isinstance(week_start, int) else None
+    if _whole_month(frm, to) or (to == today and frm == today.replace(day=1)):
+        return _month_word(frm, today)
+    if period == "this_week" or (week0 is not None and (frm, to) == (week0, today)):
+        return SPAN_WORDS["this_week"]
+    if period == "last_week" or (week0 is not None and (frm, to) == (week0 - timedelta(days=7), week0 - timedelta(days=1))):
+        return SPAN_WORDS["last_week"]
+    if frm == to == today:
+        return SPAN_WORDS["today"]
+    if frm == to == today - timedelta(days=1):
+        return SPAN_WORDS["yesterday"]
+    if to == today and frm == date(today.year, 1, 1):
+        return SPAN_WORDS["this_year"]
+    if _whole_year(frm, to):
+        return str(frm.year)
+    return f"{day(frm, today, True)} to {day(to, today, True)}"
 
 
 def _before(result: dict, today: date, say: bool) -> str:
@@ -619,25 +693,35 @@ def _words(s: str) -> int:
     return len(s.split())
 
 
+def _split_row(figure: str, p: dict, key, say: bool, to=None, today: date | None = None) -> str:
+    """One split row's words, the row of `key` in `p["split_rows"]` ("" when there is none or it has nothing to say): what
+    `_split_rows` says for each row, and what one project's answer says (stats by voice), so the two never differ."""
+    r = next((x for x in p.get("split_rows") or [] if x["key"] == key), None)
+    if r is None:
+        return ""
+    if figure in ("flow", "finished"):
+        return f"{_name(r['key'], say)}. " + _flow_line(r, say)
+    if figure in ("follow_through", "went_past"):
+        bits = []
+        for which in ("outside", "own"):
+            c = r[which]
+            bits.append(_class_first(which, c, say, to, today) if figure == "follow_through" else _went_past(which, c, say, to, today))
+        return f"{_name(r['key'], say)}. " + " ".join(b for b in bits if b)
+    if figure == "turnaround":
+        h = _days_head({"sizes": r["sizes"]}, say)
+        return f"{_name(r['key'], say)}. {h}" if h else ""
+    return ""
+
+
 def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int, to=None, today: date | None = None) -> list[str]:
     rows = p.get("split_rows") or []
-    out = []
     if figure in ("flow", "finished"):
-        for r in sorted(rows, key=lambda x: (-x["came"], x["key"]))[:top]:
-            out.append(f"{_name(r['key'], say)}. " + _flow_line(r, say))
-    elif figure in ("follow_through", "went_past"):
-        for r in sorted(rows, key=lambda x: x["key"])[:top]:
-            bits = []
-            for which in ("outside", "own"):
-                c = r[which]
-                bits.append(_class_first(which, c, say, to, today) if figure == "follow_through" else _went_past(which, c, say, to, today))
-            out.append(f"{_name(r['key'], say)}. " + " ".join(b for b in bits if b))
-    elif figure == "turnaround":
-        for r in sorted(rows, key=lambda x: x["key"])[:top]:
-            h = _days_head({"sizes": r["sizes"]}, say)
-            if h:
-                out.append(f"{_name(r['key'], say)}. {h}")
-    return out
+        order = sorted(rows, key=lambda x: (-x["came"], x["key"]))
+    elif figure in ("follow_through", "went_past", "turnaround"):
+        order = sorted(rows, key=lambda x: x["key"])
+    else:
+        return []
+    return [s for s in (_split_row(figure, p, r["key"], say, to, today) for r in order[:top]) if s]
 
 
 def _went_past(which: str, c: dict, say: bool, to=None, today: date | None = None) -> str:
@@ -668,19 +752,75 @@ def _fit(core: list[str], extra: list[str], rows: list[str], note: str, shed: bo
     return sentences()
 
 
-def _refuse(figure: str, reason: str | None, say: list[str]) -> dict:
-    return {"figure": figure, "say": say, "text": " ".join(say), "refused": reason}
+def _refuse(figure: str, reason: str | None, say: list[str], others: bool = False) -> dict:
+    return {"figure": figure, "say": say, "text": " ".join(say), "refused": reason, "others": others}
 
 
-def answer(result: dict, figure: str, today: date, *, split: str = "none", top: int = 3) -> dict:
-    """What one figure says aloud (number words): {"figure", "say": [sentences], "text", "refused": None | "tags_missing" | "split"}.
-    The span first; at most sixty words; a tag figure or a split by a tag waits for tags; a split the figure does not take is refused."""
+def _vs(which: str, a: dict, b: dict) -> str:
+    """One follow-through class set beside the same class of the other span: never the two classes together (R8)."""
+    k = "out" if which == "outside" else "own"
+    if not a["resolved"] or not b["resolved"]:
+        return T[f"st_v_{k}_vs_none"]
+    return fill(f"st_v_{k}_vs", True, a=a["on_time"], b=a["resolved"], c=a["within_day"], d=b["on_time"], e=b["resolved"], f=b["within_day"])
+
+
+def _compare(result: dict, against: dict, figure: str, name: str, today: date, week_start: int | None) -> dict:
+    """A figure of COMPARE_FIGURES for two spans, each fact "…, against …": only totals the engine gave for each (R8)."""
+    def noun(r):
+        return span_name(_date(r["range"]["from"]), _date(r["range"]["to"]), today, period=r["params"]["period"], week_start=week_start)
+    lead = fill("st_v_against", True, a=noun(result), b=noun(against))
+    pa, pb = result["panels"].get(name), against["panels"].get(name)
+    if pa is None or pb is None:
+        raise ValueError(f"the result has no {name} panel")
+    for r, p in ((result, pa), (against, pb)):
+        none = _none(r, p, name, today, True)
+        if none:
+            return _refuse(figure, None, [lead, none])
+    older = min((result, against), key=lambda r: str(r["range"]["to"]))
+    era = _era(older, today, True)
+    extra: list[str] = []
+    if figure in ("flow", "finished"):
+        fa, fb = pa["figures"], pb["figures"]
+        core = [lead, fill("st_v_finished_vs", True, a=fa["finished"], b=fb["finished"])]
+        if figure == "flow":
+            extra = [fill("st_v_came_vs", True, a=fa["came"], b=fb["came"])]
+        extra.append(fill("st_v_dropped_vs", True, a=fa["dropped"], b=fb["dropped"]))
+    else:
+        core = [lead, _vs("outside", pa["outside"], pb["outside"]), _vs("own", pa["own"], pb["own"])]
+    return _refuse(figure, None, _fit(core, extra, [], era, False))
+
+
+def _waits(p: dict) -> tuple[str, bool]:
+    """The names sentence of People: the two people he waits on most (`wait_rows`), each a person's name as the records wrote it
+    (an address alone is "someone"), and whether a name is said (others' words)."""
+    rows = (p.get("wait_rows") or [])[:2]
+    if not rows:
+        return "", False
+    names = [spoken.person(r.get("name") or "") for r in rows]
+    said = [n or T["someone"] for n in names]
+    if len(said) == 2 and said[0] != said[1]:
+        return fill("st_v_wait_two", True, a=said[0], b=said[1]), any(names)
+    return fill("st_v_wait_one", True, a=said[0]), bool(names[0])
+
+
+def answer(result: dict, figure: str, today: date, *, split: str = "none", top: int = 3, against: dict | None = None,
+           project: str | None = None, week_start: int | None = None) -> dict:
+    """What one figure says aloud (number words): {"figure", "say": [sentences], "text", "refused": None | "tags_missing" | "split"
+    | "compare" | "project", "others": whether a person's name is said}. The span first, in Factotum's words (`said_span`); at
+    most sixty words; a tag figure or a split by a tag waits for tags; a split the figure does not take is refused. `against` (a
+    second result, the comparison span, same params otherwise) sets each fact beside the other span's, for COMPARE_FIGURES only;
+    `project` (a result computed with split "project") says that project's row alone, for PROJECT_FIGURES only; a comparison
+    of one project is refused "compare". `week_start` lets a comparison name a week by its days ("last week")."""
     if figure in TAG_FIGURES or split in TAG_SPLITS:
         return _refuse(figure, "tags_missing", [T["st_tags_later"]])
     if figure not in FIGURE_PANELS:
         raise ValueError(f"unknown figure {figure!r}")
     if split not in ("none", "project", "area", "source"):
         return _refuse(figure, "split", [])
+    if against is not None and (figure not in COMPARE_FIGURES or project is not None):
+        return _refuse(figure, "compare", [])
+    if project is not None and figure not in PROJECT_FIGURES:
+        return _refuse(figure, "project", [])
     name = FIGURE_PANELS[figure]
     p = result["panels"].get(name)
     if p is None:
@@ -694,12 +834,23 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
                 return _refuse(figure, "split", [])
         elif have != split or p.get("split_rows") is None:
             return _refuse(figure, "split", [])
-    span = _span(result, today, True)
+    if project is not None and (result["params"].get("split") != "project" or p.get("split_rows") is None):
+        return _refuse(figure, "split", [])
+    if against is not None:
+        return _compare(result, against, figure, name, today, week_start)
+    span = said_span(result, today)
     none = _none(result, p, name, today, True)
     if none:
         return _refuse(figure, None, [span, none])
     era = _era(result, today, True)
     to = result["range"]["to"]
+    if project is not None:
+        rows_ = p.get("split_rows") or []
+        key = next((x["key"] for x in rows_ if x["key"] == project), None)
+        if key is None:
+            key = next((x["key"] for x in rows_ if str(x["key"]).casefold() == str(project).casefold()), None)
+        row = _split_row(figure, p, key, True, to, today) if key is not None else ""
+        return _refuse(figure, None, _fit([span, row or fill("st_v_project_none", True, project=_name(project, True))], [], [], era, False))
     rows: list[str] = []
     extra: list[str] = []
     if figure in ("flow", "finished"):
@@ -738,6 +889,10 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
         extra = pick[1:2]
     elif figure == "people":
         core = [span, fill("st_people", True, n=p["owe"], new=p["owe_new"], w=p["wait_on"])]
+        names, others = _waits(p)
+        if names:                                           # at most two names, in this figure only (D26), marked as others' words
+            core.append(names)
+            return _refuse(figure, None, _fit(core, extra, rows, era, False), others)
     elif figure == "estimates":
         core = [span] + _estimates(result, p, today, True)[1:2]
         extra = _estimates(result, p, today, True)[2:]

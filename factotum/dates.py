@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
@@ -316,3 +317,137 @@ def resolve_window(text, today: date) -> Window | None:
     body = t[3:] if t.startswith("on ") else t
     d = resolve_spoken(body, today)
     return Window("on_day", d, d, False) if d is not None and d >= today else None
+
+
+# --- a span of time as the owner says it (task stats 1v, stats by voice) -----------------------------------------------------
+# Beside `resolve_spoken` (a day) and `resolve_window` (days ahead): a span that has passed, for the stats. Each reads its own
+# words; none of the three is changed by the others.
+
+@dataclass(frozen=True)
+class Span:
+    period: str            # an id of definitions.PERIODS: this_week, last_week, this_month, last_month, last_12_months, all, custom
+    frm: date | None       # None only for all time
+    to: date               # never after today
+
+
+NamedSpan = tuple[frozenset, date, date]      # (the heard keys, start, end), from definitions.named_spans
+_PERIOD_LEAD = re.compile(r"^(?:in|during|for|over) ")
+_UNITS_MAX = {"day": 366, "week": 52, "month": 24}
+
+
+def span_words(text) -> str:
+    """An utterance as the span reader reads it: lower case, hyphens as spaces, punctuation off, spaces collapsed ("" for a
+    non-string or anything over 80 characters)."""
+    if not isinstance(text, str) or len(text) > 80:
+        return ""
+    t = re.sub(r"[-‐-―]", " ", text.lower())
+    t = re.sub(r"[^\w\s]", "", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def span_key(text) -> str:
+    """A named span's key: `span_words`, then one leading "the" off (so "the term" and "term" are one key)."""
+    t = span_words(text)
+    return t[4:] if t.startswith("the ") else t
+
+
+def _month_end(y: int, m: int) -> date:
+    return (date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1)) - timedelta(days=1)
+
+
+def _months_back(today: date, n: int) -> date:
+    """The day after the same day `n` months back (clamped to that month's end): the first day of "the last n months"."""
+    k = today.year * 12 + today.month - 1 - n
+    y, m = divmod(k, 12)
+    return date(y, m + 1, min(today.day, _month_end(y, m + 1).day)) + timedelta(days=1)
+
+
+def _month_span(y: int, m: int, today: date):
+    """A whole calendar month (to today when it is this month); "future" when it starts after today."""
+    first = date(y, m, 1)
+    if first > today:
+        return "future"
+    if (y, m) == (today.year, today.month):
+        return Span("this_month", first, today)
+    prev = today.replace(day=1) - timedelta(days=1)
+    return Span("last_month" if (y, m) == (prev.year, prev.month) else "custom", first, _month_end(y, m))
+
+
+def _cut(frm: date, to: date, today: date):
+    """A span cut at today; "future" when it lies wholly after today."""
+    if frm > today:
+        return "future"
+    return Span("custom", frm, min(to, today))
+
+
+def _read_period(t: str, today: date, ws: int, spans) -> "Span | str | None":
+    day = timedelta(days=1)
+    week0 = today - timedelta(days=(today.weekday() - ws) % 7)
+    if t == "today":
+        return Span("custom", today, today)
+    if t == "yesterday":
+        return Span("custom", today - day, today - day)
+    if t == "this week":
+        return Span("this_week", week0, today)
+    if t == "last week":
+        return Span("last_week", week0 - 7 * day, week0 - day)
+    if t in ("the week before", "the week before last"):
+        return Span("custom", week0 - 14 * day, week0 - 8 * day)
+    if t == "this month":
+        return Span("this_month", today.replace(day=1), today)
+    if t == "last month":
+        end = today.replace(day=1) - day
+        return Span("last_month", end.replace(day=1), end)
+    if t == "this year":
+        return Span("custom", date(today.year, 1, 1), today)
+    if t == "last year":
+        return Span("custom", date(today.year - 1, 1, 1), date(today.year - 1, 12, 31))
+    if t in ("all time", "ever"):
+        return Span("all", None, today)
+    if t in _MONTH_WORDS:
+        m = _MONTHS3.index(t[:3]) + 1
+        return _month_span(today.year if m <= today.month else today.year - 1, m, today)
+    mt = re.fullmatch(r"([a-z]+) ([0-9]{4})", t)
+    if mt and mt.group(1) in _MONTH_WORDS:
+        return _month_span(int(mt.group(2)), _MONTHS3.index(mt.group(1)[:3]) + 1, today)
+    mt = re.fullmatch(r"(?:the )?(?:last|past) ([0-9]{1,3}|[a-z]+(?: [a-z]+){0,2}?) (day|week|month)s?", t)
+    if mt:
+        n = int(mt.group(1)) if mt.group(1).isdigit() else _NUM_WORDS.get(mt.group(1))
+        unit = mt.group(2)
+        if n is None or not 1 <= n <= _UNITS_MAX[unit]:
+            return None
+        if unit == "month" and n == 12:
+            return Span("last_12_months", today - 364 * day, today)
+        if unit == "month":
+            return Span("custom", _months_back(today, n), today)
+        return Span("custom", today - (n * (7 if unit == "week" else 1) - 1) * day, today)
+    mt = re.fullmatch(r"since ([a-z]+)", t)
+    if mt and mt.group(1) in _WEEKDAY_WORDS:
+        wd = WEEKDAYS.index(mt.group(1)[:3])
+        return Span("custom", today - timedelta(days=(today.weekday() - wd) % 7), today)
+    if mt and mt.group(1) in _MONTH_WORDS:
+        m = _MONTHS3.index(mt.group(1)[:3]) + 1
+        return Span("custom", date(today.year if m <= today.month else today.year - 1, m, 1), today)
+    key = t[4:] if t.startswith("the ") else t
+    for keys, start, end in spans or ():
+        if key in keys or t in keys:
+            return _cut(start, end, today)
+    return None
+
+
+def resolve_period(text, today: date, *, week_start: int = 0, spans: tuple = ()) -> "Span | str | None":
+    """A span that has passed, as the owner says it in ONE whole utterance (stats by voice): "today", "yesterday", "this week",
+    "last week", "the week before (last)", "this month", "last month", a month ("october", "oct", "october 2025"), "this year",
+    "last year", "the last / past N days | weeks | months" (digits or words; at most 366 days, 52 weeks, 24 months), "since
+    <weekday>", "since <month>", "all time", "ever", or a named span (`spans`, from definitions.named_spans). One lead word off
+    (in, during, for, over). Weeks begin on `week_start` (0 Monday .. 6 Sunday). A span running past today is cut at today;
+    one wholly after it is the string "future"; anything else is None. Pure; never raises."""
+    try:
+        t = span_words(text)
+        t = _PERIOD_LEAD.sub("", t, count=1)
+        if not t:
+            return None
+        ws = week_start if isinstance(week_start, int) and not isinstance(week_start, bool) and 0 <= week_start <= 6 else 0
+        return _read_period(t, today, ws, spans)
+    except (ValueError, OverflowError, TypeError):
+        return None

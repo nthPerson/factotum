@@ -116,4 +116,4 @@ server:
   mcp_writes: stage
   oauth: { enabled: false }
 
-stats: { time: { ask: true, day_minutes: [360, 480], week_days: 5, ask_sizes: [L, M], sample_small: 0.25, ask_per_day: 3, min_answers: { private: 5, resume: 10, resume_total: 30 }, pool_k: 3 }, outside_sources: [Canvas], week_starts: monday }
+stats: { time: { ask: true, day_minutes: [360, 480], week_days: 5, ask_sizes: [L, M], sample_small: 0.25, ask_per_day: 3, min_answers: { private: 5, resume: 10, resume_total: 30 }, pool_k: 3 }, outside_sources: [Canvas], week_starts: monday, spans: [] }

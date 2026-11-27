@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from . import config as C
+from . import config as C, dates as _dates
 
 EFFORT_MINUTES = {"XS": 15, "S": 60, "M": 240, "L": None}          # file-only taxonomy.effort_minutes
 DUE_CLASSES = ("overdue", "slipped", "today", "tomorrow", "week", "next_week", "later_dated", "undated_longterm", "undated")
@@ -398,6 +398,7 @@ OUTSIDE_SOURCES = ("Canvas",)                                     # file-only st
 WEEK_STARTS = "monday"                                            # file-only stats.week_starts
 MIN_ANSWERS = {"private": 5, "resume": 10, "resume_total": 30}    # file-only stats.time.min_answers
 POOL_K = 3                                                        # file-only stats.time.pool_k
+SPANS: list = []                                                  # file-only stats.spans: the owner's named spans (stats by voice)
 OWNER_CLOSERS = OWNER_BATCHES + VIA_CLAUDE                        # a close by his own hand (closed_by defaults to the batch source)
 LIFECYCLE_CLOSER = "automation"
 PERIODS = ("this_week", "last_week", "this_month", "last_month", "last_12_months", "all", "custom")
@@ -521,6 +522,51 @@ def pool_k(cfg) -> int:
     """The file-only `stats.time.pool_k`: pretend answers a cell is pooled toward its parent with, 0 to 100, else 3."""
     v = _key_of(cfg, "stats.time.pool_k")
     return v if _int(v) and 0 <= v <= 100 else POOL_K
+
+
+def _span_day(v) -> date | None:
+    if isinstance(v, datetime):
+        return None
+    if isinstance(v, date):
+        return v
+    if isinstance(v, str) and len(v.strip()) == 10:
+        try:
+            return date.fromisoformat(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def named_spans(cfg) -> tuple:
+    """The file-only `stats.spans` as `dates.NamedSpan`s: each entry {name, heard_as: [..], start: YYYY-MM-DD, end: YYYY-MM-DD}
+    gives (its keys, start, end), the keys being the name and each heard_as as `dates.span_key` reads them. An entry that is not
+    a mapping, whose name has no letter, whose day is not a day or whose start is after its end is skipped; a key two entries
+    share is dropped from both (it names neither), and an entry left with no key is skipped."""
+    v = _key_of(cfg, "stats.spans")
+    entries = []
+    for e in v if isinstance(v, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str) or not any(c.isalpha() for c in e["name"]):
+            continue
+        heard = e.get("heard_as", [])
+        if heard is None:
+            heard = []
+        if not isinstance(heard, list):
+            continue
+        start, end = _span_day(e.get("start")), _span_day(e.get("end"))
+        if start is None or end is None or start > end:
+            continue
+        keys = {_dates.span_key(e["name"])} | {_dates.span_key(h) for h in heard if isinstance(h, str) and any(c.isalpha() for c in h)}
+        entries.append(({k for k in keys if k}, start, end))
+    seen: dict[str, int] = {}
+    for keys, _, _ in entries:
+        for k in keys:
+            seen[k] = seen.get(k, 0) + 1
+    out = []
+    for keys, start, end in entries:
+        own = frozenset(k for k in keys if seen[k] == 1)
+        if own:
+            out.append((own, start, end))
+    return tuple(out)
 
 
 def period_range(period: str, today: date, cfg, frm: date | None = None, to: date | None = None) -> tuple[date | None, date]:

@@ -905,11 +905,19 @@ def _people(x: _Ctx) -> dict:
         r["finished"] += f["finished"]
         r["open"] += f["status"] == "open"
     rows = sorted(per.items(), key=lambda kv: (-kv[1]["tasks"], kv[0]))[:4]
+    waits: dict[str, dict] = {}                     # stats by voice (1v): the people he waits on most, for at most two names aloud
+    for f in touched:
+        p = (f["waiting_on"] or "").strip()
+        if p:
+            r = waits.setdefault(p, {"name": _name_of(p), "tasks": 0, "open": 0})
+            r["tasks"] += 1
+            r["open"] += f["status"] == "open"
+    wait_rows = sorted(waits.items(), key=lambda kv: (-kv[1]["tasks"], kv[0]))[:4]
     return _panel("all", None, len(owed), (), owe=len(owe), owe_new=sum(1 for p in owe if _within(first_seen.get(p), x.rng)),
                   wait_on=len({(f["waiting_on"] or "").strip() for f in touched} - {""}),
                   owed={"tasks": len(owed), "finished": sum(1 for f in owed if f["finished"]), "dropped": sum(1 for f in owed if f["dropped"]),
                         "open": sum(1 for f in owed if f["status"] == "open")},
-                  rows=[r for _, r in rows])
+                  rows=[r for _, r in rows], wait_rows=[r for _, r in wait_rows])
 
 
 # What Claude proposed ------------------------------------------------------------------------------------------------------

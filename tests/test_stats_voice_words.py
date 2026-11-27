@@ -1,0 +1,203 @@
+"""Task stats 1v, Task 1: the spoken words of stats by voice (factotum/stats_words.py): the span said from the resolved dates, a
+comparison of two spans, one project's row, at most two names, and the Stats box led by Factotum's own `said`. The world is
+tests/stats_world.py's; the owner's day is fixed."""
+import json
+import re
+import subprocess
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import stats_world as W
+from factotum import api, chat, reminders, spoken, stats, stats_words as SW
+from factotum.claude.runner import RunResult
+from factotum.db import rows
+
+ROOT = Path(__file__).resolve().parent.parent
+TODAY = W.TODAY
+T = spoken.TEMPLATES
+d = date.fromisoformat
+FORBIDDEN = re.compile(r"worked|logged|spent|weekend|day off|working week|blocked|dependenc|percent", re.I)
+NEW = ("st_v_today", "st_v_yesterday", "st_v_since", "st_v_since_day", "st_v_month_so_far", "st_v_month", "st_v_year_so_far",
+       "st_v_year", "st_v_last_week", "st_v_against", "st_v_finished_vs", "st_v_came_vs", "st_v_dropped_vs", "st_v_out_vs",
+       "st_v_own_vs", "st_v_out_vs_none", "st_v_own_vs_none", "st_v_project_none", "st_v_wait_one", "st_v_wait_two",
+       "st_v_no_split", "st_v_no_compare")
+
+
+@pytest.fixture
+def world(conn, cfg, monkeypatch):
+    monkeypatch.setattr(reminders, "local_now", lambda c: datetime(2026, 11, 26, 9, 0))
+    return W.build(conn, cfg)
+
+
+def run(conn, cfg, **params):
+    return stats.run(conn, cfg, dict({"period": "this_month"}, **params), TODAY)
+
+
+def custom(conn, cfg, frm, to, **params):
+    return run(conn, cfg, period="custom", **{"from": frm, "to": to}, **params)
+
+
+def R(frm, to, period="custom"):
+    """The parts of an engine result the span words read."""
+    return {"range": {"from": frm, "to": to}, "params": {"period": period}, "coverage": {"from": "2026-10-14"}}
+
+
+def test_the_spoken_lead_says_the_resolved_dates(conn, cfg, world):
+    cases = [(R(None, "2026-11-26", "all"), "All time, since October fourteenth."),
+             (R("2026-11-26", "2026-11-26"), "Today."),
+             (R("2026-11-25", "2026-11-25"), "Yesterday."),
+             (R("2026-11-20", "2026-11-20"), "November twentieth."),
+             (R("2026-11-01", "2026-11-26", "this_month"), "So far this month."),
+             (R("2026-01-01", "2026-11-26"), "So far this year."),
+             (R("2026-10-01", "2026-10-31", "last_month"), "In October."),
+             (R("2025-10-01", "2025-10-31"), "In October 2025."),
+             (R("2025-01-01", "2025-12-31"), "In 2025."),
+             (R("2026-11-23", "2026-11-26", "this_week"), "Since Monday."),
+             (R("2026-11-10", "2026-11-26"), "Since November tenth."),
+             (R("2026-11-16", "2026-11-22", "last_week"), "Last week, November sixteenth to November twenty-second."),
+             (R("2026-11-09", "2026-11-15"), "November ninth to November fifteenth.")]
+    for r, want in cases:
+        assert SW.said_span(r, TODAY) == want, r
+    # from the engine: the same dates the page words, in Factotum's words aloud; the page and `request` keep 1s's
+    r = run(conn, cfg)
+    assert SW.answer(r, "flow", TODAY)["say"][0] == "So far this month."
+    assert SW.request(r, TODAY).startswith("1 November 2026 to 26 November 2026.")
+    names = [(("2026-10-01", "2026-10-31"), {}, "October"), (("2026-11-01", "2026-11-26"), {}, "November"),
+             (("2026-11-23", "2026-11-26"), {"period": "this_week"}, "this week"),
+             (("2026-11-16", "2026-11-22"), {"week_start": 0}, "last week"),
+             (("2026-11-16", "2026-11-22"), {}, "November sixteenth to November twenty-second"),
+             (("2026-11-26", "2026-11-26"), {}, "today"), (("2026-11-25", "2026-11-25"), {}, "yesterday"),
+             (("2026-01-01", "2026-11-26"), {}, "this year"), (("2025-01-01", "2025-12-31"), {}, "2025"),
+             (("2025-10-01", "2025-10-31"), {}, "October 2025")]
+    for (frm, to), kw, want in names:
+        assert SW.span_name(d(frm), d(to), TODAY, **kw) == want, (frm, to)
+
+
+def test_a_comparison_says_both_with_against(conn, cfg, world):
+    nov, octo = custom(conn, cfg, "2026-11-01", "2026-11-26"), custom(conn, cfg, "2026-10-01", "2026-10-31")
+    eras = {SW._era(x, TODAY, True) for x in (nov, octo)}
+    for fig, n in (("flow", 5), ("finished", 4), ("follow_through", 4)):
+        a = SW.answer(nov, fig, TODAY, against=octo)
+        assert a["refused"] is None and a["others"] is False and a["say"][0] == "November, against October.", a
+        facts = [s for s in a["say"] if s not in eras and s != T["st_more"]]
+        none = (T["st_v_out_vs_none"], T["st_v_own_vs_none"])
+        assert len(facts) == n - 1 and all("against" in s or s in none for s in facts), a
+        assert not re.search(r"\b(more|fewer|better|worse|less)\b", " ".join(facts), re.I), a
+    a = SW.answer(nov, "flow", TODAY, against=octo)["say"]
+    assert a[1:4] == ["You finished twenty-two, against two.", "Forty-one came in, against eight.", "You dropped three, against one."]
+    # each class beside the same class, never the two added (R8); a class with nothing resolved in one span says so
+    f = SW.answer(custom(conn, cfg, "2026-11-01", "2026-11-15"), "follow_through", TODAY,
+                  against=custom(conn, cfg, "2026-11-16", "2026-11-26"))["say"]
+    assert f[:3] == ["November first to November fifteenth, against November sixteenth to November twenty-sixth.",
+                     "Outside deadlines, one of three on time and one within a day, against zero of two and zero.",
+                     "Your own commitments, zero of two on time and zero within a day, against two of four and one."]
+    w = SW.answer(run(conn, cfg, period="this_week"), "flow", TODAY, against=custom(conn, cfg, "2026-11-16", "2026-11-22"), week_start=0)
+    assert w["say"][:2] == ["This week, against last week.", "You finished one, against eleven."]
+    assert SW.answer(nov, "follow_through", TODAY, against=octo)["say"][1:3] == [T["st_v_out_vs_none"], T["st_v_own_vs_none"]]
+    for fig in ("went_past", "effort", "people"):
+        assert SW.answer(nov, fig, TODAY, against=octo)["refused"] == "compare"
+
+
+def test_a_projects_row_equals_its_split_row(conn, cfg, world):
+    r = run(conn, cfg, split="project")
+    to = r["range"]["to"]
+    for fig in SW.PROJECT_FIGURES:
+        p = r["panels"][SW.FIGURE_PANELS[fig]]
+        every = SW._split_rows(SW.FIGURE_PANELS[fig], fig, p, True, 99, to, TODAY)
+        for row in p["split_rows"]:
+            a = SW.answer(r, fig, TODAY, project=row["key"])
+            assert a["refused"] is None and a["say"][0] == "So far this month.", a
+            said = SW._split_row(fig, p, row["key"], True, to, TODAY)
+            assert a["say"][1] == (said or T["st_v_project_none"].format(project=SW._name(row["key"], True))), (fig, row["key"])
+            if said:
+                assert said in every
+    a = SW.answer(r, "flow", TODAY, project="Project A")
+    assert a["say"][1] == "Project A. Seventeen came in, eleven finished, zero dropped and zero let go."
+    assert SW.answer(r, "flow", TODAY, project="Project Z")["say"][1] == "Nothing for Project Z in this period."
+    assert SW.answer(r, "effort", TODAY, project="Project A")["refused"] == "project"
+    assert SW.answer(run(conn, cfg), "flow", TODAY, project="Project A")["refused"] == "split"
+
+
+def test_people_says_at_most_two_names_marked_as_others(conn, cfg, world):
+    def waits(pairs):
+        conn.execute("UPDATE tasks SET waiting_on = NULL")
+        for key, who in pairs:
+            conn.execute("UPDATE tasks SET waiting_on = ? WHERE id = ?", (who, world[key]))
+        conn.commit()
+    waits([("p_keep", "x@example.org"), ("p_firm", "x@example.org"), ("p_untouched", "x@example.org"),
+           ("m_bike", "Person C <c@example.org>"), ("m_trip", " Person C <c@example.org> "), ("m_report", "Person D")])
+    r = run(conn, cfg)
+    assert [w["name"] for w in r["panels"]["people"]["wait_rows"]] == [None, "Person C", "Person D"]
+    a = SW.answer(r, "people", TODAY)
+    assert a["say"][2] == "You wait most on someone and Person C." and a["others"] is True
+    assert "Person D" not in a["text"]
+    for fig in SW.FIGURE_PANELS:
+        if fig != "people":
+            o = SW.answer(r, fig, TODAY)
+            assert o["others"] is False and "Person C" not in o["text"], fig
+    waits([("p_keep", "x@example.org")])
+    a = SW.answer(run(conn, cfg), "people", TODAY)
+    assert a["say"][2] == "You wait most on someone." and a["others"] is False
+    waits([])
+    a = SW.answer(run(conn, cfg), "people", TODAY)
+    assert not any(s.startswith("You wait most") for s in a["say"]) and a["others"] is False
+
+
+def test_the_new_words_pass_the_checks(conn, cfg, world):
+    base = subprocess.run(["git", "show", "dbdd2b1:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
+    assert base and '"st_v_' not in base
+    assert sorted(k for k in T if k.startswith("st_v_")) == sorted(NEW)
+    for k in NEW:
+        v = T[k]
+        assert not re.search(r"[:;—–\"“”]| - ", v) and not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v), k
+        assert not re.search(r"[0-9]", re.sub(r"\{\w+\}", "", v)), k
+    for w in SW.SPAN_WORDS.values():
+        assert not FORBIDDEN.search(w) and not re.search(r"[0-9]", w), w
+    octo = custom(conn, cfg, "2026-10-01", "2026-10-31")
+    for p in ({}, {"period": "this_week"}, {"period": "all"}, {"split": "project"}):
+        r = run(conn, cfg, **p)
+        for fig in SW.FIGURE_PANELS:
+            for against in (None, octo):
+                a = SW.answer(r, fig, TODAY, split=p.get("split", "none"), against=against)
+                text = a["text"]
+                assert len(text.split()) <= SW.MAX_WORDS, (fig, p, text)
+                assert not FORBIDDEN.search(text) and not re.search(r"[:;]", text), (fig, p, text)
+                assert not re.findall(r"\d+", re.sub(r"\b(19|20)\d\d\b", "", text)), (fig, p, text)
+
+
+# ---- the Stats box led by `said` -------------------------------------------------------------------------------------------
+
+SAID = "So far this month. Forty-one came in."
+
+
+def _box(cfg, tmp_path, monkeypatch, reply, records):
+    monkeypatch.setattr(chat, "RUNS_DIR", tmp_path / "runs")
+
+    def stand_in(cfg_, kind, prompt, **kw):
+        for r in records:                                    # the tool's own record, as the MCP child writes it
+            with open(kw["workdir"] / "stats.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(r) + "\n")
+        data = {"reply_md": reply, "proposals": []}
+        return RunResult(True, data, json.dumps(data), 0.05, 1000, session_id="S1")
+    app = api.create_app(cfg, db_path=str(tmp_path / "t.db"), chat_runner=stand_in)
+    return app, TestClient(app)
+
+
+def test_the_box_is_led_by_said(conn, cfg, world, tmp_path, monkeypatch):
+    cases = [  # (the model's reply, the tool's records, what is stored)
+        ("You finished 22 of them.", [{"numbers": ["22", "41"], "said": SAID}], f"{SAID}\n\nYou finished 22 of them."),
+        (f"{SAID} Most were small.", [{"numbers": ["41"], "said": SAID}], f"{SAID} Most were small."),
+        ("You finished 22.", [{"numbers": ["22"], "said": None}], "You finished 22."),
+        ("You finished 47 tasks.", [{"numbers": ["22", "41"], "said": SAID}], f"{SAID}\n\n{chat.STATS_WITHHELD}"),
+    ]
+    for reply, records, stored in cases:
+        app, client = _box(cfg, tmp_path, monkeypatch, reply, records)
+        with client.stream("POST", "/api/chat/turn", json={"origin": "stats", "text": "How did November go?",
+                                                           "stats": {"period": "this_month"}, "search": {"q": ""}}) as resp:
+            ev = [json.loads(line[5:]) for line in resp.iter_lines() if line.startswith("data:")]
+        res = next(e for e in ev if e["type"] in ("done", "error"))["result"]
+        assert res["ok"] and res["reply_md"] == stored, (reply, res)
+        assert rows(app.state.conn, "SELECT text FROM chat_messages WHERE id = ?", (res["message_id"],))[0]["text"] == stored

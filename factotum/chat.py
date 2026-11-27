@@ -640,6 +640,10 @@ def turn(conn: sqlite3.Connection, cfg: dict, thread_id: int, text: str, attache
             said_text = next((c["said"] for c in reversed(calls) if c["said"]), None)
             reply = f"{said_text}\n\n{STATS_WITHHELD}" if said_text else STATS_WITHHELD_BARE
             kept, withheld = [], True
+        else:                                        # task stats 1v: a reply that passed is led by Factotum's own `said`
+            said_text = next((c["said"] for c in reversed(calls) if c["said"]), None)
+            if said_text and not reply.startswith(said_text):
+                reply = f"{said_text}\n\n{reply}" if reply else said_text
     with _writing(conn, lock):
         cur = conn.execute("INSERT INTO chat_messages (thread_id, role, text, proposals_json, drafts_json, rejected_json, cost_usd, duration_ms, read_json, created_at) VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)",
                            (thread_id, reply, json.dumps(kept, default=str), json.dumps(drafts, default=str), json.dumps(rejected), res.cost_usd, ms, json.dumps(read), now_iso()))

@@ -372,3 +372,5 @@ stats:                          # task stats: what Factotum records about how yo
     pool_k: 3                   # file only; how strongly a group of tasks with few answers leans on its size's estimate, counted as pretend answers (0 to 100)
   outside_sources: [Canvas]     # file only; the task sources that set deadlines for work you hand in. Their firm dates count as outside deadlines on the Stats tab, kept apart from your own commitments
   week_starts: monday           # file only; the day a calendar week begins on the Stats tab (monday to sunday)
+  spans: []                     # file only; your own named spans for asking the stats by voice ("how was this semester"). Each: a name, the other words you say for it, and its first and last day. A span still running is counted to today. For example:
+  #   - {name: this semester, heard_as: [the semester, the term], start: 2026-08-24, end: 2026-12-18}

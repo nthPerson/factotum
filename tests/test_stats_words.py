@@ -29,7 +29,8 @@ def test_the_new_templates_pass_the_spoken_checks():
     old = (ROOT / "factotum/spoken.py").read_text(encoding="utf-8")
     import subprocess
     base = subprocess.run(["git", "show", "a9f92f6:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
-    assert '"st_' not in base and len(ST) == 99         # 89, and ten from the stage's fix pass (I1, I3, M3, M5)
+    # 89, and ten from the stage's fix pass (I1, I3, M3, M5); 1v added twenty-two `st_v_` (tests/test_stats_voice_words.py)
+    assert '"st_' not in base and len(ST) == 99 + 22
     for k, v in ST.items():
         assert not re.search(r"[:;—–\"“”]| - ", v), k
         assert not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v) and "percent" not in v.lower(), k
@@ -79,7 +80,7 @@ def test_aloud_holds_no_digit_but_a_year_and_no_task_name(conn, cfg, world):
             assert a["say"] and a["text"] == " ".join(a["say"])
             assert not re.search(r"\b(?!(?:19|20)\d\d\b)\d+", a["text"]), (fig, a["text"])
             assert len(a["text"].split()) <= SW.MAX_WORDS, (fig, a["text"])
-            assert a["say"][0] == SW._span(r, TODAY, True)
+            assert a["say"][0] == SW.said_span(r, TODAY)          # 1v: aloud the span is `said_span`'s (it was `_span`'s)
             assert not any(n in a["text"] for n in names if len(n) > 12), fig
             assert ("More on the Stats tab." in a["text"]) == (a["say"][-1] == SW.T["st_more"])
     # something shed: a split by project over the follow-through classes is longer than sixty words
@@ -98,7 +99,8 @@ def test_digits_on_the_page_words_aloud(conn, cfg, world):
     # undated commitments, why dropped: four on the world), and those are its last lines
     fl = page["panels"]["follow"]
     assert fl["lesser"] == 4 and fl["lines"][-4].startswith("1 date moved") and fl["lines"][-1].startswith("Why dropped")
-    assert SW.answer(r, "flow", TODAY)["say"][:2] == ["November first to November twenty-sixth.",
+    # 1v moved this pin on purpose: the spoken span is said from the resolved dates (`said_span`), the page keeps `_span`'s
+    assert SW.answer(r, "flow", TODAY)["say"][:2] == ["So far this month.",
                                                        "Forty-one came in, twenty-two finished, three dropped and two let go."]
     assert SW.num(5, False) == "5" and SW.num(5, True) == "five" and SW.day(date(2026, 11, 1), TODAY, False) == "1 November 2026"
     assert SW.day(date(2027, 3, 1), TODAY, True) == "March first, 2027"
