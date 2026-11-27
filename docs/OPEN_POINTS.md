@@ -244,3 +244,29 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   turns and ONE model turn, T6, were run), the dark phone at every state. Paid checks so far: T6 only, $0.0785 of the $1.25 the owner approved for
   all stages of task stats. Open defaults for the OWNER, told at the deploy: the catch-up's number and pace, and that the drop question has no
   switch. The three questions of stage 2A stay his, unchanged.
+- **Known open points after task stats 1s** (2026-11-26; the ledger `.superpowers/sdd/2026-11-26-task-stats-1s/progress.md` and the task reports
+  under `.superpowers/sdd/2026-11-26-task-stats-stage-1s/`; SETUP §18 "This release: the Stats tab"). The whole-stage review and ONE fix pass
+  are still to come, so every item here is OPEN until its fix pass says otherwise. PARKED by Task 4's review (all Minor): (F1) the box's figure
+  check is loose by design (every digit run of the tool's JSON is allowed, so a model's own number passes when it equals an id or a small count;
+  "3 of 4" and percents built from returned runs pass; superscript digits pass; an NFKC fold before matching would close the last); (F2) no
+  cooldown on the Canvas tap after a failed read (refuse a tap when the newest read is under about a minute old); (F3) a withheld reply still
+  stores the turn's drafts and rejected list; (F4) the `stats` command prints "older than this code" to stdout, where `view` uses stderr.
+  WORDS seen by the lead: "Recorded meetings, 0 hours." while no recording has a known length yet (the engine's `where.meetings` has no count of
+  recordings with a known length; it wants `meetings.with_length`); "Claude Code ran 0 hours on your tasks, in 2 hand-offs" (hours round to
+  0.0); "Follow-up questions on Review, 51 asked …" for rows not yet shown; at a count of one two sentences keep a plural pronoun ("1 date was
+  heard … so they are not commitments.", "1 recording made 1 task, half of them 1 or fewer."). PAGE: Days' split rows (`days.split_rows`) are
+  not drawn; Estimates are over all time, so a past month shows its sentences instead of "Not enough records"; the Follow-through fold counts
+  the trailing optional sentences by mirroring `stats_words._follow`. ENGINE: Flow's overdue reads the stored due while Follow-through's open overdue reads the due that counts (never side by side in
+  words); a recording's link suggestions count under `recording` in What Claude proposed; `due_that_counts` reads the starting firm flag from the
+  first `hard` change's old value, else the row's, so a removed date with no `hard` change row would read as soft (`batches` writes none such);
+  "after the changeover" means after the day after the history start. The box's reply is the model's `reply_md` in digits: its prose led with
+  Factotum's `said`, but the stored reply leaves the `said` sentences out (T4), so the box's reply is not led by `said`. After a back-out a
+  browser left on `/stats` answers 404 `{"detail":"Not Found"}` from the build before (no code can change that): open the root address. NOT SEEN:
+  a voice session crossing to the Stats tab (the node tests of the two tab loops cover it), a real iPhone, dark mode at every panel. Paid
+  checks so far in task stats: T6 $0.0785 and T4 $0.1337, $0.2122 of the $1.25 the owner approved for all stages. OPEN for the OWNER (the
+  question of his own names, asked at the deploy): "Your Notion tasks were marked Done by plaud-sync, not by you, so their Done day is the day a
+  tool recorded it. On the Stats tab, should your Canvas deadlines from before November count toward 'on time' by that recorded day (shown
+  with a note that it is a recorded day), or stay out of the on-time figure and be counted only as finished?" Built meanwhile: counted, with the
+  note (one branch in `definitions.outcome` and three table rows if he says otherwise). Also told at the deploy and changeable in a line: the
+  mockup's six defaults and the box's figure check. NEXT: 1v (stats by voice: `assistant_stats`, `dates.resolve_period`, Talk on the tab, the
+  voice's one prompt change and the assistant's scope line; paid check T5), 1b (tags), 1t, 2, 3. The three questions of stage 2A stay his.

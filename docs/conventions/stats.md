@@ -132,3 +132,62 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **A label is said in the server's voice only when it equals the server's own** (2026-11-26; `review_mcp._answer_of`, `_decided_words`,
   `followups.stage_entry`): the read-back finds which answer a staged row holds by matching its label against `stage_entry`'s, and any other
   label is not repeated as the server's words; a task's name and its text are others' words (`spoken.short`, `flat`, `esc`).
+- **The engine reads applied state in one pass on a connection of its own, and writes nothing** (2026-11-26, task stats 1s; `stats.read`, `run`,
+  `time_waiting`): 19 SELECTs and three PRAGMAs whatever the size of the record, the connection held `query_only` for the read and put back; the
+  API gives it `_read_conn()` (closed in `finally`, never under `commit_lock`, never the shared connection, because the engine toggles
+  `query_only`); `changes` rows of an undone batch are void and never read; `_select` swallows only "no such table", so a renamed column raises
+  instead of reading as an empty table (`tests/test_stats_engine.py::test_the_engine_writes_nothing`, `::test_the_live_records_are_task_records_own`,
+  `tests/test_stats_surfaces.py::test_get_api_stats_keeps_its_shape_and_the_new_routes_answer`). No cache until a request measures over 300 ms
+  (20 to 24 ms measured).
+- **Every figure and every total comes from the engine; the words never add** (2026-11-26, ruling R8; `stats_words`, `stats.compute`):
+  a sentence that says a total says a key the engine gave (`flow.figures.overdue`, `rhythm.closes.busiest`, `rhythm.applies.all`,
+  `claude.offered`, `sources.not_real`); two small computations stay in the words (the length in days of the period before; one decimal of an
+  hours figure). The page words no figure: `STATS_WORD` holds fixed labels and a panel's header says the number its words name
+  (`tests/test_stats_words.py::test_fix_round_lines_and_no_arithmetic`, `tests/test_stats_page.py::test_each_heading_says_the_number_its_words_name_and_the_lesser_facts_fold`).
+- **The two follow-through classes are never added** (2026-11-26; `stats._follow`, `definitions.commitment`): not in a number, a sentence, a split
+  row, a bar or the tool's result; each class has its own `came`, `since`, `notes`, `open` and `imported`, and Follow-through's `base` is null. A
+  new figure that wants "all firm dates" does not exist (`tests/test_stats_words.py::test_no_sentence_adds_the_two_classes`,
+  `tests/test_stats_engine.py::test_follow_through_is_two_figures`, `tests/test_stats_page.py::test_each_panel_draws_its_numbers_and_pythons_lines`).
+  A rate is given only over `FLOOR` (10) or more resolved in a class; below it the page says the count and "not enough to give a rate".
+- **`taking_on` reads the whole batch, so a Later is not taking a task on** (2026-11-26, the Task 1 review's one critical finding;
+  `definitions.taking_on(field, new, *, beside, source)`): a real Later writes `snoozed_until` and `last_reviewed_at` in one batch, so the engine
+  passes every other field of that batch as `beside` and its source as `source`; a Keep alone counts, long-term only to 1, a reminder not from
+  `ntfy`. A caller that passes neither reads a Later as taking the task on
+  (`tests/test_stats_rules.py::test_commitment_table`, `::test_owner_dated_table`).
+- **Acts count before the close that is JUDGED, not the first** (2026-11-26, ruling R5; `stats.facts`, `definitions.owner_dated`): the final non-void
+  close by change id; a reopen and a Keep after it are his acts; the close's own rows are never acts. A date he only heard and then moved after it
+  passed is `heard` (R1), and a soft date moved after it passed replaces the due (R2)
+  (`tests/test_stats_engine.py::test_an_act_after_a_reopen_counts_before_the_judged_close`, `tests/test_stats_rules.py::test_due_that_counts_table`).
+- **Imported tasks are judged by their recorded close day and counted with a note** (2026-11-26, ruling R6 and the lead's ruling "Open for the
+  lead 1"; `definitions.changeover`, `close_day`, `outcome`, `imported_close_known`, the note `imported_days`): the close day an import recorded
+  is the day a tool wrote it, so it is judged privately (no public on-time figure may rest on it, design D17) and counted apart per class as
+  `imported`; for an imported task an owner act counts only AFTER the changeover; a changeover close has no close day. If the owner rules
+  otherwise it is one branch in `outcome` and three table rows (`tests/test_stats_engine.py::test_an_imported_tasks_acts_count_after_the_changeover`,
+  `tests/test_stats_rules.py::test_counted_and_changeover_table`).
+- **`STATS_VERSION` is bumped when a definition the stats read changes meaning** (2026-11-26; `definitions.STATS_VERSION` 2 since 1s; the snapshot
+  records it): a change to `taking_on`, `due_that_counts`, `outcome` or `finished` that moves a past figure bumps it, so a figure read later
+  can be told from one the snapshot recorded under the old rule (`tests/test_stats_rules.py` pins the tables).
+- **The question box is a chat turn of origin `stats`, and its reply's digit runs are checked** (2026-11-26, ruling 2; `chat.stats_place`,
+  `figures_unbacked`, `_figure`, `STATS_WITHHELD`, `STATS_WITHHELD_BARE`, `mcp_server.stats_numbers`, `stats_calls`): every digit run of a stats
+  turn's reply must be backed by a digit run of that turn's own `tasks_stats` results (recorded by the tool's child in `stats.jsonl`, never by the
+  model) or of the place note; a reply with one that is not is withheld and Factotum's own `said` is stored and shown. **What the check does not
+  catch**: numbers written as words, and a number of the model's own that equals a run the tool returned (an id, a small count). The server's
+  prompt line to the model holds "worked" and "spent" as words it is told never to use: no forbidden-words test reads `chat.PLACE_TEXT["stats"]` (the model's instructions are not words a person
+  reads), so a test that comes to read it needs an exemption for that sentence. A new
+  place that shows a model's figures does the same check (`tests/test_stats_surfaces.py::test_a_box_reply_with_an_unbacked_figure_is_withheld`,
+  `::test_figures_unbacked_reads_days_years_and_ids_as_figures`, `::test_the_tool_fits_its_budget_and_marks_names_as_data`).
+- **The Canvas tap stores a request and wakes the scheduler; the API never reads Canvas** (2026-11-26; `api.stats_canvas_states`,
+  `scheduler._canvas_read`, the settings row `state.stats.canvas_read`): a 400 outside 1 to 730 days, a 409 with no scheduler, no token or a read
+  already asked; the scheduler clears the request and commits before it reads, so a crash cannot loop, and skips `_run`'s one-hour wait after a
+  failed read so a tap still runs. The state line never carries an error text (`tests/test_stats_surfaces.py::test_the_canvas_tap_only_asks_the_scheduler`,
+  `tests/test_stats_page.py::test_the_canvas_tap_and_its_states`).
+- **`stats` the command never migrates** (2026-11-26; `__main__._stats_cmd`, dispatched before `C.load()` and `init_db`): it opens the database
+  read-only, never makes a file and is safe from a new checkout against the live database; it is among the commands `docs/COMMANDS.md` lists as
+  read-only (`tests/test_stats_surfaces.py::test_the_command_reads_only_and_never_migrates`).
+- **`tests/test_followups.py`'s reader scan lets `stats.py` SELECT from `followups`, and nothing else** (2026-11-26, the lead's ruling; the scan
+  `test_only_the_job_and_the_toast_route_write_the_table`): the Rhythm panel needs the rows' history, which `followups.waiting` does not give,
+  so the named files are `db.py`, `followups.py` and `stats.py`; the writer half of the scan is untouched. A second reader outside
+  `followups.py` is a new decision and a new line in that scan.
+- **A tool's `figure` is set once and a split goes only to four panels** (2026-11-26; `stats.FIGURES`, `SPLIT_PANELS`, `stats_words.SPLIT_FIGURES`,
+  `FIGURE_PANELS`): the tool, the command and the voice's later questions share one list; a split on any other panel is ignored and the page
+  says nothing of it; the tag splits are accepted and answered with the note `tags_missing` until 1b.

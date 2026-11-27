@@ -107,3 +107,22 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `EQUIVALENT` "a follow-up key read as an item"): without it the page hushes when a follow-up is in front and Review aloud reads nothing for
   it. The entry reverses exactly that edit (no recorded script holds an `f:` key); all other follow-up page code is outside the controller,
   names nothing of it and reads no `aloud.`. A new edit to the controller is a new declared entry, never a silent one.
+- **The Stats tab sits between Projects and Log with its own address `/stats`, and has no Talk until 1v** (2026-11-26, task stats 1s; `TABS`,
+  `api.PAGE_TABS`, `index.html`, `renderStats`, `ALOUD_TALK_TABS` unchanged): a Review-mode session ends "left" on it as on every tab without Talk.
+  A page that lists the tabs (`tests/test_settings_nav.py` `ORDER`, the two tab loops of `tests/test_assist_page.py`) names it
+  (`tests/test_stats_page.py::test_the_tab_is_between_projects_and_log_and_has_an_address`, `::test_nothing_of_the_voice_is_named`). A panel's fold
+  uses `data-stfold`, never `data-fold` (the generic handler folds with no default, so a phone's folded default would need two taps)
+  (`::test_the_folds_on_a_phone`).
+- **An Apply or an Undo marks the stats stale** (2026-11-26; `load()` sets `stv.at = 0` beside `srch.stale`; `stv` holds the tab's state): `load()` runs
+  after every Apply and every Undo, the toast's, History's and the tray's, so the panels and the list are read again when next drawn and an
+  answer undone from the list comes back (`tests/test_stats_page.py::test_an_apply_or_an_undo_marks_the_stats_stale`).
+- **A panel's header says the number its words name, through one helper** (2026-11-26; `statsHeadCount`, `statsCount`): Flow `figures.came`,
+  Multi-step `tasks`, Rhythm `closes.n`, People `owed.tasks`, What Claude proposed `offered`, Estimates `answers`; the others keep `base`. A count
+  of one is singular ("1 task"). A header worded on the engine's base when its words name another number reads "130 came in" beside a figure of
+  107 (`::test_each_heading_says_the_number_its_words_name_and_the_lesser_facts_fold`).
+- **The one declared net entry** (2026-11-26; `tests/test_aloud_page_parity.py` `GLUE_EDITS[("typingNow", "const shown = [drawn('new-line')")]`): the
+  box's draft counts as typed (`draft.askStats`) only while `#stats-ask` is drawn. Nothing else of the frozen controller was edited and no Stats
+  code reads `aloud.`. A function another test file cuts by name (`statsSettingsHtml`, cut by `test_time_page.py` and `test_settings_nav.py`)
+  that starts reading a new const breaks their node runs with a ReferenceError: add it to their harness lists. A select in Settings that is not
+  a Settings key carries no `data-key` and keeps its value in a page variable through one document `change` listener (`statsSettingsChange`)
+  (`::test_the_canvas_tap_and_its_states`).

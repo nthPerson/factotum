@@ -275,5 +275,26 @@ higher by the questions waiting; Review aloud reads them last and takes "a few h
 The paid check T6 ran once ($0.0785 of the owner's $1.25 for all stages). Its deploy, window and back-out (end a live Review pass that holds a
 follow-up FIRST) are SETUP §18 "This release: follow-up questions on Review"; open: below, "Known open points after task stats 1f". Still to
 come: 1s, 1v, 1b, 1t, 2, 3.
+Task stats, stage 1s, "the Stats tab" (2026-11-26, plan `docs/superpowers/plans/2026-11-26-task-stats-stage-1s.md`, built on the branch
+`task-stats-1s` under the lean regime: one review per task, one whole-stage review, the lead's look in a browser; the ledger
+`.superpowers/sdd/2026-11-26-task-stats-1s/progress.md`, the briefs and reports `.superpowers/sdd/2026-11-26-task-stats-stage-1s/`): the engine,
+the sentences, the surfaces and the page of the tab between Projects and Log, with no schema change (`user_version` 3, `_not_migrated` still
+nineteen), no new Settings key and no new run kind. In order: Task 1 (86c98b1, fix round 399037c) the rules in `definitions.py` (`taking_on`
+reading the whole batch so a Later is no taking on, `owner_dated`, `due_that_counts`, `outcome`, `finished`, the periods, `STATS_VERSION` 2, four
+file-only keys); Task 2 (a9f92f6, fix round 4bab1a3) the engine `factotum/stats.py` (one pass, 22 statements, eleven panels, the two classes
+apart) and the made-up world `tests/stats_world.py`; Task 3 (76b5bdb, fix rounds aa766d3 and a4ee480) the sentence builder `factotum/stats_words.py`
+(88 `st_` templates in `spoken.TEMPLATES`, digits on the page, number words aloud, a base always said); Task 4 (5f3413c) the two routes and the
+Canvas tap, `tasks_stats`, the `stats` command and the box as a chat turn of origin `stats` with its figure check; the lead's one-line widening
+(02d20b1) of the follow-up table's reader scan so `stats.py` may SELECT from `followups`; Task 5 (d010d6c, fix round 09bffe6) the page (the tab, twelve
+panels, the list "How long did these take?" posting `how: later`, the box, Settings' Canvas tap, one declared net entry); Task 6 (this
+paragraph's commit) the documents; Task 7 the lead's (the suite, the free rehearsal, the paid check T4 at $0.1337 of a $0.30 ceiling, the
+whole-stage review and one fix pass, the deploy). The owner paused the build once, after Task 4's dispatch, to restructure `CLAUDE.md` (2,701
+lines to 169 with the conventions in `docs/conventions/`, merged as c88c384): Task 5 was built afresh on that head. Each review found things
+the builders' tests had not (a Later counted as taking a task on; `same_day` joining the two classes; an Undo that did not re-read the stats;
+the Days rows broken at 390 px) and each was fixed in its task's own round. What the owner sees: a Stats tab with figures for this month by
+default, a list of finished tasks to answer, a box that costs one chat turn when he asks, a Canvas tap in Settings, `tasks_stats` in Chat and
+the Claude app, and the `stats` command; nothing paid runs by itself. Its deploy, window and back-out (the previous commit and a restart; open
+the root address, since `/stats` is a 404 on the build before) are SETUP §18 "This release: the Stats tab"; open: "Known open points after
+task stats 1s". Still to come: 1v, 1b, 1t, 2, 3.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.

@@ -2339,6 +2339,107 @@ again). What the build before shows and does: the Review count and the tabs with
 8. **Nothing paid runs, and nothing is sent anywhere** (the reminder and the icon's number go out on pushes that are sent anyway).
    Assist mode's "review" view leaves the questions out on purpose.
 
+**This release: the Stats tab (task stats stage 1s, 2026-11-26; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §4 and §9,
+plan `docs/superpowers/plans/2026-11-26-task-stats-stage-1s.md`, built on the branch `task-stats-1s`).** A new tab between Projects and Log, with
+its own address `/stats`: what your tasks did over a period, every number worked out in Python from your own records, with "How long did
+these take?" and a box that asks Claude about the figures (SPEC §5 "Task stats, stage 1s", §6 `stats`, §8.3, §9, §13, §15). **There is no schema
+change** (no table, no column, no migration; `PRAGMA user_version` stays 3; `__main__._not_migrated` still names nineteen), **no version
+bump, no new Settings key** (four new FILE-ONLY keys with defaults that equal their lines in the example, the starter and the fixture:
+`stats.time.min_answers`, `stats.time.pool_k`, `stats.outside_sources`, `stats.week_starts`; you need to set none), and **no new Claude run
+kind**: the box is a Chat turn. The page reloads (`app.js`, `app.css`, `index.html`), the planner skill's table gains a row (upload
+`skills/factotum-planner` again in claude.ai, §14, to give the Claude app `tasks_stats`), and a live voice session ends at the restart.
+
+**The rehearsal (2026-11-26, on backup-API copies of the live data; the copies only; free; every server `--no-scheduler` on a port other than
+8750 with `PATH=/usr/bin:/bin` as its whole path; a tick was never run on a copy).**
+
+1. *The command and the route.* `python -m factotum stats --period this_month` on the copy printed every panel's head and lines. The engine's
+   whole read is 22 statements (19 SELECTs and three PRAGMAs) whatever the size of the record; `GET /api/stats/panels` answered in **20 to 24
+   ms** on the real data for this month, for all time and for a custom range from year 1 to year 9999 (which settled a worry: it answers, in the
+   same time), and a bad period fell back to the default with 200. No cache was needed (the rule was: only if a request passed 300 ms).
+2. *The page* (Chromium, 1440×900 and 390×844 with touch, from the worktree's server on a fresh copy). The tab sits between Projects and Log with
+   no Talk; a reload on `/stats` draws the tab; no console error; nothing past the viewport at either width. Twelve panels with eleven folds
+   on the phone. Split by project and Compare draw the period before and the table; a custom range of September showed the "not enough
+   records yet" notes. An answer in "How long did these take?" posted `{bucket, how: later}`, the toast said "Saved · Undo", and the Undo
+   worked. The box's text survived a switch of tab and nothing ran on load. Settings → Stats' Canvas tap was disabled (no scheduler). The
+   layout matches the approved mockup at both widths. Seen and fixed in the fix round: the Flow header said "130 came in" beside a figure of 107
+   (the page had worded the engine's base; each header now says the number its words name), and the Days rows broke on a phone (fixed and
+   measured again at 390 px). NOT seen: a voice session crossing to the Stats tab (it needs the speech workers; the node tests of the two tab
+   loops cover it). **Opening Settings on a rehearsal server run with your config asked each of your hand-off machines for a readiness
+   check** (three `POST /api/handoff/machines/<name>/check`, the free read-only check the live Settings page also makes; no run, no request): a
+   rehearsal that opens Settings should say so, or switch hand-offs off in the copy's Settings rows.
+3. *The one paid check, T4* (2026-11-26, on the copy): a driver made a thread of origin `stats` and called `chat.turn` with `chat.stats_place`'s
+   note and the question "Which project had the most deadlines that went past their day this month?", under a budget of $0.30. The run called
+   `tasks_stats` **once** (6.6 s), the figure check **kept** the reply (not withheld), and **every figure of the reply equals the engine's** on
+   the copy (own commitments: 14 came due, 3 late, 1 dropped after the day, the latest 9 days late; outside deadlines: 13 of 13 on time;
+   three projects with one late each, which the reply says outright: no single project had the most). Cost **$0.1337** at API prices, inside
+   the $0.30 ceiling (at API prices; on a subscription it is not a bill); the running total of the paid checks of task stats is $0.2122 of the
+   $1.25 you approved for all stages. **Seen, and said plainly:** the model wrote Factotum's `said` sentences first in its prose, but the
+   JSON `reply_md` it returned, which is what is stored and shown, leaves the `said` sentences out and gives the figures in digits; the
+   page shows only `reply_md`. So the stored reply is the model's own wording of the engine's figures, not Factotum's sentences. The figures
+   were right; no change was made (OPEN_POINTS).
+4. *The back-out*, with the deployed build (main at the documents commit before this release, the code of 1f) served on its own port on the same
+   copy, which held one thread of origin `stats` with T4's two messages, two time answers given with how `later`, and a pending
+   `state.stats.canvas_read` row written by hand. Every tab drew at 1440 and 390 px (Review, Chat, Timeline, Projects, Log), with no page
+   error and no failing `/api` call; the Chat tab listed the stats thread first as a plain thread and opened it with its messages;
+   `/api/tasks`, `/api/review`, `/api/review/pass`, `/api/log` and `/api/usage` answered 200. **Found, and the plan was wrong about it:** the
+   build before answers `GET /stats` with **404** and the body `{"detail":"Not Found"}` (it serves the page only at the addresses of the tabs it
+   knows), so a browser left on `/stats` does NOT show Today after a back-out.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off
+live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen; and your own backup through the backup API (the
+source opened read-only) into `data/backups/`, checked to open at version 3. Nothing here migrates, so the backup is only the habit.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the
+reviewed commit `<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This
+release: hand-off approval" and used as it stands for "This release: follow-up questions on Review") is used as it stands. `CHECKOUT` is the
+main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and
+that the reviewed commit follows it, then run the line.
+
+**The window** (between the merge and the restart the old Python serves the new page; read from the code, not rehearsed): the new page draws
+the Stats tab, and its routes do not exist on the old server, so the tab has no figures to draw until the restart (what it shows meanwhile is not
+seen), and a reload on `/stats` in those seconds answers 404 `{"detail":"Not Found"}` (the old server knows no such address): open the root address.
+Every other tab draws as before.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
+  `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is `3`, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/stats`,
+  `/api/stats/panels`, `/api/stats/time/waiting` and `/stats`; the Stats tab is drawn on your page after a reload.
+- `.venv/bin/python -m factotum stats --period this_month` (it reads only and never migrates, so it is safe on the live database) prints the
+  same figures as the tab.
+
+**Back out** if something is wrong after the start: the previous commit and a restart; no restore: `git -C "$CHECKOUT" status --porcelain`
+(it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then `sudo systemctl restart factotum` (or end the main PID
+on the guarded line). **Then open the root address** (`/`), not `/stats`: a browser left on `/stats` answers 404 `{"detail":"Not Found"}`
+from the build before (rehearsed, item 4), and the same holds for a reload on `/stats` in the seconds between the merge and the restart.
+What stays, all harmless (rehearsed): chat threads of origin `stats` (the build before lists them as plain threads and opens them with their
+messages); a `state.stats.canvas_read` settings row nobody reads; any `canvas_states` rows a read wrote (1a's, read by the build before); and
+time answers given from the list, which are stage 1a's records and read by the build before. Nothing else changed.
+
+**What you will notice** (each line checked against the code of this release and the lead's look):
+
+1. **A Stats tab between Projects and Log**, with its own address; no Talk button on it yet. This month by default; the period you pick is
+   remembered on that browser. Panels: Flow, Follow-through (outside deadlines and your own commitments as two figures, never added, with
+   the missed ones among them and what could not be judged counted beside), Where it went (a starting estimate "not yet checked against your
+   answers" until five answers a size; large tasks counted beside), Multi-step work and long-term goals, Sources, Days from asked to
+   finished, Rhythm, People, What Claude proposed (the assistant, lookups and hand-offs included), Your estimates and Curiosities. On a phone the
+   first two open and the rest fold to one line.
+2. **"How long did these take?"**: the finished tasks of the period with no answer, largest first; a tap saves and offers Undo.
+3. **A box under the panels** to ask Claude about the figures. **Every turn is a paid chat turn** (T4 measured $0.1337), started only when you press
+   Ask, with no switch of its own (as Search's box); a reply holding a number the stats did not give is withheld and Factotum's own sentences are shown
+   instead. Nothing runs when the tab opens.
+4. **Settings → Stats: "Read what Canvas still knows"**: a span, Read now, and a line saying when it last read; the scheduler does the read.
+5. **`tasks_stats`** in Chat and in the Claude app (after you upload the skill again, §14), and the `stats` command.
+6. **Imported Notion tasks**: Canvas deadlines closed before the changeover are judged by the day the import recorded and carry a note saying so;
+   the question for you is in OPEN_POINTS ("After task stats 1s").
+7. He hears nothing new and nothing paid runs by itself. Told at the deploy: the mockup's six defaults (percentages in Where it went before
+   calibration, with their base; the box under the panels; the first two panels open on a phone; small multiples for Flow; the period before
+   drawn muted), the box's figure check, and that the tab stays without Talk until 1v.
+
+Whole-stage review and fix pass: (the lead fills this in)
+Suite: (the lead fills this in)
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device
@@ -3194,6 +3295,13 @@ reads nothing.
 
 **After the deploy**, upload `skills/factotum-planner` again in claude.ai / Claude Desktop (§14): its `tasks_query` has new
 arguments (`offered`, `window`, `fits_minutes`) and its rows say `why` and `left_out`.
+
+**`python -m factotum stats`** (task stats, stage 1s, 2026-11-26): the Stats tab's figures and sentences in the terminal, for a period
+(`--period this_week|last_week|this_month|last_month|last_12_months|all`, or `--from DAY --to DAY`), with `--compare`, `--split project|area|source`,
+`--panel NAME` (repeat), and either `--figure NAME` (what would be said of one figure) or `--json` (the engine's answer). It reads only: it
+opens the database read-only, never migrates (§18) and never makes a file, so it is safe from a new checkout against the live database while
+the service runs (`FACTOTUM_DB` and `FACTOTUM_CONFIG` naming the live files); on a database this release has not migrated it says so and exits
+1, on no database at the path it exits 2. Free, no Claude run.
 
 ## 25. Your own sources (the assistant, stage 4)
 

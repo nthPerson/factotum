@@ -78,6 +78,14 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # limits (the confirm does). Exit 0 all ready, 1 not, 2 unknown name
 # task stats 1a (SETUP §18 "This release: task stats, the record")
 .venv/bin/python -m factotum sweep canvas --states --days-back N   # the one-time wider read of what Canvas said of each item, N 1 to 730 (about 100 back to the semester's start): free, reaches Canvas, writes `canvas_states` only (no task, no batch, no first-seen day), at most 200 extra submission reads ("K left for the next read": run it again); either flag alone, or off canvas, is exit 2 before the database opens; it runs `init_db`, so after the deploy or on a copy
+# task stats 1s (SETUP §18 "This release: the Stats tab", §24)
+.venv/bin/python -m factotum stats [--period P | --from DAY --to DAY] [--compare] [--split project|area|source] [--panel NAME …] [--figure F | --json]
+                                                   # the Stats tab's figures and sentences in the terminal (the same engine and words as GET /api/stats/panels);
+                                                   # --period is this_week, last_week, this_month (default), last_month, last_12_months or all; --from and --to
+                                                   # (YYYY-MM-DD, together) make a custom range, else exit 2 before the database is opened; --figure F prints what
+                                                   # would be said of that figure, --json the engine's answer (the two exclude each other). COSTS NOTHING: no Claude
+                                                   # run, no network; READS ONLY: the database opened read-only, `init_db` never runs, no file is made, so it is safe
+                                                   # from a new checkout against the live database. No database at the path: exit 2; a database older than this code: exit 1
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
