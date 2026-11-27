@@ -467,7 +467,9 @@ def _tag_requested(conn, ecfg: dict, a, today) -> int:
 def _stats_cmd(a) -> int:
     """The Stats tab's figures (`stats.run`) and their sentences (`stats_words`): the request line, then each panel's headline and
     lines; with --figure the spoken sentences alone; with --json the engine's answer. Reads only, like `view`: never `init_db`,
-    never a new file."""
+    never a new file. With --bundle DIR, the public page's marked check build (`_stats_bundle`) and nothing else."""
+    if getattr(a, "bundle", None) is not None:
+        return _stats_bundle(a.bundle)
     from . import stats, stats_words
     frm, to = a.from_, a.to
     if frm is not None or to is not None:
@@ -516,6 +518,47 @@ def _stats_cmd(a) -> int:
                     print(f"  {line}")
     finally:
         conn.close()
+    return 0
+
+
+def _stats_bundle(folder: str) -> int:
+    """`stats --bundle DIR` (task stats stage 2): a marked check build of the public page, for looking at. Reads only, like
+    `stats` (never `init_db`, never a new database file); refuses a folder `stats_public.folder_problem` refuses (exit 2: not
+    empty, inside a git work tree, the checkout, the database's directory, the publish folder or the site's repository, a
+    link); a build the visibility problems or the last walk refuse writes nothing (exit 1). Never runs git; records nothing."""
+    import os
+    from pathlib import Path
+    from . import stats_public as SP
+    cfg = C.load()
+    why = SP.folder_problem(folder, cfg, check=True)
+    if why:
+        print(f"stats --bundle: {why}", file=sys.stderr)
+        return 2
+    path = C.db_path()
+    if not path.exists():
+        print(f"stats: no database at {path}; it reads only and never makes one", file=sys.stderr)
+        return 2
+    conn = _open_reading(path)
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"stats reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
+            return 1
+        ecfg = C.effective(cfg, get_settings(conn))
+        b = SP.bundle(conn, ecfg, definitions.today(ecfg), check=True)
+    finally:
+        conn.close()
+    if b.reasons:
+        for r in b.reasons:
+            print(r)
+        return 1
+    print(SP.WORDS["check_says"])
+    root = Path(folder)
+    for name in sorted(b.files):
+        fd = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "wb") as f:
+            f.write(b.files[name])
+        print(f"{name} {len(b.files[name])} bytes")
     return 0
 
 
@@ -1391,6 +1434,8 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--figure", choices=list(STATS_FIGURES), help="print what would be said of this figure")
     g.add_argument("--json", action="store_true", help="print the engine's answer")
+    p.add_argument("--bundle", metavar="DIR", help="a marked check build of the public page into an EMPTY folder outside every "
+                   "git work tree; reads only, records nothing, not a Publish")
     sub.add_parser("slack-check", help="each configured Slack workspace: token present, auth.test, how many channels it sees")
     sub.add_parser("discord-check", help="the Discord bot: who it is, the servers it is in vs the config, text channels per configured server")
     p = sub.add_parser("mirror", help="push task rows to the Notion Tasks database (one-way); default: rows edited since the last pass")
