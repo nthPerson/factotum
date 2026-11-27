@@ -68,7 +68,8 @@ def test_unknown_keys_are_skipped_and_the_rest_stands(conn):
     r = tag(conn, 5, {"skill": ["python", "x" * 60, "python"], "signal": ["nope"]})
     assert r["applied"] == 1
     assert [s["why"] for s in r["skipped"]] == [f"'{'x' * 40}' is not in your list of skills", "'nope' is not in your list of signals"]
-    assert live(conn, 5) == [("skill", "python", "model")]                         # the signal list is written, empty
+    assert live(conn, 5) == [("skill", "python", "model")]
+    assert tag_changes(conn) == [(5, {"skill": []}, {"skill": ["python"]})]          # the signal list, every key refused, is not written
     r = tag(conn, 5, {"type": ["writing", "study"]})
     assert r["applied"] == 0 and r["batch_id"] is None and r["skipped"][-1]["why"] == batches.TWO_TYPES
     r = tag(conn, 5, {"type": ["oops"]})
@@ -77,6 +78,20 @@ def test_unknown_keys_are_skipped_and_the_rest_stands(conn):
         r = batches.apply(conn, [{"op": "tag", "task_id": 5, "fields": {"lists": bad}}], "tagging", TODAY, tag_keys=KEYS)
         assert r["applied"] == 0 and r["skipped"][0]["why"] == batches.TAG_SHAPE
     assert tag(conn, 99, {"skill": ["python"]})["skipped"][0]["why"] == "no such task"
+
+
+def test_a_list_whose_every_key_is_refused_is_left_as_it_is(conn):
+    """Fix round 1 (the lead's ruling): his skills are [python, sql]; a batch sends skill [old_one]; the list is not wiped."""
+    mk(conn, 5)
+    tag(conn, 5, {"skill": ["python", "sql"]}, source="ui")
+    for source in ("ui", "tagging"):
+        r = tag(conn, 5, {"skill": ["old_one"]}, source=source)
+        assert r["applied"] == 0 and r["batch_id"] is None and [s["why"] for s in r["skipped"]] == ["'old_one' is not in your list of skills"]
+        assert live(conn, 5) == [("skill", "python", "owner"), ("skill", "sql", "owner")]
+    r = tag(conn, 5, {"skill": ["old_one", "stats"], "type": ["writing"]})          # some kept: written with the kept ones
+    assert r["applied"] == 1 and tag_changes(conn)[-1] == (5, {"type": [], "skill": ["python", "sql"]}, {"type": ["writing"], "skill": ["stats"]})
+    r = tag(conn, 5, {"skill": []})                                                # explicitly empty: written, "nothing fits"
+    assert r["applied"] == 1 and live(conn, 5) == [("type", "writing", "model")] and tag_changes(conn)[-1] == (5, {"skill": ["stats"]}, {"skill": []})
 
 
 def test_without_tag_keys_the_op_is_skipped_whole(conn, cfg, tmp_path):
@@ -200,8 +215,8 @@ def test_a_tag_row_in_the_tray_decides_nothing_and_applies_as_the_owners(conn, c
     assert res["applied"] == 1 and live(conn, 7) == [("skill", "python", "owner")]
     tray.write(conn, [{"put": "7:tags:skill", "entry": dict(e, fields={"lists": {"skill": ["sql"]}})}], "page")
     conn.commit()
-    res = tray.apply(conn, c2, TODAY, source="ui")                                 # not a key of his list: skipped, the rest (none) stands
-    assert res["skipped"][0]["why"] == "'sql' is not in your list of skills" and live(conn, 7) == []
+    res = tray.apply(conn, c2, TODAY, source="ui")                                 # not a key of his list: refused, his list left as it is
+    assert res["applied"] == 0 and res["skipped"][0]["why"] == "'sql' is not in your list of skills" and live(conn, 7) == [("skill", "python", "owner")]
 
 
 def test_no_outside_path_can_send_a_tag(cfg, tmp_path):

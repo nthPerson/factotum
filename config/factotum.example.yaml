@@ -110,17 +110,17 @@ taxonomy:
   #   - { key: python, name: "Python", description: "Writing or reading Python code." }
   #   - { key: statistics, name: "Statistics", description: "Choosing, running or explaining a statistical method." }
   signals:                      # read by the model from the task's own text; set only when the text shows that you did it
-    - { key: led_others,        name: "Led others", description: "He directed a group's work or decisions: ran, chaired, assigned, set direction." }
-    - { key: delegated,         name: "Delegated", description: "He handed a defined piece of work to someone and kept track of it." }
-    - { key: mentored,          name: "Mentored", description: "He taught, coached or helped a specific person grow." }
-    - { key: cross_team,        name: "Worked across teams", description: "The work involved another team, department, lab, organisation or discipline." }
-    - { key: stakeholder,       name: "Faced a client or stakeholder", description: "He dealt directly with a client, partner, sponsor, committee, examiner or the public." }
-    - { key: initiative,        name: "Took the initiative", description: "The text says he proposed, started or volunteered for it beyond what was asked." }
-    - { key: decided,           name: "Made a decision", description: "He weighed options and decided, or recommended a decision others took." }
-    - { key: improved_process,  name: "Improved how things are done", description: "He made a recurring process faster, safer or simpler." }
-    - { key: secured_resources, name: "Secured resources", description: "He obtained funding, access, approval, equipment, data or people." }
-    - { key: learned_new,       name: "Learned something new", description: "The task needed a tool, method or field new to him." }
-    - { key: deliverable,       name: "A deliverable", description: "The task is to produce something others use and hand it over: submit, ship, send, present. (Feeds \"Delivered\", §4.6; not shown under its own name.)" }
+    - { key: led_others,        name: "Led others", description: "The owner directed a group's work or decisions: ran, chaired, assigned, set direction." }
+    - { key: delegated,         name: "Delegated", description: "The owner handed a defined piece of work to someone and kept track of it." }
+    - { key: mentored,          name: "Mentored", description: "The owner taught, coached or helped a specific person grow." }
+    - { key: cross_team,        name: "Collaborated across teams", description: "The work involved another team, department, lab, organisation or discipline." }
+    - { key: stakeholder,       name: "Faced a client or stakeholder", description: "The owner dealt directly with a client, partner, sponsor, committee, examiner or the public." }
+    - { key: initiative,        name: "Took the initiative", description: "The text says the owner proposed, started or volunteered for it beyond what was asked." }
+    - { key: decided,           name: "Made a decision", description: "The owner weighed options and decided, or recommended a decision others took." }
+    - { key: improved_process,  name: "Improved how things are done", description: "The owner made a recurring process faster, safer or simpler." }
+    - { key: secured_resources, name: "Secured resources", description: "The owner obtained funding, access, approval, equipment, data or people." }
+    - { key: learned_new,       name: "Learned something new", description: "The task needed a tool, method or field new to the owner." }
+    - { key: deliverable,       name: "A deliverable", description: "The task is to produce something others use and hand it over: submit, ship, send, present." }
   retired_tags: {}              # "skills.old_key": new_key. Tags of a removed entry are counted under its replacement
 
 lifecycle:                      # Settings → Review and lifecycle has a control for every key here but the last two

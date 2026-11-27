@@ -637,7 +637,8 @@ def _live_tags(conn, task_id: int, lst: str) -> list[dict]:
 
 def _tag_op(conn, cur, ch: dict, batch_id: int, source: str, cause, tag_keys, undo: list, skipped: list) -> bool:
     """`tag`: replace a task's set for each list `fields.lists` names (type, skill, signal), any status (a closed task
-    takes tags). A key not in the caller's `tag_keys[list]` is skipped with a reason and the rest stands; without
+    takes tags). A key not in the caller's `tag_keys[list]` is skipped with a reason and the rest stands; a list that gave
+    keys and had every one refused is not written at all (an explicitly empty list is: "nothing fits"); without
     `tag_keys` the op is skipped whole. `by` is owner for an owner batch (`definitions.owner_batch`), else model. An owner
     batch writes only the lists it changes (nothing when none changes, as a field edit); any other batch always writes,
     since its row is the record that the task was looked at. Per list written: every row of the list deleted (live or
@@ -667,7 +668,11 @@ def _tag_op(conn, cur, ch: dict, batch_id: int, source: str, cause, tag_keys, un
                 skipped.append({"task_id": tid, "why": f"'{k[:40]}' is not in your list of {TAG_WORDS[lst]}"})
             elif k not in keep:
                 keep.append(k)
+        if named[lst] and not keep:                           # every key it gave was refused: the list is left as it is
+            continue                                          # (an explicitly empty list is written: "nothing fits")
         want[lst] = keep
+    if not want:
+        return False
     if len(want.get("type", [])) > 1:
         skipped.append({"task_id": tid, "why": TWO_TYPES})
         return False

@@ -65,30 +65,32 @@ TASK_TYPES: list[dict] = [
      "description": "Life outside work, school and research."},
 ]
 
-# The eleven signals the model reads, verbatim from §6.3: description = the "set when" column.
+# The eleven signals the model reads, from §6.3: description = the "set when" column, with the lead's fix round 1 (2026-11-27):
+# "He" / "him" said as "the owner" (these lists ship to other people), cross_team named "Collaborated across teams" (the stats
+# wording never says "worked"), and deliverable's design note in brackets left out (it would reach the run's prompt and the page).
 SIGNALS: list[dict] = [
     {"key": "led_others", "name": "Led others",
-     "description": "He directed a group's work or decisions: ran, chaired, assigned, set direction."},
+     "description": "The owner directed a group's work or decisions: ran, chaired, assigned, set direction."},
     {"key": "delegated", "name": "Delegated",
-     "description": "He handed a defined piece of work to someone and kept track of it."},
+     "description": "The owner handed a defined piece of work to someone and kept track of it."},
     {"key": "mentored", "name": "Mentored",
-     "description": "He taught, coached or helped a specific person grow."},
-    {"key": "cross_team", "name": "Worked across teams",
+     "description": "The owner taught, coached or helped a specific person grow."},
+    {"key": "cross_team", "name": "Collaborated across teams",
      "description": "The work involved another team, department, lab, organisation or discipline."},
     {"key": "stakeholder", "name": "Faced a client or stakeholder",
-     "description": "He dealt directly with a client, partner, sponsor, committee, examiner or the public."},
+     "description": "The owner dealt directly with a client, partner, sponsor, committee, examiner or the public."},
     {"key": "initiative", "name": "Took the initiative",
-     "description": "The text says he proposed, started or volunteered for it beyond what was asked."},
+     "description": "The text says the owner proposed, started or volunteered for it beyond what was asked."},
     {"key": "decided", "name": "Made a decision",
-     "description": "He weighed options and decided, or recommended a decision others took."},
+     "description": "The owner weighed options and decided, or recommended a decision others took."},
     {"key": "improved_process", "name": "Improved how things are done",
-     "description": "He made a recurring process faster, safer or simpler."},
+     "description": "The owner made a recurring process faster, safer or simpler."},
     {"key": "secured_resources", "name": "Secured resources",
-     "description": "He obtained funding, access, approval, equipment, data or people."},
+     "description": "The owner obtained funding, access, approval, equipment, data or people."},
     {"key": "learned_new", "name": "Learned something new",
-     "description": "The task needed a tool, method or field new to him."},
+     "description": "The task needed a tool, method or field new to the owner."},
     {"key": "deliverable", "name": "A deliverable",
-     "description": "The task is to produce something others use and hand it over: submit, ship, send, present. (Feeds \"Delivered\", §4.6; not shown under its own name.)"},
+     "description": "The task is to produce something others use and hand it over: submit, ship, send, present."},
 ]
 
 SKILLS: list = []          # personal, so none ship; the seed run (stage 1b, Task 3) proposes a first list

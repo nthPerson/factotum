@@ -1,6 +1,7 @@
 """Task stats 1b, Task 1: the tag lists (tags.py), their versions, the switch, and tags.state."""
 import hashlib
 import json
+import re
 from datetime import date
 
 import yaml
@@ -39,6 +40,9 @@ def test_seventeen_types_and_eleven_signals_with_valid_keys():
         assert len(set(ks)) == len(ks)
         assert all(tags.KEY_RE.fullmatch(k) for k in ks)
         assert all(e["name"] and e["description"] for e in lst)
+    words = " ".join(e["name"] + " " + e["description"] for e in tags.SIGNALS)       # fix round 1: lists shipped to other people
+    assert not re.search(r"\b(he|him|his|worked)\b|§|\(", words, re.I), words
+    assert {e["key"]: e["name"] for e in tags.SIGNALS}["cross_team"] == "Collaborated across teams"
     assert tags.KEY_RE.fullmatch("a" * 32) and not tags.KEY_RE.fullmatch("a" * 33)
     assert not any(tags.KEY_RE.fullmatch(k) for k in ("", "1a", "Ab", "a-b", "a b", "_a"))
     assert batches.TAG_LISTS == tags.LISTS and set(tags.CONFIG_LIST) == set(tags.LISTS) == set(tags.MAX)
