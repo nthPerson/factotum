@@ -39,6 +39,7 @@ import collections
 import contextlib
 import hashlib
 import hmac
+import os
 import json
 import re
 import queue
@@ -62,6 +63,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
 from . import followups, handoff, handoff_machines, task_records
+from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
@@ -174,6 +176,7 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/tasks/{task_id}/time"): "A time answer is a record beside the task: no task field, staged row or item in front changes.",
     ("POST", "/api/tasks/{task_id}/start"): "A start mark is a record beside the task: no task field, staged row or item in front changes.",
     ("POST", "/api/stats/time/ask"): "The page asking which finished task to offer the time question for; it notes the offer and changes no task or item.",
+    ("POST", "/api/stats/canvas/states"): "It asks the scheduler to read what Canvas says of each item; it changes no task or item.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -238,6 +241,10 @@ class AskBody(BaseModel):               # the toast asks which task of its Apply
     batch_id: int = Field(strict=True)
 
 
+class CanvasReadBody(BaseModel):        # task stats 1s: "Read what Canvas still knows", over this many days back
+    days_back: int = Field(strict=True)
+
+
 class AddBody(BaseModel):
     text: str | None = None
     fields: dict | None = None
@@ -281,6 +288,7 @@ class TurnBody(BaseModel):
     card_id: int | None = None           # origin `suggestion`: the Review suggestion card (its evidence id)
     search: dict | None = None           # origin `search`: the Search tab's parameters, run again here for the prompt
     draft: dict | None = None            # origin `suggestion`: the card's draft as it stands on the page
+    stats: dict | None = None            # origin `stats`: the Stats tab's parameters (period, from, to, compare, split), run again here
 
 
 class CreateBody(BaseModel):
@@ -3782,7 +3790,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             "assistant_sources": _assistant_sources(ecfg),
             # stage 5: Settings → Hand-off (read only: machines live in the file); readiness only as cached, never checked here
             "handoff": _handoff_settings(ecfg),
+            # task stats 1s: "Read what Canvas still knows" (Settings → Stats)
+            "stats_canvas": _stats_canvas(st),
         }
+
+    def _stats_canvas(st: dict) -> dict:
+        """{scheduler: a scheduler runs here, token: CANVAS_TOKEN is set, requested: the asked read's stamp or null, last: the newest
+        `canvas_states` run as {at, ok, line} (line its summary when it went well; never its error) or null}."""
+        req = st.get("state.stats.canvas_read")
+        last = rows(conn, "SELECT started_at, ok, summary FROM runs WHERE kind = 'canvas_states' ORDER BY id DESC LIMIT 1")
+        return {"scheduler": getattr(app.state, "scheduler", None) is not None, "token": bool(os.environ.get("CANVAS_TOKEN")),
+                "requested": req.get("requested") if isinstance(req, dict) and isinstance(req.get("requested"), str) else None,
+                "last": {"at": last[0]["started_at"], "ok": bool(last[0]["ok"]), "line": last[0]["summary"] if last[0]["ok"] else None} if last else None}
 
     def _handoff_settings(ecfg: dict) -> dict:
         """{enabled_problem: the sentence why the switch cannot be on, or null; machines: GET /api/handoff/machines' rows}."""
@@ -3932,6 +3951,66 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         cost = rows(conn, "SELECT COALESCE(SUM(cost_usd),0) c FROM runs WHERE started_at >= date('now','-7 days')")[0]["c"]
         return {"by_status": by, "cost_7d_usd": cost}
 
+    # Task stats 1s: the Stats tab. Each read is the engine on a `query_only` connection of the route's own (never the shared one,
+    # never under commit_lock); a bad parameter is the default and `params` says what was used.
+    def _stats_params(period, frm, to, compare, split, panels) -> dict:
+        p: dict = {"period": period, "from": frm, "to": to, "split": split}
+        if isinstance(compare, str):
+            p["compare"] = compare.strip().lower() in ("1", "true", "yes", "on")
+        if isinstance(panels, str) and panels.strip():
+            p["panels"] = [x.strip() for x in panels.split(",") if x.strip()]
+        return {k: v for k, v in p.items() if v is not None}
+
+    @app.get("/api/stats/panels")
+    def stats_panels(period: str | None = None, frm: str | None = Query(None, alias="from"), to: str | None = None, compare: str | None = None,
+                     split: str | None = None, panels: str | None = None):
+        ecfg = eff_cfg()
+        today = definitions.today(ecfg)
+        c = _read_conn()
+        try:
+            result = stats_engine.run(c, ecfg, _stats_params(period, frm, to, compare, split, panels), today)
+        finally:
+            c.close()
+        return {**result, "words": stats_words.page(result, today)}
+
+    @app.get("/api/stats/time/waiting")
+    def stats_time_waiting(period: str | None = None, frm: str | None = Query(None, alias="from"), to: str | None = None):
+        ecfg = eff_cfg()
+        today = definitions.today(ecfg)
+        c = _read_conn()
+        try:
+            out = stats_engine.time_waiting(c, ecfg, _stats_params(period, frm, to, None, None, None), today)
+        finally:
+            c.close()
+        return {**out, "head": stats_words.list_head(out["total_waiting"])}
+
+    @app.post("/api/stats/canvas/states")
+    def stats_canvas_states(body: CanvasReadBody):
+        """"Read what Canvas still knows": a request the scheduler reads (state.stats.canvas_read) and a wake, as Refresh is; the API
+        never reaches Canvas itself. Not a press (NOT_PRESS)."""
+        if not 1 <= body.days_back <= 730:
+            return JSONResponse({"detail": "days_back is a whole number of days from 1 to 730."}, status_code=400)
+        sch = getattr(app.state, "scheduler", None)
+        if sch is None:
+            return JSONResponse({"detail": "this instance runs no scheduler (serve --no-scheduler), so nothing here can read Canvas"}, status_code=409)
+        if not os.environ.get("CANVAS_TOKEN"):
+            return JSONResponse({"detail": "Canvas is not set up here: no Canvas token."}, status_code=409)
+        now = reminders.local_now(eff_cfg())
+        from .scheduler import Scheduler
+        with commit_lock:
+            try:
+                req = get_settings(conn).get("state.stats.canvas_read")
+                if isinstance(req, dict) and req.get("requested") and Scheduler._recent(req["requested"], now):
+                    conn.rollback()
+                    return JSONResponse({"detail": "A read is already asked for."}, status_code=409)
+                set_setting(conn, "state.stats.canvas_read", {"requested": now.strftime("%Y-%m-%dT%H:%M"), "days_back": body.days_back})
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        sch.wake()
+        return {"asked": True}
+
     @app.get("/api/egress")
     def egress_rows(days: str | None = "7"):
         """What left the machine (Log → What left; stage 4, design §6.4): the `egress` rows of the last `days` (1 to 365,
@@ -4080,6 +4159,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 pass                                         # continued from the Chat tab: no search and no card in view there
             elif th["origin"] == "search":
                 attached, place_note = chat.search_place(conn, eff_cfg(), definitions.today(eff_cfg()), body.search, attached)
+            elif th["origin"] == "stats":                    # the engine on a connection of the route's own, never the shared one
+                rc = _read_conn()
+                try:
+                    attached, place_note = chat.stats_place(rc, eff_cfg(), definitions.today(eff_cfg()), body.stats, attached)
+                finally:
+                    rc.close()
             elif th["origin"] == "suggestion":
                 e = review_cards.row(conn, th["card_id"]) if th["card_id"] is not None else None
                 if e:

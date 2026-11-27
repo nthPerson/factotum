@@ -3,7 +3,7 @@ name: factotum-planner
 description: Query and groom the user's task list, mail, calendar and Plaud recordings through Factotum. Use for tasks, to-dos, deadlines, what is due or overdue, what to work on now, task codes like Task-17, completing / deferring / dropping / reminding, backlog grooming, finding the email behind a task, drafting a reply, and recalling what a recorded meeting said.
 ---
 
-<!-- skill-version: 2026-11-22 -->
+<!-- skill-version: 2026-11-26 -->
 
 # Factotum — planner
 
@@ -26,6 +26,7 @@ from memory.
 |---|---|
 | open tasks, by project or keyword, scored | `tasks_query` (status open by default; `q`, `project`, `limit`; every open match is ranked before the cut, Top first, then score; `rel` shows a row's links; `ready`, `linked_to`, `goal` filter by links; an open row says `why` it ranks and `left_out` (later, waits_person, waits_task) when it is set aside; `offered: true` keeps only rows not set aside; `window` ("this week", "next week", "by Friday", "the next 10 days") keeps rows due inside it and never an overdue row, so ask for overdue separately; `fits_minutes` keeps sized rows that fit (a row with no size is not kept); those three are for open tasks (refused with a closed status, and with `all` they drop closed rows); `total` counts every match of the whole query, closed ones too (only the 400 newest closed rows are read); `cut` counts only the rows dropped to fit, not those past `limit` (at most 60, no offset)) |
 | any task, open or closed: by words (close spellings with `mode: fuzzy`), a date range (`date_field` due / created / closed / changed), status, project, flags | `tasks_search` (the Search tab's search; rows carry `snippet`, the matched text; `total` counts every match) |
+| how your work went over a period: finished, follow-through, where effort went, days to finish | `tasks_stats` (the Stats tab's figures; with a `figure`, read its `said` as written and give no figure of your own) |
 | how tasks are linked | `task_neighbours` (one task's links and nearby tasks), `waiting_tasks` (tasks waiting on another), `twin_candidates` (likely duplicates), `goal_tree` (a goal and its steps) |
 | one task in full: links, reminders, last changes | `task_get` |
 | pending reminders | `reminders_list` |

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date
 
@@ -150,6 +151,67 @@ def _view(a) -> int:
                 print("left out: " + ", ".join(f"{k} {len(v)}" for k, v in lo.items()))
             if res.get("next_size"):
                 print(f"next size: {res['next_size']['size']} {res['next_size']['count']}")
+    finally:
+        conn.close()
+    return 0
+
+
+STATS_TITLES = {"flow": "Flow", "follow": "Follow-through", "where": "Where it went", "multi": "Multi-step work and long-term goals",
+                "sources": "Sources", "days": "Days from asked to finished", "rhythm": "Rhythm", "people": "People",
+                "claude": "What Claude proposed", "estimates": "Your estimates", "curio": "Curiosities"}   # the page's (STATS_WORD.titles)
+_STATS_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _stats_cmd(a) -> int:
+    """The Stats tab's figures (`stats.run`) and their sentences (`stats_words`): the request line, then each panel's headline and
+    lines; with --figure the spoken sentences alone; with --json the engine's answer. Reads only, like `view`: never `init_db`,
+    never a new file."""
+    from . import stats, stats_words
+    frm, to = a.from_, a.to
+    if frm is not None or to is not None:
+        ok = True
+        for v in (frm, to):
+            try:
+                ok = ok and v is not None and bool(_STATS_DAY.fullmatch(v)) and bool(date.fromisoformat(v))
+            except ValueError:
+                ok = False
+        if not ok:
+            print("stats: --from and --to are days (YYYY-MM-DD) and go together", file=sys.stderr)
+            return 2
+    cfg = C.load()
+    path = C.db_path()
+    if not path.exists():
+        print(f"stats: no database at {path}; it reads only and never makes one", file=sys.stderr)
+        return 2
+    conn = _open_reading(path)
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"stats reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
+            return 1
+        ecfg = C.effective(cfg, get_settings(conn))
+        today = definitions.today(ecfg)
+        params = {"period": "custom" if frm else (a.period or "this_month"), "from": frm, "to": to, "compare": bool(a.compare),
+                  "split": a.split or "none"}
+        if a.panel:
+            params["panels"] = a.panel
+        if a.figure:
+            params["figure"] = a.figure
+            want = stats_words.FIGURE_PANELS.get(a.figure)
+            if a.panel and want and want not in a.panel:
+                params["panels"] = list(a.panel) + [want]
+        result = stats.run(conn, ecfg, params, today)
+        if a.json:
+            print(json.dumps(result, indent=2, default=str))
+        elif a.figure:
+            print(stats_words.answer(result, a.figure, today, split=result["params"]["split"])["text"])
+        else:
+            w = stats_words.page(result, today)
+            print(w["request"])
+            for name, pw in w["panels"].items():
+                print(f"{STATS_TITLES.get(name, name)} · {pw['head']}")
+                for line in pw["lines"]:
+                    print(f"  {line}")
     finally:
         conn.close()
     return 0
@@ -993,6 +1055,17 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--say", action="store_true", help="print what would be said")
     g.add_argument("--json", action="store_true", help="print the view's result (without its rows and names)")
+    from .stats import FIGURES as STATS_FIGURES, PANELS as STATS_PANELS, SPLITS as STATS_SPLITS, TAG_SPLITS as STATS_TAG_SPLITS
+    p = sub.add_parser("stats", help="the Stats tab's figures for a period, with their sentences; read-only, never migrates")
+    p.add_argument("--period", choices=[x for x in definitions.PERIODS if x != "custom"], help="default this_month")
+    p.add_argument("--from", dest="from_", metavar="DAY", help="YYYY-MM-DD, with --to: a custom range")
+    p.add_argument("--to", metavar="DAY", help="YYYY-MM-DD, with --from")
+    p.add_argument("--compare", action="store_true", help="the period before, of the same length, beside it")
+    p.add_argument("--split", choices=list(STATS_SPLITS + STATS_TAG_SPLITS))
+    p.add_argument("--panel", action="append", choices=list(STATS_PANELS), help="only this panel (repeat for more)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--figure", choices=list(STATS_FIGURES), help="print what would be said of this figure")
+    g.add_argument("--json", action="store_true", help="print the engine's answer")
     sub.add_parser("slack-check", help="each configured Slack workspace: token present, auth.test, how many channels it sees")
     sub.add_parser("discord-check", help="the Discord bot: who it is, the servers it is in vs the config, text channels per configured server")
     p = sub.add_parser("mirror", help="push task rows to the Notion Tasks database (one-way); default: rows edited since the last pass")
@@ -1039,6 +1112,8 @@ def main(argv: list[str] | None = None) -> int:
         return _aloud_report(a.days, a.session, a.json)
     if a.cmd == "view":
         return _view(a)
+    if a.cmd == "stats":
+        return _stats_cmd(a)
     if a.cmd == "assistant":
         return _assistant_cmd(a)
     if a.cmd == "source-check":

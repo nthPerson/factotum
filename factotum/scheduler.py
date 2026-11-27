@@ -85,6 +85,7 @@ class Scheduler:
             self._every("calendar_sweep", int(C.get(ecfg, "sources.calendar.sweep_minutes", 30)), now, st, did, lambda: self.calendar.sweep_job(self.conn, ecfg, now))
         if C.get(ecfg, "sources.canvas.enabled") and self.canvas:
             self._every("canvas_sweep", int(C.get(ecfg, "sources.canvas.sweep_minutes", 60)), now, st, did, lambda: self.canvas.sweep_job(self.conn, ecfg, now))
+        self._canvas_read(ecfg, now, st, did)
         if C.get(ecfg, "sources.mail.enabled") and self.mail:
             self._every("mail_sweep", int(C.get(ecfg, "sources.mail.sweep_minutes", 20)), now, st, did, lambda: self.mail.sweep_job(self.conn, ecfg, now))
         if self._triage_on(ecfg):
@@ -356,6 +357,23 @@ class Scheduler:
         elif pres:
             out += f" · planner failed: {pres.get('error')}"
         return out
+
+    def _canvas_read(self, ecfg: dict, now: datetime, st: dict, did: list[str]) -> None:
+        """Task stats 1s: "Read what Canvas still knows", asked from the page (POST /api/stats/canvas/states). The request is cleared
+        and committed FIRST, so a read that crashes is never asked again by itself; then canvas.states_job (which reads Canvas before
+        it writes) runs as a job of its own, `canvas_states`, logged with its summary line. A request older than STUCK_AFTER, or one
+        no Canvas module here can serve, is cleared with nothing run. Free, no switch: it runs only on his tap."""
+        req = st.get("state.stats.canvas_read")
+        if not isinstance(req, dict) or not req.get("requested"):
+            return
+        stamp = str(req["requested"])
+        days = req.get("days_back")
+        set_setting(self.conn, "state.stats.canvas_read", {"last_asked": stamp})
+        self.conn.commit()
+        if not (self.canvas and self._recent(stamp, now) and type(days) is int and 1 <= days <= 730):
+            return
+        mine = {k: v for k, v in st.items() if k != "state.last_fail.canvas_states"}    # his tap, not a retry: an hour's wait never holds it
+        self._run("canvas_states", now, mine, did, lambda: self.canvas.states_job(self.conn, ecfg, now, days), mark=stamp)
 
     @staticmethod
     def _recent(stamp, now: datetime) -> bool:
