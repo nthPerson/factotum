@@ -262,11 +262,8 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   Factotum's `said`, but the stored reply leaves the `said` sentences out (T4), so the box's reply is not led by `said`. After a back-out a
   browser left on `/stats` answers 404 `{"detail":"Not Found"}` from the build before (no code can change that): open the root address. NOT SEEN:
   a voice session crossing to the Stats tab (the node tests of the two tab loops cover it), a real iPhone, dark mode at every panel. Paid
-  checks so far in task stats: T6 $0.0785 and T4 $0.1337, $0.2122 of the $1.25 the owner approved for all stages. OPEN for the OWNER (the
-  question of his own names, asked at the deploy): "Your Notion tasks were marked Done by plaud-sync, not by you, so their Done day is the day a
-  tool recorded it. On the Stats tab, should your Canvas deadlines from before November count toward 'on time' by that recorded day (shown
-  with a note that it is a recorded day), or stay out of the on-time figure and be counted only as finished?" Built meanwhile: counted, with the
-  note (one branch in `definitions.outcome` and three table rows if he says otherwise). Also told at the deploy and changeable in a line: the
+  checks so far in task stats: T6 $0.0785 and T4 $0.1337, $0.2122 of the $1.25 the owner approved for all stages. ANSWERED by the owner at the deploy (2026-11-26): Canvas deadlines closed in Notion before the changeover COUNT toward on time by the day a
+  tool recorded there, with the note under the figure, as built (`definitions.imported_close_known` stays the place if that ever changes). Also told at the deploy and changeable in a line: the
   mockup's six defaults and the box's figure check. NEXT: 1v (stats by voice: `assistant_stats`, `dates.resolve_period`, Talk on the tab, the
   voice's one prompt change and the assistant's scope line; paid check T5), 1b (tags), 1t, 2, 3. The three questions of stage 2A stay his. UNTIL 1v, Talk has no
   stats tool: asked "how was my week" by voice, the assistant's model may answer from `tasks_query` with its own counting (the whole-stage
