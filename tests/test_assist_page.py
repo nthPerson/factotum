@@ -137,9 +137,9 @@ aloud.info = Object.assign({}, INFO_A, { assist: false }); out.off = aloudTalkHt
 aloud.info = Object.assign({}, INFO_A, { ready: false }); out.notReady = aloudTalkHtml();
 await talk(); out.live = aloudTalkHtml(); aloudBar(); out.liveDrawn = talkEl.innerHTML;
 """)
-    for t in ("today", "timeline", "projects", "search", "review"):
+    for t in ("today", "timeline", "projects", "search", "review", "stats"):      # stats since task stats 1v (Task 5)
         assert 'data-aloud="talk"' in r["tabs"][t] and ">Talk<" in r["tabs"][t], t
-    for t in ("chat", "stats", "log", "settings"):      # stats, stage 1s: the Stats tab has no Talk (ALOUD_TALK_TABS is stage 1v's)
+    for t in ("chat", "log", "settings"):
         assert r["tabs"][t] == "", t
     assert 'data-aloud="talk"' in r["drawn"] and r["wired"] == "function"
     assert r["off"] == "" and r["notReady"] == "" and r["live"] == "" and r["liveDrawn"] == ""
@@ -935,7 +935,7 @@ for (const t of ['today', 'timeline', 'projects', 'search', 'review', 'chat', 's
 """)
     assert r["review"] == "" and r["reviewWithWalk"] == "" and r["reviewOnly"] == "" and r["reviewGets"] == 0
     assert r["reviewEl"] == {"html": "", "hidden": True, "on": False}
-    assert r["tabs"] == {"today": True, "timeline": True, "projects": True, "search": True, "review": True, "chat": False, "stats": False, "log": False, "settings": False}      # stats, stage 1s: no stack on Stats
+    assert r["tabs"] == {"today": True, "timeline": True, "projects": True, "search": True, "review": True, "chat": False, "stats": True, "log": False, "settings": False}      # stats: the stack on Stats since task stats 1v (Task 5)
 
 
 def test_the_strip_and_row_words_pass_the_forbidden_words_check():

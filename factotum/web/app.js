@@ -116,7 +116,7 @@
   const ALOUD_ASSIST = { talk: 'Talk', talkTitle: 'Talk to Factotum: ask what is overdue or what to do next, then answer by voice or by typing', unsaid: '(not said yet)', remote: 'Talking on {device}', takeOver: 'Take over', close: 'Close', review: 'Review aloud', reviewTitle: 'Back to Review: the item in front is read', typed: 'Ask or answer: what\'s overdue, the second one, done…', choice: 'Say or type: the first, or the second.', status: { none: 'That task is not there any more.', closed: 'That task is closed already.', merged: 'That task was merged into Task-{into}.' }, why: { moved: 'That row moved before the tap: nothing changed.', review_only: 'This session reads Review only: stop it and tap Talk.', not_holder: 'Another device holds the voice.', none: 'Nothing is talking now.' }, moved: 'The assistant moved to {device}', stopped: 'The assistant stopped. Tap Talk to start again.', notStarted: 'Could not start the assistant: ', media: 'Factotum' };
   const ALOUD_FOLLOW = { liveMs: 3000, idleMs: 15000 };
   const ALOUD_OFF_KEYS = ['d', 'x', 's', 't', 'l', 'e'];      // off Review, the keys that act on the focused row (Today's d x s t l and e opening it)
-  const ALOUD_TALK_TABS = ['today', 'timeline', 'projects', 'search', 'review'];
+  const ALOUD_TALK_TABS = ['today', 'timeline', 'projects', 'search', 'review', 'stats'];
   // The stack (Task 7): a row's state, a row's date class, and the strip's words, each as the page draws them.
   const ALOUD_ROW = { closed: 'closed since', changed: 'changed since', gone: 'gone', read: 'read', decided: 'staged' };
   const ALOUD_FACT = { overdue: 'overdue', slipped: 'date passed', today: 'today', tomorrow: 'tomorrow' };
@@ -4032,7 +4032,7 @@
     if (aloud.state !== 'off' || !(aloud.info && aloud.info.assist)) return;
     const w = aloudWhere();
     let task = Number.isInteger(w.page) ? w.page : null;
-    if (task === null && ui.open && ui.open.size === 1) { const one = [...ui.open][0]; if (Number.isInteger(one)) task = one; }
+    if (task === null && w.tab !== 'stats' && ui.open && ui.open.size === 1) { const one = [...ui.open][0]; if (Number.isInteger(one)) task = one; }
     const opts = { mode: 'assist', tab: w.tab };
     if (task !== null) opts.task_id = task;
     return aloudStart(opts);

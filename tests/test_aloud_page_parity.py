@@ -811,6 +811,13 @@ EQUIVALENT = [
     ("a follow-up key read as an item", "controller", "/^[tsgf]:/.test(key)", "/^[tsg]:/.test(key)",
      "no Review aloud script holds an f: key, so the differential cannot see this line; "
      "tests/test_review_followups_page.py::test_review_aloud_reads_a_followup_in_front runs it", "whole_session/switch_off"),
+    # task stats 1v, Task 5: Talk and the stack on the Stats tab, the controller's two edits (design §9.1.8, "Found in the spec" 8)
+    ("Talk's tabs without stats", "controller", "'search', 'review', 'stats'];", "'search', 'review'];",
+     "no Review aloud script visits the Stats tab, so the differential cannot see this line; "
+     "tests/test_stats_talk_page.py::test_talk_and_the_stack_are_drawn_on_stats runs it", "whole_session/switch_off"),
+    ("Talk's start takes a row left open on Stats", "controller", "task === null && w.tab !== 'stats' && ui.open", "task === null && ui.open",
+     "no Review aloud script presses Talk, so the differential cannot see this line; "
+     "tests/test_stats_talk_page.py::test_talk_on_stats_brings_no_row_into_focus runs it", "whole_session/switch_off"),
     ("R03b a clip played one microtask later", "controller", "    a.src = url;\n    try { const p = a.play();", "    a.src = url; await null;\n    try { const p = a.play();",
      "aloudPlayNext is already past its last await; one more microtask before play() lets nothing run in between that the page or a "
      "browser could see (no event fires in it)", "whole_session/switch_off"),
