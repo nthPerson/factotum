@@ -253,7 +253,15 @@ def test_follow_ups_build_on_the_last_ask(db, cfg):
     s.say("how was my week")
     a = _resolved(cfg, "flow", "this week")
     assert s.state().stats is True and s.state().stats == s.read(V.just_answered, s.sid)
-    for words, what, span in (("and last month", "span", "last month"), ("compared with October", "compare", "october"),
+    # moved on purpose by 1v's fix pass (L5): last month IS October, so the comparison is with this month; "compared with
+    # last month" after "and last month" is the same span, said so and stored never (checked first)
+    s.say("and last month")
+    n = len(s.asks())
+    out = s.say("compared with last month")
+    assert (out.turn["how"], out.turn["what"]) == ("matched", "stats") and out.reply == ["That is the same span."], out.reply
+    assert len(s.asks()) == n
+    s.say("how was my week")
+    for words, what, span in (("and last month", "span", "last month"), ("compared with this month", "compare", "this month"),
                               ("split that by project", "split_project", None)):
         out = s.say(words)
         b, problem = V.follow(cfg, TODAY, a, what, span)
@@ -282,6 +290,25 @@ def test_follow_ups_build_on_the_last_ask(db, cfg):
     assert s.state().stats is False == s.read(V.just_answered, s.sid)
     out = s.say("and last month")
     assert out.turn["what"] != "stats"
+
+
+def test_an_engine_fault_is_a_miss_never_a_failed_turn(db, cfg, tmp_path, monkeypatch, capsys):
+    """1v fix pass (M2): an exception from the stats plan is not understood, with one stderr line naming its type. In Review
+    mode Review's own answer stands exactly as `turns.take` gives it."""
+    def boom(*a, **kw):
+        raise RuntimeError("the engine fell over")
+    monkeypatch.setattr(A, "stats_plan", boom)
+    out = Sess(db, cfg).say("how was my week")
+    assert out.turn["what"] != "stats" and out.turn["how"] != "matched", out.turn
+    other = tmp_path / "twin.db"
+    shutil.copy(db, other)
+    a, b = Sess(db, cfg, mode="review", review=True), Sess(other, cfg, mode=None, review=True)
+    sa, pa, fa = a.open()
+    sb, pb, fb = b.open()
+    got = core.turn(a.db, cfg, TODAY, session_id=a.sid, seq=sa, presses=pa, front=fa, by="typed", text="how was my week")
+    want = T.take(b.db, cfg, TODAY, session_id=b.sid, seq=sb, presses=pb, front=fb, by="typed", text="how was my week")
+    assert (got.turn["how"], got.turn["what"], got.reply) == (want["how"], want["what"], want["reply"])
+    assert capsys.readouterr().err.count("factotum: stats by voice: RuntimeError") == 2
 
 
 def test_the_stats_flag_costs_a_review_only_say_nothing(db, cfg):

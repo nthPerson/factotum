@@ -272,6 +272,43 @@ def test_a_project_name_or_a_year_is_no_number_and_a_stats_turn_never_ends_silen
     assert texts(r) == [A.SAID["stats_none"], RM.speakable(e["spoken"]["question"], clipmod.MAX_CHARS, D)]
 
 
+def test_a_stats_turn_says_something_after_the_call_and_the_items_question_follows_the_numbers(db, pcfg, tmp_path, made, monkeypatch):
+    """1v fix pass. M3: `stats_none` is said when nothing was said since the call (a sentence before it does not count; nor
+    does a said answer whose sentences never came). M4: in Review mode a model question before the call does not take the
+    item's question's place after the numbers."""
+    w = aw(Sess(db, pcfg), tmp_path, made)
+    w.fake.turns = [[{"delta": "Let me look. "}, stats_step(w, {"figure": "flow", "words": {"project": "Zebra"}}),
+                     {"delta": "That was 14 tasks."}, {"result": {}}]]
+    r, _ = w.say()
+    assert texts(r) == ["Let me look.", A.SAID["stats_none"]]
+    s = Sess(db, pcfg, mode="review")
+    rv = aw(s, tmp_path, made)
+    key = s.front()
+    question = RM.speakable(s.read(lambda c: P.entry(c, pcfg, D, key))["spoken"]["question"], clipmod.MAX_CHARS, D)
+    rv.fake.turns = [[{"delta": "Which span did you mean? "}, stats_step(rv, {"figure": "follow_through"}), {"result": {}}]]
+    r, _ = rv.say()
+    ans = V.answer(pcfg, D, ask_of(pcfg, "follow_through"), s.db)
+    assert texts(r) == ["Which span did you mean?"] + ans["say"] + [question]
+    monkeypatch.setattr(V, "answer", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the engine fell over")))
+    rv.fake.turns = [[{"delta": "Let me look. "}, stats_step(rv, {"figure": "flow"}), {"result": {}}]]
+    r, _ = rv.say()
+    assert texts(r) == ["Let me look.", A.SAID["stats_none"], question]
+
+
+def test_review_mode_without_the_tool_says_the_models_sentences_in_order(db, pcfg, tmp_path, made):
+    """The reviewer's scratch check, kept: Review mode, assist_ok 1, a number sentence and the one after it, no stats tool.
+    Both are said once, in order, as the model's, then the item's question."""
+    s = Sess(db, pcfg, mode="review")
+    assert s.row()["assist_ok"] == 1
+    w = aw(s, tmp_path, made)
+    key = s.front()
+    question = RM.speakable(s.read(lambda c: P.entry(c, pcfg, D, key))["spoken"]["question"], clipmod.MAX_CHARS, D)
+    w.fake.turns = [[{"delta": "It is due on the 27th. "}, {"delta": "It waits on nobody."}, {"result": {}}]]
+    r, _ = w.say()
+    assert texts(r) == ["It is due on the 27th.", "It waits on nobody.", question]
+    assert [x["part"] for x in r.sentences] == ["model", "model", "server"]
+
+
 def test_in_review_mode_the_items_question_follows_and_the_card_gets_nothing(db, pcfg, tmp_path, made):
     s = Sess(db, pcfg, mode="review")
     assert s.row()["assist_ok"] == 1

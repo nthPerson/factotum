@@ -773,7 +773,8 @@ class _Turn:
         # task stats 1v (§9.1.4): the numbers hold, in a session that may leave Review (`assist_ok`), either mode
         self.stats_called = False           # this turn called `assistant_stats` (its call, or any result of it)
         self.stats_said = False             # the server said the statistics' sentences: never twice
-        self.stats_ok = False               # the tool answered `said` (else, with no model sentence said, `stats_none` at the end)
+        self.stats_ok = False               # the tool answered `said`
+        self.stats_mark: int | None = None  # len(spoken) at the call: nothing said after it ends the turn with `stats_none`
         self.stat_names: tuple | None = None   # the configured projects' names and aliases, read once per turn (`_holds_number`)
         self.num_hold = False               # a model sentence matched STATS_NUMBER_RE: from it on, what would be said waits
         self.num_held: list[tuple] = []     # (cleaned, raw, claim, on_card), in the order `_say` would have said them today
@@ -1395,6 +1396,8 @@ class Assistant:
                             t.calls[cid] = call
                         if name == "assistant_stats" and t.assist_ok:
                             t.stats_called = True                # task stats 1v: ANY call (ruling 2), before its answer
+                            if t.stats_mark is None:
+                                t.stats_mark = len(t.spoken)
                         t.reply._set(status=chat.FRIENDLY.get(name, LOOKING))
                     elif typ == "tool_result":
                         self._tool_result(t, ev)
@@ -1594,6 +1597,8 @@ class Assistant:
         if not t.assist_ok:
             return                                               # a session for Review only has no such tool: not its answer
         t.stats_called = True
+        if t.stats_mark is None:
+            t.stats_mark = len(t.spoken)
         try:
             d = json.loads(str(ev.get("text") or ""))
         except ValueError:
@@ -2298,8 +2303,8 @@ class Assistant:
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
-        if outcome == "ok" and t.stats_called and not t.stats_ok and t.last_model is None and not t.reply.passed:
-            out.append(SAID["stats_none"])                       # task stats 1v, fix round 1: a statistics turn never ends in silence
+        if outcome == "ok" and t.stats_called and len(t.spoken) <= (t.stats_mark or 0) and not t.reply.passed:
+            out.append(SAID["stats_none"])                       # task stats 1v (fix pass): nothing said since the call
         if end_mode == "assist":                                # I3: the session's mode at the END (a view or a focus may
             return self._assist_end(t, cfg, conn, out, outcome)  # have taken a Review session to Assist): no item question
         if outcome != "ok":
@@ -2320,8 +2325,8 @@ class Assistant:
             parts = [x for _, x in clipmod.parts(e)]             # as the page reads an item: its say, basis and question
             t.reread = {"key": key, "entry": e, "texts": parts}  # recorded as read for the driver aloud once all of it was said
             return out + parts, None, False
-        if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more:
-            return out, None, True
+        if t.last_model and t.last_model.rstrip("”\"").endswith("?") and not t.more and not t.stats_ok:
+            return out, None, True                               # (task stats 1v, fix pass: after numbers said, the item's question)
         if ask:
             out.append(ask)
         return out, None, False

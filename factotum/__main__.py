@@ -162,6 +162,16 @@ STATS_TITLES = {"flow": "Flow", "follow": "Follow-through", "where": "Where it w
 _STATS_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+NO_CLAUDE = "/nonexistent/claude-off"           # `serve --no-claude`: a path that cannot exist
+
+
+def no_claude(cfg: dict) -> None:
+    """`serve --no-claude` (1v fix pass): the in-memory config's `claude.binary` set to NO_CLAUDE before the app and the
+    scheduler are built, so every Claude start of this process (`runner.run`, the kept session, `reader.run`: each reads that
+    key from this config or a Settings overlay of it, which cannot set it) fails as binary not found. The file is untouched."""
+    C.set_(cfg, "claude.binary", NO_CLAUDE)
+
+
 def _stats_cmd(a) -> int:
     """The Stats tab's figures (`stats.run`) and their sentences (`stats_words`): the request line, then each panel's headline and
     lines; with --figure the spoken sentences alone; with --json the engine's answer. Reads only, like `view`: never `init_db`,
@@ -986,6 +996,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host")
     p.add_argument("--port", type=int)
     p.add_argument("--no-scheduler", action="store_true", help="API and UI only (a second instance next to the service)")
+    p.add_argument("--no-claude", action="store_true", help="every Claude start of this process fails as binary not found "
+                   "(a check on a copy: claude.binary named by its full path is otherwise found whatever PATH says)")
     sub.add_parser("tick")
     p = sub.add_parser("brief")
     p.add_argument("--send", action="store_true")
@@ -1142,6 +1154,8 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "serve":
         import uvicorn
         from .api import create_app
+        if a.no_claude:
+            no_claude(cfg)
         app = create_app(cfg)
         if not a.no_scheduler:
             from . import brief, canvas, gcal, mail_sweep, mail_triage, notify, notion_mirror, planner, ripple, slack_sweep, summary

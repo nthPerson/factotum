@@ -42,6 +42,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import sys
 import time
 from datetime import date
 
@@ -576,7 +577,7 @@ def _turn(T: _T, *, words, answer, question_seq, showing, after_ms, tail) -> Non
         _answer(T, q, m, norm, low)
         return
     if m.kind == "stats":                                     # task stats 1v: decided in full before anything is written
-        plan = stats_plan(T.reader, T.db, cfg, T.today, T.sid, m)
+        plan = safe_stats_plan(T.reader, T.db, cfg, T.today, T.sid, m)
         if plan is None:                                      # a problem no fixed row can meet: not understood, as any miss
             _missed(T, words, norm, st, low, answer)
             return
@@ -1239,9 +1240,9 @@ def _view(T: _T, name, words: dict, shape) -> None:
 
 # --- stats by voice (task stats 1v, Task 3): the fixed questions and their follow-ups, free ---------------------------------
 
-# A refusal a fixed row or a follow-up can meet: `compare` (effort compared); `split` reaches nothing today (every fixed
-# figure takes the project split) and is kept for a figure a later row may add.
-STATS_REFUSED = {"split": "st_v_no_split", "compare": "st_v_no_compare"}
+# A refusal a fixed row or a follow-up can meet: `compare` (effort compared), `same` (a span compared with itself, 1v fix
+# pass); `split` reaches nothing today (every fixed figure takes the project split) and is kept for a figure a later row may add.
+STATS_REFUSED = {"split": "st_v_no_split", "compare": "st_v_no_compare", "same": "st_v_same_span"}
 # The split a fixed question asks with (1v fix round): "what did I work on" is answered by project, so he hears the
 # projects ("Most went to …") before the hours.
 FAST_SPLIT = {"effort": "project"}
@@ -1270,6 +1271,16 @@ def stats_plan(conn, db: str, cfg: dict, today: date, sid: int, m) -> tuple | No
         key = STATS_REFUSED.get(said["refused"])
         return (None, None, key) if key else None
     return a, said, None
+
+
+def safe_stats_plan(conn, db: str, cfg: dict, today: date, sid: int, m) -> tuple | None:
+    """`stats_plan`, an exception from it (the engine, the words) taken as not matched (None) with one stderr line naming its
+    type (1v fix pass): in Review mode Review's own "not understood" answer stands, as before this stage."""
+    try:
+        return stats_plan(conn, db, cfg, today, sid, m)
+    except Exception as e:                                    # noqa: BLE001: a stats fault never fails the turn
+        print(f"factotum: stats by voice: {type(e).__name__}", file=sys.stderr)
+        return None
 
 
 def _stats(T: _T, a, said: dict | None, refused: str | None) -> None:
@@ -2104,7 +2115,7 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
         st = dataclasses.replace(st, question=None)
         m = matcher.match_in(words, st, today=today, now=review_mcp._local_now(cfg))
         if isinstance(m, matcher.Ask) and m.kind == "stats":
-            plan = stats_plan(rd, db, cfg, today, session_id, m)
+            plan = safe_stats_plan(rd, db, cfg, today, session_id, m)
             if plan is None:
                 return None
     finally:

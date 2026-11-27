@@ -541,6 +541,15 @@ def _class_notes(c: dict, notes: list) -> None:
         notes.append("changeover")
 
 
+def _follow_row(key, outside: dict, own: dict) -> dict:
+    """One split row of the follow panel, with its two ordering keys (stats by voice, 1v fix pass; never said): `past`, what
+    went past its day (late, missed and dropped after the day, over both classes), and `due`, what came due over both. The
+    voice orders `went_past` rows by `past` and `follow_through` rows by `due`; the classes stay apart in every sentence."""
+    return {"key": key, "outside": outside, "own": own,
+            "past": sum(c["late"] + c["missed"] + c["dropped_after"] for c in (outside, own)),
+            "due": outside["came"] + own["came"]}
+
+
 def _follow(x: _Ctx) -> dict:
     fs, notes = x.counted, []
     outside = _class_figures(fs, OUTSIDE_CLASS, x.rng, None)
@@ -566,8 +575,8 @@ def _follow(x: _Ctx) -> dict:
         groups: dict[str, list] = {}
         for f in fs:
             groups.setdefault(_key(f, x.split), []).append(f)
-        out["split_rows"] = [{"key": k, "outside": _class_figures(groups[k], OUTSIDE_CLASS, x.rng, None),
-                              "own": _class_figures(groups[k], OWN_CLASS, x.rng, x.hist)} for k in sorted(groups)]
+        out["split_rows"] = [_follow_row(k, _class_figures(groups[k], OUTSIDE_CLASS, x.rng, None),
+                                         _class_figures(groups[k], OWN_CLASS, x.rng, x.hist)) for k in sorted(groups)]
     _tag_note(x, "follow", out["notes"])
     return out
 
@@ -915,7 +924,7 @@ def _people(x: _Ctx) -> dict:
             r["open"] += f["status"] == "open"
     wait_rows = sorted(waits.items(), key=lambda kv: (-kv[1]["tasks"], kv[0]))[:4]
     return _panel("all", None, len(owed), (), owe=len(owe), owe_new=sum(1 for p in owe if _within(first_seen.get(p), x.rng)),
-                  wait_on=len({(f["waiting_on"] or "").strip() for f in touched} - {""}),
+                  wait_on=len(waits),                # one a name, as `wait_rows` (1v fix pass: the two counts agree)
                   owed={"tasks": len(owed), "finished": sum(1 for f in owed if f["finished"]), "dropped": sum(1 for f in owed if f["dropped"]),
                         "open": sum(1 for f in owed if f["status"] == "open")},
                   rows=[r for _, r in rows], wait_rows=[r for _, r in wait_rows])
@@ -1072,15 +1081,20 @@ PANEL_FNS = {"flow": _flow, "follow": _follow, "where": _where, "multi": _multi,
 
 # ---- compute and run --------------------------------------------------------------------------------------------------------
 
+def _earliest(fx: dict) -> date | None:
+    """The earliest day the data holds: the earliest of the tasks' created, due and closed days (None with no data)."""
+    days = [d for f in fx.values() for d in (f["created_day"], f["due"]["day"], f["raw_close_day"]) if isinstance(d, date)]
+    return min(days) if days else None
+
+
 def _clamp(params: dict, fx: dict, today: date, cfg) -> None:
-    """A custom period's `from` starts no earlier than the earliest day the data holds (the earliest of the tasks' created, due
-    and closed days, from the one read), and a custom period with no `from` starts there; the day is written back into
-    `params`, so every caller says the day the figures cover. With no data at all, the period's last day."""
+    """A custom period's `from` starts no earlier than the earliest day the data holds (`_earliest`, from the one read), and a
+    custom period with no `from` starts there; the day is written back into `params`, so every caller says the day the
+    figures cover. With no data at all, the period's last day."""
     if params["period"] != "custom":
         return
     frm, to = D.period_range("custom", today, cfg, _iso_day(params.get("from")), _iso_day(params.get("to")))
-    days = [d for f in fx.values() for d in (f["created_day"], f["due"]["day"], f["raw_close_day"]) if isinstance(d, date)]
-    earliest = min(days) if days else to
+    earliest = _earliest(fx) or to
     if frm is None or frm < earliest:
         params["from"], params["to"] = _iso(min(earliest, to)), _iso(to)     # `to` as read, so a reversed pair stays in order
 
@@ -1098,7 +1112,8 @@ def compute(rec: Record, cfg, params: dict, today: date, audience: str = "privat
     return {"params": params,
             "range": {"from": _iso(x.rng[0]), "to": _iso(x.rng[1]),
                       "before": [_iso(x.before[0]), _iso(x.before[1])] if params["compare"] and x.before else None},
-            "coverage": {"from": _iso(min(created)) if created else None, "to": _iso(today), "history_since": _iso(x.hist),
+            "coverage": {"from": _iso(min(created)) if created else None, "to": _iso(today), "earliest": _iso(_earliest(fx)),
+                         "history_since": _iso(x.hist),
                          "imported": any(f["imported"] for f in fx.values()), "snapshot_since": snaps[0] if snaps else None},
             "panels": {p: PANEL_FNS[p](x) for p in params["panels"]}}
 

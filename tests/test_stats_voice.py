@@ -88,7 +88,11 @@ def test_resolve_refuses_and_names_the_problem(pcfg):
     assert refused(pcfg, "flow", {"period": "all time", "compare": "before"}) == {"problem": "compare"}
     assert refused(pcfg, "effort", {"project": "Project B"}) == {"problem": "project"}
     assert refused(pcfg, "meetings", {"project": "Project B"}) == {"problem": "project"}
-    assert set(V.PROBLEMS) == {"no_period", "future", "not_a_stat", "which_project", "no_project", "split", "compare", "project"}
+    # 1v fix pass (L5): a span compared with itself, by the days each resolves to, is refused `same` (moved on purpose)
+    assert refused(pcfg, "follow_through", {"period": "October", "compare": "last month"}) == {"problem": "same"}
+    assert V.follow(pcfg, TODAY, ask(pcfg, "flow", {"period": "October"}), "compare", "October") == (None, {"problem": "same"})
+    assert set(V.PROBLEMS) == {"no_period", "future", "not_a_stat", "which_project", "no_project", "split", "compare", "project",
+                               "same"}
     # the module's copy of the server's id pattern cannot drift from it
     assert V._ID_IN_WORDS.pattern == mcp_server._ID_IN_WORDS.pattern and V._ID_IN_WORDS.flags == mcp_server._ID_IN_WORDS.flags
 
@@ -218,8 +222,12 @@ def test_answer_writes_nothing_and_equals_the_words(pcfg, conn, world, tmp_path,
     lw = ask(pcfg, "flow", {"compare": "last week"})                         # sent as custom days, said by its name (week_start)
     assert lw.against == ("2026-11-16", "2026-11-22")
     assert V.answer(pcfg, TODAY, lw, tmp_path / "t.db")["say"][0] == "This week, against last week."
+    # 1v fix pass (M1): a span, or a comparison span, ending before the earliest day the data holds is one sentence
+    old = [ask(pcfg, "flow", {"period": "last year"}), ask(pcfg, "follow_through", {"period": "November", "compare": "last year"})]
+    for a in old:
+        assert V.answer(pcfg, TODAY, a, tmp_path / "t.db")["say"] == ["There are no records that far back."], a
     assert conn.execute("PRAGMA data_version").fetchone()[0] == version and conn.total_changes == changes
-    assert len(opened) == len(asks)                                            # one connection each, none for the tag figure, one for lw
+    assert len(opened) == len(asks) + len(old)                                 # one connection each, none for the tag figure, one for lw
     for c in opened:
         with pytest.raises(sqlite3.ProgrammingError):                         # each closed
             c.execute("SELECT 1")

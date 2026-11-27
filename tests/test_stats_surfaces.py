@@ -297,3 +297,29 @@ def test_the_command_reads_only_and_never_migrates(conn, cfg, world, tmp_path, m
     dst.close()
     code, out, _ = _cli(monkeypatch, capsys, old)
     assert code == 1 and out.startswith("stats reads only and this database is older than this code")
+
+
+def test_serve_no_claude_starts_no_claude(monkeypatch, tmp_path):
+    """1v fix pass (L6): `serve --no-claude` sets the in-memory config's `claude.binary` to a path that cannot exist before the
+    app is built, so a Claude start of that process fails as binary not found, whatever PATH says; the file is untouched.
+    The app and the server are stand-ins: nothing listens, nothing is started."""
+    import subprocess
+
+    import uvicorn
+
+    from factotum import __main__ as M
+    from factotum.claude import runner
+    monkeypatch.setenv("FACTOTUM_DB", str(tmp_path / "serve.db"))
+    monkeypatch.setenv("FACTOTUM_CONFIG", str(FIXTURE))
+    seen = {}
+    monkeypatch.setattr(api, "create_app", lambda cfg: seen.setdefault("cfg", cfg) and SimpleNamespace(state=SimpleNamespace()))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.setdefault("ran", True))
+    M.main(["serve", "--no-scheduler", "--no-claude", "--port", "8799"])
+    assert seen.get("ran") and M.NO_CLAUDE not in FIXTURE.read_text(encoding="utf-8")
+    tried = []
+
+    def spy(cmd, **kw):
+        tried.append(cmd[0])
+        return subprocess.run(cmd, **kw)
+    res = runner.run(seen["cfg"], "check", "Reply with {}.", exec_=spy)
+    assert not res.ok and res.error.startswith("claude binary not found") and tried == [M.NO_CLAUDE]

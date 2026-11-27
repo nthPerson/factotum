@@ -15,7 +15,7 @@ from .db import connect, now_iso
 
 DEFAULT_SPAN = {"flow": "this_week", "finished": "this_week"}    # every other figure: this_month (spec §9.1.2)
 WORD_MAX = 80
-PROBLEMS = ("no_period", "future", "not_a_stat", "which_project", "no_project", "split", "compare", "project")
+PROBLEMS = ("no_period", "future", "not_a_stat", "which_project", "no_project", "split", "compare", "project", "same")
 FOLLOWS = ("span", "compare", "split_project")
 WORD_KEYS = ("period", "compare", "project")
 BY = ("fast", "model")
@@ -90,6 +90,12 @@ def _against(cfg, today: date, period: str, frm: str | None, to: str | None, wor
     return _iso(rng[0]), _iso(rng[1])
 
 
+def _same(cfg, today: date, period: str, frm: str | None, to: str | None, against: tuple) -> bool:
+    """The comparison span is the ask's own span ("October, against October"), by the days each resolves to (1v fix pass)."""
+    rng = _range(cfg, today, period, frm, to)
+    return (_iso(rng[0]), _iso(rng[1])) == tuple(against)
+
+
 def _tags(figure: str, split: str) -> bool:
     return figure in stats_words.TAG_FIGURES or split in stats_words.TAG_SPLITS
 
@@ -141,6 +147,8 @@ def resolve(cfg, today: date, figure, words: dict | None = None, split: str = "n
         against = _against(cfg, today, period, frm, to, w["compare"])
         if isinstance(against, str):
             return _problem(against)
+        if _same(cfg, today, period, frm, to, against):
+            return _problem("same")
     project = None
     if "project" in w:
         project, _loose, cands = views._pick(w["project"], views._projects(cfg))
@@ -173,6 +181,8 @@ def follow(cfg, today: date, last: StatsAsk, what: str, span_words: str | None =
     against = _against(cfg, today, last.period, last.frm, last.to, words)
     if isinstance(against, str):
         return _problem(against)
+    if _same(cfg, today, last.period, last.frm, last.to, against):
+        return _problem("same")
     return _check(replace(last, against=against))
 
 
@@ -265,7 +275,17 @@ def answer(cfg, today: date, a: StatsAsk, db_path) -> dict:
         against = None
         if a.against is not None:
             against = stats.compute(rec, cfg, _params(a, "custom", a.against[0], a.against[1]), today)
+        if any(_before_records(r) for r in (res, against) if r is not None):
+            return stats_words.before_records(a.figure)
         return stats_words.answer(res, a.figure, today, split=a.split, top=a.top, against=against, project=a.project,
                                   week_start=ws)
     finally:
         conn.close()
+
+
+def _before_records(res: dict) -> bool:
+    """The span ends before the earliest day the data holds (1v fix pass): the range's last day as the engine used it against
+    `coverage.earliest`, the earliest of the tasks' created, due and closed days (the day the engine clamps a custom span to).
+    With no data at all, never."""
+    to, earliest = res["range"].get("to"), res["coverage"].get("earliest")
+    return bool(to and earliest) and str(to) < str(earliest)

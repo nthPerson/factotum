@@ -23,7 +23,8 @@ FORBIDDEN = re.compile(r"worked|logged|spent|weekend|day off|working week|blocke
 NEW = ("st_v_today", "st_v_yesterday", "st_v_since", "st_v_since_day", "st_v_month_so_far", "st_v_month", "st_v_year_so_far",
        "st_v_year", "st_v_last_week", "st_v_against", "st_v_finished_vs", "st_v_came_vs", "st_v_dropped_vs", "st_v_out_vs",
        "st_v_own_vs", "st_v_out_vs_none", "st_v_own_vs_none", "st_v_out_vs_open", "st_v_own_vs_open", "st_v_project_none", "st_v_wait_one", "st_v_wait_two",
-       "st_v_no_split", "st_v_no_compare")
+       "st_v_no_split", "st_v_no_compare",
+       "st_v_past_none", "st_v_same_span", "st_v_before_records")         # 1v fix pass: three more, moved on purpose
 
 
 @pytest.fixture
@@ -101,9 +102,23 @@ def test_a_comparison_says_both_with_against(conn, cfg, world):
                      "Your own commitments, zero of two on time and zero within a day, against two of four and one."]
     w = SW.answer(run(conn, cfg, period="this_week"), "flow", TODAY, against=custom(conn, cfg, "2026-11-16", "2026-11-22"), week_start=0)
     assert w["say"][:2] == ["This week, against last week.", "You finished one, against eleven."]
-    # October in the world: its outside deadlines came due with no outcome; its own commitments lie before their record began
-    assert SW.answer(nov, "follow_through", TODAY, against=octo)["say"][1:3] == [T["st_v_out_vs_open"],
-                                                                                 "Not enough records yet. Kept since November first."]
+    # October in the world: its outside deadline came due and was finished, its outcome unknown (1v fix pass, I1: never "no
+    # outcome yet"); its own commitments lie before their record began
+    assert SW.answer(nov, "follow_through", TODAY, against=octo)["say"][1:3] == [
+        "Outside deadlines, in one of the two no outcome is known for what came due.",
+        "Not enough records yet. Kept since November first."]
+    assert T["st_v_own_vs_open"] == "Your own commitments, in one of the two no outcome is known for what came due."
+    # the history note of a comparison (fix pass, L2): one span begins before the history, both end before it, neither begins before
+    hist, all_imp = "History since November first, before that imported from Notion.", T["st_history_none"].format(day="November first")
+    assert SW.answer(nov, "flow", TODAY, against=octo)["say"][-1] == hist
+    assert SW.answer(octo, "flow", TODAY, against=custom(conn, cfg, "2026-10-01", "2026-10-15"))["say"][-1] == all_imp
+    inside = SW.answer(custom(conn, cfg, "2026-11-01", "2026-11-15"), "flow", TODAY, against=custom(conn, cfg, "2026-11-16", "2026-11-26"))
+    assert not any("imported" in s for s in inside["say"]), inside
+    # a span wholly inside the history says no note aloud (L1); before it, or all time, it does; the page keeps its note
+    week = run(conn, cfg, period="this_week")
+    assert not any("imported" in s for s in SW.answer(week, "flow", TODAY)["say"]) and SW.request(week, TODAY).endswith(
+        "History since 1 November 2026, before that imported from Notion.")
+    assert SW.answer(octo, "flow", TODAY)["say"][-1] == all_imp and SW.answer(run(conn, cfg, period="all"), "flow", TODAY)["say"][-1] == hist
     for fig in ("went_past", "effort", "people"):
         assert SW.answer(nov, fig, TODAY, against=octo)["refused"] == "compare"
 
@@ -149,8 +164,19 @@ def test_a_projects_row_equals_its_split_row(conn, cfg, world):
             assert a["refused"] is None and a["say"][0] == "So far this month.", a
             said = SW._split_row(fig, p, row["key"], True, to, TODAY)
             assert a["say"][1] == (said or T["st_v_project_none"].format(project=SW._name(row["key"], True))), (fig, row["key"])
-            if said:
+            if said and (fig != "went_past" or row["past"]):         # 1v fix pass (L3): a row with nothing past is left out
                 assert said in every
+    # the engine's ordering keys of a follow row (never said): what went past its day, and what came due, over both classes
+    keys = {x["key"]: (x["past"], x["due"]) for x in r["panels"]["follow"]["split_rows"]}
+    assert keys == {"(none)": (0, 0), "Made-up 101": (2, 7), "Project A": (0, 3), "Project B": (1, 4)}
+    # "which project slipped most": the most past first, never a project with nothing late; none past is said so
+    assert SW.answer(r, "went_past", TODAY, split="project", top=1)["say"][1].startswith("Made-up one oh one. ")
+    gone = SW.answer(r, "went_past", TODAY, split="project")["say"]
+    assert [s.split(". ")[0] for s in gone[1:3]] == ["Made-up one oh one", "Project B"] and not any(s.startswith("Project A.") for s in gone)
+    week = SW.answer(run(conn, cfg, period="this_week", split="project"), "went_past", TODAY, split="project")["say"]
+    assert week[-1] == "Nothing went past its day in any of them." and week[1].startswith("Outside deadlines")
+    # follow_through rows: the most due first
+    assert SW.answer(r, "follow_through", TODAY, split="project", top=1)["say"][1].startswith("Made-up one oh one. ")
     a = SW.answer(r, "flow", TODAY, project="Project A")
     assert a["say"][1] == "Project A. Seventeen came in, eleven finished, zero dropped and zero let go."
     assert SW.answer(r, "flow", TODAY, project="Project Z")["say"][1] == "Nothing for Project Z in this period."
@@ -169,6 +195,7 @@ def test_people_says_at_most_two_names_marked_as_others(conn, cfg, world):
     r = run(conn, cfg)
     # one row a name: "Person C <c@example.org>" and "Person C" are one, their counts added in the engine
     assert [(w["name"], w["tasks"]) for w in r["panels"]["people"]["wait_rows"]] == [(None, 3), ("Person C", 2), ("Person D", 1)]
+    assert r["panels"]["people"]["wait_on"] == 3                         # 1v fix pass (M5): counted by the same key, never four
     a = SW.answer(r, "people", TODAY)
     assert a["say"][2] == "You wait most on someone and Person C." and a["others"] is True
     assert "Person D" not in a["text"]
@@ -243,9 +270,11 @@ def test_the_box_is_led_by_said(conn, cfg, world, tmp_path, monkeypatch):
 
 # ---- Task 3's fix round 1: effort asked by project says the projects first; split none is as it was -------------------------
 
+# moved on purpose by 1v's fix pass (L1): this month lies wholly inside the history, so no note is said aloud, and the order
+# sentence the note's words had pushed out now fits in the sixty words (nothing shed, so no "More on the Stats tab.")
 EFFORT_NONE = ("So far this month. Estimated from task sizes, not yet checked against your answers. Five answers a size are "
                "needed, you have given seven. About ten to thirty hours over the tasks below large, plus five large tasks, from "
-               "a few days to several weeks each, not in the hours. More on the Stats tab.")
+               "a few days to several weeks each, not in the hours. Most went to Project B, then Project A.")
 
 
 def test_effort_by_project_says_the_projects_first_and_split_none_is_as_it_was(conn, cfg, world):

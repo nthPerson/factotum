@@ -278,6 +278,36 @@ def _era(result: dict, today: date, say: bool) -> str:
     return fill("st_history", say, day=since, today=today)
 
 
+def _begins_before(result: dict, since: date) -> bool:
+    """The span begins before the history's first day (all time always does)."""
+    frm = _date(result["range"].get("from"))
+    return result["params"].get("period") == "all" or frm is None or frm < since
+
+
+def _era_said(result: dict, today: date) -> str:
+    """The era line aloud (stats by voice, 1v fix pass): said only when the span begins before the history's first day (or is
+    all time); a span wholly inside the history says no note. The page and `request` keep `_era`'s."""
+    since = _date(result["coverage"].get("history_since"))
+    if since is None or not _begins_before(result, since):
+        return ""
+    return _era(result, today, True)
+
+
+def _era_vs(a: dict, b: dict, today: date) -> str:
+    """The era line of a comparison aloud: "All of it imported" only when BOTH spans end before the history's first day;
+    "History since …" when one of them (or both) begins before it; no note when neither does."""
+    cov = a["coverage"]
+    since = _date(cov.get("history_since"))
+    if not cov.get("imported") or since is None:
+        return ""
+    ends = [_date(r["range"].get("to")) for r in (a, b)]
+    if all(t is not None and t < since for t in ends):
+        return fill("st_history_none", True, day=since, today=today)
+    if _begins_before(a, since) or _begins_before(b, since):
+        return fill("st_history", True, day=since, today=today)
+    return ""
+
+
 def request(result: dict, today: date, say: bool = False) -> str:
     """The period in words (and the period before when compared), then the era line."""
     return " ".join(s for s in (_span(result, today, say), _before(result, today, say), _era(result, today, say)) if s)
@@ -332,11 +362,13 @@ def _class_head(which: str, c: dict, say: bool) -> str:
     return fill("st_out_head" if which == "outside" else "st_own_head", say, came=c["came"])
 
 
-def _class_rate(c: dict, say: bool) -> str:
+def _class_rate(c: dict, say: bool, floor_note: bool = True) -> str:
+    """The class's counts; "Under ten resolved, so counts only, no rate." after them below the floor, unless `floor_note` is
+    False (a split row aloud: a row says counts only anyway, 1v fix pass)."""
     if not c["resolved"]:
         return ""
     below = "below_floor" in c["notes"] if "notes" in c else c.get("pct") is None
-    key = "st_rate_counts" if below else "st_rate"
+    key = "st_rate_counts" if below and floor_note else "st_rate"
     return fill(key, say, a=c["on_time"], b=c["resolved"], c=c["within_day"])
 
 
@@ -346,7 +378,7 @@ def _class_kept(c: dict, to, today: date | None, say: bool) -> str:
     return fill("st_none", say, day=since, today=today or since) if since is not None and last is not None and last < since else ""
 
 
-def _class_first(which: str, c: dict, say: bool, to=None, today: date | None = None) -> str:
+def _class_first(which: str, c: dict, say: bool, to=None, today: date | None = None, floor_note: bool = True) -> str:
     """The class's head and its rate: one unit, with its own base. A class with nothing due says so; a class whose record
     starts after the period (`to`, the range's last day) says the day it is kept since."""
     kept = _class_kept(c, to, today, say)
@@ -354,7 +386,7 @@ def _class_first(which: str, c: dict, say: bool, to=None, today: date | None = N
         return kept
     if not c["came"]:
         return T["st_none_outside" if which == "outside" else "st_none_own"]
-    return " ".join(s for s in (_class_head(which, c, say), _class_rate(c, say)) if s)
+    return " ".join(s for s in (_class_head(which, c, say), _class_rate(c, say, floor_note)) if s)
 
 
 def _class(which: str, c: dict, p: dict, say: bool, to=None, today: date | None = None) -> list[str]:
@@ -707,7 +739,8 @@ def _split_row(figure: str, p: dict, key, say: bool, to=None, today: date | None
         bits = []
         for which in ("outside", "own"):
             c = r[which]
-            bits.append(_class_first(which, c, say, to, today) if figure == "follow_through" else _went_past(which, c, say, to, today))
+            bits.append(_class_first(which, c, say, to, today, floor_note=False) if figure == "follow_through"
+                        else _went_past(which, c, say, to, today))
         return f"{_name(r['key'], say)}. " + " ".join(b for b in bits if b)
     if figure == "turnaround":
         h = _days_head({"sizes": r["sizes"]}, say)
@@ -716,10 +749,17 @@ def _split_row(figure: str, p: dict, key, say: bool, to=None, today: date | None
 
 
 def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int, to=None, today: date | None = None) -> list[str]:
+    """The split rows said, at most `top`, in the order of a key the engine gave (never said): flow and finished by what came
+    in; went_past by `past` (a row with nothing past its day left out) and follow_through by `due` (1v fix pass); turnaround
+    by key; then by key."""
     rows = p.get("split_rows") or []
     if figure in ("flow", "finished"):
         order = sorted(rows, key=lambda x: (-x["came"], x["key"]))
-    elif figure in ("follow_through", "went_past", "turnaround"):
+    elif figure == "went_past":
+        order = sorted((x for x in rows if x.get("past")), key=lambda x: (-x["past"], x["key"]))
+    elif figure == "follow_through":
+        order = sorted(rows, key=lambda x: (-x.get("due", 0), x["key"]))
+    elif figure == "turnaround":
         order = sorted(rows, key=lambda x: x["key"])
     else:
         return []
@@ -758,6 +798,12 @@ def _refuse(figure: str, reason: str | None, say: list[str], others: bool = Fals
     return {"figure": figure, "say": say, "text": " ".join(say), "refused": reason, "others": others}
 
 
+def before_records(figure: str) -> dict:
+    """The whole answer for a span (or a comparison span) that ends before the earliest day the data holds (1v fix pass):
+    one sentence, no span said (the engine clamps such a custom span to its last day, which is not what was asked)."""
+    return _refuse(figure, None, [T["st_v_before_records"]])
+
+
 def _vs(which: str, a: dict, b: dict, to_a, to_b, today: date) -> str:
     """One follow-through class set beside the same class of the other span, never the two classes together (R8). In this
     order: a span before the class's record began says so (1s's `_class_kept`, once); nothing came due in either; something
@@ -785,8 +831,7 @@ def _compare(result: dict, against: dict, figure: str, name: str, today: date, w
         none = _none(r, p, name, today, True)
         if none:
             return _refuse(figure, None, [lead, none])
-    older = min((result, against), key=lambda r: str(r["range"]["to"]))
-    era = _era(older, today, True)
+    era = _era_vs(result, against, today)
     extra: list[str] = []
     if figure in ("flow", "finished"):
         fa, fb = pa["figures"], pb["figures"]
@@ -852,7 +897,7 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
     none = _none(result, p, name, today, True)
     if none:
         return _refuse(figure, None, [span, none])
-    era = _era(result, today, True)
+    era = _era_said(result, today)
     to = result["range"]["to"]
     if project is not None:
         rows_ = p.get("split_rows") or []
@@ -868,6 +913,17 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
         if figure == "flow":
             extra = _flow(result, p, today, True)[1:2] \
                 if p["figures"].get("overdue") is not None else []
+    elif figure in ("follow_through", "went_past") and split != "none":
+        # asked by a split (1v fix pass): the rows are the answer. The span and the first row are the core, the further rows
+        # are kept next, and the two totals are the facts the sixty words drop first. With no row to say, the totals, and for
+        # went_past "Nothing went past its day in any of them."
+        said_rows = _split_rows(name, figure, p, True, top, to, today)
+        totals = [_class_first(w, p[w], True, to, today) for w in ("outside", "own")] if figure == "follow_through" \
+            else [s for s in (_went_past(w, p[w], True, to, today) for w in ("outside", "own")) if s]
+        if said_rows:
+            return _refuse(figure, None, _fit([span, said_rows[0]], said_rows[1:], totals, era, False))
+        core = [span] + totals + ([T["st_v_past_none"]] if figure == "went_past" else [])
+        return _refuse(figure, None, _fit(core, [], [], era, False))
     elif figure == "follow_through":
         core = [span] + [_class_first(w, p[w], True, to, today) for w in ("outside", "own")]
     elif figure == "went_past":

@@ -307,13 +307,17 @@ TEMPLATES = {
     "st_v_own_vs": "Your own commitments, {a} of {b} on time and {c} within a day, against {d} of {e} and {f}.",
     "st_v_out_vs_none": "Outside deadlines, nothing came due in one of the two.",
     "st_v_own_vs_none": "Your own commitments, nothing came due in one of the two.",
-    "st_v_out_vs_open": "Outside deadlines, what came due in one of the two has no outcome yet.",
-    "st_v_own_vs_open": "Your own commitments, what came due in one of the two has no outcome yet.",
+    "st_v_out_vs_open": "Outside deadlines, in one of the two no outcome is known for what came due.",
+    "st_v_own_vs_open": "Your own commitments, in one of the two no outcome is known for what came due.",
     "st_v_project_none": "Nothing for {project} in this period.",
     "st_v_wait_one": "You wait most on {a}.",
     "st_v_wait_two": "You wait most on {a} and {b}.",
     "st_v_no_split": "That one has no split by project. More on the Stats tab.",
     "st_v_no_compare": "Only finished work and follow-through are compared by voice. More on the Stats tab.",
+    # --- task stats 1v, the fix pass: a split with nothing past its day, a span compared with itself, a span before the records
+    "st_v_past_none": "Nothing went past its day in any of them.",
+    "st_v_same_span": "That is the same span.",
+    "st_v_before_records": "There are no records that far back.",
 }
 T = TEMPLATES
 

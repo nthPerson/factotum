@@ -29,8 +29,9 @@ def test_the_new_templates_pass_the_spoken_checks():
     old = (ROOT / "factotum/spoken.py").read_text(encoding="utf-8")
     import subprocess
     base = subprocess.run(["git", "show", "a9f92f6:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
-    # 89, and ten from the stage's fix pass (I1, I3, M3, M5); 1v added twenty-four `st_v_` (tests/test_stats_voice_words.py)
-    assert '"st_' not in base and len(ST) == 99 + 24
+    # 89, and ten from the stage's fix pass (I1, I3, M3, M5); 1v added twenty-four `st_v_` (tests/test_stats_voice_words.py),
+    # and its fix pass three more (st_v_past_none, st_v_same_span, st_v_before_records: moved on purpose)
+    assert '"st_' not in base and len(ST) == 99 + 27
     for k, v in ST.items():
         assert not re.search(r"[:;—–\"“”]| - ", v), k
         assert not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v) and "percent" not in v.lower(), k
@@ -83,11 +84,13 @@ def test_aloud_holds_no_digit_but_a_year_and_no_task_name(conn, cfg, world):
             assert a["say"][0] == SW.said_span(r, TODAY)          # 1v: aloud the span is `said_span`'s (it was `_span`'s)
             assert not any(n in a["text"] for n in names if len(n) > 12), fig
             assert ("More on the Stats tab." in a["text"]) == (a["say"][-1] == SW.T["st_more"])
-    # something shed: a split by project over the follow-through classes is longer than sixty words
+    # something shed: a split by project over the follow-through classes is longer than sixty words. Moved on purpose by 1v's
+    # fix pass (L4): asked by project, the rows are the answer (the most due first); the two totals are shed first
     r = run(conn, cfg, split="project")
     a = SW.answer(r, "follow_through", TODAY, split="project")
-    assert a["text"].endswith("More on the Stats tab.") or len(a["say"]) == 3
-    assert a["say"][1].startswith("Outside deadlines") and a["say"][2].startswith("Your own commitments")
+    assert a["text"].endswith("More on the Stats tab.")
+    assert a["say"][1].startswith("Made-up one oh one. Outside deadlines") and a["say"][2].startswith("Project B. ")
+    assert "Under ten resolved" not in a["say"][1] and not any(s.startswith("Your own commitments") for s in a["say"])
 
 
 def test_digits_on_the_page_words_aloud(conn, cfg, world):
