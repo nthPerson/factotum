@@ -109,7 +109,7 @@ settings = { config_file: 'config/factotum.yaml', accounts: [{ address: 'a@b', d
   effective: { 'review.aloud.enabled': true, 'assistant.enabled': true, 'speech.voice': 'af_heart', 'notify.provider': 'app', 'handoff.enabled': true },
   assistant_sources: [], handoff: { machines: [{ name: 'desk', route: 'ssh', folders: [], approvers: [] }], orphans: [] } };
 """
-SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD", "STATS_WORD", "stv")
+SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD", "STATS_WORD", "stv", "TAG_WORD")
 
 
 class _Where(HTMLParser):

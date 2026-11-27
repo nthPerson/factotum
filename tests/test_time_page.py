@@ -24,7 +24,7 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("TIME_WORD", "TIME_KEYS", "DROP_WORD", "OUTCOME_MAX", "monDay", "tref", "linkTasks", "STATS_WORD", "stv")      # the last two: stats 1s's Canvas read in Settings → Stats
+CONSTS = ("TIME_WORD", "TIME_KEYS", "DROP_WORD", "OUTCOME_MAX", "monDay", "tref", "linkTasks", "STATS_WORD", "stv", "TAG_WORD")      # STATS_WORD and stv: stats 1s's Canvas read in Settings → Stats; TAG_WORD: 1b's switch beside it
 FUNCS = ("applyAll", "toast", "toastEnd", "timeDue", "timeAsk", "timeShow", "timeLineHtml", "timeWire", "timeAnswer", "startMark",
          "startBtnHtml", "askOutcome", "outcomeHtml", "closeAsk", "saveOutcome", "fieldSaid", "timeSaid", "batchLine", "historyWords",
          "statsSettingsHtml", "statsCanvasLine", "statsFill")

@@ -1728,6 +1728,7 @@
     if (c.op === 'add_reminder') return id + ':r';
     if (c.op === 'time_answer') return 'f:took:' + id;      // a follow-up's answer stands under its item's key (the server's row)
     if (c.op === 'followup_answer') return 'f:' + f.kind + ':' + id;
+    if (c.op === 'tag') return `${id}:tags:${Object.keys(f.lists || {})[0]}`;
     if (c.op === 'judge_evidence') return 'e:' + f.evidence_id;
     if (c.op === 'create') return 'new:' + (suffix || Date.now());      // a task that does not exist yet has no id to key it by
     if (suffix) return `${id}:${suffix}`;
@@ -1755,6 +1756,7 @@
     if (c.op === 'add_note') return `note “${cut60(f.text)}”`;
     if (c.op === 'time_answer') return 'your time: ' + timeSaid(f.bucket);
     if (c.op === 'followup_answer') return 'why it went: ' + (DROP_WORD[f.answer] || 'not sure');
+    if (c.op === 'tag') return tagStagedWords(f.lists);
     if ((c.op === 'done' || c.op === 'drop') && f.outcome) return `${c.op === 'done' ? 'done' : 'dropped'} · “${cut60(f.outcome)}”`;
     return '';
   }
@@ -2126,11 +2128,91 @@
   function whereHtml(x) {
     return `<section class="dsec"><h4>Where this stands</h4><p class="ctx">${x.context ? esc(x.context) : 'Nothing written yet.'}</p></section>`;
   }
+  // ---------- tags (stage 1b): the opened task's kind of work, skills and signals, and a picker per list ----------
+  const TAG_WORD = { head: 'Tags', type: 'Kind of work', skill: 'Skills', signal: 'Signals', noneFits: 'None fits', notYet: 'Not tagged yet', fromRecord: 'from the record', byYou: 'set by you', earlier: 'tagged with an earlier version of your lists', noSkills: 'No skills in your list yet. Settings → Stats suggests some.', gone: 'no longer in your list', switch: 'Tag new tasks', switchSub: 'About fifteen minutes after a task arrives, one small Claude run with no tools gives it a kind of work, skills and signals from your lists, one recording, mail thread or course to a run. Nothing older is tagged until you ask below. You can correct any tag on the task, and History undoes a run. About 2 to 6 cents a run (an estimate); each run\'s cost is in the Log.', staged: { type: 'kind: {v}', skill: 'skills: {v}', signal: 'signals: {v}', none: 'none' }, history: 'tags: {v}', tagged: '{n} tasks tagged' };
+  const TAG_LISTS = ['type', 'skill', 'signal'];
+  // The names the opened tasks' payloads carry, by list and key: a key with no known name is its own name.
+  function tagNames() {
+    const out = { type: {}, skill: {}, signal: {} };
+    for (const d of detailCache.values()) {
+      const ls = d && d.tags && d.tags.lists;
+      if (ls) for (const l of TAG_LISTS) for (const e of ls[l] || []) if (e && typeof e.key === 'string') out[l][e.key] = e.name || e.key;
+    }
+    return out;
+  }
+  // One list's keys in words: "kind: Writing", "skills: a, b", "signals: none".
+  function tagListSaid(list, keys, names) {
+    const ks = Array.isArray(keys) ? keys : [];
+    const v = ks.length ? ks.map(k => String((names[list] || {})[k] || k)).join(', ') : TAG_WORD.staged.none;
+    return (TAG_WORD.staged[list] || '{v}').replace('{v}', v);
+  }
+  // A staged tag row's words (changeWords): the lists it names, one after another.
+  function tagStagedWords(lists) {
+    const names = tagNames();
+    return TAG_LISTS.filter(l => lists && l in lists).map(l => tagListSaid(l, lists[l], names)).join(' · ');
+  }
+  // A tag change in History and the Log: "tags: kind: Writing; skills: none".
+  function tagsSaid(c) {
+    const names = tagNames(), nw = c.new && typeof c.new === 'object' ? c.new : {};
+    const parts = TAG_LISTS.filter(l => l in nw).map(l => tagListSaid(l, nw[l], names));
+    return TAG_WORD.history.replace('{v}', parts.length ? parts.join('; ') : TAG_WORD.staged.none);
+  }
+  // A tagging batch in the Log: "12 tasks tagged" (one task: "1 task tagged").
+  function tagsTagged(b) {
+    const n = new Set((b.changes || []).filter(c => c.field === 'tags' && c.task_id).map(c => c.task_id)).size;
+    const w = TAG_WORD.tagged.replace('{n}', n);
+    return n === 1 ? w.replace('tasks', 'task') : w;
+  }
+  // The keys staged for the opened task, by list (a list with no staged row is absent).
+  function tagsStaged(id) {
+    const out = {};
+    for (const l of TAG_LISTS) { const st = staged.get(`${id}:tags:${l}`); if (st && st.op === 'tag' && st.fields && st.fields.lists && Array.isArray(st.fields.lists[l])) out[l] = st.fields.lists[l]; }
+    return out;
+  }
+  // Two key lists name the same set.
+  const tagSame = (a, b) => a.length === b.length && a.every(k => b.includes(k));
+  // The block: each list's chips (staged keys in place of the server's), then a picker per list from the payload's lists. Pure.
+  function tagsHtml(x, t, st) {
+    if (!t || !t.lists || !t.now) return '';
+    const id = x.id, sg = st || {}, w = TAG_WORD;
+    const parts = TAG_LISTS.map(l => {
+      const entries = Array.isArray(t.lists[l]) ? t.lists[l] : [], now = t.now[l] || { keys: [], set: false }, gone = ((t.gone || {})[l] || []);
+      const names = {}; for (const e of entries) names[e.key] = e.name || e.key;
+      const cur = l in sg ? sg[l] : (now.keys || []);
+      const chips = cur.map(k => `<span class="chip tagchip ${l === 'type' ? 'tagtype' : 'tagsmall'}" data-tag-chip="${esc(l)}:${esc(k)}">${esc(names[k] || k)}</span>`)
+        .concat(l in sg ? [] : gone.map(k => `<span class="chip tagchip tagsmall gone" data-tag-chip="${esc(l)}:${esc(k)}" title="${esc(w.gone)}"><s>${esc(k)}</s></span>`));
+      const notes = [];
+      if (l in sg) notes.push('<span class="chip staged">staged</span>');
+      else if (!now.set) notes.push(`<span class="hint">${esc(w.notYet)}</span>`);
+      else {
+        if (now.by === 'owner') notes.push(`<span class="hint">${esc(w.byYou)}</span>`);
+        if (now.earlier) notes.push(`<span class="hint">${esc(w.earlier)}</span>`);
+      }
+      let picker;
+      if (!entries.length) picker = l === 'skill' ? `<p class="hint">${esc(w.noSkills)}</p>` : '';
+      else if (l === 'type') picker = `<select data-tag-pick="${id}|type" aria-label="${esc(w.type)}"><option value=""${cur.length ? '' : ' selected'}>${esc(w.noneFits)}</option>${entries.map(e => `<option value="${esc(e.key)}"${cur.includes(e.key) ? ' selected' : ''}>${esc(e.name || e.key)}</option>`).join('')}</select>`;
+      else picker = `<div class="tagpick">${entries.map(e => `<label class="tagopt"><input type="checkbox" data-tag-pick="${id}|${l}" value="${esc(e.key)}"${cur.includes(e.key) ? ' checked' : ''}> ${esc(e.name || e.key)}</label>`).join('')}</div>`;
+      return `<div class="tagrow" data-tag-list="${l}"><div class="taghead"><b>${esc(w[l])}</b> ${notes.join(' ')}</div><div class="tagchips">${chips.join('')}</div>${picker}</div>`;
+    });
+    return `<section class="dsec tags" data-tags="${id}"><h4>${esc(w.head)}</h4>${parts.join('')}</section>`;
+  }
+  // A pick: the list's keys as now chosen, staged under "<id>:tags:<list>", or the row taken out when they are the server's again.
+  function tagPick(el) {
+    const [ids, list] = String(el.dataset.tagPick || '').split('|'), id = +ids, d = detailCache.get(id);
+    if (!d || !d.tags || !TAG_LISTS.includes(list)) return;
+    let keys;
+    if (el.tagName === 'SELECT') keys = el.value ? [el.value] : [];
+    else keys = [...document.querySelectorAll(`[data-tag-pick="${ids}|${list}"]`)].filter(c => c.checked).map(c => c.value);
+    const key = `${id}:tags:${list}`, server = ((d.tags.now || {})[list] || {}).keys || [];
+    if (tagSame(keys, server)) { const e = staged.get(key); staged.delete(key); chipLeft(e, false); persistStaged(); render(); return; }
+    stageChange({ task_id: id, op: 'tag', fields: { lists: { [list]: keys } } }, '');
+    toast('Tags staged · press Apply in the tray');
+  }
   // The content of [data-dlinks]: what only the task's own payload knows. Nothing before it arrives.
-  function detailAsyncHtml(id) {
+  function detailAsyncHtml(id, noTags) {
     const d = detailCache.get(id);
     if (!d || d.missing || d.failed) return '';
-    return rewrittenHtml(d) + linkedListHtml(d) + nearbyHtml(d) + taskHandoffsHtml(d);
+    return rewrittenHtml(d) + (noTags ? '' : tagsHtml(d, d.tags, tagsStaged(id))) + linkedListHtml(d) + nearbyHtml(d) + taskHandoffsHtml(d);
   }
   // When the text was last rewritten by a run another task set off. An undone rewrite is not the text any more.
   function rewrittenHtml(d) {
@@ -2226,6 +2308,7 @@
     if (e.field === 'outcome') return `Outcome: “${linkTasks(textOf(v))}”`;
     if (e.field === 'evidence' && VERDICT_SAID[(v || {}).verdict]) return VERDICT_SAID[v.verdict];
     if (e.field === 'created') return 'Created.';
+    if (e.field === 'tags') return esc(tagsSaid(e).replace(/^./, ch => ch.toUpperCase()) + '.');
     const s = fieldSaid(e);
     return esc(s.charAt(0).toUpperCase() + s.slice(1) + '.');
   }
@@ -2258,7 +2341,7 @@
   // In place, while something is typed: the two containers, and the task's link badges (its "updated by"
   // badge goes once the answer has stamped it; a phone's "N more links" counts one fewer).
   function swapDetail(id) {
-    document.querySelectorAll(`#panel [data-dlinks="${id}"]`).forEach(el => { el.innerHTML = detailAsyncHtml(id); wireDetail(el); });
+    document.querySelectorAll(`#panel [data-dlinks="${id}"]`).forEach(el => { el.innerHTML = detailAsyncHtml(id, !!el.closest('[data-rvedit]')); wireDetail(el); });
     document.querySelectorAll(`#panel [data-dhist="${id}"]`).forEach(el => { el.innerHTML = historyHtml(id); wireDetail(el); });
     document.querySelectorAll(`#panel [data-dfind="${id}"]`).forEach(el => { el.innerHTML = taskFindingsHtml(id); wireCards(el); });      // stage 4: the task's findings
     const t = byId(id);
@@ -2277,6 +2360,7 @@
       await load();
     });
     root.querySelectorAll('[data-hist-more]').forEach(b => b.onclick = () => { const id = +b.dataset.histMore, d = detailCache.get(id); if (d && d.history) loadDetail(id, d.history.next_before); });
+    root.querySelectorAll('[data-tag-pick]').forEach(el => el.onchange = () => tagPick(el));
     root.querySelectorAll('[data-unlink]').forEach(b => b.onclick = () => {      // Linked tasks' Remove (stage 6)
       const [src, kind, dst] = b.dataset.unlink.split('|');
       stageChange({ task_id: +src, op: 'unlink', fields: { kind, other: +dst } }, '');
@@ -3251,7 +3335,7 @@
   // `peek` so that looking here does not mark its neighbours seen; then Link a task, Add a step and More's line.
   function rvEditHtml(x) {
     const id = x.id;
-    return `<div class="rvedit" data-rvedit="${id}">${editorHtml(x)}<div data-dlinks="${id}">${detailAsyncHtml(id)}</div>${linkByHandHtml(x)}${moreHtml(x, true)}</div>`;
+    return `<div class="rvedit" data-rvedit="${id}">${editorHtml(x)}<div data-dlinks="${id}">${detailAsyncHtml(id, true)}</div>${linkByHandHtml(x)}${moreHtml(x, true)}</div>`;
   }
   // Who wrote and about what, behind "Thread updated" and "Mentioned in Slack" (spoken Review 2b, design 6.7): the
   // server's evidence_lines, one per mail or Slack row, under the reason line. Every value through esc; the server
@@ -7809,9 +7893,9 @@
   const RUN_NAMES = { 'notion_mirror': 'mirror', 'sync-file': 'recording', 'chat-turn': 'chat', 'planner-morning': 'planner', 'today-summary': 'summary', 'today_summary': 'summary',
     'mail-triage': 'mail triage', 'mail_triage': 'mail triage', 'mail_sweep': 'mail sweep', 'canvas_sweep': 'canvas sweep', 'slack_sweep': 'slack sweep', 'calendar_sweep': 'calendar sweep',
     'morning_brief': 'brief', 'review_push': 'review nudge', 'reminder': 'reminder', 'refresh': 'refresh', 'expire': 'expire',
-    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud', 'stats_snapshot': 'snapshot', 'followups': 'follow-up questions' };
+    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud', 'stats_snapshot': 'snapshot', 'followups': 'follow-up questions', 'tagging': 'tagging', 'tags': 'tagging' };
   const ROUTINE = new Set(['notion_mirror', 'mail_sweep', 'canvas_sweep', 'slack_sweep', 'calendar_sweep', 'reminder', 'review_push', 'expire']);
-  const SOURCE_NAMES = { ui: 'you', review: 'review', plaud: 'recording', planner: 'planner', canvas: 'canvas', mail: 'mail', connector: 'Claude', skill: 'Claude Code', chat: 'chat', automation: 'automation', ripple: 'ripple', ntfy: 'reminder', command: 'you', import: 'import', assistant: 'Claude, in Review aloud', said: 'you, aloud' };
+  const SOURCE_NAMES = { ui: 'you', review: 'review', plaud: 'recording', planner: 'planner', canvas: 'canvas', mail: 'mail', connector: 'Claude', skill: 'Claude Code', chat: 'chat', automation: 'automation', ripple: 'ripple', ntfy: 'reminder', command: 'you', import: 'import', assistant: 'Claude, in Review aloud', said: 'you, aloud', tagging: 'tagging' };
   const logWhen = iso => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
   const logVal = v => v === null || v === undefined ? '—' : typeof v === 'object' ? esc(JSON.stringify(v)) : esc(String(v));
   const routine = r => r.ok && !Number(r.cost_usd) && ROUTINE.has(r.kind);
@@ -7845,6 +7929,7 @@
       const k = new Set(b.changes.filter(c => c.task_id && !NOISE.has(c.field)).map(c => c.task_id)).size;
       return `Ripple from Task-${from}: ${k} task${k === 1 ? '' : 's'} updated` + (cause.cause_undone_at && !b.undone_at ? ' · cause undone, kept' : '');
     }
+    if (b.source === 'tagging' && b.changes.some(c => c.field === 'tags')) return tagsTagged(b);
     const said = b.source === 'review' && saidToClaude(cause) ? ' · said to Claude' : '';      // a review staged by speech (design 7.6)
     const per = new Map();
     for (const c of b.changes) {
@@ -7886,6 +7971,7 @@
     // stats (stage 1a): a time answer, a start mark, why a dropped task went; never the record's JSON
     if (c.field === 'time') return v && v.kind === 'start' ? 'started working on it' : v && v.kind === 'took' ? 'your time: ' + timeSaid(v.bucket) + (o && o.kind === 'took' ? ` (was ${timeSaid(o.bucket)})` : '') : 'your time: taken back';
     if (c.field === 'answer') return 'why it went: ' + (v ? DROP_WORD[v.answer] || 'not sure' : 'taken back') + (v && o && o.answer ? ` (was ${DROP_WORD[o.answer] || 'not sure'})` : '');
+    if (c.field === 'tags') return tagsSaid(c);
     if (c.field === 'thread') return v && v.subject ? `follows the mail thread “${cut(v.subject, 80)}”` : v ? 'follows a mail thread' : 'no longer follows the mail thread';
     if (c.field === 'context' || c.field === 'why_now') { const added = o && v && String(v).startsWith(String(o)) ? String(v).slice(String(o).length) : v;
       return (c.field === 'context' ? (o && v && String(v).startsWith(String(o)) ? 'note added: ' : 'context: ') : 'why now: ') + '“' + cut(added == null ? '' : added, 180) + '”'; }
@@ -7904,7 +7990,8 @@
       if (c.field === 'status' && c.new === 'open' && b.changes.some(x => x.task_id === c.task_id && unmerge(x))) continue;      // said by the link: "reopened (was merged into …)"
       QUIET.has(c.field) ? g.quiet++ : g.said.push(fieldSaid(c) + (c.note ? ' — ' + c.note : ''));
     }
-    return [...per.values()].filter(g => g.said.length || g.quiet || !g.skipped).map(g => `<div class="logc dg">${g.id ? `<span class="code">Task-${g.id}</span> <span class="name">${esc(g.name || '')}</span>` : '<span class="code">suggestion</span>'}
+    const lead = b.source === 'tagging' && per.size > 1 && b.changes.some(c => c.field === 'tags') ? `<div class="logc dg"><span class="what">${esc(tagsTagged(b))}</span></div>` : '';
+    return lead + [...per.values()].filter(g => g.said.length || g.quiet || !g.skipped).map(g => `<div class="logc dg">${g.id ? `<span class="code">Task-${g.id}</span> <span class="name">${esc(g.name || '')}</span>` : '<span class="code">suggestion</span>'}
       <span class="what">${g.said.length ? g.said.map(esc).join(' · ') : 'reviewed, kept as it is'}</span></div>`).join('') || '<div class="hint">No field changed.</div>';
   }
   function changesHtml() {
@@ -8184,6 +8271,7 @@
     const opts = sw.canvasDays.map(([d, l]) => `<option value="${d}"${d === stv.canvasDays ? ' selected' : ''}>${esc(l)}</option>`).join('');
     return `<h3>${esc(w.head)}</h3>`
       + `<div class="field"><label for="s-stats.time.ask">${esc(w.askLabel)}<span class="sub">${esc(w.askSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-stats.time.ask" data-key="stats.time.ask" ${e['stats.time.ask'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
+      + `<div class="field"><label for="s-claude.tagging.enabled">${esc(TAG_WORD.switch)}<span class="sub">${esc(TAG_WORD.switchSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-claude.tagging.enabled" data-key="claude.tagging.enabled" ${e['claude.tagging.enabled'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
       + `<div class="field"><label for="st-canvas-days">${esc(sw.canvasLabel)}<span class="sub">${esc(sw.canvasSub)}</span></label><div class="stcanvas"><select id="st-canvas-days">${opts}</select> <button class="btn small" data-st-canvas${off ? ' disabled' : ''}>${esc(sw.canvasRead)}</button>${line ? `<p class="hint">${esc(line)}</p>` : ''}</div></div>`;
   }
   // Stage 4 (Task 5): Settings → Web lookups and your sources. The two web switches (Read whole pages under Web lookups), one

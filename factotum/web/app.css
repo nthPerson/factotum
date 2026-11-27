@@ -1825,3 +1825,18 @@ body.vguide-on { overflow: hidden; }
   body.assist-on main:not(.rail-min) .stmult > div:not(:last-child) .staxis { display: none; }
   body.assist-on main:not(.rail-min) .sttwo { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* tags on the opened task (task stats 1b): chips, one picker a list; the pickers wrap and stay 44px high on a phone */
+.dsec.tags .tagrow { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-bottom: 6px; }
+.dsec.tags .taghead { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.dsec.tags .tagchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.dsec.tags .tagchip { overflow-wrap: anywhere; max-width: 100%; }
+.dsec.tags .tagsmall { font-size: 11px; }
+.dsec.tags .tagchip.gone { opacity: .7; }
+.dsec.tags .tagpick { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.dsec.tags .tagopt { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; min-height: 28px; overflow-wrap: anywhere; }
+.dsec.tags select { max-width: 100%; }
+@media (max-width: 700px) {
+  .dsec.tags .tagopt { min-height: 44px; }
+  .dsec.tags select { min-height: 44px; }
+}

@@ -25,7 +25,7 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv")
+CONSTS = ("STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD")
 NEW = ("statsClean", "statsFill", "statsDay", "statsSpanDays", "statsBarHtml", "statsPanelHtml", "statsFigsHtml", "statsColsHtml", "statsBarsHtml",
        "statsShareHtml", "statsRangeRowsHtml", "statsMsHtml", "statsTableHtml", "statsChartHtml", "statsNotesHtml", "statsKey", "statsCap",
        "statsSplitName", "statsFlowHtml", "statsFollowHtml", "statsWhereHtml", "statsMultiHtml", "statsSourcesHtml", "statsDaysHtml",
