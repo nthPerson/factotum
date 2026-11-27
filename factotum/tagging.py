@@ -24,6 +24,14 @@ Nothing older than the stamp (`SINCE_KEY`, MAX(id) when the switch is first in e
     note_suggestions(conn, cfg, items) -> int
     name_problem(cfg, conn, name, list_) -> str | None
     sample_check(conn, cfg, ...) -> dict                                     the paid check T1 (`tag --sample`), on a copy
+
+What the owner asks for by a tap (Task 3; the API stores a request and wakes the scheduler, never a run of its own):
+    request(conn, kind, ...) / stop(conn, cfg)                               REQUEST_KEY: the backfill, re-tag, the seed
+    backfill_ids / retag_ids / estimate(conn, cfg, ids, mixed=) -> dict      what a request would run, and its cost (EST_*)
+    seed(conn, cfg, ...) -> dict                                             one run, suggestions only
+    accept / dismiss / clear_aside                                           a suggested entry, a set-aside task
+    check_sample / check_answers                                             Check tags
+    settings_view(conn, cfg, today) -> dict                                  what Settings → Stats reads
 """
 from __future__ import annotations
 
@@ -51,16 +59,29 @@ MAX_SUGGEST = 3
 OFFER_TASKS, OFFER_ORIGINS, SEED_TASKS = 3, 2, 2
 MAX_ATTEMPTS = 2                                     # lone failed runs before a task is set aside
 SINCE_KEY = "state.tagging.since_id"
-GROUPS_KEY = "state.tagging.groups"                  # [{"ids": [..], "queue": "arrival"|...}], run before anything else
-REQUEST_KEY = "state.tagging.request"                # Task 3: the owner's request (backfill, re-tag, seed); read by nobody yet
+GROUPS_KEY = "state.tagging.groups"                  # [{"ids": [..], "queue": "arrival"|..., "lists"?: [..]}], run before anything else
+REQUEST_KEY = "state.tagging.request"                # the owner's request (Task 3): {kind, mixed, list, limit, asked, done, tagged, aside}
 ERRORS = ("shape", "timeout", "budget", "failed", "omitted")        # tag_attempts.last_error: a code, never a reply's text
 LIST_NAMES = {"type": "task_types", "skill": "skills", "signal": "signals"}     # the one map to the config's names
 OF_LIST = {v: k for k, v in LIST_NAMES.items()}
 REPLY_LISTS = {"type": "type", "skill": "skills", "signal": "signals"}           # the reply's field per list
-QUEUES = ("arrival", "pending", "command", "sample", "request")
-# A run the owner asked for (Task 3's request, `tag ID…`): its `runs` row's summary starts with WORDS["by_request"], which is how
-# the day's breaker tells it from an arrival run (no new column); the day's cost ceiling stops arrival runs only.
-REQUEST_QUEUES = ("request", "command")
+QUEUES = ("arrival", "pending", "command", "sample", "request", "backfill", "retag", "accept")
+# A run the owner asked for (a request: the backfill, re-tag, the seed; `tag ID…`): its `runs` row's summary starts with
+# WORDS["by_request"], which is how the day's breaker tells it from an arrival run (no new column); the day's cost ceiling stops
+# arrival runs only. A pending group of `backfill` or `retag` belongs to the stored request and is dropped when it is gone.
+REQUEST_QUEUES = ("request", "command", "backfill", "retag", "seed")
+REQUEST_KINDS = ("backfill", "retag", "seed")
+OF_REQUEST = ("backfill", "retag")                   # the request kinds whose groups the job runs (the seed is one run of its own)
+
+# Task 3: the seed, the estimates, Check tags.
+SEED_PROMPT = C.ROOT / "prompts" / "tagging_seed.md"
+SEED_N, SEED_TEXT, SEED_MAX = 60, 200, 25            # the newest 60 finished tasks, 200 characters of text each, 25 names at most
+# USD a run at API prices, (low, high): ONE task, TWENTY tasks, the seed. The design's figures until the paid checks T1 and T2
+# measure them; the fix pass replaces them here and nowhere else (`estimate` interpolates by a group's size between the two).
+EST_ONE, EST_TWENTY, EST_SEED = (0.02, 0.03), (0.04, 0.06), (0.05, 0.08)
+CHECK_N, CHECK_SIGNALS = 40, 15                      # Check tags: 40 tasks a sitting, at most 15 of them for their signals
+CHECK_DAYS = 365                                     # closed in the last 12 months
+DESCRIPTION_MAX = 300                                # an accepted entry's description, after prompts.one_line
 
 # Every fixed sentence or fragment the tagging run writes (the Log's lines, a withheld reason): a forbidden-words test reads them.
 WORDS = {
@@ -88,7 +109,43 @@ WORDS = {
     "no_answer": "{ids}: the run gave no answer, so nothing was counted",
     "rest_failures": "Tagging rests until tomorrow: {n} runs failed today.",
     "rest_cost": "Tagging of new tasks rests until tomorrow: today's runs came to ${x} at API prices.",
+    # Task 3: a request's end in the Log (one `runs` row of kind `tags`), the seed's line, the refusals the routes answer
+    "done_backfill": "Earlier tasks: {n} tagged, {k} set aside.",
+    "done_retag": "Re-tag of {what}: {n} tagged.",
+    "stopped": " Stopped by request.",
+    "seed": "Skills suggested: {n} kept of {m}.",
+    "seed_failed": "Skills seed: {code}",
+    "no_scheduler": "This instance runs no scheduler, so nothing here can start a run.",
+    "busy": "A request is already running.",
+    "no_request": "No request is running.",
+    "no_earlier": "No earlier task wants tagging.",
+    "no_retag": "No task has that list tagged with an earlier version of it.",
+    "no_finished": "No finished task to suggest skills from.",
+    "bad_list": "list is one of type, skill and signal.",
+    "bad_limit": "limit is a whole number of tasks from 1 to 100000.",
+    "not_offered": "That suggestion is not offered.",
+    "not_aside": "That task is not set aside.",
+    "bad_description": "A description of 1 to 300 characters is needed.",
+    "check_empty": "Nothing to check: no answer names a task that may be checked.",
+    "name_empty": "A name is needed.",
+    "name_long": "A name is at most 32 characters.",
+    "name_link": "A name holds no address or link.",
+    "name_chars": "A name holds letters, digits, spaces and + # . / - only.",
+    "name_letter": "A name holds at least one letter.",
+    "name_words": "A name is 1 to 4 words.",
+    "name_digits": "A name holds no run of three digits.",
+    "name_exists": "That name or key is already in your lists.",
 }
+LIST_WORDS = {"type": "kinds of work", "skill": "skills", "signal": "signals"}     # "Re-tag of skills: N tagged."
+
+
+class Refused(ValueError):
+    """An owner's tap that cannot be done: `status` is the route's answer (400 or 409, never 401 or 403), the message the
+    sentence (one of WORDS)."""
+
+    def __init__(self, status: int, sentence: str):
+        super().__init__(sentence)
+        self.status = status
 
 # Words of a counterpart or waiting_on value that name no one (design §6.6): any other word of four letters or more of such a
 # value refuses a suggested name that holds it.
@@ -249,6 +306,14 @@ def groups(conn, cfg: dict, ids, *, mixed: bool = False) -> list[list[int]]:
     return [b[i:i + n] for b in _buckets(conn, ids, mixed=mixed) for i in range(0, len(b), n)]
 
 
+def _lists_of(v) -> tuple[str, ...] | None:
+    """The lists a group or a run writes (`write_lists`), as a sorted tuple of tags.LISTS names; None for all three."""
+    if not v:
+        return None
+    out = tuple(sorted({x for x in v if x in tags.LISTS}))
+    return out or None
+
+
 def _pending(conn) -> list[dict]:
     v = get_settings(conn).get(GROUPS_KEY)
     out = []
@@ -258,8 +323,19 @@ def _pending(conn) -> list[dict]:
         if isinstance(e, dict) and isinstance(e.get("ids"), list):
             ids = [i for i in e["ids"] if type(i) is int]
             if ids:
-                out.append({"ids": ids, "queue": e.get("queue") if e.get("queue") in QUEUES else "arrival"})
+                g = {"ids": ids, "queue": e.get("queue") if e.get("queue") in QUEUES else "arrival"}
+                lists = _lists_of(e.get("lists")) if isinstance(e.get("lists"), list) else None
+                if lists:
+                    g["lists"] = list(lists)
+                out.append(g)
     return out
+
+
+def _group(ids, queue: str, lists=None) -> dict:
+    g = {"ids": list(ids), "queue": queue}
+    if _lists_of(lists):
+        g["lists"] = list(_lists_of(lists))
+    return g
 
 
 def _put_first(conn, new_groups: list[dict]) -> None:
@@ -267,45 +343,95 @@ def _put_first(conn, new_groups: list[dict]) -> None:
     set_setting(conn, GROUPS_KEY, [g for g in new_groups if g["ids"]] + _pending(conn))
 
 
-def _request(conn, cfg: dict) -> tuple[list[int], str | None]:
-    """TASK 3 HOOK, a no-op here: the owner's request (`REQUEST_KEY`: the backfill, re-tag, the seed) is the job's third step."""
-    return [], None
+def _still(conn, cfg: dict, ids, lists=None) -> list[int]:
+    """Of `ids`, the tasks a run of `lists` (None: all three) still has to do: untagged ones (`_untagged`) for a run of all
+    three, else the ones whose named list is the model's and tagged against an earlier version of it (`_earlier`)."""
+    lists = _lists_of(lists)
+    return _untagged(conn, ids) if lists is None else _earlier(conn, cfg, lists, ids)
 
 
-def _pick(conn, cfg: dict, now_utc: datetime, *, pop: bool, arrival: bool = True) -> tuple[list[int], str | None, bool]:
-    """(ids, queue label, taken from GROUPS_KEY) of the group the job runs now: the first pending group (its ids still
-    wanting tagging), then the first arrival group whose every task is past the delay, then (Task 3) the request. With
-    `arrival` False (the day's cost ceiling) a pending group of an arrival label is passed over and kept, and no arrival
-    group is taken: only a request's. With `pop` a pending group taken, or found empty, is removed and committed."""
+def _req(conn) -> dict | None:
+    """The stored request (REQUEST_KEY) when it is one, else None."""
+    v = get_settings(conn).get(REQUEST_KEY)
+    if not isinstance(v, dict) or v.get("kind") not in REQUEST_KINDS:
+        return None
+    if v["kind"] == "retag" and v.get("list") not in tags.LISTS:
+        return None
+    return v
+
+
+def _request(conn, cfg: dict) -> tuple[list[int], str | None, tuple | None]:
+    """The job's third step: the owner's request. (ids of its next group, its kind, the lists it writes); ([], "seed", None)
+    for the seed; ([], "finish", None) when a backfill or re-tag has nothing left or ran its `limit`; ([], None, None) with
+    no request. Reads only."""
+    req = _req(conn)
+    if req is None:
+        return [], None, None
+    if req["kind"] == "seed":
+        return [], "seed", None
+    room = _room(req)
+    gs = _request_groups(conn, cfg, req)
+    if not gs or (room is not None and room <= 0):
+        return [], "finish", None
+    return (gs[0] if room is None else gs[0][:room]), req["kind"], ((req["list"],) if req["kind"] == "retag" else None)
+
+
+def _room(req: dict) -> int | None:
+    lim = req.get("limit")
+    return None if type(lim) is not int else lim - int(req.get("done") or 0)
+
+
+def _request_groups(conn, cfg: dict, req: dict) -> list[list[int]]:
+    """The groups a backfill or re-tag has left, in the order they run: one origin a group (one project when mixed); a
+    backfill's imported faded tasks last."""
+    mixed = bool(req.get("mixed"))
+    if req["kind"] == "retag":
+        return groups(conn, cfg, retag_ids(conn, cfg, req["list"]), mixed=mixed)
+    first, last = _backfill_parts(conn, cfg)
+    return groups(conn, cfg, first, mixed=mixed) + groups(conn, cfg, last, mixed=mixed)
+
+
+def _pick(conn, cfg: dict, now_utc: datetime, *, pop: bool, arrival: bool = True
+          ) -> tuple[list[int], str | None, bool, tuple | None]:
+    """(ids, queue label, taken from GROUPS_KEY, the lists it writes or None) of the group the job runs now: the first
+    pending group (its ids still wanting tagging, or for a re-tag group still of an earlier version), then the first
+    arrival group whose every task is past the delay, then the request (`_request`; its queue "seed" or "finish" with no
+    ids). With `arrival` False (the day's cost ceiling, or the switch off) a pending group of an arrival label is passed over
+    and kept, and no arrival group is taken: only a request's. A pending group of a request's kind with no request stored
+    is dropped unrun. With `pop` a pending group taken, or found empty, is removed and committed."""
     n = _int(cfg, "batch", BATCH)
     keep: list[dict] = []
     chosen = None
     changed = False
+    req = _req(conn)
     for g in _pending(conn):
+        if g["queue"] in OF_REQUEST and (req is None or req["kind"] != g["queue"]):
+            changed = True
+            continue                                     # its request was stopped or has ended: nothing more of it runs
         if chosen is None and (arrival or g["queue"] in REQUEST_QUEUES):
-            ids = _untagged(conn, g["ids"])
+            ids = _still(conn, cfg, g["ids"], g.get("lists"))
             changed = True
             if not ids:
                 continue                                 # nothing of it wants tagging any more: dropped unrun
-            chosen = (ids[:n], g["queue"])
+            chosen = (ids[:n], g["queue"], _lists_of(g.get("lists")))
             if len(ids) > n:
-                keep.append({"ids": ids[n:], "queue": g["queue"]})
+                keep.append(_group(ids[n:], g["queue"], g.get("lists")))
             continue
         keep.append(g)
     if pop and changed:
         set_setting(conn, GROUPS_KEY, keep)
         conn.commit()
     if chosen:
-        return chosen[0], chosen[1], True
+        return chosen[0], chosen[1], True, chosen[2]
     if arrival:
         w = wants(conn, cfg, now_utc=now_utc)
         if w["arrival"]:
             young = set(w["young"])
             for b in _buckets(conn, w["arrival"] + w["young"]):
                 if not young & set(b):
-                    return b[:n], "arrival", False
-    ids, queue = _request(conn, cfg)
-    return ids, queue, False
+                    return b[:n], "arrival", False, None
+    ids, queue, lists = _request(conn, cfg)
+    return ids, queue, False, lists
 
 
 def _capped(conn, cfg: dict, now_utc: datetime) -> bool:
@@ -383,39 +509,140 @@ def _say_rest(conn, rest: dict | None, today: date) -> str | None:
 
 
 def due(conn, cfg: dict, now: datetime | None = None, *, now_utc: datetime | None = None) -> bool:
-    """Whether `job` has something to do now: a group to run, or a rest to say in the Log (the scheduler asks before it
-    runs the job, so an idle tick writes nothing but the stamp, once). Commits what it writes."""
-    if not C.value(cfg, "claude.tagging.enabled"):
+    """Whether `job` has something to do now: a group to run, the request's seed or end, or a rest to say in the Log (the
+    scheduler asks before it runs the job, so an idle tick writes nothing but the stamp, once). With the switch off only a
+    stored request counts (one read), and nothing is written. Commits what it writes."""
+    on = bool(C.value(cfg, "claude.tagging.enabled"))
+    if not on and _req(conn) is None:
         return False
-    _stamp(conn)
+    if on:
+        _stamp(conn)
     now_utc = now_utc or datetime.now(timezone.utc)
     today = now.date() if now is not None else definitions.today(cfg)
     ok, arrival_ok, rest = _gate(conn, cfg, today, now_utc)
     if _rest_unsaid(conn, rest, today):
         return True
-    return ok and bool(_pick(conn, cfg, now_utc, pop=False, arrival=arrival_ok)[0])
+    if not ok:
+        return False
+    ids, queue, _, _ = _pick(conn, cfg, now_utc, pop=False, arrival=arrival_ok and on)
+    return bool(ids) or queue in ("seed", "finish")
 
 
 def job(conn, cfg: dict, now: datetime | None, runner=None, *, now_utc: datetime | None = None) -> str | None:
-    """The scheduler's job, one group a call: nothing when `claude.tagging.enabled` is off, the kinds of work are empty,
-    Claude was unavailable today, the day's breaker rests it (said once a day in the Log) or the hourly cap is reached; else
-    the first pending group, then the first arrival group whose every task is past the delay, then (Task 3) the request.
-    The run logs itself; this returns its line (or the rest's, or None) and leaves no transaction open."""
-    if not C.value(cfg, "claude.tagging.enabled"):
+    """The scheduler's job, one group a call: nothing when the kinds of work are empty, Claude was unavailable today, the
+    day's breaker rests it (said once a day in the Log) or the hourly cap is reached; else the first pending group, then the
+    first arrival group whose every task is past the delay, then the owner's request (a group of the backfill or re-tag, the
+    seed, or the request's end). With `claude.tagging.enabled` off no arrival group runs and no stamp is written, but a
+    request does (the switch is about tasks tagged by themselves; a request is his tap). The run logs itself; this returns
+    its line (or the rest's, or None) and leaves no transaction open."""
+    on = bool(C.value(cfg, "claude.tagging.enabled"))
+    if not on and _req(conn) is None:
         return None
-    _stamp(conn)
+    if on:
+        _stamp(conn)
     now_utc = now_utc or datetime.now(timezone.utc)
     today = now.date() if now is not None else definitions.today(cfg)
     ok, arrival_ok, rest = _gate(conn, cfg, today, now_utc)
     said = _say_rest(conn, rest, today)
     if not ok:
         return said
-    ids, queue, pending = _pick(conn, cfg, now_utc, pop=True, arrival=arrival_ok)
+    ids, queue, pending, lists = _pick(conn, cfg, now_utc, pop=True, arrival=arrival_ok and on)
+    if queue == "seed":
+        return _serve_seed(conn, cfg, runner, today)
+    if queue == "finish":
+        line = _finish(conn, cfg, _req(conn))
+        conn.commit()
+        return line
     if not ids:
         return said
-    res = run_group(conn, cfg, ids, runner=runner, today=today, queue=queue or "arrival")
-    if (res.get("unavailable") or res.get("no_answer")) and pending:   # nothing counted: a pending group goes back first
-        _put_first(conn, [{"ids": ids, "queue": queue}])
+    res = run_group(conn, cfg, ids, write_lists=lists, runner=runner, today=today, queue=queue or "arrival")
+    quiet = res.get("unavailable") or res.get("no_answer")
+    if quiet and pending:                                 # nothing counted: a pending group goes back first
+        _put_first(conn, [_group(ids, queue, lists)])
+        conn.commit()
+    if not quiet and queue in OF_REQUEST:
+        end = _tally(conn, cfg, ids, lists, queue)
+        conn.commit()
+        if end:
+            return (res.get("line") or res.get("error") or "") + " · " + end
+    return res.get("line") or res.get("error")
+
+
+# --- the owner's requests (Task 3): the backfill, re-tag, the seed ------------------------------------------------------------
+
+def request(conn, kind: str, *, mixed: bool = False, list_: str | None = None, limit: int | None = None, now: datetime) -> None:
+    """Store the owner's request (REQUEST_KEY): {kind, mixed, list, limit, asked, done, tagged, aside}. The job serves it after
+    pending groups and arrival, one group a call, under the hourly cap; it ends by itself (`_finish`). The caller checks that
+    none is stored, and commits."""
+    if kind not in REQUEST_KINDS:
+        raise Refused(400, WORDS["bad_list"])
+    if kind == "retag" and list_ not in tags.LISTS:
+        raise Refused(400, WORDS["bad_list"])
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= 100000):
+        raise Refused(400, WORDS["bad_limit"])
+    set_setting(conn, REQUEST_KEY, {"kind": kind, "mixed": bool(mixed) if kind != "seed" else False,
+                                    "list": list_ if kind == "retag" else None, "limit": limit if kind == "backfill" else None,
+                                    "asked": now.replace(microsecond=0).isoformat(), "done": 0, "tagged": 0, "aside": 0})
+
+
+def current_request(conn) -> dict | None:
+    """The stored request, or None."""
+    return _req(conn)
+
+
+def _tally(conn, cfg: dict, ids, lists, kind: str) -> str | None:
+    """After a run of the request's group: count it in the request (done: tasks run, tagged: done with now, aside: set aside
+    by it) and end the request when nothing is left or its limit is reached. Returns the end's line or None. The caller
+    commits."""
+    req = _req(conn)
+    if req is None or req["kind"] != kind:
+        return None
+    ids = [int(i) for i in ids]
+    still = set(_still(conn, cfg, ids, lists))
+    aside = {r[0] for r in conn.execute("SELECT task_id FROM tag_attempts WHERE set_aside_at IS NOT NULL AND task_id IN "
+                                        "(SELECT value FROM json_each(?))", (_ids_json(ids),)).fetchall()}
+    req = dict(req, done=int(req.get("done") or 0) + len(ids), aside=int(req.get("aside") or 0) + len(aside),
+               tagged=int(req.get("tagged") or 0) + sum(1 for i in ids if i not in still and i not in aside))
+    set_setting(conn, REQUEST_KEY, req)
+    room = _room(req)
+    if (room is not None and room <= 0) or not _request_groups(conn, cfg, req):
+        return _finish(conn, cfg, req)
+    return None
+
+
+def _end_line(req: dict) -> str:
+    if req["kind"] == "retag":
+        return WORDS["done_retag"].format(what=LIST_WORDS.get(req.get("list"), "a list"), n=int(req.get("tagged") or 0))
+    return WORDS["done_backfill"].format(n=int(req.get("tagged") or 0), k=int(req.get("aside") or 0))
+
+
+def _finish(conn, cfg: dict, req: dict | None, *, stopped: bool = False) -> str | None:
+    """End the request: cleared, its pending groups dropped, and (for a backfill or re-tag) one `runs` row of kind `tags`
+    with the planner's words ("Earlier tasks: N tagged, k set aside." / "Re-tag of skills: N tagged."). The caller commits."""
+    set_setting(conn, REQUEST_KEY, None)
+    set_setting(conn, GROUPS_KEY, [g for g in _pending(conn) if g["queue"] not in OF_REQUEST])
+    if req is None or req.get("kind") not in OF_REQUEST:
+        return None
+    line = _end_line(req) + (WORDS["stopped"] if stopped else "")
+    log_run(conn, JOB, 0, ok=True, summary=line)
+    return line
+
+
+def stop(conn, cfg: dict) -> str | None:
+    """The owner's stop: the request cleared and its pending groups dropped, so nothing more of it runs (a run in flight
+    finishes; its tally finds no request). Raises Refused 409 when none is stored. The caller commits."""
+    req = _req(conn)
+    if req is None:
+        raise Refused(409, WORDS["no_request"])
+    return _finish(conn, cfg, req, stopped=True)
+
+
+def _serve_seed(conn, cfg: dict, runner, today: date) -> str | None:
+    """The request's seed: one run, then the request cleared (kept when Claude could not run or the model never answered,
+    which count nothing). Commits."""
+    res = seed(conn, cfg, runner=runner, today=today)
+    if not (res.get("unavailable") or res.get("no_answer")):
+        set_setting(conn, REQUEST_KEY, None)
         conn.commit()
     return res.get("line") or res.get("error")
 
@@ -608,8 +835,10 @@ def _people_words(conn) -> tuple[set[str], set[str]]:
     return whole, words
 
 
-def name_problem(cfg: dict, conn, name, list_: str, *, people=None) -> str | None:
-    """Why a suggested name is refused (one of NAME_CODES), or None. `list_` is the config name of its list."""
+def name_problem(cfg: dict, conn, name, list_: str, *, people=None, own: bool = False) -> str | None:
+    """Why a suggested name is refused (one of NAME_CODES), or None. `list_` is the config name of its list. `own`: the
+    owner's own words at an accept (the lead's ruling 1): the format rules and `exists` only, never the project, area or
+    person refusals, which guard a model's words."""
     n = _clean_name(name if isinstance(name, str) else "")
     if not n:
         return "empty"
@@ -628,13 +857,15 @@ def name_problem(cfg: dict, conn, name, list_: str, *, people=None) -> str | Non
     if re.search(r"\d{3}", n):
         return "digits"
     heard = definitions.heard_as(cfg)
-    if any(low == p.casefold() or low in hs for p, hs in heard.items()):
+    if not own and any(low == p.casefold() or low in hs for p, hs in heard.items()):
         return "project"
-    if any(isinstance(a, str) and low == a.casefold() for a in C.get(cfg, "taxonomy.areas", []) or []):
+    if not own and any(isinstance(a, str) and low == a.casefold() for a in C.get(cfg, "taxonomy.areas", []) or []):
         return "area"
     for es in tags.lists(cfg, conn).values():
         if any(low in (e.key.casefold(), e.key.replace("_", " ").casefold(), e.name.casefold()) for e in es):
             return "exists"
+    if own:
+        return None
     whole, words = people if people is not None else _people_words(conn)
     if low in whole or {w.casefold() for w in _WORD_RE.findall(n)} & words:
         return "person"
@@ -642,13 +873,13 @@ def name_problem(cfg: dict, conn, name, list_: str, *, people=None) -> str | Non
 
 
 def note_suggestions(conn, cfg: dict, items: list[dict], *, threshold_tasks: int = OFFER_TASKS,
-                     threshold_origins: int = OFFER_ORIGINS) -> int:
+                     threshold_origins: int = OFFER_ORIGINS, max_items: int = MAX_SUGGEST) -> int:
     """Keep what runs suggested: one row per (list, case-folded name) with its distinct task ids and their origins; `waiting`
     until `threshold_tasks` tasks from `threshold_origins` origins, then `offered`; a dismissed or accepted row never changes
-    state. At most MAX_SUGGEST a call. Returns the suggestions kept. The caller commits."""
+    state. At most `max_items` a call (MAX_SUGGEST; the seed's SEED_MAX). Returns the suggestions kept. The caller commits."""
     people = _people_words(conn)
     kept = 0
-    for it in items[:MAX_SUGGEST]:
+    for it in items[:max_items]:
         lst, name, tids = it.get("list"), _clean_name(it.get("name") or ""), [i for i in it.get("task_ids", []) if type(i) is int and i > 0]
         if lst not in OF_LIST or not tids or name_problem(cfg, conn, name, lst, people=people):
             continue
@@ -725,12 +956,13 @@ def _count(conn, tid: int, code: str) -> bool:
     return False
 
 
-def _failed_group(conn, ids: list[int], code: str, queue: str) -> str:
-    """A failed (or wholly unanswered) run: several tasks are split in two halves put first in GROUPS_KEY, no attempt
-    counted; one task counts an attempt. Returns the Log's words. The caller commits."""
+def _failed_group(conn, ids: list[int], code: str, queue: str, lists=None) -> str:
+    """A failed (or wholly unanswered) run: several tasks are split in two halves put first in GROUPS_KEY (with the lists
+    the run wrote, for a re-tag), no attempt counted; one task counts an attempt. Returns the Log's words. The caller
+    commits."""
     if len(ids) > 1:
         h = (len(ids) + 1) // 2
-        _put_first(conn, [{"ids": ids[:h], "queue": queue}, {"ids": ids[h:], "queue": queue}])
+        _put_first(conn, [_group(ids[:h], queue, lists), _group(ids[h:], queue, lists)])
         return WORDS["split"].format(ids=_tids(ids), code=code)
     aside = _count(conn, ids[0], code)
     return WORDS["set_aside" if aside else "alone"].format(ids=_tids(ids), code=code)
@@ -808,7 +1040,7 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
         if quiet:                                         # the model never answered (a usage limit, overload, the network):
             line = WORDS["no_answer"].format(ids=_tids(tids))    # no task is to blame, so nothing is counted or split
         else:
-            line = _failed_group(conn, tids, a["code"], queue) if guard else f"{_tids(tids)}: {a['code']}"
+            line = _failed_group(conn, tids, a["code"], queue, write_lists) if guard else f"{_tids(tids)}: {a['code']}"
         err = a["code"] + ": " + str(res.error or SHAPE)[:600]
         log_run(conn, KIND, ms, ok=False, summary=(mark + (WORDS["dry"] if dry_run else "") + line)[:1000], error=err[:1000],
                 cost_usd=res.cost_usd, usage=res.usage)
@@ -831,7 +1063,7 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
             batch_id = batches.apply(conn, ops, KIND, today, cause=cause, tag_keys=tags.keys(cfg, conn))["batch_id"]
     except Exception as e:                                # the run is paid for: it is logged, and nothing loops
         conn.rollback()
-        line = _failed_group(conn, tids, "failed", queue) if guard else f"{_tids(tids)}: failed"
+        line = _failed_group(conn, tids, "failed", queue, write_lists) if guard else f"{_tids(tids)}: failed"
         log_run(conn, KIND, ms, ok=False, summary=(mark + line)[:1000], error=f"{WORDS['apply_failed']}: {type(e).__name__}"[:1000],
                 cost_usd=res.cost_usd, usage=res.usage)
         conn.commit()
@@ -844,12 +1076,12 @@ def run_group(conn, cfg: dict, ids, *, write_lists=None, runner=None, dry_run: b
         kept = 0
     line = _tagged_words(len(ops), k, of) + (WORDS["kept_one"] if kept == 1 else WORDS["kept"].format(m=kept) if kept else "")
     if guard:
-        left = _untagged(conn, tids)                      # whatever the reason, a task the run did not tag
+        left = _still(conn, cfg, tids, write_lists)       # whatever the reason, a task the run did not tag (or re-tag)
         if left and len(tids) > 1 and len(left) < len(tids):
-            _put_first(conn, [{"ids": left, "queue": queue}])
+            _put_first(conn, [_group(left, queue, write_lists)])
             line += WORDS["again"].format(ids=_tids(left))
         elif left:
-            line += "; " + _failed_group(conn, left, "omitted", queue)
+            line += "; " + _failed_group(conn, left, "omitted", queue, write_lists)
     log_run(conn, KIND, ms, ok=True, summary=(mark + line)[:1000], cost_usd=res.cost_usd, usage=res.usage)
     conn.commit()
     return {"ok": True, "line": line, "batch_id": batch_id, "ops": ops, "dropped": dropped, "suggest": sugg, "kept": kept,
@@ -980,3 +1212,483 @@ def sample_check(conn, cfg: dict, *, n: int = 40, ceiling: float, model: str | N
             "month": {"origins_30_days": month_origins, "per_run_usd": per_run_usd,
                       "month_usd": round(month_origins * per_run_usd, 4) if per_run_usd is not None else None,
                       "per_task_mixed_usd": per_task_mixed}}
+
+
+# --- Task 3: what a backfill and a re-tag would take, and what they cost ------------------------------------------------------
+
+def _backfill_parts(conn, cfg: dict) -> tuple[list[int], list[int]]:
+    """(the backfill's tasks, its imported faded tasks, which run last): every counted task that wants tagging (any list not
+    set), is not set aside, and is not arrival (not one `wants` calls arrival or young: at or below the stamp, made more than
+    `arrival_days` ago, imported, or any task while no stamp is written). Reads only."""
+    every = [r[0] for r in conn.execute(f"SELECT t.id FROM tasks t WHERE {COUNTED} ORDER BY t.id").fetchall()]
+    w = wants(conn, cfg)
+    arriving = set(w["arrival"]) | set(w["young"])
+    ids = [i for i in _untagged(conn, every) if i not in arriving]
+    last = {r[0] for r in conn.execute("SELECT t.id FROM tasks t WHERE t.status = 'faded' AND EXISTS (SELECT 1 FROM links l "
+                                       "WHERE l.task_id = t.id AND l.kind = 'notion_page')").fetchall()}
+    return [i for i in ids if i not in last], [i for i in ids if i in last]
+
+
+def backfill_ids(conn, cfg: dict) -> list[int]:
+    """The tasks "Tag your N earlier tasks" would tag, in the order the request runs them: counted, wanting tagging, not
+    arrival, not set aside; imported faded tasks last. Reads only."""
+    first, last = _backfill_parts(conn, cfg)
+    return first + last
+
+
+def _earlier(conn, cfg: dict, lists, ids=None) -> list[int]:
+    """Of `ids` (None: every task), in id order, the counted tasks not set aside with one of `lists` set by the model (never
+    the owner's) against an earlier version of that list (a model list written with no version reads as earlier, as
+    `tags.of_task` says)."""
+    lists = _lists_of(lists) or tags.LISTS
+    if ids is not None and not ids:
+        return []
+    cur = tags.versions(cfg, conn)
+    st = tags.state(conn, [int(i) for i in ids]) if ids is not None else tags.state(conn)
+    cand = [tid for tid, s in st.items() if any(s[l].set and not s[l].owner and s[l].version != cur[l] for l in lists)]
+    if not cand:
+        return []
+    return [r[0] for r in conn.execute(
+        f"SELECT t.id FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?)) AND {COUNTED} AND NOT EXISTS "
+        "(SELECT 1 FROM tag_attempts a WHERE a.task_id = t.id AND a.set_aside_at IS NOT NULL) ORDER BY t.id", (_ids_json(cand),)).fetchall()]
+
+
+def retag_ids(conn, cfg: dict, list_: str) -> list[int]:
+    """The tasks a re-tag of `list_` (type, skill or signal) would run: that list set by the model against an earlier version
+    of it; never a list the owner set. Reads only."""
+    return _earlier(conn, cfg, (list_,))
+
+
+def _price(size: int, i: int) -> float:
+    """A run of `size` tasks at API prices, low (i 0) or high (i 1): linear between EST_ONE (1 task) and EST_TWENTY (20)."""
+    return EST_ONE[i] + (EST_TWENTY[i] - EST_ONE[i]) * (max(1, size) - 1) / 19
+
+
+def estimate(conn, cfg: dict, ids, *, mixed: bool) -> dict:
+    """{"tasks", "runs", "usd": [lo, hi], "hours"}: the groups a request would run for `ids` (`groups`, one origin a run, or
+    one project when mixed), each priced by its size (`_price`), and the hours at `claude.tagging.hourly_cap` runs an hour.
+    Estimates at API prices until the paid checks measure a run (EST_*)."""
+    gs = groups(conn, cfg, ids, mixed=mixed)
+    cap = _int(cfg, "hourly_cap", HOURLY_CAP)
+    return {"tasks": sum(len(g) for g in gs), "runs": len(gs),
+            "usd": [round(float(sum(_price(len(g), 0) for g in gs)), 2), round(float(sum(_price(len(g), 1) for g in gs)), 2)],
+            "hours": round(len(gs) / cap, 1)}
+
+
+# --- the seed: suggestions only, one run ---------------------------------------------------------------------------------------
+
+SEED_SHAPE = 'the reply is not {"suggest": [...]}'
+
+
+def _finished(conn, n: int = SEED_N) -> list[dict]:
+    """The newest `n` finished (done) counted tasks, newest close first."""
+    return rows(conn, f"SELECT t.* FROM tasks t WHERE t.status = 'done' AND {COUNTED} "
+                      "ORDER BY COALESCE(t.completed_at, '') DESC, t.id DESC LIMIT ?", (n,))
+
+
+def build_seed_prompt(cfg: dict, tasks: list[dict], refs: dict[str, int], lists: dict) -> str:
+    """`prompts/tagging_seed.md` filled in ONE pass: the skills already listed (names), then each task as a ref, its name (cut
+    to NAME_CAP) and the first SEED_TEXT characters of its text, each ONE JSON string on its line. Nothing else of a task."""
+    ref_of = {tid: ref for ref, tid in refs.items()}
+    skills = "\n".join(f"- name: {_q(e.name)}" for e in lists.get("skill", [])) or "(none yet)"
+    blocks = [f"ref: {_q(ref_of[t['id']])}\n  name: {_q(t.get('name') or '', NAME_CAP)}\n  text: {_q(t.get('context') or '', SEED_TEXT)}"
+              for t in tasks]
+    return P.fill(SEED_PROMPT.read_text(encoding="utf-8"), {"skills": skills, "tasks": "\n\n".join(blocks)})
+
+
+def accept_seed_reply(data, refs: dict[str, int]) -> tuple[list[dict], int]:
+    """(items {list: "skills", name, task_ids}, dropped) from the seed's reply; at most SEED_MAX items, each with at least one
+    of this run's refs. Raises ReplyError when it is not {"suggest": [...]}. The names are checked by `note_suggestions`."""
+    if not isinstance(data, dict) or not isinstance(data.get("suggest"), list):
+        raise ReplyError(SEED_SHAPE)
+    items, dropped = [], 0
+    for s in data["suggest"]:
+        ok = isinstance(s, dict) and isinstance(s.get("name"), str) and 0 < len(s["name"]) <= 200 and isinstance(s.get("refs"), list)
+        tids = sorted({refs[r] for r in s["refs"] if isinstance(r, str) and r in refs}) if ok else []
+        if not tids or len(items) >= SEED_MAX:
+            dropped += 1
+            continue
+        items.append({"list": LIST_NAMES["skill"], "name": s["name"], "task_ids": tids})
+    return items, dropped
+
+
+def seed(conn, cfg: dict, *, runner=None, dry_run: bool = False, today: date | None = None, model: str | None = None,
+         budget_usd: float | None = None) -> dict:
+    """"Suggest skills": ONE run over the newest SEED_N finished tasks asking for up to SEED_MAX skills with their refs. It
+    writes no tag: the names that pass `name_problem` are kept as suggestions of the skills list (`note_suggestions` with the
+    threshold of 2 tasks from 1 origin), offered for his accept. Its `runs` row (kind tagging, "By request: ...", usage) is
+    the Log's line "Skills suggested: n kept of m.". A dry run keeps nothing but that row. Commits on every path."""
+    from .claude import runner as _runner
+    runner = runner or _runner.run
+    today = today or definitions.today(cfg)
+    task_rows = _finished(conn)
+    if not task_rows:
+        return {"ok": False, "error": WORDS["no_finished"], "cost_usd": 0.0}
+    lists = tags.lists(cfg, conn)
+    refs = _refs([t["id"] for t in task_rows])
+    prompt = build_seed_prompt(cfg, task_rows, refs, lists)
+    workdir = RUNS_DIR / today.isoformat() / (datetime.now().strftime("%H%M%S") + "-" + secrets.token_hex(2) + "-seed")
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "prompt.md").write_text(prompt, encoding="utf-8")
+    kw = {}
+    if model is not None:
+        kw["model"] = model
+    if budget_usd is not None:
+        kw["budget_usd"] = budget_usd
+    t0 = time.monotonic()
+    res = runner(cfg, KIND, prompt, allowed_tools=[], tools="", workdir=workdir, **kw)   # no tool: the texts are others' words
+    ms = int((time.monotonic() - t0) * 1000)
+    # Paid for from here on: nothing below may raise.
+    try:
+        (workdir / "result.txt").write_text(res.result_text or "", encoding="utf-8")
+    except OSError:
+        pass
+    mark, dry = WORDS["by_request"], (WORDS["dry"] if dry_run else "")
+    unavailable = _runner.unavailable(res)
+    if unavailable:
+        if not dry_run and _runner.note_unavailable(conn, KIND, unavailable, today):
+            log_run(conn, KIND, ms, ok=False, summary=mark + WORDS["seed_failed"].format(code="unavailable"),
+                    error=f"{str(res.error or unavailable)[:600]} · {WORDS['unavailable']}", usage=res.usage)
+        conn.commit()
+        return {"ok": False, "error": res.error or unavailable, "unavailable": unavailable, "cost_usd": 0.0}
+    if res.ok and not dry_run:
+        _runner.clear_unavailable(conn)
+    code, items, dropped = (None if res.ok else _code(res)), [], 0
+    if code is None:
+        try:
+            items, dropped = accept_seed_reply(res.data, refs)
+        except ReplyError:
+            code = "shape"
+        except Exception:                                 # noqa: BLE001  a fault of ours reading the reply: a failed run
+            code = "failed"
+    if code:
+        line = WORDS["seed_failed"].format(code=code)
+        err = code + ": " + str(res.error or SEED_SHAPE)[:600]
+        log_run(conn, KIND, ms, ok=False, summary=mark + dry + line, error=err[:1000], cost_usd=res.cost_usd, usage=res.usage)
+        conn.commit()
+        return {"ok": False, "error": err, "code": code, "line": line, "cost_usd": res.cost_usd,
+                "no_answer": not dry_run and _no_answer(res, code)}
+    people = _people_words(conn)
+    shown = [dict(it, problem=name_problem(cfg, conn, it["name"], it["list"], people=people)) for it in items]
+    if dry_run:
+        line = dry + WORDS["seed"].format(n=sum(1 for s in shown if s["problem"] is None), m=len(items))
+        log_run(conn, KIND, ms, ok=True, summary=mark + line, cost_usd=res.cost_usd, usage=res.usage)
+        conn.commit()
+        return {"ok": True, "dry_run": True, "suggest": shown, "dropped": dropped, "line": line, "prompt": prompt,
+                "tasks": len(task_rows), "cost_usd": res.cost_usd}
+    try:
+        kept = note_suggestions(conn, cfg, items, threshold_tasks=SEED_TASKS, threshold_origins=1, max_items=SEED_MAX)
+    except Exception:                                     # noqa: BLE001  logged as nothing kept; never raised after a paid run
+        conn.rollback()
+        kept = 0
+    line = WORDS["seed"].format(n=kept, m=len(items))
+    log_run(conn, KIND, ms, ok=True, summary=mark + line, cost_usd=res.cost_usd, usage=res.usage)
+    conn.commit()
+    return {"ok": True, "line": line, "suggest": shown, "kept": kept, "dropped": dropped, "tasks": len(task_rows),
+            "cost_usd": res.cost_usd}
+
+
+# --- accepting or dismissing a suggestion, clearing a set-aside task ---------------------------------------------------------
+
+def _slug(name: str) -> str:
+    """Python's key of a name (design §6.6, never the model's): lower case, each run of characters outside [a-z0-9] one `_`,
+    stripped of `_`, cut to 32, `s_` before a leading digit (cut to 32 again, so it stays a tags.KEY_RE key)."""
+    s = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")[:32]
+    if s[:1].isdigit():
+        s = ("s_" + s)[:32]
+    return s
+
+
+def _key_for(cfg: dict, conn, lst: str, name: str) -> str:
+    """The slug of `name`, then `_2`, `_3` ... until no key of that list has it: the file's entries (retired ones too), the
+    accepted ones, the retired keys, and any key a task still carries in that list."""
+    taken = ({e.key for e in tags.file_lists(cfg)[lst]} | {e.key for e in tags.added(conn)[lst]}
+             | {old for (l, old) in tags.retired(cfg) if l == lst}
+             | {r[0] for r in conn.execute("SELECT DISTINCT key FROM task_tags WHERE list = ?", (lst,)).fetchall()})
+    base = _slug(name)
+    if base not in taken:
+        return base
+    n = 2
+    while True:
+        suffix = f"_{n}"
+        k = base[:32 - len(suffix)] + suffix
+        if k not in taken:
+            return k
+        n += 1
+
+
+def _offered(conn, sid) -> dict:
+    row = conn.execute("SELECT * FROM tag_suggestions WHERE id = ?", (sid,)).fetchone() if type(sid) is int else None
+    if row is None or row["state"] != "offered" or row["list"] not in OF_LIST:
+        raise Refused(409, WORDS["not_offered"])
+    return dict(row)
+
+
+def accept(conn, cfg: dict, sid: int, name, description, today: date) -> dict:
+    """His accept of an offered suggestion: `name` (his words, maybe reworded) passes the format rules and `exists` only
+    (`name_problem(own=True)`); `description` (his, never the model's) 1 to 300 characters after `prompts.one_line`. The key
+    is Python's slug of HIS name (`_key_for`). In ONE transaction: the entry appended to `state.tags.added`, the row
+    `accepted` with its key, and one `tagging` batch (cause {kind: tagging, queue: accept, versions}) of a `tag` op per task
+    that called for it, adding the key to that list's keys (a type replaces the task's type: a task has one), with
+    `tag_keys` from the NEW lists; a list the owner set is skipped, as is a skills or signals list already full. No run.
+    `batches.apply` commits it all (or, with no op, a commit here). History's undo of that batch takes the key off the tasks
+    and leaves the entry. Raises Refused (nothing written)."""
+    row = _offered(conn, sid)
+    lst = OF_LIST[row["list"]]
+    n = _clean_name(name if isinstance(name, str) else "")
+    why = name_problem(cfg, conn, n, row["list"], own=True)
+    if why:
+        raise Refused(400, WORDS.get(f"name_{why}", WORDS["name_chars"]))
+    d = P.one_line(description if isinstance(description, str) else "")
+    if not 1 <= len(d) <= DESCRIPTION_MAX:
+        raise Refused(400, WORDS["bad_description"])
+    key = _key_for(cfg, conn, lst, n)
+    raw = tags._added_value(conn)
+    value = dict(raw) if isinstance(raw, dict) else {}
+    entries = list(value.get(row["list"])) if isinstance(value.get(row["list"]), list) else []
+    entries.append({"key": key, "name": n, "description": d})
+    value[row["list"]] = entries
+    set_setting(conn, tags.ADDED_KEY, value)
+    conn.execute("UPDATE tag_suggestions SET state = 'accepted', key = ?, decided_at = ? WHERE id = ?", (key, now_iso(), row["id"]))
+    lists = tags.lists(cfg, conn)                         # the new lists: this connection reads its own uncommitted row
+    keys = {l: frozenset(e.key for e in es) for l, es in lists.items()}
+    refs_ = sorted({int(i) for i in (json.loads(row["refs_json"] or "[]") or []) if type(i) is int and i > 0})
+    live = set(_counted(conn, refs_))
+    st = tags.state(conn, sorted(live)) if live else {}
+    ops, skipped = [], []
+    for tid in refs_:
+        if tid not in live:
+            continue
+        s = st[tid][lst]
+        if s.owner:
+            skipped.append({"task_id": tid, "why": "owner"})
+            continue
+        have = [k for k in s.keys if k in keys[lst]]
+        if lst == "type":
+            new = [key]
+        elif key in have:
+            continue
+        elif len(have) >= tags.MAX[lst]:
+            skipped.append({"task_id": tid, "why": "full"})
+            continue
+        else:
+            new = have + [key]
+        ops.append({"op": "tag", "task_id": tid, "fields": {"lists": {lst: new}}})
+    batch_id, applied = None, 0
+    if ops:
+        res = batches.apply(conn, ops, KIND, today, cause={"kind": KIND, "queue": "accept", "versions": {l: tags.version(es) for l, es in lists.items()}},
+                            tag_keys=keys)
+        batch_id, applied = res["batch_id"], res["applied"]
+    else:
+        conn.commit()
+    return {"id": row["id"], "list": lst, "key": key, "name": n, "batch_id": batch_id, "tagged": applied, "skipped": skipped}
+
+
+def _counted(conn, ids) -> list[int]:
+    if not ids:
+        return []
+    return [r[0] for r in conn.execute(f"SELECT t.id FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?)) AND {COUNTED} ORDER BY t.id",
+                                       (_ids_json(ids),)).fetchall()]
+
+
+def dismiss(conn, sid: int) -> None:
+    """His dismissal of an offered suggestion: the row `dismissed`, never offered again (`note_suggestions` never changes a
+    dismissed row's state). Raises Refused 409 when it is not offered. The caller commits."""
+    row = _offered(conn, sid)
+    conn.execute("UPDATE tag_suggestions SET state = 'dismissed', decided_at = ? WHERE id = ?", (now_iso(), row["id"]))
+
+
+def clear_aside(conn, task_id: int) -> None:
+    """A set-aside task offered to tagging again: its `tag_attempts` row removed, so arrival or the backfill finds it. Raises
+    Refused 409 when it is not set aside. The caller commits."""
+    r = conn.execute("SELECT 1 FROM tag_attempts WHERE task_id = ? AND set_aside_at IS NOT NULL", (task_id,)).fetchone() \
+        if type(task_id) is int else None
+    if r is None:
+        raise Refused(409, WORDS["not_aside"])
+    conn.execute("DELETE FROM tag_attempts WHERE task_id = ?", (task_id,))
+
+
+# --- Check tags: he judges a sample of the model's tags ----------------------------------------------------------------------
+
+def _check_pool(conn, cfg: dict, today: date, ids=None) -> tuple[list[dict], dict]:
+    """(tasks that may be checked, their tags.state): counted, closed with a close day in the last CHECK_DAYS days, a list set
+    by the model, and no live `task_answers` row of kind tag (the condition `task_records.live` reads: not removed, its batch
+    not undone), so no task is asked twice. `ids` limits it to those tasks."""
+    since = today - timedelta(days=CHECK_DAYS)
+    extra, args = ("", ()) if ids is None else (" AND t.id IN (SELECT value FROM json_each(?))", (_ids_json(ids),))
+    cand = rows(conn, f"SELECT t.id, t.name, t.project, t.completed_at FROM tasks t WHERE t.status != 'open' AND {COUNTED}{extra} "
+                      "AND NOT EXISTS (SELECT 1 FROM task_answers a JOIN batches b ON b.id = a.batch_id WHERE a.task_id = t.id "
+                      "AND a.kind = 'tag' AND a.removed_batch_id IS NULL AND b.undone_at IS NULL) ORDER BY t.id", args)
+    cand = [c for c in cand if (d := definitions.owner_day(c["completed_at"], cfg)) is not None and since <= d <= today]
+    if not cand:
+        return [], {}
+    st = tags.state(conn, [c["id"] for c in cand])
+    return [c for c in cand if any(st[c["id"]][l].set and not st[c["id"]][l].owner for l in tags.LISTS)], st
+
+
+def check_sample(conn, cfg: dict, today: date) -> list[dict]:
+    """The sitting's tasks, at most CHECK_N: per kind of work the model used, one task; then up to CHECK_SIGNALS more tasks
+    with a model-read signal; then a draw among the rest; each step drawn with random.Random(today.isoformat()), so the
+    sample is the same all day. Each {task_id, name, project, lists: {list: {keys, owner, asked}}}: a list he set is shown
+    (owner true), not asked; a list never set is not asked either. Reads only."""
+    pool, st = _check_pool(conn, cfg, today)
+    rng = random.Random(today.isoformat())
+
+    def model(t, l):
+        s = st[t["id"]][l]
+        return s.set and not s.owner
+    by_type: dict[str, list[dict]] = {}
+    for t in pool:
+        if model(t, "type") and st[t["id"]]["type"].keys:
+            by_type.setdefault(st[t["id"]]["type"].keys[0], []).append(t)
+    chosen: list[dict] = []
+    for k in sorted(by_type):
+        if len(chosen) >= CHECK_N:
+            break
+        chosen.append(rng.choice(by_type[k]))
+    ids = {t["id"] for t in chosen}
+    sig = [t for t in pool if t["id"] not in ids and model(t, "signal") and st[t["id"]]["signal"].keys]
+    rng.shuffle(sig)
+    sig = sig[:max(0, min(CHECK_SIGNALS, CHECK_N - len(chosen)))]
+    chosen += sig
+    ids |= {t["id"] for t in sig}
+    rest = [t for t in pool if t["id"] not in ids]
+    rng.shuffle(rest)
+    chosen += rest[:max(0, CHECK_N - len(chosen))]
+    return [{"task_id": t["id"], "name": t["name"], "project": t["project"],
+             "lists": {l: {"keys": list(st[t["id"]][l].keys), "owner": st[t["id"]][l].owner, "asked": model(t, l)} for l in tags.LISTS}}
+            for t in chosen]
+
+
+def check_answers(conn, cfg: dict, answers, today: date) -> dict:
+    """His answers of a sitting, {task_id: {list: [keys]}} for lists the model set (a list he set, or one never set, is not
+    asked and is ignored; a key not in the list is left out). ONE `ui` batch (cause {"kind": "check"}, `tag_keys` of the
+    effective lists): per task a `tag` op for the lists he changed (then his) and one `followup_answer` of kind tag, how
+    check, `right` when every asked list is as it was else `not_right`, detail {list: {was, now}, versions: {list: the
+    version the model tagged against}}. Before it, in the same transaction (`batches.apply` commits both), one `tag_checks`
+    row of counts only: n, versions_json (the lists' versions now), type_right, skills_json {precision: [right, given],
+    recall: [kept, wanted]}, signals_json {key: [right, given]}. A task that may not be checked (already checked, not
+    closed in the last 12 months, no model list) is skipped. Raises Refused 400 when nothing is left to check."""
+    if not isinstance(answers, dict):
+        raise Refused(400, WORDS["check_empty"])
+    want: dict[int, dict] = {}
+    skipped: list[dict] = []
+    for k, v in answers.items():
+        tid = int(k) if isinstance(k, str) and k.isdigit() and len(k) < 19 else (k if type(k) is int else None)
+        if tid is None or not isinstance(v, dict):
+            skipped.append({"task_id": None, "why": "not a task's answer"})
+            continue
+        want[tid] = v
+    pool, st = _check_pool(conn, cfg, today, list(want)) if want else ([], {})
+    ok_ids = {t["id"] for t in pool}
+    keys = tags.keys(cfg, conn)
+    ops: list[dict] = []
+    n = type_right = 0
+    sk = {"right": 0, "given": 0, "wanted": 0}
+    sig: dict[str, list[int]] = {}
+    for tid in sorted(want):
+        if tid not in ok_ids:
+            skipped.append({"task_id": tid, "why": "may not be checked"})
+            continue
+        a, s = want[tid], st[tid]
+        asked = [l for l in tags.LISTS if l in a and s[l].set and not s[l].owner]
+        if not asked or any(not isinstance(a[l], list) for l in asked):
+            skipped.append({"task_id": tid, "why": "nothing asked"})
+            continue
+        now = {l: [] for l in asked}
+        for l in asked:
+            for x in a[l]:
+                if isinstance(x, str) and x in keys[l] and x not in now[l]:
+                    now[l].append(x)
+        if any(len(now[l]) > tags.MAX[l] for l in asked):
+            skipped.append({"task_id": tid, "why": "too many keys"})
+            continue
+        was = {l: list(s[l].keys) for l in asked}
+        changed = {l: now[l] for l in asked if set(now[l]) != set(was[l])}
+        if changed:
+            ops.append({"op": "tag", "task_id": tid, "fields": {"lists": changed}})
+        detail = {l: {"was": was[l], "now": now[l]} for l in asked}
+        detail["versions"] = {l: s[l].version for l in asked}
+        ops.append({"op": "followup_answer", "task_id": tid,
+                    "fields": {"kind": "tag", "answer": "not_right" if changed else "right", "how": "check", "detail": detail}})
+        n += 1
+        if "type" in asked and "type" not in changed:
+            type_right += 1
+        if "skill" in asked:
+            sk["given"] += len(set(was["skill"]))
+            sk["right"] += len(set(was["skill"]) & set(now["skill"]))
+            sk["wanted"] += len(set(now["skill"]))
+        if "signal" in asked:
+            for key in set(was["signal"]):
+                c = sig.setdefault(key, [0, 0])
+                c[1] += 1
+                c[0] += 1 if key in now["signal"] else 0
+    if not n:
+        raise Refused(400, WORDS["check_empty"])
+    conn.execute("INSERT INTO tag_checks (at, n, versions_json, type_right, skills_json, signals_json) VALUES (?, ?, ?, ?, ?, ?)",
+                 (now_iso(), n, json.dumps(tags.versions(cfg, conn)), type_right,
+                  json.dumps({"precision": [sk["right"], sk["given"]], "recall": [sk["right"], sk["wanted"]]}),
+                  json.dumps({k: sig[k] for k in sorted(sig)})))
+    res = batches.apply(conn, ops, "ui", today, cause={"kind": "check"}, tag_keys=keys)
+    return {"batch_id": res["batch_id"], "checked": n, "type_right": type_right, "skipped": skipped + res["skipped"]}
+
+
+# --- what Settings → Stats reads ------------------------------------------------------------------------------------------------
+
+def settings_view(conn, cfg: dict, today: date) -> dict:
+    """What Settings → Stats draws of tagging (GET /api/stats/tags, and `stats_tags` in GET /api/settings). Reads only (a
+    `query_only` connection is enough). No task text but the set-aside tasks' names (the page draws them through `esc`) and
+    the suggested names (a model's words, offered for his accept). `scheduler` is the API's to fill."""
+    lists = tags.lists(cfg, conn)
+    rest = _rested(conn, cfg, today)
+    w = wants(conn, cfg)
+    back = backfill_ids(conn, cfg)
+    req = _req(conn)
+    request_view = None
+    if req is not None:
+        left = [] if req["kind"] == "seed" else [i for g in _request_groups(conn, cfg, req) for i in g]
+        room = _room(req)
+        if room is not None:
+            left = left[:max(0, room)]
+        est = estimate(conn, cfg, left, mixed=bool(req.get("mixed")))
+        request_view = dict(req, left=len(left), runs_left=est["runs"], hours_left=est["hours"],
+                            resting=bool(rest and rest["why"] == "failures"))
+    aside = rows(conn, "SELECT a.task_id, t.name, a.attempts, a.set_aside_at AS at FROM tag_attempts a JOIN tasks t ON t.id = a.task_id "
+                       "WHERE a.set_aside_at IS NOT NULL ORDER BY a.task_id")
+    shown = {p["name"]: (p.get("public") or "none") for p in C.get(cfg, "taxonomy.projects", []) or [] if isinstance(p, dict) and p.get("name")}
+    sugg = []
+    for r in rows(conn, "SELECT id, list, name, refs_json, origins_json FROM tag_suggestions WHERE state = 'offered' ORDER BY id"):
+        tids = [i for i in json.loads(r["refs_json"] or "[]") if type(i) is int]
+        projs = [x["project"] for x in rows(conn, "SELECT project FROM tasks WHERE id IN (SELECT value FROM json_each(?))", (_ids_json(tids),))] if tids else []
+        count: dict[str, int] = {}
+        for p in projs:
+            if p in shown:
+                count[p] = count.get(p, 0) + 1
+        hidden = sum(1 for p in projs if shown.get(p, "none") != "detail")
+        sugg.append({"id": r["id"], "list": OF_LIST.get(r["list"], r["list"]), "name": r["name"], "tasks": len(tids),
+                     "origins": len(json.loads(r["origins_json"] or "[]")),
+                     "projects": [p for p, _ in sorted(count.items(), key=lambda x: (-x[1], x[0]))][:3],
+                     "not_shown": hidden * 2 > len(projs)})
+    last = rows(conn, "SELECT at, n, versions_json, type_right, skills_json, signals_json FROM tag_checks ORDER BY id DESC LIMIT 1")
+    pool, _ = _check_pool(conn, cfg, today)
+    return {
+        "enabled": bool(C.value(cfg, "claude.tagging.enabled")),
+        "scheduler": None,
+        "lists": {l: {"version": tags.version(es), "entries": [{"key": e.key, "name": e.name, "description": e.description, "added": e.added}
+                                                              for e in es]} for l, es in lists.items()},
+        "since_id": w["since_id"],
+        "arrival_waiting": len(w["arrival"]) + len(w["young"]),
+        "earlier": {"tasks": len(back), "origins": len(set(_origins(conn, back).values())),
+                    "one_origin": estimate(conn, cfg, back, mixed=False), "mixed": estimate(conn, cfg, back, mixed=True)},
+        "seed": {"finished": len(_finished(conn)), "usd": list(EST_SEED)},
+        "request": request_view,
+        "rest": rest,
+        "older": {l: (lambda ids: {"tasks": len(ids), "one_origin": estimate(conn, cfg, ids, mixed=False),
+                                   "mixed": estimate(conn, cfg, ids, mixed=True)})(retag_ids(conn, cfg, l)) for l in tags.LISTS},
+        "aside": [{"task_id": a["task_id"], "name": a["name"], "attempts": a["attempts"], "at": a["at"]} for a in aside],
+        "suggestions": sugg,
+        "check": {"last": {"at": last[0]["at"], "n": last[0]["n"], "versions": json.loads(last[0]["versions_json"]),
+                           "type_right": last[0]["type_right"], "skills": json.loads(last[0]["skills_json"]),
+                           "signals": json.loads(last[0]["signals_json"])} if last else None,
+                  "unchecked": len(pool)},
+    }

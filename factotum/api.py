@@ -62,7 +62,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import followups, handoff, handoff_machines, tags, task_records
+from . import followups, handoff, handoff_machines, tagging, tags, task_records
 from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
@@ -177,6 +177,14 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/tasks/{task_id}/start"): "A start mark is a record beside the task: no task field, staged row or item in front changes.",
     ("POST", "/api/stats/time/ask"): "The page asking which finished task to offer the time question for; it notes the offer and changes no task or item.",
     ("POST", "/api/stats/canvas/states"): "It asks the scheduler to read what Canvas says of each item; it changes no task or item.",
+    ("POST", "/api/stats/tags/backfill"): "It asks the scheduler to tag tasks; it changes no task or item now.",
+    ("POST", "/api/stats/tags/seed"): "It asks the scheduler to tag tasks; it changes no task or item now.",
+    ("POST", "/api/stats/tags/retag"): "It asks the scheduler to tag tasks; it changes no task or item now.",
+    ("POST", "/api/stats/tags/stop"): "It stops the tagging he asked the scheduler for; it changes no task or item now.",
+    ("POST", "/api/stats/tags/suggestions/{sid}/accept"): "Settings: a suggested entry added to your list and its tasks tagged; no staged row or item in front changes.",
+    ("POST", "/api/stats/tags/suggestions/{sid}/dismiss"): "Settings: a suggested entry dismissed; no task or item changes.",
+    ("POST", "/api/stats/tags/aside/{task_id}/clear"): "Settings: a set aside task offered to tagging again; no task or item changes.",
+    ("POST", "/api/stats/tags/check"): "Settings: the answers of Check tags, applied as one change you can undo; no staged row or item in front changes.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -243,6 +251,25 @@ class AskBody(BaseModel):               # the toast asks which task of its Apply
 
 class CanvasReadBody(BaseModel):        # task stats 1s: "Read what Canvas still knows", over this many days back
     days_back: int = Field(strict=True)
+
+
+class TagBackfillBody(BaseModel):       # task stats 1b: "Tag your N earlier tasks", one origin a run or mixed by project
+    mixed: bool = Field(False, strict=True)
+    limit: int | None = Field(None, strict=True)
+
+
+class TagRetagBody(BaseModel):          # task stats 1b: a re-tag of one list (type, skill or signal) after it changed
+    list_: str = Field(alias="list", max_length=20)
+    mixed: bool = Field(False, strict=True)
+
+
+class TagAcceptBody(BaseModel):         # task stats 1b: his accept of a suggested entry, in his words, with his description
+    name: str = Field(max_length=200)
+    description: str = Field(max_length=2000)
+
+
+class TagCheckBody(BaseModel):          # task stats 1b: Check tags, {task_id: {list: [keys]}}
+    answers: dict
 
 
 class AddBody(BaseModel):
@@ -3793,7 +3820,27 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             "handoff": _handoff_settings(ecfg),
             # task stats 1s: "Read what Canvas still knows" (Settings → Stats)
             "stats_canvas": _stats_canvas(st),
+            # task stats 1b: tagging in Settings → Stats (GET /api/stats/tags's answer); null when it cannot be read
+            "stats_tags": _stats_tags_or_none(),
         }
+
+    def _stats_tags() -> dict:
+        """tagging.settings_view on a `query_only` connection of its own (never the shared one), with `scheduler` filled."""
+        ecfg = eff_cfg()
+        c = _read_conn()
+        try:
+            out = tagging.settings_view(c, ecfg, definitions.today(ecfg))
+        finally:
+            c.close()
+        out["scheduler"] = getattr(app.state, "scheduler", None) is not None
+        return out
+
+    def _stats_tags_or_none() -> dict | None:
+        try:
+            return _stats_tags()
+        except Exception as e:                        # never takes Settings down; the TYPE only (a message may hold a task's text)
+            print(f"GET /api/settings: stats_tags failed: {type(e).__name__}", file=sys.stderr)
+            return None
 
     def _stats_canvas(st: dict) -> dict:
         """{scheduler: a scheduler runs here, token: CANVAS_TOKEN is set, requested: the asked read's stamp or null, last: the newest
@@ -4011,6 +4058,152 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 raise
         sch.wake()
         return {"asked": True}
+
+    # Task stats 1b: tagging in Settings → Stats. The API never runs Claude: a tap stores a request (tagging.REQUEST_KEY) under
+    # commit_lock, commits and wakes the scheduler, which runs it one group a tick; accept, dismiss, clear and Check tags write
+    # under commit_lock (accept and the check through batches.apply, which commits). Refusals are 400 or 409 (tagging.Refused).
+    @app.get("/api/stats/tags")
+    def stats_tags():
+        return _stats_tags()
+
+    def _refused(e: tagging.Refused) -> JSONResponse:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+    def _tag_request(kind: str, *, mixed: bool = False, list_: str | None = None, limit: int | None = None):
+        if kind == "retag" and list_ not in tags.LISTS:
+            return JSONResponse({"detail": tagging.WORDS["bad_list"]}, status_code=400)
+        if limit is not None and not 1 <= limit <= 100000:
+            return JSONResponse({"detail": tagging.WORDS["bad_limit"]}, status_code=400)
+        sch = getattr(app.state, "scheduler", None)
+        if sch is None:
+            return JSONResponse({"detail": tagging.WORDS["no_scheduler"]}, status_code=409)
+        ecfg = eff_cfg()
+        c = _read_conn()                                 # the count is a large read: never on the shared connection, never locked
+        try:
+            if kind == "seed":
+                n, none = len(tagging._finished(c)), "no_finished"
+            elif kind == "retag":
+                n, none = len(tagging.retag_ids(c, ecfg, list_)), "no_retag"
+            else:
+                n, none = len(tagging.backfill_ids(c, ecfg)), "no_earlier"
+        finally:
+            c.close()
+        if not n:
+            return JSONResponse({"detail": tagging.WORDS[none]}, status_code=409)
+        with commit_lock:
+            try:
+                if tagging.current_request(conn) is not None:
+                    conn.rollback()
+                    return JSONResponse({"detail": tagging.WORDS["busy"]}, status_code=409)
+                tagging.request(conn, kind, mixed=mixed, list_=list_, limit=limit, now=reminders.local_now(ecfg))
+                conn.commit()
+            except tagging.Refused as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        sch.wake()
+        return {"asked": True, "stats_tags": _stats_tags()}
+
+    @app.post("/api/stats/tags/backfill")
+    def stats_tags_backfill(body: TagBackfillBody):
+        """"Tag your N earlier tasks": one origin a run, or mixed by project only when `mixed` says so. Not a press."""
+        return _tag_request("backfill", mixed=body.mixed, limit=body.limit)
+
+    @app.post("/api/stats/tags/seed")
+    def stats_tags_seed(body: dict = Body(default={})):
+        """"Suggest skills from your finished tasks": one run, suggestions only. Not a press."""
+        return _tag_request("seed")
+
+    @app.post("/api/stats/tags/retag")
+    def stats_tags_retag(body: TagRetagBody):
+        """A re-tag of one list whose tasks were tagged with an earlier version of it. Not a press."""
+        return _tag_request("retag", mixed=body.mixed, list_=body.list_)
+
+    @app.post("/api/stats/tags/stop")
+    def stats_tags_stop(body: dict = Body(default={})):
+        """The request cleared with its pending groups: nothing more of it runs (a run in flight finishes). Not a press."""
+        with commit_lock:
+            try:
+                line = tagging.stop(conn, eff_cfg())
+                conn.commit()
+            except tagging.Refused as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"stopped": True, "line": line, "stats_tags": _stats_tags()}
+
+    @app.post("/api/stats/tags/suggestions/{sid}/accept")
+    def stats_tags_accept(sid: int, body: TagAcceptBody):
+        """His accept: the entry (his name, his description, Python's key) added and its tasks tagged in one `tagging` batch
+        that History undoes; no run. Not a press."""
+        ecfg = eff_cfg()
+        with commit_lock:
+            try:
+                out = tagging.accept(conn, ecfg, sid, body.name, body.description, definitions.today(ecfg))
+            except tagging.Refused as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"accepted": out, "stats_tags": _stats_tags()}
+
+    @app.post("/api/stats/tags/suggestions/{sid}/dismiss")
+    def stats_tags_dismiss(sid: int, body: dict = Body(default={})):
+        with commit_lock:
+            try:
+                tagging.dismiss(conn, sid)
+                conn.commit()
+            except tagging.Refused as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"dismissed": sid, "stats_tags": _stats_tags()}
+
+    @app.post("/api/stats/tags/aside/{task_id}/clear")
+    def stats_tags_clear_aside(task_id: int, body: dict = Body(default={})):
+        with commit_lock:
+            try:
+                tagging.clear_aside(conn, task_id)
+                conn.commit()
+            except tagging.Refused as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"cleared": task_id, "stats_tags": _stats_tags()}
+
+    @app.get("/api/stats/tags/check")
+    def stats_tags_check():
+        """Check tags' sitting: at most 40 tasks, the same all day; read on a connection of its own."""
+        ecfg = eff_cfg()
+        c = _read_conn()
+        try:
+            return {"tasks": tagging.check_sample(c, ecfg, definitions.today(ecfg))}
+        finally:
+            c.close()
+
+    @app.post("/api/stats/tags/check")
+    def stats_tags_check_answers(body: TagCheckBody):
+        """His answers: one `ui` batch History undoes (his corrected lists, one record a task) and one tag_checks row."""
+        ecfg = eff_cfg()
+        with commit_lock:
+            try:
+                out = tagging.check_answers(conn, ecfg, body.answers, definitions.today(ecfg))
+            except tagging.Refused as e:
+                conn.rollback()
+                return _refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return {"checked": out, "stats_tags": _stats_tags()}
 
     @app.get("/api/egress")
     def egress_rows(days: str | None = "7"):

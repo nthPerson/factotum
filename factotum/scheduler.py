@@ -24,7 +24,9 @@ the review time or turning the brief off takes effect at the next tick.
     tags            every tick when claude.tagging.enabled (on when the key is absent) and tagging.due: one group of tasks
                     (tagging.job: a split or unanswered group first, then one origin of newly arrived tasks once every task of
                     it is claude.tagging.delay_minutes old, within claude.tagging.hourly_cap runs an hour); nothing older than
-                    the stamp (state.tagging.since_id, written at the first tick with the switch on) without a request
+                    the stamp (state.tagging.since_id, written at the first tick with the switch on) without a request;
+                    the owner's request (state.tagging.request: the backfill, re-tag, the seed) after those, whatever the
+                    switch says, one group a tick, ending by itself with one `tags` row
 
 Daily jobs are "at or after HH:MM, once per day", so a service that was down at 06:30 still sends
 the brief when it comes back. A failed job retries after an hour, not the next day. Everything
@@ -546,14 +548,14 @@ class Scheduler:
     def _tags(self, ecfg: dict, now: datetime, st: dict, did: list[str]) -> None:
         """Task stats 1b: one tagging run a tick at most (tagging.job), asked first whether there is a group to run, so an
         idle tick writes nothing (but the stamp, once). A failure of that question is the job's own: it runs, fails, is
-        logged and backs off an hour. Every branch of the job commits; the run logs itself (kind tagging, with its cost)."""
-        if not C.value(ecfg, "claude.tagging.enabled"):
-            return
+        logged and backs off an hour. Every branch of the job commits; the run logs itself (kind tagging, with its cost).
+        With claude.tagging.enabled off it runs only the owner's request (Settings → Stats, a tap: the backfill, re-tag, the
+        seed), which tagging.due answers with one read; no request, nothing runs and nothing is written."""
         try:
             go = tagging.due(self.conn, ecfg, now)
         except Exception:
             self.conn.rollback()        # never leave this thread holding the write lock (every UI Apply would wait on it)
-            go = True
+            go = bool(C.value(ecfg, "claude.tagging.enabled")) or tagging.current_request(self.conn) is not None
 
         def job() -> None:
             line = tagging.job(self.conn, ecfg, now)

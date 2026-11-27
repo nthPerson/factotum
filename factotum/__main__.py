@@ -34,6 +34,12 @@
     python -m factotum tag --queue      # what tagging would do: the stamp, arrival tasks, pending groups, set aside; read-only
     python -m factotum tag --sample 40 --ceiling USD --db PATH [--model M] [--keep] [--json] [--names]   # the paid check T1 on a
                                         # COPY (refuses the configured database): stops before a run that could pass the ceiling
+    python -m factotum tag --seed-skills  # one run suggesting skills from the newest finished tasks, kept as suggestions (real run)
+    python -m factotum tag --seed-skills --dry-run --db PATH --ceiling USD [--model M]   # the paid check T2 on a COPY: keeps
+                                        # nothing but its Log row; prints each suggested name with its verdict
+    python -m factotum tag --backfill [--mixed] [--limit N] [--dry-run]   # tag the earlier tasks now, whatever the switch says,
+                                        # under the hourly cap unless --limit (real runs); --dry-run: the count and the estimate
+    python -m factotum tag --retag LIST [--mixed] [--dry-run]   # the same for a list's tasks tagged against an earlier version
 """
 from __future__ import annotations
 
@@ -320,6 +326,131 @@ def _tag_sample(a) -> int:
         print(f"mixed runs: ${m['per_task_mixed_usd']:.4f} a task")
     print(f"spent ${res['spent_usd']:.4f} of ${res['ceiling']:.2f} (API prices)"
           + (f"; stopped before {res['stopped_before']}" if res["stopped_before"] else ""))
+    return 0
+
+
+def _tag_modes_problem(a) -> str | None:
+    """Why the `tag` flags do not go together, or None: one mode at most (ids, --queue, --sample, --seed-skills, --backfill,
+    --retag), and each option with its mode."""
+    modes = [n for n, on in (("task ids", bool(a.ids)), ("--queue", a.queue), ("--sample", a.sample is not None),
+                             ("--seed-skills", a.seed_skills), ("--backfill", a.backfill), ("--retag", a.retag is not None)) if on]
+    if len(modes) > 1:
+        return f"tag: {' and '.join(modes)} do not go together"
+    if a.mixed and not (a.backfill or a.retag):
+        return "tag: --mixed goes with --backfill or --retag"
+    if a.limit is not None and (not a.backfill or a.limit < 1):
+        return "tag: --limit N (at least 1) goes with --backfill"
+    if (a.seed_skills or a.backfill or a.retag) and (a.keep or a.json or a.names):
+        return "tag: --keep, --json and --names go with --sample"
+    if (a.backfill or a.retag or (a.seed_skills and not a.dry_run)) and (a.db or a.ceiling is not None or a.model):
+        return "tag: --db, --ceiling and --model go with --sample or with --seed-skills --dry-run (the paid checks, on a copy)"
+    return None
+
+
+def _tag_seed_print(res: dict, ceiling: float | None = None) -> None:
+    """The seed's suggestions, each name (a model's words, quoted) with its verdict and the task ids it came from; never a
+    task's name or text."""
+    from . import tagging
+    dry = bool(res.get("dry_run"))
+    print(f"skills seed: {res['tasks']} finished tasks read")
+    for s in res["suggest"]:
+        ok = s["problem"] is None
+        state = ("would be offered" if dry else "offered") if ok and len(s["task_ids"]) >= tagging.SEED_TASKS else \
+                ("would be kept, waiting" if dry else "kept, waiting") if ok else f"refused ({s['problem']})"
+        print(f"  {json.dumps(s['name'][:40], ensure_ascii=False)} · {state} · from " + ", ".join(f"Task-{i}" for i in s["task_ids"]))
+    print(f"dropped: {res.get('dropped', 0)}")
+    print(res["line"])
+    print(f"({'dry run · ' if dry else ''}${float(res.get('cost_usd') or 0):.4f} at API prices"
+          + (f" of the ceiling ${ceiling:.2f}" if ceiling is not None else "") + ")")
+
+
+def _tag_seed_check(a) -> int:
+    """`tag --seed-skills --dry-run --db PATH --ceiling USD`: the paid check T2, on a COPY. Refuses without --db, when --db is the
+    configured database (resolved, or the same file), or when it does not exist; stops before the run when it could pass the
+    ceiling (tagging.WORST_RUN_USD); the run gets min(the tagging budget, the ceiling). Keeps nothing but its `runs` row. The
+    suggested names print (they are the check's output); a task appears only by its id."""
+    import os
+    from pathlib import Path
+    from . import tagging
+    from .claude import runner as _runner
+    if not a.db:
+        print("tag --seed-skills --dry-run needs --db PATH, a copy of the database; it never runs on the configured one", file=sys.stderr)
+        return 2
+    if a.ceiling is None or not 0 < a.ceiling <= TAG_CEILING_MAX:
+        print(f"tag --seed-skills --dry-run needs --ceiling USD, above 0 and at most {TAG_CEILING_MAX:.2f}", file=sys.stderr)
+        return 2
+    path, live = Path(a.db).resolve(), C.db_path().resolve()
+    same = path == live
+    if not same and path.exists() and live.exists():
+        same = os.path.samefile(path, live)
+    if same:
+        print(f"tag --seed-skills refuses {path}: it is the configured database; make a copy with the backup API and name the copy", file=sys.stderr)
+        return 2
+    if not path.exists():
+        print(f"tag --seed-skills: no database at {path}; it never makes one", file=sys.stderr)
+        return 2
+    if tagging.WORST_RUN_USD > a.ceiling + 1e-9:
+        print(f"spent $0.0000 of ${a.ceiling:.2f}; stopped before the seed: one run may cost ${tagging.WORST_RUN_USD:.2f}")
+        return 0
+    cfg = C.load()
+    conn = connect(path)
+    try:
+        init_db(conn)                                     # the copy, never the configured file
+        ecfg = C.effective(cfg, get_settings(conn))
+        budget = float(C.get(ecfg, f"claude.budgets_usd.{tagging.KIND}", _runner.BUDGETS_USD.get(tagging.KIND, 0.15)))
+        res = tagging.seed(conn, ecfg, dry_run=True, today=definitions.today(ecfg), model=a.model, budget_usd=round(min(budget, a.ceiling), 4))
+    finally:
+        conn.close()
+    if not res["ok"]:
+        print(f"skills seed failed: {res.get('error')}")
+        return 1
+    _tag_seed_print(res, a.ceiling)
+    return 0
+
+
+def _tag_requested(conn, ecfg: dict, a, today) -> int:
+    """`tag --backfill [--mixed] [--limit N]` / `tag --retag LIST [--mixed]`: what the Settings tap asks for, run now in this
+    process, one group after another (one origin a run, or mixed by project), whatever the switch says, as the command's runs
+    (`queue="command"`: no attempt counted, nothing queued), stopping at the hourly cap unless --limit. --dry-run prints the
+    count and the estimate and runs nothing."""
+    from datetime import datetime, timezone
+    from . import tagging
+    lists = (a.retag,) if a.retag else None
+    if a.retag:
+        ids = tagging.retag_ids(conn, ecfg, a.retag)
+        gs = tagging.groups(conn, ecfg, ids, mixed=a.mixed)
+    else:
+        first, last = tagging._backfill_parts(conn, ecfg)
+        ids = first + last
+        gs = tagging.groups(conn, ecfg, first, mixed=a.mixed) + tagging.groups(conn, ecfg, last, mixed=a.mixed)
+    est = tagging.estimate(conn, ecfg, ids, mixed=a.mixed)
+    what = f"re-tag of {tagging.LIST_WORDS[a.retag]}" if a.retag else "earlier tasks"
+    print(f"{what}: {est['tasks']} tasks in {est['runs']} runs, {'mixed by project' if a.mixed else 'one origin a run'}; about "
+          f"${est['usd'][0]:.2f} to ${est['usd'][1]:.2f} at API prices (an estimate), about {est['hours']} hours at the hourly cap")
+    if a.dry_run or not ids:
+        print("(dry run: nothing ran)" if a.dry_run else "nothing to tag")
+        return 0
+    room = a.limit
+    spent = 0.0
+    for g in gs:
+        if room is not None and room <= 0:
+            break
+        if room is None and tagging._capped(conn, ecfg, datetime.now(timezone.utc)):
+            print(f"stopped at the hourly cap ({tagging._int(ecfg, 'hourly_cap', tagging.HOURLY_CAP)} runs an hour); run it again later, "
+                  "or tap in Settings → Stats")
+            break
+        g = g if room is None else g[:room]
+        res = tagging.run_group(conn, ecfg, g, write_lists=lists, today=today, queue="command")
+        spent += float(res.get("cost_usd") or 0)
+        print(res.get("line") or res.get("error"))
+        if res.get("unavailable"):
+            break
+        if room is not None:
+            room -= len(g)
+    left = set(tagging.retag_ids(conn, ecfg, a.retag) if a.retag else tagging.backfill_ids(conn, ecfg))
+    n = sum(1 for i in ids if i not in left)
+    print(tagging._end_line({"kind": "retag" if a.retag else "backfill", "list": a.retag, "tagged": n, "aside": 0}))
+    print(f"{len(left)} left · ${spent:.4f} at API prices")
     return 0
 
 
@@ -1199,7 +1330,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("task_id", type=int)
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("tag", help="one tagging run for the tasks named (a real Claude run), whatever the switch says; --queue: what "
-                       "tagging would do, read-only; --sample: the paid check on a COPY (--db), under --ceiling")
+                       "tagging would do, read-only; --sample: the paid check on a COPY (--db), under --ceiling; --seed-skills, "
+                       "--backfill, --retag LIST: what Settings → Stats asks for, run now (real Claude runs)")
     p.add_argument("ids", nargs="*", type=int, metavar="ID")
     p.add_argument("--dry-run", action="store_true", help="print the accepted tags and suggestions; store nothing but the Log row")
     p.add_argument("--queue", action="store_true", help="the stamp, arrival tasks, pending groups, set aside; read-only, never migrates")
@@ -1210,6 +1342,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep", action="store_true", help="with --sample: apply the ordinary runs' answers on the copy (never a planted run's)")
     p.add_argument("--json", action="store_true", help="with --sample: one JSON object")
     p.add_argument("--names", action="store_true", help="with --sample: print the tasks' names and the suggested names too")
+    p.add_argument("--seed-skills", action="store_true", help="one run over the newest finished tasks suggesting skills, kept as suggestions; "
+                   "with --dry-run the paid check on a COPY (--db, under --ceiling) that keeps nothing")
+    p.add_argument("--backfill", action="store_true", help="tag the earlier tasks now (one origin a run), under the hourly cap unless --limit; "
+                   "--dry-run prints the count and the estimate and runs nothing")
+    p.add_argument("--retag", choices=("type", "skill", "signal"), metavar="LIST",
+                   help="tag again the tasks whose LIST (type, skill or signal) the model set against an earlier version of it")
+    p.add_argument("--mixed", action="store_true", help="with --backfill or --retag: twenty at a time by project instead of one origin a run")
+    p.add_argument("--limit", type=int, metavar="N", help="with --backfill: at most N tasks, whatever the hourly cap says")
     p = sub.add_parser("sweep", help="run one sweep now")
     p.add_argument("which", choices=["mail", "canvas", "calendar", "slack", "links"])
     p.add_argument("--states", action="store_true", help="canvas only: keep every item's states for the last --days-back days; changes no task")
@@ -1230,13 +1370,13 @@ def main(argv: list[str] | None = None) -> int:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--say", action="store_true", help="print what would be said")
     g.add_argument("--json", action="store_true", help="print the view's result (without its rows and names)")
-    from .stats import FIGURES as STATS_FIGURES, PANELS as STATS_PANELS, SPLITS as STATS_SPLITS, TAG_SPLITS as STATS_TAG_SPLITS
+    from .stats import FIGURES as STATS_FIGURES, PANELS as STATS_PANELS, SPLITS as STATS_SPLITS
     p = sub.add_parser("stats", help="the Stats tab's figures for a period, with their sentences; read-only, never migrates")
     p.add_argument("--period", choices=[x for x in definitions.PERIODS if x != "custom"], help="default this_month")
     p.add_argument("--from", dest="from_", metavar="DAY", help="YYYY-MM-DD, with --to: a custom range")
     p.add_argument("--to", metavar="DAY", help="YYYY-MM-DD, with --from")
     p.add_argument("--compare", action="store_true", help="the period before, of the same length, beside it")
-    p.add_argument("--split", choices=list(STATS_SPLITS + STATS_TAG_SPLITS))
+    p.add_argument("--split", choices=list(STATS_SPLITS))     # SPLITS holds the tag splits since 1b (TAG_SPLITS is their subset)
     p.add_argument("--panel", action="append", choices=list(STATS_PANELS), help="only this panel (repeat for more)")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--figure", choices=list(STATS_FIGURES), help="print what would be said of this figure")
@@ -1289,11 +1429,19 @@ def main(argv: list[str] | None = None) -> int:
         return _view(a)
     if a.cmd == "stats":
         return _stats_cmd(a)
+    if a.cmd == "tag":
+        why = _tag_modes_problem(a)
+        if why:
+            print(why, file=sys.stderr)
+            return 2
     if a.cmd == "tag" and a.queue:
         return _tag_queue(a)
     if a.cmd == "tag" and a.sample is not None:
         return _tag_sample(a)
-    if a.cmd == "tag" and (not a.ids or a.db or a.keep or a.json or a.names or a.ceiling is not None or a.model):
+    if a.cmd == "tag" and a.seed_skills and a.dry_run:
+        return _tag_seed_check(a)
+    if a.cmd == "tag" and not (a.seed_skills or a.backfill or a.retag) and (
+            not a.ids or a.db or a.keep or a.json or a.names or a.ceiling is not None or a.model):
         print("tag: name the task ids (tag ID [ID ...] [--dry-run]); --db, --ceiling, --model, --keep, --json and --names go with --sample",
               file=sys.stderr)
         return 2
@@ -1599,6 +1747,14 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"filing failed: {res['error']}")
         print(json.dumps(res["data"], indent=1, ensure_ascii=False) if a.dry_run else res["line"])
         print(f"\n({'dry run · ' if a.dry_run else ''}${res['cost_usd']:.2f} · prompt under data/runs/filing/{a.task_id}/)")
+    elif a.cmd == "tag" and a.seed_skills:
+        from . import tagging
+        res = tagging.seed(conn, ecfg, today=today)          # whatever claude.tagging.enabled says: an explicit command
+        if not res["ok"]:
+            raise SystemExit(f"skills seed failed: {res.get('error')}")
+        _tag_seed_print(res)
+    elif a.cmd == "tag" and (a.backfill or a.retag):
+        return _tag_requested(conn, ecfg, a, today)
     elif a.cmd == "tag":
         from . import tagging
         res = tagging.run_group(conn, ecfg, a.ids, dry_run=a.dry_run, today=today, queue="command")   # whatever claude.tagging.enabled says
