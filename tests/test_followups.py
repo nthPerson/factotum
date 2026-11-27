@@ -355,7 +355,9 @@ def test_only_the_job_and_the_toast_route_write_the_table():
     # followups.py (and the schema) names the table in SQL, and a Review file reaches it only through these names.
     sql = re.compile(r"\b(FROM|JOIN|INTO|UPDATE|TABLE(\s+IF\s+NOT\s+EXISTS)?)\s+followups\b", re.I)
     named = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "factotum").rglob("*.py") if sql.search(p.read_text(encoding="utf-8")))
-    assert named == ["factotum/db.py", "factotum/followups.py"]
+    # Widened in 1s: the Stats engine reads the rows' history in its one read-only pass (the Rhythm panel), which
+    # followups.waiting does not give. It only SELECTs: the writer scan above still finds followups.py alone.
+    assert named == ["factotum/db.py", "factotum/followups.py", "factotum/stats.py"]
     allowed = {"waiting", "waiting_keys", "items", "item", "KEY_RE", "parse_key", "key_of", "ANSWERS", "stage_entry",
                "still_asked"}       # the fix pass: tray.changes_for writes an answer only while its question is still asked
     for f in files:
