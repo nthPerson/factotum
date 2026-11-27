@@ -872,6 +872,12 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
         core = [span] + [_class_first(w, p[w], True, to, today) for w in ("outside", "own")]
     elif figure == "went_past":
         core = [span] + [s for s in (_went_past(w, p[w], True, to, today) for w in ("outside", "own")) if s]
+    elif figure == "effort" and split == "project":
+        # asked by project (stats by voice, 1v fix round): the projects are the answer, said with the label; the hours are
+        # the fact the sixty words may drop. No split rows after it: the order sentence is what the split says aloud
+        core = [span] + [s for s in (_order(p, True), _where_label(p, True)) if s]
+        extra = [s for s in (_hours(p, True),) if s]
+        rows = []
     elif figure == "effort":
         # the hours are the answer, always said with their label; the order is the fact the sixty words may drop
         core = [span] + [s for s in (_where_label(p, True), _hours(p, True)) if s]

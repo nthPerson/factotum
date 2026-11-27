@@ -1239,27 +1239,29 @@ def _view(T: _T, name, words: dict, shape) -> None:
 
 # --- stats by voice (task stats 1v, Task 3): the fixed questions and their follow-ups, free ---------------------------------
 
-STATS_REFUSED = {"split": "st_v_no_split", "compare": "st_v_no_compare"}    # a refusal a fixed row or a follow-up can meet
-# The figures whose spoken answer says no rows by project whatever the split (`stats_words.answer` says effort's hours and
-# never its split rows), so "split that by project" after one would only say the same again: refused `split` here.
-NO_SPLIT_ALOUD = ("effort",)
+# A refusal a fixed row or a follow-up can meet: `compare` (effort compared); `split` reaches nothing today (every fixed
+# figure takes the project split) and is kept for a figure a later row may add.
+STATS_REFUSED = {"split": "st_v_no_split", "compare": "st_v_no_compare"}
+# The split a fixed question asks with (1v fix round): "what did I work on" is answered by project, so he hears the
+# projects ("Most went to …") before the hours.
+FAST_SPLIT = {"effort": "project"}
 
 
 def stats_plan(conn, db: str, cfg: dict, today: date, sid: int, m) -> tuple | None:
     """A stats row's answer, decided before anything is written: (the ask, `stats_words.answer`'s dict, None) to say and
     store; (None, None, a `spoken.TEMPLATES` key of STATS_REFUSED) for a refusal said and not stored; None when no fixed row
     can answer it (a follow-up with no last ask, any other problem code or refusal), which the caller treats as not matched.
-    A fixed question resolves its figure with its span words (`Ask.span`, the slot's or the row's own); a follow-up builds on
+    A fixed question resolves its figure with its span words (`Ask.span`, the slot's or the row's own) and its FAST_SPLIT
+    (effort by project); a follow-up builds on
     the session's last ask (`stats_voice.last`). The answer reads on a connection of its own (`stats_voice.answer`)."""
     if m.what in matcher.STATS_FOLLOW.values():
         last = stats_voice.last(conn, sid)
         if last is None:
             return None
-        if m.what == "split_project" and last.figure in NO_SPLIT_ALOUD:
-            return None, None, STATS_REFUSED["split"]
         a, problem = stats_voice.follow(cfg, today, last, m.what, m.span)
     else:
-        a, problem = stats_voice.resolve(cfg, today, m.what, {"period": m.span} if m.span else None)
+        a, problem = stats_voice.resolve(cfg, today, m.what, {"period": m.span} if m.span else None,
+                                         split=FAST_SPLIT.get(m.what, "none"))
     if a is None:
         key = STATS_REFUSED.get((problem or {}).get("problem"))
         return (None, None, key) if key else None

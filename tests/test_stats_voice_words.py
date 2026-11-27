@@ -239,3 +239,23 @@ def test_the_box_is_led_by_said(conn, cfg, world, tmp_path, monkeypatch):
         res = next(e for e in ev if e["type"] in ("done", "error"))["result"]
         assert res["ok"] and res["reply_md"] == stored, (reply, res)
         assert rows(app.state.conn, "SELECT text FROM chat_messages WHERE id = ?", (res["message_id"],))[0]["text"] == stored
+
+
+# ---- Task 3's fix round 1: effort asked by project says the projects first; split none is as it was -------------------------
+
+EFFORT_NONE = ("So far this month. Estimated from task sizes, not yet checked against your answers. Five answers a size are "
+               "needed, you have given seven. About ten to thirty hours over the tasks below large, plus five large tasks, from "
+               "a few days to several weeks each, not in the hours. More on the Stats tab.")
+
+
+def test_effort_by_project_says_the_projects_first_and_split_none_is_as_it_was(conn, cfg, world):
+    # split none: word for word what 1s and Task 1 said (the Stats box and `stats --figure effort`)
+    assert SW.answer(run(conn, cfg), "effort", TODAY)["text"] == EFFORT_NONE
+    # split project: the span, the order, the label; the hours the sixty words may drop; no split rows after it
+    a = SW.answer(run(conn, cfg, split="project"), "effort", TODAY, split="project")
+    p = run(conn, cfg, split="project")["panels"]["where"]
+    assert a["refused"] is None and a["say"][0] == "So far this month."
+    assert a["say"][1] == SW._order(p, True) and a["say"][1].startswith("Most went to ")
+    assert a["say"][2] == SW._where_label(p, True)
+    assert sum(len(s.split()) for s in a["say"]) <= 60
+    assert not any(s.startswith(("No project.", "Project A.", "Project B.")) for s in a["say"])

@@ -101,8 +101,8 @@ def _said(cfg, db, a):
     return V.answer(cfg, TODAY, a, str(db))
 
 
-def _resolved(cfg, figure, span):
-    a, problem = V.resolve(cfg, TODAY, figure, {"period": span} if span else None)
+def _resolved(cfg, figure, span, split="none"):
+    a, problem = V.resolve(cfg, TODAY, figure, {"period": span} if span else None, split=split)
     assert problem is None, problem
     return a
 
@@ -121,7 +121,8 @@ def test_each_fixed_question_is_answered_in_talk(db, cfg):
         out = s.say(words)
         assert (out.turn["how"], out.turn["what"]) == ("matched", "stats"), words
         span = SPAN if "<span>" in pattern else own
-        a = _resolved(cfg, figure, span)
+        a = _resolved(cfg, figure, span, "project" if figure == "effort" else "none")   # fix round: effort by project
+        assert a.split == ("project" if figure == "effort" else "none"), words
         said = _said(cfg, db, a)
         assert said["refused"] is None and said["say"], words
         assert out.reply == _guarded(said["say"]), words
@@ -130,6 +131,9 @@ def test_each_fixed_question_is_answered_in_talk(db, cfg):
         assert len(rows) == before + 1 and rows[-1][:2] == (s.seq, "fast") and V.from_json(rows[-1][2]) == a, words
     assert s.read(lambda c: tray.read(c)["entries"]) == []
     assert s.row()["mode"] == "assist" and s.row()["walk_id"] is None
+    # "what did I work on" names the projects first (fix round 1: the guide's "Where estimated effort went, by project.")
+    out = s.say("what did I work on")
+    assert out.reply[1].startswith("Most went to Project") and "Project" in out.reply[1].split("then")[1], out.reply
 
 
 def test_in_review_aloud_the_numbers_then_the_items_question(db, cfg):
@@ -259,14 +263,17 @@ def test_follow_ups_build_on_the_last_ask(db, cfg):
         assert s.read(V.last, s.sid) == b, words
         a = b
     assert (a.period, a.split, a.against) == ("last_month", "project", None)
-    # effort says no rows by project, and is not compared by voice: each said so, nothing stored, and the follow-ups end
-    for refused, key in (("split that by project", "st_v_no_split"), ("compared with October", "st_v_no_compare")):
-        s.say("what did I work on")
-        n = len(s.asks())
-        out = s.say(refused)
-        assert (out.turn["how"], out.turn["what"]) == ("matched", "stats"), refused
-        assert out.reply == [spoken.TEMPLATES[key]] and len(s.asks()) == n, refused
-        assert s.state().stats is False == s.read(V.just_answered, s.sid)
+    # after "what did I work on" (effort, by project since fix round 1) "split that by project" is the by-project answer
+    # again, which is true; a comparison of effort is refused: said so, nothing stored, and the follow-ups end
+    first = s.say("what did I work on")
+    out = s.say("split that by project")
+    assert (out.turn["how"], out.turn["what"]) == ("matched", "stats") and out.reply == first.reply
+    assert s.read(V.last, s.sid).split == "project"
+    n = len(s.asks())
+    out = s.say("compared with October")
+    assert (out.turn["how"], out.turn["what"]) == ("matched", "stats")
+    assert out.reply == [spoken.TEMPLATES["st_v_no_compare"]] and len(s.asks()) == n
+    assert s.state().stats is False == s.read(V.just_answered, s.sid)
     # a view in between ends them too; a turn not understood does not
     s.say("how was my month")
     s.say("blursday wobble")
