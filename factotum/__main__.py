@@ -975,6 +975,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("sweep", help="run one sweep now")
     p.add_argument("which", choices=["mail", "canvas", "calendar", "slack", "links"])
+    p.add_argument("--states", action="store_true", help="canvas only: keep every item's states for the last --days-back days; changes no task")
+    p.add_argument("--days-back", type=int, help="with --states: 1 to 730")
     sub.add_parser("links-check", help="what the link detectors would suggest now; read-only")
     p = sub.add_parser("aloud-report", help="what Review aloud's records say (turns, rates, timings, cost); read-only, never migrates")
     p.add_argument("--days", type=int, default=30)
@@ -1045,6 +1047,11 @@ def main(argv: list[str] | None = None) -> int:
         return _handoff_check(a)
     if a.cmd == "lookup-check":
         return _lookup_check(a)
+
+    if a.cmd == "sweep" and (a.states or a.days_back is not None):
+        if not (a.which == "canvas" and a.states and a.days_back is not None and 1 <= a.days_back <= 730):
+            print("sweep: --states and --days-back (1 to 730) go together and only with canvas", file=sys.stderr)
+            return 2
 
     cfg = C.load()
     conn = connect(C.db_path())
@@ -1349,7 +1356,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import canvas, gcal, mail_sweep, slack_sweep, suggestions
         now = _dt.now()
         mod = {"mail": mail_sweep, "canvas": canvas, "calendar": gcal, "slack": slack_sweep, "links": suggestions}[a.which]
-        print(mod.sweep_job(conn, ecfg, now) or "nothing to do")
+        if a.states:
+            print(canvas.states_job(conn, ecfg, now, a.days_back))
+        else:
+            print(mod.sweep_job(conn, ecfg, now) or "nothing to do")
     elif a.cmd == "calendar-check":
         from datetime import datetime, timedelta
         from . import gcal

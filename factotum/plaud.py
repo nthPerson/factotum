@@ -100,6 +100,23 @@ def locate(cfg: dict, subject: str, received_date: str, run_=subprocess.run) -> 
     return None
 
 
+_DUR = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+
+
+def duration_seconds(text) -> int | None:
+    """Plaud's length as seconds: "1m39s" -> 99, "9h05m" -> 32700, "90" -> 90; a form not known -> None."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 20:
+        return None
+    t = text.strip()
+    if t.isascii() and t.isdigit():
+        return int(t)
+    m = _DUR.fullmatch(t)
+    if not m or not any(m.groups()):
+        return None
+    h, mi, sec = (int(g) if g else 0 for g in m.groups())
+    return h * 3600 + mi * 60 + sec
+
+
 def details(cfg: dict, rec_id: str, run_=subprocess.run) -> dict:
     out = _run(cfg, ["file", _checked_id(rec_id)], run_)
     d: dict = {}

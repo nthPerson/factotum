@@ -28,6 +28,62 @@ CLOSED_STATES = {"submitted", "graded", "excused", "marked_complete"}
 VERBS = {"quiz": "Take", "discussion_topic": "Post in", "assignment": "Submit"}
 EFFORT_TYPE = {"quiz": "Quiz", "discussion_topic": "Discussion", "assignment": "Assignment"}
 ANNOUNCEMENTS_KEY = "state.canvas.announcements"
+FLAGS = ("excused", "graded", "submitted", "marked_complete", "late", "missing")
+STATE_NOTES = {"handed_in": "Canvas: handed in", "graded_only": "Canvas: graded, nothing handed in online",
+               "zero": "Canvas: graded with no credit, nothing handed in", "excused": "Canvas: excused", "ticked": "Canvas: ticked off"}
+ZERO_READS = 20                         # extra reads in one ordinary fetch
+ZERO_READS_WIDE = 200                   # in the wider read
+
+
+def flags_of(raw_item: dict) -> dict[str, int]:
+    """The six flags as Canvas gave them on a planner item, 0 or 1."""
+    sub = raw_item.get("submissions") if isinstance(raw_item.get("submissions"), dict) else {}
+    over = raw_item.get("planner_override") if isinstance(raw_item.get("planner_override"), dict) else {}
+    out = {f: 1 if sub.get(f) else 0 for f in FLAGS if f != "marked_complete"}
+    out["marked_complete"] = 1 if over.get("marked_complete") else 0
+    return {f: out[f] for f in FLAGS}
+
+
+def assignment_ref(raw_item: dict) -> tuple[str, str] | None:
+    """(course id, assignment id) to ask Canvas about, or None. A quiz's or a topic's own id is never the assignment's."""
+    ptype, p = raw_item.get("plannable_type"), raw_item.get("plannable") or {}
+    course = raw_item.get("course_id")
+    aid = raw_item.get("plannable_id") if ptype == "assignment" else p.get("assignment_id") if ptype in ("quiz", "discussion_topic") else None
+    ok = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    return (str(course), str(aid)) if ok(course) and ok(aid) else None
+
+
+def _num(v) -> float | None:
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def zero_reading(sub: dict | None, points) -> dict:
+    """What a submission record says, as three values; the score itself never leaves this function."""
+    if not isinstance(sub, dict):
+        return {"handed_in": False, "excused": False, "zero": None}
+    handed = bool(sub.get("submitted_at")) or sub.get("workflow_state") in ("submitted", "pending_review")
+    excused = bool(sub.get("excused"))
+    score = _num(sub.get("score"))
+    if score is None:
+        score = _num(sub.get("entered_score"))
+    if score is None:
+        zero = None
+    elif handed or excused or score > 0:
+        zero = False
+    else:
+        zero = True if (_num(points) or 0) > 0 and score == 0 else False
+    return {"handed_in": handed, "excused": excused, "zero": zero}
+
+
+def close_note(item: dict) -> str:
+    if item.get("state") == "excused" or (item.get("flags") or {}).get("excused"):
+        return STATE_NOTES["excused"]
+    f = item.get("flags") or {}
+    if f.get("submitted") or item.get("handed_in"):
+        return STATE_NOTES["handed_in"]
+    if f.get("marked_complete"):
+        return STATE_NOTES["ticked"]
+    return STATE_NOTES["zero"] if f.get("graded") and item.get("zero") == 1 else STATE_NOTES["graded_only"]
 
 
 def _tz(cfg: dict) -> ZoneInfo:
@@ -92,14 +148,48 @@ def normalize(cfg: dict, raw_items: list[dict]) -> list[dict]:
         verb = VERBS.get(ptype, "Do")
         name = f"{verb} {project} {title}" if project else f"{verb} {title}"
         pts = p.get("points_possible")
+        z = it.get("_zero") if isinstance(it.get("_zero"), dict) else {}
         out.append({"key": f"canvas:{ptype}:{p.get('id')}", "type": ptype, "name": name[:80], "title": title, "project": project or "Unknown",
                     "area": tax.get(project) or "Academics", "context": it.get("context_name") or "", "due": _local(cfg, p.get("due_at") or p.get("todo_date") or it.get("plannable_date")),
                     "effort": str(efforts.get(kind) or "M"), "state": state, "dismissed": bool(over.get("dismissed")), "url": url,
-                    "points": pts if isinstance(pts, (int, float)) else None})
+                    "points": pts if isinstance(pts, (int, float)) else None,
+                    "flags": flags_of(it), "zero": {True: 1, False: 0}.get(z.get("zero")), "handed_in": bool(z.get("handed_in"))})
     return out
 
 
+def record_states(conn: sqlite3.Connection, cfg: dict, items: list[dict], today: date, *, wide: bool = False) -> int:
+    """One `canvas_states` row for every item that is some task's Canvas item (open or closed, a merged duplicate too).
+    Flags only; no commit. Returns how many rows were written."""
+    n = 0
+    for it in items:
+        t = conn.execute("SELECT id FROM tasks WHERE source_key = ?", (it["key"],)).fetchone()
+        if not t:
+            continue
+        tid, f = t[0], dict(it.get("flags") or flags_of({}))
+        old = conn.execute("SELECT * FROM canvas_states WHERE task_id = ?", (tid,)).fetchone()
+        sub_now = 1 if (f["submitted"] or it.get("handed_in")) else 0
+        day = today.isoformat()
+        if old:
+            o = dict(zip([c[0] for c in conn.execute("SELECT * FROM canvas_states LIMIT 0").description], old))
+            sub_seen = o["submitted_seen"] or (day if sub_now and not o["submitted"] else None)
+            grad_seen = o["graded_seen"] or (day if f["graded"] and not o["graded"] else None)
+            ever = bool(o["submitted"] or o["submitted_seen"] or sub_now)
+            prior = o["zero_unsubmitted"]
+        else:
+            sub_seen = day if sub_now and not wide else None
+            grad_seen = day if f["graded"] and not wide else None
+            ever, prior = bool(sub_now), None
+        z = it.get("zero")
+        zero = (0 if ever else 1) if z == 1 else 0 if z == 0 else prior
+        conn.execute("INSERT OR REPLACE INTO canvas_states (task_id, state, excused, graded, submitted, marked_complete, late, missing, submitted_seen, graded_seen, zero_unsubmitted, seen_at)"
+                     " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (tid, it["state"], f["excused"], f["graded"], sub_now, f["marked_complete"], f["late"], f["missing"], sub_seen, grad_seen, zero, now_iso()))
+        n += 1
+    return n
+
+
 def sweep(conn: sqlite3.Connection, cfg: dict, items: list[dict], today: date) -> str | None:
+    record_states(conn, cfg, items, today)
     created, changes = [], []
     closed = moved = 0
     for it in items:
@@ -114,7 +204,7 @@ def sweep(conn: sqlite3.Connection, cfg: dict, items: list[dict], today: date) -
             if status != "open":
                 continue
             if it["state"] in CLOSED_STATES:
-                changes.append({"task_id": tid, "op": "done", "fields": {}}); closed += 1
+                changes.append({"task_id": tid, "op": "done", "fields": {}, "note": close_note(it)}); closed += 1
             elif it["due"] and not it["dismissed"] and (due or "")[:16] != it["due"]:
                 changes.append({"task_id": tid, "op": "set", "fields": {"due": it["due"], "due_is_datetime": 1}}); moved += 1
             continue
@@ -148,13 +238,34 @@ def _get(client: httpx.Client, base: str, token: str, path: str, params: dict) -
     return out
 
 
-def fetch(cfg: dict, token: str, today: date, transport=None) -> dict:
+def _read_zeros(client: httpx.Client, base: str, token: str, items: list[dict], limit: int) -> None:
+    """For a graded item with nothing handed in, ask Canvas for the submission once and keep only `_zero` on the raw item.
+    Any failure leaves it unread; nothing here raises."""
+    left = limit
+    for it in items:
+        if left <= 0:
+            break
+        try:
+            f = flags_of(it)
+            ref = assignment_ref(it)
+            if not (f["graded"] and not f["submitted"] and not f["excused"] and ref):
+                continue
+            left -= 1
+            r = client.get(f"{base}/api/v1/courses/{ref[0]}/assignments/{ref[1]}/submissions/self", headers={"Authorization": f"Bearer {token}"})
+            r.raise_for_status()
+            it["_zero"] = zero_reading(r.json(), (it.get("plannable") or {}).get("points_possible"))
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            continue
+
+
+def fetch(cfg: dict, token: str, today: date, transport=None, *, days_back: int | None = None, zero_reads: int = ZERO_READS) -> dict:
     from datetime import timedelta
     base = str(C.get(cfg, "sources.canvas.base_url", "")).rstrip("/")
-    start = today - timedelta(days=int(C.get(cfg, "sources.canvas.days_back", 7)))
+    start = today - timedelta(days=int(days_back if days_back is not None else C.get(cfg, "sources.canvas.days_back", 7)))
     end = today + timedelta(days=int(C.get(cfg, "sources.canvas.days_ahead", 90)))
     with httpx.Client(timeout=60, transport=transport) as client:
         items = _get(client, base, token, "planner/items", {"start_date": start.isoformat() + "T00:00:00Z", "end_date": end.isoformat() + "T23:59:59Z", "per_page": 100})
+        _read_zeros(client, base, token, items, zero_reads)
         anns: list[dict] = []
         try:
             courses = [c for c in _get(client, base, token, "courses", {"enrollment_state": "active", "per_page": 50})
@@ -178,3 +289,17 @@ def sweep_job(conn: sqlite3.Connection, cfg: dict, now: datetime) -> str | None:
     data = fetch(cfg, token, now.date())
     set_setting(conn, ANNOUNCEMENTS_KEY, data["announcements"][-20:])
     return sweep(conn, cfg, normalize(cfg, data["items"]), now.date())
+
+
+def states_job(conn: sqlite3.Connection, cfg: dict, now: datetime, days_back: int) -> str:
+    """The wider read: Canvas states for every item in the last `days_back` days; creates, closes and moves no task."""
+    token = os.environ.get("CANVAS_TOKEN")
+    if not token:
+        raise RuntimeError("CANVAS_TOKEN is not set (.env)")
+    data = fetch(cfg, token, now.date(), days_back=days_back, zero_reads=ZERO_READS_WIDE)
+    items = normalize(cfg, data["items"])
+    n = record_states(conn, cfg, items, now.date(), wide=True)
+    conn.commit()
+    read = sum(1 for i in data["items"] if "_zero" in i)
+    left = sum(1 for i in data["items"] if "_zero" not in i and (lambda f, r: f["graded"] and not f["submitted"] and not f["excused"] and r)(flags_of(i), assignment_ref(i)))
+    return f"Canvas states kept for {n} tasks; {read} read once more; {left} left for the next read"

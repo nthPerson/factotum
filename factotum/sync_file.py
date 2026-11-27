@@ -94,7 +94,9 @@ def recording(cfg: dict, d: dict, fallback_name: str = "", fallback_date: str | 
     from zoneinfo import ZoneInfo
     tz = ZoneInfo(str(C.get(cfg, "owner.timezone", "UTC")))
     raw = d.get("start_at") or d.get("created_at") or ""
-    rec = {"id": d["id"], "name": d.get("name") or fallback_name or d["id"], "start_at": None, "start_utc": None, "date": fallback_date}
+    from . import plaud
+    rec = {"id": d["id"], "name": d.get("name") or fallback_name or d["id"], "start_at": None, "start_utc": None, "date": fallback_date,
+           "duration_s": plaud.duration_seconds(d.get("duration"))}
     try:
         utc = datetime.fromisoformat(str(raw)[:19]).replace(tzinfo=timezone.utc)
         local = utc.astimezone(tz)
@@ -102,6 +104,14 @@ def recording(cfg: dict, d: dict, fallback_name: str = "", fallback_date: str | 
     except ValueError:
         pass
     return rec
+
+
+def keep_recording(conn: sqlite3.Connection, rec: dict) -> None:
+    """A recording's start and length, kept for the statistics; a stored value is not lost to a missing one. No commit."""
+    from .db import now_iso
+    conn.execute("INSERT INTO recordings (ref, start_utc, duration_s, seen_at) VALUES (?,?,?,?) ON CONFLICT(ref) DO UPDATE SET "
+                 "start_utc = COALESCE(excluded.start_utc, start_utc), duration_s = COALESCE(excluded.duration_s, duration_s), seen_at = excluded.seen_at",
+                 (rec["id"], rec.get("start_utc"), rec.get("duration_s"), now_iso()))
 
 
 def _when(rec: dict) -> str:
@@ -522,6 +532,12 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
         files = plaud.fetch_files(cfg, rec["id"], workdir, run_=plaud_run)
     except plaud.PlaudError as e:
         return fail(f"plaud: {e}")
+    if not dry_run:
+        try:
+            keep_recording(conn, rec)
+            conn.commit()
+        except sqlite3.Error:
+            pass
     allowed = {r["id"] for r in slice_rows(conn)}
     closed = {r["id"] for r in closed_rows(conn, today)}
     prompt = build_prompt(cfg, conn, rec, received or "", files, today)
