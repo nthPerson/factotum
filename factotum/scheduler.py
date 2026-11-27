@@ -35,10 +35,19 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import app_push, batches, config as C, filing, handoff, lifecycle, notify, relations, reminders, review_queue, suggestions
+from . import app_push, batches, config as C, filing, handoff, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions
 from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
+
+
+def _build() -> str:
+    """The page's build stamp, or "" when it cannot be read (the snapshot records it; nothing depends on it)."""
+    try:
+        from .api import build_stamp
+        return str(build_stamp())
+    except Exception:          # noqa: BLE001
+        return ""
 
 
 class Scheduler:
@@ -66,6 +75,7 @@ class Scheduler:
         did: list[str] = []
         self._reminders(ecfg, now, did)
         self._free_now(ecfg, now, did)
+        self._daily("stats_snapshot", C.get(ecfg, "lifecycle.expire_time", "03:30"), now, st, did, lambda: stats_snapshot.take(self.conn, ecfg, today, after_expire=st.get("state.last_run.expire") == today.isoformat(), build=_build()))
         self._daily("expire", C.get(ecfg, "lifecycle.expire_time", "03:30"), now, st, did, lambda: self._expire(ecfg, today))
         if C.value(ecfg, "notify.morning_brief.enabled") and self.mailer:
             self._daily("morning_brief", C.get(ecfg, "notify.morning_brief.time", "06:30"), now, st, did, lambda: self._brief(ecfg, today))
