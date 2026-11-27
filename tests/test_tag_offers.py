@@ -332,6 +332,12 @@ def test_the_month_at_the_last_30_days_rate(conn, cfg):
     m = tagging.month(conn)
     assert m == {"origins": 3, "usd": [round(3 * tagging.EST_ONE[0], 2), round(3 * tagging.EST_ONE[1], 2)]} == {"origins": 3, "usd": [0.09, 0.12]}
     assert tagging.settings_view(conn, cfg, TODAY)["month"] == m and "month" not in tagging.settings_brief(conn, cfg, TODAY)
+    # only what arrival tagging runs for: an imported task (a notion_page link) that reached Factotum yesterday is not counted
+    yesterday = (NOW - timedelta(days=1)).isoformat()
+    mk(conn, 6, created_at=yesterday)
+    conn.execute("INSERT INTO links (task_id, kind, ref, created_at) VALUES (6, 'notion_page', 'page6', ?)", (yesterday,))
+    mk(conn, 7, created_at=yesterday)                                        # a hand-made one is
+    assert tagging.month(conn)["origins"] == 4
 
 
 def test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing(cfg, tmp_path):

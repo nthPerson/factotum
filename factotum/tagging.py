@@ -247,6 +247,10 @@ LINKED_AT = ("CASE WHEN t.source = 'Plaud' THEN (SELECT MIN(l.created_at) FROM l
 REACHED_SINCE = (" AND (t.created_at >= ? OR (t.source = 'Plaud' AND EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id "
                  "AND l.kind = 'plaud_note' AND l.created_at >= ?)))")
 MONTH_DAYS = 30
+# What arrival tagging may ever run for, shared by `wants` (arrival) and `month` (its rate) so the two cannot differ: a counted
+# task with no `notion_page` link (an imported task is never arrival, whenever its rows were written). Set aside, tagged, the
+# stamp and the delay are each one's own state, read by `wants` alone.
+ARRIVES = f"{COUNTED} AND NOT EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id AND l.kind = 'notion_page')"
 
 
 def _reached(r) -> datetime | None:
@@ -256,15 +260,16 @@ def _reached(r) -> datetime | None:
 
 
 def month(conn, *, now_utc: datetime | None = None) -> dict:
-    """{"origins": N, "usd": [lo, hi]}: N the distinct origins (`definitions.origin`, as a run groups them) of the counted tasks
-    that reached Factotum in the last MONTH_DAYS days, `usd` N runs at EST_ONE's two ends (a run of one origin is at least one
+    """{"origins": N, "usd": [lo, hi]}: N the distinct origins (`definitions.origin`, as a run groups them) of the tasks arrival
+    tagging may run for (ARRIVES: counted, never imported; whatever their id against the stamp) that reached Factotum in the
+    last MONTH_DAYS days, `usd` N runs at EST_ONE's two ends (a run of one origin is at least one
     task), rounded to cents. The switch's "a month at your last 30 days' rate" (the follow-up of the fix pass: never a literal).
     Reads only: one statement over the tasks (no index on created_at: the whole table, each Plaud row one links probe), then
     `_origins` (two SELECTs) over the ids in the window."""
     now_utc = now_utc or datetime.now(timezone.utc)
     edge = now_utc - timedelta(days=MONTH_DAYS)
     margin = (edge - timedelta(days=1)).isoformat()
-    cand = rows(conn, f"SELECT t.id, t.created_at, {LINKED_AT} FROM tasks t WHERE {COUNTED}{REACHED_SINCE}", (margin, margin))
+    cand = rows(conn, f"SELECT t.id, t.created_at, {LINKED_AT} FROM tasks t WHERE {ARRIVES}{REACHED_SINCE}", (margin, margin))
     ids = [c["id"] for c in cand if (at := _reached(c)) is not None and at >= edge]
     org = _origins(conn, ids)
     n = len({org.get(i, f"t{i}") for i in ids})
@@ -304,8 +309,7 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = Fal
     # plaud_note link was made (the fix pass, F3), read through the links table's (task_id, kind, ref) index, one probe a task.
     edge = (now_utc - horizon - timedelta(days=1)).isoformat()
     bound, args = ("", (since,)) if older else (REACHED_SINCE, (since, edge, edge))
-    cand = rows(conn, f"SELECT t.id, t.created_at, {LINKED_AT} FROM tasks t WHERE t.id > ?{bound} AND {COUNTED} "
-                      "AND NOT EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id AND l.kind = 'notion_page') "
+    cand = rows(conn, f"SELECT t.id, t.created_at, {LINKED_AT} FROM tasks t WHERE t.id > ?{bound} AND {ARRIVES} "
                       "AND NOT EXISTS (SELECT 1 FROM tag_attempts a WHERE a.task_id = t.id AND a.set_aside_at IS NOT NULL) "
                       "ORDER BY t.id", args)
     if not cand:
