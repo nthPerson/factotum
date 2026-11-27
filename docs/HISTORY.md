@@ -375,7 +375,12 @@ tray checks every tag answer BY CONTENT at Apply and not by the rows' `decides` 
 only beside the tag it names, Right or None of them only while no row under that key says otherwise, Not sure unchecked), the tray's delete of an
 answer's row takes the rule's tag row with it on the server, a correction over a pick replaces it (the newest word wins), a tag row also stops
 waiting when its list's version changed, the filed kind is left out of the chips and of "Which kind was it?", the spoken list of kinds is cut at
-twenty, and the page's toast says every skipped reason once. Nothing this stage adds runs Claude. What the owner
+twenty. Nothing this stage adds runs Claude, but the one paid check T7 ($0.0843, at the lowest ceiling the command takes) ran a sentence through the Review-mode model. The
+whole-stage review found no Critical or Important finding and three Minor; one fix pass (3dc75e2) fixed those and what the listening and T7 found:
+a tag answer Claude staged is read back in the rule's words ("Staged: it was Research."), "what are the options" at a tag question names the kinds (the
+lead's ruling 6, "not built", was replaced after the listening, which found the kinds could never be heard at a "found no kind" question) and the
+not-understood help says "the kind it was", a kind's forms hold a filler word or a dashed key, the hint takes a whole row, and the Apply toast says
+the first skipped reason as before and adds only a tag answer's. What the owner
 sees: at the end of Review, after the time and drop questions, at most two a day "A question about a tag", answered by tap or voice, a kind named
 becoming his tag on that task and History undoing it; the deploy, its back-out (its first step is to apply or take back every staged tag answer)
 are SETUP §18 "This release: task stats, the tag question on Review"; what is left open is "Known open points after task stats 1t". Still to come: 2, 3.

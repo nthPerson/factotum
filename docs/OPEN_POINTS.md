@@ -343,11 +343,19 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   kind clears the waiting tag questions of that list; `trust` and `_answered_today` read `task_answers` in SQL (with `task_records.live`'s condition) in
   `followups.py` and not through `task_records` (a later move); every finished task costs the job about five reads once per run plus five per candidate
   (none when `tag_per_week` is 0 or no finished candidate exists); the snapshot's `followups_waiting` carries a third key `tag` from this build on.
-  NOT BUILT: "what are the options" at a tag question (it is not understood; its reply lists right, not right and not sure); after a chip is pressed and the
+  A third tag question can reach one sitting: the day's share is two less the tag answers applied on Review today, so when one of the day's two leaves
+  without an answer (its task reopened, its kind changed on the opened task, an answer of today undone in History) the next one comes in (at most six are
+  still made a week). A kind named like one of the assistant's own phrases (made-up: a kind called "What's overdue") is taken as the kind when said bare at
+  a tag question. A cold first sentence through Claude at a tag question can end at the turn's own budget after staging (seen once on a copy, $0.084); the
+  answer was staged and read back. The budget-exhausted sentence of Review aloud ends "Say keep, done, later, or tap." whatever item is in front (a sentence
+  of `turns.py`, which is not edited); at a follow-up question those are not its answers. "What are the options" at a tag question is answered only in a
+  Review-mode session with the assistant on (as at the time question; at a signal question it is not understood). `tests/test_lookup_tool.py::test_the_cli_runs_a_lookup_under_its_ceiling`
+  failed once in the whole parallel run and passes alone (timing; not this release's code). NOT BUILT: after a chip is pressed and the
   card is brought back the chosen chip is not marked (the banner says the answer); a warning at the opened task's picker when a staged row there decides
   an `f:tag:` item (picking there turns that answer's tag into his own pick), and a Take back offered on the answer's row in the tray (the tray's × now takes
   both rows on the server). WORDS: "Say right?" before staging Right on a card not read out follows the template `q_tag` literally and reads a little
   oddly; at most twenty kinds are named after "Which kind was it?", then "or another kind of work" (`KINDS_SAID`); `Entry.expect` of the guide's kind
   entry names the shipped first kind, whatever his first kind is. TAP CAUSES: a tap on a chip within 400 ms of the toggle is not held by the settle guard
-  (only the item's draw is counted). The Apply toast now says two different skip reasons where it said the first only (every Apply). NOT REHEARSED, and why:
-  a real microphone and a real iPhone, as always; LEAD: what the rehearsal, the looks, the listening and the back-out left open. NEXT: 2, 3.
+  (only the item's draw is counted). The Apply toast says the first skipped reason as before and adds one tag answer's reason when it is skipped second or later (every Apply). NOT
+  REHEARSED, and why: a real microphone, a real iPhone, the Claude app's voice through the connector, and a scheduler tick on real data (the first tag
+  question appears only when a task tagged by arrival tagging is finished). NEXT: 2, 3.

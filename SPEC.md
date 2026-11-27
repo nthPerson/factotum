@@ -1602,17 +1602,23 @@ is the record Check tags already writes (a `followup_answer` of kind `tag`). Two
 - **The card** (page, and the spoken card): "A question about a tag" with the project and "done <day>", then "Factotum filed it as <kind>.", "Factotum
   marked it: <signal>." or "Factotum found no kind for it."; the page offers Right and Not right (a toggle that opens the kinds as chips, the filed kind
   left out, and sends nothing), Not sure and Skip for now, and on "nothing fits" every kind as a chip and None of them. History, the Log and the tray
-  say "the tag: right", "the tag: it was <kind>", "the tag: not <signal>"; the reasons for a card are "too few of your answers about this tag to trust
+  say the answer as "The tag: right." / "The tag: not right." / "The tag: not sure." and a correction's new kind on its own line ("Tags: kind: Research."),
+  both taken back by one Undo; "the tag: it was <kind>" and "the tag: not <signal>" are the labels of the staged row in the tray and in the card's banner; the reasons for a card are "too few of your answers about this tag to trust
   it yet", "your answers show Factotum often gets this tag wrong" and "Factotum found no kind for it". The kinds are never read on the card.
 - **By voice** (`aloud/match.py`, `review_mcp.py`): "right", "yes", "not right", "no", "not sure", "none of them" and the name of a kind ("research",
   "it was research", "no, it was research") answer a tag question; the first small matcher rule of 1f is live (a yes or a no word answers when exactly
   one option holds it, a standing question first). A kind's name is read last, only from the item's own named options, one kind or none, and a name
   Review's own tables take is a kind only after "it was". "Not right" at a kind question stages nothing and asks "Which kind was it? You can say …"
-  (the filed kind left out). The review tools carry the kinds in `kinds` on a kind question only; no tool schema changes. The voice guide gains three
-  entries (right, not right, "it was <his first kind>") and the review skill one paragraph (version 2026-11-27).
+  (the filed kind left out; "none of them" last where Factotum found no kind). "What are the options" (also "what are my options", "options") at a tag
+  question naming kinds is taken, as at the time question, in a Review-mode session that may leave Review (`match.kinds_followup`, `assist.review_row`,
+  `assist._kinds_said`) and answers "Which kind was it? You can say …", staging nothing; the not-understood help there says "the kind it was" and never
+  lists the kinds; a kind's forms also hold its name and key as `normalise` reads them (a filler word, a dashed key). A tag answer Claude staged is read
+  back in the typed path's words ("Staged: it was Research.", "Staged: right.", a signal's not right "Staged: not right.";
+  `review_mcp._tag_row_words`). The review tools carry the kinds in `kinds` on a kind question only; no tool schema changes. The voice guide gains four
+  entries (right, not right, "it was <his first kind>", and the options ask) and the review skill one paragraph (version 2026-11-27).
 - **Nothing recorded moves.** Review's recordings, the frozen pass, `turns.py`, the tools' schemas and `TYPED_STMTS` / `VOICE_STMTS` hold; a
   database with no tag question answers every Review route and tool key for key as before, and with no tag row in the window the follow-up reads
-  make the statements they made before. Not built: "what are the options" at a tag question; see `docs/OPEN_POINTS.md`.
+  make the statements they made before. What is left open: `docs/OPEN_POINTS.md`.
 
 **Task stats, stage 1s: the definitions and the engine** (2026-11-26; `factotum/definitions.py` "task stats, stage 1s", `factotum/stats.py`,
 `tests/test_stats_rules.py`, `tests/test_stats_engine.py`, `tests/stats_world.py`; design §4.1 to §4.7, §8). Every figure of the Stats tab is

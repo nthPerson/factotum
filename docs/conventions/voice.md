@@ -293,4 +293,22 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   item's own `answer_ids` (`_answer_of`, `_answer_words`); a kind is said "it was <his name>"; a Claude-staged correction's own tag row says nothing
   (`_claude_words`).
 - **The voice guide's kind entry is his first kind** (2026-11-27; `aloud/guide.example_kind`, `tests/test_voice_guide.py::_run`): "it was <his first
-  kind>", left out when his list holds none. "What are the options" at a tag question is not built (its reply lists "right, not right, or not sure").
+  kind>", left out when his list holds none.
+
+**Stage 1t's fix pass** (2026-11-27, after the listening; replaces the lead's ruling 6, "what are the options at a tag question is not built")
+
+- **"What are the options" at a tag question naming kinds is taken like the time question's** (`match.kinds_followup`, `_followup_ask`, `assist.review_row`,
+  `assist._kinds_said`, `review_mcp._which_kind`; `::test_the_options_ask_is_taken_at_a_tag_question_naming_kinds`,
+  `::test_asked_for_the_options_a_tag_question_names_its_kinds`): `FOLLOWUP_ASKS` are taken at a time question and at an item with a named `kind:<key>` option, only
+  in a Review-mode session with the assistant on (with it off, as before: not understood; `turns.py` is not edited). The reply is `q_took_options` at a
+  time question and "Which kind was it? You can say …" at a tag question (the filed kind left out, "none of them" last at "found no kind", which also ends
+  the tools' refusal of a bare not right there); nothing is staged and the item stays. A signal question is not understood, as before. The guide lists the ask
+  at a tag question (`d_f_tag_options`, state `review followup tag assist`, same phrase, src and expect as the time entry).
+- **The not-understood help names "the kind it was", never the kinds** (`review_mcp._choices`, `SAID["kind_it_was"]`;
+  `::test_the_not_understood_help_names_the_kind_at_a_tag_question`): "You can say right, not right, the kind it was, or not sure, or tap."
+- **A tag answer Claude staged is read back in the rule's own words** (`review_mcp._tag_row_words`, `_claude_words`;
+  `::test_a_model_staged_tag_answer_is_read_back_in_the_rules_words`): "Staged: it was Research.", "Staged: right.", "Staged: none of them.", "Staged: not sure.";
+  read only from a `followups.TAG_LABELS` answer label whose answer the record holds, else "answer to a question". A signal's not right reads "Staged: not
+  right." (as the typed path's `o_not_right`), and the filed kind named reads "Staged: right." (the rule stages Right's own row for it), so the two paths cannot drift.
+- **A kind's forms hold its name and key as `normalise` reads them** (`match._kind_forms`; `::test_a_kind_named_with_a_filler_word_or_a_dashed_key_is_taken`): a
+  name with a filler word ("Just admin") or a dashed key is taken bare and after "it was"; one match or none.

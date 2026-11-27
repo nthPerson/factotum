@@ -184,11 +184,13 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `not_right` on a kind question is never sent (`followTagRun` returns).
 - **What the page draws at a press is `followups.tag_stage`'s rows exactly** (2026-11-27; `followTagProv`; `::test_what_a_press_draws_is_what_the_rule_stages`,
   eleven pairs): a change to `tag_stage` changes `followTagProv` with it. Take back takes the answer's record and every staged row that decides it
-  (`takeBack`); a row the picker rewrote is left. The Apply toast says each skipped reason once, joined with " · ", in the server's words, and the page
+  (`takeBack`); a row the picker rewrote is left. The Apply toast says the first skipped reason exactly as before 1t and adds at most one tag answer's reason (a reason starting "Not written: the ", which `tray.TAG_CHANGED` and `TAG_ALONE` do and no other skipped sentence does, `NOT_ASKED` included), joined with " · ", in the server's words (the fix pass, 2026-11-27, replaced the first build's "each reason once"), and the page
   keeps nothing of a left-out answer, because the Apply's tray is the mirror (`applyAll`, `::test_an_apply_that_leaves_a_tag_answer_out_says_why`).
 - **History, the Log and the tray say a tag answer in words** (2026-11-27; `fieldSaid`, `changeWords`, `TAG_ANSWER_WORD`; `::test_history_says_a_tag_answer_in_words`):
   "the tag: right", "the tag: not right (was right)", "the tag: taken back", never "why it went"; Check tags' answers read the same. The words are
   `FOLLOW_WORD` entries equal to the server's (`lifecycle.MORE_LABELS`, `review_pass.WORDS`, `followups.TAG_LABELS`;
-  `::test_the_words_pass_the_forbidden_lists_and_equal_the_servers`).
+  `::test_the_words_pass_the_forbidden_lists_and_equal_the_servers`). History draws it capitalised ("The tag: right.") and a correction's new kind on its own
+  line ("Tags: kind: Research."), both taken back by one Undo; "the tag: it was <kind>" is the label of the staged row in the tray and the banner only.
+  The "Which kind was it?" hint takes a whole row at every width (`app.css` `.fcard .fkinds .hint { flex: 0 0 100% }`, the fix pass).
 - **A configured name put into a page sentence goes through `.replace('{x}', () => name)`**, never a string replacement (2026-11-27; `tagListSaid` fixed for
   1b's same fault): `$&` in a name is read as a pattern otherwise.

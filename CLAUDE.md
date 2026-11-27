@@ -35,7 +35,7 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
   hand-off to Claude Code, the voice guide (2026-11-24): `…/2026-11-22-assistant-design.md`.
 - **Hand-off approval with passkeys** (2026-11-25): `…/2026-11-25-handoff-approval-design.md`.
 - **Task stats** (`…/2026-11-25-task-stats-design.md`): stages 1a, 1f, 1s are live (2026-11-26), 1v, stats by
-  voice (2026-11-27), 1b, tags (2026-11-27), and 1t, the tag question on Review (LEAD: date); then 2 (the public
+  voice (2026-11-27), 1b, tags (2026-11-27), and 1t, the tag question on Review (2026-11-27); then 2 (the public
   page), 3 (the resume export) are still to build.
 
 ## Before you touch an area, read its conventions
