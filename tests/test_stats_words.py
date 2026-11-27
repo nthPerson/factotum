@@ -1,0 +1,134 @@
+"""Task stats 1s, Task 3: the sentence builder (factotum/stats_words.py) on the made-up world of tests/stats_world.py."""
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+import stats_world as W
+from factotum import spoken, stats, stats_words as SW
+
+ROOT = Path(__file__).resolve().parent.parent
+TODAY = W.TODAY
+ST = {k: v for k, v in spoken.TEMPLATES.items() if k.startswith("st_")}
+FORBIDDEN = re.compile(r"worked|logged|spent|weekend|day off|working week|blocked|dependenc", re.I)
+
+
+@pytest.fixture
+def world(conn, cfg):
+    return W.build(conn, cfg)
+
+
+def run(conn, cfg, **params):
+    return stats.run(conn, cfg, dict({"period": "this_month"}, **params), TODAY)
+
+
+def test_the_new_templates_pass_the_spoken_checks():
+    old = (ROOT / "factotum/spoken.py").read_text(encoding="utf-8")
+    import subprocess
+    base = subprocess.run(["git", "show", "a9f92f6:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
+    assert '"st_' not in base and len(ST) == 88
+    for k, v in ST.items():
+        assert not re.search(r"[:;—–\"“”]| - ", v), k
+        assert not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v) and "percent" not in v.lower(), k
+        assert not re.search(r"[0-9]", re.sub(r"\{\w+\}", "", v)), k
+
+
+def test_every_stats_word_passes_the_forbidden_lists(conn, cfg, world):
+    words = list(SW.SOURCE_WORDS.values()) + [SW.NONE_WORD, SW.NO_PROJECT]
+    for w in words:
+        assert not FORBIDDEN.search(w) and not re.search(r"[:;\"]", w), w
+    for p in ({}, {"period": "all"}):
+        out = SW.page(run(conn, cfg, **p), TODAY)
+        for panel in out["panels"].values():
+            for s in [panel["head"], *panel["lines"]]:
+                assert not FORBIDDEN.search(s), s
+
+
+def test_no_sentence_adds_the_two_classes(conn, cfg, world):
+    r = run(conn, cfg)
+    f = r["panels"]["follow"]
+    o, w = f["outside"], f["own"]
+    assert o["resolved"] != w["resolved"]
+    lines = SW.page(r, TODAY)["panels"]["follow"]["lines"]
+    text = " ".join(lines)
+    assert "Outside deadlines, 7 came due." in text and "Your own commitments, 7 came due." in text
+    for s in lines:
+        assert not re.search(rf"\b{o['came'] + w['came']} came|\b{o['resolved'] + w['resolved']} of", s)
+    assert SW.T["st_never_added"] in lines
+    src = (ROOT / "factotum/stats_words.py").read_text(encoding="utf-8")
+    assert not re.search(r"outside\W[^\n]*\+[^\n]*\bown\b|\bown\b[^\n]*\+[^\n]*outside", src.replace('"outside"', "").replace('"own"', ""))
+    assert "[\"outside\"][\"came\"] +" not in src and "['outside']['came'] +" not in src
+
+
+FIGS = ("flow", "finished", "follow_through", "went_past", "effort", "meetings", "goals", "sources", "turnaround", "reviews", "people",
+        "estimates", "proposed")
+
+
+def test_aloud_holds_no_digit_but_a_year_and_no_task_name(conn, cfg, world):
+    names = [r[0] for r in conn.execute("SELECT name FROM tasks")]
+    for params, split in (({}, "none"), ({"split": "project"}, "project"), ({"period": "all"}, "none")):
+        r = run(conn, cfg, **params)
+        for fig in FIGS:
+            a = SW.answer(r, fig, TODAY, split=split)
+            if a["refused"]:
+                assert a["refused"] == "split" and a["text"] == "", (fig, split)
+                continue
+            assert a["say"] and a["text"] == " ".join(a["say"])
+            assert not re.search(r"\b(?!(?:19|20)\d\d\b)\d+", a["text"]), (fig, a["text"])
+            assert len(a["text"].split()) <= SW.MAX_WORDS, (fig, a["text"])
+            assert a["say"][0] == SW._span(r, TODAY, True)
+            assert not any(n in a["text"] for n in names if len(n) > 12), fig
+            assert ("More on the Stats tab." in a["text"]) == (a["say"][-1] == SW.T["st_more"])
+    # something shed: a split by project over the follow-through classes is longer than sixty words
+    r = run(conn, cfg, split="project")
+    a = SW.answer(r, "follow_through", TODAY, split="project")
+    assert a["text"].endswith("More on the Stats tab.") or len(a["say"]) == 3
+    assert a["say"][1].startswith("Outside deadlines") and a["say"][2].startswith("Your own commitments")
+
+
+def test_digits_on_the_page_words_aloud(conn, cfg, world):
+    r = run(conn, cfg)
+    page = SW.page(r, TODAY)
+    assert page["list"] is None and page["request"].startswith("1 November 2026 to 26 November 2026.")
+    assert page["panels"]["flow"]["head"] == "41 came in, 22 finished, 3 dropped and 2 let go."
+    assert SW.answer(r, "flow", TODAY)["say"][:2] == ["November first to November twenty-sixth.",
+                                                       "Forty-one came in, twenty-two finished, three dropped and two let go."]
+    assert SW.num(5, False) == "5" and SW.num(5, True) == "five" and SW.day(date(2026, 11, 1), TODAY, False) == "1 November 2026"
+    assert SW.day(date(2027, 3, 1), TODAY, True) == "March first, 2027"
+
+
+def test_unknowns_are_said_never_rounded(conn, cfg, world):
+    r = run(conn, cfg)
+    f = r["panels"]["follow"]
+    assert f["outside"]["pct"] is None and f["own"]["pct"] is None
+    lines = " ".join(SW.page(r, TODAY)["panels"]["follow"]["lines"])
+    assert "Under ten resolved, so counts only, no rate." in lines
+    not_in = [s for s in SW.page(r, TODAY)["panels"]["follow"]["lines"] if s.startswith("Not in the rate")]
+    assert any("finished with how unknown" in s for s in not_in)
+    assert "how unknown" not in SW._class_rate(f["outside"], False)
+    # a class with a rate says it without the counts-only sentence
+    c = dict(f["outside"], pct=70, resolved=12, on_time=8, within_day=2)
+    assert SW._class_rate(c, False) == "8 of 12 on time, and 2 within a day."
+    # a panel before its since: the day, not a number
+    early = stats.run(conn, cfg, {"period": "custom", "from": "2026-09-01", "to": "2026-09-30", "panels": ["rhythm", "estimates"]}, TODAY)
+    out = SW.page(early, TODAY)["panels"]
+    assert out["rhythm"]["none"].startswith("Not enough records yet. Kept since ") and out["rhythm"]["lines"] == []
+
+
+def test_the_tag_figures_wait_for_tags(conn, cfg, world):
+    r = run(conn, cfg)
+    for fig in ("kinds", "skills", "signals"):
+        a = SW.answer(r, fig, TODAY)
+        assert a["refused"] == "tags_missing" and a["say"] == [SW.T["st_tags_later"]]
+    a = SW.answer(r, "flow", TODAY, split="skill")
+    assert a["refused"] == "tags_missing" and not re.search(r"\d", a["text"])
+
+
+def test_parts_leave_out_zero_and_unbacked_finds_new_numbers():
+    assert SW.parts("st_rest", False, late=2, missed=0, aside=1, after=0, lapsed=0) == "2 late, 1 set aside ahead of time."
+    assert SW.parts("st_rest", False, late=0, missed=0, aside=0, after=0, lapsed=0) == ""
+    assert SW.parts("st_why", False, not_needed=1, someone_else=0, no_time=2, decided_against=0, unsure=0, unanswered=3) == \
+        "Why dropped, by your answers, 1 not needed any more, 2 no time for it, and 3 not answered."
+    assert SW.unbacked("14 of 19, in 2026, 7.5 hours", {"14", "19", "2026"}) == ["7.5"]
+    assert SW.list_head(3).startswith("3 finished tasks") and SW.list_head(0) == SW.T["st_list_none"]

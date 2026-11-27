@@ -1,0 +1,661 @@
+"""Task stats 1s, Task 3: the sentences of the Stats tab and of the voice. Pure: it takes what `stats.compute` returned and
+fixed templates (`spoken.TEMPLATES`, keys `st_…`) and gives strings. It never computes a figure beyond what a template's
+slot needs (a base is always said, an unknown is said as unknown, the two follow-through classes are never in one number).
+Digits on the page and in the command (`say=False`), number words aloud (`say=True`: `spoken.view_count`, `dates.ordinal_words`)."""
+import re
+from datetime import date
+
+from . import dates, definitions as D, spoken
+
+T = spoken.TEMPLATES
+FLOOR = 10                          # a rate only over this many resolved: the engine's `stats.FLOOR`, which it pins in a test
+MAX_WORDS = 60                      # aloud, at most this many words
+TAG_FIGURES = ("kinds", "skills", "signals")
+TAG_SPLITS = ("type", "skill", "signal")
+SPLIT_FIGURES = {"flow": "flow", "finished": "flow", "follow_through": "follow", "went_past": "follow", "effort": "where",
+                 "turnaround": "days"}
+FIGURE_PANELS = {"flow": "flow", "finished": "flow", "follow_through": "follow", "went_past": "follow", "effort": "where",
+                 "meetings": "where", "goals": "multi", "sources": "sources", "turnaround": "days", "reviews": "rhythm",
+                 "people": "people", "estimates": "estimates", "proposed": "claude"}
+SIZE_ORDER = ("XS", "S", "M", "L", "none")
+# the lead-in words of a source group and of an unsized row (words of the page, not of the templates; the forbidden-words test reads them)
+SOURCE_WORDS = {"hand": "By hand", "recording": "Recordings", "canvas": "Canvas", "mail": "Mail", "chat": "Chat", "claude": "Claude",
+                "calendar": "Calendar", "planner": "Planner"}
+NONE_WORD = "No size"
+NO_PROJECT = "No project"
+SLOT = re.compile(r"\{(\w+)\}")
+SEP = re.compile(r"(, and | and |, )(?=\{)")
+
+
+# ---- small words ------------------------------------------------------------------------------------------------------------
+
+def num(n, say: bool) -> str:
+    """A count: digits on the page and the command, `spoken.view_count` aloud."""
+    n = int(n)
+    return spoken.view_count(n) if say else str(n)
+
+
+def _id(n, say: bool) -> str:
+    """A task's number: digits, or as it is said aloud ("four seventy-seven")."""
+    return spoken.number_words(int(n)) if say else str(int(n))
+
+
+def _decimal(h, say: bool) -> str:
+    """A figure with one decimal as the engine gave it ("1.5", aloud "one point five"); a whole one as a count."""
+    h = round(float(h), 1)
+    if h == int(h):
+        return num(int(h), say)
+    whole, frac = f"{h:.1f}".split(".")
+    return f"{spoken.view_count(int(whole))} point {spoken.count_words(int(frac))}" if say else f"{whole}.{frac}"
+
+
+def _date(v) -> date | None:
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def day(d, today: date, say: bool) -> str:
+    """A day: "1 November 2026" written; aloud "November first" (the year only when it is not today's year)."""
+    d = _date(d)
+    if d is None:
+        return ""
+    if not say:
+        return f"{d.day} {dates.MONTH_NAMES[d.month - 1]} {d.year}"
+    return f"{dates.MONTH_NAMES[d.month - 1]} {dates.ordinal_words(d.day)}" + (f", {d.year}" if d.year != today.year else "")
+
+
+def _label(bucket, say: bool) -> str:
+    """An answer's words from `definitions.TIME_LABELS`: in quotation marks on the page, bare aloud."""
+    words = D.TIME_LABELS.get(bucket, str(bucket))
+    return words if say else f"“{words}”"
+
+
+def _name(key, say: bool = False) -> str:
+    """A configured name (a project, an area) as a word: cleaned as any other text, never carrying meaning through marks."""
+    k = str(key if key is not None else "")
+    if k in ("", "(none)"):
+        return NO_PROJECT
+    s = spoken.flat(k.replace("“", " ").replace("”", " ").replace('"', " "), words=6)
+    s = s.rstrip(".") or NO_PROJECT
+    return re.sub(r"\d+", lambda m: spoken.number_words(int(m.group())), s) if say else s
+
+
+def _up(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def _slots(slots: dict, say: bool) -> dict:
+    today = slots.get("today")
+    out = {}
+    for k, v in slots.items():
+        if k == "today":
+            continue
+        if isinstance(v, date):
+            out[k] = day(v, today or v, say)
+        elif isinstance(v, bool):
+            out[k] = str(v)
+        elif isinstance(v, int):
+            out[k] = _id(v, say) if k == "id" else num(v, say)
+        else:
+            out[k] = v
+    return out
+
+
+def fill(key: str, say: bool, **slots) -> str:
+    """`spoken.TEMPLATES[key]` with numbers through `num` (an `id` as a task's number) and days through `day` (a `today` slot
+    is the day the words are said from); a string slot is put in as it is."""
+    return _up(T[key].format(**_slots(slots, say)))
+
+
+def parts(key: str, say: bool, **slots) -> str:
+    """A template made of parts ("{late} late, {missed} missed, …"): the parts whose count is zero are left out, the words
+    before the first part stay, and "" when every part is zero."""
+    tpl = T[key]
+    i = tpl.index("{")
+    head, body = tpl[:i], tpl[i:].rstrip(".")
+    pieces = SEP.split(body)
+    segs, seps = pieces[0::2], pieces[1::2]
+    final = seps[-1] if seps else ", "
+    vals = _slots(slots, say)
+    kept = []
+    for seg in segs:
+        names = SLOT.findall(seg)
+        if all(slots.get(n) in (0, None) for n in names):
+            continue
+        kept.append(seg.format(**vals))
+    if not kept:
+        return ""
+    body = kept[0] if len(kept) == 1 else ", ".join(kept[:-1]) + final + kept[-1]
+    return _up(head + body + ".")
+
+
+# ---- the span and the era ---------------------------------------------------------------------------------------------------
+
+def _span(result: dict, today: date, say: bool) -> str:
+    rng, cov, par = result["range"], result["coverage"], result["params"]
+    frm, to = _date(rng["from"]), _date(rng["to"])
+    if par["period"] == "all":
+        return fill("st_span_all", say, **{"from": _date(cov["from"]) or frm, "today": today})
+    if frm is not None and frm == to:
+        return fill("st_span_one", say, day=frm, today=today)
+    return fill("st_span", say, **{"from": frm, "to": to, "today": today})
+
+
+def _before(result: dict, today: date, say: bool) -> str:
+    b = result["range"].get("before")
+    if not b:
+        return ""
+    f, t = _date(b[0]), _date(b[1])
+    return fill("st_span_before", say, n=(t - f).days + 1, **{"from": f, "to": t, "today": today})
+
+
+def _era(result: dict, today: date, say: bool) -> str:
+    cov = result["coverage"]
+    since, to = _date(cov.get("history_since")), _date(result["range"]["to"])
+    if not cov.get("imported") or since is None:
+        return ""
+    if to is not None and to < since:
+        return fill("st_history_none", say, day=since, today=today)
+    return fill("st_history", say, day=since, today=today)
+
+
+def request(result: dict, today: date, say: bool = False) -> str:
+    """The period in words (and the period before when compared), then the era line."""
+    return " ".join(s for s in (_span(result, today, say), _before(result, today, say), _era(result, today, say)) if s)
+
+
+def _none(result: dict, panel: dict, name: str, today: date, say: bool) -> str | None:
+    """"Not enough records yet." where the record does not cover the period: a lived panel whose period ends before its `since`,
+    and Estimates before the first answer."""
+    if name == "estimates":
+        if not panel.get("answers"):
+            return T["st_none_answers"]
+        return None
+    if panel.get("era") != "lived":
+        return None
+    since, to = _date(panel.get("since")), _date(result["range"]["to"])
+    if since is None:
+        since = _date(result["coverage"].get("history_since")) or today
+        return fill("st_none", say, day=since, today=today) if panel.get("base") in (0, None) else None
+    if to is not None and to < since:
+        return fill("st_none", say, day=since, today=today)
+    return None
+
+
+# ---- the panels' sentences --------------------------------------------------------------------------------------------------
+
+def _flow_line(f: dict, say: bool) -> str:
+    return fill("st_flow", say, came=f["came"], finished=f["finished"], dropped=f["dropped"], let_go=f["let_go"])
+
+
+def _flow(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    f = p["figures"]
+    out = [_flow_line(f, say)]
+    if f.get("overdue") is not None and f.get("open_now") is not None:
+        out.append(fill("st_flow_open", say, open=f["open_now"], overdue=f["overdue"]))
+    o = f.get("open_start")
+    if o:
+        if o.get("exact"):
+            out.append(fill("st_flow_start", say, n=o["n"], day=_date(o["day"]), today=today))
+        else:
+            since = _date(r["coverage"].get("snapshot_since")) or today
+            out.append(fill("st_flow_start_rebuilt", say, n=o["n"], day=_date(o["day"]), since=since, today=today))
+    m = p.get("marks")
+    if m:
+        out.append(fill("st_flow_marks", say, day=_date(m["day"]), sorted=m["import_sorted"], changeover=m["changeover"], today=today))
+    a = p.get("ages") or {}
+    if a.get("multi") or a.get("longterm"):
+        out.append(fill("st_flow_apart", say, multi=a.get("multi", 0), longterm=a.get("longterm", 0)))
+    return out
+
+
+def _class_head(which: str, c: dict, say: bool) -> str:
+    return fill("st_out_head" if which == "outside" else "st_own_head", say, came=c["came"])
+
+
+def _class_rate(c: dict, say: bool) -> str:
+    if not c["resolved"]:
+        return ""
+    key = "st_rate" if c.get("pct") is not None else "st_rate_counts"
+    return fill(key, say, a=c["on_time"], b=c["resolved"], c=c["within_day"])
+
+
+def _class_first(which: str, c: dict, say: bool) -> str:
+    """The class's head and its rate: one unit, with its own base. A class with nothing due says so."""
+    if not c["came"]:
+        return T["st_none_outside" if which == "outside" else "st_none_own"]
+    return " ".join(s for s in (_class_head(which, c, say), _class_rate(c, say)) if s)
+
+
+def _class(which: str, c: dict, p: dict, say: bool) -> list[str]:
+    out = [_class_first(which, c, say)]
+    if not c["came"]:
+        return out
+    out.append(parts("st_rest", say, late=c["late"], missed=c["missed"], aside=c["aside"], after=c["dropped_after"], lapsed=c["lapsed"]))
+    out.append(parts("st_not_in_rate", say, day_unknown=c["done_day_unknown"], how_unknown=c["done_how_unknown"],
+                     drop_unknown=c["dropped_day_unknown"], open=c["open_ahead"] + c["open_overdue"]))
+    if c.get("late_days_max") and c["late"]:
+        out.append(fill("st_late_days", say, n=c["late_days_max"]))
+    if which == "outside" and c["missed"]:
+        out.append(T["st_missed_means"])
+    if c.get("imported"):
+        out.append(fill("st_imported_days", say, n=c["imported"]))
+    if which == "own":
+        mv = c.get("moved") or {}
+        if mv.get("ahead") or mv.get("after"):
+            out.append(fill("st_moved", say, ahead=mv.get("ahead", 0), after=mv.get("after", 0)))
+    return [s for s in out if s]
+
+
+def _follow(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = _class("outside", p["outside"], p, say) + _class("own", p["own"], p, say)
+    if p["outside"]["came"] and p["own"]["came"]:
+        out.append(T["st_never_added"])
+    if p.get("heard"):
+        out.append(fill("st_heard", say, n=p["heard"]))
+    u = p.get("undated") or {}
+    if any(u.get(k) for k in ("done", "dropped", "let_go", "open")):
+        out.append(fill("st_undated", say, done=u.get("done", 0), dropped=u.get("dropped", 0), let_go=u.get("let_go", 0), open=u.get("open", 0)))
+    w = p.get("why") or {}
+    why = parts("st_why", say, not_needed=w.get("not_needed", 0), someone_else=w.get("someone_else", 0), no_time=w.get("no_time", 0),
+                decided_against=w.get("decided_against", 0), unsure=w.get("unsure", 0), unanswered=w.get("unanswered", 0))
+    if why:
+        out.append(why)
+    return out
+
+
+def _where_label(p: dict, say: bool) -> str:
+    if p.get("label") == "checked":
+        return fill("st_where_checked", say, n=p["answers_used"])
+    return fill("st_where_start", say, n=p["answers_given"])
+
+
+def _order(p: dict, say: bool) -> str:
+    rows = [x for x in p.get("rows") or [] if x.get("share") is not None]
+    if len(rows) < 2:
+        return ""
+    return fill("st_where_order", say, first=_name(rows[0]["key"], say), second=_name(rows[1]["key"], say))
+
+
+def _hours(p: dict, say: bool) -> str:
+    h = p.get("hours")
+    if not h:
+        return ""
+    if h.get("at_least"):
+        return fill("st_where_at_least", say, lo=h["lo"])
+    if "large_beside" in p.get("notes", []):
+        return fill("st_where_hours", say, lo=h["lo"], hi=h["hi"], large=p["large"])
+    return fill("st_where_hours_all", say, lo=h["lo"], hi=h["hi"])
+
+
+def _meetings(p: dict, say: bool) -> str:
+    m = p.get("meetings")
+    return fill("st_meetings", say, h=_decimal(m["hours"], say)) if m else ""
+
+
+def _claude_code(p: dict, say: bool) -> str:
+    c = p.get("claude_code")
+    return fill("st_claude_code", say, h=_decimal(c["hours"], say), n=c["runs"]) if c and c.get("runs") else ""
+
+
+def _where(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [_order(p, say), _where_label(p, say), fill("st_where_base", say, n=p["base"]), _hours(p, say), _meetings(p, say),
+           _claude_code(p, say)]
+    return [s for s in out if s]
+
+
+def multi_row(row: dict, today: date, say: bool) -> str:
+    """One goal with steps, from a `multi` row (the page draws its name; no name is said here)."""
+    if row.get("reached_on") is None:
+        return fill("st_multi_open", say, closed=row["closed"], n=row["steps"], d=row["span_days"], day=_date(row["recorded_on"]), today=today)
+    if row.get("reached_on") == row.get("recorded_on"):
+        return fill("st_multi_same", say, d=row["span_days"])
+    return fill("st_multi_reached", say, day=_date(row["reached_on"]), d=row["span_days"], day2=_date(row["recorded_on"]), today=today)
+
+
+def _multi(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [fill("st_multi", say, n=p["tasks"], reached=p["reached"], marked=p["marked"])]
+    if p.get("steps_total"):
+        out.append(fill("st_multi_steps", say, closed=p["steps_closed"], total=p["steps_total"]))
+    if p.get("longterm_alone"):
+        out.append(fill("st_multi_alone", say, n=len(p["longterm_alone"])))
+    return out
+
+
+def source_row(row: dict, say: bool) -> str:
+    """One source group's line: its lead-in word, then `st_sources_row`."""
+    lead = SOURCE_WORDS.get(row["key"], _cap(_name(row["key"], say)))
+    body = parts("st_sources_row", say, n=row["tasks"], finished=row["finished"], dropped=row["dropped"], let_go=row["let_go"], open=row["open"])
+    return f"{lead}. {body}" if body else ""
+
+
+def _ranked_sources(p: dict) -> list[dict]:
+    return sorted(p.get("rows") or [], key=lambda x: (-x["tasks"], x["key"]))
+
+
+def _sources(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [source_row(x, say) for x in _ranked_sources(p)]
+    rec = p.get("recordings") or {}
+    if rec.get("count"):
+        out.append(fill("st_sources_rec", say, r=rec["count"], n=rec["tasks"], m=rec["median"], x=rec["most"], f=rec["most_finished"]))
+    nr = sum(x.get("not_real", 0) for x in p.get("rows") or [])
+    if nr:
+        out.append(fill("st_sources_not_real", say, n=nr))
+    return [s for s in out if s]
+
+
+def _days_text(n: int, say: bool) -> str:
+    return f"{num(n, say)} day" + ("" if n == 1 else "s")
+
+
+def days_row(size: str, row: dict, say: bool) -> str:
+    """One size's turnaround: the size's word, then `st_days_row` (or `st_days_row_open` while four in five are not in yet)."""
+    if not row or not row.get("n") or row.get("median") is None:
+        return ""
+    lead = NONE_WORD if size == "none" else _cap(spoken.size_words(size))
+    if row.get("p80") is None:
+        return f"{lead}. " + fill("st_days_row_open", say, m=row["median"])
+    return f"{lead}. " + fill("st_days_row", say, m=row["median"], p=_days_text(row["p80"], say))
+
+
+def _days_rows(p: dict, say: bool) -> list[str]:
+    s = p.get("sizes") or {}
+    return [x for x in (days_row(k, s.get(k), say) for k in SIZE_ORDER) if x]
+
+
+def _days_head(p: dict, say: bool) -> str:
+    s = p.get("sizes") or {}
+    for k in ("M",) + tuple(x for x in SIZE_ORDER if x != "M"):
+        if s.get(k) and s[k].get("n"):
+            return days_row(k, s[k], say)
+    return ""
+
+
+def _days(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [fill("st_days_base", say, n=p["base"])] + _days_rows(p, say)
+    o = p.get("open_after")
+    if o and o.get("n"):
+        out.append(fill("st_days_open", say, d=o["days"], n=o["n"], of=o["of"]))
+    out.append(T["st_days_lag"])
+    if p.get("left_out"):
+        out.append(fill("st_days_left_out", say, n=p["left_out"]))
+    return out
+
+
+def _rhythm(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = []
+    s = p.get("sittings") or {}
+    if s.get("n"):
+        out.append(fill("st_sittings", say, n=_decimal(s["per_week"], say), day=_date(s["since"]), m=s["median_looked"], today=today))
+    c = p.get("closes") or {}
+    if c.get("n"):
+        out.append(T["st_closes_caption"])
+        if c.get("busiest"):
+            out.append(fill("st_closes_hours", say, h1=c["busiest"][0], h2=c["busiest"][1], n=c["n"]))
+    v = p.get("voice") or {}
+    if v.get("review") or v.get("talk"):
+        out.append(fill("st_voice", say, review=v["review"], talk=v["talk"], day=_date(v["since"]), today=today))
+    a = p.get("applies") or {}
+    if a.get("by_voice") or a.get("by_hand"):
+        out.append(fill("st_applies", say, v=a["by_voice"], n=a["by_voice"] + a["by_hand"]))
+    f = p.get("followups") or {}
+    if f.get("made"):
+        out.append(fill("st_followups", say, made=f["made"], answered=f["answered"], unsure=f["unsure"], passed=f["passed"], waiting=f["waiting"]))
+    return out
+
+
+def _people(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    o = p.get("owed") or {}
+    out = [fill("st_people", say, n=p["owe"], new=p["owe_new"], w=p["wait_on"])]
+    if o.get("tasks"):
+        out.append(fill("st_owed", say, n=o["tasks"], finished=o["finished"], dropped=o["dropped"], open=o["open"]))
+    out.append(T["st_people_note"])
+    return out
+
+
+def _proposed_line(p: dict, say: bool) -> str:
+    rows = (p.get("rows") or {}).values()
+    return fill("st_proposed", say, offered=p["base"], accepted=sum(x.get("accepted", 0) for x in rows))
+
+
+def _claude(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [_proposed_line(p, say)]
+    if 0 < p["base"] < FLOOR:
+        out.append(T["st_too_few"])
+    a = p.get("assistant")
+    if a:
+        c = a.get("cards") or {}
+        if any(c.get(k) for k in ("made", "accepted", "discarded", "expired")):
+            out.append(fill("st_cards", say, made=c["made"], accepted=c["accepted"], discarded=c["discarded"], expired=c["expired"]))
+        if a.get("staged_applied"):
+            out.append(fill("st_staged", say, n=a["staged_applied"]))
+        lk = a.get("lookups") or {}
+        out.append(fill("st_lookups", say, asked=lk["asked"], first=lk["asked_first"], sent=lk["sent"]) if lk.get("asked") else T["st_lookups_none"])
+        left = sum((a.get("egress") or {}).values())
+        if left:
+            out.append(fill("st_left", say, n=left))
+        h, q = a.get("handoffs") or {}, a.get("requests") or {}
+        line = parts("st_handoffs", say, drafted=h.get("drafted", 0), copied=h.get("copied", 0), sent=h.get("sent", 0),
+                     approved=q.get("approved", 0), refused=q.get("refused", 0), finished=h.get("finished", 0))
+        if line:
+            out.append(line)
+    return out
+
+
+def _bucket_range(lo, hi, size: str, n: int, say: bool) -> str:
+    sz = _cap(spoken.size_words(size))
+    if lo == hi:
+        return T["st_est_size_one"].format(size=sz, n=num(n, say), bucket=_label(lo, say))
+    return T["st_est_size"].format(size=sz, n=num(n, say), **{"from": _label(lo, say), "to": _label(hi, say)})
+
+
+def _estimates(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = [T["st_est_intro"]]
+    for s in ("XS", "S", "M", "L"):
+        e = (p.get("sizes") or {}).get(s)
+        if s == "L" and (p.get("large") or {}).get("n", 0) < (p.get("large") or {}).get("needed", 5):
+            continue
+        if e and e.get("n") and e.get("lo_bucket") and e.get("hi_bucket"):
+            out.append(_bucket_range(e["lo_bucket"], e["hi_bucket"], s, e["n"], say))
+    lg = p.get("large") or {}
+    if lg.get("n") is not None and lg["n"] < lg.get("needed", 5):
+        out.append(fill("st_est_large", say, n=lg["n"]))
+    lo = p.get("longest")
+    if lo:
+        out.append(T["st_est_longest"].format(id=_id(lo["id"], say), bucket=_label(lo["bucket"], say), d=num(lo["elapsed"], say)))
+    return out
+
+
+def _curio(r: dict, p: dict, today: date, say: bool) -> list[str]:
+    out = []
+    if p.get("longest_lived"):
+        out.append(fill("st_cur_lived", say, id=p["longest_lived"]["id"], d=p["longest_lived"]["days"]))
+    ff = p.get("fastest_firm")
+    if ff:
+        out.append(fill("st_cur_fast_same" if ff["days"] == 0 else "st_cur_fast", say, id=ff["id"], d=ff["days"]))
+    if p.get("most_mentioned"):
+        out.append(fill("st_cur_mentioned", say, id=p["most_mentioned"]["id"], n=p["most_mentioned"]["n"]))
+    if p.get("recording_most"):
+        out.append(fill("st_cur_recording", say, n=p["recording_most"]["tasks"], f=p["recording_most"]["finished"]))
+    if p.get("same_day") and p["same_day"].get("of"):
+        out.append(fill("st_cur_same_day", say, n=p["same_day"]["n"], of=p["same_day"]["of"]))
+    la = p.get("longest_answered")
+    if la:
+        out.append(T["st_cur_answered"].format(id=_id(la["id"], say), bucket=_label(la["bucket"], say)))
+    return out
+
+
+PANEL_LINES = {"flow": _flow, "follow": _follow, "where": _where, "multi": _multi, "sources": _sources, "days": _days,
+               "rhythm": _rhythm, "people": _people, "claude": _claude, "estimates": _estimates, "curio": _curio}
+
+
+def _head(name: str, p: dict, lines: list[str], say: bool) -> str:
+    """A panel's folded line: its first fact, as the brief names it (the largest source, the M row, outside deadlines first)."""
+    if name == "follow":
+        o, w = p["outside"], p["own"]
+        return _class_first("outside", o, say) if o["came"] or not w["came"] else _class_first("own", w, say)
+    if name == "days":
+        return _days_head(p, say) or (lines[0] if lines else "")
+    if name == "sources":
+        return lines[0] if lines else ""
+    return lines[0] if lines else ""
+
+
+def page(result: dict, today: date) -> dict:
+    """The page's words, in digits: {"request", "panels": {name: {"head", "lines", "none"}}, "list": None}."""
+    panels = {}
+    for name, p in result["panels"].items():
+        none = _none(result, p, name, today, False)
+        if none:
+            panels[name] = {"head": none, "lines": [], "none": none}
+            continue
+        lines = [s for s in PANEL_LINES[name](result, p, today, False) if s]
+        panels[name] = {"head": _head(name, p, lines, False), "lines": lines, "none": None}
+    return {"request": request(result, today, False), "panels": panels, "list": None}
+
+
+def list_head(n: int) -> str:
+    """The line over the list of finished tasks to answer."""
+    return fill("st_list", False, n=n) if n else T["st_list_none"]
+
+
+# ---- what a figure says aloud -----------------------------------------------------------------------------------------------
+
+def _words(s: str) -> int:
+    return len(s.split())
+
+
+def _split_rows(panel: dict, figure: str, p: dict, say: bool, top: int) -> list[str]:
+    rows = p.get("split_rows") or []
+    out = []
+    if figure in ("flow", "finished"):
+        for r in sorted(rows, key=lambda x: (-x["came"], x["key"]))[:top]:
+            out.append(f"{_name(r['key'], say)}. " + _flow_line(r, say))
+    elif figure in ("follow_through", "went_past"):
+        for r in sorted(rows, key=lambda x: x["key"])[:top]:
+            bits = []
+            for which in ("outside", "own"):
+                c = r[which]
+                bits.append(_class_first(which, c, say) if figure == "follow_through" else _went_past(which, c, say))
+            out.append(f"{_name(r['key'], say)}. " + " ".join(b for b in bits if b))
+    elif figure == "turnaround":
+        for r in sorted(rows, key=lambda x: x["key"])[:top]:
+            h = _days_head({"sizes": r["sizes"]}, say)
+            if h:
+                out.append(f"{_name(r['key'], say)}. {h}")
+    return out
+
+
+def _went_past(which: str, c: dict, say: bool) -> str:
+    head = _class_head(which, c, say) if c["came"] else T["st_none_outside" if which == "outside" else "st_none_own"]
+    rest = parts("st_rest", say, late=c["late"], missed=c["missed"], aside=0, after=c["dropped_after"], lapsed=0) if c["came"] else ""
+    return " ".join(s for s in (head, rest) if s)
+
+
+def _fit(core: list[str], extra: list[str], rows: list[str], note: str, shed: bool) -> list[str]:
+    """Aloud at most sixty words: shed the note, then split rows from the last, then extra facts from the last; never the
+    core (the span, the first fact, the follow-through sentences). Anything shed ends with `st_more`."""
+    keep_rows, keep_extra = list(rows), list(extra)
+    sentences = lambda: core + keep_extra + keep_rows + ([note] if note else []) + ([T["st_more"]] if shed else [])   # noqa: E731
+    total = lambda: sum(_words(s) for s in sentences())                                                              # noqa: E731
+    while total() > MAX_WORDS:
+        if note:
+            note = ""
+        elif keep_rows:
+            keep_rows.pop()
+        elif keep_extra:
+            keep_extra.pop()
+        else:
+            break
+        shed = True
+    return sentences()
+
+
+def _refuse(figure: str, reason: str | None, say: list[str]) -> dict:
+    return {"figure": figure, "say": say, "text": " ".join(say), "refused": reason}
+
+
+def answer(result: dict, figure: str, today: date, *, split: str = "none", top: int = 3) -> dict:
+    """What one figure says aloud (number words): {"figure", "say": [sentences], "text", "refused": None | "tags_missing" | "split"}.
+    The span first; at most sixty words; a tag figure or a split by a tag waits for tags; a split the figure does not take is refused."""
+    if figure in TAG_FIGURES or split in TAG_SPLITS:
+        return _refuse(figure, "tags_missing", [T["st_tags_later"]])
+    if figure not in FIGURE_PANELS:
+        raise ValueError(f"unknown figure {figure!r}")
+    if split not in ("none", "project", "area", "source"):
+        return _refuse(figure, "split", [])
+    name = FIGURE_PANELS[figure]
+    p = result["panels"].get(name)
+    if p is None:
+        raise ValueError(f"the result has no {name} panel")
+    if split != "none":
+        if figure not in SPLIT_FIGURES:
+            return _refuse(figure, "split", [])
+        have = result["params"].get("split", "none")
+        if figure == "effort":
+            if have != split and split != "project":
+                return _refuse(figure, "split", [])
+        elif have != split or p.get("split_rows") is None:
+            return _refuse(figure, "split", [])
+    span = _span(result, today, True)
+    none = _none(result, p, name, today, True)
+    if none:
+        return _refuse(figure, None, [span, none])
+    era = _era(result, today, True)
+    rows: list[str] = []
+    extra: list[str] = []
+    if figure in ("flow", "finished"):
+        core = [span, _flow_line(p["figures"], True)]
+        if figure == "flow":
+            extra = _flow(result, p, today, True)[1:2] \
+                if p["figures"].get("overdue") is not None else []
+    elif figure == "follow_through":
+        core = [span] + [_class_first(w, p[w], True) for w in ("outside", "own")]
+    elif figure == "went_past":
+        core = [span] + [s for s in (_went_past(w, p[w], True) for w in ("outside", "own")) if s]
+    elif figure == "effort":
+        order, label = _order(p, True), _where_label(p, True)
+        core = [span] + [s for s in (order, label) if s][:1 if not order else 2]
+        extra = [s for s in (_hours(p, True),) if s]
+        rows = []
+    elif figure == "meetings":
+        m = _meetings(p, True)
+        core = [span, m or fill("st_none", True, day=_date(result["coverage"].get("history_since")) or today, today=today)]
+    elif figure == "goals":
+        core = [span, _multi(result, p, today, True)[0]]
+        extra = _multi(result, p, today, True)[1:2]
+    elif figure == "sources":
+        srcs = [source_row(x, True) for x in _ranked_sources(p)]
+        srcs = [s for s in srcs if s]
+        core = [span] + srcs[:1]
+        extra = srcs[1:3]
+    elif figure == "turnaround":
+        core = [span, _days_head(p, True) or fill("st_days_base", True, n=p["base"])]
+    elif figure == "reviews":
+        lines = _rhythm(result, p, today, True)
+        pick = [s for s in lines if "sittings" in s or "sessions" in s]
+        core = [span] + (pick[:1] or [fill("st_none", True, day=_date(result["coverage"].get("history_since")) or today, today=today)])
+        extra = pick[1:2]
+    elif figure == "people":
+        core = [span, fill("st_people", True, n=p["owe"], new=p["owe_new"], w=p["wait_on"])]
+    elif figure == "estimates":
+        core = [span] + _estimates(result, p, today, True)[1:2]
+        extra = _estimates(result, p, today, True)[2:]
+    else:                                                   # proposed
+        core = [span, _proposed_line(p, True)]
+    if split != "none" and figure != "effort":
+        rows = _split_rows(name, figure, p, True, top)
+    return _refuse(figure, None, _fit(core, extra, rows, era, False))
+
+
+def unbacked(text: str, numbers: set[str]) -> list[str]:
+    """The digit runs in a model's text that no stats result of its turn held (`numbers`, as strings): what Task 4 withholds."""
+    return [m for m in re.findall(r"\d+(?:[.,]\d+)*", text or "") if m not in numbers]
