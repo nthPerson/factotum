@@ -777,13 +777,17 @@ def _signals_line(r: dict, p: dict, say: bool) -> str:
                    lambda x: _tag_name(_names(r, "signal"), "signal", x["key"], say, counted=x.get("kind") == "counted"), say)
 
 
-def _tagged(t: dict | None, say: bool) -> str:
-    """"N of M tasks closed in this period are tagged.", while some are not."""
-    return fill("st_tagged", say, n=t["n"], of=t["of"]) if t and t.get("of") and t["n"] < t["of"] else ""
+TAGGED_KEYS = {"type": "st_tagged_kind", "skill": "st_tagged_skills", "signal": "st_tagged_signals"}
+
+
+def _tagged(t: dict | None, lst: str, say: bool) -> str:
+    """"N of M tasks closed in this period have a kind." (or "have their skills set.", "have their signals set."): the count of
+    ONE list, named by its sentence (the fix pass, F4), while some are not."""
+    return fill(TAGGED_KEYS[lst], say, n=t["n"], of=t["of"]) if t and t.get("of") and t["n"] < t["of"] else ""
 
 
 def _kinds(r: dict, p: dict, today: date, say: bool) -> list[str]:
-    out = [_kinds_line(r, p, say), _kinds_effort(r, p, say), _dropped_by_kind(r, p, say), _tagged(p.get("tagged"), say),
+    out = [_kinds_line(r, p, say), _kinds_effort(r, p, say), _dropped_by_kind(r, p, say), _tagged(p.get("tagged"), "type", say),
            _skills_line(r, p, say)]
     if "several_each" in p.get("notes", []):
         out.append(T["st_several_each"])
@@ -791,7 +795,7 @@ def _kinds(r: dict, p: dict, today: date, say: bool) -> list[str]:
 
 
 def _signals(r: dict, p: dict, today: date, say: bool) -> list[str]:
-    out = [_signals_line(r, p, say), _tagged(p.get("tagged"), say)]
+    out = [_signals_line(r, p, say), _tagged(p.get("tagged"), "signal", say)]
     if "several_each" in p.get("notes", []):
         out.append(T["st_several_each"])
     return [s for s in out if s]
@@ -1070,7 +1074,8 @@ def answer(result: dict, figure: str, today: date, *, split: str = "none", top: 
             core = [span, _skills_line(result, p, True)]
         else:
             core = [span, _signals_line(result, p, True)]
-        era = era or _tagged(p.get("skill_tagged" if figure == "skills" else "tagged"), True)
+        era = era or (_tagged(p.get("skill_tagged"), "skill", True) if figure == "skills"
+                      else _tagged(p.get("tagged"), "type" if figure == "kinds" else "signal", True))
     elif figure == "meetings":
         m, ms = _meetings(p, True), _date((p.get("meetings") or {}).get("since"))
         if not m:                                           # before the first recording: the day; after it: none in the period

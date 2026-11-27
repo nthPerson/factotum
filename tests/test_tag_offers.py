@@ -12,7 +12,7 @@ from factotum import api, batches, tagging, tags
 from factotum.api import NOT_PRESS
 from factotum.claude import runner
 from factotum.claude.runner import RunResult
-from factotum.db import connect, get_settings, init_db, one, rows, set_setting
+from factotum.db import connect, get_settings, init_db, log_run, one, rows, set_setting
 from conftest import TODAY
 from test_tagging_run import NOW, Stand, all_set, keys_of, mk, name_of, ok, on, plaud, refs_of
 from test_tagging_run import _runs_dir  # noqa: F401  (the autouse fixture: run folders under tmp_path)
@@ -258,22 +258,23 @@ def test_dismiss_and_clear_aside(conn, cfg):
 
 
 def test_the_estimates_and_counts(conn, cfg):
-    assert (tagging.EST_ONE, tagging.EST_TWENTY, tagging.EST_SEED) == ((0.02, 0.03), (0.04, 0.06), (0.05, 0.08))
+    # measured by T1, 2026-11-27 (one task $0.0312, twenty $0.0542 to $0.0610, the seed $0.0508): the design's estimates replaced
+    assert (tagging.EST_ONE, tagging.EST_TWENTY, tagging.EST_SEED) == ((0.03, 0.04), (0.05, 0.065), (0.05, 0.06))
     assert (tagging.CHECK_N, tagging.CHECK_SIGNALS) == (40, 15)
-    assert tagging._price(1, 0) == 0.02 and tagging._price(20, 1) == 0.06 and abs(tagging._price(10, 0) - (0.02 + 0.02 * 9 / 19)) < 1e-12
+    assert tagging._price(1, 0) == 0.03 and tagging._price(20, 1) == 0.065 and abs(tagging._price(10, 0) - (0.03 + 0.02 * 9 / 19)) < 1e-12
     for tid in range(1, 41):
         mk(conn, tid, created_at=OLD, project="P1")
         plaud(conn, tid, f"of_{(tid + 1) // 2}")                          # twenty recordings of two tasks each
     ids = tagging.backfill_ids(conn, cfg)
     one_ = tagging.estimate(conn, cfg, ids, mixed=False)
     mixed = tagging.estimate(conn, cfg, ids, mixed=True)
-    two = 0.02 + 0.02 / 19
-    assert one_ == {"tasks": 40, "runs": 20, "usd": [round(20 * two, 2), round(20 * (0.03 + 0.03 / 19), 2)], "hours": round(20 / 6, 1)}
-    assert mixed == {"tasks": 40, "runs": 2, "usd": [0.08, 0.12], "hours": 0.3}
+    two = 0.03 + 0.02 / 19                                                # measured by T1, 2026-11-27
+    assert one_ == {"tasks": 40, "runs": 20, "usd": [round(20 * two, 2), round(20 * (0.04 + 0.025 / 19), 2)], "hours": round(20 / 6, 1)}
+    assert mixed == {"tasks": 40, "runs": 2, "usd": [0.10, 0.13], "hours": 0.3}
     assert one_["usd"][0] > mixed["usd"][1]                               # one origin a run is the dearer way
     v = tagging.settings_view(conn, cfg, TODAY)
     assert v["earlier"] == {"tasks": 40, "origins": 20, "one_origin": one_, "mixed": mixed}
-    assert v["seed"] == {"finished": 0, "usd": [0.05, 0.08]} and v["older"]["skill"]["tasks"] == 0
+    assert v["seed"] == {"finished": 0, "usd": [0.05, 0.06]} and v["older"]["skill"]["tasks"] == 0      # measured by T1, 2026-11-27
 
 
 def _app(cfg, tmp_path):
@@ -300,7 +301,7 @@ def test_the_routes_ask_the_scheduler_and_never_run(cfg, tmp_path, monkeypatch):
     req = get_settings(conn)[tagging.REQUEST_KEY]
     assert {k: req[k] for k in ("kind", "mixed", "list", "limit", "done")} == {"kind": "backfill", "mixed": True, "list": None, "limit": 5, "done": 0}
     assert r.json()["stats_tags"]["request"]["left"] == 2 and r.json()["stats_tags"]["scheduler"] is True
-    assert req["estimate_usd"] == r.json()["stats_tags"]["earlier"]["mixed"]["usd"][1] == 0.03 and req["version"] is None
+    assert req["estimate_usd"] == r.json()["stats_tags"]["earlier"]["mixed"]["usd"][1] == 0.04 and req["version"] is None     # measured by T1, 2026-11-27
     r = post("backfill", {})
     assert r.status_code == 409 and r.json()["detail"] == "A request is already running." and woke == [1]
     r = post("stop", {})
@@ -321,7 +322,24 @@ def test_the_routes_ask_the_scheduler_and_never_run(cfg, tmp_path, monkeypatch):
     assert NOT_PRESS[("POST", "/api/stats/tags/backfill")] == "It asks the scheduler to tag tasks; it changes no task or item now."
 
 
-BRIEF = {"full", "enabled", "scheduler", "request", "rest", "stopped", "suggestions_offered", "aside_count"}
+def test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing(cfg, tmp_path):
+    """The stage fix pass, F6: three failed runs today rest tagging; a tap answers 409 with the rest's own sentence, stores no
+    request and wakes nothing (it used to be stored and end at the next tick, "its runs failed today")."""
+    app, client, conn = _app(cfg, tmp_path)
+    mk(conn, 1, created_at=OLD); mk(conn, 2, created_at=OLD)
+    for _ in range(3):
+        log_run(conn, "tagging", 10, ok=False, summary="t1: shape, one failed run alone", error="shape")
+    conn.commit()
+    woke = []
+    app.state.scheduler = SimpleNamespace(wake=lambda: woke.append(1))
+    for path, body in (("backfill", {"mixed": False}), ("seed", {}), ("retag", {"list": "skill"})):
+        r = client.post(f"/api/stats/tags/{path}", json=body)
+        assert r.status_code == 409 and r.json()["detail"] == "Tagging rests until tomorrow: 3 runs failed today.", path
+    assert get_settings(conn).get(tagging.REQUEST_KEY) is None and woke == []
+
+
+BRIEF = {"full", "enabled", "scheduler", "request", "rest", "stopped", "suggestions_offered", "aside_count",
+         "day_usd", "day_failures"}             # the day's two bounds: the switch's sentence says them (the fix pass, F2)
 KEYS = BRIEF | {"lists", "since_id", "arrival_waiting", "earlier", "seed", "older", "aside", "suggestions", "check"}
 
 
@@ -334,7 +352,7 @@ def test_settings_carries_stats_tags(cfg, tmp_path, monkeypatch):
     offered(conn, name="Survey design", refs=(1, 2))
     brief = client.get("/api/settings").json()["stats_tags"]        # fix round 1: the Settings read is the cheap part only
     assert brief == {"full": False, "enabled": False, "scheduler": False, "request": None, "rest": None, "stopped": None,
-                     "suggestions_offered": 1, "aside_count": 1}
+                     "suggestions_offered": 1, "aside_count": 1, "day_usd": 0.5, "day_failures": 3}
     st = client.get("/api/stats/tags").json()
     assert set(st) == KEYS and st["full"] is True and {k: st[k] for k in BRIEF if k != "full"} == {k: brief[k] for k in BRIEF if k != "full"}
     assert set(st["lists"]) == {"type", "skill", "signal"} and st["lists"]["type"]["entries"][0]["key"] == "writing"

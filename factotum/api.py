@@ -4101,9 +4101,12 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         ecfg = eff_cfg()
         c = _read_conn()                                 # the count is a large read: never on the shared connection, never locked
         try:
-            plan = tagging.tap_plan(c, ecfg, kind, mixed=mixed, list_=list_, limit=limit)
+            resting = tagging.rest_refusal(c, ecfg, definitions.today(ecfg))      # the day's breaker: 409, nothing stored (F6)
+            plan = None if resting else tagging.tap_plan(c, ecfg, kind, mixed=mixed, list_=list_, limit=limit)
         finally:
             c.close()
+        if resting:
+            return JSONResponse({"detail": resting}, status_code=409)
         if not plan["tasks"]:
             return JSONResponse({"detail": tagging.WORDS[plan["none"]]}, status_code=409)
         with commit_lock:

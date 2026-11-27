@@ -249,6 +249,24 @@ def test_a_run_that_never_answered_counts_nothing_and_three_rest_the_day(conn, c
     assert one(conn, "SELECT attempts, last_error FROM tag_attempts WHERE task_id = 3") == {"attempts": 1, "last_error": "timeout"}
 
 
+def test_a_recordings_task_arrives_when_it_reached_factotum(conn, cfg):
+    """The stage fix pass, F3: a recording processed days after it was made (sync_file sets created_at to the recording's time)
+    arrives when its task reached Factotum, its plaud_note link's time; the delay is measured from it too."""
+    c = on(cfg)
+    set_setting(conn, tagging.SINCE_KEY, 0)
+    conn.commit()
+    ten_days = (NOW - timedelta(days=10)).isoformat()
+    for tid, linked in ((1, NOW - timedelta(minutes=20)), (2, NOW - timedelta(minutes=2))):
+        mk(conn, tid, created_at=ten_days, source="Plaud")
+        conn.execute("INSERT INTO links (task_id, kind, ref, created_at) VALUES (?, 'plaud_note', ?, ?)", (tid, f"rec{tid}", linked.isoformat()))
+    mk(conn, 3, created_at=ten_days, source="Manual")                               # not a recording's: its own time stands
+    conn.execute("INSERT INTO links (task_id, kind, ref, created_at) VALUES (3, 'plaud_note', 'rec3', ?)", (NOW.isoformat(),))
+    conn.commit()
+    w = tagging.wants(conn, c, now_utc=NOW)
+    assert (w["arrival"], w["young"]) == ([1], [2])
+    assert tagging.wants(conn, c, now_utc=NOW, older=True)["older"] == [3]
+
+
 def test_an_older_task_above_the_stamp_is_not_arrival(conn, cfg):
     c = on(cfg)
     set_setting(conn, tagging.SINCE_KEY, 0)

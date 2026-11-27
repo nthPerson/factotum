@@ -274,7 +274,8 @@ def _tag_sample(a) -> int:
     if not same and path.exists() and live.exists():
         same = os.path.samefile(path, live)
     if same:
-        print(f"tag --sample refuses {path}: it is the configured database; make a copy with the backup API and name the copy", file=sys.stderr)
+        print(f"tag --sample refuses {path}: it is the configured database; make a copy with the backup API and name the copy."
+              " If FACTOTUM_DB names your copy, unset it and name the copy with --db.", file=sys.stderr)
         return 2
     if not path.exists():
         print(f"tag --sample: no database at {path}; it never makes one", file=sys.stderr)
@@ -387,7 +388,8 @@ def _tag_seed_check(a) -> int:
     if not same and path.exists() and live.exists():
         same = os.path.samefile(path, live)
     if same:
-        print(f"tag --seed-skills refuses {path}: it is the configured database; make a copy with the backup API and name the copy", file=sys.stderr)
+        print(f"tag --seed-skills refuses {path}: it is the configured database; make a copy with the backup API and name the copy."
+              " If FACTOTUM_DB names your copy, unset it and name the copy with --db.", file=sys.stderr)
         return 2
     if not path.exists():
         print(f"tag --seed-skills: no database at {path}; it never makes one", file=sys.stderr)

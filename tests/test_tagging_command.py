@@ -114,6 +114,7 @@ def test_the_sample_check_refuses_the_configured_database_and_keeps_its_ceiling(
     for db in (str(live), str(tmp_path / "sub" / ".." / "live.db"), str(tmp_path / "link.db")):
         code, _, err = _main(monkeypatch, capsys, live, "--sample", "40", "--ceiling", "0.20", "--db", db)
         assert code == 2 and "configured database" in err, db
+        assert "and name the copy. If FACTOTUM_DB names your copy, unset it and name the copy with --db." in err, db   # the fix pass, P5
     assert _main(monkeypatch, capsys, live, "--sample", "40", "--ceiling", "0.20")[0] == 2
     assert _main(monkeypatch, capsys, live, "--sample", "40", "--ceiling", "5", "--db", str(tmp_path / "x.db"))[0] == 2
     assert _main(monkeypatch, capsys, live, "--sample", "40", "--ceiling", "0.20", "--db", str(tmp_path / "none.db"))[0] == 2

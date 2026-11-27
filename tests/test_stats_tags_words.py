@@ -14,7 +14,7 @@ from factotum import batches, spoken, stats, stats_voice as V, stats_words as SW
 ROOT = Path(__file__).resolve().parent.parent
 TODAY = W.TODAY
 T = spoken.TEMPLATES
-NEW = ("st_tagged", "st_kinds", "st_kinds_one", "st_kinds_none", "st_kinds_effort", "st_skills", "st_skills_one", "st_skills_none",
+NEW = ("st_tagged_kind", "st_tagged_skills", "st_tagged_signals", "st_kinds", "st_kinds_one", "st_kinds_none", "st_kinds_effort", "st_skills", "st_skills_one", "st_skills_none",
        "st_signals", "st_signals_one", "st_signals_none", "st_several_each", "st_dropped_by_kind")
 FORBIDDEN = re.compile(r"worked|logged|spent|weekend|day off|working week|blocked|dependenc|percent", re.I)
 
@@ -42,12 +42,12 @@ def test_kinds_skills_and_signals_are_said_with_counts(conn, tcfg, world, tmp_pa
         "Of the ten finished tasks with a kind, most were Building things, then Writing words.",     # named 10; building 7, writing 3
         "Most estimated effort went to Building things, then Writing words.",                       # the engine's share_effort order
         "Dropped, most often Leading, two tasks.",                                                  # leading: dropped 2
-        "Thirteen of thirty-two tasks closed in this period are tagged."]                           # tagged n 13, of 32
+        "Thirteen of thirty-two tasks closed in this period have a kind."]                         # tagged n 13, of 32 (F4: its list named)
     assert a["say"][1] == SW.fill("st_kinds", True, n=k["named"], first="Building things", second="Writing words")
-    assert a["say"][4] == SW.fill("st_tagged", True, n=k["tagged"]["n"], of=k["tagged"]["of"])
+    assert a["say"][4] == SW.fill("st_tagged_kind", True, n=k["tagged"]["n"], of=k["tagged"]["of"])
     a = SW.answer(r, "skills", TODAY)
     assert a["say"] == ["So far this month.", "The skills seen most, Python in three finished tasks, then Statistics in one.",
-                        "Eight of thirty-two tasks closed in this period are tagged."]                # skill_tagged n 8 of 32
+                        "Eight of thirty-two tasks closed in this period have their skills set."]     # skill_tagged n 8 of 32 (F4)
     assert [x["finished"] for x in k["skills"]][:2] == [3, 1]
     a = SW.answer(r, "signals", TODAY)
     # fix round 1: the line ranks the signals the model read (decided 2: k1 k2; led_others 1: k_build), never the counted ones
@@ -62,7 +62,7 @@ def test_kinds_skills_and_signals_are_said_with_counts(conn, tcfg, world, tmp_pa
     # the page, in digits
     page = SW.page(r, TODAY)["panels"]
     assert page["kinds"]["head"] == "Of the 10 finished tasks with a kind, most were Building things, then Writing words."
-    assert T["st_several_each"] in page["kinds"]["lines"] and "13 of 32 tasks closed in this period are tagged." in page["kinds"]["lines"]
+    assert T["st_several_each"] in page["kinds"]["lines"] and "13 of 32 tasks closed in this period have a kind." in page["kinds"]["lines"]
     assert page["signals"]["head"] == page["signals"]["lines"][0] == "The signals seen most, Made a decision in 2 finished tasks, then Led others in 1."
     # the voice reads now (no short-cut), and says what the words say
     conn.commit()
@@ -120,7 +120,7 @@ def test_nothing_tagged_still_says_tags_later(conn, cfg, tmp_path):
 def test_the_new_words_pass_the_checks(conn, tcfg, world):
     base = subprocess.run(["git", "show", "90459b8:factotum/spoken.py"], cwd=ROOT, capture_output=True, text=True).stdout
     assert base and not any(f'"{k}"' in base for k in NEW)                         # none of them existed before this task
-    assert sum(1 for k in T if k.startswith("st_")) == 99 + 30 + 13                # the pin of tests/test_stats_words.py
+    assert sum(1 for k in T if k.startswith("st_")) == 99 + 30 + 15                # the pin of tests/test_stats_words.py (F4: two more)
     for k in NEW:
         v = T[k]
         assert not re.search(r"[:;—–\"“”]| - ", v) and not spoken.FORBIDDEN.search(v) and not FORBIDDEN.search(v), k

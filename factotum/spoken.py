@@ -329,7 +329,9 @@ TEMPLATES = {
     "st_v_out_vs_kept": "Outside deadlines, not enough records yet in one of the two. Kept since {day}.",
     "st_v_own_vs_kept": "Your own commitments, not enough records yet in one of the two. Kept since {day}.",
     # --- task stats 1b, Task 4: kinds, skills and signals, on the page and aloud, once tasks are tagged (`stats_words`)
-    "st_tagged": "{n} of {of} tasks closed in this period are tagged.",
+    "st_tagged_kind": "{n} of {of} tasks closed in this period have a kind.",                # the fix pass, F4: one count, one list
+    "st_tagged_skills": "{n} of {of} tasks closed in this period have their skills set.",
+    "st_tagged_signals": "{n} of {of} tasks closed in this period have their signals set.",
     "st_kinds": "Of the {n} finished tasks with a kind, most were {first}, then {second}.",
     "st_kinds_one": "Of the {n} finished tasks with a kind, most were {first}.",
     "st_kinds_none": "No finished task in this period has a kind yet.",

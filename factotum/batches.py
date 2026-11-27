@@ -46,6 +46,7 @@ TAG_WORDS = {"type": "kind of work", "skill": "skills", "signal": "signals"}
 NO_TAG_KEYS = "a tag needs the caller's lists"
 TAG_SHAPE = "a tag names lists (type, skill or signal), each a list of keys"
 TWO_TYPES = "a task has one kind of work at most"
+TAG_YOURS = "Task-{tid}: its {what} are yours now; left as they are"     # a batch not his, on a list he set since (F1)
 # What a `create` may carry; score, priority, status and mentions stay derived.
 CREATABLE = {"name", "project", "area", "due", "due_is_datetime", "hard", "effort", "context", "counterpart", "waiting_on", "manual_priority", "longterm", "snoozed_until"}
 CREATED_SOURCE = "Claude"          # the Source of a task a connector or skill created (and the default)
@@ -635,11 +636,29 @@ def _live_tags(conn, task_id: int, lst: str) -> list[dict]:
                                           "WHERE t.task_id = ? AND t.list = ? AND b.undone_at IS NULL ORDER BY t.rowid", (task_id, lst)).fetchall()]
 
 
+def _owner_lists(conn, task_id: int) -> set[str]:
+    """The lists whose newest `tags` change, of a batch not undone, is an owner batch's (as tags.state reads them). ONE
+    SELECT, read inside the caller's write transaction, so a run's batch sees a pick the owner applied while it ran."""
+    newest: dict[str, bool] = {}
+    for r in conn.execute("SELECT c.new, b.source, b.cause_json FROM changes c JOIN batches b ON b.id = c.batch_id "
+                          "WHERE c.task_id = ? AND c.field = ? AND b.undone_at IS NULL ORDER BY c.id", (task_id, TAG_FIELD)).fetchall():
+        new, cause = _json_or_none(r["new"]), _json_or_none(r["cause_json"])
+        if not isinstance(new, dict):
+            continue
+        his = definitions.owner_batch(r["source"], cause if isinstance(cause, dict) else None)[0]
+        for lst in TAG_LISTS:
+            if lst in new:
+                newest[lst] = his                             # rows come oldest first: the newest wins
+    return {lst for lst, his in newest.items() if his}
+
+
 def _tag_op(conn, cur, ch: dict, batch_id: int, source: str, cause, tag_keys, undo: list, skipped: list) -> bool:
     """`tag`: replace a task's set for each list `fields.lists` names (type, skill, signal), any status (a closed task
     takes tags). A key not in the caller's `tag_keys[list]` is skipped with a reason and the rest stands; a list that gave
     keys and had every one refused is not written at all (an explicitly empty list is: "nothing fits"); without
-    `tag_keys` the op is skipped whole. `by` is owner for an owner batch (`definitions.owner_batch`), else model. An owner
+    `tag_keys` the op is skipped whole. `by` is owner for an owner batch (`definitions.owner_batch`), else model. A batch
+    not his skips (TAG_YOURS) each list whose newest live change is an owner batch's (`_owner_lists`), whatever the run read
+    when it started; the other lists stand. An owner
     batch writes only the lists it changes (nothing when none changes, as a field edit); any other batch always writes,
     since its row is the record that the task was looked at. Per list written: every row of the list deleted (live or
     left by an older build's undo: the key is the table's), one row per key, and for the op ONE `changes` row (field
@@ -678,6 +697,13 @@ def _tag_op(conn, cur, ch: dict, batch_id: int, source: str, cause, tag_keys, un
         return False
     his = definitions.owner_batch(source, cause if isinstance(cause, dict) else None)[0]
     by = "owner" if his else "model"
+    if not his:                                               # a run read the lists when it started: his pick since then stays (F1)
+        mine = _owner_lists(conn, tid)
+        for lst in [lst for lst in want if lst in mine]:
+            skipped.append({"task_id": tid, "why": TAG_YOURS.format(tid=tid, what=TAG_WORDS[lst])})
+            del want[lst]
+        if not want:
+            return False
     olds = {lst: _live_tags(conn, tid, lst) for lst in want}
     if his:                                                   # an owner's edit writes only what it changes
         want = {lst: keys for lst, keys in want.items() if set(keys) != {r["key"] for r in olds[lst]}}

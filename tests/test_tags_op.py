@@ -88,10 +88,11 @@ def test_a_list_whose_every_key_is_refused_is_left_as_it_is(conn):
         r = tag(conn, 5, {"skill": ["old_one"]}, source=source)
         assert r["applied"] == 0 and r["batch_id"] is None and [s["why"] for s in r["skipped"]] == ["'old_one' is not in your list of skills"]
         assert live(conn, 5) == [("skill", "python", "owner"), ("skill", "sql", "owner")]
-    r = tag(conn, 5, {"skill": ["old_one", "stats"], "type": ["writing"]})          # some kept: written with the kept ones
+    # The stage fix pass (F1) moved the two lines below to his batches: a run's batch now leaves a list he set (his skills here)
+    r = tag(conn, 5, {"skill": ["old_one", "stats"], "type": ["writing"]}, source="ui")     # some kept: written with the kept ones
     assert r["applied"] == 1 and tag_changes(conn)[-1] == (5, {"type": [], "skill": ["python", "sql"]}, {"type": ["writing"], "skill": ["stats"]})
-    r = tag(conn, 5, {"skill": []})                                                # explicitly empty: written, "nothing fits"
-    assert r["applied"] == 1 and live(conn, 5) == [("type", "writing", "model")] and tag_changes(conn)[-1] == (5, {"skill": ["stats"]}, {"skill": []})
+    r = tag(conn, 5, {"skill": []}, source="ui")                                   # explicitly empty: written, "nothing fits"
+    assert r["applied"] == 1 and live(conn, 5) == [("type", "writing", "owner")] and tag_changes(conn)[-1] == (5, {"skill": ["stats"]}, {"skill": []})
 
 
 def test_without_tag_keys_the_op_is_skipped_whole(conn, cfg, tmp_path):
@@ -121,15 +122,15 @@ def test_a_run_writes_its_row_even_when_nothing_changes_and_an_owner_edit_does_n
 
 def test_undo_list_by_list_and_skip_what_changed_since(conn):
     mk(conn, 5)
-    tag(conn, 5, {"type": ["study"]}, source="ui")
+    tag(conn, 5, {"type": ["study"]})          # an earlier run's type (the fix pass, F1: a run no longer writes over a type he set)
     run = tag(conn, 5, {"type": ["writing"], "skill": ["python"]})["batch_id"]
     tag(conn, 5, {"skill": ["sql"]}, source="ui")
     u = batches.undo(conn, run)
     assert u["undone"] is True and u["restored"] == 1
     assert [s["why"] for s in u["skipped"]] == ["Task-5: its skills were changed after this batch; left as they are"]
-    assert live(conn, 5) == [("skill", "sql", "owner"), ("type", "study", "owner")]
+    assert live(conn, 5) == [("skill", "sql", "owner"), ("type", "study", "model")]
     st = tags.state(conn, [5])[5]
-    assert st["type"].owner and st["type"].keys == ("study",) and st["skill"].keys == ("sql",) and st["skill"].owner
+    assert not st["type"].owner and st["type"].keys == ("study",) and st["skill"].keys == ("sql",) and st["skill"].owner
 
 
 def test_undoing_the_owners_edit_gives_the_list_back_to_the_model(conn):
@@ -145,6 +146,21 @@ def test_undoing_the_owners_edit_gives_the_list_back_to_the_model(conn):
     st = tags.state(conn, [5])[5]["skill"]
     assert st == tags.ListState(set=True, owner=False, keys=("python", "stats"), version="v1")
     assert batches.undo(conn, mine)["already"] is True
+
+
+def test_a_run_in_flight_leaves_a_list_he_picked_meanwhile(conn):
+    """The stage fix pass, F1: a run read the lists when it started; he picked the kind while it ran; its batch leaves his kind,
+    writes the rest and says so; once his pick is undone the list is the runs' again."""
+    mk(conn, 5)
+    mine = tag(conn, 5, {"type": ["study"]}, source="ui")["batch_id"]               # his Apply, after the run's read
+    r = tag(conn, 5, {"type": ["writing"], "signal": ["decided"]}, cause={"versions": {"type": "v1"}})
+    assert r["applied"] == 1 and [s["why"] for s in r["skipped"]] == ["Task-5: its kind of work are yours now; left as they are"]
+    assert live(conn, 5) == [("signal", "decided", "model"), ("type", "study", "owner")]
+    assert tag_changes(conn)[-1] == (5, {"signal": []}, {"signal": ["decided"]})
+    assert tags.state(conn, [5])[5]["type"].owner is True
+    assert batches.undo(conn, mine)["undone"] is True
+    r = tag(conn, 5, {"type": ["writing"]})
+    assert r["applied"] == 1 and r["skipped"] == [] and live(conn, 5) == [("signal", "decided", "model"), ("type", "writing", "model")]
 
 
 def test_an_older_builds_undo_leaves_rows_that_are_not_live(conn):

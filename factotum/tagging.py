@@ -78,9 +78,10 @@ OF_REQUEST = ("backfill", "retag")                   # the request kinds whose g
 # Task 3: the seed, the estimates, Check tags.
 SEED_PROMPT = C.ROOT / "prompts" / "tagging_seed.md"
 SEED_N, SEED_TEXT, SEED_MAX = 60, 200, 25            # the newest 60 finished tasks, 200 characters of text each, 25 names at most
-# USD a run at API prices, (low, high): ONE task, TWENTY tasks, the seed. The design's figures until the paid checks T1 and T2
-# measure them; the fix pass replaces them here and nowhere else (`estimate` interpolates by a group's size between the two).
-EST_ONE, EST_TWENTY, EST_SEED = (0.02, 0.03), (0.04, 0.06), (0.05, 0.08)
+# USD a run at API prices, (low, high): ONE task, TWENTY tasks, the seed. Measured by the paid check T1 (2026-11-27): a run of
+# one task $0.0312, of twenty $0.0542 to $0.0610, eighteen of one origin $0.0499, the seed $0.0508. Here and nowhere else
+# (`estimate` interpolates by a group's size between the two).
+EST_ONE, EST_TWENTY, EST_SEED = (0.03, 0.04), (0.05, 0.065), (0.05, 0.06)
 CHECK_N, CHECK_SIGNALS = 40, 15                      # Check tags: 40 tasks a sitting, at most 15 of them for their signals
 CHECK_DAYS = 365                                     # closed in the last 12 months
 DESCRIPTION_MAX = 300                                # an accepted entry's description, after prompts.one_line
@@ -240,11 +241,14 @@ def _untagged(conn, ids) -> list[int]:
 def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = False) -> dict:
     """{"arrival": ids past the delay, "young": ids not yet past it, "aside": set-aside ids still untagged, "since_id",
     "older": untagged ids above the stamp made more than `arrival_days` ago, or None when not asked}.
-    Arrival: a counted task above the stamp, made within `claude.tagging.arrival_days`, with no `notion_page` link (imported
-    whenever imported), any list not set, not set aside, open or closed. An older one is the backfill's, by request only (so
-    switching tagging off for a month and on again tags nothing unasked). Nothing is arrival before the stamp exists. Reads
-    only. Without `older` the statement itself is bounded by `created_at` (the rowid range above the stamp, filtered in SQL),
-    so `tags.state` and the loop see a week's tasks only; with `older` (`tag --queue`) every task above the stamp is read."""
+    Arrival: a counted task above the stamp that reached Factotum within `claude.tagging.arrival_days`, with no `notion_page`
+    link (imported whenever imported), any list not set, not set aside, open or closed. It reached Factotum at `created_at`,
+    or, for a recording's task (source Plaud, whose `created_at` is the recording's time), when its first `plaud_note` link was
+    made if that is later; the delay is measured from the same time (the fix pass, F3). An older one is the backfill's, by
+    request only (so switching tagging off for a month and on again tags nothing unasked). Nothing is arrival before the stamp
+    exists. Reads only. Without `older` the statement itself is bounded by that time (the rowid range above the stamp,
+    filtered in SQL, a recording's task by one probe of the links index), so `tags.state` and the loop see a week's tasks
+    only; with `older` (`tag --queue`) every task above the stamp is read."""
     now_utc = now_utc or datetime.now(timezone.utc)
     since = _since(conn)
     aside_all = [r[0] for r in conn.execute(
@@ -256,9 +260,15 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = Fal
     if since is None:
         return out
     horizon = timedelta(days=_int(cfg, "arrival_days", ARRIVAL_DAYS))
-    # a day's margin, so a stamp written with another offset or none is still read; the horizon is then applied exactly below
-    bound, args = ("", (since,)) if older else (" AND t.created_at >= ?", (since, (now_utc - horizon - timedelta(days=1)).isoformat()))
-    cand = rows(conn, f"SELECT t.id, t.created_at FROM tasks t WHERE t.id > ?{bound} AND {COUNTED} "
+    # a day's margin, so a stamp written with another offset or none is still read; the horizon is then applied exactly below.
+    # A recording's task (source Plaud, `sync_file`) carries the RECORDING's time in created_at; it reached Factotum when its
+    # plaud_note link was made (the fix pass, F3), read through the links table's (task_id, kind, ref) index, one probe a task.
+    edge = (now_utc - horizon - timedelta(days=1)).isoformat()
+    bound, args = ("", (since,)) if older else (
+        " AND (t.created_at >= ? OR (t.source = 'Plaud' AND EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id "
+        "AND l.kind = 'plaud_note' AND l.created_at >= ?)))", (since, edge, edge))
+    cand = rows(conn, "SELECT t.id, t.created_at, CASE WHEN t.source = 'Plaud' THEN (SELECT MIN(l.created_at) FROM links l "
+                      f"WHERE l.task_id = t.id AND l.kind = 'plaud_note') END AS linked_at FROM tasks t WHERE t.id > ?{bound} AND {COUNTED} "
                       "AND NOT EXISTS (SELECT 1 FROM links l WHERE l.task_id = t.id AND l.kind = 'notion_page') "
                       "AND NOT EXISTS (SELECT 1 FROM tag_attempts a WHERE a.task_id = t.id AND a.set_aside_at IS NOT NULL) "
                       "ORDER BY t.id", args)
@@ -269,7 +279,9 @@ def wants(conn, cfg: dict, *, now_utc: datetime | None = None, older: bool = Fal
     for c in cand:
         if all(st[c["id"]][lst].set for lst in tags.LISTS):
             continue
-        at = _utc(c["created_at"])
+        at, linked = _utc(c["created_at"]), _utc(c["linked_at"])
+        if linked is not None and (at is None or linked > at):          # when it reached Factotum (F3)
+            at = linked
         if at is None or now_utc - at > horizon:     # an unreadable stamp is no arrival either: the backfill's, by request
             if older:
                 out["older"].append(c["id"])
@@ -482,6 +494,13 @@ def _rested(conn, cfg: dict, today: date) -> dict | None:
     if usd >= _usd(cfg, "day_usd", DAY_USD) - 1e-9:
         return {"why": "cost", "usd": round(usd, 4), "line": WORDS["rest_cost"].format(x=f"{usd:.2f}")}
     return None
+
+
+def rest_refusal(conn, cfg: dict, today: date) -> str | None:
+    """The rest's own sentence when the day's failure breaker has tripped (a tap then stores nothing: a request would only end at
+    the next tick, "its runs failed today"), else None. The cost rest is arrival's alone and refuses no tap. Reads only."""
+    rest = _rested(conn, cfg, today)
+    return rest["line"] if rest and rest["why"] == "failures" else None
 
 
 def _gate(conn, cfg: dict, today: date, now_utc: datetime) -> tuple[bool, bool, dict | None]:
@@ -1348,7 +1367,7 @@ def _price(size: int, i: int) -> float:
 def estimate(conn, cfg: dict, ids, *, mixed: bool) -> dict:
     """{"tasks", "runs", "usd": [lo, hi], "hours"}: the groups a request would run for `ids` (`groups`, one origin a run, or
     one project when mixed), each priced by its size (`_price`), and the hours at `claude.tagging.hourly_cap` runs an hour.
-    Estimates at API prices until the paid checks measure a run (EST_*)."""
+    At API prices, from the run costs T1 measured (EST_*)."""
     gs = groups(conn, cfg, ids, mixed=mixed)
     cap = _int(cfg, "hourly_cap", HOURLY_CAP)
     return {"tasks": sum(len(g) for g in gs), "runs": len(gs),
@@ -1735,10 +1754,12 @@ def settings_brief(conn, cfg: dict, today: date) -> dict:
     """The CHEAP part of the view, `stats_tags` in GET /api/settings (fix round 1: that read runs on every Settings load and
     save): only what needs no pass over the tasks. {"full": false, "enabled", "scheduler" (the API's), "request" (the stored
     request with `resting`; never `left`, `runs_left`, `hours_left`), "rest", "stopped" (the sentence of the last request that
-    ended by itself, or null), "suggestions_offered", "aside_count"}. Every key here is also in `settings_view`."""
+    ended by itself, or null), "suggestions_offered", "aside_count", "day_usd" and "day_failures" (the day's two bounds, which
+    the switch's sentence says)}. Every key here is also in `settings_view`."""
     rest = _rested(conn, cfg, today)
     req = _req(conn)
     return {"full": False, "enabled": bool(C.value(cfg, "claude.tagging.enabled")), "scheduler": None,
+            "day_usd": _usd(cfg, "day_usd", DAY_USD), "day_failures": _int(cfg, "day_failures", DAY_FAILURES),
             "request": dict(req, resting=bool(rest and rest["why"] == "failures")) if req is not None else None,
             "rest": rest, "stopped": _stopped(conn),
             "suggestions_offered": conn.execute("SELECT COUNT(*) FROM tag_suggestions WHERE state = 'offered'").fetchone()[0],
@@ -1799,6 +1820,8 @@ def settings_view(conn, cfg: dict, today: date) -> dict:
         "aside_count": len(aside),
         "enabled": bool(C.value(cfg, "claude.tagging.enabled")),
         "scheduler": None,
+        "day_usd": _usd(cfg, "day_usd", DAY_USD),
+        "day_failures": _int(cfg, "day_failures", DAY_FAILURES),
         "lists": {l: {"version": tags.version(es), "entries": [{"key": e.key, "name": e.name, "description": e.description, "added": e.added}
                                                               for e in es]} for l, es in lists.items()},
         "since_id": w["since_id"],

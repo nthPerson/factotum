@@ -122,7 +122,16 @@ out.none = tagsSettingsHtml(null, TAG_WORD, {});
 out.sparse = tagsSettingsHtml({ scheduler: true }, TAG_WORD, {});
 out.est = tagsEst({ runs: 20, usd: [0.42, 0.63], hours: 3.3 }, TAG_WORD) + ' | ' + tagsEst({ runs: 1, usd: [0.02, 0.03], hours: 0.2 }, TAG_WORD);
 out.whole = statsSettingsHtml({ effective: { 'claude.tagging.enabled': true }, stats_tags: DATA.v }, TIME_WORD);
+out.wholeOne = statsSettingsHtml({ effective: {}, stats_tags: Object.assign({}, DATA.v, { day_usd: 1.5, day_failures: 1 }) }, TIME_WORD);
+out.wholeNone = statsSettingsHtml({ effective: {}, stats_tags: null }, TIME_WORD);
 """, {"v": view, "req": req})
+    # the switch's sentence: the costs T1 measured (2026-11-27), the day's two bounds from the server's view (fix pass F2 / P4)
+    assert (view["day_usd"], view["day_failures"]) == (0.5, 3)
+    measured = ("About 3 to 6 cents a run at API prices, one run for each recording, mail thread, course or task you add: about $2.60 a month at "
+                "your last 30 days' rate.")
+    assert measured + " At most 50 cents a day; three failed runs rest it until tomorrow. Nothing older is tagged until you tap below." in r["whole"]
+    assert "At most $1.50 a day; one failed run rests it until tomorrow." in r["wholeOne"]
+    assert measured + " Nothing older is tagged until you tap below." in r["wholeNone"] and "At most" not in r["wholeNone"]
     h, v = r["ready"], view
     one, mixed = v["earlier"]["one_origin"], v["earlier"]["mixed"]
     usd = lambda x: f"{x:.2f}"  # noqa: E731
@@ -233,7 +242,7 @@ out.plain = tagsSettingsHtml(Object.assign({}, DATA.v, { suggestions: [Object.as
     assert "<img" not in card and f'<b class="tgname">{_esc(BAD)}</b>' in card
     projects = ", ".join(s["projects"])
     said = f"Skill: suggested for {s['tasks']} tasks from {s['origins']} places" + (f", in {projects}." if projects else ".")
-    assert _esc(said) in card and "suggested from work you do not show" in card
+    assert _esc(said) + " Suggested from work you do not show.</p>" in card            # the fix pass (P3): its own sentence, in capitals
     assert f'data-tg="accept" data-tg-id="{sid}">Accept</button>' in card and f'data-tg="dismiss" data-tg-id="{sid}">Dismiss</button>' in card
     # Accept opens the box: the name prefilled (as text), an EMPTY description, the sentence
     assert r["name"] == BAD and r["desc"] == ""
@@ -382,6 +391,25 @@ stv.res = DATA.bareType; stv.p = Object.assign({}, stv.p, { split: 'type' }); ou
     assert "Kinds of work, skills and signals come once your tasks are tagged." in r["bareType"]
 
 
+def test_a_kind_with_nothing_finished_has_no_bar_and_a_share_under_1_says_so():
+    """The stage fix pass, P1 and P2: the kinds' bars hold only kinds with a finished task (the table keeps every row); a share of
+    0 on a row with finished tasks reads "under 1% of the estimated effort", in kinds and in signals."""
+    res = {"tag_names": {"type": {"writing": "Writing words", "admin": "Admin"}, "skill": {}, "signal": {"decided": "Made a decision"}},
+           "panels": {"kinds": {"types": [{"key": "writing", "finished": 4, "dropped": 0, "share_tasks": 100, "share_effort": 0},
+                                          {"key": "admin", "finished": 0, "dropped": 2, "share_tasks": 0, "share_effort": None}], "skills": []},
+                      "signals": {"rows": [{"key": "decided", "kind": "model", "finished": 3, "share_effort": 0}]}}}
+    r = stats_run(r"""
+out.bars = statsKindsHtml(DATA.r, STATS_WORD, { lines: [], tables: new Set() });
+out.table = statsKindsHtml(DATA.r, STATS_WORD, { lines: [], tables: new Set(['kinds:types']) });
+out.sig = statsSignalsHtml(DATA.r, STATS_WORD, { lines: [], tables: new Set() });
+""", {"r": res})
+    bars = r["bars"].split('class="stbars"')[1].split("</div>")[0]
+    assert "Writing words" in bars and "Admin" not in bars
+    assert "<td>Admin</td>" in r["table"] and "<td>Writing words</td>" in r["table"]
+    assert "under 1% of the estimated effort" in r["bars"] and "0% of the estimated effort" not in r["bars"].replace("under 1%", "")
+    assert "under 1% of the estimated effort" in r["sig"]
+
+
 def test_the_page_panels_are_the_engines():
     order = re.findall(r"'(\w+)'", re.search(r"\n  const STATS_PANELS = \[(.*?)\];", JS).group(1))
     assert order == list(stats.PANELS)                                 # kinds and signals after where (1b moved this pin on purpose)
@@ -431,7 +459,7 @@ def test_every_fixed_word_passes_the_forbidden_list():
     # the design's sentences, verbatim
     assert tw["seed"] == "Suggest skills from your finished tasks, about ${lo} to ${hi}"
     assert tw["backfill"] == "Tag your {n} earlier tasks" and tw["oneOrigin"] == "One recording, thread or course at a time"
-    assert tw["mixed"] == "Mixed, twenty at a time, by project" and tw["notShown"] == "suggested from work you do not show"
+    assert tw["mixed"] == "Mixed, twenty at a time, by project" and tw["notShown"] == "Suggested from work you do not show."    # P3: a sentence
     assert tw["acceptSay"] == "Accepting adds this name to your list. Names in your lists can appear on your public page."
     assert tw["older"] == "{n} tasks were tagged with an earlier version of your lists ({list})."
     assert tw["mixedWarn"].startswith("Mixed is cheaper. A planted instruction in one task's text could then steer")

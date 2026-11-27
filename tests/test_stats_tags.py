@@ -239,6 +239,7 @@ def test_the_tool_cuts_skills_and_split_rows_to_its_budget(conn, tcfg, world, mo
     p["kinds"]["grid"]["rows"] = [{"key": k, "cells": {f"Project {j}": j for j in range(1, 6)}} for k in keys]
     for name, row in (("flow", flow_row), ("follow", follow_row), ("days", days_row)):
         p[name]["split_rows"] = [dict(row, key=k) for k in keys]
+    p["where"]["rows"] = [{"key": k, "share": 3, "tasks": 1, "large": 0} for k in keys] * 4      # the fix pass: Where it went by skill grows too
     full = len(__import__("json").dumps(real, ensure_ascii=False, default=str))
     assert full > mcp_server.TOOL_BUDGET                                             # it would never have reached Claude
     monkeypatch.setattr(mcp_server._stats, "run", lambda *a, **k: __import__("copy").deepcopy(real))
@@ -248,6 +249,7 @@ def test_the_tool_cuts_skills_and_split_rows_to_its_budget(conn, tcfg, world, mo
     before = {path: len(mcp_server._stats_list(real, path) or []) for path in mcp_server.STATS_LISTS}
     assert out["cut"] > 0 and out["cut"] == sum(before.values()) - sum(left.values())
     assert left[("follow", "split_rows")] < 30                                       # the longest rows go first, from the end
+    assert left[("where", "rows")] < 120                                             # STATS_LISTS holds ("where", "rows") (the fix pass)
     assert out["panels"]["follow"]["split_rows"] == real["panels"]["follow"]["split_rows"][:left[("follow", "split_rows")]]
     assert out["panels"]["flow"]["figures"] == real["panels"]["flow"]["figures"] and out["panels"]["kinds"]["base"] == p["kinds"]["base"]
 
