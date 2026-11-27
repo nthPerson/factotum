@@ -25,7 +25,7 @@ NONE_WORD = "No size"
 NO_PROJECT = "No project"
 # stats by voice (1v): a span as a noun, for "{a}, against {b}." (words of the voice; the forbidden-words test reads them)
 SPAN_WORDS = {"this_week": "this week", "last_week": "last week", "today": "today", "yesterday": "yesterday", "this_year": "this year",
-              "all": "all time"}
+              "all": "all time", "last_12_months": "the last twelve months"}
 COMPARE_FIGURES = ("flow", "finished", "follow_through")          # the figures a comparison is said for (R8: totals the engine gives)
 PROJECT_FIGURES = ("flow", "finished", "follow_through", "went_past", "turnaround")
 SLOT = re.compile(r"\{(\w+)\}")
@@ -234,19 +234,21 @@ def said_span(result: dict, today: date) -> str:
 
 
 def span_name(frm: date | None, to: date, today: date, *, period: str | None = None, week_start: int | None = None) -> str:
-    """A span as a noun, for "{a}, against {b}.": a whole month or this month so far is the month's name; this week, last week,
-    today, yesterday and this year are SPAN_WORDS (a week known by `period`, or by its days when `week_start` is given); a whole
-    year is the year; all time is SPAN_WORDS["all"]; else "{from} to {to}" as `day` says them aloud."""
+    """A span as a noun, for "{a}, against {b}.": all time, the last twelve months, this week and last week first (SPAN_WORDS; a
+    week known by `period`, or by its days when `week_start` is given), then a whole month or this month so far as the month's
+    name, then today, yesterday and this year (SPAN_WORDS); a whole year is the year; else "{from} to {to}" as `day` says them."""
     frm, to = _date(frm) if frm is not None else None, _date(to)
     if frm is None or period == "all":
         return SPAN_WORDS["all"]
     week0 = today - timedelta(days=(today.weekday() - week_start) % 7) if isinstance(week_start, int) else None
-    if _whole_month(frm, to) or (to == today and frm == today.replace(day=1)):
-        return _month_word(frm, today)
+    if period == "last_12_months":
+        return SPAN_WORDS["last_12_months"]
     if period == "this_week" or (week0 is not None and (frm, to) == (week0, today)):
         return SPAN_WORDS["this_week"]
     if period == "last_week" or (week0 is not None and (frm, to) == (week0 - timedelta(days=7), week0 - timedelta(days=1))):
         return SPAN_WORDS["last_week"]
+    if _whole_month(frm, to) or (to == today and frm == today.replace(day=1)):
+        return _month_word(frm, today)
     if frm == to == today:
         return SPAN_WORDS["today"]
     if frm == to == today - timedelta(days=1):
@@ -756,11 +758,18 @@ def _refuse(figure: str, reason: str | None, say: list[str], others: bool = Fals
     return {"figure": figure, "say": say, "text": " ".join(say), "refused": reason, "others": others}
 
 
-def _vs(which: str, a: dict, b: dict) -> str:
-    """One follow-through class set beside the same class of the other span: never the two classes together (R8)."""
+def _vs(which: str, a: dict, b: dict, to_a, to_b, today: date) -> str:
+    """One follow-through class set beside the same class of the other span, never the two classes together (R8). In this
+    order: a span before the class's record began says so (1s's `_class_kept`, once); nothing came due in either; something
+    came due with no outcome yet; else both rates' counts."""
     k = "out" if which == "outside" else "own"
-    if not a["resolved"] or not b["resolved"]:
+    kept = _class_kept(a, to_a, today, True) or _class_kept(b, to_b, today, True)
+    if kept:
+        return kept
+    if not a["came"] or not b["came"]:
         return T[f"st_v_{k}_vs_none"]
+    if not a["resolved"] or not b["resolved"]:
+        return T[f"st_v_{k}_vs_open"]
     return fill(f"st_v_{k}_vs", True, a=a["on_time"], b=a["resolved"], c=a["within_day"], d=b["on_time"], e=b["resolved"], f=b["within_day"])
 
 
@@ -786,7 +795,8 @@ def _compare(result: dict, against: dict, figure: str, name: str, today: date, w
             extra = [fill("st_v_came_vs", True, a=fa["came"], b=fb["came"])]
         extra.append(fill("st_v_dropped_vs", True, a=fa["dropped"], b=fb["dropped"]))
     else:
-        core = [lead, _vs("outside", pa["outside"], pb["outside"]), _vs("own", pa["own"], pb["own"])]
+        ta, tb = result["range"]["to"], against["range"]["to"]
+        core = [lead] + [_vs(w, pa[w], pb[w], ta, tb, today) for w in ("outside", "own")]
     return _refuse(figure, None, _fit(core, extra, [], era, False))
 
 

@@ -909,7 +909,8 @@ def _people(x: _Ctx) -> dict:
     for f in touched:
         p = (f["waiting_on"] or "").strip()
         if p:
-            r = waits.setdefault(p, {"name": _name_of(p), "tasks": 0, "open": 0})
+            who = _name_of(p)                       # one row a name ("Ann <a@b.c>" and "Ann" are one); an address alone its own
+            r = waits.setdefault(who or p, {"name": who, "tasks": 0, "open": 0})
             r["tasks"] += 1
             r["open"] += f["status"] == "open"
     wait_rows = sorted(waits.items(), key=lambda kv: (-kv[1]["tasks"], kv[0]))[:4]

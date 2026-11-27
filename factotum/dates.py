@@ -449,5 +449,5 @@ def resolve_period(text, today: date, *, week_start: int = 0, spans: tuple = ())
             return None
         ws = week_start if isinstance(week_start, int) and not isinstance(week_start, bool) and 0 <= week_start <= 6 else 0
         return _read_period(t, today, ws, spans)
-    except (ValueError, OverflowError, TypeError):
+    except (ValueError, OverflowError, TypeError, AttributeError):
         return None

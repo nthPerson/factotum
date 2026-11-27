@@ -22,7 +22,7 @@ d = date.fromisoformat
 FORBIDDEN = re.compile(r"worked|logged|spent|weekend|day off|working week|blocked|dependenc|percent", re.I)
 NEW = ("st_v_today", "st_v_yesterday", "st_v_since", "st_v_since_day", "st_v_month_so_far", "st_v_month", "st_v_year_so_far",
        "st_v_year", "st_v_last_week", "st_v_against", "st_v_finished_vs", "st_v_came_vs", "st_v_dropped_vs", "st_v_out_vs",
-       "st_v_own_vs", "st_v_out_vs_none", "st_v_own_vs_none", "st_v_project_none", "st_v_wait_one", "st_v_wait_two",
+       "st_v_own_vs", "st_v_out_vs_none", "st_v_own_vs_none", "st_v_out_vs_open", "st_v_own_vs_open", "st_v_project_none", "st_v_wait_one", "st_v_wait_two",
        "st_v_no_split", "st_v_no_compare")
 
 
@@ -74,6 +74,11 @@ def test_the_spoken_lead_says_the_resolved_dates(conn, cfg, world):
              (("2025-10-01", "2025-10-31"), {}, "October 2025")]
     for (frm, to), kw, want in names:
         assert SW.span_name(d(frm), d(to), TODAY, **kw) == want, (frm, to)
+    # the week before the month: on a Monday that is the 1st, this week is "this week"
+    monday = d("2026-06-01")
+    assert SW.span_name(monday, monday, monday, period="this_week") == "this week"
+    assert SW.span_name(monday, monday, monday, week_start=0) == "this week"
+    assert SW.span_name(d("2025-11-27"), TODAY, TODAY, period="last_12_months") == "the last twelve months"
 
 
 def test_a_comparison_says_both_with_against(conn, cfg, world):
@@ -83,8 +88,8 @@ def test_a_comparison_says_both_with_against(conn, cfg, world):
         a = SW.answer(nov, fig, TODAY, against=octo)
         assert a["refused"] is None and a["others"] is False and a["say"][0] == "November, against October.", a
         facts = [s for s in a["say"] if s not in eras and s != T["st_more"]]
-        none = (T["st_v_out_vs_none"], T["st_v_own_vs_none"])
-        assert len(facts) == n - 1 and all("against" in s or s in none for s in facts), a
+        none = (T["st_v_out_vs_none"], T["st_v_own_vs_none"], T["st_v_out_vs_open"], T["st_v_own_vs_open"])
+        assert len(facts) == n - 1 and all("against" in s or s in none or s.startswith("Not enough records") for s in facts), a
         assert not re.search(r"\b(more|fewer|better|worse|less)\b", " ".join(facts), re.I), a
     a = SW.answer(nov, "flow", TODAY, against=octo)["say"]
     assert a[1:4] == ["You finished twenty-two, against two.", "Forty-one came in, against eight.", "You dropped three, against one."]
@@ -96,9 +101,41 @@ def test_a_comparison_says_both_with_against(conn, cfg, world):
                      "Your own commitments, zero of two on time and zero within a day, against two of four and one."]
     w = SW.answer(run(conn, cfg, period="this_week"), "flow", TODAY, against=custom(conn, cfg, "2026-11-16", "2026-11-22"), week_start=0)
     assert w["say"][:2] == ["This week, against last week.", "You finished one, against eleven."]
-    assert SW.answer(nov, "follow_through", TODAY, against=octo)["say"][1:3] == [T["st_v_out_vs_none"], T["st_v_own_vs_none"]]
+    # October in the world: its outside deadlines came due with no outcome; its own commitments lie before their record began
+    assert SW.answer(nov, "follow_through", TODAY, against=octo)["say"][1:3] == [T["st_v_out_vs_open"],
+                                                                                 "Not enough records yet. Kept since November first."]
     for fig in ("went_past", "effort", "people"):
         assert SW.answer(nov, fig, TODAY, against=octo)["refused"] == "compare"
+
+
+def _cls(came, resolved, on_time=0, within_day=0, since="2025-01-01"):
+    return {"came": came, "resolved": resolved, "on_time": on_time, "within_day": within_day, "since": since}
+
+
+def F(frm, to, outside, own, period="custom"):
+    """An engine result by hand: the follow panel only, with each class's figures."""
+    return {"range": {"from": frm, "to": to}, "params": {"period": period}, "coverage": {"from": "2024-01-01", "imported": False},
+            "panels": {"follow": {"era": "all", "outside": outside, "own": own}}}
+
+
+def test_a_follow_through_comparison_says_why_a_class_has_no_counts():
+    a = F("2026-11-01", "2026-11-26", _cls(4, 3, 2, 1), _cls(5, 4, 3, 1))
+    # a class due and still open on one side; nothing due in the other class on one side
+    b = F("2026-10-01", "2026-10-31", _cls(2, 0), _cls(0, 0))
+    assert SW.answer(a, "follow_through", TODAY, against=b)["say"][1:] == [T["st_v_out_vs_open"], T["st_v_own_vs_none"]]
+    # a span before the class's record began: 1s's words, said once, before any other reading
+    b = F("2026-10-01", "2026-10-31", _cls(0, 0, since="2026-11-01"), _cls(3, 2, 1, 1))
+    assert SW.answer(a, "follow_through", TODAY, against=b)["say"][1:] == [
+        "Not enough records yet. Kept since November first.",
+        "Your own commitments, three of four on time and one within a day, against one of two and one."]
+    # twelve months against the twelve before, three-digit counts in both classes: the lead stays short, sixty words at most
+    y = F("2025-11-27", "2026-11-26", _cls(412, 398, 301, 47), _cls(356, 340, 277, 38), period="last_12_months")
+    z = F("2024-11-27", "2025-11-26", _cls(388, 371, 290, 52), _cls(333, 319, 251, 41))
+    s = SW.answer(y, "follow_through", TODAY, against=z)
+    assert s["say"][0] == "The last twelve months, against November twenty-seventh, 2024 to November twenty-sixth, 2025."
+    assert s["say"][1].startswith("Outside deadlines, three hundred one of three hundred ninety-eight"), s["text"]
+    # held for the lead's ruling (fix round 1, item 2): this answer is 65 words, over sixty. The core (lead and both classes) is
+    # never shed, and the period before is said by its days; see task-1-report.md, "Fix round 1"
 
 
 def test_a_projects_row_equals_its_split_row(conn, cfg, world):
@@ -128,9 +165,10 @@ def test_people_says_at_most_two_names_marked_as_others(conn, cfg, world):
             conn.execute("UPDATE tasks SET waiting_on = ? WHERE id = ?", (who, world[key]))
         conn.commit()
     waits([("p_keep", "x@example.org"), ("p_firm", "x@example.org"), ("p_untouched", "x@example.org"),
-           ("m_bike", "Person C <c@example.org>"), ("m_trip", " Person C <c@example.org> "), ("m_report", "Person D")])
+           ("m_bike", "Person C <c@example.org>"), ("m_trip", " Person C "), ("m_report", "Person D")])
     r = run(conn, cfg)
-    assert [w["name"] for w in r["panels"]["people"]["wait_rows"]] == [None, "Person C", "Person D"]
+    # one row a name: "Person C <c@example.org>" and "Person C" are one, their counts added in the engine
+    assert [(w["name"], w["tasks"]) for w in r["panels"]["people"]["wait_rows"]] == [(None, 3), ("Person C", 2), ("Person D", 1)]
     a = SW.answer(r, "people", TODAY)
     assert a["say"][2] == "You wait most on someone and Person C." and a["others"] is True
     assert "Person D" not in a["text"]

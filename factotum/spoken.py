@@ -307,6 +307,8 @@ TEMPLATES = {
     "st_v_own_vs": "Your own commitments, {a} of {b} on time and {c} within a day, against {d} of {e} and {f}.",
     "st_v_out_vs_none": "Outside deadlines, nothing came due in one of the two.",
     "st_v_own_vs_none": "Your own commitments, nothing came due in one of the two.",
+    "st_v_out_vs_open": "Outside deadlines, what came due in one of the two has no outcome yet.",
+    "st_v_own_vs_open": "Your own commitments, what came due in one of the two has no outcome yet.",
     "st_v_project_none": "Nothing for {project} in this period.",
     "st_v_wait_one": "You wait most on {a}.",
     "st_v_wait_two": "You wait most on {a} and {b}.",

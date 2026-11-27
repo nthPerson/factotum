@@ -71,6 +71,8 @@ def test_a_span_is_cut_at_today_and_one_ahead_is_future():
     ahead = ((frozenset({"the trip"}), d("2026-11-30"), d("2026-12-04")),)
     assert resolve_period("the trip", TODAY, spans=ahead) == "future"
     assert resolve_period("this semester", TODAY, spans=TERM).to == TODAY
+    # a `today` that is no date never raises
+    assert resolve_period("this week", None) is None and resolve_period("last month", "2026-11-26") is None
 
 
 def test_the_three_meanings_of_this_week_stay_apart():
