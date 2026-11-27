@@ -511,7 +511,8 @@ SESSION_ASKS = {
 MODE_ASKS = {"review": frozenset({"back to review", "lets review", "review", "go back to review"})}
 # A time follow-up's answers asked for (2026-11-27, the owner's request: the card no longer reads its six answers; asked, they
 # are said, `spoken.TEMPLATES["q_took_options"]`). Tried in Review mode only, after Review's own table answered nothing, and
-# only while the item in front is a time follow-up (`took_followup`): on any other item these words go on as before.
+# only while the item in front is a time follow-up (`took_followup`) or, since 1t's fix pass, a tag question whose item names
+# kinds of work (`kinds_followup`: "Which kind was it? You can say …"): on any other item these words go on as before.
 FOLLOWUP_ASKS = {"options": frozenset({"what are the options", "what are my options", "options"})}
 # A time follow-up's answer ids (`definitions.TIME_BUCKETS`, written here because this module reads no other Factotum module
 # but `dates` and `spoken`; a test holds the two equal). An item offering all six is a time follow-up: no other item offers one.
@@ -522,6 +523,14 @@ def took_followup(options) -> bool:
     """Whether the item whose options these are is a time follow-up (it offers every answer of TOOK_IDS)."""
     ids = {o.get("id") for o in options or [] if isinstance(o, dict)}
     return set(TOOK_IDS) <= ids
+
+
+def kinds_followup(options) -> bool:
+    """Whether the item whose options these are names kinds of work (a tag question about a kind, or one where Factotum found
+    no kind; 1t's fix pass): an option `named` True with id `kind:<key>`, as `named_answer` reads them. FOLLOWUP_ASKS are
+    taken there too, answered with "Which kind was it? You can say …"."""
+    return any(isinstance(o, dict) and o.get("named") is True and isinstance(o.get("id"), str) and o["id"].startswith("kind:")
+               and len(o["id"]) > len("kind:") for o in options or [])
 
 # References to the working list or the focus: pattern → what. One slot at most.
 REFERENCES = {
@@ -795,9 +804,10 @@ def _session_ask(t: str) -> Ask | None:
 
 
 def _followup_ask(t: str, st) -> Ask | None:
-    """"What are the options" at a time follow-up in Review mode (FOLLOWUP_ASKS): `Ask("session", "options")`; else None."""
+    """"What are the options" at a time follow-up, or (1t's fix pass) at a tag question whose item names kinds of work
+    (`kinds_followup`), in Review mode (FOLLOWUP_ASKS): `Ask("session", "options")`; else None."""
     rv = st.review if isinstance(getattr(st, "review", None), dict) else {}
-    if rv.get("state") != "item" or not took_followup(rv.get("options")):
+    if rv.get("state") != "item" or not (took_followup(rv.get("options")) or kinds_followup(rv.get("options"))):
         return None
     bare = _courtesy_off(t)
     for what, ws in FOLLOWUP_ASKS.items():
@@ -1173,8 +1183,11 @@ def fixed_word(body: str) -> bool:
 
 
 def _kind_forms(o: dict) -> set[str]:
+    """A kind's forms: its name and its key ("_" and "-" as spaces), each cleaned and also as `normalise` reads it (the fix
+    pass of 1t: the utterance is normalised, so a name holding a filler, "Just admin", is also "admin"); empty forms dropped."""
     key = o["id"][len("kind:"):]
-    return {f for f in (_clean(str(o.get("words") or "").lower()), key.replace("_", " ")) if f}
+    name, spaced = str(o.get("words") or ""), key.replace("_", " ").replace("-", " ")
+    return {f for f in (_clean(name.lower()), key.replace("_", " "), normalise(name), normalise(spaced)) if f}
 
 
 def named_answer(text: str, options) -> Match | None:

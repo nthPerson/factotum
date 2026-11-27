@@ -169,6 +169,7 @@ SAID = {
     # task stats 1t: a question about a tag; {kinds} are his configured kinds of work, {answer} an `o_` template's words or
     # `spoken.TEMPLATES["kind_was"]` with his kind's name
     "which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work",
+    "kind_it_was": "the kind it was",          # 1t's fix pass: what he can say at a tag question naming kinds, in "You can say …"
 }
 KINDS_SAID = 20                          # 1t: at most this many kinds named after "Which kind was it?", then "or another kind of work"
 
@@ -399,17 +400,19 @@ def _tag_step(e: dict, step: str) -> bool:
 
 def _which_kind(e: dict) -> str:
     """"Which kind was it? You can say …": the item's kinds by name (a name Review's table takes said after "it was"), at most
-    KINDS_SAID, then "another kind of work"."""
+    KINDS_SAID, then "another kind of work"; where the item offers None of them (Factotum found no kind; 1t's fix pass), that
+    answer last."""
     from .aloud import match as said_match                   # pure; imports only dates and spoken
     filed = (((e.get("item") or {}).get("asks") or {}).get("key"))
-    names = []
+    names, none = [], False
     for o in (e.get("spoken") or {}).get("options") or []:
+        none = none or o.get("id") == "none"
         if o.get("named") is True and o.get("id") != f"{followups.KIND}{filed}":     # the filed kind was just said not right
             n = speakable(o.get("words"), 80)
             if n:
                 names.append(spoken.TEMPLATES["kind_was"].format(kind=n) if said_match.fixed_word(said_match.normalise(n)) else n)
     more = len(names) > KINDS_SAID
-    names = names[:KINDS_SAID] + ([SAID["another_kind"]] if more else [])
+    names = names[:KINDS_SAID] + ([SAID["another_kind"]] if more else []) + ([spoken.TEMPLATES["o_none"]] if none and names else [])
     kinds = names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", or " + names[-1] if names else SAID["another_kind"]
     return SAID["which_kind"].format(kinds=kinds)
 
@@ -424,6 +427,44 @@ def _answer_by(f: tuple[str, int] | None, label, op=None) -> str | None:
         se = followups.stage_entry(f[0], f[1], a)
         if se["label"] == label and (op is None or se["op"] == op):
             return a
+    return None
+
+
+def _label_name(template: str, label: str) -> str | None:
+    """The `{name}` a label made from `template` (one of `followups.TAG_LABELS`) holds, else None."""
+    head, _, tail = template.partition("{name}")
+    if len(label) > len(head) + len(tail) and label.startswith(head) and label.endswith(tail):
+        return label[len(head):len(label) - len(tail)]
+    return None
+
+
+# A tag answer's label (followups.TAG_LABELS) -> (the answer the record holds, the `o_` words said after "Answered:")
+_TAG_SAID = {"right": ("right", "o_right"), "none": ("right", "o_none"), "unsure": ("unsure", "o_unsure"),
+             "kind": ("not_right", "kind_was"), "not_signal": ("not_right", "o_not_right")}
+
+
+def _tag_row_words(d: str, e: dict) -> str | None:
+    """A tag question's own answer row (1t's fix pass) in the words the typed path says after "Answered:" (`_answer_words`):
+    read only from a label of `followups.TAG_LABELS` whose answer the row holds, a kind's name as the rule wrote it there (his
+    configured name, set by Python in `followups.tag_stage`); None for anything else (a model's or the page's label)."""
+    f = followups.parse_key(d)
+    fields, label = e.get("fields") or {}, e.get("label")
+    if f is None or f[0] != "tag" or e.get("op") != "followup_answer" or fields.get("kind") != "tag" or not isinstance(label, str):
+        return None
+    for which, (answer, said) in _TAG_SAID.items():
+        if fields.get("answer") != answer:
+            continue
+        tpl = followups.TAG_LABELS[which]
+        if "{name}" not in tpl:
+            if label == tpl:
+                return spoken.TEMPLATES[said]
+            continue
+        name = _label_name(tpl, label)
+        if name and which == "kind":
+            said_name = speakable(name, 80)
+            return spoken.TEMPLATES["kind_was"].format(kind=said_name) if said_name else None
+        if name:
+            return spoken.TEMPLATES[said]
     return None
 
 
@@ -941,9 +982,13 @@ def _arrived(w, pass_id: int, key: str, driver: str) -> bool:
 
 
 def _choices(e: dict) -> str:
-    ws = [speakable(o.get("words"), 80) for o in (e.get("spoken") or {}).get("options") or []
+    opts = (e.get("spoken") or {}).get("options") or []
+    ws = [(o.get("id"), speakable(o.get("words"), 80)) for o in opts
           if o.get("id") not in NOT_OFFERED + ("rec",) and o.get("named") is not True]          # 1t: a tag question's kinds are not listed
-    ws = [w for w in ws if w]
+    if any(isinstance(o, dict) and o.get("named") is True for o in opts):                       # 1t's fix pass: "the kind it was",
+        at = next((i for i, (k, _) in enumerate(ws) if k in ("none", "unsure")), len(ws))     # before none of them / not sure
+        ws.insert(at, ("", SAID["kind_it_was"]))
+    ws = [w for _, w in ws if w]
     return ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + ", or " + ws[-1] if ws else ""
 
 
@@ -1522,7 +1567,7 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
     if d and ((d.startswith("t:") and k == d[2:]) or (d.startswith("s:") and k == f"e:{d[2:]}") or (d.startswith("f:") and k == d)):
         if d.startswith("f:"):                                          # a follow-up's answer (1f): its own words, from the rule's label only
             a = _answer_row(k, e, m)
-            return [spoken.TEMPLATES[f"o_{a}"] if a else SAID["w_answer_one"]]
+            return [spoken.TEMPLATES[f"o_{a}"] if a else _tag_row_words(d, e) or SAID["w_answer_one"]]
         if op in ("keep", "done", "drop"):
             return [SAID[f"w_{op}"]]
         if op == "set" and "snoozed_until" in f:

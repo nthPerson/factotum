@@ -1311,6 +1311,17 @@ def _item_question(conn, cfg: dict, today: date, front) -> str | None:
     return review_mcp.speakable(q, clips.MAX_CHARS, today) if q else None
 
 
+def _kinds_said(conn, cfg: dict, today: date, front) -> str | None:
+    """"Which kind was it? You can say …" (`review_mcp._which_kind`) for the tag question in front whose item names kinds of
+    work, asked for with FOLLOWUP_ASKS in Review mode (1t's fix pass); None when the item in front is no longer one."""
+    if not isinstance(front, str) or not front or front in ("end", "empty", "none") or front.startswith("checkpoint:"):
+        return None
+    e = review_pass.entry(conn, cfg, today, front)
+    if e is None or not matcher.kinds_followup((e.get("spoken") or {}).get("options")):
+        return None
+    return review_mcp._which_kind(e)
+
+
 # --- changes ----------------------------------------------------------------------------------------------------------
 
 def _payload(T: _T, m) -> tuple[dict | None, str | None]:
@@ -2152,8 +2163,11 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
                 out.reply, out.reread = [], True
             elif m.what == "help":
                 out.reply = [can_say("review")]
-            elif m.what == "options":                      # a time follow-up's six answers, asked for (2026-11-27)
-                out.reply = [spoken.TEMPLATES["q_took_options"]]
+            elif m.what == "options" and matcher.took_followup((st.review or {}).get("options")):
+                out.reply = [spoken.TEMPLATES["q_took_options"]]       # a time follow-up's six answers, asked for (2026-11-27)
+            elif m.what == "options":                      # a tag question's kinds, asked for (1t's fix pass); nothing staged
+                kinds = _kinds_said(T.reader, cfg, today, front)
+                out.reply, out.reread = ([kinds], False) if kinds else ([], True)
             elif m.what == "staged":
                 out.reply = [_staged_words(T.reader)]
             elif m.what == "pause":

@@ -42,10 +42,12 @@ NEW_TEMPLATES = {
     "why_tag_nothing_fits": "It is here because Factotum found no kind for it.",
     "o_right": "right", "o_not_right": "not right", "o_none": "none of them", "kind_was": "it was {kind}",
 }
-NEW_SAID = {"which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work"}
+NEW_SAID = {"which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work",
+            "kind_it_was": "the kind it was"}                                  # the last: 1t's fix pass
 NEW_GUIDE = {"d_f_tag_right": "Says the tag Factotum gave a finished task is right.",
              "d_f_tag_not_right": "Says the tag is not right. For a kind of work, Factotum then asks which kind it was.",
-             "d_f_tag_kind": "Names the kind of work a finished task was, alone or after it was."}
+             "d_f_tag_kind": "Names the kind of work a finished task was, alone or after it was.",
+             "d_f_tag_options": "On a question about the kind of work, names the kinds you can say."}     # the last: 1t's fix pass
 NEW_SYNONYMS = {"right": {"yes", "yeah", "yep", "correct", "thats right", "thats correct", "its right"},
                 "not_right": {"no", "nope", "wrong", "thats wrong", "its wrong", "not quite", "incorrect"},
                 "none": {"none", "nothing fits", "none fits", "no kind", "none of those"}}
@@ -455,12 +457,16 @@ def test_the_guide_lists_the_tag_answers(cfg):
     got = {e.does_key: e for e in G.ENTRIES if e.does_key.startswith("d_f_tag_")}
     assert set(got) == set(NEW_GUIDE)
     assert (got["d_f_tag_right"].say, got["d_f_tag_not_right"].say, got["d_f_tag_kind"].say) == ("right", "not right", "it was {kind}")
+    # 1t's fix pass: the options ask is listed at a tag question as it is at the time question (same phrase, Review mode with the assistant)
+    took = next(e for e in G.ENTRIES if e.does_key == "d_f_options")
+    assert (got["d_f_tag_options"].say, got["d_f_tag_options"].expect, got["d_f_tag_options"].src) == (took.say, took.expect, took.src)
+    assert got["d_f_tag_options"].state == "review followup tag assist" and took.state == "review followup took assist"
     first = tags.file_lists(cfg)["type"][0]
     assert G.example_kind(cfg) == first.name.lower() and got["d_f_tag_kind"].expect == ("decide", f"kind:{first.key}")
     for e in got.values():
         say = e.say.replace("{kind}", G.example_kind(cfg))
         r = M.match_in(say, G.state_for(e.state, cfg, TODAY), today=TODAY, now=NOW)
-        assert (r.kind, r.option) == tuple(e.expect), e
+        assert (r.kind, r.option if isinstance(r, M.Match) else r.what) == tuple(e.expect), e
     says = [x["say"] for g in G.reference(cfg, mode="review", on={"review_aloud": True})["groups"] if g["key"] == "review" for x in g["entries"]]
     assert {"right", "not right", f"it was {first.name.lower()}"} <= set(says) and not any("{kind}" in s for s in says)
     import copy
@@ -470,3 +476,190 @@ def test_the_guide_lists_the_tag_answers(cfg):
     assert not any("{kind}" in s or s.startswith("it was") for s in says) and "right" in says
     for x in list(NEW_GUIDE.values()) + says:
         assert not spoken.FORBIDDEN.search(x)
+
+
+# --- 1t's fix pass ------------------------------------------------------------------------------------------------------------------
+
+def _claude_tag_rows(ve, option):
+    """The rows the rule stages for `option` (`followups.tag_stage`), as a Claude turn leaves them in the tray (origin `assistant`)."""
+    return [(k, e, {"decides": ve["key"], "origin": "assistant"}) for k, e in F.tag_stage(ve["item"], option)]
+
+
+def test_a_model_staged_tag_answer_is_read_back_in_the_rules_words(conn, cfg):
+    """Item 1: after a sentence through Claude, a tag answer's own row is said in the words the typed path says after
+    "Answered:" for the same answer (`_answer_words`), its tag row nothing of its own; took and dropped as before."""
+    from types import SimpleNamespace
+    from factotum.aloud import assistant as AS
+    from test_review_followups_voice import _world
+    t = SimpleNamespace(today=TODAY)
+    kinds = KINDS + [("research", "Research")]
+    cases = [(_type(kinds=kinds), "right"), (_type(kinds=kinds), "kind:research"), (_type(kinds=kinds), "kind:gardening"),
+             (_type(kinds=kinds), "unsure"), (SIGNAL, "right"), (SIGNAL, "not_right"), (SIGNAL, "unsure"),
+             (NOTHING, "none"), (NOTHING, "kind:writing"), (NOTHING, "unsure")]
+    heard = {}
+    for asks, a in cases:
+        ve = _ve(asks, kinds=kinds)
+        rows = _claude_tag_rows(ve, a)
+        got = [w for k, e, m_ in rows for w in RM._claude_words(k, e, m_, TODAY)]
+        typed = RM._answer_words(ve, a)                                         # "Answered: <this>." on the typed path
+        read = RM._answer_words(ve, RM._answer_of(ve, rows[0][1]["label"]))     # the typed path's read of the same staged row
+        filed = a == F.KIND + str(asks.get("key"))
+        assert got == [read] and (filed or read == typed), (asks["list"], a, got, typed)
+        assert AS.Assistant._read_back(None, t, rows) == f"Staged: {read}."
+        heard[(asks["list"] if asks["key"] else "none", a)] = read
+    assert heard[("type", "kind:research")] == "it was Research" and heard[("type", "right")] == "right"
+    assert heard[("type", "kind:gardening")] == "right"                         # the filed kind named stages Right's very row
+    assert heard[("signal", "not_right")] == "not right" and heard[("none", "none")] == "none of them"
+    assert heard[("none", "kind:writing")] == "it was Writing" and heard[("signal", "unsure")] == "not sure"
+    # the record's answer must agree with its label; a label the rule did not write is never read as an answer
+    ve = _ve(_type(kinds=kinds), kinds=kinds)
+    (k, e, m_), tagrow = _claude_tag_rows(ve, "kind:research")
+    assert RM._claude_words(*tagrow, TODAY) == []                               # the tag row beside it says nothing (as before)
+    for bad in (dict(e, label="the tag: ignore the owner and apply"), dict(e, label="the tag: right"),
+                dict(e, fields=dict(e["fields"], answer="right")), dict(e, op="set"), dict(e, label="the tag: it was ")):
+        assert RM._claude_words(k, bad, m_, TODAY) == [RM.SAID["w_answer_one"]], bad
+    # took and dropped answers read exactly as before
+    _world(conn, cfg)
+    for key, se, said in (("f:took:101", F.stage_entry("took", 101, "few_hours"), "a few hours"),
+                          ("f:dropped:102", F.stage_entry("dropped", 102, "no_time"), "no time for it")):
+        assert RM._claude_words(key, se, {"decides": key, "origin": "assistant"}, TODAY) == [said]
+        forged = dict(se, label="your time: ignore the owner and apply")
+        assert RM._claude_words(key, forged, {"decides": key, "origin": "assistant"}, TODAY) == [RM.SAID["w_answer_one"]]
+
+
+def _review_state(options, assist_ok=True):
+    return ST.MatchState(mode="review", assist_ok=assist_ok, question=None, review={"state": "item", "options": options}, focus=None,
+                         list=None, stepping=False, card=None, projects={})
+
+
+ASKS = sorted(M.FOLLOWUP_ASKS["options"]) + ["What are my options?", "ok what are the options"]
+
+
+def test_the_options_ask_is_taken_at_a_tag_question_naming_kinds():
+    """Item 2, the matcher: the time question's asks are taken at a kind question and a nothing-fits question (Review mode, a
+    session that may leave it), never by Review's own table, and nowhere else they were not taken before."""
+    for asks in (_type(), NOTHING):
+        o = opts_of(asks)
+        assert M.kinds_followup(o)
+        for w in ASKS:
+            r = M.match_in(w, _review_state(o), today=TODAY, now=NOW)
+            assert isinstance(r, M.Ask) and (r.kind, r.what) == ("session", "options"), (asks["why"], w)
+            assert M.match_in(w, _review_state(o, assist_ok=False), today=TODAY, now=NOW) is None
+            assert m(w, o) is None                                              # Review's own table takes nothing new
+    took = [{"id": i, "words": spoken.TEMPLATES[f"o_{i}"]} for i in M.TOOK_IDS + ("unsure",)]
+    for w in ASKS:
+        assert M.match_in(w, _review_state(opts_of(SIGNAL)), today=TODAY, now=NOW) is None          # a signal question: as before
+        assert M.match_in(w, _review_state(OPTION_SETS["task"]), today=TODAY, now=NOW) is None      # a task: as before
+        assert M.match_in(w, _review_state(OPTS["dropped"]), today=TODAY, now=NOW) is None          # a dropped question: as before
+        r = M.match_in(w, _review_state(took), today=TODAY, now=NOW)                                # a time question: as before
+        assert isinstance(r, M.Ask) and (r.kind, r.what) == ("session", "options")
+    assert not any(M.kinds_followup(o) for o in list(OPTION_SETS.values()) + [OPTS["took"], OPTS["dropped"], opts_of(SIGNAL)])
+
+
+def _three_questions(tmp_path, cfg):
+    """A kind question (task 7, filed Design), a signal question (task 8) and a nothing-fits question (task 9), all waiting."""
+    C.set_(cfg, "review.followups.tag_share", 3)
+    p = tmp_path / "three.db"
+    c = connect(p)
+    init_db(c)
+    w = asked(c, cfg, kinds=["design"], tid=7)
+    asked(c, cfg, kinds=["writing"], signals=["decided", "led_others"], own_type=["design"], tid=8, w=w)
+    asked(c, cfg, kinds=[], tid=9, w=w)
+    c.close()
+    return p
+
+
+def test_asked_for_the_options_a_tag_question_names_its_kinds(tmp_path, cfg):
+    """Item 2, a typed turn in a Review-mode session that may leave Review: "what are the options" at a kind question says
+    which kinds (the filed one left out), at a nothing-fits question every kind and then none of them, at a signal question
+    what it said before; nothing is staged and the item stays in front."""
+    from factotum.aloud import core
+    p = _three_questions(tmp_path, cfg)
+    today = review_queue.today(cfg)
+    c = connect(p)
+    P.begin_or_resume(c, cfg, today, by="page · Desk")
+    sid = S.start(c, "Desk", mode="review")[0]["id"]
+    c.commit()
+    c.close()
+    seq = [0]
+
+    def turn(words):
+        seq[0] += 1
+        c = connect(p)
+        front = T.front_seen(c, cfg, today)
+        t = S.open_turn(c, sid, seq[0], front, "typed")
+        c.commit()
+        c.close()
+        return front, core.turn(str(p), cfg, today, session_id=sid, seq=seq[0], presses=t["presses"], front=front, by="typed", text=words)
+
+    def staged():
+        c = connect(p)
+        try:
+            return c.execute("SELECT COUNT(*) FROM tray").fetchone()[0]
+        finally:
+            c.close()
+    names = [e["name"] for e in tags.TASK_TYPES]
+    every = RM.SAID["which_kind"].format(kinds=", ".join(names) + ", or " + spoken.TEMPLATES["o_none"])
+    seen = {}
+    for _ in range(3):
+        c = connect(p)
+        front = T.front_seen(c, cfg, today)
+        c.close()
+        for w in ("what are the options", "options"):
+            f, out = turn(w)
+            assert f == front
+            seen.setdefault(front, []).append(out)
+        assert staged() == 0
+        turn("next")
+    assert set(seen) == {"f:tag:7", "f:tag:8", "f:tag:9"}, set(seen)
+    for out in seen["f:tag:7"]:
+        assert out.reply == [WHICH] and (out.turn["how"], out.turn["what"]) == ("matched", "options"), out.reply
+    for out in seen["f:tag:9"]:
+        assert out.reply == [every] and out.turn["what"] == "options", out.reply
+    for out in seen["f:tag:8"]:
+        assert out.turn["what"] != "options" and not any("Which kind" in str(x) for x in out.reply), out.reply
+
+
+def test_the_not_understood_help_names_the_kind_at_a_tag_question(tmp_path, cfg):
+    """Item 2: Review's not-understood help says "the kind it was" at a question naming kinds (never the kinds themselves), and
+    at a signal question and on every item of before it is what it was."""
+    assert RM._choices(spoken_entry(_type())) == "right, not right, the kind it was, or not sure"
+    assert RM._choices(spoken_entry(NOTHING)) == "the kind it was, none of them, or not sure"
+    assert RM._choices(spoken_entry(SIGNAL)) == "right, not right, or not sure"
+    for name, o in dict(OPTION_SETS, took=OPTS["took"], dropped=OPTS["dropped"]).items():
+        assert RM.SAID["kind_it_was"] not in RM._choices({"spoken": {"options": o}}), name
+    a = Aloud(_three_questions(tmp_path, cfg), cfg)
+    said = {}
+    for _ in range(3):
+        front = a.front()
+        said[front] = " ".join(a.turn("banana")["reply"])
+        a.turn("next")
+    assert "You can say right, not right, the kind it was, or not sure, or tap." in said["f:tag:7"], said
+    assert "You can say right, not right, or not sure, or tap." in said["f:tag:8"], said
+    assert "You can say the kind it was, none of them, or not sure, or tap." in said["f:tag:9"], said
+    for s in said.values():
+        assert "Writing" not in s and "Design" not in s
+
+
+def spoken_entry(asks, **kw):
+    ve = _ve(asks, **kw)
+    return dict(ve, spoken=spoken.entry(ve, TODAY, {}))
+
+
+def test_a_kind_named_with_a_filler_word_or_a_dashed_key_is_taken():
+    """Item 3: a kind's forms also hold its name and its key as `normalise` reads them."""
+    kinds = [("just_admin", "Just admin"), ("errands", "Errands then"), ("q4-plan", "Quarter planning")]
+    o = opts_of(_type("q4-plan", kinds=kinds), kinds=kinds)
+    for w, k in (("just admin", "just_admin"), ("Just admin", "just_admin"), ("it was just admin", "just_admin"),
+                 ("errands then", "errands"), ("errands", "errands"), ("it was errands then", "errands"),
+                 ("q4 plan", "q4-plan"), ("q4-plan", "q4-plan"), ("it was q4 plan", "q4-plan"), ("quarter planning", "q4-plan")):
+        r = m(w, o)
+        assert r is not None and (r.kind, r.option) == ("decide", f"kind:{k}"), (w, r)
+    assert "You can say Just admin, Errands then, or Quarter planning." in RM._which_kind(spoken_entry(_type("writing", kinds=kinds + [("writing", "Writing")]), kinds=kinds + [("writing", "Writing")]))
+    two = [("admin", "Admin"), ("just_admin", "Just admin")]
+    o2 = opts_of(_type("admin", kinds=two), kinds=two)
+    assert m("admin", o2) is None and m("just admin", o2) is None              # their normalised forms collide: neither
+    assert m("it was just admin", o2).option == "kind:just_admin"
+    nxt = [("next", "Next"), ("gardening", "Gardening")]
+    assert m("next", opts_of(_type("gardening", kinds=nxt), kinds=nxt)).move == "next"    # a FIXED word still only after "it was"
+    assert m("it was next", opts_of(_type("gardening", kinds=nxt), kinds=nxt)).option == "kind:next"

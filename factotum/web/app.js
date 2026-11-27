@@ -1387,8 +1387,11 @@
       if (ui.tab === 'review') { await passReread(res.finished); render(); }
       if (chatMids.length) reloadPlacesWith(chatMids);      // a staged new task now reads "created Task-N" where it was proposed
       // A tray ref (m<message>-<index>) is the page's own name for a new task: never shown.
-      // Each reason once, in the server's words (a tag answer left out says why: tray.TAG_CHANGED, TAG_ALONE; task stats 1t).
-      const why = [...new Set((res.skipped || []).map(s => String((s || {}).why || '')).filter(Boolean))].join(' · ').replace(/no task made in this batch has ref 'm\d+-\d+'/g, 'the new task it links to was not in this Apply');
+      // The first reason, as before task stats 1t; then the first reason a tag answer was left out (tray.TAG_CHANGED, TAG_ALONE:
+      // both begin "Not written: the "), when one is among the skipped and is not the first reason. At most two reasons.
+      const whys = res.skipped.map(s => String((s || {}).why || ''));
+      const tagWhy = whys.slice(1).find(w => w.startsWith('Not written: the ') && w !== whys[0]);
+      const why = String(res.skipped.length ? res.skipped[0].why : '').replace(/no task made in this batch has ref 'm\d+-\d+'/, 'the new task it links to was not in this Apply') + (tagWhy ? ' · ' + tagWhy : '');
       // Nothing applied: the server kept no batch (batch_id null), so the toast says why and offers no Undo.
       const msg = !res.applied && !(res.created || []).length && !res.skipped.length && (res.gone || []).length
         ? 'Nothing applied · those changes were applied or taken back on another device'

@@ -161,6 +161,7 @@ WORDS: dict[str, str] = {
     "d_f_tag_right": "Says the tag Factotum gave a finished task is right.",
     "d_f_tag_not_right": "Says the tag is not right. For a kind of work, Factotum then asks which kind it was.",
     "d_f_tag_kind": "Names the kind of work a finished task was, alone or after it was.",
+    "d_f_tag_options": "On a question about the kind of work, names the kinds you can say.",
     # where a switched-off feature is turned on
     "off_review_aloud": "Turn on Review aloud in Settings, under Review and lifecycle.",
     "off_assist": "Turn on Talk on every tab (the assistant) in Settings, under Review and lifecycle.",
@@ -286,6 +287,9 @@ def build_entries() -> tuple[Entry, ...]:
     E(Entry("review", _tpl("o_right"), "d_f_tag_right", "review followup tag", ("decide", "right"), ("TEMPLATES", "o_right")))
     E(Entry("review", _tpl("o_not_right"), "d_f_tag_not_right", "review followup tag", ("decide", "not_right"), ("TEMPLATES", "o_not_right")))
     E(Entry("review", _tpl("kind_was"), "d_f_tag_kind", "review followup tag", ("decide", followups.KIND + tags.TASK_TYPES[0]["key"])))
+    # 1t's fix pass: the kinds said when asked, in Review mode, as a time question's answers are (FOLLOWUP_ASKS)
+    E(Entry("review", show(_take("FOLLOWUP_ASKS", "options", M.FOLLOWUP_ASKS["options"])), "d_f_tag_options", "review followup tag assist",
+            ("session", "options"), ("FOLLOWUP_ASKS", "options")))
     moves = {"next": "d_next", "back": "d_back", "one_by_one": "d_one_by_one"}
     for key, ws in M.COMMANDS.items():
         if key in moves:
@@ -457,6 +461,7 @@ def _states(cfg: dict) -> dict:
         "review followup dropped": rv("item", opts(*followups.ANSWERS["dropped"])),
         "review followup took assist": replace(rv("item", took), assist_ok=True),
         "review followup tag": rv("item", opts("right", "not_right", "unsure") + _kind_options(cfg)),     # 1t: a question about a kind
+        "review followup tag assist": replace(rv("item", opts("right", "not_right", "unsure") + _kind_options(cfg)), assist_ok=True),
         "review checkpoint": rv("checkpoint"),
         "review question": rv("item", opts("done", "keep", "later", "drop"), question="decide"),
         "assist start": base,

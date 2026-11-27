@@ -255,17 +255,39 @@ console.log(JSON.stringify([changeWords({ op: 'followup_answer', fields: { kind:
 
 
 def test_an_apply_that_leaves_a_tag_answer_out_says_why():
-    """Apply's `skipped` reasons are drawn in the toast word for word (escaped), each once; the server took the rows out of its tray,
-    and the tray's answer is the page's mirror, so nothing of that answer stays staged."""
+    """Apply's toast says the first skipped reason exactly as before the stage, and a tag answer's reason (tray.TAG_CHANGED,
+    TAG_ALONE) beside it only when one is skipped and is not the first: at most two reasons (1t's fix pass). The server took the
+    rows out of its tray, and the tray's answer is the page's mirror, so nothing of that answer stays staged."""
+    lead = "Not written: the "                                                   # the page's test for a tag answer's reason
+    assert tray.TAG_CHANGED.startswith(lead) and tray.TAG_ALONE.startswith(lead)
+    assert [w for w in tray.SKIPPED_WORDS.values() if w.startswith(lead)] == [tray.TAG_CHANGED, tray.TAG_ALONE]
+    assert f"'{lead}'" in JS
+    ordinary = ["Task 3 was changed since it was staged.", "Task 4 was changed since it was staged.",
+                "Task 5 was changed since it was staged."]
+    cases = {"one": [ordinary[0]], "three": ordinary, "then_tag": [ordinary[0], tray.NOT_ASKED, tray.TAG_ALONE, tray.TAG_CHANGED],
+             "tag": [tray.TAG_CHANGED], "tag_first": [tray.TAG_CHANGED, ordinary[0], tray.TAG_CHANGED],
+             "ref": ["no task made in this batch has ref 'm12-0'", ordinary[1]], "not_asked": [ordinary[0], tray.NOT_ASKED]}
     r = _tp_run(r"""
 ui.tab = 'review';
-staged.set('f:tag:7', { task_id: 7, op: 'followup_answer', fields: { kind: 'tag', answer: 'not_right' }, label: 'the tag: it was Next' });
-staged.set('3', { task_id: 3, op: 'keep', fields: {}, label: 'kept' });
-applyRes = APPLIED({ applied: 1, skipped: [{ task_id: 7, why: %s }, { task_id: 8, why: %s }, { task_id: 8, why: %s }] });
-await applyAll(); await settle();
-out.toast = shown();
-""" % (json.dumps(tray.TAG_CHANGED), json.dumps(tray.NOT_ASKED), json.dumps(tray.NOT_ASKED)))
-    assert f"1 change applied · 3 skipped: {tray.TAG_CHANGED} · {tray.NOT_ASKED}" in r["toast"]
+const cases = %s;
+for (const [k, whys] of Object.entries(cases)) {
+  staged.clear();
+  staged.set('f:tag:7', { task_id: 7, op: 'followup_answer', fields: { kind: 'tag', answer: 'not_right' }, label: 'the tag: it was Next' });
+  staged.set('3', { task_id: 3, op: 'keep', fields: {}, label: 'kept' });
+  applyRes = APPLIED({ applied: 1, skipped: whys.map((why, i) => ({ task_id: 7 + i, why })) });
+  await applyAll(); await settle();
+  out[k] = shown();
+}
+""" % json.dumps(cases))
+    assert "1 change applied · 1 skipped: " + ordinary[0] in r["one"] and " · " + ordinary[0] + " · " not in r["one"]
+    assert "1 change applied · 3 skipped: " + ordinary[0] in r["three"]
+    assert ordinary[1] not in r["three"] and ordinary[2] not in r["three"]                        # the first reason only, as before
+    assert "4 skipped: " + ordinary[0] + " · " + tray.TAG_ALONE in r["then_tag"]                  # an ordinary reason, then the tag's
+    assert tray.NOT_ASKED not in r["then_tag"] and tray.TAG_CHANGED not in r["then_tag"]          # at most two reasons
+    assert "1 skipped: " + tray.TAG_CHANGED in r["tag"] and r["tag"].count("Not written") == 1     # a tag reason alone
+    assert r["tag_first"].count(tray.TAG_CHANGED) == 1 and ordinary[0] not in r["tag_first"]
+    assert "the new task it links to was not in this Apply" in r["ref"] and ordinary[1] not in r["ref"]
+    assert tray.NOT_ASKED not in r["not_asked"]                                                    # a 1f reason second: as before
     from test_tray_page import _run as tray_run
     got = tray_run("""
 tray.booted = true;
