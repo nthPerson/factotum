@@ -164,7 +164,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `imported`; for an imported task an owner act counts only AFTER the changeover; a changeover close has no close day. If the owner rules
   otherwise it is one branch in `outcome` and three table rows (`tests/test_stats_engine.py::test_an_imported_tasks_acts_count_after_the_changeover`,
   `tests/test_stats_rules.py::test_counted_and_changeover_table`).
-- **`STATS_VERSION` is bumped when a definition the stats read changes meaning** (2026-11-26; `definitions.STATS_VERSION` 2 since 1s; the snapshot
+- **`STATS_VERSION` is bumped when a definition the stats read changes meaning** (2026-11-26; `definitions.STATS_VERSION` 2 since 1s, 3 since its fix pass; the snapshot
   records it): a change to `taking_on`, `due_that_counts`, `outcome` or `finished` that moves a past figure bumps it, so a figure read later
   can be told from one the snapshot recorded under the old rule (`tests/test_stats_rules.py` pins the tables).
 - **The question box is a chat turn of origin `stats`, and its reply's digit runs are checked** (2026-11-26, ruling 2; `chat.stats_place`,

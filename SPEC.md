@@ -1542,7 +1542,8 @@ in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
 **Task stats, stage 1s: the definitions and the engine** (2026-11-26; `factotum/definitions.py` "task stats, stage 1s", `factotum/stats.py`,
 `tests/test_stats_rules.py`, `tests/test_stats_engine.py`, `tests/stats_world.py`; design §4.1 to §4.7, §8). Every figure of the Stats tab is
 worked out in Python, in `stats.compute`, from rows read once; a sentence never works a figure out (`stats_words` only says what the engine
-returned, R8). `STATS_VERSION` is 2.
+returned, R8). `STATS_VERSION` is 3 (2: stage 1s; 3: the fix pass's rule that the hours are "checked" only once a size used in them has
+five answers).
 - **One pass, nothing written** (`stats.read`, `run`): 19 SELECTs and three PRAGMAs whatever the number of tasks (22 statements), on the
   connection held `query_only` for the read and put back after it, so a caller gives it a connection of its own (the API's shared one is never
   used). Measured on about 550 tasks and 5,000 changes: 42 to 48 ms for a full run with the period before and a split; on the owner's data the
@@ -1601,7 +1602,7 @@ returned, R8). `STATS_VERSION` is 2.
   assistant, lookups and hand-offs); Your estimates (all time, "as answers arrive"); Curiosities (same-day finishes per class, never joined).
   `stats.SPLITS` are none, project, area and source (on Flow, Follow-through, Where it went and Days); type, skill and signal are kept with the
   note `tags_missing` until 1b. The `figures` (`stats.FIGURES`) are the tool's names for one answer.
-- **The words** (`factotum/stats_words.py`; 88 `st_` templates in `spoken.TEMPLATES`, one table for the page and the voice): `page(result,
+- **The words** (`factotum/stats_words.py`; 99 `st_` templates in `spoken.TEMPLATES`, one table for the page and the voice): `page(result,
   today)` in digits, `answer(result, figure, today)` in number words aloud (at most 60 words). A base is always said, an unknown is said as
   unknown and never rounded, a count of one takes the singular noun and verb (`SINGULAR`), and the words never add: a total a sentence says
   is a key the engine gave (R8; `tests/test_stats_words.py::test_fix_round_lines_and_no_arithmetic`). Every fixed sentence is in a table the

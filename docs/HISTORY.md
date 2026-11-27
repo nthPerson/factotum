@@ -288,7 +288,12 @@ Canvas tap, `tasks_stats`, the `stats` command and the box as a chat turn of ori
 (02d20b1) of the follow-up table's reader scan so `stats.py` may SELECT from `followups`; Task 5 (d010d6c, fix round 09bffe6) the page (the tab, twelve
 panels, the list "How long did these take?" posting `how: later`, the box, Settings' Canvas tap, one declared net entry); Task 6 (this
 paragraph's commit) the documents; Task 7 the lead's (the suite, the free rehearsal, the paid check T4 at $0.1337 of a $0.30 ceiling, the
-whole-stage review and one fix pass, the deploy). The owner paused the build once, after Task 4's dispatch, to restructure `CLAUDE.md` (2,701
+whole-stage review and one fix pass, the deploy). The whole-stage review (opus) held the deploy for four sentences that could say something
+untrue of him and one error, and the fix pass (4fc491d and its follow-up) put them right: Where it went's hours say where they come from
+("estimated from task sizes" until a size has five answers, `STATS_VERSION` 3; "Under 10 hours" instead of "0 to 0"), Follow-through names
+what is not judged, a firm date never taken on is said to come "from a recording, a sweep or the import", a period before the history says
+"Not enough records yet" instead of "nothing came due", and a far-back custom range is clamped to the earliest day the data holds (it had
+raised an error the lead's first look missed); 99 `st_` templates after it. The owner paused the build once, after Task 4's dispatch, to restructure `CLAUDE.md` (2,701
 lines to 169 with the conventions in `docs/conventions/`, merged as c88c384): Task 5 was built afresh on that head. Each review found things
 the builders' tests had not (a Later counted as taking a task on; `same_day` joining the two classes; an Undo that did not re-read the stats;
 the Days rows broken at 390 px) and each was fixed in its task's own round. What the owner sees: a Stats tab with figures for this month by

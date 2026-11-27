@@ -2354,8 +2354,11 @@ kind**: the box is a Chat turn. The page reloads (`app.js`, `app.css`, `index.ht
 
 1. *The command and the route.* `python -m factotum stats --period this_month` on the copy printed every panel's head and lines. The engine's
    whole read is 22 statements (19 SELECTs and three PRAGMAs) whatever the size of the record; `GET /api/stats/panels` answered in **20 to 24
-   ms** on the real data for this month, for all time and for a custom range from year 1 to year 9999 (which settled a worry: it answers, in the
-   same time), and a bad period fell back to the default with 200. No cache was needed (the rule was: only if a request passed 300 ms).
+   ms** on the real data for this month and for all time, and a bad period fell back to the default with 200. No cache was needed (the rule
+   was: only if a request passed 300 ms). **A far-back custom range was NOT fine, and the first look missed it** (its probe's value was
+   rejected and fell back): the whole-stage review found, and a second probe on the copy confirmed, that a custom `from` before about the
+   year 1013 raised `OverflowError` (a 500) and that `from` 1900 took 636 ms. The fix pass clamps a custom `from` to the earliest day the
+   data holds (`stats._clamp`; `params.from` says the day used) and `definitions.before_range` answers None instead of raising.
 2. *The page* (Chromium, 1440×900 and 390×844 with touch, from the worktree's server on a fresh copy). The tab sits between Projects and Log with
    no Talk; a reload on `/stats` draws the tab; no console error; nothing past the viewport at either width. Twelve panels with eleven folds
    on the phone. Split by project and Compare draw the period before and the table; a custom range of September showed the "not enough
@@ -2396,8 +2399,8 @@ main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check t
 that the reviewed commit follows it, then run the line.
 
 **The window** (between the merge and the restart the old Python serves the new page; read from the code, not rehearsed): the new page draws
-the Stats tab, and its routes do not exist on the old server, so the tab has no figures to draw until the restart (what it shows meanwhile is not
-seen), and a reload on `/stats` in those seconds answers 404 `{"detail":"Not Found"}` (the old server knows no such address): open the root address.
+the Stats tab, and its routes do not exist on the old server, so the tab has no figures to draw until the restart (by the
+code it says "The stats could not be read: Not Found" with Try again, and Settings → Stats draws its button disabled), and a reload on `/stats` in those seconds answers 404 `{"detail":"Not Found"}` (the old server knows no such address): open the root address.
 Every other tab draws as before.
 
 **After the deploy** (all GETs; nothing writes):
@@ -2437,8 +2440,20 @@ time answers given from the list, which are stage 1a's records and read by the b
    calibration, with their base; the box under the panels; the first two panels open on a phone; small multiples for Flow; the period before
    drawn muted), the box's figure check, and that the tab stays without Talk until 1v.
 
-Whole-stage review and fix pass: (the lead fills this in)
-Suite: (the lead fills this in)
+**The whole-stage review and its one fix pass** (2026-11-26; one reviewer given the product diff and the design, not the plan's conclusions).
+It followed three figures by hand on the made-up world from the task histories to the page (outside deadlines 1 of 5, his own commitments
+2 of 6, Flow's 41 came in) and they agreed in the engine, the words, the page, the command and the tool; the protected paths are untouched, the
+routes read on connections of their own, the Canvas tap cannot loop, and the box's allowed figures come from the tool's own file. It HELD the
+deploy for four sentences that could say something untrue and one error, all fixed in the one pass (4fc491d, e7ffed0; read by the lead):
+"Where it went" now says where its hours come from ("estimated from task sizes" until a size used has five answers, `STATS_VERSION` 3;
+"Under 10 hours" in place of "0 to 0"; "below large" dropped once large tasks are counted); Follow-through names what is not judged; a firm
+date never taken on "came from a recording, a sweep or the import"; a period before the history says "Not enough records yet. Kept since …"
+in place of "Nothing you had taken on came due."; a far-back custom range is clamped; the two zero-hours sentences are left out; follow-up
+questions are "made" and "ran out"; a week with no Review sitting says so. Left open: `docs/OPEN_POINTS.md`, "after task stats 1s".
+**The suite** (the whole of it, in parallel, twice in this stage). The first whole run, after the fix pass, found one real failure that no
+task's own files had shown: `factotum/stats.py` reads the `walks` table in SQL for the Rhythm panel and did not load the walk-kind registry
+(`tests/test_session_walks.py::test_every_module_that_reads_a_walk_by_its_kind_imports_kinds`); one import line fixed it. The second run, on
+the final tree: **6056 passed, 2 skipped** in 458 s.
 
 ## 19. Notifications from the app
 

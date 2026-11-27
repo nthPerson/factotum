@@ -245,18 +245,17 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   all stages of task stats. Open defaults for the OWNER, told at the deploy: the catch-up's number and pace, and that the drop question has no
   switch. The three questions of stage 2A stay his, unchanged.
 - **Known open points after task stats 1s** (2026-11-26; the ledger `.superpowers/sdd/2026-11-26-task-stats-1s/progress.md` and the task reports
-  under `.superpowers/sdd/2026-11-26-task-stats-stage-1s/`; SETUP §18 "This release: the Stats tab"). The whole-stage review and ONE fix pass
-  are still to come, so every item here is OPEN until its fix pass says otherwise. PARKED by Task 4's review (all Minor): (F1) the box's figure
+  under `.superpowers/sdd/2026-11-26-task-stats-stage-1s/`; SETUP §18 "This release: the Stats tab"). The whole-stage review and its ONE fix pass
+  (4fc491d and its follow-up) are done; what they closed is said at the end of this item, and everything else here is OPEN. PARKED by Task 4's review (all Minor): (F1) the box's figure
   check is loose by design (every digit run of the tool's JSON is allowed, so a model's own number passes when it equals an id or a small count;
   "3 of 4" and percents built from returned runs pass; superscript digits pass; an NFKC fold before matching would close the last); (F2) no
   cooldown on the Canvas tap after a failed read (refuse a tap when the newest read is under about a minute old); (F3) a withheld reply still
   stores the turn's drafts and rejected list; (F4) the `stats` command prints "older than this code" to stdout, where `view` uses stderr.
-  WORDS seen by the lead: "Recorded meetings, 0 hours." while no recording has a known length yet (the engine's `where.meetings` has no count of
-  recordings with a known length; it wants `meetings.with_length`); "Claude Code ran 0 hours on your tasks, in 2 hand-offs" (hours round to
-  0.0); "Follow-up questions on Review, 51 asked …" for rows not yet shown; at a count of one two sentences keep a plural pronoun ("1 date was
-  heard … so they are not commitments.", "1 recording made 1 task, half of them 1 or fewer."). PAGE: Days' split rows (`days.split_rows`) are
-  not drawn; Estimates are over all time, so a past month shows its sentences instead of "Not enough records"; the Follow-through fold counts
-  the trailing optional sentences by mirroring `stats_words._follow`. ENGINE: Flow's overdue reads the stored due while Follow-through's open overdue reads the due that counts (never side by side in
+  WORDS: at a count of one a sentence keeps a plural pronoun ("1 recording made 1 task, half of them 1 or fewer."); the Flow marks line says
+  "Each is counted once" in periods where those closes are counted nowhere; Days' "For the N tasks you learned of" leaves dropped tasks out
+  and counts Canvas and mail tasks whose learned-on day is unknown; "Fastest firm turnaround" picks across both classes (one task, not a
+  sum); the busiest-hour line says no base; "Five answers a size are needed, you have given N" gives one N over all sizes. PAGE: Days' split rows (`days.split_rows`) are
+  not drawn; Estimates are over all time, so a past month shows its sentences instead of "Not enough records". ENGINE: Flow's overdue reads the stored due while Follow-through's open overdue reads the due that counts (never side by side in
   words); a recording's link suggestions count under `recording` in What Claude proposed; `due_that_counts` reads the starting firm flag from the
   first `hard` change's old value, else the row's, so a removed date with no `hard` change row would read as soft (`batches` writes none such);
   "after the changeover" means after the day after the history start. The box's reply is the model's `reply_md` in digits: its prose led with
@@ -269,4 +268,9 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   with a note that it is a recorded day), or stay out of the on-time figure and be counted only as finished?" Built meanwhile: counted, with the
   note (one branch in `definitions.outcome` and three table rows if he says otherwise). Also told at the deploy and changeable in a line: the
   mockup's six defaults and the box's figure check. NEXT: 1v (stats by voice: `assistant_stats`, `dates.resolve_period`, Talk on the tab, the
-  voice's one prompt change and the assistant's scope line; paid check T5), 1b (tags), 1t, 2, 3. The three questions of stage 2A stay his.
+  voice's one prompt change and the assistant's scope line; paid check T5), 1b (tags), 1t, 2, 3. The three questions of stage 2A stay his. UNTIL 1v, Talk has no
+  stats tool: asked "how was my week" by voice, the assistant's model may answer from `tasks_query` with its own counting (the whole-stage
+  reviewer's note on leaving the voice's scope line to 1v). CLOSED by the fix pass (2026-11-26): the hours sentences' origin and "0 to 0
+  hours", the "checked" label at one answer, "below large" once large tasks are counted, not-judged named in Follow-through, "heard in a
+  recording" said of every source, "nothing came due" before the history, the far-back custom range (an error, and slow), a custom range
+  with no start, the two zero-hours sentences, "asked / let pass" of follow-ups never shown, and `reviews` with no sitting.
