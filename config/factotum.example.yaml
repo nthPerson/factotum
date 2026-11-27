@@ -244,6 +244,10 @@ links:                          # stage 7: suggested links between tasks (design
 review:                         # spoken Review (design §6.12). Settings → Review and lifecycle
   recommend: true               # taste: Review suggests one answer where what Factotum knows supports it (new: Keep; all steps done: Done; a suggested link: Link), with the reason under it. Free (no Claude run); it stages nothing until you press it
   group_alike: true             # taste: a review offers the new tasks of one recording, one Canvas course or one mail thread together (2 to 8 at a time: Keep all, or one by one). Free; a review already begun keeps its groups when this changes
+  followups:                    # file only; the questions Review asks about closed tasks (task stats). Restart the service after a change
+    per_sitting: 10             # at most this many follow-up questions in one review sitting
+    keep_days: 21               # a question not answered in this many days is dropped
+    delay_minutes: 10           # a question is made this long after the close, so a quick Undo leaves none
   aloud:
     enabled: false              # Settings → Review and lifecycle. Review aloud: the page reads each item in a synthetic voice. Needs the speech environment below (docs/SETUP.md §23); off until you tick it
     listen: true                # Settings → Review and lifecycle. With Review aloud on, the page also hears short spoken answers whenever it is not speaking (needs the listening model, docs/SETUP.md §23). Free; off keeps Review aloud read-only
@@ -355,3 +359,12 @@ server:
     cimd_hosts: [claude.ai, claude.com]   # hosts whose published client documents may serve as a client_id (the dialog's recommended option)
     access_token_hours: 24
     refresh_token_days: 90
+
+stats:                          # task stats: what Factotum records about how your tasks go (the first release only records)
+  time:
+    ask: true                   # Settings. After you finish a task, a small line offers "how long did it take?" (a few chips). On = asked; it sends nothing and runs nothing paid
+    day_minutes: [360, 480]     # file only; YOUR working day in minutes, short to long (here 6 to 8 hours; 60 to 1440). It turns an answer like "about a day" or "a few days" into minutes. The default is a neutral day: put your own here. An answer keeps the bounds it was given, so changing this later never rewrites old answers
+    week_days: 5                # file only; how many days make your working week (1 to 7; the default is 5). Used for "a week or more" and "a few days", with the same rule: an answer keeps the bounds it was given
+    ask_sizes: [L, M]           # file only; the task sizes always asked how long they took (smaller ones only by a fixed draw)
+    sample_small: 0.25          # file only; the share of small, tiny and unsized tasks asked, by a fixed draw (0 to 1)
+    ask_per_day: 3              # file only; at most this many "how long" lines a day

@@ -75,7 +75,7 @@ notify:
 
 links: { suggestions_per_review: 5 }
 
-review: { recommend: true, group_alike: true, aloud: { enabled: false, listen: true, sentences: true, turns_keep_days: 90, tune: { low_logprob: -1.0, min_words: 2, echo_guard_ms: 1500, min_speech_ms: 128, pre_speech_pad_ms: 320, redemption_ms: 1100, positive_speech_threshold: 0.3, negative_speech_threshold: 0.25, short_speech_ms: 1500, short_end_ms: 500, echo_tail_ms: 400 } } }
+review: { recommend: true, group_alike: true, followups: { per_sitting: 10, keep_days: 21, delay_minutes: 10 }, aloud: { enabled: false, listen: true, sentences: true, turns_keep_days: 90, tune: { low_logprob: -1.0, min_words: 2, echo_guard_ms: 1500, min_speech_ms: 128, pre_speech_pad_ms: 320, redemption_ms: 1100, positive_speech_threshold: 0.3, negative_speech_threshold: 0.25, short_speech_ms: 1500, short_end_ms: 500, echo_tail_ms: 400 } } }
 
 assistant:                     # the assistant on every task tab, beside Review aloud (needs Review aloud ready)
   enabled: true
@@ -115,3 +115,5 @@ server:
   public_url: ""
   mcp_writes: stage
   oauth: { enabled: false }
+
+stats: { time: { ask: true, day_minutes: [360, 480], week_days: 5, ask_sizes: [L, M], sample_small: 0.25, ask_per_day: 3 } }

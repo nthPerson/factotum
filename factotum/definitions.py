@@ -3,6 +3,7 @@ minutes, a task's reason codes and the sort orders. Pure: no connection, no file
 in `today(cfg)`. Lifecycle and reminders are imported where used (they import a good deal)."""
 from __future__ import annotations
 
+import hashlib
 from datetime import date, datetime, tzinfo
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -304,3 +305,79 @@ RECENT_CAP = 30            # Timeline's "Recently added": the newest this many o
 def group_order(name: str, cfg=None) -> Callable[[dict], tuple]:
     """A group's sort key: orders(cfg)[name], with "urgent" read as URGENT_ORDER now."""
     return orders(cfg)[URGENT_ORDER if name == "urgent" else name]
+
+
+# ---- task stats, stage 1a: the time answers and the follow-up questions -------------------------------------------------
+STATS_VERSION = 1                       # bumped when a definition the stats read changes meaning; the snapshot records it
+TIME_BUCKETS = ("under_30", "hour", "few_hours", "day", "few_days", "week_plus")     # task_time.bucket; never renamed
+TIME_UNSURE = "unsure"
+TIME_LABELS = {"under_30": "under 30 min", "hour": "about an hour", "few_hours": "a few hours", "day": "about a day",
+               "few_days": "a few days", "week_plus": "a week or more", "unsure": "not sure"}
+DAY_MINUTES = (360, 480)                # file-only stats.time.day_minutes: a working day, short to long
+WEEK_DAYS = 5                           # file-only stats.time.week_days
+ASK_SIZES = ("L", "M")                  # file-only stats.time.ask_sizes
+SAMPLE_SMALL = 0.25                     # file-only stats.time.sample_small
+ASK_PER_DAY = 3                         # file-only stats.time.ask_per_day: toasts a day
+FOLLOWUPS_PER_SITTING, FOLLOWUPS_KEEP_DAYS, FOLLOWUPS_DELAY_MINUTES = 10, 21, 10      # file-only review.followups.*
+DROP_REASONS = ("not_needed", "someone_else", "no_time", "decided_against", "not_real")       # task_answers.answer, kind dropped
+DROP_LABELS = {"not_needed": "not needed any more", "someone_else": "someone else did it", "no_time": "no time for it",
+               "decided_against": "decided against it", "not_real": "it wasn't a real task", "unsure": "not sure"}
+NOT_ASKED_CLOSERS = ("merge", "undo")   # a close made by a merge or an undo is no finished piece of work, so no question
+
+
+def _int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def working_day(cfg) -> tuple[int, int, int]:
+    """(lo, hi, week_days): a working day in minutes, short to long, and the days of a working week. A value that is not
+    usable (not two whole minutes from 60 to 1440 with lo <= hi; not a whole number of days from 1 to 7) is the default."""
+    lo, hi = DAY_MINUTES
+    dm = C.get(cfg, "stats.time.day_minutes", None) if isinstance(cfg, dict) else None
+    if isinstance(dm, (list, tuple)) and len(dm) == 2 and all(_int(x) for x in dm) and 60 <= dm[0] <= dm[1] <= 1440:
+        lo, hi = dm
+    wd = C.get(cfg, "stats.time.week_days", None) if isinstance(cfg, dict) else None
+    w = wd if _int(wd) and 1 <= wd <= 7 else WEEK_DAYS
+    return lo, hi, w
+
+
+def time_bounds(cfg) -> dict[str, tuple[int, int]]:
+    """Every answer's interval in minutes, from the owner's working day (spec 4.5.2)."""
+    lo, hi, w = working_day(cfg)
+    b = {"under_30": (5, 30), "hour": (30, 120), "few_hours": (120, 0.75 * hi), "day": (0.75 * lo, 1.5 * hi),
+         "few_days": (1.5 * lo, w * hi), "week_plus": (w * lo, 3 * w * hi)}
+    return {k: (round(a), round(z)) for k, (a, z) in b.items()}
+
+
+def time_draw(task_id: int, share: float) -> bool:
+    """The fixed draw: whether this task is among the share asked (one small task in four at 0.25). Same answer every time."""
+    n = int.from_bytes(hashlib.sha256(f"took:{task_id}".encode()).digest()[:4], "big")
+    return n < share * 2 ** 32
+
+
+def _ask_sizes(cfg) -> tuple:
+    v = C.get(cfg, "stats.time.ask_sizes", None) if isinstance(cfg, dict) else None
+    if isinstance(v, (list, tuple)) and v and all(isinstance(x, str) for x in v):
+        return tuple(v)
+    return ASK_SIZES
+
+
+def _share(cfg) -> float:
+    v = C.get(cfg, "stats.time.sample_small", None) if isinstance(cfg, dict) else None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 else SAMPLE_SMALL
+
+
+def took_eligible(task: dict, cfg: dict, *, has_steps: bool, canvas_zero: bool) -> bool:
+    """Whether a finished task is asked how long it took: done, not closed by a merge or an undo, no steps of its own and
+    not a Canvas item that went in with nothing, and a large or medium one always, a small, tiny or unsized one by the draw."""
+    if task.get("status") != "done" or task.get("closed_by") in NOT_ASKED_CLOSERS or has_steps or canvas_zero:
+        return False
+    if task.get("effort") in _ask_sizes(cfg):
+        return True
+    return time_draw(task["id"], _share(cfg))
+
+
+def dropped_eligible(task: dict, cfg: dict) -> bool:
+    """Whether a dropped task is asked why: dropped (not faded or lapsed), large or medium, not closed by a merge or an undo."""
+    return (task.get("status") == "dropped" and task.get("closed_by") not in NOT_ASKED_CLOSERS
+            and task.get("effort") in _ask_sizes(cfg))

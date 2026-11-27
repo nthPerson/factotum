@@ -307,6 +307,42 @@ CREATE TABLE IF NOT EXISTS handoff_requests (      -- one request to a machine (
   outcome TEXT                                     -- how it ended, a fixed key; NULL while it waits
 );
 CREATE INDEX IF NOT EXISTS idx_handoff_requests_handoff ON handoff_requests(handoff_id);
+CREATE TABLE IF NOT EXISTS stats_days (            -- one row a day: when the nightly snapshot was taken and the definitions it used (task stats 1a: stats_record.py)
+  day TEXT PRIMARY KEY, taken_at TEXT NOT NULL, build TEXT, defs_version INTEGER NOT NULL,
+  zone TEXT NOT NULL, config_fp TEXT NOT NULL, config_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stats_day_counts (      -- a day's counts by scope (the whole list, a project, a source): numbers only, never task text (stats_record.py)
+  day TEXT NOT NULL, scope_kind TEXT NOT NULL, scope TEXT NOT NULL, counts_json TEXT NOT NULL,
+  PRIMARY KEY (day, scope_kind, scope)
+);
+CREATE TABLE IF NOT EXISTS stats_day_tasks (       -- what the app knew of each open task that day: score, class, reasons; no text (stats_record.py)
+  day TEXT NOT NULL, task_id INTEGER NOT NULL, score INTEGER, priority TEXT, due_class TEXT, why TEXT,
+  in_review INTEGER NOT NULL DEFAULT 0, reasons_json TEXT, top_place INTEGER, later INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, task_id)
+);
+CREATE TABLE IF NOT EXISTS canvas_states (         -- a Canvas item's states as last read, flags only; never a grade or a score (canvas.py)
+  task_id INTEGER PRIMARY KEY, state TEXT NOT NULL,
+  excused INTEGER NOT NULL DEFAULT 0, graded INTEGER NOT NULL DEFAULT 0, submitted INTEGER NOT NULL DEFAULT 0,
+  marked_complete INTEGER NOT NULL DEFAULT 0, late INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
+  submitted_seen TEXT, graded_seen TEXT, zero_unsubmitted INTEGER, seen_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_time (             -- an answer to how long a task took, or a start mark: a record beside the task, written with a batch (stats_time.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, kind TEXT NOT NULL,
+  bucket TEXT, lo_min INTEGER, hi_min INTEGER, at TEXT NOT NULL, how TEXT, batch_id INTEGER NOT NULL, removed_batch_id INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_time_live ON task_time(task_id, kind) WHERE removed_batch_id IS NULL;
+CREATE TABLE IF NOT EXISTS followups (             -- a question owed about a closed task (how long, why dropped); holds no task text (stats_followups.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, task_id INTEGER NOT NULL,
+  made_at TEXT NOT NULL, why TEXT NOT NULL, batch_id INTEGER, asks_json TEXT, toast_at TEXT, UNIQUE (kind, task_id)
+);
+CREATE TABLE IF NOT EXISTS task_answers (          -- an owner's answer to a follow-up question (why dropped), written with a batch (stats_followups.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, kind TEXT NOT NULL,
+  answer TEXT NOT NULL, detail_json TEXT, how TEXT NOT NULL, at TEXT NOT NULL, batch_id INTEGER NOT NULL, removed_batch_id INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_answers_live ON task_answers(task_id, kind) WHERE removed_batch_id IS NULL;
+CREATE TABLE IF NOT EXISTS recordings (            -- a Plaud recording's start and length, kept when it is synced (sync_file.py)
+  ref TEXT PRIMARY KEY, start_utc TEXT, duration_s INTEGER, seen_at TEXT NOT NULL
+);
 """
 
 TASK_FIELDS = [

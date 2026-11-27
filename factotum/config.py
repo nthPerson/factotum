@@ -57,6 +57,7 @@ SETTINGS_KEYS = [
     "claude.budgets_usd.lookup", "claude.lookup.model", "assistant.allowed",
     "handoff.enabled",                                                    # the assistant, stage 5 (its control: the page task)
     "handoff.folders", "handoff.machines_off",                            # hand-off approval: saved through their own routes (Task 3)
+    "stats.time.ask",                                                     # task stats 1a: ask how long a finished task took
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -108,6 +109,8 @@ DEFAULTS: dict[str, Any] = {
     # handoff_machines.folder_entry) and the names of the machines switched off; neither runs or sends anything by itself
     "handoff.folders": [],
     "handoff.machines_off": [],
+    # task stats 1a: a small question after a close; sends nothing and runs nothing paid, so in neither PAID_SWITCHES nor ON_WHEN_NEW
+    "stats.time.ask": True,
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new in this release (2026-11-11): before it nothing of the kind ran.
