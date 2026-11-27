@@ -410,7 +410,7 @@ def test_more_on_a_followup(tmp_path, cfg):
 
 def test_the_guide_lists_the_followup_answers(cfg):
     got = {e.does_key: e for e in G.ENTRIES if e.does_key.startswith("d_f_")}
-    assert set(got) == {"d_f_took", "d_f_dropped", "d_f_unsure", "d_f_options"}      # d_f_options: 2026-11-27, the options asked for
+    assert set(got) == {"d_f_took", "d_f_dropped", "d_f_unsure", "d_f_options", "d_f_length"}      # the last two: 2026-11-27, the options asked for and a length in his words
     assert (got["d_f_took"].say, got["d_f_dropped"].say, got["d_f_unsure"].say) == ("a few hours", "no time for it", "not sure")
     for e in got.values():
         r = M.match_in(e.say, G.state_for(e.state, cfg, TODAY), today=TODAY, now=NOW)

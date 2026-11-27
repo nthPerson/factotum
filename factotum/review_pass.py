@@ -891,10 +891,25 @@ def _speak(conn: sqlite3.Connection, cfg: dict, today: date, entries: list[dict 
     tz = _tz(cfg)
     for e in es:
         e["spoken"] = spoken_words.entry(e, today, names, tz=tz)
+        _time_bounds_on(e, cfg)
         for m in (e.get("item") or {}).get("members") or []:
             m["spoken"] = spoken_words.entry({"key": m.get("key"), "kind": "task", "state": m.get("state"), "item": m, "provenance": e.get("provenance"),
                                               "recommendation": m.get("recommendation"), "options": [], "staged": {"decision": None, "beside": []}},
                                              today, names, tz=tz)
+
+
+def _time_bounds_on(e: dict, cfg: dict) -> None:
+    """On a time follow-up's spoken options (2026-11-27, the owner's free answers): `definitions.time_option_facts` of the
+    config in force (each answer's `minutes`, the bounds an Apply stores, the working day as said and `week_days`), so the
+    matcher, which reads no config, reads a spoken length with the same day and week. Pure; no SQL. Nothing on any other item."""
+    sp = e.get("spoken") or {}
+    f = followups.parse_key(e.get("key"))
+    if f is None or f[0] != "took" or not sp.get("options"):
+        return
+    facts = definitions.time_option_facts(cfg)
+    for o in sp["options"]:
+        if o.get("id") in facts:
+            o.update(facts[o["id"]])
 
 
 def _view(conn: sqlite3.Connection, cfg: dict, today: date, row: dict, queue: dict | None = None, *, spoken: bool = True) -> dict:

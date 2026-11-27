@@ -4,6 +4,7 @@ option is matched only by words that are fixed here or in `spoken.TEMPLATES`, so
 mail's text) never becomes a command."""
 from __future__ import annotations
 
+import math
 import re
 import dataclasses
 from dataclasses import dataclass
@@ -312,7 +313,16 @@ def _loose_ok(r: Match, rest: str) -> bool:
 def match(text: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
     """The whole utterance's match, else with one EAR_LEAD word taken off the front (`loose`, `_loose_ok`), else None. The
     fillers `normalise` takes off go first, so "oh and keep" is a loose keep with two words off in all; a close said so is
-    still asked first by voice."""
+    still asked first by voice. Last, and only at a time follow-up (2026-11-27): a spoken length of time (`length_answer`),
+    tried only when everything above answered None, so it never takes what the table takes."""
+    r = _table(text, options=options, state=state, question=question, today=today, now=now)
+    if r is None and state == "item" and took_followup(options):
+        r = length_answer(text, options)
+    return r
+
+
+def _table(text: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
+    """Review's own table: the whole utterance, then the loose path (`match`'s first two steps, as they were before 2026-11-27)."""
     t = normalise(text)
     if not t:
         return None
@@ -575,6 +585,90 @@ _NUM = {**{w: i + 1 for i, w in enumerate("one two three four five six seven eig
 _HALF_HOUR = ("half an hour", "half a hour", "a half hour", "half hour")
 _MIN_NUM = {**{w: i for i, w in enumerate("zero one two three four five six seven eight nine".split())}, **_TEENS, **_MIN_WORDS}
 MAX_ASK_MINUTES = 480
+
+# --- a spoken length of time at a time follow-up (2026-11-27, the owner's request: he answers in his own words) ------------
+# Read only by `match`, last, at an item offering every answer of TOOK_IDS whose options carry their bounds
+# (`definitions.time_option_facts`, put on by `review_pass._speak`). A whole utterance: optional leads, a length, an optional
+# "or so". A length is a number (digits 1 to 999, or a word of _LEN_NUM) and a unit, with "and a half" after the unit or
+# before it, or one of _LEN_FIXED. Anything else, a length with other words around it included, is None (it goes on as before).
+_LEN_LEAD = ("it took me", "it took", "took me", "about", "around", "roughly", "maybe", "like", "probably")
+_LEN_NUM = {**{w: v for w, v in _MIN_NUM.items() if v > 0}, "a": 1, "an": 1, "a couple of": 2, "a couple": 2, "a few": 3}
+_LEN_UNIT = {"minute": "m", "minutes": "m", "hour": "h", "hours": "h", "day": "d", "days": "d", "week": "w", "weeks": "w"}
+_LEN_FIXED = {"half an hour": ("h", 0.5), "half a hour": ("h", 0.5), "a half hour": ("h", 0.5), "half hour": ("h", 0.5),
+              "an hour and a half": ("h", 1.5), "half a day": ("d", 0.5), "all day": ("d", 1), "a full day": ("d", 1),
+              "the whole day": ("d", 1), "a whole day": ("d", 1)}
+_LEN_NUM_RE = r"(?:[1-9][0-9]{0,2}|" + "|".join(re.escape(k) for k in sorted(_LEN_NUM, key=len, reverse=True)) + ")"
+_LEN_UNIT_RE = "(?:" + "|".join(sorted(_LEN_UNIT, key=len, reverse=True)) + ")"
+_LEN_RE = re.compile(rf"(?P<n>{_LEN_NUM_RE}) (?P<u>{_LEN_UNIT_RE})(?P<h> and a half)?|(?P<n2>{_LEN_NUM_RE}) and a half (?P<u2>{_LEN_UNIT_RE})")
+_DECIMAL = re.compile(r"[0-9]\s?[.,]\s?[0-9]")          # "1.5 hours": `normalise` would read it as 15; never read
+
+
+def _len_body(t: str) -> str:
+    """`t` with its leads (_LEN_LEAD, up to three) and a last "or so" taken off."""
+    for _ in range(3):
+        f = next((x for x in _LEN_LEAD if t.startswith(x + " ")), None)
+        if f is None:
+            break
+        t = t[len(f) + 1:]
+    return t[:-6] if t.endswith(" or so") else t
+
+
+def length_minutes(body: str, day: float, week_days: int) -> float | None:
+    """A length as said (`_len_body` already off) in minutes, a day being `day` minutes and a week `week_days` days; None
+    when it is not one."""
+    unit = {"m": 1, "h": 60, "d": day, "w": day * week_days}
+    if body in _LEN_FIXED:
+        u, n = _LEN_FIXED[body]
+        return unit[u] * n
+    m = _LEN_RE.fullmatch(body)
+    if not m:
+        return None
+    n, u = (m.group("n"), m.group("u")) if m.group("n") else (m.group("n2"), m.group("u2"))
+    v = int(n) if n.isdigit() else _LEN_NUM[n]
+    return unit[_LEN_UNIT[u]] * (v + (0.5 if m.group("h") or m.group("n2") else 0))
+
+
+def length_answer(text: str, options) -> Match | None:
+    """At a time follow-up (TOOK_IDS offered, each with its `minutes`): the answer a spoken length picks, as a decide. Its
+    words, leads off, that are an offered answer's own words or synonym are that answer; else the length in minutes: the
+    answer one of whose own phrases says that same length ("2 hours" as "two hours"), else the answer whose interval holds it, the one whose geometric middle is nearer when two do (they overlap by design), the
+    first answer below the first bound and the last above the last. None for anything else."""
+    if not isinstance(text, str) or _DECIMAL.search(text[:MAX_CHARS]):
+        return None
+    opts = {o["id"]: o for o in options or [] if isinstance(o, dict) and o.get("id") in TOOK_IDS}
+    if set(opts) != set(TOOK_IDS):
+        return None
+    t = normalise(text)
+    body = _len_body(t)
+    if not body:
+        return None
+    try:
+        b = {i: (float(opts[i]["minutes"][0]), float(opts[i]["minutes"][1])) for i in TOOK_IDS}
+        day, week = float(opts["day"]["day_minutes"]), int(opts["day"]["week_days"])
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+    if day <= 0 or week <= 0 or any(lo <= 0 or hi < lo for lo, hi in b.values()):
+        return None
+    for i in TOOK_IDS:
+        if body == _clean(str(opts[i].get("words") or "").lower()) or body in SYNONYMS.get(i, ()):
+            return Match("decide", option=i, words=t)
+    v = length_minutes(body, day, week)
+    if v is None or v <= 0:
+        return None
+    same = {i for i in TOOK_IDS for p in SYNONYMS.get(i, set()) | {_clean(str(opts[i].get("words") or "").lower())}
+            if (w := length_minutes(_len_body(p), day, week)) is not None and abs(w - v) < 1e-6}
+    if len(same) == 1:                                     # "2 hours" is "two hours", "30 minutes" is "half an hour": as said
+        return Match("decide", option=same.pop(), words=t)
+    held = [i for i in TOOK_IDS if b[i][0] <= v <= b[i][1]]
+    if not held:
+        if v < b[TOOK_IDS[0]][0]:
+            held = [TOOK_IDS[0]]
+        elif v > b[TOOK_IDS[-1]][1]:
+            held = [TOOK_IDS[-1]]
+        else:
+            return None
+    i = min(held, key=lambda k: abs(math.log(v / math.sqrt(b[k][0] * b[k][1]))))
+    return Match("decide", option=i, words=t)
 
 
 def project_key(text) -> str:
