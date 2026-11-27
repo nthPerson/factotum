@@ -2837,7 +2837,8 @@ print `200`; within the next five minutes the Log's `followups` row (one look); 
 **The suite's two whole runs.** The first run, on the documents head with `-n 8`: **1 failed, 6362 passed, 2 skipped** in 502 s. The one failure,
 `tests/test_lookup_tool.py::test_the_cli_runs_a_lookup_under_its_ceiling` (the lookup's budget read 0.15 where the test expects 0.12: the running
 turn's reserve was not counted), passes when its file is run alone (7 passed) and none of its code is in this release's diff: a timing-sensitive test
-of before, recorded in OPEN_POINTS and not re-run until green. LEAD: second run
+of before, recorded in OPEN_POINTS and not re-run until green. The second run, on the final code (the fix pass and the hint's row), with `-n 8`:
+**6368 passed, 2 skipped** in 504 s, no failure.
 The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) show no
 diff against main; `TYPED_STMTS` 265 and `VOICE_STMTS` 155 did not move.
 
@@ -2857,7 +2858,8 @@ right; Not right staged the record ("the tag: not Led others") and the tag row (
 **The looks** (Chromium at 390 px light and dark, 1280 px, and 1440 px light and dark): the three cards (a kind, nothing fits, a signal) with the head
 line and the project, the day, what Factotum filed it as; 16 chips after Not right (the filed kind left out), 17 chips and None of them at once on
 "found no kind"; chips 44 px high at 390 px and above Review's bar; no sideways scroll at any width; Show the task with no tag chip or picker inside;
-0 page errors and no failing API call. Found and fixed in the fix pass: at 1280 and 1440 px the "Which kind was it?" hint shared its row with the first chip.
+0 page errors and no failing API call. Found and fixed: at 1280 and 1440 px the "Which kind was it?" hint shared its row with the first chip; the fix pass's `flex` change alone did not hold (a
+card's paragraphs are capped at 62ch), so the hint also takes `max-width: none`, and was then seen on its own row at 1440, 1280 and 390 px.
 
 **The listening** (typed Review aloud turns on the copy, free: `python -m factotum assistant … --db COPY`, no `--sentences`): the card read "A question
 about a tag from the <project> project: <name>, done today. Factotum filed it as Writing." then "Right, or not right? You can also say the kind it was.";
