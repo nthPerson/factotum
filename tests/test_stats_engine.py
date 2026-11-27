@@ -39,6 +39,7 @@ def test_flow_counts_each_close_once(conn, cfg, world):
     f = p["figures"]
     # came: the 41 counted tasks made in November (51 less the 8 imported, p_dup merged away and m_undo taken back)
     assert (f["came"], f["finished"], f["dropped"], f["let_go"], f["open_now"]) == (41, 22, 3, 2, 13)
+    assert f["overdue"] == 3                                  # p_heard, p_later, c_open (m_past's row now says 11-30)
     # the changeover closes (imp_change_done, imp_change_drop) and the two sorted by the import are marks, never in a week
     assert p["marks"] == {"import_sorted": 2, "changeover": 2, "day": "2026-11-01"}
     assert "changeover" in p["notes"] and "import_sorted" in p["notes"]
@@ -81,7 +82,9 @@ def test_follow_through_is_two_figures(conn, cfg, world):
     # his own: p_firm and m_ontime on time, p_keep within a day (a Keep), m_move late 3, m_drop set aside, m_lapse lapsed, m_past overdue
     assert (w["came"], w["on_time"], w["within_day"], w["late"], w["aside"], w["lapsed"], w["open_overdue"]) == (7, 2, 1, 1, 1, 1, 1)
     assert (w["resolved"], w["late_days_max"], w["pct"], w["since"]) == (6, 3, None, "2026-11-01")
-    assert "below_floor" in p["notes"] and p["base"] is None
+    assert p["base"] is None and p["notes"] == []                    # each class carries its own notes
+    assert o["notes"] == ["how_unknown", "below_floor"] and w["notes"] == ["below_floor"]
+    assert (o["open"], w["open"]) == (1, 1)
     assert p["moved"] == {"ahead": 1, "after": 1}            # m_move moved ahead of time; m_past moved after it passed
     assert p["heard"] == 2                                   # p_heard never touched; p_later only set aside for later
     assert p["undated"] == {"done": 13, "dropped": 1, "let_go": 1, "open": 5}
@@ -143,7 +146,7 @@ def test_each_part_keeps_its_own_since(conn, cfg, world):
     assert s["since"] == "2026-11-12" and s["n"] == 2 and s["median_looked"] == 6
     assert [w["start"] for w in s["weeks"]] == ["2026-11-09", "2026-11-16", "2026-11-23"]     # nothing drawn before the first walk
     assert r["voice"] == {"since": "2026-11-20", "review": 1, "talk": 1}
-    assert r["applies"] == {"since": "2026-11-14", "by_voice": 1, "by_hand": 1}
+    assert r["applies"] == {"since": "2026-11-14", "by_voice": 1, "by_hand": 1, "all": 2}
     assert r["followups"] == {"since": "2026-11-02", "made": 7, "answered": 4, "unsure": 1, "passed": 1, "waiting": 1}
     m = panel(conn, cfg, "multi")
     assert m["since"] == "2026-11-04" and (m["tasks"], m["reached"], m["marked"], m["steps_closed"], m["steps_total"]) == (2, 1, 1, 3, 4)
@@ -213,3 +216,58 @@ def test_the_live_records_are_task_records_own(conn, cfg, world):
         t, a = task_records.live(conn, "task_time", tid, "took"), task_records.live(conn, "task_answers", tid, "dropped")
         assert took.get(tid) == (t["bucket"] if t else None) and why.get(tid) == (a["answer"] if a else None)
     assert len(took) == 8 and len(why) == 2
+
+
+def test_the_other_panels_by_hand(conn, cfg, world):
+    out = stats.run(conn, cfg, MONTH, W.TODAY)["panels"]
+    rows = {r["key"]: r for r in out["sources"]["rows"]}
+    assert {k: (r["tasks"], r["finished"], r["dropped"], r["let_go"], r["open"], r["other"], r["not_real"]) for k, r in rows.items()} == {
+        "hand": (25, 15, 2, 2, 6, 0, 0), "canvas": (8, 4, 0, 0, 2, 2, 0), "recording": (8, 3, 1, 0, 4, 0, 1)}
+    assert out["sources"]["recordings"] == {"count": 2, "tasks": 8, "median": 3, "most": 5, "most_finished": 2}
+    assert out["sources"]["not_real"] == 1
+    p = out["people"]
+    assert (p["owe"], p["owed"]) == (2, {"tasks": 3, "finished": 3, "dropped": 0, "open": 0})
+    assert [(r["name"], r["tasks"]) for r in p["rows"]] == [("Person A", 2), ("Person B", 1)]
+    c = out["claude"]
+    assert (c["rows"]["mail"]["dismissed"], c["rows"]["planner"]["accepted"], c["rows"]["recording"]["undone"]) == (1, 1, 1)
+    assert (c["rows"]["ripple"]["offered"], c["rows"]["filing"]["offered"], c["offered"], c["accepted"]) == (1, 1, 5, 1)
+    assert c["assistant"]["egress_total"] == 0
+    e = out["estimates"]["sizes"]
+    assert [(e[s]["lo_bucket"], e[s]["hi_bucket"]) for s in ("S", "M", "L")] == [("hour", "hour"), ("few_hours", "day"), ("day", "few_days")]
+    assert [e[s]["meant"] for s in ("XS", "S", "M", "L")] == ["under_30", "hour", "few_hours", None]   # 15, 60, 240 minutes; L has none
+    assert out["estimates"]["longest"] == {"id": world["m_large2"], "bucket": "week_plus", "elapsed": 12}
+    q = out["curio"]
+    assert q["longest_lived"] == {"id": world["c_late"], "days": 23}
+    assert q["fastest_firm"] == {"id": world["m_ontime"], "days": 13}
+    assert q["most_mentioned"] == {"id": world["p_keep"], "n": 2}
+    # judged by the day and finished this month: outside c_on, c_within, c_late (none on its day; c_nostate is how unknown);
+    # his own p_firm, m_ontime (on its day), p_keep, m_move. Never one figure for both.
+    assert q["same_day"] == {"outside": {"n": 0, "of": 3}, "own": {"n": 1, "of": 4}}
+    # his own closes this month by local hour: 12:00 holds ten (m_report, m_bike, the three XS, p_large1, p_firm, m_move,
+    # m_ontime, p_keep), 13:00 five, 14:00 three, 15:00 four
+    assert out["rhythm"]["closes"]["busiest"] == {"h1": 12, "h2": 13, "n": 10}
+
+
+def test_an_act_after_a_reopen_counts_before_the_judged_close(conn, cfg, world):
+    tid = W._task(conn, 500, "Hang the poster", source="Plaud", project="Project A", due="2026-11-20", hard=1,
+                  created_at=W.at("2026-11-02"), source_key="plaud:rec_c:500")
+    conn.commit()
+    W._act(conn, cfg, [{"op": "done", "task_id": tid}], "planner", "2026-11-05")     # closed by an automation
+    W._act(conn, cfg, [{"op": "reopen", "task_id": tid}], "ui", "2026-11-06")
+    W._act(conn, cfg, [{"op": "keep", "task_id": tid}], "review", "2026-11-07")
+    W._act(conn, cfg, [{"op": "done", "task_id": tid}], "ui", "2026-11-20")
+    f = stats.facts(stats.read(conn, cfg), cfg, W.TODAY)[tid]
+    assert (f["commitment"], f["outcome"]) == ("accepted", "on_time")
+
+
+def test_an_imported_tasks_acts_count_after_the_changeover(conn, cfg, world):
+    for tid, name, source in ((501, "Fix the gate", "Manual"), (502, "Read the manual", "Plaud")):
+        W._task(conn, tid, name, source=source, created_at=W.at("2026-10-03"))
+        conn.execute("INSERT INTO links (task_id, kind, ref, created_at) VALUES (?, 'notion_page', ?, ?)", (tid, f"{tid:032x}", W.at("2026-10-03")))
+    conn.commit()
+    W._act(conn, cfg, [{"op": "set", "task_id": 501, "fields": {"due": "2026-11-24", "hard": 1}}], "ui", "2026-11-15")
+    W._act(conn, cfg, [{"op": "keep", "task_id": 502}], "review", "2026-11-10")
+    fx = stats.facts(stats.read(conn, cfg), cfg, W.TODAY)
+    assert fx[501]["imported"] and (fx[501]["commitment"], fx[501]["outcome"]) == ("own", "open_overdue")
+    assert fx[502]["imported"] and fx[502]["commitment"] == "undated"
+    assert fx[world["imp_open"]]["commitment"] is None        # its Keep was on the changeover day: not known as his

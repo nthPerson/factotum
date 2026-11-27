@@ -74,12 +74,12 @@ class Record:
 # ---- reading ----------------------------------------------------------------------------------------------------------------
 
 def _select(conn, sql: str) -> list[dict]:
-    """One statement's rows as dicts, whatever the connection's row factory. A table (or a column) an older copy lacks reads
-    as no rows."""
+    """One statement's rows as dicts, whatever the connection's row factory. A table an older copy lacks reads as no rows; a
+    missing column is an error (a misspelt or renamed column must never read as an empty table)."""
     try:
         cur = conn.execute(sql)
     except sqlite3.OperationalError as e:
-        if "no such table" in str(e) or "no such column" in str(e):
+        if "no such table" in str(e):
             return []
         raise
     cols = [d[0] for d in cur.description]
@@ -265,11 +265,17 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
         changeover = D.changeover(t, cfg, imported=imported, history_start=hist)
         cday = D.close_day(t, cfg, imported=imported, history_start=hist) if t["status"] in CLOSED else None
         group = D.source_group(t["source"])
-        close_id = next((c["id"] for c in ch if c["field"] == "status" and c["new"] in CLOSED), None)
+        # "Before any close" is before the close that is judged: the task's final non-void close (the design judges a reopened
+        # task on its final close), never that close's own rows. An open task has no judged close: every act counts.
+        close_id = None
+        if t["status"] in CLOSED:
+            close_id = next((c["id"] for c in reversed(ch) if c["field"] == "status" and c["new"] in CLOSED), None)
         before = [c for c in ch if close_id is None or c["id"] < close_id]
         if close_id is None and t["status"] in CLOSED:      # closed outside a batch: an act counts only by its close day
             raw = _day(t["completed_at"], cfg)
             before = [c for c in ch if raw is None or (_day(c["at"], cfg) or raw) <= raw]
+        if imported:            # before the changeover nothing he did is known; an owner act after it counts as for any task
+            before = [c for c in before if hist is not None and (_day(c["at"], cfg) or hist) > hist + timedelta(days=1)]
         owner_acts = [c for c in before if _owner(c)]
         created_by_owner = any(c["field"] == "created" for c in owner_acts)
         dc = D.due_that_counts(t["due"], t["hard"], [{"at": c["at"], "field": c["field"], "old": c["old"], "new": c["new"]}
@@ -282,10 +288,7 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
         took_by_due = any((_day(c["at"], cfg) or date.max) <= counted_day for c in taking) if counted_day else took_any
         dating = [_day(c["at"], cfg) for c in owner_acts
                   if c["field"] in ("due", "hard") and D.taking_on(c["field"], c["new"], beside=frozenset(fields_of[(c["batch_id"], tid)] - {c["field"]}), source=c["source"])]
-        made_by_owner = (t["source"] or "").strip() in ("Manual", "Chat", "Assistant") or created_by_owner
-        if imported:
-            made_by_owner = took_any = took_by_due = False
-            dating = []
+        made_by_owner = created_by_owner if imported else ((t["source"] or "").strip() in ("Manual", "Chat", "Assistant") or created_by_owner)
         dated_by_owner = D.owner_dated([d for d in dating if d is not None], counted_day) if counted_day else False
         counted = tid not in merged_away and t["closed_by"] != "undo"
         commitment = D.commitment(group=t["source"], firm=firm, outside=outside, made_by_owner=made_by_owner,
@@ -307,6 +310,7 @@ def facts(rec: Record, cfg, today: date) -> dict[int, dict]:
             "id": tid, "name": t["name"], "status": status, "closed_by": t["closed_by"], "effort": t["effort"], "size": _size(t),
             "project": t["project"], "area": t["area"], "source": t["source"], "longterm": bool(t["longterm"]),
             "counterpart": t["counterpart"], "waiting_on": t["waiting_on"],
+            "overdue": status == "open" and D.due_class(t, today, cfg) == "overdue",
             "counted": counted, "imported": imported, "sorted_by_import": t["closed_by"] == "import",
             "changeover": changeover, "close_day": cday, "raw_close_day": _day(t["completed_at"], cfg) if status in CLOSED else None,
             "group": group, "learned_on": learned, "created_day": created_day, "start_day": start,
@@ -446,6 +450,7 @@ def _flow(x: _Ctx) -> dict:
     fs, notes = x.counted, ["part_weeks"]
     fig = _flow_figures(x, fs, x.rng, ("all", "all"))
     fig["open_now"] = sum(1 for f in fs if f["status"] == "open")
+    fig["overdue"] = sum(1 for f in fs if f["overdue"])
     if fig["open_start"] and not fig["open_start"]["exact"]:
         notes.append("approximate")
     weeks = _weeks(x, fs, x.rng)
@@ -481,7 +486,7 @@ def _flow(x: _Ctx) -> dict:
         rows = []
         for k in sorted(groups):
             r = _flow_figures(x, groups[k], x.rng, (scope_kind, k) if scope_kind else None)
-            r.update(key=k, open_now=sum(1 for f in groups[k] if f["status"] == "open"))
+            r.update(key=k, open_now=sum(1 for f in groups[k] if f["status"] == "open"), overdue=sum(1 for f in groups[k] if f["overdue"]))
             rows.append(r)
         out["split_rows"] = rows
     _tag_note(x, "flow", out["notes"])
@@ -512,7 +517,11 @@ def _class_figures(fs: list, classes: tuple, rng, since) -> dict:
     out["pct"] = _pct(out["on_time"], out["resolved"]) if out["resolved"] >= FLOOR else None
     out["imported"] = sum(1 for f in items if f["imported"] and f["outcome"] in D.RESOLVED)
     out["changeover"] = sum(1 for f in items if f["changeover"])
+    out["open"] = out["open_ahead"] + out["open_overdue"]
     out["moved"] = {"ahead": sum(1 for f in items if f["due"]["moved_ahead"]), "after": sum(1 for f in items if f["due"]["moved_after"])}
+    notes: list[str] = []
+    _class_notes(out, notes)
+    out["notes"] = [n for n in NOTES if n in set(notes)]
     return out
 
 
@@ -535,8 +544,6 @@ def _follow(x: _Ctx) -> dict:
     fs, notes = x.counted, []
     outside = _class_figures(fs, OUTSIDE_CLASS, x.rng, None)
     own = _class_figures(fs, OWN_CLASS, x.rng, x.hist)
-    _class_notes(outside, notes)
-    _class_notes(own, notes)
     undated = {"done": 0, "dropped": 0, "let_go": 0, "open": 0}
     for f in fs:
         if f["commitment"] != "undated" or f["not_real"]:
@@ -738,7 +745,8 @@ def _sources(x: _Ctx) -> dict:
     recs = {"count": len(per_rec), "tasks": sum(sizes), "median": _rank(sizes, 0.5),
             "most": len(per_rec[most_ref]) if most_ref else None,
             "most_finished": sum(1 for f in per_rec[most_ref] if f["finished"]) if most_ref else None}
-    return _panel("all", None, len(made), (), rows=sorted(rows.values(), key=lambda r: (-r["tasks"], r["key"])), recordings=recs)
+    return _panel("all", None, len(made), (), rows=sorted(rows.values(), key=lambda r: (-r["tasks"], r["key"])), recordings=recs,
+                  not_real=sum(r["not_real"] for r in rows.values()))
 
 
 # Days from asked to finished -----------------------------------------------------------------------------------------------
@@ -793,7 +801,8 @@ def _clip(x: _Ctx, since: date | None) -> tuple[date | None, date]:
 
 def _rhythm(x: _Ctx) -> dict:
     cfg = x.cfg
-    closes = {"since": _iso(x.hist), "weekdays": [0] * 7, "hours": [0] * 24, "n": 0}
+    closes = {"since": _iso(x.hist), "weekdays": [0] * 7, "hours": [0] * 24, "n": 0, "busiest": None}
+    his_hours = [0] * 24
     merged = {(c["batch_id"], c["task_id"]) for c in x.rec.changes if c["field"] == "closed_by" and c["new"] in ("merge", "undo")}
     for c in x.rec.changes:
         if c["void"] or c["field"] != "status" or c["new"] not in ("done", "dropped") or (c["batch_id"], c["task_id"]) in merged:
@@ -804,6 +813,11 @@ def _rhythm(x: _Ctx) -> dict:
         closes["weekdays"][at.weekday()] += 1
         closes["hours"][at.hour] += 1
         closes["n"] += 1
+        if D.owner_batch(c["source"], c["cause"])[0]:
+            his_hours[at.hour] += 1
+    if sum(his_hours) >= FLOOR:               # the busiest hour of his own closes, the earliest on a tie
+        h = max(range(24), key=lambda i: (his_hours[i], -i))
+        closes["busiest"] = {"h1": h, "h2": h + 1, "n": his_hours[h]}
     rec_days = [d for d in (_local(r["start_utc"], cfg) for r in x.rec.recordings) if d]
     recordings = {"since": _iso(min(d.date() for d in rec_days)) if rec_days else None, "weekdays": [0] * 7, "n": 0}
     for d in rec_days:
@@ -838,6 +852,7 @@ def _rhythm(x: _Ctx) -> dict:
     for b in carry:
         if _within(_day(b["created_at"], cfg), x.rng):
             applies["by_voice" if D.by_voice(b["cause"]) else "by_hand"] += 1
+    applies["all"] = applies["by_voice"] + applies["by_hand"]
     keep = followups.keep_days(cfg)
     took = {r["task_id"]: r["bucket"] for r in x.rec.time if r["kind"] == "took"}
     why = {r["task_id"]: r["answer"] for r in x.rec.answers if r["kind"] == "dropped"}
@@ -973,9 +988,12 @@ def _claude(x: _Ctx) -> dict:
         elif r["outcome"] not in REQUEST_NOT_MACHINE:
             req["machine_refused"] += 1
     a_since = min((d for d in (_iso_day(r["day"]) for r in x.rec.cards_activity) if d), default=None)
-    assistant = {"since": _iso(a_since), "cards": cards, "lookups": lookups, "egress": egress, "staged_applied": staged,
+    assistant = {"since": _iso(a_since), "cards": cards, "lookups": lookups, "egress": egress, "egress_total": sum(egress.values()),
+                 "staged_applied": staged,
                  "handoffs": hand, "requests": req}
-    return _panel("lived", x.hist, sum(r["offered"] for r in rows.values()), (), rows=rows, changes_by=changes_by, assistant=assistant)
+    offered = sum(r["offered"] for r in rows.values())
+    return _panel("lived", x.hist, offered, (), rows=rows, offered=offered, accepted=sum(r["accepted"] for r in rows.values()),
+                  changes_by=changes_by, assistant=assistant)
 
 
 # Your estimates ------------------------------------------------------------------------------------------------------------
@@ -984,10 +1002,13 @@ def _estimates(x: _Ctx) -> dict:
     pool = [f for f in x.counted if f["finished"] and not f["has_steps"] and _answered(f)]
     order = {b: i for i, b in enumerate(D.TIME_BUCKETS)}
     floor = D.min_answers(x.cfg)["private"]
+    bounds = D.time_bounds(x.cfg)
     sizes = {}
     for s in SIZES:
         bs = sorted((f["answer"]["bucket"] for f in pool if f["size"] == s), key=order.get)
-        sizes[s] = {"n": len(bs), "lo_bucket": _rank(bs, 0.25), "hi_bucket": _rank(bs, 0.75)}
+        start = D.start_interval(s, x.cfg)        # what the capture prompt means by the size, as an answer's key (L: none)
+        meant = next((b for b in D.TIME_BUCKETS if start is not None and bounds[b] == start), None)
+        sizes[s] = {"n": len(bs), "lo_bucket": _rank(bs, 0.25), "hi_bucket": _rank(bs, 0.75), "meant": meant}
     longest = None
     if pool:
         g = min(pool, key=lambda f: (-order[f["answer"]["bucket"]], -(f["elapsed"] if f["elapsed"] is not None else -1), f["id"]))
@@ -1012,7 +1033,11 @@ def _curio(x: _Ctx) -> dict:
             recs.setdefault(m["task_id"], set()).add(m["source_ref"])
     mm = min(recs, key=lambda i: (-len(recs[i]), i)) if recs else None
     srcs = _sources(x)["recordings"]
-    hard = [f for f in done if f["due"]["hard"] and f["due"]["day"] is not None]
+    by_day = ("on_time", "within_day", "late")       # outcomes judged by the day; each class apart, a date only heard in neither
+    same = {}
+    for name, classes in (("outside", OUTSIDE_CLASS), ("own", OWN_CLASS)):
+        judged = [f for f in done if f["commitment"] in classes and f["outcome"] in by_day]
+        same[name] = {"n": sum(1 for f in judged if f["close_day"] == f["due"]["day"]), "of": len(judged)}
     order = {b: i for i, b in enumerate(D.TIME_BUCKETS)}
     answered = [f for f in done if _answered(f)]
     la = min(answered, key=lambda f: (-order[f["answer"]["bucket"]], f["id"])) if answered else None
@@ -1021,7 +1046,7 @@ def _curio(x: _Ctx) -> dict:
                   fastest_firm={"id": fast["id"], "days": max(0, (fast["close_day"] - fast["learned_on"]).days)} if fast else None,
                   most_mentioned={"id": mm, "n": len(recs[mm])} if mm is not None and len(recs[mm]) >= 2 else None,
                   recording_most={"tasks": srcs["most"], "finished": srcs["most_finished"]} if srcs["most"] else None,
-                  same_day={"n": sum(1 for f in hard if f["close_day"] == f["due"]["day"]), "of": len(hard)} if hard else None,
+                  same_day=same,
                   longest_answered={"id": la["id"], "bucket": la["answer"]["bucket"]} if la else None)
 
 
