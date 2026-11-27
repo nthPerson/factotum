@@ -252,7 +252,26 @@ What the owner sees: nothing until a machine is set up for version 2; then Setti
 on each send the approval on his phone. Its paid checks P0 to P4 are the lead's, re-planned for version 2 (SETUP §18 "This release:
 hand-off approval"). Open: below, "Known open points after hand-off approval". The app's own Face ID lock is the next design.
 The navigation round (2026-11-26, branch `settings-nav`): the tab order Today, Review, Chat, Search, Timeline, Projects, Log, Settings;
-Settings in ten sections with a sticky section menu that marks every section on the screen, and the same menu in the voice guide.
+Settings in ten sections (eleven since task stats 1a, below) with a sticky section menu that marks every section on the screen, and the same menu in the voice guide.
+Task stats, stage 1a, "the record" (2026-11-26, design `docs/superpowers/specs/2026-11-25-task-stats-design.md`, plan
+`docs/superpowers/plans/2026-11-26-task-stats-stage-1a.md`, built on the branch `task-stats-1a` under the lean regime; the ledger
+`.superpowers/sdd/2026-11-26-task-stats-1a/progress.md`, kept under `.superpowers/kept/task-stats/stage1a/` after the deploy): what nothing
+can rebuild later, recorded in eight additive tables (`stats_days`, `stats_day_counts`, `stats_day_tasks`, `canvas_states`, `task_time`,
+`followups`, `task_answers`, `recordings`; no migration, `user_version` 3, nothing pruned): the nightly snapshot of the open list on the
+line before `expire` (`factotum/stats_snapshot.py`: `take`, `fill_horizon`, the late fill of event days); what Canvas said of each item (six
+flags, the state, the days a handed-in and a graded state were first seen, one yes or no flag for an automatic zero, never a grade or a score:
+`canvas.py` `record_states`, `zero_reading`, `states_job`, `sweep canvas --states --days-back N`; the History of a Canvas close names what Canvas
+said); each recording's start and length (`recordings`, `plaud.duration_seconds`, `sync_file.keep_recording`); the owner's own answers to
+"how long did it take?" and a "Working on it" start mark through three record ops (`time_answer`, `start_mark`, `followup_answer`: `batches`
+`RECORD_OPS`, `_record_op`; the one reader `factotum/task_records.py`; `POST /api/tasks/{id}/time` and `/start`); the rows that wait for Review's
+follow-up questions (`factotum/followups.py`: `make_rows` every five minutes, `waiting_all`, `toast_offer`; `POST /api/stats/time/ask`); the page's
+one line after an Apply off Review (six answers, Not sure, Skip, at most three a day, `timeLineHtml`), History and the Log in words, Settings →
+Stats with one switch (`stats.time.ask`); the definitions in `definitions.py` (`time_bounds`, `took_eligible`, `dropped_eligible`, `time_draw`).
+What the owner sees: the line after some tasks he finishes, "Working on it", Canvas closes that say what Canvas said, answers in words in
+History, one switch; he hears nothing new and nothing paid runs. His two config lines (`stats.time.day_minutes: [480, 720]`,
+`stats.time.week_days: 7`) go in his own file BEFORE the restart (SETUP §18 "This release: task stats, the record"). Stages 1f (Review's
+follow-up questions), 1s (the Stats tab and its engine), 1v (stats by voice), 1b (tags), 1t (the tag question), 2 (the public page) and 3 (the
+resume export) follow; open: below, "Known open points after task stats 1a".
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.
 
@@ -419,6 +438,13 @@ pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph
 | the voice guide: the reference, its entries read from the matcher's tables, the route, the overlay | SPEC §9 "The voice guide", §5 "The voice guide's sentence"; SETUP §23 | `factotum/aloud/guide.py` (`GROUPS`, `WORDS`, `Entry`, `ENTRIES`, `build_entries`, `_take`, `_PREFER`, `ModelEntry`, `MODEL_ENTRIES`, `NOT_LISTED`, `state_for`, `example_project`, `show`, `reference`), `api.py` (`voice_guide`, `GET /api/voice/guide`, `/help/voice`, `SHORTCUT_PATHS`' `help`), `aloud/assist.py` (`SAID["guide_on_screen"]`), `web/app.js` (`GUIDE_WORD`, `vguide`, `voiceGuideHtml`, `voiceGuideDraw`, `voiceGuideOpen`, `voiceGuideClose`, `voiceGuideShown`, `voiceGuideControl`, `voiceGuideLinkHtml`, `voiceGuideClick`, `voiceGuideCapture` (the window-capture listener), `parseAddress`' `help`), `index.html` (`#voice-help`, `#voice-guide`), `app.css` (`.vhelp`, `.vguide`), `tests/test_voice_guide.py`, `tests/test_voice_guide_page.py` |
 | the tab order; Settings in sections; the section menu (Settings and the voice guide) | SPEC §9 (the tab order, "Settings in sections, and the section menu") | `web/index.html` (the tab buttons), `web/app.js` (`TABS`; `SECNAV_WORD`, `SETTINGS_SECS`, `SETTINGS_VOICE`, `setNav`, `vguide.on` / `first`; the pure `secNavHtml`, `secOnScreen`, `secTarget`, `secNavDelta`, `settingsSectioned`; `settingsPage` (render's `settings:`), `secNavApply`, `settingsNavLook` (render, after the draw), `voiceGuideNavLook`, `secNavSoon`, `secNavClick`, `secNavBars`; `voiceGuideHtml(g, words, on)`, `machinesSettingsHtml` and `passkeysSettingsHtml`'s `h4.setsub`, `HANDOFF_WORD.machinesHead`, `GUIDE_WORD.sections`), `api.py` (`PAGE_TABS`), `app.css` (`.secnav`, `.setnav`, `.vgnav`, `h4.setsub`), `tests/test_settings_nav.py` |
 | the three hand-run tools and the unit file | SETUP §8, §23 | `tools/aloud_words.py` (+ `.mjs`, `.html`), `tools/aloud_restart.py` (+ `.mjs`), `tools/aloud_soak.py` (+ `.mjs`), `deploy/factotum.service` |
+| task stats 1a: the eight tables, the answers' keys and bounds, who is asked, the config keys | SPEC §4 "The record of task stats, stage 1a", §5 "Task stats, stage 1a: the definitions"; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §4.5, §22 | `factotum/db.py` (`SCHEMA`: `stats_days`, `stats_day_counts`, `stats_day_tasks`, `canvas_states`, `task_time`, `followups`, `task_answers`, `recordings`), `factotum/definitions.py` (`STATS_VERSION`, `TIME_BUCKETS`, `TIME_LABELS`, `DROP_REASONS`, `DROP_LABELS`, `NOT_ASKED_CLOSERS`, `working_day`, `time_bounds`, `time_draw`, `took_eligible`, `dropped_eligible`), `config.py` (`stats.time.ask` in `SETTINGS_KEYS`, `DEFAULTS`), the three YAML files (`stats.time.*`, `review.followups.*`), `__main__._not_migrated` (nineteen), `tests/test_stats_schema.py`, `tests/test_stats_definitions.py` |
+| the nightly snapshot and the late fill of event days | SPEC §4, §10 "The two jobs of task stats" | `factotum/stats_snapshot.py` (`take`, `_state`, `_scope_counts`, `_activity`, `config_view`, `fill_horizon`, `FILL_MAX`), `scheduler.py` (`_daily("stats_snapshot", …)` on the line before `expire`, `_build`), `tests/test_stats_snapshot.py` |
+| what Canvas said of an item: the flags, the first-seen days, the zero flag, the wider read, a close's note | SPEC §5 "Canvas: what it said", §6 `sweep canvas --states` | `factotum/canvas.py` (`FLAGS`, `STATE_NOTES`, `flags_of`, `assignment_ref`, `zero_reading`, `close_note`, `record_states`, `states_job`, `ZERO_READS`, `ZERO_READS_WIDE`, `ZERO_READ_TIMEOUT_S`, `_read_zeros`), `__main__.py` (`sweep canvas --states --days-back`), `tests/test_canvas_states.py` |
+| a recording's start and length | SPEC §4, §5 | `factotum/plaud.py` (`duration_seconds`), `factotum/sync_file.py` (`keep_recording`, `run`), `tests/test_recordings.py` |
+| the record ops, their undo, the one reader of the records, the two task routes | SPEC §4 "The three record ops", §9 "Task stats, stage 1a, on the page" | `factotum/batches.py` (`RECORD_OPS`, `RECORD_FIELDS`, `TIME_HOWS`, `ANSWER_HOWS`, `ANSWER_KINDS`, `NO_BOUNDS`, `_record_op`, `_undo_entries`' `record` branch, `apply(time_bounds=)`), `factotum/task_records.py` (`live`, `answered`, `of_task`, `answer`, `start`), `views.changed_since` and `aloud/assist.py::changed_since` (the two readers that leave the fields out), `api.py` (`TimeBody`, `POST /api/tasks/{task_id}/time` and `/start`, `GET /api/tasks/{task_id}`'s `time`, `NOT_PRESS`), `tests/test_task_time.py` |
+| the follow-up rows: the maker, what waits, the toast's pick, the route | SPEC §5, §10 "The two jobs of task stats" | `factotum/followups.py` (`make_rows`, `waiting_all`, `waiting`, `toast_offer`, `KINDS`, `SINCE_KEY`, `per_sitting`, `keep_days`, `delay_minutes`, `ask_per_day`), `scheduler.py` (`FOLLOWUPS_EVERY_MIN`, `_every("followups", …)`), `api.py` (`AskBody`, `POST /api/stats/time/ask`), `tests/test_followups.py` |
+| the page's time line, "Working on it", their words, Settings → Stats | SPEC §9 "Task stats, stage 1a, on the page" | `web/app.js` (`TIME_WORD`, `TIME_KEYS`, `DROP_WORD`, `toast` (`timeFor`, `line`), `toastEnd`, `timeDue`, `timeAsk`, `timeShow`, `timeLineHtml`, `timeWire`, `timeAnswer`, `startBtnHtml`, `startMark`, `fieldSaid`, `timeSaid`, `batchLine`, `changeLines`, `statsSettingsHtml`, `SETTINGS_SECS`, `RUN_NAMES`), `app.css` (`.toast.timed`, `.tline`, `.tq`, `.tname`), `tests/test_time_page.py`, `tests/test_aloud_page_parity.py` (`GLUE_EDITS` for `renderSettings`), `tests/test_settings_nav.py` |
 
 ## Commands
 
@@ -496,6 +522,8 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # connection (only the two Settings rows) and NEVER migrates; no database file: the machines only (and `--folder`
                                                    # exits 2). It judges a folder by its default `where` and does not compare the card's defaults with the machine's
                                                    # limits (the confirm does). Exit 0 all ready, 1 not, 2 unknown name
+# task stats 1a (SETUP §18 "This release: task stats, the record")
+.venv/bin/python -m factotum sweep canvas --states --days-back N   # the one-time wider read of what Canvas said of each item, N 1 to 730 (about 100 back to the semester's start): free, reaches Canvas, writes `canvas_states` only (no task, no batch, no first-seen day), at most 200 extra submission reads ("K left for the next read": run it again); either flag alone, or off canvas, is exit 2 before the database opens; it runs `init_db`, so after the deploy or on a copy
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
@@ -1797,9 +1825,10 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   `Scheduler._prune_cards` runs in a savepoint whose failure costs only itself
   (`tests/test_cards_api.py::test_next_reads_only`, `tests/test_holding_cards.py::test_keep_days_in_the_three_files`,
   `test_a_locked_database_costs_the_cards_prune_only`).
-- **`__main__._not_migrated` names the first ELEVEN missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
+- **`__main__._not_migrated` names the first NINETEEN missing items** (2026-11-24, Ruling 1 of stage 3, `missing[:5]`; stage 4's call 21,
   `missing[:7]`; stage 5's call 16, `missing[:9]`, `tests/test_handoff_schema.py::test_not_migrated_names_nine_and_still_reaches_the_mode_column`
-  (its name kept); hand-off approval, 2026-11-25, `missing[:11]`):
+  (its name kept); hand-off approval, 2026-11-25, `missing[:11]`; task stats 1a, 2026-11-26, `missing[:19]`,
+  `tests/test_stats_schema.py::test_not_migrated_names_nineteen`, a bb3ab54 file's first nineteen missing names are its nine tables, the eight new ones, then `chat_messages.about` and `aloud_sessions.mode`):
   `cards`, `lookups`, `egress`, `handoffs`, `handoff_tokens`, `passkeys`, `handoff_requests` and `assistant_read.runs_json` are now listed first, and with fewer the message for a file of before stage 2A lost
   `aloud_sessions.mode`, which the unedited `tests/test_assist_schema.py::test_the_read_only_commands_say_a_bb3ab54_file_is_older` pins
   (`tests/test_outside_schema.py::test_not_migrated_still_names_the_mode_column`). Change the number for a new table; stage 4 also
@@ -2384,6 +2413,110 @@ The service runs `.venv/bin/python`, never system Python (`deploy/factotum.servi
   number, so a number a version-2 request used there is refused (`seen` / `path`, from the code, not rehearsed). The three questions
   that are the OWNER's (stage 2A's, under 2B above) are unchanged. NEXT: the app's own Face ID lock, a design of its own reusing
   `passkeys` and the page's helpers.
+- **No Canvas grade or score is ever stored, logged or raised** (2026-11-26, task stats 1a, the owner's boundary; `canvas.zero_reading`,
+  `record_states`, `canvas_states`): the score is read inside `zero_reading` and leaves it as one of yes, no or not-known
+  (`zero_unsubmitted`); the table has no column for a number; a failed or unreadable read is "not known" and never overwrites a known
+  flag. Any new Canvas reader keeps the flag and drops the number (`tests/test_canvas_states.py::test_only_the_flag_is_kept`,
+  `::test_zero_reading_trusts_only_what_it_can_read`, `::test_the_flag_follows_canvas_and_a_failed_read_keeps_it`).
+- **A wider Canvas read never stamps a first-seen day** (2026-11-26, the Task 3 review's one important finding; `canvas.record_states(wide=True)`):
+  `submitted_seen` and `graded_seen` say the day a sweep first SAW the flag set, and a read that goes back N days did not see the moment, so
+  neither a row it makes nor an existing row gets a day from it, and the ordinary sweep after it finds the flag already 1. The days also
+  stay empty when the first ordinary read already found the flag set
+  (`tests/test_canvas_states.py::test_a_wider_read_stamps_no_first_seen_day_and_a_skipped_course_spends_no_read`). A failed extra read
+  never fails the sweep: catch `(httpx.HTTPError, ValueError, …)`, because a non-JSON body raises `ValueError` from `r.json()`
+  (`::test_a_failed_extra_read_never_fails_the_sweep`).
+- **`time_answer` needs `time_bounds` from its CALLER, and the page cannot choose them** (2026-11-26, Planner's call 5;
+  `batches.apply(time_bounds=)`, `NO_BOUNDS`, `task_records.answer`): `batches.apply` takes no config, so a batch applied without the
+  bounds skips a `time_answer` that is not `unsure`; the time route passes `definitions.time_bounds(cfg)` and ignores any `lo_min` /
+  `hi_min` in the body; `/api/batches/apply` passes none. An answer's bounds are stored on its row at the moment it is written and never
+  recomputed, which is why the owner's two config lines go in before the restart
+  (`tests/test_task_time.py::test_a_time_answer_without_the_callers_bounds_is_skipped`, `::test_the_page_cannot_choose_the_bounds`,
+  `::test_the_bounds_are_stored_and_survive_a_change_of_the_working_day`).
+- **A record is LIVE only when it is not marked removed AND its batch is not undone** (2026-11-26, Planner's call 7;
+  `task_records.live`, `answered`, `of_task`, the snapshot's `finished_time` SQL): an older build's Undo does not know the entry, marks the
+  batch undone and leaves the row, so "marked removed" alone would read a taken-back answer as live. Every reader joins `batches`; a new
+  reader of `task_time` or `task_answers` goes through `task_records`. Undo of a record batch marks ITS row removed, puts back the row it
+  replaced only while its own row is still live, and never deletes
+  (`tests/test_task_time.py::test_live_means_not_removed_and_its_batch_not_undone`, `::test_the_snapshot_and_live_agree_on_an_undone_batch`,
+  `::test_undo_marks_the_row_removed_and_never_deletes`).
+- **The record ops are closed to a connector, a skill and a chat turn, but the tray takes them by name** (2026-11-26, Planner's call 6;
+  `batches.RECORD_OPS`, `tray.OPS = batches.OPS | …`, `tray.py` unedited): the ops are in no allowlist of `stage_changes`, `apply_changes`
+  or the chat proposals, and the two task routes are the only way the page writes one. A tray row holding one decides nothing and lays
+  nothing over a task, and a staged `time_answer` is skipped at Apply for want of bounds, showing only in `skipped`: nothing stages one in
+  1a. Stage 1f, whose answers ride the tray, must pass `time_bounds` in `tray.apply` or refuse the ops in `tray.clean_entry`
+  (`tests/test_task_time.py::test_no_outside_path_can_send_a_record_op`, `::test_a_tray_row_holding_a_record_op_decides_nothing`).
+- **The record fields are left out of both `changed_since` readers** (2026-11-26; `views.changed_since`, `aloud/assist.py::changed_since`, the
+  one edit under `aloud/`): a `changes` row with field `time` or `answer` is no change to the task, so a spoken "undo" of an add still works
+  after an answer and a list is not "changed since" for one. A new `changes.field` that is a record joins the condition in both
+  (`tests/test_task_time.py::test_neither_reader_calls_it_changed_since`,
+  `::test_the_voices_undo_of_an_add_still_drops_the_task_after_a_record`).
+- **`followups.py` is the one maker of `followups` rows, and nothing on Review's path reads the table in 1a** (2026-11-26;
+  `followups.make_rows`, `toast_offer`, `waiting_all`): no other module inserts, updates or deletes a row, and the untouched Review,
+  voice and walk modules do not name it, so Review's golden recordings stay as they were
+  (`tests/test_followups.py::test_only_the_job_and_the_toast_route_write_the_table`). Stage 1f reads it through `waiting`.
+- **The follow-up job returns None when it made nothing, and its mark never passes a batch younger than the delay** (2026-11-26;
+  `followups.make_rows`, `FOLLOWUPS_EVERY_MIN`): it runs every five minutes, and `Scheduler._run` logs a `runs` row for any line returned, so
+  a first run (which only writes `state.followups.since_batch`) and an empty one return None; the walk stops at the first batch applied less
+  than `review.followups.delay_minutes` ago, so a close is never judged before its Undo window is over, and an undone batch is passed over
+  (`tests/test_followups.py::test_the_first_run_marks_and_makes_nothing`, `::test_the_mark_never_passes_a_batch_that_is_too_young`,
+  `::test_a_close_undone_before_the_delay_makes_no_row`). A close applied in the ten minutes before the very first run gets no question.
+- **The snapshot never copies a text column, and its `followups_waiting` count can never fail it** (2026-11-26, Task 6's fix round;
+  `stats_snapshot.take`, `_state`): it reads category columns, numbers and codes (`stats_day_tasks.why` is the code `definitions.reason`
+  gives), never a name, a context, a heard text or a title; the `all` row's `followups_waiting` is computed inside a `try`, and a failure
+  leaves `{took: 0, dropped: 0}`; `take` never commits (the scheduler's `_run` does), writes with `INSERT OR IGNORE`, and returns None when it
+  wrote nothing (`tests/test_stats_snapshot.py::test_it_writes_no_task_and_no_text`, `::test_a_failed_followup_count_never_fails_the_snapshot`,
+  `::test_it_never_commits`). It runs on the line BEFORE `expire`, and a retry after `expire` is written and marked `after_expire`
+  (`::test_the_job_runs_on_the_line_before_expire`, `::test_a_failure_costs_only_itself_and_the_retry_is_marked`).
+- **The time line is offered from one place at three named moments, and never with the outcome question** (2026-11-26, Planner's calls 11
+  and the spec's found items 2 and 3; `applyAll` off the Review tab, `toast.time`, `timeDue`, `timeShow`, `toastEnd`, `closeAsk`): a slot of
+  its own, not `toast.next` (which `saveOutcome` overwrites); drawn inside the Apply's own toast, or after the outcome question closes, or
+  after its "Saved" toast ends, or in a toast of its own; an Apply on Review and an Undo of the Apply clear it; an answer's toast carries the
+  ANSWER's batch, so `lastBatch` is untouched. A new place that wants the line goes through `applyAll`
+  (`tests/test_time_page.py::test_the_line_comes_after_the_outcome_question_never_with_it`,
+  `::test_no_line_after_an_apply_on_review_or_an_undo_of_the_apply`, `::test_an_apply_on_review_asks_nothing`).
+- **"Marked as being worked on" is the one allowed use of "worked" in the stats wording** (2026-11-26, the lead's ruling; `TIME_WORD.marked`,
+  `api.py` and `batches.py`' start-route sentences): the stats wording otherwise says nothing of time worked, logged or spent (a start mark
+  records the instant and nothing else, spec §4.5), and `tests/test_time_page.py::test_the_words_are_the_servers` checks every `TIME_WORD`
+  value for the forbidden list with that one phrase taken out first. If it is wrong, one word in the three places.
+- **The eight stats tables are additive, never pruned, and hold no task text** (2026-11-26; `db.SCHEMA`, `__main__._not_migrated` names
+  nineteen, above): `user_version` stays 3, no backup, the build before runs beside them; `tasks` gained no column
+  (`tests/test_stats_schema.py::test_the_eight_tables_and_their_columns`, `::test_the_tables_are_additive_beside_an_older_build`,
+  `::test_nothing_was_added_to_tasks`). `stats_days.config_json` is `stats_snapshot.config_view`'s allowlist: stage 2 must keep any path
+  or URL key out of it.
+- **Never name a helper script beside a driver like a standard module** (2026-11-26, the rehearsal): a `copy.py` next to the driver was
+  imported by `factotum.config` (which does `import copy`) and re-made the rehearsal copy. A driver for a copy of the live data is a file
+  with a distinctive name, run by its path.
+- **The owner's two config lines go in his file BEFORE the restart** (2026-11-26; `stats.time.day_minutes: [480, 720]`,
+  `stats.time.week_days: 7`, decision D22): the code's default day is neutral (`[360, 480]`, 5 days) and an answer keeps the bounds it was
+  given for good; the rehearsal saw "about a day" stored as 270 to 720 minutes without them (SETUP §18 "This release: task stats, the
+  record").
+- **Known open points after task stats 1a** (2026-11-26; the ledger `.superpowers/sdd/2026-11-26-task-stats-1a/progress.md`, `rehearsal.md` and
+  the task reports, to be kept under `.superpowers/kept/task-stats/stage1a/` after the deploy; the rehearsal and the deploy are SETUP §18
+  "This release: task stats, the record"). No paid check belongs to 1a. PARKED by the reviews: a scope with no `stats_day_counts` row means
+  zero (the engine in 1s must read it so); `stats_days.config_json` holds the whole `stats` block (allowlist it for stage 2); the snapshot's
+  `stats_days` insert holds the write lock while it computes (under a second today); the first night counts up to 30 days of activity at
+  once; the tray and `POST /api/batches/apply` accept the three record ops by name (Planner's call 6; 1f decides); after a rollback the old
+  build's Undo of a NEWER record batch leaves the row it replaced marked removed (that task has no live answer; a new answer replaces it);
+  a close applied in the ten minutes before the follow-up job's first run gets no question (1f's catch-up covers it); the toast's per-day
+  cap counts every offer made that day, also one for a batch undone afterwards; `followups.waiting_all` reads every `followups` row and
+  filters in Python, and `toast_offer` counts the day's offers from every row with `toast_at` (the table gains a row per closed large or
+  medium task and per drawn small one, so it grows slowly); an ordinary Canvas fetch re-reads each graded, not-handed-in item inside its
+  `days_back` (7) every sweep, up to 20 reads. Page, from Task 6: on a phone the question can break inside "Task-N" at the hyphen (keep the
+  token on one line); an unknown bucket key reads "not sure" (misleading only for a key added later); the line in a toast of its own has an
+  empty message part; a "Working on it" press before the opened task's detail has loaded draws the plain button until it arrives (a second
+  press then answers `already` and says since when); `tests/test_settings_nav.py` was edited (its node run of `renderSettings` needs
+  `statsSettingsHtml`, `TIME_WORD` and the `stats` section; nothing loosened). NOT SEEN: dark mode beyond one phone screenshot, a real
+  iPhone, a real Canvas submission read of every form (live keys were read once, 2026-11-26: `late_policy_status` and a dict
+  `planner_override` were never seen, so no rule rests on either), a real Plaud length of every form (`9h99m`, `99m99s`, `99s` seen). The
+  design's `stats.time.buckets` table, `min_answers`, `pool_k`, `week_starts`, `outside_sources`, `tag_share` and `tag_per_week` are NOT
+  built (Planner's calls 3 and 4). LATER STAGES and what each waits on: 1f (Review's follow-up questions: the `f:` item, its order,
+  options and decisions, the counts, the catch-up seed, Review aloud's words, one pattern in the aloud controller; waits on
+  `followups.waiting`, the three ops and `task_records.answered`; may be built beside 1a; paid check T6); 1s (the Stats tab: the engine
+  `factotum/stats.py`, the panels, the question box, `tasks_stats`, "How long did these take?" posting `how: later` to the time route,
+  Settings' tap for the wider Canvas read; waits on 1a deployed; paid check T4; its tab goes between Projects and Log); 1v (stats by voice;
+  waits on 1s; paid check T5); 1b (tags; waits on 1s for the panels; paid checks T1 and T2; the backfill is the owner's tap); 1t (the tag
+  question on Review; waits on 1f and 1b); 2 (the public page; waits on 1s and 1b, the owner's settings per project, a title and a folder,
+  paid check T3, a look on the phone); 3 (the resume export; waits on 2). The owner's three questions of stage 2A stay his, unchanged.
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.

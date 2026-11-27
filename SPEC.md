@@ -637,6 +637,64 @@ directory of the file the connection has open), mode 0600, never in git (§10, �
 Task ids continue the Notion numbering (next id after import: 395), so `Task-<n>` stays the
 code the user types and says.
 
+**The record of task stats, stage 1a** (2026-11-26; design `docs/superpowers/specs/2026-11-25-task-stats-design.md`, plan
+`docs/superpowers/plans/2026-11-26-task-stats-stage-1a.md`; built on the branch `task-stats-1a`). Stage 1a records what nothing can rebuild
+later. Eight tables are added to `SCHEMA` (two partial unique indexes beside them): no migration, `user_version` stays 3, no backup,
+nothing is ever pruned, and the build before runs beside them without reading them (`__main__._not_migrated` names nineteen missing items,
+the eight tables among the first). None of them holds a task's text, a person, an address, a grade or a score.
+- `stats_days` (`day` the owner's day, PRIMARY KEY; `taken_at`; `build` the page's build stamp or `''`; `defs_version` the
+  `definitions.STATS_VERSION` (1) the counts were made under; `zone` the owner's zone's name, `UTC` when none; `config_fp` and `config_json`
+  the allowlisted values the statistics read, `stats_snapshot.config_view`): one row a night.
+- `stats_day_counts` (`day`, `scope_kind`, `scope`, `counts_json`; the three are the key): `scope_kind` is `all`, `area`, `project` (scope
+  `(none)` for a task with none) or `activity` (scope `all`, one row per event day). Numbers only. A scope with no row that day means zero.
+  A state row's counts (`stats_snapshot._scope_counts`) are `open`, `open_firm`, `overdue`, `slipped`, `due_today`, `due_7`, `later`,
+  `waits_person`, `waits_task`, `top`, `longterm`, `multistep_open`, `unsized`, `review_queue`, `fading_soon`, `last_call`, then
+  `open_by_size`, `finished_time` (per size, finished tasks with and without a live `took` answer) and `review_reasons`.
+  The `all` row carries `review_cards`, `undecided`, `followups_waiting` (`{took, dropped}`) and, when the snapshot was taken after that
+  day's `expire`, `after_expire: true`; an activity row carries `late: true` when it was counted more than a day after its day.
+- `stats_day_tasks` (`day`, `task_id`; `score`, `priority`, `due_class`, `why` (the code `definitions.reason` gives, never a sentence),
+  `in_review`, `reasons_json`, `top_place` (the rail's number, kept for a Later row too), `later`): one row per open task per night.
+- `canvas_states` (`task_id` PRIMARY KEY, the task whose `source_key` is the item's, also when it was merged away; `state`; the flags
+  `excused`, `graded`, `submitted`, `marked_complete`, `late`, `missing`; `submitted_seen` and `graded_seen` the days those flags were first
+  seen as 1, NULL on a row the wider read made or a flag seen set at the first read; `zero_unsubmitted` 1, 0 or NULL for "graded with no
+  credit and nothing handed in", NULL when not known; `seen_at`). There is no column for a grade or a score, and none is ever stored,
+  logged or raised (§5, "Canvas: what it said").
+- `task_time` (`id`, `task_id`, `kind` `took` or `start`, `bucket` (one of the answers' stored keys, or `unsure`; NULL for a start mark),
+  `lo_min`, `hi_min` (the interval the answer meant, in minutes, as the owner's working day gave it THEN; NULL for `unsure` and a start
+  mark), `at`, `how` (`close`, `review` or `later`; NULL for a start mark), `batch_id`, `removed_batch_id`).
+- `task_answers` (`id`, `task_id`, `kind` (`dropped` in 1a), `answer` (a reason's stored key or `unsure`), `detail_json`, `how` (`review`,
+  `later` or `check`), `at`, `batch_id`, `removed_batch_id`).
+- `followups` (`id`, `kind` `took` or `dropped`, `task_id`, `made_at`, `why` (`close`, `drop`; `catchup` is stage 1f's), `batch_id`,
+  `asks_json` (unused in 1a), `toast_at`; UNIQUE (`kind`, `task_id`): one row per task and kind, ever).
+- `recordings` (`ref` PRIMARY KEY, the Plaud recording's id; `start_utc`; `duration_s`; `seen_at`): the recording's start and length, kept
+  when it is synced, before the Claude run starts (so a failed run does not lose a length Plaud may not have tomorrow), never in a dry run.
+  A stored value is never lost to a missing one.
+
+**The three record ops** (`batches.RECORD_OPS`, in `batches.OPS`; `batches._record_op`; `factotum/task_records.py`). They write a record
+BESIDE the task: no `tasks` column, no `edited_at`, no ripple, nothing for the mirror, and no status rule (a closed task takes them; the
+outcome question already sets a field on a task just closed). Each writes one `changes` row, `field` `time` or `answer`, whose `new` is the
+record in words-free form (`{"kind": "took", "bucket", "how"}`, `{"kind": "start", "at"}`, `{"kind": "dropped", "answer"}`) and whose `old`
+is the replaced LIVE record in the same shape, else NULL.
+- `time_answer` (`fields.bucket` an answer's key or `unsure`, `fields.how` `close`, `review` or `later`). The bounds are the CALLER's:
+  `batches.apply(…, time_bounds=…)` takes them from `definitions.time_bounds(cfg)`; a batch applied without the bounds skips a
+  `time_answer` that is not `unsure` ("a time answer needs the caller's bounds") and writes nothing, so a page cannot choose what an answer
+  means (`/api/batches/apply` passes none). An answer's bounds are stored on its row and kept for good.
+- `start_mark` (no fields): records the instant. One live mark per task; a second is skipped ("already marked as being worked on"), the
+  first is the one an active span reads.
+- `followup_answer` (`fields.kind` `dropped`, `fields.answer` one of the five reasons or `unsure`, `fields.how` `review`, `later` or
+  `check`).
+A new answer for a task and kind marks the live row (and any unmarked row an older build's undo left) removed by the new batch and inserts
+its own; the same answer again writes nothing, and a batch of nothing else leaves no batch row. **Undo** marks the batch's OWN row removed
+(`removed_batch_id` = the undo's batch) and puts back the row it replaced only while its own row is still live; it never deletes, and
+when its row was already changed it says so and leaves the batch not undone. **A record is LIVE when it is not marked removed AND its
+batch is not undone** (`task_records.live`, `answered`, `of_task`; the snapshot's SQL says the same): the older build's Undo does not
+know these entries and marks the batch undone without touching the row. **Who may send them:** the page's own routes (§9), through
+`task_records.answer` and `start`, and Python callers. A connector, a skill and a chat turn cannot: the ops are in no allowlist of
+`stage_changes`, `apply_changes` or the chat proposals (`mcp_server`, `chat._clean_proposals`). The tray takes them by name (`tray.OPS` is
+`batches.OPS` plus one, `tray.py` unedited), but nothing stages one in 1a, a staged row decides nothing and lays nothing over a task, and
+a staged `time_answer` is skipped at Apply for want of bounds: stage 1f, whose answers ride the tray, must settle that. Neither
+"changed since" reader (`views.changed_since`, `aloud/assist.py::changed_since`) counts the fields `time` and `answer`.
+
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
 and gets a copy made with the SQLite backup API in `data/backups/` (next to the database,
@@ -1324,6 +1382,54 @@ stays quiet). Phase 5 adds a prompt field on the card: a chat turn with the task
 proposal is staged into the same batch (e.g. "add that the first pass is done and ~30 PDFs still
 need fetching by hand").
 
+**Task stats, stage 1a: the definitions** (2026-11-26; `factotum/definitions.py` "task stats, stage 1a", `factotum/followups.py`,
+`factotum/canvas.py`; design §4.3, §4.5, §4.8, §22).
+- **The six answers** to "how long did it take?", with Not sure as a seventh. Stored keys, never renamed after the first deploy:
+  `under_30`, `hour`, `few_hours`, `day`, `few_days`, `week_plus`, and `unsure`; drawn as "under 30 min", "about an hour", "a few hours",
+  "about a day", "a few days", "a week or more", "not sure" (`definitions.TIME_BUCKETS`, `TIME_LABELS`; code constants, no
+  `stats.time.buckets` table in 1a). **Bounds** are minutes, worked out once when the answer is written from the owner's working day and
+  stored on the row: with `lo`, `hi` = `stats.time.day_minutes` (two whole minutes, 60 to 1440, `lo <= hi`; default `[360, 480]`, a neutral
+  day) and `w` = `stats.time.week_days` (1 to 7; default 5): under 30 is 5 to 30; an hour 30 to 120; a few hours 120 to 0.75·`hi`; a day
+  0.75·`lo` to 1.5·`hi`; a few days 1.5·`lo` to `w`·`hi`; a week or more `w`·`lo` to 3·`w`·`hi`, each rounded to a whole minute
+  (`definitions.time_bounds`, `working_day`: a value that is not usable is the default). With `[480, 720]` and 7 "a few hours" is 120 to 540
+  and "about a day" 360 to 1080. Changing the keys later never rewrites an answer. `unsure` has no bounds. The two keys are the owner's
+  own, in his own file, before the deploy (SETUP §18 "This release: task stats, the record").
+- **Which closes are asked how long** (`definitions.took_eligible`): a task that is `done`, not closed by a merge or an undo
+  (`NOT_ASKED_CLOSERS`), with no steps of its own (an active `part_of` into it) and not a Canvas item that went in with nothing
+  (`canvas_states.zero_unsubmitted` 1); a task whose size is in `stats.time.ask_sizes` (default large and medium) always; a small, tiny or
+  unsized one by a fixed draw, the share `stats.time.sample_small` (0.25): `definitions.time_draw` is the first four bytes of the SHA-256
+  of `took:<task id>` read as a fraction, so the same task gets the same answer every time and a recording's consecutive ids do not
+  bunch (Planner's call 14). **Which drops are asked why** (`dropped_eligible`): `dropped` (not faded or lapsed), a size in
+  `stats.time.ask_sizes`, not closed by a merge or an undo. The reasons' stored keys (`definitions.DROP_REASONS`): `not_needed`,
+  `someone_else`, `no_time`, `decided_against`, `not_real`, and `unsure`.
+- **A follow-up row** (`followups.make_rows`, §10): at most one per task and kind, ever; made ten minutes (`review.followups.delay_minutes`)
+  after the close, so a quick Undo leaves none, from the task as it is then; it WAITS from the owner's day after it was made (the question
+  on the screen's toast, §9, is asked the same day) for `review.followups.keep_days` (21) days; it stops waiting when the task has left the
+  kind's state (reopened, merged away, a Canvas zero), when a live answer exists, or when its days are over. `took` rows wait only while
+  `stats.time.ask` is on. `followups.waiting_all` reads the waiting rows in one order (a catch-up row last, then oldest first, then id);
+  `waiting` is the first `review.followups.per_sitting` (10) of them. Nothing on Review reads any of this in 1a.
+- **The toast's offer** (`followups.toast_offer`): after an Apply whose source is `ui` (never Review's), of the tasks that Apply set to
+  done and that are still done, eligible, unanswered and not already offered, the largest, then the oldest, then the lowest id; at most
+  `stats.time.ask_per_day` (3) offers a day on the owner's day, each noted in the row's `toast_at` (a toast's row is the job's row, found
+  again by its `INSERT OR IGNORE`). Switched off by `stats.time.ask`; a batch that is missing, undone, not `ui` or not an integer offers
+  nothing.
+- **Canvas: what it said** (`canvas.py`). Every sweep keeps, per item, the six flags Canvas gave on the planner item (`excused`, `graded`,
+  `submitted`, `marked_complete`, `late`, `missing`) and the state in `canvas_states`; a flag first seen as 1 sets its first-seen day (graded
+  and handed in) on the day of that sweep. **A wider read never stamps a first-seen day** (it did not see the moment), on a row it makes or
+  on an existing one; the ordinary sweep after it finds the flag already 1. The days stay empty on a row made by a wider read and when the
+  first read already found the flag set. **The zero flag** `zero_unsubmitted` is one yes, no or not-known, read from the submission record
+  (`submissions/self`) for an item that is graded and not handed in: handed in is `submitted_at` set or a workflow state of `submitted` /
+  `pending_review`; the score is read inside `canvas.zero_reading` and never leaves it; a zero reading is yes only when the item is worth
+  points, the score is 0, nothing was handed in and it is not excused. **No grade or score is ever stored, logged or raised**: a failed or
+  unreadable read is "not known" and never overwrites a known flag. An ordinary fetch makes at most 20 such reads (`ZERO_READS`, 10 s
+  each; an item beyond the cap keeps its flag and is read at the next sweep), the wider read at most 200 (`ZERO_READS_WIDE`); an item
+  `normalize` would skip spends no read. **What a Canvas close says in History**: "Canvas: handed in", "Canvas: graded, nothing handed in
+  online", "Canvas: graded with no credit, nothing handed in" (the zero), "Canvas: excused" or "Canvas: ticked off", as the note of the
+  close's `changes` rows (History draws it after "Why:"). Which items close is unchanged.
+- **A recording's length** (`plaud.duration_seconds`, `sync_file.keep_recording`): Plaud's form is read as `9h05m`, `99m05s`, `99s`, `1h02m`
+  or a bare number of seconds; any other form (empty, `n/a`, `1:39`, a negative, a long string) is no length, never a guess. `start_utc` is
+  Plaud's `start_at` (it has no offset and is UTC).
+
 ## 6. Inputs (each with an `enabled` flag)
 
 **Plaud.** IMAP IDLE on the account with the `plaud_trigger` role (Mailbird has no push), a thread in
@@ -1579,6 +1685,13 @@ for it, the worktrees folder not ignored for a worktree default, not clean for a
 DEFAULT `where` and does not compare the card's defaults with the machine's limits (the confirm does: "Those settings cannot be
 sent."). Exit 0 when every line is ready, 1 when one is not, 2 for a machine or folder the config does not name. It is the paid check
 P1's tool (SETUP §18 and §26 "Hand-off machines").
+
+**`sweep canvas --states --days-back N`** (task stats, stage 1a, 2026-11-26; `__main__`, `canvas.states_job`). `python -m factotum sweep canvas
+--states --days-back N` (N from 1 to 730) is the one-time wider read of what Canvas said of each item: it reads the planner items back N
+days, with up to 200 extra submission reads (`ZERO_READS_WIDE`), and writes `canvas_states` only (§5 "Canvas: what it said"): no task, no
+batch, no first-seen day. It prints "Canvas states kept for N tasks; R read once more; K left for the next read" (K counts graded,
+not-handed-in items the cap left unread; run it again and they are read). Either flag alone, or on any other sweep, is one stderr line and exit 2, checked before the database is opened.
+It is free (no Claude run) but it reaches Canvas, and it runs `init_db` like every sweep: after the deploy, or on a copy.
 
 ## 7. Outputs (each with an `enabled` flag)
 
@@ -3317,10 +3430,10 @@ whose every command is switched off is in the menu too, faded; a tap scrolls ins
 **Settings in sections, and the section menu** (2026-11-26, the navigation round; `web/app.js` `secNavHtml`, `secOnScreen`,
 `secTarget`, `secNavDelta`, `settingsSectioned`, `settingsPage`, `secNavApply`, `settingsNavLook`, `voiceGuideNavLook`, `secNavSoon`,
 `secNavClick`, `secNavBars`, `SETTINGS_SECS`, `SETTINGS_VOICE`, `SECNAV_WORD`, `setNav`; `tests/test_settings_nav.py`). Settings comes in
-ten sections: Review (the review queue and lifecycle, Suggested links), Voice (Review aloud, listening, sentences, Talk, the reading
+eleven sections: Review (the review queue and lifecycle, Suggested links), Voice (Review aloud, listening, sentences, Talk, the reading
 voice with Play, the device switches, the two field checklists, the voice guide's link), Notifications, Inputs, Email accounts,
-Outputs, Claude, Web lookups and sources, Hand-off (its switch, then Machines and folders, then Passkeys as sub-sections) and
-Connections. The headings keep their words ("Review and lifecycle", "Web lookups and your sources"); the menu names them shortly. The
+Outputs, Claude, Web lookups and sources, Hand-off (its switch, then Machines and folders, then Passkeys as sub-sections), Stats (since
+2026-11-26, task stats 1a, below) and Connections. The headings keep their words ("Review and lifecycle", "Web lookups and your sources"); the menu names them shortly. The
 sections are made by wrapping what `renderSettings` returns (`settingsSectioned`, pure): its statements are the frozen controller's
 glue and are unchanged; Voice's fields (from `review.aloud.enabled` up to `links.suggestions_per_review`) are moved after Review's.
 Every control keeps its id, key and save. A row of the sections' names sticks under the tab row (and under the voice's bar,
@@ -3328,6 +3441,45 @@ Every control keeps its id, key and save. A row of the sections' names sticks un
 screen is marked (`aria-current`), as the page scrolls (one window scroll listener, one frame at a time) and after every redraw, and
 the row scrolls itself to show the first marked name; a tap scrolls that section's heading to 8 px under the sticky rows and moves
 focus to it; no address changes. A redraw (a save, a background check) keeps the scroll, the marks and what is typed.
+
+**Task stats, stage 1a, on the page and its three routes** (2026-11-26; `api.py`, `task_records`, `followups`; `web/app.js` `TIME_WORD`,
+`TIME_KEYS`, `timeLineHtml`, `timeWire`, `timeAnswer`, `timeDue`, `timeAsk`, `timeShow`, `toastEnd`, `startBtnHtml`, `startMark`, `fieldSaid`,
+`timeSaid`, `statsSettingsHtml`; `tests/test_task_time.py`, `tests/test_followups.py`, `tests/test_time_page.py`). All three routes are in
+`NOT_PRESS` (§9 "Presses, and the routes of Assist mode": none counts a press, so the voice's "undo" of an add still works after an answer), take `commit_lock` and
+need `Content-Type: application/json`.
+- `POST /api/tasks/{task_id}/time` `{bucket, how}` records the owner's answer through `task_records.answer` (one `ui` batch, the bounds the
+  SERVER's, `definitions.time_bounds`; any other key in the body is ignored, so the page cannot choose them). 200 `{batch_id, applied,
+  bucket}` (`batch_id` null and `applied` 0 when the answer was already the live one); 400 when `bucket` is not one of the seven keys or
+  `how` is not `close` or `later` (`review` is Review's, stage 1f's), checked before the task is read; 404 no such task; 409 "Only a
+  finished task takes a time answer." for a task whose status is not `done`.
+- `POST /api/tasks/{task_id}/start` (send `{}`) records the start mark through `task_records.start`. 200 `{batch_id, at, already:
+  false}`, or `{batch_id: null, at: <the live mark's instant>, already: true}` for a second press (no second batch); 404; 409 "Only an
+  open task is marked as being worked on." The mark records the instant and nothing else: no time worked, none logged, nothing spent.
+- `POST /api/stats/time/ask` `{batch_id}` (an integer; a string, a float, a bool, null or no key is 422) asks `followups.toast_offer`
+  for the finished task of that Apply to offer the line for, under `commit_lock`. 200 `{"task": {"id", "name"}}` or `{"task": null}`; it
+  offers nothing, and rolls back, on any failure.
+- `GET /api/tasks/{task_id}` carries `time` (`{took: {bucket, how, at} | null, started_at}`) only when the task has a live time record.
+- **The line** (`timeLineHtml`): "About how much of your own time did Task-N take?", the task's name, the six answers, Not sure and Skip.
+  It is offered from ONE place, `applyAll` on a tab other than Review (source `ui`), when the Apply set a `done` that was not skipped
+  (a close made any other way, a reminder's Done or a spoken Apply, shows none; design §4.5.1 listed them, the page has no toast after
+  them, and Review asks the same tasks through their row in stage 1f). The
+  page asks `POST /api/stats/time/ask` once for that batch. It is shown at one of three moments and never together with the outcome
+  question: inside the Apply's own toast (its Undo keeps working; held 20 s) when that toast has no "Say how it went"; else after the
+  outcome question closes without a save (at once), or after its "Saved" toast ends; else in a toast of its own once another toast has
+  gone. A newer Apply replaces a waiting offer; an Apply on Review, and an Undo of the Apply, clear it (the Undo also drops an ask still
+  on its way). An answer posts `…/time` with `how: close` at once and the toast says "Saved" with an Undo naming the answer's OWN batch
+  (the Apply's `lastBatch` is untouched; with no batch the toast has no Undo); a 409 says "Not saved: Task-N is not finished any more.";
+  Skip sends nothing. On a phone the line stays inside the toast beside the round button (its question wraps, its name keeps one line
+  with an ellipsis, the answers wrap in 44 px pills): fixed in the task's fix round and measured at 390 px.
+- **Working on it**: on an open task's actions (a desktop row's opened task and the phone's task page, beside Mark long-term; none on a
+  closed task) a button posts the start route; the toast says "Marked as being worked on" with an Undo naming its batch (the one place the
+  wording uses "worked": the mark claims no time, §4.5); once marked the button reads "Working on it since <day>" and is disabled.
+- **History and the Log in words**: a time answer reads "Your time: a few hours." (with "(was about a day)" when it replaced one), "Your
+  time: not sure.", a start mark "Started working on it.", a drop answer "Why it went: no time for it."; the Log's timeline, Changes view
+  and run names ("snapshot", "follow-up questions") say the same, never the record's JSON.
+- **Settings → Stats** (the section's heading and menu name are "Stats", between Hand-off and Connections): one switch, "Ask how long
+  finished tasks took" (`stats.time.ask`, on when absent, free, saved alone like Hand-off's switch). Off, the route offers nothing and the
+  job makes no `took` rows. The other `stats.time.*` and `review.followups.*` keys are file-only (restart after a change).
 
 ## 10. Reminders and push
 
@@ -3479,6 +3631,31 @@ that moment (`handoff.held`, `is_held`: one approve, refuse or lapse of a hand-o
 row (an approval claimed) that the machine still answers `pending` for is believed only once the claim is two minutes old: it goes
 back to `awaiting` (its request's own send time, `approved_by` cleared) while its time has not passed, else to a draft `lapsed` with a
 best-effort `stop`; its card was never used up. A `starting` row found running or ended, or ended `lost`, uses its card up.
+
+**The two jobs of task stats, stage 1a** (2026-11-26; `Scheduler.tick`, `stats_snapshot.take`, `followups.make_rows`). Both are free: no
+Claude run, nothing sent. A job logs a `runs` row only when it returns a line, so a job that wrote nothing returns None.
+- **`stats_snapshot`**, a daily job ("at or after HH:MM, once per day") at `lifecycle.expire_time` (03:30), on the line BEFORE `expire`, so
+  the open list is the day's and not the night's after fading. `take(conn, cfg, day, after_expire=, build=)` writes with `INSERT OR IGNORE`
+  and never commits: the day's `stats_days` row, the scopes' `stats_day_counts` and one `stats_day_tasks` row per open task (§4), and the
+  event days not yet counted. Its Log line is "N open tasks in M scopes; activity counted for K days". `day` is the owner's day
+  (`definitions.today`). It copies no text column. The `all` row's `followups_waiting` count is guarded: a failure there leaves
+  `{took: 0, dropped: 0}` and the snapshot is still written (Task 6's fix round). **A failure** (an exception) is the daily job's
+  retry an hour later; that retry runs AFTER `expire`, and a snapshot taken after `expire` ran that day is written and its `all` row says
+  `after_expire: true` (never a gap; design §7 said both "before the fading" and "backs off an hour"). **The late fill**: an event day
+  before today with no `activity` row is counted when a snapshot runs (from category columns and stamps only: the voice sessions by their last mode and the items read, the turns by who and how, the cards made by kind and accepted,
+  discarded or expired, the lookups asked, asked first, sent and how they ended, the egress rows by kind and by who confirmed, and the
+  Review sittings begun), and its row says `late: true` when it is
+  counted more than a day after its day. It goes back at most 30 days (`stats_snapshot.FILL_MAX`) and never beyond the shortest keep in
+  force (`fill_horizon`: the turns' keep, `assistant.cards.keep_days` and the egress keep, less one day, at least one). `build` is the
+  page's build stamp (`api.build_stamp()`, read through a lazy import; `''` when it cannot be read).
+- **`followups`**, every five minutes (`FOLLOWUPS_EVERY_MIN`, `Scheduler._every`), after the sweeps. `make_rows(conn, cfg, now_utc)`: the
+  first run only sets `state.followups.since_batch` to the highest batch id and returns None (closes made before the release are the
+  catch-up's, stage 1f). Later runs walk the batches above the mark in id order and STOP at the first one applied less than
+  `review.followups.delay_minutes` (10) ago, so **the mark never passes a batch younger than the delay**; an undone batch is passed over;
+  for each `changes` row that set `status` to `done` or `dropped` it looks at the task as it is NOW and makes the `took` or `dropped` row
+  when `definitions.took_eligible` / `dropped_eligible` say so (§5), `INSERT OR IGNORE` on (kind, task). The mark is written only when it
+  moved. A row appears ten to fifteen minutes after a close. A close applied in the ten minutes before the job's very first run gets no
+  question (the mark is set past it).
 
 ## 11. Deployment
 

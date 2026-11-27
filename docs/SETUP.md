@@ -2080,6 +2080,148 @@ reach a version-2 machine: it speaks version 1 (`start`), which the new wrapper 
 stored passkeys (kept, unread; the machines' files are yours to change), and every approval; a hand-off still awaiting is a draft
 again, never run.
 
+**This release: task stats, the record (stage 1a, 2026-11-26; design `docs/superpowers/specs/2026-11-25-task-stats-design.md`, plan
+`docs/superpowers/plans/2026-11-26-task-stats-stage-1a.md`, built on the branch `task-stats-1a`).** The first stage of task stats only
+RECORDS what nothing can rebuild later: a nightly snapshot of the open list, what Canvas said of each item, each recording's start and
+length, your own answers to "how long did it take?", a "Working on it" start mark, and the rows that later hold Review's follow-up
+questions (SPEC §4 "The record of task stats", §5 "Task stats, stage 1a: the definitions", §6 `sweep canvas --states`, §9 "Task stats,
+stage 1a, on the page", §10 "The two jobs of task stats"). EIGHT new tables (`stats_days`, `stats_day_counts`, `stats_day_tasks`,
+`canvas_states`, `task_time`, `followups`, `task_answers`, `recordings`) and their two partial indexes are ADDED by the first start: no
+migration, `user_version` stays 3, no backup is written by the code (take your own, as at every deploy). One new Settings key,
+`stats.time.ask` (on when absent; free), and eight file-only keys under `stats:` and `review.followups:`. The page reloads (`app.js`,
+`app.css`), and a live voice session ends at the restart, as at every restart. No Claude run is added and nothing is sent anywhere.
+
+**Before the deploy: two lines in YOUR config file** (`config/factotum.yaml`, which is yours and not in git), BEFORE the restart:
+
+```yaml
+stats:
+  time:
+    day_minutes: [480, 720]   # your working day in minutes, short to long (8 to 12 hours)
+    week_days: 7              # the days that make your working week
+```
+
+(add them under the `stats:` and `time:` keys if the file has them, else as shown). Why before: an answer stores its minute bounds on its
+own row and keeps them for good. Without the lines the neutral default day (6 to 8 hours, 5 days) applies, and the rehearsal saw "about a
+day" stored as 270 to 720 minutes; with them it is 360 to 1080, and "a few days" is 720 to 5040. Changing the lines later never rewrites
+an answer already given, so a wrong day is a lasting error in what was recorded. These keys are read at the service's start. Then the two
+usual checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look), and no local hand-off live
+(`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen.
+
+**The rehearsal (2026-11-26, on backup-API copies of the live data, from `file:…?mode=ro`; the copies only; free; AFTER = this worktree,
+BEFORE = the deployed build served from the main checkout on a copy of the copy; every server `--no-scheduler` with `PATH=/usr/bin:/bin`
+as its whole path; a tick was never run on a copy with your config, because a tick runs every due job, the sweeps that reach Canvas and
+Mailbird and the review push to your phone included).**
+
+1. *`init-db` on a copy*: it added exactly the eight tables and the two indexes (37 tables and 16 indexes became 45 and 18),
+   `PRAGMA user_version` 3 before and after, no backup file made. `effective` on the migrated copy differs from the deployed build's by one
+   line, `stats.time.ask` true; `effective --as-before` equals `effective` (no paid or mailing switch turns on).
+2. *The page* (a second server on a copy, Chromium at 1280×900 and 390×844): a Done staged on Today and applied there showed the toast "1
+   change applied · Undo" with the question under it ("About how much of your own time did Task-N take?", the name, six answers, Not sure,
+   Skip) and made one `POST /api/stats/time/ask`; "a few hours" saved it ("Saved · Undo"), Undo said "Undone", and the task's History said
+   "Your time: a few hours." and its undo. "Working on it" on an open task gave "Marked as being worked on · Undo", then "Working on it
+   since <day>", disabled. Settings' section menu has Stats before Connections, and its switch is on. A Done staged on Today and applied
+   on the Review tab showed no line and made no ask. The Log says "your time: a few hours" and "started working on it", never the JSON. No
+   console error. The phone first showed a fault, the line 361 px wide in a 292 px toast beside the round button with its question and
+   name cut at the edge; it was fixed in Task 6's fix round and measured again at 390 px (nothing past the toast or under the round
+   button; the question on two lines, the answers in three rows of 44 px pills). With your file as it is today (no `stats.time` lines
+   yet) the stored bounds were the neutral day's: "a few hours" 120 to 360 minutes, "about a day" 270 to 720.
+3. *The job and the snapshot on a copy* (a driver, free): the first `followups.make_rows` only set `state.followups.since_batch` (to the
+   highest batch id) and returned nothing; a medium task closed through `batches.apply` as a `ui` batch, then `make_rows` run 11
+   minutes later, made one `took` row for it (at 9 minutes it would not); `followups.waiting` for tomorrow held it, for today it did not
+   (a row is offered from the day after it was made). `stats_snapshot.take` for today wrote one `stats_days` row (definitions version 1,
+   your zone), the scopes (the whole list, 4 areas, 13 projects) and one row per open task (58 for 58), and activity rows for the past 30
+   days, 29 of them marked late (yesterday's was on time); a second take that day wrote nothing. The `all` row's open, top, slipped and
+   overdue counts and its review count agreed with the copy's Today and Review. `stats_day_tasks` holds no text column (`why` is a code).
+   The `all` row's `followups_waiting` was 0 and 0 with one row made that day: a row waits from the day after.
+4. *Canvas against a stand-in* (no network): a made-up open Canvas item made a task; the same item graded, with nothing handed in and a
+   zero reading, closed it, and its three History rows said "Canvas: graded with no credit, nothing handed in"; its `canvas_states` row
+   held the flags and the day it was first seen graded, `zero_unsubmitted` 1, and no score or grade column exists.
+5. *The back-out*: the deployed build, started on a backup-API copy of that copy, answered 200 on `/api/review/count`, `/api/tray`,
+   `/api/review/pass`, `/api/tasks`, `/api/lists`, a task, `/api/usage` and `/api/settings`; Today, Review, Log, Settings and a task's
+   page drew with no console error. Its History draws the time answer as a raw value (`Time → {"kind":"took","bucket":"day","how":"close"}.`).
+   Its Undo of that answer's batch answered 200, "restored 0, skipped: an undo entry Factotum does not recognise was left alone,
+   undone: true": the batch is marked undone, the `task_time` row keeps its `removed_batch_id` empty, and the new build then reads the row
+   as not live (a record is live only when it is not marked removed AND its batch is not undone).
+   Found on the way: never name a helper script `copy.py` beside a driver (`factotum.config` imports the standard `copy` module and ran
+   the script, which re-made the rehearsal copy).
+
+**The deploy, step by step.** The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit `REV`, its
+full SHA, never the branch name, and the restart on ONE guarded line; written out above for "This release: hand-off approval") is used
+as it stands; this release only changes what comes before and after it. `CHECKOUT` is the main checkout the service runs from, `DB=$CHECKOUT/data/factotum.db`.
+
+1. The main checkout is clean and at the deployed commit, and `REV` follows it (`git -C "$CHECKOUT" status --porcelain` prints nothing;
+   `git -C "$CHECKOUT" merge-base --is-ancestor HEAD REV && echo ff` prints `ff`). Your two config lines are in your file (above).
+2. Idle: the two checks of "Before the deploy". Your own backup through the backup API (the source opened read-only) into
+   `data/backups/`, as at every deploy, and check that it opens at version 3.
+3. No migration, so no stop-first rule: the eight tables are added by `init_db`, which the service's start (or a Chat turn's, a Claude
+   Code session's `python -m factotum mcp`) runs from the code on disk; after the merge any of them may add them under the old service,
+   which is harmless (the old build never reads them).
+4. The merge and the restart on ONE guarded line:
+
+   ```bash
+   pid=$(systemctl show -p MainPID --value factotum); [ "${pid:-0}" -gt 1 ] && git -C "$CHECKOUT" merge --ff-only REV && kill "$pid"
+   ```
+
+   Expect "Fast-forward". If the guard or the merge fails, nothing was done: read why. If the OLD PID still shows after 10 s,
+   `kill -INT <the old PID>`.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
+  `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is `3`, and the eight tables are there and empty: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], [c.execute('select count(*) from '+t).fetchone()[0] for t in ('stats_days','canvas_states','task_time','followups','task_answers','recordings')])"`
+  prints `3 [0, 0, 0, 0, 0, 0]` at the first moment (the first Canvas sweep and the first synced recording fill two of them; the snapshot
+  fills `stats_days`; check again later). `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for
+  `/api/review/count`, `/api/tray`, `/api/review/pass/now`, `/api/lists`, `/api/settings` and `/api/tasks`.
+- `state.followups.since_batch` is set within five minutes of the start (the follow-up job's first run; it logs nothing):
+  `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute(\"select value_json from settings where key='state.followups.since_batch'\").fetchone())"`
+  prints one row.
+- The first `stats_snapshot` row appears in the Log at the next `lifecycle.expire_time` (03:30; "N open tasks in M scopes; activity counted
+  for K days"). If the deploy is after that time today, the first snapshot is taken at the next tick and its `all` row says
+  `after_expire`. A first night counts up to 30 days of activity at once, each row marked late: expected.
+- `.venv/bin/python -m factotum effective stats.time.ask` prints `true`; Settings has a Stats section with one switch; an open task shows
+  "Working on it"; finish a medium task from Today and the line follows the Apply's toast.
+- **Then, once, the wider Canvas read.** You asked for it to go back to the start of the semester, about 2026-08-20, so N is the
+  number of days from the deploy day back to then (98 on 2026-11-26; about 100 at the end of November). It is free (no Claude run), it
+  reaches Canvas, and it writes `canvas_states` only (no task, no batch, no first-seen day):
+
+  ```bash
+  cd "$CHECKOUT" && .venv/bin/python -m factotum sweep canvas --states --days-back 98
+  ```
+
+  It prints "Canvas states kept for N tasks; R read once more; K left for the next read". The cap is 200 extra submission reads; when K
+  is more than 0, run the same command again and the rest are read. Do it after the restart (it runs `init_db`, so never from a new
+  checkout against the live database while the old service is up).
+
+**Back out** if the first start fails or something is wrong after it. The previous commit and a restart; no restore.
+`git -C "$CHECKOUT" status --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit from step 1>`, then
+`sudo systemctl restart factotum` (or end the main PID on the guarded line). What stays: the eight tables and their rows, unread by the
+old build; `state.followups.since_batch` and `state.last_run.stats_snapshot` / `.followups`; your two config lines (unread). What the old
+build shows and does (rehearsed, item 5): every GET answers 200 and every tab draws; its History draws a time answer, a start mark and a
+drop answer as raw values; its Undo of such a batch marks the batch undone and leaves the record, so the new build reads that task as
+having no live answer. Two things to know about a rollback that is later undone forward again: (1) after a rollback the old build's Undo
+of a NEWER record batch leaves the row that batch replaced marked removed, so that task has no live answer (no corruption; a new answer
+replaces it); (2) a close applied within the ten minutes before the follow-up job's very first run gets no question (the job's first run
+sets its mark past it, and stage 1f's catch-up is what covers it). The toast's per-day cap counts every offer made that day, also one
+for a batch undone afterwards.
+
+**What you will notice** (each line checked against the code of this release):
+
+1. **A line after some tasks you finish.** After an Apply on a tab other than Review that finished a task, one line under the toast asks
+   how much of your own time it took: six answers (under 30 min, about an hour, a few hours, about a day, a few days, a week or more),
+   Not sure and Skip, for at most three tasks a day. Large and medium tasks are asked; a quarter of the others by a fixed draw; tasks
+   with steps of their own, a merge or an undo, and a Canvas item that went in with nothing are not. An answer saves at once with an
+   Undo; Skip sends nothing. With "Say how it went" on the toast, the line comes after that question.
+2. **"Working on it"** on an open task, beside Mark long-term: it records the moment and nothing else (no time worked, none logged).
+3. **A Canvas close says what Canvas said** in its History: "Canvas: handed in", "graded, nothing handed in online", "graded with no
+   credit, nothing handed in", "excused" or "ticked off".
+4. **An answer in History in words**: "Your time: a few hours." and "Started working on it."; the Log says the same.
+5. **Settings → Stats** has one switch, "Ask how long finished tasks took". Off: nothing is asked.
+6. **You hear nothing new, and nothing paid runs.** The snapshot and the follow-up job are free and send nothing. Rows for Review's
+   questions ("how long did it take?", "why did you drop it?") are being made now and wait up to 21 days each, offered from the day after
+   the close; Review asks them in stage 1f, and until then nothing reads them.
+7. **Review, Review aloud and Talk are unchanged.**
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device
