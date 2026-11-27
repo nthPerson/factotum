@@ -1,0 +1,279 @@
+# What was built, stage by stage
+
+Moved whole from `CLAUDE.md`'s "Phase status" on 2026-11-26. `CLAUDE.md` keeps one line per feature; `SPEC.md` holds the design as built.
+
+All six phases (SPEC.md §14) are built as of 2026-11-02: store, scoring, lifecycle, Notion import,
+batches, command grammar, API, the Today / Timeline / Projects / Review / Chat / Log / Settings
+tabs; the automations (`factotum/scheduler.py`: ntfy reminders with Snooze/Done/Open actions at
+`/r/<token>`, the daily review nudge, the expire pass, the morning brief over SMTP, the calendar,
+Canvas, mail and Notion-mirror sweeps); the Plaud port (`factotum/plaud_trigger.py` IMAP IDLE →
+`plaud` CLI → one headless Claude run via `factotum/claude/runner.py` and `prompts/sync-file.md` →
+`factotum/sync_file.py`); the mail sweep (`factotum/mail_sweep.py` over the read-only
+`factotum/mailbird.py`, findings in `evidence`); the Canvas sweep (`factotum/canvas.py`); the morning
+planner (`factotum/planner.py`); Chat (`factotum mcp` in `factotum/mcp_server.py`, `factotum/chat.py`,
+`prompts/chat-*.md`, the `/api/chat/*` routes); and phase 6: the Notion tasks mirror
+(`factotum/notion_mirror.py`), the skills `skills/factotum-planner` and `skills/factotum-ops` on the
+same MCP server with `stage_changes` → `proposals` → the tray, `POST /mcp` behind a bearer token,
+Slack and Discord read tools (`factotum/slack.py`, `factotum/discord.py`), evidence verdicts as
+batch changes, planner suggestions on Review, the phone layout. Wave 7 (2026-11-02, after the
+restart): the Slack mention sweep (`factotum/slack_sweep.py`: @-mentions → evidence, "Mentioned in
+Slack" on Review, suggestion cards), Discord forums and threads (`discord_threads`), the claude.ai
+connector (`factotum/oauth.py`: Factotum as the OAuth server behind `/mcp`, consent behind Access
+with the JWT verified, arming from Settings → Connections), `mirror --task`. Wave 8 (2026-11-04):
+Claude Client ID Metadata Documents; writing from a connector or skill (`create`, `reopen`,
+`watch_sent` as batch ops; `apply_changes` beside `stage_changes` when `server.mcp_writes` is
+`apply`; the mail sweep closes a watched task when the mail is sent). Wave 9 (2026-11-04): the Today
+summary (`factotum/summary.py`: the planner's verdict in `state.summary`, staleness decided by
+Python, a light rewrite run, Refresh = sweeps + planner through the scheduler), removing a due date
+(`due: null`, `nodue`), foldable sections, the Top rail's tiles and jump-to-task. Wave 10
+(2026-11-05): tasks suggested from mail (`mail_sweep.py` keeps `mail_new` evidence, `factotum/mail_triage.py`
+and `prompts/mail-triage.md` turn it into Review cards), growing prompt boxes, Chat attachments and
+Delete thread, the Log's Timeline / Changes / Runs / All views. Stage 1 of the linked-tasks design (2026-11-10,
+`docs/superpowers/specs/2026-11-10-linked-tasks-design.md`): the installable app, task and tab
+addresses with Back, the phone task page, the short selection bar, Sign in again, fresh on return,
+self-update by build stamp; the command leftover fault and the brief retry fault. Stage 3 (2026-11-10): a
+neutral start: without `config/factotum.yaml` the app runs on `config/factotum.starter.yaml` and says so (one
+stderr line, a banner on every tab); absent means off for every scheduled paid or mailing switch (ripples and filing,
+on unless switched off, are the two exceptions since 2026-11-11), with one table of
+code defaults (`config.DEFAULTS`, read through `C.value`); `factotum effective` prints each switch's value and
+origin; accounts are seeded once (`state.accounts_seeded`); Settings shows effective values and saves only the
+control that changed; the example is a reference with placeholders, and the suite loads
+`tests/fixtures/factotum.fixture.yaml` instead. Stage 2 (2026-11-10): notifications from the app
+(`factotum/webpush.py`, `factotum/app_push.py`, `web/sw.js`, Settings → Notifications, `notify.provider`:
+ntfy, the app or both). Stage 4a (2026-11-10): links between
+tasks (`part_of`, `waits_on`, `same_as` in the `relations` table; `link` / `unlink` / `merge` / `add_note` as
+batch ops; undo that skips what changed since; suggestions as `link_suggestion` evidence; one derived-facts
+step, `relations.annotate`, in front of scoring, lifecycle, the brief, reminders and the summary; payloads
+and the agent's tools; `PRAGMA user_version` migrations with backups; `scoring.links` in config). Stage 4b
+(2026-11-11): links on the page (badges, the All / Linked / Ready now filter and the Linked view, Today's
+link-aware order, the opened task with History, the task page and its trail, Review's link reasons and
+suggestions, the Log in words, "Free now" after a reminder's Done). Stage 5 (2026-11-11): ripples (`factotum/ripple.py`,
+`prompts/ripple.md`: a closed, changed or merged task queues its linked tasks, one light run with no tools
+rewrites their text as an undoable `ripple` batch and stages everything else on Review), the outcome
+question on close, "Task-N is free now", the Review block and Settings controls. Stage 6 (2026-11-11): in place and by hand (the conversation on a Review card,
+under the Today box and in an opened task; New task on Enter with its preview and the phone sheet; the editor; linking
+by hand; Find any task). Stage 7 (2026-11-11): suggested links (`factotum/suggestions.py`: twins, shared threads and "Task-N" in text as `link_suggestion` cards, one per pair ever, at most `links.suggestions_per_review` offered a day), links proposed by the planner, a recording and mail triage (`follow_thread`), and `factotum/filing.py`: a task made by hand is filed by one small no-tools run into dashed chips. Stage 8 (2026-11-11): app extras: the Review count on the installed app's icon (one read-only count, `review_queue`, for the tab, the icon and the pushes that are sent anyway; `notify.app.badge`) and long-press shortcuts to New task (`/new`) and Review. The polish pass and final review (2026-11-11): Create on a Review card is one undoable batch; ripples and filing are on by default; every writer on the API's shared connection takes one lock; `links-check` reads only (no migration); a run kind the config names no budget or timeout for gets the example's (`runner.BUDGETS_USD`, `TIMEOUTS_S`). Search and editing on Review (2026-11-18,
+`docs/superpowers/specs/2026-11-18-search-and-review-editing-design.md`): the Search tab (`factotum/search.py`: words, close spellings, a date range,
+filters with counts; `GET /api/search/advanced`, the `tasks_search` tool, `python -m factotum search`; its own conversation, origin `search`), the editor and
+the link tools in a Review card, a suggestion card as an editable draft with its own conversation (origin `suggestion`, `chat_threads.card_id`), Why now in
+the editor, `reopen` as a chat proposal; and the Plaud trigger looking at its mailbox every minute, pushed or not. Stage 1 of a spoken Review
+(2026-11-19, `docs/superpowers/specs/2026-11-19-spoken-review-design.md`, built on the branch `spoken-review`): Review's decision rule in Python
+(`factotum/review_decide.py`), the queue and its cards outside the API (`review_queue.items`, `review_queue.today`, `factotum/review_cards.py`), one
+tray for every device on the server (`factotum/tray.py`, the tables `tray`, `tray_rev`, `tray_carried`; `GET /api/tray`, `POST /api/tray/ops`,
+`/api/tray/carry`, `/api/tray/apply`, `POST /api/review/decide`), the page's tray as its mirror with the old local tray carried once, Pin and
+Long-term beside under `<id>:top` / `<id>:lt`, and `decideOn` for a card conversation's decisions and Create / Dismiss on a suggestion card.
+Stage 2, first half (2026-11-20, plan `docs/superpowers/plans/2026-11-20-spoken-review-stage-2.md`): Review's own order (`review_queue.order_key`,
+urgent first, cards among tasks), who wrote behind "Thread updated" and "Mentioned in Slack" (`evidence_lines`), the *Back* reason wired and
+"reminder missed" gone; Review as a pass held on the server (`factotum/review_pass.py`, the tables `review_passes`, `review_pass_items`, which are `walks` / `walk_items` since 2026-11-23;
+`GET`/`POST /api/review/pass`, `/pass/now`, `/pass/{id}/move`): Next leaves an item undecided and it comes round, Back, Go to, the
+checkpoint after "Items per sitting", the offered stamp on arrival, two devices following one cursor; every Review press through
+`reviewRun` and `decideOn`; `GET /api/review` reads only. Stage 2, second half (2026-11-20): a suggested answer where the database
+supports one (`factotum/recommend.py`, `review_queue.risky_close`, the option `rec` carrying the steps it showed, key `a`, `review.recommend`);
+alike new tasks of one recording, course or thread as one group (`review_pass` groups, Keep all, One by one, `POST /api/review/pass/{id}/group`,
+`review.group_alike`); the spoken card (`factotum/spoken.py`, `dates.say_day` / `say_whose`, `spoken` on the View, "Show how it would be read");
+then the review's fixes: no close suggested on a proposal, a link alone beside a reason only the owner answers, the settle guard over the whole
+card, strangers' quote marks out. Stage 3 (2026-11-20): Review by voice through the Claude app (`factotum/review_mcp.py`: seven tools,
+`review_start`, `review_next`, `review_more`, `review_status`, `review_decide`, `review_undo`, `review_apply` in apply mode, on the connector's
+`/mcp` and the stdio skill server; the skill `skills/factotum-review`; `dates.resolve_spoken`; the question first with a single-use token; a
+spoken Apply bound to the tray's revision; `elsewhere`; the page's "Through Claude" line, chip, toast and Log words); then the review's fixes:
+undo takes back the whole answer and what a yes staged beside it, "next tuesday" is next week's, a reminder must be ahead, an item is read
+out by this client before it is decided, card names marked as data, the stdio server reads Settings per call. Usage monitoring (2026-11-20, plan `docs/superpowers/plans/2026-11-20-review-aloud-part-1.md`): a run's tokens, model and turns kept
+in `runs` (`runner.Usage`, `db.log_run`), `factotum/usage.py` and `GET /api/usage`, the Log's fifth view, Usage; Review aloud, stage 2 (2026-11-21, design `docs/superpowers/specs/2026-11-20-review-aloud-design.md`, research
+`docs/superpowers/research/2026-11-20-review-aloud/`, plan `docs/superpowers/plans/2026-11-20-review-aloud-part-2.md`, built on the branch
+`review-aloud`): the page reads each Review item aloud in a reading voice (Kokoro, a local model run by `factotum/speech/worker.py` under its own Python,
+SETUP §23; `factotum/speech/__init__.py`, `python -m factotum speech-check`) from a tap on "Review aloud" (`review.aloud.enabled`, `speech.voice` with Play in
+Settings), as one live session (`factotum/aloud/session.py`, the tables `aloud_sessions`, `aloud_read`) whose clips (`factotum/aloud/clips.py`) the
+`/api/aloud*` routes serve; a tap on any Review control stops the voice; answers were by tapping and nothing was heard back until stage 3 (below). Also the tray origins `said` and
+`assistant`, the pass driver `aloud`, and the hourly cap failing closed for a `review` batch not marked as the owner's. Stage 3, listening (2026-11-21, plan
+`docs/superpowers/plans/2026-11-21-review-aloud-part-3.md`, same branch): the page listens between the voice's sentences (a detector that runs in the browser, vendored
+under `factotum/web/vendor/vad/0.0.31/` by `tools/vendor_vad.py` and served from `/vendor/vad/0.0.31/`; the clip goes up to `POST /api/aloud/say`; a second local
+model, the ear, `faster-whisper` under the speech environment's own Python, in a worker process of its own, `speech.Ear`, `speech.ear_for`), and a matcher in Python
+(`factotum/aloud/match.py`, pure) turns a whole short utterance into an answer; `factotum/aloud/turns.py` takes one turn (the guard, the question, the reply) and acts
+only through `review_mcp`'s functions as the owner's word (source `said`, which is now written, a spoken Apply by hand), a question the owner answers Yes / No by voice,
+tap or typed line (the bar's Yes / No and its typed box), the table `aloud_turns` and three columns on `aloud_sessions`, `review.aloud.listen` ("Listen for answers"),
+`speech-check`'s two new lines. No Claude run anywhere in it. Sentences (what the matcher does not take is answered "I heard …, which isn't an answer here") are
+stage 4's (built, below), the phone's tuning stage 5's. Then the whole-stage review's fix pass (2026-11-21): every say names the question
+the bar shows (`showing`) and the server answers no other; the app's own last words come back are noise (`after_ms`, `tail`, `turns.ECHO_GUARD_MS`); "on the screen"
+only of screen rows; "Which day?" as a question a bare day answers (`kind: day`); a late turn writes nothing (`turns.SAY_LATE_S`) and an overtaken one is not heard;
+the ear's idle clock touched by a live session; the microphone closed after a minute of any pause, at sign-out and when it is lost; the licence texts in the detector's notice. Stage 4, sentences (2026-11-21, plan `docs/superpowers/plans/2026-11-21-review-aloud-part-4.md`, same branch):
+what a short answer does not cover (typed, or spoken with two words and a clear clip, never noise: `turns.take`'s `sentence`, `turns.hand_off`) goes to one
+Claude process kept open for the session (`runner.KeptOpen`, `runner.kept_command`, started at the first sentence; `factotum/aloud/assistant.py`,
+`prompts/aloud.md`, since 2026-11-23 `prompts/assistant.md`; run kind `aloud_turn`, `runs.kind` `aloud-turn`, Sonnet, $1.00 a session summed in Python, 60 s a turn; `review.aloud.sentences`, on
+when absent, `claude.aloud.model`), through the aloud mode of the stdio MCP server (`FACTOTUM_ALOUD_SESSION`, `ASSISTANT_TOOLS`, `session.assistant_guard`,
+the open turn on the session row) and a new tool, `review_edit` (since 2026-11-23 `focus_edit`), so Claude stages changes with origin `assistant` on the item in front and the server reads
+them back (`assistant.clean_sentence`, `claim_tier`); the reply as it is made (`GET /api/aloud/reply`, the page's thinking state, `aloudPollReply`), the
+ending, "Said aloud" on a card's conversation (`chat_messages.via`), and sessions on Log → Usage (`usage.sessions`). Not built: interrupting a running turn
+by voice, the Factotum card inside the Claude app (the warm process and the phone's tuning are stage 5, below). Then the whole-stage review's fix pass
+(2026-11-21): "staged this turn" read from the tray and tool results matched to their calls by id; the server says what a turn took back or replaced; a dead
+turn's thread starts nothing and each process is bound to the session row by a nonce (`claude_nonce`); more claim verbs, and the model may not speak in the
+server's words; a killed turn counted by a floor or its streamed tokens; `released` on the next say; "undo" takes back Claude's rows first; "that's all"
+stops; the item's question after a failed turn; Answering and the bar's other words; Usage's one predicate and "did not run". Then a last round
+(2026-11-21): the correction is "Nothing new was staged." and a model sentence with "staged" in it is said then corrected when the tray holds a row on
+the item in front; three prompt rules (plain present words, no announcing a lookup, "your"); a reply let go is "Let go before it was answered." on the
+card; an empty nonce refused; a passed turn says nothing taken back; Claude's rows undone only while the tray's newest write is theirs. Stage 5, on the phone (2026-11-21, plan
+`docs/superpowers/plans/2026-11-21-review-aloud-part-5.md`, same branch, built without the phone): `python -m factotum aloud-report` and the nightly pruning of `aloud_turns` (`factotum/aloud/report.py`); the pauses and
+thresholds as file-only `review.aloud.tune.*` (`factotum/aloud/tune.py`, `GET /api/aloud`'s `tune`); MP3 clips behind `speech.clip_format` (WAV by default); a warm Claude process at the session's start
+(`Assistant.warm`) and a keeper that holds the speech workers loaded (`factotum/aloud/keep.py`, `speech.keep_warm_s`); one-word answers measured through the real detector and ear (`tools/aloud_words.py`; no default
+moved) and the matcher's loose path for one small word before a short answer (`match.EAR_LEAD`, `Match.loose`); two per-device switches in browser storage, earbud mode with the media keys and the audio session type;
+a restart in the middle that leaves nothing behind (the worker's `watch_parent`, the shutdown, `deploy/factotum.service`; `tools/aloud_restart.py`); the microphone's permission line and a phone-sized bar; a twenty-minute
+soak (`tools/aloud_soak.py`); and the owner's field checklist (SETUP §23 "On the phone", served at `/static/aloud-field.html`, linked from Settings → Review). Left for the phone: the owner's checklist decides the two
+device switches' defaults, `speech.clip_format`, the tuning values, and whether the iPhone keeps the microphone permission across launches. Not built: interrupting a running turn by voice, the Factotum card inside the Claude app.
+Then the whole-stage review's fix pass (2026-11-21): a watchdog for a clip that stops without ending (`aloudWatch`: Paused, "The voice stopped: tap Resume to go on."), a refused microphone said beside
+the start button, the bar's question three lines on a phone and the reply's row kept its height, Next and Previous by media key only where a real key would, no key on a hidden page or taking a session over,
+earbud mode's Your turn until the microphone is open again and its no-frames check, the session type back to `auto` when the microphone closes; a failed MP3 sent as WAV, misspelt tuning keys
+named by `aloud-report`, "stop it" and "let's stop", the shutdown, the warm start and the keeper tightened; the soak tool free by default and failing on any finding.
+Stage 0 of the assistant (2026-11-22, design `docs/superpowers/specs/2026-11-22-assistant-design.md`, plan
+`docs/superpowers/plans/2026-11-22-assistant-stage-0.md`, built on the branch `assistant`): one set of definitions every surface reads
+(`factotum/definitions.py`: the owner's day, a due's day, overdue and slipped, offered, sizes, reasons, orders, the screen's groups),
+`dates.resolve_window`, the named views (`factotum/views.py`: `resolve`, `run`, `still`, the tray laid over by `as_applied`, `screen_lists`),
+their words (`spoken.task_line`, `view_words`, the `v_…` sentences, corrected by ear), `GET /api/lists` and the page drawing Today and Timeline
+from the server's lists, the brief, the summary and `tasks_query` on the definitions, and `python -m factotum view`; what the owner sees: S1
+Timeline's Overdue firm dates only beside a new "Soft dates passed", S2 Top-then-score inside the urgent groups, S3 a staged move regroups one
+round trip later, S4 the brief leaves Later out of its urgent groups and counts it, S5 the owner's day wherever a person reads "today", S6 a due
+with an offset on the owner's day of that instant. Then the whole-stage fix pass (2026-11-22): the screen's score groups ordered by
+the stored score and Top rank until Apply (Ruling 16), the brief's "N set for later." in a section that lists nothing (Ruling 17),
+lists that cannot be built leaving the page its plain group instead of an error (Ruling 18). Stage 1 of the assistant (2026-11-23,
+plan `docs/superpowers/plans/2026-11-23-assistant-stage-1.md`, same branch): Review's pass moved onto a general walk engine
+(`factotum/walk.py`, Review its first kind `review_pass.REVIEW`, `review_pass` kept as its facade) and into the tables `walks` /
+`walk_items` through migration 3, with a live pass carried; one reading of a Top rank outside Review (`definitions.top_rank`) and the
+rail's number said (`definitions.top_places`); Review reads a Later as Today does (`lifecycle.set_for_later`), the stage's one visible
+change; the parity harness (`tests/review_parity.py`, the frozen pass, the golden file) and `tools/walk_parity.py`. Nothing is spoken
+yet in stage 1. Stage 2A of the assistant (2026-11-23/24, plan `docs/superpowers/plans/2026-11-23-assistant-stage-2a.md`, same branch;
+the server only, the page unchanged): the voice on every tab as "Assist mode" beside Review mode. The engine's changes (`walk.py`: a
+savepoint per walk after an Apply, `Kind.moves` / `undecide` / `first_in_front` / `own`, `end_session`, `snapshot`, `note_own`) and a
+session's two walk kinds (`factotum/session_walks.py`, `list` and `one`, registered with Review's by `factotum/kinds.py`); the session's
+columns, `walks.own_json` and the tables `assistant_seen`, `assistant_read` as additions (`db.MIGRATIONS`, `user_version` stays 3); the
+focus, its token and the guard that fails closed (`aloud/focus.py`, `session.guard(token=, need_heard=)`); the fast path
+(`aloud/state.py`, `aloud/confirm.py`, `match.match_in` and its stage-2 tables); the Assist-mode turn (`aloud/assist.py`) and the one
+function in front of both modes (`aloud/core.py`); the session thread (`aloud/convo.py`); the model's two new tools, six renamed ones and
+the wrapper that records what each returned (`mcp_server.py`); one prompt for both modes (`prompts/assistant.md`, replacing
+`prompts/aloud.md`) and the message's new keys (`aloud/assistant.py`); the press tables, the page token and the `/api/assistant/*`
+routes (`api.py`); `assistant.enabled` (on when absent, no control until 2B); `python -m factotum assistant`; a recording of every
+sentence Review aloud says (`tests/review_said.py`) and the golden file re-recorded once (`GOLDEN_TREE`). What the owner sees at
+this deploy: nothing of Assist mode from today's page (every page session is Review-only); more taps count as a press; every Review
+aloud turn is also recorded in a session thread the Chat list hides, with no end date; Review aloud's model has the new prompt and
+six renamed tools; `factotum effective` shows `assistant.enabled` on. Nothing was spoken on other tabs until stage 2B (below). Then
+the whole-stage fix pass (2026-11-24): Ruling 27 fixed as widened (the voice lays a staged name, `waiting_on` or `counterpart` over
+the stored value only from the owner's own rows: `views.as_applied(..., speech=True)`), a tray op that changed nothing counts no
+press, `TURN_WORST_USD` 0.08 after the measured first turn, a Who row taken back said as "its waiting on", the statement-count
+test counting only the request's threads; the paid checks recorded (SETUP §18). Stage 2B of the assistant (2026-11-24, plan
+`docs/superpowers/plans/2026-11-23-assistant-stage-2b.md`, same branch; the page, built under the owner's leaner regime from
+Task 7 on): Talk in the header of the task tabs and a phone's task page (`aloudTalk`, `mode: "assist"`), the bar's focus line,
+heard reported only after a line ended or a press the server certainly counts cut it (`aloudHeard`, `aloudCountsSure`), the
+follow and the remote bar (`GET /api/assistant/now`), the stack beside the panel (the numbered list and the Conversation,
+`aloudStack`, six pure `stack…` helpers), the phone's bar under a task page in Assist mode only (`body.aloud-aok`), Settings'
+"Talk on every tab (the assistant)" and the field checklist `/static/assist-field.html` (SETUP §23, A1 to A12), Chat's Spoken
+sessions, read only; Review aloud on the Review tab starts with `mode: "review"` (Ruling 1) and a Review-mode session behaves
+exactly as deployed on every tab (Ruling 11: only an Assist-mode session lives across tabs); the server's part (`mode` and the
+reply's extras, the strip's `thread_id`, the walk rows' `changed`, `GET /api/chat/threads` `{threads, sessions}`, a reminder's
+Done / Snooze counting a press, the eager drop, the nightly pruning of a session's records, "It was needed by" for a past day,
+two prompt lines); the frozen aloud controller and its differential (`tests/js/aloud_8fb301c.js`, `tests/aloud_frozen.py`,
+`tests/test_aloud_page_parity.py`); the keepers stopped by `tests/conftest.py`; the soak tool's three faults fixed; the terminal
+command's carried fixes; the page tests' programs on node's stdin (Ruling 13). Stage 3 of the assistant (2026-11-24, plan
+`docs/superpowers/plans/2026-11-24-assistant-stage-3.md`, built on the branch `assistant-s3` under the lean regime; the ledger
+`.superpowers/sdd/2026-11-24-assistant-stage-3/progress.md`): stepping through any list by voice ("step through them", then next,
+skip, keep, back, keep going; `Kind.steps_when` and `walk.step`, the list's checkpoint Review's "Items per sitting", the Walk rows,
+the bar's step line and the earbuds; the view `quick` within the working list; the model's `assistant_view` with `step` and
+`walk_move` next / back); adding a task by voice: his own dictation ("add a task …", "new task …", "remind me to …") made at once
+as one undoable batch (`factotum/aloud/capture.py`, `by_hand.add`'s `reminders=` and `cause=`), or, when the model composed the
+words (`add_task`, the 31st aloud tool), a CARD in the new holding place (`factotum/cards.py`, the additive table `cards`, no
+migration) he accepts or discards by voice or on the page (the stack's Waiting block, Today's "From the assistant", `/c/<id>`),
+heard only through its tagged clips (`{card: id}`); "what's waiting"; "undo" by the kind of the newest act (a tray write, an add,
+a card decision), never a task changed since; the card routes and the walk routes; the nightly cards prune
+(`assistant.cards.keep_days`, file only); `view quick` from a terminal (exit 2). Its one paid check is the lead's (SETUP §18).
+Open: below, "Known open points after stage 3". Stage 4 of the assistant (2026-11-24, plan
+`docs/superpowers/plans/2026-11-24-assistant-stage-4.md`, built on the branch `assistant-s4a` under the lean regime, with stage 3 as
+deployed merged in at c9ca953; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-4/progress.md`): web lookups, findings and the
+owner's own read-only sources in an Assist-mode session. A lookup is asked only by the model's `lookup_request` (no fast-path row) and
+leaves at once only when every word of the question is his own from that turn's heard text (`outside.own_words`), else it is asked
+first (a stored question of kind `lookup`, its single-use token bound to the question's hash; a yes by voice, a tap, or a question he
+edited on the card); `assistant.web.enabled` and `.fetch` are OFF when absent (Ruling 1) and read at the moment something would
+leave; the worker (`outside.Lookups`, two readers at most, an hourly count and a daily dollar bound) writes the `egress` row before
+the reader starts; the reader (`factotum/claude/reader.py`, `prompts/lookup.md`) is one `claude -p` with WebSearch and WebFetch
+only, no MCP server, no skill, an allowlisted environment, a PreToolUse hook (`factotum/urlcheck.py`) and a watchdog that ends the
+run on any other tool, a private fetch or a ninth model call; what comes back is a `finding` card only through
+`outside.clean_findings` (at most three claims, asked at 30 words and kept up to 45, a plain host, never `evidence`), said at a gap of an Assist-mode
+session on the page holding it and heard only through its tagged clips; "add that to the task", "add it to this one" and the model's
+`finding_note` stage an `add_note` Python builds; his own sources (`factotum/sources.py`, `factotum/mcp_http.py`, declared in the file,
+the token in `.env`, listed by `source-check`, ticked in Settings) are offered to an Assist process as `src_*` tools; the additive
+tables `lookups` and `egress` (no migration, `user_version` 3), pruned after a year; on the page the stack's lookups and findings,
+Today's "From the assistant", `/c/<id>`, an opened task's Web lookup section, Settings → "Web lookups and your sources", Log → What
+left and Usage's web line; `lookup-check`, `source-check`, `assistant --lookups`. Its paid checks P1 to P3 are the lead's (SETUP
+§18 "This release: web lookups, findings and your own sources"). Open: below, "Known open points after stage 4". Stage 5 of the
+assistant (2026-11-24, plan `docs/superpowers/plans/2026-11-24-assistant-stage-5.md`, built on the branch `assistant-s5` under the
+lean regime, with stage 4 as deployed merged in at cd5280c; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-5/progress.md`):
+the hand-off to Claude Code. In an Assist-mode session "write a prompt for Claude Code to …" makes the model's `handoff_draft`
+draft a PROMPT CARD (`factotum/handoff.py`, the brief built in Python by `factotum/handoff_brief.py` from `prompts/handoff-brief.md`,
+others' words only in one fenced data section, the read mark and the copied-line flag from Python's own records) and send nothing;
+he edits it, copies it, or sends it with Send to… and a tap on a sheet that names the machine, the folder, where, what it may do,
+the cap and the hours (a single-use token bound to all of it, the `egress` row before the start); Factotum reaches a machine
+through ONE function (`factotum/handoff_machines.py` `call`) and runs there only `tools/factotum-handoff` (the wrapper: five verbs,
+the prompt on stdin, every limit from that machine's own JSON file, a detached supervisor in its own `systemd-run --user` unit,
+over SSH behind a forced command on a restricted key); the scheduler follows each live run (`Scheduler._handoffs`); an end writes one
+`runs` row and, with a task, one `handoff_finished` evidence row that brings the task to Review as "A hand-off finished" (or
+"Factotum lost track of a hand-off"), the report shown and said as others' words, nothing suggested, nothing closed, no batch;
+"how did that go?" gets the state; Settings → Hand-off (`handoff.enabled`, OFF when absent) and `handoff-check`; the additive tables
+`handoffs`, `handoff_tokens` and `assistant_read.runs_json` (no migration, `user_version` 3). Then the voice guide the owner asked
+for and approved (Task 7): "What can I say?" beside Talk and in Settings → Review opens an overlay at `/help/voice` with a how-to and a
+spoken command reference the server builds from the matcher's own tables (`factotum/aloud/guide.py`, `GET /api/voice/guide`), and
+Assist mode's "what can I say" ends "The whole list is under What can I say, on the screen.". Then the whole-stage review's fix pass
+(b90106d, a471f58): the sheet's Send only on a pointerdown on it 600 ms after it was drawn, Send to… busy while its check runs and
+only on the full card, a sent card's run read by its card id and Today's "Sent to Claude Code · N", and its cheap fixes. Its paid
+checks P0 to P4 are the lead's, on the owner's machines once he has set them up (SETUP §18 "This release: hand-off to Claude Code,
+and the voice guide", "Hand-off machines"). Open: below, "Known open points after stage 5". Hand-off approval (2026-11-25,
+design `docs/superpowers/specs/2026-11-25-handoff-approval-design.md`, plan `docs/superpowers/plans/2026-11-25-handoff-approval.md`,
+built on the branch `handoff-approval` under the lean regime; the ledger `.superpowers/sdd/2026-11-25-handoff-approval/progress.md`):
+folders in Settings, every run approved with a passkey. The wrapper is version 2 (six verbs: `describe`, `check`, `request`, `approve`,
+`status`, `stop`; `start` gone; no folder list in its file; an `approve` block of the passkeys it trusts and optional `limits`), and it
+starts a run only on `approve`, after verifying a passkey signature over a challenge that covers everything the run will use;
+Factotum's send makes a request (`handoff.request`, the card `awaiting`, Factotum's own notification "Approve a hand-off?"), and the
+card's page shows what the MACHINE says it would run with Approve (Face ID first in the tap, `navigator.credentials.get`) and Refuse
+(`handoff.approve`, `claim`, `approved`, `refuse`, `lapse`; `POST /api/handoffs/{id}/approve` and `/refuse`); a refused, refused-by-him
+or lapsed request leaves a draft to send again; folders (`handoff.folders`), the machines' switches (`handoff.machines_off`) and the
+passkeys (`factotum/passkeys.py`, the table `passkeys`) are managed in Settings → Hand-off; the additive tables `passkeys`,
+`handoff_requests` and seven `handoffs` columns (`user_version` 3); `handoff-check` reads the folders from the database read-only.
+What the owner sees: nothing until a machine is set up for version 2; then Settings → Hand-off's machines, folders and Passkeys, and
+on each send the approval on his phone. Its paid checks P0 to P4 are the lead's, re-planned for version 2 (SETUP §18 "This release:
+hand-off approval"). Open: below, "Known open points after hand-off approval". The app's own Face ID lock is the next design.
+The navigation round (2026-11-26, branch `settings-nav`): the tab order Today, Review, Chat, Search, Timeline, Projects, Log, Settings;
+Settings in ten sections (eleven since task stats 1a, below) with a sticky section menu that marks every section on the screen, and the same menu in the voice guide.
+Task stats, stage 1a, "the record" (2026-11-26, design `docs/superpowers/specs/2026-11-25-task-stats-design.md`, plan
+`docs/superpowers/plans/2026-11-26-task-stats-stage-1a.md`, built on the branch `task-stats-1a` under the lean regime; the ledger
+`.superpowers/sdd/2026-11-26-task-stats-1a/progress.md`, kept under `.superpowers/kept/task-stats/stage1a/` after the deploy): what nothing
+can rebuild later, recorded in eight additive tables (`stats_days`, `stats_day_counts`, `stats_day_tasks`, `canvas_states`, `task_time`,
+`followups`, `task_answers`, `recordings`; no migration, `user_version` 3, nothing pruned): the nightly snapshot of the open list on the
+line before `expire` (`factotum/stats_snapshot.py`: `take`, `fill_horizon`, the late fill of event days); what Canvas said of each item (six
+flags, the state, the days a handed-in and a graded state were first seen, one yes or no flag for an automatic zero, never a grade or a score:
+`canvas.py` `record_states`, `zero_reading`, `states_job`, `sweep canvas --states --days-back N`; the History of a Canvas close names what Canvas
+said); each recording's start and length (`recordings`, `plaud.duration_seconds`, `sync_file.keep_recording`); the owner's own answers to
+"how long did it take?" and a "Working on it" start mark through three record ops (`time_answer`, `start_mark`, `followup_answer`: `batches`
+`RECORD_OPS`, `_record_op`; the one reader `factotum/task_records.py`; `POST /api/tasks/{id}/time` and `/start`); the rows that wait for Review's
+follow-up questions (`factotum/followups.py`: `make_rows` every five minutes, `waiting_all`, `toast_offer`; `POST /api/stats/time/ask`); the page's
+one line after an Apply off Review (six answers, Not sure, Skip, at most three a day, `timeLineHtml`), History and the Log in words, Settings →
+Stats with one switch (`stats.time.ask`); the definitions in `definitions.py` (`time_bounds`, `took_eligible`, `dropped_eligible`, `time_draw`).
+What the owner sees: the line after some tasks he finishes, "Working on it", Canvas closes that say what Canvas said, answers in words in
+History, one switch; he hears nothing new and nothing paid runs. His two config lines (`stats.time.day_minutes: [480, 720]`,
+`stats.time.week_days: 7`) go in his own file BEFORE the restart (SETUP §18 "This release: task stats, the record"). Stages 1f (Review's
+follow-up questions, built, next paragraph), 1s (the Stats tab and its engine), 1v (stats by voice), 1b (tags), 1t (the tag question), 2 (the public page) and 3 (the
+resume export) follow; open: below, "Known open points after task stats 1a".
+Task stats, stage 1f, "follow-up questions on Review" (2026-11-26, plan `docs/superpowers/plans/2026-11-26-task-stats-stage-1f.md`, built on the
+branch `task-stats-1f` under the lean regime; the ledger `.superpowers/sdd/2026-11-26-task-stats-1f/progress.md`, the briefs and reports
+`.superpowers/sdd/2026-11-26-task-stats-stage-1f/`, kept under `.superpowers/kept/task-stats/stage1f/` after the deploy): the `followups` rows of 1a
+become Review's THIRD kind of item, key `f:<kind>:<task id>`, last in the order, at most ten a sitting, no schema change (`user_version` 3,
+`_not_migrated` still nineteen), no new Settings key, no Claude run. The source and the counts (`factotum/followups.py`: `waiting_keys`,
+`items`, `item`, `parse_key`, `key_of`, `KEY_RE`, `ANSWERS`, `stage_entry`, and the catch-up `seed` that `make_rows` calls once, `SEEDED_KEY`,
+`CATCHUP_DAYS`; `review_queue.items`' `followups`, `order_key`, `followup_count`, `count`, `undecided_count`; `lifecycle.MORE_LABELS`' two labels
+at the end of `ORDER`; `scheduler._review_push`; `walk.py` changed by two lines); the rule, the tray and the pass (`review_decide._followup`,
+`OPTIONS["f"]`, `load_item`; `tray.ITEM_RE`, `summary`'s `answer`, `apply`'s `time_bounds`, `changes_for`'s `RECORD_ELSEWHERE`;
+`review_pass.options`, `_settled`, `_line`, `_decision`, `WORDS`); Review aloud and the Claude app (`spoken.entry` for kind `followup`, `SYNONYMS`
+for the twelve answers, the first small matcher rule in `match._match` shipped inert, `guide.py`'s three entries, `review_mcp`'s `_answer_of`,
+`_decided_words`, `_q_step`, `_decisions`, `elsewhere`, the skill's paragraph; `turns.py` and every tool's schema untouched); the page
+(`FOLLOW_WORD`, `followItemHtml`, `followRun`, `takeBack`, `stageKey`, `changeWords`, `.fcard`, the controller's one edit `/^[tsgf]:/` declared as one
+`EQUIVALENT` entry). What the owner sees: from the day after the deploy, up to ten cards at the end of Review ("A question about finished
+work", "A question about a dropped task"), the catch-up's large tasks first, the number beside Review and on the icon and the daily reminder
+higher by the questions waiting; Review aloud reads them last and takes "a few hours", "no time for it", "not sure", "skip"; nothing paid runs.
+The paid check T6 ran once ($0.0785 of the owner's $1.25 for all stages). Its deploy, window and back-out (end a live Review pass that holds a
+follow-up FIRST) are SETUP §18 "This release: follow-up questions on Review"; open: below, "Known open points after task stats 1f". Still to
+come: 1s, 1v, 1b, 1t, 2, 3.
+Retiring the old Notion
+pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.

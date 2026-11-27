@@ -1,0 +1,246 @@
+# Open points, by stage
+
+Moved whole from `CLAUDE.md` on 2026-11-26. A backlog, not conventions: what each stage's reviews left, what was never seen on a real device,
+the owner's open questions and the paid checks still to run. Newest stage last.
+
+- **Left as they are on purpose in stage 2A; do not "fix" them in passing** (2026-11-23): "I meant Friday week" goes to the model,
+  because `dates.resolve_spoken`, Review's reader of a spoken Later, does not read "<weekday> week" and teaching it changes Review aloud
+  (Ruling 10); "Mm" is answered as not understood, because adding it to `match.BACKCHANNEL` changes what Review aloud answers (Ruling 11);
+  "seen" includes an id the model asked for by number (Ruling 18, above); the model's `assistant_view` switching a Review-mode session
+  that may leave Review to Assist mode is intended, as the fast path's views do (Ruling 20); Assist mode's `walk_move` takes only `to`
+  (next and back are stage 3's, built 2026-11-24: only while the working list steps) and `assistant_focus` marks every focus `model` (Planner's calls 20, 21); a strip row's `staged` is the
+  fast path's change only, so a page's Take back keys off the tray (rows of origin `assistant` above the turn's revision), never off it.
+- **Two open defaults of stage 3, built and told at the deploy, not ruled by the owner** (2026-11-24, the plan's "Open with the
+  owner"): "add a task …" said during Review aloud LEAVES Review for Assist mode, as a view does (Planner's call 11;
+  `tests/test_assist_add.py::test_capture_in_review_mode_leaves_review`); the earbuds' Previous while a list steps goes back one
+  task (Planner's call 8; `tests/test_assist_cards_page.py::test_earbuds_step_while_stepping`). Either is one line to turn the other way
+  if he asks.
+- **Known open points after stage 2B** (2026-11-24; the ledger `.superpowers/sdd/2026-11-23-assistant-stage-2b/progress.md`, to be
+  kept under `.superpowers/kept/assistant/stage2b/` after the deploy). Of stage 2A's list "For plan 2B": DONE: the keepers stopped
+  from `tests/conftest.py` (`_stop_keepers`) and the ear-touch test counting the request's own touches (Ruling 29); a `mode` on every
+  start the page makes; the `page_token` on `POST /api/assistant/focus`; the strip's and the walk's text as plain text; Settings'
+  control for `assistant.enabled`; the model's rows taken back from the TRAY (the strip has no Take back: Planner's call 9); the
+  prompt's two lines (the paid check of them is the lead's, Task 11 Step 7); the eager drop; pruning; `/r/{token}` counting a press;
+  the command's `os.path.samefile`, "closed" only after the stop, a signalled turn's `runs` row, the read-only probe before an older
+  file is refused (no WAL switch); the tests for F1, F5, F15, F16; the soak tool's three faults; the class test of Ruling 27 driving
+  the four speaking paths; the statement-count test's `aloud-job` blind spot; "It was needed by …" for a past goal date
+  (`v_w_needed_past`). RULED OUT: marking a tray replay (Planner's call 13) and counting no press for `/api/add` / `/api/chat/create`
+  on a 400 or a proposal's Apply on a 409 (call 14). CARRIED TO STAGE 3 (its plan's "Carried" list): a row the owner re-stages with
+  exactly the model's value keeps origin `assistant`; the matcher's tuning list ("note that one is wrong", "remind me at nine" with no
+  day, "I've got an hour", "for the the grant", "Mm", "I meant Friday week"); Review aloud's two faults as deployed (a long "tell me
+  more" losing "And more on the screen.", the ending's reply against its clip); F9 and a stranger's display name exempting a one-word
+  name from `names_task`; a tool comparing two builds on a version-3 copy; walks of kind `review` not pruned. Ruling 12: the Review
+  tab draws no remote bar, and Review aloud started there takes a session held elsewhere over as it always has (an Assist session on
+  the phone included, with no line; told at the deploy). Left by the stage's reviews, minor: the first follow look comes 15 to 22 s
+  after a load; a session's lost line is drawn up to 15 s late on another device; `aloudWhere` is outside the tab scan;
+  `taskOpened`, the `.infocus` marks and Talk are outside the differential (held by node tests only); `aloudMicOpen` closed during the
+  detector's load leaves the worklet port open; a heard-but-not-promoted list is drawn as pending until the next walk read; a tap the
+  server refuses as `moved`, and a replayed row button, count as "certain" for heard; the fixture's "a keeper still alive fails the
+  test" branch is untested; a listener re-added to a panel node between two renders is uncounted by the soak while that node lives;
+  a Claude tool's own move landing during a fast-path say still drops that turn (one `core.turn` wide) and `not_understood` in
+  `NOT_A_MOVE` is unpinned; an Assist say costs 121 statements on 7 connections (109 on 6 before 2B); `report.keep_days` reads a value
+  under the floor as the default 90, not 31; the command's join of a killed turn's thread is not under `suppress`, a WAL-mode older
+  file it refuses keeps empty `-wal` / `-shm`, a SIGINT during its cleanup can still cut the stop, a signal between turns leaves a
+  committed `hearing` turn row; the page keeps a replaced Review panel's nodes alive for a while (bounded); not looked at: 701 to
+  1279 px with the stack, dark mode, a real iPhone. Found by the whole-stage review (`final-review.md`, DEPLOY GO, no hold), for stage 3:
+  a session thread missing from the newest ten `sessions` would be drawn with a composer and Delete (the server refuses both with
+  409; its mutant M8 survives, the smallest test opens such a thread); "pin it" on a task already pinned says "Staged for …: pinned to
+  Top." though nothing was staged (`pin:nothing`). Fixed in its fix pass (`6130086`): Talk's invisible tap edge reached 4 px into the
+  phone's tab row; its tap area is now about 33 px tall (the screen's top to the tabs), not the 39 px a phone target wants. In the
+  minute between a merge and the restart Talk on the old server reads lists but draws no focus line and "back to review" stays on
+  the tab (no `mode` in the old answers): SETUP §18 says to tap no Talk then. The sentences' own hint in Settings still says "five cents for a session's first"
+  (`tests/test_aloud_page.py` pins it word for word); the measured figures are on Talk's switch. Three questions are the OWNER's,
+  unchanged by this stage, each with the words to put to him: (1) an Apply said aloud is trusted like a tap (`applied_by` `said` is in
+  `mcp_server.HAND_APPLIED`), even when the tray holds a row a connector or skill staged with a stranger's address, so
+  `_spoken_applies` then counts that address as known (the 2026-11-20 convention above reads stricter than the code: it distrusts
+  only an Apply made without a hand). "When you say "apply" aloud, Factotum treats it like your tap on Apply, even if a Claude
+  conversation staged one of the rows; you hear the summary first, but it does not name a new email address. Do you want a spoken
+  Apply to stay limited for rows a Claude conversation staged, as an Apply nobody tapped is?" (2) The model's edit of a field
+  replaces, or deletes, a row the owner staged under the same editor key (origin page, said or carry), said as "That replaces what
+  you had staged …" or "Taken back …". "If you staged a new name on the screen and then ask Claude aloud to change it, Claude's
+  version replaces yours and you are told so. Should Claude instead be refused when you have already staged that field?" (3) The
+  Apply read-back says "renamed" but not the new name, and since the fix of Ruling 27 the voice keeps saying the OLD name until the
+  Apply. "When Claude renames a task by voice, you hear only "renamed", and until you apply it the voice keeps the old name. Should
+  the read-back say the new name, quoted as Claude's words ("renamed to …")?" The paid checks of 2026-11-24 for stage 2A ($0.167 in
+  all, SETUP §18 "The paid checks"): never write that the paid soak passed; it reported FAIL on a listener check since shown to be
+  the tool's fault and fixed (the check compares the figure outside `#panel`). Stage 2B's rehearsal: SETUP §18 "This release: the
+  assistant's page".
+- **Known open points after stage 3** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-3/progress.md`, to be
+  kept under `.superpowers/kept/assistant/stage3/` after the deploy; the whole-stage review and the lead's paid check are SETUP §18
+  "This release: stepping and adding by voice"). CARRIED TO STAGE 4, unchanged from 2B's list: a row the owner re-stages with
+  exactly the model's value keeps origin `assistant`; the matcher's tuning list ("note that one is wrong", "remind me at nine" with
+  no day in a change, "I've got an hour", "5 mins", "for the the grant", "Mm", "I meant Friday week"); Review aloud's two faults as
+  deployed (a long "tell me more" losing "And more on the screen.", the ending's reply against its clip); F9 and a stranger's display
+  name exempting a one-word name from `names_task`; a parity tool for version-3 copies; walks of kind `review` not pruned; and from
+  2B's review, a session thread missing from the newest ten drawn with a composer (the server refuses), "pin it" on a pinned task
+  saying "Staged …" (`pin:nothing`). Of this stage, still open: `cards.accept` leaves `batch_id` NULL between its two commits (a
+  crash there leaves an accepted card no undo can find); a reopen after History's undo does not bring the card's reminder back (it
+  answers `reminder_not_set`); a quiet spoken "accept" is not asked first (it needs a question kind of its own, bound to the card's
+  id and rev; `turns.py` is never edited); a card title's own colon and dash are said as written (a voice add's "Added. …" says them as a
+  comma since the fix pass, `assist._whole_name`); after a tap, "undo" says "Nothing to undo here. An Apply is
+  undone with Undo on the screen." even when no Apply is meant, and "accept" with nothing just read says "No card was just read.";
+  "No time was said" is not said for an unread time on the fast path; "add a task … you word it" is read by the fast path as his
+  dictation (the paid check, SETUP §18; the prompt's lines 15 and 44 did not stop `add_task` there); the stage's field items A13 to A17 are in SETUP §23 only, in a subsection of their own, because
+  `tests/test_assist_field.py` pins the page and the section to A1 to A12 (adding them to `factotum/web/assist-field.html` needs that
+  test's `ORDER` widened, on purpose). Page (Task 5): Edit opens `/c/<id>` on every device (no editor inside the stack); not looked
+  at: the checkpoint's Keep going pressed on a phone, 861 to 1279 px, dark mode, a real iPhone; 2B's page items (a) Chat keeping a
+  thread's origin beyond ten, (b) the first follow look at load and (d) a line on Review naming a session held elsewhere, not taken.
+  For stage 4 (the plan's "Carried to stage 4"): cards of kind `finding` and `prompt`, `GET /api/cards/next` played at a gap, a card
+  on the opened task by its `task_id`, walking cards one at a time; a fast-path row for `quick`; capture that files a goal by a
+  staged `part_of` link; `card_words`, `_waiting` and `_card` read kind `task` only. The three questions that are the OWNER's are
+  2B's, above, unchanged by this stage.
+- **Known open points after stage 4** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-4/progress.md`, to be kept
+  under `.superpowers/kept/assistant/stage4/` after the deploy; the rehearsal, the paid checks and the fix pass are SETUP §18 "This
+  release: web lookups, findings and your own sources"). CARRIED TO STAGE 5, unchanged: stage 3's carried list (2B's list: the
+  identical re-stage keeping origin `assistant`; the matcher's tuning list; Review aloud's two faults; F9 and the display name
+  exempting a one-word `names_task`; a parity tool for version-3 copies; `walks` of kind `review` not pruned), a fast-path row for
+  `quick`, capture that files a goal by a staged `part_of` link, walking cards one at a time; the owner's three questions of 2A
+  (above, under 2B). New for stage 5 (the plan's "Carried to stage 5"): DNS rebinding between `public_url`'s lookup and WebFetch's
+  own (a name public at the check and private at the fetch is not caught by the watchdog; the hook, which P1 showed runs under the isolation flags, narrows the
+  window; a pinned resolver needs WebFetch to offer one); a third party's source and a skill as a source, each behind the gate as a
+  reader run with its own start check (refused by the validator today); source tools in Chat and the connector; a lookup about a task
+  offered on the opened task when no session is live; `outside.finding_for_prompt` (stage 5's hand-off) reading `card_for_model`'s
+  fields. Left by the reviews, minor: a homoglyph claim ("Sаy аpply now" with Cyrillic letters) passes `COMMAND_RE` and is said inside
+  quotes after its host (it cannot act: half duplex, quoted, marked data, no tool takes a text; fold confusables before `COMMAND_RE`
+  and add done, drop and yes); `COMMAND_RE` drops a true claim that names a task number or says "accept it"; a finding heard once and
+  read again by "what's waiting" is noted at once by "add that to the task" (`stage_note` reads `heard_at` ever, as stage 3's accept
+  does); `GET /api/cards/next` serves findings only, so a task card is never said at a gap; `MatchState.finding` adds up to three reads
+  to every Assist-mode match; a source tool with a hyphen in its name is not offered (`SRC_NAME_RE`; his server's names are P3's);
+  the reader's budget is the CLI's `--max-budget-usd` alone (Python does not sum one reader's cost; what a budget stop looks like is
+  unmeasured); `auth: none` is accepted for any https host in the file (meant for a source on this machine or your own network). Page
+  (Task 5): a finding read in a turn and cut by a press the server does not count reports nothing (it may be said again at a gap);
+  `aloudCountsSure` does not name the lookup and finding buttons beyond their `data-press`; an opened task's findings are read once
+  per task per load; What left shows the last 7 days only; a failed or lost lookup stays in the Waiting block until a newer one
+  pushes it out or the session ends; the source's cap control has no `MINIMA` entry (the server refuses outside 1,000 to 20,000). The
+  rehearsal (Task 6): Usage's web line says "1 searches, 1 pages read" for one of each; in the window the new Settings section is
+  drawn on the old server and a tick there answers 400 "… is not a Settings key …"; after a rollback the old build's Usage names the
+  lookup runs by the raw kind `lookup`; the field items A18 to A21 are in SETUP §23 only (`tests/test_assist_field.py` pins A1 to A12).
+  Measured by the lead's paid checks (SETUP §18, P1 to P3, $0.52): the hook runs under `--setting-sources ""` when a page is
+  fetched; the real init passes the start check (tools exactly WebFetch and WebSearch, `skills` and `mcp_servers` present and
+  empty); the login works with the allowlisted environment; the model calls `lookup_request` in his words and Factotum asks
+  first when it added a task's words; his Claude Context server's twelve read tool names pass `SRC_NAME_RE`. Found there and
+  fixed in the fix pass (`22bffd6`): a claim over the limit lost the whole answer (kept up to 45 words now, `DROP_REASONS` in the
+  run's summary); a reader reply with prose around it failed `no_answer` (`reader.find_reply`); and, the whole-stage review's
+  one hold, a reader that ended with no reported cost counted nothing against the money bounds (`outside.counted_usd`, used by
+  `Lookups.bounds` and `__main__._lookups_spent`: a new sum of lookup spend goes through it, never `SUM(cost_usd)`). Still
+  unmeasured: whether WebSearch appears as a `server_tool_use` block; one `message.id` per model call; a failed WebFetch's text;
+  `finding_note` called by the model with the card. Known and left: `assistant --lookups` sets the web switch only in its own
+  process, so for a paid check web lookups are switched on in the COPY's own config or Settings (the model's tool process reads
+  those); the budget a reader was really given is not stored, so a costless run counts the configured budget; the voice says
+  nothing for a failed lookup (its card shows it); a finding is not said while he is speaking (`aloudGap`).
+  Open defaults for the OWNER, told at the deploy: the web switches off until he ticks them (Ruling 1; the design said on); "Read
+  whole pages" a second tick; a source's tick reaching only the next session.
+- **Known open points after stage 5** (2026-11-24; the ledger `.superpowers/sdd/2026-11-24-assistant-stage-5/progress.md` and its
+  reports, to be kept under `.superpowers/kept/assistant/stage5/` after the deploy; the rehearsal, the soak and the places for the paid
+  checks are SETUP §18 "This release: hand-off to Claude Code, and the voice guide"). STILL TO RUN, the lead's paid and live checks on
+  the owner's real machines once he has set them up, in the review's order: (1) P0 (free): `loginctl show-user <user> -p Linger` says
+  yes on the Factotum host (else a local run dies at the service's restart); (2) P1 (free, every machine): `handoff-check` through the
+  real key; a raw `ssh -i <key> <host>` with no command, with `supervise 1`, with a quote, a slash or a newline, with `-t` and with
+  `-L`, each refused with exit 2 and nothing started; `/proc/sys/kernel/random/boot_id` and `/proc/<pid>/stat` readable;
+  `/usr/bin/python3` 3.8 or later; the sheet's sentence names the config's machine and folder; `claude auth status` gives
+  `loggedIn`, `authMethod` and `loginExpiresAt` in a form the wrapper reads; (3) P2 (at most $0.60): Copy on the phone; a plan-mode Send
+  to an SSH machine's scratch repository (`start` returns at once, the run outlives the SSH session, `claude --resume <uuid>` equal to
+  the init's session id, the egress row `ok` 1, what a plan run's result holds and the state Factotum gives it); on the phone a
+  double tap on Send to… does NOT send and the compact card has no Send; a send to the host's scratch repository (the worktree from
+  the local default branch holding the unpushed commit, `git push` denied and `remote_main_moved` 0, the end, Review's "A hand-off
+  finished" with the report and no suggested answer, no batch, the Usage row); a run cut by a two-minute limit (SIGINT then a result,
+  the worktree keeps its commits; or the cap's overshoot and subtype if the cap fires first); Stop on a live run, and `systemctl --user
+  stop` after the supervisor is killed -9 (no orphan; `RuntimeMaxSec` on the unit); a start cut by the network ends lost /
+  unreachable, never "Nothing ran", and Stop reaches it; `acceptEdits` on branch / main cannot write `.claude/settings*.json` or
+  `.git/config`; whether `last_event_at` really advances during a long quiet tool call; (4) P3 (free): Claude Context finds the session
+  by its id for a machine marked `context_indexed`; (5) P4 (at most $0.10, after the deploy): a live local hand-off survives the
+  service's restart and is followed to its end, its card reached from a second device. From the voice guide's review, carried: the
+  header control's tap target is about 25 px high on a phone (Close is 44 px); the control shows on a fresh install with Review aloud
+  off, since `assistant.enabled` is on when absent (the guide then says where to turn things on). Carried from the reviews: W1, a
+  `systemd-run` that times out but whose unit starts anyway is reported as a refusal ("It did not start. Nothing ran.") while its
+  supervisor may run on (exit 1 and keep the folder would fix it); a lost row is not polled again (Ruling 5; poll slowly); the poll's
+  one bounded wait per silent machine blocks the tick (a thread of its own); in `act` mode the session IS the owner on that machine,
+  and only a separate operating-system user for hand-offs would be a real boundary (only branch protection stops a push; an act
+  session can commit on the local default branch); submodules are empty in a hand-off's worktree; the prompt's folder line against
+  the server's `which_folder`, and the prompt's line 54 not naming a hand-off's report; a $0.00-rounding budget refused only by the
+  wrapper; the AST surface test's variable-verb gap; a hand-off read kept after the switch is saved; "assumed" with no sentence when
+  done-when is empty; a hand-off whose card was pruned; `handoff-check` reads a folder ready whose wrapper allows less than the
+  card's default (the confirm refuses it: "Those settings cannot be sent.", rehearsed); in the minute between the merge and the restart
+  a tap on Settings → Hand-off's switch is refused by the old server and `/help/voice` loaded straight answers 404 there. Later (the
+  plan's list): a spoken send through the fast path as his own word (the token's `by` and binding are in place); a mail or Slack
+  message quoted by re-reading it live; a cloud routine as a pool member; Remote Control on a `copy` machine; machines added from
+  Settings; a per-folder "no time limit"; stage 4's carried list unchanged (2B's list: the identical re-stage keeping origin
+  `assistant`, the matcher's tuning list, Review aloud's two faults, F9 and the display name exempting a one-word `names_task`, a parity
+  tool for version-3 copies, `walks` of kind `review` not pruned; a fast-path row for `quick`; capture that files a goal by a staged
+  `part_of`; walking cards one at a time; DNS rebinding between `public_url`'s lookup and WebFetch's own; a third party's source and a
+  skill as a source; source tools in Chat and the connector; a lookup offered on the opened task with no session live). The owner's
+  three questions of stage 2A stay his, unchanged (above, under 2B). Open defaults for the OWNER, told at the deploy: hand-offs off
+  until he ticks them (call 1); Drop stays on a finished hand-off's Review item, never suggested (call 13).
+- **Known open points after hand-off approval** (2026-11-25; the ledger `.superpowers/sdd/2026-11-25-handoff-approval/progress.md` and its
+  reports, `final-review.md`'s CARRY list, to be kept under `.superpowers/kept/handoff-approval/` after the deploy; the rehearsal and
+  the deploy are SETUP §18 "This release: hand-off approval"). STILL TO RUN, the lead's paid and live checks on the owner's real
+  machines once he has set them up for version 2, in this order (SETUP §18, ceiling $0.70): P0 linger; P1 (free) `handoff-check`
+  through the real key and the raw ssh refusals (no command, `supervise`, `start`, a quote, `-t`, `-L`), a `request` with no approval
+  starting nothing; P2 (at most $0.60) a plan-mode run approved on the phone FROM THE NOTIFICATION, a Refuse, a lapse, a run on the
+  Factotum host; P3 Claude Context; P4 (after the deploy) a live run across the service's restart. NEVER SEEN: a real iPhone on the
+  real flow (enrolment and approval inside the installed app against a real machine; the design's phone check signed a throwaway page's
+  value only), a notification's tap opening the card, the remote-changed line ("Its remote changed. It was …") in a browser, dark mode;
+  the phone width after the fix pass was seen only in Chromium at 390×844 (the rehearsal). CARRIED from the review: an `egress` row
+  stays unknown when a Refuse lands while its request is in flight (`requested` finds the row a draft and records nothing); `PUT
+  /api/settings` can store a folder with a typed path or repository (Ruling 10's spirit; the machine signs what it reads, so harmless to
+  the boundary); a machine's clock ahead of or behind Factotum's (the expiry is the machine's, the lapse Factotum's, plus 60 s); the
+  page says the time has passed from five seconds after the expiry while the server lapses at 60 s (Refuse works meanwhile).
+  Request numbers start at 1 in each database (`handoff_requests` AUTOINCREMENT): a database restored from an older backup, or a
+  second database pointed at the same machine, re-issues numbers that machine has seen, and those sends come back drafts ("…has seen
+  that request number before") until the numbers pass; it fails closed (a later fix: `describe` reports the highest number used and
+  Factotum starts above it). `held()` serialises approve, refuse and lapse inside the service's process only (nothing else writes those
+  states today). Found by the rehearsal: a card's page left open past the expiry keeps offering Approve until something redraws it
+  (`handoffApprovalWhy` is decided only when the card is drawn, and the 15 s re-read redraws only when the data changed); a tap then
+  is answered by the machine (`lapsed`, a draft, nothing ran). The back-out (SETUP §18): the deployed build reads an `awaiting` row's
+  card with a 500 and follows a version-2 run by the hand-off number, losing it after five polls, so Refuse and Stop come first (or the
+  tested SQL statement for awaiting rows); a machine goes back to the version-1 wrapper and file, whose runs are numbered by hand-off
+  number, so a number a version-2 request used there is refused (`seen` / `path`, from the code, not rehearsed). The three questions
+  that are the OWNER's (stage 2A's, under 2B above) are unchanged. NEXT: the app's own Face ID lock, a design of its own reusing
+  `passkeys` and the page's helpers.
+- **Known open points after task stats 1a** (2026-11-26; the ledger `.superpowers/sdd/2026-11-26-task-stats-1a/progress.md`, `rehearsal.md` and
+  the task reports, to be kept under `.superpowers/kept/task-stats/stage1a/` after the deploy; the rehearsal and the deploy are SETUP §18
+  "This release: task stats, the record"). No paid check belongs to 1a. PARKED by the reviews: a scope with no `stats_day_counts` row means
+  zero (the engine in 1s must read it so); `stats_days.config_json` holds the whole `stats` block (allowlist it for stage 2); the snapshot's
+  `stats_days` insert holds the write lock while it computes (under a second today); the first night counts up to 30 days of activity at
+  once; the tray and `POST /api/batches/apply` accept the three record ops by name (Planner's call 6; 1f decides); after a rollback the old
+  build's Undo of a NEWER record batch leaves the row it replaced marked removed (that task has no live answer; a new answer replaces it);
+  a close applied in the ten minutes before the follow-up job's first run gets no question (1f's catch-up covers it); the toast's per-day
+  cap counts every offer made that day, also one for a batch undone afterwards; `followups.waiting_all` reads every `followups` row and
+  filters in Python, and `toast_offer` counts the day's offers from every row with `toast_at` (the table gains a row per closed large or
+  medium task and per drawn small one, so it grows slowly); an ordinary Canvas fetch re-reads each graded, not-handed-in item inside its
+  `days_back` (7) every sweep, up to 20 reads. Page, from Task 6: on a phone the question can break inside "Task-N" at the hyphen (keep the
+  token on one line); an unknown bucket key reads "not sure" (misleading only for a key added later); the line in a toast of its own has an
+  empty message part; a "Working on it" press before the opened task's detail has loaded draws the plain button until it arrives (a second
+  press then answers `already` and says since when); `tests/test_settings_nav.py` was edited (its node run of `renderSettings` needs
+  `statsSettingsHtml`, `TIME_WORD` and the `stats` section; nothing loosened). NOT SEEN: dark mode beyond one phone screenshot, a real
+  iPhone, a real Canvas submission read of every form (live keys were read once, 2026-11-26: `late_policy_status` and a dict
+  `planner_override` were never seen, so no rule rests on either), a real Plaud length of every form (`9h99m`, `99m99s`, `99s` seen). The
+  design's `stats.time.buckets` table, `min_answers`, `pool_k`, `week_starts`, `outside_sources`, `tag_share` and `tag_per_week` are NOT
+  built (Planner's calls 3 and 4). LATER STAGES and what each waits on: 1f (Review's follow-up questions: the `f:` item, its order,
+  options and decisions, the counts, the catch-up seed, Review aloud's words, one pattern in the aloud controller; waits on
+  `followups.waiting`, the three ops and `task_records.answered`; may be built beside 1a; paid check T6); 1s (the Stats tab: the engine
+  `factotum/stats.py`, the panels, the question box, `tasks_stats`, "How long did these take?" posting `how: later` to the time route,
+  Settings' tap for the wider Canvas read; waits on 1a deployed; paid check T4; its tab goes between Projects and Log); 1v (stats by voice;
+  waits on 1s; paid check T5); 1b (tags; waits on 1s for the panels; paid checks T1 and T2; the backfill is the owner's tap); 1t (the tag
+  question on Review; waits on 1f and 1b); 2 (the public page; waits on 1s and 1b, the owner's settings per project, a title and a folder,
+  paid check T3, a look on the phone); 3 (the resume export; waits on 2). The owner's three questions of stage 2A stay his, unchanged.
+- **Known open points after task stats 1f** (2026-11-26; the ledger `.superpowers/sdd/2026-11-26-task-stats-1f/progress.md`, `rehearsal.md` and
+  the task reports under `.superpowers/sdd/2026-11-26-task-stats-stage-1f/`, to be kept under `.superpowers/kept/task-stats/stage1f/` after the
+  deploy; SETUP §18 "This release: follow-up questions on Review"). The stage's whole-stage review and ONE fix pass are still to come, so
+  every item here is OPEN until its fix pass says otherwise. PARKED by the reviews: `followups.waiting_all` makes one `task_records.answered`
+  read per waiting row on every count (about fifty during the catch-up, several counts per poll; fold it into the SELECT); `followups.item`
+  builds all ten entries to return one; `tray.RECORD_ELSEWHERE` is not among the strings the central forbidden-words test reads; a staged
+  answer whose task was reopened meanwhile reads "Its decision was applied." while only staged, and `takeBack` on it answers 404 so the row
+  stays and the toast says "Not staged: …", a misleading word with nothing lost; `passAhead` on an item reached with Back flashes the next
+  item for a frame, as cards and tasks do; the staged answer's label can be listed beside an open card of the same task once the task is
+  reopened; a catch-up row not reached within 21 days lapses unseen (the design's three weeks; about fifty questions at ten a sitting need about
+  five sittings, so a skipped day matters); `views.run("review")` and so Assist mode's review view leave follow-ups out by design; the first
+  Log line of the seeding run reads "0 questions made; 51 catch-up questions made" (leave the zero part out); "Why did it go?" has no switch
+  of its own (`stats.time.ask` governs the time question only); the echo guard may drop "a week or more" said within 1.5 s of the question's
+  end (an existing mechanism: a field item); `_claude_words` has no words of its own for a follow-up's row. The ledger's Task 3 fix round
+  changes five sentences (after a model turn "Staged: a few hours.", the Apply read-back "One change was staged by Claude: one answer to a
+  question.", "Changed from about a day to a few days.", "Taken back your answer, for <name>.", the skill's line on Next); check them against
+  the commit before relying on them. NOT SEEN: a real iPhone on the cards and the bar, Review aloud by a real voice on a follow-up (only typed
+  turns and ONE model turn, T6, were run), the dark phone at every state. Paid checks so far: T6 only, $0.0785 of the $1.25 the owner approved for
+  all stages of task stats. Open defaults for the OWNER, told at the deploy: the catch-up's number and pace, and that the drop question has no
+  switch. The three questions of stage 2A stay his, unchanged.
