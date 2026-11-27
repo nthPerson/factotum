@@ -141,10 +141,10 @@ def make_rows(conn, cfg: dict, now_utc: datetime | None = None) -> str | None:
 
 
 def _made_line(made: int, seeded: int) -> str | None:
-    """The job's line in the Log: "N questions made", and on the seeding run "; N catch-up questions made"."""
-    if not made and not seeded:
-        return None
-    return f"{made} questions made" + (f"; {seeded} catch-up questions made" if seeded else "")
+    """The job's line in the Log: "N questions made", "M catch-up questions made" on the seeding run, both joined by "; "
+    when both are some; None when neither is."""
+    parts = ([f"{made} questions made"] if made else []) + ([f"{seeded} catch-up questions made"] if seeded else [])
+    return "; ".join(parts) or None
 
 
 def seed(conn, cfg: dict, now_utc: datetime) -> int:
@@ -179,21 +179,47 @@ def _still(r: dict) -> bool:
     return r["status"] == "dropped" and r["closed_by"] not in definitions.NOT_ASKED_CLOSERS
 
 
+_ROWS = ("SELECT f.id, f.kind, f.task_id, f.made_at, f.why, f.batch_id, f.toast_at, t.status, t.closed_by, "
+         "cs.zero_unsubmitted AS zero FROM followups f JOIN tasks t ON t.id = f.task_id "
+         "LEFT JOIN canvas_states cs ON cs.task_id = f.task_id")
+
+
+def _asked(r: dict, cfg: dict, today: date, ask: bool, keep: int) -> bool:
+    """Whether the row's question is still one that would be asked today, answered or not: its kind's switch (`took`:
+    `stats.time.ask`), the owner's day of `made_at` before `today` and at most `keep` days before it, its task still in
+    the kind's state."""
+    if r["kind"] == "took" and not ask:
+        return False
+    d = _day(r["made_at"], cfg)
+    return d is not None and d < today and (today - d).days <= keep and _still(r)
+
+
+def still_asked(conn, cfg: dict, today: date, key) -> bool:
+    """Whether the follow-up `key` ("f:took:412") is still a question that would be asked (`_asked`), whether or not it is
+    among today's ten and whether or not it was answered: what `tray.changes_for` checks before it writes an answer staged
+    on Review (stage 1f's fix pass). False for a key `parse_key` refuses, a task with no row of that kind, and a database
+    file with no table of 1a's. Reads only."""
+    p = parse_key(key)
+    if p is None:
+        return False
+    try:
+        found = rows(conn, _ROWS + " WHERE f.kind = ? AND f.task_id = ?", p)
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return False
+        raise
+    ask, keep = _ask_on(cfg), keep_days(cfg)
+    return any(_asked(r, cfg, today, ask, keep) for r in found)
+
+
 def waiting_all(conn, cfg: dict, today: date) -> list[dict]:
     """Every waiting row, in the one order `(catch-up last, made_at, id)`; reads only. A row waits while its kind has no live
     answer, its task is still in the kind's state, the owner's day of `made_at` is before `today` and at most
     `review.followups.keep_days` before it, and, for `took`, while `stats.time.ask` is on."""
     ask, keep = _ask_on(cfg), keep_days(cfg)
     out = []
-    for r in rows(conn, "SELECT f.id, f.kind, f.task_id, f.made_at, f.why, f.batch_id, f.toast_at, t.status, t.closed_by, "
-                        "cs.zero_unsubmitted AS zero FROM followups f JOIN tasks t ON t.id = f.task_id "
-                        f"LEFT JOIN canvas_states cs ON cs.task_id = f.task_id WHERE f.kind IN ({','.join('?' * len(KINDS))})", KINDS):
-        if r["kind"] == "took" and not ask:
-            continue
-        d = _day(r["made_at"], cfg)
-        if d is None or not (d < today and (today - d).days <= keep):
-            continue
-        if not _still(r) or task_records.answered(conn, r["task_id"], r["kind"]):
+    for r in rows(conn, _ROWS + f" WHERE f.kind IN ({','.join('?' * len(KINDS))})", KINDS):
+        if not _asked(r, cfg, today, ask, keep) or task_records.answered(conn, r["task_id"], r["kind"]):
             continue
         out.append({k: r[k] for k in ("id", "kind", "task_id", "made_at", "why", "batch_id", "toast_at")})
     out.sort(key=lambda r: (r["why"] == "catchup", _at(r["made_at"]) or _FAR, r["id"]))

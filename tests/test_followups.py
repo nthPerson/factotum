@@ -183,7 +183,7 @@ def test_the_catch_up_is_seeded_once_large_first(conn, cfg, tmp_path):
     mk(conn, 8)
     conn.execute("INSERT INTO relations (src, dst, kind, source, created_at) VALUES (8, 7, 'part_of', 'test', '2026-10-01T00:00:00+00:00')")
     done(conn, 9, "L", "2026-11-02", closed_by="merge")
-    assert F.make_rows(conn, cfg, T0) == "0 questions made; 4 catch-up questions made"
+    assert F.make_rows(conn, cfg, T0) == "4 catch-up questions made"
     conn.commit()
     assert [(r["task_id"], r["kind"], r["why"], r["batch_id"]) for r in frows(conn)] == \
         [(2, "took", "catchup", None), (1, "took", "catchup", None), (3, "took", "catchup", None), (4, "took", "catchup", None)]
@@ -356,7 +356,8 @@ def test_only_the_job_and_the_toast_route_write_the_table():
     sql = re.compile(r"\b(FROM|JOIN|INTO|UPDATE|TABLE(\s+IF\s+NOT\s+EXISTS)?)\s+followups\b", re.I)
     named = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "factotum").rglob("*.py") if sql.search(p.read_text(encoding="utf-8")))
     assert named == ["factotum/db.py", "factotum/followups.py"]
-    allowed = {"waiting", "waiting_keys", "items", "item", "KEY_RE", "parse_key", "key_of", "ANSWERS", "stage_entry"}
+    allowed = {"waiting", "waiting_keys", "items", "item", "KEY_RE", "parse_key", "key_of", "ANSWERS", "stage_entry",
+               "still_asked"}       # the fix pass: tray.changes_for writes an answer only while its question is still asked
     for f in files:
         text = f.read_text(encoding="utf-8") if f.is_file() else ""
         assert not re.search(r"from\s+\S*followups\s+import|followups\s+as\s+\w", text), f.name

@@ -14,7 +14,7 @@ import sqlite3
 import sys
 from datetime import date
 
-from . import batches, definitions
+from . import batches, definitions, followups
 from .db import begin_write, now_iso, set_setting
 
 STRIP = ("source_key", "created_source", "source_link", "account", "reminder_status")   # as api.apply_batch: the page never chooses these
@@ -32,6 +32,8 @@ _E_KEY = re.compile(r"e:([0-9]{1,15})")
 _LEAD = re.compile(r"[0-9]{1,15}")
 DECIDING = ("done", "drop", "keep", "reopen")                          # the ops that decide a task under its bare id (and a `set` of snoozed_until)
 RECORD_ELSEWHERE = "an answer about a task is staged only by Review's follow-up question"   # a record op on any other row (1f)
+NOT_ASKED = "Not written: that question is no longer asked."                            # an answer whose question went before Apply (1f fix pass)
+SKIPPED_WORDS = {"record_elsewhere": RECORD_ELSEWHERE, "not_asked": NOT_ASKED}         # the forbidden-words test reads these
 ORIGINS = ("page", "carry", "connector", "skill", "said", "assistant")   # said: the owner's word matched in Python (his, as a tap);
                                                                         # assistant: an aloud session's Claude process (Claude's)
 
@@ -329,7 +331,9 @@ def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date) ->
     `review_cards.card_changes`), then the rest in `pos` order. A card's Create that can no longer be made (answered
     since, made already) is left out with its reason, and so is a record op (`batches.RECORD_OPS`) on any row but a
     follow-up's answer under its own item key (task stats 1f: only Review's rule stages an answer; the page's own record
-    routes write theirs directly). Returns (changes, gone: [{task_id, why}], cards: [{evidence_id, plan}]). Reads only."""
+    routes write theirs directly), and an answer whose question is no longer one that would be asked (`followups.still_asked`:
+    its task left the kind's state, three weeks passed, the "how long" switch went off; answered or not, among today's ten
+    or not), with NOT_ASKED. Returns (changes, gone: [{task_id, why}], cards: [{evidence_id, plan}]). Reads only."""
     from . import review_cards                     # lazy: review_cards imports ripple, which imports the planner
     first: list[dict] = []
     rest: list[dict] = []
@@ -339,6 +343,9 @@ def changes_for(conn: sqlite3.Connection, cfg: dict, rows: list, today: date) ->
         op = e.get("op")
         if op in batches.RECORD_OPS and not (k.startswith("f:") and (m or {}).get("decides") == k):
             gone.append({"task_id": e.get("task_id"), "why": RECORD_ELSEWHERE})
+            continue
+        if op in batches.RECORD_OPS and not followups.still_asked(conn, cfg, today, k):
+            gone.append({"task_id": e.get("task_id"), "why": NOT_ASKED})
             continue
         if op == "create_suggestion":
             f = e.get("fields") or {}

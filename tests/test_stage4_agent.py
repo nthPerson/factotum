@@ -474,6 +474,8 @@ def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cf
     from datetime import date
     from factotum import review_pass
     texts += list(review_pass.WORDS.values())
+    from factotum import tray                                         # task stats 1f: an Apply's skipped reasons for a follow-up's answer
+    texts += list(tray.SKIPPED_WORDS.values())
     for key in ["t:1"] + [f"s:{F[n]}" for n in ("c_plan", "c_mail", "c_slack")]:
         item = review_decide.load_item(conn, cfg, date(2026, 11, 19), key)
         texts += [o["label"] for o in review_pass.options(item, None, [], date(2026, 11, 19))]

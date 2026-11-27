@@ -160,7 +160,7 @@ console.log(JSON.stringify({ speaks: speaks().map(c => c.body.key) }));"""
 def test_the_words_pass_the_forbidden_lists():
     r = _run("out.f = FOLLOW_WORD; out.sub = TIME_WORD.askSub;")
     assert r["sub"].startswith("After some tasks you finish") and "waits on Review for finished tasks it did not ask about" in r["sub"]
-    assert r["sub"].endswith("Off: nothing is asked, here or on Review.")
+    assert r["sub"].endswith("Off: the time question is not asked, here or on Review.")
     for v in list(r["f"].values()) + [r["sub"]]:
         low = v.lower()
         assert not any(w in low for w in FORBIDDEN), v

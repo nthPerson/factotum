@@ -1489,7 +1489,9 @@ in 1a"; "a staged `time_answer` is skipped at Apply for want of bounds").
   review}, label: "your time: a few hours"}` or `{task_id, op: followup_answer, fields: {kind: dropped, answer, how: review}, label: "why it
   went: no time for it"}`. A second answer REPLACES the first (one row, the item still decided); Take back deletes the row; History's Undo of
   the Apply's batch (the record ops' own undo, §4) brings the question back undecided, in the same live pass and on Review tomorrow, with
-  nothing else to restore. An answer staged before its task was reopened is still applied: it is his answer about work he did; the item reads
+  nothing else to restore. An answer staged before its task was reopened (or before its question otherwise stopped being asked) is left
+  out at Apply with the reason "Not written: that question is no longer asked." (`tray.NOT_ASKED`, through `followups.still_asked`; test
+  `tests/test_review_followups.py::test_an_answer_whose_question_went_is_not_written`), and its row leaves the tray with the Apply; the item reads
   "settled" meanwhile ("It was answered.", "It is no longer asked.", "Its decision was applied."), and a press on a settled follow-up is
   answered as gone (404, `settled` from the tools), never staged. A reply from a chat card cannot decide one (`stage` refuses `from_chat`).
 - **The tray and the bounds** (`tray.py`). `tray.ITEM_RE` takes `f:`; `tray.summary` counts `decisions.answer` only when above 0. `tray.apply`

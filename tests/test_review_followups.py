@@ -428,3 +428,26 @@ def test_the_list_and_the_settled_screen_name_the_task(conn, cfg):
     assert e["settled"] == "Its decision was applied." and e["item"]["name"] == "Fix the bike 101"
     row = next(x for x in P.view(conn, cfg, TODAY)["list"] if x["key"] == "f:took:101")
     assert row["name"] == "Fix the bike 101" and row["applied"] is True
+
+
+def test_an_answer_whose_question_went_is_not_written(conn, cfg):
+    """Stage 1f's fix pass: an answer staged on Review is written only while its question is still asked (its task in the
+    kind's state, within its three weeks, the "how long" switch on), whether or not it is still among today's ten."""
+    made(conn, cfg, [101, 103, 104])
+    made(conn, cfg, [102], op="drop")
+    begin(conn, cfg)
+    for key, option in (("f:took:101", "hour"), ("f:dropped:102", "not_needed"), ("f:took:103", "day")):
+        decide(conn, cfg, key, option)
+    batches.apply(conn, [{"op": "reopen", "task_id": 101}, {"op": "reopen", "task_id": 102}], "ui", TODAY)
+    conn.commit()
+    res = apply_all(conn, cfg)
+    assert [s["why"] for s in res["skipped"]] == [tray.NOT_ASKED] * 2 == ["Not written: that question is no longer asked."] * 2
+    assert [r[0] for r in conn.execute("SELECT task_id FROM task_time")] == [103]
+    assert conn.execute("SELECT COUNT(*) FROM task_answers").fetchone()[0] == 0
+    assert rows_of(conn) == []
+    begin(conn, cfg)
+    decide(conn, cfg, "f:took:104", "hour")
+    C.set_(cfg, "stats.time.ask", False)                   # the "how long" switch turned off before the Apply
+    res = apply_all(conn, cfg)
+    assert [s["why"] for s in res["skipped"]] == [tray.NOT_ASKED] and rows_of(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM task_time WHERE task_id = 104").fetchone()[0] == 0
