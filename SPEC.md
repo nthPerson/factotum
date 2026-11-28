@@ -749,6 +749,18 @@ a model suggested, which are its words, not Factotum's, and are shown only throu
 - `tag_checks` (`id`, `at`, `n`, `versions_json`, `type_right`, `type_asked`, `skills_json`, `signals_json`, `batch_id`): one sitting of Check tags, counts
   only; a reader skips a row whose sitting's batch was undone.
 
+**The tables of the public page, stage 2** (2026-11-27; `db.SCHEMA`; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §18). Two additive
+tables and one index, no column on any table, no migration, `user_version` stays 3, no backup; the build before runs beside them without reading them
+(`__main__._not_migrated` names twenty-six; the exact table-set pins of `tests/test_holding_cards.py`, `test_assist_schema.py` and `test_handoff_schema.py`
+gained the two on purpose). Neither holds a task's text beyond what the owner approved.
+- `highlights` (`id`, `task_id`, `state` `queued|draft|approved|withdrawn|discarded`, `draft`, `flags_json`, `text`, `drafted_at`, `run_id`, `public_at`,
+  `resume_at`, `withdrawn_at`, `rev`; index `idx_highlights_task`): one row per anchor task. `draft` is the model's sentence and is read by no bundle; `text` is the owner's approved
+  words and is written by `highlights.approve` alone; `public_at` and `resume_at` say per audience when he approved it; `flags_json` holds the flags of the
+  draft or, for a discarded row, `{"error": code}`.
+- `stats_publishes` (`at`, `how` `folder|download`, `sha`, `fp` the bundle's fingerprint, `format`, `label`, `files_json`, `bundle_json` the allowlisted tree,
+  `visibility_json` every configured project's settings (local, never leaves), `egress_id`): one row per Publish and per Download. The settings
+  `state.stats.publish_token` (only the token's SHA-256), `state.stats.published`, `state.stats.stale_told` and `state.highlights.since` are rows of `settings`.
+
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
 and gets a copy made with the SQLite backup API in `data/backups/` (next to the database,
@@ -1994,6 +2006,49 @@ he sees the tags on every opened task, corrects any of them through the tray, an
   $1.00 to $1.50 mixed. The estimates the page shows are the server's (the switch's sentence takes a run's cents and the month from the view's
   `run_cents` and `month`, and the day's bounds from `day_usd` and `day_failures`, never a literal). The measured figures are in SETUP §18.
 
+**Task stats, stage 2: the public page** (2026-11-27; `factotum/visibility.py`, `stats.select`, `factotum/stats_public.py`, `factotum/highlights.py`,
+`prompts/highlight.md`, `factotum/stats_publish.py`; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §11 to §14, §16, §20, §23 "Publishing"; plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-2.md`; conventions `docs/conventions/stats.md` "Stage 2"). A static work record the owner may put on his own site, built
+from the engine and shown only as far as he says, written into a folder he names on his own tap. Nothing is public, built or run until he sets something.
+- **Visibility** (`visibility.of`, `setting`, `problems`; the config file only, never Settings, never a model): per project in `taxonomy.projects`, `public:
+  detail` (counted and named by `public_name`, with an optional `public_description` and `public_slug`), `public: aggregate` (counted, never named) or absent
+  (`none`: not counted anywhere); `resume:` (`resume_name`, `resume_description`) is the same three settings for the resume export, a later stage. A bad value
+  reads `none`; `problems` says each fault verbatim (a detail project with no public name, a name over 200 characters or with a line break, a slug used
+  twice or reserved) and a build refuses on any.
+- **The public audience of the engine** (`stats.select`, `compute(audience="public")`): `select` makes a NEW record in which every `none` project's tasks and
+  every row that names them are gone, each kept project is mapped to its slug or to `other` (every aggregate project is `other`), and every free-text value is
+  blanked or mapped to an ordinal, BEFORE anything is computed; a value of the wrong shape becomes `None`; it raises on any visibility problem. A kept task merged
+  into a hidden one keeps its active `same_as` with the hidden end `None`, so it stays uncounted publicly as it is privately. Only then do the public additions run
+  (the `months` panel, counts of kinds, skills and signals over finished tasks and tasks marked as being worked on, the type grid, multi-step rows' project, types and skills, each project's
+  finished tasks and months, long-term goals without steps, follow-through's lived era with the usual days late), so every private figure is what it was
+  (`STATS_VERSION` stays 4). Unnamed work counts like named work (D35).
+- **The bundle** (`stats_public.bundle`): a tree of numbers (a multiple of 5 or "under 5"), ISO days, months, codes, public keys (a slug or `other`; a kind
+  `k1`, a skill `s1`, a model-read signal `g1` by its public name; a counted signal by its code; a multi-step task `m1` within its project) and allowlisted
+  labels, rendered as `index.html` (inline CSS from the validated theme, inline SVG bars, no script, no URL but `#all`, `#last12` and `index.html`), `card.html`
+  (four tiles, 260 px high), `stats.json` and a manifest, all deterministic and escaped for their context. Nine panels, each switchable (`stats.public.panels`;
+  a switched-off panel is absent from the page and the data): at a glance, effort, kinds, skills, follow-through, goals, signals, months, projects. The floors are
+  constants: a follow-through class needs 30 resolved in the lived era, kinds 50 tagged tasks, an entry 5 tasks; a model-read signal is shown only when the
+  newest Check tags gate passes (five given, 80 % right); the effort share only when every size used rests on five of his own answers; three fixed lines (how the
+  numbers are made) are on every build. The page is `noindex` unless `stats.public.indexable`, and `stats.json` is then written too.
+- **The scrub is safe by construction first and by the walk second** (§7 "The public bundle"): no function of `stats_public.py` reads a task row, an engine `name`,
+  an internal project name, a draft, a list key or a task id; then `walk` checks the finished bytes fail-closed (unknown keys, a number at an undeclared path,
+  unknown tags, ids, classes and hrefs, text not made of labels and fixed words) and searches the free text whole for every hidden name (§7).
+- **Highlights** (§8.10): one small run drafts a sentence about a finished multi-step goal of a project shown by name; Python flags what might have leaked; the
+  sentence is public only as the owner's own words, approved per audience with every flag ticked or edited away. A reopened goal's highlight leaves the bundle
+  while it is open.
+- **The preview and Publish** (§9 "The public page's preview and Publish"): the preview is built from the same bytes Publish writes and shown in sandboxed
+  frames; Confirm gives a single-use token bound to the bundle's hash, the how and the folder; Publish writes ONLY `stats.publish.folder` through one directory
+  descriptor, and never commits or pushes; Download hands the same files as a zip. The egress row (kind `publish`, dest the folder's label or `download`) is
+  committed before the first byte.
+- **The reminder** (§10): one push when the published page goes stale, the brief's line, "Remind me later".
+- **Config** (file only unless said): `taxonomy.projects[].public`, `.public_name`, `.public_description`, `.public_slug`, `.resume*`; `stats.public.title`,
+  `.intro`, `.lang`, `.indexable`, `.panels`; `stats.publish.folder`, `.repo`, `.label`, `.site_url`, `.theme`; Settings: `stats.publish.remind` (on when
+  absent), `stats.publish.stale_days` (30, at least 7), `claude.highlights.enabled` (on when absent, §13). Title, intro and paths never enter the nightly
+  snapshot (`stats_snapshot._stats_view`).
+- **Commands** (`docs/COMMANDS.md`): `stats --bundle DIR` (§6), `highlight TASK_ID` (§6).
+- **What nothing can do**: no MCP tool, review tool, assistant turn, chat proposal or connector write confirms, publishes, downloads, approves a highlight or
+  changes visibility (the surface scans are tests). Factotum makes no sign-in check of its own on any page; the gate is Cloudflare Access on the hostname (SETUP §18).
+
 ## 6. Inputs (each with an `enabled` flag)
 
 **Plaud.** IMAP IDLE on the account with the `plaud_trigger` role (Mailbird has no push), a thread in
@@ -2269,6 +2324,20 @@ release"). It is dispatched before the config is loaded, as `view` is, so it is 
 (2026-11-27) `--figure` leads with the spoken span ("So far this month.", from the resolved dates) and, for `people`, adds the names sentence
 (at most two); the request line and the panels keep their words.
 
+**`stats --bundle DIR`** (task stats, stage 2, 2026-11-27; `__main__._stats_bundle`, `stats_public.folder_problem`). A CHECK BUILD of the public page: the same `stats_public.bundle`
+as Publish, every file marked `"check"` (and the page carries a banner), written into `DIR` only. It reads only, as `stats` does (the database opened read-only,
+`init_db` never runs, it never makes a database), so it is safe from a new checkout against the live database. `DIR` must be an absolute path to an EMPTY
+folder that is not a link, not the root or the home directory, not inside Factotum's checkout or the database's directory, not inside or equal to
+`stats.publish.folder` or `.repo`, and not inside a git work tree (walking up for a `.git` entry, never running git): else a line on stderr and exit 2. A
+build the visibility problems or the last walk refuse writes nothing and prints the reasons (public keys only, never a hidden name), exit 1. A folder holding a
+check build is refused by Publish. Free, no Claude run (`tests/test_public_check_build.py`).
+
+**`highlight TASK_ID [--dry-run] [--ceiling USD]`** (task stats, stage 2, 2026-11-27; `__main__._highlight_cmd`, `highlights.draft`). ONE highlight run for a
+finished task of a project shown by name, whatever `claude.highlights.enabled` says: a real paid run at most `min(0.10, ceiling)` (the run's own budget, so
+`--ceiling` cannot raise it). It RUNS `init_db` (it migrates, like `file-task`), so from a new checkout it is run only with `FACTOTUM_DB` on a backup-API copy.
+It is not gated by the day's bound (§8.10) but its rows count toward it. `--dry-run` prints the prompt input's shape, never a name, and stores only its `runs`
+row (still a paid run). This is the paid check T3 of the stage (`tests/test_highlights.py::test_the_command_dry_run_writes_only_its_run_row_and_keeps_its_ceiling`).
+
 ## 7. Outputs (each with an `enabled` flag)
 
 - **Notion notes** (`sinks.notion_notes`): one page per recording in the Plaud notes database
@@ -2320,6 +2389,20 @@ release"). It is dispatched before the config is loaded, as `view` is, so it is 
   under a detached supervisor in its own `systemd-run --user` unit (`RuntimeMaxSec`, `KillMode=control-group`), and stops it at its
   time limit or on Stop with SIGINT, SIGTERM 60 s later, SIGKILL 30 s after that. It is HIS own Claude Code session there: it
   loads his settings, never `--bare` or `--setting-sources`.
+- **The public bundle** (task stats, stage 2, 2026-11-27; `stats_public`, `stats_publish`; off until a project is shown and a title and a folder are set): four
+  files, `index.html`, `card.html`, `stats.json` (written into the folder only while the page is indexable; a Download always holds it) and
+  `.factotum-publish.json` (the manifest: `format`, the built day, a SHA-256 per file). Two ways out, each his tap behind a confirmation: **Publish** writes only
+  `stats.publish.folder` and **Download** hands a zip (`work-record.zip`); each records an egress row of kind `publish` (§4) BEFORE the first byte, and a
+  `stats_publishes` row. **The scrub** has two lines. First, the bundle is made only of allowlisted things: `select` (§5) has already dropped every hidden
+  project's tasks and blanked every text, and `stats_public` reads no task row, no engine `name`, no internal project name, no draft, no list key and no
+  task id. Second, `walk` checks the finished bytes and refuses the build on any fault: a file not one of the four, a comment, a tag, id, class or href
+  not on its list, an attribute not allowed, a text node not made of labels and fixed words, a number at a path not declared numeric, an unknown key in
+  `stats.json`, a manifest of another shape, and every hidden name found as a whole word in a free text (the title, the intro, a detail project's
+  description, an approved highlight) after both sides are normalised (NFKC, format characters dropped, white space collapsed, casefold): a hidden
+  project's internal name, alias, `public_name`, `public_slug` and `resume_name`, and every counterpart, waiting-on and owner address. A refusal names its slot in
+  public keys and never the word. The writer's rules (§9) keep the folder safe: one descriptor opened with `O_DIRECTORY | O_NOFOLLOW`, no link followed, a
+  first Publish's marker manifest, only its own listed files removed, never a program, never `git`. Factotum never commits or pushes; his repository keeps every
+  version and nothing is public until he pushes.
 
 ## 8. Claude runs
 
@@ -2927,6 +3010,26 @@ suite never starts a real reader or resolves a real name (`tests/conftest.py`). 
 init holds exactly WebFetch and WebSearch with no servers and no skills, the WebFetch hook runs under the isolation flags, a lookup
 takes about ten seconds and two to four cents, and a reader's reply is not always in the asked shape (one in seven needed
 `find_reply`'s scan or was lost).
+
+### 8.10 `highlight`: one sentence about finished work (`factotum/highlights.py`, `prompts/highlight.md`; added 2026-11-27, task stats stage 2)
+
+One `claude -p` through `runner.run`, no tools, drafts one sentence about a finished multi-step goal for the public page. **The prompt** (`prompts/highlight.md`, one
+placeholder `{{work}}` filled once by `prompts.fill`) holds only: the anchor project's PUBLIC name and description (never its internal name), the anchor's name,
+its month, its kinds and skills by public name, the names of its live counted steps whose own project is detail for every audience of the draft, and the anchor's
+outcome only when the owner wrote it (`owner_batch == (True, False)`, source not `chat`). Never the context, a counterpart, waiting-on, why-now, a link, evidence,
+mail, a recording, a mention or a card. **The reply** must be one sentence of at most 30 words and 400 characters, with no line break and no format character
+(`shape_ok`); any other reply, or a failed run, discards the row with an error code (`shape`, `timeout`, `budget`, `failed`) and the anchor is drafted again
+only by a tap. **The flags** (`highlights.flags`, run on the reply and again at approval): `address`, `digits`, `task_number`, `person`, `project`, `name_like`,
+`codename`, `repeats`, each the word as written, never mended; they read the text and every value compared with it after NFKC, format characters dropped and
+white space collapsed. **Approval** (`highlights.approve`, one caller, its route): the owner's own words, per audience (`public` for the page, `resume` for the
+later export), refused until every flagged word is ticked or edited away, a compare-and-set on `rev`; the model's `draft` is never read by a bundle. **When it
+runs** (`highlights.job`, the scheduler's job `highlights` after `tags`): the switch `claude.highlights.enabled` on (on when absent, §13) and some project `detail`;
+a goal closed by the owner's own batches or a sweep, counted, of a detail project, with no row yet, 15 minutes after its close and after the stamp
+`state.highlights.since`; or on his tap ("Draft a highlight" on an opened finished task, "Draft highlights for reached goals"). **Bounds** (code constants, taps
+included): `HOURLY_CAP` 6 runs an hour, `DAY_FAILURES` 3 failed rows rest the day, `DAY_USD` $0.50 of the day's rows; a failed run with no reported cost counts its
+whole budget, so with each run held to its `runner.BUDGETS_USD["highlight"]` $0.10 (timeout 120 s, model Sonnet; `usage.FEATURES` "Highlights") the worst day ends under $0.60.
+A run killed by a restart writes no `runs` row and its queued row runs again. Measured cost: LEAD: measured cost of a highlight draft. The suite starts no real run
+(`tests/conftest.py::_no_real_runner`).
 
 ## 9. The UI
 
@@ -4154,6 +4257,42 @@ needed no change: `POST /api/aloud/start` checks `body.tab` against `api.PAGE_TA
 (`::test_talk_and_the_stack_are_drawn_on_stats`, `::test_talk_on_stats_brings_no_row_into_focus`, `::test_the_server_takes_a_start_on_stats`).
 What the lead's looks found of the layout, and of a key typed into the Stats box while the voice speaks, is recorded in SETUP §18.
 
+**The public page's preview and Publish** (task stats, stage 2, 2026-11-27; `api.py`, `stats_publish.py`, `web/app.js` `publicState`, `publicPreviewHtml`, …;
+`tests/test_publish_routes.py`, `tests/test_public_page.py`). **The page**: `/stats/publish` draws the Stats tab as the preview, opened straight it puts `/stats` under
+it (Back goes there), and `followPath` takes `/t/<id>`, `/c/<id>`, `/stats/publish` and the tab names (the one widening). Its states: nothing visible ("No project is
+visible yet …"), refused (each reason through `esc`: his own sentences name internal projects, the walk's only public keys), loading, failed and ok. In ok:
+the page at full width and at 390 px and the card at 320 x 260 in three `<iframe sandbox>` with no allow token (referrer none), from the server's preview address
+only, standing in a section before the panel whose markup is set once per build hash (a redraw never loads them again); his three private lists (shown by name
+with the public label, counted without a name, not counted; drawn only here); what is held back (each withheld code in words); each project whose setting changed
+since the last Publish; what is new; the highlights section; and Publish. **Confirm, then Publish or Download**: two taps; Confirm sends `{sha, how}` and shows the
+server's sentences (the files, "Factotum does not commit or push. Everything in this folder becomes public when you push it.", "Your repository keeps every
+version of this page.", the projects by count, what appears for the first time, the data file, how the tags were made); the token is held in memory only and
+dropped at its one use, a refusal or Cancel. After Publish: the panels that changed, what was written, removed and left alone, "Look at the changes in your
+repository, then add, commit and push", and on the first Publish into a folder the snippet (an `<iframe>` of `stats/card.html` 260 px high and a link to `stats/`)
+in a `<pre>`. **Highlights** on the same page: each draft or `needs_public` row with its text in an edit box, each flagged word of the CURRENT text a checkbox, the
+audiences, Approve disabled until every flag is ticked, Discard, Withdraw per audience, Draft again for a failed row, "Draft highlights for reached goals" saying how
+many were queued; and on an opened finished task "Draft a highlight" only when the server says `can`. **Settings → Stats** gains "Public work record": the switch
+`claude.highlights.enabled`, `stats.publish.remind`, `stats.publish.stale_days` (at least 7), the visibility table read only, the title, folder and last Publish
+lines and a link to the preview. **Log**: the highlight runs, the reminder, `publish` and `handoff` rows in What left have words.
+- **Routes** (all but the two `GET` pages under `/api`, every write in `NOT_PRESS`, every refusal 400 or 409 with `{"detail", "why"}`, never 401, 403 or a redirect):
+  `GET /api/stats/public` (the overview: visibility, title, folder label and problem, the last Publish, the stale state, highlight counts; also `GET /api/settings`'
+  `stats_public`), `GET /api/stats/public/preview`, `POST /api/stats/public/confirm` (`{sha, how}`), `POST /api/stats/public/publish` (`{token}`),
+  `POST /api/stats/public/download` (`{token}`, the zip), `POST /api/stats/public/later`; `GET /stats/preview/{sha}/{file}` (`index.html`, `card.html`,
+  `stats.json`, rebuilt per request, 404 for any hash that is not the bundle built now) with `Content-Security-Policy: sandbox; default-src 'none'`, `nosniff` and
+  `no-store`; `GET /stats/publish` (the page). Highlights: `GET /api/stats/highlights`, `POST …/draft`, `…/reached`, `…/{hid}/approve`, `…/{hid}/discard`,
+  `…/{hid}/withdraw`; `GET /api/tasks/{id}` carries `highlight` (not under `peek`).
+- **The writer** (`stats_publish.write_folder`): refused unless the system has `O_NOFOLLOW`, `O_DIRECTORY` and the directory-descriptor calls; the folder is an absolute
+  path, no link, not the root, the home directory, the checkout or the database's directory, inside `stats.publish.repo` when set; it opens the folder once
+  and works only through that descriptor; every target and removal is checked with a no-follow `stat` first; a first Publish writes a marker manifest (no file
+  listed) first and the full manifest last; its own leftover temporaries are removed; only a file the previous manifest lists, with its recorded hash, is
+  removed; a folder with files it did not write, a manifest it did not write, a newer format or a check build is refused with a sentence.
+- **One at a time, and in this order** (`api.stats_public_publish`): a body check, `stats_publish.held()` (a second Publish or Download answers 409 `busy`), a build on
+  the read connection, the folder read before any lock, then under `commit_lock` the token is checked and deleted and the egress row written and committed
+  (the row is on disk before the first byte), the writer runs with no lock held, then the row is marked ok, the record and `state.stats.published` written.
+- **Who can reach it**: Factotum makes NO sign-in check of its own on any page, including these two; they sit behind exactly the gate the page sits behind,
+  Cloudflare Access on the hostname, and add no exposure beyond what `/api/tasks` already has. They are never added to the Access bypass application of the
+  MCP path (SETUP §18).
+
 ## 10. Reminders and push
 
 - The public ntfy.sh server caps delay at 3 days and 250 messages/day, so **the service owns the
@@ -4338,6 +4477,17 @@ Claude run, nothing sent. A job logs a `runs` row only when it returns a line, s
   items", "N items waiting", no task names, since the names come from tasks only), and the same number rides as the icon's badge on pushes
   that are sent anyway. Nothing sends a push to move the number.
 
+**The public page's reminder** (task stats, stage 2, 2026-11-27; `stats_publish.stale`, `stale_job`, `notice`, `brief_line`, `later`; the daily job `stats_stale` at
+`notify.review_time`; `tests/test_publish_stale.py`). Free (Python only). **Stale** needs a folder Publish on record (`state.stats.published`): at once when a
+highlight in the published tree is no longer approved for the public page or a project it names is no longer detail ("withdrawn", "unnamed"), and "changed" when the
+Publish is at least `stats.publish.stale_days` (30, at least 7) owner days old and the bundle built now differs from the published one (a refused build is not
+stale). **The push**: nothing without `stats.publish.folder`, with `stats.publish.remind` off (on when absent), without a Publish, while "Remind me later" holds,
+or when not stale; else ONE notification per episode through the app's own notifications and ntfy (`notify.providers`), title "Your public work record", body "It
+is {days} days old and its numbers have changed. Tap to preview it.", tag `stats`, opening `/stats/publish` (ntfy opens the page only with
+`notify.ntfy.tap_opens_app`); `state.stats.stale_told` is written even when nothing delivered, so one episode is one Log line. **The brief** carries "Your public
+work record is {days} days old and its numbers have changed. Preview it: {link}." after "Waiting on", only while the page is still stale. **Remind me later**
+(`POST /api/stats/public/later`) sets `until` to today plus `stale_days`. A Download starts no episode. Off with `stats: { publish: { remind: false } }`.
+
 ## 11. Deployment
 
 See `docs/SETUP.md` (WSL2 systemd, Plaud CLI, Mailbird check, ntfy, Notion integration, Google
@@ -4400,6 +4550,7 @@ The old Command Log relations are not imported; task history lives in `changes` 
 | stats by voice (§5, §15, task stats 1v) | no new run, inside `aloud-turn`'s $1.00 a session | the fixed questions ("how was my week", "how is my follow through", "how many did I finish in October") and their follow-ups cost nothing (no Claude run); a question in other words is one model turn of the session's `aloud_turn` run that calls `assistant_stats` (no run kind, budget, timeout or `usage.FEATURES` line of its own); measured by paid check T5 (2026-11-27): seven model turns $0.1514 at API prices, the first $0.0862, each later one $0.0070 to $0.0133 (SETUP §18 "This release: stats by voice") |
 | tagging (§5 "Task stats, stage 1b: tags", task stats 1b) | $0.15 a run, timeout 180 s, Sonnet; at most $0.50 plus one run ($0.65) a day for new tasks; one tap at most twice its estimate plus $0.15 | one no-tools run per origin of newly arrived tasks (one recording, mail thread or course, at most 20 tasks), about fifteen minutes after they arrive, at most 6 runs an hour; ON when `claude.tagging.enabled` is absent (the owner's decision D5, 2026-11-26: §13 below); **measured by paid checks T1 and T2 (2026-11-27, on a copy)**: a run of one task $0.031, a run of twenty $0.054 to $0.061, a seed run $0.051, so the estimates in code are 3 to 4 cents a run of one, 5 to 6.5 cents a run of twenty and 5 to 6 cents a seed; a month of new tasks on the live data is about 59 to 65 runs, about $1.80 to $2.60 (the design's estimate was $0.9 to $1.5, on which the default was decided: told to the owner at the deploy); the backfill and the seed are the owner's taps, each shown with its estimate first (on the live data about $5.76 to $7.65 for 463 tasks one origin a run, $1.36 to $1.77 mixed), and a tap ends by itself at twice its estimate |
 | chat-turn from the Stats tab's box (§8.3, task stats 1s) | $0.60, the same run | one turn only on the owner's Ask, no switch (like Search's box); measured 2026-11-26 by paid check T4 on a copy: one turn that called `tasks_stats` once, **$0.1337** at API prices; nothing on the tab, the command, the tool's data or the Canvas tap costs anything |
+| highlight (§8.10, task stats 2) | $0.10 a run, timeout 120 s, Sonnet; at most $0.50 started a day, so under $0.60 (taps included); six runs an hour, three failed runs rest the day | one no-tools run per finished multi-step goal of a project shown by name, 15 minutes after the close, or on his tap; on when absent but inert until a project is `detail`; measured cost: LEAD: measured cost of a highlight draft |
 | sweeps, UI, reminders, brief | $0 | $0 |
 
 Every scheduled paid run (the planner, the automatic summary, mail triage) is off unless its switch is
@@ -4417,6 +4568,14 @@ days old, one run per origin about fifteen minutes after, six runs an hour, thre
 at API prices rests arrival tagging until tomorrow, so the worst unattended day is about $0.65; nothing earlier is tagged until he taps, and
 each tap shows its estimate first and ends by itself (§5). One tick (Settings → Stats, "Tag new tasks") or one line (`claude: { tagging: {
 enabled: false } }` in his file) turns it off.
+
+**Highlights are on when their key is absent** (the lead's ruling 2 of 2026-11-27 on the approved design; task stats 2). `claude.highlights.enabled` is a Settings key with
+`DEFAULTS` True, the sixth member of `config.ON_WHEN_NEW` and never of `PAID_SWITCHES`; the example and the starter say `enabled: true`, the fixture `false`. It
+differs from tagging in being inert on a fresh install: nothing is drafted until he names a project `detail`, and then only for a multi-step goal he closes there
+(or on a tap). What bounds it without him is code, not a file key: one run costs at most its $0.10 budget, six runs an hour, three failed runs rest the day, a
+run starts only while the day's rows count under $0.50 and a failed run with no cost counts its whole budget, so the worst unattended day ends under $0.60 (one
+extra uncounted run per service restart in the middle of a run). A draft is shown to nobody but him and is public only as his own approved words (§8.10). One tick
+(Settings → Stats) or one line (`claude: { highlights: { enabled: false } }`) turns it off.
 
 **Web lookups and his sources** (the assistant, stage 4, 2026-11-24). A web lookup is the one thing of this product that sends the
 owner's words to the open web, so it waits for his tick: `assistant.web.enabled` and `assistant.web.fetch` are off when absent (not

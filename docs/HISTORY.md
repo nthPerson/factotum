@@ -384,5 +384,26 @@ the first skipped reason as before and adds only a tag answer's. What the owner
 sees: at the end of Review, after the time and drop questions, at most two a day "A question about a tag", answered by tap or voice, a kind named
 becoming his tag on that task and History undoing it; the deploy, its back-out (its first step is to apply or take back every staged tag answer)
 are SETUP §18 "This release: task stats, the tag question on Review"; what is left open is "Known open points after task stats 1t". Still to come: 2, 3.
+Task stats, stage 2, "the public page" (2026-11-27, plan `docs/superpowers/plans/2026-11-27-task-stats-stage-2.md`, built on the branch `task-stats-2`, commits
+8cf7827 to c280ab4 and their fix rounds; the ledger and the task reports are under `.superpowers/sdd/2026-11-27-task-stats-stage-2/`). A page of his work that
+he may put on his own site, by project and only as far as he says: per project in `taxonomy.projects` `public: detail` (named, with a public name),
+`public: aggregate` (counted, never named) or nothing (`none`, the default), read from the config file only. Task 1 built the counting core (8cf7827,
+fix round d4962d4): `factotum/visibility.py` and a `stats.select` that makes a new record for the public audience, dropping hidden projects and blanking every
+text BEFORE anything is computed (the plan found §8's "never text" stale: the engine carried names, ids and counterparts), with the public additions to the
+engine only under that audience so every private figure stayed as it was. Task 2 built the bundle (81494d1, fix round 7577a51): `factotum/stats_public.py`
+builds a tree of numbers, public keys and allowlisted labels (a project is its slug or `other`, a kind or skill an ordinal by its public name, never a task id or
+a list key), renders `index.html`, `card.html`, `stats.json` and a manifest as static deterministic bytes, and walks the finished bytes fail-closed; the review's
+findings were that a description is free text and must be searched whole, a hidden project's own public words are forbidden too, the name search must normalise
+both sides, and a switched-off panel's names must be in no byte. Task 3 built highlights (ffa918a, fix round 471b0dd): one small no-tool run drafts a sentence,
+Python flags what it might have leaked, and only the owner's own approved words, per audience, are public; spend is bounded by code at $0.60 a day with taps
+included (the review found a failed run with no cost was counted free, now it counts its budget). Task 4 built Publish (f4416c6, fix round 07b4e2e): the
+preview, a single-use confirmation token, the folder writer that works through one directory descriptor and never follows a link, Download, the egress row
+committed before the first byte, and the staleness reminder. Task 5 built the page (12096ee, alignment round 294eded). What changed from the plan while
+building: the preview's and the overview's `highlights` key are counts, not the listing (the listing holds task names and a model's drafts); Confirm and Publish
+answer more keys than the brief's (`how`, `expires_at`, `panels` as an object, a `why` code on every refusal); a first Publish writes a marker manifest
+first (the review found a Publish stopped part way left a folder the next one refused); the runner pin's base in `tests/test_handoff_surfaces.py` was moved by the
+lead (c280ab4) because ffa918a added the highlight run kind's three table lines. What the owner sees: nothing, until he sets a project's visibility, the
+title and a folder in his file; then a preview at `/stats/publish`, his own tap to Publish or Download, and a reminder when the page goes stale; the deploy,
+its checks and back-out are SETUP §18 "This release: task stats, the public page"; what is left open is "Known open points after task stats 2". Still to come: 3.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.

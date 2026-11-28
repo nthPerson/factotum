@@ -160,3 +160,18 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   for every voice, card, lookup and walk route, so a refusal there raised `AttributeError` (a 500 instead of a 409) in eleven tests; renamed
   `_tag_refused` (`factotum/api.py`). Name a route helper by its feature, and run the whole suite once before a review, not only the stage's files.
   Test: the whole suite; the tags routes' refusals in `tests/test_tag_offers.py::test_a_tap_on_a_day_the_breaker_tripped_is_refused_and_stores_nothing`.
+- **Task stats 2: nothing leaves the machine except through Publish or Download, and no builder, test or check writes a bundle anywhere but a test's
+  `tmp_path`** (2026-11-27; `stats_publish.write_folder`, `zip_bytes`): the folder is opened ONCE with `O_DIRECTORY | O_NOFOLLOW` and written only through
+  that descriptor (`_open_dir`, `_platform`); every target and every name to remove is checked with a no-follow `stat` before anything is written;
+  files are written as `O_EXCL` temporaries renamed into place; only a file the previous manifest lists, with its recorded SHA-256, is removed; a FIRST
+  Publish writes a marker manifest (it lists no file) first and the full manifest last, so a Publish stopped part way leaves a folder the next one repairs;
+  the writer's own leftover temporaries (`.factotum-tmp-` and 16 hex) that are regular files are removed and one that is a link refuses all; folder
+  reads (`stats_publish.folder_check`) never run under `commit_lock`; no `git`, no subprocess (the source is scanned). Tests: `tests/test_publish_folder.py`
+  (adversarial), `::test_a_first_publish_stopped_after_the_marker_and_one_page_is_repaired`, `::test_only_its_own_files_are_deleted`,
+  `tests/test_publish_routes.py::test_no_folder_read_runs_under_the_write_lock`.
+- **The gate on `/stats/publish` and `/stats/preview/{sha}/{file}` is the page's own, and they are never added to the Access bypass for the MCP path**
+  (2026-11-27, the lead's ruling 10; `api.index`, `api.stats_preview_file`): Factotum makes NO sign-in check of its own on any page; the gate is Cloudflare
+  Access's application on the bare hostname (SETUP §14, §16). The preview files carry `Content-Security-Policy: sandbox; default-src 'none'`, `nosniff` and
+  `no-store`, are not under `/api`, `/static` or `STAMPED`. Test: `tests/test_publish_routes.py::test_the_preview_route_headers_and_404`.
+- **A check build for the page is `stats --bundle DIR` into an empty folder outside every git tree** (2026-11-27; `__main__._stats_bundle`): the bundle's
+  files are marked (`"check": true`) and a manifest with that mark makes Publish refuse the folder. Never name the owner's site folder.

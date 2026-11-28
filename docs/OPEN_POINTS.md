@@ -359,3 +359,32 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   (only the item's draw is counted). The Apply toast says the first skipped reason as before and adds one tag answer's reason when it is skipped second or later (every Apply). NOT
   REHEARSED, and why: a real microphone, a real iPhone, the Claude app's voice through the connector, and a scheduler tick on real data (the first tag
   question appears only when a task tagged by arrival tagging is finished). NEXT: 2, 3.
+- **Known open points after task stats 2** (2026-11-27; the ledger and the task reports under `.superpowers/sdd/2026-11-27-task-stats-stage-2/`; SETUP §18 "This
+  release: task stats, the public page"). TO KNOW, the scrub: look-alike letters of another alphabet (a Cyrillic letter for a Latin one) are not mapped by
+  the name search (`stats_public._norm`: NFKC, Cf dropped, white space collapsed, casefold); the walk fails closed and can refuse his own words (a counterpart
+  named like an ordinary word, a title or highlight holding a hidden project's alias), saying the slot and never the word, so he rewords it;
+  `tag_names` in every public compute result holds the lists' PRIVATE names and nothing reads it (a later reader must not dump the result whole); a selected
+  record's relations and links hold rows of no task (`dst` / `task_id` None), so no later reader may assume a task id there. THE SIGNALS' GATE still reads the
+  newest Check tags row, whose sample counts tasks of every project, hidden ones included, so the gate's `given` and `right` can rest on hidden work (the
+  check's sentence n and k were restricted to kept tasks; the gate was not; the row holds no task ids). LEAD: whether the fix pass closed the signals' gate reading
+  hidden projects' tasks, and how. COUNTS: every aggregate project is one `other` cell for the effort estimate, so an `other` task's interval may differ a
+  little from its private one (never a count); `where.claude_code` is 0 and `where.meetings` counts only linked recordings under the public audience (no public
+  figure reads either); the public kinds figure counts finished tasks plus tasks marked as being worked on, so for All time it can differ from the private all-time population by tasks
+  without a close day and changeover closes; a goal's follow-through `late_days` is a median of the lived era only (imported tasks left out); the `projects` panel
+  has no per-project hours. HIGHLIGHTS: `codename` and `name_like` flag much ordinary vocabulary (more ticks for him: a word of four letters used in one project's
+  task names, any capitalised word after the first that is not a label word); `person` reads every task's counterpart and waiting-on of any project; a run killed by a
+  service restart in the middle writes no `runs` row and is not counted toward the day (its queued row runs again; each restart can add one uncounted $0.10 run to
+  a day that stays under $0.60 otherwise); the command `highlight` is not gated by the day's bound, so a paid check in the morning shortens that day's allowance;
+  "Draft highlights for reached goals" queues every reached goal ever and they drain within the day's limit over several days; a goal closed outside a batch (an
+  import) has no close time and is drafted only by that tap; the Settings sentence for the switch carries literal figures ("About 4 cents a draft (an estimate); at
+  most 60 cents a day"), to be replaced by the paid check T3's measured cost and the server's figures (LEAD: measured cost of a highlight draft, and whether the
+  sentence was replaced); the page's flag check is an approximation (whole word, case-insensitive) and the server's decides, a 409 `flagged` redrawn. PUBLISH: the
+  staleness push and the brief's line still say "its numbers have changed" for a withdrawn highlight or a project no longer named (the design's fixed sentence);
+  a killed Publish can leave `.factotum-tmp-<hex>` files, which the next Publish removes (they are dotfiles, off a Jekyll site); a first Publish killed before its
+  marker leaves a folder holding only temporaries, which counts as empty, and one killed after it is repaired; any other file in a folder with no manifest still
+  refuses ("This folder holds files Factotum did not write."); the preview rebuilds the bundle per request (three builds per look); the gate is Cloudflare Access
+  on the hostname and nothing of Factotum's, so on a check server without Access whoever reaches the port reaches the preview, as they reach the page. THE PAGE:
+  the `hl-<id>` edit box is a draft box through `isDraftBox` but `typingNow` (frozen controller glue) was not edited, so an app return or a lists reload can redraw
+  under the box (its text, focus and caret survive; the preview's own reads never redraw while it has the focus); the host's grid rules (`body.pub-on`) were not seen in
+  a browser by the builder, the combinations with Talk open on the preview being the likeliest to need a touch (LEAD: what the looks found). NOT REHEARSED, and why:
+  an iPhone's push for the tag `stats`, a real site's host and its build, the scheduler's tick on real data (never `tick` on a copy with his config). NEXT: 3.

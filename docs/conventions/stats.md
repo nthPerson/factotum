@@ -333,3 +333,68 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `task_records.live`'s exact condition rather than through `task_records`; a later stage may move both.
 - **The Stats tab's follow-up figure counts tag answers, and `stats_days` gains a third key** (2026-11-27; `stats.py`, `stats_snapshot` from
   `followups.KINDS`): the snapshot's `followups_waiting` carries `tag` for a row written by this build.
+
+**Stage 2: the public page** (2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §11 to §14, §16, §20, §23 "Publishing"; plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-2.md`). This stage is about what leaves the machine. The owner has projects that are confidential: a
+failing marker, scrub, folder or one-caller test is a fault in the code, never a test to loosen, skip or rewrite.
+
+- **Visibility is read from the config file only, by `factotum/visibility.py`, and every bad value reads `none`** (2026-11-27; `visibility.of`,
+  `setting`, `public_key`, `problems`, `WORDS`): per project `public` and `resume` are `detail` (named, with a public name), `aggregate` (counted,
+  never named) or `none`; absent is `none`. `problems` is the one place that says what is wrong, verbatim, and a build refuses on any. A detail
+  project whose slug cannot be used is counted as `other`, never named. Tests: `tests/test_public_config.py::test_visibility_reads_both_audiences_and_absent_is_none`,
+  `::test_each_problem_refuses`.
+- **`stats.select` is the only way into a public compute, and it drops hidden projects and blanks every text BEFORE anything is computed** (2026-11-27;
+  `stats.select`, `Record.audience`, `compute(audience="public")` raising "select the record first"; the column table is in
+  `tests/test_public_select.py`'s docstring). It builds a new Record field by field, so a new `Record` field or a new column in `stats.read` that
+  has no line in `select` is not copied at all (the safe default): give it one (kept shape-checked, mapped, blanked or emptied). Refs become
+  ordinals, a batch's cause is cut to `CAUSE_KEYS`, a project is its slug or `other`. `select` raises `ValueError` with the first sentence of any
+  `visibility.problems`. **One exception keeps a figure honest:** a kept task merged into a hidden one keeps its active `same_as` with the hidden end
+  `None` (so it stays uncounted publicly as it is privately), and one `notion_page` link of no task carries "the install has an imported era" when every
+  such link sat on a hidden task. **A later reader of a selected record must not assume a relation's `dst` or a link's `task_id` is a task id.**
+  Tests: `::test_select_blanks_every_text_and_maps_projects`, `::test_select_keeps_no_trace_of_a_none_project`, `::test_select_refuses_a_config_with_a_problem`,
+  `::test_the_imported_era_is_carried_when_every_notion_link_is_hidden`, `::test_public_numbers_equal_private_with_every_project_shown` (class test 4).
+- **The public additions run only under `_Ctx.public`, and every private answer equals the base engine's** (2026-11-27, ruling 8; `stats._months`,
+  `_finished_or_worked`, `_public_tags`, `type_grid`, the multi rows' `project` / `types` / `skills`, `months.projects`, `multi.longterm_goals`,
+  `follow.lived`). `months` is in `PANEL_FNS` but not in `PANELS`, so no private caller can ask for it; `STATS_VERSION` is still 4. Unnamed work is
+  counted like named work (D35). Tests: `::test_the_private_answer_is_unchanged` (loads the base commit's `stats.py` from git),
+  `::test_unnamed_work_is_counted_everywhere`.
+- **The bundle is safe BY CONSTRUCTION first and by the WALK second** (2026-11-27; `stats_public.build`, `_Allow`, `Label`, `walk`, `FIELDS`, `NUMERIC`,
+  `CODES`, `TAGS`, `CLASSES`): no function of `stats_public.py` reads a task row, an engine `name`, an internal project name, a draft, a list key or a
+  task id. The tree holds numbers, ISO days, months, codes, public keys (a detail slug or `other`; a kind, skill or model signal as `k1`, `s1`, `g1`
+  by its public name; a counted signal by its code; a multi-step task as `m1` within its project) and allowlisted labels only. `walk` then checks the
+  finished bytes fail-closed. A new tree field needs its name in `FIELDS` and, when numeric, its normalised path in `NUMERIC`; a new tag or class in
+  the template needs `TAGS` / `CLASSES`; a new sentence goes in `WORDS`. Tests: `tests/test_public_scrub.py::test_every_byte_of_the_bundle_is_free_of_every_hidden_string`,
+  `::test_each_planted_fault_is_caught`, `::test_the_walk_fails_closed`.
+- **The name search: free text is searched whole, after normalising both sides** (2026-11-27; `stats_public._norm`, `_patterns`, `_found`, `forbidden`,
+  `walk(…, free=)`): the free texts (the title, the intro, a detail project's DESCRIPTION, an approved highlight) are searched whole for every hidden
+  project's internal name, alias (`heard_as`), `public_name`, `public_slug` and `resume_name`, and every counterpart, waiting-on and owner address,
+  after NFKC, dropping format characters (category Cf), collapsing white space and casefolding, as whole words in any alphabet. Only the name slots and
+  the fixed words are cut out first, so a project named like a kind still builds. A refusal names its SLOT in public keys ("a hidden name in the
+  description of garden-lab") and never the word. Look-alike letters of another alphabet are not mapped (OPEN_POINTS). Tests: `::test_the_name_search_is_normalised`,
+  `::test_a_description_is_searched_whole`, `::test_a_hidden_projects_own_public_words_are_hidden`, `::test_a_project_named_like_a_kind_still_builds`.
+- **Ordinals are numbered only from keys an emitted slot holds, and a switched-off panel is absent from the page AND the data** (2026-11-27;
+  `stats_public._Key`, `_number`, `_ordinals`, `_goal_key`): a list key never leaves `build`; the names of a switched-off panel are in no byte and not in
+  `new_names`. Test: `tests/test_public_bundle.py::test_a_switched_off_panels_names_are_nowhere`.
+- **The floors, the rounding and the gates are constants** (2026-11-27; `stats_public.FLOORS`, `ROUND_TO`, `SIGNAL_GATE`, `definitions.MIN_ANSWERS["private"]`
+  and never the file key): counts are a multiple of 5 or "under 5", a follow-through class needs 30 resolved in the lived era, kinds need 50 tagged
+  tasks, a type, skill or signal 5 tasks, a model-read signal passes only the newest Check tags gate (five given, 80 % right). Tests: `::test_floors_rounding_and_gates`,
+  `tests/test_public_bundle.py::test_the_bundle_is_deterministic` (sorted keys, the built day the only date, no path in any file).
+- **A reopened goal's highlight leaves the bundle while it is open** (2026-11-27, review fix; `stats_public.inputs` keeps a highlight only while the
+  engine's facts call its anchor finished). The row stays `approved`; finished again, the sentence returns. Test: `tests/test_public_bundle.py::test_a_reopened_goals_highlight_leaves_the_bundle_and_returns`.
+- **`stats --bundle DIR` reads only and writes only into an empty folder outside every git work tree, the checkout and the database's directory**
+  (2026-11-27; `__main__._stats_bundle`, `stats_public.folder_problem`; never runs git): a check build, marked, never public. Tests: `tests/test_public_check_build.py`.
+- **`config_view` keeps `stats.publish` and the page's title and intro out of `stats_days.config_json`** (2026-11-27; `stats_snapshot._stats_view`). Test:
+  `tests/test_public_config.py::test_the_nightly_config_view_holds_no_path`.
+- **The page's file-only keys** (2026-11-27; `visibility.LANG`, `INDEXABLE`, `PANEL_SWITCHES`, `THEME`): equal in the three YAML files; title, intro and the
+  publish paths are absent there (the example holds commented placeholders). Test: `tests/test_public_config.py::test_the_file_only_keys_are_equal_in_code_and_the_three_files`.
+- **`tests/public_world.py` is the stage's marker world** (2026-11-27): later tests build on it and never edit `stats_world` or `tags_world`. A tag key and a
+  task id survive `select` by design (`PW.B_SKILL`, `str(PW.GOAL_ID)` are named apart from `PW.MARKERS`); the bundle maps them to ordinals.
+- **Highlights: only the owner's approved words are public** (2026-11-27; `highlights.approve`, one caller, `api.stats_highlights_approve`; see inputs.md
+  for the run): `text` is written by `approve` alone, the model's `draft` is read by no bundle. Tests: `tests/test_highlights_surfaces.py::test_approve_has_one_caller_and_no_surface_names_it`,
+  `tests/test_highlights_flags.py::test_an_approved_text_with_a_hidden_name_never_reaches_a_bundle`.
+- **Nothing of stage 2 is reachable by a model** (2026-11-27, ruling 11): no MCP tool, review tool, assistant turn, chat proposal or connector write can
+  confirm, publish, download, approve a highlight or change visibility, and visibility is read from the file only. The surface scans are tests:
+  `tests/test_highlights_surfaces.py`, `tests/test_publish_routes.py::test_confirm_take_write_and_zip_have_their_callers_and_no_surface_names_them`,
+  `tests/test_publish_markers.py`. A new surface that could touch these needs a scan beside them.
+- **The preview's route is no public door** (2026-11-27, ruling 10; `api.stats_preview_file`, `GET /stats/publish`): Factotum makes NO sign-in check of its own on
+  any page; the gate is Cloudflare Access on the hostname, and stage 2 adds no exposure beyond what `/api/tasks` already has. See ops.md and SETUP §18.

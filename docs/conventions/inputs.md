@@ -163,3 +163,39 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   carry a label in `REQUEST_QUEUES`, a request runs whatever `claude.tagging.enabled` says, and a re-tag keeps its list in `GROUPS_KEY` entries so it
   never loops. Tests: `tests/test_tag_offers.py::test_the_routes_ask_the_scheduler_and_never_run`, `::test_a_request_runs_whatever_the_switch_says`,
   `::test_retag_takes_only_earlier_versions_of_model_lists`, `::test_the_estimates_and_counts`.
+
+**Task stats stage 2: highlights** (2026-11-27; `factotum/highlights.py`, `prompts/highlight.md`, the run kind `highlight`; plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-2.md`). One small run, no tools, drafts one sentence about a finished multi-step goal for the
+public page; nothing is shown until the owner approves it.
+
+- **What the prompt holds, and nothing else** (2026-11-27; `highlights.prompt_input`, `build_prompt`, the one placeholder `{{work}}` filled once by
+  `prompts.fill` with `json.dumps` through `prompts.json_breaks`): the anchor project's PUBLIC name and description (never its internal name), the
+  anchor's name, its month, its kinds and skills by public name, the names of its live counted steps whose own project is detail for EVERY
+  audience of the draft, and the anchor's outcome only when the owner wrote it (the newest `outcome` change of a batch not undone, source not `chat`,
+  `definitions.owner_batch == (True, False)`, equal to the task's current outcome). Never context, counterpart, waiting-on, why-now, links, evidence,
+  mail, a recording, a mention or a card. Tests: `tests/test_highlights.py::test_the_input_holds_only_detail_steps`, `::test_outcome_only_when_the_owner_wrote_it`.
+- **`text` is written by `highlights.approve` alone, and `approve` has one caller, its route** (2026-11-27; `api.stats_highlights_approve`): the model's words
+  are `draft` and no bundle reads them. Approve is a compare-and-set on `rev`, per audience (`public`, `resume`), and needs every flagged word ticked or
+  edited away. `request`, `request_reached`, `discard`, `withdraw` have their routes as their only callers and `draft` the command. Tests:
+  `tests/test_highlights_surfaces.py::test_approve_has_one_caller_and_no_surface_names_it`, `::test_only_highlights_writes_its_table`.
+- **The flags read normalised text, and `shape_ok` refuses any format character** (2026-11-27; `highlights._plain`, `flags`, `shape_ok`, `FLAGS`): NFKC,
+  every Cf character dropped, white space collapsed (the same three steps as the bundle's walk, without the casefold, since a flag reads capitals), for
+  the text and for every value it is compared with. Flags (each a code and the word as written, never mended): `address`, `digits`, `task_number`,
+  `person`, `project` (a hidden project's name, alias, public name, public slug, resume name), `name_like`, `codename`, `repeats`. A draft one sentence
+  of at most 30 words, 400 characters, with no Cf character; any other reply is discarded with its error code. A draft seen for the resume and
+  approved for the public page flags each four-letter word of a step whose project is not detail for that audience. `codename` and `name_like` flag much
+  ordinary vocabulary by design (a wrong flag costs a tick). Tests: `tests/test_highlights_flags.py::test_a_model_that_writes_a_hidden_name_is_flagged_after_the_run`,
+  `::test_format_characters_and_wide_letters_hide_nothing`, `::test_a_draft_seen_for_the_resume_flags_its_steps_words_for_the_public_page`.
+- **Highlights' spend is bounded by code constants, taps included** (2026-11-27, ruling 6; `highlights.DELAY_MINUTES` 15, `HOURLY_CAP` 6, `DAY_FAILURES` 3,
+  `DAY_USD` 0.50, `_gate`, `_day`, `_row_cost`): a reached goal is drafted 15 minutes after its close, one run a call, at most six runs started an hour,
+  three failed rows rest the day, and a run starts only while the day's rows count under $0.50. **Any failed run with no reported cost counts its
+  whole budget ($0.10) toward the day** (except the once-a-day unavailable row), so with each run held to its $0.10 by the runner the worst day ends just
+  under $0.60. A run killed by a service restart writes no `runs` row and its queued row runs again, so each such restart can add one uncounted run (open).
+  The command `highlight` is not gated but its rows count. A failed anchor is discarded with its error and drafted again only by a tap, so it cannot
+  loop. A queued row whose task is gone, reopened or no longer detail is discarded without a run. The stamp `state.highlights.since` is written once
+  the switch is on and a project is detail (a fresh install writes nothing). Test: `tests/test_highlights.py::test_the_day_is_bounded`.
+- **`python -m factotum highlight TASK_ID [--dry-run] [--ceiling USD]` migrates** (it runs `init_db`, like `file-task`) and is a paid run: one run whatever
+  the switch says, at most `min(0.10, ceiling)`; `--dry-run` prints the input's shape and never a name and stores only its `runs` row. Test:
+  `tests/test_highlights.py::test_the_command_dry_run_writes_only_its_run_row_and_keeps_its_ceiling`.
+- **The task view's `highlight`** (2026-11-27; `api.get_one`, `highlights.of_task`): `GET /api/tasks/{id}` carries `highlight` except under `peek`, so Review's
+  editor reads key for key as before.

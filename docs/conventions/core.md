@@ -367,3 +367,19 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_stage3.py::test_effective_as_before_differs_only_in_ripples_and_filing_for_a_config_naming_the_older_switches` (five keys).
 - **`__main__._not_migrated` names the first TWENTY-FOUR missing items** (2026-11-27, task stats 1b, `missing[:24]`; see ops.md); the four tags tables
   are additive, `user_version` stays 3 (`tests/test_stats_schema.py::test_not_migrated_names_nineteen`, its name kept, and the table-set pins of `tests/test_holding_cards.py`).
+- **`claude.highlights.enabled` is on when absent, the sixth ON_WHEN_NEW key** (2026-11-27, task stats 2, the design and the lead's ruling 2;
+  `config.DEFAULTS` True, `ON_WHEN_NEW`, never `PAID_SWITCHES`; the example and the starter say `enabled: true`, the test fixture `false`): a highlight
+  is drafted only for a project he shows by name, after he closes a multi-step task there or on his tap, so the switch is inert until he names a
+  project. Its bound is code, not a file key: at most $0.60 a day with taps included (inputs.md). One tick (Settings → Stats) or one line
+  (`claude: { highlights: { enabled: false } }`) turns it off. Tests: `tests/test_highlights_surfaces.py::test_the_switch_is_on_when_its_key_is_missing`,
+  `tests/test_stage3.py::test_effective_as_before_differs_only_in_ripples_and_filing_for_a_config_naming_the_older_switches` (six keys).
+- **`__main__._not_migrated` names the first TWENTY-SIX missing items** (2026-11-27, task stats 2, `missing[:26]`): `highlights` (with `idx_highlights_task`)
+  and `stats_publishes` are additive tables made by `db.SCHEMA`, `user_version` stays 3, no backup. The table-set pins of `tests/test_holding_cards.py`
+  (`PUBLIC_TABLES`), `test_assist_schema.py` and `test_handoff_schema.py` gained the two on purpose.
+- **The two Settings keys of Publish are not switches that spend or leave** (2026-11-27; `config.SETTINGS_KEYS` / `DEFAULTS` `stats.publish.remind` True and
+  `stats.publish.stale_days` 30, `MINIMA["stats.publish.stale_days"] = 7`; neither is in `PAID_SWITCHES` or `ON_WHEN_NEW`): the page needs
+  `num('stats.publish.stale_days', 7, 365)` in Settings, or `tests/test_review_fixes_c.py::test_the_minimum_settings_holds_is_the_one_the_page_states` fails.
+  The folder, repo, label, title, intro and the other `stats.public.*` keys are file-only, never a Settings key.
+- **The `highlight` run kind** (2026-11-27; `runner` 0.10 / 120 s / sonnet, `usage.FEATURES["highlight"] = "Highlights"`, the example's `models`,
+  `budgets_usd` and `timeouts_s` gain `highlight`): see inputs.md. The runner's pin base in `tests/test_handoff_surfaces.py` moved on purpose to the commit that added
+  the run kind's three table lines (the lead's note beside it).

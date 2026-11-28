@@ -48,3 +48,12 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   or mailing switch and not in `PAID_SWITCHES`.
 - **iOS ignores manifest `shortcuts`, and Chromium re-reads an installed app's manifest lazily** (2026-11-11): a
   changed shortcut may need a reinstall to show.
+- **The public page's reminder is one push per stale episode, tagged `stats`, opening `/stats/publish`** (2026-11-27, task stats 2; `stats_publish.stale_job`,
+  `notice`, `brief_line`, `later`, the daily job `stats_stale` at `notify.review_time`): free (Python only), on when absent (`stats.publish.remind`), inert
+  without `stats.publish.folder` and a folder Publish. The app's payload is `{"title": "Your public work record", "path": "/stats/publish", "tag": "stats",
+  "urgency": "normal", "ttl": 86400}`; ntfy opens the page only with `notify.ntfy.tap_opens_app`. The episode is told once (`state.stats.stale_told`, written
+  also when nothing delivered), the brief carries a line after "Waiting on" only while the page is still stale, and "Remind me later" sets `until` to
+  today plus `stale_days`. The tag `stats` has not yet been seen on an iPhone (the tag `ho-12` rule of handoff.md stands: keep tags short). For a
+  withdrawn highlight or a project no longer named the sentence still says "its numbers have changed" (OPEN_POINTS). Tests:
+  `tests/test_publish_stale.py`, `::test_the_brief_line_ends_when_the_page_is_no_longer_stale`; the path opens the preview through
+  `tests/test_public_page.py::test_the_reminders_path_opens_the_preview`.

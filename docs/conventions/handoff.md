@@ -213,3 +213,11 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_handoff_approval.py::test_the_notice_lives_as_long_as_the_request`): Apple's push service once answered 400 to a
   notification tagged `passkey-check` and accepted the same one tagged `test` (unexplained, one failure and one success); the approval's
   is `ho-<request number>`, with no buttons, urgency high and a TTL of the request's seconds left (60 to 3600). Keep new tags as short.
+- **Publish's token sits beside the hand-off's approval and is a different thing** (2026-11-27, task stats 2; `stats_publish.confirm`, `take`, `TOKEN_KEY`
+  `state.stats.publish_token`): a hand-off is approved with a passkey; Publish and Download are his tap on the page, behind the page's own gate
+  (Cloudflare Access on the hostname; Factotum makes no sign-in check of its own). The token is single use, bound to the bundle's hash, the how and the folder,
+  lives five minutes, is kept only as its SHA-256 and is deleted in the commit that writes the egress row. **What leaves is committed before the first
+  byte** (egress kind `publish`, dest the folder's label or `download`, never a path), inside `stats_publish.held()` (one Publish or Download at a time,
+  a second answers 409 `busy`). Publish never writes a program and never runs `git` or a subprocess. Details: stats.md, ops.md.
+  Tests: `tests/test_publish_routes.py::test_the_token_is_bound_single_use_and_lapses`, `::test_the_egress_row_comes_before_the_first_file`,
+  `::test_a_second_publish_while_one_writes_answers_409_busy`.

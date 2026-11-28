@@ -194,3 +194,29 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   The "Which kind was it?" hint takes a whole row at every width (`app.css` `.fcard .fkinds .hint { flex: 0 0 100%; max-width: none }`: a card's `p` is capped at 62ch, so the basis alone left the first chip beside it; seen in a browser, 2026-11-27).
 - **A configured name put into a page sentence goes through `.replace('{x}', () => name)`**, never a string replacement (2026-11-27; `tagListSaid` fixed for
   1b's same fault): `$&` in a name is read as a pattern otherwise.
+
+**Task stats stage 2: the public page** (2026-11-27; `web/app.js`, `app.css`; `tests/test_public_page.py`, the parity net `tests/test_aloud_page_parity.py` green with no new entry)
+
+- **The preview is `/stats/publish`, the Stats tab drawn as the preview while `stv.publish`** (2026-11-27; `parseAddress`, `applyAddress`, `followPath`, `renderStats`):
+  opened straight it puts `/stats` beneath it (`{pub: true}`), so Back lands on Stats; leaving is `publicLeave`; `renderStats` lets `stv.publish` go when the
+  address is not `/stats/publish`. **`followPath`'s one widening** is `/^\/(t\/\d+|c\/\d+|stats\/publish|[a-z]+)?$/`, for both `/c/<id>` and
+  `/stats/publish`. Test: `tests/test_public_page.py::test_the_reminders_path_opens_the_preview`.
+- **The bundle is shown only in `<iframe sandbox>` with no allow token, from the server's preview address; nothing of it enters the page's DOM**
+  (`publicFramesHtml`, `publicSha`: a frame's address takes only a 64-hex hash). The private lists of named, unnamed and uncounted projects are drawn
+  only in the preview (`publicListsHtml`), through `esc`. Test: `::test_each_preview_state`.
+- **The frames stand in `#pub-host`, outside `#panel`, whose markup is set once per build hash** (`publicHostHtml`, `publicHostSync`, called from `wireStats`):
+  a frame drawn again loads again, and each load rebuilds the bundle on the server. Test: `::test_the_frames_load_once_per_build`.
+- **A Publish's token lives in `pub.confirm.token` only** and is dropped at its one use, on a refusal and on Cancel; never in the address, `draft`, storage
+  or an attribute (`publicState` hands the drawer only `ready`). A refusal is read by its `why` code (`publicRefusal`): `token`, `lapsed` and `stale` offer
+  Confirm again (`stale` reads the preview again first), `busy` is said in place. Download goes through `fetch` and a blob, saved as `work-record.zip`.
+  Test: `::test_confirm_then_publish_and_the_answers`.
+- **A highlight's Approve waits for every flag of the current text; the sentence lives in `draft.hl`** (`publicHlReady`, `publicFlagsNow`, `publicHlApprove`;
+  `isDraftBox` takes `/^hl-\d+$/` beside its pinned pattern): the server's 409 `flagged` stores and redraws the flags; the highlight rows come only from
+  `GET /api/stats/highlights` (the preview's and the overview's `highlights` are counts). `typingNow` is frozen controller glue and was not edited, so the
+  `hl-<id>` box does not hold back a lists reload (OPEN_POINTS). Test: `::test_highlights_flags_and_audiences`.
+- **New calls added to a function other harnesses cut sit behind data those harnesses lack** (`statsSettingsHtml`, `detailAsyncHtml`, `applyAddress`,
+  `wireStats`), so their node runs see no new name. Every fixed word is in `PUBLIC_WORD`, read by a forbidden-words test
+  (`tests/test_public_page.py`); the server's own sentences are drawn as given, never copied into the table.
+- **Settings → Stats' rows appear only when the server has the keys** (`publicSettingsHtml`: `effective` holding `claude.highlights.enabled`, or `stats_public`):
+  the two switches, `num('stats.publish.stale_days', 7, 365)`, the visibility table read only (names through `esc`), the title, folder and last Publish
+  lines, and the link `#pub-open`. Log → What left has words for `publish` and `handoff` (`LOOKUP_WORD`).

@@ -2889,6 +2889,169 @@ with its tags and its history.
 
 **The deploy.** Deployed 2026-11-27 by the guarded line, pinned to this release's final commit; the after-checks are the list under "After the deploy".
 
+**This release: task stats, the public page (stage 2, 2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §11 to §14, §16, §20 and §23
+"Publishing", plan `docs/superpowers/plans/2026-11-27-task-stats-stage-2.md`, built on the branch `task-stats-2`).** A work record you may put on your own site: a
+static page (`index.html`), a small card (`card.html`) and, if you allow it, a data file (`stats.json`), made from your task records and shown only as far as you say,
+per project. **It is INERT until you set something**: with no project set visible, the preview at `/stats/publish` says "No project is visible yet" and builds nothing,
+without a folder Publish is refused and no reminder is made, and no highlight is drafted until a project is `detail`. Nothing is public, nothing is written outside
+the machine and nothing paid runs until you add the lines below and tap. **There is no migration**: two additive tables (`highlights`, `stats_publishes`),
+`PRAGMA user_version` stays 3, no backup is needed (the habit only), `__main__._not_migrated` names twenty-six. The page reloads (`app.js`, `app.css`) and a live voice
+session ends at the restart. The tools' list for the connector, the skills and Review's recordings are unchanged; nothing of this stage can be reached by a model (no
+tool, voice turn, chat proposal or connector write can confirm, publish, download, approve a highlight or change visibility).
+
+**FOR THE OWNER: what to add to your file** (`config/factotum.yaml`; made-up values; nothing here is read from Settings, the page never writes it, and a restart is
+needed after a change).
+
+1. **Say which projects are shown**, under each project in `taxonomy.projects`:
+
+```
+taxonomy:
+  projects:
+    - name: Back garden            # your own project's name, as it is now
+      public: detail               # counted AND named on the page
+      public_name: "Garden Lab"    # required for detail; your internal name is never shown
+      public_description: "Raised beds and their records"   # optional, one line, your words
+    - name: Night classes
+      public: aggregate            # counted in every figure, never named
+    # a project with no `public:` line is `none`: not counted anywhere
+```
+
+   `public_slug: garden-lab` is optional (else the public name, slugified). A project set to `detail` with no public name, a name over 200 characters or with a line
+   break, or two projects with one slug make the preview say what is wrong and refuse to build. Work in an `aggregate` project is counted in every figure, as one
+   unnamed "other" kind of work; to keep a project out of every figure, leave it `none`.
+2. **Give the page a title and a folder**, under your existing `stats:` key:
+
+```
+stats:
+  public: { title: "Work record", intro: "What I finish, month by month." }
+  publish: { folder: /home/you/site/stats, repo: /home/you/site, label: "my site" }
+```
+
+   `title` is required to Publish or Download (`intro` is optional). `folder` is an ABSOLUTE folder inside your site's clone on this machine (no link, not your home
+   directory, not inside Factotum's checkout or the data folder); `repo` is that clone's root (optional: it lets a check build refuse to write there); `label` is how the
+   confirmation names the folder. `stats.public.panels` (nine true or false), `lang`, `indexable` (false: the page asks search engines not to list it and `stats.json`
+   stays out of the folder) and `stats.publish.theme` (colours and a font) are optional; the example file shows them.
+3. **Restart** (end the service's main PID, systemd restarts it), then open **`/stats/publish`** (Stats tab, Settings → Stats → "Public work record" has the link). The
+   preview shows the page at full width and at phone width and the card in sandboxed frames, then your private lists (the projects shown by name, counted without a
+   name, and not counted), what is held back and why, what changed since the last Publish and what is new. Nothing is written until you tap.
+4. **Publish is YOUR tap, in two steps.** "Publish" shows a confirmation that lists the files and the folder; its one tap writes ONLY that folder (`index.html`,
+   `card.html`, `.factotum-publish.json`, and `stats.json` while the page is indexable) and removes only files it wrote before. **Factotum never commits or pushes and
+   never runs `git`**: nothing is public until you add, commit and push in your own clone, and your repository keeps every version. The first Publish into a folder
+   shows a snippet to paste once into your own page:
+
+```
+<iframe src="stats/card.html" title="Work record at a glance" loading="lazy"
+        style="width:100%;height:260px;border:0"></iframe>
+<p><a href="stats/">The full work record</a></p>
+```
+
+   (the `stats/` is your folder's name relative to the page that holds the snippet.) **For a site elsewhere** (a host Factotum cannot reach on this machine) use
+   **Download**: the same two taps hand your browser `work-record.zip` with all four files; put them where the page will be read. A folder that holds files Factotum
+   did not write, a manifest of another program or a check build is refused with a sentence; a Publish stopped part way (the machine died) is finished by the next one.
+5. **Highlights** (one sentence about a goal you finished, in your own approved words). Once a project is `detail`, finishing a multi-step task there makes one small
+   Claude run (no tools; it is shown only that project's public name and description, the task's name, its month, kinds and skills and the names of steps in
+   projects also shown by name) about 15 minutes later, and "Draft a highlight" on an opened finished task or "Draft highlights for reached goals" on the preview make
+   one on your tap. **Nothing is shown anywhere until you approve it**: on the preview each draft is an edit box with every word Factotum is unsure of (an address,
+   five digits, a task number, a person's name, a project's name, a name-like or code-like word, words repeated from a task) as a checkbox; Approve waits until each is
+   ticked or edited away, and you choose public page, resume or both. Withdraw takes it back off the page at the next Publish. **The bound**: one run is at most $0.10,
+   six an hour, three failed runs rest the day, and the day's runs stop starting at $0.50, so a day is under $0.60 (one extra run is possible if the service is
+   restarted in the middle of one). The measured cost of a draft: LEAD: measured cost of a highlight draft (paid check T3). **Off:** the tick in Settings → Stats
+   ("Draft highlights"), or in your file `claude: { highlights: { enabled: false } }` and a restart.
+6. **The reminder.** When you have published into a folder and the page goes stale (it is at least `stats.publish.stale_days` days old, 30 by default, and its numbers
+   changed; or a highlight on it was withdrawn or a project on it is no longer shown by name), you get ONE notification per episode through the app's own notifications
+   (tag `stats`, opening `/stats/publish`), and a line in the morning brief. "Remind me later" on the preview moves it on by that many days. It is free and does nothing
+   without a folder and a first Publish. The tag `stats` has not yet been seen on an iPhone. **Off:** `stats: { publish: { remind: false } }` or the tick in Settings →
+   Stats. (For a withdrawn highlight the notification still says "its numbers have changed".)
+7. **A check build** without touching your site: `.venv/bin/python -m factotum stats --bundle /home/you/scratch/check` (an EMPTY folder outside every git work tree) writes
+   the four files, marked as a check, and prints the reasons if the build is refused. It reads only, so it is safe at any time.
+
+**Who can reach the preview.** Factotum makes NO sign-in check of its own on any page, `/stats/publish` and `/stats/preview/<hash>/<file>` included. The gate is
+Cloudflare Access's application on the bare hostname (§14, §16 and "Installing the app" above), exactly as for `/` and `/help/voice`; this stage adds no exposure beyond
+what `/api/tasks` already has. **The new paths (`/stats/…` and `/api/stats/public…`) must NEVER be added to the Access bypass application that exists for the MCP path.**
+On a check server started without Access, whoever reaches the port reaches the preview, as they reach the page. The files in the preview are sandboxed (an opaque
+origin, no script), and the page that holds them reads nothing from them.
+
+**What the scrub does, in words.** Projects set to `none` are removed from the record before anything is counted; every other project is its public name, or
+"other"; no task's name, no person, no context, no draft, no task number and no internal project name is read when the page is made; counts are rounded to five
+(and "under 5") and small samples are left out (the preview says which); then the finished files are checked and the build is REFUSED if anything is not on a fixed
+list, or if the title, the intro, a project description or an approved highlight holds the name, alias, public name, slug or resume name of any project you did not
+show, or any counterpart or address of yours (case, spacing and invisible characters do not hide it; look-alike letters of another alphabet are not mapped, which is
+listed in OPEN_POINTS). A refusal names where (the title, the description of a project, a highlight) and never the word.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live
+(`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen; and your own backup through the backup API (the source opened read-only)
+into `data/backups/`, checked to open at version 3.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit
+`<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it
+stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the
+main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line. The two tables are made by the service's own start.
+LEAD: the deploy (the reviewed commit, the time, the PID before and after).
+
+**The window** (between the merge and the restart the old Python serves the new page; read from the builders' reports, not rehearsed): the new page draws Settings →
+Stats' new rows only when the server sends their keys, and an opened task's highlight block only when the task carries one, so the old server's answers draw
+nothing new; a tap on the new `/stats/publish` for those seconds meets an error in place. Nothing is written differently, and the old server publishes and drafts nothing.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later;
+  `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is `3`, the two tables `highlights` and `stats_publishes` exist, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>`
+  prints `200` for `/api/stats`, `/api/stats/public` and `/stats/publish`.
+- `.venv/bin/python -m factotum effective claude.highlights.enabled` prints `true default`, and with `--as-before` `false default`.
+- The preview (`/api/stats/public/preview`, or the page) says nothing is visible, because his file has no project set yet; no `highlight` row is in the Log.
+- LEAD: the after-checks as seen.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Publish or Download in flight and no `highlight` run in flight (`ps -eo pid,args | grep
+'[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard
+<the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**, all harmless: the two tables and their rows, `state.stats.*`
+(`published`, `stale_told`, `publish_token`), `state.highlights.since`, and the folder's files, which are yours (the build before never reads any of them). The build
+before answers `/api/stats`, `/api/stats/panels`, `/api/egress` (a `publish` row drawn raw) and `/api/settings` (the new Settings rows ignored); `/stats/publish`
+answers 404, so a push of the stale reminder already sent opens nothing. A live session ends at the restart.
+
+**The checks of this release** (2026-11-27; each LEAD line is filled by the lead after the rehearsal, and nothing is written as passed that was not).
+
+**The suite's two whole runs.** LEAD: the suite's first run (counts, seconds, any failure by name, run alone) and its second run on the final head. The runner pin's
+base in `tests/test_handoff_surfaces.py` was moved on purpose by the lead (`c280ab4`: `ffa918a` added the highlight run kind's three table lines and nothing else);
+the schema pins (`tests/test_holding_cards.py`, `test_assist_schema.py`, `test_handoff_schema.py`) gained the two tables and `test_stage3.py`'s `ON_WHEN_NEW` count is six, on
+purpose. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) must show no diff
+against main, and `TYPED_STMTS` 265 and `VOICE_STMTS` 155 must not move.
+
+**The rehearsal** (free, on a backup-API copy, migrated by the worktree's `init-db` on the copy only; servers with `--no-scheduler --no-claude` and `PATH=/usr/bin:/bin`;
+never `tick`). LEAD: the rehearsal as seen: (1) the inert look with his own file named by path, never opened or copied (the preview's sentence, Settings → Stats listing
+every project `none`, no highlight offer, `GET /api/stats/public` 200); (2) the made-up visibility (a driver renaming the copy's projects to made-up names and a scratch
+config made from the fixture), the check build, a highlight approved by hand, Confirm and Publish into a scratch folder, Log → What left, the second build a month later
+and the changed line when one project moves from `detail` to `aggregate`; (3) the byte search over both bundles, the folder, the preview's public JSON, the egress row
+and a forced reminder's payload for every original and made-up name of the hidden projects, every counterpart and waiting-on value and every task name of those projects:
+the count found, which must be 0; (4) the reminder's path `/stats/publish` opened fresh and after a reload.
+
+**The looks.** LEAD: the looks, light and dark, at 1440 and 390 px (the preview in each state, the confirmation, the answer with the snippet, the highlight section with
+flags, the opened task's "Draft a highlight", Settings → Stats' rows, Log → What left, and the BUILT page opened from the scratch folder as a file, `card.html` at 320 x 260,
+both periods' anchors, the method fold, the bars). The builders could not look: no browser was installed where they built it, so the page's markup, the host's grid rules
+and the assistant-stack combinations are unseen until then.
+
+**The paid check T3** (one run, at most $0.10, on the copy). LEAD: T3: one sentence or not, at most 30 words or not, its flags (and whether a flag was false), whether it
+copied task text, tokens, cost and seconds against the $0.04 estimate; the paid checks of task stats then stand at its total of the $1.25 approved for all stages (at
+most $0.999 after it). The Settings sentence's "About 4 cents a draft" is replaced by the measured cost in the fix pass.
+
+**The back-out as tried.** LEAD: the back-out as tried (the deployed build on the same copy with his config by path: the four routes above, `/stats/publish` 404).
+
+**The whole-stage review and its one fix pass.** LEAD: the review's findings and the fix pass's commits (the signals' gate reading hidden projects' tasks is listed open in
+OPEN_POINTS until then).
+
+**What cannot be rehearsed free, said plainly:** an iPhone's push for the tag `stats`, a real site's host and its build, and the scheduler's tick on real data (never
+`tick` on a copy with your config: it runs every due job and the push to your phone), so the highlight job's stamp and a real arrival run are covered by tests and by T3 only.
+
+**What you will see** (each line checked against the code of this release):
+
+1. **Nothing, until you set a project.** No new tab; Settings → Stats gains "Public work record" (the two switches, the stale days, your visibility table read only and a
+   link). The Log gains rows for highlight runs, the reminder, and Publish and Download in "What left".
+2. **After you set projects, a title and a folder**, `/stats/publish` shows the preview, and Publish and Download each take two taps.
+3. **Highlights** are drafted by themselves only for a multi-step task you finish in a project shown by name, about 15 minutes after you close it, and only when the
+   switch is on (it is, when absent); each stays a draft nobody sees until you approve it.
+4. **A reminder** when a published page goes stale.
+5. **Defaults you can change in a line**: the stale days (30), the reminder, the panels, the language, whether the page may be indexed, the colours.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

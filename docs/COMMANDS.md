@@ -114,6 +114,15 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
 .venv/bin/python -m factotum tag --backfill [--mixed] [--limit N] [--dry-run]   # tag the earlier tasks now (what Settings → Stats' button asks the scheduler for): one origin a run, or
 .venv/bin/python -m factotum tag --retag type|skill|signal [--mixed] [--dry-run]  # mixed twenty by project with --mixed; real paid runs, under the hourly cap unless --limit, stopping at the
                                                    # day's failure breaker; --dry-run is FREE (prints the count and the estimate, runs nothing); not --dry-run migrates the configured database
+# task stats 2: the public page (SETUP §18 "This release: task stats, the public page"; SPEC §5 "Task stats, stage 2: the public page")
+.venv/bin/python -m factotum stats --bundle DIR   # a CHECK BUILD of the public page into DIR, marked "check" in every file: COSTS NOTHING, READS ONLY (the database opened read-only,
+                                                   # `init_db` never runs, safe from a new checkout against the live database); writes only into DIR, which must be an EMPTY folder outside every
+                                                   # git work tree, Factotum's checkout, the database's directory and the publish folder and its repo, and never runs git. Prints the walk's reasons
+                                                   # (public keys only, never a hidden name) and exits 1 when the build is refused, 2 for a folder problem or a missing database
+.venv/bin/python -m factotum highlight TASK_ID [--dry-run] [--ceiling USD]   # ONE highlight run for a finished task of a project shown by name, whatever `claude.highlights.enabled` says: a real PAID run
+                                                   # (at most $0.10, the budget; `--ceiling` at most that; LEAD: measured cost of a highlight draft), and it RUNS init_db (MIGRATES: from a new checkout only
+                                                   # with FACTOTUM_DB on a backup-API copy); not gated by the day's bound, but its rows count toward it; --dry-run prints the prompt input's shape, never a name,
+                                                   # and stores only its `runs` row (still a paid run)
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
