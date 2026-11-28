@@ -146,3 +146,31 @@ def test_no_marker_on_any_surface_of_what_leaves(conn, world, tmp_path):
     conf = client.post("/api/stats/public/confirm", json={"sha": p2["sha"], "how": "folder"}).json()
     assert_clean("confirm after", dump({k: v for k, v in conf.items() if k != "token"}))
     assert "Not counted: " in " ".join(conf["words"])
+
+
+def test_a_refused_previews_conflicts_are_his_only(conn, world, tmp_path):
+    """The fix pass, item 1: a skill's public name holding Project B's alias refuses the build; the refused preview carries
+    the label in `private.conflicts` ({slot, name}) and nothing of it anywhere else: not in its reasons, not in Confirm's
+    refusal, not in the Settings overview; no egress row is written."""
+    client, c, ids = world
+    label = "Soil work for " + PW.MARKERS["b_alias"]
+    c["taxonomy"]["skills"] = [dict(s, public_name=label) if s["key"] == PW.B_SKILL else s for s in c["taxonomy"]["skills"]]
+    p = client.get("/api/stats/public/preview").json()
+    assert p["state"] == "refused" and set(p) == {"state", "reasons", "private"}
+    assert p["private"] == {"conflicts": [{"slot": "skill", "name": label}]}
+    assert_clean("refused preview", dump({k: v for k, v in p.items() if k != "private"}))
+    r = client.post("/api/stats/public/confirm", json={"sha": "a" * 64, "how": "download"})
+    assert r.status_code == 409 and r.json()["why"] == "refused"
+    assert_clean("confirm refused", r.text)
+    over = client.get("/api/stats/public").text                          # his Settings: internal project names, never the label
+    assert label not in over and PW.MARKERS["b_alias"] not in over
+    db = sqlite3.connect(tmp_path / "t.db")
+    try:
+        assert db.execute("SELECT COUNT(*) FROM egress").fetchone()[0] == 0
+    finally:
+        db.close()
+    # a visibility problem: refused with no conflicts
+    c["taxonomy"]["skills"] = [dict(s, public_name=PW.B_SKILL_PUBLIC) if s["key"] == PW.B_SKILL else s for s in c["taxonomy"]["skills"]]
+    C.set_(c, "taxonomy.projects", [dict(pp, public_name=None) if pp.get("name") == PW.A else pp for pp in c["taxonomy"]["projects"]])
+    p = client.get("/api/stats/public/preview").json()
+    assert p["state"] == "refused" and p["private"] == {"conflicts": []}

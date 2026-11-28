@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from test_aloud_page import JS, NODE, _fn
+from test_aloud_page import JS, NODE, WEB, _fn
 
 BAD = "<img src=x onerror=alert(1)> & \"q\" $&"
 FORBIDDEN = ("blocked", "dependency", "worked", "logged", "spent", "weekend", "day off", "working week", "verified", "accurate")
@@ -27,7 +27,8 @@ NEW = ("publicState", "publicRead", "publicDrawSoft", "publicTyping", "publicDra
        "publicPreviewHtml", "publicHeadHtml", "publicSha", "publicFramesHtml", "publicHostHtml", "publicHostSync", "publicRefused", "publicListsHtml", "publicNotesHtml", "publicStaleHtml", "publicActsHtml", "publicAnswerHtml",
        "publicHas", "publicFlagsNow", "publicHlReady", "publicHlItem", "publicHlBase", "publicHlFlags", "publicHlAuds", "publicHighlightsHtml",
        "publicHlItemHtml", "publicHlSync", "publicHlDone", "publicHlApprove", "publicHlAct", "publicHlDraft", "publicHlReached", "publicConfirm",
-       "publicPublish", "publicDownload", "publicLater", "taskHighlightHtml", "publicSettingsHtml", "publicClick", "publicInput")
+       "publicPublish", "publicDownload", "publicLater", "taskHighlightHtml", "publicSettingsHtml", "publicClick", "publicInput",
+       "publicConflictsHtml", "publicSwitchCost")                       # the fix pass's two
 FUNCS = NEW + ("addressOf", "parseAddress", "setAddress", "applyAddress", "followPath", "renderStats", "detailAsyncHtml", "statsSettingsHtml",
                "statsCanvasLine", "statsFill", "tagsState", "tagsSettingsHtml", "whatLeftHtml")
 
@@ -446,7 +447,7 @@ tap('task-draft', { pubTask: '8' }); await settle(); out.refused = detailAsyncHt
 def test_settings_stats_shows_visibility_read_only_and_the_switches():
     r = _run(r"""
 const eff = { 'stats.time.ask': true, 'claude.tagging.enabled': true, 'claude.highlights.enabled': true, 'stats.publish.remind': true, 'stats.publish.stale_days': 30 };
-const sp = DATA.over;
+const sp = Object.assign({}, DATA.over, { highlights: Object.assign({}, DATA.over.highlights, { run_cents: [3, 4], day_usd: 0.6 }) });
 out.html = statsSettingsHtml({ effective: eff, stats_public: sp, stats_tags: null }, TIME_WORD);
 out.older = statsSettingsHtml({ effective: { 'stats.time.ask': true }, stats_tags: null }, TIME_WORD);
 out.noView = statsSettingsHtml({ effective: eff, stats_tags: null }, TIME_WORD);
@@ -454,7 +455,7 @@ tap('open'); out.open = { tab: ui.tab, publish: stv.publish, path: location.path
 """, {"bad": BAD, "over": OVER})
     h = r["html"]
     assert 'id="s-claude.highlights.enabled" data-key="claude.highlights.enabled" checked' in h
-    sub = "One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it. About 4 cents a draft (an estimate); at most 60 cents a day."
+    sub = "One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it. About 3 to 4 cents a draft at API prices; at most 60 cents a day, taps included."
     assert "Draft highlights" in h and sub in h
     assert 'id="s-stats.publish.remind" data-key="stats.publish.remind" checked' in h and "Remind me when my public page is stale" in h
     assert 'type="number" id="s-stats.publish.stale_days" data-key="stats.publish.stale_days" value="30" min="7" max="365"' in h
@@ -515,3 +516,68 @@ def test_every_fixed_word_passes_the_forbidden_list():
         assert lines[i - 1].startswith("  // "), name
     for c in ("PUBLIC_WORD", "pub"):
         assert "aloud" not in _const(c), c
+
+
+# ---- the fix pass (2026-11-27) ------------------------------------------------------------------------------------------------------
+
+def test_the_highlights_switch_says_the_servers_figures():
+    """Item 7: the switch's cost clause is built from the overview's `highlights.run_cents` and `day_usd`; the page holds no figure."""
+    r = _run(r"""
+const eff = { 'claude.highlights.enabled': true };
+const with_ = h => statsSettingsHtml({ effective: eff, stats_public: Object.assign({}, DATA.over, { highlights: Object.assign({}, DATA.over.highlights, h) }), stats_tags: null }, TIME_WORD);
+out.a = with_({ run_cents: [3, 4], day_usd: 0.6 });
+out.b = with_({ run_cents: [5, 9], day_usd: 1.25 });
+out.none = with_({});
+out.runOnly = with_({ run_cents: [2, 3] });
+""", {"over": OVER})
+    base = "One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it."
+    assert base + " About 3 to 4 cents a draft at API prices; at most 60 cents a day, taps included.<" in r["a"]
+    assert base + " About 5 to 9 cents a draft at API prices; at most $1.25 a day, taps included.<" in r["b"]
+    assert base + "<" in r["none"] and "cents" not in r["none"].split(base)[1][:40]
+    assert base + " About 2 to 3 cents a draft at API prices.<" in r["runOnly"]
+    assert not re.search(r"\d\s*cents|\$\d", _const("PUBLIC_WORD") + _fn("publicSwitchCost") + _fn("publicSettingsHtml"))
+
+
+def test_the_refused_preview_draws_his_conflicts():
+    """Items 1 and 9: the refused state draws `private.conflicts` under the fixed line, each name through esc with its slot."""
+    r = _run(r"""
+const W = PUBLIC_WORD;
+out.with_ = publicPreviewHtml({ state: 'refused', reasons: ['A kind, skill or signal name holds the name of a project that is not shown by name.'],
+  private: { conflicts: [{ slot: 'skill', name: DATA.bad }, { slot: 'project', name: 'Garden Lab with Quiet Desk' }] } }, W, {});
+out.empty = publicPreviewHtml({ state: 'refused', reasons: ['x'], private: { conflicts: [] } }, W, {});
+out.bare = publicPreviewHtml({ state: 'refused', reasons: ['x'] }, W, {});
+""", {"bad": BAD})
+    line = "These names would have named a project you do not show: give the entry a public_name in your tag lists, or retire it."
+    h = r["with_"]
+    assert line in h and "data-pub-conflicts" in h and "<img" not in h and "<b>&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot; $&amp;</b>" in h
+    assert "<span class=\"sub\">a skill</span>" in h and "<b>Garden Lab with Quiet Desk</b> <span class=\"sub\">a project's public name</span>" in h
+    assert h.index("pubreasons") < h.index("data-pub-conflicts")
+    assert line not in r["empty"] and line not in r["bare"]
+
+
+def test_a_hidden_refusal_is_said_in_place():
+    """Item 2: Approve answered 409 `hidden`: the server's sentence under the highlight, the preview not read again."""
+    r = _run(r"""
+pub.view = DATA.ok; pub.readAt = Date.now(); pub.hl = DATA.listing;
+answer = (path, body) => { if (path === '/api/stats/highlights/6/approve') refuse(409, 'That sentence holds a name that cannot go on the public page: edit it out.', { why: 'hidden' }); return DATA.ok; };
+publicInput({ type: 'change', target: { dataset: { hlFlag: '6' }, value: 'Whitcombe', checked: true } });
+const n0 = calls.length; tap('hl-approve', { hlId: '6' }); await settle();
+out.html = P(); out.after = calls.slice(n0).map(c => c[0]);
+""", {"ok": OK, "listing": LISTING})
+    card = r["html"][r["html"].index('data-hl-card="6"'):]
+    assert 'data-pub-msg="hl:6">That sentence holds a name that cannot go on the public page: edit it out.</p>' in card
+    assert r["after"] == ["/api/stats/highlights/6/approve"]
+
+
+def test_the_wide_frame_has_a_row_of_its_own():
+    """Item 9: the page at full width on a row of its own; the phone (390 px) and the card (320 x 260) side by side below it;
+    under 700 px they stack."""
+    r = _run("out.host = publicHostHtml(DATA.ok, PUBLIC_WORD);", {"ok": OK})
+    h = r["host"]
+    wide, small, phone, card = (h.index(x) for x in ('class="pubfig pubwidefig"', 'class="pubsmall"', 'class="pubfig pubphonefig"', 'class="pubfig pubcardfig"'))
+    assert wide < small < phone < card and h.index("</figure>", wide) < small
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    assert re.search(r"\n\.pubframes \{[^}]*flex-direction: column", css) and re.search(r"\n\.pubsmall \{ display: flex;", css)
+    assert re.search(r"\n\.pubwidefig \{ width: 100%; \}", css) and ".pubphonefig { flex: 0 0 390px; }" in css
+    narrow = css[css.index("@media (max-width: 700px)", css.index(".pubvis")):]
+    assert ".pubsmall { flex-direction: column; }" in narrow[:narrow.index("}\n}")]

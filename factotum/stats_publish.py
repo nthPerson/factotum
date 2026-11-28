@@ -350,10 +350,10 @@ def _read_manifest(fd: int) -> dict | None | str:
     return m
 
 
-def _folder_problem(cfg) -> str | None:
-    """Why Publish cannot write the configured folder now, a sentence, or None: stats_public.folder_problem(check=False), then
-    inside stats.publish.repo when that is set, then empty for the first Publish, else holding a manifest Factotum wrote of
-    this format or older and not a check build's. Reads only; follows no link."""
+def _path_problem(cfg) -> str | None:
+    """The folder's problem from its PATH alone, a sentence, or None: no folder set, stats_public.folder_problem(check=False)
+    (it looks at the path and its parents, never at an entry inside), then inside stats.publish.repo when that is set. Reads
+    no file of the folder (the overview's, fix pass item 4)."""
     path = folder_path(cfg)
     if path is None:
         return WORDS["no_folder"]
@@ -367,6 +367,17 @@ def _folder_problem(cfg) -> str | None:
         rp, rr = Path(path).resolve(), Path(repo).resolve()
         if not (rp == rr or rr in rp.parents):
             return WORDS["not_in_repo"]
+    return None
+
+
+def _folder_problem(cfg) -> str | None:
+    """Why Publish cannot write the configured folder now, a sentence, or None: stats_public.folder_problem(check=False), then
+    inside stats.publish.repo when that is set, then empty for the first Publish, else holding a manifest Factotum wrote of
+    this format or older and not a check build's. Reads only; follows no link."""
+    p = _path_problem(cfg)
+    if p:
+        return p
+    path = folder_path(cfg)
     try:
         fd = _open_dir(path)
     except Refused as e:
@@ -440,33 +451,37 @@ def _open_dir(path: str) -> int:
 # ---- the overview and the preview (read only) -----------------------------------------------------------------------------------
 
 def overview(conn, cfg, today: date) -> dict:
-    """GET /api/stats/public (and Settings → Stats): each configured project's two settings (read-only: they live in the file),
-    whether the title is set, the folder's label and problem (never its path), the last Publish, stale or not and why, the
-    reminder's two keys and the highlights' counts."""
+    """GET /api/stats/public (and Settings → Stats, so every app start): each configured project's two settings (read-only:
+    they live in the file), whether the title is set, the folder's label and its problem from the path alone (never the path),
+    the last Publish, stale or not and why, the reminder's two keys, the highlights' counts and the highlights switch's two
+    figures (`run_cents`, `day_usd`). It never builds a bundle and never reads a file of the folder (fix pass, item 4): stale
+    is `_stale(build=False)`, the folder's problem `_path_problem`; the preview and the daily job are what build."""
     last = _last(conn)
     path = folder_path(cfg)
-    s = stale(conn, cfg, today) if path else None
+    s = _stale(conn, cfg, today, build=False)[0] if path else None
     return {"visibility": [{"project": n, **v} for n, v in _visibility(cfg).items()],
             "title_set": _str(cfg, "stats.public.title") is not None,
-            "folder": {"set": path is not None, "label": label(cfg), "problem": _folder_problem(cfg) if path else None},
+            "folder": {"set": path is not None, "label": label(cfg), "problem": _path_problem(cfg) if path else None},
             "last": {"at": last["at"], "how": last["how"], "label": last["label"]} if last else None,
             "stale": s, "remind": C.value(cfg, "stats.publish.remind") is True, "stale_days": stale_days(cfg),
-            "highlights": _hl_counts(conn, cfg)}
+            "highlights": dict(_hl_counts(conn, cfg), run_cents=highlights.run_cents(), day_usd=highlights.day_bound(cfg))}
 
 
 def preview(conn, cfg, today: date) -> dict:
     """GET /api/stats/public/preview. Refused (visibility problems, said verbatim to him, or the walk's reasons, in public
-    keys): {"state": "refused", "reasons"}. No project detail or aggregate: {"state": "nothing_visible"}, nothing built.
+    keys): {"state": "refused", "reasons", "private": {"conflicts": [{"slot", "name"}]}}, the conflicts the name slots that held
+    a hidden name (empty for a visibility problem). No project detail or aggregate: {"state": "nothing_visible"}, nothing built.
     Else the bundle's hash, sizes and withheld codes, what is new, what changed (internal names), the private split
     (internal names), the data file, the folder (label and problem, never the path), the title and the highlights' counts."""
     probs = V.problems(cfg, "public")
     if probs:
-        return {"state": "refused", "reasons": list(probs)}
+        return {"state": "refused", "reasons": list(probs), "private": {"conflicts": []}}
     b = current(conn, cfg, today)
     if b is None:
         return {"state": "nothing_visible"}
-    if b.reasons:
-        return {"state": "refused", "reasons": list(b.reasons)}
+    if b.reasons:                                       # the name slots that held a hidden name: to him only (fix pass, item 1)
+        return {"state": "refused", "reasons": list(b.reasons),
+                "private": {"conflicts": [{"slot": c["slot"], "name": c["name"]} for c in b.conflicts]}}
     last = _last(conn)
     named, unnamed, gone = _split(conn, cfg)
     path = folder_path(cfg)
@@ -776,8 +791,10 @@ def after(b: SP.Bundle, res: dict, last: dict | None) -> dict:
 
 # ---- staleness (§14) ----------------------------------------------------------------------------------------------------------
 
-def _stale(conn, cfg, today: date, *, need_fp: bool = False) -> tuple[dict | None, str | None]:
-    """(stale's answer, the fingerprint built now or None when no build was needed or it was refused)."""
+def _stale(conn, cfg, today: date, *, need_fp: bool = False, build: bool = True) -> tuple[dict | None, str | None]:
+    """(stale's answer, the fingerprint built now or None when no build was needed or it was refused). `build=False` (the
+    overview, fix pass item 4) builds nothing: `withdrawn` and `unnamed` are read as ever, and `changed` is what the daily job
+    last found, the told row (TOLD_KEY) of this published hash holding a fingerprint other than the published one."""
     pub = _setting(conn, PUBLISHED_KEY)
     if not isinstance(pub, dict) or not isinstance(pub.get("sha"), str):
         return None, None
@@ -804,7 +821,12 @@ def _stale(conn, cfg, today: date, *, need_fp: bool = False) -> tuple[dict | Non
             if (was - now_detail) or (then - still):
                 why = "unnamed"
     fp = None
-    if (why is None and days >= stale_days(cfg)) or need_fp:
+    if not build:
+        told = _setting(conn, TOLD_KEY)
+        if (why is None and days >= stale_days(cfg) and isinstance(told, dict) and told.get("sha") == pub["sha"]
+                and isinstance(told.get("fp"), str) and told["fp"] != pub.get("fp")):
+            why = "changed"
+    elif (why is None and days >= stale_days(cfg)) or need_fp:
         b = current(conn, cfg, today)
         fp = b.fp if b is not None and not b.reasons else None
         if why is None and days >= stale_days(cfg) and fp is not None and fp != pub.get("fp"):

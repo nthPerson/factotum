@@ -4251,11 +4251,14 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     # Task stats 2: highlights (highlights.py). The API never runs Claude: a draft is a queued row stored under commit_lock,
     # committed, then the scheduler is woken. Approve, discard and withdraw write under commit_lock, compare-and-set on `rev`;
-    # `highlights.approve` (the one writer of an approved text) has this one caller. Refusals are 400, 404 or 409.
+    # `highlights.approve` (the one writer of an approved text) has this one caller. Refusals are 400 or 409 {detail}, with
+    # `flags` for flagged words and `why` where the page branches on a code (`hidden`).
     def _hl_refused(e: highlights.Refused) -> JSONResponse:
         body = {"detail": str(e)}
         if e.flags is not None:
             body["flags"] = e.flags
+        if e.why is not None:
+            body["why"] = e.why
         return JSONResponse(body, status_code=e.status)
 
     def _hl_listing():

@@ -108,7 +108,12 @@ def test_an_approved_text_with_a_hidden_name_never_reaches_a_bundle(conn, cfg):
     hidden = "Raised beds finished with " + PW.MARKERS["counterpart_b"] + "."
     ticks = [f["word"] for f in H.flags(conn, pcfg, hidden, PW.GOAL_ID)]
     assert any(f["code"] == "person" for f in H.flags(conn, pcfg, hidden, PW.GOAL_ID))
-    H.approve(conn, pcfg, r["id"], text=hidden, rev=out["rev"], ticked=ticks, audiences=["public"])   # ticked and approved anyway
+    with pytest.raises(H.Refused) as e:                     # ticked: no longer approved for the public page (fix pass, item 2)
+        H.approve(conn, pcfg, r["id"], text=hidden, rev=out["rev"], ticked=ticks, audiences=["public"])
+    assert (e.value.status, e.value.why, str(e.value)) == (409, "hidden", H.WORDS["hidden"])
+    conn.rollback()
+    # the belt: such a text approved all the same (before the rule, or its project hidden since) still never reaches a bundle
+    conn.execute("UPDATE highlights SET text = ? WHERE id = ?", (hidden, r["id"]))
     conn.commit()
     bad = SP.bundle(conn, pcfg, today(pcfg))
     assert bad.files == {} and bad.reasons[0] == SP.WORDS["walk_failed"] and any("hidden name" in x for x in bad.reasons), bad.reasons
@@ -167,3 +172,69 @@ def test_a_draft_seen_for_the_resume_flags_its_steps_words_for_the_public_page(c
     assert e.value.status == 409 and {"code": "repeats", "word": "sensors"} in e.value.flags
     out = H.approve(conn, c, r["id"], text=text, rev=out["rev"], ticked=["sensors"], audiences=["public"])
     assert out["public_at"] and out["resume_at"]
+
+
+# --- the fix pass (2026-11-27) ------------------------------------------------------------------------------------------------
+
+def _drafted(conn, cfg, g, text="Rebuilt the beds before the frost."):
+    H.request(conn, cfg, g, datetime.now())
+    conn.commit()
+    H.job(conn, cfg, None, Stand(lambda p: ok(text)), now_utc=NOW)
+    return row(conn, g)
+
+
+def test_a_ticked_hidden_name_is_refused_for_the_public_page_only(conn, world):
+    """Item 2: a text the bundle's walk would refuse (Project B's alias) is flagged; every flag ticked, an approval for the public
+    page is still refused 409 `hidden` (nothing written, rev unchanged); the same text for the resume only is taken."""
+    cfg, g = world
+    both = PW.set_public(cfg, PW.A, "detail", resume="detail")
+    r = _drafted(conn, both, g)
+    text = "Shared the beds with " + PW.MARKERS["b_alias"] + "."
+    fl = H.flags(conn, both, text, g, aud=["public"])
+    assert any(f["code"] == "project" for f in fl)
+    ticks = [f["word"] for f in fl]
+    with pytest.raises(H.Refused) as e:
+        H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=["public"])
+    assert (e.value.status, e.value.why, str(e.value), e.value.flags) == (409, "hidden", H.WORDS["hidden"], None)
+    conn.rollback()
+    after = row(conn, g)
+    assert (after["rev"], after["text"], after["public_at"], after["state"]) == (r["rev"], None, None, "draft")
+    with pytest.raises(H.Refused) as e:                                      # public with the resume: refused all the same
+        H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=["public", "resume"])
+    assert e.value.why == "hidden"
+    conn.rollback()
+    ticks = [f["word"] for f in H.flags(conn, both, text, g, aud=["resume"])]
+    out = H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=["resume"])
+    conn.commit()
+    assert out["resume_at"] and out["public_at"] is None and row(conn, g)["text"] == text
+
+
+def test_the_routes_say_hidden_with_its_code(conn, world, tmp_path):
+    cfg, g = world
+    r = _drafted(conn, cfg, g)
+    client = TestClient(create_app(cfg, db_path=str(tmp_path / "t.db")))
+    text = "Shared the beds with " + PW.MARKERS["b_alias"] + "."
+    ticks = [f["word"] for f in H.flags(conn, cfg, text, g, aud=["public"])]
+    got = client.post(f"/api/stats/highlights/{r['id']}/approve", json={"text": text, "rev": r["rev"], "ticked": ticks, "audiences": ["public"]})
+    assert got.status_code == 409 and got.json() == {"detail": H.WORDS["hidden"], "why": "hidden"}
+
+
+def test_the_resume_words_are_a_name_on_the_public_page(conn, world):
+    """Item 3: with A's resume name "Contract work for Orchid Ltd", its resume words are its own for a resume approval and a name
+    for a public one: "Orchid" is `name_like` and the whole resume name `project`."""
+    cfg, g = world
+    both = PW.set_public(cfg, PW.A, "detail", resume="detail", resume_name="Contract work for Orchid Ltd")
+    text = "Finished the beds for Orchid before the frost."
+    codes = lambda aud, t=text: {(f["code"], f["word"]) for f in H.flags(conn, both, t, g, aud=aud)}
+    assert ("name_like", "Orchid") in codes(["public"]) and ("name_like", "Orchid") in codes(["public", "resume"])
+    assert ("name_like", "Orchid") not in codes(["resume"]) and ("name_like", "Orchid") not in codes(None)
+    whole = "Did contract work for Orchid Ltd on the beds."
+    assert any(c == "project" for c, _ in codes(["public"], whole)) and not any(c == "project" for c, _ in codes(["resume"], whole))
+    r = _drafted(conn, both, g)
+    with pytest.raises(H.Refused) as e:
+        H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=[w for c, w in codes(["resume"])], audiences=["public"])
+    assert e.value.status == 409 and "Orchid" in [f["word"] for f in e.value.flags]
+    conn.rollback()
+    out = H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=[w for c, w in codes(["resume"])], audiences=["resume"])
+    conn.commit()
+    assert out["resume_at"] and out["public_at"] is None

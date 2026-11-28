@@ -214,3 +214,33 @@ def test_the_brief_line_ends_when_the_page_is_no_longer_stale(conn, cfg, tmp_pat
     conn.execute("UPDATE highlights SET public_at = ?", (W.at("2026-11-25"),))
     conn.commit()
     assert SPub.stale(conn, c, t) is None and SPub.brief_line(conn, c, t) is None
+
+
+def test_the_overview_builds_nothing_and_reads_no_folder_file(conn, cfg, tmp_path, monkeypatch):
+    """The fix pass, item 4: GET /api/settings' `stats_public` (the overview, every app start) with a Publish older than
+    stale_days builds no bundle and reads no file of the folder; it says `changed` as the daily job last found it (the told
+    row of this published hash), and `withdrawn` at once as before."""
+    app, client, c = published(conn, cfg, tmp_path, highlight=True)
+    t = today_of(c)
+    age(conn, 40)
+    grow_more(conn, c)
+    monkeypatch.setattr(SPub.SP, "bundle", lambda *a, **k: pytest.fail("built a bundle"))
+    monkeypatch.setattr(SPub, "_open_dir", lambda *a, **k: pytest.fail("opened the folder"))
+    o = SPub.overview(conn, c, t)
+    assert o["stale"] is None and o["folder"] == {"set": True, "label": "my site", "problem": None}
+    assert client.get("/api/settings").json()["stats_public"]["stale"] is None
+    pub = get_settings(conn)[SPub.PUBLISHED_KEY]
+    set_setting(conn, SPub.TOLD_KEY, {"sha": pub["sha"], "fp": "f" * 64, "at": pub["at"]})      # what the daily job found
+    conn.commit()
+    assert SPub.overview(conn, c, t)["stale"] == {"days": 40, "why": "changed"}
+    set_setting(conn, SPub.TOLD_KEY, {"sha": pub["sha"], "fp": pub["fp"], "at": pub["at"]})     # the job found the same numbers
+    conn.commit()
+    assert SPub.overview(conn, c, t)["stale"] is None
+    conn.execute("UPDATE highlights SET public_at = NULL")
+    conn.commit()
+    assert SPub.overview(conn, c, t)["stale"]["why"] == "withdrawn"
+    age(conn, 2)
+    set_setting(conn, SPub.TOLD_KEY, {"sha": pub["sha"], "fp": "f" * 64, "at": pub["at"]})
+    conn.execute("UPDATE highlights SET public_at = ?", (W.at("2026-11-25"),))
+    conn.commit()
+    assert SPub.overview(conn, c, t)["stale"] is None                                         # not old enough

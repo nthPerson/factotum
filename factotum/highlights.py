@@ -43,6 +43,7 @@ from .ripple import _utc
 KIND, JOB = "highlight", "highlights"          # runner kind / runs.kind; the scheduler job
 STATES = ("queued", "draft", "approved", "withdrawn", "discarded")
 DELAY_MINUTES, HOURLY_CAP, DAY_FAILURES, DAY_USD = 15, 6, 3, 0.50   # code constants (the lead's ruling 6)
+EST_RUN = (0.03, 0.04)          # one draft's cost at API prices, low and high (measured 2026-11-27: $0.0339, sonnet, 7.3 s)
 MAX_WORDS, NAME_CAP = 30, 120
 OUTCOME_CAP, TEXT_MAX = 300, 400                 # an outcome shown to the run; an approved text in characters
 SINCE_KEY, ERRORS = "state.highlights.since", ("shape", "timeout", "budget", "failed")
@@ -76,6 +77,7 @@ WORDS = {
     "bad_task": "task_id is a task's number.",
     "shape": "A highlight is one sentence of at most 30 words.",
     "flagged": "Some words are flagged: edit them out, or tick each one to keep it.",
+    "hidden": "That sentence holds a name that cannot go on the public page: edit it out.",
     "drafted": "Task-{id}: a highlight drafted, {n} flagged",
     "failed": "Task-{id}: {code}, discarded; a tap drafts it again",
     "skipped": "Task-{id}: {why}",
@@ -94,12 +96,14 @@ _TASK_RE = re.compile(r"task-\d+", re.I)
 
 
 class Refused(ValueError):
-    """A tap that cannot be done: `status` the route's answer (400 or 409; never 401 or 403), the message one of WORDS."""
+    """A tap that cannot be done: `status` the route's answer (400 or 409; never 401 or 403), the message one of WORDS; `why`
+    a code the page may branch on (only `hidden` so far: the fix pass, item 2)."""
 
-    def __init__(self, status: int, sentence: str, flags: list | None = None):
+    def __init__(self, status: int, sentence: str, flags: list | None = None, why: str | None = None):
         super().__init__(sentence)
         self.status = status
         self.flags = flags
+        self.why = why
 
 
 # --- who may have one -----------------------------------------------------------------------------------------------------------
@@ -280,13 +284,24 @@ def _project_names(cfg, rec: dict, keep: set[str]) -> list[str]:
     return sorted({_plain(s) for s in out if _plain(s) and _plain(s).casefold() not in keep_cf}, key=lambda s: (-len(s), s))
 
 
-def _labels(cfg, rec: dict, keep: set[str]) -> set[str]:
-    """Words a capitalised word inside the sentence may be: the anchor's labels and descriptions, the lists' names."""
+def _anchor_auds(cfg, rec: dict, aud=None) -> tuple[str, ...]:
+    """The audiences whose labels and descriptions the anchor's sentence may use: every one its project is detail for; with
+    `aud` naming the public page, the public page's alone (fix pass, item 3: the resume's words are a name there)."""
+    a = rec["anchor"]
+    have = audiences(cfg, a["project"]) if a is not None else ()
+    if aud is not None and "public" in aud:
+        return tuple(x for x in have if x == "public")
+    return have
+
+
+def _labels(cfg, rec: dict, keep: set[str], auds=None) -> set[str]:
+    """Words a capitalised word inside the sentence may be: the anchor's labels and descriptions (for `auds`, else every
+    audience), the lists' names."""
     words: set[str] = set()
     texts = list(keep)
     a = rec["anchor"]
     if a is not None:
-        for aud in audiences(cfg, a["project"]):
+        for aud in (audiences(cfg, a["project"]) if auds is None else auds):
             s = V.of(cfg, aud)[a["project"]]
             texts += [s.label or "", s.description or ""]
     for es in rec["lists"].values():
@@ -324,17 +339,20 @@ def _trigrams(name) -> set[tuple[str, ...]]:
     return {tuple(toks[i:i + 3]) for i in range(len(toks) - 2)}
 
 
-def flags(conn, cfg, text, task_id) -> list[dict]:
+def flags(conn, cfg, text, task_id, aud=None) -> list[dict]:
     """Python's flags on `text` for the anchor `task_id` ([{"code", "word"}], FLAGS order, each word once per code). Never mends
     the text; a flag that fires wrongly costs one tick. Reads the record once. The text, and every value it is compared
-    with, is read as `_plain` gives it (fix round 1), so a zero-width character or a full-width letter hides nothing."""
+    with, is read as `_plain` gives it (fix round 1), so a zero-width character or a full-width letter hides nothing. `aud`:
+    the audiences an approval names; with the public page among them only the anchor's PUBLIC label and description are its
+    own, so its resume name is a `project` flag and a resume word the public ones do not hold is `name_like` (fix pass)."""
     text = _plain(text)
     rec = _record(conn, cfg, task_id)
     a = rec["anchor"]
+    auds = _anchor_auds(cfg, rec, aud)
     keep = set()
     if a is not None:
-        for aud in audiences(cfg, a["project"]):
-            keep.add(V.of(cfg, aud)[a["project"]].label)
+        for x in auds:
+            keep.add(V.of(cfg, x)[a["project"]].label)
     found: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
@@ -367,7 +385,7 @@ def flags(conn, cfg, text, task_id) -> list[dict]:
     for name in _project_names(cfg, rec, keep):
         if (m := _phrase(text, name)):
             add("project", m.group(0))
-    labels, proper = _labels(cfg, rec, keep), _proper(rec)
+    labels, proper = _labels(cfg, rec, keep, auds), _proper(rec)
     for i, m in enumerate(letters):
         w = m.group(0)
         if (i > 0 and w[0].isupper() and w.casefold() not in labels) or w.casefold() in proper:
@@ -396,6 +414,16 @@ def _budget(cfg) -> float:
         return float(C.get(cfg, f"claude.budgets_usd.{KIND}", _runner.BUDGETS_USD[KIND]))
     except (TypeError, ValueError):
         return _runner.BUDGETS_USD[KIND]
+
+
+def run_cents() -> list[int]:
+    """EST_RUN's ends in whole cents: the switch's "About 3 to 4 cents a draft", so a change of the constant changes the words."""
+    return [int(round(EST_RUN[0] * 100)), int(round(EST_RUN[1] * 100))]
+
+
+def day_bound(cfg) -> float:
+    """The day's bound `job` really enforces: DAY_USD, plus one run's budget (the run that starts just under it)."""
+    return round(DAY_USD + _budget(cfg), 2)
 
 
 def _row_cost(r, budget: float) -> float:
@@ -765,7 +793,7 @@ def approve(w, cfg, hid, *, text, rev, ticked, audiences) -> dict:
     words = text.strip() if isinstance(text, str) else ""
     if not shape_ok(words):
         raise Refused(400, WORDS["shape"])
-    fl = flags(w, cfg, words, row["task_id"])
+    fl = flags(w, cfg, words, row["task_id"], aud=named)
     seen = {(f["code"], f["word"].casefold()) for f in fl}
     for f in _step_words(w, cfg, words, row["task_id"], named):
         if (f["code"], f["word"].casefold()) not in seen:
@@ -774,6 +802,10 @@ def approve(w, cfg, hid, *, text, rev, ticked, audiences) -> dict:
     ok = {_plain(x).casefold() for x in ticked}
     if any(f["word"].casefold() not in ok for f in fl):
         raise Refused(409, WORDS["flagged"], flags=fl)
+    if "public" in named:                         # the bundle's own walk would refuse it: no tick keeps it (fix pass, item 2)
+        from . import stats_public
+        if stats_public.hidden_in(words, stats_public.forbidden(w, cfg)):
+            raise Refused(409, WORDS["hidden"], why="hidden")
     at = now_iso()
     same = words == row["text"]
     stamps = {a: at if a in named else (row[f"{a}_at"] if same else None) for a in V.AUDIENCES}

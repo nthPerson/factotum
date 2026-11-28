@@ -18,7 +18,9 @@ The public key space (§11.2 step 3): a detail project is its slug, unnamed work
 model-read signal are ordinals `k1`, `s1`, `g1` in the order of their public names (never the list key); a counted signal is
 its fixed code; a multi-step task is `m1`… within its project in the order reached (never a task id). `forbidden` and `walk`
 are the belt: the internal names of non-detail projects, every alias, every person a task waits on and the owner's addresses
-are searched for, as whole words and case-insensitively, after every allowed name slot and fixed word is cut out (ruling 5).
+are searched for, as whole words and case-insensitively, after every allowed name slot and fixed word is cut out (ruling 5),
+and in every name slot itself (the fix pass: a kind, skill, signal or project public name that holds one refuses the build;
+a shipped list name only EQUAL to one does not).
 
 Nothing here writes a file, runs `git` or reaches the network; `folder_problem` only looks at a path (Task 4 reuses it)."""
 from __future__ import annotations
@@ -60,7 +62,8 @@ HIGHLIGHT_SQL = ("SELECT task_id, text FROM highlights WHERE state = 'approved' 
                  "ORDER BY id")
 CHECK_SQL = ("SELECT c.at, c.n, c.signals_json, c.batch_id FROM tag_checks c LEFT JOIN batches b ON b.id = c.batch_id "
              "WHERE c.batch_id IS NULL OR b.undone_at IS NULL ORDER BY c.id DESC LIMIT 1")
-CHECKED_SQL = "SELECT task_id, answer FROM task_answers WHERE batch_id = {bid} AND kind = 'tag' AND how = 'check' ORDER BY id"
+CHECKED_SQL = ("SELECT task_id, answer, detail_json FROM task_answers WHERE batch_id = {bid} AND kind = 'tag' AND how = 'check' "
+               "ORDER BY id")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
           "December")
 
@@ -96,6 +99,14 @@ WORDS = {
     "longterm": "long-term goal",
     "index_too_big": "The page would be over 200 KB.",
     "walk_failed": "The finished page held something that is not on the allowlist; nothing was built.",
+    # the fix pass (2026-11-27): a name slot holding a hidden name (the slot in fixed words, never the word), and At a glance's
+    # line for a class under its floor, the label first as "Commitments that came due" says it
+    "name_hidden": "A kind, skill or signal name holds the name of a project that is not shown by name.",
+    "project_hidden": "A project's public name holds the name of a project that is not shown by name.",
+    "not_enough_of": "{label}: Not enough records yet.",
+    "cap_outside_course": "Outside deadlines (coursework)",
+    "cap_outside_course_cal": "Outside deadlines (course and calendar deadlines)",
+    "cap_own": "The author's own commitments",
     # the planner's words: headings, periods, labels, the definitions fold, the folder's reasons
     "none": "none",
     "untitled": "Work record",
@@ -292,6 +303,9 @@ class Bundle:
     withheld: list[str]
     reasons: list[str]
     new_names: list[str] = field(default_factory=list)
+    # A refused build's name slots that held a hidden name, for HIM only (the preview's `private.conflicts`; never a reason, a
+    # file, the egress row, a push, the brief or a log line): [{"slot": "kind" | "skill" | "signal" | "project", "name"}].
+    conflicts: list[dict] = field(default_factory=list)
 
 
 class _Allow:
@@ -335,17 +349,21 @@ def inputs(conn, cfg, today: date) -> dict:
         except ValueError:
             sig = {}
         answers = []
-        if isinstance(r["batch_id"], int) and not isinstance(r["batch_id"], bool):
+        has_batch = isinstance(r["batch_id"], int) and not isinstance(r["batch_id"], bool)
+        if has_batch:
             answers = [a for a in stats._select(conn, CHECKED_SQL.format(bid=int(r["batch_id"]))) if a["task_id"] in project_of]
+        # The gate's figures (fix pass, item 5): with the sitting's batch, recounted from its answers on KEPT tasks only, as
+        # tagging.check_answers counts signals_json (per answer whose detail asked the signal list: each key the model gave is
+        # one given, right when he kept it), so a hidden project's tasks open no gate. A row with no batch (a sitting that
+        # stopped between its two writes) has no answers to read: its stored counts are all there is.
+        gate = _kept_signals(answers) if has_batch else {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
+                                                           if isinstance(key, str) and isinstance(v, list) and len(v) == 2}
         n = len({a["task_id"] for a in answers})
         if n:
             check = {"n": n, "day": D.owner_day(r["at"], cfg), "corrected": sum(1 for a in answers if a["answer"] == "not_right"),
-                     "signals": {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
-                                 if isinstance(key, str) and isinstance(v, list) and len(v) == 2}}
+                     "signals": gate}
         else:                                                   # the gate still reads the check; the sentence is not said
-            check = {"n": 0, "day": None, "corrected": 0,
-                     "signals": {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
-                                 if isinstance(key, str) and isinstance(v, list) and len(v) == 2}}
+            check = {"n": 0, "day": None, "corrected": 0, "signals": gate}
     fx = stats.facts(sel, cfg, today)
     highlights = []
     for h in stats._select(conn, HIGHLIGHT_SQL):
@@ -355,13 +373,49 @@ def inputs(conn, cfg, today: date) -> dict:
         if not (fx.get(h["task_id"]) or {}).get("finished"):
             continue                                            # §12: a reopened anchor drops out (the engine's finished); its row stays
         highlights.append({"task_id": h["task_id"], "project": p, "text": h["text"].strip()})
-    names = {lst: {e.key: (e.public_name or e.name) for e in es} for lst, es in TG.lists(cfg, conn).items()}
+    lists = TG.lists(cfg, conn)
+    names = {lst: {e.key: (e.public_name or e.name) for e in es} for lst, es in lists.items()}
     by_size: dict[str, int] = {}
     for f in fx.values():
         if f["counted"] and f["finished"] and not f["has_steps"] and stats._answered(f):
             by_size[f["size"]] = by_size.get(f["size"], 0) + 1
     return {"results": res, "lived": lived, "check": check, "highlights": highlights, "names": names,
-            "answers_by_size": by_size, "kept": frozenset(project_of)}
+            "answers_by_size": by_size, "kept": frozenset(project_of), "shipped": shipped_names(lists)}
+
+
+def _kept_signals(answers) -> dict[str, list[int]]:
+    """{signal key: [right, given]} over the check answers given (already limited to kept tasks): an answer whose detail asked
+    the signal list counts each key the model gave once, right when he kept it (tagging.check_answers' own count)."""
+    out: dict[str, list[int]] = {}
+    for a in answers:
+        try:
+            d = json.loads(a["detail_json"]) if isinstance(a["detail_json"], str) else None
+        except ValueError:
+            d = None
+        s = d.get("signal") if isinstance(d, dict) else None
+        if not isinstance(s, dict) or not isinstance(s.get("was"), list) or not isinstance(s.get("now"), list):
+            continue
+        now = {k for k in s["now"] if isinstance(k, str)}
+        for key in {k for k in s["was"] if isinstance(k, str)}:
+            c = out.setdefault(key, [0, 0])
+            c[1] += 1
+            c[0] += 1 if key in now else 0
+    return out
+
+
+def shipped_names(lists) -> dict[str, frozenset[str]]:
+    """{list: the shown names that are Factotum's OWN (fix pass, item 1)}: an effective entry not accepted from a suggestion
+    (`state.tags.added`) whose key is one of the shipped defaults' (`tags.DEFAULT_LISTS`: the kinds, the signals; no skill
+    ships) and whose shown name (public_name, else name) is that default's name exactly, and no other entry of the list
+    shows the same name. A renamed default, a configured or accepted entry and every skill are not."""
+    out: dict[str, frozenset[str]] = {}
+    for lst, es in (lists or {}).items():
+        default = {d["key"]: d["name"] for d in TG.DEFAULT_LISTS.get(lst, [])}
+        own = lambda e: not e.added and default.get(e.key) == (e.public_name or e.name)
+        mine = {(e.public_name or e.name) for e in es if own(e)}
+        other = {(e.public_name or e.name) for e in es if not own(e)}
+        out[lst] = frozenset(mine - other)
+    return out
 
 
 # ---- the tree ------------------------------------------------------------------------------------------------------------------
@@ -926,14 +980,14 @@ def _period_html(tree: dict, pid: str, r: _R) -> str:
                  (WORDS["g_longterm"], r.ct(g["longterm_reached"])), (WORDS["g_months"], str(g["months"]))]
         body = '<div class="tiles">' + "".join(f'<div class="tile"><b>{_e(v)}</b>{_e(k)}</div>' for k, v in tiles) + "</div>"
         label = WORDS[g["outside_label"]]
-        for c, lab in (("outside", label), ("own", WORDS["own"])):
+        for c, lab, key in (("outside", label, g["outside_label"]), ("own", WORDS["own"], "own")):
             cls = g[c]
             if cls["shown"]:
                 body += (f'<p class="cls"><b>{cls["pct"]}%</b> {_e(WORDS["on_time"])}, <b>{cls["within_day_pct"]}%</b> '
                          f'{_e(WORDS["within_day"])}, {_e(WORDS["of_about"].format(n=cls["base"]) if cls["base"] != UNDER else WORDS["under"])}'
                          f' <span class="sub">{_e(lab)}</span></p>')
-            else:
-                body += f'<p class="cls">{_e(WORDS["not_enough"])} <span class="sub">{_e(lab)}</span></p>'
+            else:                                       # the label first (fix pass, item 8)
+                body += f'<p class="cls">{_e(WORDS["not_enough_of"].format(label=WORDS["cap_" + key]))}</p>'
         parts.append(_panel("glance", body))
     if "effort" in p:
         e = p["effort"]
@@ -1217,19 +1271,67 @@ def _norm(s: str) -> str:
     return SPACE_RE.sub(" ", s).strip().casefold()
 
 
-def _patterns(forbidden_: list[str]) -> list:
-    """Each hidden name, normalised, as a whole-word pattern (no letter or digit of any alphabet on either side)."""
+def _pairs(forbidden_: list[str]) -> list[tuple[str, re.Pattern]]:
+    """(the normalised hidden name, its whole-word pattern) for each hidden name of 2 characters or more once normalised."""
     out = []
     for f in forbidden_:
         n = _norm(f)
         if len(n) >= 2:
-            out.append(re.compile(r"(?<![^\W_])" + re.escape(n) + r"(?![^\W_])"))
+            out.append((n, re.compile(r"(?<![^\W_])" + re.escape(n) + r"(?![^\W_])")))
     return out
+
+
+def _patterns(forbidden_: list[str]) -> list:
+    """Each hidden name, normalised, as a whole-word pattern (no letter or digit of any alphabet on either side)."""
+    return [p for _, p in _pairs(forbidden_)]
 
 
 def _found(text: str, patterns: list) -> bool:
     t = _norm(text)
     return any(p.search(t) for p in patterns)
+
+
+def hidden_in(text: str, forbidden_: list[str]) -> bool:
+    """Whether `text`, searched whole as the walk searches a free text (a highlight, the title), holds a hidden name of
+    `forbidden_` (`forbidden(conn, cfg)`): the one rule `highlights.approve` reads for the public page (fix pass, item 2)."""
+    return _found(text if isinstance(text, str) else "", _patterns(forbidden_))
+
+
+def name_conflicts(names, forbidden_: list[str]) -> list[dict]:
+    """The name slots that hold a hidden name (fix pass, item 1): `names` is [(slot, label, shipped)], each label searched
+    whole, normalised, for every hidden name as whole words. A SHIPPED list name (`shipped_names`) is never refused for
+    EQUALLING a hidden name exactly (the word reveals nothing: it is Factotum's own); any other hit, of any label, is.
+    [{"slot", "name"}] in the order given, each (slot, label) once."""
+    pairs = _pairs(forbidden_)
+    out, seen = [], set()
+    for slot, text, own in names:
+        t = _norm(text)
+        if any(p.search(t) for n, p in pairs if not (own and n == t)) and (slot, text) not in seen:
+            seen.add((slot, text))
+            out.append({"slot": slot, "name": text})
+    return out
+
+
+NAME_SLOT = {"k": "kind", "s": "skill", "g": "signal"}      # an ordinal's prefix -> its slot in Bundle.conflicts
+SLOT_LIST = {"kind": "type", "skill": "skill", "signal": "signal"}
+
+
+def name_slots(tree: dict, shipped: dict) -> list[tuple[str, str, bool]]:
+    """Every name slot the finished tree emits (fix pass, item 1), as (slot, label, shipped): each kind, skill and signal
+    public name (`names`, by its ordinal's prefix) and each detail project's public name (`named`); `shipped` is
+    `inputs`' `shipped` ({list: names}). A project's public name is never a shipped name."""
+    out = []
+    for o, lab in (tree.get("names") or {}).items():
+        text = lab.text if isinstance(lab, Label) else lab
+        slot = NAME_SLOT.get(str(o)[:1], "kind")
+        if isinstance(text, str):
+            out.append((slot, text, text in (shipped or {}).get(SLOT_LIST[slot], ())))
+    for v in (tree.get("named") or {}).values():
+        lab = v.get("label") if isinstance(v, dict) else None
+        text = lab.text if isinstance(lab, Label) else lab
+        if isinstance(text, str):
+            out.append(("project", text, False))
+    return out
 
 
 class _Parse(HTMLParser):
@@ -1399,15 +1501,18 @@ def _walk_manifest(name: str, data: bytes) -> list[str]:
     return [] if ok else [f"{name}: the manifest is not as written"]
 
 
-def walk(files: dict[str, bytes], labels: list[str], forbidden: list[str], *, slugs=(), free=()) -> list[str]:
+def walk(files: dict[str, bytes], labels: list[str], forbidden: list[str], *, slugs=(), free=(), names=()) -> list[str]:
     """The last walk over the FINISHED bytes (§11.2 step 5), fail-closed: [] = clean, else one reason per fault (never the
     offending value). `labels` is the allowlist; `free` its free texts (title, intro, descriptions, highlights), a set or
     {text: slot}, which are searched whole for hidden names instead of being cut out; `slugs` the detail slugs (a public key).
-    Each searched text and each hidden name is normalised first (`_norm`)."""
+    Each searched text and each hidden name is normalised first (`_norm`). Then (fix pass, item 1) every name slot is ALSO
+    searched whole: `names` [(slot, label, shipped)] (`name_slots`), plus any other label that is not a free text, as a list
+    name with no exception; a hit is WORDS["project_hidden"] or WORDS["name_hidden"], never the word."""
     out: list[str] = []
     slugs = set(slugs)
     labs = set(labels)
     free = dict(free) if isinstance(free, dict) else {t: "" for t in free}
+    raw = list(forbidden)
     forbidden = _patterns(forbidden)
     cut_names = sorted((x for x in labs if x not in free), key=lambda s: (-len(s), s))
     for name in sorted(files):
@@ -1428,6 +1533,11 @@ def walk(files: dict[str, bytes], labels: list[str], forbidden: list[str], *, sl
             out += _walk_json(name, data, labs, cut_names, free, slugs, forbidden)
         else:
             out += _walk_manifest(name, data)
+    names = list(names)
+    listed = {text for _, text, _ in names}
+    names += [("", t, False) for t in sorted(labs) if t not in free and t not in listed]    # an unclassified name slot: no exception
+    for c in name_conflicts(names, raw):
+        out.append(WORDS["project_hidden"] if c["slot"] == "project" else WORDS["name_hidden"])
     return out
 
 
@@ -1451,10 +1561,13 @@ def bundle(conn, cfg, today: date, *, check: bool = False) -> Bundle:
     for l in labs:
         if l.free:
             free.setdefault(l.text, l.slot)
-    found = walk(files, texts, forbidden(conn, cfg), slugs=set(_detail(cfg)), free=free)
+    hidden = forbidden(conn, cfg)
+    slots = name_slots(tree, inp.get("shipped") or {})
+    found = walk(files, texts, hidden, slugs=set(_detail(cfg)), free=free, names=slots)
     if found:
         lead = [WORDS["walk_failed"]] if any(x != WORDS["index_too_big"] for x in found) else []
-        return Bundle({}, "", "", {}, [], list(tree.get("withheld") or []), lead + sorted(set(found)), [])
+        return Bundle({}, "", "", {}, [], list(tree.get("withheld") or []), lead + sorted(set(found)), [],
+                      conflicts=name_conflicts(slots, hidden))
     names = sorted({plain(v) for v in tree["names"].values()})
     return Bundle(files, _bundle_sha(files), fingerprint(tree), plain(tree), texts, list(tree["withheld"]), [], names)
 

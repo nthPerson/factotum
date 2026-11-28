@@ -1,6 +1,7 @@
 """Task stats stage 2, Task 2: the scrub of the public bundle (`factotum/stats_public.py`), on the marker world of
 tests/public_world.py grown by `grow` (made-up names only). The two ADVERSARIAL tests read every byte of every file; the
 walk's tests plant each fault the walk must refuse."""
+import copy
 import html
 import json
 import re
@@ -12,7 +13,7 @@ import pytest
 import public_world as PW
 import stats_world as W
 import tags_world as TW
-from factotum import batches, definitions, stats, stats_public as SP, visibility as V
+from factotum import batches, definitions, stats, stats_public as SP, tags as TG, visibility as V
 
 TODAY = W.TODAY
 GROWN_DAY = "2026-11-25"
@@ -209,18 +210,37 @@ def test_the_walk_fails_closed(conn, pcfg, world, monkeypatch):
     assert any("hidden name" in x for x in _refused(SP.bundle(conn, pcfg, TODAY)))
 
 
-def test_a_project_named_like_a_kind_still_builds(conn, pcfg, world):
-    """An aggregate project whose internal name equals a shown type's public name builds (the name slots are cut out first);
-    the same words inside a highlight are refused."""
-    name = next(t["name"] for t in TW.TYPES if t["key"] == "building")
+def _shipped_writing(conn, pcfg, world) -> dict:
+    """A copy of the config whose kind `writing` is the SHIPPED entry (key and name Factotum's own), with the grown A tasks
+    tagged `writing`, so the kind clears its floors and is shown by that name."""
     cfg = PW.set_public(pcfg, PW.A, "detail")
+    cfg["taxonomy"]["task_types"] = [dict(t, name="Writing") if t["key"] == "writing" else t for t in cfg["taxonomy"]["task_types"]]
+    res = batches.apply(conn, [{"op": "tag", "task_id": t, "fields": {"lists": {"type": ["writing"]}}} for t in world["_grown"]["a"]],
+                        "tagging", cause={"versions": {"type": "d" * 12}}, tag_keys=tag_keys())
+    assert not res["skipped"], res["skipped"]
+    conn.commit()
+    return cfg
+
+
+def test_a_project_named_like_a_kind_still_builds(conn, pcfg, world):
+    """An aggregate project whose internal name equals a shown SHIPPED kind's public name builds (Factotum's own word reveals
+    nothing); the same words inside a highlight are refused. Moved on purpose in the fix pass (item 1, the lead's ruling): it
+    used tags_world's configured kind "Building things", which a name slot now refuses (`test_a_name_slot_holding_a_hidden_name_refuses`)."""
+    cfg = _shipped_writing(conn, pcfg, world)
+    name = "Writing"
+    assert next(t["name"] for t in _shipped_types() if t["key"] == "writing") == name
     cfg["taxonomy"]["projects"].append({"name": name, "public": "aggregate"})
     assert name in SP.forbidden(conn, cfg)
     b = SP.bundle(conn, cfg, TODAY)
     assert not b.reasons, b.reasons
-    assert name in b.files["index.html"].decode()
+    assert name in json.loads(b.files["stats.json"])["names"].values() and name in b.files["index.html"].decode()
     highlight(conn, PW.GOAL_ID, f"Raised beds: {name} all week", draft=None)
     assert any("hidden name" in x for x in _refused(SP.bundle(conn, cfg, TODAY)))
+
+
+def _shipped_types():
+    from factotum import tags
+    return tags.TASK_TYPES
 
 
 class _Count(HTMLParser):
@@ -410,3 +430,100 @@ def test_an_alias_equal_to_its_own_label_is_not_hidden(conn, pcfg):
     highlight(conn, PW.GOAL_ID, "Garden Lab beds finished", draft=None)
     b = SP.bundle(conn, cfg, TODAY)
     assert not b.reasons, b.reasons
+
+
+# ---- the fix pass (2026-11-27) ------------------------------------------------------------------------------------------------------
+
+def _skill_named(cfg, public_name) -> dict:
+    c = copy.deepcopy(cfg)
+    c["taxonomy"]["skills"] = [dict(s, public_name=public_name) if s["key"] == PW.B_SKILL else s for s in c["taxonomy"]["skills"]]
+    return c
+
+
+def _slot_refused(conn, cfg, slot: str, name: str, hidden_word: str):
+    """Refused with the slot's fixed sentence, no file, the label in `conflicts`, and no reason holding the hidden word."""
+    b = SP.bundle(conn, cfg, TODAY)
+    assert b.files == {} and b.reasons and b.reasons[0] == SP.WORDS["walk_failed"], b.reasons
+    assert SP.WORDS["project_hidden" if slot == "project" else "name_hidden"] in b.reasons, b.reasons
+    assert {"slot": slot, "name": name} in b.conflicts, b.conflicts
+    assert all(set(c) == {"slot", "name"} and c["slot"] in ("kind", "skill", "signal", "project") for c in b.conflicts)
+    assert not any(hidden_word.casefold() in r.casefold() for r in b.reasons), b.reasons
+    return b
+
+
+def test_a_name_slot_holding_a_hidden_name_refuses(conn, pcfg, world):
+    """ADVERSARIAL (item 1). Each name slot is searched whole: a skill's public name holding Project B (aggregate) or its own
+    name with words around it, a skill or a configured kind named exactly like an aggregate project, a detail project's public
+    name holding a none project's alias or a counterpart: each refuses the build with its slot's sentence and the label in
+    `conflicts`, and no file."""
+    base = PW.set_public(pcfg, PW.A, "detail")
+    for label in ("Soil work for Project B", f"Research notes for {PW.B}"):
+        _slot_refused(conn, _skill_named(base, label), "skill", label, PW.B)
+    py = copy.deepcopy(base)
+    py["taxonomy"]["projects"].append({"name": "Python", "public": "aggregate"})
+    _slot_refused(conn, py, "skill", "Python", "Python")
+    kind = next(t["name"] for t in TW.TYPES if t["key"] == "building")          # tags_world's configured "Building things"
+    kc = copy.deepcopy(base)
+    kc["taxonomy"]["projects"].append({"name": kind, "public": "aggregate"})
+    _slot_refused(conn, kc, "kind", kind, kind)
+    for label, word in ((f"{PW.LABEL_A} and {PW.MARKERS['c_alias']}", PW.MARKERS["c_alias"]),
+                        (f"{PW.LABEL_A} with {PW.MARKERS['counterpart_b']}", PW.MARKERS["counterpart_b"])):
+        b = _slot_refused(conn, PW.set_public(pcfg, PW.A, "detail", public_name=label), "project", label, word)
+        assert b.conflicts == [{"slot": "project", "name": label}]
+    assert SP.bundle(conn, base, TODAY).conflicts == [] and not SP.bundle(conn, base, TODAY).reasons
+
+
+def test_only_factotums_own_list_names_are_shipped(conn, pcfg, world):
+    """A shipped name is a default's key AND its name, not accepted, shown by no other entry: a renamed default, a configured
+    entry, an accepted one and every skill are not; and a shipped name is excepted only for EQUALLING a hidden name."""
+    E = TG.Entry
+    got = SP.shipped_names({"type": [E("writing", "Writing", ""), E("research", "Inquiry", ""), E("analysis", "Analysis", "", added=True),
+                                     E("design", "Design", "", public_name="Look and feel"), E("study", "Studying", "", public_name="Study"),
+                                     E("mine", "Planning and strategy", ""), E("planning", "Planning and strategy", "")],
+                            "skill": [E("python", "Python", "")], "signal": [E("decided", "Made a decision", "")]})
+    assert got == {"type": frozenset({"Writing", "Study"}), "skill": frozenset(), "signal": frozenset({"Made a decision"})}
+    assert SP.name_conflicts([("kind", "Writing", True)], ["writing"]) == []
+    assert SP.name_conflicts([("kind", "Writing", False)], ["writing"]) == [{"slot": "kind", "name": "Writing"}]
+    assert SP.name_conflicts([("kind", "Meeting follow-up", True)], ["Meeting"]) == [{"slot": "kind", "name": "Meeting follow-up"}]
+
+
+def test_a_check_on_hidden_tasks_opens_no_gate(conn, pcfg):
+    """Item 5: the signals' gate reads the newest check's answers on KEPT tasks only. A check whose only positives for
+    `decided` sit on Project C's (none) tasks leaves its signals waiting; the same answers on B's (aggregate) tasks open it."""
+    ids = PW.build(conn, pcfg)
+    made = grow(conn, pcfg)
+    cs = [r[0] for r in conn.execute("SELECT id FROM tasks WHERE project = ? ORDER BY id", (PW.C,))]
+    c_more = W._act(conn, pcfg, [{"op": "create", "fields": {"name": f"Grown c task {i}", "project": PW.C, "effort": "S"}}
+                                 for i in range(6)], "ui", GROWN_DAY, hh=9)["created"]
+    detail = json.dumps({"signal": {"was": ["decided"], "now": ["decided"]}})
+
+    def check_on(task_ids):
+        conn.execute("DELETE FROM tag_checks")
+        conn.execute("DELETE FROM task_answers WHERE kind = 'tag'")
+        bid = conn.execute("INSERT INTO batches (created_at, applied_at, source, cause_json) VALUES (?, ?, 'ui', '{\"kind\": \"check\"}')",
+                           (W.at(GROWN_DAY, 13), W.at(GROWN_DAY, 13))).lastrowid
+        conn.executemany("INSERT INTO task_answers (task_id, kind, answer, detail_json, how, at, batch_id) VALUES (?, 'tag', 'right', ?, 'check', ?, ?)",
+                         [(t, detail, W.at(GROWN_DAY, 13), bid) for t in task_ids])
+        conn.execute("INSERT INTO tag_checks (at, n, versions_json, type_right, skills_json, signals_json, type_asked, batch_id) "
+                     "VALUES (?, ?, '{}', 0, '{}', ?, 0, ?)", (W.at(GROWN_DAY, 13), len(task_ids), json.dumps({"decided": [len(task_ids), len(task_ids)]}), bid))
+        conn.commit()
+        tree = _tree(SP.bundle(conn, pcfg, TODAY))
+        return tree["periods"]["all"]["signals"], tree["names"]
+
+    hidden = (cs + list(c_more))[:6]
+    sig, names = check_on(hidden)
+    assert SP.inputs(conn, pcfg, TODAY)["check"]["signals"] == {} and sig["wait"]
+    assert "Made a decision" not in names.values()
+    sig, names = check_on(made["b"][:6])
+    assert SP.inputs(conn, pcfg, TODAY)["check"]["signals"] == {"decided": [6, 6]} and "Made a decision" in names.values()
+
+
+def test_at_a_glance_says_the_label_first(conn, pcfg):
+    """Item 8: a class under its floor reads "Outside deadlines (coursework): Not enough records yet.", the label first, in
+    fixed words only."""
+    PW.build(conn, pcfg)
+    page = SP.bundle(conn, pcfg, TODAY).files["index.html"].decode()
+    glance = page[page.index('class="panel glance"'):page.index("</section>", page.index('class="panel glance"'))]
+    assert html.escape("Outside deadlines (coursework): Not enough records yet.") in glance
+    assert html.escape("The author's own commitments: Not enough records yet.") in glance
+    assert "Not enough records yet. <span" not in glance

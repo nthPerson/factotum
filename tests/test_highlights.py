@@ -13,7 +13,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 import public_world as PW
-from factotum import api, batches, config as C, definitions, highlights as H, stats_public as SP
+from factotum import api, batches, config as C, definitions, highlights as H, stats_public as SP, stats_publish as SPub, usage
 from factotum.api import create_app
 from factotum.claude import runner
 from factotum.claude.runner import RunResult
@@ -194,15 +194,22 @@ def test_a_reached_goal_is_drafted_and_a_finished_task_only_on_a_tap(conn, pcfg)
     assert e.value.status == 409 and str(e.value) == H.WORDS["has_one"]
 
 
-def test_the_day_is_bounded(conn, pcfg):
+def test_the_day_is_bounded(conn, pcfg, monkeypatch):
     """At most $0.60 of `highlight` runs in his day, taps and the queue together (a stand-in costing $0.12 a run, over the
-    run's own budget); three failures rest the day; the hourly cap; the next day runs again."""
-    goals = [goal(conn, pcfg, f"Bound goal {i}", at=iso(NOW - timedelta(hours=1))) for i in range(30)]
+    run's own budget); three failures rest the day; the hourly cap; the next day runs again. Fix pass (item 6): every time
+    compared comes from the test's own clock, read here: each `runs` row is stamped with it (it was the wall clock, minutes
+    after the module-level NOW under xdist), his day is its day, and each job and tap is given it."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    local = now.astimezone(usage._zone(pcfg))
+    day = local.date()
+    real_log = H.log_run
+    monkeypatch.setattr(H, "log_run", lambda *a, **k: real_log(*a, **dict(k, started_at=k.get("started_at") or iso(now))))
+    goals = [goal(conn, pcfg, f"Bound goal {i}", at=iso(now - timedelta(hours=1))) for i in range(30)]
     plain = make(conn, pcfg, "Tapped task")
     close(conn, pcfg, plain)
-    set_setting(conn, H.SINCE_KEY, iso(NOW - timedelta(hours=2)))
+    set_setting(conn, H.SINCE_KEY, iso(now - timedelta(hours=2)))
     conn.commit()
-    H.request(conn, pcfg, plain, datetime.now())
+    H.request(conn, pcfg, plain, local)
     conn.commit()
 
     def spent():
@@ -210,38 +217,38 @@ def test_the_day_is_bounded(conn, pcfg):
 
     dear = Stand(lambda p: ok(cost=0.12))
     for i in range(20):
-        H.job(conn, pcfg, None, dear, now_utc=NOW + timedelta(hours=2 * i))           # past the hourly cap each time
+        H.job(conn, pcfg, local, dear, now_utc=now + timedelta(hours=2 * i))           # past the hourly cap each time
     assert len(dear.calls) == 5 and spent() == pytest.approx(0.60) and spent() <= 0.60 + 1e-9
     assert row(conn, plain)["state"] == "draft"                                       # the tap ran first, and counted
     with pytest.raises(H.Refused) as e:
-        H.request(conn, pcfg, goals[-1], datetime.now())
+        H.request(conn, pcfg, goals[-1], local)
     assert e.value.status == 409 and str(e.value) == H.WORDS["rested"]
     # the next day runs again
-    conn.execute("UPDATE runs SET started_at = ? WHERE kind = 'highlight'", (iso(NOW - timedelta(days=2)),))
+    conn.execute("UPDATE runs SET started_at = ? WHERE kind = 'highlight'", (iso(now - timedelta(days=2)),))
     conn.commit()
-    H.job(conn, pcfg, None, dear, now_utc=NOW)
+    H.job(conn, pcfg, local, dear, now_utc=now)
     assert len(dear.calls) == 6
     # three failures rest the day
     conn.execute("DELETE FROM runs WHERE kind = 'highlight'")
     conn.commit()
     bad = Stand(lambda p: failed())
     for i in range(10):
-        H.job(conn, pcfg, None, bad, now_utc=NOW + timedelta(hours=2 * i))
+        H.job(conn, pcfg, local, bad, now_utc=now + timedelta(hours=2 * i))
     assert len(bad.calls) == 3
     # a timeout with no cost counts at the run's budget
     conn.execute("DELETE FROM runs WHERE kind = 'highlight'")
     conn.commit()
     slow = Stand(lambda p: failed(error="timeout after 120s"))
-    H.job(conn, pcfg, None, slow, now_utc=NOW)
-    assert H._day(conn, pcfg, today(pcfg)) == (1, pytest.approx(0.10))
+    H.job(conn, pcfg, local, slow, now_utc=now)
+    assert H._day(conn, pcfg, day) == (1, pytest.approx(0.10))
     # the hourly cap: six runs an hour
     conn.execute("DELETE FROM runs WHERE kind = 'highlight'")
     conn.commit()
     cheap = Stand(lambda p: ok(cost=0.01))
     for _ in range(10):
-        H.job(conn, pcfg, None, cheap, now_utc=NOW)
+        H.job(conn, pcfg, local, cheap, now_utc=now)
     assert len(cheap.calls) == 6
-    H.job(conn, pcfg, None, cheap, now_utc=NOW + timedelta(minutes=61))
+    H.job(conn, pcfg, local, cheap, now_utc=now + timedelta(minutes=61))
     assert len(cheap.calls) == 7
     # fix round 1: a run that died with no JSON envelope (no cost reported) counts the run's budget toward the day, so the
     # runs STARTED in a day, each at most its budget, never pass $0.60
@@ -251,15 +258,15 @@ def test_the_day_is_bounded(conn, pcfg):
     conn.commit()
     dead = Stand(lambda p: failed(error=envelope))
     for i in range(10):
-        H.job(conn, pcfg, None, dead, now_utc=NOW + timedelta(hours=2 * i))
-    assert len(dead.calls) == 3 and H._day(conn, pcfg, today(pcfg)) == (3, pytest.approx(0.30))
+        H.job(conn, pcfg, local, dead, now_utc=now + timedelta(hours=2 * i))
+    assert len(dead.calls) == 3 and H._day(conn, pcfg, day) == (3, pytest.approx(0.30))
     assert len(dead.calls) * budget <= 0.60 + 1e-9
     conn.execute("DELETE FROM runs WHERE kind = 'highlight'")
     conn.commit()
     mixed = Stand(lambda p: failed(error=envelope) if len(mixed.calls) in (1, 3) else ok(cost=budget))
     for i in range(10):
-        H.job(conn, pcfg, None, mixed, now_utc=NOW + timedelta(hours=2 * i))
-    assert len(mixed.calls) == 5 and H._day(conn, pcfg, today(pcfg)) == (2, pytest.approx(0.50))   # it was 7 runs before the fix
+        H.job(conn, pcfg, local, mixed, now_utc=now + timedelta(hours=2 * i))
+    assert len(mixed.calls) == 5 and H._day(conn, pcfg, day) == (2, pytest.approx(0.50))   # it was 7 runs before the fix
     assert len(mixed.calls) * budget <= 0.60 + 1e-9
 
 
@@ -442,3 +449,17 @@ def test_every_route_is_classified_and_refuses_with_400_or_409(conn, pcfg, tmp_p
     assert "highlight" not in client.get(f"/api/tasks/{g}", params={"peek": 1}).json()
     listing = client.get("/api/stats/highlights").json()
     assert set(listing) == {"enabled", "detail", "resting", "reached_waiting", "queued", "drafts", "approved", "needs_public", "withdrawn", "failed"}
+
+
+# ---- the fix pass (2026-11-27) ------------------------------------------------------------------------------------------------------
+
+def test_the_switch_figures_are_the_constants(conn, pcfg):
+    """Item 7: a draft's estimate (EST_RUN, measured 2026-11-27) and the day's bound the job enforces (DAY_USD plus one run's
+    budget) reach Settings through the overview's `highlights` as `run_cents` and `day_usd`."""
+    assert H.EST_RUN == (0.03, 0.04) and H.run_cents() == [3, 4]
+    assert H.day_bound(pcfg) == round(H.DAY_USD + runner.BUDGETS_USD["highlight"], 2) == 0.6
+    o = SPub.overview(conn, pcfg, today(pcfg))["highlights"]
+    assert o["run_cents"] == H.run_cents() and o["day_usd"] == H.day_bound(pcfg)
+    c = copy.deepcopy(pcfg)
+    C.set_(c, "claude.budgets_usd.highlight", 0.2)
+    assert SPub.overview(conn, c, today(c))["highlights"]["day_usd"] == 0.7
