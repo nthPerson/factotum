@@ -389,8 +389,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` now allows the names `["tasks_stats", "stats_resume"]` and
   nothing else (both cut out by `_without_tool` before the byte compare; never loosened further), and
   `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` pins `skill-version: 2026-11-27` and the name. It is not in `ASSISTANT_TOOLS`
-  (31) or `STATS_TOOLS`, and `_offered` refuses it to an aloud session. Its result is the Markdown text only, fitted under `TOOL_BUDGET`; a refusal through it is one
-  fixed sentence. Why and what it reads: stats.md "Stage 3". Tests: `tests/test_resume_surfaces.py::test_the_tool_is_listed_where_the_design_says`, `::test_the_tool_writes_nothing`.
+  (31) or `STATS_TOOLS`, and `_offered` refuses it to an aloud session. Its result is the Markdown text only (`from` / `to` the span it covers), always whole JSON under `TOOL_BUDGET` (whole units left out behind `cut`, else one "too long" sentence with `cut` -1:
+  `stats_resume._fit`); a refusal through it, or any unexpected error inside the export, is one fixed sentence (stats.md "Stage 3"). Tests: `tests/test_resume_surfaces.py::test_the_tool_always_answers_whole_json_under_its_budget`, `::test_an_unexpected_error_says_the_one_sentence`. Why and what it reads: stats.md "Stage 3". Tests: `tests/test_resume_surfaces.py::test_the_tool_is_listed_where_the_design_says`, `::test_the_tool_writes_nothing`.
 - **`GET /api/stats/resume` is a read route** (2026-11-27, task stats 3; `api.stats_resume_read`): on `_read_conn()` with `eff_cfg()`, never the shared connection or
   `commit_lock`, so no `PRESS_ROUTES` / `NOT_PRESS` entry; no table, column or Settings key was added (`user_version` 3, `_not_migrated` still 26). Test:
   `tests/test_resume_surfaces.py::test_the_route_answers_400_and_409_and_never_401`.

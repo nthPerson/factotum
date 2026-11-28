@@ -2051,8 +2051,8 @@ from the engine and shown only as far as he says, written into a folder he names
 
 **Task stats, stage 3: the resume export** (2026-11-27; `factotum/stats_resume.py`, `stats.compute(audience="resume")`, `stats_public.forbidden(…, audience)`; design
 `docs/superpowers/specs/2026-11-25-task-stats-design.md` §15; plan `docs/superpowers/plans/2026-11-27-task-stats-stage-3.md`; conventions `docs/conventions/stats.md` "Stage 3"). A
-private, exact account of his work for a span he picks, made to be pasted into a resume or handed to a Claude conversation. Nothing is built, heard or paid, and no table, column or
-Settings key is added; it does nothing until a project has a `resume:` line.
+private, exact account of his work for a span he picks, made to be pasted into a resume or handed to a Claude conversation. The export itself is free (no Claude run, no network) and no table, column or
+Settings key is added; it does nothing until a project has a `resume:` line, and that first line can start stage 2's highlight drafts (a paid run, on when new) when no project is `detail` for the public page.
 - **Visibility for the resume** (`visibility.of(cfg, "resume")`; the config file only): per project `resume: detail` (named by `resume_name`, else `public_name`, with `resume_description`
   else `public_description`; the internal name never), `resume: aggregate` (counted, never named) or absent (`none`). The public setting implies nothing about the resume. `problems`
   says the resume's own words.
@@ -2428,11 +2428,13 @@ row (still a paid run). This is the paid check T3 of the stage (`tests/test_high
   built by Python from one `stats.compute` on a record `select`ed for the resume, and given by the Stats tab, `GET /api/stats/resume`, the tool `stats_resume` (§15) and
   `stats --resume` (§6), byte for byte the same. Its first line says it is private and to check it before pasting it anywhere; then "All the work counted here" (the total, and kinds
   of work, skills and signals, each saying how much of it lies in work not named); one section per `resume: detail` project, named by its `resume_name` (else its `public_name`),
-  never its internal name or a key, holding its description (`resume_description`, else `public_description`), the months it was active, tasks finished, effort as an hour range,
-  hours of recorded meetings, follow-through in two classes (outside deadlines and his own commitments, never added), kinds with shares, skills and signals, its multi-step lines
-  (never a task name) and the highlights he approved for the resume; one numbers-only "Other work" for every `aggregate` project together; and the method notes. **How it differs from the
+  never its internal name or a key, holding its description (`resume_description`, else `public_description`), the months it was active, tasks finished, effort as an hour range
+  that always says its base ("up to 10 hours for 7 of the 30 tasks finished, estimated from task sizes, …; the other 23 are not in the hours", or "not estimated" when none is; the
+  engine gives each `where` row and the panel `finished`, `in_hours` and `not_in_hours` under the resume only), hours of recorded meetings, follow-through in two classes (outside deadlines and his own commitments, never added), kinds with shares, skills and signals, its multi-step lines
+  (never a task name; a reached one with a highlight is his words and then when it finished and its steps; an open one says its steps closed and when it was recorded, with no span) and the highlights he approved for the resume; one numbers-only "Other work" for every `aggregate` project together; and the method notes. **How it differs from the
   bundle**: counts are exact (no rounding to five, no "under 5"), any span (not only the nine panels' periods), effort is an hour range under the resume's floors (10 answers of each
-  size used and 30 in all, large tasks included; "from your answers" only when every size used is checked, else "not yet checked"), model-read signals are not gated, "Someone was
+  size used and 30 in all, large tasks included; "estimated from your answers" only when every size used is checked, else "not yet checked against your answers"; the method notes say once how many tasks the
+  answers cover), counts are exact but hours are estimates and are labelled so, a counted noun reads right at one, model-read signals are not gated, "Someone was
   waiting" is in and "Captured by hand" is out, and the hidden list is the RESUME's own (`stats_public.forbidden(conn, cfg, "resume")`): a project can be named on the public page and not
   in the resume, and the reverse; a project hidden from the resume also has its public name and public slug on that list. What it shares with the bundle is the identity rule, by reuse: it is
   safe by construction (the tree holds numbers, days, months, codes and allowlisted labels; no task row, engine name, internal project name, list key, task id or project key is read) and
@@ -4333,14 +4335,15 @@ lines and a link to the preview. **Log**: the highlight runs, the reminder, `pub
 **The resume context on the Stats tab and its route** (task stats, stage 3, 2026-11-27; `api.stats_resume_read`, `web/app.js` `resumeHtml`, `resumeSync`, `resumeRead`, `resumeTap`, `resumeCopy`,
 `resumeDownload`, `RESUME_WORD`; `tests/test_resume_surfaces.py`, `tests/test_resume_page.py`).
 - **The route** `GET /api/stats/resume?from=&to=&format=`: a read on the read connection, never `commit_lock`, never 401, 403 or a redirect. Both days or neither (a blank pair is
-  all time); a lone day, a bad day or `from` after `to` is 400. In the JSON a span answers `{state: "ok", from, to, text, file}`, all time `from` null and `to` the owner's today; no
+  all time); a lone day, a bad day or `from` after `to` is 400. In the JSON a span answers `{state: "ok", from, to, text, file}`, where `from` and `to` (and the file's name) are the span the text COVERS once built, not the days asked (a span wider
+  than the records is clipped to them), all time `from` null and `to` the owner's today; no
   project set for the resume answers `{state: "nothing_visible", text}`; a refusal answers `{state: "refused", reasons, private: {conflicts}}`, the settings' sentences verbatim
   or the walk's fixed words, with the failed name slots only in `private.conflicts` (for his page). With `format=md` an ok answer is the text's bytes as
   `text/markdown; charset=utf-8` with `Content-Disposition: attachment; filename="resume-context-<from or start>-to-<to>.md"` and `no-store`, and anything not ok is 409 with the
   sentence.
 - **The section**: a button in the Stats tab's bar ("Resume context") opens a section after the panels that reads the route for the tab's own period and again when the period
   changes. It draws the server's text as text in a `pre` (never as markup) in the states ok, nothing set, refused (the reasons and the names in `private.conflicts`, through `esc`) and failed
-  (with Try again); Copy and Download hand over exactly the server's words; a line says highlights for the resume are approved on the public page's preview, which now draws its
+  (with Try again), and its heading names the span the server says it covers; opening it scrolls it into view once; Copy and Download hand over exactly the server's words, and Copy says "Copied." on its button for a moment, in place; a line says highlights for the resume are approved on the public page's preview, which now draws its
   highlights section also when nothing is public.
 
 ## 10. Reminders and push
@@ -5049,10 +5052,14 @@ skills' list byte for byte with `tasks_stats` the only name added.
 **`stats_resume` (task stats 3, 2026-11-27; `mcp_server.stats_resume_tool`, `resume_answer`, `RESUME_DESC`; `stats_resume.export`).** A second read-only tool of the stats family,
 declared right after `tasks_stats` and listed for every chat turn (`chat.FRIENDLY`), skill and connector; not skill-only, not assistant-only, not in `ASSISTANT_TOOLS` (still 31) or
 `STATS_TOOLS`, and refused to an aloud session in both modes. Arguments: `from` and `to`, days (YYYY-MM-DD) given together; neither means all time. It returns the resume context
-as the Markdown text the last walk passed and nothing else: `{text, from, to, cut}`, `cut` counting the kinds, skills or signals rows dropped to fit `TOOL_BUDGET`; with no project
+as the Markdown text the last walk passed and nothing else: `{text, from, to, cut}`, where `from` and `to` are the span the text covers once built (its "Covers" days; all time keeps `from`
+null; the days asked are kept only for nothing set and a refusal). The answer is always whole JSON under `TOOL_BUDGET` (`stats_resume._fit`): whole units are left out behind a `cut` note, in
+this order, the kinds, skills and signals rows (from the end of the longest list), then multi-step lines without a highlight, then highlights, then descriptions, found by halving, and never
+a heading, a total, an effort line, a commitment line, Other work or a method note; `cut` counts what was left out; if even that is over the budget the text is one fixed "too long" sentence and `cut` is -1. The span
+is checked first (a bad one is the dispatcher's error with a fixed sentence), and any other exception inside the export answers the one refusal sentence, its type only on stderr. With no project
 set for the resume, `{text: <the one fixed sentence>, from, to}`; a refusal is `{refused: <ONE fixed sentence>}` and never a reason, a label, a conflict or a settings sentence (those
-name internal projects), and a bad span is the dispatcher's error with a fixed sentence. The description tells the model that every name in the text is the owner's own wording, every
-number exact, and to add no figure of its own. The connection is `query_only`; it writes nothing and records no egress row; in a chat turn's child it records the text's digit runs to
+name internal projects), and a bad span is the dispatcher's error with a fixed sentence. The description tells the model that every count in the text is exact, hours are estimates and labelled
+as such, names are the labels the owner chose to show, and to add no figure of its own. The connection is `query_only`; it writes nothing and records no egress row; in a chat turn's child it records the text's digit runs to
 `stats.jsonl` so the Stats box's figure check does not withhold the reply. Through the claude.ai connector its result leaves the machine, as every tool's does. The skill
 `skills/factotum-planner/SKILL.md` gains its row and `skill-version: 2026-11-27`; `tests/test_assist_schema.py` pins the connector's and the skills' list byte for byte with
 `tasks_stats` and `stats_resume` the only names added.

@@ -408,9 +408,11 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   description or approves a highlight holding it); fixed words are cut before the residue search, so a hidden project named only with words of `stats_resume.WORDS` (for
   instance "Skills") is not found in the residue (the name slots and free texts are still searched whole); task names and other people's text are on no hidden list, as in stage 2,
   and are kept out by construction (the builder reads no task row; the planted-fault test shows the byte search catches the case); look-alike letters of another alphabet are not
-  mapped (as stage 2); a bare URL in his own approved words is left as written (a renderer may link it); emphasis in his words is left as written. If cutting every kinds, skills
-  and signals row still leaves the tool's text over `TOOL_BUDGET` (hundreds of multi-step lines), it is returned uncut and the dispatcher's cap would cut it: not reachable on any
-  plausible span. NO EGRESS ROW (ruling a8): the export, the tool's result and the Download are reads like every other read route and tool, so nothing records that a
-  conversation was handed the text; through the claude.ai connector a tool's result leaves the machine, as every Factotum tool's does today. THE PAGE: the builder looked at it in no browser (the looks are
-  the lead's, SETUP §18); a Download error is shown through the section's own error line. NOT REHEARSED, and why: a call through the claude.ai connector itself and a real
-  paste into a resume or a conversation (no way to do either free). Not repeated here: the fixture file's real values (stage 2's open points).
+  mapped (as stage 2); a bare URL in his own approved words is left as written (a renderer may link it); emphasis in his words is left as written. A hidden name that IS one of the export's fixed words
+  (a project called "Signals"), or a label followed by a number, builds, as on the public page; free texts and name slots are searched whole first. If leaving out every unit the tool may drop
+  (rows, multi-step lines, highlights, descriptions) still leaves its text over `TOOL_BUDGET`, the tool answers one fixed "too long" sentence with `cut` -1 and the Stats tab and the command
+  hold the whole text (not reachable on any plausible span). NO EGRESS ROW (ruling a8): the export, the tool's result and the Download are reads like every other read route and tool, so nothing records that a
+  conversation was handed the text; through the claude.ai connector a tool's result leaves the machine, as every Factotum tool's does today. THE EFFORT LINE is long (about 230 characters with a base and a rest clause) and wraps to three or four lines on a phone; a reader of resume `where.rows` expects `share` and `form` None on a row
+  whose tasks are all outside the hours. THE PAGE: the lead's looks are in SETUP §18; a Download error is shown through the section's own error line. NOT REHEARSED, and why: a call through the
+  claude.ai connector itself and a conversation writing a resume from the text; a real paste; real `resume:` lines in his own file (no way to do these free). The design's own open questions
+  (its §24) stand; this stage closes the build of the design. Not repeated here: the fixture file's real values (stage 2's open points).

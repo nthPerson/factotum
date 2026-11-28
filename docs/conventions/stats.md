@@ -443,7 +443,7 @@ marker, scrub, walk or tool-refusal test is a fault in the code, never a test to
 - **The resume's floors** (2026-11-27; `stats._floor`, `_size_checked`, `_where`): a size is checked only with `min_answers["resume"]` (10) answers of its own AND
   `["resume_total"]` (30) in all, else its starting value; kind and project cells need 10; large tasks join the hours at the same test (10 of L and 30 in all;
   the design's §15 says five, §4.5.2 the floor, the stricter reading was built, OPEN_POINTS); an answered task with no size is no size to check; the label is
-  `checked` ("from your answers") only when EVERY real size used is checked, else `start`. The private and public label rule is the old `any`. Tests:
+  `checked` ("estimated from your answers") only when EVERY real size used is checked, else `start`. The private and public label rule is the old `any`. Tests:
   `::test_the_resume_floors`, `::test_an_answered_task_with_no_size_leaves_the_resume_label_checked`.
 - **Each audience has its own hidden list, from stage 2's one rule** (2026-11-27; `stats_public.forbidden(conn, cfg, audience="public")`, `visibility.of(cfg, audience)`): a
   project can be named on the public page and unnamed (or absent) in the resume, and the reverse. For the resume the list also holds a hidden project's PUBLIC
@@ -460,7 +460,9 @@ marker, scrub, walk or tool-refusal test is a fault in the code, never a test to
 - **An approval answers to the hidden list of every audience it names** (2026-11-27, ruling a2; `highlights.approve`, 409 `{detail, why: "hidden"}`): a
   resume-only approval of a text holding a name hidden from the resume is refused, as a public one is for the public page. Tests:
   `tests/test_resume_visibility.py::test_a_resume_approval_answers_to_the_resume_walk`,
-  `tests/test_highlights_flags.py::test_a_ticked_hidden_name_is_refused_for_every_audience` (renamed from `…_for_the_public_page_only`).
+  `tests/test_highlights_flags.py::test_a_ticked_hidden_name_is_refused_for_every_audience` (renamed from `…_for_the_public_page_only`). **The refusal names the audience whose
+  list refused** (fix pass; `highlights.WORDS["hidden_resume"]`, "That sentence holds a name that cannot go in the resume: edit it out."; `approve` checks the public list first, so
+  when both refuse the public sentence is said; `why` is `hidden` always). Test: `tests/test_resume_visibility.py::test_the_refusal_names_the_audience_whose_list_refused`.
 - **The export is built by Python in one module and read by three thin callers** (2026-11-27; `stats_resume.export`; `api.stats_resume_read`,
   `mcp_server.stats_resume_tool`, `__main__._stats_resume`): one text, byte for byte. It reads through ONE reader (`stats_resume.inputs`: `stats.select(…, "resume")`,
   one `stats.compute`, the engine's own `_worked_days`), and `stats_public` never imports it. Test: `tests/test_resume_surfaces.py::test_the_route_the_tool_and_the_command_give_one_text`.
@@ -475,19 +477,41 @@ marker, scrub, walk or tool-refusal test is a fault in the code, never a test to
 - **His words are one escaped Markdown line** (2026-11-27; `stats_resume.md`): a description, a highlight or a label cannot open a heading, link, tag, fence, list or
   rule; emphasis is left as he wrote it and a bare URL stays text (OPEN_POINTS). Test: `tests/test_resume_export.py::test_his_words_cannot_change_the_documents_structure`.
 - **What a model reads from the tool is exactly the text the walk passed** (2026-11-27, rulings 14 and 15; `mcp_server.stats_resume_tool`, `resume_answer`,
-  `stats_resume.WORDS["refused_tool"]`): `{text, from, to, cut}`; with nothing set the one fixed sentence (`WORDS["nothing"]`); **a refusal is ONE fixed sentence and
+  `stats_resume.WORDS["refused_tool"]`): `{text, from, to, cut}`, where `from` and `to` are the span the text covers once built (fix pass; `stats_resume.export` sets `Export.frm` / `to` from the tree's "Covers" days, and the
+  route's `from` / `to` / `file` and the download's header follow; nothing set and a refusal keep the days asked; test
+  `tests/test_resume_surfaces.py::test_the_span_said_is_the_span_covered`); with nothing set the one fixed sentence (`WORDS["nothing"]`); **a refusal is ONE fixed sentence and
   never a reason, a label, a conflict or a `visibility.problems` sentence** (they name internal projects); a bad span is the dispatcher's `isError` with `WORDS["bad_span"]`.
   The text may leave the machine through the claude.ai connector, as every Factotum tool's result does; the export writes no egress row (it is a read, ruling 8;
   OPEN_POINTS). Tests: `tests/test_resume_scrub.py::test_a_detail_project_with_no_resume_or_public_name_refuses`,
   `tests/test_resume_surfaces.py::test_the_tool_writes_nothing`.
 - **`stats_resume` is the second read tool of the stats family, beside `tasks_stats`** (2026-11-27; `mcp_server.TOOLS` right after `tasks_stats`; `chat.FRIENDLY["stats_resume"]`):
   read-only (`query_only`, no `runs`, `settings`, `egress` or `batches` row), listed for the connector, the skill and a chat turn, and NOT in `ASSISTANT_TOOLS` (still
-  31), `STATS_TOOLS` (still `("assistant_stats",)`), the Review-only set or an aloud session's list (`_offered` refuses it in both modes). It is fitted under `TOOL_BUDGET`
-  by whole kinds, skills or signals rows (`cut` counts them) and records its digit runs to `stats.jsonl` like `tasks_stats` (ruling a9), so a Stats-box turn that used it is
+  31), `STATS_TOOLS` (still `("assistant_stats",)`), the Review-only set or an aloud session's list (`_offered` refuses it in both modes). It is always whole JSON under `TOOL_BUDGET` (see the next bullet) and records its digit runs to `stats.jsonl` like `tasks_stats` (ruling a9), so a Stats-box turn that used it is
   not withheld. The pins moved on purpose: `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` (the names added are
   exactly `["tasks_stats", "stats_resume"]`, both cut out before the byte compare) and `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases`
   (`skill-version: 2026-11-27`). Tests: `tests/test_resume_surfaces.py::test_the_tool_is_listed_where_the_design_says`, `::test_the_tool_fits_its_budget`,
   `::test_the_tool_records_its_figures_for_the_box`.
+- **The tool's result is always whole JSON under `TOOL_BUDGET`, and an unexpected error is the one refusal sentence** (2026-11-27, fix pass for the whole-stage and Task 2 reviews;
+  `stats_resume._units`, `_longest_first`, `_drop`, `_fit`, `WORDS["too_long"]`, `["cut_one"]`; `mcp_server.stats_resume_tool`): the review measured a long history making the
+  uncut text exceed the limit, so the dispatcher cut the JSON itself. Now whole units are left out in order (kinds, skills and signals rows, then multi-step lines without a highlight,
+  then highlights, then descriptions; never a heading, total, effort line, commitment line, Other work or method note), the fewest found by halving (about 10 renders, 0.02 s CPU at 500
+  units), `cut` counts them; if all of them still leave it over, the text is `WORDS["too_long"]` and `cut` is -1. The span is checked FIRST with `stats_resume.span` (its own sentence,
+  `ToolError`); any other exception inside `export` returns `{"refused": WORDS["refused_tool"]}` and prints only the exception's type to stderr (an error's text may hold a
+  project's name). Tests: `tests/test_resume_surfaces.py::test_the_tool_always_answers_whole_json_under_its_budget`, `::test_an_unexpected_error_says_the_one_sentence`.
+- **The resume's effort line always says its base** (2026-11-27, the whole-stage review's one Important finding; `stats._hours_base` under `x.resume` only: each `where.rows[]`
+  row and the panel gain `finished`, `in_hours`, `not_in_hours`, and a key whose finished tasks are all outside the hours gets a row of its own with `share`, `lo`, `hi` and `form`
+  None; `stats_resume._effort`, `_effort_line`, `_base`): the review found hours printed beside "Tasks finished: N" that covered only the tasks with a size (or an answer), leaving
+  the rest out without a word. Now "up to 10 hours for 7 of the 30 tasks finished, estimated from task sizes, not yet checked against your answers; the other 23 are not in the hours
+  (no size, no close day of their own, or counted through their steps)", "for all 2 tasks" when equal, "not estimated; the 2 tasks finished are not in the hours" when none is; the
+  export sums nothing (it reads the three fields). A later reader of resume `where.rows` expects `share` and `form` None on such a row. Test:
+  `tests/test_resume_export.py::test_the_effort_line_says_its_base`.
+- **The number of answers behind checked hours is said once, in the method notes** (2026-11-27, fix pass; `WORDS["from_answers"]` "estimated from your answers" without a number,
+  `WORDS["m_answers"]`, `tree["answers"]`): a project's line no longer carries it. Test: `tests/test_resume_export.py::test_the_answers_are_counted_once_in_the_method_notes`.
+- **A counted noun reads right at one, with no number words** (2026-11-27, fix pass; `stats_resume._count` over paired `WORDS` entries such as `n_step` / `n_steps`). Test:
+  `::test_a_count_of_one_reads_right` (also: no `WORDS` value holds "1" before a plural noun).
+- **A multi-step line's tails** (2026-11-27, fix pass; `stats_resume._multi_line`, `_multi_text`): a reached goal with a highlight keeps his words as written, then its month and steps
+  (`WORDS["hl_done"]`, `["hl_goal"]` and their `_new` forms after a sentence end); an OPEN line has no span tail (`weeks` only when reached). Tests:
+  `::test_a_highlighted_goal_keeps_its_month_and_steps`, the open line in `::test_the_text_reads_as_the_design_says`.
 - **`stats --resume` reads only and takes no other stats flag** (2026-11-27; `__main__._stats_resume`, `RESUME_ONLY`; `_open_reading`, never `init_db`). Test:
   `tests/test_resume_surfaces.py::test_the_command_reads_only_and_never_migrates`.
 - **The route is a GET on the read connection** (2026-11-27; `api.stats_resume_read`, `GET /api/stats/resume`): never the shared connection or `commit_lock`, no

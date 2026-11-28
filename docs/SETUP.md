@@ -3091,13 +3091,13 @@ its own row. Left open and listed in OPEN_POINTS: a check row with no batch, and
 
 **This release: task stats, the resume export (stage 3, 2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §15, §11.1, §11.5, §12 and §19, plan
 `docs/superpowers/plans/2026-11-27-task-stats-stage-3.md`, built on the branch `task-stats-3`).** The last stage of task stats: ONE private Markdown document that Factotum builds from your own task
-records for a span you pick (two days, or all time), to paste into a resume or to hand to a Claude conversation that writes one. It has exact counts (no rounding), a section for each
+records for a span you pick (two days, or all time), to paste into a resume or to hand to a Claude conversation that writes one. It has exact counts (no rounding; hours are estimates and the text says so, with the number of tasks they rest on), a section for each
 project you mark for the resume (named only by the name you chose for it), one block of numbers for work you do not name, and its method notes. **What ships:** a third audience in the stats engine; the
 export itself (`factotum/stats_resume.py`); the command `python -m factotum stats --resume`; the route `GET /api/stats/resume`; the read-only tool `stats_resume` (Chat, the claude.ai connector and the
 planner skill; never the voice); "Resume context" on the Stats tab; and the public page's preview now also shows its highlights section when no project is public. **It is INERT until you set
 something**: with no `resume:` line in your file every surface says one fixed sentence, "No project is set for the resume yet. To include one, give it resume: detail and a resume_name (or resume:
 aggregate to count it without a name) in taxonomy.projects in your config file, then restart Factotum." (`stats_resume.WORDS["nothing"]`) and builds nothing. **There is no migration**: no table, no
-column, no Settings key; `PRAGMA user_version` stays 3, `__main__._not_migrated` still names twenty-six, no backup is needed (the habit only). **It costs nothing**: no Claude run, no network, no egress row.
+column, no Settings key; `PRAGMA user_version` stays 3, `__main__._not_migrated` still names twenty-six, no backup is needed (the habit only). **The export itself is free**: no Claude run, no network, no egress row (a read, like every read tool). **It does not cost nothing in every case**: stage 2's highlight drafts (on when new, 3 to 4 cents each, at most 60 cents a day) start once a project is `detail` for EITHER audience, so if no project is `public: detail` yet, your first `resume: detail` line is what starts them, and the goal's and its steps' names go to that run (the off tick in Settings → Stats and the config line `claude: { highlights: { enabled: false } }` are stage 2's, see above).
 The page reloads (`app.js`, `app.css`) and a live voice session ends at the restart. The connector's and the skill's tool list gains exactly one name, `stats_resume`.
 
 **FOR THE OWNER: what to add to your file** (`config/factotum.yaml`; made-up values; nothing here is read from Settings, the page never writes it, and a restart is needed after a change).
@@ -3128,11 +3128,16 @@ taxonomy:
    (reads only, safe at any time; without the two days, all time).
 4. **Highlights for the resume** (one sentence about a goal you finished, in your own approved words) are approved on the public page's preview (`/stats/publish`, from the Stats tab), which now shows them also when
    no project is public. Choose "resume" (or both) when you approve; a sentence holding the name of a project hidden from the resume is refused.
+5. **What it costs.** The export itself is free, but it does not cost nothing in every case: stage 2's highlight drafts (on when new, 3 to 4 cents each, at most 60 cents a day) start once a project is `detail` for
+   EITHER audience, so if no project is `public: detail` yet, your first `resume: detail` line is what starts them, and the goal's and its steps' names go to that run. The off tick (Settings → Stats) and the config
+   line (`claude: { highlights: { enabled: false } }`) are stage 2's.
+6. **The claude.ai connector lists `stats_resume` by default**; if your file sets `server.mcp_http_tools` to a list of its own, `stats_resume` must be added to it (the after-deploy check of the connector's `tools/list`
+   below says so).
 
 **What the export does, in words.** Projects set to `none` (or absent) are removed from the record before anything is counted. Every project that is `aggregate` is counted inside the totals and "Other work" and named
 nowhere: no name, alias, public name, slug, resume name, description, task, person or highlight of it. Every `detail` project is its resume name only. No task's name, no person, no draft, no task number and no
 internal project name is read when the text is made; then the finished text is searched, whole, normalised, for every name hidden from the resume and for every counterpart and address of yours, and the build is
-REFUSED if one is found or if anything is not on a fixed list (a refusal names where, never the word). Effort is shown as "from your answers" only when each size used rests on 10 of your own answers and 30 in all.
+REFUSED if one is found or if anything is not on a fixed list (a refusal names where, never the word). Effort is a range of hours and is always said with its base (the hours are for N of the M tasks finished, and the other K are said not to be in them; "not estimated" when none is); a project's line says "estimated from your answers" only when each size used rests on 10 of your own answers and 30 in all, and the method notes say once how many tasks the answers cover.
 Look-alike letters of another alphabet are not mapped (OPEN_POINTS).
 
 **Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none)
@@ -3140,9 +3145,7 @@ unless linger has been seen; and your own backup through the backup API (the sou
 
 **The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never the branch name,
 and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs
-from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line.
-
-LEAD: the deploy (date, commit, restart).
+from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line. Deployed 2026-11-27 by the guarded line, pinned to this release's final commit; the after-checks are the list under "After the deploy".
 
 **After the deploy** (all GETs; nothing writes):
 
@@ -3150,8 +3153,7 @@ LEAD: the deploy (date, commit, restart).
   no `Traceback`.
 - `PRAGMA user_version` is `3`, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/stats`, `/api/stats/panels` and `/api/stats/resume`.
 - `curl -s http://127.0.0.1:8750/api/stats/resume` answers `{"state": "nothing_visible", …}` with the fixed sentence above (his file has no `resume:` line yet), and the same request with `&format=md` answers 409.
-- The connector's `tools/list` holds `stats_resume`.
-LEAD: the after-checks as seen.
+- The connector's `tools/list` holds `stats_resume`. The connector lists it by default; **if your file sets `server.mcp_http_tools` to a list of its own, add `stats_resume` to that list** (and restart), or the claude.ai connector will not offer it.
 
 **Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status
 --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: this release made no table, no state row
@@ -3162,30 +3164,60 @@ has no such tool to call). A live session ends at the restart.
 
 **The suite's two whole runs.**
 
-LEAD: the suite's two whole runs (first run and final run, with `-n 8`: counts, any failure and what it was; that the protected files show no diff against main, `TYPED_STMTS` 265 and
-`VOICE_STMTS` 155 did not move, and every private stats, public and publish test passed unedited but the pins named below).
+The first run, on the documents head with `-n 8`: **6542 passed, 2 skipped** in 559 s, no failure. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`,
+`tests/review_said.py`, `factotum/aloud/turns.py`) show no diff against main, `TYPED_STMTS` 265 and `VOICE_STMTS` 155 did not move, and every private and public stats test passed unedited but the pins named below.
+The second run, on the final head:
+
+LEAD: second run
 
 The pins moved on purpose (the builders' reports): `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` (the names added are exactly `tasks_stats` and
 `stats_resume`); `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` (`skill-version: 2026-11-27` and the name); `tests/test_highlights_flags.py` (the test renamed
 `test_a_ticked_hidden_name_is_refused_for_every_audience`: a resume-only approval holding a hidden name is refused too); one line of `tests/test_public_config.py::test_each_problem_refuses` (the resume's own
-sentence); and the cut-out lists of `tests/test_stats_page.py` and `tests/test_public_page.py` (the new function names, no assertion changed).
+sentence); and the cut-out lists of `tests/test_stats_page.py` and `tests/test_public_page.py` (the new function names, no assertion changed). The fix pass moved, each for the wanted text of one of its items, the text pins of
+`tests/test_resume_export.py::test_the_text_reads_as_the_design_says`, the file name in `tests/test_resume_surfaces.py::test_the_download_is_markdown_with_its_name`, the "Copied." step of
+`tests/test_resume_page.py::test_copy_and_download`, one line of `tests/test_highlights_flags.py` and one of `tests/test_resume_visibility.py::test_a_resume_approval_answers_to_the_resume_walk` (a resume refusal now says the resume).
 
 **The rehearsal.**
 
-LEAD: the rehearsal as seen (free, on a backup-API copy; servers with `--no-scheduler --no-claude` and `PATH=/usr/bin:/bin`; never `tick`): the inert look with his own file named by path; the made-up
-visibility; the byte search's count; the tool called through `factotum mcp` with its result's size against `TOOL_BUDGET`.
+Free, on copies of the live database made by the backup API and migrated by the worktree's `init-db` on the copy only (nothing to migrate: no table, no column); servers with `--no-scheduler --no-claude` and
+`PATH=/usr/bin:/bin`; never `tick`; nothing paid.
+- **Inert**, on a fresh copy with the owner's own config named by path (never opened or copied): the command printed the one sentence above (exit 0); the route answered `{"state": "nothing_visible", "text": <that sentence>}` and
+  `format=md` 409 with it; the tool through `factotum mcp` answered it as its text; the Stats tab's section said it at 1440 and 390 px with no Copy or Download.
+- **Made-up visibility, with no copy of his file**: a driver run by its path renamed the copy's projects on the copy only and wrote a scratch config from the test fixture: the first project `resume: detail` with a resume
+  name; the second `public: detail` and `resume: aggregate` (named on the public page, unnamed in the resume); the third `resume: detail` with only a public name (the fallback label); the fourth `resume: aggregate` with a
+  resume name it must never show; the rest none; every finished task was given a kind by one `tagging`-source batch. The command wrote 84 lines (3.6 KB): the privacy line, the days covered, "All the work counted here"
+  (the finished count and how many of them are in work not named; each kind with its unnamed share), a section per named project (its description, the months it was active, tasks finished, the hours range and its
+  label, kinds with shares over the project's tagged base, commitments, multi-step lines with no task name), "Other work" as numbers, and the method notes.
+- **The taps and the calls**: the planted draft approved for the resume with its flagged word ticked; the same highlight naming, by its PUBLIC name, the project hidden from the resume was flagged and, with every flag
+  ticked, refused 409 `hidden`. The route for all time, a month and a week in both formats: the Markdown equals the JSON's `text`; the download's headers (`text/markdown`, an attachment under the server's name,
+  `no-store`); one day without the other, and from after to, answered 400 with the span sentence. The tool through `factotum mcp` on stdio (free: no model): `tools/list` holds `stats_resume` (read-only, `from` / `to`,
+  none required); all time about 3.7 KB, a week about 3.4 KB, nothing cut; one day alone a tool error with the span sentence; the tool's all-time text equal to the route's byte for byte.
+- **The byte search**: 567 strings held in memory only (every original project name, every task name of twelve characters or more, every counterpart and waiting-on value, the made-up internal names, the public name and
+  slug of the project hidden from the resume, the unnamed project's resume name) were searched in 10 surfaces (the command for two spans, the route's JSON and Markdown for three spans, the tool's two results): **0 found**.
 
 **The looks.**
 
-LEAD: the looks (Chromium at 390 px and 1440 px, light and dark: Resume context closed and open in each state, Copy and Download, a period change while open, the preview's highlights with nothing public).
+Chromium at 1440 and 390 px, light and dark: the bar's "Resume context" button; the section "Resume context for <span>" with the text in a wrapping box, no sideways scroll, Copy and Download 44 px tall on the
+phone; Copy put exactly the server's text on the clipboard; Download saved the server's file name; a period change while open fetched again for the new span; no page error, no failing API call, no POST. Found and
+fixed in the fix pass: on a phone the section opened far below its button (it is now scrolled into view once on open); after Copy the button gave no sign (it now says "Copied." for a moment, in place).
 
 **The back-out as tried.**
 
-LEAD: the back-out as tried (the deployed build on the same copy: `/api/stats`, `/api/stats/panels`, `/api/stats/public` answer, `/api/stats/resume` 404, `tools/list` without `stats_resume`).
+The deployed build (main before this release) on the copy stage 3 had used: `/api/stats`, `/api/stats/panels`, `/api/stats/public`, `/api/stats/highlights`, `/stats/publish`, `/api/review`, `/api/tray` and `/stats`
+answered 200; `/api/stats/resume` answered 404; no traceback; its `tools/list` holds no `stats_resume`. No first step; nothing to restore (no table, no state row).
 
 **The whole-stage review and its fix pass.**
 
-LEAD: the whole-stage review and its fix pass (findings and what was fixed).
+Task 1's review (sixteen mixes of the two audiences probed) found that a project named on the public page by a public name with no `public_slug`, and hidden from the resume, kept the slug the page MADE from
+that name off the resume's hidden list, and that one answered task with no size turned the resume's effort label to "not yet checked" for a whole span; both were fixed in its fix round. Task 2's review (28 line kinds
+and 10 string sources enumerated; every probe of a hidden name in a description, a highlight, a label or a kind, skill or signal name refused) found that the tool could exceed its size limit with a long history and hand a
+conversation cut-off JSON, and that an unexpected error's text could reach the conversation. The whole-stage review found ONE Important fault: the effort line printed hours beside "Tasks finished: N" while leaving out
+every finished task with no size (and every task counted through its steps) without saying so; everything else it checked was clean (the two audiences together; what a conversation receives; the totals add up in six
+spans; stages 1 and 2 unmoved; the page). The one fix pass (eleven items, `5442be8`): the effort line says its base ("up to 10 hours for 7 of the 30 tasks finished, estimated from task sizes, not yet checked against
+your answers; the other 23 are not in the hours", or "not estimated" when none is); a project's line says "estimated from your answers" and the number of answers is said once, in the method notes; the tool's `from` and
+`to` (and the route's, and the file's name) are the span the text covers once it is built; the tool's answer always fits `TOOL_BUDGET` as whole JSON (rows, then multi-step lines, highlights and descriptions are left out
+behind a `cut` note, else one fixed "too long" sentence with `cut` -1); any unexpected error inside the tool answers the one refusal sentence; an open multi-step line has no span; a highlighted reached goal keeps its
+month and steps; a resume-only approval refused for a hidden name says the resume; a count of one reads right; Resume context scrolls into view once on opening and Copy says "Copied." on its button.
 
 **What cannot be rehearsed free, said plainly:** a call through the claude.ai connector itself and a real paste of the text into a resume or a conversation. Paid checks: none belong to this stage (the paid checks of task
 stats stand at $0.9329 of the $1.25 the owner approved).

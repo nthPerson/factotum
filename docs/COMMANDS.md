@@ -124,8 +124,9 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # with FACTOTUM_DB on a backup-API copy); not gated by the day's bound, but its rows count toward it; --dry-run prints the prompt input's shape, never a name,
                                                    # and stores only its `runs` row (still a paid run)
 # task stats 3: the resume export (SETUP §18 "This release: task stats, the resume export"; SPEC §5 "Task stats, stage 3: the resume export")
-.venv/bin/python -m factotum stats --resume [--from DAY --to DAY]   # prints the resume context (one private Markdown document) on stdout, byte for byte what Stats → Resume context and the tool
-                                                   # `stats_resume` give; both days or neither (neither: all time). COSTS NOTHING, READS ONLY: the database opened read-only, `init_db` never runs,
+.venv/bin/python -m factotum stats --resume [--from DAY --to DAY]   # prints the resume context (one private Markdown document) on stdout, byte for byte what Stats → Resume context gives, and
+                                                   # the tool `stats_resume` gives the same text unless a long span makes it leave out rows behind a note; both days or neither (neither: all time).
+                                                   # THE COMMAND COSTS NOTHING (no Claude run; a first `resume: detail` line in your file can start stage 2's highlight drafts, which are paid), READS ONLY: the database opened read-only, `init_db` never runs,
                                                    # so it is safe from a new checkout against the live database. Exit 0 for the text, or for the one sentence that says no project is set for the
                                                    # resume; 1 with each reason on its own line when a setting or the last walk refuses (the reasons may name your projects: it is your terminal);
                                                    # 2 for any other stats flag ("stats --resume takes only --from and --to"), a bad span or no database

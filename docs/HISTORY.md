@@ -428,9 +428,18 @@ text), his words are escaped to one Markdown line, and the finished text is walk
 its own; its three thin callers are `GET /api/stats/resume`, the read-only tool `stats_resume` (the Markdown text only, with `from`, `to` and `cut`; a refusal through it is one
 fixed sentence; the connector's and the skill's `tools/list` pin and the planner skill's version moved for exactly that name) and `stats --resume`. Task 3 (b6b4809) added "Resume
 context" to the Stats tab (Copy and Download of the server's words) and made the public preview draw its highlights also when nothing is public, so a highlight for a
-resume-only project can be approved. The reviews found: Task 1, that a slug the public page makes from a public name was missing from the resume's hidden list, that one
-answered task with no size turned a label resting on thirty answers to "not yet checked", and that a key made from the resume name was said in the public slug's words (all three
-fixed). What changed from the plan while building: the route answers `from: null` and `to` today for all time and a blank pair is all time; the label is "from your answers" only
+resume-only project can be approved. The reviews found: Task 1 (sixteen mixes of the two audiences probed), that a slug the public page makes from a public name was missing from the
+resume's hidden list, that one answered task with no size turned a label resting on thirty answers to "not yet checked", and that a key made from the resume name was said in the public
+slug's words (all three fixed in its fix round). Task 2 (28 line kinds and 10 string sources enumerated; every probe of a hidden name refused), that the tool could exceed its size
+limit with a long history and hand a conversation cut-off JSON, and that an unexpected error's text could reach the conversation. The whole-stage review found ONE Important fault: the
+effort line printed hours beside "Tasks finished: N" while leaving out every finished task with no size, or counted through its steps, without saying so; everything else it checked
+was clean (the two audiences together, what a conversation receives, the totals in six spans, stages 1 and 2 unmoved, the page). The lead's rehearsal on copies (a byte search of 567 strings
+in 10 surfaces, 0 found) and looks added a phone section that opened far below its button and a Copy with no sign. One fix pass (5442be8, eleven items) put them right: the effort line says its
+base ("for 7 of the 30 tasks finished … the other 23 are not in the hours", or "not estimated"), the number of answers is said once in the method notes, `from` and `to` are the span the
+text covers, the tool's answer is always whole JSON under its limit (rows, then multi-step lines, highlights and descriptions left out behind `cut`, else one "too long" sentence with `cut`
+-1), any unexpected error is the one refusal sentence, an open multi-step line has no span, a highlighted goal keeps its month and steps, a resume refusal says the resume, a count of one
+reads right, and the section scrolls into view once with "Copied." on the Copy button. What changed from the plan while building: the route answers `from: null` and `to` today for all
+time (and, since the fix pass, the span covered) and a blank pair is all time; the label is "estimated from your answers" only
 when every real size used is checked; large tasks join the hours at ten answers; `Label` is the module's own dataclass; a few fixed sentences gained grammatical variants. What the owner
 sees: nothing until he gives a project a `resume:` line (every surface says one fixed sentence), then Stats → Resume context, a command and a tool for a conversation; the deploy,
 its checks and back-out are SETUP §18 "This release: task stats, the resume export"; what is left open is "Known open points after task stats 3".

@@ -240,6 +240,12 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   hand over exactly the server's words (Download reads `format=md`). A refusal draws the server's reasons and `private.conflicts` names through `esc`, for the owner only.
   New code is outside the frozen voice controller, each function under its own `// ` line, never reading `aloud.`; nothing typed (no new text box). Tests:
   `tests/test_resume_page.py::test_it_opens_for_the_tabs_period`, `::test_each_state_is_drawn`, `::test_copy_and_download`, `::test_every_fixed_word_passes_the_forbidden_list`.
+- **Opening scrolls the section into view once, and Copy says "Copied." on its button in place** (2026-11-27, fix pass for the lead's looks; `resumeToggle`, `resumeSaid`, `.stresumebox`
+  `scroll-margin-top`): after the draw that opens the section, `#st-resume-box` is scrolled into view once, never on a redraw, an answer arriving, a new period's read or closing (a phone
+  opened it far below its button). After Copy the button `#rs-copy` itself reads "Copied." for 1.5 s with no redraw, so `#rs-text` keeps its scroll; `[data-rs-msg]` is now only the failed-copy
+  sentence, drawn under the buttons with the text box's `scrollTop` put back. The section's heading names the span the server says it covers (`from` / `to` of the answer), while its read key stays the
+  span asked (`resumeQuery`), so no read loops. `resumeSaid` is added to the page test's `RESUME_FUNCS`. Tests: `tests/test_resume_page.py::test_opening_scrolls_the_section_into_view_once`,
+  `::test_copied_is_said_on_the_button_without_a_redraw`.
 - **A page test that cuts functions out of `app.js` by name must list every new name `renderStats` calls** (2026-11-27): `tests/test_stats_page.py` and
   `tests/test_public_page.py` gained `RESUME_WORD` and `resumeQuery`, `resumeFields`, `resumeHtml`, `resumeSync`, `resumeRead` in their cut-out lists (ten tests failed with a
   ReferenceError otherwise; no assertion changed). `tests/test_aloud_page_parity.py` gained no entry.
