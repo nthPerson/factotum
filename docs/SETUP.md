@@ -3019,7 +3019,7 @@ answers 404, so a push of the stale reminder already sent opens nothing. A live 
 **The suite's two whole runs.** The first run, on the code head with `-n 8`: **1 failed, 6488 passed, 2 skipped** in 545 s. The one failure,
 `tests/test_highlights.py::test_the_day_is_bounded` (its hourly-cap part), is a new test of this stage that was clock-sensitive under the parallel run (a run's row was
 stamped by the real clock while the job was given its own time); alone its file passed (9 passed), and the fix pass made it deterministic (five runs in a row green).
-The second run on the final head: LEAD: second run. The runner pin's
+The second run, on the final code (the fix pass and the lead's shipped-name ruling), with `-n 8`: **6503 passed, 2 skipped** in 535 s, no failure. The runner pin's
 base in `tests/test_handoff_surfaces.py` was moved on purpose by the lead (`c280ab4`: `ffa918a` added the highlight run kind's three table lines and nothing else);
 the schema pins (`tests/test_holding_cards.py`, `test_assist_schema.py`, `test_handoff_schema.py`) gained the two tables and `test_stage3.py`'s `ON_WHEN_NEW` count is six, on
 purpose. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) show no diff
