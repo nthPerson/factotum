@@ -1214,6 +1214,7 @@ def forbidden(conn, cfg, audience: str = "public") -> list[str]:
     alias but one that equals its own detail project's label for the audience once normalised; every counterpart and
     waiting-on value; and `owner.emails`."""
     shown = V.of(cfg, audience)
+    on_page = V.of(cfg, "public")                 # a project's slug on the public page, set or made from its public name
     out: set[str] = {n for n, s in shown.items() if s.setting != "detail"}
     for p in C.get(cfg or {}, "taxonomy.projects", None) or []:
         if not isinstance(p, dict):
@@ -1224,6 +1225,11 @@ def forbidden(conn, cfg, audience: str = "public") -> list[str]:
             for key in ("public_name", "public_slug", "resume_name"):
                 if isinstance(p.get(key), str):
                     out.add(p[key])
+            # stage 3 fix round 1: a slug the public page MADE from the public name (no public_slug set) is its key and in
+            # its links, so it is hidden from the resume too; for the public audience it is None here (not detail)
+            made = on_page.get(p["name"]) if isinstance(p.get("name"), str) else None
+            if made is not None and made.slug:
+                out.add(made.slug)
         for a in p.get("heard_as") or []:
             if isinstance(a, str) and not (detail and s.label and _norm(a) == _norm(s.label)):
                 out.add(a)

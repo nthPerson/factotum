@@ -1016,8 +1016,13 @@ def _where(x: _Ctx) -> dict:
     lo = sum(iv[0] for _, iv in in_hours)
     hi = sum(iv[1] for _, iv in in_hours)
     # "checked" only once a size used in the hours has reached the floor; a task's own answer still gives its own interval
-    # the resume (§4.5.2: "10 answers for EACH size used and 30 in all") says "checked" only when every size used is
-    label = "checked" if used_sizes and (all if x.resume else any)(ok(s) for s in used_sizes) else "start"
+    # the resume (§4.5.2: "10 answers for EACH size used and 30 in all") says "checked" only when every REAL size used is (an
+    # answered task with no size counts its own answer and is no size to check; none used reads "start"; fix round 1)
+    if x.resume:
+        real = [s for s in used_sizes if s in SIZES]
+        label = "checked" if real and all(ok(s) for s in real) else "start"
+    else:
+        label = "checked" if any(ok(s) for s in used_sizes) else "start"
     large_in_hours = sum(1 for f, _ in in_hours if f["size"] == "L")
     lo_h, hi_h = D.round_hours(lo / 60), D.round_hours(hi / 60)
     form = "under_10" if hi_h < 10 else "up_to" if lo_h == 0 else "about"     # which words the rounded bounds take

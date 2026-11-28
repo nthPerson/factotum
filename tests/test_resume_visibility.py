@@ -40,6 +40,8 @@ def test_the_resume_problems_say_resume_words():
          "Mu's resume description is over 200 characters."),
         ({"name": "Beta", "resume": "detial"}, "Beta has resume: detial; use detail, aggregate or none."),
         ({"name": "Gamma", "resume": "detail", "resume_name": "Gamma", "public_slug": "other"}, "Gamma's public slug other cannot be used."),
+        ({"name": "Omega", "resume": "detail", "resume_name": "Stats"},                              # fix round 1: a key he never set
+         "Omega's resume name gives the key stats, which cannot be used; give it a public_slug."),
     ]
     for project, sentence in resume:
         assert V.problems(cfg_with(project), "resume") == [sentence], project
@@ -54,6 +56,7 @@ def test_the_resume_problems_say_resume_words():
         ({"name": "Eta", "public": "detail", "public_name": "E" * 201}, "Eta's public name is over 200 characters."),
         ({"name": "Theta", "public": "detail", "public_name": "Theta", "public_description": "one\ntwo"},
          "Theta's public description holds a line break."),
+        ({"name": "Omega", "public": "detail", "public_name": "Stats"}, "Omega's public slug stats cannot be used."),
     ]
     for project, sentence in public:
         assert V.problems(cfg_with(project), "public") == [sentence], project
@@ -115,6 +118,15 @@ def test_forbidden_for_the_resume(conn, cfg):
         assert old(conn, c) == SP.forbidden(conn, c) == SP.forbidden(conn, c, "public")
     with pytest.raises(ValueError):
         SP.forbidden(conn, rcfg, "everyone")
+    # fix round 1: a slug the public page MADE from a public name (no public_slug set) is hidden from the resume too
+    made = RW.set_resume(rcfg, RW.D, "aggregate", public_slug=None)
+    made["taxonomy"]["projects"].append({"name": "Kappa Int", "public": "detail", "public_name": "Ember Wharf", "resume": "aggregate"})
+    assert V.of(made, "public")[RW.D].slug == RW.D_SLUG and V.of(made, "public")["Kappa Int"].slug == "ember-wharf"
+    hidden = SP.forbidden(conn, made, "resume")
+    assert RW.D_SLUG in hidden and "ember-wharf" in hidden
+    for text in ("Wrote the notes at example.org/ember-wharf", "See example.org/night-shelf for the notes."):
+        assert SP.hidden_in(text, hidden), text
+    assert "ember-wharf" not in SP.forbidden(conn, made, "public") and old(conn, made) == SP.forbidden(conn, made, "public")
 
 
 @pytest.fixture

@@ -335,6 +335,20 @@ def test_the_resume_floors(conn, rcfg):
     assert interval(x.fx[big])[2] == "own"
 
 
+def test_an_answered_task_with_no_size_leaves_the_resume_label_checked(conn, rcfg):
+    """Fix round 1: 15 answered S and 15 answered M tasks in the span are checked; one more answered task with no size counts
+    its own answer and is no size to check, so the label stays `checked` (it read `start`), as the private one does."""
+    _made(conn, rcfg, 15, "S", "hour", "2026-11-15")
+    _made(conn, rcfg, 15, "M", "few_hours", "2026-11-16")
+    assert _where(conn, rcfg)[0]["label"] == "checked"
+    t = W._act(conn, rcfg, [{"op": "create", "fields": {"name": "Made-up unsized row", "project": PW.A}}], "ui", "2026-11-01")["created"][0]
+    W._act(conn, rcfg, [{"op": "done", "task_id": t}], "ui", "2026-11-17")
+    W._act(conn, rcfg, [{"op": "time_answer", "task_id": t, "fields": {"bucket": "hour", "how": "later"}}], "ui", "2026-11-17")
+    where = _where(conn, rcfg)[0]
+    assert where["sizes"]["none"] == 1 and where["base"] == 31 and where["label"] == "checked"
+    assert stats.run(conn, rcfg, dict(SPAN, panels=["where"]), TODAY)["panels"]["where"]["label"] == "checked"
+
+
 # --- the five additions -------------------------------------------------------------------------------------------------------
 
 def _small(conn, cfg) -> dict:

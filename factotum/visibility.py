@@ -53,6 +53,7 @@ WORDS = {
     "no_name_resume": "{project} is set to resume: detail and has neither a resume_name nor a public_name.",
     "same_slug_resume": "{a} and {b} have resume names that read the same; give one of them a public_slug.",
     "no_slug_resume": "{project}'s resume name has no letter or digit Factotum can use as a key; give it a public_slug.",
+    "bad_slug_resume": "{project}'s resume name gives the key {slug}, which cannot be used; give it a public_slug.",
 }
 WHAT = {"name": "public name", "description": "public description"}
 WHAT_RESUME = {"name": "resume name", "description": "resume description"}
@@ -167,7 +168,9 @@ def problems(cfg, audience: str) -> list[str]:
         if slug == "":
             out.append(WORDS[no_slug].format(project=name))
         elif not usable_slug(slug):
-            out.append(WORDS["bad_slug"].format(project=name, slug=slug))
+            # a slug he set is said as his; one made from the resume label is said as the resume name's (fix round 1)
+            made = resume and _text(p.get("public_slug")) is None
+            out.append(WORDS["bad_slug_resume" if made else "bad_slug"].format(project=name, slug=slug))
         elif slug in slugs:
             out.append(WORDS[same_slug].format(a=slugs[slug], b=name))
         else:
