@@ -4399,9 +4399,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             return JSONResponse({"detail": stats_publish.WORDS["bad_how"], "why": "bad_how"}, status_code=400)
         ecfg = eff_cfg()
         bun = _sp_read(stats_publish.current)
+        problem = stats_publish.folder_check(ecfg) if how == "folder" else None    # the folder is read before the lock, never under it
         with commit_lock:
             try:
-                out = stats_publish.confirm(conn, ecfg, bun, sha=sha, how=how)
+                out = stats_publish.confirm(conn, ecfg, bun, sha=sha, how=how, problem=problem)
                 conn.commit()
             except stats_publish.Refused as e:
                 conn.rollback()
@@ -4423,9 +4424,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             with stats_publish.held():
                 ecfg = eff_cfg()
                 bun = _sp_read(stats_publish.current)
+                problem = stats_publish.folder_check(ecfg)             # read before the lock; write_folder checks again
                 with commit_lock:
                     try:
-                        eid = stats_publish.take(conn, ecfg, bun, token, how="folder")
+                        eid = stats_publish.take(conn, ecfg, bun, token, how="folder", problem=problem)
                         last = stats_publish._last(conn, "folder")
                         conn.commit()
                     except stats_publish.Refused as e:
@@ -4472,7 +4474,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 bun = _sp_read(stats_publish.current)
                 with commit_lock:
                     try:
-                        eid = stats_publish.take(conn, ecfg, bun, token, how="download")
+                        eid = stats_publish.take(conn, ecfg, bun, token, how="download", problem=None)
                         conn.commit()
                     except stats_publish.Refused as e:
                         conn.rollback()

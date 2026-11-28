@@ -315,3 +315,17 @@ def test_identical_input_gives_identical_bytes_and_nothing_to_commit(world):
     assert {f.name: f.read_bytes() for f in folder_of(c).iterdir()} == snap
     z1, z2 = download(client, token(client, "download")).content, download(client, token(client, "download")).content
     assert z1 == z2 and hashlib.sha256(z1).hexdigest()
+
+
+def test_no_folder_read_runs_under_the_write_lock(world, monkeypatch):
+    """Fix round 1: confirm and take get the folder's problem read by the route BEFORE commit_lock."""
+    app, client, c = world
+    lock, real, seen = app.state.commit_lock, SPub._folder_problem, []
+
+    def watched(cfg):
+        seen.append(lock._is_owned())
+        return real(cfg)
+
+    monkeypatch.setattr(SPub, "_folder_problem", watched)
+    assert publish(client, token(client)).status_code == 200
+    assert seen and not any(seen)

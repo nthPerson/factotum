@@ -201,3 +201,16 @@ def test_the_job_commits(conn, cfg, tmp_path):
     src = (scheduler.__file__)
     text = open(src, encoding="utf-8").read()
     assert re.search(r'self\._daily\("stats_stale", C\.get\(ecfg, "notify\.review_time", "19:30"\)', text)
+
+
+def test_the_brief_line_ends_when_the_page_is_no_longer_stale(conn, cfg, tmp_path):
+    """Fix round 1: the line shows only while the page stays stale; a withdrawn highlight approved again ends it."""
+    app, client, c = published(conn, cfg, tmp_path, highlight=True)
+    t = today_of(c)
+    conn.execute("UPDATE highlights SET public_at = NULL")
+    conn.commit()
+    assert SPub.stale_job(conn, c, t, device_push=Push().device, push=Push().push) is not None
+    assert SPub.brief_line(conn, c, t) is not None
+    conn.execute("UPDATE highlights SET public_at = ?", (W.at("2026-11-25"),))
+    conn.commit()
+    assert SPub.stale(conn, c, t) is None and SPub.brief_line(conn, c, t) is None

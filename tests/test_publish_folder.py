@@ -208,3 +208,74 @@ def test_the_data_file_follows_indexable(conn, cfg, tmp_path):
     assert r["removed"] == ["stats.json"] and not (folder / "stats.json").exists()
     z = client.post("/api/stats/public/download", json={"token": token(client, "download")}).content
     assert "stats.json" in zipfile.ZipFile(io.BytesIO(z)).namelist()
+
+
+# ---- fix round 1: a first Publish stopped part way, and the writer's own temporaries ---------------------------------------
+
+TMP = ".factotum-tmp-0123456789abcdef"
+
+
+def test_a_first_publish_stopped_after_the_marker_and_one_page_is_repaired(built, monkeypatch):
+    c, b = built
+    folder = Path(C.get(c, "stats.publish.folder"))
+    clean = folder.parent / "clean"
+    clean.mkdir()
+    SPub.write_folder(with_folder(c, clean), b)                              # what a clean first Publish leaves
+    real, calls = os.replace, []
+
+    def crash(src, dst, **kw):
+        calls.append(dst)
+        if len(calls) == 3:
+            raise OSError("the machine stopped")
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(os, "replace", crash)
+    with pytest.raises(OSError):
+        SPub.write_folder(c, b)
+    monkeypatch.setattr(os, "replace", real)
+    assert calls == [SP.MANIFEST, "index.html", "card.html"]                 # the marker first, then a page, then stopped
+    assert sorted(p.name for p in folder.iterdir()) == [SP.MANIFEST, "index.html"]
+    assert json.loads((folder / SP.MANIFEST).read_text())["files"] == {}     # the marker claims no file
+    assert SPub._folder_problem(c) is None                                  # a folder the next Publish repairs
+    SPub.write_folder(c, b)
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == {p.name: p.read_bytes() for p in clean.iterdir()}
+
+
+def test_a_leftover_temporary_is_removed_and_one_that_is_a_link_refuses(built, tmp_path):
+    c, b = built
+    folder = Path(C.get(c, "stats.publish.folder"))
+    (folder / TMP).write_bytes(b"half a page")                              # a killed first Publish, before its marker
+    assert SPub._folder_problem(c) is None
+    SPub.write_folder(c, b)
+    assert not (folder / TMP).exists() and (folder / SP.MANIFEST).exists()
+    (folder / TMP).write_bytes(b"half a page")                              # beside a full manifest
+    SPub.write_folder(c, b)
+    assert not [p for p in folder.iterdir() if p.name.startswith(".factotum-tmp")]
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"outside the folder")
+    (folder / TMP).symlink_to(secret)
+    before = snapshot(tmp_path)
+    refused(c, b, SPub.WORDS["not_plain"])
+    assert snapshot(tmp_path) == before and secret.read_bytes() == b"outside the folder"
+    (folder / TMP).unlink()
+    (folder / TMP).mkdir()                                                  # not a regular file either
+    refused(c, b, SPub.WORDS["not_plain"])
+    assert (folder / TMP).is_dir()
+
+
+def test_a_folder_stopped_part_way_before_the_marker_says_so(built):
+    c, b = built
+    folder = Path(C.get(c, "stats.publish.folder"))
+    (folder / "index.html").write_bytes(b.files["index.html"])              # a build before the marker, stopped after a page
+    refused(c, b, SPub.WORDS["partial"])
+    (folder / TMP).write_bytes(b"half")
+    refused(c, b, SPub.WORDS["partial"])
+    (folder / "notes.txt").write_text("his own")
+    refused(c, b, SPub.WORDS["foreign"])
+    for p in list(folder.iterdir()):
+        p.unlink()
+    (folder / SP.MANIFEST).write_bytes(SPub._marker(b))                     # the marker beside a file not the bundle's
+    (folder / "notes.txt").write_text("his own")
+    refused(c, b, SPub.WORDS["foreign"])
+    assert (folder / "notes.txt").read_text() == "his own"
+    assert SPub.WORDS["partial"] == "An earlier Publish stopped part way; empty this folder, then publish again."

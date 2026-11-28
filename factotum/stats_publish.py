@@ -32,6 +32,7 @@ import hmac
 import io
 import json
 import os
+import re
 import secrets
 import stat
 import threading
@@ -51,6 +52,9 @@ CLOCK_SLACK_S = 60                                       # a token dated this fa
 STALE_MIN = 7                                            # config.MINIMA["stats.publish.stale_days"]
 MANIFEST_MAX = 65_536                                    # a manifest larger than this is not one Factotum wrote
 READ_MAX = 4_000_000                                     # a file read back to compare is read at most this far
+TMP_PREFIX = ".factotum-tmp-"                            # the writer's temporary names: this prefix and 16 hex (`_put`)
+TMP_RE = re.compile(r"\.factotum-tmp-[0-9a-f]{16}")
+OWN = frozenset(SP.PAGES) | {SP.DATA}                    # the bundle's own file names beside the manifest
 PREVIEW_FILES = {"index.html": "text/html; charset=utf-8", "card.html": "text/html; charset=utf-8",
                  "stats.json": "application/json; charset=utf-8"}
 PREVIEW_HEADERS = {"Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
@@ -74,6 +78,7 @@ WORDS = {
     "lapsed": "That confirmation is more than five minutes old; confirm again.",
     "busy": "Another Publish or Download is under way; try again in a moment.",
     "foreign": "This folder holds files Factotum did not write.",                                 # D 2531
+    "partial": "An earlier Publish stopped part way; empty this folder, then publish again.",
     "not_in_repo": "The folder is not inside stats.publish.repo.",
     "repo_not_absolute": "stats.publish.repo must be an absolute path.",
     "bad_manifest": "This folder's .factotum-publish.json is not one Factotum wrote.",
@@ -372,10 +377,36 @@ def _folder_problem(cfg) -> str | None:
         m = _read_manifest(fd)
         if isinstance(m, str):
             return WORDS[m]
-        if m is None and os.listdir(fd):
-            return WORDS["foreign"]
+        k = _entries_problem(fd, m)
+        if k is not None:
+            return WORDS[k]
     finally:
         os.close(fd)
+    return None
+
+
+def _temporaries(fd: int) -> list[str]:
+    return sorted(n for n in os.listdir(fd) if TMP_RE.fullmatch(n))
+
+
+def _entries_problem(fd: int, m) -> str | None:
+    """What the folder's entries say beside its manifest `m` (a dict or None), a WORDS key or None. A temporary of the
+    writer's own pattern that is not a regular file: `not_plain` (one that is, is removed at the next write). No manifest:
+    nothing but such temporaries (a first Publish stopped before its marker) is empty; only the bundle's own names
+    (with or without temporaries: a build before the marker manifest that stopped part way) is `partial`; anything else is
+    `foreign`. The marker manifest (it lists no file: a first Publish under way or stopped): only the bundle's own names
+    beside it, else `foreign`. A full manifest: other files are left alone."""
+    for t in _temporaries(fd):
+        st = os.stat(t, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):
+            return "not_plain"
+    names = [n for n in os.listdir(fd) if n != SP.MANIFEST and not TMP_RE.fullmatch(n)]
+    if m is None:
+        if not names:
+            return None
+        return "partial" if set(names) <= OWN else "foreign"
+    if not m["files"] and not set(names) <= OWN:
+        return "foreign"
     return None
 
 
@@ -459,7 +490,16 @@ def preview_file(conn, cfg, today: date, sha, name) -> bytes | None:
 
 # ---- Confirm and take ---------------------------------------------------------------------------------------------------------
 
-def _gate(cfg, b: SP.Bundle | None, how: str) -> None:
+_ASK = object()                                          # `problem` not given: the gate reads the folder itself
+
+
+def folder_check(cfg) -> str | None:
+    """The folder's problem, a sentence, or None (`_folder_problem`): the routes read it BEFORE taking commit_lock and hand it
+    to `confirm` and `take`, so no folder read runs under the write lock (`write_folder` checks again, the real guard)."""
+    return _folder_problem(cfg)
+
+
+def _gate(cfg, b: SP.Bundle | None, how: str, problem=_ASK) -> None:
     if how not in HOWS:
         raise Refused("bad_how", 400)
     if b is None:
@@ -469,7 +509,7 @@ def _gate(cfg, b: SP.Bundle | None, how: str) -> None:
     if _str(cfg, "stats.public.title") is None:
         raise Refused("no_title")
     if how == "folder":
-        problem = _folder_problem(cfg)
+        problem = _folder_problem(cfg) if problem is _ASK else problem
         if problem is not None:
             raise Refused("no_folder" if problem == WORDS["no_folder"] else "folder", text=problem)
 
@@ -479,19 +519,20 @@ def _join(names) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
 
 
-def confirm(w, cfg, b: SP.Bundle | None, *, sha, how, now=None) -> dict:
+def confirm(w, cfg, b: SP.Bundle | None, *, sha, how, now=None, problem=_ASK) -> dict:
     """POST /api/stats/public/confirm {sha, how} (ONE caller: its route, under commit_lock after a build on a read
     connection): `stale` when the bundle built now is not the one previewed; refused without stats.public.title, and for
     `folder` on any folder problem; then ONE token (`secrets.token_urlsafe(32)`, only its SHA-256 kept with the hash, the
     how, the folder path and the expiry; any earlier token replaced) and the confirmation in fixed words. Counts, never
-    names, for the unnamed and not-counted projects. Does not commit."""
+    names, for the unnamed and not-counted projects. `problem`: the folder's, read by the route before the lock (`folder_check`).
+    Does not commit."""
     if not isinstance(sha, str) or not SP.SHA_RE.fullmatch(sha):
         raise Refused("bad_sha", 400)
     if how not in HOWS:
         raise Refused("bad_how", 400)
     if b is not None and not b.reasons and not hmac.compare_digest(b.sha, sha):
         raise Refused("stale")
-    _gate(cfg, b, how)
+    _gate(cfg, b, how, problem)
     t = now or _utcnow()
     token = secrets.token_urlsafe(32)
     begin_write(w)
@@ -519,12 +560,13 @@ def _panels(b: SP.Bundle) -> list[str]:
     return [p for p in SP.PANELS if p not in off]
 
 
-def take(w, cfg, b: SP.Bundle | None, token, *, how, now=None) -> int:
+def take(w, cfg, b: SP.Bundle | None, token, *, how, now=None, problem=_ASK) -> int:
     """The publish and download routes' write, under commit_lock: the token's SHA-256 compared in constant time with the one
     kept, unexpired, bound to the same how and folder and to the bundle built now (else 409 token, lapsed or stale); the
     token deleted; the gate again (title, folder); then the `egress` row (kind publish, confirmed_by page_tap, dest the
     folder's label or "download", what the hash's first 12 characters, the file count and the panels' names, ref the
-    hash). Returns the egress id. Does not commit: the caller commits BEFORE any byte is written or handed out."""
+    hash). `problem`: the folder's, read by the route before the lock (`folder_check`). Returns the egress id. Does not
+    commit: the caller commits BEFORE any byte is written or handed out."""
     if how not in HOWS:
         raise Refused("bad_how", 400)
     if not isinstance(token, str) or not token or len(token) > 200:
@@ -541,7 +583,7 @@ def take(w, cfg, b: SP.Bundle | None, token, *, how, now=None) -> int:
         raise Refused("stale")
     if b is None or b.reasons or not isinstance(kept.get("sha"), str) or not hmac.compare_digest(kept["sha"], b.sha):
         raise Refused("stale")
-    _gate(cfg, b, how)
+    _gate(cfg, b, how, problem)
     _drop(w, TOKEN_KEY)
     n = len(_targets(cfg, b)) if how == "folder" else len(b.files)
     return egress.write(w, kind="publish", dest=label(cfg) if how == "folder" else "download",
@@ -585,7 +627,7 @@ def _read_back(fd: int, name: str) -> bytes | None:
 def _put(fd: int, name: str, data: bytes) -> None:
     """`data` to a new temporary name (O_CREAT | O_EXCL | O_NOFOLLOW, 0644, synced), renamed over `name` on the same
     descriptor (a rename replaces a directory entry and never follows a link)."""
-    tmp = f".factotum-tmp-{secrets.token_hex(8)}"
+    tmp = f"{TMP_PREFIX}{secrets.token_hex(8)}"
     wfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o644, dir_fd=fd)
     try:
         try:
@@ -611,7 +653,10 @@ def write_folder(cfg, b: SP.Bundle) -> dict:
     (`_folder_problem`), then the folder opened once and every target checked (a link or a non-regular file refuses all
     before anything is written); data first (stats.json only while indexable), pages next, the removals (only a file the
     previous manifest lists, with the hash it recorded, that this build no longer makes), the manifest last. A file whose
-    bytes are already these is left as it is. {written, removed, unchanged}. Never runs a program."""
+    bytes are already these is left as it is. Leftover temporaries of the writer's own pattern that are regular files are
+    removed first (one that is not refuses all); a first Publish (no manifest) writes a MARKER manifest first, which lists no
+    file, so a Publish stopped part way leaves a folder the next one repairs and the marker can never authorise a removal.
+    {written, removed, unchanged}. Never runs a program."""
     problem = _folder_problem(cfg)
     if problem is not None:
         raise Refused("folder", text=problem)
@@ -620,13 +665,19 @@ def write_folder(cfg, b: SP.Bundle) -> dict:
         m = _read_manifest(fd)
         if isinstance(m, str):
             raise Refused(m)
-        if m is None and os.listdir(fd):
-            raise Refused("foreign")
+        k = _entries_problem(fd, m)
+        if k is not None:
+            raise Refused("foreign" if k == "partial" else k, text=WORDS[k])
         targets = _targets(cfg, b)
         listed = dict((m or {}).get("files") or {})
         gone = [n for n in sorted(listed) if n not in targets]
-        for name in targets + gone:                         # every name touched, before anything is written
+        temps = _temporaries(fd)
+        for name in targets + gone + temps:                 # every name touched, before anything is written or removed
             _plain_file(fd, name)
+        for t in temps:                                     # a Publish stopped by a killed process left these
+            os.unlink(t, dir_fd=fd)
+        if m is None:                                       # a first Publish: the marker first, the full manifest last
+            _put(fd, SP.MANIFEST, _marker(b))
         written, removed, unchanged = [], [], []
         for name in targets:
             if name == SP.MANIFEST:
@@ -647,6 +698,12 @@ def write_folder(cfg, b: SP.Bundle) -> dict:
     finally:
         os.close(fd)
     return {"written": written, "removed": removed, "unchanged": unchanged}
+
+
+def _marker(b: SP.Bundle) -> bytes:
+    """The marker manifest of a first Publish: this format, the built day, and no file (it authorises no removal)."""
+    return (json.dumps({"built": b.tree.get("built"), "files": {}, "format": SP.FORMAT}, ensure_ascii=False, sort_keys=True,
+                       indent=1) + "\n").encode("utf-8")
 
 
 def zip_bytes(b: SP.Bundle) -> bytes:
@@ -817,11 +874,14 @@ def stale_job(conn, cfg, today: date, *, device_push, push) -> str | None:
 
 def brief_line(conn, cfg, today: date) -> str | None:
     """The morning brief's one line while the episode the reminder told stays the published one's (TOLD_KEY's sha equals
-    PUBLISHED_KEY's) and "Remind me later" has not moved it past today; {link} is server.public_url + PATH. Reads only."""
+    PUBLISHED_KEY's), "Remind me later" has not moved it past today, and the page is still stale (`stale`); {link} is
+    server.public_url + PATH. Reads only."""
     pub, told = _setting(conn, PUBLISHED_KEY), _setting(conn, TOLD_KEY)
     if not isinstance(pub, dict) or not isinstance(told, dict) or not isinstance(pub.get("sha"), str) or told.get("sha") != pub["sha"]:
         return None
     if isinstance(told.get("until"), str) and told["until"] > today.isoformat():
+        return None
+    if stale(conn, cfg, today) is None:                    # taken back since (a highlight approved again, a project named again)
         return None
     day = definitions.owner_day(pub.get("at"), cfg)
     days = max((today - day).days, 1) if day else 1
