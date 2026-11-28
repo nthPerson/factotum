@@ -7,7 +7,7 @@ import re
 import sqlite3
 from datetime import date, datetime
 
-from . import definitions
+from . import definitions, plans
 from . import relations as R
 from .db import get_task, now_iso, upsert_task
 
@@ -39,8 +39,17 @@ NO_BOUNDS = "a time answer needs the caller's bounds"
 # planner's op set. The keys it may write come from its caller (`tag_keys`, tags.keys): without them it is skipped whole.
 OPS |= {"tag"}
 TAG_FIELD = "tags"
-NOT_CHANGES = RECORD_FIELDS + (TAG_FIELD,)   # never "changed since": views.changed_since reads it; assist.changed_since's SQL
-                                             # lists the same three (a test holds the two equal)
+# The planned day (stage 1, design 2026-11-28 §5.2): a task's planned day (plans.py reads it). The `plan` op writes the
+# `task_plans` row (`_plan_write`, with `_undo_plan` the only writers of that table) and one `changes` row of field PLAN_FIELD,
+# and no `tasks` column (edited_at included): no ripple, no mirror, no "changed since" for either reader, not counted by
+# Stats (C9). Not SETTABLE, not CREATABLE, not RECORD_OPS. C5 (today to a year ahead) is checked here, where every caller
+# passes; undo and a merge's carry restore or move what was, and are not checked.
+OPS |= {"plan"}
+PLAN_FIELD = plans.FIELD
+NOT_CHANGES = RECORD_FIELDS + (TAG_FIELD, PLAN_FIELD)   # never "changed since": views.changed_since reads it; assist.changed_since's
+                                                        # SQL lists the same four (a test holds the two equal)
+PLAN_CHANGED = "Task-{tid}: its plan was changed after this batch; left as it is"
+NO_PLAN_TASK = "a plan needs task_id: a task id, or the ref of a create earlier in this batch"
 TAG_LISTS = ("type", "skill", "signal")      # equal to tags.LISTS (a test); batches imports nothing of tags
 TAG_WORDS = {"type": "kind of work", "skill": "skills", "signal": "signals"}
 NO_TAG_KEYS = "a tag needs the caller's lists"
@@ -287,6 +296,8 @@ def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: dat
                 applied += _record_op(conn, cur, ch, batch_id, time_bounds, undo, skipped)
             elif op == "tag":
                 applied += _tag_op(conn, cur, ch, batch_id, source, cause, tag_keys, undo, skipped)
+            elif op == "plan":
+                applied += _plan_op(conn, cur, ch, batch_id, today, undo, skipped, refs)
             elif _apply_one(conn, cur, ch, batch_id, source, today, closed_by, undo, skipped):
                 applied += 1
             if isinstance(ch, dict) and isinstance(ch.get("reminder_status"), dict):
@@ -456,6 +467,9 @@ def _merge(conn, cur, ch: dict, batch_id: int, source: str, today: date, undo: l
             moved["tasks"] += 1
     if dup.get("due") and not surv.get("due"):
         _write_fields(cur, surv, {"due": dup["due"], "due_is_datetime": dup.get("due_is_datetime"), "hard": dup.get("hard")}, batch_id, undo)
+    gone_day = plans.live_day(cur, goes)                      # the planned day travels as the due date does (C8): to a survivor with none;
+    if gone_day and not plans.live_day(cur, keep):            # the duplicate keeps its row as its record; no C5 check (it moves what was)
+        _plan_write(cur, keep, gone_day, batch_id, undo)
     # A sent-mail watch moves too: the mail sweep reads watches on open tasks only, so one left on the dropped
     # duplicate would never fire. The survivor's own watch wins. Undo puts it back on the duplicate.
     watch = {}
@@ -755,6 +769,82 @@ def _undo_tags(conn, u: dict, skipped: list) -> int:
     return restored
 
 
+def _plan_op(conn, cur, ch: dict, batch_id: int, today: date, undo: list, skipped: list, refs: dict) -> bool:
+    """`plan`: set (`fields.day` a `YYYY-MM-DD` day) or clear (`fields.day` null) an OPEN task's planned day. The task is an id
+    or the ref of a create earlier in this batch (`_link_end`). Refused with a reason, writing nothing: no task (NO_PLAN_TASK,
+    or "no such task"), a task not open (plans.CLOSED), a `fields` without the key `day` or a day neither null nor a string
+    (plans.SHAPE), a day `plans.problem` refuses (C5, against the batch's `today`). Then `_plan_write`."""
+    raw_id = ch.get("task_id")
+    tid, why = _link_end(raw_id, refs)
+    if tid is None:
+        skipped.append({"task_id": raw_id, "why": why or NO_PLAN_TASK})
+        return False
+    t = cur.execute("SELECT status FROM tasks WHERE id = ?", (tid,)).fetchone()
+    if t is None:
+        skipped.append({"task_id": tid, "why": "no such task"})
+        return False
+    if t["status"] != "open":
+        skipped.append({"task_id": tid, "why": plans.CLOSED.format(tid=tid, status=t["status"])})
+        return False
+    f = ch.get("fields")
+    if not isinstance(f, dict) or "day" not in f or not (f["day"] is None or isinstance(f["day"], str)):
+        skipped.append({"task_id": tid, "why": plans.SHAPE})
+        return False
+    day = f["day"]
+    if day is not None:
+        reason = plans.problem(day, today)
+        if reason:
+            skipped.append({"task_id": tid, "why": reason})
+            return False
+    return _plan_write(cur, tid, day, batch_id, undo)
+
+
+def _plan_write(cur, task_id: int, day: str | None, batch_id: int, undo: list) -> bool:
+    """The one writer of a plan (the `plan` op and a merge's carry; `_undo_plan` restores). Nothing when the live day already is
+    `day` (a clear of no plan included): False. Else the row is deleted (`day` None) or replaced (set_at now, this batch), ONE
+    `changes` row (field PLAN_FIELD, `old` the live day and `new` the day, each as JSON or null) and the undo entry
+    {"task_id", "plan": {"old": [day, set_at, batch_id] of the row as it was (live or not) or None, "new": day}, "batch_id"}.
+    No `tasks` column is written (edited_at included)."""
+    was = cur.execute("SELECT day, set_at, batch_id FROM task_plans WHERE task_id = ?", (task_id,)).fetchone()
+    live = plans.live_day(cur, task_id)
+    if live == day:
+        return False
+    if day is None:
+        cur.execute("DELETE FROM task_plans WHERE task_id = ?", (task_id,))
+    else:
+        cur.execute("INSERT OR REPLACE INTO task_plans (task_id, day, set_at, batch_id) VALUES (?, ?, ?, ?)", (task_id, day, now_iso(), batch_id))
+    cur.execute("INSERT INTO changes (batch_id, task_id, field, old, new) VALUES (?, ?, ?, ?, ?)",
+                (batch_id, task_id, PLAN_FIELD, json.dumps(live) if live is not None else None, json.dumps(day) if day is not None else None))
+    undo.append({"task_id": task_id, "plan": {"old": [was["day"], was["set_at"], was["batch_id"]] if was else None, "new": day},
+                 "batch_id": batch_id})
+    return True
+
+
+def _undo_plan(conn, u: dict, skipped: list) -> int:
+    """Undo one plan entry: only when the row is still this batch's write (`new` None and no row, or a row holding `new` whose
+    batch is the entry's), else skipped with PLAN_CHANGED. Then the row as it was: deleted (`old` None) or put back with its
+    day, set_at and batch id. Not checked against C5 (it restores what was: a passed plan comes back). Returns 1 when restored;
+    a malformed entry is UNKNOWN_UNDO."""
+    tid, bid, pl = u.get("task_id"), u.get("batch_id"), u.get("plan")
+    old = pl.get("old") if isinstance(pl, dict) else None
+    if (type(tid) is not int or type(bid) is not int or not isinstance(pl, dict) or "old" not in pl or "new" not in pl
+            or not (pl["new"] is None or isinstance(pl["new"], str))
+            or not (old is None or (isinstance(old, list) and len(old) == 3 and isinstance(old[0], str) and isinstance(old[1], str)
+                                    and (old[2] is None or type(old[2]) is int)))):
+        skipped.append({"task_id": tid if type(tid) is int else None, "why": UNKNOWN_UNDO})
+        return 0
+    now = conn.execute("SELECT day, batch_id FROM task_plans WHERE task_id = ?", (tid,)).fetchone()
+    ours = now is None if pl["new"] is None else (now is not None and now["day"] == pl["new"] and now["batch_id"] == bid)
+    if not ours:
+        skipped.append({"task_id": tid, "why": PLAN_CHANGED.format(tid=tid)})
+        return 0
+    if old is None:
+        conn.execute("DELETE FROM task_plans WHERE task_id = ?", (tid,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO task_plans (task_id, day, set_at, batch_id) VALUES (?, ?, ?, ?)", (tid, old[0], old[1], old[2]))
+    return 1
+
+
 def _apply_one(conn, cur, ch: dict, batch_id: int, source: str, today: date, closed_by: str, undo: list, skipped: list) -> bool:
     """Apply one change; returns True when it wrote something. Anything malformed is skipped with a
     reason (a tray saved by an older UI build may lack task_id), never raised."""
@@ -1017,6 +1107,9 @@ def _undo_entries(conn: sqlite3.Connection, entries: list) -> tuple[int, list[di
                 conn.execute(f"UPDATE {table} SET removed_batch_id = NULL WHERE id = ? AND removed_batch_id = ?", (u["replaced_id"], bid))
         elif "tags" in u:                                    # a tag op: list by list, never a tasks column (1b)
             restored += _undo_tags(conn, u, skipped)
+            continue
+        elif "plan" in u:                                    # a plan op or a merge's carry: the row as it was, never a tasks column
+            restored += _undo_plan(conn, u, skipped)
             continue
         elif "field" in u:
             if "new" in u:                                   # entries from before this check carry no `new` and are restored unchecked

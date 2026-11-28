@@ -198,7 +198,8 @@ def test_neither_reader_calls_it_changed_since(conn, cfg):
         assert "tags" not in changed[5], changed
     assert A.changed_since(conn, 5, add) is False
     held = re.search(r"NOT IN \(([^)]*)\)", inspect.getsource(A.changed_since)).group(1)
-    assert tuple(x.strip().strip("'") for x in held.split(",")) == batches.NOT_CHANGES == ("time", "answer", "tags")
+    # the planned day, stage 1: `planned` joined NOT_CHANGES and the SQL on purpose (a plan is no change to the task, C9)
+    assert tuple(x.strip().strip("'") for x in held.split(",")) == batches.NOT_CHANGES == ("time", "answer", "tags", "planned")
     batches.apply(conn, [{"op": "set", "task_id": 5, "fields": {"name": "renamed"}}], "ui", TODAY)
     assert A.changed_since(conn, 5, add) is True
 

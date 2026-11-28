@@ -48,9 +48,9 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import app_push, batches, config as C, filing, followups, handoff, highlights, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions, tagging
+from . import app_push, batches, config as C, filing, followups, handoff, highlights, lifecycle, notify, plans, relations, reminders, review_queue, stats_snapshot, suggestions, tagging
 from . import stats_publish     # task stats 2: the public page's staleness reminder (stats_stale)
-from .db import begin_write, get_settings, log_run, rows, set_setting
+from .db import begin_write, get_settings, log_run, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
 FOLLOWUPS_EVERY_MIN = 5                        # task stats 1a: the follow-up rows (followups.make_rows), free
@@ -238,8 +238,9 @@ class Scheduler:
     # ---- the jobs --------------------------------------------------------------------------
 
     def _open(self, ecfg: dict | None = None) -> list[dict]:
-        """Annotated: the nightly expire and the review push read the link facts (design §7.1)."""
-        return relations.annotate(self.conn, rows(self.conn, "SELECT * FROM tasks WHERE status = 'open'"), ecfg)
+        """Annotated: the nightly expire and the review push read the link facts (design §7.1); read through `plans.open_rows`,
+        so a planned task carries its plan and is not faded while it stands (the planned day, C6)."""
+        return relations.annotate(self.conn, plans.open_rows(self.conn), ecfg)
 
     def _expire(self, ecfg: dict, today: date) -> str | None:
         from .aloud import report

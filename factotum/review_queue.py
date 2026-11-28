@@ -8,9 +8,9 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config as C, definitions, lifecycle, relations
+from . import config as C, definitions, lifecycle, plans, relations
 from .dates import parse_date
-from .db import get_settings, rows
+from .db import get_settings
 
 SUGGESTION_KINDS = ("proposal", "slack_mention")      # evidence with no task that Review offers as a Create / Dismiss card
 URGENT_DAYS = 1                                       # a hard date this many days away, or past, puts an item first (design 6.7, tier 0)
@@ -66,7 +66,7 @@ def queue(conn, cfg: dict, today: date, open_tasks: list[dict] | None = None, fl
     (relations.annotate, or the API's scored rows); None reads and annotates them. `flags`: flags(conn, cfg)
     when the caller has it; None reads it."""
     if open_tasks is None:
-        open_tasks = relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), cfg)
+        open_tasks = relations.annotate(conn, plans.open_rows(conn), cfg)
     if flags is None:
         flags = _flags(conn, cfg)
     last = parse_date(get_settings(conn).get("state.last_review_at"))
@@ -89,7 +89,7 @@ def items(conn, cfg: dict, today: date) -> dict:
     the nudge and the planner). No cap, no exclusion, nothing left out for being decided. Reads only: the day's link
     suggestions (suggestions.session) are the caller's to write first."""
     from . import review_cards               # lazy: review_cards imports ripple, which imports the planner
-    open_tasks = relations.decorate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), today, cfg)
+    open_tasks = relations.decorate(conn, plans.open_rows(conn), today, cfg)
     fl = flags(conn, cfg)
     full = queue(conn, cfg, today, open_tasks, fl)
     tasks = sorted(_finish(conn, full, open_tasks, fl, review_cards.evidence_by_task(conn)), key=lambda e: order_key(e, today, cfg))
@@ -115,7 +115,7 @@ def task_item(conn, cfg: dict, today: date, task_id: int) -> dict | None:
     reason to be on Review today is still an item, with `reasons: []` and `primary: None` (a decision from its
     card's conversation must still work after the reason went). Reads only."""
     from . import review_cards
-    ts = rows(conn, "SELECT * FROM tasks WHERE id = ? AND status = 'open'", (task_id,))
+    ts = plans.open_rows(conn, task_id=task_id)
     if not ts:
         return None
     t = relations.decorate(conn, ts, today, cfg)[0]
@@ -186,7 +186,7 @@ def undecided_count(conn, cfg: dict, today: date, exclude=frozenset()) -> int:
 def count(conn, cfg: dict, today: date, exclude=frozenset(), *, _fkeys=None) -> int:
     """len(queue(...)) over the open rows not in `exclude` (the page's tray), plus card_count(conn), plus the follow-ups
     waiting (followup_count; `_fkeys` is `undecided_count`'s own read of their keys, so it reads them once)."""
-    open_tasks = relations.annotate(conn, [t for t in rows(conn, "SELECT * FROM tasks WHERE status = 'open'") if t["id"] not in exclude], cfg)
+    open_tasks = relations.annotate(conn, [t for t in plans.open_rows(conn) if t["id"] not in exclude], cfg)
     nf = len(_fkeys) if _fkeys is not None else followup_count(conn, cfg, today)
     return len(queue(conn, cfg, today, open_tasks)) + card_count(conn) + nf
 

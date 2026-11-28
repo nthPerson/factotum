@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from . import definitions as D, followups, tags as TG, visibility as V
-from .batches import TAG_FIELD
+from .batches import PLAN_FIELD, TAG_FIELD
 from . import kinds  # noqa: F401  (the Rhythm panel reads the walks table by its kind in SQL: every such module loads the registry)
 
 PANELS = ("flow", "follow", "where", "kinds", "signals", "multi", "sources", "days", "rhythm", "people", "claude", "estimates", "curio")
@@ -136,6 +136,11 @@ def read(conn, cfg) -> Record:
             c["cause"] = b["cause"] if b else None
             c["void"] = b is None or b["undone_at"] is not None
             rec.changes.append(c)
+        fields_of: dict[int, set] = {}
+        for c in rec.changes:
+            fields_of.setdefault(c["batch_id"], set()).add(c["field"])
+        for b in rec.batches:                                # the planned day (C9): a batch that only planned is no Apply of the list
+            b["plan_only"] = fields_of.get(b["id"]) == {PLAN_FIELD}     # (Rhythm's `applies`, a private panel; `select` keeps no such key)
         rec.relations = _select(conn, "SELECT id, src, dst, kind, created_at, removed_at FROM relations ORDER BY id")
         rec.links = _select(conn, "SELECT task_id, kind, ref FROM links WHERE kind IN ('notion_page', 'plaud_note', 'mail_thread', 'canvas') ORDER BY id")
         rec.canvas = _select(conn, "SELECT task_id, state, excused, graded, submitted, marked_complete, late, missing, submitted_seen, "
@@ -1601,8 +1606,9 @@ def _rhythm(x: _Ctx) -> dict:
     for d, m in sess:
         if _within(d, x.rng):
             voice["talk" if m == "assist" else "review"] += 1
+    # a plan-only Apply is no Apply of the task list (the planned day, C9: `read` marks it `plan_only`)
     carry = [b for b in x.rec.batches if b["undone_at"] is None and isinstance(b["cause"], dict) and "applied_by" in b["cause"]
-             and D.owner_batch(b["source"], b["cause"])[0]]
+             and D.owner_batch(b["source"], b["cause"])[0] and not b.get("plan_only")]
     applies = {"since": _iso(min((d for d in (_day(b["created_at"], cfg) for b in carry) if d), default=None)), "by_voice": 0, "by_hand": 0}
     for b in carry:
         if _within(_day(b["created_at"], cfg), x.rng):
@@ -1635,8 +1641,8 @@ def _rhythm(x: _Ctx) -> dict:
 
 def _people(x: _Ctx) -> dict:
     touched_days: dict[int, bool] = {}
-    for c in x.rec.changes:                          # a tag written is not the task touched (1b: a backfill tags hundreds at once)
-        if not c["void"] and c["field"] != TAG_FIELD and _within(_day(c["at"], x.cfg), x.rng):
+    for c in x.rec.changes:                          # a tag written is not the task touched (1b: a backfill tags hundreds at once),
+        if not c["void"] and c["field"] not in (TAG_FIELD, PLAN_FIELD) and _within(_day(c["at"], x.cfg), x.rng):   # nor a plan (C9)
             touched_days[c["task_id"]] = True
     touched = [f for f in x.counted if touched_days.get(f["id"]) or _within(f["created_day"], x.rng) or _within(f["close_day"], x.rng)]
     first_seen: dict[str, date] = {}
@@ -1704,8 +1710,8 @@ def _claude(x: _Ctx) -> dict:
         r["dismissed"] += e["verdict"] == "dismissed"
         r["undone"] += e["verdict"] != "applied" and e["id"] in undone_ids
     changes_by: dict[str, int] = {}
-    for c in x.rec.changes:                          # tags have their own panels: a tagging run's rows are no proposals (1b)
-        if c["void"] or c["field"] == TAG_FIELD or not _within(_day(c["at"], cfg), x.rng):
+    for c in x.rec.changes:                          # tags have their own panels: a tagging run's rows are no proposals (1b); a plan
+        if c["void"] or c["field"] in (TAG_FIELD, PLAN_FIELD) or not _within(_day(c["at"], cfg), x.rng):   # is no change (C9)
             continue
         his = D.owner_batch(c["source"], c["cause"])[0]
         k = ("own_voice" if D.by_voice(c["cause"]) else "own_hand") if his else (D.source_group(c["source"]) or "(none)")

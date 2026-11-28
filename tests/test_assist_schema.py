@@ -296,7 +296,7 @@ def test_a_database_made_by_bb3ab54_gains_the_columns_and_keeps_its_rows(old_tre
                                                        "stats_days", "stats_day_counts", "stats_day_tasks", "canvas_states", "task_time", "followups", "task_answers", "recordings",
                                                        "assistant_stats",      # task stats 1a's eight; 1v's one (moved on purpose: a new additive table)
                                                        "task_tags", "tag_attempts", "tag_suggestions", "tag_checks",      # task stats 1b's four (moved on purpose)
-                                                       "highlights", "stats_publishes"}      # task stats 2's two (moved on purpose: new additive tables)
+                                                       "highlights", "stats_publishes", "task_plans"}      # task stats 2's two; the planned day's one (moved on purpose: new additive tables)
         for t, (cols, rows) in before.items():
             assert list(_info(c, t))[:len(cols)] == cols, t                 # the old columns, in their order, then the new
             assert _rows(c, t, cols) == rows, t                             # every row equal on the old columns

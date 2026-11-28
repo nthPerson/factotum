@@ -73,7 +73,11 @@ def is_long_term(task: dict, cfg: dict) -> bool:
 
 
 def fade_at(task: dict, cfg: dict) -> date | None:
-    """Date on which an undated backlog task fades, or None if it never fades."""
+    """Date on which an undated backlog task fades, or None if it never fades. A task with a plan has no fade day (C6): it
+    neither fades nor is offered as fading while the plan stands (the row carries `planned` only when it has a live plan,
+    read through `plans.open_rows`; `last_call_at` and lapsing do not read it)."""
+    if task.get("planned"):
+        return None
     if tier(task) != "backlog" or is_long_term(task, cfg) or task.get("status") != OPEN:
         return None
     # A Review decision (Keep, Later) counts as attention: it restarts the quiet clock, so a kept

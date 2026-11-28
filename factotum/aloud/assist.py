@@ -914,10 +914,10 @@ def _undo(T: _T) -> None:
 def changed_since(conn, task_id, batch_id) -> bool:
     """A batch not undone, after `batch_id`, wrote a field of the task: the owner (or anything) changed it since it was made.
     The undo of a create drops the task whatever its fields hold (`batches.undo`), so "undo" asks this first and leaves a
-    task changed since (Planner's call 20: it says so, and the screen's History undoes it). A record or a tag
+    task changed since (Planner's call 20: it says so, and the screen's History undoes it). A record, a tag or a plan
     (`batches.NOT_CHANGES`, held equal to this list by a test) is no change to the task."""
     return conn.execute("SELECT 1 FROM changes c JOIN batches b ON b.id = c.batch_id WHERE c.task_id = ? AND c.batch_id > ? "
-                        "AND b.undone_at IS NULL AND c.field NOT IN ('time', 'answer', 'tags') LIMIT 1", (task_id, batch_id)).fetchone() is not None
+                        "AND b.undone_at IS NULL AND c.field NOT IN ('time', 'answer', 'tags', 'planned') LIMIT 1", (task_id, batch_id)).fetchone() is not None
 
 
 def card_changed(conn, card: dict | None) -> bool:

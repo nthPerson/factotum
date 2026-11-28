@@ -52,7 +52,7 @@ import re
 import sys
 from datetime import date
 
-from . import batches, config as C, definitions, lifecycle, relations
+from . import batches, config as C, definitions, lifecycle, plans, relations
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import connect, get_settings, init_db, rows
 
@@ -82,7 +82,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:26])}" if missing else None   # twenty-six: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, stage 2's highlights and stats_publishes, then chat_messages.about and aloud_sessions.mode
+    return f"it has no {', '.join(missing[:27])}" if missing else None   # twenty-seven: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, stage 2's highlights and stats_publishes, the planned day's task_plans, then chat_messages.about and aloud_sessions.mode
 
 
 def _highlight_shape(v):
@@ -1950,13 +1950,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{t['score']:3d} {t['priority']} Task-{t['id']:<4} {(t['project'] or '-')[:14]:<14} {t['name'][:60]:<60} {'; '.join(t['score_reasons'])}")
     elif a.cmd == "review":
         last = get_settings(conn).get("state.last_review_at")
-        q = lifecycle.build_review_queue(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), ecfg), today, ecfg, None if not last else date.fromisoformat(last))
+        q = lifecycle.build_review_queue(relations.annotate(conn, plans.open_rows(conn), ecfg), today, ecfg, None if not last else date.fromisoformat(last))
         for i in q:
             t = i["task"]
             print(f"{i['primary']:16s} Task-{t['id']:<4} {t['name'][:70]}")
         print(f"{len(q)} items")
     elif a.cmd == "expire":
-        due = lifecycle.expire(relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), ecfg), today, ecfg)
+        due = lifecycle.expire(relations.annotate(conn, plans.open_rows(conn), ecfg), today, ecfg)
         for tid, st, why in due:
             print(f"{st:6s} Task-{tid}: {why}")
         if a.apply and due:

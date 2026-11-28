@@ -377,6 +377,9 @@ CREATE TABLE IF NOT EXISTS stats_publishes (       -- what was public when (task
   id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, how TEXT NOT NULL, sha TEXT NOT NULL, fp TEXT NOT NULL, format INTEGER NOT NULL,
   label TEXT, files_json TEXT NOT NULL, bundle_json TEXT NOT NULL, visibility_json TEXT NOT NULL, egress_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS task_plans (            -- a task's planned day, one row per task that has one (the planned day, stage 1; written only by batches' plan op)
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id), day TEXT NOT NULL, set_at TEXT NOT NULL, batch_id INTEGER
+);
 """
 
 TASK_FIELDS = [
