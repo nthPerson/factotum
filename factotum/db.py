@@ -367,6 +367,16 @@ CREATE TABLE IF NOT EXISTS tag_checks (            -- one sitting of Check tags:
   type_asked INTEGER NOT NULL,                     -- the tasks whose kind was asked: the base of type_right
   batch_id INTEGER                                 -- the sitting's batch; a reader skips the row once that batch is undone
 );
+CREATE TABLE IF NOT EXISTS highlights (            -- one sentence about finished work; text only from the owner's approval (task stats 2; highlights.py)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, state TEXT NOT NULL,   -- queued | draft | approved | withdrawn | discarded
+  draft TEXT, flags_json TEXT, text TEXT, drafted_at TEXT, run_id INTEGER,
+  public_at TEXT, resume_at TEXT, withdrawn_at TEXT, rev INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_highlights_task ON highlights(task_id);
+CREATE TABLE IF NOT EXISTS stats_publishes (       -- what was public when (task stats 2; stats_publish.py); egress_id may name a pruned row
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, how TEXT NOT NULL, sha TEXT NOT NULL, fp TEXT NOT NULL, format INTEGER NOT NULL,
+  label TEXT, files_json TEXT NOT NULL, bundle_json TEXT NOT NULL, visibility_json TEXT NOT NULL, egress_id INTEGER
+);
 """
 
 TASK_FIELDS = [

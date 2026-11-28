@@ -223,7 +223,8 @@ def test_effective_as_before_differs_only_in_ripples_and_filing_for_a_config_nam
     before = capsys.readouterr().out.splitlines()
     diff = set(now) ^ set(before)
     assert {l.split()[0] for l in diff} == {"claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences", "assistant.enabled",
-                                            "claude.tagging.enabled"} == set(C.ON_WHEN_NEW)   # five since task stats 1b: tagging on by D5 (moved on purpose)
+                                            "claude.tagging.enabled",
+                                            "claude.highlights.enabled"} == set(C.ON_WHEN_NEW)   # five since task stats 1b: tagging on by D5; six since task stats 2: highlights on by the design and ruling 2 (moved on purpose)
     assert {tuple(l.split()[1:]) for l in diff if l in now} == {("true", "default")}
     assert {tuple(l.split()[1:]) for l in diff if l in before} == {("false", "default")}
 

@@ -27,6 +27,10 @@ the review time or turning the brief off takes effect at the next tick.
                     the stamp (state.tagging.since_id, written at the first tick with the switch on) without a request;
                     the owner's request (state.tagging.request: the backfill, re-tag, the seed) after those, whatever the
                     switch says, one group a tick, ending by itself with one `tags` row
+    highlights      every tick when claude.highlights.enabled (on when the key is absent) and highlights.due: one draft run
+                    (highlights.job: the oldest queued row, a tap's, then a goal reached past the stamp state.highlights.since
+                    and 15 minutes old, in a project detail for some audience), within 6 runs an hour, resting for his day
+                    after 3 failed runs or $0.50 of runs (taps included): at most $0.60 a day
 
 Daily jobs are "at or after HH:MM, once per day", so a service that was down at 06:30 still sends
 the brief when it comes back. A failed job retries after an hour, not the next day. Everything
@@ -41,7 +45,7 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import app_push, batches, config as C, filing, followups, handoff, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions, tagging
+from . import app_push, batches, config as C, filing, followups, handoff, highlights, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions, tagging
 from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
@@ -112,6 +116,7 @@ class Scheduler:
             self._auto_summary(ecfg, now, st, did)
         self._ripples(ecfg, now, st, did)
         self._tags(ecfg, now, st, did)
+        self._highlights(ecfg, now, st, did)
         self._handoffs(ecfg, did)
         return did
 
@@ -563,6 +568,24 @@ class Scheduler:
                 did.append(f"{tagging.JOB}: {line}")
         if go:
             self._run(tagging.JOB, now, st, did, job, mark=now.strftime("%Y-%m-%dT%H:%M"))
+
+    def _highlights(self, ecfg: dict, now: datetime, st: dict, did: list[str]) -> None:
+        """Task stats 2: one highlight draft a tick at most (highlights.job), asked first whether there is one to run, so an
+        idle tick writes nothing (but the stamp, once). Off, with no detail project, Claude unavailable today, at the hourly
+        cap or when the day rests (its failures or its dollars, taps included): nothing runs. Every branch of the job commits;
+        the run logs itself (kind highlight, with its cost). A failure of the question backs off an hour like the job's."""
+        try:
+            go = highlights.due(self.conn, ecfg, now)
+        except Exception:
+            self.conn.rollback()        # never leave this thread holding the write lock (every UI Apply would wait on it)
+            go = bool(C.value(ecfg, "claude.highlights.enabled"))
+
+        def job() -> None:
+            line = highlights.job(self.conn, ecfg, now)
+            if line:
+                did.append(f"{highlights.JOB}: {line}")
+        if go:
+            self._run(highlights.JOB, now, st, did, job, mark=now.strftime("%Y-%m-%dT%H:%M"))
 
     # ---- the thread --------------------------------------------------------------------------
 

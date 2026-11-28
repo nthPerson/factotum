@@ -40,6 +40,9 @@
     python -m factotum tag --backfill [--mixed] [--limit N] [--dry-run]   # tag the earlier tasks now, whatever the switch says,
                                         # under the hourly cap unless --limit (real runs); --dry-run: the count and the estimate
     python -m factotum tag --retag LIST [--mixed] [--dry-run]   # the same for a list's tasks tagged against an earlier version
+    python -m factotum highlight TASK_ID [--dry-run] [--ceiling USD]   # one highlight draft (a real Claude run, at most min(0.10,
+                                        # ceiling)), whatever the switch says; --dry-run prints the input's shape (keys and counts,
+                                        # never a name), the reply, each flag, tokens, cost and seconds, and stores only its Log row
 """
 from __future__ import annotations
 
@@ -79,7 +82,43 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:24])}" if missing else None   # twenty-four: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, then chat_messages.about and aloud_sessions.mode
+    return f"it has no {', '.join(missing[:26])}" if missing else None   # twenty-six: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, stage 2's highlights and stats_publishes, then chat_messages.about and aloud_sessions.mode
+
+
+def _highlight_shape(v):
+    """The input's shape: its keys, and a count for a list; never a value."""
+    if isinstance(v, dict):
+        return {k: _highlight_shape(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return {"count": len(v), "each": _highlight_shape(v[0])} if v and isinstance(v[0], dict) else len(v)
+    return type(v).__name__
+
+
+def _highlight_cmd(conn, ecfg, a) -> int:
+    """`highlight TASK_ID [--dry-run] [--ceiling USD]`: one run whatever claude.highlights.enabled says, given
+    min(the run's own budget, ceiling); it migrates (it ran `init_db`), like `file-task`."""
+    from . import highlights
+    from .claude import runner
+    top = runner.BUDGETS_USD[highlights.KIND]
+    if a.ceiling is not None and not a.ceiling > 0:
+        print("highlight: --ceiling is a positive number of dollars", file=sys.stderr)
+        return 2
+    budget = min(top, a.ceiling) if a.ceiling is not None else top
+    res = highlights.draft(conn, ecfg, a.task_id, dry_run=a.dry_run, budget_usd=budget)
+    if a.dry_run and res.get("dry_run"):
+        print("input: " + json.dumps(_highlight_shape(res["input"]), sort_keys=True))
+        print("reply: " + (res["reply"] or "(none)"))
+        for f in res["flags"]:
+            print(f"flag {f['code']}: {json.dumps(f['word'], ensure_ascii=False)}")
+        u = res.get("usage")
+        tokens = (f"{getattr(u, 'input_tokens', None)} in, {getattr(u, 'output_tokens', None)} out" if u is not None else "unknown")
+        print(f"{res['line']} · tokens {tokens} · ${float(res['cost_usd'] or 0):.4f} at API prices · {res['ms'] / 1000:.1f} s")
+        return 0 if res["ok"] else 1
+    if "error" in res and "line" not in res:
+        print(f"highlight: {res['error']}", file=sys.stderr)
+        return 1
+    print(res["line"], f"· ${float(res.get('cost_usd') or 0):.4f} at API prices")
+    return 0 if res["ok"] else 1
 
 
 def _aloud_report(days: int, session: int | None, as_json: bool) -> int:
@@ -1379,6 +1418,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("file-task", help="one filing run for a task (a real Claude run): its project, effort, a likely link and twin as suggestions; --dry-run prints the JSON and stores nothing")
     p.add_argument("task_id", type=int)
     p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("highlight", help="one highlight draft for a finished task of a detail project (a real Claude run), whatever the "
+                       "switch says; --dry-run prints the input's shape, the reply, its flags, tokens, cost and seconds and stores only its Log row")
+    p.add_argument("task_id", type=int)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--ceiling", type=float, metavar="USD", help="the most the run may spend at API prices (at most the run's own 0.10)")
     p = sub.add_parser("ripple", help="one ripple now from a task (a real Claude run): --dry-run prints what it would do and writes nothing")
     p.add_argument("task_id", type=int)
     p.add_argument("--dry-run", action="store_true")
@@ -1802,6 +1846,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"filing failed: {res['error']}")
         print(json.dumps(res["data"], indent=1, ensure_ascii=False) if a.dry_run else res["line"])
         print(f"\n({'dry run · ' if a.dry_run else ''}${res['cost_usd']:.2f} · prompt under data/runs/filing/{a.task_id}/)")
+    elif a.cmd == "highlight":
+        return _highlight_cmd(conn, ecfg, a)
     elif a.cmd == "tag" and a.seed_skills:
         from . import tagging
         res = tagging.seed(conn, ecfg, today=today)          # whatever claude.tagging.enabled says: an explicit command

@@ -59,6 +59,7 @@ SETTINGS_KEYS = [
     "handoff.folders", "handoff.machines_off",                            # hand-off approval: saved through their own routes (Task 3)
     "stats.time.ask",                                                     # task stats 1a: ask how long a finished task took
     "claude.tagging.enabled",                                             # task stats 1b: tag new tasks (its control: Settings → Stats)
+    "claude.highlights.enabled",                                          # task stats 2: draft highlights (its control: Settings → Stats, Task 5)
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -116,12 +117,17 @@ DEFAULTS: dict[str, Any] = {
     "stats.time.ask": True,
     # task stats 1b: tagging of NEW tasks, on by the owner's decision D5 (2026-11-26); in ON_WHEN_NEW, never PAID_SWITCHES
     "claude.tagging.enabled": True,
+    # task stats 2: a highlight's draft (one small run, no tools) for a finished multi-step task in a project he shows by name, or
+    # on his tap; on by the approved design (§12, §17) and the lead's ruling 2, bounded at $0.60 a day; ON_WHEN_NEW, never PAID_SWITCHES
+    "claude.highlights.enabled": True,
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new when each came (2026-11-11 for ripples and filing; 2026-11-26 for tagging, D5): before it nothing
 # of the kind ran. Ripples and filing run after something the owner did; tagging after a recording, a sweep or an add, and
-# never on a task older than the moment it is first in effect without his tap.
-ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences", "assistant.enabled", "claude.tagging.enabled")
+# never on a task older than the moment it is first in effect without his tap; highlights: only for projects he names, after he
+# closes a multi-step task there or taps; at most $0.60 a day.
+ON_WHEN_NEW = ("claude.ripple.enabled", "claude.filing.enabled", "review.aloud.sentences", "assistant.enabled", "claude.tagging.enabled",
+               "claude.highlights.enabled")
 # The code's defaults before 2026-11-10 (the four paid / mailing switches were on when absent; no ripple or
 # filing run existed), for `factotum effective --as-before` only: diff it against the plain output when deploying.
 OLD_DEFAULTS: dict[str, Any] = {**DEFAULTS, **{k: True for k in PAID_SWITCHES}, **{k: False for k in ON_WHEN_NEW}}

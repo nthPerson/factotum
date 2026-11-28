@@ -35,6 +35,7 @@ CARD_COLS = ["id", "kind", "state", "made_at", "made_by", "session_id", "turn_se
 
 STATS_TABLES = ("stats_days", "stats_day_counts", "stats_day_tasks", "canvas_states", "task_time", "followups", "task_answers", "recordings")      # task stats 1a's eight tables
 TAG_TABLES = ("task_tags", "tag_attempts", "tag_suggestions", "tag_checks")      # task stats 1b's four tables (moved on purpose)
+PUBLIC_TABLES = ("highlights", "stats_publishes")     # task stats 2's two additive tables (moved on purpose)
 
 def _make(c, cfg, title="Call the plumber about the leak", body=None, now=HERE, **kw):
     begin_write(c)
@@ -507,11 +508,12 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
                                                          ("index", "idx_handoff_requests_handoff")} | (    # and hand-off approval two more
             {("table", t) for t in STATS_TABLES} | {("index", "idx_task_time_live"), ("index", "idx_task_answers_live")} |
             {("table", "assistant_stats"), ("index", "assistant_stats_session")} |    # and task stats 1a eight; 1v one (moved on purpose: a new additive table)
-            {("table", t) for t in TAG_TABLES} | {("index", "idx_task_tags_key")})     # and task stats 1b four (moved on purpose: new additive tables)
+            {("table", t) for t in TAG_TABLES} | {("index", "idx_task_tags_key")} |     # and task stats 1b four (moved on purpose: new additive tables)
+            {("table", t) for t in PUBLIC_TABLES} | {("index", "idx_highlights_task")})    # and task stats 2 two (moved on purpose: new additive tables)
         RA = ("table", "assistant_read")                                                         # stage 5 adds its column runs_json
         assert {k: v for k, v in after_master.items() if k in before_master and k != RA} == {k: v for k, v in before_master.items() if k != RA}
         new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES,
-               "assistant_stats", *TAG_TABLES)    # task stats 1v's table, 1b's four (moved on purpose)
+               "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES)    # task stats 1v's table, 1b's four, 2's two (moved on purpose)
         assert {t: v for t, v in _dump(c).items() if t not in new} == {t: v for t, v in before.items() if t != "assistant_read"}   # and every row
         ra_cols, ra_rows = _dump(c)["assistant_read"]
         assert ra_cols == before["assistant_read"][0] + ["runs_json"] and [tuple(r)[:-1] for r in ra_rows] == [tuple(r) for r in before["assistant_read"][1]]
@@ -546,7 +548,8 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
     c = sqlite3.connect(path)
     try:
         assert _not_migrated(c) == ("it has no cards, lookups, egress, handoffs, handoff_tokens, passkeys, handoff_requests, " + ", ".join(STATS_TABLES)
-                                    + ", assistant_stats, " + ", ".join(TAG_TABLES) + ", assistant_read.runs_json")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four (moved on purpose)
+                                    + ", assistant_stats, " + ", ".join(TAG_TABLES) + ", " + ", ".join(PUBLIC_TABLES)
+                                    + ", assistant_read.runs_json")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two (moved on purpose)
     finally:
         c.close()
 

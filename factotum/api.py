@@ -62,7 +62,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claude import runner as claude_runner
-from . import followups, handoff, handoff_machines, tagging, tags, task_records
+from . import followups, handoff, handoff_machines, highlights, tagging, tags, task_records
 from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
@@ -185,6 +185,11 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/stats/tags/suggestions/{sid}/dismiss"): "Settings: a suggested entry dismissed; no task or item changes.",
     ("POST", "/api/stats/tags/aside/{task_id}/clear"): "Settings: a set aside task offered to tagging again; no task or item changes.",
     ("POST", "/api/stats/tags/check"): "Settings: the answers of Check tags, applied as one change you can undo; no staged row or item in front changes.",
+    ("POST", "/api/stats/highlights/draft"): "It asks the scheduler to draft a highlight; it changes no task or item now.",
+    ("POST", "/api/stats/highlights/reached"): "It asks the scheduler to draft a highlight; it changes no task or item now.",
+    ("POST", "/api/stats/highlights/{hid}/approve"): "Stats: a highlight approved in the owner's own words; no task or item changes.",
+    ("POST", "/api/stats/highlights/{hid}/discard"): "Stats: a highlight discarded or withdrawn; no task or item changes.",
+    ("POST", "/api/stats/highlights/{hid}/withdraw"): "Stats: a highlight discarded or withdrawn; no task or item changes.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -911,6 +916,10 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         t["tags"] = tags.of_task(conn, eff_cfg(), task_id)         # task stats 1b: every task, open or closed (GET /api/tasks gains nothing)
         if not peek:                                             # 1b, Task 6: the counted signals; Review's editor draws no tags
             _counted_signals(t, task_id)
+            try:                                                 # task stats 2: "Draft a highlight" and its row; absent on a failure
+                t["highlight"] = highlights.of_task(conn, eff_cfg(), task_id)
+            except Exception:                                    # noqa: BLE001
+                pass
         # The value before this request (the page marks what changed since), then the stamp that
         # clears the task's "changed" marker: opening a task is looking at its neighbours.
         if peek:                                                 # Review's editor reads the task without having looked at its neighbours
@@ -4224,6 +4233,109 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                 conn.rollback()
                 raise
         return {"checked": out, "stats_tags": _stats_tags_or_none()}
+
+    # Task stats 2: highlights (highlights.py). The API never runs Claude: a draft is a queued row stored under commit_lock,
+    # committed, then the scheduler is woken. Approve, discard and withdraw write under commit_lock, compare-and-set on `rev`;
+    # `highlights.approve` (the one writer of an approved text) has this one caller. Refusals are 400, 404 or 409.
+    def _hl_refused(e: highlights.Refused) -> JSONResponse:
+        body = {"detail": str(e)}
+        if e.flags is not None:
+            body["flags"] = e.flags
+        return JSONResponse(body, status_code=e.status)
+
+    def _hl_listing():
+        c = _read_conn()
+        try:
+            return highlights.listing(c, eff_cfg())
+        finally:
+            c.close()
+
+    def _hl_write(fn):
+        """`fn(conn)` under commit_lock, committed; a refusal rolls back and answers its status."""
+        with commit_lock:
+            try:
+                out = fn(conn)
+                conn.commit()
+            except highlights.Refused as e:
+                conn.rollback()
+                return _hl_refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return out
+
+    def _hl_rev(body) -> int | None:
+        rev = body.get("rev") if isinstance(body, dict) else None
+        return rev if type(rev) is int else None
+
+    @app.get("/api/stats/highlights")
+    def stats_highlights():
+        """Drafts with their flags, approved ones per audience, those needing approval for the public page, failed ones."""
+        return _hl_listing()
+
+    @app.post("/api/stats/highlights/draft")
+    def stats_highlights_draft(body: dict = Body(default={})):
+        """"Draft a highlight" on a finished task: a queued row; the scheduler runs it. Not a press."""
+        tid = body.get("task_id") if isinstance(body, dict) else None
+        if type(tid) is not int or tid <= 0:
+            return JSONResponse({"detail": highlights.WORDS["bad_task"]}, status_code=400)
+        sch = getattr(app.state, "scheduler", None)
+        if sch is None:
+            return JSONResponse({"detail": highlights.WORDS["no_scheduler"]}, status_code=409)
+        ecfg = eff_cfg()
+        out = _hl_write(lambda w: highlights.request(w, ecfg, tid, reminders.local_now(ecfg)))
+        if isinstance(out, JSONResponse):
+            return out
+        sch.wake()
+        return {"asked": True, "row": out, "highlights": _hl_listing()}
+
+    @app.post("/api/stats/highlights/reached")
+    def stats_highlights_reached(body: dict = Body(default={})):
+        """"Draft highlights for reached goals": a queued row for each; the scheduler runs them. Not a press."""
+        sch = getattr(app.state, "scheduler", None)
+        if sch is None:
+            return JSONResponse({"detail": highlights.WORDS["no_scheduler"]}, status_code=409)
+        ecfg = eff_cfg()
+        out = _hl_write(lambda w: highlights.request_reached(w, ecfg, reminders.local_now(ecfg)))
+        if isinstance(out, JSONResponse):
+            return out
+        sch.wake()
+        return {"asked": True, "queued": out, "highlights": _hl_listing()}
+
+    @app.post("/api/stats/highlights/{hid}/approve")
+    def stats_highlights_approve(hid: int, body: dict = Body(default={})):
+        """His approval of a highlight in his own words for the audiences named. Not a press."""
+        b = body if isinstance(body, dict) else {}
+        rev = _hl_rev(b)
+        if rev is None:
+            return JSONResponse({"detail": highlights.WORDS["bad_rev"]}, status_code=400)
+        ecfg = eff_cfg()
+        out = _hl_write(lambda w: highlights.approve(w, ecfg, hid, text=b.get("text"), rev=rev, ticked=b.get("ticked", []),
+                                                     audiences=b.get("audiences")))
+        if isinstance(out, JSONResponse):
+            return out
+        return {"row": out, "highlights": _hl_listing()}
+
+    @app.post("/api/stats/highlights/{hid}/discard")
+    def stats_highlights_discard(hid: int, body: dict = Body(default={})):
+        rev = _hl_rev(body)
+        if rev is None:
+            return JSONResponse({"detail": highlights.WORDS["bad_rev"]}, status_code=400)
+        out = _hl_write(lambda w: highlights.discard(w, hid, rev=rev))
+        if isinstance(out, JSONResponse):
+            return out
+        return {"row": out, "highlights": _hl_listing()}
+
+    @app.post("/api/stats/highlights/{hid}/withdraw")
+    def stats_highlights_withdraw(hid: int, body: dict = Body(default={})):
+        b = body if isinstance(body, dict) else {}
+        rev = _hl_rev(b)
+        if rev is None:
+            return JSONResponse({"detail": highlights.WORDS["bad_rev"]}, status_code=400)
+        out = _hl_write(lambda w: highlights.withdraw(w, hid, audiences=b.get("audiences"), rev=rev))
+        if isinstance(out, JSONResponse):
+            return out
+        return {"row": out, "highlights": _hl_listing()}
 
     @app.get("/api/egress")
     def egress_rows(days: str | None = "7"):

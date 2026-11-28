@@ -37,16 +37,16 @@ DEFAULT_BUDGET_USD = 1.0
 # too; config.DEFAULTS carries the same two numbers, so Settings shows what a run uses.
 BUDGETS_USD = {"sync_file": 1.00, "today_summary": 0.30, "mail_triage": 0.40, "planner_morning": 0.75, "chat_turn": 0.60, "check": 0.05,
                "filing": 0.10, "ripple": 0.30, "aloud_turn": 1.00,
-               "lookup": 0.15, "tagging": 0.15}
+               "lookup": 0.15, "tagging": 0.15, "highlight": 0.10}
 TIMEOUTS_S = {"sync_file": 600, "today_summary": 180, "mail_triage": 240, "planner_morning": 480, "chat_turn": 240, "filing": 120, "ripple": 180,
-              "aloud_turn": 60, "lookup": 90, "tagging": 180}
+              "aloud_turn": 60, "lookup": 90, "tagging": 180, "highlight": 120}
 # aloud_turn (Review aloud's sentences, one process kept open for a session; `KeptOpen` below): its budget is per SESSION
 # (the caller adds up the session's turns and gives the process what is left), its timeout per TURN, not per process.
 # The model likewise (polish 2026-11-11: every kind fell back to sonnet, so `claude-check` on a config without
 # `models` ran Sonnet where the example says haiku); ripple's is `claude.ripple.model`, which ripple.run passes.
 MODELS = {"sync_file": "sonnet", "today_summary": "sonnet", "mail_triage": "sonnet", "planner_morning": "sonnet", "chat_turn": "sonnet",
           "check": "haiku", "filing": "sonnet", "ripple": "sonnet", "aloud_turn": "sonnet",
-          "lookup": "sonnet", "tagging": "sonnet"}
+          "lookup": "sonnet", "tagging": "sonnet", "highlight": "sonnet"}
 DEFAULT_MODEL = "sonnet"
 DEFAULT_MAX_TURNS = 40
 _AUTH_RE = re.compile(r"not logged in|please run /login|invalid.*(token|api key)|authentication", re.I)

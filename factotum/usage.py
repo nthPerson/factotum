@@ -10,7 +10,7 @@ from .db import get_settings
 FEATURES = {"sync-file": "Recordings", "mail-triage": "Mail triage", "planner-morning": "Planner", "today-summary": "Today summary",
             "chat-turn": "Chat and card conversations", "ripple": "Ripples", "filing": "Filing", "check": "Checks", "aloud-turn": "Review aloud",
             "lookup": "Web lookups", "handoff": "Hand-offs to Claude Code",
-            "tagging": "Tagging"}
+            "tagging": "Tagging", "highlight": "Highlights"}
 LOOKUPS = "Web lookups"
 SEARCH_FEE_UNKNOWN = "search_fee_unknown"     # whether a web search's own fee is inside the reported cost is not known (design §5.18)
 
