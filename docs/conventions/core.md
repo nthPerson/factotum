@@ -370,7 +370,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **`claude.highlights.enabled` is on when absent, the sixth ON_WHEN_NEW key** (2026-11-27, task stats 2, the design and the lead's ruling 2;
   `config.DEFAULTS` True, `ON_WHEN_NEW`, never `PAID_SWITCHES`; the example and the starter say `enabled: true`, the test fixture `false`): a highlight
   is drafted only for a project he shows by name, after he closes a multi-step task there or on his tap, so the switch is inert until he names a
-  project. Its bound is code, not a file key: at most $0.60 a day with taps included (inputs.md). One tick (Settings → Stats) or one line
+  project `detail` for either audience (`public` or `resume`). Its bound is code, not a file key: at most $0.60 a day for the queue and the taps together,
+  the command `highlight` outside that gate (inputs.md); the page's switch sentence takes its cents and day figure from the server (`highlights.run_cents`, `day_bound`). One tick (Settings → Stats) or one line
   (`claude: { highlights: { enabled: false } }`) turns it off. Tests: `tests/test_highlights_surfaces.py::test_the_switch_is_on_when_its_key_is_missing`,
   `tests/test_stage3.py::test_effective_as_before_differs_only_in_ripples_and_filing_for_a_config_naming_the_older_switches` (six keys).
 - **`__main__._not_migrated` names the first TWENTY-SIX missing items** (2026-11-27, task stats 2, `missing[:26]`): `highlights` (with `idx_highlights_task`)

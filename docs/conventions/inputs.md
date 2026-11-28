@@ -191,7 +191,9 @@ public page; nothing is shown until the owner approves it.
   three failed rows rest the day, and a run starts only while the day's rows count under $0.50. **Any failed run with no reported cost counts its
   whole budget ($0.10) toward the day** (except the once-a-day unavailable row), so with each run held to its $0.10 by the runner the worst day ends just
   under $0.60. A run killed by a service restart writes no `runs` row and its queued row runs again, so each such restart can add one uncounted run (open).
-  The command `highlight` is not gated but its rows count. A failed anchor is discarded with its error and drafted again only by a tap, so it cannot
+  The command `highlight` is not held by that gate (each run its own $0.10 budget) but its rows count toward the day. The queue and the taps together stay under
+  60 cents a day (`highlights.day_bound`); a draft is estimated at 3 to 4 cents (`EST_RUN`, `run_cents`) and measured $0.034 once (2026-11-27). A test that
+  compares run times stamps its rows with its own clock, never a module-level `NOW` (`test_the_day_is_bounded` monkeypatches `highlights.log_run`). A failed anchor is discarded with its error and drafted again only by a tap, so it cannot
   loop. A queued row whose task is gone, reopened or no longer detail is discarded without a run. The stamp `state.highlights.since` is written once
   the switch is on and a project is detail (a fresh install writes nothing). Test: `tests/test_highlights.py::test_the_day_is_bounded`.
 - **`python -m factotum highlight TASK_ID [--dry-run] [--ceiling USD]` migrates** (it runs `init_db`, like `file-task`) and is a paid run: one run whatever

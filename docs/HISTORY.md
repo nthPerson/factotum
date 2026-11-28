@@ -398,7 +398,17 @@ both sides, and a switched-off panel's names must be in no byte. Task 3 built hi
 Python flags what it might have leaked, and only the owner's own approved words, per audience, are public; spend is bounded by code at $0.60 a day with taps
 included (the review found a failed run with no cost was counted free, now it counts its budget). Task 4 built Publish (f4416c6, fix round 07b4e2e): the
 preview, a single-use confirmation token, the folder writer that works through one directory descriptor and never follows a link, Download, the egress row
-committed before the first byte, and the staleness reminder. Task 5 built the page (12096ee, alignment round 294eded). What changed from the plan while
+committed before the first byte, and the staleness reminder. Task 5 built the page (12096ee, alignment round 294eded). What each task's review found: Task 1, that a task merged into a hidden one had to keep its
+uncounted place (its `same_as` kept with the hidden end blank); Task 2, that a project's description is free text and must be searched whole, that a hidden project's
+own public name was not forbidden, that the name search was literal (case, spacing and invisible characters hid a name) and that a switched-off panel's names were still
+in the data file; Task 3, that the day's bound let failed runs with no cost count nothing and that a reopened goal's highlight stayed in the bundle; Task 4, nothing
+serious (the folder writer never left its folder in thirteen probes of links, races and leftovers; a Publish stopped part way was made repairable). The whole-stage review
+found ONE Important leak path: the last walk cut every allowlisted label out before searching, so a kind, skill or signal NAME, or a shown project's public name, that
+itself held a hidden project's name was never searched; everything else it checked was clean. The fix pass (2fd1df9, nine items) searched every name slot like free text with
+the failing labels shown to the owner only, made an approval for the public page answer to the walk, flagged the resume words on it, made the overview build nothing and read
+no file of the folder, made the signals' gate count kept tasks only, made `test_the_day_is_bounded` deterministic, put the switch's figures on the server, made "At a
+glance" say its label first and gave the wide preview frame its own row; the lead then ruled that a name Factotum itself ships is never refused (7913eb7). The lead's
+rehearsal on a copy searched 17 surfaces for 565 real strings held in memory and found no real hit; one paid check (T3) measured a draft at 3.4 cents. What changed from the plan while
 building: the preview's and the overview's `highlights` key are counts, not the listing (the listing holds task names and a model's drafts); Confirm and Publish
 answer more keys than the brief's (`how`, `expires_at`, `panels` as an object, a `why` code on every refusal); a first Publish writes a marker manifest
 first (the review found a Publish stopped part way left a folder the next one refused); the runner pin's base in `tests/test_handoff_surfaces.py` was moved by the

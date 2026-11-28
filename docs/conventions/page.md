@@ -206,6 +206,16 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   only in the preview (`publicListsHtml`), through `esc`. Test: `::test_each_preview_state`.
 - **The frames stand in `#pub-host`, outside `#panel`, whose markup is set once per build hash** (`publicHostHtml`, `publicHostSync`, called from `wireStats`):
   a frame drawn again loads again, and each load rebuilds the bundle on the server. Test: `::test_the_frames_load_once_per_build`.
+- **The wide frame has a row of its own** (2026-11-27, fix pass item 9; `publicFramesHtml`, `app.css` `.pubframes`, `.pubwidefig`, `.pubsmall`, `.pubphonefig`,
+  `.pubcardfig`): the page at full width fills a row so it is at least 700 px wide and draws the wide layout; the phone page (390 px) and the card (320 px) sit
+  side by side below it, stacked under 700 px. Test: `tests/test_public_page.py::test_the_wide_frame_has_a_row_of_its_own`.
+- **The refused preview draws his conflicts, and a hidden refusal is said in place** (2026-11-27, fix pass; `publicConflictsHtml(v.private, w)`,
+  `publicHlApprove`): under the reasons, a fixed line and each conflicting name in `<b>` through `esc` with its slot in words; an approve answered 409 `why:
+  "hidden"` says its sentence under the highlight and reads nothing again. Tests: `::test_the_refused_preview_draws_his_conflicts`, `::test_a_hidden_refusal_is_said_in_place`.
+- **The switch's cost sentence takes the server's figures** (2026-11-27, fix pass item 7; `publicSwitchCost`, `PUBLIC_WORD.switchSub` ending in `{cost}`; the
+  overview's `highlights.run_cents` and `day_usd`, from `highlights.EST_RUN`, `run_cents`, `day_bound`): "About 3 to 4 cents a draft at API prices; at most 60
+  cents a day, taps included."; a clause whose numbers are missing is left out, and the page holds no figure. Tests: `tests/test_highlights.py::test_the_switch_figures_are_the_constants`,
+  `tests/test_public_page.py::test_the_highlights_switch_says_the_servers_figures`.
 - **A Publish's token lives in `pub.confirm.token` only** and is dropped at its one use, on a refusal and on Cancel; never in the address, `draft`, storage
   or an attribute (`publicState` hands the drawer only `ready`). A refusal is read by its `why` code (`publicRefusal`): `token`, `lapsed` and `stale` offer
   Confirm again (`stale` reads the preview again first), `busy` is said in place. Download goes through `fetch` and a blob, saved as `work-record.zip`.

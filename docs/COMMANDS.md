@@ -120,7 +120,7 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # git work tree, Factotum's checkout, the database's directory and the publish folder and its repo, and never runs git. Prints the walk's reasons
                                                    # (public keys only, never a hidden name) and exits 1 when the build is refused, 2 for a folder problem or a missing database
 .venv/bin/python -m factotum highlight TASK_ID [--dry-run] [--ceiling USD]   # ONE highlight run for a finished task of a project shown by name, whatever `claude.highlights.enabled` says: a real PAID run
-                                                   # (at most $0.10, the budget; `--ceiling` at most that; LEAD: measured cost of a highlight draft), and it RUNS init_db (MIGRATES: from a new checkout only
+                                                   # (at most $0.10, the budget; `--ceiling` at most that; one draft measured 3.4 cents on 2026-11-27), and it RUNS init_db (MIGRATES: from a new checkout only
                                                    # with FACTOTUM_DB on a backup-API copy); not gated by the day's bound, but its rows count toward it; --dry-run prints the prompt input's shape, never a name,
                                                    # and stores only its `runs` row (still a paid run)
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)

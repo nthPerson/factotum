@@ -2893,7 +2893,7 @@ with its tags and its history.
 "Publishing", plan `docs/superpowers/plans/2026-11-27-task-stats-stage-2.md`, built on the branch `task-stats-2`).** A work record you may put on your own site: a
 static page (`index.html`), a small card (`card.html`) and, if you allow it, a data file (`stats.json`), made from your task records and shown only as far as you say,
 per project. **It is INERT until you set something**: with no project set visible, the preview at `/stats/publish` says "No project is visible yet" and builds nothing,
-without a folder Publish is refused and no reminder is made, and no highlight is drafted until a project is `detail`. Nothing is public, nothing is written outside
+without a folder Publish is refused and no reminder is made, and no highlight is drafted until a project is `detail` (for either audience, `public` or `resume`). Nothing is public, nothing is written outside
 the machine and nothing paid runs until you add the lines below and tap. **There is no migration**: two additive tables (`highlights`, `stats_publishes`),
 `PRAGMA user_version` stays 3, no backup is needed (the habit only), `__main__._not_migrated` names twenty-six. The page reloads (`app.js`, `app.css`) and a live voice
 session ends at the restart. The tools' list for the connector, the skills and Review's recordings are unchanged; nothing of this stage can be reached by a model (no
@@ -2917,8 +2917,10 @@ taxonomy:
 ```
 
    `public_slug: garden-lab` is optional (else the public name, slugified). A project set to `detail` with no public name, a name over 200 characters or with a line
-   break, or two projects with one slug make the preview say what is wrong and refuse to build. Work in an `aggregate` project is counted in every figure, as one
-   unnamed "other" kind of work; to keep a project out of every figure, leave it `none`.
+   break, or two projects with one slug make the preview say what is wrong and refuse to build. Work in an `aggregate` project is counted inside EVERY figure exactly as work in a named
+   project is; only it is never named ("Other work" is just the effort split's one row for all of it); to keep a project out of every figure, leave it `none`. **If a
+   build is refused because a kind, skill or signal name, or a project's public name, holds the name of a project you do not show**, the preview lists those names to
+   you (only to you): give the entry a `public_name` in your tag lists, or retire it.
 2. **Give the page a title and a folder**, under your existing `stats:` key:
 
 ```
@@ -2948,14 +2950,18 @@ stats:
    (the `stats/` is your folder's name relative to the page that holds the snippet.) **For a site elsewhere** (a host Factotum cannot reach on this machine) use
    **Download**: the same two taps hand your browser `work-record.zip` with all four files; put them where the page will be read. A folder that holds files Factotum
    did not write, a manifest of another program or a check build is refused with a sentence; a Publish stopped part way (the machine died) is finished by the next one.
-5. **Highlights** (one sentence about a goal you finished, in your own approved words). Once a project is `detail`, finishing a multi-step task there makes one small
+5. **Highlights** (one sentence about a goal you finished, in your own approved words). Once a project is `detail` for either audience (`public` or `resume`), finishing a multi-step task there makes one small
    Claude run (no tools; it is shown only that project's public name and description, the task's name, its month, kinds and skills and the names of steps in
    projects also shown by name) about 15 minutes later, and "Draft a highlight" on an opened finished task or "Draft highlights for reached goals" on the preview make
    one on your tap. **Nothing is shown anywhere until you approve it**: on the preview each draft is an edit box with every word Factotum is unsure of (an address,
    five digits, a task number, a person's name, a project's name, a name-like or code-like word, words repeated from a task) as a checkbox; Approve waits until each is
    ticked or edited away, and you choose public page, resume or both. Withdraw takes it back off the page at the next Publish. **The bound**: one run is at most $0.10,
-   six an hour, three failed runs rest the day, and the day's runs stop starting at $0.50, so a day is under $0.60 (one extra run is possible if the service is
-   restarted in the middle of one). The measured cost of a draft: LEAD: measured cost of a highlight draft (paid check T3). **Off:** the tick in Settings → Stats
+   six an hour, three failed runs rest the day, and the day's runs stop starting at $0.50, so **a day is under 60 cents for the queue and the taps together** (one extra
+   run is possible if the service is restarted in the middle of one); `python -m factotum highlight` is NOT held by that gate (each run its own budget of 10 cents,
+   counted toward the day). One draft measured 3.4 cents (the page says "About 3 to 4 cents a draft", the server's figures). An approval for the
+   public page whose sentence holds a name the build would refuse (a hidden project's name) is answered "That sentence holds a name that cannot go on the public page:
+   edit it out", however every flag is ticked.
+   **Off:** the tick in Settings → Stats
    ("Draft highlights"), or in your file `claude: { highlights: { enabled: false } }` and a restart.
 6. **The reminder.** When you have published into a folder and the page goes stale (it is at least `stats.publish.stale_days` days old, 30 by default, and its numbers
    changed; or a highlight on it was withdrawn or a project on it is no longer shown by name), you get ONE notification per episode through the app's own notifications
@@ -2986,7 +2992,7 @@ into `data/backups/`, checked to open at version 3.
 `<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it
 stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the
 main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line. The two tables are made by the service's own start.
-LEAD: the deploy (the reviewed commit, the time, the PID before and after).
+Deployed 2026-11-27 by the guarded line, pinned to this release's final commit; the after-checks are the list under "After the deploy".
 
 **The window** (between the merge and the restart the old Python serves the new page; read from the builders' reports, not rehearsed): the new page draws Settings →
 Stats' new rows only when the server sends their keys, and an opened task's highlight block only when the task carries one, so the old server's answers draw
@@ -3000,7 +3006,6 @@ nothing new; a tap on the new `/stats/publish` for those seconds meets an error 
   prints `200` for `/api/stats`, `/api/stats/public` and `/stats/publish`.
 - `.venv/bin/python -m factotum effective claude.highlights.enabled` prints `true default`, and with `--as-before` `false default`.
 - The preview (`/api/stats/public/preview`, or the page) says nothing is visible, because his file has no project set yet; no `highlight` row is in the Log.
-- LEAD: the after-checks as seen.
 
 **Back out** if something is wrong after the start. ONE step FIRST: no Publish or Download in flight and no `highlight` run in flight (`ps -eo pid,args | grep
 '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard
@@ -3009,35 +3014,67 @@ nothing new; a tap on the new `/stats/publish` for those seconds meets an error 
 before answers `/api/stats`, `/api/stats/panels`, `/api/egress` (a `publish` row drawn raw) and `/api/settings` (the new Settings rows ignored); `/stats/publish`
 answers 404, so a push of the stale reminder already sent opens nothing. A live session ends at the restart.
 
-**The checks of this release** (2026-11-27; each LEAD line is filled by the lead after the rehearsal, and nothing is written as passed that was not).
+**The checks of this release** (2026-11-27; what the lead saw).
 
-**The suite's two whole runs.** LEAD: the suite's first run (counts, seconds, any failure by name, run alone) and its second run on the final head. The runner pin's
+**The suite's two whole runs.** The first run, on the code head with `-n 8`: **1 failed, 6488 passed, 2 skipped** in 545 s. The one failure,
+`tests/test_highlights.py::test_the_day_is_bounded` (its hourly-cap part), is a new test of this stage that was clock-sensitive under the parallel run (a run's row was
+stamped by the real clock while the job was given its own time); alone its file passed (9 passed), and the fix pass made it deterministic (five runs in a row green).
+The second run on the final head: LEAD: second run. The runner pin's
 base in `tests/test_handoff_surfaces.py` was moved on purpose by the lead (`c280ab4`: `ffa918a` added the highlight run kind's three table lines and nothing else);
 the schema pins (`tests/test_holding_cards.py`, `test_assist_schema.py`, `test_handoff_schema.py`) gained the two tables and `test_stage3.py`'s `ON_WHEN_NEW` count is six, on
-purpose. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) must show no diff
-against main, and `TYPED_STMTS` 265 and `VOICE_STMTS` 155 must not move.
+purpose. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) show no diff
+against main, `TYPED_STMTS` 265 and `VOICE_STMTS` 155 did not move, and every private stats test passed unedited.
 
 **The rehearsal** (free, on a backup-API copy, migrated by the worktree's `init-db` on the copy only; servers with `--no-scheduler --no-claude` and `PATH=/usr/bin:/bin`;
-never `tick`). LEAD: the rehearsal as seen: (1) the inert look with his own file named by path, never opened or copied (the preview's sentence, Settings → Stats listing
-every project `none`, no highlight offer, `GET /api/stats/public` 200); (2) the made-up visibility (a driver renaming the copy's projects to made-up names and a scratch
-config made from the fixture), the check build, a highlight approved by hand, Confirm and Publish into a scratch folder, Log → What left, the second build a month later
-and the changed line when one project moves from `detail` to `aggregate`; (3) the byte search over both bundles, the folder, the preview's public JSON, the egress row
-and a forced reminder's payload for every original and made-up name of the hidden projects, every counterpart and waiting-on value and every task name of those projects:
-the count found, which must be 0; (4) the reminder's path `/stats/publish` opened fresh and after a reload.
+never `tick`).
+- **Inert**, on a fresh copy with the owner's own config named by path (never opened or copied): `effective claude.highlights.enabled` reads `true default` (`--as-before`
+  `false default`), `stats.publish.remind` `true default`, `stats.publish.stale_days` 30; the preview answers `{"state": "nothing_visible"}` and the page says "No project is
+  visible yet. To show one, give it public: detail and a public_name (or public: aggregate to count it without a name) in taxonomy.projects in your config file, then restart
+  Factotum."; every configured project reads `none` for both audiences; no frame and no Publish button are drawn; Confirm answers 409 `nothing_visible`; the reached-goals
+  tap answers 409 without a scheduler.
+- **Made-up visibility, with no copy of his file**: a driver run by its path renamed the copy's projects to "Project One" … on the copy only, gave every finished task a
+  kind by one `tagging`-source batch, and wrote a scratch config (the test fixture with those made-up projects: One and Two `detail` as "Garden Lab" and "Night School",
+  Three `aggregate` with a `public_name` it must never show, the rest `none`; a title, an intro and a publish folder inside a scratch folder holding a `.git` directory
+  made by `mkdir`). The check build (`stats --bundle`) refused a folder inside the database's directory, then wrote its four marked files into an empty scratch folder.
+  The preview answered `ok` with its sizes, what is held back (both follow-through classes, the effort share, the data file) and the three private lists (2 named, 1
+  counted without a name, 11 not counted).
+- **The taps**: a planted draft approved with no tick answered 409 and the page drew the flagged word with Approve off; ticked, it was approved and its sentence was in the
+  next preview. Confirm's words named the files, the folder, "Factotum does not commit or push. Everything in this folder becomes public when you push it.", "Counted
+  without a name: 1 project. Not counted: 11 projects." Publish wrote `index.html`, `card.html` and `.factotum-publish.json` (no `stats.json`: the page is not to be
+  indexed), showed the three-line snippet on the first Publish and left the `.git` folder untouched; a second Publish said "Nothing changed: there is nothing to commit.";
+  the same token again answered 409; Download answered a zip with all four files; another hash or file name on the preview route answered 404. Log → What left read
+  "Public work record · <the folder's label> · stats bundle <12 hex>, 3 files, panels: … · a tap on the page · sent".
+- **A month on**: three open tasks of the unnamed project closed by a `ui` batch and a build 31 days later: the months' figure rose by that work (rounded to 5) with no tap;
+  `stale` read None on the day and `{days: 31, why: "changed"}` 31 days on; the forced reminder was told once ("Your public work record" / "It is 31 days old and its numbers
+  have changed. Tap to preview it.") and not again the same day; the brief's line read as designed.
+- **The byte search**: 565 strings held in memory only (every original project name, every task name of twelve characters or more, every counterpart and waiting-on value,
+  the made-up internal names and the unnamed project's `public_name`) were searched in 17 surfaces (the published folder, the check build, the preview's public part, both
+  confirmations, the Publish answer, the egress rows, the reminder's payload and brief line, the zip's four files): **0 real hits**. One original project name equals an
+  ordinary fixed word of the page; its three matches (in the three copies of `index.html`) are that fixed word.
 
-**The looks.** LEAD: the looks, light and dark, at 1440 and 390 px (the preview in each state, the confirmation, the answer with the snippet, the highlight section with
-flags, the opened task's "Draft a highlight", Settings → Stats' rows, Log → What left, and the BUILT page opened from the scratch folder as a file, `card.html` at 320 x 260,
-both periods' anchors, the method fold, the bars). The builders could not look: no browser was installed where they built it, so the page's markup, the host's grid rules
-and the assistant-stack combinations are unseen until then.
+**The looks.** Chromium at 390 px (light and dark), 1100 px and 1440 px (light and dark): the preview with its three frames (each with a bare `sandbox` attribute), no
+sideways scroll at any width, the frames loaded once per build (3 requests on load, 0 on a re-read with the same build); the built page opened as a FILE from the folder:
+no script, no request off the folder, the sections and their bars, 390 px without sideways scroll; `card.html` at 320 x 260 with four tiles and a link that opens in the
+top window. Found and fixed in the fix pass: the frame labelled "At full width" was about 460 px wide at 1440 px and so showed the phone layout (it now has a row of its
+own); the "At a glance" lines read their label last.
 
-**The paid check T3** (one run, at most $0.10, on the copy). LEAD: T3: one sentence or not, at most 30 words or not, its flags (and whether a flag was false), whether it
-copied task text, tokens, cost and seconds against the $0.04 estimate; the paid checks of task stats then stand at its total of the $1.25 approved for all stages (at
-most $0.999 after it). The Settings sentence's "About 4 cents a draft" is replaced by the measured cost in the fix pass.
+**The paid check T3** (one run, ceiling $0.10, the run's own reserve): `highlight <a reached goal of the first made-up project> --dry-run --ceiling 0.10` on the copy gave
+one sentence of 25 words, 4 flags (three `codename` on ordinary words, one `repeats` for three words copied from a name, rightly), **$0.0339**, 7.3 s, sonnet; only its
+`runs` row was stored. The estimate in code is 3 to 4 cents a draft. The paid checks of task stats stand at $0.9329 of the $1.25 the owner approved.
 
-**The back-out as tried.** LEAD: the back-out as tried (the deployed build on the same copy with his config by path: the four routes above, `/stats/publish` 404).
+**The back-out as tried.** The deployed build (main before this release) was started on the copy stage 2 had used (two new tables, publishes, an approved highlight,
+`publish` rows in `egress`): `/api/stats`, `/api/stats/panels`, `/api/egress`, `/api/settings`, `/api/review`, `/api/tray`, an opened task, `/api/stats/tags`, `/log` and
+`/stats` answered 200; `/stats/publish` and `/api/stats/public` answered 404 (so a reminder's tap opens nothing there); no traceback. It has no first step beyond: no Publish,
+Download or `highlight` run in flight. Nothing is restored.
 
-**The whole-stage review and its one fix pass.** LEAD: the review's findings and the fix pass's commits (the signals' gate reading hidden projects' tasks is listed open in
-OPEN_POINTS until then).
+**The whole-stage review and its one fix pass** (commits `2fd1df9` and `7913eb7`). One reviewer, given the code and the design, found ONE Important leak path between the
+tasks: the last walk cut every allowlisted label out before searching, so a kind, skill or signal NAME, or a shown project's public name, that itself held a hidden project's
+name was never searched (made-up case: an unnamed project "Falcon" and an accepted skill "Falcon pipeline"). Everything else it checked was clean (where each private value
+travels; a `none` project moves no figure; what you approve is what is published; nothing a model can reach; the writer; the page). The fix pass (nine items): the name slots
+are searched like free text and the labels that failed go to you only (the lead then ruled that a name Factotum itself ships is never refused); an approval for the public page
+answers to the walk (409 `hidden`); the anchor's resume words are flagged on a public approval; the overview builds nothing and reads no file of the folder; the signals' gate
+counts kept tasks only; `test_the_day_is_bounded` made deterministic; the switch's sentence takes the server's figures; "At a glance" says its label first; the wide frame has
+its own row. Left open and listed in OPEN_POINTS: a check row with no batch, and "changed" in Settings only from the daily job's told row.
 
 **What cannot be rehearsed free, said plainly:** an iPhone's push for the tag `stats`, a real site's host and its build, and the scheduler's tick on real data (never
 `tick` on a copy with your config: it runs every due job and the push to your phone), so the highlight job's stamp and a real arrival run are covered by tests and by T3 only.

@@ -368,16 +368,46 @@ failing marker, scrub, folder or one-caller test is a fault in the code, never a
 - **The name search: free text is searched whole, after normalising both sides** (2026-11-27; `stats_public._norm`, `_patterns`, `_found`, `forbidden`,
   `walk(…, free=)`): the free texts (the title, the intro, a detail project's DESCRIPTION, an approved highlight) are searched whole for every hidden
   project's internal name, alias (`heard_as`), `public_name`, `public_slug` and `resume_name`, and every counterpart, waiting-on and owner address,
-  after NFKC, dropping format characters (category Cf), collapsing white space and casefolding, as whole words in any alphabet. Only the name slots and
-  the fixed words are cut out first, so a project named like a kind still builds. A refusal names its SLOT in public keys ("a hidden name in the
-  description of garden-lab") and never the word. Look-alike letters of another alphabet are not mapped (OPEN_POINTS). Tests: `::test_the_name_search_is_normalised`,
-  `::test_a_description_is_searched_whole`, `::test_a_hidden_projects_own_public_words_are_hidden`, `::test_a_project_named_like_a_kind_still_builds`.
+  after NFKC, dropping format characters (category Cf), collapsing white space and casefolding, as whole words in any alphabet. The fixed words and the
+  name slots are cut out of the OTHER text before it is searched (the name slots are searched on their own, next bullet). A refusal names its SLOT in
+  public keys ("a hidden name in the description of garden-lab") and never the word. Look-alike letters of another alphabet are not mapped (OPEN_POINTS).
+  Tests: `::test_the_name_search_is_normalised`, `::test_a_description_is_searched_whole`, `::test_a_hidden_projects_own_public_words_are_hidden`,
+  `::test_a_project_named_like_a_kind_still_builds` (a project named like a SHIPPED kind builds).
+- **Every NAME SLOT the bundle emits is searched by the walk like free text, and a shipped list name is never refused** (2026-11-27, the whole-stage review's one
+  Important finding and its fix pass, then the lead's change in `7913eb7`; `stats_public.name_slots`, `name_conflicts`, `shipped_names`, `walk(…, names=)`,
+  `Bundle.conflicts`, `WORDS["name_hidden"]` and `["project_hidden"]`): the walk used to cut every allowlisted label out before searching, so a kind, skill or
+  signal public name, or a shown project's public name, that itself held a hidden project's name was never searched (made-up case: an unnamed project
+  "Falcon" and an accepted skill "Falcon pipeline"). Now each such name is searched whole, normalised, for every hidden string, and any whole-word hit
+  refuses the build. **The one exception: a SHIPPED list name** (Factotum's own default kind or signal: its key and its name, not accepted from a suggestion,
+  shown by no other entry of the list; `shipped_names`) is never refused, whether it equals a hidden name or holds one (made-up case: a hidden project "Planning"
+  beside the shipped kind "Planning and strategy"); a configured or accepted kind, every skill, a renamed default and a project's public name are refused on any
+  whole-word hit. **The labels that failed go to the owner only**, as `Bundle.conflicts` and the refused preview's `private.conflicts` (`[{slot, name}]`, slot
+  `kind`, `skill`, `signal` or `project`; nothing of them in a reason, a file, the egress row, a push, the brief, a log line or the command); the reason names
+  the slot, never the word, and the page tells him to give the entry a `public_name` or retire it. Tests: `tests/test_public_scrub.py::test_a_name_slot_holding_a_hidden_name_refuses`
+  (adversarial), `::test_only_factotums_own_list_names_are_shipped`, `tests/test_publish_markers.py::test_a_refused_previews_conflicts_are_his_only`,
+  `tests/test_public_page.py::test_the_refused_preview_draws_his_conflicts`.
+- **A public approval answers to the walk, and its flags are per audience** (2026-11-27, fix pass; `highlights.approve`, `stats_public.hidden_in`,
+  `highlights.Refused.why`, `highlights.flags(…, aud=)`, `_anchor_auds`): Approve for the public page answers 409 `{detail, why: "hidden"}` when the walk would
+  refuse the text, however every flag is ticked (public plus resume too; resume alone is taken); for a public approval only the anchor's PUBLIC label and
+  description count as its own words, so a resume-only word is flagged (`name_like` for a capitalised word, `project` for the whole resume name). Tests:
+  `tests/test_highlights_flags.py::test_a_ticked_hidden_name_is_refused_for_the_public_page_only`, `::test_the_resume_words_are_a_name_on_the_public_page`,
+  `tests/test_public_page.py::test_a_hidden_refusal_is_said_in_place`.
+- **The signals' gate counts kept tasks only** (2026-11-27, fix pass; `stats_public._kept_signals`, `CHECKED_SQL` reading `detail_json`): the newest Check tags
+  sitting's per-signal figures are recounted from its answers on kept tasks, as `tagging.check_answers` counts them; a kept check with no signal answer gives
+  `{}` and the gate stays closed. Left as it was: a `tag_checks` row with no batch keeps its stored figures (OPEN_POINTS). Test:
+  `tests/test_public_scrub.py::test_a_check_on_hidden_tasks_opens_no_gate`.
+- **The overview builds nothing and reads no file of the folder** (2026-11-27, fix pass; `stats_publish.overview`, `_stale(build=False)`, `_path_problem`): Settings
+  and `GET /api/stats/public` say "withdrawn" and "unnamed" at once and "changed" only from the daily job's told row (`state.stats.stale_told` holding the
+  published hash and another fingerprint), and give the folder's problem from the path alone; the preview, the daily job and every Publish still build and read
+  the folder. With the reminder off, Settings cannot say "changed". Test: `tests/test_publish_stale.py::test_the_overview_builds_nothing_and_reads_no_folder_file`.
+- **A glance class under its floor says its label first** ("Outside deadlines (coursework): Not enough records yet.", `WORDS["not_enough_of"]`,
+  `cap_…`; fix pass item 8; `tests/test_public_scrub.py::test_at_a_glance_says_the_label_first`).
 - **Ordinals are numbered only from keys an emitted slot holds, and a switched-off panel is absent from the page AND the data** (2026-11-27;
   `stats_public._Key`, `_number`, `_ordinals`, `_goal_key`): a list key never leaves `build`; the names of a switched-off panel are in no byte and not in
   `new_names`. Test: `tests/test_public_bundle.py::test_a_switched_off_panels_names_are_nowhere`.
 - **The floors, the rounding and the gates are constants** (2026-11-27; `stats_public.FLOORS`, `ROUND_TO`, `SIGNAL_GATE`, `definitions.MIN_ANSWERS["private"]`
   and never the file key): counts are a multiple of 5 or "under 5", a follow-through class needs 30 resolved in the lived era, kinds need 50 tagged
-  tasks, a type, skill or signal 5 tasks, a model-read signal passes only the newest Check tags gate (five given, 80 % right). Tests: `::test_floors_rounding_and_gates`,
+  tasks, a type, skill or signal 5 tasks, a model-read signal passes only the newest Check tags gate (five given, 80 % right, counted on kept tasks only). Tests: `::test_floors_rounding_and_gates`,
   `tests/test_public_bundle.py::test_the_bundle_is_deterministic` (sorted keys, the built day the only date, no path in any file).
 - **A reopened goal's highlight leaves the bundle while it is open** (2026-11-27, review fix; `stats_public.inputs` keeps a highlight only while the
   engine's facts call its anchor finished). The row stays `approved`; finished again, the sentence returns. Test: `tests/test_public_bundle.py::test_a_reopened_goals_highlight_leaves_the_bundle_and_returns`.

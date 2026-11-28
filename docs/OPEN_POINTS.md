@@ -364,27 +364,34 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   the name search (`stats_public._norm`: NFKC, Cf dropped, white space collapsed, casefold); the walk fails closed and can refuse his own words (a counterpart
   named like an ordinary word, a title or highlight holding a hidden project's alias), saying the slot and never the word, so he rewords it;
   `tag_names` in every public compute result holds the lists' PRIVATE names and nothing reads it (a later reader must not dump the result whole); a selected
-  record's relations and links hold rows of no task (`dst` / `task_id` None), so no later reader may assume a task id there. THE SIGNALS' GATE still reads the
-  newest Check tags row, whose sample counts tasks of every project, hidden ones included, so the gate's `given` and `right` can rest on hidden work (the
-  check's sentence n and k were restricted to kept tasks; the gate was not; the row holds no task ids). LEAD: whether the fix pass closed the signals' gate reading
-  hidden projects' tasks, and how. COUNTS: every aggregate project is one `other` cell for the effort estimate, so an `other` task's interval may differ a
+  record's relations and links hold rows of no task (`dst` / `task_id` None), so no later reader may assume a task id there. THE SIGNALS' GATE now counts kept tasks only (fix pass; recounted from the
+  check batch's answers); ONE case is left: a `tag_checks` row with no batch (a Check tags sitting that stopped between its two writes) keeps its stored `signals_json`,
+  which counts tasks of every project, so such a row can still open the gate from hidden work (rare; failing closed would have moved protected tests). A shipped list
+  name is never refused by the name-slot search, so a hidden project named like a word inside a shipped kind or signal is not caught there (it reveals nothing:
+  the words are Factotum's own). A name-slot refusal blocks every build until he gives the entry a `public_name` or retires it (the preview lists the names to him
+  only). An aggregate project's figures can be recovered to the nearest 5 by subtraction (a total against the named rows; two Publishes a month apart, which his
+  repository keeps): accepted by the design (D35). SETTINGS: after the fix pass the overview (Settings) says "changed" only from the daily job's told row, so a
+  change since the job last ran waits for the next daily run or the preview, and with the reminder switched off Settings cannot say it; it shows the folder's
+  problem from the path alone (a problem from the folder's contents is said by the preview and every Publish). A resume word written in lower case, or as the
+  first word of the sentence, is not flagged on a public approval (the walk's `hidden` refusal still catches a hidden name). OUTSIDE THIS STAGE, found in the
+  rehearsal: `tests/fixtures/factotum.fixture.yaml` holds the owner's real personal values (name, mail addresses, a host name and course names), in git since before
+  this stage, against the privacy rule; the owner has been told; not changed here (no value is repeated in these documents). COUNTS: every aggregate project is one `other` cell for the effort estimate, so an `other` task's interval may differ a
   little from its private one (never a count); `where.claude_code` is 0 and `where.meetings` counts only linked recordings under the public audience (no public
   figure reads either); the public kinds figure counts finished tasks plus tasks marked as being worked on, so for All time it can differ from the private all-time population by tasks
   without a close day and changeover closes; a goal's follow-through `late_days` is a median of the lived era only (imported tasks left out); the `projects` panel
   has no per-project hours. HIGHLIGHTS: `codename` and `name_like` flag much ordinary vocabulary (more ticks for him: a word of four letters used in one project's
   task names, any capitalised word after the first that is not a label word); `person` reads every task's counterpart and waiting-on of any project; a run killed by a
   service restart in the middle writes no `runs` row and is not counted toward the day (its queued row runs again; each restart can add one uncounted $0.10 run to
-  a day that stays under $0.60 otherwise); the command `highlight` is not gated by the day's bound, so a paid check in the morning shortens that day's allowance;
-  "Draft highlights for reached goals" queues every reached goal ever and they drain within the day's limit over several days; a goal closed outside a batch (an
-  import) has no close time and is drafted only by that tap; the Settings sentence for the switch carries literal figures ("About 4 cents a draft (an estimate); at
-  most 60 cents a day"), to be replaced by the paid check T3's measured cost and the server's figures (LEAD: measured cost of a highlight draft, and whether the
-  sentence was replaced); the page's flag check is an approximation (whole word, case-insensitive) and the server's decides, a 409 `flagged` redrawn. PUBLISH: the
+  a day that stays under 60 cents otherwise); the command `highlight` is not held by the day's gate, so a paid check in the morning shortens that day's allowance;
+  "Draft highlights for reached goals" queues every reached goal of every project shown by name, and the queue drains within the day's bound over several days and
+  stops by itself; a goal closed outside a batch (an import) has no close time and is drafted only by that tap; the switch's sentence now takes the server's figures
+  (3 to 4 cents a draft, measured 3.4 once; 60 cents a day); the page's flag check is an approximation (whole word, case-insensitive) and the server's decides, a 409 `flagged` redrawn. PUBLISH: the
   staleness push and the brief's line still say "its numbers have changed" for a withdrawn highlight or a project no longer named (the design's fixed sentence);
   a killed Publish can leave `.factotum-tmp-<hex>` files, which the next Publish removes (they are dotfiles, off a Jekyll site); a first Publish killed before its
   marker leaves a folder holding only temporaries, which counts as empty, and one killed after it is repaired; any other file in a folder with no manifest still
-  refuses ("This folder holds files Factotum did not write."); the preview rebuilds the bundle per request (three builds per look); the gate is Cloudflare Access
+  refuses ("This folder holds files Factotum did not write."); the preview rebuilds the bundle per request (three builds per look; the overview does not build); the gate is Cloudflare Access
   on the hostname and nothing of Factotum's, so on a check server without Access whoever reaches the port reaches the preview, as they reach the page. THE PAGE:
   the `hl-<id>` edit box is a draft box through `isDraftBox` but `typingNow` (frozen controller glue) was not edited, so an app return or a lists reload can redraw
-  under the box (its text, focus and caret survive; the preview's own reads never redraw while it has the focus); the host's grid rules (`body.pub-on`) were not seen in
-  a browser by the builder, the combinations with Talk open on the preview being the likeliest to need a touch (LEAD: what the looks found). NOT REHEARSED, and why:
-  an iPhone's push for the tag `stats`, a real site's host and its build, the scheduler's tick on real data (never `tick` on a copy with his config). NEXT: 3.
+  under the box (its text, focus and caret survive; the preview's own reads never redraw while it has the focus); the lead's looks (390, 1100 and 1440 px, light and dark) found the wide frame too narrow at 1440 px, fixed with a row of its own; the combinations with Talk open on the
+  preview were not looked at separately. NOT REHEARSED, and why: a real web host and a real push of the folder, the reminder's push on an iPhone (the tag `stats`), a
+  scheduler tick on real data (the highlights job and the daily stale job were called by hand on a copy), and a real highlight approved for a real project. NEXT: 3.
