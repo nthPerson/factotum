@@ -8,7 +8,7 @@ import hashlib
 import json
 from datetime import date, datetime, timedelta, timezone
 
-from . import cards, config as C, definitions, egress, followups, lifecycle, relations, review_queue
+from . import cards, config as C, definitions, egress, followups, lifecycle, plans, relations, review_queue
 from .aloud import report
 from .db import rows
 
@@ -191,7 +191,7 @@ def _state(conn, cfg: dict, day: date, now_utc: datetime, after_expire: bool, bu
     conn.execute("INSERT OR IGNORE INTO stats_days (day, taken_at, build, defs_version, zone, config_fp, config_json) VALUES (?,?,?,?,?,?,?)",
                  (d, now_utc.replace(microsecond=0).isoformat(), build or "", definitions.STATS_VERSION, str(_zone(cfg)),
                   hashlib.sha256(cv.encode()).hexdigest()[:16], cv))
-    open_rows = relations.scored(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), day, cfg)
+    open_rows = relations.scored(conn, plans.open_rows(conn), day, cfg)      # a planned task is not fading (the planned day, C6), as Review says
     queue = review_queue.queue(conn, cfg, day, open_rows)
     reasons = {i["task"]["id"]: list(i["reasons"]) for i in queue}
     places = definitions.top_places(open_rows, cfg)

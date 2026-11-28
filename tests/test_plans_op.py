@@ -4,12 +4,12 @@ Stats left where it was (C9). Made-up task names only."""
 import inspect
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from conftest import task
-from factotum import (batches, definitions, lifecycle, notion_mirror, plans, relations, review_queue, stats, tray,
-                      views)
+from factotum import (batches, definitions, lifecycle, notion_mirror, plans, relations, review_queue, stats, stats_snapshot,
+                      tray, views)
 from factotum.aloud import assist as A
 from factotum.db import get_task, now_iso, rows, upsert_task
 
@@ -68,6 +68,11 @@ def test_the_op_writes_the_row_and_one_change_and_no_task_column(conn):
     r3 = plan(conn, 5, None)                                                     # a clear: new is null, the row is gone
     assert plan_changes(conn, r3["batch_id"]) == [(5, "planned", json.dumps("2026-11-30"), None)]
     assert raw(conn, 5) is None and plans.of(conn) == {}
+
+
+def test_plan_is_an_op_and_nothing_else():
+    assert "plan" in batches.OPS and "plan" not in batches.RECORD_OPS
+    assert "plan" not in batches.SETTABLE | batches.CREATABLE and batches.PLAN_FIELD not in batches.SETTABLE | batches.CREATABLE
 
 
 def test_the_day_is_checked_in_the_op(conn):
@@ -383,6 +388,58 @@ def test_the_nightly_expire_reads_the_plan(conn, cfg, tmp_path):
     assert s._open(cfg)[0][plans.FIELD] == TODAY.isoformat()
 
 
+SNAP_TABLES = ("stats_days", "stats_day_counts", "stats_day_tasks")
+SNAP_AT = datetime(2026, 11, 27, 11, 30, tzinfo=timezone.utc)
+
+
+def snapshot(conn, cfg):
+    """The night's snapshot of TODAY, taken afresh: its three tables emptied first (it writes once a day), never committed."""
+    for t in SNAP_TABLES:
+        conn.execute(f"DELETE FROM {t}")
+    stats_snapshot.take(conn, cfg, TODAY, now_utc=SNAP_AT)
+    return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in SNAP_TABLES}
+
+
+def snap_counts(conn):
+    return json.loads(conn.execute("SELECT counts_json FROM stats_day_counts WHERE day = ? AND scope_kind = 'all' AND scope = 'all'",
+                                   (TODAY.isoformat(),)).fetchone()[0])
+
+
+def test_the_nightly_snapshot_reads_the_plan_as_review_does(conn, cfg):
+    fading_world(conn, cfg)
+    snapshot(conn, cfg)
+    assert snap_counts(conn)["fading_soon"] == 1                                    # without a plan the task is fading
+    plan(conn, 5, TODAY.isoformat())
+    snapshot(conn, cfg)
+    c = snap_counts(conn)
+    assert c["fading_soon"] == 0 and c["review_reasons"].get("fading", 0) == 0
+    assert c["review_queue"] == len(review_queue.queue(conn, cfg, TODAY))
+    assert c["review_queue"] == review_queue.count(conn, cfg, TODAY) - review_queue.card_count(conn) - review_queue.followup_count(conn, cfg, TODAY)
+    in_review, reasons = conn.execute("SELECT in_review, reasons_json FROM stats_day_tasks WHERE day = ? AND task_id = 5",
+                                      (TODAY.isoformat(),)).fetchone()
+    assert (in_review, json.loads(reasons)) == (0, [])
+
+
+def test_with_no_plans_the_snapshot_is_as_before(conn, cfg, monkeypatch):
+    fading_world(conn, cfg)
+    mk(conn, 6, due=(TODAY - timedelta(days=20)).isoformat(), hard=1, last_offered_at=(TODAY - timedelta(days=5)).isoformat())
+    mk(conn, 7, due=(TODAY - timedelta(days=2)).isoformat(), effort="S")
+    mk(conn, 9)
+    plan(conn, 9, "2026-11-27")                                                      # a closed task's plan and an older build's undone one
+    batches.apply(conn, [{"op": "done", "task_id": 9}], "ui", TODAY)
+    b = plan(conn, 7, "2026-11-28")["batch_id"]
+    conn.execute("UPDATE batches SET undone_at = ? WHERE id = ?", (now_iso(), b))
+    conn.commit()
+    now = snapshot(conn, cfg)
+    assert now["stats_day_tasks"]
+
+    def old(c, task_id=None, ordered=False):
+        assert task_id is None and not ordered
+        return rows(c, "SELECT * FROM tasks WHERE status = 'open'")
+    monkeypatch.setattr(plans, "open_rows", old)
+    assert snapshot(conn, cfg) == now
+
+
 def _as_json(v):
     return json.dumps(v, sort_keys=True, default=str)
 
@@ -439,27 +496,41 @@ PARAMS = ({}, {"period": "all"}, {"period": "last_week"}, {"compare": True}, {"s
 
 
 def test_a_plan_moves_no_stats_figure(conn, cfg):
+    """Each of the three exclusions is needed here (checked by removing each in turn: People's "touched", the changes by source
+    of What Claude proposed, Rhythm's `applies`): one plan-only batch falls on a day of the range with no other batch, on a task
+    with a counterpart that nothing else touched in the range."""
     W.build(conn, cfg)
+    quiet = W._task(conn, 9500, "Ask about the made-up form", source="Manual", counterpart="Pat Example", created_at=W.at("2026-10-10"))
+    conn.commit()
+    busy = {r[0] for r in conn.execute("SELECT DISTINCT substr(created_at, 1, 10) FROM batches")}
+    free = [d for d in (date(2026, 11, n).isoformat() for n in range(2, 26)) if d not in busy]
+    assert free, "the world has a day of the range with no batch"
     month = {"period": "this_month"}
     before = [stats.run(conn, cfg, dict(month, **p), W.TODAY) for p in PARAMS]
-    open_ids = [r[0] for r in conn.execute("SELECT id FROM tasks WHERE status = 'open' ORDER BY id LIMIT 2")]
+    open_ids = [r[0] for r in conn.execute("SELECT id FROM tasks WHERE status = 'open' AND id != ? ORDER BY id LIMIT 2", (quiet,))]
     assert len(open_ids) == 2
     page = {"applied_by": "page"}
     a, b = open_ids
 
     def act(tid, day, on):
         return W._act(conn, cfg, [{"op": "plan", "task_id": tid, "fields": {"day": day}}], "ui", on, cause=page)
+    assert act(quiet, "2026-11-27", free[0])["applied"] == 1                         # a plan-only batch alone on its day
     assert act(a, "2026-11-24", "2026-11-20")["applied"] == 1                       # a plan
     act(b, "2026-11-21", "2026-11-21")
     clear = act(b, None, "2026-11-23")["batch_id"]
     assert batches.undo(conn, clear)["undone"] is True                              # a passed plan restored by an undo
     assert act(a, None, "2026-11-25")["applied"] == 1                               # a clear
-    assert plans.of(conn) == {b: "2026-11-21"}
+    assert plans.of(conn) == {b: "2026-11-21", quiet: "2026-11-27"}
     after = [stats.run(conn, cfg, dict(month, **p), W.TODAY) for p in PARAMS]
+    moved = []
     for p, x, y in zip(PARAMS, before, after):
-        assert x["range"] == y["range"] and x["coverage"] == y["coverage"], p
-        for name in x["panels"]:
-            assert x["panels"][name] == y["panels"][name], (p, name)
+        for k in ("params", "range", "coverage"):
+            if x[k] != y[k]:
+                moved.append((json.dumps(p, sort_keys=True), k))
+        for name in sorted(set(x["panels"]) | set(y["panels"])):
+            if x["panels"].get(name) != y["panels"].get(name):
+                moved.append((json.dumps(p, sort_keys=True), name))
+    assert moved == []
 
 
 def test_a_plan_moves_no_public_or_resume_figure(conn, cfg):
