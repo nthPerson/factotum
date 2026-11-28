@@ -71,7 +71,9 @@ def test_each_problem_refuses():
                     {"name": "Zeta", "public": "detail", "public_name": "same  name"})
     assert V.problems(same, "public") == ["Eps and Zeta have the same public slug."]
     assert V.problems(cfg_with({"name": "Beta", "resume": "x"}), "resume") == ["Beta has resume: x; use detail, aggregate or none."]
-    assert V.problems(cfg_with({"name": "Iota", "resume": "detail"}), "resume") == ["Iota is set to detail and has no public name."]
+    # task stats 3 moved this one line on purpose (design §11.1 line 2117, the plan's "Found in the spec" 6): the resume's own words
+    assert V.problems(cfg_with({"name": "Iota", "resume": "detail"}), "resume") == \
+        ["Iota is set to resume: detail and has neither a resume_name nor a public_name."]
     reserved = cfg_with({"name": "Gamma", "public": "detail", "public_name": "Gamma", "public_slug": "other"})
     assert V.public_key(reserved, "public", "Gamma") == V.OTHER                          # fail closed: counted, never named
     assert V.problems(cfg_with({"name": "Ok", "public": "detail", "public_name": "Ok"}, {"name": "No"}), "public") == []

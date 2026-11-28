@@ -55,6 +55,9 @@ UNTAGGED = "(untagged)"                                 # a split key: the task'
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # Stage 2, the public audience: the panels a public compute gives, whatever was asked (`months` is no private panel)
 PUBLIC_PANELS = ("flow", "follow", "where", "kinds", "signals", "multi", "months")
+# Stage 3, the resume audience: the same panels, split by project (its five additions are computed under it alone)
+RESUME_PANELS = PUBLIC_PANELS
+AUDIENCES = ("private", "public", "resume")
 
 
 @dataclass
@@ -248,10 +251,11 @@ def _change_value(field_: str, v, key_of):
 
 
 def select(rec: Record, cfg, audience: str) -> Record:
-    """A NEW Record for `audience` ("public"; "resume" is read for stage 3), the input untouched: only the tasks whose project
-    is `detail` or `aggregate` for the audience, each project mapped to its public key (a slug or `other`), every free-text
-    value blanked, and every row of another table that names a task gone unless that task is kept (a relation unless both
-    ends are). `compute(..., audience="public")` takes only a record made here."""
+    """A NEW Record for `audience` ("public" or "resume", each read from its own settings), the input untouched: only the
+    tasks whose project is `detail` or `aggregate` for the audience, each project mapped to its key for that audience (a
+    slug or `other`), every free-text value blanked, and every row of another table that names a task gone unless that task
+    is kept (a relation unless both ends are). `compute(..., audience=...)` takes only a record made here for the same
+    audience."""
     if audience not in V.AUDIENCES:
         raise ValueError(f"no such audience: {audience!r}")
     wrong = V.problems(cfg, audience)
@@ -644,9 +648,12 @@ def normalise(params: dict | None, today: date, cfg) -> dict:
 class _Ctx:
     """What every panel reads: the record, the facts, the period, its day ranges and the history start."""
 
-    def __init__(self, rec: Record, fx: dict, cfg, params: dict, today: date, public: bool = False):
+    def __init__(self, rec: Record, fx: dict, cfg, params: dict, today: date, public: bool = False, audience: str = "private"):
         self.rec, self.fx, self.cfg, self.params, self.today = rec, fx, cfg, params, today
-        self.public = public                            # stage 2: the public additions are computed only when this is set
+        # stage 3: "resume" only on a record selected for it; its five additions are computed only when it is set
+        self.audience = audience if audience in ("public", "resume") else ("public" if public else "private")
+        self.resume = self.audience == "resume"
+        self.public = self.audience != "private"        # stage 2: the public additions, under either selected audience
         frm = _iso_day(params.get("from")) if params["period"] == "custom" else None
         to = _iso_day(params.get("to")) if params["period"] == "custom" else None
         self.rng = D.period_range(params["period"], today, cfg, frm, to)
@@ -860,6 +867,11 @@ def _follow(x: _Ctx) -> dict:
     _tag_note(x, "follow", out["notes"], several)
     if x.public:                                        # stage 2: the lived era of the public page (D17), public only
         out["lived"] = _lived(x, fs)
+    if x.resume:                                        # stage 3 (4): the lived era per project key, resume only
+        by: dict[str, list] = {}
+        for f in fs:
+            by.setdefault(f["project"] or "(none)", []).append(f)
+        out["lived_rows"] = {k: _lived(x, by[k]) for k in sorted(by)}
     return out
 
 
@@ -911,9 +923,24 @@ def _share(part: float, total: float) -> int | None:
     return int(math.floor(100 * part / total + 0.5)) if total else None
 
 
+def _floor(x: _Ctx) -> int:
+    """The answers a size (and a kind or project cell) needs: the private floor, or under the resume audience its own (§4.5.2)."""
+    return D.min_answers(x.cfg)["resume" if x.resume else "private"]
+
+
+def _size_checked(x: _Ctx, by_size: dict, floor: int):
+    """Whether a size is "checked" (its figure rests on his answers): `floor` answers of that size; under the resume
+    audience also `min_answers["resume_total"]` live answers in all (§4.5.2: "10 for each size used and 30 in all"). The
+    one test `_estimator`, `_effort_items` (L beside or in the hours) and `_where` (the label) read."""
+    if not x.resume:
+        return lambda s: len(by_size.get(s, [])) >= floor
+    total = sum(len(v) for v in by_size.values()) >= D.min_answers(x.cfg)["resume_total"]
+    return lambda s: total and len(by_size.get(s, [])) >= floor
+
+
 def _estimator(x: _Ctx):
     """(interval of a task or None, the answers each size rests on). Answers are every live one on finished work without steps."""
-    floor, k = D.min_answers(x.cfg)["private"], D.pool_k(x.cfg)
+    floor, k = _floor(x), D.pool_k(x.cfg)
     pool = [f for f in x.counted if f["finished"] and not f["has_steps"] and _answered(f)]
     by_size: dict[str, list] = {}
     by_cell: dict[tuple, list] = {}
@@ -923,11 +950,12 @@ def _estimator(x: _Ctx):
         by_cell.setdefault((f["size"], f["project"] or "(none)"), []).append(f)
         if _one_type(f):
             by_kind.setdefault((f["size"], f["tags"]["type"][0]), []).append(f)
+    ok = _size_checked(x, by_size, floor)
 
     def size_est(size: str):
         got = by_size.get(size, [])
         start = D.start_interval(size, x.cfg)
-        if len(got) < floor:
+        if not ok(size):
             return start, False                            # below the floor: the starting value (L: none)
         return D.pooled([(f["answer"]["lo"], f["answer"]["hi"]) for f in got], start, k), True
 
@@ -956,7 +984,7 @@ def _effort_items(x: _Ctx):
     counted beside the hours (L below its floor), `interval` the estimator, `rest` {by_size, floor, sizes, unsized,
     large_counted}."""
     interval, by_size, floor = _estimator(x)
-    large_counted = len(by_size.get("L", [])) >= floor
+    large_counted = _size_checked(x, by_size, floor)("L")      # L joins the hours only at its floor (the resume's too)
     items = [f for f in x.counted if f["finished"] and not f["has_steps"] and _within(f["close_day"], x.rng)]
     sizes = {s: 0 for s in SIZES + (NO_SIZE,)}
     in_hours, large, unsized = [], [], 0
@@ -977,17 +1005,19 @@ def _effort_items(x: _Ctx):
 def _where(x: _Ctx) -> dict:
     in_hours, large, interval, rest = _effort_items(x)
     by_size, floor, sizes, unsized, large_counted = rest["by_size"], rest["floor"], rest["sizes"], rest["unsized"], rest["large_counted"]
+    ok = _size_checked(x, by_size, floor)
     used_sizes = {f["size"] for f, _ in in_hours}
     answers_used = 0
     for s in used_sizes:
         n = len(by_size.get(s, []))
-        answers_used += n if n >= floor else sum(1 for f, iv in in_hours if f["size"] == s and iv[2] == "own")
+        answers_used += n if ok(s) else sum(1 for f, iv in in_hours if f["size"] == s and iv[2] == "own")
     at_least = any(f["answer"] and f["answer"]["bucket"] == "week_plus" for f, iv in in_hours if iv[2] == "own") or \
         any(any(g["answer"]["bucket"] == "week_plus" for g in by_size.get(f["size"], [])) for f, iv in in_hours if iv[2] == "pooled")
     lo = sum(iv[0] for _, iv in in_hours)
     hi = sum(iv[1] for _, iv in in_hours)
     # "checked" only once a size used in the hours has reached the floor; a task's own answer still gives its own interval
-    label = "checked" if any(len(by_size.get(s, [])) >= floor for s in used_sizes) else "start"
+    # the resume (§4.5.2: "10 answers for EACH size used and 30 in all") says "checked" only when every size used is
+    label = "checked" if used_sizes and (all if x.resume else any)(ok(s) for s in used_sizes) else "start"
     large_in_hours = sum(1 for f, _ in in_hours if f["size"] == "L")
     lo_h, hi_h = D.round_hours(lo / 60), D.round_hours(hi / 60)
     form = "under_10" if hi_h < 10 else "up_to" if lo_h == 0 else "about"     # which words the rounded bounds take
@@ -1017,13 +1047,30 @@ def _where(x: _Ctx) -> dict:
     keys = sorted(set(mids) | set(large_by), key=lambda k: (-mids.get(k, 0.0), k))
     rows = [{"key": k, "share": (_share(mids[k], total) if k in mids else None),
              "tasks": tasks_by.get(k, 0), "large": large_by.get(k, 0)} for k in keys]
+    if x.resume:                                        # stage 3 (2): each project's own hour range, by the panel's own rule
+        for r in rows:
+            mine = [(f, iv) for f, iv in in_hours if r["key"] in _keys(f, split)]
+            r_lo = D.round_hours(sum(iv[0] for _, iv in mine) / 60) if mine else None
+            r_hi = D.round_hours(sum(iv[1] for _, iv in mine) / 60) if mine else None
+            r.update(lo=r_lo, hi=r_hi, form=None if not mine else "under_10" if r_hi < 10 else "up_to" if r_lo == 0 else "about",
+                     at_least=any(_week_plus(f, iv, by_size) for f, iv in mine))
     out = _panel("all", None, len(in_hours), notes, label=label, answers_used=answers_used,
                  answers_given=sum(len(v) for v in by_size.values()), needed=floor, large=len(large), unsized=unsized,
                  large_counted=large_counted, large_in_hours=large_in_hours,
                  hours={"lo": lo_h, "hi": hi_h, "at_least": at_least, "form": form} if in_hours else None,
                  rows=rows, sizes=sizes, meetings=_meetings(x), claude_code=_claude_code(x))
+    if x.resume:                                        # stage 3 (1): the resume's floors, said (needed is its per-size floor)
+        out["needed_total"] = D.min_answers(x.cfg)["resume_total"]
     _tag_note(x, "where", out["notes"], several)
     return out
+
+
+def _week_plus(f: dict, iv, by_size: dict) -> bool:
+    """Whether one task's interval in the hours is open at the top (a "week or more" answer behind it), as the panel's
+    `at_least` reads it: its own answer, or one of its size's answers when its interval is pooled."""
+    if iv[2] == "own":
+        return bool(f["answer"]) and f["answer"]["bucket"] == "week_plus"
+    return iv[2] == "pooled" and any(g["answer"]["bucket"] == "week_plus" for g in by_size.get(f["size"], []))
 
 
 def _meetings(x: _Ctx) -> dict:
@@ -1289,8 +1336,25 @@ def _months(x: _Ctx) -> dict:
             rows.append({"month": f"{y:04d}-{mo:02d}", "finished": by.get(f"{y:04d}-{mo:02d}", 0)})
             y, mo = (y + 1, 1) if mo == 12 else (y, mo + 1)
     notes = (["changeover"] if changeover else []) + (["no_close_day"] if no_day else []) + (["imported_days"] if last_imported else [])
-    return _panel("all", None, sum(by.values()), notes, rows=rows, imported_until=_month(last_imported) if last_imported else None,
-                  changeover=changeover, no_close_day=no_day, projects=_months_by_project(x))
+    out = _panel("all", None, sum(by.values()), notes, rows=rows, imported_until=_month(last_imported) if last_imported else None,
+                 changeover=changeover, no_close_day=no_day, projects=_months_by_project(x))
+    if x.resume:                                        # stage 3 (3): the months each project key was active in the span
+        out["active"] = _active(x)
+    return out
+
+
+def _active(x: _Ctx) -> dict[str, list[str]]:
+    """{project key: [first month, last month]} ("YYYY-MM"), resume only (§15 "the months it was active", ruling a3): over
+    the days IN THE SPAN on which a counted task of the key was finished (its close day) or worked on (`_worked_days`: a
+    start mark, or one of its steps finished); a key with no such day is absent."""
+    worked = _worked_days(x)
+    days: dict[str, list] = {}
+    for f in x.counted:
+        mine = ([f["close_day"]] if f["finished"] and f["close_day"] is not None else []) + list(worked.get(f["id"], ()))
+        mine = [d for d in mine if _within(d, x.rng)]
+        if mine:
+            days.setdefault(f["project"] or "(none)", []).extend(mine)
+    return {k: [_month(min(v)), _month(max(v))] for k, v in sorted(days.items())}
 
 
 def _months_by_project(x: _Ctx) -> dict:
@@ -1376,6 +1440,11 @@ def _public_tags(x: _Ctx, lists: tuple) -> dict:
         out[name] = sorted(({**r, "projects": dict(sorted(r["projects"].items()))} for r in rows.values()),
                            key=lambda r: (r.get("kind") == "counted", -r["tasks"], r["key"]))
         out[name + "_tagged"] = len(tagged)
+        if x.resume:                                    # stage 3 (5): per project key, its tasks with the list set (a share's base)
+            by: dict[str, int] = {}
+            for f in tagged:
+                by[f["project"] or "(none)"] = by.get(f["project"] or "(none)", 0) + 1
+            out.setdefault("tagged_by_project", {})[name] = dict(sorted(by.items()))
     return out
 
 
@@ -1742,22 +1811,26 @@ def _clamp(params: dict, fx: dict, today: date, cfg) -> None:
         params["from"], params["to"] = _iso(min(earliest, to)), _iso(to)     # `to` as read, so a reversed pair stays in order
 
 def compute(rec: Record, cfg, params: dict, today: date, audience: str = "private") -> dict:
-    """Every asked panel's figures for the period: numbers, days and ids, never a sentence. Two audiences: "private" (the
-    Stats tab, the box, the voice, the command) and, since stage 2, "public", accepted only on a record `select` made for it
-    (else ValueError("select the record first")); its panels are PUBLIC_PANELS and its split none whatever was asked, and
-    only under it are `months` and the additions to Kinds, Signals and Multi-step work computed (`_Ctx.public`), so every
-    private answer is what it was."""
-    if audience not in ("private", "public"):
+    """Every asked panel's figures for the period: numbers, days and ids, never a sentence. Three audiences: "private" (the
+    Stats tab, the box, the voice, the command); since stage 2, "public", and since stage 3, "resume", each accepted only on
+    a record `select` made for that audience (else ValueError("select the record first")). Public: PUBLIC_PANELS, split none
+    whatever was asked. Resume: RESUME_PANELS, split project (so Flow, Follow-through and Where it went give a row per key),
+    any period. Only under either are `months` and the stage 2 additions to Kinds, Signals, Follow-through and Multi-step
+    work computed (`_Ctx.public`), and only under the resume its floors and its five additions (`_Ctx.resume`: per-key hour
+    ranges in `where.rows`, `months.active`, `follow.lived_rows`, `finished_or_worked.tagged_by_project`), so every private
+    and every public answer is what it was."""
+    if audience not in AUDIENCES:
         raise ValueError(f"no such audience here: {audience!r}")
-    public = audience == "public"
-    if public and rec.audience != "public":
+    if audience != "private" and rec.audience != audience:
         raise ValueError("select the record first")
     params = normalise(params, today, cfg)
-    if public:
+    if audience == "public":
         params["panels"], params["split"] = list(PUBLIC_PANELS), "none"
+    elif audience == "resume":
+        params["panels"], params["split"] = list(RESUME_PANELS), "project"
     fx = facts(rec, cfg, today)
     _clamp(params, fx, today, cfg)
-    x = _Ctx(rec, fx, cfg, params, today, public=public)
+    x = _Ctx(rec, fx, cfg, params, today, audience=audience)
     created = [f["created_day"] for f in fx.values() if f["created_day"]]
     snaps = sorted(x.snap_days)
     return {"params": params,

@@ -802,9 +802,11 @@ def approve(w, cfg, hid, *, text, rev, ticked, audiences) -> dict:
     ok = {_plain(x).casefold() for x in ticked}
     if any(f["word"].casefold() not in ok for f in fl):
         raise Refused(409, WORDS["flagged"], flags=fl)
-    if "public" in named:                         # the bundle's own walk would refuse it: no tick keeps it (fix pass, item 2)
-        from . import stats_public
-        if stats_public.hidden_in(words, stats_public.forbidden(w, cfg)):
+    # the walk of each audience named would refuse it: no tick keeps it (fix pass, item 2); the resume answers to its own
+    # hidden list as the public page does to its own (stage 3, ruling a2)
+    from . import stats_public
+    for aud in named:
+        if stats_public.hidden_in(words, stats_public.forbidden(w, cfg, aud)):
             raise Refused(409, WORDS["hidden"], why="hidden")
     at = now_iso()
     same = words == row["text"]

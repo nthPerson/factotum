@@ -49,8 +49,13 @@ WORDS = {
     "same_slug": "{a} and {b} have the same public slug.",
     "too_long": "{project}'s {what} is over 200 characters.",
     "line_break": "{project}'s {what} holds a line break.",
+    # stage 3: what the resume says in place of no_name, same_slug and no_slug (§11.1 line 2117 for the first)
+    "no_name_resume": "{project} is set to resume: detail and has neither a resume_name nor a public_name.",
+    "same_slug_resume": "{a} and {b} have resume names that read the same; give one of them a public_slug.",
+    "no_slug_resume": "{project}'s resume name has no letter or digit Factotum can use as a key; give it a public_slug.",
 }
 WHAT = {"name": "public name", "description": "public description"}
+WHAT_RESUME = {"name": "resume name", "description": "resume description"}
 
 
 @dataclass(frozen=True)
@@ -125,9 +130,14 @@ def setting(cfg, audience: str, project) -> str:
 
 
 def problems(cfg, audience: str) -> list[str]:
-    """The reasons a build for the audience is refused, each a sentence to him; [] = buildable."""
+    """The reasons a build for the audience is refused, each a sentence to him; [] = buildable. The resume says its own words
+    for a missing label, a key that cannot be made and two labels that read the same (stage 3)."""
     _check(audience)
     key = audience
+    resume = audience == "resume"
+    what_ = WHAT_RESUME if resume else WHAT
+    no_name, no_slug, same_slug = (("no_name_resume", "no_slug_resume", "same_slug_resume") if resume
+                                   else ("no_name", "no_slug", "same_slug"))
     out: list[str] = []
     seen: set[str] = set()
     slugs: dict[str, str] = {}
@@ -143,23 +153,23 @@ def problems(cfg, audience: str) -> list[str]:
         if value != "detail":
             continue
         if label is None:
-            out.append(WORDS["no_name"].format(project=name))
+            out.append(WORDS[no_name].format(project=name))
         for what, text in (("name", label), ("description", desc)):
             if text is None:
                 continue
             if "\n" in text or "\r" in text or " " in text or " " in text:
-                out.append(WORDS["line_break"].format(project=name, what=WHAT[what]))
+                out.append(WORDS["line_break"].format(project=name, what=what_[what]))
             elif len(text) > TEXT_MAX:
-                out.append(WORDS["too_long"].format(project=name, what=WHAT[what]))
+                out.append(WORDS["too_long"].format(project=name, what=what_[what]))
         slug = of(cfg, audience)[name].slug
         if slug is None:
             continue                                  # no public name and no slug: said once above
         if slug == "":
-            out.append(WORDS["no_slug"].format(project=name))
+            out.append(WORDS[no_slug].format(project=name))
         elif not usable_slug(slug):
             out.append(WORDS["bad_slug"].format(project=name, slug=slug))
         elif slug in slugs:
-            out.append(WORDS["same_slug"].format(a=slugs[slug], b=name))
+            out.append(WORDS[same_slug].format(a=slugs[slug], b=name))
         else:
             slugs[slug] = name
     return out

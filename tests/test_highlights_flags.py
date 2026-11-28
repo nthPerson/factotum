@@ -183,9 +183,11 @@ def _drafted(conn, cfg, g, text="Rebuilt the beds before the frost."):
     return row(conn, g)
 
 
-def test_a_ticked_hidden_name_is_refused_for_the_public_page_only(conn, world):
+def test_a_ticked_hidden_name_is_refused_for_every_audience(conn, world):
     """Item 2: a text the bundle's walk would refuse (Project B's alias) is flagged; every flag ticked, an approval for the public
-    page is still refused 409 `hidden` (nothing written, rev unchanged); the same text for the resume only is taken."""
+    page is still refused 409 `hidden` (nothing written, rev unchanged). Task stats 3 moved this pin on purpose (ruling a2):
+    the same text for the resume only is refused too, B being hidden from the resume (no `resume:` line), as the export's
+    walk would refuse it; renamed from `..._for_the_public_page_only`."""
     cfg, g = world
     both = PW.set_public(cfg, PW.A, "detail", resume="detail")
     r = _drafted(conn, both, g)
@@ -204,9 +206,12 @@ def test_a_ticked_hidden_name_is_refused_for_the_public_page_only(conn, world):
     assert e.value.why == "hidden"
     conn.rollback()
     ticks = [f["word"] for f in H.flags(conn, both, text, g, aud=["resume"])]
-    out = H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=["resume"])
-    conn.commit()
-    assert out["resume_at"] and out["public_at"] is None and row(conn, g)["text"] == text
+    with pytest.raises(H.Refused) as e:                                      # the resume alone: refused by its own hidden list
+        H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=["resume"])
+    assert (e.value.status, e.value.why) == (409, "hidden")
+    conn.rollback()
+    after = row(conn, g)
+    assert (after["rev"], after["text"], after["resume_at"], after["state"]) == (r["rev"], None, None, "draft")
 
 
 def test_the_routes_say_hidden_with_its_code(conn, world, tmp_path):

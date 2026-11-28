@@ -1205,13 +1205,15 @@ def render(tree: dict, labels: list[str], cfg, *, check: bool = False) -> dict[s
 
 # ---- the last walk ------------------------------------------------------------------------------------------------------------------
 
-def forbidden(conn, cfg) -> list[str]:
-    """What must never stand in a byte of the bundle (§11.2 step 5): the internal name of every project that is not detail
-    (configured or only on a task) and, read from its config entry, its `public_name`, `public_slug` and `resume_name` (fix
-    round 1: a hidden project's own public words are hidden too; its descriptions are prose, not names); every `heard_as`
-    alias but one that equals its own detail project's public label once normalised; every counterpart and waiting-on value;
-    and `owner.emails`."""
-    shown = V.of(cfg, "public")
+def forbidden(conn, cfg, audience: str = "public") -> list[str]:
+    """What must never stand in a byte of the bundle (§11.2 step 5), or of the resume export with `audience` "resume" (stage
+    3; the one rule, each audience read from its own settings): the internal name of every project that is not detail FOR
+    THE AUDIENCE (configured or only on a task) and, read from its config entry, its `public_name`, `public_slug` and
+    `resume_name` (fix round 1: a hidden project's own public words are hidden too; its descriptions are prose, not names;
+    so a project public by name and aggregate for the resume has its public words hidden from the resume); every `heard_as`
+    alias but one that equals its own detail project's label for the audience once normalised; every counterpart and
+    waiting-on value; and `owner.emails`."""
+    shown = V.of(cfg, audience)
     out: set[str] = {n for n, s in shown.items() if s.setting != "detail"}
     for p in C.get(cfg or {}, "taxonomy.projects", None) or []:
         if not isinstance(p, dict):
@@ -1293,7 +1295,8 @@ def _found(text: str, patterns: list) -> bool:
 
 def hidden_in(text: str, forbidden_: list[str]) -> bool:
     """Whether `text`, searched whole as the walk searches a free text (a highlight, the title), holds a hidden name of
-    `forbidden_` (`forbidden(conn, cfg)`): the one rule `highlights.approve` reads for the public page (fix pass, item 2)."""
+    `forbidden_` (`forbidden(conn, cfg, audience)`): the one rule `highlights.approve` reads for each audience named (fix pass,
+    item 2; the resume since stage 3)."""
     return _found(text if isinstance(text, str) else "", _patterns(forbidden_))
 
 
