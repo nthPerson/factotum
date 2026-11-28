@@ -255,8 +255,9 @@ def test_the_sessions_process_lists_only_factotums_tools(db, cfg):
     finally:
         k.kill()
     # the base moved on purpose (task stats 1b): d053d29 added the tagging run kind's budget, timeout and model lines to runner.py's three
-    # tables and nothing else (git diff b95b2db d053d29 -- factotum/claude/runner.py shows those three lines only)
-    out = subprocess.run(["git", "diff", "--stat", "d053d29", "--", "tests/test_runner_kept.py", "factotum/claude/runner.py"], cwd=ROOT,
+    # tables and nothing else (git diff b95b2db d053d29 -- factotum/claude/runner.py shows those three lines only); and again (task stats
+    # 2): ffa918a added the highlight run kind's three lines and nothing else (git diff d053d29 ffa918a -- the same two files)
+    out = subprocess.run(["git", "diff", "--stat", "ffa918a", "--", "tests/test_runner_kept.py", "factotum/claude/runner.py"], cwd=ROOT,
                          capture_output=True, text=True, timeout=30)
     if out.returncode == 0:
         assert out.stdout.strip() == ""                                            # kept_init_ok and its tests unedited
