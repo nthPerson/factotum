@@ -1942,3 +1942,20 @@ body.vguide-on { overflow: hidden; }
   .pubflag input, .pubaud input { width: 22px; height: 22px; }
   .pubhlcard textarea { font-size: 16px; }
 }
+/* The preview's head and frames in #pub-host, outside #panel (app.js publicHostSync), above the panel in its column, as the assistant's
+   stack stands; a draw of the panel never loads the frames again. */
+.pubhost { min-width: 0; }
+.pubhost .pubfig iframe { max-width: 100%; }
+@media (min-width: 861px) {
+  body.pub-on main { grid-template-rows: auto 1fr; }
+  body.pub-on aside.rail { grid-row: 1 / span 2; }
+  body.pub-on .pubhost { grid-column: 2; grid-row: 1; }
+  body.pub-on .panel { grid-column: 2; grid-row: 2; }
+}
+@media (min-width: 1280px) { body.pub-on.assist-on .assist { grid-row: 1 / span 2; } }
+@media (min-width: 861px) and (max-width: 1279px) {
+  body.pub-on.assist-on main { grid-template-rows: auto auto 1fr; }
+  body.pub-on.assist-on aside.rail { grid-row: 1 / span 3; }
+  body.pub-on.assist-on .pubhost { grid-row: 2; }
+  body.pub-on.assist-on .panel { grid-row: 3; }
+}

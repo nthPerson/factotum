@@ -177,7 +177,7 @@
   const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0, view: null, readAt: 0, reading: false, readErr: '' };
   // Stats stage 2 (Task 5): the public work record's fixed words (the preview at /stats/publish, Publish and Download, highlights, Settings → Stats'
   // rows, the opened task's line). Every name, label, reason, draft and server sentence drawn beside them is data, through esc.
-  const PUBLIC_WORD = { title: 'Public work record', back: 'Stats', loading: 'Building the preview…', failed: 'The preview could not be read: {why}', retry: 'Try again', nothing: 'No project is visible yet. To show one, give it public: detail and a public_name (or public: aggregate to count it without a name) in taxonomy.projects in your config file, then restart Factotum.', refused: 'The page cannot be built until this is put right in your config file:', wide: 'At full width', phone: 'On a phone (390 px)', card: 'The card for your own page (320 × 260)', frameWide: 'Your public page at full width', framePhone: 'Your public page on a phone', frameCard: 'Your public card', noFrames: 'The preview could not be drawn: the build gave no address for it.', sizes: 'Sizes: {list}.', kb: '{f} {n} KB', mine: 'Only you see these lists: the page names only the projects shown by name.', named: 'Shown by name', unnamed: 'Counted without a name', notCounted: 'Not counted', noneHere: 'None.', asLabel: 'shown as {label}', keepOut: 'To keep a project out of every figure, set it to none.', withheldHead: 'Held back this time', withheld: { follow_outside_floor: 'Commitments to outside deadlines are held back until enough of them have come due.', follow_own_floor: 'Your own commitments are held back until enough of them have come due.', kinds_floor: 'Kinds of work are held back until enough finished tasks have a kind.', effort_answers: 'The share of estimated effort is held back until enough of your estimates are answered.', signals_unchecked: 'Signals read by the model are held back until you have checked a sample of tags.', data_file: 'The data file is left out because the page is not to be indexed. Download holds it.' }, withheldCode: 'Held back this time: {code}.', changedHead: 'Settings changed since the last Publish', changed: { named: '{project}: now shown by name. A reader who compares the two versions will see its name beside work that was already counted.', unnamed: '{project}: no longer shown by name. The old version names it; the new one still counts its work.', none: '{project}: now set to none. The totals fall by its work.', counted: '{project}: now counted without a name. The totals take in its work.' }, newHead: 'New since the last Publish', newNamed: 'Shown by name for the first time: {list}.', newTags: 'Tag names appearing for the first time: {list}.', newAdded: 'Highlights added: {n}.', newWithdrawn: 'Highlights withdrawn: {n}.', newPanels: 'Panels switched: {list}.', newNone: 'Nothing is new since the last Publish.', panels: { glance: 'At a glance', effort: 'Share of estimated effort', kinds: 'Kinds of work', skills: 'Skills', follow_through: 'Commitments that came due', goals: 'Multi-step work', signals: 'Signals', months: 'Finished tasks by month', projects: 'Projects' }, actsHead: 'Publish', noTitle: 'Set stats.public.title in your config file before publishing or downloading.', noFolder: 'No publish folder is set: give stats.publish.folder in your config file to publish into your site. Download works without one.', toFolder: 'Publish to {label}', toZip: 'Download a zip', confirmFolder: 'Check this, then publish', confirmZip: 'Check this, then download', publishNow: 'Publish', downloadNow: 'Download', cancel: 'Cancel', publishing: 'Writing the files…', zipping: 'Preparing the zip…', confirming: 'Asking for the confirmation…', downloaded: 'stats.zip was handed to your browser.', written: 'Written: {list}.', removed: 'Removed: {list}.', unchanged: 'Unchanged: {list}.', snippet: 'Paste this once into your own page:', again: 'Preview again', notDone: 'Not done: {why}', stale: { changed: 'Your public work record is {days} days old and its numbers have changed.', withdrawn: 'Your public work record still shows a highlight you withdrew.', unnamed: 'Your public work record still names a project you no longer show by name.' }, staleBare: 'Your public work record has gone stale.', toFolderBare: 'Publish to your folder', later: 'Remind me later', laterDone: 'The reminder is put off.', hlHead: 'Highlights', hlSub: 'One sentence about finished work, drafted by a small Claude run. Nothing is shown until you approve its words.', needs: 'needs your approval for the public page', needsOther: 'needs your approval', flagsHead: 'Flagged words: edit them out, or tick each one to keep it.', flags: { address: 'an address', digits: 'a long number', task_number: 'a task number', person: 'a person', project: 'a project name', name_like: 'looks like a name', codename: 'a word only one project uses', repeats: 'words from the task names' }, sentence: 'The sentence', audHead: 'Approve it for', aud: { public: 'The public page', resume: 'The resume' }, approve: 'Approve', discard: 'Discard', withdraw: { public: 'Withdraw from the public page', resume: 'Withdraw from the resume' }, approvedFor: 'Approved for: {list}.', queued: 'Waiting to be drafted.', failedDraft: 'The draft did not finish.', draftAgain: 'Draft again', withdrawn: 'Withdrawn.', drafts: 'Waiting for you', approved: 'Approved', withdrawnHead: 'Withdrawn', reached: 'Draft highlights for reached goals', reachedN: '{n} reached goals wait for a highlight.', reachedOne: '1 reached goal waits for a highlight.', hlOff: 'Draft highlights is off in Settings → Stats.', asked: 'Asked. The scheduler drafts it within a few minutes.', askedN: 'Queued {n} drafts. They are drafted one at a time within the day\'s limit, so some may wait until a later day.', askedOne: 'Queued 1 draft. The scheduler drafts it within a few minutes.', hlNone: 'No highlight waits for you.', taskDraft: 'Draft a highlight', taskSaid: { queued: 'A highlight for this task waits to be drafted.', draft: 'A highlight for this task is drafted and needs your approval.', approved: 'This task has an approved highlight.', withdrawn: 'This task\'s highlight was withdrawn.', discarded: 'This task\'s last highlight was discarded.' }, taskOpen: 'Open the preview', setHead: 'Public work record', switch: 'Draft highlights', switchSub: 'One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it. About 4 cents a draft (an estimate); at most 60 cents a day.', remind: 'Remind me when my public page is stale', remindSub: 'One notification when the page you published has gone stale. Nothing is sent before your first Publish or without a folder.', staleDays: 'Days before it counts as stale', staleDaysSub: 'At least 7; its numbers must have changed too.', visHead: 'What each project shows', visSub: 'Set in your config file (taxonomy.projects: public and resume); read only here.', visCols: ['Project', 'Public page', 'Resume'], vis: { detail: 'by name', aggregate: 'counted without a name', none: 'not counted' }, visNone: 'No project is set to show yet.', visFile: 'set in your config file', titleSet: 'The page has a title.', lastPub: 'Last published {when}, {how}.', hows: { folder: 'to {label}', download: 'as a zip' }, open: 'Preview your public page' };
+  const PUBLIC_WORD = { title: 'Public work record', back: 'Stats', loading: 'Building the preview…', failed: 'The preview could not be read: {why}', retry: 'Try again', nothing: 'No project is visible yet. To show one, give it public: detail and a public_name (or public: aggregate to count it without a name) in taxonomy.projects in your config file, then restart Factotum.', refused: 'The page cannot be built until this is put right in your config file:', wide: 'At full width', phone: 'On a phone (390 px)', card: 'The card for your own page (320 × 260)', frameWide: 'Your public page at full width', framePhone: 'Your public page on a phone', frameCard: 'Your public card', noFrames: 'The preview could not be drawn: the build gave no address for it.', sizes: 'Sizes: {list}.', kb: '{f} {n} KB', mine: 'Only you see these lists: the page names only the projects shown by name.', named: 'Shown by name', unnamed: 'Counted without a name', notCounted: 'Not counted', noneHere: 'None.', asLabel: 'shown as {label}', keepOut: 'To keep a project out of every figure, set it to none.', withheldHead: 'Held back this time', withheld: { follow_outside_floor: 'Commitments to outside deadlines are held back until enough of them have come due.', follow_own_floor: 'Your own commitments are held back until enough of them have come due.', kinds_floor: 'Kinds of work are held back until enough finished tasks have a kind.', effort_answers: 'The share of estimated effort is held back until enough of your estimates are answered.', signals_unchecked: 'Signals read by the model are held back until you have checked a sample of tags.', data_file: 'The data file is left out because the page is not to be indexed. Download holds it.' }, withheldCode: 'Held back this time: {code}.', changedHead: 'Settings changed since the last Publish', changed: { named: '{project}: now shown by name. A reader who compares the two versions will see its name beside work that was already counted.', unnamed: '{project}: no longer shown by name. The old version names it; the new one still counts its work.', none: '{project}: now set to none. The totals fall by its work.', counted: '{project}: now counted without a name. The totals take in its work.' }, newHead: 'New since the last Publish', newNamed: 'Shown by name for the first time: {list}.', newTags: 'Tag names appearing for the first time: {list}.', newAdded: 'Highlights added: {n}.', newWithdrawn: 'Highlights withdrawn: {n}.', newPanels: 'Panels switched: {list}.', newNone: 'Nothing is new since the last Publish.', panels: { glance: 'At a glance', effort: 'Share of estimated effort', kinds: 'Kinds of work', skills: 'Skills', follow_through: 'Commitments that came due', goals: 'Multi-step work', signals: 'Signals', months: 'Finished tasks by month', projects: 'Projects' }, actsHead: 'Publish', noTitle: 'Set stats.public.title in your config file before publishing or downloading.', noFolder: 'No publish folder is set: give stats.publish.folder in your config file to publish into your site. Download works without one.', toFolder: 'Publish to {label}', toZip: 'Download a zip', confirmFolder: 'Check this, then publish', confirmZip: 'Check this, then download', publishNow: 'Publish', downloadNow: 'Download', cancel: 'Cancel', publishing: 'Writing the files…', zipping: 'Preparing the zip…', confirming: 'Asking for the confirmation…', downloaded: 'work-record.zip was handed to your browser.', written: 'Written: {list}.', removed: 'Removed: {list}.', unchanged: 'Unchanged: {list}.', confirmAgain: 'Confirm again', panelState: { new: '{panel}: new.', changed: '{panel}: changed.', added: '{panel}: now shown.', gone: '{panel}: no longer shown.' },notDone: 'Not done: {why}', stale: { changed: 'Your public work record is {days} days old and its numbers have changed.', withdrawn: 'Your public work record still shows a highlight you withdrew.', unnamed: 'Your public work record still names a project you no longer show by name.' }, staleBare: 'Your public work record has gone stale.', toFolderBare: 'Publish to your folder', later: 'Remind me later', laterDone: 'The reminder is put off.', hlHead: 'Highlights', hlSub: 'One sentence about finished work, drafted by a small Claude run. Nothing is shown until you approve its words.', needs: 'needs your approval for the public page', needsOther: 'needs your approval', flagsHead: 'Flagged words: edit them out, or tick each one to keep it.', flags: { address: 'an address', digits: 'a long number', task_number: 'a task number', person: 'a person', project: 'a project name', name_like: 'looks like a name', codename: 'a word only one project uses', repeats: 'words from the task names' }, sentence: 'The sentence', audHead: 'Approve it for', aud: { public: 'The public page', resume: 'The resume' }, approve: 'Approve', discard: 'Discard', withdraw: { public: 'Withdraw from the public page', resume: 'Withdraw from the resume' }, approvedFor: 'Approved for: {list}.', queued: 'Waiting to be drafted.', failedDraft: 'The draft did not finish.', draftAgain: 'Draft again', withdrawn: 'Withdrawn.', drafts: 'Waiting for you', approved: 'Approved', withdrawnHead: 'Withdrawn', reached: 'Draft highlights for reached goals', reachedN: '{n} reached goals wait for a highlight.', reachedOne: '1 reached goal waits for a highlight.', hlOff: 'Draft highlights is off in Settings → Stats.', asked: 'Asked. The scheduler drafts it within a few minutes.', askedN: 'Queued {n} drafts. They are drafted one at a time within the day\'s limit, so some may wait until a later day.', askedOne: 'Queued 1 draft. The scheduler drafts it within a few minutes.', hlNone: 'No highlight waits for you.', taskDraft: 'Draft a highlight', taskSaid: { queued: 'A highlight for this task waits to be drafted.', draft: 'A highlight for this task is drafted and needs your approval.', approved: 'This task has an approved highlight.', withdrawn: 'This task\'s highlight was withdrawn.', discarded: 'This task\'s last highlight was discarded.' }, taskOpen: 'Open the preview', setHead: 'Public work record', switch: 'Draft highlights', switchSub: 'One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it. About 4 cents a draft (an estimate); at most 60 cents a day.', remind: 'Remind me when my public page is stale', remindSub: 'One notification when the page you published has gone stale. Nothing is sent before your first Publish or without a folder.', staleDays: 'Days before it counts as stale', staleDaysSub: 'At least 7; its numbers must have changed too.', visHead: 'What each project shows', visSub: 'Set in your config file (taxonomy.projects: public and resume); read only here.', visCols: ['Project', 'Public page', 'Resume'], vis: { detail: 'by name', aggregate: 'counted without a name', none: 'not counted' }, visNone: 'No project is set to show yet.', visFile: 'set in your config file', titleSet: 'The page has a title.', lastPub: 'Last published {when}, {how}.', hows: { folder: 'to {label}', download: 'as a zip' }, open: 'Preview your public page' };
   // The preview's state: `view` GET /api/stats/public/preview, `over` GET /api/stats/public, `hl` the highlights' listing (GET /api/stats/highlights,
   // then each tap's answer); one read at a time; `confirm` the confirmation in force {how, sha, words, token}: the token lives here only (never in
   // the address, `draft`, storage or an attribute) and is dropped at its one use or a refusal; `busy` the tap in flight; `msg` a refusal's or an
@@ -9216,7 +9216,8 @@
   // The tab's controls (wire() calls it beside wireSearch): the pickers, a panel's fold, a chart's table, an answer, the list's two buttons,
   // a task's link, Try again.
   function wireStats(panel) {
-    const sel = (id, f) => { const el = document.getElementById(id); if (el) { el.onchange = () => f(el); el.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); }); } };
+    if (stv.publish || document.getElementById('pub-host')) publicHostSync();      // stats stage 2: the preview's frames, outside #panel
+    const sel =(id, f) => { const el = document.getElementById(id); if (el) { el.onchange = () => f(el); el.addEventListener('keydown', e => { if (e.key !== 'Escape') e.stopPropagation(); }); } };
     sel('st-period', el => statsSet({ period: el.value }));
     sel('st-split', el => statsSet({ split: el.value }));
     sel('st-compare', el => statsSet({ compare: !!el.checked }));
@@ -9600,8 +9601,7 @@
     if (ve) { if (ve.message === 'signed out') return; pub.readErr = ve.detail || ve.message || 'no answer'; }
     else { pub.readErr = ''; pub.view = v && typeof v === 'object' ? v : null; }
     if (o && typeof o === 'object') pub.over = o;
-    if (h && typeof h === 'object') pub.hl = h;
-    else if (!pub.hl && pub.view && pub.view.highlights && typeof pub.view.highlights === 'object') pub.hl = pub.view.highlights;
+    if (h && typeof h === 'object') pub.hl = h;      // the rows come from the listing only: the preview's and the overview's `highlights` are counts
     if (pub.again) { publicRead(); return; }
     publicDrawSoft();
   }
@@ -9621,21 +9621,27 @@
   }
   // Leave the preview for the Stats tab (/stats).
   function publicLeave() { stv.publish = false; setAddress('/stats'); render(); }
-  // A refusal's words as the server said them (400, 409), with its code when it gave one; a stale build offers Preview again, busy does not.
+  // A refusal's words as the server said them (400, 409: `{detail, why}`), the page branching only on the code `why`: a confirmation used,
+  // lapsed or made for numbers that changed (`token`, `lapsed`, `stale`) offers Confirm again; `busy` and the rest are said in place.
   function publicRefusal(e) {
-    const b = e && e.body && typeof e.body === 'object' ? e.body : {}, code = typeof b.code === 'string' ? b.code : typeof b.error === 'string' ? b.error : '';
-    return { t: (e && e.detail) || statsFill(PUBLIC_WORD.notDone, { why: (e && e.message) || 'no answer' }), warn: true, code, again: !!(e && e.status === 409 && code !== 'busy') };
+    const b = e && e.body && typeof e.body === 'object' ? e.body : {}, why = typeof b.why === 'string' ? b.why : '';
+    return { t: (e && e.detail) || statsFill(PUBLIC_WORD.notDone, { why: (e && e.message) || 'no answer' }), warn: true, why, again: ['stale', 'lapsed', 'token'].includes(why) };
   }
   // One POST (Content-Type: application/json, through api()): [answer, null] or [null, the error].
   function publicCall(path, body) {
     return api(path, { method: 'POST', body: JSON.stringify(body || {}) }).then(r => [r, null], e => [null, e]);
   }
-  // The preview (pure): `v` GET /api/stats/public/preview, `w` PUBLIC_WORD, `s` publicState(). Each state has its root #pub-view with
-  // data-pub-state: loading, failed, nothing_visible, refused, ok.
+  // The preview's head: back to the Stats tab, and the title.
+  function publicHeadHtml(w) { return `<p class="pubback"><a href="/stats" data-pub="back">‹ ${esc(w.back)}</a></p><h2 class="pubtitle">${esc(w.title)}</h2>`; }
+  // A build's hash as the server makes it (64 hex): the only thing the page puts into a frame's address.
+  function publicSha(s) { return typeof s === 'string' && /^[0-9a-f]{64}$/.test(s); }
+  // The preview in #panel (pure): `v` GET /api/stats/public/preview, `w` PUBLIC_WORD, `s` publicState(). Each state has its root #pub-view
+  // with data-pub-state: loading, failed, nothing_visible, refused, ok. In the ok state the head and the frames stand in #pub-host above
+  // the panel (publicHostSync), so a redraw of the panel never loads the frames again.
   function publicPreviewHtml(v, w, s) {
     s = s || {};
-    const head = `<p class="pubback"><a href="/stats" data-pub="back">‹ ${esc(w.back)}</a></p><h2 class="pubtitle">${esc(w.title)}</h2>`;
-    const shell = (state, body) => `<div class="stats pubview" id="pub-view" data-pub-state="${state}">${head}${publicStaleHtml(s.over, w, s)}${body}</div>`;
+    const hosted = !!(v && typeof v === 'object' && v.state === 'ok' && publicSha(v.sha));
+    const shell = (state, body) => `<div class="stats pubview" id="pub-view" data-pub-state="${state}">${hosted ? '' : publicHeadHtml(w)}${publicStaleHtml(s.over, w, s)}${body}</div>`;
     const retry = `<button class="btn small" data-pub="reread">${esc(w.retry)}</button>`;
     if (!v || typeof v !== 'object') return s.readErr ? shell('failed', `<div class="empty">${esc(statsFill(w.failed, { why: s.readErr }))} ${retry}</div>`) : shell('loading', `<div class="empty">${esc(w.loading)}</div>`);
     const err = s.readErr ? `<p class="hint warn" role="status">${esc(statsFill(w.failed, { why: s.readErr }))} ${retry}</p>` : '';
@@ -9645,19 +9651,39 @@
       return shell('refused', err + `<p class="pubnote">${esc(w.refused)}</p><ul class="pubreasons">${rs}</ul>` + publicHighlightsHtml(s.hl, w, s));
     }
     if (v.state !== 'ok') return shell('loading', err + `<div class="empty">${esc(w.loading)}</div>`);
-    return shell('ok', err + publicFramesHtml(v, w) + publicListsHtml(v.private, w) + publicNotesHtml(v, w) + publicHighlightsHtml(s.hl, w, s) + publicActsHtml(v, w, s));
+    return shell('ok', err + (hosted ? '' : `<p class="hint warn" data-pub-noframes>${esc(w.noFrames)}</p>`) + publicListsHtml(v.private, w) + publicNotesHtml(v, w) + publicHighlightsHtml(s.hl, w, s) + publicActsHtml(v, w, s));
   }
   // The bundle in three sandboxed frames (no allow- token: an opaque origin, no script) from the server's preview address only: the page at
-  // full width and at 390 px, and the card at 320 × 260. A hash that is not a plain token draws no frame.
+  // full width and at 390 px, and the card at 320 × 260, then the files' sizes. A hash that is not the server's draws no frame.
   function publicFramesHtml(v, w) {
-    const sha = String(v.sha == null ? '' : v.sha);
-    if (!/^[A-Za-z0-9_-]{8,128}$/.test(sha)) return `<p class="hint warn" data-pub-noframes>${esc(w.noFrames)}</p>`;
+    const sha = v && v.sha;
+    if (!publicSha(sha)) return `<p class="hint warn" data-pub-noframes>${esc(w.noFrames)}</p>`;
     const frame = (f, cls, title) => `<iframe sandbox src="/stats/preview/${sha}/${f}" class="${cls}" id="pub-frame-${cls.slice(3)}" title="${esc(title)}" referrerpolicy="no-referrer"></iframe>`;
     const sizes = v.sizes && typeof v.sizes === 'object' ? Object.keys(v.sizes).map(f => statsFill(w.kb, { f, n: Math.max(1, Math.round((Number(v.sizes[f]) || 0) / 1024)) })).join(' · ') : '';
     return `<div class="pubframes"><figure class="pubfig pubwidefig"><figcaption>${esc(w.wide)}</figcaption>${frame('index.html', 'pubwide', w.frameWide)}</figure>`
       + `<figure class="pubfig pubphonefig"><figcaption>${esc(w.phone)}</figcaption>${frame('index.html', 'pubphone', w.framePhone)}</figure></div>`
       + `<figure class="pubfig pubcardfig"><figcaption>${esc(w.card)}</figcaption>${frame('card.html', 'pubcard', w.frameCard)}</figure>`
       + (sizes ? `<p class="hint">${esc(statsFill(w.sizes, { list: sizes }))}</p>` : '');
+  }
+  // What #pub-host holds (pure): the head and the frames of one build.
+  function publicHostHtml(v, w) { return `<div class="pubview pubhosthead" id="pub-hosted">${publicHeadHtml(w)}${publicFramesHtml(v, w)}</div>`; }
+  // The frames live outside #panel: render() rebuilds the panel on every draw, a frame drawn again loads again, and each load rebuilds the
+  // bundle on the server. One section #pub-host before #panel (made once, as #assist stands outside it) holds the head and the frames of
+  // one build: its markup is set only when the hash changes, and it is shown only while the preview is drawn in the ok state; hidden, its
+  // frames are kept. wireStats calls this after every draw.
+  function publicHostSync() {
+    const v = pub.view, sha = v && typeof v === 'object' && v.state === 'ok' && publicSha(v.sha) ? v.sha : '';
+    const want = ui.tab === 'stats' && stv.publish && ui.page === null && ui.card === null ? sha : '';
+    let host = document.getElementById('pub-host');
+    if (!host) {
+      const panel = document.getElementById('panel');
+      if (!want || !panel || !panel.parentNode) return;
+      host = document.createElement('section'); host.id = 'pub-host'; host.className = 'pubhost'; host.hidden = true;
+      panel.parentNode.insertBefore(host, panel);
+    }
+    if (want && host.dataset.sha !== want) { host.innerHTML = publicHostHtml(v, PUBLIC_WORD); host.dataset.sha = want; }
+    host.hidden = !want;
+    document.body.classList.toggle('pub-on', !!want);
   }
   // His private lists (pure; the preview's `private` key, its internal names): shown by name (with the public label), counted without a name
   // (each with how to keep it out of every figure), not counted.
@@ -9708,7 +9734,7 @@
   // (stale, busy) in place; Publish's answer above.
   function publicActsHtml(v, w, s) {
     const f = v.folder && typeof v.folder === 'object' ? v.folder : {}, busy = !!s.busy, msgs = s.msg || {};
-    const msg = k => msgs[k] && msgs[k].t ? `<p class="hint${msgs[k].warn ? ' warn' : ''}" role="status" data-pub-msg="${k}">${esc(msgs[k].t)}</p>${msgs[k].again ? `<p><button class="btn small" data-pub="reread">${esc(w.again)}</button></p>` : ''}` : '';
+    const msg = k => msgs[k] && msgs[k].t ? `<p class="hint${msgs[k].warn ? ' warn' : ''}" role="status" data-pub-msg="${k}">${esc(msgs[k].t)}</p>${msgs[k].again ? `<p><button class="btn small" id="pub-again-${k}" data-pub="confirm" data-pub-how="${k}"${busy || s.reading ? ' disabled' : ''}>${esc(w.confirmAgain)}</button></p>` : ''}` : '';
     const out = [`<section class="pubsec pubacts" id="pub-acts"><h3>${esc(w.actsHead)}</h3>`];
     if (s.answer) out.push(publicAnswerHtml(s.answer, w));
     const noTitle = v.title_set === false;
@@ -9734,18 +9760,18 @@
     }
     return out.join('') + '</section>';
   }
-  // Publish's answer (pure): the server's sentences, what changed panel by panel, the files written, removed and unchanged, the next steps, and
-  // on the first Publish the snippet in a <pre>, every string through esc.
+  // Publish's answer (pure): what changed panel by panel (`panels` {panel: new | same | changed | added | gone}, the same ones left out),
+  // the server's sentences (the files written and removed, the next steps, and on the first Publish "Paste this once…"), the files left
+  // unchanged, and the snippet (null after the first Publish) in a <pre>; every string through esc.
   function publicAnswerHtml(a, w) {
-    const strs = x => (Array.isArray(x) ? x : []).map(y => y && typeof y === 'object' ? (y.line || y.said || y.words || '') : y).filter(y => typeof y === 'string' && y.trim());
-    const para = x => `<p>${esc(x)}</p>`, out = [];
-    for (const x of strs(a.words)) out.push(para(x));
-    if (typeof a.words === 'string' && a.words.trim()) out.push(para(a.words));
-    const changed = strs(a.changed);
-    if (changed.length) out.push(`<ul>${changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`);
-    for (const [k, t] of [['written', w.written], ['removed', w.removed], ['unchanged', w.unchanged]]) if (strs(a[k]).length) out.push(`<p class="hint" data-pub-files="${k}">${esc(statsFill(t, { list: strs(a[k]).join(', ') }))}</p>`);
-    for (const x of typeof a.next === 'string' ? [a.next] : strs(a.next)) out.push(para(x));
-    if (typeof a.snippet === 'string' && a.snippet.trim()) out.push(`<p>${esc(w.snippet)}</p><pre class="pubsnippet" id="pub-snippet">${esc(a.snippet)}</pre>`);
+    const strs = x => (Array.isArray(x) ? x : []).filter(y => typeof y === 'string' && y.trim()), out = [], has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const ps = a.panels && typeof a.panels === 'object' && !Array.isArray(a.panels) ? Object.keys(a.panels).filter(k => a.panels[k] !== 'same' && has(w.panelState, a.panels[k])) : [];
+    if (ps.length) out.push(`<ul class="pubpanels">${ps.map(k => `<li data-pub-panel="${esc(k)}">${esc(statsFill(w.panelState[a.panels[k]], { panel: has(w.panels, k) ? w.panels[k] : k }))}</li>`).join('')}</ul>`);
+    const words = strs(a.words);
+    for (const x of words) out.push(`<p>${esc(x)}</p>`);
+    if (!words.length) for (const [k, t] of [['written', w.written], ['removed', w.removed]]) if (strs(a[k]).length) out.push(`<p class="hint" data-pub-files="${k}">${esc(statsFill(t, { list: strs(a[k]).join(', ') }))}</p>`);
+    if (strs(a.unchanged).length) out.push(`<p class="hint" data-pub-files="unchanged">${esc(statsFill(w.unchanged, { list: strs(a.unchanged).join(', ') }))}</p>`);
+    if (typeof a.snippet === 'string' && a.snippet.trim()) out.push(`<pre class="pubsnippet" id="pub-snippet">${esc(a.snippet)}</pre>`);
     return `<div class="pubanswer" id="pub-answer" role="status">${out.join('')}</div>`;
   }
   // A flag's word is still in the sentence: whole word, any case (the server compares case-folded and decides).
@@ -9912,7 +9938,7 @@
     pub.busy = 'confirm'; pub.confirm = null; pub.answer = null; delete pub.msg.folder; delete pub.msg.download; publicDraw();
     const [r, e] = await publicCall('/api/stats/public/confirm', { sha: v.sha, how });
     pub.busy = '';
-    if (e) { if (e.message !== 'signed out') pub.msg[how] = publicRefusal(e); }
+    if (e) { if (e.message !== 'signed out') publicRefused(how, e); }
     else if (r && typeof r.token === 'string' && r.token) pub.confirm = { how, sha: v.sha, words: r.words, token: r.token };
     else pub.msg[how] = { t: statsFill(PUBLIC_WORD.notDone, { why: 'no confirmation' }), warn: true };
     publicDraw();
@@ -9923,12 +9949,12 @@
     const token = c.token; c.token = ''; pub.busy = 'publish'; delete pub.msg.folder; publicDraw();
     const [r, e] = await publicCall('/api/stats/public/publish', { token });
     pub.busy = ''; pub.confirm = null;
-    if (e) { if (e.message !== 'signed out') pub.msg.folder = publicRefusal(e); }
+    if (e) { if (e.message !== 'signed out') publicRefused('folder', e); }
     else { pub.answer = r && typeof r === 'object' ? r : {}; publicRead(); }
     publicDraw();
   }
   // Download (the second tap): {token} through fetch, the zip taken as a blob and handed to the browser by a link clicked in code
-  // (download="stats.zip"), its object address revoked; a refusal's words in place.
+  // (download="work-record.zip", the server's own file name), its object address revoked; a refusal's words in place.
   async function publicDownload() {
     const c = pub.confirm; if (!c || c.how !== 'download' || !c.token || pub.busy) return;
     const token = c.token; c.token = ''; pub.busy = 'download'; delete pub.msg.download; publicDraw();
@@ -9940,25 +9966,35 @@
     if (!r.ok) {
       const j = await r.json().catch(() => null);
       pub.busy = ''; pub.confirm = null;
-      pub.msg.download = publicRefusal({ status: r.status, message: String(r.status), detail: j && typeof j.detail === 'string' ? j.detail : '', body: j });
+      publicRefused('download', { status: r.status, message: String(r.status), detail: j && typeof j.detail === 'string' ? j.detail : '', body: j });
       publicDraw(); return;
     }
     const blob = await r.blob(), url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url; a.download = 'stats.zip'; a.style.display = 'none';
+    a.href = url; a.download = 'work-record.zip'; a.style.display = 'none';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     pub.busy = ''; pub.confirm = null;
     pub.msg.download = { t: PUBLIC_WORD.downloaded, warn: false };
     publicRead(); publicDraw();
   }
-  // Remind me later: {}; the reminder put off by the server, said in place, the overview read again.
+  // A refusal of Confirm, Publish or Download kept for its place (`folder` or `download`); numbers that changed read the preview again, so
+  // Confirm again confirms the build now drawn.
+  function publicRefused(key, e) {
+    const m = publicRefusal(e);
+    pub.msg[key] = m;
+    if (m.why === 'stale') publicRead();
+  }
+  // Remind me later: {}; the reminder put off by the server, said in place; its answer carries the overview ({later, public}), held as read.
   async function publicLater() {
     if (pub.busy) return;
     pub.busy = 'later'; delete pub.msg.later; publicDraw();
-    const [, e] = await publicCall('/api/stats/public/later', {});
+    const [r, e] = await publicCall('/api/stats/public/later', {});
     pub.busy = '';
     if (e) { if (e.message !== 'signed out') pub.msg.later = publicRefusal(e); }
-    else { pub.msg.later = { t: PUBLIC_WORD.laterDone, warn: false }; publicRead(); }
+    else {
+      pub.msg.later = { t: PUBLIC_WORD.laterDone, warn: false };
+      if (r && r.public && typeof r.public === 'object') { pub.over = r.public; if (settings) settings.stats_public = r.public; }
+    }
     publicDraw();
   }
   // The opened task's line (pure; get_one's `highlight` {can, audiences, row}): its row's state in words; "Draft a highlight" when the server
@@ -9978,11 +10014,10 @@
   function publicSettingsHtml(st, w) {
     const e = (st && st.effective) || {}, o = st && st.stats_public && typeof st.stats_public === 'object' ? st.stats_public : null;
     const sw = (key, label, sub) => `<div class="field"><label for="s-${key}">${esc(label)}<span class="sub">${esc(sub)}</span></label><div><label class="sw"><input type="checkbox" id="s-${key}" data-key="${key}" ${e[key] === true ? 'checked' : ''}><span>On</span></label></div></div>`;
-    const days = 'stats.publish.stale_days';
-    const num = `<div class="field"><label for="s-${days}">${esc(w.staleDays)}<span class="sub">${esc(w.staleDaysSub)}</span></label><div><input type="number" id="s-${days}" data-key="${days}" value="${e[days] == null ? '' : esc(e[days])}" min="7" step="1"></div></div>`;
+    const num = (key, min, max) => `<div class="field"><label for="s-${key}">${esc(w.staleDays)}<span class="sub">${esc(w.staleDaysSub)}</span></label><div><input type="number" id="s-${key}" data-key="${key}" value="${e[key] == null ? '' : esc(e[key])}" min="${min}" max="${max}" step="1"></div></div>`;
     const vis = v => esc(Object.prototype.hasOwnProperty.call(w.vis, v) ? w.vis[v] : w.vis.none);
-    const projs = o && Array.isArray(o.projects) ? o.projects.filter(p => p && typeof p === 'object') : [];
-    const table = projs.length ? `<div class="scroll"><table class="utable pubvis" id="pub-vis"><thead><tr>${w.visCols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${projs.map(p => `<tr><td>${esc(p.project != null ? p.project : p.name)}</td><td>${vis(p.public)}</td><td>${vis(p.resume)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="hint">${esc(w.visNone)}</p>`;
+    const projs = o && Array.isArray(o.visibility) ? o.visibility.filter(p => p && typeof p === 'object') : [];
+    const table = projs.length ? `<div class="scroll"><table class="utable pubvis" id="pub-vis"><thead><tr>${w.visCols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${projs.map(p => `<tr><td>${esc(p.project)}</td><td>${vis(p.public)}</td><td>${vis(p.resume)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="hint">${esc(w.visNone)}</p>`;
     const lines = [];
     if (o) {
       const f = o.folder && typeof o.folder === 'object' ? o.folder : {}, last = o.last && typeof o.last === 'object' ? o.last : null;
@@ -9997,7 +10032,7 @@
       if (s) lines.push(Object.prototype.hasOwnProperty.call(w.stale, s.why) && !(s.why === 'changed' && !(Number(s.days) > 0)) ? statsFill(w.stale[s.why], { days: Number(s.days) }) : w.staleBare);
     }
     return `<h4 class="setsub">${esc(w.setHead)}</h4>`
-      + sw('claude.highlights.enabled', w.switch, w.switchSub) + sw('stats.publish.remind', w.remind, w.remindSub) + num
+      + sw('claude.highlights.enabled', w.switch, w.switchSub) + sw('stats.publish.remind', w.remind, w.remindSub) + num('stats.publish.stale_days', 7, 365)
       + `<div class="field pubset"><label>${esc(w.visHead)}<span class="sub">${esc(w.visSub)}</span></label><div>${table}`
       + lines.filter(Boolean).map(l => `<p class="hint">${esc(l)}</p>`).join('')
       + `<p><a href="/stats/publish" class="btn small" id="pub-open" data-pub="open">${esc(w.open)}</a></p></div></div>`;

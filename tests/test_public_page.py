@@ -24,7 +24,7 @@ def _const(name):
 
 CONSTS = ("PUBLIC_WORD", "pub", "stv", "STATS_WORD", "TIME_WORD", "TAG_WORD", "tgs", "LOOKUP_WORD", "LOOKUP_SAY")
 NEW = ("publicState", "publicRead", "publicDrawSoft", "publicTyping", "publicDraw", "publicGo", "publicLeave", "publicRefusal", "publicCall",
-       "publicPreviewHtml", "publicFramesHtml", "publicListsHtml", "publicNotesHtml", "publicStaleHtml", "publicActsHtml", "publicAnswerHtml",
+       "publicPreviewHtml", "publicHeadHtml", "publicSha", "publicFramesHtml", "publicHostHtml", "publicHostSync", "publicRefused", "publicListsHtml", "publicNotesHtml", "publicStaleHtml", "publicActsHtml", "publicAnswerHtml",
        "publicHas", "publicFlagsNow", "publicHlReady", "publicHlItem", "publicHlBase", "publicHlFlags", "publicHlAuds", "publicHighlightsHtml",
        "publicHlItemHtml", "publicHlSync", "publicHlDone", "publicHlApprove", "publicHlAct", "publicHlDraft", "publicHlReached", "publicConfirm",
        "publicPublish", "publicDownload", "publicLater", "taskHighlightHtml", "publicSettingsHtml", "publicClick", "publicInput")
@@ -56,6 +56,7 @@ const statsPanelsHtml = () => '', statsTimeHtml = () => '', statsNotesHtml = () 
 // the opened task's other parts
 const rewrittenHtml = () => '', tagsHtml = () => '<section class="dsec tags"></section>', tagsStaged = () => ({}), linkedListHtml = () => '', nearbyHtml = () => '', taskHandoffsHtml = () => '';
 const tagsRead = () => {};
+let settings = null;
 const calls = [];
 let answer = (path, body) => ({});
 const api = async (path, opts) => {
@@ -72,9 +73,18 @@ let fetchAnswer = () => ({ ok: true, status: 200, blob: async () => ({ size: 3 }
 const fetch = async (path, opts) => { fetched.push([path, opts.method, opts.headers, JSON.parse(opts.body)]); return fetchAnswer(path); };
 const noteBuild = () => {}, expired = () => false, signedOut = () => {};
 const URL = { createObjectURL: b => 'blob:1', revokeObjectURL: u => { revoked.push(u); } };
-const document = { activeElement: null, getElementById: () => null, querySelectorAll: () => [],
-  createElement: tag => ({ tag, style: {}, click() { clicked.push({ href: this.href, download: this.download }); }, remove() {} }),
-  body: { appendChild() {} } };
+// the page's elements: #panel in main, and what the page makes (#pub-host, the download link); a host's markup set is counted
+const els = {}, hostSets = [];
+const main = { inserted: [], insertBefore(el, ref) { this.inserted.push([el.id, ref && ref.id]); els[el.id] = el; } };
+els.panel = { id: 'panel', parentNode: main };
+const bodyClasses = new Set();
+const document = { activeElement: null, getElementById: id => els[id] || null, querySelectorAll: () => [],
+  createElement: tag => {
+    const el = { tag, style: {}, dataset: {}, hidden: false, id: '', className: '', _html: '', click() { clicked.push({ href: this.href, download: this.download }); }, remove() {} };
+    Object.defineProperty(el, 'innerHTML', { get() { return this._html; }, set(v) { hostSets.push(v); this._html = v; } });
+    return el;
+  },
+  body: { appendChild() {}, classList: { toggle: (c, on) => { if (on) bodyClasses.add(c); else bodyClasses.delete(c); } } } };
 // a tap on an element drawn with data-pub="act" (and its data-* attributes), as the document listener gets it
 const tap = (act, more) => publicClick({ target: { closest: sel => (sel === '[data-pub]' ? { disabled: false, dataset: Object.assign({ pub: act }, more || {}) } : null) }, preventDefault() {} });
 const P = () => publicPreviewHtml(pub.view, PUBLIC_WORD, publicState());
@@ -95,11 +105,28 @@ def _run(body, data=None, extra=""):
     return json.loads(got.stdout.strip().splitlines()[-1])
 
 
-OK = {"state": "ok", "sha": SHA, "sizes": {"index.html": 20480, "card.html": 3000, "stats.json": 9000}, "withheld": ["effort_answers"],
+COUNTS = {"enabled": True, "detail": ["public"], "resting": None, "reached_waiting": 1, "queued": 0, "drafts": 1, "approved": 2,
+          "needs_public": 0, "withdrawn": 0, "failed": 0}
+# GET /api/stats/public/preview as Task 4 built it (task-4-report.md, "For Task 5"), with hostile names where his own names go
+OK = {"state": "ok", "sha": SHA, "sizes": {".factotum-publish.json": 323, "card.html": 1677, "index.html": 6840, "stats.json": 2237}, "withheld": ["effort_answers"],
       "new": {"named": ["Garden Lab"], "tag_names": ["Pottery"], "highlights_added": 1, "highlights_withdrawn": 0, "panels": ["months"]},
       "changed": [{"project": BAD, "from": "aggregate", "to": "detail"}, {"project": "Quiet Desk", "from": "detail", "to": "aggregate"}],
       "private": {"named": [{"project": BAD, "label": "Garden Lab"}], "unnamed": ["Quiet Desk", BAD], "not_counted": ["Hidden Shed"]},
-      "data_file": False, "folder": {"set": True, "label": "site stats", "problem": None}, "title_set": True, "highlights": None}
+      "data_file": False, "folder": {"set": True, "label": "site stats", "problem": None}, "title_set": True, "highlights": COUNTS}
+# GET /api/stats/public (and GET /api/settings' stats_public) as built
+OVER = {"visibility": [{"project": BAD, "public": "detail", "resume": "none"}, {"project": "Quiet Desk", "public": "aggregate", "resume": "aggregate"}],
+        "title_set": False, "folder": {"set": False, "label": "publish folder", "problem": None}, "last": None, "stale": None,
+        "remind": True, "stale_days": 30, "highlights": COUNTS}
+SNIPPET = '<iframe src="stats/card.html" title="Work record at a glance" loading="lazy"\n        style="width:100%;height:260px;border:0"></iframe>\n<p><a href="stats/">The full work record</a></p>'
+# POST /api/stats/public/publish's answer on a first Publish, as built
+PUBLISHED = {"published": True, "sha": SHA,
+             "panels": {"glance": "new", "effort": "same", "kinds": "same", "skills": "added", "follow_through": "same", "goals": "same",
+                        "signals": "gone", "months": "changed", "projects": "same"},
+             "written": ["index.html", "card.html", ".factotum-publish.json"], "removed": ["stats.json"], "unchanged": ["notes.txt"],
+             "words": ["Written: index.html, card.html and .factotum-publish.json.", "Removed: stats.json.",
+                       "Look at the changes in your repository, then add, commit and push. Your host may take some minutes.",
+                       "Paste this once into your own page:"],
+             "snippet": SNIPPET}
 LISTING = {"enabled": True, "detail": ["public"], "resting": None, "reached_waiting": 2,
            "queued": [{"id": 7, "task_id": 41, "task": "Plant the herb spiral", "state": "queued", "rev": 1, "audiences": ["public"]}],
            "drafts": [{"id": 6, "task_id": 40, "task": BAD, "state": "draft", "rev": 2, "audiences": ["public", "resume"],
@@ -160,26 +187,30 @@ def test_each_preview_state():
     r = _run(r"""
 const W = PUBLIC_WORD;
 out.nothing = publicPreviewHtml({ state: 'nothing_visible' }, W, {});
-out.refused = publicPreviewHtml({ state: 'refused', reasons: [DATA.bad, 'A second reason.'] }, W, {});
+out.refused = publicPreviewHtml({ state: 'refused', reasons: [DATA.bad, 'Project A is set to detail and has no public name.'] }, W, {});
 out.ok = publicPreviewHtml(DATA.ok, W, {});
+out.host = publicHostHtml(DATA.ok, W);
 out.badSha = publicPreviewHtml(Object.assign({}, DATA.ok, { sha: '../../x" onload="y' }), W, {});
+out.badHost = publicHostHtml(Object.assign({}, DATA.ok, { sha: 'A'.repeat(64) }), W);
 out.failed = publicPreviewHtml(null, W, { readErr: 'no answer' });
 out.loading = publicPreviewHtml(null, W, {});
-out.stale = publicPreviewHtml(DATA.ok, W, { over: { stale: { days: 34, why: 'changed' } } });
-""", {"bad": BAD, "ok": OK})
+out.stale = publicPreviewHtml(DATA.ok, W, { over: Object.assign({}, DATA.over, { stale: { days: 34, why: 'changed' } }) });
+""", {"bad": BAD, "ok": OK, "over": OVER})
     nothing = "No project is visible yet. To show one, give it public: detail and a public_name (or public: aggregate to count it without a name) in taxonomy.projects in your config file, then restart Factotum."
-    assert nothing in r["nothing"] and 'data-pub-state="nothing_visible"' in r["nothing"] and "<iframe" not in r["nothing"]
+    assert nothing in r["nothing"] and 'data-pub-state="nothing_visible"' in r["nothing"] and "<iframe" not in r["nothing"] and "pubback" in r["nothing"]
     assert 'data-pub-state="refused"' in r["refused"] and "<img" not in r["refused"] and "&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot; $&amp;" in r["refused"]
-    assert "A second reason." in r["refused"] and "<iframe" not in r["refused"]
-    ok = r["ok"]
-    assert 'data-pub-state="ok"' in ok
-    frames = re.findall(r"<iframe[^>]*>", ok)
+    assert "Project A is set to detail and has no public name." in r["refused"] and "<iframe" not in r["refused"]
+    ok, host = r["ok"], r["host"]
+    # the ok state in #panel holds no frame and no head: both stand in #pub-host, set once per build
+    assert 'data-pub-state="ok"' in ok and "<iframe" not in ok and "pubback" not in ok
+    assert "pubback" in host and "Public work record" in host
+    frames = re.findall(r"<iframe[^>]*>", host)
     assert len(frames) == 3
     for f in frames:
         assert re.search(r"<iframe sandbox ", f) and "allow" not in f and "srcdoc" not in f, f
     srcs = [re.search(r'src="([^"]*)"', f).group(1) for f in frames]
     assert srcs == [f"/stats/preview/{SHA}/index.html", f"/stats/preview/{SHA}/index.html", f"/stats/preview/{SHA}/card.html"]
-    assert 'id="pub-frame-wide"' in ok and 'id="pub-frame-phone"' in ok and 'id="pub-frame-card"' in ok
+    assert 'id="pub-frame-wide"' in host and 'id="pub-frame-phone"' in host and 'id="pub-frame-card"' in host
     assert "<img" not in ok and "&lt;img src=x onerror=alert(1)&gt;" in ok
     assert "To keep a project out of every figure, set it to none." in ok and ok.count("To keep a project out of every figure, set it to none.") == 2
     assert 'data-pub-list="named"' in ok and 'data-pub-list="unnamed"' in ok and 'data-pub-list="not_counted"' in ok and "Hidden Shed" in ok
@@ -188,20 +219,47 @@ out.stale = publicPreviewHtml(DATA.ok, W, { over: { stale: { days: 34, why: 'cha
     assert "Quiet Desk: no longer shown by name. The old version names it; the new one still counts its work." in ok
     assert "Shown by name for the first time: Garden Lab." in ok and "Panels switched: Finished tasks by month." in ok
     assert 'id="pub-confirm-folder"' in ok and "Publish to site stats" in ok and 'id="pub-confirm-download"' in ok
-    assert "<iframe" not in r["badSha"] and "onload" not in r["badSha"]
+    assert 'id="pub-hl"' not in ok                      # the preview's `highlights` are counts: no rows are drawn from them
+    assert "<iframe" not in r["badSha"] and "onload" not in r["badSha"] and "data-pub-noframes" in r["badSha"] and "pubback" in r["badSha"]
+    assert "<iframe" not in r["badHost"]
     assert 'data-pub-state="failed"' in r["failed"] and "The preview could not be read: no answer" in r["failed"]
     assert 'data-pub-state="loading"' in r["loading"]
     assert "Your public work record is 34 days old and its numbers have changed." in r["stale"] and 'id="pub-later"' in r["stale"]
 
 
+def test_the_frames_load_once_per_build():
+    """A draw of #panel never draws the frames again: #pub-host (before #panel) takes the frames' markup once per hash."""
+    r = _run(r"""
+ui.tab = 'stats'; stv.publish = true; location.pathname = '/stats/publish'; pub.view = DATA.ok; pub.readAt = Date.now();
+publicHostSync(); publicHostSync();
+out.afterTwo = { sets: hostSets.length, inserted: main.inserted.slice(), hidden: els['pub-host'].hidden, on: bodyClasses.has('pub-on') };
+out.src = (hostSets[0].match(/src="[^"]*"/g) || []);
+pub.view = Object.assign({}, DATA.ok, { sha: 'b'.repeat(64) }); publicHostSync(); publicHostSync();
+out.newBuild = hostSets.length;
+ui.tab = 'log'; publicHostSync();
+out.left = { hidden: els['pub-host'].hidden, on: bodyClasses.has('pub-on'), sets: hostSets.length };
+ui.tab = 'stats'; publicHostSync();
+out.back = { hidden: els['pub-host'].hidden, sets: hostSets.length };
+pub.view = { state: 'refused', reasons: ['x'] }; publicHostSync();
+out.refused = { hidden: els['pub-host'].hidden, on: bodyClasses.has('pub-on') };
+""", {"ok": OK})
+    assert r["afterTwo"] == {"sets": 1, "inserted": [["pub-host", "panel"]], "hidden": False, "on": True}
+    assert r["src"] == [f'src="/stats/preview/{SHA}/index.html"', f'src="/stats/preview/{SHA}/index.html"', f'src="/stats/preview/{SHA}/card.html"']
+    assert r["newBuild"] == 2
+    assert r["left"] == {"hidden": True, "on": False, "sets": 2}
+    assert r["back"] == {"hidden": False, "sets": 2}                 # hidden, its frames were kept: shown again, nothing loads
+    assert r["refused"] == {"hidden": True, "on": False}
+    assert "if (stv.publish || document.getElementById('pub-host')) publicHostSync();" in _fn("wireStats")
+
+
 def test_confirm_then_publish_and_the_answers():
-    snippet = '<iframe src="stats/card.html" title="Work record at a glance" loading="lazy"\n        style="width:100%;height:260px;border:0"></iframe>\n<p><a href="stats/">The full work record</a></p>'
     r = _run(r"""
 pub.view = DATA.ok; pub.readAt = Date.now(); ui.tab = 'stats'; stv.publish = true; location.pathname = '/stats/publish';
-const TOKEN = 'tok-' + 'x'.repeat(40);
+const TOKEN = 'Zx' + 'x'.repeat(41);
+const CONFIRMED = { token: TOKEN, words: ['Publish writes index.html, card.html and .factotum-publish.json into /home/you/site/stats.', DATA.bad, 'Counted without a name: 1 project.'], expires_at: '2026-11-27T19:05:00+00:00', how: 'folder' };
 answer = (path, body) => {
-  if (path === '/api/stats/public/confirm') return { token: TOKEN, words: ['Writes index.html and card.html into site stats.', DATA.bad, 'Counted without a name: 2 projects.'] };
-  if (path === '/api/stats/public/publish') return { words: ['Nothing changed in two panels.'], written: ['index.html', 'card.html'], removed: [], unchanged: ['.factotum-publish.json'], next: 'Look at the changes in your repository, then add, commit and push. Your host may take some minutes.', snippet: DATA.snippet };
+  if (path === '/api/stats/public/confirm') return CONFIRMED;
+  if (path === '/api/stats/public/publish') return DATA.published;
   if (path === '/api/stats/public/preview') return DATA.ok;
   return {};
 };
@@ -212,50 +270,87 @@ out.held = pub.confirm && pub.confirm.token === TOKEN;
 tap('publish'); await settle();
 out.publishCalls = calls.filter(c => c[0] === '/api/stats/public/publish');
 out.answered = P(); out.after = pub.confirm;
-// busy and stale, in place, the token dropped
+// busy, in place, the token dropped, no Confirm again
 answer = (path, body) => {
-  if (path === '/api/stats/public/confirm') return { token: TOKEN, words: ['w'] };
-  if (path === '/api/stats/public/publish') refuse(409, 'Another Publish is being written; try again in a moment.', { code: 'busy' });
+  if (path === '/api/stats/public/confirm') return CONFIRMED;
+  if (path === '/api/stats/public/publish') refuse(409, 'Another Publish or Download is under way; try again in a moment.', { why: 'busy' });
   return DATA.ok;
 };
 pub.answer = null; tap('confirm', { pubHow: 'folder' }); await settle(); tap('publish'); await settle();
 out.busy = P(); out.busyConfirm = pub.confirm;
+// lapsed: Confirm again
 answer = (path, body) => {
-  if (path === '/api/stats/public/confirm') refuse(409, 'The numbers changed since your preview.', { code: 'stale' });
+  if (path === '/api/stats/public/confirm') return CONFIRMED;
+  if (path === '/api/stats/public/publish') refuse(409, 'That confirmation is more than five minutes old; confirm again.', { why: 'lapsed' });
   return DATA.ok;
 };
+tap('confirm', { pubHow: 'folder' }); await settle(); tap('publish'); await settle();
+out.lapsed = P(); out.lapsedConfirm = pub.confirm;
+// stale at Confirm: the preview is read again and Confirm again confirms the build now drawn
+const NEW = Object.assign({}, DATA.ok, { sha: 'c'.repeat(64) });
+answer = (path, body) => {
+  if (path === '/api/stats/public/confirm' && body.sha === DATA.ok.sha) refuse(409, 'The numbers changed since your preview.', { why: 'stale' });
+  if (path === '/api/stats/public/confirm') return CONFIRMED;
+  if (path === '/api/stats/public/preview') return NEW;
+  return {};
+};
+const before = calls.length;
 tap('confirm', { pubHow: 'folder' }); await settle();
-out.stale = P();
+out.stale = P(); out.staleReads = calls.slice(before).filter(c => c[0] === '/api/stats/public/preview').length;
+tap('confirm', { pubHow: 'folder' }); await settle();
+out.again = calls.filter(c => c[0] === '/api/stats/public/confirm').slice(-1)[0][1];
+// a refusal of another kind: said, no Confirm again
+pub.confirm = null; pub.view = DATA.ok;
+answer = (path, body) => { if (path === '/api/stats/public/confirm') refuse(409, 'Set stats.public.title in your config file before publishing.', { why: 'no_title' }); return DATA.ok; };
+tap('confirm', { pubHow: 'folder' }); await settle(); out.noTitle = P();
 // Download: the same two taps, the zip through fetch and a link clicked in code
-answer = (path, body) => (path === '/api/stats/public/confirm' ? { token: TOKEN, words: ['a zip to this browser'] } : DATA.ok);
+answer = (path, body) => (path === '/api/stats/public/confirm' ? Object.assign({}, CONFIRMED, { words: ['Download hands a zip to this browser holding .factotum-publish.json, card.html, index.html and stats.json.'], how: 'download' }) : DATA.ok);
 pub.msg = {}; tap('confirm', { pubHow: 'download' }); await settle();
 out.dlConfirmed = P();
 tap('download'); await settle();
 out.fetched = fetched; out.clicked = clicked; out.revoked = revoked; out.dl = P(); out.dlAfter = pub.confirm;
-""", {"ok": OK, "bad": BAD, "snippet": snippet})
+// Remind me later: the overview its answer carries is held, nothing read again
+pub.over = Object.assign({}, DATA.over, { stale: { days: 34, why: 'changed' } }); settings = { stats_public: pub.over };
+answer = (path, body) => (path === '/api/stats/public/later' ? { later: true, public: DATA.over } : DATA.ok);
+const n0 = calls.length; tap('later'); await settle();
+out.later = { calls: calls.slice(n0).map(c => c[0]), over: pub.over === null ? null : pub.over.stale, set: settings.stats_public.stale, html: P() };
+""", {"ok": OK, "bad": BAD, "published": PUBLISHED, "over": OVER})
     assert [c[:3] for c in r["confirmCalls"]] == [["/api/stats/public/confirm", {"sha": SHA, "how": "folder"}, "POST"]]
     c = r["confirmed"]
-    assert r["held"] is True and "tok-" not in c
-    assert "Writes index.html and card.html into site stats." in c and "Counted without a name: 2 projects." in c
+    assert r["held"] is True and "Zxxx" not in c
+    assert "Publish writes index.html, card.html and .factotum-publish.json into /home/you/site/stats." in c and "Counted without a name: 1 project." in c
     assert "<img" not in c and "&lt;img src=x onerror=alert(1)&gt;" in c and 'id="pub-publish"' in c and 'id="pub-cancel"' in c
-    assert [c[:3] for c in r["publishCalls"]] == [["/api/stats/public/publish", {"token": "tok-" + "x" * 40}, "POST"]]
+    assert [c[:3] for c in r["publishCalls"]] == [["/api/stats/public/publish", {"token": "Zx" + "x" * 41}, "POST"]]
     a = r["answered"]
-    assert r["after"] is None and 'id="pub-answer"' in a and "Written: index.html, card.html." in a and "Unchanged: .factotum-publish.json." in a
-    assert "Look at the changes in your repository, then add, commit and push. Your host may take some minutes." in a
+    assert r["after"] is None and 'id="pub-answer"' in a
+    assert "At a glance: new." in a and "Skills: now shown." in a and "Signals: no longer shown." in a and "Finished tasks by month: changed." in a
+    assert "Share of estimated effort" not in a                        # a panel left as it was is not listed
+    assert "Written: index.html, card.html and .factotum-publish.json." in a and "Removed: stats.json." in a and "Unchanged: notes.txt." in a
+    assert "Look at the changes in your repository, then add, commit and push. Your host may take some minutes." in a and a.count("Paste this once into your own page:") == 1
     pre = re.search(r'<pre class="pubsnippet" id="pub-snippet">(.*?)</pre>', a, re.S).group(1)
     assert "<iframe" not in pre and pre.startswith("&lt;iframe src=&quot;stats/card.html&quot;") and "&lt;/iframe&gt;" in pre
-    assert r["busyConfirm"] is None and "Another Publish is being written; try again in a moment." in r["busy"] and "Preview again" not in r["busy"]
+    assert r["busyConfirm"] is None and "Another Publish or Download is under way; try again in a moment." in r["busy"] and "Confirm again" not in r["busy"]
     assert 'id="pub-publish"' not in r["busy"] and 'id="pub-confirm-folder"' in r["busy"]
-    assert "The numbers changed since your preview." in r["stale"] and "Preview again" in r["stale"]
-    assert "a zip to this browser" in r["dlConfirmed"] and 'id="pub-download"' in r["dlConfirmed"]
-    assert r["fetched"] == [["/api/stats/public/download", "POST", {"Content-Type": "application/json"}, {"token": "tok-" + "x" * 40}]]
-    assert r["clicked"] == [{"href": "blob:1", "download": "stats.zip"}] and r["revoked"] == ["blob:1"] and r["dlAfter"] is None
-    assert "stats.zip was handed to your browser." in r["dl"]
+    assert r["lapsedConfirm"] is None and "That confirmation is more than five minutes old; confirm again." in r["lapsed"] and 'id="pub-again-folder"' in r["lapsed"]
+    assert "The numbers changed since your preview." in r["stale"] and 'id="pub-again-folder"' in r["stale"] and r["staleReads"] == 1
+    assert r["again"] == {"sha": "c" * 64, "how": "folder"}
+    assert "Set stats.public.title in your config file before publishing." in r["noTitle"] and "Confirm again" not in r["noTitle"]
+    assert "Download hands a zip to this browser" in r["dlConfirmed"] and 'id="pub-download"' in r["dlConfirmed"]
+    assert r["fetched"] == [["/api/stats/public/download", "POST", {"Content-Type": "application/json"}, {"token": "Zx" + "x" * 41}]]
+    assert r["clicked"] == [{"href": "blob:1", "download": "work-record.zip"}] and r["revoked"] == ["blob:1"] and r["dlAfter"] is None
+    assert "work-record.zip was handed to your browser." in r["dl"]
+    lt = r["later"]
+    assert lt["calls"] == ["/api/stats/public/later"] and lt["over"] is None and lt["set"] is None
+    assert "The reminder is put off." in lt["html"] and 'id="pub-later"' not in lt["html"]
 
 
 def test_highlights_flags_and_audiences():
     r = _run(r"""
-pub.view = Object.assign({}, DATA.ok, { highlights: null }); pub.readAt = Date.now(); pub.hl = DATA.listing;
+// the listing route failing: the preview's counts are never drawn as rows
+pub.view = DATA.ok; pub.hl = null;
+answer = path => { if (path === '/api/stats/highlights') refuse(409, 'x'); return path === '/api/stats/public/preview' ? DATA.ok : {}; };
+await publicRead(); out.countsOnly = { hl: pub.hl, html: P() };
+pub.view = DATA.ok; pub.readAt = Date.now(); pub.hl = DATA.listing;
 answer = (path, body) => (path === '/api/stats/highlights' ? DATA.listing : path === '/api/stats/public/preview' ? DATA.ok : {});
 out.first = P();
 // tick the flag: Approve enabled
@@ -295,6 +390,7 @@ tap('hl-again', { pubTask: '22' }); await settle();
 out.again = calls.filter(c => c[0] === '/api/stats/highlights/draft').map(c => c[1]);
 out.methods = [...new Set(calls.filter(c => c[2] === 'POST').map(c => c[3]))];
 """, {"ok": OK, "listing": LISTING})
+    assert r["countsOnly"]["hl"] is None and 'id="pub-hl"' not in r["countsOnly"]["html"]
     first = r["first"]
     card = first[first.index('data-hl-card="6"'):]
     assert "needs your approval for the public page" in card and "<img" not in first and "&lt;img src=x onerror=alert(1)&gt;" in first
@@ -350,19 +446,19 @@ tap('task-draft', { pubTask: '8' }); await settle(); out.refused = detailAsyncHt
 def test_settings_stats_shows_visibility_read_only_and_the_switches():
     r = _run(r"""
 const eff = { 'stats.time.ask': true, 'claude.tagging.enabled': true, 'claude.highlights.enabled': true, 'stats.publish.remind': true, 'stats.publish.stale_days': 30 };
-const sp = { projects: [{ project: DATA.bad, public: 'detail', resume: 'none' }, { project: 'Quiet Desk', public: 'aggregate', resume: 'aggregate' }],
-  title_set: false, folder: { set: false, label: null, problem: null }, last: null, stale: null, remind: true, stale_days: 30 };
+const sp = DATA.over;
 out.html = statsSettingsHtml({ effective: eff, stats_public: sp, stats_tags: null }, TIME_WORD);
 out.older = statsSettingsHtml({ effective: { 'stats.time.ask': true }, stats_tags: null }, TIME_WORD);
 out.noView = statsSettingsHtml({ effective: eff, stats_tags: null }, TIME_WORD);
 tap('open'); out.open = { tab: ui.tab, publish: stv.publish, path: location.pathname };
-""", {"bad": BAD})
+""", {"bad": BAD, "over": OVER})
     h = r["html"]
     assert 'id="s-claude.highlights.enabled" data-key="claude.highlights.enabled" checked' in h
     sub = "One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it. About 4 cents a draft (an estimate); at most 60 cents a day."
     assert "Draft highlights" in h and sub in h
     assert 'id="s-stats.publish.remind" data-key="stats.publish.remind" checked' in h and "Remind me when my public page is stale" in h
-    assert 'type="number" id="s-stats.publish.stale_days" data-key="stats.publish.stale_days" value="30" min="7"' in h
+    assert 'type="number" id="s-stats.publish.stale_days" data-key="stats.publish.stale_days" value="30" min="7" max="365"' in h
+    assert "num('stats.publish.stale_days', 7, 365)" in _fn("publicSettingsHtml")      # the form tests/test_review_fixes_c.py reads against config.MINIMA
     vis = h[h.index('id="pub-vis"'):h.index("</table>")]
     assert "<img" not in h and "&lt;img src=x onerror=alert(1)&gt;" in vis and "by name" in vis and "counted without a name" in vis and "not counted" in vis
     assert "<input" not in vis and "<select" not in vis and "data-key" not in vis
