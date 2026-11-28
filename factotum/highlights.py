@@ -32,6 +32,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 
 from . import batches, config as C, definitions, tags, visibility as V
@@ -212,14 +213,23 @@ def build_prompt(inp: dict) -> str:
 
 # --- the flags --------------------------------------------------------------------------------------------------------------------
 
+def _plain(s) -> str:
+    """A text as the flags read it, the way the bundle's walk reads one (`stats_public._norm`, less its casefold, since the
+    flags read capitals): NFKC, every format character (category Cf: zero-width characters, the soft hyphen) dropped, each
+    run of white space one space (fix round 1)."""
+    s = unicodedata.normalize("NFKC", s if isinstance(s, str) else "")
+    return " ".join("".join(ch for ch in s if unicodedata.category(ch) != "Cf").split())
+
+
 def shape_ok(text) -> bool:
-    """One sentence (no sentence end with more text after it, no line break) of 1 to MAX_WORDS words."""
+    """One sentence (no sentence end with more text after it, no line break) of 1 to MAX_WORDS words, holding no format
+    character (category Cf: a sentence he approves has no use for one; fix round 1)."""
     if not isinstance(text, str):
         return False
     t = text.strip()
-    if not t or len(t) > TEXT_MAX or any(b in t for b in _BREAKS):
+    if not t or len(t) > TEXT_MAX or any(b in t for b in _BREAKS) or any(unicodedata.category(ch) == "Cf" for ch in t):
         return False
-    return len(t.split()) <= MAX_WORDS and not _END_RE.search(t)
+    return len(t.split()) <= MAX_WORDS and not _END_RE.search(_plain(t))
 
 
 def _phrase(text: str, value: str):
@@ -233,9 +243,10 @@ def _phrase(text: str, value: str):
 
 def _record(conn, cfg, task_id) -> dict:
     """One read of what the flags compare a text with."""
-    tasks_ = [dict(r) for r in conn.execute("SELECT id, name, project, counterpart, waiting_on FROM tasks").fetchall()]
+    tasks_ = [{k: (_plain(v) if isinstance(v, str) else v) for k, v in dict(r).items()}
+              for r in conn.execute("SELECT id, name, project, counterpart, waiting_on FROM tasks").fetchall()]
     anchor = next((t for t in tasks_ if t["id"] == int(task_id)), None)
-    steps = _steps(conn, task_id)
+    steps = [dict(s, name=_plain(s["name"])) for s in _steps(conn, task_id)]
     return {"tasks": tasks_, "anchor": anchor, "steps": steps, "lists": tags.lists(cfg, conn)}
 
 
@@ -252,20 +263,21 @@ def _people(rec: dict) -> tuple[list[str], set[str]]:
 
 
 def _project_names(cfg, rec: dict, keep: set[str]) -> list[str]:
-    """Every project's internal name, alias, public and resume name, but the anchor's labels for its audiences (`keep`)."""
+    """Every project's internal name, alias, public and resume name and public slug, but the anchor's labels for its
+    audiences (`keep`)."""
     out: set[str] = set()
     for p in C.get(cfg or {}, "taxonomy.projects", None) or []:
         if not isinstance(p, dict):
             continue
-        for k in ("name", "public_name", "resume_name"):
+        for k in ("name", "public_name", "resume_name", "public_slug"):
             if isinstance(p.get(k), str):
                 out.add(p[k])
         for a in p.get("heard_as") or []:
             if isinstance(a, str):
                 out.add(a)
     out |= {t["project"] for t in rec["tasks"] if isinstance(t["project"], str)}
-    keep_cf = {k.casefold() for k in keep}
-    return sorted({" ".join(s.split()) for s in out if s.strip() and " ".join(s.split()).casefold() not in keep_cf}, key=lambda s: (-len(s), s))
+    keep_cf = {_plain(k).casefold() for k in keep}
+    return sorted({_plain(s) for s in out if _plain(s) and _plain(s).casefold() not in keep_cf}, key=lambda s: (-len(s), s))
 
 
 def _labels(cfg, rec: dict, keep: set[str]) -> set[str]:
@@ -281,7 +293,7 @@ def _labels(cfg, rec: dict, keep: set[str]) -> set[str]:
         for e in es:
             texts += [e.name, e.public_name or ""]
     for t in texts:
-        words |= {w.casefold() for w in _LETTERS_RE.findall(t)}
+        words |= {w.casefold() for w in _LETTERS_RE.findall(_plain(t))}
     return words
 
 
@@ -314,8 +326,9 @@ def _trigrams(name) -> set[tuple[str, ...]]:
 
 def flags(conn, cfg, text, task_id) -> list[dict]:
     """Python's flags on `text` for the anchor `task_id` ([{"code", "word"}], FLAGS order, each word once per code). Never mends
-    the text; a flag that fires wrongly costs one tick. Reads the record once."""
-    text = text if isinstance(text, str) else ""
+    the text; a flag that fires wrongly costs one tick. Reads the record once. The text, and every value it is compared
+    with, is read as `_plain` gives it (fix round 1), so a zero-width character or a full-width letter hides nothing."""
+    text = _plain(text)
     rec = _record(conn, cfg, task_id)
     a = rec["anchor"]
     keep = set()
@@ -386,10 +399,11 @@ def _budget(cfg) -> float:
 
 
 def _row_cost(r, budget: float) -> float:
-    """What a `highlight` runs row counts toward the day: its cost; a failed row with no cost whose error says timeout or
-    budget counts the whole budget (the runner cannot know what a killed run cost)."""
+    """What a `highlight` runs row counts toward the day: its cost; ANY failed row with no cost counts the whole budget (a
+    timeout, a budget stop, a process that died with no JSON envelope: the runner cannot know what such a run cost; fix
+    round 1), except the once-a-day unavailable row, for which no run started."""
     cost = float(r["cost_usd"] or 0)
-    if not r["ok"] and cost <= 0 and str(r["error"] or "").startswith(("timeout", "budget")):
+    if not r["ok"] and cost <= 0 and WORDS["unavailable"] not in str(r["error"] or ""):
         return budget
     return cost
 
@@ -710,6 +724,24 @@ def _check_rev(row: dict | None, rev) -> dict:
     return row
 
 
+def _step_words(conn, cfg, text, task_id, named) -> list[dict]:
+    """At an approval (fix round 1): a draft may have been made while a step's project was detail for another audience (the
+    resume only, say), so the run saw that step. For each audience named, every live step whose project is NOT detail for it
+    now gives each word of four letters or more of its name that the text holds, flagged `repeats`. No stored input needed:
+    it reads every such step, shown to the run or not, which is the conservative side."""
+    have: dict[str, str] = {}
+    for m in _LETTERS_RE.findall(_plain(text)):
+        have.setdefault(m.casefold(), m)
+    out = []
+    for s in _steps(conn, task_id):
+        if all(a in _detail_for(cfg, s["project"]) for a in named):
+            continue
+        for w in _LETTERS_RE.findall(_plain(s["name"])):
+            if len(w) >= 4 and w.casefold() in have:
+                out.append({"code": "repeats", "word": have[w.casefold()]})
+    return out
+
+
 def _audiences_named(names) -> list[str] | None:
     if not isinstance(names, list) or not names or not all(isinstance(a, str) and a in V.AUDIENCES for a in names):
         return None
@@ -734,7 +766,12 @@ def approve(w, cfg, hid, *, text, rev, ticked, audiences) -> dict:
     if not shape_ok(words):
         raise Refused(400, WORDS["shape"])
     fl = flags(w, cfg, words, row["task_id"])
-    ok = {x.strip().casefold() for x in ticked}
+    seen = {(f["code"], f["word"].casefold()) for f in fl}
+    for f in _step_words(w, cfg, words, row["task_id"], named):
+        if (f["code"], f["word"].casefold()) not in seen:
+            seen.add((f["code"], f["word"].casefold()))
+            fl.append(f)
+    ok = {_plain(x).casefold() for x in ticked}
     if any(f["word"].casefold() not in ok for f in fl):
         raise Refused(409, WORDS["flagged"], flags=fl)
     at = now_iso()

@@ -197,7 +197,7 @@ def test_a_reached_goal_is_drafted_and_a_finished_task_only_on_a_tap(conn, pcfg)
 def test_the_day_is_bounded(conn, pcfg):
     """At most $0.60 of `highlight` runs in his day, taps and the queue together (a stand-in costing $0.12 a run, over the
     run's own budget); three failures rest the day; the hourly cap; the next day runs again."""
-    goals = [goal(conn, pcfg, f"Bound goal {i}", at=iso(NOW - timedelta(hours=1))) for i in range(20)]
+    goals = [goal(conn, pcfg, f"Bound goal {i}", at=iso(NOW - timedelta(hours=1))) for i in range(30)]
     plain = make(conn, pcfg, "Tapped task")
     close(conn, pcfg, plain)
     set_setting(conn, H.SINCE_KEY, iso(NOW - timedelta(hours=2)))
@@ -243,6 +243,24 @@ def test_the_day_is_bounded(conn, pcfg):
     assert len(cheap.calls) == 6
     H.job(conn, pcfg, None, cheap, now_utc=NOW + timedelta(minutes=61))
     assert len(cheap.calls) == 7
+    # fix round 1: a run that died with no JSON envelope (no cost reported) counts the run's budget toward the day, so the
+    # runs STARTED in a day, each at most its budget, never pass $0.60
+    budget = 0.10
+    envelope = "claude exited 1 with no JSON envelope (stderr: made up)"
+    conn.execute("DELETE FROM runs WHERE kind = 'highlight'")
+    conn.commit()
+    dead = Stand(lambda p: failed(error=envelope))
+    for i in range(10):
+        H.job(conn, pcfg, None, dead, now_utc=NOW + timedelta(hours=2 * i))
+    assert len(dead.calls) == 3 and H._day(conn, pcfg, today(pcfg)) == (3, pytest.approx(0.30))
+    assert len(dead.calls) * budget <= 0.60 + 1e-9
+    conn.execute("DELETE FROM runs WHERE kind = 'highlight'")
+    conn.commit()
+    mixed = Stand(lambda p: failed(error=envelope) if len(mixed.calls) in (1, 3) else ok(cost=budget))
+    for i in range(10):
+        H.job(conn, pcfg, None, mixed, now_utc=NOW + timedelta(hours=2 * i))
+    assert len(mixed.calls) == 5 and H._day(conn, pcfg, today(pcfg)) == (2, pytest.approx(0.50))   # it was 7 runs before the fix
+    assert len(mixed.calls) * budget <= 0.60 + 1e-9
 
 
 def test_a_wrong_reply_writes_nothing_and_a_failure_is_discarded(conn, pcfg):

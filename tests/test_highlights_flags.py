@@ -113,3 +113,57 @@ def test_an_approved_text_with_a_hidden_name_never_reaches_a_bundle(conn, cfg):
     bad = SP.bundle(conn, pcfg, today(pcfg))
     assert bad.files == {} and bad.reasons[0] == SP.WORDS["walk_failed"] and any("hidden name" in x for x in bad.reasons), bad.reasons
     assert not any(PW.MARKERS["counterpart_b"].casefold() in x.casefold() for x in bad.reasons)
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------------------------
+
+def test_format_characters_and_wide_letters_hide_nothing(conn, world):
+    """The flags read the text as the bundle's walk does (NFKC, every Cf character dropped, white space collapsed); a draft
+    or an approval that holds a Cf character is refused with the shape reason."""
+    cfg, g = world
+    for text in ("whit​combe approved the plan.", "Ｗhitcombe approved the plan.", "Whit­combe approved it."):
+        assert "Whitcombe".casefold() in {w.casefold() for w in found(conn, cfg, g, text, "person")}, text
+    assert not H.shape_ok("Rebuilt the beds​ before the frost.") and not H.shape_ok("Rebuilt⁠ the beds.")
+    H.request(conn, cfg, g, datetime.now())
+    conn.commit()
+    H.job(conn, cfg, None, Stand(lambda p: ok("Rebuilt the beds​ before the frost.")), now_utc=NOW)
+    r = row(conn, g)
+    assert (r["state"], r["draft"]) == ("discarded", None) and '"shape"' in r["flags_json"]
+    H.request(conn, cfg, g, datetime.now())
+    conn.commit()
+    H.job(conn, cfg, None, Stand(lambda p: ok("Rebuilt them before the frost.")), now_utc=NOW + timedelta(hours=2))
+    r = row(conn, g)
+    with pytest.raises(H.Refused) as e:
+        H.approve(conn, cfg, r["id"], text="Rebuilt them​ before the frost.", rev=r["rev"], ticked=[], audiences=["public"])
+    assert (e.value.status, str(e.value)) == (400, H.WORDS["shape"])
+
+
+def test_a_hidden_projects_public_slug_is_flagged(conn, world):
+    cfg, g = world
+    c = PW.set_public(cfg, PW.B, "aggregate", public_slug="shade-bench")
+    assert "shade-bench" in found(conn, c, g, "Shared results with shade-bench.", "project")
+    assert found(conn, c, g, "Shared results with the bench.", "project") == []
+
+
+def test_a_draft_seen_for_the_resume_flags_its_steps_words_for_the_public_page(conn, cfg):
+    """A step detail for the resume only may have been shown to the run; approving for the public page flags each word of
+    four letters or more of its name that the text holds (code `repeats`), so he ticks or edits it."""
+    c = on(PW.set_public(PW.set_public(PW.public_cfg(cfg), PW.A, "detail", resume="detail"), PW.B, "aggregate", resume="detail",
+                         resume_name="Bench Work"))
+    g = goal(conn, c, "Field season goal", at=iso(NOW - timedelta(hours=1)), steps=((PW.B, True),))
+    conn.execute("UPDATE tasks SET name = 'Calibrate the sensors' WHERE id = (SELECT src FROM relations WHERE dst = ? AND kind = 'part_of')", (g,))
+    make(conn, c, "check sensors again", PW.C)                         # "sensors" in two projects: no codename
+    conn.commit()
+    H.request(conn, c, g, datetime.now())
+    conn.commit()
+    text = "Calibrated the sensors before spring."
+    H.job(conn, c, None, Stand(lambda p: ok(text)), now_utc=NOW)
+    r = row(conn, g)
+    assert r["state"] == "draft" and H.flags(conn, c, text, g) == []
+    out = H.approve(conn, c, r["id"], text=text, rev=r["rev"], ticked=[], audiences=["resume"])   # B is detail for the resume
+    conn.commit()
+    with pytest.raises(H.Refused) as e:
+        H.approve(conn, c, r["id"], text=text, rev=out["rev"], ticked=[], audiences=["public"])
+    assert e.value.status == 409 and {"code": "repeats", "word": "sensors"} in e.value.flags
+    out = H.approve(conn, c, r["id"], text=text, rev=out["rev"], ticked=["sensors"], audiences=["public"])
+    assert out["public_at"] and out["resume_at"]

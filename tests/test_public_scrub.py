@@ -66,6 +66,11 @@ def check_row(conn, signals: dict, n=10):
 
 
 def highlight(conn, task_id, text, draft=DRAFT, public=True):
+    """An approved highlight; its anchor is finished first when it is open (a highlight is of finished work, and `inputs`
+    leaves out one whose anchor is not finished: Task 3's fix round 1)."""
+    if conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] == "open":
+        res = batches.apply(conn, [{"op": "done", "task_id": task_id}], "ui", today=date.fromisoformat("2026-11-25"))
+        conn.execute("UPDATE batches SET created_at = ?, applied_at = ? WHERE id = ?", (W.at("2026-11-25", 14), W.at("2026-11-25", 14), res["batch_id"]))
     conn.execute(HIGHLIGHTS)
     conn.execute("INSERT INTO highlights (task_id, state, draft, text, public_at, rev) VALUES (?, 'approved', ?, ?, ?, 1)",
                  (task_id, draft, text, W.at("2026-11-25") if public else None))

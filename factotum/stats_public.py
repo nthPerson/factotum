@@ -346,14 +346,16 @@ def inputs(conn, cfg, today: date) -> dict:
             check = {"n": 0, "day": None, "corrected": 0,
                      "signals": {key: v for key, v in (sig.items() if isinstance(sig, dict) else ())
                                  if isinstance(key, str) and isinstance(v, list) and len(v) == 2}}
+    fx = stats.facts(sel, cfg, today)
     highlights = []
     for h in stats._select(conn, HIGHLIGHT_SQL):
         p = project_of.get(h["task_id"])
         if p is None or p == V.OTHER or not isinstance(h["text"], str) or not h["text"].strip():
             continue                                            # §11.5: only anchors in a detail project
+        if not (fx.get(h["task_id"]) or {}).get("finished"):
+            continue                                            # §12: a reopened anchor drops out (the engine's finished); its row stays
         highlights.append({"task_id": h["task_id"], "project": p, "text": h["text"].strip()})
     names = {lst: {e.key: (e.public_name or e.name) for e in es} for lst, es in TG.lists(cfg, conn).items()}
-    fx = stats.facts(sel, cfg, today)
     by_size: dict[str, int] = {}
     for f in fx.values():
         if f["counted"] and f["finished"] and not f["has_steps"] and stats._answered(f):

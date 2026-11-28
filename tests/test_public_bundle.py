@@ -305,3 +305,26 @@ def test_the_footnotes_show_from_one(conn, pcfg):
     assert (t["changeover"], t["no_close_day"]) == (SP.UNDER, SP.UNDER)
     page = b.files["index.html"].decode()
     assert "Closed during the move and not drawn: under 5." in page and "Finished on an unknown day and not drawn: under 5." in page
+
+
+def test_a_reopened_goals_highlight_leaves_the_bundle_and_returns(conn, pcfg):
+    """§12 (Task 3's fix round 1): an approved highlight shows only while its anchor is finished (the engine's `finished`);
+    reopened, it is in no byte of the bundle; finished again, it is back. The `highlights` row stays as it is."""
+    from test_public_scrub import highlight
+    PW.build(conn, pcfg)
+    text = "Raised beds were finished."
+    highlight(conn, PW.GOAL_ID, text)                         # closes the open goal first, then the approved row
+
+    def shown():
+        b = SP.bundle(conn, pcfg, TODAY)
+        assert b.files and not b.reasons, b.reasons
+        return any(text.encode() in v for v in b.files.values())
+
+    assert shown()
+    batches.apply(conn, [{"op": "reopen", "task_id": PW.GOAL_ID}], "ui", today=TODAY)
+    conn.commit()
+    assert not shown() and SP.inputs(conn, pcfg, TODAY)["highlights"] == []
+    assert conn.execute("SELECT state, text FROM highlights WHERE task_id = ?", (PW.GOAL_ID,)).fetchone()[:] == ("approved", text)
+    batches.apply(conn, [{"op": "done", "task_id": PW.GOAL_ID}], "ui", today=TODAY)
+    conn.commit()
+    assert shown()
