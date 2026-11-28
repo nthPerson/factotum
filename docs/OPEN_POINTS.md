@@ -395,3 +395,22 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   under the box (its text, focus and caret survive; the preview's own reads never redraw while it has the focus); the lead's looks (390, 1100 and 1440 px, light and dark) found the wide frame too narrow at 1440 px, fixed with a row of its own; the combinations with Talk open on the
   preview were not looked at separately. NOT REHEARSED, and why: a real web host and a real push of the folder, the reminder's push on an iPhone (the tag `stats`), a
   scheduler tick on real data (the highlights job and the daily stale job were called by hand on a copy), and a real highlight approved for a real project. NEXT: 3.
+- **Known open points after task stats 3** (2026-11-27; the plan and task reports under `.superpowers/sdd/2026-11-27-task-stats-stage-3/`; SETUP §18 "This release: task stats,
+  the resume export"). NOT BUILT, by the lead's ruling a5, because the design names them and defines neither: "elapsed days for dated deliverables" (§15, §4.5.8: no
+  "dated deliverable" exists in the engine) and the catalogue's F5, meeting actions delivered over kept tasks (§10 row 3; §15 does not list it). A figure he would have pasted is
+  missing; nothing is wrong. TO KNOW, the figures: the resume's floors read large tasks at the same floor as any size (10 answers of L and 30 in all) where §15 says "until he
+  has answered for five"; the effort label says "from your answers" only when every real size used is checked (an answered task with no size is no size to check). With ONE
+  unnamed project, "Other work" is that project's exact figures (the design's D34 and D35: unnamed work is counted by one rule and said as a number), so a reader who knows
+  which project he left out can read them. `where.meetings` counts only recordings linked to a kept task, per project. A goal is "active" in a month when one of its steps
+  closed then, even a step in an `aggregate` project; a `none` step is not counted. Multi-step lines are for work reached in the span, or open and marked as being worked on in it, and a
+  long-term goal without steps gets no line (a reached one with a resume highlight stands under Highlights). TO KNOW, the scrub: a resume-`detail` project's own internal
+  name is not on its own hidden list (stage 2's rule for a detail project; the builder never reads an internal name, so it can appear only if he types it into his own resume
+  description or approves a highlight holding it); fixed words are cut before the residue search, so a hidden project named only with words of `stats_resume.WORDS` (for
+  instance "Skills") is not found in the residue (the name slots and free texts are still searched whole); task names and other people's text are on no hidden list, as in stage 2,
+  and are kept out by construction (the builder reads no task row; the planted-fault test shows the byte search catches the case); look-alike letters of another alphabet are not
+  mapped (as stage 2); a bare URL in his own approved words is left as written (a renderer may link it); emphasis in his words is left as written. If cutting every kinds, skills
+  and signals row still leaves the tool's text over `TOOL_BUDGET` (hundreds of multi-step lines), it is returned uncut and the dispatcher's cap would cut it: not reachable on any
+  plausible span. NO EGRESS ROW (ruling a8): the export, the tool's result and the Download are reads like every other read route and tool, so nothing records that a
+  conversation was handed the text; through the claude.ai connector a tool's result leaves the machine, as every Factotum tool's does today. THE PAGE: the builder looked at it in no browser (the looks are
+  the lead's, SETUP §18); a Download error is shown through the section's own error line. NOT REHEARSED, and why: a call through the claude.ai connector itself and a real
+  paste into a resume or a conversation (no way to do either free). Not repeated here: the fixture file's real values (stage 2's open points).

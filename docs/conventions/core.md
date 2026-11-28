@@ -384,3 +384,13 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **The `highlight` run kind** (2026-11-27; `runner` 0.10 / 120 s / sonnet, `usage.FEATURES["highlight"] = "Highlights"`, the example's `models`,
   `budgets_usd` and `timeouts_s` gain `highlight`): see inputs.md. The runner's pin base in `tests/test_handoff_surfaces.py` moved on purpose to the commit that added
   the run kind's three table lines (the lead's note beside it).
+- **`stats_resume` is the second shared read tool of the stats family, and the connector's and the skill's `tools/list` pin moved for exactly that name**
+  (2026-11-27, task stats 3, §19; `mcp_server.TOOLS`, `stats_resume_tool`, `RESUME_DESC`, `resume_answer`; `chat.FRIENDLY["stats_resume"]` puts it in `allowed_tools()`):
+  `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` now allows the names `["tasks_stats", "stats_resume"]` and
+  nothing else (both cut out by `_without_tool` before the byte compare; never loosened further), and
+  `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` pins `skill-version: 2026-11-27` and the name. It is not in `ASSISTANT_TOOLS`
+  (31) or `STATS_TOOLS`, and `_offered` refuses it to an aloud session. Its result is the Markdown text only, fitted under `TOOL_BUDGET`; a refusal through it is one
+  fixed sentence. Why and what it reads: stats.md "Stage 3". Tests: `tests/test_resume_surfaces.py::test_the_tool_is_listed_where_the_design_says`, `::test_the_tool_writes_nothing`.
+- **`GET /api/stats/resume` is a read route** (2026-11-27, task stats 3; `api.stats_resume_read`): on `_read_conn()` with `eff_cfg()`, never the shared connection or
+  `commit_lock`, so no `PRESS_ROUTES` / `NOT_PRESS` entry; no table, column or Settings key was added (`user_version` 3, `_not_migrated` still 26). Test:
+  `tests/test_resume_surfaces.py::test_the_route_answers_400_and_409_and_never_401`.

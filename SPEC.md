@@ -2012,7 +2012,7 @@ he sees the tags on every opened task, corrects any of them through the tray, an
 from the engine and shown only as far as he says, written into a folder he names on his own tap. Nothing is public, built or run until he sets something.
 - **Visibility** (`visibility.of`, `setting`, `problems`; the config file only, never Settings, never a model): per project in `taxonomy.projects`, `public:
   detail` (counted and named by `public_name`, with an optional `public_description` and `public_slug`), `public: aggregate` (counted, never named) or absent
-  (`none`: not counted anywhere); `resume:` (`resume_name`, `resume_description`) is the same three settings for the resume export, a later stage. A bad value
+  (`none`: not counted anywhere); `resume:` (`resume_name`, `resume_description`) is the same three settings for the resume export (stage 3, below). A bad value
   reads `none`; `problems` says each fault verbatim (a detail project with no public name, a name over 200 characters or with a line break, a slug used
   twice or reserved) and a build refuses on any.
 - **The public audience of the engine** (`stats.select`, `compute(audience="public")`): `select` makes a NEW record in which every `none` project's tasks and
@@ -2048,6 +2048,20 @@ from the engine and shown only as far as he says, written into a folder he names
 - **Commands** (`docs/COMMANDS.md`): `stats --bundle DIR` (§6), `highlight TASK_ID` (§6).
 - **What nothing can do**: no MCP tool, review tool, assistant turn, chat proposal or connector write confirms, publishes, downloads, approves a highlight or
   changes visibility (the surface scans are tests). Factotum makes no sign-in check of its own on any page; the gate is Cloudflare Access on the hostname (SETUP §18).
+
+**Task stats, stage 3: the resume export** (2026-11-27; `factotum/stats_resume.py`, `stats.compute(audience="resume")`, `stats_public.forbidden(…, audience)`; design
+`docs/superpowers/specs/2026-11-25-task-stats-design.md` §15; plan `docs/superpowers/plans/2026-11-27-task-stats-stage-3.md`; conventions `docs/conventions/stats.md` "Stage 3"). A
+private, exact account of his work for a span he picks, made to be pasted into a resume or handed to a Claude conversation. Nothing is built, heard or paid, and no table, column or
+Settings key is added; it does nothing until a project has a `resume:` line.
+- **Visibility for the resume** (`visibility.of(cfg, "resume")`; the config file only): per project `resume: detail` (named by `resume_name`, else `public_name`, with `resume_description`
+  else `public_description`; the internal name never), `resume: aggregate` (counted, never named) or absent (`none`). The public setting implies nothing about the resume. `problems`
+  says the resume's own words.
+- **The resume audience of the engine** (`stats.select(…, "resume")`, `compute(audience="resume")`): the public panels with the split forced to `project`, any span, the resume's floors
+  in the estimator and five additions that run only under it (a per-project hour range, the months each project was active, the lived era's follow-through per project, the tagged
+  base per project of each tag list), so every private and public figure is what it was.
+- **The export, the tool and the command** (§7 "The resume export", §15 `stats_resume`, §6 `stats --resume`), **the route and the Stats tab's section** (§9). Highlights for the resume
+  are approved on the public page's preview (also when no project is public); an approval answers to the hidden list of every audience it names.
+- **What nothing can do**: the export is not in the publish folder, the bundle or the voice, and no tool writes. A tool refusal is one fixed sentence.
 
 ## 6. Inputs (each with an `enabled` flag)
 
@@ -2332,6 +2346,12 @@ folder that is not a link, not the root or the home directory, not inside Factot
 build the visibility problems or the last walk refuse writes nothing and prints the reasons (public keys only, never a hidden name), exit 1. A folder holding a
 check build is refused by Publish. Free, no Claude run (`tests/test_public_check_build.py`).
 
+**`stats --resume [--from D --to D]`** (task stats, stage 3, 2026-11-27; `__main__._stats_resume`, `RESUME_ONLY`; `stats_resume.export`). Prints the resume context (§7 "The resume
+export") on stdout, byte for byte the route's and the tool's. It reads only, as `stats` does (the database opened read-only through `_open_reading`, `init_db` never runs), so it is safe
+from a new checkout against the live database; free, no Claude run. `--from` and `--to` go together, neither meaning all time. Exit 0 for the text or for the one sentence that says no
+project is set for the resume; 1 with each reason on its own line when a setting or the walk refuses (it is his terminal, so the settings' sentences are verbatim); 2 for any other
+stats flag (`stats --resume takes only --from and --to`), a bad span or a missing database. `tests/test_resume_surfaces.py::test_the_command_reads_only_and_never_migrates`.
+
 **`highlight TASK_ID [--dry-run] [--ceiling USD]`** (task stats, stage 2, 2026-11-27; `__main__._highlight_cmd`, `highlights.draft`). ONE highlight run for a
 finished task of a project shown by name, whatever `claude.highlights.enabled` says: a real paid run at most `min(0.10, ceiling)` (the run's own budget, so
 `--ceiling` cannot raise it). It RUNS `init_db` (it migrates, like `file-task`), so from a new checkout it is run only with `FACTOTUM_DB` on a backup-API copy.
@@ -2404,6 +2424,21 @@ row (still a paid run). This is the paid check T3 of the stage (`tests/test_high
   public keys and never the word. The writer's rules (§9) keep the folder safe: one descriptor opened with `O_DIRECTORY | O_NOFOLLOW`, no link followed, a
   first Publish's marker manifest, only its own listed files removed, never a program, never `git`. Factotum never commits or pushes; his repository keeps every
   version and nothing is public until he pushes.
+- **The resume export** (task stats, stage 3, 2026-11-27; `stats_resume`; off until a project has a `resume:` line): ONE private Markdown document for a span (two days, or all time),
+  built by Python from one `stats.compute` on a record `select`ed for the resume, and given by the Stats tab, `GET /api/stats/resume`, the tool `stats_resume` (§15) and
+  `stats --resume` (§6), byte for byte the same. Its first line says it is private and to check it before pasting it anywhere; then "All the work counted here" (the total, and kinds
+  of work, skills and signals, each saying how much of it lies in work not named); one section per `resume: detail` project, named by its `resume_name` (else its `public_name`),
+  never its internal name or a key, holding its description (`resume_description`, else `public_description`), the months it was active, tasks finished, effort as an hour range,
+  hours of recorded meetings, follow-through in two classes (outside deadlines and his own commitments, never added), kinds with shares, skills and signals, its multi-step lines
+  (never a task name) and the highlights he approved for the resume; one numbers-only "Other work" for every `aggregate` project together; and the method notes. **How it differs from the
+  bundle**: counts are exact (no rounding to five, no "under 5"), any span (not only the nine panels' periods), effort is an hour range under the resume's floors (10 answers of each
+  size used and 30 in all, large tasks included; "from your answers" only when every size used is checked, else "not yet checked"), model-read signals are not gated, "Someone was
+  waiting" is in and "Captured by hand" is out, and the hidden list is the RESUME's own (`stats_public.forbidden(conn, cfg, "resume")`): a project can be named on the public page and not
+  in the resume, and the reverse; a project hidden from the resume also has its public name and public slug on that list. What it shares with the bundle is the identity rule, by reuse: it is
+  safe by construction (the tree holds numbers, days, months, codes and allowlisted labels; no task row, engine name, internal project name, list key, task id or project key is read) and
+  then `walk` checks the finished text with `stats_public`'s own search (every name slot and free text whole, then what remains after cutting the allowed words), and a refusal
+  names its slot, never a word. His descriptions and highlights are written as one escaped Markdown line. No project set for the resume gives one fixed sentence everywhere. The
+  export is free, a read, and never in the publish folder, the bundle or the voice.
 
 ## 8. Claude runs
 
@@ -4295,6 +4330,19 @@ lines and a link to the preview. **Log**: the highlight runs, the reminder, `pub
   Cloudflare Access on the hostname, and add no exposure beyond what `/api/tasks` already has. They are never added to the Access bypass application of the
   MCP path (SETUP §18).
 
+**The resume context on the Stats tab and its route** (task stats, stage 3, 2026-11-27; `api.stats_resume_read`, `web/app.js` `resumeHtml`, `resumeSync`, `resumeRead`, `resumeTap`, `resumeCopy`,
+`resumeDownload`, `RESUME_WORD`; `tests/test_resume_surfaces.py`, `tests/test_resume_page.py`).
+- **The route** `GET /api/stats/resume?from=&to=&format=`: a read on the read connection, never `commit_lock`, never 401, 403 or a redirect. Both days or neither (a blank pair is
+  all time); a lone day, a bad day or `from` after `to` is 400. In the JSON a span answers `{state: "ok", from, to, text, file}`, all time `from` null and `to` the owner's today; no
+  project set for the resume answers `{state: "nothing_visible", text}`; a refusal answers `{state: "refused", reasons, private: {conflicts}}`, the settings' sentences verbatim
+  or the walk's fixed words, with the failed name slots only in `private.conflicts` (for his page). With `format=md` an ok answer is the text's bytes as
+  `text/markdown; charset=utf-8` with `Content-Disposition: attachment; filename="resume-context-<from or start>-to-<to>.md"` and `no-store`, and anything not ok is 409 with the
+  sentence.
+- **The section**: a button in the Stats tab's bar ("Resume context") opens a section after the panels that reads the route for the tab's own period and again when the period
+  changes. It draws the server's text as text in a `pre` (never as markup) in the states ok, nothing set, refused (the reasons and the names in `private.conflicts`, through `esc`) and failed
+  (with Try again); Copy and Download hand over exactly the server's words; a line says highlights for the resume are approved on the public page's preview, which now draws its
+  highlights section also when nothing is public.
+
 ## 10. Reminders and push
 
 - The public ntfy.sh server caps delay at 3 days and 250 messages/day, so **the service owns the
@@ -4997,6 +5045,17 @@ names in `multi`, `people` and `curio` are text from the records. A result over 
 `stats.jsonl` in the run directory, which is what the box's figure check reads (§8.3). The connection stays `query_only`. The skill
 `skills/factotum-planner/SKILL.md` gains its row and `skill-version: 2026-11-26`; `tests/test_assist_schema.py` pins the connector's and the
 skills' list byte for byte with `tasks_stats` the only name added.
+
+**`stats_resume` (task stats 3, 2026-11-27; `mcp_server.stats_resume_tool`, `resume_answer`, `RESUME_DESC`; `stats_resume.export`).** A second read-only tool of the stats family,
+declared right after `tasks_stats` and listed for every chat turn (`chat.FRIENDLY`), skill and connector; not skill-only, not assistant-only, not in `ASSISTANT_TOOLS` (still 31) or
+`STATS_TOOLS`, and refused to an aloud session in both modes. Arguments: `from` and `to`, days (YYYY-MM-DD) given together; neither means all time. It returns the resume context
+as the Markdown text the last walk passed and nothing else: `{text, from, to, cut}`, `cut` counting the kinds, skills or signals rows dropped to fit `TOOL_BUDGET`; with no project
+set for the resume, `{text: <the one fixed sentence>, from, to}`; a refusal is `{refused: <ONE fixed sentence>}` and never a reason, a label, a conflict or a settings sentence (those
+name internal projects), and a bad span is the dispatcher's error with a fixed sentence. The description tells the model that every name in the text is the owner's own wording, every
+number exact, and to add no figure of its own. The connection is `query_only`; it writes nothing and records no egress row; in a chat turn's child it records the text's digit runs to
+`stats.jsonl` so the Stats box's figure check does not withhold the reply. Through the claude.ai connector its result leaves the machine, as every tool's does. The skill
+`skills/factotum-planner/SKILL.md` gains its row and `skill-version: 2026-11-27`; `tests/test_assist_schema.py` pins the connector's and the skills' list byte for byte with
+`tasks_stats` and `stats_resume` the only names added.
 
 **`assistant_stats` (task stats 1v, 2026-11-27; `mcp_server.assistant_stats`, `STATS_TOOLS`, `_STATS_DESC`, `ASSISTANT_SAID["stats_said"]` and
 `["not_a_stat"]`).** An aloud-only tool (`skill_only`, `assistant_only`), in a tuple of its own, `STATS_TOOLS`, never in `ASSISTANT_TOOLS`: a session

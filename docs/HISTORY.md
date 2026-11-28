@@ -415,5 +415,28 @@ first (the review found a Publish stopped part way left a folder the next one re
 lead (c280ab4) because ffa918a added the highlight run kind's three table lines. What the owner sees: nothing, until he sets a project's visibility, the
 title and a folder in his file; then a preview at `/stats/publish`, his own tap to Publish or Download, and a reminder when the page goes stale; the deploy,
 its checks and back-out are SETUP §18 "This release: task stats, the public page"; what is left open is "Known open points after task stats 2". Still to come: 3.
+
+Task stats stage 3, the resume export (2026-11-27; plan `docs/superpowers/plans/2026-11-27-task-stats-stage-3.md`, built on the branch `task-stats-3`; the design's §15). One private
+Markdown document for a span (two days, or all time) that he pastes into a resume or hands to a Claude conversation: exact counts, no rounding, hours as a range, a section per
+project he marks `resume: detail` (named by its resume name only), and one numbers-only "Other work" for work he does not name; nothing is heard and nothing is paid. Task 1
+(4a977e3, fix round 6480e20) gave the engine a third audience, `stats.compute(…, audience="resume")` on a record selected for it, with the resume's floors and five additions that
+run only under it (so every private and public figure is byte for byte what it was, proved against the base commit's engine loaded from git), gave `stats_public.forbidden` an
+audience so each audience's hidden list is stage 2's one rule read from its own settings (a project public by name and aggregate for the resume is hidden from it), gave
+`visibility.problems` the resume's own words, and made an approval for the resume answer to the resume's list (the one stage 2 pin that moved). Task 2 (0dae5e6) built
+`factotum/stats_resume.py`: the tree is made only of numbers, days, codes and allowlisted labels (no task row, engine name, internal name, list key, task id or project key as
+text), his words are escaped to one Markdown line, and the finished text is walked with stage 2's own search (name slots, free texts, the cut-then-search) with no rule of
+its own; its three thin callers are `GET /api/stats/resume`, the read-only tool `stats_resume` (the Markdown text only, with `from`, `to` and `cut`; a refusal through it is one
+fixed sentence; the connector's and the skill's `tools/list` pin and the planner skill's version moved for exactly that name) and `stats --resume`. Task 3 (b6b4809) added "Resume
+context" to the Stats tab (Copy and Download of the server's words) and made the public preview draw its highlights also when nothing is public, so a highlight for a
+resume-only project can be approved. The reviews found: Task 1, that a slug the public page makes from a public name was missing from the resume's hidden list, that one
+answered task with no size turned a label resting on thirty answers to "not yet checked", and that a key made from the resume name was said in the public slug's words (all three
+fixed). What changed from the plan while building: the route answers `from: null` and `to` today for all time and a blank pair is all time; the label is "from your answers" only
+when every real size used is checked; large tasks join the hours at ten answers; `Label` is the module's own dataclass; a few fixed sentences gained grammatical variants. What the owner
+sees: nothing until he gives a project a `resume:` line (every surface says one fixed sentence), then Stats → Resume context, a command and a tool for a conversation; the deploy,
+its checks and back-out are SETUP §18 "This release: task stats, the resume export"; what is left open is "Known open points after task stats 3".
+
+**The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
+all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
+floors for large tasks, no egress row for the export, and what was not rehearsed.
 Retiring the old Notion
 pages and plaud-sync is the user's checklist (SETUP §15). Update this paragraph when something lands.

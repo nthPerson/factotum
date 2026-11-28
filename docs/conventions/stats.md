@@ -388,9 +388,9 @@ failing marker, scrub, folder or one-caller test is a fault in the code, never a
   `tests/test_public_page.py::test_the_refused_preview_draws_his_conflicts`.
 - **A public approval answers to the walk, and its flags are per audience** (2026-11-27, fix pass; `highlights.approve`, `stats_public.hidden_in`,
   `highlights.Refused.why`, `highlights.flags(…, aud=)`, `_anchor_auds`): Approve for the public page answers 409 `{detail, why: "hidden"}` when the walk would
-  refuse the text, however every flag is ticked (public plus resume too; resume alone is taken); for a public approval only the anchor's PUBLIC label and
+  refuse the text, however every flag is ticked (public plus resume too; a resume-only approval answers to the resume's list since stage 3); for a public approval only the anchor's PUBLIC label and
   description count as its own words, so a resume-only word is flagged (`name_like` for a capitalised word, `project` for the whole resume name). Tests:
-  `tests/test_highlights_flags.py::test_a_ticked_hidden_name_is_refused_for_the_public_page_only`, `::test_the_resume_words_are_a_name_on_the_public_page`,
+  `tests/test_highlights_flags.py::test_a_ticked_hidden_name_is_refused_for_every_audience` (renamed in stage 3, which also refuses a resume-only approval), `::test_the_resume_words_are_a_name_on_the_public_page`,
   `tests/test_public_page.py::test_a_hidden_refusal_is_said_in_place`.
 - **The signals' gate counts kept tasks only** (2026-11-27, fix pass; `stats_public._kept_signals`, `CHECKED_SQL` reading `detail_json`): the newest Check tags
   sitting's per-signal figures are recounted from its answers on kept tasks, as `tagging.check_answers` counts them; a kept check with no signal answer gives
@@ -428,3 +428,70 @@ failing marker, scrub, folder or one-caller test is a fault in the code, never a
   `tests/test_publish_markers.py`. A new surface that could touch these needs a scan beside them.
 - **The preview's route is no public door** (2026-11-27, ruling 10; `api.stats_preview_file`, `GET /stats/publish`): Factotum makes NO sign-in check of its own on
   any page; the gate is Cloudflare Access on the hostname, and stage 2 adds no exposure beyond what `/api/tasks` already has. See ops.md and SETUP §18.
+
+**Stage 3: the resume export** (2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §15, §11.1, §11.5, §12, §19; plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-3.md`). The export is read by other people and by a model, and the owner has confidential projects: a failing
+marker, scrub, walk or tool-refusal test is a fault in the code, never a test to loosen, skip or rewrite. The rule for what is hidden is stage 2's, reused.
+
+- **The resume is a third audience of the engine, on a record selected for it** (2026-11-27; `stats.compute(…, audience="resume")`, `RESUME_PANELS`, `_Ctx.resume`):
+  accepted only when `rec.audience == "resume"` (a public-selected record is refused for it and the reverse), panels forced to the public ones, split forced to
+  `project`, any span. `_Ctx.public` holds for both selected audiences, so stage 2's additions are computed under the resume too. **The resume-only
+  additions run only under `x.resume`**, so every private and public answer is byte for byte the base engine's: `where.rows[].lo`, `hi`, `form`, `at_least`,
+  `where.needed_total`, `months.active`, `follow.lived_rows`, and `tagged_by_project` on `kinds.finished_or_worked` and `signals.finished_or_worked`. Tests:
+  `tests/test_resume_engine.py::test_the_private_and_public_answers_are_unchanged` (loads the base commit's `stats.py` from git),
+  `::test_compute_takes_resume_only_on_a_record_selected_for_it`, `::test_the_resume_additions`, `::test_unnamed_work_is_counted_by_the_one_rule`.
+- **The resume's floors** (2026-11-27; `stats._floor`, `_size_checked`, `_where`): a size is checked only with `min_answers["resume"]` (10) answers of its own AND
+  `["resume_total"]` (30) in all, else its starting value; kind and project cells need 10; large tasks join the hours at the same test (10 of L and 30 in all;
+  the design's §15 says five, §4.5.2 the floor, the stricter reading was built, OPEN_POINTS); an answered task with no size is no size to check; the label is
+  `checked` ("from your answers") only when EVERY real size used is checked, else `start`. The private and public label rule is the old `any`. Tests:
+  `::test_the_resume_floors`, `::test_an_answered_task_with_no_size_leaves_the_resume_label_checked`.
+- **Each audience has its own hidden list, from stage 2's one rule** (2026-11-27; `stats_public.forbidden(conn, cfg, audience="public")`, `visibility.of(cfg, audience)`): a
+  project can be named on the public page and unnamed (or absent) in the resume, and the reverse. For the resume the list also holds a hidden project's PUBLIC
+  name and its public slug, set or made from the public name (found by Task 1's review, fixed in `6480e20`); for the public audience that extra value is
+  None, so the public list is byte for byte as before. A resume-`detail` project's own internal name is not on its own list (stage 2's rule for a detail
+  project; the builder never reads an internal name). Tests: `tests/test_resume_visibility.py::test_forbidden_for_the_resume` (adversarial),
+  `tests/test_resume_scrub.py::test_a_project_public_by_name_and_aggregate_for_the_resume_is_never_named`.
+- **A resume key is a lookup, never text** (2026-11-27; `visibility.public_key(cfg, "resume", name)`: its `public_slug`, else the slug of its resume name, else of its
+  public name; the label to print is `visibility.of(cfg, "resume")[name].label`): the export prints the label and never the key. `tag_names` holds the lists'
+  PRIVATE names and is read by no resume surface; shown names are `public_name` else `name` of the list entry, by key.
+- **`visibility.problems(cfg, "resume")` says the resume's own words** (2026-11-27; `WORDS["no_name_resume"]`, `["same_slug_resume"]`, `["no_slug_resume"]`,
+  `["bad_slug_resume"]`, `WHAT_RESUME`); the public sentences are unchanged. One line of `tests/test_public_config.py::test_each_problem_refuses` moved to the new
+  resume sentence on purpose. Test: `tests/test_resume_visibility.py::test_the_resume_problems_say_resume_words`.
+- **An approval answers to the hidden list of every audience it names** (2026-11-27, ruling a2; `highlights.approve`, 409 `{detail, why: "hidden"}`): a
+  resume-only approval of a text holding a name hidden from the resume is refused, as a public one is for the public page. Tests:
+  `tests/test_resume_visibility.py::test_a_resume_approval_answers_to_the_resume_walk`,
+  `tests/test_highlights_flags.py::test_a_ticked_hidden_name_is_refused_for_every_audience` (renamed from `…_for_the_public_page_only`).
+- **The export is built by Python in one module and read by three thin callers** (2026-11-27; `stats_resume.export`; `api.stats_resume_read`,
+  `mcp_server.stats_resume_tool`, `__main__._stats_resume`): one text, byte for byte. It reads through ONE reader (`stats_resume.inputs`: `stats.select(…, "resume")`,
+  one `stats.compute`, the engine's own `_worked_days`), and `stats_public` never imports it. Test: `tests/test_resume_surfaces.py::test_the_route_the_tool_and_the_command_give_one_text`.
+- **The export stands behind stage 2's search and adds no rule of its own** (2026-11-27, ruling 14; `stats_resume.build`, `Label`, `walk`, `name_slots`): safe by
+  construction first, then walked. The builder reads only the fields Task 1's list names; it never reads `tag_names`, an engine `name`, a task row, an internal
+  project name, a draft, a list key, a task id or a project KEY as text. `walk` reuses `stats_public.name_conflicts` (with `shipped_names`: a name Factotum ships
+  is never refused), `hidden_in` on every free text raw and as written, `_cut` and `_found` over `_patterns(forbidden(…, "resume"))`, and checks that what is
+  left after cutting every label, free text and fixed word is only digits, white space and `.,:;%()-/+'`. A new line kind needs its words in `stats_resume.WORDS`
+  (the walk cuts only those). The walk's reasons are fixed words; a failed name goes only to the route's `private.conflicts` for the owner's page. Tests:
+  `tests/test_resume_scrub.py::test_every_byte_of_every_surface_is_free_of_every_hidden_string`, `::test_each_planted_fault_is_caught`,
+  `::test_a_name_slot_holding_a_hidden_name_refuses`, `::test_a_free_text_holding_a_hidden_name_refuses` (all adversarial).
+- **His words are one escaped Markdown line** (2026-11-27; `stats_resume.md`): a description, a highlight or a label cannot open a heading, link, tag, fence, list or
+  rule; emphasis is left as he wrote it and a bare URL stays text (OPEN_POINTS). Test: `tests/test_resume_export.py::test_his_words_cannot_change_the_documents_structure`.
+- **What a model reads from the tool is exactly the text the walk passed** (2026-11-27, rulings 14 and 15; `mcp_server.stats_resume_tool`, `resume_answer`,
+  `stats_resume.WORDS["refused_tool"]`): `{text, from, to, cut}`; with nothing set the one fixed sentence (`WORDS["nothing"]`); **a refusal is ONE fixed sentence and
+  never a reason, a label, a conflict or a `visibility.problems` sentence** (they name internal projects); a bad span is the dispatcher's `isError` with `WORDS["bad_span"]`.
+  The text may leave the machine through the claude.ai connector, as every Factotum tool's result does; the export writes no egress row (it is a read, ruling 8;
+  OPEN_POINTS). Tests: `tests/test_resume_scrub.py::test_a_detail_project_with_no_resume_or_public_name_refuses`,
+  `tests/test_resume_surfaces.py::test_the_tool_writes_nothing`.
+- **`stats_resume` is the second read tool of the stats family, beside `tasks_stats`** (2026-11-27; `mcp_server.TOOLS` right after `tasks_stats`; `chat.FRIENDLY["stats_resume"]`):
+  read-only (`query_only`, no `runs`, `settings`, `egress` or `batches` row), listed for the connector, the skill and a chat turn, and NOT in `ASSISTANT_TOOLS` (still
+  31), `STATS_TOOLS` (still `("assistant_stats",)`), the Review-only set or an aloud session's list (`_offered` refuses it in both modes). It is fitted under `TOOL_BUDGET`
+  by whole kinds, skills or signals rows (`cut` counts them) and records its digit runs to `stats.jsonl` like `tasks_stats` (ruling a9), so a Stats-box turn that used it is
+  not withheld. The pins moved on purpose: `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` (the names added are
+  exactly `["tasks_stats", "stats_resume"]`, both cut out before the byte compare) and `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases`
+  (`skill-version: 2026-11-27`). Tests: `tests/test_resume_surfaces.py::test_the_tool_is_listed_where_the_design_says`, `::test_the_tool_fits_its_budget`,
+  `::test_the_tool_records_its_figures_for_the_box`.
+- **`stats --resume` reads only and takes no other stats flag** (2026-11-27; `__main__._stats_resume`, `RESUME_ONLY`; `_open_reading`, never `init_db`). Test:
+  `tests/test_resume_surfaces.py::test_the_command_reads_only_and_never_migrates`.
+- **The route is a GET on the read connection** (2026-11-27; `api.stats_resume_read`, `GET /api/stats/resume`): never the shared connection or `commit_lock`, no
+  `PRESS_ROUTES` / `NOT_PRESS` entry, never 401 or 403; a refusal is a 200 `refused` state for the page, a bad span 400, the download of no text 409. Test:
+  `tests/test_resume_surfaces.py::test_the_route_answers_400_and_409_and_never_401`.
+- **`tests/resume_world.py` is the stage's marker world** (2026-11-27), built on `public_world` and never editing it: Project D is public by name and aggregate for
+  the resume, and `RMARKERS` is every string that must never reach the export.

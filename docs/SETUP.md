@@ -3089,6 +3089,114 @@ its own row. Left open and listed in OPEN_POINTS: a check row with no batch, and
 4. **A reminder** when a published page goes stale.
 5. **Defaults you can change in a line**: the stale days (30), the reminder, the panels, the language, whether the page may be indexed, the colours.
 
+**This release: task stats, the resume export (stage 3, 2026-11-27; design `docs/superpowers/specs/2026-11-25-task-stats-design.md` §15, §11.1, §11.5, §12 and §19, plan
+`docs/superpowers/plans/2026-11-27-task-stats-stage-3.md`, built on the branch `task-stats-3`).** The last stage of task stats: ONE private Markdown document that Factotum builds from your own task
+records for a span you pick (two days, or all time), to paste into a resume or to hand to a Claude conversation that writes one. It has exact counts (no rounding), a section for each
+project you mark for the resume (named only by the name you chose for it), one block of numbers for work you do not name, and its method notes. **What ships:** a third audience in the stats engine; the
+export itself (`factotum/stats_resume.py`); the command `python -m factotum stats --resume`; the route `GET /api/stats/resume`; the read-only tool `stats_resume` (Chat, the claude.ai connector and the
+planner skill; never the voice); "Resume context" on the Stats tab; and the public page's preview now also shows its highlights section when no project is public. **It is INERT until you set
+something**: with no `resume:` line in your file every surface says one fixed sentence, "No project is set for the resume yet. To include one, give it resume: detail and a resume_name (or resume:
+aggregate to count it without a name) in taxonomy.projects in your config file, then restart Factotum." (`stats_resume.WORDS["nothing"]`) and builds nothing. **There is no migration**: no table, no
+column, no Settings key; `PRAGMA user_version` stays 3, `__main__._not_migrated` still names twenty-six, no backup is needed (the habit only). **It costs nothing**: no Claude run, no network, no egress row.
+The page reloads (`app.js`, `app.css`) and a live voice session ends at the restart. The connector's and the skill's tool list gains exactly one name, `stats_resume`.
+
+**FOR THE OWNER: what to add to your file** (`config/factotum.yaml`; made-up values; nothing here is read from Settings, the page never writes it, and a restart is needed after a change).
+
+1. **Say which projects are in the resume**, under each project in `taxonomy.projects`:
+
+```
+taxonomy:
+  projects:
+    - name: Back garden            # your own project's name, as it is now
+      resume: detail               # counted AND named in the resume
+      resume_name: "Seed Ledger"   # the name the resume uses; your internal name is never shown
+      resume_description: "Records of the seed trials"   # optional, one line, your words
+    - name: Night classes
+      resume: aggregate            # counted in the totals and in "Other work", never named
+    # a project with no `resume:` line is `none`: not counted anywhere in the resume
+```
+
+   With `resume: detail` and no `resume_name`, its `public_name` and `public_description` are used; Factotum never uses the internal name. **The public setting implies nothing about the resume**: a project
+   can be named on the public page and not in the resume (or counted without a name there), and the reverse; each audience has its own hidden list. A project set to `detail` with no resume name and no
+   public name, a name over 200 characters or with a line break, or two projects with one key make the Stats tab say what is wrong and refuse to build. **If a build is refused because a kind, skill or
+   signal name, or a resume name, holds the name of a project you do not name**, the Stats tab lists those names to you (only to you): give the entry a `public_name` in your tag lists, or retire it.
+2. **Restart** (end the service's main PID, systemd restarts it), then open the **Stats** tab and tap **Resume context** in the bar: it builds the document for the period the tab shows and again when you
+   change the period. **Copy** and **Download** hand over exactly the text on the screen. Read it before you paste it anywhere: its first line says so.
+3. **From a conversation**: in Chat, or in the Claude app after you upload `skills/factotum-planner` again in claude.ai (the skill's version is now 2026-11-27 and it names the new tool), ask in your own words,
+   for example "give me my resume context for September to November". The conversation reads the same text through the tool and writes the resume from it. What the tool returns can leave this machine through
+   the connector, as every Factotum tool's answer does; with a project set wrongly it gives one fixed sentence, never the reason. From a terminal: `.venv/bin/python -m factotum stats --resume --from 2026-09-01 --to 2026-11-30`
+   (reads only, safe at any time; without the two days, all time).
+4. **Highlights for the resume** (one sentence about a goal you finished, in your own approved words) are approved on the public page's preview (`/stats/publish`, from the Stats tab), which now shows them also when
+   no project is public. Choose "resume" (or both) when you approve; a sentence holding the name of a project hidden from the resume is refused.
+
+**What the export does, in words.** Projects set to `none` (or absent) are removed from the record before anything is counted. Every project that is `aggregate` is counted inside the totals and "Other work" and named
+nowhere: no name, alias, public name, slug, resume name, description, task, person or highlight of it. Every `detail` project is its resume name only. No task's name, no person, no draft, no task number and no
+internal project name is read when the text is made; then the finished text is searched, whole, normalised, for every name hidden from the resume and for every counterpart and address of yours, and the build is
+REFUSED if one is found or if anything is not on a fixed list (a refusal names where, never the word). Effort is shown as "from your answers" only when each size used rests on 10 of your own answers and 30 in all.
+Look-alike letters of another alphabet are not mapped (OPEN_POINTS).
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none)
+unless linger has been seen; and your own backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never the branch name,
+and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs
+from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line.
+
+LEAD: the deploy (date, commit, restart).
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and
+  no `Traceback`.
+- `PRAGMA user_version` is `3`, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/stats`, `/api/stats/panels` and `/api/stats/resume`.
+- `curl -s http://127.0.0.1:8750/api/stats/resume` answers `{"state": "nothing_visible", …}` with the fixed sentence above (his file has no `resume:` line yet), and the same request with `&format=md` answers 409.
+- The connector's `tools/list` holds `stats_resume`.
+LEAD: the after-checks as seen.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status
+--porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: this release made no table, no state row
+and no file. The build before answers `/api/stats`, `/api/stats/panels` and `/api/stats/public` as it did; `/api/stats/resume` answers 404, and `tools/list` has no `stats_resume` (an uploaded skill that names it just
+has no such tool to call). A live session ends at the restart.
+
+**The checks of this release** (2026-11-27; what the lead saw).
+
+**The suite's two whole runs.**
+
+LEAD: the suite's two whole runs (first run and final run, with `-n 8`: counts, any failure and what it was; that the protected files show no diff against main, `TYPED_STMTS` 265 and
+`VOICE_STMTS` 155 did not move, and every private stats, public and publish test passed unedited but the pins named below).
+
+The pins moved on purpose (the builders' reports): `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` (the names added are exactly `tasks_stats` and
+`stats_resume`); `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` (`skill-version: 2026-11-27` and the name); `tests/test_highlights_flags.py` (the test renamed
+`test_a_ticked_hidden_name_is_refused_for_every_audience`: a resume-only approval holding a hidden name is refused too); one line of `tests/test_public_config.py::test_each_problem_refuses` (the resume's own
+sentence); and the cut-out lists of `tests/test_stats_page.py` and `tests/test_public_page.py` (the new function names, no assertion changed).
+
+**The rehearsal.**
+
+LEAD: the rehearsal as seen (free, on a backup-API copy; servers with `--no-scheduler --no-claude` and `PATH=/usr/bin:/bin`; never `tick`): the inert look with his own file named by path; the made-up
+visibility; the byte search's count; the tool called through `factotum mcp` with its result's size against `TOOL_BUDGET`.
+
+**The looks.**
+
+LEAD: the looks (Chromium at 390 px and 1440 px, light and dark: Resume context closed and open in each state, Copy and Download, a period change while open, the preview's highlights with nothing public).
+
+**The back-out as tried.**
+
+LEAD: the back-out as tried (the deployed build on the same copy: `/api/stats`, `/api/stats/panels`, `/api/stats/public` answer, `/api/stats/resume` 404, `tools/list` without `stats_resume`).
+
+**The whole-stage review and its fix pass.**
+
+LEAD: the whole-stage review and its fix pass (findings and what was fixed).
+
+**What cannot be rehearsed free, said plainly:** a call through the claude.ai connector itself and a real paste of the text into a resume or a conversation. Paid checks: none belong to this stage (the paid checks of task
+stats stand at $0.9329 of the $1.25 the owner approved).
+
+**What you will see** (each line checked against the code of this release):
+
+1. **Nothing, until you give a project a `resume:` line.** The Stats tab gains a "Resume context" button; the one fixed sentence is what it shows until then. No new tab, no Settings row, no Log row.
+2. **After you set projects**, Resume context shows the text for the tab's period, with Copy and Download; "Stats → Resume context" and the tool give the same text byte for byte.
+3. **A refusal** says what is wrong in your own words on the page (a setting to put right, or a kind, skill or signal name to rename); a conversation is told only that the settings need putting right.
+4. **Defaults you can change in a line**: which projects are `detail`, `aggregate` or `none`, their resume names and descriptions, and your tag lists' `public_name`s.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

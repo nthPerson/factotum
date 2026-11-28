@@ -230,3 +230,19 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **Settings → Stats' rows appear only when the server has the keys** (`publicSettingsHtml`: `effective` holding `claude.highlights.enabled`, or `stats_public`):
   the two switches, `num('stats.publish.stale_days', 7, 365)`, the visibility table read only (names through `esc`), the title, folder and last Publish
   lines, and the link `#pub-open`. Log → What left has words for `publish` and `handoff` (`LOOKUP_WORD`).
+
+**Task stats stage 3: Resume context on the Stats tab** (2026-11-27; `web/app.js`, `app.css`; `tests/test_resume_page.py`)
+
+- **"Resume context" is a section of the Stats tab opened by a bar button** (2026-11-27; `#st-resume`, `stv.resume`, `statsBarHtml`'s fifth parameter, `renderStats`,
+  `resumeHtml`, `resumeToggle`, `resumeSync`, `resumeRead`, `resumeQuery`, `resumeFields`, `resumeTap`, `resumeCopy`, `resumeDownload`, `RESUME_WORD`): it reads
+  `GET /api/stats/resume` for the tab's own period (the tab's `range.from` and `range.to`; none for All time) and again when the period changes, and draws the server's
+  text as text in `pre.resumetext` in each of ok, nothing_visible, refused and failed. `resumeFields` is the one place that reads the server's keys. Copy and Download
+  hand over exactly the server's words (Download reads `format=md`). A refusal draws the server's reasons and `private.conflicts` names through `esc`, for the owner only.
+  New code is outside the frozen voice controller, each function under its own `// ` line, never reading `aloud.`; nothing typed (no new text box). Tests:
+  `tests/test_resume_page.py::test_it_opens_for_the_tabs_period`, `::test_each_state_is_drawn`, `::test_copy_and_download`, `::test_every_fixed_word_passes_the_forbidden_list`.
+- **A page test that cuts functions out of `app.js` by name must list every new name `renderStats` calls** (2026-11-27): `tests/test_stats_page.py` and
+  `tests/test_public_page.py` gained `RESUME_WORD` and `resumeQuery`, `resumeFields`, `resumeHtml`, `resumeSync`, `resumeRead` in their cut-out lists (ten tests failed with a
+  ReferenceError otherwise; no assertion changed). `tests/test_aloud_page_parity.py` gained no entry.
+- **The public preview draws its highlights section also when nothing is public** (2026-11-27; `publicPreviewHtml`'s `nothing_visible` state calls `publicHighlightsHtml`, which
+  returns '' when the listing is null): a highlight for a project that is `detail` for the resume only could not be approved otherwise. Test:
+  `tests/test_resume_page.py::test_the_preview_shows_highlights_with_nothing_public`.
