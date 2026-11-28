@@ -273,6 +273,7 @@ def orders(cfg=None) -> dict[str, Callable[[dict], tuple]]:
         "waiting": lambda t: (t.get("waiting_since") or t.get("created_at") or "", t["id"]),
         "later": lambda t: (t.get("snoozed_until") or "", t["id"]),
         "top": lambda t: (*rk(t), ds(t), t["id"]),      # an unranked row last
+        "planned": lambda t: (t.get("planned") or "", ds(t), t["id"]),       # oldest plan first
     }
 
 
@@ -283,10 +284,14 @@ ORDERS: dict[str, Callable[[dict], tuple]] = orders(None)
 
 # The screen's groups (Today's and Timeline's sections) as data, in drawing order. "members" names a rule
 # `views.screen_lists` applies; "order" is a key of ORDERS, except "urgent", which is ORDERS[URGENT_ORDER] read at call
-# time (a module attribute), so one assignment, or a monkeypatch, switches S2 everywhere.
+# time (a module attribute), so one assignment, or a monkeypatch, switches S2 everywhere. "planned_today" and
+# "planned_earlier" (the planned day, stage 1, design 2026-11-28 §5.4) are `plans.group_of`'s: a row under Overdue or Due
+# today is not repeated there, and a Later row is in neither (Today leaves Later rows out).
 GROUPS = (
     {"key": "today:overdue", "tab": "today", "title": "Overdue · hard deadlines", "cls": "crit", "members": "overdue", "order": "urgent"},
     {"key": "today:today", "tab": "today", "title": "Due today", "cls": "warn", "members": "today", "order": "urgent"},
+    {"key": "today:planned", "tab": "today", "title": "Planned today", "cls": "", "members": "planned_today", "order": "important"},
+    {"key": "today:planned_earlier", "tab": "today", "title": "Planned earlier", "cls": "", "members": "planned_earlier", "order": "planned"},
     {"key": "today:tomorrow", "tab": "today", "title": "Due tomorrow", "cls": "", "members": "tomorrow", "order": "urgent"},
     {"key": "today:starting", "tab": "today", "title": "Starting soon · reminders set", "cls": "", "members": "starting", "order": "due"},
     {"key": "today:week", "tab": "today", "title": "Rest of the week", "cls": "", "members": "week", "order": "due"},

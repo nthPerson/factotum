@@ -248,6 +248,57 @@ def test_as_applied_matches_the_old_view_on_hand_built_rows(conn):
     assert new["160"]["rel.goal_id"] == 162
 
 
+PLANNED_BODY = """
+const out = {};
+for (const t of data.tasks) { const v = view(t); out[t.id] = v.planned === undefined ? 'absent' : v.planned; }
+console.log(JSON.stringify(out));
+"""
+
+
+@needs_node
+def test_p1_a_staged_plan_is_the_one_declared_difference(conn):
+    """P1 (the planned day, stage 1, design 2026-11-28 §5.3): a `<id>:plan` tray row is laid over its row by `views.overlay`
+    (op `plan`, an ISO day sets `planned`, null takes it off) and by the page's `view()` from stage 1's Task 5; the frozen
+    `view()` at db5dfbc knows no such key. That is the one declared difference: over hand-built rows and a tray holding
+    `<id>:plan` rows beside other staged kinds, both sides agree on every FIELDS key and REL_KEYS, only `overlay` sets or
+    removes `planned`, and with no `:plan` key the new rows carry no `planned` key the base rows lack."""
+    from factotum import plans, views
+    rows = [
+        {"id": 301, "status": "open", "name": "planned by the tray", "rel": _hand_rel()},
+        {"id": 302, "status": "open", "name": "stored plan, cleared in the tray", "planned": "2026-11-20", "rel": _hand_rel()},
+        {"id": 303, "status": "open", "name": "stored plan, moved in the tray", "planned": "2026-11-20", "due": "2026-11-30", "rel": _hand_rel()},
+        {"id": 304, "status": "open", "name": "plan and a due date staged", "rel": _hand_rel()},
+        {"id": 305, "status": "open", "name": "plan and done staged", "rel": _hand_rel()},
+        {"id": 306, "status": "open", "name": "stored plan, nothing staged", "planned": "2026-11-21", "rel": _hand_rel()},
+        {"id": 307, "status": "open", "name": "not the plan op", "rel": _hand_rel()},
+        {"id": 308, "status": "open", "name": "nothing at all", "rel": _hand_rel()},
+    ]
+    P = plans.SUFFIX
+    entries = [
+        [f"301{P}", {"task_id": 301, "op": "plan", "fields": {"day": "2026-11-24"}}, {}],
+        [f"302{P}", {"task_id": 302, "op": "plan", "fields": {"day": None}}, {}],
+        [f"303{P}", {"task_id": 303, "op": "plan", "fields": {"day": "2026-11-26"}}, {}],
+        ["304:due", {"task_id": 304, "op": "set", "fields": {"due": "2026-11-29", "hard": 1}}, {}],
+        [f"304{P}", {"task_id": 304, "op": "plan", "fields": {"day": "2026-11-23"}}, {}],
+        ["305", {"task_id": 305, "op": "done", "fields": {}}, {}],
+        [f"305{P}", {"task_id": 305, "op": "plan", "fields": {"day": "2026-11-23"}}, {}],
+        [f"307{P}", {"task_id": 307, "op": "set", "fields": {"day": "2026-11-23", "planned": "2026-11-23"}}, {}],
+    ]
+    data = {"today": "2026-11-22", "tasks": rows, "neighbours": {}}
+    _compare(conn, data, entries, rows=rows, status_of=lambda i: None)
+    old = run_old(data, entries, PLANNED_BODY)
+    new = {str(v["id"]): v.get("planned", "absent") for v in views.overlay(rows, entries, lambda i: None)}
+    base = {str(t["id"]): t.get("planned", "absent") for t in rows}
+    assert old == base                                   # the frozen page never lays a plan over
+    assert new == dict(base, **{"301": "2026-11-24", "302": "absent", "303": "2026-11-26", "304": "2026-11-23",
+                                "305": "2026-11-23"})
+    assert {i for i in new if new[i] != old[i]} == {"301", "302", "303", "304", "305"}
+    without = [x for x in entries if not x[0].endswith(P)]
+    plain = {str(v["id"]): v for v in views.overlay(rows, without, lambda i: None)}
+    assert all("planned" not in plain[str(t["id"])] for t in rows if "planned" not in t)
+    assert {i: v.get("planned", "absent") for i, v in plain.items()} == base == run_old(data, without, PLANNED_BODY)
+
+
 def test_a_task_outside_the_rows_is_asked_status_of():
     """The page holds every open task in its list; Python may be given fewer rows, and `status_of` answers for the rest."""
     from factotum import views

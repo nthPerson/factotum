@@ -65,7 +65,7 @@ from .claude import runner as claude_runner
 from . import followups, handoff, handoff_machines, highlights, tagging, tags, task_records
 from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
 from . import egress, stats_publish                # task stats 2, Task 4: what leaves the machine (the public bundle)
-from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
+from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, plans, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, log_run, now_iso, rows, seed_accounts, set_setting
@@ -810,7 +810,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             where.append("project = ?")
             params += (project,)
         cond = " WHERE " + " AND ".join(where) if where else ""
-        out = relations.decorate(conn, rows(conn, "SELECT * FROM tasks" + cond + " ORDER BY COALESCE(due, '9999'), id", params), today, ecfg)
+        out = relations.decorate(conn, plans.attach(conn, rows(conn, "SELECT * FROM tasks" + cond + " ORDER BY COALESCE(due, '9999'), id", params)),
+                                 today, ecfg)                    # `planned` only on an open row with a live plan, before its fade day is read
         links = rows(conn, f"SELECT task_id, kind, ref, label, account FROM links WHERE kind != 'task' AND task_id IN (SELECT id FROM tasks{cond})", params)
         rem = rows(conn, "SELECT task_id, id, fire_at, label, repeat, status FROM reminders WHERE status IN ('pending','snoozed')")
         by_l: dict[int, list] = {}
@@ -904,6 +905,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if not t:
             raise HTTPException(404)
         limit = max(1, min(int(limit), 100))
+        plans.attach(conn, [t])                                  # the planned day: an open task with a live plan (a closed one gains nothing)
         relations.decorate(conn, [t], definitions.today(eff_cfg()), eff_cfg())
         t["rel"] = relations.compact(t.get("rel") or {}, keep_empty=True)
         t["links"] = rows(conn, "SELECT * FROM links WHERE task_id = ? AND kind != 'task'", (task_id,))

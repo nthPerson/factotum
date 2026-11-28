@@ -6,7 +6,8 @@ tests/test_as_applied_parity.py). They read only: no write, no stamp, no commit,
 
 `screen_lists` follows: Today's and Timeline's groups (definitions.GROUPS) over the rows as applied, the page's
 `todayGroups`, `timelineGroups`, `arrangeToday` and `nestWaiting` in Python (compared by tests/test_screen_parity.py),
-with S1 and S2 of the design the only differences. It reads only, too."""
+with S1 and S2 of the design the only differences, and S3 of the planned day (design 2026-11-28 §5.4: Today's "Planned
+today" and "Planned earlier", empty with no plans). It reads only, too."""
 from __future__ import annotations
 
 import copy
@@ -15,7 +16,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Iterable, NamedTuple
 
-from . import tray
+from . import plans, tray
 from .batches import NOT_CHANGES, SETTABLE
 from .dates import parse_date
 
@@ -43,6 +44,7 @@ def _fields(e) -> dict:
 # tray row naming `mentions`, `id` or `rel` cannot change what the lists and the scores read (Ruling 18). A `top_rank` is laid
 # over only as an int (not a bool) or null: the orders compare it as a number.
 LAID_OVER = frozenset(SETTABLE)
+_PLAN_DAY = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)        # a staged plan's day as the page's view() reads it (JS `\d`)
 
 
 def _laid(e) -> dict:
@@ -67,7 +69,9 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
     """Every row as it will be after Apply, in the same order, as new dicts (the rows are never changed): the page's
     `view()` and `overlayRel`, step for step. `entries` is the tray in its order, `[key, entry]` or `[key, entry, meta]`
     each (keys as the server keeps them: a task's bare id as digits). Fields come from `"<id>:due"`, then each
-    `"<id>:edit-<f>"`, then `"<id>:top"` / `"<id>:lt"` when their op is `set`, then the decision `"<id>"`; a merge whose
+    `"<id>:edit-<f>"`, then `"<id>:top"` / `"<id>:lt"` when their op is `set`, then the plan `"<id>:plan"` (op `plan`
+    only: a `day` of null takes the row's `planned` off, a `YYYY-MM-DD` string sets it, anything else leaves it; the
+    planned day, stage 1, declared as P1 in tests/test_as_applied_parity.py), then the decision `"<id>"`; a merge whose
     `task_id` is the row drops it; pin_top / unpin / longterm on `:top`, `:lt` or the decision; done and drop on the
     decision. The row's `rel` takes the staged `link` / `unlink` / `merge` entries and the suggestions judged in the tray
     (an `e:<eid>` key, or `ev` on any entry); a link whose `other` is a string (a staged create's ref) is left out, and
@@ -161,11 +165,13 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
         tid = t["id"]
         st, due = staged.get(str(tid)), staged.get(f"{tid}:due")
         top, lt = staged.get(f"{tid}:top"), staged.get(f"{tid}:lt")
+        plan = staged.get(f"{tid}{plans.SUFFIX}")
         edits = [staged[f"{tid}:edit-{f}"] for f in EDIT_FIELDS if f"{tid}:edit-{f}" in staged]
         merged = any(s.get("op") == "merge" and _is(s.get("task_id"), tid) for s in values)
         v = _fresh(t)
         rel = overlay_rel(v)                         # read from the copy, so the answer's links and suggestions are its own
-        if st is None and due is None and rel is None and not merged and not edits and top is None and lt is None:
+        if st is None and due is None and rel is None and not merged and not edits and top is None and lt is None \
+                and plan is None:
             out_rows.append(v)
             continue
         if due is not None:
@@ -174,6 +180,12 @@ def overlay(rows: list[dict], entries: Iterable, status_of: Callable[[int], str 
             v.update(_laid(e))
         v.update(set_of(top))
         v.update(set_of(lt))
+        if plan is not None and plan.get("op") == "plan":
+            day = _fields(plan).get("day")
+            if day is None:
+                v.pop(plans.FIELD, None)
+            elif isinstance(day, str) and _PLAN_DAY.fullmatch(day):
+                v[plans.FIELD] = day
         if st is not None:
             v.update(_laid(st))
         if rel is not None:
@@ -262,8 +274,9 @@ _REMINDERS_SQL = "SELECT task_id, id, fire_at, label, repeat, status FROM remind
 
 
 def _open_rows(conn: sqlite3.Connection) -> list[dict]:
-    """Every open row once, in GET /api/tasks' order, with its pending and snoozed reminders (api.py list_tasks)."""
-    out = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE status = 'open' ORDER BY COALESCE(due, '9999'), id")]
+    """Every open row once, in GET /api/tasks' order, with its pending and snoozed reminders (api.py list_tasks) and its
+    live plan as `planned` when it has one (`plans.open_rows`: a row without one gains no key)."""
+    out = plans.open_rows(conn, ordered=True)
     by_r: dict[int, list] = {}
     for r in conn.execute(_REMINDERS_SQL):
         r = dict(r)
@@ -288,6 +301,8 @@ def _reminded_soon(t: dict, today: date) -> bool:
 
 
 def _member(rule: str, t: dict, dc: str, today: date) -> bool:
+    if rule in ("planned_today", "planned_earlier"):
+        return plans.group_of(t, dc, today) == rule
     if rule == "starting":
         return dc not in ("today", "tomorrow") and _reminded_soon(t, today)
     if rule == "days_1_7":
@@ -408,7 +423,7 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
     filters ("all", and "ready": only rows that are `ready_now`); every group always, empty or not.
 
     {"day": iso, "rev": the tray revision laid over (None when `entries` is given),
-     "today": {"all": [G…5], "ready": [G…5], "later_only": {"all": [ids], "ready": [ids]}},
+     "today": {"all": [G…7], "ready": [G…7], "later_only": {"all": [ids], "ready": [ids]}},
      "timeline": {"all": [G…9], "ready": [G…9]},
      "top": [ids by top_rank], "ready": [ids of open rows that are ready_now], "open": int,
      "rows": {id: row} only with `keep_rows`},

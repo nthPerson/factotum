@@ -6,7 +6,9 @@ The only differences allowed are the design's S1 and S2 (docs/superpowers/specs/
 S1 "Timeline's Overdue holds firm dates only; a new group, "Soft dates passed", follows it."
 S2 "Rows inside Today's Overdue, Due today and Due tomorrow, and Timeline's Overdue, are in Top-then-score order."
 With S2 switched off (`definitions.URGENT_ORDER = "due"`) every other group is the old page's, row for row and in order;
-with it on, membership is exact and the four urgent groups follow the switch's order."""
+with it on, membership is exact and the four urgent groups follow the switch's order. S3 (the planned day, stage 1, design
+docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md §5.4) is declared below: Today's "Planned today" and
+"Planned earlier", which the frozen page never drew, empty on every world here (none holds a plan)."""
 import json
 import shutil
 
@@ -21,6 +23,9 @@ needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 LVS = ("all", "ready")
 URGENT = ("today:overdue", "today:today", "today:tomorrow", "timeline:overdue")
 S1 = ("timeline:overdue", "timeline:slipped")
+# S3 (the planned day, stage 1, design §5.4): two Today groups the frozen page never drew; on a world with no plans both are
+# empty for every link view, and every other group is the frozen page's
+S3 = ("today:planned", "today:planned_earlier")
 
 # For each link view: the old page's Today groups (with and without Later rows), Timeline's groups, the Ready rows and the
 # Top list, each row as [id, under]; and every open row as view() draws it (top_rank, due, hard).
@@ -85,7 +90,9 @@ def _parity(data, old, s2: bool, cfg=None) -> None:
     lists = data["lists"]
     for lv in LVS:
         og, ng = _old_groups(old, lv), _new_groups(lists, lv)
-        assert set(ng) - set(S1) == set(og) - set(S1), lv
+        assert set(ng) - set(S1) - set(S3) == set(og) - set(S1), lv
+        for k in S3:
+            assert ng[k]["ids"] == [], (lv, k)
         for k in og:
             if k in S1:
                 continue
@@ -116,7 +123,8 @@ def test_screen_lists_equal_the_old_page_but_s1_with_s2_off(world_client, monkey
     lists = data["lists"]
     for lv in LVS:
         og, ng = _old_groups(old, lv), _new_groups(lists, lv)
-        assert set(ng) - set(S1) == set(og) - set(S1) and "timeline:slipped" in ng and "timeline:slipped" not in og
+        assert set(ng) - set(S1) - set(S3) == set(og) - set(S1) and "timeline:slipped" in ng and "timeline:slipped" not in og
+        assert all(ng[k]["ids"] == [] and k not in og for k in S3), lv
         for k in og:
             if k in S1:
                 continue
@@ -127,7 +135,7 @@ def test_screen_lists_equal_the_old_page_but_s1_with_s2_off(world_client, monkey
         assert ng["timeline:overdue"]["ids"] == _check_s1(og, ng, old["rows"]), lv
         assert ng["timeline:overdue"]["title"] == og["timeline:overdue"]["title"]
         assert ng["timeline:slipped"]["ids"], lv
-    assert [g["key"] for g in lists["today"]["all"]] == [k for k in _old_groups(old, "all") if k.startswith("today:")]
+    assert [g["key"] for g in lists["today"]["all"] if g["key"] not in S3] == [k for k in _old_groups(old, "all") if k.startswith("today:")]
 
 
 @needs_node
@@ -183,7 +191,11 @@ def test_the_world_reaches_every_group(world_client):
     ng = _new_groups(lists, "all")
     assert [g["key"] for g in definitions.GROUPS] == [g["key"] for g in lists["today"]["all"] + lists["timeline"]["all"]]
     for g in definitions.GROUPS:
+        if g["key"] in S3:
+            continue
         assert ng[g["key"]]["ids"], g["key"]
+    for k in S3:                                     # S3: the world holds no plan, so both are there and empty
+        assert ng[k]["ids"] == [] and _new_groups(lists, "ready")[k]["ids"] == [], k
     tomorrow = ng["today:tomorrow"]
     assert tomorrow["ids"].index(w["puller"]) == tomorrow["ids"].index(w["firm_needed"]) - 1
     assert w["firm_needed"] in tomorrow["under"] and tomorrow["pulled"] == {str(w["puller"]): w["firm_needed"]}
