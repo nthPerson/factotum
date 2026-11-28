@@ -4066,6 +4066,39 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             c.close()
         return {**result, "words": stats_words.page(result, today)}
 
+    @app.get("/api/stats/resume")
+    def stats_resume_read(frm: str | None = Query(None, alias="from"), to: str | None = None, format: str | None = None):
+        """Task stats 3: the resume export (`stats_resume.export`) on a `query_only` connection of the route's own, never the
+        shared one, never under commit_lock. JSON for the page: {state: ok, from, to, text, file} | {state: nothing_visible,
+        text} | {state: refused, reasons, private: {conflicts}} (the reasons and the conflicts are his: this is his page); a bad
+        span 400. `format=md`: the same text as a Markdown download, else 409 with the fixed sentence. Never 401 or 403."""
+        from . import stats_resume
+        ecfg = eff_cfg()
+        today = definitions.today(ecfg)
+        try:
+            stats_resume.span(frm, to)
+        except ValueError:
+            return JSONResponse({"detail": stats_resume.WORDS["bad_span"]}, status_code=400)
+        c = _read_conn()
+        try:
+            e = stats_resume.export(c, ecfg, today, frm, to)
+        except ValueError:
+            return JSONResponse({"detail": stats_resume.WORDS["bad_span"]}, status_code=400)
+        finally:
+            c.close()
+        if format == "md":
+            if e.state != "ok":
+                why = stats_resume.WORDS["nothing"] if e.state == "nothing_visible" else stats_resume.WORDS["refused_tool"]
+                return JSONResponse({"detail": why}, status_code=409)
+            return Response(e.text.encode("utf-8"), media_type="text/markdown; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="{stats_resume.file_name(e)}"',
+                                     "Cache-Control": "no-store"})
+        if e.state == "ok":
+            return {"state": "ok", "from": e.frm, "to": e.to, "text": e.text, "file": stats_resume.file_name(e)}
+        if e.state == "nothing_visible":
+            return {"state": "nothing_visible", "text": e.text}
+        return {"state": "refused", "reasons": list(e.reasons), "private": {"conflicts": list(e.conflicts)}}
+
     @app.get("/api/stats/time/waiting")
     def stats_time_waiting(period: str | None = None, frm: str | None = Query(None, alias="from"), to: str | None = None):
         ecfg = eff_cfg()

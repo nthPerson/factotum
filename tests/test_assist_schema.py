@@ -477,9 +477,11 @@ def test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte(old_
         assert ("review_apply" in names) is k.endswith("apply"), k
         # Task stats 1s added `tasks_stats` on purpose (a read tool for Chat, the connector and the skill): taken out of the new
         # list's bytes, the rest is bb3ab54's byte for byte, and it is the only name added. Never loosened further.
+        # Task stats 3 added `stats_resume` on purpose (§19): the names added are exactly these two, both cut out before the
+        # byte compare.
         olds = [t["name"] for t in json.loads(old[k])["result"]["tools"]]
-        assert [n for n in names if n not in olds] == ["tasks_stats"] and "tasks_stats" not in olds, k
-        assert _without_tool(new[k], "tasks_stats") == old[k], k
+        assert [n for n in names if n not in olds] == ["tasks_stats", "stats_resume"] and not {"tasks_stats", "stats_resume"} & set(olds), k
+        assert _without_tool(_without_tool(new[k], "tasks_stats"), "stats_resume") == old[k], k
 
 
 def _without_tool(raw: str, name: str) -> str:

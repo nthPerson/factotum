@@ -535,6 +535,42 @@ def tasks_stats(ctx: Context, args: dict) -> dict:
     return out
 
 
+RESUME_DESC = ("The owner's resume context for a span: a private Markdown document Factotum builds from his own task records, one "
+               "section per project he marked for the resume (named only by the name he chose), with work in projects he does not "
+               "name counted and never named. `from` and `to` are days (YYYY-MM-DD), both or neither (neither: all time). Every "
+               "name in it is the owner's own wording and every number is exact: use them as given and add no figure of your own. "
+               "Read-only; the owner checks it before it is pasted anywhere.")
+
+
+def resume_answer(e) -> dict:
+    """`stats_resume`'s answer for an `stats_resume.Export` (task stats 3; rulings a1, a12, a15): ok, the text the walk passed with
+    `from`, `to` and `cut`; nothing set, the one fixed sentence; refused, ONE fixed sentence and nothing else (never a
+    `visibility.problems` sentence, a walk reason, a label or a conflict: those name his projects)."""
+    from . import stats_resume
+    if e.state == "ok":
+        return {"text": e.text, "from": e.frm, "to": e.to, "cut": e.cut}
+    if e.state == "nothing_visible":
+        return {"text": stats_resume.WORDS["nothing"], "from": e.frm, "to": e.to}
+    return {"refused": stats_resume.WORDS["refused_tool"]}
+
+
+@tool("stats_resume", RESUME_DESC,
+      {"from": {"type": "string", "description": "YYYY-MM-DD"}, "to": {"type": "string", "description": "YYYY-MM-DD"}})
+def stats_resume_tool(ctx: Context, args: dict) -> dict:
+    """Task stats 3: the resume export (`stats_resume.export`) on this context's `query_only` connection, fitted under
+    TOOL_BUDGET. Writes nothing: no row, no setting, no egress row (ruling a8); a chat turn's child records the digit runs
+    of the text it returned, as `tasks_stats` does, so a Stats-box reply quoting them is not withheld (ruling a9)."""
+    from . import stats_resume
+    try:
+        e = stats_resume.export(ctx.conn, ctx.cfg, ctx.today, args.get("from"), args.get("to"), budget=TOOL_BUDGET)
+    except ValueError:
+        raise ToolError(stats_resume.WORDS["bad_span"])
+    out = resume_answer(e)
+    if ctx.run_dir and "text" in out:
+        ctx.record("stats", {"numbers": sorted(set(_RUN.findall(out["text"]))), "said": None})
+    return out
+
+
 def stats_calls(run_dir: Path | str) -> list[dict]:
     """Every `tasks_stats` call of a run, in order (`stats.jsonl`, written by the tool as it answered): {numbers, said}."""
     p = Path(run_dir) / "stats.jsonl"

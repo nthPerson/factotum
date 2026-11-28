@@ -506,7 +506,10 @@ def _tag_requested(conn, ecfg: dict, a, today) -> int:
 def _stats_cmd(a) -> int:
     """The Stats tab's figures (`stats.run`) and their sentences (`stats_words`): the request line, then each panel's headline and
     lines; with --figure the spoken sentences alone; with --json the engine's answer. Reads only, like `view`: never `init_db`,
-    never a new file. With --bundle DIR, the public page's marked check build (`_stats_bundle`) and nothing else."""
+    never a new file. With --bundle DIR, the public page's marked check build (`_stats_bundle`) and nothing else; with --resume,
+    the resume export (`_stats_resume`) and nothing else."""
+    if getattr(a, "resume", False):
+        return _stats_resume(a)
     if getattr(a, "bundle", None) is not None:
         return _stats_bundle(a.bundle)
     from . import stats, stats_words
@@ -557,6 +560,47 @@ def _stats_cmd(a) -> int:
                     print(f"  {line}")
     finally:
         conn.close()
+    return 0
+
+
+RESUME_ONLY = "stats --resume takes only --from and --to"
+
+
+def _stats_resume(a) -> int:
+    """`stats --resume [--from D --to D]` (task stats stage 3): the resume export's text on stdout, byte for byte the route's and
+    the tool's (exit 0); with nothing set for the resume, the one sentence (exit 0); refused, the reasons verbatim, one a line
+    (his terminal; exit 1). Reads only, like `stats` (never `init_db`, never a new file); any other stats flag, or a bad span,
+    exit 2. Records nothing."""
+    from . import stats_resume
+    if (a.period is not None or a.compare or a.split is not None or a.panel or a.figure is not None or a.json
+            or getattr(a, "bundle", None) is not None):
+        print(RESUME_ONLY, file=sys.stderr)
+        return 2
+    try:
+        stats_resume.span(a.from_, a.to)
+    except ValueError:
+        print(stats_resume.WORDS["bad_span"], file=sys.stderr)
+        return 2
+    cfg = C.load()
+    path = C.db_path()
+    if not path.exists():
+        print(f"stats: no database at {path}; it reads only and never makes one", file=sys.stderr)
+        return 2
+    conn = _open_reading(path)
+    try:
+        why = _not_migrated(conn)
+        if why:
+            print(f"stats reads only and this database is older than this code ({why}); run it on a copy made after a start of this release.")
+            return 1
+        ecfg = C.effective(cfg, get_settings(conn))
+        e = stats_resume.export(conn, ecfg, definitions.today(ecfg), a.from_, a.to)
+    finally:
+        conn.close()
+    if e.state == "refused":
+        for r in e.reasons:
+            print(r)
+        return 1
+    sys.stdout.write(e.text if e.state == "ok" else e.text + "\n")
     return 0
 
 
@@ -1480,6 +1524,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--json", action="store_true", help="print the engine's answer")
     p.add_argument("--bundle", metavar="DIR", help="a marked check build of the public page into an EMPTY folder outside every "
                    "git work tree; reads only, records nothing, not a Publish")
+    p.add_argument("--resume", action="store_true", help="the resume export for --from and --to (or all time) as Markdown on "
+                   "stdout; reads only, records nothing; takes no other flag")
     sub.add_parser("slack-check", help="each configured Slack workspace: token present, auth.test, how many channels it sees")
     sub.add_parser("discord-check", help="the Discord bot: who it is, the servers it is in vs the config, text channels per configured server")
     p = sub.add_parser("mirror", help="push task rows to the Notion Tasks database (one-way); default: rows edited since the last pass")
