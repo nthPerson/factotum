@@ -3,7 +3,7 @@ name: factotum-ops
 description: Operate and troubleshoot the Factotum service (the task system that replaced plaud-sync) — the systemd unit, the scheduler and its sweeps (mail, Canvas, calendar, Notion mirror, links), the morning brief and planner, ripples and filing, reminders through ntfy or the app's own notifications, the Plaud trigger, headless Claude runs and their cost, config keys and secrets, the Log tab. Use for "is Factotum running", "why didn't the brief arrive", "the reminder didn't fire", "what did the planner do", restarting after a deploy, checking a connector, and adjusting intervals or budgets.
 ---
 
-<!-- skill-version: 2026-11-11 -->
+<!-- skill-version: 2026-11-27 -->
 
 # Factotum — ops
 
@@ -106,6 +106,32 @@ hour; kind `ripple`; Settings → Claude → Ripples), filing ≈ $0.04 a task a
 chat-check $0.002. Ripples and filing are on by default (each runs only after something the user did and
 is undoable); every scheduled paid run is off until switched on. A run kind the config names no budget for
 gets the example's (filing $0.10, ripple $0.30). `GET /api/stats` reports the last 7 days; the Log tab shows each run.
+
+## Task stats (2026-11-26 to 2026-11-27): the jobs, the switches, what they cost
+
+Everything here is in the Log like any other job; `python -m factotum effective KEY` (read-only) says a
+switch's value and where it comes from. The release sections of `docs/SETUP.md` §18 hold each one's
+checks and back-out.
+
+| Job (the Log's kind) | When | What it does, and its off line |
+|---|---|---|
+| `stats_snapshot` | nightly, at `lifecycle.expire_time` | one row of the day's counts for the Stats tab; free; always on |
+| `followups` | every 5 minutes | makes Review's questions about closed tasks ("how long did it take", "why did it go", "is this tag right"); free; a Log row only when it made one. Off: `stats.time.ask: false` (the time question), `review: { followups: { tag_per_week: 0 } }` (the tag question) |
+| `tags` (runs of kind `tagging`) | about 15 minutes after a task arrives | one small run gives it a kind of work, skills and signals; ≈ $0.03 to $0.06 a run; at most 6 runs an hour, and both queues rest for the day after 3 failures or $0.50. On when absent: `claude.tagging.enabled` (Settings → Stats) |
+| `highlights` (runs of kind `highlight`) | after a multi-step task is finished in a project shown by name, or on a tap | drafts one sentence, shown nowhere until approved; ≈ $0.03 to $0.04 a draft; at most $0.60 a day for the queue and the taps together. On when absent, but it runs only once a project has `public: detail` or `resume: detail`: `claude.highlights.enabled` (Settings → Stats) |
+| `stats_stale` | daily, at `notify.review_time` | one notification when the published page is old and its numbers changed; nothing without `stats.publish.folder` and a Publish. Off: `stats.publish.remind: false` |
+
+The public page and the resume export never run by themselves. Which projects they show is ONLY in
+`config/factotum.yaml` (`taxonomy.projects[]`: `public:` and `resume:`, each `detail`, `aggregate` or absent),
+read at start, so a change needs a restart. Publish (Stats → the public page's preview, two taps) writes
+files into `stats.publish.folder` and nowhere else; Factotum never runs `git`; Log → What left has a row
+for each Publish and Download. A refused preview says why on the page (to the owner only). Read-only
+commands for a look: `python -m factotum stats`, `stats --resume [--from D --to D]`, and
+`stats --bundle DIR` (a marked check build into an EMPTY folder outside any git clone). Paid, and they
+migrate, so never from a new checkout against the live database: `tag --sample`, `highlight TASK_ID`.
+
+Review aloud, the assistant, hand-offs and passkeys came between this skill's first version and these;
+their checks are in `docs/SETUP.md` §18's release sections and `docs/conventions/`, not repeated here.
 
 ## Schema versions and backups
 
